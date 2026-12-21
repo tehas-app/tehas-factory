@@ -10,38 +10,40 @@ installed_checkout
 
 # The attachment checker takes the library too, as its manifest says.
 for shared in src/mask.rs src/time.rs Cargo.toml; do
-  t_case "a change to the library the eight share builds all eight ($shared)"
+  t_case "a change to the library the seven share builds all seven ($shared)"
   echo "# changed" >>"$part/console/core/$shared"
   rm -f "$T/calls/cargo"
   t_run "$part/install.sh --check"
   t_eq "$t_rc" 1
-  for prog in console analytics tehas-mcp tehas-gh store attach tehas-dispatch tehas-cycle; do
+  for prog in console analytics tehas-mcp store attach tehas-dispatch tehas-cycle; do
     t_contains "$t_out" "differs: $th/libexec/$prog"
   done
   t_run "$part/install.sh"
   t_eq "$t_rc" 0
-  t_eq "$(t_calls cargo | wc -l)" 8
-  for prog in console analytics tehas-mcp tehas-gh store attach tehas-dispatch tehas-cycle; do
+  t_eq "$(t_calls cargo | wc -l)" 7
+  for prog in console analytics tehas-mcp store attach tehas-dispatch tehas-cycle; do
     t_contains "$(t_calls cargo)" "-p $prog"
   done
 done
 
-# The console, dispatcher, cycle supervisor, MCP server and gh wrapper (through
-# the GitHub adapter) take the attachment library; the analytics and store programs do not.
-t_case "a change to the attachment checker builds it and the five that take it, and its tests build nothing"
+# The console and the cycle supervisor take the attachment library; the
+# dispatcher, the analytics, the store and the MCP server do not: the
+# dispatcher's readers ask the site for a text's files, and its manifest takes
+# the attachment library no longer.
+t_case "a change to the attachment checker builds it and the two that take it, and its tests build nothing"
 rm -f "$T/calls/cargo"
 echo "// changed" >>"$part/console/attach/src/main.rs"
 t_run "$part/install.sh --check"
-for prog in attach console tehas-dispatch tehas-cycle tehas-mcp tehas-gh; do
+for prog in attach console tehas-cycle; do
   t_contains "$t_out" "differs: $th/libexec/$prog"
 done
-for prog in analytics store; do
+for prog in analytics store tehas-mcp tehas-dispatch; do
   t_lacks "$t_out" "differs: $th/libexec/$prog"
 done
 t_run "$part/install.sh"
 t_eq "$t_rc" 0
-t_eq "$(t_calls cargo | wc -l)" 6
-for prog in attach console tehas-dispatch tehas-cycle tehas-mcp tehas-gh; do
+t_eq "$(t_calls cargo | wc -l)" 3
+for prog in attach console tehas-cycle; do
   t_contains "$(t_calls cargo)" "-p $prog"
 done
 t_eq "$(stat -c %a "$th/libexec/attach")" 755

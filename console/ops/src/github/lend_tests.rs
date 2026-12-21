@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use tehas_adapter_api::site::Lender;
 
-use super::{Caller, Minted, Narrowing};
+use super::{Minted, Narrowing};
 use tehas_core::time;
 
 /// A mint that answers in turn from `answers`, and keeps the body of
@@ -17,7 +17,7 @@ fn minting(answers: Vec<Option<String>>) -> (Minted, Arc<Mutex<Vec<String>>>, Ar
     let count = Arc::new(AtomicU32::new(0));
     let answers = Mutex::new(answers);
     let (seen, n) = (asked.clone(), count.clone());
-    let narrowing = Narrowing::of("acme/widget", Caller::AdapterRead, false).unwrap();
+    let narrowing = Narrowing::of("acme/widget", tehas_ports::Scope::Read, false).unwrap();
     let minted = Minted::new(
         narrowing,
         Box::new(move |n: &Narrowing| {
@@ -158,7 +158,7 @@ fn a_slow_mint_does_not_hold_up_a_lend_of_the_kept_token() {
     let started = Mutex::new(started);
     let calls = AtomicU32::new(0);
     let back = offset.clone();
-    let narrowing = Narrowing::of("acme/widget", Caller::AdapterRead, false).unwrap();
+    let narrowing = Narrowing::of("acme/widget", tehas_ports::Scope::Read, false).unwrap();
     let mut minted = Minted::new(
         narrowing,
         Box::new(move |_: &Narrowing| {
@@ -202,7 +202,7 @@ fn of_two_racing_mints_the_longer_lived_token_is_kept() {
     let released = Mutex::new(released);
     let calls = Arc::new(AtomicU32::new(0));
     let n = calls.clone();
-    let narrowing = Narrowing::of("acme/widget", Caller::AdapterRead, false).unwrap();
+    let narrowing = Narrowing::of("acme/widget", tehas_ports::Scope::Read, false).unwrap();
     let minted = Arc::new(Minted::new(
         narrowing,
         Box::new(move |_: &Narrowing| {
@@ -232,23 +232,27 @@ fn of_two_racing_mints_the_longer_lived_token_is_kept() {
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
-/// A lender with no settings to mint from is none: the program then
-/// connects lending nothing, and no request needs a token it lacks.
+/// A lender with no settings to ask the command from is none: the
+/// program then connects lending nothing, and no request needs a token
+/// it lacks. The ask road is the gate's only direct composition, so it
+/// answers for what the settings must hold.
 #[test]
 fn no_lender_is_made_without_the_settings_to_mint() {
-    assert!(super::lender_with(&|_| None, Caller::AdapterRead).is_none());
+    assert!(super::read_ask_lender(&|_| None).is_none());
     let partial = |name: &str| (name == "TEHAS_REPO").then(|| "acme/widget".to_string());
-    assert!(super::lender_with(&partial, Caller::AdapterRead).is_none());
+    assert!(super::read_ask_lender(&partial).is_none());
     let no_app = |name: &str| match name {
         "TEHAS_REPO" => Some("acme/widget".to_string()),
         "TEHAS_HOME" => Some("/srv/tehas".to_string()),
-        "TEHAS_GITHUB_APP_ID" => Some(String::new()),
+        "TEHAS_ADAPTER_APP_ID" => Some(String::new()),
         _ => None,
     };
-    assert!(super::lender_with(&no_app, Caller::AdapterRead).is_none());
-    let bad = |name: &str| match name {
-        "TEHAS_REPO" => Some("widget".to_string()),
-        _ => Some("x".to_string()),
+    assert!(super::read_ask_lender(&no_app).is_none());
+    let no_home = |name: &str| match name {
+        "TEHAS_REPO" => Some("acme/widget".to_string()),
+        "TEHAS_ADAPTER_APP_ID" => Some("77".to_string()),
+        "TEHAS_HOME" => Some(String::new()),
+        _ => None,
     };
-    assert!(super::lender_with(&bad, Caller::AdapterRead).is_none());
+    assert!(super::read_ask_lender(&no_home).is_none());
 }

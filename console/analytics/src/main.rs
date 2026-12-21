@@ -372,6 +372,10 @@ fn plan_given(args: &[String]) -> Option<plan::Given> {
 
 pub fn execute(home: &Path, cmd: &Cmd, now: i64) -> Result<(), (u8, String)> {
     let db_err = |e: rusqlite::Error| (70, format!("the database could not be written: {e}"));
+    // A write goes through db::write, which waits for the database's lock
+    // the way the open waits for its turn; its failure words already carry
+    // the front this wrapper adds.
+    let write_err = |e: String| (70, format!("the database could not be written: {e}"));
     // The run is read before the database is touched: nothing to record
     // leaves the file as it was.
     let run = match cmd {
@@ -402,30 +406,38 @@ pub fn execute(home: &Path, cmd: &Cmd, now: i64) -> Result<(), (u8, String)> {
     match cmd {
         Cmd::Run(..) => {
             if let Some(run) = &run {
-                run::insert(&conn, run).map_err(db_err)?;
+                db::write(&file, "the run", || run::insert(&conn, run)).map_err(write_err)?;
             }
-            db::prune(&conn, now).map_err(db_err)
+            db::write(&file, "the pruning", || db::prune(&conn, now)).map_err(write_err)
         }
         Cmd::Plan(..) => {
             if let Some(run) = &run {
-                plan::insert(&conn, run).map_err(db_err)?;
+                db::write(&file, "the plan", || plan::insert(&conn, run)).map_err(write_err)?;
             }
-            db::prune(&conn, now).map_err(db_err)
+            db::write(&file, "the pruning", || db::prune(&conn, now)).map_err(write_err)
         }
         Cmd::Event(issue, event, _) => {
             // The stored time is the one normalised above; the flag's own
             // value was judged there and is not used again.
-            db::event(&conn, *issue, event, at.unwrap_or(now)).map_err(db_err)?;
-            db::prune(&conn, now).map_err(db_err)
+            db::write(&file, "the event", || {
+                db::event(&conn, *issue, event, at.unwrap_or(now))
+            })
+            .map_err(write_err)?;
+            db::write(&file, "the pruning", || db::prune(&conn, now)).map_err(write_err)
         }
         Cmd::Sample => {
-            sample::insert(&conn, now, &sample::read(home, now)).map_err(db_err)?;
-            db::prune(&conn, now).map_err(db_err)
+            let read = sample::read(home, now);
+            db::write(&file, "the sample", || sample::insert(&conn, now, &read))
+                .map_err(write_err)?;
+            db::write(&file, "the pruning", || db::prune(&conn, now)).map_err(write_err)
         }
         Cmd::Prune => {
-            db::prune(&conn, now).map_err(db_err)?;
+            db::write(&file, "the pruning", || db::prune(&conn, now)).map_err(write_err)?;
             let stuck = db::prune_aside(&file, now);
-            conn.execute_batch("PRAGMA optimize").map_err(db_err)?;
+            db::write(&file, "the optimizing", || {
+                conn.execute_batch("PRAGMA optimize")
+            })
+            .map_err(write_err)?;
             if stuck.is_empty() {
                 return Ok(());
             }

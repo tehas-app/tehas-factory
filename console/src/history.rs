@@ -1,6 +1,7 @@
 //! `tehas history`: the cycles and planning turns that ended, oldest first,
-//! for a program to read. It reads the state store and nothing else; its text
-//! is src/usage/history.txt, and host/docs/api.md has every field.
+//! for a program to read. It reads the state store and the site's pure
+//! answers and nothing else; its text is src/usage/history.txt, and
+//! host/docs/api.md has every field.
 //!
 //! `listing` is the read as data, for a caller in this program; `main` is the
 //! command, which prints what `Listing` makes of it. A line is a `J`, because
@@ -14,6 +15,147 @@ use tehas_core::grammar;
 use tehas_core::outcome::ParkLine;
 use tehas_core::time;
 use tehas_core::verb::Verb;
+use tehas_ports::{Cite, Cites, Item, Ref, Site};
+
+/// What a listing reads a line's addresses through: the site's reading of
+/// a whole address, and where the site opens an item it is cited by. Made
+/// by the program's wiring. A listing prints what the store holds and asks
+/// nobody about it: the addresses were judged when they were filed. The
+/// link of a change is the extra: with a site standing it is asked once
+/// for the page; without one the field is none, as a down site answers
+/// like none. The store is what a listing is, and its page promises no
+/// network.
+pub struct Reads {
+    site: Option<std::boxed::Box<dyn Site>>,
+    cites: Option<std::boxed::Box<dyn Cites + Send>>,
+}
+
+/// At most this many change links are asked for a listing: each cite is
+/// one call over the socket, and a listing past the limit prints the rest
+/// of its changes by number alone.
+const LINKS_MAX: usize = 100;
+
+impl Reads {
+    /// The reads a caller made has gives the listing.
+    pub fn new(site: std::boxed::Box<dyn Site>, cites: std::boxed::Box<dyn Cites + Send>) -> Self {
+        Self {
+            site: Some(site),
+            cites: Some(cites),
+        }
+    }
+
+    /// The reads of a run with no site standing: the store alone, printed
+    /// whole, and no change carries an address.
+    pub fn store_only() -> Self {
+        Self {
+            site: None,
+            cites: None,
+        }
+    }
+}
+
+/// The reads of a listing, and the one line the command says when the site
+/// cannot be reached: a host or a handle that answers nothing is no fault
+/// of the listing, which takes the store alone and ends 0, never 78, as
+/// its page promises no network. `what` names the command in the line,
+/// which the command prints on the error output.
+pub(crate) fn reads_or_store(what: &str) -> (Reads, Option<String>) {
+    match crate::wiring::listing_reads() {
+        Ok(Some((site, cites))) => (Reads::new(site, cites), None),
+        // No site stands: the listing is the store's, printed whole, each
+        // stored row keeping its address as it was stored. The command
+        // promises no network, and a missing site is no fault of the store.
+        Ok(None) => (Reads::store_only(), None),
+        Err(why) => (
+            Reads::store_only(),
+            Some(format!(
+                "tehas {what}: the site cannot be reached ({why}): the store alone is printed"
+            )),
+        ),
+    }
+}
+
+impl Reads {
+    /// The addresses of `numbers` of the listing, as the site writes them,
+    /// and the one line the command owes the error output: Some when the
+    /// site itself left a number without an address, which the listing
+    /// prints, and None when the asking only reached the bound of 100
+    /// cites, where the site answered everything it was asked and nothing
+    /// stopped. Each cite is one call over the socket, at most 100 of them
+    /// for a listing, and the site reads the whole page back in one ask,
+    /// so 50 changes make one ask and not 50. The asking ends at the first
+    /// number the site leaves without an address, for a change of this
+    /// project always has one: the changes past it print their number
+    /// alone, and one line says so. The changes past the bound print their
+    /// number alone too, and say nothing, as the site stopped for none of
+    /// them. Only the lines the cursor left in are asked for. A number the
+    /// site does not name whole as a change of this project carries none, a
+    /// reading that failed answers none for the whole page, and a run with
+    /// no site asks nothing at all.
+    pub(crate) fn links_of(
+        &self,
+        numbers: &[String],
+    ) -> (std::collections::HashMap<String, String>, Option<String>) {
+        let mut read = std::collections::HashMap::new();
+        let (Some(site), Some(cites)) = (&self.site, &self.cites) else {
+            return (read, None);
+        };
+        let mut given: Vec<(String, String)> = Vec::new();
+        let mut short = false;
+        for n in numbers {
+            if given.len() >= LINKS_MAX {
+                break;
+            }
+            if given.iter().any(|(k, _)| k == n) {
+                continue;
+            }
+            if let Some(no) = n.parse::<u64>().ok().and_then(tehas_ports::ChangeNo::new) {
+                match cites.link(&Cite::Change(Ref::Here(no))) {
+                    Some(l) => given.push((n.clone(), l.as_str().to_string())),
+                    // A change of this project always has its address
+                    // from the site: the first number it leaves without
+                    // one says the host is gone, and the listing asks no
+                    // further. The bound of 100 cites is no such answer:
+                    // past it the site was never asked, so it stopped for
+                    // nothing and says nothing.
+                    None => {
+                        short = true;
+                        break;
+                    }
+                }
+            }
+        }
+        let said = if short {
+            Some(
+                "the site stopped answering for links: the changes past them print their number alone"
+                    .to_string(),
+            )
+        } else {
+            None
+        };
+        if given.is_empty() {
+            return (read, said);
+        }
+        // The keeper judges each address with the reading the dispatcher's
+        // filed reading judges its list by, the one whole-address reader
+        // of the line: the addresses as one text, each held to its own
+        // place in it, and kept only as a change of this project. A
+        // reading that failed is `Unread` for every address it owed, which
+        // carries no address, as with no site standing.
+        let texts: Vec<String> = given.iter().map(|(_, t)| t.clone()).collect();
+        for ((n, text), got) in given
+            .iter()
+            .zip(tehas_ports::read_links(site.as_ref(), &texts))
+        {
+            if let tehas_ports::LinkRead::Named(named) = got {
+                if named.here && matches!(named.item, Item::Change(_)) {
+                    read.insert(n.clone(), text.clone());
+                }
+            }
+        }
+        (read, said)
+    }
+}
 
 /// A cursor of a shape this command can print: at most 10 digits of seconds,
 /// 9 of issue and 15 of place. The shape of v0.13 and before has no place.
@@ -128,11 +270,11 @@ pub fn words(given: &[String]) -> Result<(bool, Query), u8> {
     Ok((json, query))
 }
 
-/// The listing of a factory, whose repository names its pull requests. A store
+/// The listing of a factory, read through the site's own answers. A store
 /// that cannot answer is no listing, never one with the cycles missing: `rc` 1
 /// when it is busy, 78 when it cannot be used. A line it cannot read is left
 /// out.
-pub fn listing(home: &Path, repo: &str, query: &Query) -> Result<Listing, Unread> {
+pub fn listing(home: &Path, query: &Query, reads: &Reads) -> Result<Listing, Unread> {
     if !store::ready(home) {
         return Err(Unread {
             rc: 78,
@@ -156,7 +298,7 @@ pub fn listing(home: &Path, repo: &str, query: &Query) -> Result<Listing, Unread
         ),
     })?;
     let answer = J::parse(&answer).unwrap_or(J::Null);
-    Ok(listed(lines(&answer, repo), query.after.as_ref()))
+    Ok(listed(lines(&answer), query.after.as_ref(), reads))
 }
 
 pub fn main(given: &[String]) -> u8 {
@@ -165,8 +307,11 @@ pub fn main(given: &[String]) -> u8 {
         Err(rc) => return rc,
     };
     let home = PathBuf::from(env::var_os("TEHAS_HOME").unwrap_or_default());
-    let repo = env::var("TEHAS_REPO").unwrap_or_default();
-    let listing = match listing(&home, &repo, &query) {
+    let (reads, said) = reads_or_store("history");
+    if let Some(line) = said {
+        eprintln!("{line}");
+    }
+    let listing = match listing(&home, &query, &reads) {
         Ok(listing) => listing,
         Err(no) => {
             eprintln!("{}", no.said);
@@ -211,15 +356,14 @@ pub fn cycle_id(blueprint: i64, attempt: i64) -> Option<String> {
 /// A row of the store in the shape its line had before the store. A row of
 /// neither kind is no line, and an `at` that is no time none of the rows is:
 /// the read stops there.
-fn line_of(row: &J, repo: &str) -> Option<Option<J>> {
+fn line_of(row: &J) -> Option<Option<J>> {
     let f = |key: &str| row.get(key).clone();
     let started = ("started", f("started_at"));
     let line = match row.get("kind").as_str() {
         Some("cycle") => {
-            let pr = match row.get("pr") {
-                J::Null => J::Null,
-                pr => J::Str(format!("https://github.com/{repo}/pull/{}", pr.text())),
-            };
+            // The pull request's own address is no read of a row's: the
+            // listing asks the site once for the whole page it prints,
+            // after the cursor has taken it (see `listed`).
             let mut line = vec![
                 ("issue".to_string(), f("issue")),
                 ("kind".to_string(), J::str("work")),
@@ -241,7 +385,6 @@ fn line_of(row: &J, repo: &str) -> Option<Option<J>> {
                     ("failure_cause", f("failure_cause")),
                     ("provider", f("provider")),
                     ("parked", f("parked")),
-                    ("pr", pr),
                     ("by", f("by")),
                     ("how", f("how")),
                     ("recorded", date(row.get("recorded_at")).unwrap_or(J::Null)),
@@ -265,7 +408,20 @@ fn line_of(row: &J, repo: &str) -> Option<Option<J>> {
                 ("turn", f("turn")),
                 ("by", f("by")),
                 ("label", f("label")),
-                ("filed", f("filed")),
+                (
+                    // The schema keeps this column strings alone: a number
+                    // that crept into the stored list is no filed address.
+                    "filed",
+                    match f("filed") {
+                        J::Arr(items) => J::Arr(
+                            items
+                                .into_iter()
+                                .filter(|i| matches!(i, J::Str(_)))
+                                .collect(),
+                        ),
+                        v => v,
+                    },
+                ),
                 (
                     "auto",
                     if row.get("auto").is_true() {
@@ -282,13 +438,8 @@ fn line_of(row: &J, repo: &str) -> Option<Option<J>> {
     Some(Some(J::Obj(line)))
 }
 
-fn lines(answer: &J, repo: &str) -> Vec<J> {
-    let lines: Option<Vec<Option<J>>> = answer
-        .get("rows")
-        .items()
-        .iter()
-        .map(|row| line_of(row, repo))
-        .collect();
+fn lines(answer: &J) -> Vec<J> {
+    let lines: Option<Vec<Option<J>>> = answer.get("rows").items().iter().map(line_of).collect();
     lines.unwrap_or_default().into_iter().flatten().collect()
 }
 
@@ -320,24 +471,12 @@ fn seconds_of(line: &J) -> Option<i64> {
     time::from_iso(at).filter(|_| readable)
 }
 
-fn is_issue_address(s: &str) -> bool {
-    // `$` of jq's regular expression also stands before a last newline.
-    let path = s.strip_prefix("https://github.com/").unwrap_or_default();
-    let path = path.strip_suffix('\n').unwrap_or(path);
-    match path.split('/').collect::<Vec<_>>()[..] {
-        [owner, name, "issues", number] => {
-            !owner.is_empty()
-                && !name.is_empty()
-                && !number.is_empty()
-                && number.bytes().all(|b| b.is_ascii_digit())
-        }
-        _ => false,
-    }
-}
-
 /// What a caller reads. A release that adds a field to a line adds it here too;
-/// nothing here renames or removes one.
-fn publish(line: &J, seconds: i64) -> J {
+/// nothing here renames or removes one. `filed` is what the store holds,
+/// every stored address as it stands: the addresses were judged when they
+/// were filed, and a listing judges none. `links` carries the address the
+/// site read for each change number of the page.
+fn publish(line: &J, seconds: i64, links: &std::collections::HashMap<String, String>) -> J {
     let f = |key: &str| line.get(key).clone();
     let number = |key: &str| whole(line.get(key)).map_or(J::Null, |_| f(key));
     let word = |key: &str| match line.get(key) {
@@ -375,13 +514,7 @@ fn publish(line: &J, seconds: i64) -> J {
     } else {
         J::Null
     };
-    let filed: Vec<J> = line
-        .get("filed")
-        .items()
-        .iter()
-        .filter(|v| v.as_str().is_some_and(is_issue_address))
-        .cloned()
-        .collect();
+    let filed: Vec<J> = line.get("filed").items().to_vec();
     // Where the step it ended in was: driver-specific, so one object the
     // contract marks "may change".
     let progress = J::Obj(kept(
@@ -423,7 +556,12 @@ fn publish(line: &J, seconds: i64) -> J {
             ("failureCause", word("failure_cause")),
             ("provider", boolean("provider")),
             ("parked", boolean("parked")),
-            ("pr", word("pr")),
+            (
+                "pr",
+                whole(line.get("change"))
+                    .and_then(|n| links.get(n))
+                    .map_or(J::Null, J::str),
+            ),
             ("change", if work { number("change") } else { J::Null }),
             ("by", word("by")),
             ("how", word("how")),
@@ -498,13 +636,40 @@ fn count_repeats(lines: &mut [J]) {
 /// `repeat` is counted over every line the store keeps, before the cursor
 /// takes its page, so a line has the same count in every listing, and the
 /// count `cycle.parked` carries.
-fn listed(lines: Vec<J>, after: Option<&Cursor>) -> Listing {
-    let mut read: Vec<(J, bool, J)> = lines
+fn listed(lines: Vec<J>, after: Option<&Cursor>, reads: &Reads) -> Listing {
+    let read: Vec<(&J, i64, bool)> = lines
         .iter()
         .filter_map(|line| Some((line, seconds_of(line)?)))
         .map(|(line, seconds)| {
             let listed = after.is_none_or(|c| c.before(line, seconds));
-            (line.get("seq").clone(), listed, publish(line, seconds))
+            (line, seconds, listed)
+        })
+        .collect();
+    // The site is asked once, and only after the cursor has taken its
+    // page: the whole list of changes the printed lines carries is read
+    // in one ask, never once per row or before the cursor.
+    let mut numbers: Vec<String> = Vec::new();
+    for (line, _, listed) in &read {
+        if *listed && line.get("kind").as_str() == Some("work") {
+            if let Some(n) = whole(line.get("change")) {
+                if !numbers.iter().any(|k| k == n) {
+                    numbers.push(n.to_string());
+                }
+            }
+        }
+    }
+    let (links, said) = reads.links_of(&numbers);
+    if let Some(line) = said {
+        eprintln!("{line}");
+    }
+    let mut read: Vec<(J, bool, J)> = read
+        .into_iter()
+        .map(|(line, seconds, listed)| {
+            (
+                line.get("seq").clone(),
+                listed,
+                publish(line, seconds, &links),
+            )
         })
         .collect();
     read.sort_by(|a, b| a.0.cmp(&b.0));
@@ -537,12 +702,7 @@ fn text_line(line: &J) -> String {
     };
     let rest = if line.get("kind").as_str() == Some("plan") {
         let refine = line.get("label").as_str() == Some("tehas:refine");
-        let filed: Vec<&str> = line
-            .get("filed")
-            .items()
-            .iter()
-            .filter_map(J::as_str)
-            .collect();
+        let filed: Vec<String> = line.get("filed").items().iter().map(J::text).collect();
         format!(
             "turn {}{}{}{}",
             or_unknown("turn"),
@@ -572,7 +732,12 @@ fn text_line(line: &J) -> String {
                 ""
             },
             on("repeat", "repeat"),
-            on("pr", "pr"),
+            // The change's link is an extra the site answers: without it
+            // the line says the number the store holds.
+            match line.get("pr") {
+                J::Str(a) if !a.is_empty() => format!("  pr {a}"),
+                _ => whole(line.get("change")).map_or(String::new(), |n| format!("  pr {n}")),
+            },
             if line.get("how").as_str() == Some("host") {
                 "  started from the host"
             } else {
@@ -595,9 +760,23 @@ mod tests {
     use std::fs;
     use tehas_core::home::{Home, State};
 
+    /// The reads of a site of the fixture's project: its own reading of an
+    /// address, and its cites.
+    fn reads() -> Reads {
+        let world = tehas_ports::fake::World::new().named("acme/widget");
+        let site = tehas_ports::fake::FakeSite::new(&world);
+        let cites = site
+            .tickets(
+                &tehas_ports::Actor::Ours(tehas_ports::Scope::Full),
+                tehas_ports::Caller::new("test"),
+            )
+            .unwrap();
+        Reads::new(Box::new(site), cites)
+    }
+
     // Outputs in this file were captured from the jq of v0.21.0.
     const ROWS: &str = r#"{"api":1,"ok":true,"verb":"history-show","rows":[
-{"kind":"plan","id":1,"issue":12,"turn":1,"at":1760699940,"outcome":"finished","session":"abc","started_at":1760699880,"rc":0,"by":"alice","label":"tehas:refine","seq":1,"filed":["https://github.com/acme/widget/issues/41","not an issue",7,"https://github.com/acme/widget/issues/42\n"],"auto":true},
+{"kind":"plan","id":1,"issue":12,"turn":1,"at":1760699940,"outcome":"finished","session":"abc","started_at":1760699880,"rc":0,"by":"alice","label":"tehas:refine","seq":1,"filed":["https://fake.test/acme/widget/t/41","not an issue",7,"https://fake.test/acme/widget/t/42\n"],"auto":true},
 {"kind":"cycle","id":1,"issue":12,"attempt":1,"at":1760700000,"status":"failed","step":"develop","by":"alice","how":"approved","pr":9,"started_at":1760696400,"rc":10,"cap":"step-failed:develop","park_reason":"","failure_kind":"verify-failed","failure_cause":"exit-1","provider":false,"parked":true,"seq":2},
 {"kind":"cycle","id":2,"issue":7,"attempt":1,"at":1760700060,"status":"merged","step":null,"by":null,"how":"hand","pr":null,"started_at":null,"rc":0,"cap":null,"park_reason":null,"failure_kind":null,"failure_cause":null,"provider":false,"parked":false,"seq":3},
 {"kind":"cycle","id":3,"issue":12,"attempt":2,"at":1760700120,"status":"failed","step":"develop","by":"alice","how":"approved","pr":9,"started_at":1760700060,"rc":10,"cap":"step-failed:develop","park_reason":"","failure_kind":"verify-failed","failure_cause":"exit-1","provider":false,"parked":true,"seq":4},
@@ -609,26 +788,26 @@ mod tests {
 ]}"#;
 
     const CYCLES: [&str; 9] = [
-        r#"{"cursor":"1760699940-12-1","kind":"plan","issue":12,"ended":"2025-10-17T11:19:00Z","started":"2025-10-17T11:18:00Z","status":0,"outcome":"finished","turn":1,"by":"alice","label":"tehas:refine","auto":true,"filed":["https://github.com/acme/widget/issues/41","https://github.com/acme/widget/issues/42\n"]}"#,
-        r#"{"cursor":"1760700000-12-2","kind":"work","issue":12,"cycle":"12-1","ended":"2025-10-17T11:20:00Z","started":"2025-10-17T10:20:00Z","status":10,"outcome":"failed","end":"failed","progress":{"step":"develop"},"cap":"step-failed:develop","failureKind":"verify-failed","failureCause":"exit-1","provider":false,"parked":true,"pr":"https://github.com/acme/widget/pull/9","change":9,"by":"alice","how":"approved"}"#,
+        r#"{"cursor":"1760699940-12-1","kind":"plan","issue":12,"ended":"2025-10-17T11:19:00Z","started":"2025-10-17T11:18:00Z","status":0,"outcome":"finished","turn":1,"by":"alice","label":"tehas:refine","auto":true,"filed":["https://fake.test/acme/widget/t/41","not an issue","https://fake.test/acme/widget/t/42\n"]}"#,
+        r#"{"cursor":"1760700000-12-2","kind":"work","issue":12,"cycle":"12-1","ended":"2025-10-17T11:20:00Z","started":"2025-10-17T10:20:00Z","status":10,"outcome":"failed","end":"failed","progress":{"step":"develop"},"cap":"step-failed:develop","failureKind":"verify-failed","failureCause":"exit-1","provider":false,"parked":true,"pr":"https://fake.test/acme/widget/c/9","change":9,"by":"alice","how":"approved"}"#,
         r#"{"cursor":"1760700060-7-3","kind":"work","issue":7,"cycle":"7-1","ended":"2025-10-17T11:21:00Z","started":"2025-10-17T11:21:00Z","status":0,"outcome":"merged","end":"merged","provider":false,"parked":false,"how":"hand"}"#,
-        r#"{"cursor":"1760700120-12-4","kind":"work","issue":12,"cycle":"12-2","ended":"2025-10-17T11:22:00Z","started":"2025-10-17T11:21:00Z","status":10,"outcome":"failed","end":"failed","progress":{"step":"develop"},"cap":"step-failed:develop","failureKind":"verify-failed","failureCause":"exit-1","provider":false,"parked":true,"pr":"https://github.com/acme/widget/pull/9","change":9,"by":"alice","how":"approved","repeat":1}"#,
+        r#"{"cursor":"1760700120-12-4","kind":"work","issue":12,"cycle":"12-2","ended":"2025-10-17T11:22:00Z","started":"2025-10-17T11:21:00Z","status":10,"outcome":"failed","end":"failed","progress":{"step":"develop"},"cap":"step-failed:develop","failureKind":"verify-failed","failureCause":"exit-1","provider":false,"parked":true,"pr":"https://fake.test/acme/widget/c/9","change":9,"by":"alice","how":"approved","repeat":1}"#,
         r#"{"cursor":"1760700180-12-5","kind":"work","issue":12,"cycle":"12-3","ended":"2025-10-17T11:23:00Z","started":"2025-10-17T11:22:00Z","status":10,"outcome":"failed","end":"failed","progress":{"step":"develop"},"cap":"step-failed:develop","failureKind":"verify-failed","failureCause":"exit-1","provider":true,"parked":true,"how":"outage-retry"}"#,
-        r#"{"cursor":"1760700240-12-6","kind":"work","issue":12,"cycle":"12-4","ended":"2025-10-17T11:24:00Z","started":"2025-10-17T11:23:00Z","status":10,"outcome":"failed","end":"failed","progress":{"step":"develop"},"cap":"step-failed:develop","failureKind":"verify-failed","failureCause":"exit-1","provider":false,"parked":true,"pr":"https://github.com/acme/widget/pull/9","change":9,"by":"alice","how":"approved","repeat":2}"#,
+        r#"{"cursor":"1760700240-12-6","kind":"work","issue":12,"cycle":"12-4","ended":"2025-10-17T11:24:00Z","started":"2025-10-17T11:23:00Z","status":10,"outcome":"failed","end":"failed","progress":{"step":"develop"},"cap":"step-failed:develop","failureKind":"verify-failed","failureCause":"exit-1","provider":false,"parked":true,"pr":"https://fake.test/acme/widget/c/9","change":9,"by":"alice","how":"approved","repeat":2}"#,
         r#"{"cursor":"1760700300-7-7","kind":"plan","issue":7,"ended":"2025-10-17T11:25:00Z","outcome":"not-started","turn":2,"by":"ä\u007f\"\\\t\u0001","label":"tehas:plan"}"#,
-        r#"{"cursor":"1760700360-12-8","kind":"work","issue":12,"cycle":"12-5","ended":"2025-10-17T11:26:00Z","started":"2025-10-17T11:25:00Z","status":0,"outcome":"merged","end":"merged","progress":{"step":"merge"},"provider":false,"parked":false,"pr":"https://github.com/acme/widget/pull/9","change":9,"by":"alice","how":"approved"}"#,
+        r#"{"cursor":"1760700360-12-8","kind":"work","issue":12,"cycle":"12-5","ended":"2025-10-17T11:26:00Z","started":"2025-10-17T11:25:00Z","status":0,"outcome":"merged","end":"merged","progress":{"step":"merge"},"provider":false,"parked":false,"pr":"https://fake.test/acme/widget/c/9","change":9,"by":"alice","how":"approved"}"#,
         r#"{"cursor":"1760700420-12-9","kind":"work","issue":12,"cycle":"12-6","ended":"2025-10-17T11:27:00Z","started":"2025-10-17T11:26:00Z","outcome":"failed","end":"failed","progress":{"step":"develop"},"provider":false,"parked":true,"how":"hand"}"#,
     ];
 
-    const TEXT: &str = r#"1760699940-12-1  plan  #12  finished  turn 1  refine (auto)  filed https://github.com/acme/widget/issues/41 https://github.com/acme/widget/issues/42
+    const TEXT: &str = r#"1760699940-12-1  plan  #12  finished  turn 1  refine (auto)  filed https://fake.test/acme/widget/t/41 not an issue https://fake.test/acme/widget/t/42
 
-1760700000-12-2  work  #12  failed  rc 10  step develop  parked  pr https://github.com/acme/widget/pull/9
+1760700000-12-2  work  #12  failed  rc 10  step develop  parked  pr https://fake.test/acme/widget/c/9
 1760700060-7-3  work  #7  merged  rc 0
-1760700120-12-4  work  #12  failed  rc 10  step develop  parked  repeat 1  pr https://github.com/acme/widget/pull/9
+1760700120-12-4  work  #12  failed  rc 10  step develop  parked  repeat 1  pr https://fake.test/acme/widget/c/9
 1760700180-12-5  work  #12  failed  rc 10  step develop  parked
-1760700240-12-6  work  #12  failed  rc 10  step develop  parked  repeat 2  pr https://github.com/acme/widget/pull/9
+1760700240-12-6  work  #12  failed  rc 10  step develop  parked  repeat 2  pr https://fake.test/acme/widget/c/9
 1760700300-7-7  plan  #7  not-started  turn 2
-1760700360-12-8  work  #12  merged  rc 0  step merge  pr https://github.com/acme/widget/pull/9
+1760700360-12-8  work  #12  merged  rc 0  step merge  pr https://fake.test/acme/widget/c/9
 1760700420-12-9  work  #12  failed  rc ?  step develop  parked
 "#;
 
@@ -645,9 +824,9 @@ mod tests {
         let answer = J::parse(rows).unwrap();
         let page = |after: &str| {
             let after = Cursor::parse(after).unwrap();
-            listed(lines(&answer, "acme/widget"), Some(&after))
+            listed(lines(&answer), Some(&after), &reads())
         };
-        let first = listed(lines(&answer, "acme/widget"), None);
+        let first = listed(lines(&answer), None, &reads());
         assert_eq!(first.runs[0].get("signalled"), &J::Bool(true));
         assert!(first.runs[1].get("signalled").is_null());
         let after = first.runs[0].get("cursor").text();
@@ -684,7 +863,7 @@ mod tests {
     fn listed_after(after: Option<&str>) -> Listing {
         let answer = J::parse(ROWS).unwrap();
         let after = after.map(|c| Cursor::parse(c).unwrap());
-        listed(lines(&answer, "acme/widget"), after.as_ref())
+        listed(lines(&answer), after.as_ref(), &reads())
     }
 
     fn cursors(listing: &Listing) -> Vec<String> {
@@ -726,7 +905,7 @@ mod tests {
             {"kind":"cycle","id":2,"issue":13,"attempt":1,"at":1760700060,"status":"failed","step":"ci","rc":10,"provider":false,"parked":true,"seq":2,"round":"3"}]}"#,
         )
         .unwrap();
-        let got: Vec<String> = listed(lines(&answer, "acme/widget"), None)
+        let got: Vec<String> = listed(lines(&answer), None, &reads())
             .runs
             .iter()
             .map(J::dump)
@@ -820,7 +999,7 @@ mod tests {
     #[test]
     fn nothing_to_list_is_an_empty_list_and_no_cursor() {
         let answer = J::parse(r#"{"rows":[]}"#).unwrap();
-        let listing = listed(lines(&answer, "acme/widget"), None);
+        let listing = listed(lines(&answer), None, &reads());
         assert_eq!(
             listing.object().dump(),
             r#"{"api":1,"runs":[],"next":null}"#
@@ -831,31 +1010,202 @@ mod tests {
     #[test]
     fn a_row_with_no_time_ends_the_read_as_jq_did_and_a_strange_kind_is_no_line() {
         let answer = J::parse(ROWS.replace(r#""at":1760700060,"#, "").as_str()).unwrap();
-        assert!(lines(&answer, "acme/widget").is_empty());
+        assert!(lines(&answer).is_empty());
         let answer = J::parse(r#"{"rows":[{"kind":"other"}]}"#).unwrap();
-        assert!(lines(&answer, "acme/widget").is_empty());
+        assert!(lines(&answer).is_empty());
     }
 
+    /// The reads of a site that is installed and down: both readings fail.
+    fn down_reads() -> Reads {
+        let world = tehas_ports::fake::World::new().named("acme/widget");
+        let site = tehas_ports::fake::Faulty::new(tehas_ports::fake::FakeSite::new(&world))
+            .on_reads(tehas_ports::fake::Fault::Unreachable);
+        let cites = site
+            .tickets(
+                &tehas_ports::Actor::Ours(tehas_ports::Scope::Full),
+                tehas_ports::Caller::new("test"),
+            )
+            .unwrap();
+        Reads::new(Box::new(site), cites)
+    }
+
+    /// The listing prints every stored address byte for byte and asks
+    /// nobody about them, for they were judged when they were filed: the
+    /// address of an old host beside a new one, one that closes with a
+    /// slash, one that keeps a last newline, and any text at all stand as
+    /// stored, while a number in the column is left out as the schema says.
+    /// A missing site, a new host and a down one all print the same bytes:
+    /// a down site is none, and the page promises no network.
     #[test]
-    fn an_address_is_read_as_the_regular_expression_of_jq_read_it() {
-        for good in [
-            "https://github.com/acme/widget/issues/41",
-            "https://github.com/acme/widget/issues/41\n",
-            "https://github.com/a b/c\nd/issues/007",
+    fn the_listing_prints_every_stored_address_byte_for_byte_and_asks_nobody() {
+        let rows = r#"{"api":1,"ok":true,"verb":"history-show","rows":[
+{"kind":"plan","id":1,"issue":12,"turn":1,"at":1760699940,"outcome":"finished","rc":0,"seq":1,"filed":["https://github.com/acme/widget/issues/41","https://fake.test/acme/widget/t/42/","https://fake.test/acme/widget/t/43\n","not an issue",7]}
+]}"#;
+        let want = r#"["https://github.com/acme/widget/issues/41","https://fake.test/acme/widget/t/42/","https://fake.test/acme/widget/t/43\n","not an issue"]"#;
+        for (said, reads) in [
+            ("no site stands", Reads::store_only()),
+            ("a new host beside the old", reads()),
+            ("the site is down", down_reads()),
         ] {
-            assert!(is_issue_address(good), "{good:?}");
+            let answer = J::parse(rows).unwrap();
+            let listing = listed(lines(&answer), None, &reads);
+            assert_eq!(listing.runs.len(), 1, "{said}");
+            assert_eq!(listing.runs[0].get("filed").dump(), want, "{said}");
         }
-        for bad in [
-            "not an issue",
-            "\nhttps://github.com/a/b/issues/1",
-            "https://github.com/a/b/issues/1\n\n",
-            "https://github.com/a/b/issues/",
-            "https://github.com//b/issues/1",
-            "https://github.com/a/b/c/issues/1",
-            "http://github.com/a/b/issues/1",
-        ] {
-            assert!(!is_issue_address(bad), "{bad:?}");
+    }
+
+    /// The whole list of change numbers of a page is read in one ask:
+    /// 50 changes on one page make one ask, not 50, and a page without a
+    /// change asks nothing at all.
+    #[test]
+    fn one_page_of_changes_makes_one_ask() {
+        for (count, want) in [(0usize, 0u32), (50, 1)] {
+            let world = tehas_ports::fake::World::new().named("acme/widget");
+            let site = tehas_ports::fake::FakeSite::new(&world);
+            let cites = site
+                .tickets(
+                    &tehas_ports::Actor::Ours(tehas_ports::Scope::Full),
+                    tehas_ports::Caller::new("test"),
+                )
+                .unwrap();
+            let reads = Reads::new(Box::new(site), cites);
+            let rows: Vec<String> = (1..=count as u64)
+                .map(|n| {
+                    format!(
+                        r#"{{"kind":"cycle","id":{n},"issue":{n},"attempt":1,"at":1760700000,"status":"merged","by":"alice","how":"approved","pr":{n},"rc":0,"provider":false,"parked":false,"seq":{n}}}"#
+                    )
+                })
+                .collect();
+            let answer = J::parse(&format!(
+                r#"{{"api":1,"ok":true,"verb":"history-show","rows":[{}]}}"#,
+                rows.join(",")
+            ))
+            .unwrap();
+            let listing = listed(lines(&answer), None, &reads);
+            assert_eq!(listing.runs.len(), count);
+            assert_eq!(world.names_asks(), want, "{count} changes on one page");
         }
+    }
+
+    /// Each cite is one call over the socket: 50 changes make 50 link
+    /// calls and one ask of the site, at most 100 links are asked for a
+    /// listing, and the asking ends at the first number the site leaves
+    /// without an address, for a change of this project always has one:
+    /// where the host is gone that is the one call, and the changes past
+    /// the stop print their number alone.
+    #[test]
+    fn the_links_are_asked_once_per_number_and_end_at_the_first_empty_one() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Links {
+            gone: bool,
+            asks: std::sync::Arc<AtomicUsize>,
+        }
+        impl Cites for Links {
+            fn cite(&self, _: &Cite) -> String {
+                String::new()
+            }
+            fn link(&self, what: &Cite) -> Option<tehas_ports::WebLink> {
+                self.asks.fetch_add(1, Ordering::Relaxed);
+                match what {
+                    _ if self.gone => None,
+                    Cite::Change(Ref::Here(_)) => {
+                        tehas_ports::WebLink::new("https://fake.test/acme/widget/c/9").ok()
+                    }
+                    _ => None,
+                }
+            }
+        }
+        let world = tehas_ports::fake::World::new().named("acme/widget");
+        for (count, gone, want) in [(50usize, false, 50usize), (150, false, 100), (50, true, 1)] {
+            let asks = std::sync::Arc::new(AtomicUsize::new(0));
+            let reads = Reads::new(
+                Box::new(tehas_ports::fake::FakeSite::new(&world)),
+                Box::new(Links {
+                    gone,
+                    asks: asks.clone(),
+                }),
+            );
+            let numbers: Vec<String> = (1..=count as u64).map(|n| n.to_string()).collect();
+            let (read, said) = reads.links_of(&numbers);
+            assert_eq!(
+                asks.load(Ordering::Relaxed),
+                want,
+                "{count} numbers, host gone: {gone}"
+            );
+            assert_eq!(read.len(), if gone { 0 } else { want });
+            // The one line belongs to the stop alone: at the bound of a
+            // hundred cites the site answered everything it was asked and
+            // stopped for nothing, so the listing says nothing.
+            assert_eq!(
+                said.is_some(),
+                gone,
+                "{count} numbers, host gone: {gone}, line: {said:?}"
+            );
+        }
+    }
+
+    /// The cites write each change number as the site's own address, and
+    /// one ask of the site reads the page back: a number it names whole as
+    /// a change of this project carries the address, one it names no change
+    /// for carries none, and a row that holds no number holds no pull
+    /// request.
+    #[test]
+    fn a_change_line_carries_the_address_the_site_writes_for_it() {
+        let reads = reads();
+        let (read, said) = reads.links_of(&["9".to_string(), "0".to_string(), "9".to_string()]);
+        assert!(said.is_none(), "two asked numbers are no stop: {said:?}");
+        assert_eq!(
+            read.get("9").map(String::as_str),
+            Some("https://fake.test/acme/widget/c/9")
+        );
+        assert!(!read.contains_key("0"));
+    }
+
+    /// With no site standing the listing is the store's: it prints what is
+    /// stored and exit 0, and each stored row keeps its address as it was
+    /// stored. The pr line holds no address without a site to write one.
+    #[test]
+    fn with_no_site_standing_the_listing_prints_what_the_store_holds() {
+        let reads = Reads::store_only();
+        let rows = r#"{"api":1,"ok":true,"verb":"history-show","rows":[
+{"kind":"plan","id":1,"issue":12,"turn":1,"at":1760699940,"outcome":"finished","rc":0,"seq":1,"filed":["https://github.com/acme/widget/issues/41","not an issue"]},
+{"kind":"cycle","id":1,"issue":12,"attempt":1,"at":1760700000,"status":"merged","step":null,"by":"alice","how":"approved","pr":9,"started_at":1760699940,"rc":0,"provider":false,"parked":false,"seq":2}
+]}"#;
+        let answer = J::parse(rows).unwrap();
+        let listing = listed(lines(&answer), None, &reads);
+        assert_eq!(listing.runs.len(), 2);
+        // The filed addresses of the plan line stand byte for byte as
+        // stored: they were judged when they were filed. The cycle line
+        // holds its number as `change`, no pr without a site, and its text
+        // line says the number where the address would stand.
+        assert_eq!(
+            listing.runs[0].get("filed").dump(),
+            r#"["https://github.com/acme/widget/issues/41","not an issue"]"#
+        );
+        assert_eq!(listing.runs[1].get("change"), &J::Num("9".to_string()));
+        assert!(listing.runs[1].get("pr").is_null());
+        assert!(listing.text().contains(" pr 9"), "{}", listing.text());
+    }
+
+    /// The cites are asked only for the lines the cursor left in: a change
+    /// whose line the `--after` cursor takes out is not asked at all, and
+    /// the listing of the page that prints it carries the site's address.
+    #[test]
+    fn the_change_addresses_are_read_after_the_cursor_takes_its_page() {
+        let reads = reads();
+        let rows = r#"{"api":1,"ok":true,"verb":"history-show","rows":[
+{"kind":"cycle","id":1,"issue":12,"attempt":1,"at":1760699940,"status":"merged","step":null,"by":"alice","how":"approved","pr":9,"started_at":1760699880,"rc":0,"provider":false,"parked":false,"seq":1},
+{"kind":"cycle","id":2,"issue":13,"attempt":1,"at":1760700000,"status":"merged","step":null,"by":"alice","how":"approved","pr":11,"started_at":1760699940,"rc":0,"provider":false,"parked":false,"seq":2}
+]}"#;
+        let answer = J::parse(rows).unwrap();
+        let after = Cursor::parse("1760699940-12-1").unwrap();
+        let listing = listed(lines(&answer), Some(&after), &reads);
+        assert_eq!(listing.runs.len(), 1);
+        assert_eq!(
+            listing.runs[0].get("pr").as_str(),
+            Some("https://fake.test/acme/widget/c/11"),
+            "the line the cursor left in carries the site's own address"
+        );
     }
 
     #[test]
@@ -924,7 +1274,7 @@ mod tests {
     fn the_read_asks_the_store_for_the_issue_and_a_refusal_is_no_listing() {
         let home = scratch("read");
         let query = Query::default();
-        let no = listing(&home, "acme/widget", &query).unwrap_err();
+        let no = listing(&home, &query, &reads()).unwrap_err();
         assert_eq!(no.rc, 78);
         assert!(no.said.contains("not installed"), "{}", no.said);
 
@@ -938,7 +1288,7 @@ mod tests {
             after: Cursor::parse("5-1"),
             issue: Some(12),
         };
-        let read = listing(&home, "acme/widget", &query).unwrap();
+        let read = listing(&home, &query, &reads()).unwrap();
         assert_eq!(read.next.as_deref(), Some("5-1"));
         assert_eq!(store::testing::calls(&home), ["history-show 12"]);
 
@@ -948,15 +1298,15 @@ mod tests {
             1,
             "store: busy #0: the database is locked",
         );
-        let no = listing(&home, "acme/widget", &query).unwrap_err();
+        let no = listing(&home, &query, &reads()).unwrap_err();
         assert_eq!(no.rc, 1);
         assert_eq!(
             no.said,
             "ERROR: the history could not be read from the state store: store: busy #0: the database is locked"
         );
         store_says(&home, "history-show", 78, "store: corrupt: not a database");
-        assert_eq!(listing(&home, "acme/widget", &query).unwrap_err().rc, 78);
+        assert_eq!(listing(&home, &query, &reads()).unwrap_err().rc, 78);
         store_says(&home, "history-show", 64, "store: usage: no");
-        assert_eq!(listing(&home, "acme/widget", &query).unwrap_err().rc, 78);
+        assert_eq!(listing(&home, &query, &reads()).unwrap_err().rc, 78);
     }
 }

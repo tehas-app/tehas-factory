@@ -32,7 +32,6 @@ t_console || t_bad "no console: $t_console_why"
 # tree: what a host has after one run of `user` with nothing to change.
 all_present() {
   t_stub node "echo v$NODE_VERSION"
-  t_stub gh "echo 'gh version $GH_VERSION (2026-07-31)'"
   t_stub bun "echo $BUN_VERSION"
   t_stub pi "echo $PI_VERSION"
   t_stub ctx7 "echo $CTX7_VERSION"

@@ -396,11 +396,30 @@ gate=$(gate_tools "$dockerfile")
 # The read is not vacuous: a RUN for which no words were read matches no tool
 # below, so the loop's own first words are asked for as well.
 t_contains " $gate " ' bash '
-for tool in file python3 rg git jq curl gh node npm cargo shellcheck codebase-memory-mcp fd find bash pi /opt/pi-rukas/bin/pi-rukas-headless; do
+for tool in file python3 rg git jq curl node npm cargo shellcheck codebase-memory-mcp fd find bash pi /opt/pi-rukas/bin/pi-rukas-headless; do
   case " $gate " in *" $tool "*) ;; *) t_bad "$tool is not one of the tools the image checks" ;; esac
 done
 t_lacks " $gate " ' wigolo '
 t_contains "$recipe" 'is not in this image'
+
+# The command line of the forge is the kit's alone. The part of the gate that
+# asks for the kit's programs is run here, its two folders moved under $T.
+t_case "no recipe of the image names gh, and the gate asks every program of the kit"
+t_eq "$(grep -nwiE 'gh|GH_[A-Z0-9_]+' "$dockerfile" "$T_ROOT/host/sandbox/base.Dockerfile")" ""
+kit_gate=$(docker_runs "$dockerfile" | grep -m 1 '^for tool in ' | grep -oE 'if \[ -d /opt/tehas/kit/bin .* fi +&& python3 ' |
+  sed -e 's/ *&& python3 $//' -e "s#/opt/tehas/kit#$T/kitroot#g")
+[ -n "$kit_gate" ] || t_bad "the gate does not ask for the programs of the kit"
+kit_gate="PATH=$T/kitpath:\$PATH; $kit_gate"
+t_run "$kit_gate"
+t_eq "$t_rc $t_out" "0 sandbox: this image has no kit, so it has no command line of the forge"
+mkdir -p "$T/kitroot/bin" "$T/kitpath"
+for p in gh other; do printf '#!/bin/sh\n' >"$T/kitroot/bin/$p" && chmod 755 "$T/kitroot/bin/$p" && ln -s "$T/kitroot/bin/$p" "$T/kitpath/$p"; done
+t_run "$kit_gate"
+t_eq "$t_rc $t_out" "0 sandbox: gh is the kit's"$'\n'"sandbox: other is the kit's"
+rm "$T/kitpath/other"
+t_run "$kit_gate"
+t_eq "$t_rc" 1
+t_contains "$t_out" "sandbox: other of the kit does not answer in this image"
 
 # The gate checks what a cycle can run, so it runs as the cycle's user: a tool
 # only root could execute passed the gate and failed in the cycle. The image is

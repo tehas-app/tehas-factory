@@ -58,15 +58,17 @@
 # it is not released yet, or came under another name.
 #
 # Before it tags, the pinned tools move to the newest release of the major
-# version each has (scripts/pins.sh, console pins): every pin in
+# version each has (the pins module of the xtask crate, the same move its
+# pins command makes for that release): every pin in
 # host/versions.env, host/npm/ and host/sandbox/npm/, with its checksum, digest
 # or lockfile, and the release's section of CHANGELOG.md names each move and
 # each later major held back for a person. When anything moved, it runs the
 # gate there, pushes a branch pins-<tag>, opens a pull request, and tags
 # nothing: verify.yml runs on that commit, and the tag waits for a person to
 # merge it. An open pull request from such a branch holds the tag the same
-# way. A move that fails stops the release. A head without scripts/pins.sh
-# moves nothing.
+# way. A move that fails stops the release. A head that carries no pinned
+# tool moves nothing, and a run that asked for the pinned tools says the step
+# was skipped in one line.
 #
 # The gate before the tag is the release gate on the speed lane
 # (.github/workflows/release-gate.yml, on a [self-hosted, speedlane] runner):
@@ -96,7 +98,7 @@
 #                               [--no-verify] [--dry-run] [--remote <name>]
 #                               [--rukas-caps <file>] [--no-pins]
 #                               [--local-gate] [--gate-wait <minutes>]
-#                               [--pre alpha|beta|rc]
+#                               [--pre alpha|beta|rc] [--branch <name>]
 #   --patch      the default: v0.7.6 becomes v0.7.7
 #   --minor      v0.7.6 becomes v0.8.0
 #   --major      v0.7.6 becomes v1.0.0
@@ -121,11 +123,32 @@
 #   --rukas-caps the --capabilities answer of that pi-rukas, from a file,
 #                instead of asking its image
 #   --no-pins    tag without moving the pinned tools
+#   --branch     tag the head of that branch of the remote instead of its
+#                default branch: an alpha and a beta only, and only the
+#                branch their minor is made on, the one the release
+#                workflow takes: v2.3 for v2.3.0, and v22_riphub for
+#                v2.2.0 alone. The gate runs there and a changelog pull
+#                request goes into it. The release workflow holds an rc
+#                and a final to main
 #
 # The head must carry api/plugins-default and api/plugins-blessed, and both
 # must parse: the release carries each inside its signed tarball, and a
 # chain run of another repository reads the adapter's default entries and
 # the blessed list from a release alone.
+#
+# The tag gate of the RipHub plan reads the rest of the head's tree before it tags, by the
+# stage it has chosen: a beta, a release candidate and a final are refused without the fixture
+# proof .tehas/riphub-neutral.proof and without the factory ledger whole, a day on every row
+# (.tehas/riphub-live-ledger.tsv). A beta asks the industry ledger
+# (.tehas/riphub-live-ledger-industry.tsv) to stand, its undated rows proven at the industry's
+# beta.1; a release candidate and a final ask both ledgers whole. They are refused further
+# while the built-in code host crate still stands among the members of the console workspace,
+# while .tehas/riphub-red.list holds a row, and by each line the head's own counter prints:
+# scripts/riphub-count.py, taken from the head and run as `python3 -I - --commit <head> --gate`,
+# refuses a .tehas/riphub-count.max that is not the head's measurement and a package still
+# counted without its row in .tehas/riphub-exceptions.tsv. A head without the counter, or a
+# counter that cannot run or measure, is refused too. An alpha carries no extra refusal, and a
+# dry run checks the same head.
 #
 # Exit: 0 tagged, or the head already carries the newest tag; 1 git, the
 #       remote, GitHub or docker failed, the newest tag is not on the branch,
@@ -138,7 +161,8 @@
 #       has no live upstream issue and pull request, a pinned tool could not be
 #       moved, the fragments could not be collected, or the gate failed, or
 #       no green release gate came within the bound, or --pre names a stage
-#       before one already out for that version;
+#       before one already out for that version, or a head that does not
+#       hold the release measures of the RipHub plan for its stage;
 #       2 nothing tagged: a pull request, named on stderr, removes polyfills,
 #       collects the changelog fragments or names the release's section, or
 #       moves the pinned tools first;

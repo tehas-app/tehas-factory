@@ -410,16 +410,19 @@ fn record_write(home: &std::path::Path, now: i64, write: &str, args: &str) {
 #[test]
 fn a_write_is_recorded_by_its_word_and_the_number_it_names() {
     let home = home("journal-write");
-    let reopen = tehas_ports::Write::Reopen { ticket: ticket(7) };
+    let close = tehas_ports::Write::Close {
+        ticket: ticket(7),
+        reason: tehas_ports::CloseReason::Done,
+    };
     let args = r#"{"repo":"example-owner/example-product","cycle":{"issue":7,"attempt":2}}"#;
-    record_write(&home, 1000, &write_json(&reopen), args);
+    record_write(&home, 1000, &write_json(&close), args);
     let row = &ok(&home, &["journal-open"])["actions"][0];
-    assert_eq!(row["kind"], "ticket-reopen");
+    assert_eq!(row["kind"], "issue-close");
     assert_eq!(row["issue"], 7);
     assert_eq!(row["args"]["repo"], "example-owner/example-product");
     assert_eq!(row["args"]["cycle"]["attempt"], 2);
     let kept: tehas_ports::Write = serde_json::from_value(row["args"]["write"].clone()).unwrap();
-    assert_eq!(kept, reopen);
+    assert_eq!(kept, close);
 }
 
 /// The issue column holds what `--issue` takes, a number of one to ten
@@ -442,16 +445,20 @@ fn a_write_on_no_issue_number_is_refused() {
     };
     let none = "--write names no issue the journal keys a row by";
     assert!(rec(&tehas_ports::Write::Prepare).contains(none));
-    let big = tehas_ports::Write::Reopen {
+    let big = tehas_ports::Write::Close {
         ticket: ticket(10_000_000_000),
+        reason: tehas_ports::CloseReason::Done,
     };
     assert!(rec(&big).contains(none));
-    let keyed: tehas_ports::Write =
-        serde_json::from_str(r#"{"type":"Reopen","value":{"ticket":{"Key":"OPS-7"}}}"#).unwrap();
+    let keyed: tehas_ports::Write = serde_json::from_str(
+        r#"{"type":"Close","value":{"ticket":{"Key":"OPS-7"},"reason":"NotPlanned"}}"#,
+    )
+    .unwrap();
     assert!(rec(&keyed).contains(none));
     let home = home("journal-write-max");
-    let max = tehas_ports::Write::Reopen {
+    let max = tehas_ports::Write::Close {
         ticket: ticket(9_999_999_999),
+        reason: tehas_ports::CloseReason::Done,
     };
     record_write(&home, 1000, &write_json(&max), "{}");
     assert_eq!(
@@ -512,7 +519,10 @@ fn a_comments_edit_is_recorded_on_the_issue_its_caller_names() {
 
 #[test]
 fn a_write_row_takes_no_kind_no_issue_and_no_body_in_text() {
-    let reopen = write_json(&tehas_ports::Write::Reopen { ticket: ticket(7) });
+    let close = write_json(&tehas_ports::Write::Close {
+        ticket: ticket(7),
+        reason: tehas_ports::CloseReason::Done,
+    });
     let rec = |extra: &[&str], write: &str, args: &str| {
         let mut a = vec!["journal-record", "--poll", "1", "--write", write];
         a.extend_from_slice(extra);
@@ -520,9 +530,9 @@ fn a_write_row_takes_no_kind_no_issue_and_no_body_in_text() {
         usage(&a)
     };
     assert!(
-        rec(&["--kind", "label-add"], &reopen, "{}").contains("--kind is not taken with --write")
+        rec(&["--kind", "label-add"], &close, "{}").contains("--kind is not taken with --write")
     );
-    assert!(rec(&["--issue", "7"], &reopen, "{}")
+    assert!(rec(&["--issue", "7"], &close, "{}")
         .contains("--issue is not taken with a write that names its issue"));
     assert!(rec(&[], "[1]", "{}").contains("--write is not a write the journal records"));
     assert!(rec(&[], r#"{"type":"Paint"}"#, "{}")
@@ -534,7 +544,7 @@ fn a_write_row_takes_no_kind_no_issue_and_no_body_in_text() {
         markers: vec![],
     });
     assert!(rec(&[], &note, "{}").contains("--write is not a write the journal records"));
-    assert!(rec(&[], &reopen, r#"{"write":{}}"#).contains("--args holds a write already"));
+    assert!(rec(&[], &close, r#"{"write":{}}"#).contains("--args holds a write already"));
 }
 
 /// Every word a write is recorded by is one of `KINDS`, and no two kinds
@@ -547,17 +557,14 @@ fn each_write_kind_has_its_own_word_in_kinds() {
         K::Mark,
         K::Unmark,
         K::Close,
-        K::Reopen,
         K::TicketNote,
         K::FileTicket,
         K::EditTicket,
         K::SetKind,
-        K::SetPriority,
         K::WaitOn,
         K::StopWaiting,
         K::Assign,
         K::AddPart,
-        K::RemovePart,
         K::NewTarget,
         K::EditTarget,
         K::SetTarget,
@@ -567,7 +574,6 @@ fn each_write_kind_has_its_own_word_in_kinds() {
         K::EditBlueprint,
         K::Comment,
         K::EditComment,
-        K::CloseBlueprint,
         K::OpenChange,
         K::CommentChange,
         K::MarkChange,
@@ -576,10 +582,6 @@ fn each_write_kind_has_its_own_word_in_kinds() {
         K::Merge,
         K::Propose,
         K::Tag,
-        K::SetStatus,
-        K::NewRelease,
-        K::Upload,
-        K::PublishRelease,
     ];
     let mut words: Vec<&str> = all
         .iter()

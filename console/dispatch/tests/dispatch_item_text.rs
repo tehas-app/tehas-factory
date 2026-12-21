@@ -1,11 +1,11 @@
 //! An issue's text from an answer to the check at the start of its cycle. The
-//! harness gives the answers: these test what tehas reads of an answer, and not
-//! what GitHub sends.
+//! harness gives the answers through the ports' fake, served as the
+//! operator's site: these test what tehas reads of an answer, and not what
+//! the site sends.
 
 mod common;
 
-use common::World;
-use serde_json::json;
+use common::{credited_mark, epoch, pin_ready, ready_mark, served_world, World, READY_PIN};
 use tehas_core::approval::hold;
 use tehas_core::question::question_marker;
 
@@ -16,13 +16,24 @@ const EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b785
 /// From `printf 'Read the old export.\nWrite the new store.\n' | sha256sum`.
 const TWO_LINES: &str = "a808f01e41324ffa42d2ca8197d75f592406d55175ce073c8f019f1da676e2c2";
 
-/// GitHub's answer for the issue has `text` as its body.
-fn text_is(w: &World, text: &str) {
-    let issue = json!({"lastEditedAt": null, "editor": null, "body": text, "title": TITLE});
-    w.fx_json(
-        "edit-7.json",
-        &json!({"data": {"repository": {"issue": issue}}}),
+/// The site with issue 7 as its only ticket, open, its text `text` and its
+/// title `title`.
+fn site7(title: &str, text: &str) -> tehas_ports::fake::World {
+    tehas_ports::fake::World::new().ticket(7, |t| t.title(title).text(text))
+}
+
+/// The site with issue 7 open, its text `text`, ready and labelled by alice.
+fn ready_site7(text: &str) -> tehas_ports::fake::World {
+    let site = tehas_ports::fake::World::new();
+    let ready = ready_mark(&site);
+    let asked = credited_mark(
+        &site,
+        ready.clone(),
+        "alice",
+        tehas_core::time::now() - 60,
+        READY_PIN,
     );
+    site.ticket(7, |t| t.title(TITLE).text(text).mark(ready).seeded(asked))
 }
 
 /// Whether the cycle's check at its start takes `body` for the approved text.
@@ -33,9 +44,11 @@ fn taken(w: &World, body: &str) -> bool {
 
 /// A poll that starts the issue, then the check at the start.
 fn starts_on(name: &str, text: &str) {
-    let w = World::new(name);
-    text_is(&w, text);
+    let world = ready_site7(text);
+    let (w, served) = served_world(&world, name, 1);
+    pin_ready(&w);
     let r = w.poll();
+    drop(served);
     assert_eq!((r.rc, w.started().as_str()), (0, "7 "), "{}", r.out);
     assert!(taken(&w, text), "{}", w.approval(".", 7));
     assert!(!taken(&w, &format!("{text} More.")));
@@ -83,23 +96,26 @@ fn start_records_the_lf_sum_of_a_crlf_body() {
         ("it-7", "", EMPTY),
     ] {
         starts_on(name, text);
-        let w = World::new(name);
-        text_is(&w, text);
+        let world = ready_site7(text);
+        let (w, served) = served_world(&world, name, 1);
+        pin_ready(&w);
         w.poll();
+        drop(served);
         assert_eq!(w.approval(".body_sha256", 7), sum, "{name}");
     }
 }
 
-/// A poll after the host approved `approved`, with `now` as the text.
+/// A poll after the host approved `approved`, with `now` as the text. The
+/// issue sits open on the site with no mark, started by nothing but its
+/// approval on record.
 fn host(name: &str, approved: &str, now: &str) -> World {
-    let w = World::new(name);
-    w.ready(&[]);
-    w.fx_json("work-7.json", &json!({"number": 7, "state": "open"}));
-    text_is(&w, now);
+    let world = site7(TITLE, now);
+    let (w, served) = served_world(&world, name, 1);
     let sum = tehas_core::sum::sha256_hex(approved.as_bytes());
-    let at = common::epoch("2026-10-01T00:00:00Z");
+    let at = epoch("2026-10-01T00:00:00Z");
     w.t_approve(7, "host", "host", at, &["--body-sha", &sum]);
     let r = w.poll();
+    drop(served);
     assert_eq!(r.rc, 0, "{}", r.out);
     w
 }
@@ -141,14 +157,15 @@ fn the_host_start_holds_when_another_marker_came_after() {
 /// The park of issue 7 owes a refine, `who` started its cycle, and the issue
 /// is in `state`. Two polls on one store, and what each one printed.
 fn refine_polls(name: &str, who: &str, state: &str) -> (World, [String; 2]) {
-    let w = World::new(name);
-    w.ready(&[]);
-    w.fx_json(
-        "issue-7.json",
-        &json!({"title": TITLE, "body": READ, "state": state, "labels": []}),
-    );
-    let open = state.to_lowercase();
-    w.fx_json("work-7.json", &json!({"number": 7, "state": open}));
+    let world = tehas_ports::fake::World::new().ticket(7, |t| {
+        let t = t.title(TITLE).text(READ);
+        if state.eq_ignore_ascii_case("closed") {
+            t.closed(tehas_ports::CloseReason::NotPlanned)
+        } else {
+            t
+        }
+    });
+    let (w, served) = served_world(&world, name, 1);
     let sum = tehas_core::sum::sha256_hex(READ.as_bytes());
     w.t_approve(7, who, "approved", 1_700_000_001, &["--body-sha", &sum]);
     w.t_started(7, None, &[]);
@@ -167,6 +184,7 @@ fn refine_polls(name: &str, who: &str, state: &str) -> (World, [String; 2]) {
         assert_eq!(retries(&w), 1);
         r.out
     });
+    drop(served);
     (w, polls)
 }
 

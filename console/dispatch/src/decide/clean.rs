@@ -4,15 +4,17 @@
 //! cycle left on this host.
 
 use super::known::{change_ended, Known, Reason};
-use super::{has, issue_unread, or_unknown, Action, LabelChange, Poll, QuietDue, Step};
+use super::{
+    ended, has, issue_unread, or_unknown, Action, LabelChange, Poll, QuietDue, Step, ATTENTION,
+};
 #[cfg(test)]
 use crate::snapshot::own_branch;
-use crate::snapshot::{BotPr, Cycle, Labels, Marked, Work};
+use crate::snapshot::{BotPr, Cycle, Ended, Labels, Marked, Work};
 use regex::Regex;
 #[cfg(test)]
 use serde_json::json;
 use tehas_core::accounts::account;
-use tehas_core::events::label_actor;
+use tehas_core::events::{label_actor, label_state, Events, LabelState};
 use tehas_core::units;
 
 const RUNNING: &str = "tehas:running";
@@ -333,7 +335,7 @@ impl Poll<'_> {
             };
             let Some(labels) = labels else {
                 return Err(self.fail(
-                    format!("ERROR: GitHub's answer for #{n} could not be read"),
+                    format!("ERROR: the adapter's answer for #{n} could not be read"),
                     1,
                 ));
             };
@@ -352,17 +354,67 @@ impl Poll<'_> {
                 self.need("hostname");
                 continue;
             };
+            let Ok(ended) = self.ended(n) else {
+                self.log(format!(
+                    "skip #{n}: how its cycle ended could not be read from the store, so the next poll parks it"
+                ));
+                continue;
+            };
             // The issue is read again just before the park: a cycle that
             // ended since the list was read took tehas:running off. The line
             // is logged once that read says the park is still due.
-            self.act(Action::Label(
-                LabelChange::new(n, &[RUNNING], format!("WARN: label change on #{n} failed"))
-                    .put_on(&["needs-human-attention"])
-                    .reread(RUNNING, Some(line))
-                    .say(format!("Tehas found this issue marked `tehas:running` with no cycle behind it on `{host}`: the cycle ended without changing the label, or never started. Look for a pull request it may have opened. The run log is `~/tehas/logs/dispatch-work-{n}.log` there. To retry, apply `tehas:ready`. If it is on the issue already, nothing more is needed.")),
-            ));
+            let change =
+                LabelChange::new(n, &[RUNNING], format!("WARN: label change on #{n} failed"));
+            let look = format!("Look for a pull request it may have opened. The run log is `~/tehas/logs/dispatch-work-{n}.log` there.");
+            let retry = "To retry, apply `tehas:ready`. If it is on the issue already, nothing more is needed.";
+            let Some(end) = ended else {
+                self.act(Action::Label(
+                    change
+                        .put_on(&[ATTENTION])
+                        .reread(RUNNING, Some(line))
+                        .say(format!("Tehas found this issue marked `tehas:running` with no cycle behind it on `{host}`: the cycle ended without changing the label, or never started. {look} {retry}")),
+                ));
+                continue;
+            };
+            let said = format!("{} {look}", ended::said(&end.line, &host));
+            self.act(match &end.park {
+                // Its question stands on the issue and says the end.
+                Some(p) if p.question.is_some() => Action::Label(
+                    change
+                        .put_on(&[ATTENTION, super::retry::ASKS[0]])
+                        .reread(RUNNING, Some(line)),
+                ),
+                Some(_) => ended::ask(n, line, &said, end.comments, end.line.at),
+                None => Action::Label(
+                    change
+                        .put_on(&[ATTENTION])
+                        .reread(RUNNING, Some(line))
+                        .say(format!("{said} {retry}")),
+                ),
+            });
         }
         Ok(())
+    }
+
+    /// The end on record of the cycle that left the running mark on `n`.
+    /// None when there is none, or when the mark went on after it, or its
+    /// time is not known: the end is then not known to be of the cycle the
+    /// mark is for. Err when the store could not say.
+    fn ended(&self, n: u64) -> Result<Option<Ended>, ()> {
+        let Some(issue) = self.s.issues.get(&n) else {
+            return Ok(None);
+        };
+        let Some(end) = issue.ended.clone().transpose()?.flatten() else {
+            return Ok(None);
+        };
+        let since = match &issue.events {
+            Events::Read(ev) => match label_state(ev, RUNNING) {
+                LabelState::Labeled { at, .. } => tehas_core::time::from_iso(&at),
+                _ => None,
+            },
+            _ => None,
+        };
+        Ok(since.is_some_and(|t| t <= end.line.at).then_some(end))
     }
 
     /// An open issue marked tehas:planning with no session on record: a mark
@@ -390,7 +442,7 @@ impl Poll<'_> {
             };
             self.act(Action::Label(
                 LabelChange::new(n, &[PLANNING], format!("WARN: label change on #{n} failed"))
-                    .put_on(&["needs-human-attention"])
+                    .put_on(&[ATTENTION])
                     .reread(PLANNING, Some(line))
                     .say(format!("Tehas found this issue marked `tehas:planning` with no planning session behind it on `{host}`: the session never started, or it ended without taking the label off. The log is `~/tehas/logs/dispatch.log` there. To plan it, apply `tehas:plan`.")),
             ));
@@ -467,7 +519,12 @@ impl Poll<'_> {
                 Some(&o) if self.unread(o) => continue,
                 Some(&o) if !self.running(o) => format!("no cycle runs on #{o}"),
                 Some(_) => {
-                    let ev = self.change_events(pr)?;
+                    // A long pull request's events may not come whole: its
+                    // refresh runs, so its mark stays, and the poll goes on.
+                    let Some(ev) = self.change_events(pr) else {
+                        self.log(format!("WARN: the label events of #{pr} could not be read, so its mark of a refresh stays this poll"));
+                        continue;
+                    };
                     let (who, _) = label_actor(&ev, "tehas:refreshing");
                     if account(&who) == account(bot) {
                         continue;

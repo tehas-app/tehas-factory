@@ -6,13 +6,13 @@
 //! never removes on a failed call.
 
 use super::run::{
-    docker_answers, docker_lines, docker_quiet, gh, is_number, same_repo, say, Preview, MAIN,
+    docker_answers, docker_lines, docker_quiet, is_number, same_repo, say, Preview, MAIN,
 };
 use super::verdict::{self, Pull};
 use crate::edge;
-use serde_json::Value;
 use std::collections::BTreeSet;
 use std::process::{Command, Stdio};
+use tehas_ports::ProjectName;
 
 const CONTAINERS: [&str; 7] = [
     "ps",
@@ -88,11 +88,9 @@ fn of_number<'a>(listing: &'a str, n: u64, repo: &str) -> Vec<(&'a str, &'a str)
         .collect()
 }
 
-fn repository_shown(answer: Option<&str>, repo: &str) -> bool {
-    answer
-        .and_then(|answer| serde_json::from_str::<Value>(answer).ok())
-        .and_then(|answer| answer.get("full_name")?.as_str().map(str::to_string))
-        .is_some_and(|name| name.eq_ignore_ascii_case(repo))
+/// The site shows the repository when its facts name it.
+fn repository_shown(name: Option<ProjectName>, repo: &str) -> bool {
+    name.is_some_and(|name| name.as_str().eq_ignore_ascii_case(repo))
 }
 
 impl Preview {
@@ -223,13 +221,14 @@ impl Preview {
         self.stray_images(&mut removed);
         let mut numbers = self.numbers();
 
-        // A 404 means "no such pull request" only when GitHub shows the
-        // repository at all: a token that lost access gets a 404 for every pull
-        // request, and that must not remove every preview.
+        // No such pull request is no such pull request only when the site shows
+        // the repository at all: a token that lost access gets nothing for every
+        // pull request, and that must not remove every preview.
         let repo = self.repo.clone();
-        if !repository_shown(gh(&format!("repos/{repo}")).as_deref(), &repo) {
+        let shown = host.as_mut().and_then(|h| h.facts().ok().map(|f| f.name));
+        if !repository_shown(shown, &repo) {
             say(format_args!(
-                "GitHub does not show {repo}; nothing was swept by its word"
+                "the adapter does not show {repo}; nothing was swept by its word"
             ));
             numbers.clear();
         }
@@ -243,7 +242,7 @@ impl Preview {
                     continue;
                 }
                 Pull::Unclear => {
-                    say(format_args!("#{n}: no answer from GitHub, kept"));
+                    say(format_args!("#{n}: no answer from the adapter, kept"));
                     continue;
                 }
                 Pull::Closed => "the pull request is closed".to_string(),
@@ -371,21 +370,10 @@ mod tests {
 
     #[test]
     fn a_repository_is_shown_only_when_the_answer_names_it() {
-        assert!(repository_shown(
-            Some("{\"full_name\":\"Acme/Widget\"}"),
-            REPO
-        ));
-        for answer in [
-            None,
-            Some(""),
-            Some("[]"),
-            Some("\"acme/widget\""),
-            Some("{}"),
-            Some("{\"full_name\":null}"),
-            Some("{\"full_name\":\"other/thing\"}"),
-            Some("{\"full_name\":\"acme/widget-two\"}"),
-        ] {
-            assert!(!repository_shown(answer, REPO), "{answer:?}");
+        let named = |n: &str| Some(ProjectName::new(n));
+        assert!(repository_shown(named("Acme/Widget"), REPO));
+        for name in [None, named(""), named("other/thing")] {
+            assert!(!repository_shown(name.clone(), REPO), "{name:?}");
         }
     }
 }

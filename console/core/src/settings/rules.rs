@@ -165,9 +165,12 @@ pub enum Rule {
     /// address literal and a port that is not the dashboard's or the
     /// router's.
     GateAddress,
-    /// A selector (`features::Shape::Selector`): unset or empty runs the
-    /// default the release names, and this release takes no value. Values
-    /// are only added within 2.x, and one taken never changes meaning.
+    /// A selector (`features::Shape::Selector`): a value that names
+    /// nothing runs the default the release names, and the one name of
+    /// that default, read from the release's default entries, is the only
+    /// other value it takes. [`selector_names_nothing`] holds what names
+    /// nothing. Values are only added within 2.x, and one taken never
+    /// changes meaning.
     Selector,
     /// The adapter's upstream: `https://`, a host name in lower case and an
     /// optional port, nothing after them and no IP address. The word it
@@ -404,8 +407,8 @@ pub const TABLE: &[Setting] = &[
     always("TEHAS_PREVIEWS", SWITCH, "0"),
     always("TEHAS_EGRESS", SWITCH, "0"),
     given_or("TEHAS_EGRESS_HOSTS", Rule::EgressHosts, ""),
-    // The adapter's selector (core/src/features.rs): unset or empty, and no
-    // default, for the adapter the release names as its default.
+    // The adapter's selector (core/src/features.rs): unset or empty, or the
+    // one name of the adapter the release names as its default.
     given("TEHAS_ADAPTER", Rule::Selector),
     // The adapter's upstream, shipped (core/src/features.rs): its four rows
     // are public. The upstream is an https address, unset, empty or `direct`
@@ -481,8 +484,8 @@ pub const TABLE: &[Setting] = &[
     given("TEHAS_WORK_REPO", Rule::Path),
     given_or("TEHAS_SITE_ANALYTICS_SRC", Rule::ScriptAddress, ""),
     given_or("TEHAS_SITE_ANALYTICS_NAME", Rule::SiteName, ""),
-    given_or("TEHAS_GITHUB_APP_ID", Rule::AppId, ""),
-    given("TEHAS_GITHUB_RENEW_EVERY", Rule::Count),
+    given_or("TEHAS_ADAPTER_APP_ID", Rule::AppId, ""),
+    given("TEHAS_ADAPTER_RENEW_EVERY", Rule::Count),
     given("TEHAS_MILLWRIGHT_APP", Rule::AppLogin),
     given_or("TEHAS_ASSIGNEE", Rule::Person(LOGIN_OWNER), ""),
     given_or("TEHAS_RUKAS_WORKAROUNDS", Rule::Workarounds, ""),
@@ -994,19 +997,39 @@ fn clean_dirs(v: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// What a selector says to each value it refuses: none is taken yet, and
-/// the reason names why the line has to go.
+/// The release's default entries and its adapter pin, compiled in so the
+/// selector's rule can name its one value: the bytes arrive with the
+/// binary, no load opens a file for them.
+const SELECTED_ENTRIES: &[u8] = include_bytes!("../../../../api/plugins-default");
+const SELECTED_PIN: &str = include_str!("../../../../api/adapter/component.pin");
+
+/// Whether a selector's value names nothing: unset and empty select the
+/// default the release names, and `off` and `0` are the words the 2.0
+/// manual wrote for that default. 2.1.0 refused them and stopped every
+/// command of an instance that had copied the documented line, so they
+/// load as unset (tehas-app/tehas-factory#5110). The one decision every
+/// reader of a selector takes: the load, the feature registry and the
+/// row's wiring beside the rule answer here.
+pub fn selector_names_nothing(v: &str) -> bool {
+    v.is_empty() || switch(v) == Some(false)
+}
+
+/// What a selector says to each value it refuses: the one plugin name of
+/// the default it runs is taken, any other text refuses with a line naming
+/// it. The name is the entry's own, not its label for the screen. A value
+/// that names nothing is taken before the entries are read, so a load of
+/// such a setting never reaches them.
 fn selector(v: &str) -> Result<(), String> {
-    let why = if v.is_empty() {
+    if selector_names_nothing(v) {
         return Ok(());
-    } else if switch(v).is_some() {
-        "expected no value: this setting is no switch, and unset it runs the default this release names; take the line out"
-    } else if v.starts_with("plugin:") {
-        "expected no value: this release takes no plugin here yet; take the line out to run the default this release names"
-    } else {
-        "expected no value: this release takes none yet; take the line out to run the default this release names"
-    };
-    Err(why.to_string())
+    }
+    let name = crate::features::release_adapter_plugin(SELECTED_ENTRIES, SELECTED_PIN)?;
+    if v == name {
+        return Ok(());
+    }
+    Err(format!(
+        "expected no value or the one this release names, {name}; take the line out to run the default this release names"
+    ))
 }
 
 fn follow(v: &str) -> Result<(), String> {
@@ -1055,7 +1078,7 @@ mod tests {
 
     #[test]
     fn a_login_is_letters_digits_and_dashes_not_led_by_one() {
-        for good in ["janit", "a", "tehas-app", "a-", "A1-b2"] {
+        for good in ["acme-dev", "a", "tehas-app", "a-", "A1-b2"] {
             assert!(is_login(good), "{good}");
         }
         for bad in ["", "-a", "a_b", "a.b", "a b", "a[bot]", "ä"] {
@@ -1126,7 +1149,7 @@ mod tests {
 
     #[test]
     fn the_owner_is_one_person_and_never_a_bot() {
-        takes("TEHAS_ASSIGNEE", "janit");
+        takes("TEHAS_ASSIGNEE", "acme-dev");
         for bad in ["acme-app[bot]", "a b", "-a", "alice bob", "a;b"] {
             refuses("TEHAS_ASSIGNEE", bad, LOGIN_OWNER);
         }
@@ -1134,9 +1157,9 @@ mod tests {
 
     #[test]
     fn an_app_id_is_twelve_digits_at_most() {
-        takes("TEHAS_GITHUB_APP_ID", "123456789012");
+        takes("TEHAS_ADAPTER_APP_ID", "123456789012");
         let why = "expected the ID GitHub shows, a whole number";
-        refuses("TEHAS_GITHUB_APP_ID", "1234567890123", why);
+        refuses("TEHAS_ADAPTER_APP_ID", "1234567890123", why);
     }
 
     #[test]
@@ -1369,33 +1392,47 @@ mod tests {
     }
 
     #[test]
-    fn the_adapter_selector_takes_nothing_but_unset_or_empty() {
+    fn the_adapter_selector_takes_the_words_that_name_nothing_and_the_default_name_alone() {
         let row = TABLE.iter().find(|s| s.name == "TEHAS_ADAPTER").unwrap();
         assert!(row.when == When::Given && row.default.is_none());
         assert_eq!(words("TEHAS_ADAPTER"), None);
         takes("TEHAS_ADAPTER", "");
-        let switch = "expected no value: this setting is no switch, and unset it runs the default this release names; take the line out";
-        let plugin = "expected no value: this release takes no plugin here yet; take the line out to run the default this release names";
-        let other = "expected no value: this release takes none yet; take the line out to run the default this release names";
-        for (value, why) in [
-            ("on", switch),
-            ("off", switch),
-            ("1", switch),
-            ("0", switch),
-            ("builtin", other),
-            ("default", other),
-            (" ", other),
-            ("plugin:github", plugin),
-            (
-                "plugin:github@0123456789abcdef0123456789abcdef01234567",
-                plugin,
-            ),
-            ("plugin:", plugin),
-        ] {
-            refuses("TEHAS_ADAPTER", value, why);
+        // The words the 2.0 manual wrote for the default are no value: an
+        // instance that copied the documented line keeps running
+        // (tehas-app/tehas-factory#5110).
+        for value in ["off", "0"] {
+            takes("TEHAS_ADAPTER", value);
+            assert!(selector_names_nothing(value), "{value}");
         }
-        // No reason says what a later release may take.
-        for why in [switch, plugin, other] {
+        // The one value is the plugin name the release's default entries
+        // carry, the entry's own word, never the label it shows a screen.
+        let name = crate::features::release_adapter_plugin(SELECTED_ENTRIES, SELECTED_PIN)
+            .expect("the shipped entries name their one adapter");
+        assert_eq!(
+            name,
+            name.to_ascii_lowercase(),
+            "the entry's name, not its label"
+        );
+        takes("TEHAS_ADAPTER", &name);
+        // Any other text refuses, and every refusal names the one value the
+        // setting takes. Choosing the default is empty: both run it.
+        for value in [
+            "on",
+            "1",
+            "builtin",
+            "built-in",
+            "default",
+            " ",
+            "GitHub",
+            "GitHub ",
+            " github",
+            " GitHub",
+            "plugin:github",
+            "plugin:github@0123456789abcdef0123456789abcdef01234567",
+            "plugin:",
+        ] {
+            let why = verdict(Rule::Selector, value).unwrap_err();
+            assert!(why.contains(&name), "{value} says {why}");
             assert!(
                 !why.contains("builtin") && !why.contains("built-in"),
                 "{why}"

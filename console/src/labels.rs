@@ -2,26 +2,90 @@
 //! their colours and descriptions back to the table. The text of the
 //! command is src/usage/labels.txt.
 //!
-//! The labels are the factory's marks, which the tickets port's `prepare`
-//! makes from the table the adapter was built with, `host/labels.tsv`: a
-//! label that cannot be made stops none of the others. gh is the one on
-//! `PATH`: a first install runs this before `$TEHAS_HOME/shim/gh` has a gh
-//! to call.
+//! The labels are the factory's marks, named by the table `host/labels.tsv`
+//! this console was built with. The command reads the marks the site holds
+//! through the marks read of the tickets port, and brings each row the site
+//! does not hold yet through the port's `ensure_mark`, the table giving its
+//! name, colour and text: a mark that cannot be made stops none of the
+//! others, and the first that failed is the one said. The ids and the made
+//! times of the pins come from the same read, so the command asks the
+//! provider nothing of its own.
 //!
-//! Once the labels are made it pins each granting `tehas:` label to its
-//! GitHub id in `$TEHAS_HOME/state/labels` (tehas_core::label_pins), so every
+//! Once the labels are made it pins each granting label to its id on the
+//! site in `$TEHAS_HOME/state/labels` (tehas_core::label_pins), so every
 //! such label has its pin before the dispatcher reads one, and a label
 //! renamed to one of those names later grants nothing. Once the file exists it
 //! pins only a label it made this run, and never changes a pin: a label with
 //! no pin that was already there, or one that is not the pinned one, is said,
 //! and the command fails. A pins file that is there and cannot be read stops
-//! it with 78 before it asks GitHub anything, and it never writes over one.
+//! it with 78 before it asks the site anything, and it never writes over one.
 
 use std::collections::BTreeMap;
 use std::env;
 use std::path::Path;
-use tehas_core::call;
-use tehas_ports::{TicketWrites, Unprepared};
+use tehas_core::read_only::was_held;
+use tehas_ports::{
+    Colour, Mark, MarkHeld, MarkName, MarkSpec, Outcome, TicketWrites, Tickets, ALL_MAX,
+};
+
+/// The factory's own table, the one owner of the rows.
+const THE_TABLE: &str = include_str!("../../host/labels.tsv");
+
+/// One row of the table: the mark's name, the colour and the text it asks
+/// the site for where the row gives them, and the port word naming the
+/// mark the row stands for.
+struct Row {
+    name: MarkName,
+    colour: Option<Colour>,
+    about: Option<String>,
+    word: String,
+}
+
+impl Row {
+    /// The row as `ensure_mark` takes it.
+    fn spec(&self) -> MarkSpec {
+        MarkSpec {
+            name: self.name.clone(),
+            colour: self.colour.clone(),
+            about: self.about.clone(),
+        }
+    }
+}
+
+/// The table's rows, in the table's order.
+fn rows() -> Vec<Row> {
+    THE_TABLE
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| {
+            let c: Vec<&str> = l.split('\t').collect();
+            (c.len() == 4).then_some(Row {
+                name: MarkName::new(c[0]).ok()?,
+                colour: (!c[1].is_empty()).then(|| Colour::new(c[1]).ok()).flatten(),
+                about: (!c[2].is_empty()).then(|| c[2].to_string()),
+                word: c[3].to_string(),
+            })
+        })
+        .collect()
+}
+
+/// The port word of a mark, as the table's last column spells it. A
+/// project's own mark is named by nothing but its name.
+fn word(mark: &Mark) -> String {
+    match mark {
+        Mark::Act(a) => format!("Act::{a:?}"),
+        Mark::State(s) => format!("State::{s:?}"),
+        Mark::Choice(c) => format!("Choice::{c:?}"),
+        Mark::Epic => "Mark::Epic".to_string(),
+        _ => String::new(),
+    }
+}
+
+/// Whether the read holds the row's mark: the mark its port word names,
+/// or a project's own mark of the row's name, as `ensure_mark` leaves it.
+fn holds(held: &MarkHeld, row: &Row) -> bool {
+    held.mark == Mark::Project(row.name.clone()) || word(&held.mark) == row.word
+}
 
 /// 64 with the usage: this command takes no argument.
 pub fn words(given: &[String]) -> Result<(), u8> {
@@ -32,65 +96,36 @@ pub fn words(given: &[String]) -> Result<(), u8> {
     Err(64)
 }
 
-/// The gh this command runs: the one on `PATH`.
-const GH: &str = "gh";
-
-/// gh under its bound, what it printed held for the caller.
-fn gh(args: &[&str]) -> call::Ran {
-    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    call::run(GH, &args, call::GH_BOUND)
-}
-
-/// The GitHub node id of the label `name`, None when gh could not read it.
-fn node_id(repo: &str, name: &str) -> Option<String> {
-    let path = format!("repos/{repo}/labels/{name}");
-    let ran = gh(&["api", &path, "--jq", ".node_id"]);
-    eprint!("{}", ran.err);
-    if !ran.ok() {
-        return None;
+/// The marks the site holds, each with its id and its made time; empty
+/// when the site cannot say.
+fn read(tickets: &mut dyn Tickets) -> Vec<MarkHeld> {
+    match tickets.marks(ALL_MAX) {
+        Ok(whole) => whole.into_items(),
+        Err(why) => {
+            eprintln!("tehas labels: the marks could not be read: {}", why.line());
+            Vec::new()
+        }
     }
-    let id = ran.out.trim().to_string();
-    (!id.is_empty() && !id.contains(char::is_whitespace)).then_some(id)
 }
 
-/// When GitHub says each `tehas:` label of `repo` was created, in Unix
-/// seconds by node id. Empty when gh cannot say: no label is then taken as
-/// made with the pinned ones.
-fn created(repo: &str) -> BTreeMap<String, i64> {
-    let Some((owner, name)) = repo.split_once('/') else {
-        return BTreeMap::new();
-    };
-    let query = "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){labels(first:100,query:\"tehas:\"){nodes{id createdAt}}}}";
-    let ran = gh(&[
-        "api",
-        "graphql",
-        "-f",
-        &format!("query={query}"),
-        "-f",
-        &format!("owner={owner}"),
-        "-f",
-        &format!("name={name}"),
-        "--jq",
-        ".data.repository.labels.nodes[] | .id + \"\\t\" + .createdAt",
-    ]);
-    eprint!("{}", ran.err);
-    if !ran.ok() {
-        return BTreeMap::new();
-    }
-    times(&ran.out)
+/// The id the site's read gives the mark the table names `name`: the mark
+/// its port word names, or the project's own mark of that name.
+fn id_of(held: &[MarkHeld], name: &str) -> Option<String> {
+    let row = rows().into_iter().find(|r| r.name.as_str() == name)?;
+    held.iter()
+        .find(|h| holds(h, &row))
+        .map(|h| h.id.as_str().to_string())
 }
 
-/// `<id>\t<time>` lines to times by id; a line of another shape is skipped.
-fn times(out: &str) -> BTreeMap<String, i64> {
-    out.lines()
-        .filter_map(|l| {
-            let (id, at) = l.split_once('\t')?;
-            Some((id.to_string(), tehas_core::time::from_iso(at)?))
-        })
+/// When each held id's mark was made, in Unix seconds, as the site says;
+/// an id the site gives no time for is not in the map.
+fn made_times(held: &[MarkHeld]) -> BTreeMap<String, i64> {
+    held.iter()
+        .filter_map(|h| h.created.map(|at| (h.id.as_str().to_string(), at.secs())))
         .collect()
 }
 
-/// Each pinned label's id as `id_of` asks GitHub for it: the `before`
+/// Each pinned label's id as `id_of` asks the site for it: the `before`
 /// half of what `pin` judges, read before the labels are made.
 fn ids(id_of: &mut dyn FnMut(&str) -> Option<String>) -> Vec<Option<String>> {
     tehas_core::label_pins::GRANTING
@@ -100,7 +135,7 @@ fn ids(id_of: &mut dyn FnMut(&str) -> Option<String>) -> Vec<Option<String>> {
 }
 
 /// Pins the labels of `GRANTING`: `before` from `ids` before the labels were made,
-/// `id_of` asking GitHub for each one's id now, and `made` when each id's
+/// `id_of` asking the site for each one's id now, and `made` when each id's
 /// label was created.
 fn pin(
     home: &Path,
@@ -151,31 +186,49 @@ fn readable(home: &Path) -> Result<(), u8> {
         .map_err(|u| unreadable(&u))
 }
 
-/// The factory's labels made through `tickets`: 0, or 1 when one could
-/// not be made.
-fn make(tickets: &mut dyn TicketWrites) -> u8 {
-    match tickets.prepare() {
-        Ok(()) => {
-            tehas_core::outln!("made the tehas labels");
+/// The factory's labels brought to the table through `tickets`: each row
+/// the read does not hold yet is the port's one `ensure_mark`; one that
+/// cannot be made stops none of the others. 0, or 1 when one could not be
+/// made.
+fn make(tickets: &mut dyn TicketWrites, held: &[MarkHeld]) -> u8 {
+    let mut first: Option<(String, Outcome)> = None;
+    let mut read_only = false;
+    for row in rows() {
+        if held.iter().any(|h| holds(h, &row)) {
+            continue;
+        }
+        let made = tickets.ensure_mark(&row.spec());
+        if was_held(&made) {
+            read_only = true;
+        } else if let Err(why) = made {
+            if first.is_none() {
+                first = Some((row.name.as_str().to_string(), why));
+            }
+        }
+    }
+    match first {
+        None => {
+            if !read_only {
+                tehas_core::outln!("made the tehas labels");
+            }
             0
         }
-        Err(u) => {
-            eprintln!("{}", failed(&u));
+        Some((name, why)) => {
+            eprintln!("{}", failed(Some(&name), &why));
             1
         }
     }
 }
 
-/// What a failed `prepare` says: the first label that could not be made,
-/// and why, in tehas's words.
-fn failed(u: &Unprepared) -> String {
-    match &u.mark {
+/// What a failed make says: the label, when a row named it, and why, in
+/// tehas's words.
+fn failed(name: Option<&str>, why: &Outcome) -> String {
+    match name {
         Some(name) => format!(
-            "tehas labels: could not make the label {}: {}",
-            name.as_str(),
-            u.why.line()
+            "tehas labels: could not make the label {name}: {}",
+            why.line()
         ),
-        None => format!("tehas labels: could not make the labels: {}", u.why.line()),
+        None => format!("tehas labels: could not make the labels: {}", why.line()),
     }
 }
 
@@ -184,17 +237,24 @@ pub fn main(given: &[String]) -> u8 {
         return rc;
     }
     let home = env::var("TEHAS_HOME").unwrap_or_default();
-    let repo = env::var("TEHAS_REPO").unwrap_or_default();
     if let Err(rc) = readable(Path::new(&home)) {
         return rc;
     }
-    let before = ids(&mut |name| node_id(&repo, name));
-    let made = make(&mut *crate::wiring::tickets(&repo, GH, call::GH_BOUND));
-    let made_at = created(&repo);
+    let mut tickets = match crate::wiring::tickets("labels") {
+        Ok(handle) => handle,
+        Err(why) => {
+            eprintln!("console labels: {why}");
+            return 78;
+        }
+    };
+    let before = read(&mut *tickets);
+    let made = make(&mut *tickets, &before);
+    let after = read(&mut *tickets);
+    let made_at = made_times(&after);
     let pinned = pin(
         Path::new(&home),
-        before,
-        &mut |name| node_id(&repo, name),
+        ids(&mut |name| id_of(&before, name)),
+        &mut |name| id_of(&after, name),
         &made_at,
     );
     made.max(pinned)
@@ -206,9 +266,7 @@ mod tests {
 
     use std::fs;
     use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
-    use tehas_ports::{Actor, Caller, MarkName, Outcome, Passing, Scope, Sent, Site, Write};
-
-    const THE_TABLE: &str = include_str!("../../host/labels.tsv");
+    use tehas_ports::{Actor, At, Caller, MarkId, Passing, Scope, Sent, Site, Write};
 
     /// The label names of the table, its first column.
     fn names() -> Vec<&'static str> {
@@ -224,21 +282,69 @@ mod tests {
     }
 
     #[test]
-    fn the_labels_are_the_factorys_marks_prepared() {
+    fn every_row_of_the_table_is_read() {
+        // A row that cannot be made into a mark or a spec is a row the
+        // command would leave out in silence: the table's own law holds
+        // them all.
+        assert_eq!(rows().len(), names().len());
+    }
+
+    #[test]
+    fn the_labels_are_the_factorys_marks_ensured_one_by_one() {
         let world = World::new();
-        assert_eq!(make(&mut *writes(&FakeSite::new(&world))), 0);
+        assert_eq!(make(&mut *writes(&FakeSite::new(&world)), &[]), 0);
         let wrote: Vec<Write> = world.wrote().into_iter().map(|w| w.what).collect();
-        assert_eq!(wrote, [Write::Prepare]);
+        let table: Vec<Write> = rows()
+            .into_iter()
+            .map(|r| Write::EnsureMark(r.spec()))
+            .collect();
+        assert_eq!(wrote, table);
+    }
+
+    #[test]
+    fn a_mark_the_site_holds_is_not_ensured_again() {
+        // The read of the site is the one that says what the site holds:
+        // a row whose mark the read names, or whose name the read carries
+        // as the project's own mark, is left alone.
+        use tehas_core::label_pins::GRANTING;
+        let world = World::new();
+        let site = FakeSite::new(&world);
+        let mut t = writes(&site);
+        let running = Mark::State(tehas_ports::State::Running);
+        let plan = MarkName::new(GRANTING[1]).unwrap();
+        let held: Vec<MarkHeld> = vec![
+            MarkHeld::new(running.clone(), MarkId::new("LA_1")),
+            MarkHeld::new(Mark::Project(plan), MarkId::new("LA_2")),
+        ];
+        assert_eq!(make(&mut *t, &held), 0);
+        let names: Vec<String> = world
+            .wrote()
+            .into_iter()
+            .filter_map(|w| match w.what {
+                Write::EnsureMark(spec) => Some(spec.name.as_str().to_string()),
+                _ => None,
+            })
+            .collect();
+        let running_name = rows()
+            .into_iter()
+            .find(|r| r.word == word(&running))
+            .expect("the table's running row")
+            .name
+            .as_str()
+            .to_string();
+        assert!(!names.contains(&running_name), "{names:?}");
+        assert!(!names.iter().any(|n| n == GRANTING[1]), "{names:?}");
+        assert!(names.iter().any(|n| n == GRANTING[0]), "{names:?}");
     }
 
     #[test]
     fn a_label_that_cannot_be_made_fails_the_command() {
         let world = World::new();
         let site = Faulty::new(FakeSite::new(&world)).on(
-            Op::Tickets(TicketsOp::Prepare),
+            Op::Tickets(TicketsOp::EnsureMark),
             Fault::Server { applied: false },
         );
-        assert_eq!(make(&mut *writes(&site)), 1);
+        assert_eq!(make(&mut *writes(&site), &[]), 1);
     }
 
     #[test]
@@ -247,17 +353,14 @@ mod tests {
             why: Passing::Server,
             sent: Sent::Maybe,
         };
-        let mut lean = Unprepared::new(server.clone());
-        lean.mark = Some(MarkName::new("a-label").unwrap());
-        let line = failed(&lean);
+        let line = failed(Some("a-label"), &server);
         assert!(
             line.starts_with("tehas labels: could not make the label a-label: "),
             "{line}"
         );
         assert!(line.ends_with(server.line()), "{line}");
-        let site = Unprepared::new(server.clone());
         assert_eq!(
-            failed(&site),
+            failed(None, &server),
             format!("tehas labels: could not make the labels: {}", server.line())
         );
     }
@@ -365,7 +468,7 @@ mod tests {
         let pins = tehas_core::label_pins::load(d.path()).unwrap().pins();
         assert_eq!(pins["tehas:ready"], "LA_ready");
         assert_eq!(pins.len(), tehas_core::label_pins::GRANTING.len());
-        // A label gh cannot find fails the command and pins nothing for it.
+        // A label the site cannot name fails the command and pins nothing for it.
         let d = tehas_core::testdir::TestDir::new("labels-pin-missing");
         let rc = pin(
             d.path(),
@@ -381,7 +484,7 @@ mod tests {
     }
 
     // A link (dangling or not), a line of another shape, or a file tehas may
-    // not read: the command stops with 78 before it asks GitHub, and after
+    // not read: the command stops with 78 before it asks the site, and after
     // making the labels it writes nothing over the file.
     #[test]
     fn pins_that_cannot_be_read_stop_the_command_and_are_kept_as_they_are() {
@@ -479,18 +582,20 @@ mod tests {
     }
 
     /// A plugin phase's label: no core label takes the prefix, and `tehas
-    /// labels` neither makes, recolours nor pins one. It makes only the
-    /// table's labels and pins only `GRANTING`, so a phase label the
-    /// repository has, its creation time read beside the others, is never
-    /// asked about.
+    /// labels` neither makes, recolours nor pins one. It brings only the
+    /// table's rows and pins only `GRANTING`, so a phase label the site
+    /// holds, its made time read beside the others, is never asked about.
     #[test]
     fn a_plugin_phase_label_is_neither_made_nor_pinned() {
         use tehas_core::label_pins::{GRANTING, PLUGIN_PHASE};
         let phase = |n: &str| n.starts_with(PLUGIN_PHASE);
         assert!(!names().iter().any(|n| phase(n)));
+        assert!(!rows().iter().any(|r| phase(r.name.as_str())));
         let d = tehas_core::testdir::TestDir::new("labels-pin-phase");
         let mut asked = Vec::new();
-        let at = times("LA_px\t2026-10-19T18:16:01Z\nLA_0\t2026-10-19T18:16:02Z\n");
+        let mut at = BTreeMap::new();
+        at.insert("LA_px".to_string(), 1_760_000_001);
+        at.insert("LA_0".to_string(), 1_760_000_002);
         let none = vec![None; GRANTING.len()];
         pin(
             d.path(),
@@ -509,10 +614,22 @@ mod tests {
 
     #[test]
     fn the_creation_times_are_read_by_id() {
-        let t = times(
-            "LA_r\t2026-10-19T18:16:01Z\nno tab\nLA_b\tyesterday\nLA_c\t2026-10-19T18:16:09Z\n",
-        );
-        assert_eq!(t.len(), 2);
-        assert_eq!(t["LA_c"] - t["LA_r"], 8);
+        let held = |id: &str, at: Option<i64>, n: usize| {
+            let mut h = MarkHeld::new(
+                Mark::Project(MarkName::new(format!("row-{n}")).unwrap()),
+                MarkId::new(id),
+            );
+            h.created = at.map(At::new);
+            h
+        };
+        let times = made_times(&[
+            held("LA_r", Some(1_760_000_001), 0),
+            held("LA_n", None, 1),
+            held("LA_y", Some(1_760_000_003), 2),
+            held("LA_c", Some(1_760_000_009), 3),
+        ]);
+        assert_eq!(times.len(), 3);
+        assert_eq!(times["LA_c"] - times["LA_r"], 8);
+        assert!(!times.contains_key("LA_n"));
     }
 }

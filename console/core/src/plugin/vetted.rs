@@ -147,6 +147,11 @@ impl Trigger {
 pub struct AllowedIdentity {
     /// The OIDC issuer the certificate must name.
     pub issuer: String,
+    /// The web address the certificate writes before the repository: it is
+    /// stripped from the certificate's repository and workflow answers
+    /// before they are compared (tehas-app/tehas-factory#5087). A signer
+    /// without it is refused by the reader, never read as a default.
+    pub address: String,
     /// The producer repository, owner and name.
     pub repository: String,
     /// The numeric repository id. A renamed or recreated repository
@@ -162,7 +167,10 @@ pub struct AllowedIdentity {
 }
 
 /// The claims a signing certificate actually makes, read by the adapter
-/// from the bundle's certificate chain.
+/// from the bundle's certificate chain. The certificate may write the
+/// whole web address before the repository and the workflow ref: the
+/// matched row's [`AllowedIdentity::address`] bares them before they are
+/// compared (tehas-app/tehas-factory#5087).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SigningIdentity {
     /// The OIDC issuer the certificate carries.
@@ -427,7 +435,9 @@ pub struct Entry {
     /// own `version` at the commit. Named beside the commit, so a tag
     /// moved to another commit is refused (tehas-app/tehas-factory#4145).
     pub version: String,
-    /// The sha256 of `dist/`, the hash an approval ties to.
+    /// The sha256 of `dist/`, the hash an approval ties to:
+    /// [`super::dist::sha256`] of its files, not the hash of a package's
+    /// index, which lists the manifest too.
     pub dist_sha256: String,
     /// The sha256 of the manifest.
     pub manifest_sha256: String,
@@ -448,6 +458,30 @@ pub struct Entry {
     /// The network origins, with their credential flags: an adapter's
     /// entry has them, an ordinary plugin's has none.
     pub origins: Option<Vec<Origin>>,
+    /// What people see, copied from the manifest: an adapter's entry
+    /// has it, an ordinary plugin's has none.
+    pub label: Option<String>,
+    /// Each persisted document by the name of its operation, with the
+    /// sha256 of its text: held when the reach persists, by an adapter's
+    /// entry alone.
+    pub operations: Option<BTreeMap<String, String>>,
+    /// The provider knowledge, copied from the manifest byte for byte:
+    /// an adapter's entry has it, an ordinary plugin's has none.
+    pub reach: Option<tehas_ports::Reach>,
+    /// The address of the adapter's own manual page.
+    pub docs: Option<String>,
+    /// The one address git may reach, ending on a `/` a shell reads as
+    /// the end of the line. Its host is one of the entry's origins.
+    pub git_root: Option<String>,
+    /// The hosts a container may reach, each a lowercase domain.
+    pub container_hosts: Option<Vec<String>>,
+    /// The sha256 of the kit the adapter was built with.
+    pub kit_sha256: Option<String>,
+    /// The kit's names, each a word.
+    pub kit_names: Option<Vec<String>>,
+    /// The shapes of the adapter's tokens: what a token begins with,
+    /// what it goes on with, and how long it is at the least.
+    pub token_shapes: Option<Vec<TokenShape>>,
     /// The grants the vetted commit asks.
     pub grants: Vec<String>,
     /// The policy world and version, the plugin's or the adapter's,
@@ -559,6 +593,58 @@ pub struct Origin {
     pub credential: bool,
 }
 
+/// One shape of the adapter's tokens: what a token begins with, what it
+/// goes on with, and how long it is at the least. The gateway reads a
+/// token's shape to tell the adapter's own from the host's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TokenShape {
+    /// The token's first characters, three to sixteen of them.
+    pub prefix: String,
+    /// What follows the prefix.
+    pub rest: TokenRest,
+    /// The token's least length, the prefix among them.
+    pub least: u8,
+    /// True where the shape is a user token of an App that expires: the
+    /// one kind a person may bring to a development session. The list of
+    /// shapes tells tokens apart; this mark says what a person may bring.
+    /// A plain bool: absent and false are one thing, no; a null is
+    /// refused, as the schema says.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub person: bool,
+}
+
+/// A plain no is left out on the way back out: what read as absent
+/// stays absent, and only a true is written.
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+/// What follows a token's prefix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TokenRest {
+    /// Letters and digits.
+    Alnum,
+    /// Letters, digits, hyphen and underscore.
+    Word,
+    /// Base64url: letters, digits, hyphen and underscore, in the
+    /// alphabet a link may carry.
+    Base64Url,
+}
+
+impl TokenRest {
+    /// Whether `b` may stand after the prefix.
+    pub fn holds(self, b: u8) -> bool {
+        match self {
+            TokenRest::Alnum => b.is_ascii_alphanumeric(),
+            TokenRest::Word | TokenRest::Base64Url => {
+                b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')
+            }
+        }
+    }
+}
+
 /// One row of the list: a plugin and its entry.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -603,9 +689,35 @@ pub struct VettedList {
 }
 
 /// The two policy worlds 4.1 admits. Written from `concat` so the host's
-/// state labels keep their one owner in `host/labels.tsv`.
-const WORLD_PLUGIN: &str = concat!("tehas", ":plugin");
-const WORLD_ADAPTER: &str = concat!("tehas", ":adapter");
+/// state labels keep their one owner in `host/labels.tsv`. Published so a
+/// test that must shape an entry of a world asks this module for the word
+/// instead of spelling it beside its owner.
+pub const WORLD_PLUGIN: &str = concat!("tehas", ":plugin");
+pub const WORLD_ADAPTER: &str = concat!("tehas", ":adapter");
+
+/// True when an entry's policy words name the adapter's world. The word
+/// keeps its one owner above: a reader asks, it does not spell.
+pub fn policy_is_adapter(policy: &str) -> bool {
+    Policy::parse(policy).is_some_and(|p| p.world == WORLD_ADAPTER)
+}
+
+/// Where a default entry names its reach, the reach keeps its own laws
+/// and a persisted document names its operations: what taking the
+/// adapter's entry always asked, kept whole for the reader that filters
+/// by world and pin itself. An entry may name no reach while the table
+/// still holds none: then there is nothing here to keep.
+pub fn default_reach_is_kept(entry: &Entry) -> Result<(), String> {
+    let Some(reach) = entry.reach.as_ref() else {
+        return Ok(());
+    };
+    reach
+        .check()
+        .map_err(|why| format!("its reach is refused, {why}"))?;
+    if reach.persisted.is_some() && !entry.operations.as_ref().is_some_and(|o| !o.is_empty()) {
+        return Err("it persists a document with no operations named".to_string());
+    }
+    Ok(())
+}
 
 /// The policy world and version of an entry, one world at one version.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -663,19 +775,20 @@ fn is_commit(s: &str) -> bool {
 /// `version` holds it, so every number fits 32 bits.
 const VERSION_DIGITS_MAX: usize = 9;
 
-/// The pre-release kind of a version: the two words a version may carry.
-/// The ordering key of [`Version`] puts beta below rc, and both below a
-/// version that carries neither.
+/// The pre-release kind of a version: the three words a version may carry.
+/// The ordering key of [`Version`] puts alpha below beta, beta below rc, and
+/// all three below a version that carries neither.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pre {
+    Alpha(u32),
     Beta(u32),
     Rc(u32),
 }
 
 /// A release's version as [`version_parts`] reads it: three whole numbers
 /// and at most one pre-release. Ordered: a pre-release sorts below its
-/// release, beta below rc, and within a kind the number compares as a
-/// number, so rc.2 is below rc.10.
+/// release, alpha below beta, beta below rc, and within a kind the number
+/// compares as a number, so rc.2 is below rc.10.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Version {
     major: u32,
@@ -686,12 +799,14 @@ struct Version {
 
 impl Version {
     /// The ordering key: the three numbers, then the pre-release kind
-    /// below the release, beta below rc, and its number last.
+    /// below the release, alpha below beta, beta below rc, and its number
+    /// last.
     fn order(&self) -> (u32, u32, u32, u8, u32) {
         let (kind, n) = match self.pre {
-            Some(Pre::Beta(n)) => (0, n),
-            Some(Pre::Rc(n)) => (1, n),
-            None => (2, 0),
+            Some(Pre::Alpha(n)) => (0, n),
+            Some(Pre::Beta(n)) => (1, n),
+            Some(Pre::Rc(n)) => (2, n),
+            None => (3, 0),
         };
         (self.major, self.minor, self.patch, kind, n)
     }
@@ -710,12 +825,12 @@ impl PartialOrd for Version {
 }
 
 /// A release's version, `<major>.<minor>.<patch>`, with at most one
-/// pre-release suffix, `-rc.N` or `-beta.N`. Lower case only, and N is a
-/// whole number written by the same rule as the other parts. Nothing else
-/// is accepted: no other pre-release word, no second suffix, no `+build`
-/// and no `v`, so a version is written one way only. The one reader of a
-/// version here: the entry's check, the release memory and the tag against
-/// the manifest all ask it.
+/// pre-release suffix, `-alpha.N`, `-beta.N` or `-rc.N`. Lower case only,
+/// and N is a whole number written by the same rule as the other parts.
+/// Nothing else is accepted: no other pre-release word, no second suffix,
+/// no `+build` and no `v`, so a version is written one way only. The one
+/// reader of a version here: the entry's check, the release memory and the
+/// tag against the manifest all ask it.
 fn version_parts(s: &str) -> Option<Version> {
     let (numbers, pre) = match s.split_once('-') {
         Some((v, p)) => (v, Some(p)),
@@ -741,6 +856,7 @@ fn version_parts(s: &str) -> Option<Version> {
             let (word, n) = p.split_once('.')?;
             let n = whole(n)?;
             match word {
+                "alpha" => Some(Pre::Alpha(n)),
                 "beta" => Some(Pre::Beta(n)),
                 "rc" => Some(Pre::Rc(n)),
                 _ => return None,
@@ -783,6 +899,105 @@ fn is_hex_shape(s: &str) -> bool {
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-' | b'/'))
 }
+
+/// The label a person sees: 1 to 24 characters, no control character
+/// and no line break, no character a reader does not see
+/// ([`crate::text::hidden`]) and none of `<`, `>`, `&`, `"` or the
+/// backtick: the label goes into people's words and onto pages, so it
+/// carries no markup a page would read and nothing a reader cannot see.
+pub(crate) fn is_label(s: &str) -> bool {
+    (1..=24).contains(&s.chars().count())
+        && !s.chars().any(|c| {
+            c.is_control() || crate::text::hidden(c) || matches!(c, '<' | '>' | '&' | '"' | '`')
+        })
+}
+
+/// The name of a persisted operation: a letter, then word characters.
+pub(crate) fn is_operation(s: &str) -> bool {
+    let mut chars = s.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic())
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// The address of a manual page: https, its host onward plain of any
+/// query, fragment or user info, to 256 characters.
+pub(crate) fn is_docs(s: &str) -> bool {
+    s.strip_prefix("https://").is_some_and(|rest| {
+        !rest.is_empty() && !rest.contains(['?', '#', '@']) && s.chars().count() <= 256
+    })
+}
+
+/// The one address git may reach: an https host of lowercase letters,
+/// digits, dots and hyphens, each end a letter or a digit, ending on a
+/// `/` a shell reads as the end of the line. Nothing else a shell knows
+/// may stand in it.
+pub(crate) fn is_git_root(s: &str) -> bool {
+    git_host(s).is_some_and(|body| {
+        !body.is_empty()
+            && s.chars().count() <= 128
+            && body
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-'))
+            && body
+                .as_bytes()
+                .first()
+                .is_some_and(|b| b.is_ascii_alphanumeric())
+            && body
+                .as_bytes()
+                .last()
+                .is_some_and(|b| b.is_ascii_alphanumeric())
+    })
+}
+
+/// The host of a git root, the `https://` and the trailing `/` apart.
+pub(crate) fn git_host(s: &str) -> Option<&str> {
+    s.strip_prefix("https://")?.strip_suffix('/')
+}
+
+/// A container's host: lowercase labels of letters, digits and hyphens,
+/// each end a letter or a digit, and a last label that begins as a
+/// letter and is at least two.
+pub(crate) fn is_container_host(s: &str) -> bool {
+    let labels: Vec<&str> = s.split('.').collect();
+    labels.len() >= 2
+        && labels.iter().enumerate().all(|(n, label)| {
+            let last = n + 1 == labels.len();
+            !label.is_empty()
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                && label
+                    .as_bytes()
+                    .first()
+                    .is_some_and(|b| b.is_ascii_alphanumeric())
+                && label
+                    .as_bytes()
+                    .last()
+                    .is_some_and(|b| b.is_ascii_alphanumeric())
+                && (!last || (label.len() >= 2 && label.as_bytes()[0].is_ascii_lowercase()))
+        })
+}
+
+/// A kit's name: a lowercase word to 32 characters.
+pub(crate) fn is_kit_name(s: &str) -> bool {
+    (1..=32).contains(&s.chars().count())
+        && s.as_bytes().first().is_some_and(|b| b.is_ascii_lowercase())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// A token's prefix: 3 to 16 of letters, digits, hyphen and underscore.
+pub(crate) fn is_token_prefix(s: &str) -> bool {
+    (3..=16).contains(&s.chars().count())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+/// The most container hosts and kit names an entry may name, and the
+/// most token shapes it may describe.
+const HOSTS_MAX: usize = 8;
+const TOKEN_SHAPES_MAX: usize = 16;
+const TOKEN_LEAST: (u8, u8) = (10, 64);
 
 /// Read the signed list's bytes, closed objects throughout: a key the
 /// reader does not know is no list. The signature check runs before this
@@ -929,6 +1144,115 @@ fn validate_entry(plugin: &str, e: &Entry) -> Result<(), String> {
                     "the plugin {plugin}'s entry names an origin without an id or a host"
                 ));
             }
+        }
+    }
+    // The fields an adapter's entry declares beside its routes and
+    // origins. An ordinary plugin's entry carries none of them.
+    for (what, had) in [
+        ("label", e.label.is_some()),
+        ("operations", e.operations.is_some()),
+        ("reach", e.reach.is_some()),
+        ("docs", e.docs.is_some()),
+        ("git root", e.git_root.is_some()),
+        ("container hosts", e.container_hosts.is_some()),
+        ("kit hash", e.kit_sha256.is_some()),
+        ("kit names", e.kit_names.is_some()),
+        ("token shapes", e.token_shapes.is_some()),
+    ] {
+        if had && !adapter {
+            return Err(format!(
+                "the plugin {plugin}'s entry names {what}, which belongs to an adapter only"
+            ));
+        }
+    }
+    if let Some(reach) = &e.reach {
+        reach.check().map_err(|why| {
+            format!("the plugin {plugin}'s entry is held: its reach is refused, {why}")
+        })?;
+    }
+    if let Some(l) = &e.label {
+        if !is_label(l) {
+            return Err(named("label", l));
+        }
+    }
+    if let Some(ops) = &e.operations {
+        if ops.is_empty() {
+            return Err(format!("the plugin {plugin}'s entry names no operation"));
+        }
+        for (name, hash) in ops {
+            if !is_operation(name) || !is_sha256(hash) {
+                return Err(format!(
+                    "the plugin {plugin}'s entry names operation {} by no name and hash",
+                    super::shown(name, false)
+                ));
+            }
+        }
+    }
+    if let Some(d) = &e.docs {
+        if !is_docs(d) {
+            return Err(named("docs", d));
+        }
+    }
+    if let Some(g) = &e.git_root {
+        if !is_git_root(g) {
+            return Err(named("git root", g));
+        }
+        let host = git_host(g).expect("a git root of a host");
+        if !e
+            .origins
+            .iter()
+            .flatten()
+            .any(|o| o.host.eq_ignore_ascii_case(host))
+        {
+            return Err(format!(
+                "the plugin {plugin}'s entry names a git root off its origins: {}",
+                super::shown(g, false)
+            ));
+        }
+    }
+    if let Some(hosts) = &e.container_hosts {
+        if hosts.is_empty()
+            || hosts.len() > HOSTS_MAX
+            || hosts.iter().any(|h| !is_container_host(h))
+            || hosts
+                .iter()
+                .enumerate()
+                .any(|(a, h)| hosts[a + 1..].iter().any(|o| o.eq_ignore_ascii_case(h)))
+        {
+            return Err(format!(
+                "the plugin {plugin}'s entry names a container host it cannot hold"
+            ));
+        }
+    }
+    if let Some(h) = &e.kit_sha256 {
+        if !is_sha256(h) {
+            return Err(named("kit hash", h));
+        }
+    }
+    if let Some(names) = &e.kit_names {
+        if names.is_empty()
+            || names.len() > HOSTS_MAX
+            || names.iter().any(|n| !is_kit_name(n))
+            || names
+                .iter()
+                .enumerate()
+                .any(|(a, n)| names[a + 1..].contains(n))
+        {
+            return Err(format!(
+                "the plugin {plugin}'s entry names a kit name it cannot hold"
+            ));
+        }
+    }
+    if let Some(shapes) = &e.token_shapes {
+        if shapes.is_empty()
+            || shapes.len() > TOKEN_SHAPES_MAX
+            || shapes.iter().any(|s| {
+                !is_token_prefix(&s.prefix) || !(TOKEN_LEAST.0..=TOKEN_LEAST.1).contains(&s.least)
+            })
+        {
+            return Err(format!(
+                "the plugin {plugin}'s entry names a token shape it cannot hold"
+            ));
         }
     }
     for (lib, v) in &e.vendor {
@@ -1091,6 +1415,94 @@ pub fn parse_defaults(bytes: &[u8]) -> Result<Defaults, String> {
         validate_entry(&d.plugin, &d.entry)?;
     }
     Ok(d)
+}
+
+/// The release's one default adapter: the entry whose policy world is
+/// the adapter's and whose commit is the pin's. The pin is the release's
+/// [`crate::features::AdapterPin`], read from `api/adapter/component.pin`
+/// and parsed there, so pin and entry are kept to one commit. None or two
+/// is an error that holds the host. The entry must name its label and its
+/// reach; the reach must keep its laws; and where it persists a document
+/// the entry must name its operations. The reason is always named.
+pub fn default_adapter<'a>(
+    defaults: &'a Defaults,
+    pin: &crate::features::AdapterPin,
+) -> Result<&'a DefaultEntry, String> {
+    let found: Vec<&DefaultEntry> = defaults
+        .entries
+        .iter()
+        .filter(|d| policy_is_adapter(&d.entry.policy) && d.entry.commit == pin.commit)
+        .collect();
+    let of = match found.len() {
+        1 => found[0],
+        0 => {
+            return Err("the default entries name no adapter entry at the pin's commit".to_string())
+        }
+        n => {
+            return Err(format!(
+                "the default entries name {n} adapter entries at the pin's commit"
+            ))
+        }
+    };
+    let e = &of.entry;
+    if !e.label.as_deref().is_some_and(is_label) {
+        return Err(format!(
+            "the default adapter entry of {} names no label",
+            super::shown(&of.plugin, true)
+        ));
+    }
+    let reach = e.reach.as_ref().ok_or_else(|| {
+        format!(
+            "the default adapter entry of {} names no reach",
+            super::shown(&of.plugin, true)
+        )
+    })?;
+    reach.check().map_err(|why| {
+        format!(
+            "the default adapter entry of {} is held: its reach is refused, {why}",
+            super::shown(&of.plugin, true)
+        )
+    })?;
+    if reach.persisted.is_some() && !e.operations.as_ref().is_some_and(|o| !o.is_empty()) {
+        return Err(format!(
+            "the default adapter entry of {} persists with no operations",
+            super::shown(&of.plugin, true)
+        ));
+    }
+    Ok(of)
+}
+
+/// The label of the release's default adapter entry, the word people's
+/// texts read: the bytes of `api/plugins-default` read through
+/// [`parse_defaults`], the one adapter entry among them asked for the
+/// label it copied from its manifest, held to [`is_label`]. Each
+/// refusal is the reader's own and names its reason: no adapter entry,
+/// more than one, and an entry that names no usable label. There is no
+/// fallback word: the host's take and the vetting tool refuse an
+/// adapter entry with no label, so a release whose entry names none
+/// has no name to give people, and says so.
+pub fn default_adapter_label(bytes: &[u8]) -> Result<String, String> {
+    let read = parse_defaults(bytes)?;
+    let found: Vec<&DefaultEntry> = read
+        .entries
+        .iter()
+        .filter(|d| policy_is_adapter(&d.entry.policy))
+        .collect();
+    let of = match found.len() {
+        1 => found[0],
+        0 => return Err("the default entries name no adapter entry".to_string()),
+        n => return Err(format!("the default entries name {n} adapter entries")),
+    };
+    of.entry
+        .label
+        .clone()
+        .filter(|l| is_label(l))
+        .ok_or_else(|| {
+            format!(
+                "the default adapter entry of {} names no label",
+                super::shown(&of.plugin, true)
+            )
+        })
 }
 
 /// The bytes the release's default entry of `plugin` rides to the port:
@@ -3375,6 +3787,7 @@ struct SignersFile {
 #[serde(deny_unknown_fields)]
 struct SignerRow {
     issuer: String,
+    address: String,
     repository: SignerRepository,
     workflow: String,
     source_ref: String,
@@ -3422,6 +3835,26 @@ fn signer_of(row: SignerRow) -> Result<AllowedIdentity, String> {
     if row.issuer != SIGNER_ISSUER {
         return Err(format!("the issuer is not {SIGNER_ISSUER}: {}", row.issuer));
     }
+    // One https address of one host, ending with a slash, the same host
+    // rule as api/plugins-hosts: a plain domain whose last label begins
+    // with a letter, so 127.0.0.1 stands no signer
+    // (tehas-app/tehas-factory#5087).
+    let host = row
+        .address
+        .strip_prefix("https:")
+        .and_then(|a| a.strip_prefix("//"))
+        .and_then(|a| a.strip_suffix('/'));
+    let last_label_begins_with_a_letter = host.is_some_and(|h| {
+        h.rsplit('.')
+            .next()
+            .is_some_and(|l| l.bytes().next().is_some_and(|b| b.is_ascii_alphabetic()))
+    });
+    if !host.is_some_and(crate::settings::rules::is_domain) || !last_label_begins_with_a_letter {
+        return Err(format!(
+            "the address is not one https address of one host ending with a slash: {}",
+            row.address
+        ));
+    }
     let SignerRepository { name, id } = row.repository;
     if !is_repo(&name) {
         return Err(format!("the repository is not owner and name: {name}"));
@@ -3462,6 +3895,7 @@ fn signer_of(row: SignerRow) -> Result<AllowedIdentity, String> {
     }
     Ok(AllowedIdentity {
         issuer: row.issuer,
+        address: row.address,
         repository: name,
         repository_id: id,
         workflow: row.workflow,
@@ -3475,15 +3909,18 @@ fn signer_of(row: SignerRow) -> Result<AllowedIdentity, String> {
 /// certificate whose trigger is not one of the allowed words, so a list
 /// signed from a pull request run is refused whatever the certificate
 /// says. The allowed list is `api/plugins-signers` read; any one entry
-/// that matches whole accepts the certificate.
-pub fn match_identity(
+/// that matches whole accepts the certificate, and its own address bares
+/// the certificate's repository and workflow answers before they are
+/// compared, so a certificate under another address matches no entry. The
+/// entry that matched whole answers.
+pub fn match_identity<'a>(
     signer: &SigningIdentity,
-    allowed: &[AllowedIdentity],
-) -> Result<(), VerifyFailure> {
+    allowed: &'a [AllowedIdentity],
+) -> Result<&'a AllowedIdentity, VerifyFailure> {
     let mut first: Option<VerifyFailure> = None;
     for a in allowed {
         match compare_one(signer, a) {
-            Ok(()) => return Ok(()),
+            Ok(()) => return Ok(a),
             Err(f) if first.is_none() => first = Some(f),
             Err(_) => {}
         }
@@ -3495,6 +3932,10 @@ pub fn match_identity(
     }))
 }
 
+fn bare<'v>(v: &'v str, address: &str) -> &'v str {
+    v.strip_prefix(address).unwrap_or(v)
+}
+
 fn compare_one(signer: &SigningIdentity, a: &AllowedIdentity) -> Result<(), VerifyFailure> {
     let bad = |field: IdentityField, got: String, want: &str| {
         Err(VerifyFailure::Identity {
@@ -3503,13 +3944,17 @@ fn compare_one(signer: &SigningIdentity, a: &AllowedIdentity) -> Result<(), Veri
             want: want.to_string(),
         })
     };
+    // The certificate writes the whole address before the repository: the
+    // matched row's own address bares it, and only its own (tehas-app/tehas-factory#5087).
+    let repository = bare(&signer.repository, a.address.as_str());
+    let workflow = bare(&signer.workflow, a.address.as_str());
     if signer.issuer != a.issuer {
         return bad(IdentityField::Issuer, signer.issuer.clone(), &a.issuer);
     }
-    if signer.repository != a.repository {
+    if repository != a.repository {
         return bad(
             IdentityField::Repository,
-            signer.repository.clone(),
+            repository.to_string(),
             &a.repository,
         );
     }
@@ -3526,12 +3971,8 @@ fn compare_one(signer: &SigningIdentity, a: &AllowedIdentity) -> Result<(), Veri
             });
         }
     }
-    if signer.workflow != a.workflow {
-        return bad(
-            IdentityField::Workflow,
-            signer.workflow.clone(),
-            &a.workflow,
-        );
+    if workflow != a.workflow {
+        return bad(IdentityField::Workflow, workflow.to_string(), &a.workflow);
     }
     match &signer.source_ref {
         Some(r) if r == &a.source_ref => {}

@@ -107,6 +107,12 @@ impl Site for Seen {
     fn mark_name(&self, mark: &Mark) -> String {
         self.inner.mark_name(mark)
     }
+    fn read_names(&self, text: &str) -> Got<Vec<tehas_ports::Named>> {
+        self.inner.read_names(text)
+    }
+    fn read_page(&self, page: &tehas_ports::SitePage) -> Got<Option<tehas_ports::WebLink>> {
+        self.inner.read_page(page)
+    }
     fn until(&self, until: At) -> Arc<dyn Site> {
         self.inner.until(until)
     }

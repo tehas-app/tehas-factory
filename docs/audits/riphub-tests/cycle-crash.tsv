@@ -1,0 +1,8 @@
+# The test moves' ledger for console/cycle/tests/cycle_crash.rs (RipHub 2.2, the F-T0 record of 2026-12-15).
+# Laws are seeded from the record's tables; the unit that moves the file
+# fills the after columns, sets state landed and clears this file of the gh word.
+# file console/cycle/tests/cycle_crash.rs
+# state seeded
+law	before_test	kinds	after_test	how	note
+The crash reads the pull request list once	cycle_crash.rs:50	4			
+The crash asks the site for no pull request list again	cycle_crash.rs:120	5			

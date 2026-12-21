@@ -18,7 +18,7 @@ fn retry_line() -> String {
 
 mod templates;
 
-const PR: &str = "https://github.com/acme/widget/pull/41";
+const PR: &str = "https://fake.test/acme/widget/c/41";
 
 /// The bot's pull request on lean's branch, as GitHub lists it. The cycle of
 /// these cases starts at 1000, so `createdAt` is after it: the report takes
@@ -28,6 +28,7 @@ fn pr(state: &str, draft: bool) -> Value {
         include_str!("fixtures/templates/lean-pr.json"),
         &[
             ("@URL@", &format!("\"{PR}\"")),
+            ("@NUMBER@", "41"),
             ("@STATE@", &format!("\"{state}\"")),
             ("@DRAFT@", &draft.to_string()),
         ],
@@ -75,7 +76,11 @@ fn read(case: &str, result: &str, rc: i64, prs: Value, driver: &str) -> Report {
         "approval": {"current": {"used_by": 2, "how": "approved", "input": {"links": [], "driver": driver}}},
         "github": {"prs": prs, "attention": false},
     });
-    let f = Facts::from_json(&facts).expect("the facts read");
+    let mut f = Facts::from_json(&facts).expect("the facts read");
+    // The report reads its addresses back on a site of the fixture's project.
+    f.site = tehas_cycle::facts::ReportSite(Some(std::sync::Arc::new(
+        tehas_ports::fake::FakeSite::new(&tehas_ports::fake::World::new().named("acme/widget")),
+    )));
     report(&f, &mut Given(facts["github"].clone()))
 }
 

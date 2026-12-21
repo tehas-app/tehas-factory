@@ -59,6 +59,55 @@ pub fn image(repo: &str, commit: &str) -> Option<String> {
     ))
 }
 
+/// The oldest pi-rukas release a sandbox image of this release can run: from
+/// 2.1 it runs the classic driver as the verb `work-classic`, which pi-rukas
+/// has from v0.17.0 (host/docs/contract.md, the pi-rukas row of the update
+/// contract).
+pub const FOLLOW_FLOOR: (u32, u32) = (0, 17);
+
+/// The first pi-rukas line this release does not take. From v1.1.0 on the
+/// installer of pi-rukas refuses a tree that is no git clone, and the base
+/// image installs from an archive of the commit (host/sandbox/base.Dockerfile).
+pub const FOLLOW_END: (u32, u32) = (1, 1);
+
+/// The value that host/versions.env follows, for a refusal to name.
+pub const FOLLOW_LINE: &str = "release:1.0";
+
+/// Where the newest release that a `PI_RUKAS_FOLLOW` can name lies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    Taken,
+    /// Older than [`FOLLOW_FLOOR`].
+    Below,
+    /// On [`FOLLOW_END`] or a later line.
+    Past,
+}
+
+/// `release` can name any line and `release:<major>` any minor of its own.
+/// `branch:` and `commit:` name no line: the sandbox build asks their base
+/// image what it supports (host/sandbox/build.sh). A line of another shape is
+/// the settings rule's to refuse.
+pub fn reach(follow: &str) -> Reach {
+    let newest = match follow.strip_prefix("release:") {
+        Some(line) if line_shaped(line) => {
+            let (major, minor) = line.split_once('.').unwrap_or((line, ""));
+            (
+                digits(major).unwrap_or(u32::MAX),
+                digits(minor).unwrap_or(u32::MAX),
+            )
+        }
+        None if follow == "release" => (u32::MAX, u32::MAX),
+        _ => return Reach::Taken,
+    };
+    if newest < FOLLOW_FLOOR {
+        Reach::Below
+    } else if newest >= FOLLOW_END {
+        Reach::Past
+    } else {
+        Reach::Taken
+    }
+}
+
 /// The base image of the sandbox build, from the text of versions.env: the
 /// image upstream publishes for the commit the host follows, tagged by its
 /// first twelve digits, or the digest `PI_RUKAS_IMAGE_DIGEST` names, which
@@ -237,6 +286,46 @@ mod tests {
 
     fn silent(what: &str) -> Option<(String, String)> {
         target(what, REPO, |_| panic!("asked upstream"))
+    }
+
+    #[test]
+    fn a_follow_value_is_taken_below_the_floor_or_past_the_end() {
+        for (follow, want) in [
+            ("release:0.0", Reach::Below),
+            ("release:0.9", Reach::Below),
+            ("release:0.16", Reach::Below),
+            ("release:0.17", Reach::Taken),
+            // The newest v0.* may well be 0.17 or later.
+            ("release:0", Reach::Taken),
+            ("release:1.0", Reach::Taken),
+            // The newest v1.* is on a line past 1.0.
+            ("release:1", Reach::Past),
+            ("release:1.1", Reach::Past),
+            ("release:1.3", Reach::Past),
+            ("release:2", Reach::Past),
+            ("release:2.0", Reach::Past),
+            ("release:2.1", Reach::Past),
+            ("release:10.4", Reach::Past),
+            ("release", Reach::Past),
+            // A shape the settings rule refuses, or one only the sandbox
+            // build can judge.
+            ("release:0.16.11", Reach::Taken),
+            ("release:2.0.1", Reach::Taken),
+            ("release:", Reach::Taken),
+            ("", Reach::Taken),
+            ("branch:old-line", Reach::Taken),
+            ("branch:release", Reach::Taken),
+            ("commit:abc", Reach::Taken),
+        ] {
+            assert_eq!(reach(follow), want, "{follow}");
+        }
+    }
+
+    #[test]
+    fn the_line_a_refusal_names_is_the_one_versions_env_follows_and_is_taken() {
+        let versions = include_str!("../../../host/versions.env");
+        assert_eq!(pinned(versions, "PI_RUKAS_FOLLOW"), FOLLOW_LINE);
+        assert_eq!(reach(FOLLOW_LINE), Reach::Taken);
     }
 
     #[test]

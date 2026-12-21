@@ -39,7 +39,7 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tehas_core::call::{gh_why, run_full, GRACE};
+use tehas_core::call::run_full;
 use tehas_core::home::Home;
 use tehas_core::raise::{EndAnswer, StartRow, Writer};
 use tehas_core::verb::{End, Verb};
@@ -344,9 +344,9 @@ fn end_refused(home: &Path, issue: u64, attempt: &str, rc: u8, events: &Dispatch
     }
 }
 
-/// One try at the issue's answer, then TERM and a kill after GRACE: a gh that
-/// never answers ends the try. Three tries and two waits end within minutes,
-/// not at the unit's RuntimeMaxSec with the issue's lock held.
+/// The most one try at the issue's answer takes; the adapter host's own bound
+/// of a call is shorter and ends it first. Three tries and two waits end
+/// within minutes, not at the unit's RuntimeMaxSec with the issue's lock held.
 const ASK_BOUND: Duration = Duration::from_secs(60);
 
 /// The wait between two tries of a call to GitHub, TEHAS_CYCLE_RETRY_WAIT.
@@ -360,13 +360,17 @@ fn retry_wait() -> Duration {
 
 /// `read`'s answer, tried three times while the fault is the site's, `wait`
 /// between: a read that only failed is tried again rather than refusing a
-/// cycle that was already authorized. Err is the words of the last fault.
+/// cycle that was already authorized. A stop ends the tries. Err is the words
+/// of the last fault.
 fn tried<T>(wait: Duration, read: &mut dyn FnMut() -> Got<T>) -> Result<Got<T>, String> {
     let mut why = String::new();
     for attempt in 1..=3 {
         match read() {
             Err(e) if e.sites_fault() => why = said(&e),
             got => return Ok(got),
+        }
+        if tehas_adapter_api::caller::stopped() {
+            break;
         }
         if attempt < 3 {
             std::thread::sleep(wait);
@@ -375,36 +379,31 @@ fn tried<T>(wait: Duration, read: &mut dyn FnMut() -> Got<T>) -> Result<Got<T>, 
     Err(why)
 }
 
-/// A fault in the ports' words, a time-out as the bound of a try.
+/// A fault in the ports' words, a time-out as the time a try had.
 fn said(e: &Outcome) -> String {
     match e {
         Outcome::Unavailable {
             why: Passing::Timeout,
             ..
-        } => format!("no answer within {}s", ASK_BOUND.as_secs()),
+        } => format!(
+            "no answer within {}s",
+            apply::call_bound(ASK_BOUND).as_secs()
+        ),
         _ => e.line().to_string(),
     }
 }
 
 /// The attention label taken off before a restart: through the tickets
-/// port's write handle in `writes` where the operator's adapter serves it,
-/// else by `gh` on `repo`'s issue `key`. Three tries while the fault is the
+/// port's write handle in `writes`. Three tries while the fault is the
 /// site's. Not found says the label is off already, which is what this wants.
-/// Err says how many tries and why.
-fn attention_off(
-    served: bool,
-    writes: &mut dyn Writes,
-    key: NonZeroU64,
-    repo: &str,
-    gh: &str,
-    wait: Duration,
-) -> Result<(), String> {
-    let tries = |why| format!("3 tries, the last: {why}");
-    if !served {
-        return clear_attention(gh, repo, key, wait)
-            .map(|_| ())
-            .map_err(tries);
-    }
+/// Err says how many tries and why, or that a stop ended them.
+fn attention_off(writes: &mut dyn Writes, key: NonZeroU64, wait: Duration) -> Result<(), String> {
+    let tries = |why| {
+        if tehas_adapter_api::caller::stopped() {
+            return "a stop ended it".to_string();
+        }
+        format!("3 tries, the last: {why}")
+    };
     let off = Write::Unmark {
         ticket: TicketKey::Number(key),
         mark: Mark::State(State::NeedsPerson),
@@ -413,52 +412,6 @@ fn attention_off(
         Ok(_) | Err(Outcome::NotFound) => Ok(()),
         Err(e) => Err(format!("one try, the site refused it: {}", said(&e))),
     }
-}
-
-/// A 404 says the label is off already, which is what this wants.
-fn clear_attention(gh: &str, repo: &str, n: NonZeroU64, wait: Duration) -> Result<String, String> {
-    let args = [
-        "api".to_string(),
-        "-X".to_string(),
-        "DELETE".to_string(),
-        format!("repos/{repo}/issues/{n}/labels/{ATTENTION}"),
-    ];
-    ask(
-        gh,
-        &args,
-        ASK_BOUND,
-        wait,
-        Some(tehas_core::forge::says_not_found),
-    )
-}
-
-/// Three tries of `program`, each under `bound`, `wait` between them. A
-/// failure whose error stream `done_if` accepts is taken as done.
-fn ask(
-    program: &str,
-    args: &[String],
-    bound: Duration,
-    wait: Duration,
-    done_if: Option<fn(&str) -> bool>,
-) -> Result<String, String> {
-    let mut why = String::new();
-    for attempt in 1..=3 {
-        let r = run_full(program, args, None, bound, GRACE, &[]);
-        // A call stopped by a signal or killed at its bound proves nothing,
-        // whatever its error stream holds (Q6 place 8).
-        let exited = r.status.is_some_and(|c| (0..128).contains(&c));
-        if r.ok() || done_if.is_some_and(|f| exited && f(&r.err)) {
-            return Ok(r.out);
-        }
-        why = match r.status {
-            None | Some(137) => format!("no answer within {}s", bound.as_secs()),
-            Some(c) => format!("exit {c}{}", gh_why(&r.err)),
-        };
-        if attempt < 3 {
-            std::thread::sleep(wait);
-        }
-    }
-    Err(why)
 }
 
 fn exit_code(s: ExitStatus) -> i32 {
@@ -568,17 +521,18 @@ pub fn run(home: &Path, g: &Given, events: &Dispatcher) -> i32 {
     };
     let (Some(no), Some(key)) = (BlueprintNo::new(g.issue), NonZeroU64::new(g.issue)) else {
         return refuse(format!(
-            "refuse #{n}: GitHub's answer for it could not be read"
+            "refuse #{n}: the adapter's answer for it could not be read"
         ));
     };
     let unasked = |why: String| {
         refuse(format!(
-            "refuse #{n}: GitHub could not be asked what the number is ({why})"
+            "refuse #{n}: the adapter could not be asked what the number is ({why})"
         ))
     };
-    let mut h = match (g.handles)(home, &repo, ASK_BOUND, GRACE) {
+    let mut h = match (g.handles)(home, &repo, ASK_BOUND) {
         Ok(h) => h,
-        Err(e) => return unasked(said(&e)),
+        // The opening of a port has a shorter bound than a call.
+        Err(e) => return unasked(e.line().to_string()),
     };
     let read = match tried(retry_wait(), &mut || h.blueprints.blueprint(no, CUT0)) {
         Ok(read) => read,
@@ -592,7 +546,7 @@ pub fn run(home: &Path, g: &Given, events: &Dispatcher) -> i32 {
                     format!("refuse #{n}: it is a pull request, not an issue the factory works on")
                 }
                 Number::Closed => format!("refuse #{n}: the issue is closed"),
-                _ => format!("refuse #{n}: GitHub's answer for it could not be read"),
+                _ => format!("refuse #{n}: the adapter's answer for it could not be read"),
             });
         }
     }
@@ -601,14 +555,14 @@ pub fn run(home: &Path, g: &Given, events: &Dispatcher) -> i32 {
         Ok(Ok(t)) => t.digest.marks,
         Ok(Err(e)) => {
             return refuse(format!(
-                "refuse #{n}: GitHub's answer for its labels could not be read ({})",
+                "refuse #{n}: the adapter's answer for its labels could not be read ({})",
                 said(&e)
             ))
         }
         Err(why) => {
             return refuse(format!(
-                "refuse #{n}: GitHub could not be asked for its labels (3 tries, the last: {why})"
-            ))
+            "refuse #{n}: the adapter could not be asked for its labels (3 tries, the last: {why})"
+        ))
         }
     };
     let started = time::now();
@@ -663,7 +617,11 @@ pub fn run(home: &Path, g: &Given, events: &Dispatcher) -> i32 {
     // change. Left on, the report would park a pull request that waits only
     // for a merge.
     if restart {
-        let off = attention_off(g.served, &mut *h.writes, key, &repo, "gh", retry_wait());
+        // The report's own calls go on after a stop, so the flag is theirs to
+        // ignore: it is taken away again.
+        tehas_adapter_api::caller::stop_on(Some(Arc::clone(&stop)));
+        let off = attention_off(&mut *h.writes, key, retry_wait());
+        tehas_adapter_api::caller::stop_on(None);
         if let Err(why) = off {
             log(&format!(
                 "WARN: #{n}: needs-human-attention could not be taken off before its restart ({why})"
@@ -702,29 +660,38 @@ mod tests {
     use std::time::Instant;
     use tehas_core::testdir::TestDir;
 
-    fn sh(script: &str) -> Vec<String> {
-        vec!["-c".to_string(), script.to_string()]
+    /// A stop that comes while the label is taken off leaves no wait and no
+    /// further try.
+    #[test]
+    fn a_stop_ends_the_tries_of_a_restart() {
+        use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp};
+        use tehas_ports::{Actor, Caller, Scope, Site};
+        let w = tehas_ports::fake::World::new().ticket(7, |t| t.text("Fix it."));
+        let site =
+            Faulty::new(FakeSite::new(&w)).on(Op::Tickets(TicketsOp::Unmark), Fault::Timeout);
+        let (by, c) = (Actor::Ours(Scope::Full), Caller::new("test"));
+        let mut writes = tehas_ports::Writer {
+            tickets: site.ticket_writes(&by, c).unwrap(),
+            blueprints: site.blueprint_writes(&by, c).unwrap(),
+            code_host: site.code_host_writes(&by, c).unwrap(),
+        };
+        tehas_adapter_api::caller::stop_on(Some(Arc::new(AtomicBool::new(true))));
+        let began = Instant::now();
+        let key = NonZeroU64::new(7).unwrap();
+        let off = attention_off(&mut writes, key, Duration::from_secs(5));
+        tehas_adapter_api::caller::stop_on(None);
+        assert_eq!(off, Err("a stop ended it".to_string()));
+        assert_eq!(site.requests(), 1, "a try after the stop");
+        assert!(began.elapsed() < Duration::from_secs(2));
     }
 
-    /// The words real gh writes when a label is not there; the tests below
-    /// answer with them, kept in one place.
-    const GH_NOT_FOUND_WORDS: &str = "gh: Not Found (HTTP 404)";
-
-    /// A restart takes needs-human-attention off through the tickets port
-    /// where the operator's adapter serves it, and runs no gh: a ticket
-    /// whose mark is gone, or that the site no longer finds, is done. A
-    /// fault of the site is tried three times and said. On the built-in
-    /// path the gh runs as before.
+    /// A restart takes needs-human-attention off through the tickets port:
+    /// a ticket whose mark is gone, or that the site no longer finds, is
+    /// done. A fault of the site is tried three times and said.
     #[test]
     fn a_served_restart_unmarks_needs_person_through_the_port() {
         use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp};
         use tehas_ports::{Actor, Caller, Scope, Site};
-        let d = TestDir::new("supervise-unmark");
-        let log = d.join("gh.log");
-        let gh =
-            tehas_core::testing::stub_gh(&d, format!("echo \"$*\" >>'{}'\nexit 1", log.display()))
-                .unwrap();
-        let gh = gh.to_string_lossy().into_owned();
         let key = NonZeroU64::new(7).unwrap();
         let (by, c) = (Actor::Ours(Scope::Full), Caller::new("cycle"));
         let writer = |site: &dyn Site| tehas_ports::Writer {
@@ -735,14 +702,7 @@ mod tests {
         let needs = Mark::State(State::NeedsPerson);
         let w = tehas_ports::fake::World::new().ticket(7, |t| t.mark(needs.clone()));
         let site = FakeSite::new(&w);
-        let off = attention_off(
-            true,
-            &mut writer(&site),
-            key,
-            "acme/widget",
-            &gh,
-            Duration::ZERO,
-        );
+        let off = attention_off(&mut writer(&site), key, Duration::ZERO);
         assert_eq!(off, Ok(()));
         let marks = site
             .tickets(&by, c)
@@ -753,71 +713,25 @@ mod tests {
             .marks;
         assert!(!marks.contains(&needs), "{marks:?}");
         // Already off, and a ticket the site does not find: done.
-        let off = attention_off(
-            true,
-            &mut writer(&site),
-            key,
-            "acme/widget",
-            &gh,
-            Duration::ZERO,
-        );
+        let off = attention_off(&mut writer(&site), key, Duration::ZERO);
         assert_eq!(off, Ok(()));
         let none = FakeSite::new(&tehas_ports::fake::World::new());
-        let off = attention_off(
-            true,
-            &mut writer(&none),
-            key,
-            "acme/widget",
-            &gh,
-            Duration::ZERO,
-        );
+        let off = attention_off(&mut writer(&none), key, Duration::ZERO);
         assert_eq!(off, Ok(()));
-        assert!(
-            !log.exists(),
-            "gh ran: {}",
-            fs::read_to_string(&log).unwrap()
-        );
         // A site that never answers: three tries, then the fault in words.
         let down =
             Faulty::new(FakeSite::new(&w)).on(Op::Tickets(TicketsOp::Unmark), Fault::Timeout);
-        let off = attention_off(
-            true,
-            &mut writer(&down),
-            key,
-            "acme/widget",
-            &gh,
-            Duration::ZERO,
-        );
+        let off = attention_off(&mut writer(&down), key, Duration::ZERO);
         assert!(off.is_err(), "{off:?}");
         assert_eq!(down.requests(), 3);
-        // The built-in path asks gh, as before.
-        let off = attention_off(
-            false,
-            &mut writer(&site),
-            key,
-            "acme/widget",
-            &gh,
-            Duration::ZERO,
-        );
-        assert!(off.is_err());
-        let asked = fs::read_to_string(&log).unwrap();
-        for word in ["api -X DELETE", "acme/widget", ATTENTION] {
-            assert!(asked.contains(word), "{word}: {asked}");
-        }
     }
 
-    /// A served unmark the site refuses is one try, said as that, and never
-    /// falls back to gh; a fault of the site is tried three times.
+    /// A served unmark the site refuses is one try, said as that; a fault
+    /// of the site is tried three times.
     #[test]
     fn a_served_unmark_the_port_refuses_is_one_try_and_runs_no_gh() {
         use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp};
         use tehas_ports::{Actor, Caller, Refusal, Scope, Site};
-        let d = TestDir::new("supervise-unmark-refused");
-        let log = d.join("gh.log");
-        let gh =
-            tehas_core::testing::stub_gh(&d, format!("echo \"$*\" >>'{}'\nexit 1", log.display()))
-                .unwrap();
-        let gh = gh.to_string_lossy().into_owned();
         let (by, c) = (Actor::Ours(Scope::Full), Caller::new("cycle"));
         let needs = Mark::State(State::NeedsPerson);
         let w = tehas_ports::fake::World::new().ticket(7, |t| t.mark(needs.clone()));
@@ -830,131 +744,11 @@ mod tests {
                 code_host: site.code_host_writes(&by, c).unwrap(),
             };
             let key = NonZeroU64::new(7).unwrap();
-            let off = attention_off(true, &mut writer, key, "acme/widget", &gh, Duration::ZERO);
+            let off = attention_off(&mut writer, key, Duration::ZERO);
             let why = off.expect_err("the mark stays");
             assert_eq!(site.requests(), tries, "{fault:?}");
             assert_eq!(why.starts_with("3 tries"), tries == 3, "{why}");
-            assert!(!log.exists(), "{fault:?}: gh ran");
         }
-    }
-
-    #[test]
-    fn a_call_that_never_answers_ends_at_its_bound() {
-        let began = std::time::Instant::now();
-        let got = ask(
-            "sh",
-            &sh("exec sleep 30"),
-            Duration::from_secs(1),
-            Duration::ZERO,
-            None,
-        );
-        assert_eq!(got, Err("no answer within 1s".to_string()));
-        assert!(
-            began.elapsed() < Duration::from_secs(15),
-            "{:?}",
-            began.elapsed()
-        );
-    }
-
-    #[test]
-    fn a_failed_call_says_how_it_failed() {
-        let got = ask(
-            "sh",
-            &sh("echo 'HTTP 502: Bad Gateway' >&2; exit 1"),
-            Duration::from_secs(10),
-            Duration::ZERO,
-            None,
-        );
-        assert_eq!(got, Err("exit 1: HTTP 502".to_string()));
-        let got = ask(
-            "sh",
-            &sh("printf '{}'"),
-            Duration::from_secs(10),
-            Duration::ZERO,
-            None,
-        );
-        assert_eq!(got, Ok("{}".to_string()));
-    }
-
-    /// Q6 place 8: a removal killed by a signal is no removal done, though
-    /// its error stream says what `says_not_found` accepts, in the words
-    /// real gh writes: each try is made, and it fails.
-    #[test]
-    fn a_killed_call_that_says_not_found_is_not_done() {
-        for signal in ["KILL", "TERM"] {
-            let d = TestDir::new("supervise-ask-killed");
-            let calls = d.join("calls");
-            let script = stand_in(
-                &d,
-                &format!(
-                    "echo x >>'{}'\necho '{words}' >&2\nkill -{signal} $$\n",
-                    calls.display(),
-                    words = GH_NOT_FOUND_WORDS
-                ),
-            );
-            let args = strings(&["sh", &script], &["api"]);
-            let got = ask(
-                "sh",
-                &args,
-                ASK_BOUND,
-                Duration::ZERO,
-                Some(tehas_core::forge::says_not_found),
-            );
-            assert!(got.is_err(), "{signal}: {got:?}");
-            assert_eq!(fs::read_to_string(&calls).unwrap(), "x\nx\nx\n", "{signal}");
-        }
-    }
-
-    #[test]
-    fn a_failure_that_says_it_is_done_is_done_at_the_first_try() {
-        let d = TestDir::new("supervise-ask-gone");
-        let calls = d.join("calls");
-        let script = stand_in(
-            &d,
-            &format!(
-                "echo x >>'{}'\necho '{words}' >&2\nexit 1\n",
-                calls.display(),
-                words = GH_NOT_FOUND_WORDS
-            ),
-        );
-        let args = strings(&["sh", &script], &["api"]);
-        let got = ask(
-            "sh",
-            &args,
-            ASK_BOUND,
-            Duration::ZERO,
-            Some(tehas_core::forge::says_not_found),
-        );
-        assert!(got.is_ok(), "{got:?}");
-        assert_eq!(fs::read_to_string(&calls).unwrap(), "x\n");
-        let got = ask("sh", &args, ASK_BOUND, Duration::ZERO, None);
-        assert_eq!(got, Err("exit 1: HTTP 404".to_string()));
-    }
-
-    /// The words inside another reason are no 404: the label may still be
-    /// on, so the removal is not done and each try is made. The one reading
-    /// of a 404, `says_not_found`, decides, not the presence of the words.
-    #[test]
-    fn a_failure_that_mentions_not_found_in_a_sentence_is_not_done() {
-        let d = TestDir::new("supervise-ask-not-found-word");
-        let calls = d.join("calls");
-        let script = stand_in(
-            &d,
-            &format!(
-                "echo x >>'{}'\necho 'gh: could not reach the api; it said Not Found' >&2\nexit 1\n",
-                calls.display()
-            ),
-        );
-        let args = strings(&["sh", &script], &["api"]);
-        let got = ask(
-            "sh",
-            &args,
-            ASK_BOUND,
-            Duration::ZERO,
-            Some(tehas_core::forge::says_not_found),
-        );
-        assert!(got.is_err(), "{got:?}");
-        assert_eq!(fs::read_to_string(&calls).unwrap(), "x\nx\nx\n");
     }
 
     /// The site of #7, open or closed, or #7 a pull request.
@@ -1021,7 +815,7 @@ mod tests {
             asked += 1;
             Err::<u8, _>(fault(Passing::Timeout))
         });
-        assert_eq!((got, asked), (Err("no answer within 60s".to_string()), 3));
+        assert_eq!((got, asked), (Err("no answer within 29s".to_string()), 3));
         let got = tried(Duration::ZERO, &mut || Err::<u8, _>(fault(Passing::Server)));
         assert_eq!(got, Err(fault(Passing::Server).line().to_string()));
         let mut asked = 0;
@@ -1033,7 +827,7 @@ mod tests {
         assert_eq!((got, asked), (Ok(Err(refused)), 1));
     }
 
-    /// A stand-in for docker or gh: `sh <script>`, so no test runs a file it
+    /// A stand-in for docker: `sh <script>`, so no test runs a file it
     /// has just written.
     fn stand_in(d: &TestDir, body: &str) -> String {
         let p = d.join("stand-in.sh");
@@ -1068,55 +862,6 @@ mod tests {
         );
         let script = stand_in(&d, "echo 'not-a-commit|x'\n");
         assert_eq!(commit_of(&["sh", &script], "img", READ_BOUND), None);
-    }
-
-    #[test]
-    fn a_github_that_does_not_answer_is_three_bounded_tries() {
-        let d = TestDir::new("supervise-ask-hangs");
-        let calls = d.join("calls");
-        let script = stand_in(
-            &d,
-            &format!("echo \"$*\" >>'{}'\nexec sleep 30\n", calls.display()),
-        );
-        let began = Instant::now();
-        let got = ask(
-            "sh",
-            &strings(&["sh", &script], &["api", "repos/acme/widget/issues/7"]),
-            Duration::from_secs(1),
-            Duration::ZERO,
-            None,
-        );
-        assert_eq!(got, Err("no answer within 1s".to_string()));
-        assert!(
-            began.elapsed() < Duration::from_secs(20),
-            "{:?}",
-            began.elapsed()
-        );
-        assert_eq!(
-            fs::read_to_string(&calls).unwrap(),
-            "api repos/acme/widget/issues/7\n".repeat(3)
-        );
-    }
-
-    #[test]
-    fn a_github_that_answers_late_in_its_tries_is_heard() {
-        let d = TestDir::new("supervise-ask");
-        let count = d.join("count");
-        let script = stand_in(
-            &d,
-            &format!(
-                "echo x >>'{c}'\n[ \"$(wc -l <'{c}')\" -ge 3 ] || exit 1\necho '{{\"state\":\"open\"}}'\n",
-                c = count.display()
-            ),
-        );
-        let got = ask(
-            "sh",
-            &strings(&["sh", &script], &["api", "repos/acme/widget/issues/7"]),
-            ASK_BOUND,
-            Duration::ZERO,
-            None,
-        );
-        assert_eq!(got.unwrap().trim(), r#"{"state":"open"}"#);
     }
 
     #[test]

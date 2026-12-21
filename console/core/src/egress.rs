@@ -4,8 +4,9 @@
 //! way out and no address on the host, and is given `HTTPS_PROXY` and
 //! `HTTP_PROXY` naming the proxy container `tehas-egress` on it. The proxy is
 //! on that network and on `tehas-egress-out`, a plain bridge, and connects
-//! only to the hosts allowed here: the base list below, the host of every
-//! endpoint in models.json, and `TEHAS_EGRESS_HOSTS`. A tool that ignores the
+//! only to the hosts allowed here: the base list below, the container hosts
+//! of the release's compiled-in default entry, the host of every endpoint in
+//! models.json, and `TEHAS_EGRESS_HOSTS`. A tool that ignores the
 //! proxy variables reaches nothing: it fails closed. The network is held to
 //! the previews' check in `hostnet`, Docker 27.1 or later included, and a
 //! network that falls short stops the container before it starts.
@@ -34,14 +35,12 @@ pub const OUTSIDE: &str = "tehas-egress-out";
 pub const PORT: u16 = 3128;
 const LABEL: &str = "tehas.egress";
 
-/// What every cycle reaches, on 443: GitHub for git, gh and the release
-/// downloads, and the registries of npm and cargo. The owner's list of
-/// 2026-10-22 on #417.
-pub const BASE: [&str; 8] = [
-    "github.com",
-    "api.github.com",
-    "codeload.github.com",
-    "objects.githubusercontent.com",
+/// What every cycle reaches, on 443: the registries of npm and cargo. The
+/// owner's list of 2026-10-22 on #417, minus the code host's part: what a
+/// container reaches of the code host is data, the `container_hosts` of the
+/// release's compiled-in default entry, read by [`shipped_hosts`] and kept
+/// by [`listed`].
+pub const BASE: [&str; 4] = [
     "registry.npmjs.org",
     "crates.io",
     "static.crates.io",
@@ -94,10 +93,58 @@ pub fn host_pair(word: &str) -> Option<String> {
     crate::settings::rules::is_domain(name).then(|| format!("{name}:{port}"))
 }
 
-/// The pairs of the factory's list, sorted and each once: the base and the
-/// words of <extra>, which is `TEHAS_EGRESS_HOSTS`. No model endpoint.
-pub fn listed(extra: &str) -> Vec<String> {
+/// The most container hosts one entry may name, read again here beside the
+/// vetted module's rule over the file: a limit held only where the file is
+/// read is one rule fewer than it looks like.
+const ENTRY_HOSTS_MAX: usize = 8;
+
+/// The release's own default entries, `api/plugins-default`, compiled in:
+/// install.sh installs no api/, so a host has no copy of them to read.
+const DEFAULTS: &[u8] = include_bytes!("../../../api/plugins-default");
+
+/// The container hosts of the release's default entries, the compiled-in
+/// table read through the vetted module's own parse: never a component's
+/// answer, a kit or a file of the host. An entry without the field adds
+/// none, and a table that does not read adds none: the list is a gate, and
+/// a gate that cannot be read lets nothing through. The words go to
+/// [`listed`], which holds them to its own shape.
+pub fn shipped_hosts() -> Vec<String> {
+    match crate::plugin::vetted::parse_defaults(DEFAULTS) {
+        Ok(read) => read
+            .entries
+            .iter()
+            .filter_map(|d| d.entry.container_hosts.as_deref())
+            .filter(|hosts| hosts.len() <= ENTRY_HOSTS_MAX)
+            .flatten()
+            .cloned()
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// The words an entry gives as container hosts, as the pairs the proxy is
+/// given, each on 443. This module's own reading of them, whatever read the
+/// words came from: at most [`ENTRY_HOSTS_MAX`] exact lowercase domain
+/// names, no word a wildcard, none carrying a port or an address, and no
+/// word of any other shape. A refused word puts nothing on the list, and a
+/// slice over the most names no pair.
+fn entry_pairs(hosts: &[String]) -> Vec<String> {
+    if hosts.len() > ENTRY_HOSTS_MAX {
+        return Vec::new();
+    }
+    hosts
+        .iter()
+        .filter(|h| crate::plugin::vetted::is_container_host(h))
+        .map(|h| format!("{h}:443"))
+        .collect()
+}
+
+/// The pairs of the factory's list, sorted and each once: the base, the
+/// entry's container hosts, and the words of <extra>, which is
+/// `TEHAS_EGRESS_HOSTS`. No model endpoint.
+pub fn listed(extra: &str, entry_hosts: &[String]) -> Vec<String> {
     let mut pairs: Vec<String> = BASE.iter().map(|h| format!("{h}:443")).collect();
+    pairs.extend(entry_pairs(entry_hosts));
     pairs.extend(extra.split_whitespace().filter_map(host_pair));
     pairs.sort();
     pairs.dedup();
@@ -117,11 +164,11 @@ pub fn model_pairs(models: &ModelFile) -> Vec<String> {
     pairs
 }
 
-/// The pairs the proxy is given, sorted and each once: the base, the main
-/// and backup endpoint of every provider in <models>, and the words of
-/// <extra>.
-pub fn allowed(models: &ModelFile, extra: &str) -> Vec<String> {
-    let mut pairs = listed(extra);
+/// The pairs the proxy is given, sorted and each once: the base, the
+/// entry's container hosts, the main and backup endpoint of every provider
+/// in <models>, and the words of <extra>.
+pub fn allowed(models: &ModelFile, extra: &str, entry_hosts: &[String]) -> Vec<String> {
+    let mut pairs = listed(extra, entry_hosts);
     pairs.extend(model_pairs(models));
     pairs.sort();
     pairs.dedup();
@@ -406,6 +453,7 @@ pub fn ensure(aliases: &str) -> Result<(), String> {
         allowed: allowed(
             &ModelFile::read(&crate::models::host_path()),
             &std::env::var("TEHAS_EGRESS_HOSTS").unwrap_or_default(),
+            &shipped_hosts(),
         ),
         binary,
     };
@@ -500,7 +548,7 @@ mod tests {
     #[test]
     fn the_proxy_is_given_only_the_words_the_check_takes() {
         let models = ModelFile { json: json!({}) };
-        let pairs = allowed(&models, "a_b.example.com x.org:0443 pypi.org");
+        let pairs = allowed(&models, "a_b.example.com x.org:0443 pypi.org", &[]);
         assert!(pairs.contains(&"pypi.org:443".to_string()));
         assert!(!pairs
             .iter()
@@ -533,7 +581,7 @@ mod tests {
                 "c": {"baseUrl": 7}
             }}),
         };
-        let got = allowed(&models, " pypi.org  Extra.example:8443 github.com ");
+        let got = allowed(&models, " pypi.org  Extra.example:8443 github.com ", &[]);
         for want in [
             "github.com:443",
             "index.crates.io:443",
@@ -544,12 +592,15 @@ mod tests {
         ] {
             assert!(got.contains(&want.to_string()), "{want} in {got:?}");
         }
-        assert_eq!(got.len(), BASE.len() + 4, "{got:?}");
+        // The base four, the two words of the setting, and the endpoints of
+        // the two providers: github.com is a word of the setting now, not
+        // of the base.
+        assert_eq!(got.len(), BASE.len() + 5, "{got:?}");
         let mut sorted = got.clone();
         sorted.sort();
         assert_eq!(got, sorted);
         assert_eq!(
-            allowed(&ModelFile { json: json!(null) }, "").len(),
+            allowed(&ModelFile { json: json!(null) }, "", &[]).len(),
             BASE.len()
         );
     }
@@ -561,8 +612,8 @@ mod tests {
                 "a": {"baseUrl": "http://models.example:8080/v1", "backupBaseUrl": "https://fleet.example/v1"}
             }}),
         };
-        let got = listed(" pypi.org github.com bad_word ");
-        assert_eq!(got.len(), BASE.len() + 1, "{got:?}");
+        let got = listed(" pypi.org github.com bad_word ", &[]);
+        assert_eq!(got.len(), BASE.len() + 2, "{got:?}");
         assert!(got.contains(&"pypi.org:443".to_string()));
         assert!(!got
             .iter()
@@ -574,6 +625,137 @@ mod tests {
                 "fleet.example:443".to_string()
             ]
         );
+    }
+
+    /// The eight hosts a 2.1 container reached on 443: the four registries
+    /// and four of the built-in code host, the base before the code host's
+    /// part of it became data.
+    const REACHED_2_1: [&str; 8] = [
+        "github.com",
+        "api.github.com",
+        "codeload.github.com",
+        "objects.githubusercontent.com",
+        "registry.npmjs.org",
+        "crates.io",
+        "static.crates.io",
+        "index.crates.io",
+    ];
+
+    #[test]
+    fn the_shipped_entry_gives_a_container_no_host_2_1_did_not() {
+        crate::plugin::vetted::parse_defaults(DEFAULTS).expect("the shipped default entries read");
+        let pairs = listed("", &shipped_hosts());
+        for pair in &pairs {
+            let (host, port) = pair.rsplit_once(':').expect("a pair");
+            assert_eq!(port, "443", "{pair}");
+            assert!(
+                REACHED_2_1.contains(&host),
+                "{pair} names a host no 2.1 container could reach: {pairs:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_container_host_with_a_wildcard_a_port_or_an_address_is_refused() {
+        let good = "depot.example".to_string();
+        for bad in [
+            "*.example",
+            "*.depot.example",
+            "depot.example:8443",
+            "192.0.2.7",
+            "depot.example.",
+            "Depot.example",
+            "depot_example.example",
+            "https://depot.example",
+            "",
+            " ",
+        ] {
+            let got = listed("", &[good.clone(), bad.to_string()]);
+            assert!(
+                got.contains(&"depot.example:443".to_string()),
+                "the good word stands beside {bad:?}: {got:?}"
+            );
+            assert_eq!(
+                got.len(),
+                BASE.len() + 1,
+                "{bad:?} reached the list: {got:?}"
+            );
+        }
+        assert!(allowed(
+            &ModelFile { json: json!(null) },
+            "",
+            std::slice::from_ref(&good)
+        )
+        .contains(&"depot.example:443".to_string()));
+        // More than the most words an entry may name puts none of them on
+        // the list.
+        let many: Vec<String> = (0..=ENTRY_HOSTS_MAX)
+            .map(|n| format!("h{n}.example"))
+            .collect();
+        let got = listed("", &many);
+        assert_eq!(got.len(), BASE.len(), "over the most words: {got:?}");
+    }
+
+    #[test]
+    fn an_entry_without_the_field_adds_none_to_the_base_and_the_extras() {
+        let models = ModelFile { json: json!(null) };
+        let mut base: Vec<String> = BASE.iter().map(|h| format!("{h}:443")).collect();
+        base.sort();
+        assert_eq!(listed("", &[]), base);
+        assert_eq!(allowed(&models, "", &[]), base);
+        let got = allowed(&models, "pypi.org", &[]);
+        assert_eq!(got.len(), BASE.len() + 1, "{got:?}");
+        assert!(got.contains(&"pypi.org:443".to_string()));
+        // An entry that reads but names no field stands for the same list
+        // as no words at all: the shipped table with its container_hosts
+        // taken out again.
+        let mut table: serde_json::Value =
+            serde_json::from_slice(DEFAULTS).expect("the shipped entries are json");
+        for d in table["entries"]
+            .as_array_mut()
+            .expect("an array of entries")
+        {
+            d["entry"]
+                .as_object_mut()
+                .expect("an entry object")
+                .remove("container_hosts");
+        }
+        let bytes = serde_json::to_vec(&table).expect("the table goes back to json");
+        let read = crate::plugin::vetted::parse_defaults(&bytes).expect("the entries read");
+        assert!(read
+            .entries
+            .iter()
+            .all(|d| d.entry.container_hosts.is_none()));
+        let hosts: Vec<String> = read
+            .entries
+            .iter()
+            .flat_map(|d| d.entry.container_hosts.clone().unwrap_or_default())
+            .collect();
+        assert_eq!(listed("", &hosts), base);
+    }
+
+    #[test]
+    fn the_shipped_default_entry_names_the_code_host_the_2_1_base_carried() {
+        let hosts = shipped_hosts();
+        for want in [
+            "github.com",
+            "api.github.com",
+            "codeload.github.com",
+            "objects.githubusercontent.com",
+        ] {
+            assert!(hosts.iter().any(|h| h == want), "{want} missing: {hosts:?}");
+        }
+        assert_eq!(hosts.len(), 4, "{hosts:?}");
+        let pairs = listed("", &hosts);
+        for want in [
+            "github.com:443",
+            "api.github.com:443",
+            "codeload.github.com:443",
+            "objects.githubusercontent.com:443",
+        ] {
+            assert!(pairs.contains(&want.to_string()), "{want} in {pairs:?}");
+        }
+        assert_eq!(pairs.len(), BASE.len() + 4, "{pairs:?}");
     }
 
     #[test]

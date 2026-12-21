@@ -251,6 +251,7 @@ pub fn facts_with(home: &Path, s: &Start, env: &dyn Fn(&str) -> String) -> Facts
     };
     Facts {
         issue,
+        site: crate::facts::ReportSite::default(),
         repo: env("TEHAS_REPO"),
         home: env("HOME"),
         hostname,
@@ -325,10 +326,20 @@ fn run_log(p: &Path) -> RunLog {
     }
 }
 
+/// Seconds docker may take to say when an image was built, and between the TERM
+/// and the KILL of that call. Short: a stopped cycle has TimeoutStopSec for its
+/// whole report, and the answer is for the analytics alone.
+const BUILT_WAIT: [u64; 2] = [5, 1];
+
+/// The most the call takes.
+#[cfg(test)]
+pub(crate) const BUILT_WORST: Duration = Duration::from_secs(BUILT_WAIT[0] + BUILT_WAIT[1]);
+
 /// When the image `id` was built, as docker prints .Created, or nothing.
 fn built(id: &str) -> String {
+    let [wait, kill] = BUILT_WAIT.map(|s| s.to_string());
     let out = Command::new("timeout")
-        .args(["-k", "5", "30", "docker", "image", "inspect", "--format"])
+        .args(["-k", &kill, &wait, "docker", "image", "inspect", "--format"])
         .args(["{{.Created}}", id])
         .output();
     match out {

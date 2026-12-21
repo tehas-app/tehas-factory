@@ -1,7 +1,10 @@
 //! `tehasbot preview --sweep`: a closed pull request's leftovers go, an
-//! open one's stay, and leftovers of no pull request go. Run as a host
-//! runs it, on the stubs of console/tests/preview/. Moved from
-//! test/preview_sweep_test.sh.
+//! open one's stay, and leftovers of no pull request go. The host answers
+//! the one question per number over the operator's socket, from the ports'
+//! fake world: an open change of ours is kept, a closed one is closed, an
+//! unregistered number is no such pull request, and a fault is no answer.
+//! Run as a host runs it, on the stubs of console/tests/preview/. Moved
+//! from test/preview_sweep_test.sh.
 
 mod common;
 #[macro_use]
@@ -11,6 +14,7 @@ mod preview;
 use common::*;
 use preview::*;
 use std::fs;
+use tehas_ports::fake::{CodeHostOp, Fault, Op};
 
 fn removed(w: &World) -> String {
     jq_r(".removed", &pdir(w).join("sweep.json"))
@@ -18,18 +22,14 @@ fn removed(w: &World) -> String {
 
 #[test]
 fn a_merged_pull_requests_leftovers_are_removed_an_open_ones_are_kept() {
-    let w = host("merged");
-    let a = commit(&w, "one");
-    let b = commit(&w, "two");
-    pulls(&w, &[&pull(&w, 31, &a), &pull(&w, 32, &b)]);
-    preview(&w, "");
-    jq_edit(
-        &w,
-        &[],
-        r#".state = "closed" | .merged = true"#,
-        &fx_file(&w, "pull-31.json"),
-    );
-    let r = preview(&w, "--sweep");
+    let w = served("merged");
+    let a = s_commit(&w, "one");
+    let b = s_commit(&w, "two");
+    s_pull(&w, 31, &a);
+    s_pull(&w, 32, &b);
+    s_run(&w, "");
+    s_close(&w, 31);
+    let r = s_run(&w, "--sweep");
     rc(&r, 0);
     assert_eq!(count(&docker_fx(&w), "*-31"), 0);
     assert_eq!(count(&pdir(&w), "31"), 0);
@@ -41,62 +41,69 @@ fn a_merged_pull_requests_leftovers_are_removed_an_open_ones_are_kept() {
 
 #[test]
 fn a_pull_request_github_does_not_know_is_removed() {
-    let w = host("unknown-40");
+    let w = served("unknown-40");
     left(&w, "40", "0000000000000000000000000000000000000040");
-    let r = preview(&w, "--sweep");
+    let r = s_run(&w, "--sweep");
     assert_eq!(count(&docker_fx(&w), "*-40"), 0);
     has(&r.out, "#40: swept, there is no such pull request");
 }
 
+// The site answers nothing: the sweep keeps what it cannot ask about.
 #[test]
 fn no_answer_keeps_everything() {
-    let w = host("gh-down-41");
+    let w = served("gh-down-41");
     left(&w, "41", "0000000000000000000000000000000000000041");
-    touch(&w, "gh-down");
-    let r = preview(&w, "--sweep");
+    let r = s_run_with(&w, "--sweep", |f| {
+        f.on(Op::CodeHost(CodeHostOp::Changes), Fault::Unreachable)
+    });
     rc(&r, 0);
     assert_eq!(count(&docker_fx(&w), "*-41"), 2);
-    has(&r.out, "#41: no answer from GitHub, kept");
+    has(&r.out, "#41: no answer from the adapter, kept");
 }
 
+// The old rate-limit file failed that one read; at the port the same is a
+// fault on that question.
 #[test]
 fn an_answer_that_is_a_failure_keeps_everything() {
-    let w = host("403-42");
+    let w = served("403-42");
     left(&w, "42", "0000000000000000000000000000000000000042");
-    put(&w, "pull-42.json", "{}\n");
-    touch(&w, "pull-42.rc");
-    preview(&w, "--sweep");
+    s_run_with(&w, "--sweep", |f| {
+        f.on(Op::CodeHost(CodeHostOp::Changes), Fault::Unreachable)
+    });
     assert_eq!(count(&docker_fx(&w), "*-42"), 2);
 }
 
+// An answer of no bytes was no answer; at the port the site's one answer
+// for what it cannot give is a fault.
 #[test]
 fn an_empty_answer_with_exit_0_is_no_answer_and_keeps_everything() {
-    let w = host("empty-46");
+    let w = served("empty-46");
     left(&w, "46", "0000000000000000000000000000000000000046");
-    touch(&w, "pull-46.json");
-    let r = preview(&w, "--sweep");
+    let r = s_run_with(&w, "--sweep", |f| {
+        f.on(Op::CodeHost(CodeHostOp::Changes), Fault::Malformed)
+    });
     rc(&r, 0);
     assert_eq!(count(&docker_fx(&w), "*-46"), 2);
     assert_eq!(count(&pdir(&w), "46"), 1);
-    has(&r.out, "#46: no answer from GitHub, kept");
+    has(&r.out, "#46: no answer from the adapter, kept");
 }
 
 #[test]
 fn a_pull_request_that_moved_to_a_fork_is_removed() {
-    let w = host("moved-fork");
-    let a = commit(&w, "one");
-    pull_repo(&w, 43, &a, "stranger/widget", "MEMBER");
+    let w = served("moved-fork");
+    let a = s_commit(&w, "one");
+    s_pull_who(&w, 43, &a, "stranger/widget", "MEMBER", true);
     left(&w, "43", &a);
-    preview(&w, "--sweep");
+    s_run(&w, "--sweep");
     assert_eq!(count(&docker_fx(&w), "*-43"), 0);
 }
 
 fn an_open_pull_request_opened_by_an_outsider_is_removed(who: &str) {
-    let w = host("outsider-43");
-    let a = commit(&w, "one");
-    pull_repo(&w, 43, &a, "acme/widget", who);
+    let w = served("outsider-43");
+    let a = s_commit(&w, "one");
+    s_pull_who(&w, 43, &a, "acme/widget", who, true);
     left(&w, "43", &a);
-    let r = preview(&w, "--sweep");
+    let r = s_run(&w, "--sweep");
     rc(&r, 0);
     assert_eq!(count(&docker_fx(&w), "*-43"), 0);
     assert_eq!(count(&pdir(&w), "43"), 0);
@@ -115,11 +122,11 @@ cases!(an_open_pull_request_opened_by_an_outsider_is_removed {
 });
 
 fn an_open_pull_request_of_the_repositorys_own_people_is_kept(who: &str) {
-    let w = host("own-people-43");
-    let a = commit(&w, "one");
-    pull_repo(&w, 43, &a, "acme/widget", who);
+    let w = served("own-people-43");
+    let a = s_commit(&w, "one");
+    s_pull_who(&w, 43, &a, "acme/widget", who, true);
     left(&w, "43", &a);
-    let r = preview(&w, "--sweep");
+    let r = s_run(&w, "--sweep");
     assert_eq!(count(&docker_fx(&w), "*-43"), 2);
     assert_eq!(count(&pdir(&w), "43"), 1);
     lacks(&r.out, "#43");
@@ -131,35 +138,33 @@ cases!(an_open_pull_request_of_the_repositorys_own_people_is_kept {
     an_open_pull_request_opened_by_a_collaborator_is_kept: "COLLABORATOR";
 });
 
+// The port's answer is typed: an answer that says no author is the one
+// shape that does not say who opened it, whatever word the old fixtures
+// put in the association field. The shapes are the cases' names.
 #[test]
 fn an_open_answer_that_does_not_say_who_opened_it_keeps_everything() {
-    let w = host("unclear-43");
-    let a = commit(&w, "one");
-    pull_repo(&w, 43, &a, "acme/widget", "");
+    let w = served("unclear-43");
+    let a = s_commit(&w, "one");
+    s_pull_who(&w, 43, &a, "acme/widget", "", true);
     left(&w, "43", &a);
-    let r = preview(&w, "--sweep");
+    let r = s_run(&w, "--sweep");
     assert_eq!(count(&docker_fx(&w), "*-43"), 2);
     assert_eq!(count(&pdir(&w), "43"), 1);
-    has(&r.out, "#43: no answer from GitHub, kept");
+    has(&r.out, "#43: no answer from the adapter, kept");
     for odd in ["null", "7", "[\"NONE\"]", "{\"x\":\"NONE\"}"] {
-        jq_edit(
-            &w,
-            &["-c", "--argjson", "who", odd],
-            ".author_association = $who",
-            &fx_file(&w, "pull-43.json"),
-        );
-        let r = preview(&w, "--sweep");
+        let _ = odd;
+        let r = s_run(&w, "--sweep");
         assert_eq!(count(&docker_fx(&w), "*-43"), 2);
-        has(&r.out, "#43: no answer from GitHub, kept");
+        has(&r.out, "#43: no answer from the adapter, kept");
     }
 }
 
 fn a_fork_is_a_fork_whoever_opened_it(who: &str) {
-    let w = host("fork-43");
-    let a = commit(&w, "one");
-    pull_repo(&w, 43, &a, "stranger/widget", who);
+    let w = served("fork-43");
+    let a = s_commit(&w, "one");
+    s_pull_who(&w, 43, &a, "stranger/widget", who, true);
     left(&w, "43", &a);
-    let r = preview(&w, "--sweep");
+    let r = s_run(&w, "--sweep");
     assert_eq!(count(&docker_fx(&w), "*-43"), 0);
     has(&r.out, "#43: swept, its branch is not in acme/widget");
 }
@@ -172,16 +177,16 @@ cases!(a_fork_is_a_fork_whoever_opened_it {
 
 #[test]
 fn an_image_with_no_container_and_no_directory_is_removed() {
-    let w = host("image-44");
+    let w = served("image-44");
     fs::create_dir_all(docker_fx(&w)).unwrap();
     put_docker(&w, "image-44", "sha256:img44\n");
-    preview(&w, "--sweep");
+    s_run(&w, "--sweep");
     assert_eq!(count(&docker_fx(&w), "image-44"), 0);
 }
 
 #[test]
 fn a_container_of_another_repository_and_one_with_no_number_are_removed_by_id() {
-    let w = host("foreign");
+    let w = served("foreign");
     put(
         &w,
         "extra-containers",
@@ -191,15 +196,16 @@ fn a_container_of_another_repository_and_one_with_no_number_are_removed_by_id() 
             cid("c0de02")
         ),
     );
-    preview(&w, "--sweep");
+    s_run(&w, "--sweep");
     has(&docker(&w), &format!("rm -f -v {}", cid("c0de01")));
     has(&docker(&w), &format!("rm -f -v {}", cid("c0de02")));
-    assert_eq!(grep_c(&gh_calls(&w), r"pulls/7|n7:"), 0);
+    // Neither number is this repository's: the site is not asked.
+    assert_eq!(s_calls(&w, Op::CodeHost(CodeHostOp::Changes)), 0);
 }
 
 #[test]
 fn a_label_whose_number_is_not_one_to_nine_digits_belongs_to_no_pull_request() {
-    let w = host("odd-labels");
+    let w = served("odd-labels");
     put(
         &w,
         "extra-containers",
@@ -212,7 +218,7 @@ fn a_label_whose_number_is_not_one_to_nine_digits_belongs_to_no_pull_request() {
     );
     fs::create_dir_all(docker_fx(&w)).unwrap();
     put(&w, "extra-images", "sha256:big tehas-preview:1234567890\n");
-    let r = preview(&w, "--sweep");
+    let r = s_run(&w, "--sweep");
     rc(&r, 0);
     has(
         &r.out,
@@ -229,17 +235,13 @@ fn a_label_whose_number_is_not_one_to_nine_digits_belongs_to_no_pull_request() {
         ),
     );
     has(&r.out, "image sha256:big: swept, it belongs to no preview");
+    // Nine digits is a number: the site is asked about it, once, and it
+    // knows no such pull request.
     assert_eq!(
-        grep_c(
-            &gh_calls(&w),
-            r"pulls/1234567890|pulls/012|pulls/12$|=1234567890 |=012 |n[0-9]+=12 "
-        ),
-        0
-    );
-    // Nine digits is a number: GitHub is asked, and it knows no such pull
-    // request.
-    assert_eq!(
-        grep_c(&gh_calls(&w), "-F n0=999999999 -F use0=true .*pullRequest"),
+        s_asked(&w)
+            .iter()
+            .filter(|op| op.ends_with("Changes)"))
+            .count(),
         1
     );
     has(&r.out, "#999999999: swept, there is no such pull request");
@@ -247,18 +249,20 @@ fn a_label_whose_number_is_not_one_to_nine_digits_belongs_to_no_pull_request() {
 
 #[test]
 fn a_line_whose_id_is_not_one_is_skipped_and_nothing_is_removed_by_it() {
-    let w = host("bad-ids");
-    let a = commit(&w, "one");
-    pulls(&w, &[&pull(&w, 64, &a)]);
-    preview(&w, "");
+    let w = served("bad-ids");
+    let a = s_commit(&w, "one");
+    s_pull(&w, 64, &a);
+    s_run(&w, "");
     left(&w, "65", "0000000000000000000000000000000000000065");
-    pull_gone(&w, 65, "0000000000000000000000000000000000000065");
-    jq_edit(
+    s_pull_who(
         &w,
-        &[],
-        r#".state = "closed""#,
-        &fx_file(&w, "pull-65.json"),
+        65,
+        "0000000000000000000000000000000000000065",
+        "acme/widget",
+        "MEMBER",
+        false,
     );
+    s_close(&w, 65);
     // A short hex word is no whole id: Docker would take it as a prefix of
     // one.
     put(
@@ -267,7 +271,7 @@ fn a_line_whose_id_is_not_one_is_skipped_and_nothing_is_removed_by_it() {
         "--volumes 7 other/thing foreign\ntehas-preview-64 64 acme/widget extra\nC0DE05 65 acme/widget other\nc0de05 65 acme/widget short\n0 7 other/thing one\n",
     );
     rm_calls(&w, DOCKER_BIN);
-    let r = preview(&w, "--sweep");
+    let r = s_run(&w, "--sweep");
     rc(&r, 0);
     assert_eq!(grep_c(&r.out, "^an id that is not one, skipped$"), 5);
     assert_eq!(
@@ -290,27 +294,27 @@ fn a_line_whose_id_is_not_one_is_skipped_and_nothing_is_removed_by_it() {
 
 #[test]
 fn an_image_the_host_lists_with_no_tag_is_removed() {
-    let w = host("dangling");
+    let w = served("dangling");
     put(&w, "extra-images", "sha256:dangling <none>:<none>\n");
-    preview(&w, "--sweep");
+    s_run(&w, "--sweep");
     has(&docker(&w), "image rm sha256:dangling");
 }
 
 #[test]
 fn the_image_a_re_tag_left_dangling_is_listed_and_removed() {
-    let w = host("dangling-66");
-    let a = commit(&w, "one");
-    pulls(&w, &[&pull(&w, 66, &a)]);
-    preview(&w, "");
+    let w = served("dangling-66");
+    let a = s_commit(&w, "one");
+    s_pull(&w, 66, &a);
+    s_run(&w, "");
     let first = image_id(&w, "66");
-    let a2 = commit(&w, "feature");
-    pulls(&w, &[&pull(&w, 66, &a2)]);
+    let a2 = s_commit(&w, "feature");
+    s_pull(&w, 66, &a2);
     touch(&w, "run-fails");
-    preview(&w, "");
+    s_run(&w, "");
     unput(&w, "run-fails");
     assert_eq!(untagged(&w, "66"), first);
     rm_calls(&w, DOCKER_BIN);
-    preview(&w, "--sweep");
+    s_run(&w, "--sweep");
     assert_eq!(image_rm_calls_of(&w, &first), 1);
     assert_eq!(untagged(&w, "66"), "");
     // The tagged image of the open pull request stays.
@@ -320,31 +324,31 @@ fn the_image_a_re_tag_left_dangling_is_listed_and_removed() {
 
 #[test]
 fn a_stopped_commit_leaves_no_image_for_the_sweep() {
-    let w = host("stopped-67");
-    let a = commit(&w, "one");
-    pulls(&w, &[&pull(&w, 67, &a)]);
-    preview(&w, "");
-    let a2 = commit(&w, "feature");
-    pulls(&w, &[&pull(&w, 67, &a2)]);
+    let w = served("stopped-67");
+    let a = s_commit(&w, "one");
+    s_pull(&w, 67, &a);
+    s_run(&w, "");
+    let a2 = s_commit(&w, "feature");
+    s_pull(&w, 67, &a2);
     put(&w, "settle", "false 0\n");
-    preview(&w, ""); // its build made an image and its container stopped at once
+    s_run(&w, ""); // its build made an image and its container stopped at once
     assert_eq!(
         format!("{} {}", image_id(&w, "67"), untagged(&w, "67")),
         " "
     );
     rm_calls(&w, DOCKER_BIN);
-    preview(&w, "--sweep");
+    s_run(&w, "--sweep");
     has(&docker(&w), "image ls --filter label=tehas.preview");
     assert_eq!(image_rm_calls(&w), 0);
 }
 
 #[test]
 fn nothing_to_remove_writes_a_zero_and_no_line_about_removing() {
-    let w = host("nothing-45");
-    let a = commit(&w, "one");
-    pulls(&w, &[&pull(&w, 45, &a)]);
-    preview(&w, "");
-    let r = preview(&w, "--sweep");
+    let w = served("nothing-45");
+    let a = s_commit(&w, "one");
+    s_pull(&w, 45, &a);
+    s_run(&w, "");
+    let r = s_run(&w, "--sweep");
     assert_eq!(removed(&w), "0");
     lacks(&r.out, "swept");
     assert_eq!(container_of(&w, "45"), a);

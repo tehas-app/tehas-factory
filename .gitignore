@@ -40,3 +40,8 @@ __pycache__/
 # taken back out of it. Made on every build, never kept.
 /console/adapter-api/host-wit/
 console/operator/tests/wasi_laws/wasidemo/Cargo.lock
+# The adapter's folder that cargo xtask adapter-fetch brings into a
+# checkout: the pinned component with its route table, its documents and
+# its kit. A release carries its own copy under its signature; the
+# checkout's is fetched, never committed.
+/libexec/adapter/

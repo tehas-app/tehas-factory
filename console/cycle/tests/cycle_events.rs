@@ -1,13 +1,14 @@
 //! The events a cycle raises (docs/specs/2026-11-22-events.md, T11.8): one
-//! log line each, in order, and each the fact the store then holds.
+//! log line each, in order, and each the fact the store then holds. The
+//! cycles run on the ports' fake provider served, with no gh on the PATH.
 
 mod common;
 
-use common::{issue_answer, site_of, World};
-use tehas_core::raise::Writer;
-use tehas_cycle::{after, events};
+use std::sync::Arc;
+use tehas_adapter_api::serve::Served;
 use tehas_ports::events::{Envelope, Event, Name};
-use tehas_ports::fake::FakeSite;
+use tehas_ports::fake::{Clock, FakeSite, Faulty, World as FakeWorld};
+use tehas_ports::{At, Body, CloseReason, Mark, State, TicketKey, Write};
 
 /// The envelopes the cycle's log listener wrote, in order.
 fn raised(out: &str) -> Vec<Envelope> {
@@ -24,146 +25,73 @@ fn names(all: &[Envelope]) -> Vec<Name> {
     all.iter().map(Envelope::name).collect()
 }
 
-#[test]
-fn a_park_raises_its_start_its_park_its_question_and_its_end_in_order() {
-    // The binary: its start first, then the events of its end. The stub gh
-    // takes no note the adapter sends, so its question is shown in process
-    // below.
-    let w = World::new("events-park");
-    let r = w.run7();
-    let all = raised(&r.out);
-    let but_asked: Vec<Name> = names(&all)
-        .into_iter()
-        .filter(|n| *n != Name::QuestionAsked)
-        .collect();
-    assert_eq!(
-        but_asked,
-        [Name::CycleStarted, Name::CycleParked, Name::CycleEnded],
-        "{}",
-        r.out
-    );
-    let line = w.history0();
-    for e in &all {
-        match &e.event {
-            Event::CycleStarted(p) => {
-                assert_eq!(p.started.secs(), line["started_at"].as_i64().unwrap());
-            }
-            Event::CycleParked(p) => assert_eq!(p.at.secs(), line["at"].as_i64().unwrap()),
-            Event::CycleEnded(p) => {
-                assert!(p.parked);
-                assert_eq!(p.ended.secs(), line["at"].as_i64().unwrap());
-                assert_eq!(p.outcome, line["status"].as_str().unwrap());
-            }
-            Event::QuestionAsked(_) => {}
-            other => panic!("{other:?}"),
-        }
-        if e.name() != Name::QuestionAsked {
-            assert_eq!(e.key.as_str(), "7-1");
-        }
-    }
-    // In process: the report asks its question on the fake, its end goes on
-    // record as tehas-cycle records it, and the end raises the park, the
-    // question and the end, in that order.
-    let w = World::new("events-park-asked");
-    let t = w.report_through(&site_of(&w), &FakeSite::new(&site_of(&w)));
-    let end: Vec<&str> = t.end.iter().map(String::as_str).collect();
-    w.store_locked(&end);
-    let d = events::wiring();
-    let ((), logged) =
-        after::holding(|| events::raise_ended(&d, &w.home, 7, 1, Writer::Report, &mut |_| None));
-    let all = raised(&logged);
-    assert_eq!(
-        names(&all),
-        [Name::CycleParked, Name::QuestionAsked, Name::CycleEnded],
-        "{logged}"
-    );
-    let line = w.history0();
-    let q = w.row(&["question-list", "--after", "0"])["questions"][0].clone();
-    assert_eq!(w.park_q(), "4002");
-    for e in &all {
-        match &e.event {
-            Event::CycleParked(p) => assert_eq!(p.at.secs(), line["at"].as_i64().unwrap()),
-            Event::QuestionAsked(p) => {
-                assert_eq!(p.question.get(), q["id"].as_u64().unwrap());
-                assert_eq!(p.asked_at.secs(), q["posted_at"].as_i64().unwrap());
-                assert_eq!(e.key.as_str(), q["id"].to_string());
-            }
-            Event::CycleEnded(p) => {
-                assert!(p.parked);
-                assert_eq!(p.ended.secs(), line["at"].as_i64().unwrap());
-                assert_eq!(p.outcome, line["status"].as_str().unwrap());
-            }
-            other => panic!("{other:?}"),
-        }
-        if e.name() != Name::QuestionAsked {
-            assert_eq!(e.key.as_str(), "7-1");
-        }
+/// The fake world a cycle runs on, with its served sockets, the recorder of
+/// a denial standing where the gh on the PATH would be.
+struct Stand {
+    world: FakeWorld,
+    _served: Served,
+}
+
+fn stand(w: &mut common::World, world: FakeWorld) -> Stand {
+    let site = Arc::new(Faulty::new(FakeSite::new(&world)));
+    let served = Served::temp(site.clone()).expect("the sockets bind");
+    // The runs take the operator's ports rather than the gh on the PATH.
+    let (name, dir) = served.env();
+    w.env(name, &dir.to_string_lossy());
+    w.env(tehas_core::features::GH_STUB_VAR, "");
+    w.env(tehas_core::features::TEST_VAR, "adapter");
+    std::fs::create_dir_all(w.home.join("libexec")).unwrap();
+    std::fs::write(w.home.join("libexec/tehas-adapter"), "").unwrap();
+    let recorder =
+        "#!/bin/sh\necho \"$*\" >>\"$T/denied\"\necho 'no stub stands in for it' >&2\nexit 97\n";
+    tehas_core::testing::write_exe(w.t().join("bin/gh"), recorder).unwrap();
+    Stand {
+        world,
+        _served: served,
     }
 }
 
-#[test]
-fn a_change_left_for_review_is_offered_after_the_end() {
-    let w = World::new("events-offered");
-    w.ended("handoff", "commit-pr", "feature/x", "");
-    w.fx("pr.txt", "https://github.com/acme/widget/pull/9\n");
-    let r = w.run7();
-    assert_eq!(r.rc, 0, "{}", r.out);
-    let all = raised(&r.out);
-    assert_eq!(
-        names(&all),
-        [Name::CycleStarted, Name::CycleEnded, Name::ChangeOffered],
-        "{}",
-        r.out
-    );
-    let Event::ChangeOffered(offer) = &all[2].event else {
-        unreachable!()
-    };
-    assert_eq!(offer.change.get(), 9);
-    assert_eq!(w.history0()["pr"], 9);
+impl Stand {
+    /// The denied recorder holds no line.
+    fn denied_nothing(&self, w: &common::World) {
+        let text = std::fs::read_to_string(w.t().join("denied")).unwrap_or_default();
+        assert!(text.is_empty(), "no stub stands in for:\n{text}");
+    }
+
+    /// The bodies of the notes the site took on issue 7.
+    fn notes(&self) -> String {
+        self.world
+            .wrote()
+            .into_iter()
+            .filter_map(|x| match x.what {
+                Write::TicketNote {
+                    ticket: TicketKey::Number(n),
+                    body: Body::Text(t),
+                    ..
+                } if n.get() == 7 => Some(t),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
 }
 
-#[test]
-fn a_merged_change_ends_and_raises_its_merge_once() {
-    // The line the report ended `merged` is the fact of the merge: the
-    // cycle raises `change.merged` with it, once, keyed on the change
-    // number, and offers that change again to nobody. The merge time is
-    // asked of the code-host port at the raise; here the stub gh answers
-    // the question for nothing, so the event carries the line's end: the
-    // ask is an ask, and its failure changes nothing else.
-    let w = World::new("events-merged");
-    w.ended("merged", "", "feature/x", "-");
-    w.merged_pr();
-    let r = w.run7();
-    let all = raised(&r.out);
-    assert_eq!(
-        names(&all),
-        [Name::CycleStarted, Name::CycleEnded, Name::ChangeMerged],
-        "{}",
-        r.out
-    );
-    let line = w.history0();
-    assert_eq!(line["status"].as_str().unwrap(), "merged");
-    assert_eq!(line["pr"].as_u64().unwrap(), 9);
-    let Event::CycleEnded(p) = &all[1].event else {
-        unreachable!()
-    };
-    assert!(!p.parked);
-    assert_eq!(p.ended.secs(), line["at"].as_i64().unwrap());
-    let Event::ChangeMerged(m) = &all[2].event else {
-        unreachable!()
-    };
-    assert_eq!(m.change.get(), 9);
-    assert_eq!(m.at.secs(), line["at"].as_i64().unwrap());
-    assert_eq!(all[2].key.as_str(), "9");
+/// #7 as the site holds it: closed, so a start of it is refused.
+fn closed_world() -> FakeWorld {
+    FakeWorld::new().ticket(7, |t| {
+        t.title("Install.sh checks the instance env")
+            .closed(CloseReason::Done)
+    })
 }
 
 // A start refused after it is on record wrote its own line, with no report:
 // it raises its end itself, once (T11.9).
 #[test]
 fn a_start_refused_before_its_runner_raises_its_start_and_its_end_once() {
-    let w = World::new("events-refused");
-    w.fx("issue-7.json", &issue_answer(7, r#"{"state":"closed"}"#));
+    let mut w = common::World::new("events-refused");
+    let stand = stand(&mut w, closed_world());
     let r = w.run7();
+    stand.denied_nothing(&w);
     assert_eq!(r.rc, 65, "{}", r.out);
     let all = raised(&r.out);
     assert_eq!(
@@ -181,15 +109,27 @@ fn a_start_refused_before_its_runner_raises_its_start_and_its_end_once() {
     let line = w.history0();
     assert_eq!(line["reported"], false);
     assert_eq!(p.ended.secs(), line["at"].as_i64().unwrap());
+    // Refused before the container: no note was written either.
+    assert_eq!(stand.notes(), "");
 }
 
 // A start that ends an open record as lost wrote that record's line: it
 // raises that end before its own start, and its own end after its report.
 #[test]
 fn a_start_that_ended_an_open_record_as_lost_raises_that_end_first() {
-    let w = World::new("events-replaced");
+    let mut w = common::World::new("events-replaced");
     w.store_locked(&["cycle-start", "7", "--by-hand"]);
+    let at = At::new(tehas_core::time::now() + 1200);
+    let world = FakeWorld::new()
+        .on_clock(Clock::new(at))
+        .ticket(7, |t| {
+            t.title("Install.sh checks the instance env")
+                .mark(Mark::State(State::Running))
+        })
+        .change(9, "feature/issue-7-installed", |c| c.body("Fixes #7"));
+    let stand = stand(&mut w, world);
     let r = w.run7();
+    stand.denied_nothing(&w);
     let all = raised(&r.out);
     let ends: Vec<(&str, Name)> = all
         .iter()

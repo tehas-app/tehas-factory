@@ -13,7 +13,7 @@
     "exit": 1,
     "picked": [],
     "log": [
-     "ERROR: acme/widget is now acme/gadget on GitHub: set TEHAS_REPO"
+     "ERROR: acme/widget is now acme/gadget on the code host: set TEHAS_REPO"
     ]
    }
   },

@@ -12,7 +12,17 @@ n=0
 n=$((n + 1))
 printf "%s\n" "$n" >"$T/docker.n"
 printf "%s\n" "$@" >"$T/calls/docker.args.$n"
-printf "%s\n" "${GH_TOKEN:-}" >"$T/calls/docker.token.$n"
+# What every docker client of the console is given of the host's token: the
+# law wants none of it, in the question, the probe and the turn alike
+# (tehas-app/tehas-factory#5087).
+printf '%s\n' "GH_TOKEN=${GH_TOKEN:-none}" >>"$T/calls/docker.env"
+# The start's question to the image about its credential helper: fx/helper.absent
+# makes the image answer that it lacks the file (tehas-app/tehas-factory#5087).
+case " $* " in
+  *"-x /usr/local/bin/tehas-git-credential "*)
+    [ ! -e "$T/fx/helper.absent" ] || exit 1
+    exit 0 ;;
+esac
 case " $* " in
   *" stop "*) : >"$T/calls/stopped" ;;
   *" /opt/pi-rukas/bin/pi-rukas-headless plan "*)

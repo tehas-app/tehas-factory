@@ -1,7 +1,7 @@
 //! The shapes lists of the two WIT packages, each written by one task from
 //! the resolved WIT of its folder: `cargo xtask plugin-shapes --root <dir>`
 //! writes api/wit/shapes-2.0.0.txt from api/wit, and `cargo xtask
-//! adapter-shapes --root <dir>` writes api/adapter/shapes-2.0.0.txt from
+//! adapter-shapes --root <dir>` writes api/adapter/shapes-3.0.0.txt from
 //! api/adapter (the adapter's world with the http, log and blobs it
 //! imports). Both are made by the same code, in blocks. A block is a head
 //! line and its members, each member a line of its own indented by two
@@ -62,7 +62,7 @@ pub const PLUGIN: Package = Package {
 /// it imports, resolved together.
 pub const ADAPTER: Package = Package {
     wit: "api/adapter",
-    out: "api/adapter/shapes-2.0.0.txt",
+    out: "api/adapter/shapes-3.0.0.txt",
     intro: "\
 # The shapes of the adapter's WIT package, written by
 # `cargo xtask adapter-shapes --root .` from api/adapter. Do not edit: change the
@@ -652,7 +652,7 @@ mod tests {
         );
     }
 
-    /// The adapter's list, `api/adapter/shapes-2.0.0.txt`.
+    /// The adapter's list, `api/adapter/shapes-3.0.0.txt`.
     mod adapter {
         use super::*;
 
@@ -700,7 +700,7 @@ mod tests {
             // label words keep to their one module.
             assert!(blocks[0].head.starts_with("package "), "{}", blocks[0].head);
             assert!(
-                blocks[0].head.ends_with(":adapter@2.0.0, grows"),
+                blocks[0].head.ends_with(":adapter@3.0.0, grows"),
                 "{}",
                 blocks[0].head
             );
@@ -708,7 +708,10 @@ mod tests {
                 block("world adapter imports, grows"),
                 ["outcome", "http", "log", "blobs"]
             );
-            assert_eq!(block("world adapter exports, closed"), ["site"]);
+            assert_eq!(
+                block("world adapter exports, closed"),
+                ["site", "credential"]
+            );
             // http as http.wit gives it, log as log.wit gives it.
             assert!(block("interface http, grows").contains(
                 &"http.request: func(req: http.outbound) -> result<http.answer, http.error>".into()

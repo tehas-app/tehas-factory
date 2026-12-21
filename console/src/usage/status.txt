@@ -17,7 +17,7 @@ for its frame.
 Usage: tehas status [--json]
 
   factory   pass: Idle, taking work. (40 s ago)
-  poll      last 24 s wall, 3.1 s CPU, 12 gh (0 writes); last hour 14 polls, 41 s CPU, 2 writes
+  poll      last 24 s wall, 3.1 s CPU, 12 calls (0 writes); last hour 14 polls, 41 s CPU, 2 writes
   queue     2 in line, 0 building, 1 in review, 0 stopped (40 s ago)
   cycle     #12 handoff at step review, 3 min ago
   plan      #7 turn 2 running, started 12 min ago

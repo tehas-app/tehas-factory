@@ -8,7 +8,11 @@ operator: questions, or a drafted plan to confirm. This command writes what
 the turn said and asked to a file and stops. The dispatcher posts it on the
 issue and, when an answer has come, runs the next turn in the same session.
 A tick on "Update this issue" makes a drafted plan the issue's text. One with
-no open points may need no tick. A refine also offers "File as a new issue".
+no open points may need no tick. A refine also offers "File as a new issue"
+and, of a plan that says nothing of later parts, "File as a new issue and
+close this one", which files the plan and closes the issue: its document says
+"close": true beside the filed list. A filing whose answer the site lost
+keeps the wish in its record, so the next turn still closes the original once.
 
 Usage:
   tehas plan <issue-number> --out <file> --keep <dir> --brief <file> [--kind refine]

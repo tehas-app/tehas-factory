@@ -1,13 +1,13 @@
 ---
 title: Overview
-description: "Tehas is The Lean Software Factory, powered by the Pi coding agent. How a GitHub issue flows through it to a reviewed pull request."
+description: "Tehas is The Lean Software Factory, powered by the Pi coding agent. How an issue flows through it to a reviewed pull request."
 ---
 
 # Tehas
 
 Tehas is [The Lean Software Factory](/lean-software-factory), powered by the
-[Pi coding agent](https://pi.dev) and [pi-rukas](https://github.com/trail-openers/pi-rukas). It turns a GitHub
-issue into a reviewed pull request without a person driving an agent session. GitHub issues are the only control plane: you label an issue,
+[Pi coding agent](https://pi.dev) and [pi-rukas](https://github.com/trail-openers/pi-rukas). It turns an
+issue into a reviewed pull request without a person driving an agent session. Issues on the code host are the only control plane: you label an issue,
 tehas works on it, and the result comes back as a pull request and comments on
 that issue. A human merges. Tehas never deploys and never touches production.
 
@@ -63,11 +63,11 @@ for what a finding does and what a cycle may defer.
 | -------------- | --------------------------------------------------------------------------------------------------------------------- |
 | The host       | Tehas: dispatcher, sandboxed agents, the gates and this site. One Unix user, everything under `~/tehas`. |
 | Model endpoint | All model inference. The host needs no GPU; it reaches the endpoint over a private network. In the example it is a [viiwork](https://github.com/janit/viiwork) mesh. |
-| GitHub         | The queue, the state (labels) and the results (pull requests and comments).                                           |
+| The code host  | The queue, the state (labels) and the results (pull requests and comments).                                           |
 
 ## What is optional
 
-tehas needs a host, a product repository, a [GitHub App](/github-app) (or a
+tehas needs a host, a product repository, [the adapter's app](/adapter-app) (or a
 bot account) and any
 OpenAI-compatible model endpoint. Everything in this table can be left out, and
 the factory works the same without it.
@@ -76,7 +76,7 @@ the factory works the same without it.
 | -------------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------ |
 | [viiwork](https://github.com/janit/viiwork) | A flexible meshed inference platform for both home and enterprise grade hardware. One possible model backend, the one the example instance uses. tehas does not require it | Use any other OpenAI-compatible endpoint               |
 | Work by hand         | `tehas dev`, for a person with an account on the host; one step as root lets the account in. See [Operating](/operating) | Work arrives as issues only |
-| Previews             | `TEHAS_PREVIEWS=on` with `TEHAS_DOMAIN`, and a `preview/Dockerfile` in the product. See [Previews](/edge) | A pull request is read on GitHub only          |
+| Previews             | `TEHAS_PREVIEWS=on` with `TEHAS_DOMAIN`, and a `preview/Dockerfile` in the product. See [Previews](/edge) | A pull request is read on the code host only   |
 | Search indexing      | `TEHAS_SITE_INDEXING=on`, for an instance published on the internet                                    | Every page says noindex                                |
 | Visitor analytics    | `TEHAS_SITE_ANALYTICS_SRC` and `TEHAS_SITE_ANALYTICS_NAME`, for an instance that wants to count visits     | No script is loaded                                    |
 | Pixel design         | `TEHAS_DESIGN=pixel`: the whole site in 16-bit pixel art                                        | Every page is beesknees26                              |

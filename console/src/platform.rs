@@ -8,13 +8,16 @@
 //! commit it is at and how many commits it is behind origin's default branch.
 //! A host with neither has no file.
 //!
-//! Each half reads the outside world at most once an hour, under a time limit,
-//! and state/platform-fetch says when it last tried and last succeeded, so a
-//! read that hangs or fails is tried again an hour later and changes nothing
-//! else. The last list of releases answered is kept in state/platform-newest.
+//! The checkout's read of origin runs at most once an hour, under a time
+//! limit, and state/platform-fetch says when it last tried and last
+//! succeeded, so a read that hangs or fails is tried again an hour later
+//! and changes nothing else. The read of the newest published release
+//! runs on that same beat and reaches GitHub through the plugin alone,
+//! over a child host of the release project (DS4): the answer last kept
+//! in state/platform-newest is what the file shows when no child answers.
 
 use crate::jq::{obj, J};
-use crate::update::release::{older, prerelease, stale, tag_ok};
+use crate::update::release::{anonymous_instead, older, prerelease, stale, tag_ok};
 use std::fs;
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -23,19 +26,20 @@ use std::time::Duration;
 use tehas_core::file::{write_atomic, Temp};
 use tehas_core::home::{Home, State};
 use tehas_core::time;
-use tehas_ports::{Actor, CodeHost, Got, Outcome, Passing, Release, Scope, Sent};
+use tehas_ports::{Actor, CodeHost, Got, Release, Scope};
 
 const FETCH_EVERY: i64 = 3600;
 const FETCH_LIMIT: u64 = 60;
 /// How many of the newest releases the read asks for, as its old
-/// `per_page=100` did. The adapter reads every page of the list up to its
+/// `per_page=100` did. The plugin reads every page of the list up to its
 /// own bound of a thousand before it takes these: a project with more
 /// releases than that answers the read `Unread(Cut)` instead, where the
 /// old one-page call kept answering from the first hundred.
 const RECENT: u32 = 100;
 
 /// The handle maker of the release reads: the console's wiring makes the
-/// same site it hands `tehas update`'s reads, with a caller of its own.
+/// child host of the closed set and hands its site, with a caller of its
+/// own (DS4 3.1, row 10).
 type Releases<'a> = &'a dyn Fn(&Actor, &str, Duration) -> Got<Box<dyn CodeHost + Send>>;
 
 /// Write live/platform.json, or take it away on a host with no platform.
@@ -83,27 +87,10 @@ fn newest_of(list: &[Release]) -> Option<String> {
     newest.map(str::to_string)
 }
 
-/// Whether the factory's answer, to the handle's making or to its call,
-/// sends the read to the anonymous handle: a gh with no credential or one
-/// no longer good, one that may not read the project, or no gh to run,
-/// nothing sent. The rule `tehas update`'s release reads use
-/// (console/ops/src/update/release.rs), here for the host's own read.
-fn anonymous_instead(o: &Outcome) -> bool {
-    matches!(
-        o,
-        Outcome::SignedOut
-            | Outcome::Forbidden
-            | Outcome::Unavailable {
-                why: Passing::Unreachable,
-                sent: Sent::No,
-            }
-    )
-}
-
-/// The newest published release, or nothing when GitHub does not answer or
-/// names none. The factory's handle at read scope asks first, which reaches
-/// a private repository with the bot's token; the anonymous one answers
-/// when that says so, through curl with no credential.
+/// The newest published release, or nothing when no child answers or
+/// names none. The factory's handle at read scope asks first, and the
+/// anonymous one answers when that says so: the read goes out as nobody
+/// over the child host, the plugin owning the call (DS4 3.1, row 10).
 fn newest_read(site: Releases<'_>) -> Option<String> {
     let repo = tehas_core::release::repo()?;
     let first = NonZeroU32::new(RECENT)?;
@@ -113,6 +100,10 @@ fn newest_read(site: Releases<'_>) -> Option<String> {
     };
     match ask(Actor::Ours(Scope::Read)) {
         Ok(list) => newest_of(&list),
+        // The rule of `tehas update`'s release reads: no token to lend,
+        // or one that could not be had, reads as nobody once; a token
+        // GitHub refuses ends the read and is not asked again as nobody
+        // (#5622).
         Err(o) if anonymous_instead(&o) => {
             ask(Actor::Anonymous).ok().and_then(|list| newest_of(&list))
         }
@@ -161,12 +152,13 @@ fn put(live: &Path, file: &J) {
 }
 
 /// A host that runs a release: the version current points at, the newest
-/// there is, and nothing of a checkout it may still hold. A cached newest
-/// that is no version, or older than the installed one, or beside an installed
-/// version that is none, goes, and the next read asks again. A prerelease is
-/// ahead of the newest release, so an older newest stays beside one. The
-/// commit is the one the release was built from, from its COMMIT file, and is
-/// left out when the release has none.
+/// there is, and nothing of a checkout it may still hold. The newest comes
+/// from the read of the plugin over the child host, at most hourly: a
+/// cached newest that is no version, or older than the installed one, or
+/// beside an installed version that is none, goes, and the next read asks
+/// again. A prerelease is ahead of the newest release, so an older newest
+/// stays beside one. The commit is the one the release was built from,
+/// from its COMMIT file, and is left out when the release has none.
 fn release(home: &Path, live: &Path, installed: &str, site: Releases<'_>) {
     let at = Home::new(home);
     let stamp = at.state(State::PlatformFetch);
@@ -309,43 +301,7 @@ fn checkout(home: &Path, live: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tehas_ports::fake::{FakeSite, World};
-    use tehas_ports::{Caller, ReleaseId, Site, TagName, WebLink};
-
-    fn release_of(tag: &str, draft: bool, prerelease: bool) -> Release {
-        let mut r = Release::new(
-            ReleaseId::new(tag),
-            TagName::new(tag).unwrap(),
-            WebLink::new("https://example.test/r").unwrap(),
-        );
-        r.draft = draft;
-        r.prerelease = prerelease;
-        r
-    }
-
-    #[test]
-    fn the_newest_is_by_version_and_leaves_out_what_is_not_published() {
-        let list = vec![
-            release_of("v0.9.0", false, false),
-            release_of("v0.10.0", false, false),
-            release_of("v0.11.0", true, false),
-            release_of("v0.12.0", false, true),
-            release_of("nightly", false, false),
-            release_of("v0.11.0-rc.1", false, true),
-            // A prerelease is never the newest, flagged or not.
-            release_of("v0.11.0-rc.2", false, false),
-        ];
-        let pre = vec![
-            release_of("v0.10.0", false, false),
-            release_of("v0.11.0-alpha.1", false, false),
-            release_of("v0.11.0-beta.1", false, true),
-        ];
-        assert_eq!(newest_of(&pre).as_deref(), Some("v0.10.0"));
-        assert_eq!(newest_of(&list).as_deref(), Some("v0.10.0"));
-        assert_eq!(newest_of(&[]), None);
-        // A draft is passed over before its tag is weighed.
-        assert_eq!(newest_of(&[release_of("v9.9.9", true, false)]), None);
-    }
+    use tehas_ports::{Outcome, Passing, Sent};
 
     #[test]
     fn the_stamp_holds_two_numbers_or_says_nothing() {
@@ -423,70 +379,43 @@ mod tests {
         Err(Outcome::Refused(tehas_ports::Refusal::Unsupported))
     }
 
-    /// The newest published release the fake answers with, the drafts and
-    /// prereleases of the list passed over. The read is signed in, its
-    /// answer cached, and the stamp says when it worked.
+    /// The newest is by version, and drafts, prereleases and tags that are
+    /// no version are passed over.
     #[test]
-    fn the_read_asks_the_factory_handle_and_keeps_the_newest_published() {
-        let world = World::new()
-            .release("v0.9.0", &[])
-            .release("v0.11.0-rc.2", &[])
-            .release("nightly", &[])
-            .release("v0.10.0", &[]);
-        let site = |by: &Actor, _: &str, _: Duration| {
-            assert_eq!(*by, Actor::Ours(Scope::Read));
-            FakeSite::new(&world)
-                .code_host(by, Caller::new("platform"))
-                .map_err(|_| Outcome::Unread(tehas_ports::Unread::Malformed))
-        };
-        assert_eq!(newest_read(&site).as_deref(), Some("v0.10.0"));
+    fn the_newest_is_by_version_and_leaves_out_what_is_not_published() {
+        let list = vec![
+            release_of("v0.9.0", false, false),
+            release_of("v0.10.0", false, false),
+            release_of("v0.11.0", true, false),
+            release_of("v0.12.0", false, true),
+            release_of("nightly", false, false),
+            release_of("v0.11.0-rc.1", false, true),
+            // A prerelease is never the newest, flagged or not.
+            release_of("v0.11.0-rc.2", false, false),
+        ];
+        assert_eq!(newest_of(&list).as_deref(), Some("v0.10.0"));
+        assert_eq!(newest_of(&[]), None);
+        // A draft is passed over before its tag is weighed.
+        assert_eq!(newest_of(&[release_of("v9.9.9", true, false)]), None);
     }
 
-    /// A gh with no credential sends the read to the anonymous handle; a
-    /// failure of the site itself does not. The fake answers every method,
-    /// so it cannot show that the real anonymous handle implements this
-    /// read: the shell test
-    /// `platform_a_signed_out_host_reads_the_newest_over_anonymous_curl`
-    /// runs the same fallback against the real adapter, with curl
-    /// answering the list.
-    #[test]
-    fn a_signed_out_gh_sends_the_read_to_the_anonymous_handle() {
-        let world = World::new().release("v0.10.0", &[]);
-        let site = |by: &Actor, _: &str, _: Duration| {
-            if *by == Actor::Anonymous {
-                FakeSite::new(&world)
-                    .code_host(by, Caller::new("platform"))
-                    .map_err(|_| Outcome::Unread(tehas_ports::Unread::Malformed))
-            } else {
-                Err(Outcome::SignedOut)
-            }
-        };
-        assert_eq!(newest_read(&site).as_deref(), Some("v0.10.0"));
-        let site = |by: &Actor, _: &str, _: Duration| {
-            if *by == Actor::Anonymous {
-                panic!("a failure of the site does not send the read to the anonymous handle")
-            }
-            Err(Outcome::Unavailable {
-                why: Passing::Server,
-                sent: tehas_ports::Sent::Maybe,
-            })
-        };
-        assert_eq!(newest_read(&site), None);
-    }
-
-    /// A fresh read writes the newest into live/platform.json, caches it in
-    /// state/platform-newest, and says when it worked.
+    /// The read of the newest published release asks the factory's handle
+    /// at read scope first, and its answer fills the file, the cache and
+    /// the stamp.
     #[test]
     fn a_fresh_read_fills_the_file_the_cache_and_the_stamp() {
+        use tehas_ports::Site;
         let home = tehas_core::testdir::TestDir::new("read");
         let at = Home::new(home.to_path_buf());
         let live = at.live_dir();
         fs::create_dir_all(at.state_dir()).unwrap();
         fs::create_dir_all(&live).unwrap();
-        let world = World::new().release("v0.10.0", &[]).release("v0.9.0", &[]);
+        let world = tehas_ports::fake::World::new()
+            .release("v0.10.0", &[])
+            .release("v0.9.0", &[]);
         let site = |by: &Actor, _: &str, _: Duration| {
-            FakeSite::new(&world)
-                .code_host(by, Caller::new("platform"))
+            tehas_ports::fake::FakeSite::new(&world)
+                .code_host(by, tehas_ports::Caller::new("platform"))
                 .map_err(|_| Outcome::Unread(tehas_ports::Unread::Malformed))
         };
         release(&home, &live, "v0.9.0", &site);
@@ -500,5 +429,109 @@ mod tests {
         let (last, fetched) = stamp_read(&at.state(State::PlatformFetch));
         assert!(last > 0);
         assert_eq!(fetched, last.to_string());
+    }
+
+    /// A factory try that could lend nothing sends the read to the
+    /// anonymous handle; a failure that may have been sent does not.
+    #[test]
+    fn a_try_that_sent_nothing_falls_to_the_anonymous_handle() {
+        use tehas_ports::Site;
+        let world = tehas_ports::fake::World::new().release("v0.10.0", &[]);
+        let site = |by: &Actor, _: &str, _: Duration| {
+            if *by == Actor::Anonymous {
+                tehas_ports::fake::FakeSite::new(&world)
+                    .code_host(by, tehas_ports::Caller::new("platform"))
+                    .map_err(|_| Outcome::Unread(tehas_ports::Unread::Malformed))
+            } else {
+                Err(Outcome::Unavailable {
+                    why: Passing::Unreachable,
+                    sent: Sent::No,
+                })
+            }
+        };
+        assert_eq!(newest_read(&site).as_deref(), Some("v0.10.0"));
+        let site = |by: &Actor, _: &str, _: Duration| {
+            if *by == Actor::Anonymous {
+                panic!("a failure that may have been sent does not fall to the anonymous handle")
+            }
+            Err(Outcome::Unavailable {
+                why: Passing::Server,
+                sent: tehas_ports::Sent::Maybe,
+            })
+        };
+        assert_eq!(newest_read(&site), None);
+    }
+
+    /// A refused or expired token ends the read: it is not asked again as
+    /// nobody, which would hide its cause (#5622).
+    #[test]
+    fn a_refused_token_ends_the_read_without_a_try_as_nobody() {
+        for refused in [Outcome::SignedOut, Outcome::Forbidden] {
+            let site = |by: &Actor, _: &str, _: Duration| {
+                if *by == Actor::Anonymous {
+                    panic!("{refused:?} was followed by a try as nobody")
+                }
+                Err(refused.clone())
+            };
+            assert_eq!(newest_read(&site), None, "{refused:?}");
+        }
+    }
+
+    /// A release token that could not be had for another cause than the
+    /// App's absence reads the newest as nobody, once: the factory's try
+    /// answers as the run's wiring answers it on that road (#5622).
+    #[test]
+    fn a_token_that_could_not_be_had_reads_the_newest_as_nobody_once() {
+        use tehas_ports::Site;
+        let world = tehas_ports::fake::World::new().release("v0.10.0", &[]);
+        let anonymous = std::cell::Cell::new(0);
+        let failed: crate::wiring::Road = Err("GitHub could not be reached".to_string());
+        let site = |by: &Actor, _: &str, _: Duration| {
+            if *by != Actor::Anonymous {
+                crate::wiring::factory_road(&failed)?;
+                panic!("the factory's read stood with no token");
+            }
+            anonymous.set(anonymous.get() + 1);
+            tehas_ports::fake::FakeSite::new(&world)
+                .code_host(by, tehas_ports::Caller::new("platform"))
+                .map_err(|_| Outcome::Unread(tehas_ports::Unread::Malformed))
+        };
+        assert_eq!(newest_read(&site).as_deref(), Some("v0.10.0"));
+        assert_eq!(anonymous.get(), 1);
+    }
+
+    /// A child that answers nothing keeps the cached newest: the file
+    /// shows what the last answered read kept, and nothing was owed.
+    #[test]
+    fn a_child_that_answers_nothing_keeps_the_cached_newest() {
+        let home = tehas_core::testdir::TestDir::new("kept");
+        let at = Home::new(home.to_path_buf());
+        let live = at.live_dir();
+        fs::create_dir_all(at.state_dir()).unwrap();
+        fs::create_dir_all(&live).unwrap();
+        fs::write(at.state(State::PlatformNewest), "v0.10.0\n").unwrap();
+        let site = |_: &Actor, _: &str, _: Duration| {
+            Err(Outcome::Unavailable {
+                why: Passing::Unreachable,
+                sent: Sent::No,
+            })
+        };
+        release(&home, &live, "v0.9.0", &site);
+        let file = J::parse(&fs::read_to_string(live.join("platform.json")).unwrap()).unwrap();
+        assert_eq!(file.get("newest").as_str(), Some("v0.10.0"));
+        // The attempt is remembered, so no read is tried at every poll.
+        let (last, _) = stamp_read(&at.state(State::PlatformFetch));
+        assert!(last > 0);
+    }
+
+    fn release_of(tag: &str, draft: bool, prerelease: bool) -> Release {
+        let mut r = Release::new(
+            tehas_ports::ReleaseId::new(tag),
+            tehas_ports::TagName::new(tag).unwrap(),
+            tehas_ports::WebLink::new("https://example.test/r").unwrap(),
+        );
+        r.draft = draft;
+        r.prerelease = prerelease;
+        r
     }
 }

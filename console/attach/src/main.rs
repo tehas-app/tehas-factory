@@ -1,12 +1,15 @@
 //! attach: the files attached to an issue, fetched and judged by a program and
 //! not by the shell, and what a cycle was given, said as text. tehas-cycle
 //! runs it as $TEHAS_HOME/libexec/attach for tehas work, and the console for
-//! tehas plan, tehas dev and the item store. It reads no setting save
+//! tehas plan and tehas dev. It reads no setting save
 //! the one every opener reads: the adapter host's rule (the socket
 //! directory of the environment or of the dispatcher's drop in) says who
-//! answers the issue read of `issue`. The caller passes each other as a
-//! flag, the approval word (rule 5) among them. Only `issue` and
-//! `answer` hold GH_TOKEN and reach the network, through curl and gh, and they
+//! answers the issue read of `issue` and the fetches of `issue` and
+//! `answer`. The caller passes each other as a
+//! flag, the approval word (rule 5) among them. No verb holds a token:
+//! `issue` and `answer` bring down only what the site's own attachments
+//! answer lists, through the adapter host's socket as this program's own
+//! caller with read scope alone, and they
 //! read what was fetched through `sniff` and `unpack` run as a child with no
 //! environment (src/take.rs).
 //!
@@ -49,7 +52,9 @@
 //!     it. --approved is
 //!     the word `approved`, or the links of an outsider's issue are left out.
 //!     --attach is this program, run as the child that reads what was fetched.
-//!     GH_TOKEN goes to github.com on curl's standard input. Answers "why":
+//!     What the site's own attachments answer lists is brought down through
+//!     the adapter host's socket; anything else the text links is named left
+//!     out with its place in the text. Answers "why":
 //!     null, or the reason nothing may start.
 //!   attach answer <dir> <reply file> <comment id> --images 0|1 --files 0|1
 //!       --zips 0|1 --attach PATH
@@ -257,7 +262,6 @@ fn issue_verb(args: &[String]) {
     if let Err(e) = std::io::stdin().read_to_end(&mut data) {
         refuse("unreadable", &format!("standard input: {e}"));
     }
-    let token = std::env::var("GH_TOKEN").unwrap_or_default();
     let run = take::IssueRun {
         issue,
         dir,
@@ -267,10 +271,7 @@ fn issue_verb(args: &[String]) {
         wants: take::Wants::of(images, files, zips),
         data: &String::from_utf8_lossy(&data),
     };
-    let net = take::Children {
-        token: &token,
-        program,
-    };
+    let net = take::Children::new(program);
     let home = std::env::var_os("TEHAS_HOME")
         .filter(|h| !h.is_empty())
         .map(std::path::PathBuf::from);
@@ -304,12 +305,54 @@ fn operator_site(
             lookup(name)
         }
     };
+    // The direct arm, the operator's shape: the entry's hosts and the host
+    // row's kept token, and the file's law: where the instance's own file
+    // names an upstream the stamp could not be made from, the checker
+    // refuses by name rather than dial the entry and take a factory behind
+    // an industry for a standalone one.
+    let keys =
+        match tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Console, lookup)
+        {
+            Some(keys) => Some(keys),
+            None => {
+                tehas_core::features::direct_allowed(lookup)?;
+                // The ask goes through the home's own command, which loads
+                // the instance's settings itself: this program's environment
+                // is closed and holds none of them. The desk asks only where
+                // it has something kept to ask about, as the operator's arm
+                // does.
+                use tehas_core::token_ask::{kept_folder, whole_token_ask, Program, Row};
+                let program = Program::Home(home.map(Into::into).unwrap_or_default());
+                let kept = kept_folder(&program, Row::Host, None, lookup);
+                let stands = kept.as_ref().is_some_and(|dir| dir.is_dir());
+                if !stands {
+                    let at = kept.unwrap_or_default();
+                    eprintln!(
+                        "attach: no folder keeps a token at {}, so the checker carries no token",
+                        at.display()
+                    );
+                }
+                let inner = stands.then(|| {
+                    let ask_token = whole_token_ask(program, Row::Host, None, lookup);
+                    tehas_adapter_api::holder::lender(
+                        Box::new(ask_token),
+                        Box::new(|why| eprintln!("attach: {why}, so the checker carries no token")),
+                        Box::new(std::time::Instant::now),
+                    )
+                });
+                tehas_adapter_api::direct::lender(
+                    tehas_core::features::release_entry_hosts(),
+                    inner,
+                    &|why| eprintln!("attach: {why}, so the checker dials no host"),
+                )
+            }
+        };
     tehas_adapter_api::operator::connect_with(
         &ask,
         tehas_adapter_api::sockets::Socket::Console,
         Ok(None),
         home.and_then(|home| tehas_core::accounts::bot(home).1),
-        tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Console, lookup),
+        keys,
     )
     .map(|site| Box::new(site) as Box<dyn tehas_ports::Site>)
     .map_err(|down| down.why)
@@ -324,18 +367,23 @@ fn answer_verb(args: &[String]) {
     let [dir, text, id] = pos.as_slice() else {
         usage("answer <dir> <reply file> <comment id> and its flags")
     };
-    let token = std::env::var("GH_TOKEN").unwrap_or_default();
     let run = take::AnswerRun {
         dir,
         text,
         id,
         wants: take::Wants::of(images, files, zips),
     };
-    let net = take::Children {
-        token: &token,
-        program,
-    };
-    let v = match take::answer(&run, &net) {
+    let net = take::Children::new(program);
+    let home = std::env::var_os("TEHAS_HOME")
+        .filter(|h| !h.is_empty())
+        .map(std::path::PathBuf::from);
+    let v = match take::answer_entry(
+        &run,
+        &net,
+        &tehas_core::features::env_lookup,
+        home.as_deref(),
+        &operator_site,
+    ) {
         Ok((new, left)) => json!({"why": null, "new": new, "left": left}),
         Err(why) => json!({"why": why, "new": "", "left": ""}),
     };
@@ -361,5 +409,73 @@ fn main() {
         Some("answer") => answer_verb(&args[1..]),
         Some(other) => usage(&format!("no verb {other}")),
         None => usage("no verb"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::operator_site;
+    use std::sync::Arc;
+    use tehas_adapter_api::serve::Served;
+    use tehas_ports::fake::{FakeSite, World};
+    use tehas_ports::{Actor, Caller, Item, Scope};
+
+    /// The checker of a factory that stands alone is answered by its
+    /// healthy host and not with unavailable: the connect carries the
+    /// entry's hosts, and the token command of this host is asked once for
+    /// the host row bare, so the kept token rides the read.
+    #[test]
+    fn the_checker_connect_carries_the_addresses_and_the_token() {
+        let w = World::new().ticket(12, |t| t.title("law"));
+        let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
+        let home = std::env::temp_dir().join(format!("attach-law-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let kept = tehas_core::home::Home::new(home.clone())
+            .token_dir(tehas_core::token_ask::Row::Host.kept_dir());
+        std::fs::create_dir_all(&kept).expect("the row's folder");
+        std::fs::write(kept.join("token"), "ghs_law_line\n").expect("the token kept");
+        std::fs::write(
+            kept.join("token.expires"),
+            format!("{}\n", tehas_core::time::now() + 86400),
+        )
+        .expect("the end kept");
+        let record = home.join("asked");
+        let bin = home.join("bin/tehasbot");
+        std::fs::create_dir_all(bin.parent().expect("the folder of the command")).expect("made");
+        tehas_core::testing::write_exe(
+            &bin,
+            format!(
+                "#!/bin/sh\necho \"$0 $*\" >> '{}'\nprintf '%s\\n' 'ghs_law_line'",
+                record.display()
+            ),
+        )
+        .expect("the law's command stands");
+        let lookup = |_: &str| None;
+        let dir = served
+            .dir()
+            .to_str()
+            .expect("the name is plain text")
+            .to_string();
+        let site =
+            operator_site(&lookup, Some(&home), &dir).expect("the served host answers the checker");
+        let mut handle = site
+            .tickets(&Actor::Ours(Scope::Read), Caller::new("attach"))
+            .expect("the served host serves the read");
+        assert!(
+            matches!(
+                handle.what_is(std::num::NonZeroU64::new(12).expect("twelve")),
+                Ok(Item::Ticket(_))
+            ),
+            "a healthy host is not answered unavailable"
+        );
+        let asked = std::fs::read_to_string(&record)
+            .expect("the connect asked the token command of the host");
+        assert_eq!(
+            asked.trim(),
+            format!("{} adapter-token", bin.display()),
+            "the host's own row, asked once"
+        );
+        drop(served);
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

@@ -1,0 +1,105 @@
+{
+ "data": {
+  "viewer": {
+   "databaseId": 5
+  },
+  "repository": {
+   "databaseId": 1,
+   "pullRequests": {
+    "totalCount": 2000,
+    "pageInfo": {
+     "hasNextPage": true,
+     "endCursor": "Y3Vyc29y"
+    },
+    "nodes": [
+     {
+      "number": 21,
+      "title": "t",
+      "url": "https://github.com/tehas-app/tehas-factory/pull/21",
+      "state": "OPEN",
+      "isDraft": false,
+      "isCrossRepository": false,
+      "headRefName": "feature/issue-7-x",
+      "headRefOid": "0123456789abcdef0123456789abcdef01234567",
+      "baseRefName": "main",
+      "baseRefOid": "0123456789abcdef0123456789abcdef01234567",
+      "mergeable": "MERGEABLE",
+      "mergeStateStatus": "CLEAN",
+      "createdAt": "2026-03-01T00:00:00Z",
+      "updatedAt": "2026-03-02T00:00:00Z",
+      "lastEditedAt": null,
+      "mergedAt": null,
+      "closedAt": null,
+      "additions": 1,
+      "deletions": 0,
+      "changedFiles": 1,
+      "author": {
+       "__typename": "User",
+       "login": "tehas-bot",
+       "databaseId": 5
+      },
+      "authorAssociation": "MEMBER",
+      "editor": null,
+      "mergedBy": null,
+      "mergeCommit": null,
+      "headRepository": {
+       "databaseId": 1
+      },
+      "body": "Fixes #7",
+      "labels": {
+       "totalCount": 0,
+       "nodes": []
+      },
+      "closingIssuesReferences": {
+       "totalCount": 0,
+       "nodes": []
+      }
+     },
+     {
+      "number": 20,
+      "title": "t",
+      "url": "https://github.com/tehas-app/tehas-factory/pull/20",
+      "state": "OPEN",
+      "isDraft": false,
+      "isCrossRepository": false,
+      "headRefName": "feature/issue-6-x",
+      "headRefOid": "0123456789abcdef0123456789abcdef01234567",
+      "baseRefName": "main",
+      "baseRefOid": "0123456789abcdef0123456789abcdef01234567",
+      "mergeable": "MERGEABLE",
+      "mergeStateStatus": "CLEAN",
+      "createdAt": "2026-01-01T00:00:00Z",
+      "updatedAt": "2026-01-02T00:00:00Z",
+      "lastEditedAt": null,
+      "mergedAt": null,
+      "closedAt": null,
+      "additions": 1,
+      "deletions": 0,
+      "changedFiles": 1,
+      "author": {
+       "__typename": "User",
+       "login": "tehas-bot",
+       "databaseId": 5
+      },
+      "authorAssociation": "MEMBER",
+      "editor": null,
+      "mergedBy": null,
+      "mergeCommit": null,
+      "headRepository": {
+       "databaseId": 1
+      },
+      "body": "",
+      "labels": {
+       "totalCount": 0,
+       "nodes": []
+      },
+      "closingIssuesReferences": {
+       "totalCount": 0,
+       "nodes": []
+      }
+     }
+    ]
+   }
+  }
+ }
+}

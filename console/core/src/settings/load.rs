@@ -8,7 +8,7 @@
 //!   instance.env that sets a token is refused: it is in a repository.
 //! - PI_RUKAS_FOLLOW may be set in instance.env, over the line of versions.env.
 //! - Loading runs no git command, makes no network call and writes nothing.
-//! - TEHAS_GITHUB_APP_ID names the GitHub App the factory acts as, and is the
+//! - TEHAS_ADAPTER_APP_ID names the GitHub App the factory acts as, and is the
 //!   only setting that does; the load refuses without it, unless
 //!   TEHAS_ADAPTER_UPSTREAM names an upstream: the factory's tokens come
 //!   through the adapter host then, and no App is needed. The app's login is
@@ -22,8 +22,8 @@
 //!   place of the file, and must have the shape `<slug>[bot]`. TEHAS_MILLWRIGHT_APP, `<slug>[bot]`, names a second app the factory
 //!   trusts as its millwright: the load gives it to TEHAS_MILLWRIGHT_LOGIN
 //!   over the factory's own login, and TEHAS_BOT_LOGIN stays the factory's.
-//!   GH_TOKEN in ~/.config/tehas/env, GH_CYCLE_TOKEN and TEHAS_CYCLE_LOGIN
-//!   stop the load. A TEHAS_FIXER_* name stops it too, and so does every
+//!   GH_TOKEN in ~/.config/tehas/env or in instance.env, GH_CYCLE_TOKEN and
+//!   TEHAS_CYCLE_LOGIN stop the load. A TEHAS_FIXER_* name stops it too, and so does every
 //!   setting tehas 1.0 renamed or removed (renamed.rs).
 //! - Nothing falls back to a project: a setting with no generic default stays
 //!   unset until a command requires it.
@@ -77,16 +77,20 @@ pub(super) const KEPT: &[&str] = &[
     "TEHAS_CYCLE_ATTEMPT",
     "TEHAS_TIDY_CMD",
     "TEHAS_FINISH_CMD",
-    "TEHAS_PUSH_PROBE_CMD",
     "TEHAS_DISPATCH_CMD",
     "TEHAS_HEALTH_CMD",
-    "TEHAS_TIDY_WAIT",
     "TEHAS_ANALYTICS_WAIT",
     "TEHAS_FROM_POLL",
     "TEHAS_GH_TOKEN",
-    "TEHAS_GITHUB_API",
-    "TEHAS_GITHUB_APP_KEY",
+    "TEHAS_ADAPTER_API",
+    "TEHAS_ADAPTER_APP_KEY",
+    "TEHAS_ADAPTER_RENEW_EVERY",
+    // The 2.1 names of the five adapter settings, kept for carried_settings.
+    "TEHAS_GITHUB_APP_ID",
     "TEHAS_GITHUB_RENEW_EVERY",
+    "TEHAS_GITHUB_APP_KEY",
+    "TEHAS_GITHUB_API",
+    "TEHAS_GITHUB_WRITES_LOG",
     "TEHAS_MANAGER_NAME",
     "TEHAS_MANAGER_VERSION",
     "TEHAS_MCP",
@@ -107,6 +111,13 @@ pub(super) const KEPT: &[&str] = &[
     // What keeps a test's callers on the gh on their PATH
     // (core/src/features.rs), from the environment only, as above.
     "TEHAS_TEST_GH_STUB",
+    // The tests' resolver (adapter-api/src/names.rs), which only a build with
+    // debug assertions reads, so a program a test runs asks no real resolver.
+    "TEHAS_TEST_RESOLVER",
+    // The live run's record of served calls (adapter-api/src/record.rs), so a
+    // record switched on for a command stays on for what it runs. Unset or
+    // empty is off.
+    "TEHAS_LIVE_CALLS",
 ];
 
 /// The names an earlier version read are refused, not ignored: a line that
@@ -341,11 +352,17 @@ impl Vars {
         self.map.contains_key(name.as_bytes())
     }
     /// The value as text, empty when it is unset. A byte that is no text in a
-    /// value breaks every rule that could read it.
+    /// value breaks every rule that could read it. A renamed name of the
+    /// carry table also answers under its old one (carry.rs): the new name
+    /// wins when both stand, and the load is where the old one is said of.
     pub fn text(&self, name: &str) -> String {
-        self.map
-            .get(name.as_bytes())
-            .map_or(String::new(), |v| String::from_utf8_lossy(v).into_owned())
+        let got = |n: &str| {
+            self.map
+                .get(n.as_bytes())
+                .map(|v| String::from_utf8_lossy(v).into_owned())
+        };
+        let back = || crate::carry::carried_new(name).and_then(|row| got(row.old));
+        got(name).or_else(back).unwrap_or_default()
     }
     pub fn set(&mut self, name: &str, value: impl Into<Vec<u8>>) {
         self.put(name.as_bytes().to_vec(), value.into());
@@ -562,7 +579,7 @@ fn role_models(vars: &mut Vars, file: &str) -> Result<(), String> {
 /// The reason each refused name of the old way to give the factory an account
 /// stops the load with: GH_TOKEN in the factory's credential file,
 /// GH_CYCLE_TOKEN and TEHAS_CYCLE_LOGIN.
-const NO_LONGER_USED: &str = "is no longer used: the factory acts as a GitHub App. Run tehas setup --new-app or give --app-id and --app-key-file.";
+const NO_LONGER_USED: &str = "is no longer used: the factory acts as the adapter's app. Run tehas setup --new-app or give --app-id and --app-key-file.";
 
 /// Where the factory's own credentials are kept, besides the instance.
 fn credential_file(vars: &Vars) -> String {
@@ -570,9 +587,16 @@ fn credential_file(vars: &Vars) -> String {
 }
 
 /// A personal token or a cycle token as the factory's account is refused.
-/// GH_TOKEN counts only in the factory's credential file: other tools read it
-/// from the environment.
-fn tokens(vars: &Vars, host: &dyn Host, instance: &[u8]) -> Result<(), String> {
+/// GH_TOKEN counts in the factory's credential file and in instance.env
+/// (`file`), whose line would give every command the load serves a token
+/// in the App's place (tehas-app/tehas-factory#5568); in the environment
+/// it is not the load's, as other tools read it there.
+fn tokens(vars: &Vars, host: &dyn Host, instance: &[u8], file: &str) -> Result<(), String> {
+    if assigns(instance, "GH_TOKEN") {
+        return Err(format!(
+            "GH_TOKEN {NO_LONGER_USED} Take the GH_TOKEN line out of {file}: a token there would act in the App's place."
+        ));
+    }
     let creds = host.read(&credential_file(vars)).unwrap_or_default();
     let named = [
         ("GH_TOKEN", assigns(&creds, "GH_TOKEN")),
@@ -598,7 +622,7 @@ fn app_login(vars: &mut Vars, host: &mut dyn Host, file: &str) -> Result<(), Str
         let login = vars.text("TEHAS_BOT_LOGIN");
         if !bot_login_shape(&login) {
             return Err(format!(
-                "TEHAS_BOT_LOGIN is not valid: expected the login of a GitHub App, <slug>[bot] (see {file})"
+                "TEHAS_BOT_LOGIN is not valid: expected the login of the adapter's app, <slug>[bot] (see {file})"
             ));
         }
         vars.set("TEHAS_MILLWRIGHT_LOGIN", login);
@@ -634,13 +658,13 @@ fn app_login(vars: &mut Vars, host: &mut dyn Host, file: &str) -> Result<(), Str
                 // setting and the file and never the raw value.
                 if bot_login_shape(&login) {
                     host.warn(&format!(
-                        "TEHAS_BOT_LOGIN is not set: the factory acts as its App era login {login} from state/github/login until its manager writes the TEHAS_BOT_LOGIN line"
+                        "TEHAS_BOT_LOGIN is not set: the factory acts as the adapter's app login {login} from state/github/login until its manager writes the TEHAS_BOT_LOGIN line"
                     ));
                     vars.set("TEHAS_BOT_LOGIN", login.clone());
                     vars.set("TEHAS_MILLWRIGHT_LOGIN", login);
                 } else {
                     host.warn(
-                        "TEHAS_BOT_LOGIN is not set and state/github/login holds no App login: the factory acts as no bot until its manager writes the line",
+                        "TEHAS_BOT_LOGIN is not set and state/github/login holds no login of the adapter's app: the factory acts as no bot until its manager writes the line",
                     );
                 }
             } else if let Some(login) = super::login_of(login.as_bytes()) {
@@ -715,7 +739,7 @@ fn retired_names(vars: &mut Vars, file: &str) -> Result<(), String> {
             "TEHAS_THEME" => "is no longer read: TEHAS_DESIGN draws the whole site, beesknees26 by default or pixel, so take the line out".to_string(),
             "TEHAS_LOW_GATE" | "TEHAS_LOW_GATE_WAIT" | "TEHAS_PRIORITY_FIELD" => "is no longer read: tehas order sets the order ready issues start in, so take the line out".to_string(),
             "TEHAS_LAYOUT" => "is no longer read: the front page is the plain dashboard, drawn in the design TEHAS_DESIGN names, so take the line out".to_string(),
-            "TEHAS_FIXER_LOGIN" => "is no longer read: the millwright is the GitHub App's login, or the app TEHAS_MILLWRIGHT_APP names, so take the line out".to_string(),
+            "TEHAS_FIXER_LOGIN" => "is no longer read: the millwright is the login of the adapter's app, or the app TEHAS_MILLWRIGHT_APP names, so take the line out".to_string(),
             "TEHAS_FIXER_MAX_RETRIES" => "is no longer read: the millwright's grant left in 2.0, so take the line out".to_string(),
             _ => format!(
                 "is no longer read: rename it TEHAS_MILLWRIGHT_{}",
@@ -738,17 +762,28 @@ fn ignored_names(vars: &mut Vars, host: &mut dyn Host, list: &[(&str, &str, &str
     }
 }
 
-/// The names tehas gives its own children, which an instance may not set:
-/// the sweep has dropped them from the environment, so one set here came
-/// from instance.env. Each is warned of once and dropped.
-fn internal_names(vars: &mut Vars, host: &mut dyn Host) {
-    let name = crate::forge::GH_NO_RETRY.0;
-    if vars.is_set(name) {
-        host.warn(&format!(
-            "{name} is no setting: tehas's own gh calls set it; remove it from the instance"
-        ));
+/// 2.2 renamed the five adapter settings. A 2.1 instance that still names
+/// them the old way is read under the old name with the row's notice, the
+/// new name winning when both stand, which is said where the two differ; the
+/// old name is retired after the read.
+fn carried_settings(vars: &mut Vars, host: &mut dyn Host) {
+    for row in crate::carry::rows() {
+        if row.kind != "setting" || !vars.is_set(row.old) {
+            continue;
+        }
+        host.warn(&row.notice());
+        let held = |name: &str| vars.map.get(name.as_bytes()).cloned();
+        let old = held(row.old).unwrap_or_default();
+        match held(row.new) {
+            None => vars.put(row.new.as_bytes().to_vec(), old),
+            Some(new) if new != old => host.warn(&format!(
+                "{0} and {1} are both set and differ: {1} is used; keep the right value under {1} and take the line of {0} out",
+                row.old, row.new
+            )),
+            Some(_) => {}
+        }
+        vars.unset(row.old.as_bytes());
     }
-    vars.unset(name.as_bytes());
 }
 
 /// One warning for each name the instance gave that starts with `TEHAS_` and
@@ -939,6 +974,22 @@ fn check_values(vars: &Vars, given: &BTreeSet<&str>, file: &str) -> Result<(), S
         }
     }
     Ok(())
+}
+
+/// Every selector, checked already, that holds a word naming nothing: the
+/// line goes out, so every reader sees the setting unset. The 2.0 manual
+/// documented `TEHAS_ADAPTER=off` as the default, and 2.1.0 refused the
+/// documented line, so an instance that copied it ran no command until a
+/// person edited instance.env (tehas-app/tehas-factory#5110).
+fn selectors(vars: &mut Vars) {
+    for setting in TABLE {
+        if !matches!(setting.rule, rules::Rule::Selector) || !has(vars, setting.name) {
+            continue;
+        }
+        if rules::selector_names_nothing(&vars.text(setting.name)) {
+            vars.unset(setting.name.as_bytes());
+        }
+    }
 }
 
 /// Every switch, checked already, exported in the form of its default, which
@@ -1141,9 +1192,9 @@ fn together(vars: &Vars, file: &str) -> Result<(), String> {
     workarounds(vars, file)?;
     // With an upstream named the factory's tokens come through the adapter
     // host: no GitHub App is needed, and none is asked for.
-    if !some("TEHAS_GITHUB_APP_ID") && !upstream_named(vars) {
+    if !some("TEHAS_ADAPTER_APP_ID") && !upstream_named(vars) {
         return Err(format!(
-            "TEHAS_GITHUB_APP_ID is not set: run tehas setup --new-app, or give --app-id and --app-key-file (see {file})"
+            "TEHAS_ADAPTER_APP_ID is not set: run tehas setup --new-app, or give --app-id and --app-key-file (see {file})"
         ));
     }
     if some("TEHAS_SITE_ANALYTICS_SRC") && !some("TEHAS_SITE_ANALYTICS_NAME") {
@@ -1288,12 +1339,12 @@ pub fn load(vars: &mut Vars, host: &mut dyn Host, uid: &str) -> Result<(), Strin
     if !sourced.ok {
         return Err(format!("{file} could not be read as shell"));
     }
+    carried_settings(vars, host);
     role_models(vars, &file)?;
-    tokens(vars, host, &text)?;
+    tokens(vars, host, &text, &file)?;
     retired_names(vars, &file)?;
     ignored_names(vars, host, IGNORED);
     ignored_kinds(vars, host, IGNORED_KINDS);
-    internal_names(vars, host);
     unknown_names(vars, host);
     renamed(vars, host, &file)?;
     // The given set is what the instance gave, taken here: after
@@ -1311,6 +1362,7 @@ pub fn load(vars: &mut Vars, host: &mut dyn Host, uid: &str) -> Result<(), Strin
     let building = features::refuse_building_settings(&set, &|name| vars.text(name));
     defaults(vars, host, uid);
     check_values(vars, &gave, &file)?;
+    selectors(vars);
     plugin_grants(vars, &file)?;
     plugin_origins(vars, &file)?;
     host_values(vars, &text, &file)?;
@@ -1431,7 +1483,7 @@ mod tests {
 
     const FILE: &str = "/i/instance.env";
     const MINIMAL: [&str; 5] = [
-        "TEHAS_GITHUB_APP_ID=1",
+        "TEHAS_ADAPTER_APP_ID=1",
         "TEHAS_REPO=acme/widget",
         "TEHAS_ALLOWED_LABELERS=alice",
         "PI_ENSEMBLE_SUBAGENT_MODEL=test-model",
@@ -1642,6 +1694,48 @@ mod tests {
         assert_eq!(vars.text("TEHAS_SITE_INDEXING"), "0");
     }
 
+    /// Each case ends with the same setting loaded and never with a refusal.
+    #[test]
+    fn two_ids_of_the_app_that_differ_are_said_by_name_and_the_new_one_is_used() {
+        const OLD: &str = "TEHAS_GITHUB_APP_ID";
+        const NEW: &str = "TEHAS_ADAPTER_APP_ID";
+        let line = format!("{OLD} and {NEW} are both set and differ: {NEW} is used; keep the right value under {NEW} and take the line of {OLD} out");
+        for (old, new, used, said) in [
+            (Some("700001"), Some("700002"), "700002", true),
+            (Some("700002"), Some("700002"), "700002", false),
+            (Some("700001"), None, "700001", false),
+            (None, Some("700002"), "700002", false),
+        ] {
+            let given = |name: &str, id: Option<&str>| id.map(|id| format!("{name}={id}"));
+            let lines: Vec<String> = [given(OLD, old), given(NEW, new)]
+                .into_iter()
+                .flatten()
+                .collect();
+            // MINIMAL without the id it names itself.
+            let mut all: Vec<&str> = MINIMAL
+                .iter()
+                .copied()
+                .filter(|l| !l.starts_with(NEW))
+                .collect();
+            all.extend(lines.iter().map(String::as_str));
+            let mut host = Fake::new(&all);
+            let (vars, got) = run(&mut host);
+            assert_eq!(got, Ok(()), "{lines:?}");
+            assert_eq!(vars.text(NEW), used, "{lines:?}");
+            let differ: Vec<&String> = host
+                .warned
+                .iter()
+                .filter(|w| w.contains("differ"))
+                .collect();
+            assert_eq!(differ, vec![&line; usize::from(said)], "{lines:?}");
+            assert!(
+                host.warned.iter().all(|w| !w.contains("70000")),
+                "{:?}",
+                host.warned
+            );
+        }
+    }
+
     #[test]
     fn the_lean_switch_set_on_stops_the_load_and_so_does_a_lean_default() {
         let got = refused(&["TEHAS_LEAN=on"]);
@@ -1834,18 +1928,20 @@ mod tests {
     }
 
     #[test]
-    fn the_adapter_selector_loads_only_unset_or_empty_and_names_itself() {
-        let switch = "expected no value: this setting is no switch, and unset it runs the default this release names; take the line out";
-        let plugin = "expected no value: this release takes no plugin here yet; take the line out to run the default this release names";
-        let other = "expected no value: this release takes none yet; take the line out to run the default this release names";
+    fn the_adapter_selector_loads_unset_empty_and_the_default_name_alone() {
+        // Every other text refuses with the one line naming the name it
+        // takes, and the name is the entry's own, not its label (tehas-app/tehas-factory#5094).
+        let why = "expected no value or the one this release names, github; take the line out to run the default this release names";
         let pin = format!("plugin:github@{PIN}");
-        for (value, why) in [
-            ("on", switch),
-            ("off", switch),
-            ("1", switch),
-            ("0", switch),
-            ("builtin", other),
-            (pin.as_str(), plugin),
+        for value in [
+            "on",
+            "1",
+            "builtin",
+            "GitHub",
+            "GitHub ",
+            " github",
+            "plugin:github",
+            pin.as_str(),
         ] {
             let want = format!("TEHAS_ADAPTER is not valid: {why} (see {FILE})");
             assert_eq!(refused(&[&format!("TEHAS_ADAPTER={value}")]), want);
@@ -1861,6 +1957,34 @@ mod tests {
         assert!(!vars.is_set("TEHAS_ADAPTER") || vars.text("TEHAS_ADAPTER").is_empty());
         let vars = loads(&[]);
         assert!(!vars.is_set("TEHAS_ADAPTER"));
+        // The words the 2.0 manual wrote for the default load as unset,
+        // each of them, alone and with a test that names the adapter
+        // (tehas-app/tehas-factory#5110).
+        for value in ["off", "0"] {
+            let vars = loads(&[&format!("TEHAS_ADAPTER={value}")]);
+            assert!(!vars.is_set("TEHAS_ADAPTER"), "TEHAS_ADAPTER={value}");
+            assert!(
+                vars.text("TEHAS_ADAPTER").is_empty(),
+                "TEHAS_ADAPTER={value}"
+            );
+            let mut vars = start(&[(crate::features::TEST_VAR, "adapter")]);
+            let line = format!("TEHAS_ADAPTER={value}");
+            assert_eq!(load(&mut vars, &mut Fake::with(&[&line]), "1000"), Ok(()));
+            assert!(!vars.is_set("TEHAS_ADAPTER"), "TEHAS_ADAPTER={value}");
+            // The feature reads as on, as it does with the line unset.
+            assert!(crate::features::on_in("adapter", &|n| vars.text(n)));
+        }
+        // The one plugin name of the default loads, and choosing it does
+        // what empty does: the adapter is on, as it is with the line out.
+        let chosen = crate::features::release_adapter_plugin(
+            include_bytes!("../../../../api/plugins-default"),
+            include_str!("../../../../api/adapter/component.pin"),
+        )
+        .expect("the release's default entries name their adapter");
+        let line = format!("TEHAS_ADAPTER={chosen}");
+        let vars = loads(&[&line]);
+        assert_eq!(vars.text("TEHAS_ADAPTER"), chosen);
+        assert!(crate::features::on_in("adapter", &|n| vars.text(n)));
     }
 
     /// The client certificate and its key a named upstream needs.
@@ -2584,15 +2708,15 @@ mod tests {
 
     #[test]
     fn a_renewal_period_is_whole_seconds_or_left_out() {
-        assert_eq!(loads(&[]).text("TEHAS_GITHUB_RENEW_EVERY"), "");
+        assert_eq!(loads(&[]).text("TEHAS_ADAPTER_RENEW_EVERY"), "");
         assert_eq!(
-            loads(&["TEHAS_GITHUB_RENEW_EVERY=600"]).text("TEHAS_GITHUB_RENEW_EVERY"),
+            loads(&["TEHAS_ADAPTER_RENEW_EVERY=600"]).text("TEHAS_ADAPTER_RENEW_EVERY"),
             "600"
         );
         for typo in ["5m", "0", "300s"] {
             assert_eq!(
-                refused(&[&format!("TEHAS_GITHUB_RENEW_EVERY={typo}")]),
-                format!("TEHAS_GITHUB_RENEW_EVERY is not valid: expected a positive whole number (see {FILE})")
+                refused(&[&format!("TEHAS_ADAPTER_RENEW_EVERY={typo}")]),
+                format!("TEHAS_ADAPTER_RENEW_EVERY is not valid: expected a positive whole number (see {FILE})")
             );
         }
     }
@@ -2663,6 +2787,20 @@ mod tests {
         assert_eq!(vars.text("TEHAS_GH_TOKEN"), "ghs_poll");
         let text = String::from_utf8(script(&before, &vars)).unwrap();
         assert!(!text.contains("TEHAS_GH_TOKEN"), "{text}");
+    }
+
+    #[test]
+    fn the_live_record_survives_the_sweep() {
+        let mut vars = start(&[
+            ("TEHAS_LIVE_CALLS", "/run/live/calls.tsv"),
+            ("TEHAS_ASSIGNEE", "acme-dev"),
+        ]);
+        let before = vars.clone();
+        assert_eq!(load(&mut vars, &mut Fake::with(&[]), "1"), Ok(()));
+        assert_eq!(vars.text("TEHAS_LIVE_CALLS"), "/run/live/calls.tsv");
+        assert_ne!(vars.text("TEHAS_ASSIGNEE"), "acme-dev");
+        let text = String::from_utf8(script(&before, &vars)).unwrap();
+        assert!(!text.contains("TEHAS_LIVE_CALLS"), "{text}");
     }
 
     #[test]
@@ -2824,7 +2962,7 @@ mod tests {
     fn a_retired_name_is_refused_or_taken_as_what_it_asked_for() {
         assert_eq!(
             refused(&["TEHAS_FIXER_LOGIN="]),
-            format!("TEHAS_FIXER_LOGIN is no longer read: the millwright is the GitHub App's login, or the app TEHAS_MILLWRIGHT_APP names, so take the line out (see {FILE})")
+            format!("TEHAS_FIXER_LOGIN is no longer read: the millwright is the login of the adapter's app, or the app TEHAS_MILLWRIGHT_APP names, so take the line out (see {FILE})")
         );
         assert_eq!(
             refused(&["TEHAS_FIXER_MAX_RETRIES=3"]),
@@ -2997,7 +3135,7 @@ mod tests {
         ]);
     }
 
-    const REFUSAL: &str = "is no longer used: the factory acts as a GitHub App. Run tehas setup --new-app or give --app-id and --app-key-file.";
+    const REFUSAL: &str = "is no longer used: the factory acts as the adapter's app. Run tehas setup --new-app or give --app-id and --app-key-file.";
     fn login() -> String {
         format!("/h/tehas/{}", State::BotLogin.relative())
     }
@@ -3160,6 +3298,20 @@ mod tests {
         );
     }
 
+    /// tehas-app/tehas-factory#5568: a GH_TOKEN line in instance.env is
+    /// refused with the file named, as plain or exported, so no command
+    /// the load serves acts with it in the App's place.
+    #[test]
+    fn a_gh_token_in_instance_env_is_refused_with_the_file_named() {
+        let words = format!(
+            "GH_TOKEN {REFUSAL} Take the GH_TOKEN line out of {FILE}: a token there would act in the App's place."
+        );
+        assert_eq!(refused(&["GH_TOKEN=ghp_x"]), words);
+        assert_eq!(refused(&["export GH_TOKEN=ghp_x"]), words);
+        // A comment that names it is no line of it.
+        run(&mut Fake::with(&["# GH_TOKEN=x"])).1.unwrap();
+    }
+
     #[test]
     fn a_gh_token_outside_the_credential_file_is_not_the_factorys() {
         let mut vars = start(&[("GH_TOKEN", "ghp_other")]);
@@ -3178,7 +3330,7 @@ mod tests {
         let mut host = Fake::new(&MINIMAL[1..]);
         let got = run(&mut host).1.unwrap_err();
         assert!(
-            got.starts_with("TEHAS_GITHUB_APP_ID is not set: run tehas setup"),
+            got.starts_with("TEHAS_ADAPTER_APP_ID is not set: run tehas setup"),
             "{got}"
         );
         assert!(got.ends_with(&format!("(see {FILE})")), "{got}");
@@ -3210,7 +3362,7 @@ mod tests {
     }
 
     /// With an upstream named the factory's tokens come through the
-    /// adapter host: the load needs no TEHAS_GITHUB_APP_ID. Without one it
+    /// adapter host: the load needs no TEHAS_ADAPTER_APP_ID. Without one it
     /// still does, `direct` and an empty line naming no upstream.
     #[test]
     fn an_upstream_named_loads_without_the_app_id() {
@@ -3227,7 +3379,7 @@ mod tests {
             base.push(line);
             let got = run(&mut Fake::new(&refs(&base))).1.unwrap_err();
             assert!(
-                got.starts_with("TEHAS_GITHUB_APP_ID is not set: run tehas setup"),
+                got.starts_with("TEHAS_ADAPTER_APP_ID is not set: run tehas setup"),
                 "{got}"
             );
             assert!(got.ends_with(&format!("(see {FILE})")), "{got}");
@@ -3242,7 +3394,7 @@ mod tests {
         let lines = upstream_instance(&[], false);
         let (vars, got) = run(&mut Fake::new(&refs(&lines)));
         assert_eq!(got, Ok(()));
-        assert_eq!(vars.text("TEHAS_GITHUB_APP_ID"), "1");
+        assert_eq!(vars.text("TEHAS_ADAPTER_APP_ID"), "1");
     }
 
     /// With an upstream named the line the factory's manager writes gives
@@ -3316,7 +3468,7 @@ mod tests {
             let got = refused_upstream(&[&format!("TEHAS_BOT_LOGIN={value}")]);
             assert_eq!(
                 got,
-                "TEHAS_BOT_LOGIN is not valid: expected the login of a GitHub App, <slug>[bot] (see /i/instance.env)"
+                "TEHAS_BOT_LOGIN is not valid: expected the login of the adapter's app, <slug>[bot] (see /i/instance.env)"
             );
             if value.len() > 3 {
                 assert!(!got.contains(value), "{value:?} echoed in {got}");
@@ -3434,7 +3586,7 @@ mod tests {
             let got = refused_upstream(&[&format!("TEHAS_BOT_LOGIN={odd}")]);
             assert_eq!(
                 got,
-                "TEHAS_BOT_LOGIN is not valid: expected the login of a GitHub App, <slug>[bot] (see /i/instance.env)"
+                "TEHAS_BOT_LOGIN is not valid: expected the login of the adapter's app, <slug>[bot] (see /i/instance.env)"
             );
         }
         // A file login of the ordinary shape stays silent without an
@@ -3484,10 +3636,10 @@ mod tests {
     fn a_refused_load_keeps_its_defaults_and_not_what_comes_last() {
         let (vars, got) = run(&mut Fake::with(&[
             "TEHAS_PREVIEWS=1",
-            "TEHAS_GITHUB_APP_ID=7",
+            "TEHAS_ADAPTER_APP_ID=7",
         ]));
         assert!(got.is_err());
-        assert_eq!(vars.text("TEHAS_GITHUB_APP_ID"), "7");
+        assert_eq!(vars.text("TEHAS_ADAPTER_APP_ID"), "7");
         assert_eq!(vars.text("TEHAS_SITE_INDEXING"), "0");
         assert!(!vars.is_set("TEHAS_CYCLE_MIN_FREE_MB"));
     }
@@ -3801,23 +3953,6 @@ mod tests {
     }
 
     #[test]
-    fn an_instance_that_sets_the_shims_retry_is_warned_and_the_line_is_dropped() {
-        let mut host = Fake::with(&["TEHAS_GH_RETRY=0"]);
-        let (vars, got) = run(&mut host);
-        assert_eq!(got, Ok(()));
-        assert!(!vars.is_set("TEHAS_GH_RETRY"));
-        assert_eq!(
-            host.warned,
-            ["TEHAS_GH_RETRY is no setting: tehas's own gh calls set it; remove it from the instance"]
-        );
-        let mut from_env = start(&[("TEHAS_GH_RETRY", "0")]);
-        let mut host = Fake::with(&[]);
-        assert_eq!(load(&mut from_env, &mut host, "1000"), Ok(()));
-        assert!(!from_env.is_set("TEHAS_GH_RETRY"));
-        assert!(host.warned.is_empty(), "{:?}", host.warned);
-    }
-
-    #[test]
     fn an_ignored_name_is_not_read() {
         let mut vars = start(&[("TEHAS_GONE", "on")]);
         let mut host = Fake::new(&[]);
@@ -3876,11 +4011,11 @@ mod tests {
                 }
             };
             if !table.iter().any(|s| s.name == name) {
-                assert!(
-                    ignored(name),
-                    "{name} loaded on v1.4.0 and is neither in its table nor IGNORED"
-                );
-                dropped.push(name);
+                // A carry row is a third home: read under the old name until 2.3.
+                let carried = crate::carry::carried(name).is_some();
+                assert!(carried || ignored(name), "{name} not in any home");
+                assert!(!carried || KEPT.contains(&name), "{name} unswept");
+                dropped.extend((!carried).then_some(name));
             }
             assert!(!retired(name), "{name} loaded on v1.4.0 and is refused now");
             assert!(

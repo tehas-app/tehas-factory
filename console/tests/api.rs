@@ -12,19 +12,27 @@ mod common;
 
 use common::*;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use tehas_core::home::State;
 use tehas_core::testing::{copy_exe, write_exe, GIT_BIN};
-use tehas_core::time::{iso, now};
+use tehas_core::time::now;
 
-/// A host as the shell's reset() left it: gh and git stubs that answer
-/// nothing, the minimal instance, and no home at all: no store, no app.
-fn host(name: &str) -> World {
+/// A host as the shell's reset() left it: a git stub that answers nothing,
+/// the minimal instance, and no home at all: no store, no app. The host is
+/// served: its programs reach the ports' fake over the real sockets, and
+/// the gh of the PATH is the denied one.
+fn host(name: &str) -> (World, Stand) {
     let w = World::new(&format!("api-{name}"));
-    w.gh_stub("");
     w.stub(GIT_BIN, "");
     instance_env(&w, MINIMAL);
     fs::remove_dir_all(&w.home).unwrap();
+    let s = w.serve(served_world());
+    (w, s)
+}
+
+/// `host`, for the cases that read no record of the site.
+fn host_plain(name: &str) -> World {
+    let (w, _s) = host(name);
     w
 }
 
@@ -77,32 +85,28 @@ fn api_sh(w: &World, rest: &str) -> Run {
     ))
 }
 
-/// A poll on the store at `at`, 24 seconds long.
-fn poll_record(w: &World, at: i64, log: &Path, starts: &str) {
+/// A poll on the store at `at`, 24 seconds long, of 3 site calls of which
+/// 2 went through the adapter, with its writes by kind when given.
+fn poll_record(w: &World, at: i64, writes: Option<&str>, starts: &str) {
     let started = (at - 24).to_string();
-    let log = log.to_string_lossy();
-    let r = w.store_at(
-        at,
-        &[
-            "poll-record",
-            "--started",
-            &started,
-            "--cpu-ms",
-            "3100",
-            "--gh",
-            "3",
-            "--writes-log",
-            &log,
-            "--starts",
-            starts,
-        ],
-    );
+    let mut words = vec![
+        "poll-record",
+        "--started",
+        &started,
+        "--cpu-ms",
+        "3100",
+        "--calls",
+        "3",
+        "--adapter",
+        "2",
+        "--starts",
+        starts,
+    ];
+    if let Some(writes) = writes {
+        words.extend(["--writes", writes]);
+    }
+    let r = w.store_at(at, &words);
     assert_eq!(r.rc, 0, "no poll recorded: {}", r.out);
-}
-
-/// A line of the writes log at `at`.
-fn write_line(at: i64, what: &str) -> String {
-    format!("{}\t{what}\tacme/widget\t7\t0\t-\n", iso(at))
 }
 
 /// A word as a jq string.
@@ -146,7 +150,7 @@ fn renames(kind: &str) -> Vec<(String, String)> {
 
 #[test]
 fn json_the_version_the_release_the_repository_and_the_features() {
-    let w = host("version");
+    let (w, s) = host("version");
     installed(&w, "v0.8.0+cb6912a");
     let r = api(&w, &["--json"]);
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -248,12 +252,18 @@ fn json_the_version_the_release_the_repository_and_the_features() {
         lacks(&manual, old);
     }
     assert_eq!(raw(r#"has("refreshScan")"#, o), "false");
-    assert_eq!(format!("{}{}", w.gh(), w.calls(GIT_BIN)), "");
+    assert_eq!(w.calls(GIT_BIN), "");
+    assert!(
+        s.asked().is_empty(),
+        "the api asked the site: {:?}",
+        s.asked()
+    );
+    assert!(s.writes().is_empty(), "the api wrote: {:?}", s.writes());
 }
 
 #[test]
 fn json_every_word_and_field_of_0_30_is_still_there_or_a_row_of_the_renames_file() {
-    let w = host("renames");
+    let w = host_plain("renames");
     installed(&w, "v0.8.0+cb6912a");
     let r = api(&w, &["--json"]);
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -340,7 +350,7 @@ fn json_every_word_and_field_of_0_30_is_still_there_or_a_row_of_the_renames_file
 
 #[test]
 fn json_flags_names_every_registered_feature_a_building_one_off_and_not_in_features() {
-    let w = host("flags");
+    let w = host_plain("flags");
     installed(&w, "v0.8.0+cb6912a");
     let r = api(&w, &["--json"]);
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -361,7 +371,7 @@ fn json_flags_names_every_registered_feature_a_building_one_off_and_not_in_featu
     );
     assert_eq!(
         raw(r#"keys_unsorted | join(" ")"#, &r.out),
-        "api tehas commit repo features flags millwright poll store"
+        "api tehas commit repo features flags millwright poll store project"
     );
     let r = api(&w, &[]);
     has(
@@ -374,7 +384,7 @@ fn json_flags_names_every_registered_feature_a_building_one_off_and_not_in_featu
 fn json_plugins_on_in_a_release_shows_it_on_in_flags() {
     // The hold is lifted: the switch rules in a release, with no test
     // variable, and the line prints it on.
-    let w = host("plugins-on");
+    let w = host_plain("plugins-on");
     installed(&w, "v0.8.0+cb6912a");
     minimal_env(&w, &["TEHAS_PLUGIN=on"]);
     let r = api(&w, &["--json"]);
@@ -386,7 +396,7 @@ fn json_plugins_on_in_a_release_shows_it_on_in_flags() {
 
 #[test]
 fn json_a_test_that_turns_a_building_feature_on_sees_it_on_in_flags_only() {
-    let w = host("lean-test");
+    let w = host_plain("lean-test");
     installed(&w, "v0.8.0+cb6912a");
     minimal_env(&w, &["TEHAS_LEAN=on"]);
     w.set_env(&["TEHAS_TEST_FEATURES=lean"]);
@@ -401,7 +411,7 @@ fn json_a_test_that_turns_a_building_feature_on_sees_it_on_in_flags_only() {
 
 #[test]
 fn a_building_feature_switched_on_is_refused_with_78_and_its_name() {
-    let w = host("lean-on");
+    let w = host_plain("lean-on");
     installed(&w, "v0.8.0+cb6912a");
     minimal_env(&w, &["TEHAS_LEAN=on"]);
     let r = api(&w, &["--json"]);
@@ -411,7 +421,7 @@ fn a_building_feature_switched_on_is_refused_with_78_and_its_name() {
 
 #[test]
 fn json_the_millwright_is_the_apps_login_when_the_factory_has_one() {
-    let w = host("millwright");
+    let w = host_plain("millwright");
     installed(&w, "v0.8.0+cb6912a");
     millwright(&w);
     let r = api(&w, &["--json"]);
@@ -424,7 +434,7 @@ fn json_the_millwright_is_the_apps_login_when_the_factory_has_one() {
 
 #[test]
 fn without_json_prints_the_millwrights_login() {
-    let w = host("millwright-text");
+    let w = host_plain("millwright-text");
     installed(&w, "v0.8.0+cb6912a");
     millwright(&w);
     let r = api(&w, &[]);
@@ -434,7 +444,7 @@ fn without_json_prints_the_millwrights_login() {
 
 #[test]
 fn json_a_checkout_without_a_tag_has_a_commit_and_no_release() {
-    let w = host("checkout");
+    let w = host_plain("checkout");
     installed(&w, "cb6912a");
     let r = api(&w, &["--json"]);
     assert_eq!(jq("[.tehas, .commit]", &r.out), r#"[null,"cb6912a"]"#);
@@ -442,7 +452,7 @@ fn json_a_checkout_without_a_tag_has_a_commit_and_no_release() {
 
 #[test]
 fn json_a_release_install_has_the_tag_and_no_commit() {
-    let w = host("release");
+    let w = host_plain("release");
     installed(&w, "v0.10.2");
     let r = api(&w, &["--json"]);
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -451,7 +461,7 @@ fn json_a_release_install_has_the_tag_and_no_commit() {
 
 #[test]
 fn without_json_a_release_install_prints_the_tag_with_no_commit() {
-    let w = host("release-text");
+    let w = host_plain("release-text");
     installed(&w, "v0.10.2");
     let r = api(&w, &[]);
     has(&r.out, "tehas       v0.10.2");
@@ -460,7 +470,7 @@ fn without_json_a_release_install_prints_the_tag_with_no_commit() {
 
 #[test]
 fn json_an_install_with_no_version_file_has_neither() {
-    let w = host("no-version");
+    let w = host_plain("no-version");
     let r = api(&w, &["--json"]);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(jq("[.api, .tehas, .commit]", &r.out), "[1,null,null]");
@@ -468,7 +478,7 @@ fn json_an_install_with_no_version_file_has_neither() {
 
 #[test]
 fn json_prints_one_object_and_nothing_else() {
-    let w = host("one-object");
+    let w = host_plain("one-object");
     installed(&w, "v0.8.0+cb6912a");
     let r = api_sh(&w, "--json 2>/dev/null");
     assert_eq!(jq_checked(&["-s", "length"], &r.out), "1");
@@ -476,16 +486,17 @@ fn json_prints_one_object_and_nothing_else() {
 
 #[test]
 fn json_the_last_polls_figures_and_the_hours_sums_from_the_store() {
-    let w = host("poll");
+    let w = host_plain("poll");
     fresh_store_home(&w);
     installed(&w, "v0.8.0+cb6912a");
     let at = now();
-    poll_record(&w, at, &w.t().join("github-writes.log"), "0");
+    poll_record(&w, at, None, "0");
     let r = api(&w, &["--json"]);
     assert_eq!(r.rc, 0, "{}", r.out);
     let o = &r.out;
     assert_eq!(raw(".poll.last.cpuMs", o), "3100");
     assert_eq!(raw(".poll.last.gh", o), "3");
+    assert_eq!(raw(".poll.last.adapter", o), "2");
     assert_eq!(raw(".poll.last.starts", o), "0");
     assert_eq!(raw(".poll.last.wallMs > 0", o), "true");
     assert_eq!(raw(".poll.last.at", o), at.to_string());
@@ -494,7 +505,7 @@ fn json_the_last_polls_figures_and_the_hours_sums_from_the_store() {
         raw("[.poll.hour.polls, .poll.hour.cpuMs] | @json", o),
         "[1,3100]"
     );
-    // No write log on this host, so the writes are not on record: null, not 0.
+    // No count was given, so the writes are not on record: null, not 0.
     assert_eq!(raw(".poll.last.writes | type", o), "null");
     assert_eq!(raw(".poll.hour.writes | type", o), "null");
     assert_eq!(raw(".poll.last.kinds | type", o), "null");
@@ -502,17 +513,11 @@ fn json_the_last_polls_figures_and_the_hours_sums_from_the_store() {
 
 #[test]
 fn json_the_writes_of_the_last_poll_by_kind() {
-    let w = host("writes");
+    let w = host_plain("writes");
     fresh_store_home(&w);
     installed(&w, "v0.8.0+cb6912a");
     let at = now();
-    let log = w.t().join("github-writes.log");
-    let lines: String = ["label create", "issue comment", "pr edit"]
-        .iter()
-        .map(|what| write_line(at, what))
-        .collect();
-    fs::write(&log, lines).unwrap();
-    poll_record(&w, at, &log, "2");
+    poll_record(&w, at, Some("1,1,1,0"), "2");
     let r = api(&w, &["--json"]);
     let o = &r.out;
     assert_eq!(raw(".poll.last.writes", o), "3");
@@ -529,23 +534,23 @@ fn json_the_writes_of_the_last_poll_by_kind() {
 
 #[test]
 fn without_json_the_poll_line_of_the_store_under_the_millwrights() {
-    let w = host("poll-text");
+    let w = host_plain("poll-text");
     fresh_store_home(&w);
     installed(&w, "v0.8.0+cb6912a");
     let at = now();
-    poll_record(&w, at, &w.t().join("no-such.log"), "0");
+    poll_record(&w, at, None, "0");
     let r = api(&w, &[]);
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&r.out, "poll        last 2");
     has(
         &r.out,
-        " s wall, 3.1 s CPU, 3 gh; last hour 1 poll, 3.1 s CPU",
+        " s wall, 3.1 s CPU, 3 calls; last hour 1 poll, 3.1 s CPU",
     );
 }
 
 #[test]
 fn a_factory_with_no_poll_on_record_says_null_and_prints_no_poll_line() {
-    let w = host("no-poll");
+    let w = host_plain("no-poll");
     fresh_store_home(&w);
     installed(&w, "v0.8.0+cb6912a");
     let r = api(&w, &["--json"]);
@@ -557,7 +562,7 @@ fn a_factory_with_no_poll_on_record_says_null_and_prints_no_poll_line() {
 
 #[test]
 fn a_store_that_cannot_answer_is_no_poll_on_record_and_still_exits_0() {
-    let w = host("store-corrupt");
+    let w = host_plain("store-corrupt");
     fresh_store_home(&w);
     installed(&w, "v0.8.0+cb6912a");
     let store = w.home.join("libexec/store");
@@ -578,7 +583,7 @@ fn a_store_that_cannot_answer_is_no_poll_on_record_and_still_exits_0() {
 
 #[test]
 fn without_json_prints_for_a_person() {
-    let w = host("text");
+    let w = host_plain("text");
     installed(&w, "v0.8.0+cb6912a");
     let r = api(&w, &[]);
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -590,7 +595,7 @@ fn without_json_prints_for_a_person() {
 
 #[test]
 fn without_settings_is_exit_78_and_prints_no_object() {
-    let w = host("no-settings");
+    let w = host_plain("no-settings");
     instance_env(&w, &[]);
     let r = api_sh(&w, "--json 2>/dev/null");
     assert_eq!(r.rc, 78, "{}", r.out);
@@ -599,7 +604,7 @@ fn without_settings_is_exit_78_and_prints_no_object() {
 
 #[test]
 fn writes_nothing() {
-    let w = host("writes-nothing");
+    let w = host_plain("writes-nothing");
     installed(&w, "v0.8.0+cb6912a");
     let home = w.t().join("home");
     let before = tree(&home);
@@ -609,7 +614,7 @@ fn writes_nothing() {
 
 #[test]
 fn an_argument_it_does_not_know_is_exit_64() {
-    let w = host("usage");
+    let w = host_plain("usage");
     let r = api(&w, &["--jsn"]);
     assert_eq!(r.rc, 64, "{}", r.out);
     has(&r.out, "usage: tehas api");
@@ -617,8 +622,13 @@ fn an_argument_it_does_not_know_is_exit_64() {
 
 #[test]
 fn schema_every_sample_fits_it_and_it_names_every_field_the_command_prints() {
-    let w = host("schema");
+    let w = host_plain("schema");
     installed(&w, "v0.8.0+cb6912a");
+    // The store answers, with no id on record: the object the schema
+    // names field by field is the one the command prints. Where the
+    // store answers nothing at all the whole project is null, held to
+    // by its own law.
+    fresh_store_home(&w);
     let mut samples: Vec<PathBuf> = fs::read_dir(root().join("api"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -642,7 +652,14 @@ fn schema_every_sample_fits_it_and_it_names_every_field_the_command_prints() {
     let o = &r.out;
     let schema = read(&api_file("api.schema.json"));
     assert_eq!(fits(o), "");
-    assert_eq!(jq(".required", &schema), jq("keys_unsorted", o));
+    // Every key the command prints is named as required, save `project`:
+    // the id record is the one field the contract does not require (#5226).
+    assert_eq!(
+        jq(".required", &schema),
+        jq("[keys_unsorted[] | select(. != \"project\")]", o)
+    );
+    assert_eq!(jq(".required | index(\"project\")", &schema), "null");
+    assert_eq!(jq(".project | keys_unsorted", o), r#"["recorded"]"#);
     // The schema names every flag, and requires only a shipped feature's: a
     // building feature's key is outside the contract and may go.
     assert_eq!(
@@ -663,6 +680,56 @@ fn schema_every_sample_fits_it_and_it_names_every_field_the_command_prints() {
         ),
         jq(".flags | keys_unsorted", o)
     );
+}
+
+/// `project.recorded` is true when the store answers an id (#5226).
+#[test]
+fn project_recorded_is_true_when_the_store_answers_an_id() {
+    let w = host_plain("project-true");
+    installed(&w, "v0.8.0+cb6912a");
+    fresh_store_home(&w);
+    w.store_ok(&["project-pin", "123456789"]);
+    let r = api(&w, &["--json"]);
+    assert_eq!(raw(".project.recorded", &r.out), "true");
+    assert!(
+        !r.out.contains("123456789"),
+        "the id was printed: {}",
+        r.out
+    );
+}
+
+/// `project.recorded` is false when the store answers no id, and null
+/// when the store answers nothing at all.
+#[test]
+fn project_recorded_is_false_without_an_id_and_null_without_an_answer() {
+    let w = host_plain("project-false");
+    installed(&w, "v0.8.0+cb6912a");
+    fresh_store_home(&w);
+    let r = api(&w, &["--json"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(raw(".project.recorded", &r.out), "false");
+    // No store to answer: the whole project is null, not an object
+    // holding a null field.
+    let w = host_plain("project-null");
+    installed(&w, "v0.8.0+cb6912a");
+    let r = api(&w, &["--json"]);
+    assert_eq!(raw(".project", &r.out), "null");
+}
+
+/// The id bytes reach no printed line: neither the json object nor the
+/// person's lines hold them.
+#[test]
+fn the_id_itself_reaches_no_printed_line() {
+    let w = host_plain("project-noid");
+    installed(&w, "v0.8.0+cb6912a");
+    fresh_store_home(&w);
+    let id = "0123456789abcdef0123456789abcdef";
+    w.store_ok(&["project-pin", id]);
+    let r = api(&w, &["--json"]);
+    assert_eq!(raw(".project.recorded", &r.out), "true");
+    assert!(!r.out.contains(id), "the json holds the id: {}", r.out);
+    let r = api(&w, &[]);
+    assert!(!r.out.contains(id), "the lines hold the id: {}", r.out);
 }
 
 #[test]
@@ -694,6 +761,22 @@ fn schema_refuses_a_field_it_does_not_name_a_flag_that_is_no_boolean_and_a_word_
 }
 
 #[test]
+fn schema_takes_the_adapter_figure_of_the_shape_gh_has_and_requires_it_of_no_one() {
+    let sample = read(&api_file("api.sample.json"));
+    assert_eq!(
+        fits(&jq(".poll.last.adapter = -1", &sample)),
+        ".poll.last.adapter: -1 is under 0"
+    );
+    // The polls last answer gained the figure beside its gh: the object is
+    // whole with it and whole without it, gh keeps its required place alone.
+    assert_eq!(fits(&jq("del(.poll.last.adapter)", &sample)), "");
+    assert_eq!(
+        fits(&jq("del(.poll.last.gh)", &sample)),
+        ".poll.last: gh is missing"
+    );
+}
+
+#[test]
 fn schema_a_building_features_key_is_not_required_in_flags() {
     let sample = read(&api_file("api.sample.json"));
     assert_eq!(
@@ -721,7 +804,7 @@ fn schema_requires_the_keys_of_plugins_the_adapter_and_its_upstream_in_flags() {
 
 #[test]
 fn json_features_is_api_features_txt_word_for_word_and_in_its_order() {
-    let w = host("features");
+    let w = host_plain("features");
     installed(&w, "v0.10.2");
     let r = api(&w, &["--json"]);
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -756,10 +839,10 @@ fn sample_is(name: &str, text: &str) {
 }
 
 #[test]
-fn json_prints_the_samples_no_poll_on_record_a_poll_with_no_writes_log_and_one_with_it() {
+fn json_prints_the_samples_no_poll_on_record_a_poll_with_no_count_of_writes_and_one_with_it() {
     // The clock and the wall time of the last poll are the run's, so the
     // samples keep their own; every other value is what the command printed.
-    let w = host("samples");
+    let w = host_plain("samples");
     fresh_store_home(&w);
     let r = api(&w, &["--json"]);
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -767,15 +850,13 @@ fn json_prints_the_samples_no_poll_on_record_a_poll_with_no_writes_log_and_one_w
     sample_is("nopoll", &r.out);
     installed(&w, "v0.10.2");
     let at = now();
-    poll_record(&w, at, &w.t().join("no-such.log"), "0");
+    poll_record(&w, at, None, "0");
     let r = api(&w, &["--json"]);
     assert_eq!(raw(".poll | type", &r.out), "object");
     sample_is("nolog", &r.out);
     installed(&w, "v0.8.0+cb6912a");
     millwright(&w);
-    let log = w.t().join("github-writes.log");
-    fs::write(&log, write_line(at, "label create")).unwrap();
-    poll_record(&w, at, &log, "1");
+    poll_record(&w, at, Some("1,0,0,0"), "1");
     let r = api(&w, &["--json"]);
     assert_eq!(raw(".poll.last.kinds.label", &r.out), "1");
     sample_is("sample", &r.out);

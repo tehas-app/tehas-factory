@@ -10,7 +10,7 @@
 //! that still carry the running mark and the repository's marks with their
 //! ids (`Tickets::list`, `Tickets::marks`).
 
-use super::github::{Open, Queue, CREATED, TIMELINE};
+use super::queue_shapes::{Open, Queue, CREATED, TIMELINE};
 use serde::ser::{Serialize, SerializeMap, Serializer};
 use serde_json::{json, Value};
 use tehas_core::events::RAW_BODY;
@@ -353,7 +353,7 @@ pub(super) fn refreshing_items(items: &[ChangeItem], mark: &dyn Fn(&Mark) -> Str
 }
 
 /// A change's events as the REST events list gives them, the shape
-/// `github::events` writes from a page's timeline: labeled and unlabeled,
+/// `queue_shapes::events` writes from a page's timeline: labeled and unlabeled,
 /// each with its label, actor and stamp. An event of a mark with no label
 /// is left out there and here.
 pub(super) fn change_activity(events: &[ChangeEvent], mark: &dyn Fn(&Mark) -> String) -> Value {
@@ -402,8 +402,9 @@ fn ticket_state_word(state: &TicketState) -> &'static str {
 /// it closes, its labels by name, and the open changes that close it). A
 /// closing issue whose item the board failed, or whose open list came back
 /// holding more than it took, fails the node: a closing list that cannot
-/// be trusted is no answer about conflicts.
-pub(super) fn pull(c: &ChangeDigest, work: &OpenWork, words: &Words) -> Value {
+/// be trusted is no answer about conflicts. `refresh` reads one pull request
+/// with it too, from its own two reads of the site.
+pub(crate) fn pull(c: &ChangeDigest, work: &OpenWork, words: &Words) -> Value {
     let named = |marks: &[Mark]| -> Vec<Value> {
         marks
             .iter()
@@ -574,7 +575,7 @@ pub(crate) mod fake {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::read::github;
+    use crate::read::queue_shapes;
     use std::num::NonZeroU32;
     use tehas_ports::fake::{FakeSite, World};
     use tehas_ports::{
@@ -682,7 +683,7 @@ mod tests {
         assert!(m.unread.is_empty());
         let o = &m.queue.open[0];
         assert_eq!(o.labels, ["act:block"]);
-        let i = github::issue(o);
+        let i = queue_shapes::issue(o);
         assert_eq!(
             i["work"],
             json!({"number": 21, "state": "open", "title": "issue 21", "body": "a body",
@@ -708,8 +709,11 @@ mod tests {
                 "actor": {"login": "alice"}, "created_at": at}])
         );
         assert_eq!(i["prs"], json!([]));
-        assert!(!github::dropped_events(o, &[]), "the guard vouches for it");
-        assert!(github::has_event_of(o, "act:block"));
+        assert!(
+            !queue_shapes::dropped_events(o, &[]),
+            "the guard vouches for it"
+        );
+        assert!(queue_shapes::has_event_of(o, "act:block"));
     }
 
     /// #21 of the fake's board with its ticket's raw text, its blueprint's
@@ -740,7 +744,7 @@ mod tests {
     /// The body and the raw body of each record, None where it has no such
     /// key.
     fn bodies(open: &Open) -> [(&'static str, [Option<String>; 2]); 3] {
-        let page = github::issue(open);
+        let page = queue_shapes::issue(open);
         ["work", "edit", "view"].map(|record| {
             let of = |key| page[record].get(key).map(|v| v.to_string());
             (record, [of("body"), of(RAW_BODY)])
@@ -791,14 +795,12 @@ mod tests {
     fn the_work_record_promises_from_the_text_as_the_site_holds_it() {
         use crate::snapshot::{Snapshot, Work};
         let promise = "screenshot goes here";
-        let link =
-            "https://github.com/user-attachments/assets/00000000-0000-4000-8000-000000000001";
         let said = |body: &str, raw: &str| {
             let open = raw_page(|b| {
                 b[0].body = body.into();
                 b[0].raw = Some(raw.into());
             });
-            let page = github::issue(&open);
+            let page = queue_shapes::issue(&open);
             let held = page["work"][RAW_BODY].as_str() == Some(raw);
             let s = Snapshot::parse(&json!({"issues": {"21": page}}));
             let Some(Work::Issue(w)) = &s.issues[&21].work else {
@@ -807,9 +809,44 @@ mod tests {
             (held, crate::text::promise_of(&w.strings))
         };
         assert_eq!(
-            [said("plain words", promise), said(promise, link)],
-            [(true, Some(promise.to_string())), (true, None)]
+            [said("plain words", promise)],
+            [(true, Some(promise.to_string()))]
         );
+    }
+
+    /// The work record holds its files on the site's word, stamped at the
+    /// queue read, not on the text's shape: a listed file answers for every
+    /// promise, an empty list lets the promise speak, and a list the poll
+    /// could not read holds the judge. An unread list is never taken for an
+    /// empty one.
+    #[test]
+    fn the_work_record_holds_files_on_the_sites_word_not_the_texts_shape() {
+        use crate::snapshot::{Snapshot, Work};
+        let promise = "screenshot goes here";
+        let link =
+            "https://github.com/user-attachments/assets/00000000-0000-4000-8000-000000000001";
+        let said = |attachments: Value| {
+            let mut open = raw_page(|b| {
+                let said = format!("It looks like this: ![s]({link}), {promise}");
+                b[0].body = said.clone();
+                b[0].raw = Some(said);
+            });
+            open.node["attachments"] = attachments;
+            let page = queue_shapes::issue(&open);
+            let s = Snapshot::parse(&json!({"issues": {"21": page}}));
+            let Some(Work::Issue(w)) = &s.issues[&21].work else {
+                panic!("#21 is read");
+            };
+            (w.linked(), w.promised())
+        };
+        // The site answers an empty list: the promise says it all.
+        assert_eq!(said(json!([])), (Some(false), Some(promise.to_string())));
+        // The site lists the file the text links: the file answers for the
+        // promise.
+        assert_eq!(said(json!([link])), (Some(true), None));
+        // A list the poll could not read is neither an answer nor an empty
+        // one: the judge holds.
+        assert_eq!(said(Value::Null), (None, None));
     }
 
     /// A record with no raw body and one with a null are read the same, as
@@ -817,7 +854,7 @@ mod tests {
     #[test]
     fn a_record_with_no_raw_body_reads_as_one_with_a_null() {
         use tehas_core::{approval::body_sha256, events::EditRecord};
-        let page = github::issue(&raw_page(|b| b[0].raw = None));
+        let page = queue_shapes::issue(&raw_page(|b| b[0].raw = None));
         let read = |page: &serde_json::Map<String, Value>| {
             let s = crate::snapshot::Snapshot::parse(&json!({"issues": {"21": page}}));
             let edit = &page["edit"];
@@ -843,7 +880,7 @@ mod tests {
         let o = &m.queue.open[0];
         assert_eq!(o.labels, ["act:block", "act:approve"]);
         assert!(o.node.get(TIMELINE).is_none());
-        assert!(github::dropped_events(o, &[]));
+        assert!(queue_shapes::dropped_events(o, &[]));
     }
 
     #[test]
@@ -898,7 +935,7 @@ mod tests {
             });
         let m = mapped(&world, None);
         let o = m.queue.open.iter().find(|o| o.number == 7).unwrap();
-        let work = &github::issue(o)["work"];
+        let work = &queue_shapes::issue(o)["work"];
         assert_eq!(work["issue_dependencies_summary"], json!({"blocked_by": 1}));
         assert_eq!(
             work["sub_issues_summary"],
@@ -909,7 +946,7 @@ mod tests {
             Some(&json!("Improvement"))
         );
         let part = m.queue.open.iter().find(|o| o.number == 13).unwrap();
-        assert_eq!(github::issue(part)["work"]["parent"], json!(7));
+        assert_eq!(queue_shapes::issue(part)["work"]["parent"], json!(7));
     }
 
     #[test]
@@ -924,7 +961,7 @@ mod tests {
         let m = mapped(&world, None);
         let of = |n: u64| {
             let o = m.queue.open.iter().find(|o| o.number == n).unwrap();
-            github::issue(o)["work"]["parts"].clone()
+            queue_shapes::issue(o)["work"]["parts"].clone()
         };
         assert_eq!(of(7), json!([13, 14]));
         assert_eq!(of(13), json!(null));
@@ -937,7 +974,7 @@ mod tests {
         world.edit_elsewhere(&world.key(21), "a new body", "bob");
         let at = iso(world.now().secs());
         let m = mapped(&world, None);
-        let edit = &github::issue(&m.queue.open[0])["edit"];
+        let edit = &queue_shapes::issue(&m.queue.open[0])["edit"];
         assert_eq!(edit["body"], "a new body");
         assert_eq!(edit["lastEditedAt"], json!(at));
         assert_eq!(edit["editor"]["login"], "bob");
@@ -953,7 +990,7 @@ mod tests {
                     .state(ChangeState::Closed { at: At::new(1) })
             });
         let m = mapped(&world, None);
-        let prs = github::issue(&m.queue.open[0])["prs"].clone();
+        let prs = queue_shapes::issue(&m.queue.open[0])["prs"].clone();
         assert_eq!(
             prs[0],
             json!({"url": "https://fake.test/fake/project/c/30", "state": "OPEN",

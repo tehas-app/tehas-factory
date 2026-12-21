@@ -12,11 +12,17 @@ goes on as it did.
 
 From a release (TEHAS_UPDATE_FROM=release): the releases are read from the
 repository built into tehas, or the one TEHAS_RELEASE_REPO in instance.env
-names, never from a file on the host, with gh when it is signed in, which
-reaches a private repository with the bot's token, and with curl from the
-public address otherwise. The tarball is checked against its .sha256 and its
+names, never from a file on the host. When the instance names a repository
+of its own and the app is installed on it, the read rides the app's own
+token; otherwise it goes out as nobody, so a repository the app is not on
+has to be public, and behind an industry the release repository has to be
+public. github.com answers the same for a private repository and for one
+that is not there, so the update names both and the cures, changes nothing
+and exits 1.
+The tarball is checked against its .sha256 and its
 minisign signature with the key built into tehas, never a key on the host or
-in the download, and unpacked into ~/tehas/versions/<version>. The
+in the download, the signature has to name this version and this file, and
+then it is unpacked into ~/tehas/versions/<version>. The
 instance is checked against that version's own lib/config.sh, with the
 example value of any setting it is missing, and a TEHAS_ key that version
 never names is warned about. Only then is ~/tehas/current pointed at it, and
@@ -64,9 +70,9 @@ bootstrap.sh user runs, so a run that left the image on a commit the clone is
 not on prints the follow-up: one later: line naming that command, whether or
 not versions.env changed, and with no change to the exit status.
 
-Then a run that went well proves the GitHub App's cycle token can push: a
+Then a run that went well proves the adapter's app's cycle token can push: a
 dry-run push from the product checkout (TEHAS_WORK_REPO) to its origin, with the
-token `tehasbot github-token --cycle` makes, given to git by its environment.
+token `tehasbot adapter-token --cycle` makes, given to git by its environment.
 A refusal prints "Cycle token:  CANNOT PUSH" with the app's login and git's
 words, and the run exits 1 with what it installed left installed; a drained
 factory stays drained. install.sh --check makes the same proof.
@@ -97,7 +103,7 @@ keeps it. It has to be a git checkout - a clone, a worktree or a submodule -
 with an install.sh; without one this command stops rather than guess at
 another directory.
 
-Before anything moves, the update asks GitHub for the user id of each login
+Before anything moves, the update asks the adapter for the user id of each login
 of TEHAS_ALLOWED_LABELERS and of the millwright and records the pairs in
 $TEHAS_HOME/state/account-ids. Every label, tick, answer and comment counts only
 when its account carries the recorded id, so a login that was renamed and
@@ -143,7 +149,7 @@ Usage:
                            or fetched, and a record with nothing in it is not
                            a failure.
   tehas update --accept-id <login>
-                           as tehas update, and record the new GitHub user id
+                           as tehas update, and record the new user id
                            of <login>: a person's word that the account whose
                            id changed is still the one the settings mean. May
                            be given more than once.
@@ -186,7 +192,7 @@ Exit: 0 updated, or already up to date,
         or --pending, or with a login of neither setting, or an argument this
         command does not know
       78 a login of TEHAS_ALLOWED_LABELERS or the millwright's does not
-        resolve, GitHub could not be asked for its user id, or its id is not
+        resolve, the adapter could not be asked for its user id, or its id is not
         the recorded one (nothing is changed),
         TEHAS_UPDATE_LOCK_WAIT is not a whole number from 0 to 300,
         the instance settings are missing or malformed (a setting tehas 1.0

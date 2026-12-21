@@ -4,10 +4,14 @@
 pub mod access;
 pub mod accounts;
 #[cfg(feature = "mask")]
+pub mod adapter_fails;
+#[cfg(feature = "mask")]
 pub mod approval;
+pub mod attach_env;
 pub mod blockers;
 #[cfg(feature = "mask")]
 pub mod call;
+pub mod carry;
 #[cfg(feature = "mask")]
 pub mod credit;
 pub mod cycle_notes;
@@ -22,22 +26,18 @@ pub mod events;
 pub mod exit;
 pub mod features;
 pub mod file;
-pub mod forge;
 // The fuzz bodies of #3352, for the workspace in ../../fuzz, and the
 // fixed corpora that run as unit tests at the foot of src/fuzz.rs. A
 // build for shipping leaves them out.
 #[cfg(any(feature = "fuzzing", test))]
 #[doc(hidden)]
 pub mod fuzz;
-#[cfg(feature = "mask")]
-pub mod github_fails;
 pub mod grammar;
 pub mod grant;
 pub mod hold;
 pub mod home;
 pub mod hostnet;
 pub mod install;
-pub mod issue_feed;
 pub mod issue_pull;
 #[cfg(feature = "mask")]
 pub mod journal;
@@ -59,6 +59,7 @@ pub mod parts;
 pub mod pause;
 pub mod plan;
 pub mod plugin;
+pub mod poll_cost;
 #[cfg(feature = "mask")]
 pub mod question;
 pub mod queue_lists;
@@ -69,6 +70,7 @@ pub mod release;
 #[cfg(feature = "mask")]
 pub mod retry;
 pub mod rukas;
+pub mod runstream;
 pub mod sandbox;
 pub mod secret;
 pub mod settings;
@@ -85,6 +87,8 @@ pub mod testing;
 pub mod text;
 pub mod textcheck;
 pub mod time;
+#[cfg(feature = "mask")]
+pub mod token_ask;
 pub mod units;
 #[cfg(feature = "mask")]
 pub mod verb;

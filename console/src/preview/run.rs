@@ -2,9 +2,8 @@
 //! lock, the calls to Docker and GitHub, and the free space.
 
 use super::verdict::{self, Pull};
-use super::{choose, list, read_pages, Choice, Verdict};
+use super::{choose, list, Choice, Pull as Row, Verdict};
 use crate::{disk, edge, notice};
-use serde_json::Value;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
@@ -14,17 +13,14 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 use tehas_core::grammar::commit_id;
 use tehas_core::home::Home;
+use tehas_ports::{Bound, ChangeFilter, ChangeStates, Outcome, Unread};
 
 pub const NET: &str = "tehas-previews";
 /// Names the default branch's preview where a pull request's is named by its
 /// number. It is not a number, so everything that matches is_number passes it
 /// by; where it is meant, it is asked for by name.
 pub const MAIN: &str = "main";
-/// The open pull requests are read in pages, newest first, and 100 is what
-/// GitHub answers with at most. Beyond PAGES of them the run has not read the
-/// list, and it does not remove anything on a list it has not read.
-const PAGE_SIZE: usize = 100;
-const PAGES: usize = 10;
+const LIST_MAX: u32 = 1000;
 const SWEEP_WAIT: Duration = Duration::from_secs(1800);
 
 /// The settings of one run, and what it has measured.
@@ -105,13 +101,6 @@ fn domain_name(name: &str) -> bool {
                 .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
     };
     name.contains('.') && name.split('.').all(label)
-}
-
-/// The answer of `gh api`, its errors going nowhere.
-pub fn gh(path: &str) -> Option<String> {
-    let args = ["api".to_string(), path.to_string()];
-    let out = tehas_core::call::run("gh", &args, tehas_core::call::GH_BOUND);
-    out.ok().then_some(out.out)
 }
 
 /// What Docker printed, whatever came of it: a listing that failed lists
@@ -265,7 +254,7 @@ impl Preview {
 
     /// Make the preview serve that commit, unless it already does or the
     /// commit was tried and failed. A new commit is tried again.
-    fn bring(&self, n: &str, sha: &str, main_branch: &str) {
+    fn bring(&self, host: &mut super::Host, n: &str, sha: &str, main_branch: &str) {
         let tried = || {
             self.field(n, "sha") == sha
                 && matches!(
@@ -280,85 +269,60 @@ impl Preview {
             if self.low {
                 self.no_space(n, sha);
             } else {
-                self.build(n, main_branch);
+                self.build(host, n, main_branch);
             }
         }
     }
 
-    /// The default branch and the commit at its head, as GitHub says now.
-    fn default_head(&self) -> Option<(String, String)> {
-        let path = format!("repos/{}", self.repo);
-        let info: Value = serde_json::from_str(&gh(&path)?).ok()?;
-        let branch = info.get("default_branch")?.as_str()?.to_string();
-        if !branch_name(&branch) {
+    /// The default branch and the commit at its head, as the code host says.
+    fn default_head(&self, host: &mut super::Host) -> Option<(String, String)> {
+        let host = host.as_mut()?;
+        let branch = host.facts().ok()?.default_branch;
+        if !branch_name(branch.as_str()) {
             return None;
         }
-        let info: Value = serde_json::from_str(&gh(&format!("{path}/branches/{branch}"))?).ok()?;
-        let head = info.pointer("/commit/sha")?.as_str()?.to_string();
-        commit_id(&head).then_some((branch, head))
+        let head = host.branch(&branch).ok()??.as_str().to_string();
+        commit_id(&head).then_some((branch.as_str().to_string(), head))
     }
 
-    /// The head of the default branch. Asked of GitHub at every run. An answer
-    /// that is missing or not clear changes nothing: what runs keeps running.
-    fn main_preview(&self) {
-        let Some((branch, head)) = self.default_head() else {
+    /// The head of the default branch, asked of the code host at every run.
+    fn main_preview(&self, host: &mut super::Host) {
+        let Some((branch, head)) = self.default_head(host) else {
             say(format_args!(
-                "{MAIN}: GitHub did not say what the default branch is at, left as it is"
+                "{MAIN}: the adapter did not say what the default branch is at, left as it is"
             ));
             return;
         };
         if fs::create_dir_all(self.root.join(MAIN)).is_ok() {
-            self.bring(MAIN, &head, &branch);
+            self.bring(host, MAIN, &head, &branch);
         }
     }
 
-    /// One page as GitHub answered it, and how many pull requests it holds. An
-    /// answer that is not an array is no page: read as a page of none it would
-    /// make every preview look closed and build nothing of ours.
-    fn page(&self, number: usize) -> Option<(String, usize)> {
-        let answer = gh(&format!(
-            "repos/{}/pulls?state=open&sort=created&direction=desc&per_page={PAGE_SIZE}&page={number}",
-            self.repo
-        ))?;
-        match serde_json::from_str(&answer).ok()? {
-            Value::Array(page) => Some((answer, page.len())),
-            _ => None,
-        }
-    }
-
-    /// All the open pull requests, kept as GitHub answered them. Only the
-    /// newest page was asked for at first: a hundred newer pull requests from
-    /// forks push every one of ours off it, and the run then removes every
-    /// preview that serves until they close. The pages are read until one is
-    /// short, where GitHub ends. None when the list was not read: a run does not
-    /// build or remove on a list it did not read.
-    fn read_list(&self) -> Option<String> {
-        let mut kept = String::new();
-        let mut pages = 0;
-        loop {
-            let (page, mut count) = self.page(pages + 1)?;
-            kept.push_str(&page);
-            kept.push('\n');
-            pages += 1;
-            // The last page this run may ask for that comes back full is not
-            // proof the list ended there: one more answer tells them apart. Its
-            // bytes are kept too, so the whole list is read as GitHub gave it:
-            // an empty page means the list was read, and a full one is more
-            // than the run may build on.
-            if count == PAGE_SIZE && pages >= PAGES {
-                let (probe, more) = self.page(pages + 1)?;
-                kept.push_str(&probe);
-                kept.push('\n');
-                if more != 0 {
-                    say(format_args!("the open pull requests are more than {}: the list was not read, nothing was built or removed", PAGES * PAGE_SIZE));
-                    return None;
-                }
-                count = more;
+    /// All the open pull requests, as the code host answers them whole, each
+    /// row off its digest. None when the list was not read.
+    fn read_list(&self, host: &mut super::Host) -> Option<Vec<super::Pull>> {
+        let host = host.as_mut()?;
+        let bound = Bound::new(LIST_MAX)?;
+        let filter = ChangeFilter {
+            states: ChangeStates::Open,
+            ..Default::default()
+        };
+        let mut digests = match host.changes(&filter, bound) {
+            Ok(list) => list.into_items(),
+            // An answer cut past the bound is no list.
+            Err(Outcome::Unread(Unread::Cut)) => {
+                say(format_args!("the open pull requests are more than {LIST_MAX}: the list was not read, nothing was built or removed"));
+                return None;
             }
-            if count < PAGE_SIZE {
-                return Some(kept);
-            }
-        }
+            Err(_) => return None,
+        };
+        // Newest first, as the pages were asked for: the run builds the newest max.
+        digests.sort_by_key(|d| std::cmp::Reverse(d.no));
+        let rows = digests
+            .into_iter()
+            .map(|d| Row::of_change(&d, &self.repo))
+            .collect();
+        Some(rows)
     }
 
     /// What is on the host and no longer open: by directory and by container.
@@ -414,7 +378,7 @@ impl Preview {
                     continue;
                 }
                 Pull::Unclear => {
-                    say(format_args!("#{n}: no answer from GitHub, kept"));
+                    say(format_args!("#{n}: no answer from the adapter, kept"));
                     continue;
                 }
             };
@@ -508,24 +472,15 @@ impl Preview {
 
         // Before the pull requests, so that a list that cannot be read does
         // not keep the default branch from being served.
-        self.main_preview();
+        self.main_preview(host);
 
-        let Some(kept) = self.read_list() else {
-            self.write_list();
-            return 0;
-        };
         // A list that cannot be read, or one that does not say who opened one
         // of ours, builds and removes nothing: reading an unclear answer as "an
         // outsider's" would take a preview from a pull request that serves,
         // where the sweep keeps.
-        let pulls = match read_pages(&kept) {
-            Ok(pulls) => pulls,
-            Err(why) => {
-                let _ = writeln!(io::stderr(), "console preview choose: {why}");
-                say(format_args!("the console chose no previews: the list was not read, nothing was built or removed"));
-                self.write_list();
-                return 0;
-            }
+        let Some(pulls) = self.read_list(host) else {
+            self.write_list();
+            return 0;
         };
         let (chosen, elsewhere, outside) = match choose(&pulls, &self.repo, self.max, &self.bot) {
             Choice::Incomplete => {
@@ -567,7 +522,7 @@ impl Preview {
 
         for row in &chosen {
             if let Verdict::Build { number, sha, seen } = row {
-                self.bring(&number.to_string(), sha, "");
+                self.bring(host, &number.to_string(), sha, "");
                 self.tell(host, *number, seen);
             }
         }

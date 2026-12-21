@@ -394,23 +394,12 @@ pub struct EventUsage {
 }
 
 impl Line {
-    /// The line, when it is a JSON object with v 1. A `log` line whose
-    /// `message` is itself such an object is read as that inner line, one
-    /// level deep: pi-rukas 1.0 work-classic writes each event inside a log
-    /// line. A wrapped log line stays a log line.
+    /// The line, when it is a JSON object with v 1. pi-rukas 1.0
+    /// work-classic writes each event inside a log line, so the line is
+    /// unwrapped by the shared rule of `tehas_core::runstream` first: the
+    /// cycle and the readers beside it read the same event.
     pub fn parse(l: &str) -> Option<Line> {
-        let line = Self::bare(l)?;
-        if !line.is("log") {
-            return Some(line);
-        }
-        #[derive(Default, Deserialize)]
-        #[serde(default)]
-        struct Logged {
-            message: Loose<String>,
-        }
-        let logged = serde_json::from_str::<Logged>(l).unwrap_or_default();
-        let m = logged.message.str();
-        Some(Self::bare(m.strip_suffix('\n').unwrap_or(m)).unwrap_or(line))
+        Self::bare(&tehas_core::runstream::unwrap(l))
     }
 
     fn bare(l: &str) -> Option<Line> {

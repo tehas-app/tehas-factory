@@ -1,0 +1,13 @@
+# The test moves' ledger for console/dispatch/tests/dispatch_approval.rs (RipHub 2.2, the F-T0 record of 2026-12-15).
+# Laws are seeded from the record's tables; the unit that moves the file
+# fills the after columns, sets state landed and clears this file of the gh word.
+# Read by a second person, line by line, against this ledger (record section 7).
+# file console/dispatch/tests/dispatch_approval.rs
+# state landed
+law	before_test	kinds	after_test	how	note
+The bot kept only under its bare slug stops the poll until the ids are recorded	a_bot_kept_only_under_its_bare_slug_stops_the_poll_until_the_ids_are_recorded	2	same	moved	The account file stands in the home, not on the site; the poll refuses with 78 and names the record, and the run never nears a cycle.
+A labeller list with stray spaces is refused, not guessed at	a_labeller_list_with_stray_spaces_is_refused_not_guessed_at	3	same	moved	The refusal is made of the settings alone: the served site answers nothing, no request at all goes out.
+An outsider's comment, one written after the label and one edited after it, are not in the record	an_outsiders_comment_one_written_after_the_label_and_one_edited_after_it_are_not_in_the_record	12	same	moved	The notes stand on the served site; the record carries the issue's own image and none of the three. Note images do not enter the record at all: it is built of the issue body and the label event, so the three lacks name a choice only in the links the record can carry.
+An outsider's pull request comment, one after the tick, and another issue's pull request are not taken	an_outsiders_pull_request_comment_and_one_after_the_tick_are_not_taken_nor_another_issues_pull_request	5,12	same	moved	The pull requests and their talks stand on the served site; the record is alice's reply at the tick and the conversations asked are the cycle's own #30 and the closing #32, never the other issue's #31. The record holds the title and body by their sha256, so a talk of another account or of after the tick could enter only as the voice credited or a link carried.
+A dry run writes no record	a_dry_run_writes_no_record	2	same	moved	Nothing was written: the approval view reads back empty of both rows.
+Labels the events took back within one answer do not approve	an_approval_taken_off_after_it_was_given_starts_nothing_while_the_labels_still_list_it	11	-	ruled	Deleted by Choo-Choore twelve (046c18e1d) after the plugin-answers move restored it (#5342). The law stands elsewhere: the board read holds a ticket whose label events do not judge it (console/dispatch/src/read/board.rs, the unjudged path), and a label and its take-back in one answer is the site answering inconsistent with itself, the Fault::Inconsistent rule of the record's kind 11.

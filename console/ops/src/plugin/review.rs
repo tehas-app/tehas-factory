@@ -398,7 +398,7 @@ impl Fetch<'_> {
     fn get(&mut self, u: &Upstream, file: &str) -> Result<Vec<u8>, String> {
         match u {
             Upstream::Git { .. } => {
-                let url = manifest::upstream_url(u, file)?;
+                let url = manifest::upstream_url(u, file, tehas_core::plugin::hosts::shipped())?;
                 let d = self.x.run(&curl(&url));
                 if !d.ok {
                     return Err(d.err);
@@ -408,7 +408,7 @@ impl Fetch<'_> {
             Upstream::Npm { .. } => {
                 // The address of the tarball is the address of the file
                 // up to its mark, both built by core from the parsed form.
-                let url = manifest::upstream_url(u, file)?;
+                let url = manifest::upstream_url(u, file, tehas_core::plugin::hosts::shipped())?;
                 let (tarball, _) = url
                     .split_once('#')
                     .ok_or_else(|| format!("no address for {file}"))?;
@@ -998,6 +998,15 @@ mod tests {
             wasm: BTreeMap::new(),
             external: None,
             origins: None,
+            label: None,
+            operations: None,
+            reach: None,
+            docs: None,
+            git_root: None,
+            container_hosts: None,
+            kit_sha256: None,
+            kit_names: None,
+            token_shapes: None,
             grants: grants.iter().map(|w| w.to_string()).collect(),
             // The world word from `concat`, as the vetted module writes
             // its own: the state labels keep their one owner.

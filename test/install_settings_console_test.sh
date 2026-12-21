@@ -25,7 +25,7 @@ t_run "$no_hook$install"
 t_eq "$t_rc" 78
 t_contains "$t_out" "TEHAS_WORK_MEMORY is set"
 t_contains "$t_out" "nothing was installed"
-t_eq "$(find "$home" -type f | wc -l)" 0
+t_eq "$(find "$home" -type f ! -path "$th/libexec/tehas-adapter" | wc -l)" 0
 
 t_case "a console that does not build stops the run before the settings, with nothing installed"
 fresh
@@ -36,7 +36,7 @@ t_env
 t_eq "$t_rc" 1
 t_contains "$t_out" "the console did not build"
 t_contains "$t_out" "nothing was installed"
-t_eq "$(find "$home" -type f | wc -l)" 0
+t_eq "$(find "$home" -type f ! -path "$th/libexec/tehas-adapter" | wc -l)" 0
 
 t_case "a build that fails leaves the program that was there, for the run that holds the lock"
 fresh

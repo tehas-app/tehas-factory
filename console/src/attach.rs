@@ -60,24 +60,9 @@ fn take_said(rc: i32, out: &str) -> Option<String> {
     Some(word(&doc, "why")).filter(|why| !why.is_empty())
 }
 
-/// A private repository answers the fetch of an issue's linked images only
-/// to a token, and the `attach` program reads one from `GH_TOKEN`. On the
-/// branch that keeps the adapter host the App's own token never stands
-/// there: core minted the session's token into the container's name, and
-/// the fetch of the same start takes that one (#4986). Where a token of
-/// the run's own already stands, the fetch keeps taking it.
-fn give_the_fetch_its_token(cmd: &mut Command) {
-    if var("GH_TOKEN").is_empty() {
-        let session = var(tehas_core::sandbox::CYCLE_TOKEN);
-        if !session.is_empty() {
-            cmd.env("GH_TOKEN", session);
-        }
-    }
-}
-
 // curl's own words go to the caller's terminal.
 fn take(bin: &Path, issue: &str, dir: &str, approved: &str) -> Result<(), String> {
-    let mut cmd = Command::new(bin);
+    let mut cmd = tehas_core::attach_env::start(bin);
     cmd.args(["issue", issue, dir, "--approved", approved, "--record", ""])
         .args(["--repo", &var("TEHAS_REPO")])
         .arg("--attach")
@@ -85,7 +70,6 @@ fn take(bin: &Path, issue: &str, dir: &str, approved: &str) -> Result<(), String
         .args(["--images", &or("TEHAS_WORK_IMAGES", "1")])
         .stdin(Stdio::null())
         .stderr(Stdio::inherit());
-    give_the_fetch_its_token(&mut cmd);
     let done = cmd.output();
     let (rc, out) = done.map_or((127, Vec::new()), |o| {
         let rc = o.status.code();
@@ -95,31 +79,84 @@ fn take(bin: &Path, issue: &str, dir: &str, approved: &str) -> Result<(), String
     take_said(rc, &String::from_utf8_lossy(&out)).map_or(Ok(()), Err)
 }
 
-use attach::link::may_link;
-
 fn empty_manifest(issue: &str) -> String {
     attach::manifest::nothing(issue, "null", false)
 }
 
-// With no program nothing can be checked, so a text that links a file stops and
-// one that links nothing goes on. Err is why.
-fn gives_nothing(issue: &str, dir: &str) -> Result<(), String> {
+/// The line of the issue read with no site standing, in the words the
+/// dispatcher's poll says: what failed, and that the cure is to stand up the
+/// operator site of the adapter host. The read of the issue's text goes
+/// through it and starts no process.
+const NO_SITE_READS: &str = "no site serves the ticket reads: stand up the \
+    operator site of the adapter host, the install of the plugin's host for \
+    this instance, and the read of the issue's text runs through it";
+
+/// The operator's site, settled once for a check: its own line on a
+/// refusal, the poll's words when no site serves the reads.
+fn site_of(branch: &crate::plan::Branch<'_>) -> Result<Box<dyn tehas_ports::Site>, String> {
+    match crate::wiring::settle(
+        branch.lookup,
+        branch.home.as_deref(),
+        branch.pin.clone(),
+        branch.settle,
+    ) {
+        crate::wiring::Settled::Site(site) => Ok(site),
+        crate::wiring::Settled::Refused(why) => Err(why),
+        crate::wiring::Settled::Direct => Err(NO_SITE_READS.to_string()),
+    }
+}
+
+/// The text as the operator's site holds it, asked through the tickets port:
+/// the one read the check of a start without the attachment program makes.
+/// The body is asked whole, never at the cut depth: a link behind the cut
+/// would let a text that must refuse pass, and a body too large to give whole
+/// leaves the issue unread and the start stopped.
+fn issue_text_from(site: &dyn tehas_ports::Site, issue: &str) -> Result<String, String> {
+    use tehas_ports::{Actor, Caller, Depth, Scope, TicketKey};
     let unread = "the issue could not be read for its images";
-    let args = [
-        "api".to_string(),
-        format!("repos/{}/issues/{issue}", var("TEHAS_REPO")),
-    ];
-    let ran = tehas_core::call::run("gh", &args, tehas_core::call::GH_BOUND);
-    if !ran.ok() {
+    let Ok(no) = issue.parse::<std::num::NonZeroU64>() else {
         return Err(unread.to_string());
-    }
-    let data = ran.out;
-    let doc: Value = serde_json::from_str(&data).map_err(|_| unread)?;
-    let body = doc.as_object().map(|o| o.get("body"));
-    if !matches!(body, Some(None | Some(Value::Null | Value::String(_)))) {
-        return Err(unread.to_string());
-    }
-    if may_link(&data) {
+    };
+    let mut read = site
+        .tickets(&Actor::Ours(Scope::Full), Caller::new("attach"))
+        .map_err(|_| unread.to_string())?;
+    read.ticket(
+        &TicketKey::Number(no),
+        Depth::Last {
+            notes: std::num::NonZeroU32::MIN,
+        },
+        None,
+    )
+    .map(|got| got.text)
+    .map_err(|_| unread.to_string())
+}
+
+/// The site's word on which files of `text` it holds as its own: the reader
+/// asks on the blueprints port and holds no link rule of its own. An answer
+/// that could not be read says so: it is never taken for an empty one.
+fn ask_of(
+    site: &dyn tehas_ports::Site,
+    text: &str,
+) -> Result<Vec<tehas_ports::Attachment>, String> {
+    use tehas_ports::{Actor, Caller, Scope};
+    site.blueprints(&Actor::Ours(Scope::Read), Caller::new("attach"))
+        .and_then(|h| h.attachments_in(text))
+        .map_err(|why| {
+            format!(
+                "the site's list of the issue's files could not be read: {}; no checker starts",
+                why.line()
+            )
+        })
+}
+
+/// With no attachment program nothing can be checked, so a text whose files
+/// the site lists stops and one that lists none goes on. Err is why. The
+/// text and its files' list come from the operator's site, in one settle,
+/// never from a command of the host; a list that could not be read stops too.
+fn gives_nothing(issue: &str, dir: &str, branch: &crate::plan::Branch<'_>) -> Result<(), String> {
+    let site = site_of(branch)?;
+    let text = issue_text_from(&*site, issue)?;
+    if !ask_of(&*site, &text)?.is_empty() {
         return Err(NOT_INSTALLED.to_string());
     }
     let manifest = Path::new(dir).join("manifest.json");
@@ -138,7 +175,10 @@ fn gives_nothing(issue: &str, dir: &str) -> Result<(), String> {
 pub fn issue_images(issue: &str, dir: &str, approved: &str) -> Result<(), String> {
     match program() {
         Some(bin) => take(&bin, issue, dir, approved),
-        None => gives_nothing(issue, dir),
+        None => {
+            let host_lookup = tehas_core::features::env_lookup;
+            gives_nothing(issue, dir, &crate::plan::Branch::of_the_host(&host_lookup))
+        }
     }
 }
 
@@ -162,18 +202,23 @@ fn answer_said(rc: i32, out: &str) -> Result<(String, String), String> {
 pub fn answer_images(dir: &str, text: &str, id: &str) -> Result<(String, String), String> {
     let Some(bin) = program() else {
         let reply = fs::read(text).map_err(|_| NOT_INSTALLED.to_string())?;
-        if may_link(&String::from_utf8_lossy(&reply)) {
+        // The same rule as the start's check: the host branch's site says
+        // which of the reply's links are its files, and an answer it cannot
+        // give stops the turn.
+        let host_lookup = tehas_core::features::env_lookup;
+        let branch = crate::plan::Branch::of_the_host(&host_lookup);
+        let site = site_of(&branch)?;
+        if !ask_of(&*site, &String::from_utf8_lossy(&reply))?.is_empty() {
             return Err(NOT_INSTALLED.to_string());
         }
         return Ok((String::new(), String::new()));
     };
-    let mut cmd = Command::new(&bin);
+    let mut cmd = tehas_core::attach_env::start(&bin);
     cmd.args(["answer", dir, text, id, "--attach"])
         .arg(&bin)
         .args(["--images", &or("TEHAS_WORK_IMAGES", "1")])
         .stdin(Stdio::null())
         .stderr(Stdio::inherit());
-    give_the_fetch_its_token(&mut cmd);
     let done = cmd.output();
     let (rc, out) = done.map_or((127, Vec::new()), |o| {
         let rc = o.status.code();
@@ -225,15 +270,16 @@ fn said_text(out: &[u8], err: &[u8]) -> Option<String> {
 pub fn said(dir: &str, what: &str, reads: &str) -> Option<String> {
     let bin = program()?;
     let home = or("TEHAS_HOME", &format!("{}/tehas", var("HOME")));
-    let done = Command::new("timeout")
-        .args(["-k", "2", "60"])
+    let mut cmd = Command::new("timeout");
+    cmd.args(["-k", "2", "60"])
         .arg(bin)
         .args(["said", dir, what, "--reads", reads])
         .args(["--build", &format!("{home}/sandbox/build.sh")])
-        .stdin(Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())?;
+        .stdin(Stdio::null());
+    // The child holds no token: its environment is the closed list, as
+    // every other start of this program gives it.
+    tehas_core::attach_env::close(&mut cmd);
+    let done = cmd.output().ok().filter(|o| o.status.success())?;
     said_text(&done.stdout, &done.stderr)
 }
 
@@ -286,26 +332,6 @@ mod tests {
     }
 
     #[test]
-    fn a_text_that_may_link_a_file_is_known_as_the_shell_knew_it() {
-        for link in [
-            "see https://github.com/user-attachments/assets/1",
-            "https://github.com/a/b/files/2/x.md",
-            r#"{"body":"https:\/\/github.com\/a\/assets\/1"}"#,
-            "https://user-images.githubusercontent.com/1/x.png",
-        ] {
-            assert!(may_link(link), "{link}");
-        }
-        for plain in [
-            "",
-            "https://github.com/a/b",
-            "/assets/ before https://github.com/a",
-            "https://example.com/x/assets/1",
-        ] {
-            assert!(!may_link(plain), "{plain}");
-        }
-    }
-
-    #[test]
     fn a_manifest_that_gives_nothing_names_no_files() {
         let doc: Value = serde_json::from_str(&empty_manifest("7")).unwrap();
         assert_eq!(doc["issue"], 7);
@@ -335,56 +361,62 @@ mod tests {
     const SESSION_TOKEN: &str = "ghs_core_minted_session";
     const APP_TOKEN: &str = "ghs_app_own";
 
-    /// The stub of the attachment program: it records the token its
-    /// environment gives it and answers as the program does, a private
-    /// repository refusing the fetch that carries no token.
-    fn stub_program(home: &Path) {
+    /// The names the laws plant in the parent before a start: the provider's
+    /// tokens, the adapter's token and app key, and a name nobody knows.
+    /// The child of a closed start sees none of them.
+    const PLANTED: [&str; 5] = [
+        "GH_TOKEN",
+        "GH_CYCLE_TOKEN",
+        "TEHAS_GH_TOKEN",
+        "TEHAS_ADAPTER_APP_KEY",
+        "TEHAS_NAME_OF_NO_ONE",
+    ];
+
+    /// The stub of the attachment program: it records every planted name its
+    /// environment gives it and answers as the program does for `verb`,
+    /// fetching through the socket and refusing nothing for want of a token.
+    fn stub_program(home: &Path, verb: &str) {
         fs::create_dir_all(home.join("libexec")).expect("the libexec directory is made");
         let bin = home.join("libexec/attach");
-        fs::write(
-            &bin,
-            r#"#!/bin/sh
-printf '%s' "${GH_TOKEN-}" > "$TEHAS_ATTACH_RECORD"
-if [ -z "${GH_TOKEN:-}" ]; then
-  printf '%s\n' '{"api":1,"ok":true,"verb":"issue","why":"the link could not be read: the repository is private"}'
-else
-  printf '%s\n' '{"api":1,"ok":true,"verb":"issue","why":null}'
-fi
-"#,
-        )
-        .expect("the stub is put");
+        let record = home.join("names-seen").to_string_lossy().into_owned();
+        let script = r#"#!/bin/sh
+: > 'RECORD'
+for n in NAMES ; do
+  eval 'v=$'"$n"
+  if [ -n "$v" ]; then printf '%s\n' "$n" >> 'RECORD'; fi
+done
+printf '%s\n' 'ANSWER'
+"#;
+        let script = script
+            .replace("RECORD", &record)
+            .replace("NAMES", &PLANTED.join(" "))
+            .replace(
+                "ANSWER",
+                &format!(r#"{{"api":1,"ok":true,"verb":"{verb}","why":null,"new":"","left":""}}"#),
+            );
+        fs::write(&bin, script).expect("the stub is put");
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).expect("the stub runs");
     }
 
-    /// One `issue_images` in a child of this test binary, with the law's
-    /// token names planted or taken away: the environment of a parallel
-    /// run is not one law's to set. The child's stub records the token it
-    /// was given and the child leaves one `rc=` line the law reads.
-    fn fetch_in_child(home: &Path, gh: Option<&str>, cycle: Option<&str>) -> (String, String) {
-        let record = home.join("token-seen");
+    /// One start of the program in a child of this test binary, running the
+    /// child law `exact` with `envs` added: the environment of a parallel
+    /// run is not one law's to set. The child's stub records the planted
+    /// names it was given, and the child leaves one `rc=` line the law reads.
+    fn run_in_child(home: &Path, exact: &str, envs: &[(&str, String)]) -> (String, String) {
+        let record = home.join("names-seen");
         let say = home.join("said");
         let _ = fs::remove_file(&record);
         let _ = fs::remove_file(&say);
         let mut cmd = Command::new(std::env::current_exe().unwrap());
-        cmd.args([
-            "--exact",
-            "attach::tests::the_child_fetches_the_images",
-            "--nocapture",
-        ])
-        .env("TEHAS_ATTACH_CHILD", "1")
-        .env("TEHAS_HOME", home)
-        .env("TEHAS_REPO", "acme/widget")
-        .env("TEHAS_ATTACH_RECORD", &record)
-        .env("TEHAS_ATTACH_DIR", home.join("images"))
-        .env("TEHAS_ATTACH_SAY", &say)
-        .env_remove("GH_TOKEN")
-        .env_remove(tehas_core::sandbox::CYCLE_TOKEN)
-        .stdin(Stdio::null());
-        if let Some(token) = gh {
-            cmd.env("GH_TOKEN", token);
-        }
-        if let Some(token) = cycle {
-            cmd.env(tehas_core::sandbox::CYCLE_TOKEN, token);
+        cmd.args(["--exact", exact, "--nocapture"])
+            .env("TEHAS_ATTACH_CHILD", "1")
+            .env("TEHAS_HOME", home)
+            .env("TEHAS_ATTACH_SAY", &say)
+            .env_remove("GH_TOKEN")
+            .env_remove(tehas_core::sandbox::CYCLE_TOKEN)
+            .stdin(Stdio::null());
+        for (name, value) in envs {
+            cmd.env(name, value);
         }
         cmd.output().expect("the child runs");
         (
@@ -394,6 +426,38 @@ fi
                 .to_string(),
             fs::read_to_string(&record).unwrap_or_default(),
         )
+    }
+
+    /// One `issue_images` in a child, with the law's token names planted or
+    /// taken away.
+    fn fetch_in_child(home: &Path, gh: Option<&str>, cycle: Option<&str>) -> (String, String) {
+        let mut envs = vec![
+            ("TEHAS_REPO", "acme/widget".to_string()),
+            (
+                "TEHAS_ATTACH_DIR",
+                home.join("images").to_string_lossy().into_owned(),
+            ),
+        ];
+        if let Some(token) = gh {
+            envs.push(("GH_TOKEN", token.to_string()));
+        }
+        if let Some(token) = cycle {
+            envs.push((tehas_core::sandbox::CYCLE_TOKEN, token.to_string()));
+        }
+        run_in_child(home, "attach::tests::the_child_fetches_the_images", &envs)
+    }
+
+    /// The start's own environment, with every planted name set: the five
+    /// names, planted in the parent before the start.
+    fn planted_envs(home: &Path, dir_var: &'static str) -> Vec<(&'static str, String)> {
+        let mut envs: Vec<(&str, String)> = PLANTED
+            .iter()
+            .map(|name| (*name, "planted-for-the-law".to_string()))
+            .collect();
+        if !dir_var.is_empty() {
+            envs.push((dir_var, home.join("images").to_string_lossy().into_owned()));
+        }
+        envs
     }
 
     #[test]
@@ -413,42 +477,263 @@ fi
         );
     }
 
-    /// The fetch of the issue's images takes the token core minted: on
-    /// the branch that keeps the adapter host `GH_TOKEN` stands nowhere
-    /// and the session's mint in the container's name answers the private
-    /// repository. Where a token of the run's own stands, the fetch keeps
-    /// taking it, and a fetch given no token at all stops on the private
-    /// answer (#4986).
+    /// The child of the answer start sees none of the planted names, at
+    /// `answer_images`.
     #[test]
-    fn the_fetch_of_the_images_takes_the_token_the_session_holds() {
+    fn no_planted_name_reaches_the_answer_start_child() {
+        let d = tehas_core::testdir::TestDir::new("attach-planted-answer");
+        stub_program(d.path(), "answer");
+        let reply = d.path().join("reply.md");
+        fs::write(&reply, "a reply with no file linked").expect("the reply is put");
+        let mut envs = planted_envs(d.path(), "TEHAS_ANSWER_DIR");
+        envs.push(("TEHAS_ANSWER_TEXT", reply.to_string_lossy().into_owned()));
+        let (said, seen) = run_in_child(
+            d.path(),
+            "attach::tests::the_child_answers_the_images",
+            &envs,
+        );
+        assert_eq!(said, "rc=ok", "the answer start stopped: {said}");
+        assert_eq!(seen, "", "the child saw a planted name");
+    }
+
+    #[test]
+    fn the_child_answers_the_images() {
+        // Only the law above runs it with the marker; alone it is nothing.
+        if std::env::var("TEHAS_ATTACH_CHILD").is_err() {
+            return;
+        }
+        let dir = std::env::var("TEHAS_ANSWER_DIR").unwrap_or_default();
+        let text = std::env::var("TEHAS_ANSWER_TEXT").unwrap_or_default();
+        let line = match answer_images(&dir, &text, "4003") {
+            Ok(_) => "rc=ok".to_string(),
+            Err(why) => format!("rc=err {why}"),
+        };
+        let _ = fs::write(
+            std::env::var("TEHAS_ATTACH_SAY").unwrap_or_default(),
+            format!("{line}\n"),
+        );
+    }
+
+    /// The child of the issue start sees none of the planted names, at
+    /// `take`.
+    #[test]
+    fn no_planted_name_reaches_the_issue_start_child() {
+        let d = tehas_core::testdir::TestDir::new("attach-planted-issue");
+        stub_program(d.path(), "issue");
+        let (said, seen) = run_in_child(
+            d.path(),
+            "attach::tests::the_child_fetches_the_images",
+            &planted_envs(d.path(), "TEHAS_ATTACH_DIR"),
+        );
+        assert_eq!(said, "rc=ok", "the fetch start stopped: {said}");
+        assert_eq!(seen, "", "the child saw a planted name");
+    }
+
+    /// The fetch of the issue's images holds no token: neither the mint
+    /// core gave the session nor a token of the run's own reaches the
+    /// program's environment, whatever stands in the caller's. The
+    /// program asks the adapter's socket as its own caller instead; the
+    /// road this law told before (#4986) is gone.
+    #[test]
+    fn no_token_rides_the_image_fetch_of_a_start() {
         let d = tehas_core::testdir::TestDir::new("attach-session-token");
-        stub_program(d.path());
-        // The served shape: no `GH_TOKEN`, the session's mint in the
-        // container's name: the fetch carries it and the private
-        // repository answers.
-        let (said, seen) = fetch_in_child(d.path(), None, Some(SESSION_TOKEN));
-        assert_eq!(said, "rc=ok", "the session's mint did not answer the fetch");
-        assert_eq!(
-            seen, SESSION_TOKEN,
-            "the fetch did not take the session's mint"
-        );
-        // The direct shape: the App's own stands in `GH_TOKEN` and the
-        // fetch keeps taking it, as it did.
-        let (said, seen) = fetch_in_child(d.path(), Some(APP_TOKEN), Some(SESSION_TOKEN));
-        assert_eq!(
-            said, "rc=ok",
-            "the run's own token no longer answers the fetch"
-        );
-        assert_eq!(
-            seen, APP_TOKEN,
-            "the fetch took another token than the run's own"
-        );
-        // No token at all: the private answer stops the fetch, named.
-        let (said, seen) = fetch_in_child(d.path(), None, None);
+        stub_program(d.path(), "issue");
+        for (gh, cycle) in [
+            (None, Some(SESSION_TOKEN)),
+            (Some(APP_TOKEN), Some(SESSION_TOKEN)),
+            (None, None),
+        ] {
+            let (said, seen) = fetch_in_child(d.path(), gh, cycle);
+            assert_eq!(said, "rc=ok", "the fetch stopped: {said}");
+            assert_eq!(seen, "", "the fetch was given a token");
+        }
+    }
+
+    // The read of the issue's text rides the operator's site: a law hands
+    // its branch its own lookup, home, pin and settle, and the world below.
+    // Nothing of the outside world is reached and no command of the host is
+    // started.
+
+    thread_local! {
+        /// The world the law's fake site answers from.
+        static LAW_WORLD: std::cell::RefCell<Option<tehas_ports::fake::World>> =
+            const { std::cell::RefCell::new(None) };
+        /// Set when the law wants the site to refuse the ask for the text's
+        /// files.
+        static LAW_FAULT_ASK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    fn plant(world: Option<tehas_ports::fake::World>) {
+        LAW_WORLD.with(|w| *w.borrow_mut() = world);
+    }
+
+    /// The key of item 7 of a law's world.
+    fn number(n: u64) -> tehas_ports::TicketKey {
+        tehas_ports::TicketKey::Number(std::num::NonZeroU64::new(n).unwrap())
+    }
+
+    /// A settle that answers with the law's fake site over its world, or
+    /// with the direct answer where the law planted none. With the ask
+    /// faulted, the site answers no question about a text's files.
+    fn law_settle(
+        _lookup: &dyn Fn(&str) -> Option<String>,
+        _home: Option<&std::path::Path>,
+        _pin: Result<Option<tehas_ports::ProjectId>, String>,
+    ) -> Result<Option<Box<dyn tehas_ports::Site>>, String> {
+        let world = LAW_WORLD.with(|w| w.borrow().clone());
+        Ok(world.map(|world| {
+            let site = tehas_ports::fake::FakeSite::new(&world);
+            if LAW_FAULT_ASK.with(|f| f.get()) {
+                Box::new(
+                    tehas_ports::fake::Faulty::new(site)
+                        .on_attachments_in(tehas_ports::fake::Fault::Timeout),
+                ) as Box<dyn tehas_ports::Site>
+            } else {
+                Box::new(site) as Box<dyn tehas_ports::Site>
+            }
+        }))
+    }
+
+    /// A settle that refuses with its own line.
+    fn refused_settle(
+        _lookup: &dyn Fn(&str) -> Option<String>,
+        _home: Option<&std::path::Path>,
+        _pin: Result<Option<tehas_ports::ProjectId>, String>,
+    ) -> Result<Option<Box<dyn tehas_ports::Site>>, String> {
+        Err("the adapter host gives no socket to ask".to_string())
+    }
+
+    fn branch_over<'a>(
+        lookup: &'a dyn Fn(&str) -> Option<String>,
+        settle: crate::wiring::Settle,
+    ) -> crate::plan::Branch<'a> {
+        crate::plan::Branch {
+            lookup,
+            home: None,
+            pin: Ok(None),
+            settle,
+        }
+    }
+
+    #[test]
+    fn a_check_with_no_site_standing_refuses_in_the_polls_words() {
+        plant(None);
+        let d = tehas_core::testdir::TestDir::new("attach-no-site");
+        let why = gives_nothing(
+            "7",
+            d.path().to_str().unwrap(),
+            &branch_over(&|_| None, law_settle),
+        )
+        .unwrap_err();
+        assert!(why.contains("no site serves the ticket reads"), "{why}");
         assert!(
-            said.starts_with("rc=err") && said.contains("private"),
-            "a fetch with no token did not stop on the private answer: {said}"
+            why.contains("stand up the operator site of the adapter host"),
+            "{why}"
         );
-        assert_eq!(seen, "", "a fetch with no token carried one");
+        assert!(!d.path().join("manifest.json").exists(), "nothing is made");
+    }
+
+    #[test]
+    fn a_refused_settle_keeps_its_own_line_and_makes_nothing() {
+        let d = tehas_core::testdir::TestDir::new("attach-refused");
+        let why = gives_nothing(
+            "7",
+            d.path().to_str().unwrap(),
+            &branch_over(&|_| None, refused_settle),
+        )
+        .unwrap_err();
+        assert_eq!(why, "the adapter host gives no socket to ask");
+        assert!(!d.path().join("manifest.json").exists(), "nothing is made");
+    }
+
+    #[test]
+    fn an_issue_that_links_a_file_stops_and_one_that_links_nothing_gives_the_manifest() {
+        let linking = tehas_ports::fake::World::new().ticket(7, |t| {
+            t.text("see https://github.com/user-attachments/assets/1")
+        });
+        assert!(linking.list_file(&number(7), "https://github.com/user-attachments/assets/1"));
+        plant(Some(linking));
+        let d = tehas_core::testdir::TestDir::new("attach-links");
+        assert_eq!(
+            gives_nothing(
+                "7",
+                d.path().to_str().unwrap(),
+                &branch_over(&|_| None, law_settle)
+            ),
+            Err(NOT_INSTALLED.to_string()),
+            "a text that links a file went on with no checker"
+        );
+
+        let plain = tehas_ports::fake::World::new().ticket(7, |t| t.text("plain words only"));
+        plant(Some(plain));
+        let d = tehas_core::testdir::TestDir::new("attach-plain");
+        gives_nothing(
+            "7",
+            d.path().to_str().unwrap(),
+            &branch_over(&|_| None, law_settle),
+        )
+        .expect("a text that links nothing gives the manifest");
+        let doc: Value =
+            serde_json::from_str(&fs::read_to_string(d.path().join("manifest.json")).unwrap())
+                .unwrap();
+        assert_eq!(doc["issue"], 7);
+        assert_eq!(doc.get("files"), None);
+        plant(None);
+    }
+
+    #[test]
+    fn a_link_at_the_very_end_of_a_long_text_is_seen() {
+        let far = format!(
+            "{} https://github.com/user-attachments/assets/9",
+            "x".repeat(300)
+        );
+        let world = tehas_ports::fake::World::new().ticket(7, |t| t.text(&far));
+        assert!(world.list_file(&number(7), "https://github.com/user-attachments/assets/9"));
+        plant(Some(world));
+        let site = site_of(&branch_over(&|_| None, law_settle)).unwrap();
+        let text = issue_text_from(&*site, "7")
+            .expect("the long text is given whole, not cut short of its end");
+        assert!(
+            text.ends_with("user-attachments/assets/9"),
+            "the read cut the body before its link"
+        );
+        let d = tehas_core::testdir::TestDir::new("attach-far");
+        assert_eq!(
+            gives_nothing(
+                "7",
+                d.path().to_str().unwrap(),
+                &branch_over(&|_| None, law_settle)
+            ),
+            Err(NOT_INSTALLED.to_string()),
+            "a link behind the reach of the cut depth passed the check"
+        );
+        plant(None);
+    }
+
+    /// A list of the issue's files that could not be read is never taken
+    /// for an empty one: the check stops, says so, and makes nothing.
+    #[test]
+    fn an_unread_list_of_the_issues_files_stops_the_check_and_says_so() {
+        let plain = tehas_ports::fake::World::new().ticket(7, |t| t.text("plain words only"));
+        plant(Some(plain));
+        LAW_FAULT_ASK.with(|f| f.set(true));
+        let d = tehas_core::testdir::TestDir::new("attach-ask-unread");
+        let why = gives_nothing(
+            "7",
+            d.path().to_str().unwrap(),
+            &branch_over(&|_| None, law_settle),
+        )
+        .unwrap_err();
+        LAW_FAULT_ASK.with(|f| f.set(false));
+        assert!(
+            why.contains("the site's list of the issue's files could not be read"),
+            "{why}"
+        );
+        assert!(why.contains("no checker starts"), "{why}");
+        assert!(
+            !d.path().join("manifest.json").exists(),
+            "a manifest was made"
+        );
+        plant(None);
     }
 }

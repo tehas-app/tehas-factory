@@ -1,3 +1,5 @@
+//! The public surface of 2.x, held to api/surface-2.0.txt and
+//! api/surface-2.1.txt, both closed, then api/surface-2.2.txt.
 //! The public surface of 2.x, held to api/surface-2.0.txt, closed, then
 //! api/surface-2.1.txt.
 //!
@@ -15,6 +17,10 @@
 //!
 //! Within 2.x the surface is only added to. A name of the baseline that the
 //! surface no longer has fails; a name the surface has and the baseline does
+//! not fails until it is appended to api/surface-2.2.txt, the open list.
+//! A name added to either closed list fails its line-count test. A second
+//! test holds every public command to an exit table in
+//! host/docs/contract.md.
 //! not fails until it is appended to api/surface-2.1.txt. A second test holds
 //! every public command to an exit table in host/docs/contract.md.
 
@@ -25,12 +31,23 @@ use std::path::PathBuf;
 use serde_json::Value;
 use tehas_core::features::{Feature, Shape, Stage, FEATURES};
 
+/// The baselines of 2.x in order: surface-2.0.txt and surface-2.1.txt are
+/// closed, and a name a later release brings goes at the end of
+/// surface-2.2.txt, the open list.
 /// The baselines of 2.x in order: surface-2.0.txt is closed, and a name 2.1
 /// adds goes at the end of surface-2.1.txt.
-const BASELINES: [&str; 2] = ["api/surface-2.0.txt", "api/surface-2.1.txt"];
+const BASELINES: [&str; 3] = [
+    "api/surface-2.0.txt",
+    "api/surface-2.1.txt",
+    "api/surface-2.2.txt",
+];
 
 /// The lines of the closed api/surface-2.0.txt, its comments included.
 const CLOSED_LINES: usize = 1331;
+
+/// The lines of the closed api/surface-2.1.txt, its comments included, as
+/// v2.1.3 left them.
+const CLOSED_2_1_LINES: usize = 292;
 
 /// The names of a shipped feature that are not frozen yet, with the feature.
 /// A command or a flag named here keeps its `building=` mark in
@@ -511,11 +528,12 @@ fn surface_2_1_holds_nothing_of_the_plugin_context_or_verdict() {
     }
 }
 
-/// What the gate says of public names no baseline lists.
+/// What the gate says of public names no baseline lists: they go to the
+/// open baseline, never back onto a closed one.
 fn append_message(new: &[String]) -> String {
     format!(
         "{}: append these lines at its end:\n{}",
-        BASELINES[1],
+        BASELINES[2],
         new.join("\n")
     )
 }
@@ -525,7 +543,7 @@ fn the_append_message_names_the_open_baseline() {
     let got = append_message(&["setting TEHAS_X".to_string()]);
     assert_eq!(
         got,
-        "api/surface-2.1.txt: append these lines at its end:\nsetting TEHAS_X"
+        "api/surface-2.2.txt: append these lines at its end:\nsetting TEHAS_X"
     );
 }
 
@@ -545,7 +563,23 @@ fn surface_2_0_is_closed_at_its_line_count() {
         CLOSED_LINES,
         "{} is closed: a new name goes at the end of {}",
         BASELINES[0],
-        BASELINES[1]
+        BASELINES[2]
+    );
+}
+
+/// A name does not go back onto the closed api/surface-2.1.txt: its line
+/// count is the one v2.1.3 left, comments included. What the 2.2 line
+/// brings, the names cut back out of it at the API freeze
+/// (tehas-app/tehas-factory#5575) among them, stands at the end of
+/// api/surface-2.2.txt instead.
+#[test]
+fn surface_2_1_is_closed_at_its_line_count() {
+    assert_eq!(
+        read(BASELINES[1]).lines().count(),
+        CLOSED_2_1_LINES,
+        "{} is closed: a new name goes at the end of {}",
+        BASELINES[1],
+        BASELINES[2]
     );
 }
 
@@ -797,9 +831,9 @@ fn each_public_command_has_an_exit_table() {
 #[test]
 fn a_heading_names_each_command_it_joins() {
     let doc = "# x\n\n## Exit statuses\n\n### tehas freeze and tehas thaw\n\n\
-               ### tehas github check and tehas github writes\n\n## After\n\n### tehas nope\n";
+               ### tehas adapter check and tehas adapter writes\n\n## After\n\n### tehas nope\n";
     let names: Vec<String> = exit_tables(doc).into_iter().collect();
-    assert_eq!(names, ["freeze", "github", "thaw"]);
+    assert_eq!(names, ["adapter", "freeze", "thaw"]);
 }
 
 fn feature(name: &'static str, stage: Stage) -> Feature {

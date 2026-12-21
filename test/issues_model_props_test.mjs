@@ -130,7 +130,7 @@ test("issuesModel: never throws, and its rows are the first MAX items of the lis
     assert.equal(m.rows.length, Math.min(MAX, items.length));
     assert.equal(m.n, items.length ? "(" + items.length + ")" : "");
     assert.equal(m.more !== null, items.length > MAX);
-    if (m.more) assert.equal(m.more.text, "all " + items.length + " on GitHub");
+    if (m.more) assert.equal(m.more.text, "all " + items.length);
     m.rows.forEach((r, i) => {
       assert.equal(r.number, items[i].number);
       assert.equal(r.title, String(items[i].title ?? ""));

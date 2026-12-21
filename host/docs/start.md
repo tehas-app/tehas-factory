@@ -29,10 +29,10 @@ decide:
    time.
 2. **A model endpoint.** The address of an OpenAI-compatible endpoint the
    host can reach, with its `/v1`, and its key if it takes one.
-3. **The factory's GitHub App.** You open one link, check what the app may
+3. **The adapter's app.** You open one link, check what the app may
    do and create it, then install it on the repository. Two steps in your
    browser, signed in to GitHub. tehas keeps the app's key itself.
-4. **Who may start work.** The GitHub logins whose `tehas:ready` label
+4. **Who may start work.** The logins whose `tehas:ready` label
    spends compute. Never the bot.
 5. **The onboarding pull request.** The bot opens one pull request with
    the files your repository lacks: `AGENTS.md` if there is none, and the
@@ -120,7 +120,25 @@ this is the order and where to stop.
    builds the sandbox image and proves the product's gates in it. A second
    run changes nothing that is right. See
    [tehas setup](/tools-setup#tehas-setup).
-5. **Onboard the repository:**
+5. **The root step of the adapter host.** The factory reaches the adapter
+   only through the adapter host, and its unit and the files of the tehas
+   account are root's to write: the installer ran that part before there
+   was an instance. When they are missing, setup starts no dispatcher and
+   its last line is the command. The unit is asked by the same name and
+   place install.sh asks it by: `tehas-ad-<id>.service` under the host's
+   `/etc/systemd/system`, the id the record of the instance under
+   `/etc/tehas/instances` names it by. Whether a host of the adapter
+   belongs to the instance is decided as install.sh decides it: where
+   `TEHAS_HOME`'s `libexec` is not `~/tehas/libexec` and holds
+   `tehas-adapter`, the plugin units do not run this instance's programs
+   and setup says nothing of the unit; otherwise it asks for the unit only
+   where `tehas-adapter` stands in `~/tehas/libexec`. Show it to your
+   person, who runs it as
+   root. The running session does not have the new group yet, so your
+   person logs out and in again, or reboots, before the socket can be
+   opened; a second run of setup then starts the dispatcher. Until that
+   run goes, no call of the factory reaches the adapter.
+6. **Onboard the repository:**
 
    ```
    tehas check-product
@@ -133,11 +151,11 @@ this is the order and where to stop.
    `.pi/worktree-setup`, guessed from the stack. Compare its guesses with
    what you found in step 1 and tell your person where they differ. Once it
    is merged, run setup again so it proves the gates.
-6. **Put the toolchain in the image.** What the product needs beyond the
+7. **Put the toolchain in the image.** What the product needs beyond the
    platform's image goes in `sandbox.Dockerfile` in the instance directory,
    as [A new project](/new-project#5-the-sandbox-image) says. Run setup
    again; it rebuilds the image and proves the gates.
-7. **Hand over.** Give your person the dashboard's address that setup
+8. **Hand over.** Give your person the dashboard's address that setup
    printed, and one issue you wrote that a cycle can finish: small, one
    change, with how to check it. Your person labels it `tehas:ready`.
    [Operating](/operating) takes it from there.

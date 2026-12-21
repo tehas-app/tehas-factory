@@ -37,7 +37,7 @@
 
   // The host bridge (host-bridge.js), when a host answers: a ticket links to
   // the host's page, in the same tab, and its notes are drawn beside it. With
-  // no answer the links are GitHub's and no note is drawn.
+  // no answer the links stay and no note is drawn.
   const bridge = () => globalThis.TEHAS_HOST_BRIDGE || null;
   const hostHref = (repo, url) => (bridge() ? bridge().ticket(repo, url) : null);
   const notesOf = (number) => (bridge() ? bridge().notes(document, number) : null);
@@ -85,9 +85,9 @@
         if (!e.subs.length) items.append(el("li", "epic-none", "No sub-issue of this repository."));
         body.append(items);
         const foot = el("p", "epic-foot");
-        if (e.more) foot.append(el("span", "", `${e.more} more on GitHub. `));
+        if (e.more) foot.append(el("span", "", `${e.more} more on the code host. `));
         const host = hostHref(v.repo, e.url);
-        foot.append(anchor("epic-link", e.url, host ? `Epic #${e.number}` : `Epic #${e.number} on GitHub`, host));
+        foot.append(anchor("epic-link", e.url, host ? `Epic #${e.number}` : `Epic #${e.number} on the code host`, host));
         body.append(foot);
         d.append(s, body);
         return d;

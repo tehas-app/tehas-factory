@@ -4,9 +4,9 @@
 //! session it resumes. A stub docker records its arguments, one per line, and
 //! answers the runner's document, so no model runs. Where a case reaches no
 //! GitHub, gh is not a stub, so a call to it fails the case; the cases of the
-//! issue's images read the issue and its label events through a stub gh,
-//! fetch images through a stub curl, and run the real attachment checker of
-//! console/attach. What the container is given is pinned here as strictly as
+//! issue's images read the issue and its label events from the ports' fake
+//! over the operator's socket, fetch images over the adapter host's socket,
+//! and run the real attachment checker of console/attach. What the container is given is pinned here as strictly as
 //! the shell pinned it (AGENTS.md rule 4): every mount, every variable and
 //! every option, against the literal of console/cycle/tests/docker_args/.
 //! Moved from test/plan_test.sh, which is gone with this port.
@@ -33,7 +33,6 @@ const RUNNER: &str = plan_world::RUNNER;
 /// The variables a work cycle's container gets, by name: a turn is given
 /// exactly these, and its own two more where it has images or an issue.
 const CYCLE_VARS: &[&str] = &[
-    "GH_TOKEN",
     "GIT_CONFIG_COUNT",
     "GIT_CONFIG_KEY_0",
     "GIT_CONFIG_KEY_1",
@@ -55,46 +54,11 @@ const CYCLE_VARS: &[&str] = &[
     "PI_ENSEMBLE_WORKSPACE_ROOT",
 ];
 
-/// The answers of the gh of the image cases: the issue's text, and the two
-/// judged reads that say who applied the planning label, whose answers the
-/// case writes. A comment is kept beside the record for the cases that read
-/// what the turn said on the issue.
-fn attach_gh() -> String {
-    String::from(
-        r##"printf "%s\n" "$*" >>"$T/calls/gh.args"
-case "$1 $2" in
-  "api repos/acme/widget/issues/7") cat "$T/fx/issue.json" 2>/dev/null || exit 1 ;;
-  "issue comment") printf "%s\n" "$*" >>"$T/calls/gh.comments" ;;
-  ""##,
-    ) + GH_API_GRAPHQL
-        + r##"") case "$*" in *"number=7"*) cat "$T/fx/timeline.json" ;; *"labels(first: 100"*) cat "$T/fx/marks.json" ;; esac ;;
-esac"##
-}
-
 fn write(p: impl AsRef<Path>, text: &str) {
     let p = p.as_ref();
     fs::create_dir_all(p.parent().unwrap()).unwrap();
     fs::write(p, text).unwrap();
 }
-
-/// The curl of the image cases: a fetch of an address the case placed in
-/// `$T/fx/net` copies it to the `-o` file and names its type; any other
-/// address ends as curl's 22, for a file that is not there. Each address
-/// asked for is kept in `calls/curl.urls`.
-const CURL_NET: &str = r#"out="" url=""
-while [ $# -gt 0 ]; do
-  case "$1" in
-    -o) out=$2; shift ;;
-    -H | --max-filesize | --proto | --proto-redir | --max-redirs | --max-time | -w) shift ;;
-    https://*) url=$1 ;;
-  esac
-  shift
-done
-key=$(printf %s "$url" | tr -c "A-Za-z0-9" _)
-printf "%s\n" "$url" >>"$T/calls/curl.urls"
-[ -f "$T/fx/net/$key" ] || exit 22
-cp "$T/fx/net/$key" "$out"
-printf application/octet-stream"#;
 
 /// What the image says about its own pi-rukas, as host/sandbox/build.sh
 /// writes it: a 40-byte commit and whether it reads images.
@@ -590,77 +554,69 @@ exit $?"#,
         }
     }
 
-    /// The host an issue's images are read on: the stub gh answers the issue
-    /// and the two judged reads, the stub curl serves `$T/fx/net`, and the
-    /// real attachment checker stands in the home.
-    fn attach_on(&self) {
-        self.w.gh_stub(&attach_gh());
-        self.w.stub("curl", CURL_NET);
-    }
-
-    /// The image at `link`, as the curl stub will serve it.
+    /// The image at `link`: the site's store is taught to hold it under the
+    /// link for the served fetch that crosses the sockets.
     fn net(&self, link: &str, bytes: &[u8]) {
-        let key: String = link
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-            .collect();
-        let p = self.t().join(format!("fx/net/{key}"));
-        fs::create_dir_all(p.parent().unwrap()).unwrap();
-        fs::write(p, bytes).unwrap();
+        self.w.site_net(link, bytes);
     }
 
-    /// Issue 7's text, and who wrote it.
+    /// The fetch of `link` ends with the host's word: the store cannot
+    /// hand that file out, and the start that asked for it is held.
+    fn net_gone(&self, link: &str) {
+        self.w.site_net_gone(link);
+    }
+
+    /// Issue 7's text, and who wrote it: as the site holds it, the read the
+    /// checker and the vouch make of it.
     fn issue_is(&self, body: &str, who: &str) {
-        let v = json!({"number": 7, "body": body, "author_association": who});
-        self.w.fx("fx/issue.json", &format!("{v}\n"));
+        let relation = match who {
+            "OWNER" => tehas_ports::Relation::Owner,
+            "MEMBER" => tehas_ports::Relation::Member,
+            "COLLABORATOR" => tehas_ports::Relation::Collaborator,
+            _ => tehas_ports::Relation::Outside,
+        };
+        self.w.site_issue(body, "author", relation);
     }
 
-    /// The label `word` on issue 7 was applied by `who`: one judged label
-    /// event carrying the site's ids, the actor's databaseId the login's
-    /// test id, beside the marks that hold the label and its pinned id.
+    /// The label `word` on issue 7 was applied by `who`: the judged read of
+    /// the drained console asks the site's history, so the application is
+    /// seeded there, the event and the label named by the site's own ids and
+    /// the actor's databaseId the login's test id.
     fn labelled_by(&self, word: &str, who: &str) {
-        let (label_id, label) = match word {
-            "Act::Plan" => ("LA_plan", label_of("Act::Plan")),
-            "Act::Refine" => ("LA_refine", label_of("Act::Refine")),
+        let (act, site_id) = match word {
+            "Act::Plan" => (tehas_ports::Act::Plan, "LA_act:plan"),
+            "Act::Refine" => (tehas_ports::Act::Refine, "LA_act:refine"),
             _ => panic!("no judged label event for {word}"),
         };
-        self.w.fx(
-            "fx/timeline.json",
-            &format!(
-                "{}\n",
-                timeline_answer(&[labelled_event(
-                    who,
-                    json!(uid(who)),
-                    label_id,
-                    &label,
-                    "2026-10-11T00:00:00Z",
-                )])
-            ),
+        let mark = tehas_ports::Mark::Act(act);
+        let mut by = tehas_ports::Account::new(
+            tehas_ports::Realm::CodeHost,
+            tehas_ports::Login::new(who),
+            tehas_ports::AccountKind::Person,
         );
-        self.w.fx("fx/marks.json", &marks_answer(label_id, &label));
+        by.id = Some(tehas_ports::AccountId::new(uid(who).to_string()));
+        let mut e = tehas_ports::TicketEvent::new(tehas_ports::Happened::Marked(mark.clone()));
+        e.by = Some(by);
+        e.at = Some(tehas_ports::At::new(1_791_676_800)); // 2026-10-11T00:00:00Z
+        e.mark_id = Some(tehas_ports::MarkId::new(site_id));
+        e.event_id = Some(tehas_ports::EventId::new(format!("LE_{who}")));
+        self.w.site_world().ticket(7, |t| t.mark(mark).seeded(e));
     }
 
     /// The host of the image cases: reset, no images of an earlier case, the
     /// image that reads them, the pins that pin the two labels the cases
     /// apply, and the instance that asks for images and names a directory of
-    /// its own. The judged reads answer empty until `labelled_by` fills the
-    /// timeline of the case.
+    /// its own. The judged reads answer empty until `labelled_by` seeds the
+    /// site's history of the case.
     fn images_on(&self) {
-        self.attach_on();
         self.plan_reset();
-        let _ = fs::remove_dir_all(self.t().join("fx/net"));
         write(
             self.w.at().state(State::LabelPins),
             &format!(
-                "{}\tLA_plan\n{}\tLA_refine\n",
+                "{}\tLA_act:plan\n{}\tLA_act:refine\n",
                 label_of("Act::Plan"),
                 label_of("Act::Refine")
             ),
-        );
-        self.w.fx("fx/timeline.json", &timeline_answer(&[]));
-        self.w.fx(
-            "fx/marks.json",
-            &marks_answer("LA_plan", &label_of("Act::Plan")),
         );
         self.ids(&[]);
         self.reads_image("1");
@@ -725,6 +681,23 @@ exit $?"#,
     }
 }
 
+/// The notes the runs left on the issue through the site: the drained
+/// comment writes, holding the very text the command posted.
+fn posted(w: &World) -> String {
+    w.site_world()
+        .wrote()
+        .into_iter()
+        .filter_map(|x| match x.what {
+            tehas_ports::Write::TicketNote {
+                body: tehas_ports::Body::Text(t),
+                ..
+            } => Some(t),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// A file's text, with its path in the message when it cannot be read.
 fn read(p: PathBuf) -> String {
     fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
@@ -766,6 +739,41 @@ fn without_pis_settings_no_turn_starts_and_nothing_is_written() {
     assert_eq!(p.containers(), 0);
     for f in ["out.json", "keep"] {
         assert!(!p.t().join(f).exists(), "{f} was written");
+    }
+}
+
+/// An image of an older release carries no credential helper: the turn is
+/// refused before the agent begins, the line names the command that builds
+/// the image, and no runner container starts (tehas-app/tehas-factory#5087).
+#[test]
+fn a_turn_is_refused_when_the_image_lacks_the_helper_and_the_agent_never_begins() {
+    let p = Plan::new("old-image");
+    p.w.fx("fx/helper.absent", "");
+    let r = p.plan(&p.turn());
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "is older than this host");
+    has(&r.out, "/usr/local/bin/tehas-git-credential");
+    has(&r.out, "sandbox/build.sh");
+    has(&r.out, "not starting a turn");
+    assert!(
+        p.turn_args().is_empty(),
+        "the agent container never started"
+    );
+}
+
+/// The host's own token stands in no docker client of a turn: neither the
+/// image's helper question nor the turn's client is given a GH_TOKEN
+/// (tehas-app/tehas-factory#5087). The world sets one as the host's own.
+#[test]
+fn no_docker_client_of_a_turn_is_given_the_hosts_token() {
+    let p = Plan::new("no-host-token");
+    p.runner_keeps("{\"turn\":1}");
+    let r = p.plan(&p.turn());
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let env = std::fs::read_to_string(p.t().join("calls/docker.env")).unwrap_or_default();
+    assert!(!env.is_empty(), "the clients recorded their environment");
+    for line in env.lines() {
+        assert_eq!(line, "GH_TOKEN=none", "a client was given the host token");
     }
 }
 
@@ -953,26 +961,25 @@ fn a_brief_with_no_title_is_planned_as_the_work_in_the_briefs_file_and_its_turn_
         ),
         format!("{pi}/settings.json:/home/vscode/.pi/agent/settings.json:ro"),
         format!(
-            "{}/github-session:/run/tehas/github:ro",
+            "{}/adapter-session:/run/tehas/adapter:ro",
             p.w.at().state_dir().display()
         ),
     ]);
     assert_eq!(sorted(p.after("-v")), want);
     assert_eq!(count_of(&p.turn_args(), "-v"), want.len());
 
-    // The narrowed token, never the app's: the call that started the turn.
-    let token = (1..)
-        .map(|n| {
-            (
-                p.t().join(format!("calls/docker.args.{n}")),
-                p.t().join(format!("calls/docker.token.{n}")),
-            )
-        })
-        .take_while(|(a, _)| a.exists())
-        .find(|(a, _)| read(a.clone()).lines().any(|l| l == RUNNER))
-        .expect("no turn ran")
-        .1;
-    assert_eq!(read(token), "ghs_session\n");
+    // No token by name: the name that once carried one stands in no -e
+    // option of the turn, and no token value is in its arguments. The
+    // container signs from the session's credential folder, mounted above.
+    let turn = p.turn_args().join("\n");
+    for (i, w) in p.turn_args().iter().enumerate() {
+        if w == "-e" {
+            let name = p.turn_args()[i + 1].split('=').next().unwrap().to_string();
+            assert_ne!(name, "GH_TOKEN", "{turn}");
+        }
+    }
+    lacks(&turn, "ghs_session");
+    lacks(&turn, "ghs_app");
 
     // Its own cache, memory and sessions, and no shared one.
     let mounts = p.after("-v").join("\n");
@@ -1132,8 +1139,8 @@ fn the_turn_gets_the_slice_and_docker_is_given_what_a_cycle_is_given() {
                 .replace("widget-plan-7.state", "widget-7.state")
                 .replace("widget-plan-7:", "widget-7:")
                 .replace(
-                    "/state/github-session:/run/tehas/github",
-                    "/state/github-cycle:/run/tehas/github",
+                    "/state/adapter-session:/run/tehas/adapter",
+                    "/state/adapter-cycle:/run/tehas/adapter",
                 )
         })
         .collect();
@@ -1316,7 +1323,7 @@ fn with_images_on_a_first_turn_fetches_them_into_the_session_and_mounts_a_copy()
     );
     p.only_documented_options();
     has(
-        &p.w.calls("gh.comments"),
+        &posted(&p.w),
         "Tehas gave this planning session 1 image from the issue text.",
     );
     assert!(!p.tree.with_extension("images").exists());
@@ -1330,8 +1337,11 @@ fn with_images_on_a_first_turn_fetches_them_into_the_session_and_mounts_a_copy()
     let r = p.plan(&p.resume("brief.md", None));
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(
-        format!("{}{}", p.w.calls("gh.args"), p.w.calls("curl.urls")),
-        ""
+        p.w.site_calls(tehas_ports::fake::Op::Blueprints(
+            tehas_ports::fake::BlueprintsOp::Fetch
+        )),
+        0,
+        "the kept session asks the store for no image again"
     );
     assert_eq!(
         p.after("-v")
@@ -1347,12 +1357,16 @@ fn an_image_that_cannot_be_fetched_starts_no_session_and_is_said_on_the_issue() 
     let p = Plan::new("image-gone");
     p.images_on();
     p.issue_is(&format!("Look ![shot]({ASSETS}/9999)"), "OWNER");
+    p.net_gone(&format!("{ASSETS}/9999"));
     let r = p.plan(&p.turn());
     assert_eq!(r.rc, 4, "{}", r.out);
     assert_eq!(p.containers(), 0);
     has(
-        &p.w.calls("gh.comments"),
-        &format!("Tehas started no planning session: {ASSETS}/9999 could not be fetched."),
+        &posted(&p.w),
+        &format!(
+            "Tehas started no planning session: {ASSETS}/9999 could not be fetched: \
+             the site could not be reached."
+        ),
     );
     assert!(!p.t().join("keep/images").exists());
     assert!(!p.t().join("out.json").exists());
@@ -1362,6 +1376,7 @@ fn an_image_that_cannot_be_fetched_starts_no_session_and_is_said_on_the_issue() 
 fn a_turn_that_stops_before_its_workspace_marks_a_home_with_no_work_directory_as_tehass() {
     let p = Plan::new("work-marked");
     p.images_on();
+    p.net_gone(&format!("{ASSETS}/9999"));
     p.issue_is(&format!("Look ![shot]({ASSETS}/9999)"), "OWNER");
     let _ = fs::remove_dir_all(p.w.home.join("work"));
     let keep = format!("{}.keep", p.tree.display());
@@ -1465,7 +1480,7 @@ fn an_image_the_sandbox_image_does_not_read_is_said_as_fetched_and_not_shown() {
             .count(),
         1
     );
-    let comments = p.w.calls("gh.comments");
+    let comments = posted(&p.w);
     lacks(&comments, "Tehas gave this planning session");
     has(
         &comments,
@@ -1476,14 +1491,17 @@ fn an_image_the_sandbox_image_does_not_read_is_said_as_fetched_and_not_shown() {
 #[test]
 fn with_images_off_nothing_is_fetched_or_mounted_and_no_line_names_a_missing_directory() {
     let p = Plan::new("images-off");
-    p.attach_on();
     p.plan_reset();
     p.w.minimal(&["PI_ENSEMBLE_EXTRA_IMAGE_DIRS=/elsewhere"]);
+    p.w.site_beside_gh();
     let r = p.plan(&p.turn());
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(
-        format!("{}{}", p.w.calls("gh.args"), p.w.calls("curl.urls")),
-        ""
+        p.w.site_calls(tehas_ports::fake::Op::Blueprints(
+            tehas_ports::fake::BlueprintsOp::Fetch
+        )),
+        0,
+        "with images off the site is asked for no file"
     );
     // No images mount at all. The case's directory is named
     // plan-images-off, so the filter reads the mount's own name: no line
@@ -1504,15 +1522,21 @@ fn with_images_off_nothing_is_fetched_or_mounted_and_no_line_names_a_missing_dir
 #[test]
 fn with_images_off_a_replys_links_are_not_fetched_and_the_turn_is_not_told_the_issue() {
     let p = Plan::new("off-reply");
-    p.attach_on();
     p.plan_reset();
     p.runner_keeps("{\"turn\":1}");
     p.w.minimal(&["PI_ENSEMBLE_PLAN_ISSUE=99"]);
     p.net(&format!("{ASSETS}/2222"), JPG);
     p.reply_is(&format!("Like this ![b]({ASSETS}/2222)"));
+    p.w.site_beside_gh();
     let r = p.plan(&p.resume("answer.md", Some("4003")));
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(p.w.calls("curl.urls"), "");
+    assert_eq!(
+        p.w.site_calls(tehas_ports::fake::Op::Blueprints(
+            tehas_ports::fake::BlueprintsOp::Fetch
+        )),
+        0,
+        "with images off the links of a reply fetch nothing"
+    );
     assert_eq!(p.passed_count("PI_ENSEMBLE_PLAN_ISSUE"), 0);
     assert_eq!(
         p.after("-v")
@@ -1545,9 +1569,16 @@ fn a_reply_with_a_link_adds_its_image_to_the_session_and_the_turn_sees_it() {
             "[[\"image-1.png\",\"{ASSETS}/1111\",\"body\"],[\"image-2.jpg\",\"{ASSETS}/2222\",\"answer:4003\"]]"
         )
     );
-    // The stub appends each address with its newline; the shell reads it
-    // through command substitution, which takes the trailing one off.
-    assert_eq!(p.w.calls("curl.urls").trim_end(), format!("{ASSETS}/2222"));
+    // The reply's one new link came down over the console socket, by the
+    // id the site answered for it: the record of the run's site is the
+    // truth the observation reads now, not a curl that stands no more.
+    assert_eq!(
+        p.w.site_calls(tehas_ports::fake::Op::Blueprints(
+            tehas_ports::fake::BlueprintsOp::Fetch
+        )),
+        1,
+        "the reply's new link was fetched once over the sockets"
+    );
     assert_eq!(
         jq(".images | map(.file)", &read(t.join("calls/manifest.seen"))),
         "[\"image-1.png\",\"image-2.jpg\"]"
@@ -1601,9 +1632,28 @@ fn a_reply_over_the_limits_leaves_the_link_out_and_says_so_on_the_issue() {
         format!("[[\"{ASSETS}/0009\",\"More than 8 images.\",\"answer:4003\"]]")
     );
     has(
-        &p.w.calls("gh.comments"),
+        &posted(&p.w),
         &format!("Tehas left out of your reply:\n- {ASSETS}/0009: More than 8 images."),
     );
+}
+
+/// The bot says what it left out of a reply, so a reply that links nothing
+/// earns no note, and neither does one that links a file the session has.
+#[test]
+fn a_reply_with_nothing_left_out_is_told_nothing() {
+    let p = Plan::new("reply-plain");
+    p.first_turn();
+    let wrote = p.w.site_world().wrote().len();
+    for reply in [
+        "Yes, the second one.".to_string(),
+        format!("As in ![shot]({ASSETS}/1111)"),
+    ] {
+        p.reply_is(&reply);
+        let r = p.plan(&p.resume("answer.md", Some("4003")));
+        assert_eq!(r.rc, 0, "{}", r.out);
+        lacks(&posted(&p.w), "left out");
+        assert_eq!(p.w.site_world().wrote().len(), wrote, "{reply}");
+    }
 }
 
 /// With no attachment checker, a reply that links nothing runs its turn and
@@ -1616,15 +1666,23 @@ fn with_no_attachment_checker_only_a_reply_that_links_a_file_is_refused() {
     let away = p.t().join("attach.away");
     fs::rename(&attach, &away).unwrap();
     p.reply_is("No link, only https://example.com/x.png");
+    let wrote = p.w.site_world().wrote().len();
     let r = p.plan(&p.resume("answer.md", Some("4003")));
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&read(p.t().join("calls/answer.seen")), "No link");
-    assert_eq!(p.w.calls("gh.comments"), "");
+    // A reply that links nothing earns no note: the site took no write.
+    assert_eq!(p.w.site_world().wrote().len(), wrote);
 
     p.reply_is(&format!("![b]({ASSETS}/2222)"));
+    // The site holds that file as the issue's: its list is what stops the
+    // turn, not the shape of the reply.
+    assert!(p.w.site_world().list_file(
+        &tehas_ports::TicketKey::Number(std::num::NonZeroU64::new(7).unwrap()),
+        &format!("{ASSETS}/2222")
+    ));
     let r = p.plan(&p.resume("answer.md", Some("4003")));
     assert_eq!(r.rc, 4, "{}", r.out);
-    let comments = p.w.calls("gh.comments");
+    let comments = posted(&p.w);
     has(
         &comments,
         "the issue's files could not be checked (the attachment checker is not installed)",
@@ -1639,6 +1697,7 @@ fn a_replys_link_that_cannot_be_fetched_runs_no_turn_and_leaves_the_sessions_ima
     p.first_turn();
     let before = p.manifest();
     p.reply_is(&format!("![b]({ASSETS}/9999)"));
+    p.net_gone(&format!("{ASSETS}/9999"));
     let t = p.t();
     let r = p.plan(&p.resume("answer.md", Some("4003")));
     assert_eq!(r.rc, 4, "{}", r.out);
@@ -1651,8 +1710,11 @@ fn a_replys_link_that_cannot_be_fetched_runs_no_turn_and_leaves_the_sessions_ima
         ["brief.md", "commit", "exit", "images", "plan-sessions"]
     );
     has(
-        &p.w.calls("gh.comments"),
-        &format!("Tehas ran no planning turn: {ASSETS}/9999 could not be fetched."),
+        &posted(&p.w),
+        &format!(
+            "Tehas ran no planning turn: {ASSETS}/9999 could not be fetched: \
+             the site could not be reached."
+        ),
     );
 }
 
@@ -1664,7 +1726,13 @@ fn without_comment_a_replys_links_are_not_read() {
     p.reply_is(&format!("![b]({ASSETS}/2222)"));
     let r = p.plan(&p.resume("answer.md", None));
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(p.w.calls("curl.urls"), "");
+    assert_eq!(
+        p.w.site_calls(tehas_ports::fake::Op::Blueprints(
+            tehas_ports::fake::BlueprintsOp::Fetch
+        )),
+        0,
+        "without the comment the links of a reply fetch nothing"
+    );
 }
 
 #[test]
@@ -1699,4 +1767,168 @@ fn comment_where_it_does_not_belong_is_refused() {
         let r = p.plan(&words);
         assert_eq!(r.rc, 64, "{bad:?}: {}", r.out);
     }
+}
+
+/// The stone of the lenders' move (tehas-app/tehas-factory#5237): a
+/// planning turn starts from the command's own main over the test world,
+/// and the session's token for its container arrives through the token
+/// command alone, over the credential port: the law's fake host answers
+/// the mint, the session's folder is kept under the upstream mark, the
+/// other kept folders stand untouched, no token of the load stands in any
+/// child, and no in-process mint road is reached, so no ask of GitHub
+/// goes out.
+#[test]
+fn the_turn_s_session_token_arrives_through_the_token_command_over_the_port() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Mutex;
+    use tehas_adapter_api::credential::{self as cred, Args, CredentialHost, Method};
+    use tehas_adapter_api::frame::Item;
+    use tehas_adapter_api::lend::Desk;
+    use tehas_adapter_api::sockets::Socket;
+    use tehas_ports::{At, Minted, Outcome, ProjectId, ProjectName, Scope, Secret, Token};
+
+    /// The fake host's credential desk: it records the scope of every
+    /// mint the token command asks and answers with a token of the law,
+    /// for the instance's repository (tehas-app/tehas-factory#5638).
+    struct Stone {
+        asked: Mutex<Vec<Option<Scope>>>,
+    }
+
+    impl CredentialHost for Stone {
+        fn credential(
+            &self,
+            _socket: Socket,
+            method: Method,
+            args: &Args,
+            _for_project: Option<&str>,
+            _at: Option<At>,
+            _desk: &Desk,
+        ) -> Result<Item, Outcome> {
+            if method != Method::Mint {
+                return Err(Outcome::Forbidden);
+            }
+            self.asked.lock().unwrap().push(args.scope);
+            cred::end_mint(&Minted::new(
+                Token::new(
+                    Secret::new("ghs_stone_session"),
+                    At::new(tehas_core::time::now() + 3600),
+                ),
+                args.scope.unwrap_or(Scope::Unknown),
+                ProjectName::new("acme/widget"),
+                ProjectId::new("1"),
+            ))
+            .ok_or(Outcome::Forbidden)
+        }
+    }
+
+    let p = Plan::new("stone-token");
+    p.runner_keeps("{\"turn\":1}");
+    // The fake host beside a short socket directory of its own.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let dir = loop {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let d = std::env::temp_dir().join(format!("stone-{n}"));
+        match std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+            .create(&d)
+        {
+            Ok(()) => break d,
+            Err(_) if d.exists() => continue,
+            Err(e) => panic!("the socket directory: {e}"),
+        }
+    };
+    let stone = std::sync::Arc::new(Stone {
+        asked: Mutex::new(Vec::new()),
+    });
+    for (socket, listener) in tehas_adapter_api::sockets::bind(&dir)
+        .expect("the host binds")
+        .into_bound()
+    {
+        let stone = stone.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { return };
+                let world = tehas_ports::fake::World::new();
+                let site = tehas_ports::fake::FakeSite::new(&world);
+                let desk = Desk::new(std::time::Duration::from_secs(540));
+                tehas_adapter_api::serve::answer_credentials(
+                    stream,
+                    socket,
+                    &site,
+                    &desk,
+                    None,
+                    Some(stone.as_ref()),
+                );
+            }
+        });
+    }
+    // The instance names the upstream, and the ask runs over the port.
+    p.w.minimal(&[
+        "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org",
+        "TEHAS_ADAPTER_UPSTREAM_SPKI=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+        "TEHAS_ADAPTER_UPSTREAM_CERT=/home/u/tehas/adapter.crt",
+        "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/home/u/tehas/adapter.key",
+    ]);
+    p.w.env_always("TEHAS_ADAPTER_SOCK_DIR", &dir.to_string_lossy());
+    p.w.env_always("TEHAS_ADAPTER_RENEW_EVERY", "3600");
+    // The ask stands witnessed: the road asks the console it is given,
+    // so the law wraps that console with its own record.
+    let t = p.t().display().to_string();
+    p.w.stub(
+        "console-token",
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >>\"{t}/calls/console-token\"\nexec \"$TEHAS_CONSOLE\" \"$@\"\n"
+        ),
+    );
+    p.w.env_always(
+        "TEHAS_CONSOLE_CMD",
+        &p.t().join("bin/console-token").to_string_lossy(),
+    );
+    let r = p.plan(&p.turn());
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let _ = fs::remove_dir_all(&dir);
+    // The token command ran, once, for the session's row alone.
+    assert_eq!(
+        p.w.calls("console-token").trim(),
+        "tehasbot adapter-token --session",
+        "the road asked the token command, and its session row alone"
+    );
+    // The fake desk saw one mint of the session's scope, the writable
+    // table.
+    assert_eq!(
+        *stone.asked.lock().unwrap(),
+        vec![Some(Scope::Session)],
+        "the port saw the session's mint alone"
+    );
+    // The session's folder was kept by the command, under the upstream
+    // mark, and the other folders stand as the world planted them.
+    let session = p.w.at().token_dir(tehas_core::home::TokenDir::Session);
+    assert_eq!(
+        fs::read_to_string(session.join("token")).unwrap().trim(),
+        "ghs_stone_session",
+        "the command kept the minted token in the session's folder"
+    );
+    assert!(
+        session.join("token.upstream").exists(),
+        "the kept token carries the upstream's mark"
+    );
+    for (dir, token) in [
+        (tehas_core::home::TokenDir::Cycle, "ghs_cycle"),
+        (tehas_core::home::TokenDir::App, "ghs_app"),
+    ] {
+        let kept = p.w.at().token_dir(dir).join("token");
+        assert_eq!(
+            fs::read_to_string(&kept).unwrap().trim(),
+            token,
+            "the kept folders stay apart: the mint touched {}",
+            kept.display()
+        );
+    }
+    // No token of the load stands in any child of the turn.
+    let env = fs::read_to_string(p.t().join("calls/docker.env")).unwrap_or_default();
+    assert!(!env.is_empty(), "the clients recorded their environment");
+    for line in env.lines() {
+        assert_eq!(line, "GH_TOKEN=none", "a child was given the load token");
+    }
+    // No in-process mint road was reached: no ask of GitHub went out.
+    assert_eq!(p.w.calls("curl"), "", "a mint road was reached");
 }

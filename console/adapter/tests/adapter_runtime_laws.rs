@@ -35,8 +35,8 @@ use tehas_adapter_api::blobs::{Files, Given};
 use tehas_adapter_api::operator;
 use tehas_adapter_api::sockets::Socket;
 use tehas_ports::{
-    self as p, Access, At, Blobs, Body, Branch, CommitId, NewChange, Outcome, Proposal, Site,
-    Takeover,
+    self as p, Access, At, Blobs, Body, Branch, CommitId, FileName, NewChange, Outcome, Proposal,
+    Site, TagName, Takeover,
 };
 use wasmtime::{ResourceLimiter, StoreLimits, StoreLimitsBuilder};
 
@@ -292,9 +292,10 @@ fn the_shim_names_each_port_method_it_enters() {
 /// The shim names the words a composite argument fills
 /// (tehas-app/tehas-factory#4569): a
 /// ticket's history names its key as the route's `number`, and a call
-/// whose argument the route grammar cannot carry, eleven numbers of ten
-/// aliases, is held: it enters as no port method's call, so its every
-/// request is refused.
+/// whose argument no word carries, a change filter carrying a mark, is
+/// held: it enters as no port method's call, so its every request is
+/// refused. More numbers than the ten aliases are no such call: the read
+/// asks them part by part (tehas-app/tehas-factory#5604).
 #[test]
 fn the_shim_names_a_historys_number_and_holds_what_no_word_carries() {
     let data = ShimData::new();
@@ -304,16 +305,25 @@ fn the_shim_names_a_historys_number_and_holds_what_no_word_carries() {
     let seven = p::TicketKey::Number(NonZeroU64::new(7).expect("a number"));
     let _ = t.history(&seven, p::Window::Whole(bound(100)), None);
     let mut c = adapter.code_host(&full(), C).expect("the handle opens");
-    let numbers = (1..=11).filter_map(p::ChangeNo::new).collect();
-    let eleven = p::ChangeFilter {
-        numbers,
+    let held = p::ChangeFilter {
+        carrying: vec![p::Mark::Epic],
         ..p::ChangeFilter::default()
     };
-    let _ = c.changes(&eleven, bound(100));
+    let _ = c.changes(&held, bound(100));
     let history = ("tickets.history".to_string(), Some(vec!["7".to_string()]));
     assert_eq!(
         *named.lock().unwrap_or_else(|p| p.into_inner()),
-        vec![None, None, Some(history), None, None]
+        vec![
+            None,
+            None,
+            Some(history),
+            None,
+            // The identity handle the code host's maker opens softly
+            // beside it: an entry of the store like every open, with
+            // no port method's name and no request of its own.
+            None,
+            None,
+        ]
     );
 }
 
@@ -451,6 +461,140 @@ fn a_sink_tells_the_store_its_handles_bound_before_it_sends() {
     );
 }
 
+// The three roads that stream a file, and the road given files: each
+// enters bare on the handle of nobody, so the gate sends its request with
+// no credential and holds its writes. The mark is told at the one place
+// (`bound_end`), and the gate's own laws keep the promise it makes: the
+// host bares and holds a stranger's call
+// (`host::a_strangers_call_begins_bare_and_writes_nothing`), a stranger's
+// read of the token row leaves bare
+// (`host::table_tests::a_strangers_read_of_the_token_row_leaves_the_host_bare`),
+// and a stranger holding a lent token reaches no dialing with it
+// (`egress::direct`). The shim's rule, and nothing else, keeps the mark
+// off the request; these laws stand where that rule could leave it out.
+
+/// The attached file: the fetch of an attachment on the handle of nobody
+/// enters with the mark of the handle, so the request the sink sends is a
+/// stranger's and the gate sends it with no credential. With the mark
+/// taken out of the streamed road, the arms of this entry say false and
+/// the law falls (tehas-app/tehas-factory#5588).
+#[test]
+fn on_the_handle_of_nobody_the_attached_file_enters_bare() {
+    let data = ShimData::new();
+    let marks = data.marks.clone();
+    let (_engine, adapter) = shim(data, Kind::Sink);
+    let mut h = adapter
+        .until(At::new(secs() + 12))
+        .blueprints(&p::Actor::Anonymous, C)
+        .expect("the handle opens");
+    let opened = marks.lock().expect("the record reads").len();
+    let mut into = Vec::new();
+    let sent = h.fetch(&p::AttachmentId::new("a1"), 16, &mut into);
+    assert!(sent.is_err(), "the fixture's gate lets no request out");
+    let marks = marks.lock().expect("the record reads")[opened..].to_vec();
+    assert!(
+        marks.len() == 2 && marks.iter().all(|m| *m),
+        "the fetch of the attachment armed twice on the mark of nobody's handle: {marks:?}"
+    );
+}
+
+/// The release file: the download of a release file on the handle of
+/// nobody enters with the mark, as the seen case of the ticket was.
+#[test]
+fn on_the_handle_of_nobody_the_release_file_enters_bare() {
+    let data = ShimData::new();
+    let marks = data.marks.clone();
+    let (_engine, adapter) = shim(data, Kind::Sink);
+    let mut h = adapter
+        .until(At::new(secs() + 12))
+        .code_host(&p::Actor::Anonymous, C)
+        .expect("the handle opens");
+    let opened = marks.lock().expect("the record reads").len();
+    let mut into = Vec::new();
+    let sent = h.download(
+        &TagName::new("v2.2.0-alpha.14").expect("a tag"),
+        &FileName::new("ball.tgz").expect("a file"),
+        16,
+        &mut into,
+    );
+    assert!(sent.is_err(), "the fixture's gate lets no request out");
+    let marks = marks.lock().expect("the record reads")[opened..].to_vec();
+    assert!(
+        marks.len() == 2 && marks.iter().all(|m| *m),
+        "the download of the release file armed twice on the mark of nobody's handle: {marks:?}"
+    );
+}
+
+/// The archive: the tarball fetch on the handle of nobody enters with the
+/// mark, as its two roads beside it.
+#[test]
+fn on_the_handle_of_nobody_the_archive_enters_bare() {
+    let data = ShimData::new();
+    let marks = data.marks.clone();
+    let (_engine, adapter) = shim(data, Kind::Sink);
+    let mut h = adapter
+        .until(At::new(secs() + 12))
+        .code_host(&p::Actor::Anonymous, C)
+        .expect("the handle opens");
+    let opened = marks.lock().expect("the record reads").len();
+    let mut into = Vec::new();
+    let sent = h.archive(&CommitId::new("abc1234").expect("a commit"), 16, &mut into);
+    assert!(sent.is_err(), "the fixture's gate lets no request out");
+    let marks = marks.lock().expect("the record reads")[opened..].to_vec();
+    assert!(
+        marks.len() == 2 && marks.iter().all(|m| *m),
+        "the archive armed twice on the mark of nobody's handle: {marks:?}"
+    );
+}
+
+/// A call given files on the handle of nobody writes nothing: the mark
+/// rides the entry as the files are given for the call, the gate holds
+/// every write of a stranger's call, and the proposal that never started
+/// applies nothing, stopped at its first part.
+#[test]
+fn on_the_handle_of_nobody_a_given_call_writes_nothing() {
+    let data = ShimData::new();
+    let marks = data.marks.clone();
+    let (_engine, adapter) = shim(data, Kind::LoopIn("propose"));
+    let view = adapter.until(At::new(secs() + 2));
+    let mut w = view
+        .code_host_writes(&p::Actor::Anonymous, C)
+        .expect("the write handle opens");
+    let opened = marks.lock().expect("the record reads").len();
+    let stopped = w
+        .propose(&proposal(), &NoFiles)
+        .expect_err("the given road of nobody applies nothing");
+    let why = stopped.stopped.expect("stopped at the branch");
+    assert_eq!(why.1, TIMEOUT, "the given entry was cut at its bound");
+    let marks = marks.lock().expect("the record reads")[opened..].to_vec();
+    assert!(
+        marks.len() == 1 && marks[0],
+        "the given entry armed on the mark of nobody's handle: {marks:?}"
+    );
+}
+
+/// The release of a handle is an entry like every other: dropping the
+/// handle of nobody arms its store on the handle's mark too, so no road
+/// of a stranger's handle leaves the data without it.
+#[test]
+fn the_release_of_a_handle_of_nobody_enters_bare() {
+    let data = ShimData::new();
+    let marks = data.marks.clone();
+    let (_engine, adapter) = shim(data, Kind::Loop);
+    let view = adapter.until(At::new(secs() + 2));
+    let h = view
+        .tickets(&p::Actor::Anonymous, C)
+        .expect("the handle opens");
+    let opened = marks.lock().expect("the record reads").len();
+    drop(h);
+    let marks = marks.lock().expect("the record reads")[opened..].to_vec();
+    assert_eq!(
+        marks,
+        vec![true],
+        "the release of the handle of nobody armed on its mark"
+    );
+}
+
 #[test]
 fn a_cite_cut_at_its_deadline_is_no_fault_of_the_adapter() {
     // A cite has no outcome to answer, but its fault is read as every
@@ -471,7 +615,7 @@ fn a_cite_cut_at_its_deadline_is_no_fault_of_the_adapter() {
     assert!(took < Duration::from_secs(10), "the loop ran on: {took:?}");
     // The fixture's own take of reports traps, so any report here is
     // the handle's own count of a fault.
-    let reports = h.take_reports();
+    let reports = h.take_reports().unwrap();
     assert!(
         reports.is_empty(),
         "a cite cut at its deadline is counted as a fault: {reports:?}"
@@ -569,8 +713,10 @@ fn a_trapped_call_frees_its_place_while_the_others_run() {
 fn a_remote_crosses_only_for_a_host_the_site_names() {
     // The site names `good.example`; the gate's own origin rule judges
     // the host of the URL the adapter answers, and nothing of a remote
-    // of another host leaves the host.
-    let good = "https://good.example/tehas-app/tehas-factory.git";
+    // of another host leaves the host. The path is the laws' own project,
+    // the instance's word: a remote of another project is refused by the
+    // naming's rule, not this one.
+    let good = "https://good.example/acme/widgets.git";
     let sock = temp();
     fs::write(sock.join("adapter.wasm"), component(Kind::Remote(good))).expect("the bytes go");
     let cfg = test_config("0a1b2c3d", &sock, sock.join("adapter.wasm"));
@@ -590,9 +736,7 @@ fn a_remote_crosses_only_for_a_host_the_site_names() {
     let sock = temp();
     fs::write(
         sock.join("adapter.wasm"),
-        component(Kind::Remote(
-            "https://evil.example/tehas-app/tehas-factory.git",
-        )),
+        component(Kind::Remote("https://evil.example/acme/widgets.git")),
     )
     .expect("the bytes go");
     let cfg = test_config("0a1b2c3d", &sock, sock.join("adapter.wasm"));
@@ -648,6 +792,10 @@ impl wh::Host for AskData {
         })
     }
 }
+
+/// A sink asked of this data reads its answer whole, as the host's fake
+/// answers do.
+impl tehas_adapter_api::shim::Sinks for AskData {}
 
 impl wb::Host for AskData {
     fn read(&mut self, file: w::Sum, at: u32, len: u32) -> Result<Vec<u8>, w::Outcome> {

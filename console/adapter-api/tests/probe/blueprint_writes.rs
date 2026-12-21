@@ -36,7 +36,7 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
     i.func_wrap(
         "[method]blueprint-writes.take-reports",
         |mut s: Ctx<'_>, (h,): (H,)| {
-            let reports = writes(&mut s, &h)?.take_reports();
+            let reports = writes(&mut s, &h)?.take_reports().unwrap();
             Ok((reports.iter().map(to::report).collect::<Vec<_>>(),))
         },
     )?;
@@ -85,14 +85,6 @@ pub fn link(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
             let answer =
                 writes(&mut s, &h)?.edit_comment(&CommentId::new(id), &body, &markers, &since);
             Ok(got(answer, |l| l.as_str().to_string()))
-        },
-    )?;
-    i.func_wrap(
-        "[method]blueprint-writes.close",
-        |mut s: Ctx<'_>, (h, no, done): (H, String, bool)| {
-            let no = arg(from::blueprint_no(&no))?;
-            let answer = writes(&mut s, &h)?.close(no, done);
-            Ok(got(answer, |()| ()))
         },
     )?;
     Ok(())

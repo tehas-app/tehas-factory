@@ -16,8 +16,8 @@ last poll that had anything to report.
 Each issue in its lists has `number`, `title`, `url`, `createdAt`, `updatedAt`
 and `closedAt`.
 Completed means closed by a merged pull request, by the close event's closer or
-by a merged pull request GitHub lists as closing the issue when the close event
-names none. That list is what GitHub derives from the text and the links of the
+by a merged pull request the adapter lists as closing the issue when the close event
+names none. That list is what github.com derives from the text and the links of the
 issue, not what the close event recorded. Whatever labels the issue was left
 with: the acceptance rule is the console's (`console/ops/src/shipped.rs`), the
 one `console tidy run` decides by too, over the same closer and merged pull
@@ -29,8 +29,8 @@ and gives each of them the label;
 60 seconds as the count
 below, and one that failed on a bad minute (a 5xx, a bare 403, or the bound) is
 tried once more, after a second, as the poll's reads are. A read that still
-failed is a line `WARN status: gh <verb> failed: <reason>`, with gh's own words
-of the fixed list, and goes on the host's record of failed GitHub calls that
+failed is a line `WARN status: <what> was not read: <reason>`, with the tickets
+port's words, and goes on the host's record of failed adapter calls that
 [tehasbot health](#tehasbot-health) counts. The snapshot is still written,
 with what was read: when the read of the watched open issues failed or was
 cut at its bound, or the read of the issues closed in the last ten days
@@ -40,12 +40,15 @@ failed, the lists of work
 read of the shipped issues failed, or named more than a hundred closed since
 it started, `completed`, `completedCount` and `completedAt` are, with a line
 `WARN status: the shipped issues closed since <time> were not read: <why>`.
-The watched read is bounded at two hundred open issues and the closed read
+The watched read asks one list for each of the six watched labels and joins
+them by number, so a run makes six requests for it, or more where a label has
+over a hundred open issues. How many other issues are open does not matter.
+It is bounded at two hundred open issues and the closed read
 at a thousand. A watched read with more watched issues than that is cut: it
 is kept the way a failed read is, with a WARN line naming the cut, and the
 lists never quietly hold a newest-first two hundred of them. Past that bound
 the lists of work stay stale and every poll adds a line to the record of
-failed GitHub calls, until the watched set falls under the bound again. A closed read
+failed adapter calls, until the watched set falls under the bound again. A closed read
 that was cut (more than a thousand closed, or an issue with more than twenty
 closing pull requests) asks one read more, narrowed at the site to the
 watched marks: the marks are few, so that read fits its bound when the whole
@@ -58,7 +61,11 @@ on every run: the lists are this run's, the run records no closed events, and
 the line
 `WARN status: the issues closed since <time> were not read: <why>, no closed events this run`
 goes on no record of failed calls. `stale` names each part kept so, `queue` or
-`completed`, and is absent when every read answered. A part the file before
+`completed`, and is absent when every read answered. When the site refused
+a read that keeps a part stale, `staleWhy` says so in the port's words for
+the refusal, for example `refused: an input is not valid`. The site's own
+text and error type are not shown. A read that did not answer or spent its
+budget gives no `staleWhy`. A part the file before
 did not hold is left out. The pause object is always this run's: `paused`
 follows the host's pause flag alone. `planned` lists the open issues labelled `tehas:plan` or
 `tehas:planning`, found by the same search as the lists, and `planning` counts
@@ -78,7 +85,7 @@ it has none. The call for that count may take 60 seconds, the same limit the
 platform reads go under; a call that fails or runs out of time leaves the key
 out of the snapshot. The key is absent whenever the search gave no such number, so
 absence is not zero: a reader cannot tell a factory that shipped nothing from
-one whose search could not be read. `tehasbot status` gives each issue of its read that lacks it `tehas:shipped`, so GitHub
+one whose search could not be read. `tehasbot status` gives each issue of its read that lacks it `tehas:shipped`, so the adapter
 lists the same issues, and `console tidy run` gives it too, by the same rule; run `tehas labels` once so the label exists.
 On a read-only instance the snapshot lists the starts the dispatcher kept in
 `state/read-only/` as `readOnly.starts`. When `state/read-only` is there but
@@ -87,14 +94,15 @@ cannot be read, `tehasbot status` logs
 and writes `readOnly.starts` empty.
 
 `tehasbot status` also writes `~/tehas/live/epics.json`, the epics panel of
-the dashboard: every open issue with sub-issues, GitHub's own links, newest
-first, with GitHub's count of its sub-issues and how many are closed, and its
+the dashboard: every open issue with sub-issues, the board's own links, newest
+first, with the count of its sub-issues and how many are closed, and its
 sub-issues in their order with their state. Only sub-issues of the instance's
 repository are named; one elsewhere is counted in `more` and not named. A closed
 epic is not read, so it leaves the file at the next poll. The console makes the
 read and writes the file (`console epics`, `console/src/epics.rs`), under the
-home and repository of the instance it is run for: one GraphQL
-call for each hundred open issues, under the same 60 seconds. A read that fails
+home and repository of the instance it is run for: one read of the open work
+through the factory's ports, at most a thousand open tickets with their
+parts. A read that fails
 writes nothing and the file of the run before stays. `unlinked` lists the open
 issues labelled `epic` that have no sub-issues, newest first, by number: the
 label puts no issue on the panel, and `tehasbot health` warns about these.
@@ -102,16 +110,18 @@ label puts no issue on the panel, and `tehasbot health` warns about these.
 While `TEHAS_MCP=1`, `tehasbot status` also reads the issues and pull
 requests changed since its last read into `~/tehas/mcp/tickets/`, one file
 each, for the MCP server's [ticket tools](/mcp-server#tickets) (`console
-tickets`, `console/src/tickets.rs`): at most four GitHub searches a poll,
-under the same 60 seconds. A read that fails keeps what it wrote.
+tickets`, `console/src/tickets.rs`): three reads a poll through the
+factory's ports, the issues, the plans and the pull requests, at most two
+hundred items each, the rest kept for the next poll. A read that fails keeps
+what it wrote.
 
 `tehasbot status` also records issue events in the factory's analytics,
 `~/tehas/state/analytics.db`, by comparing the snapshot it writes with the one
 it replaces: `awaiting` and `stopped` for an issue new in that list, at the
 time of the run; `merged` for an issue new in completed, and `closed` for one
 that was in line, running or stopped before and is now closed and not
-completed, both at the time GitHub says it was closed. An issue that was
-awaiting a merge is not recorded as closed: GitHub's search for completed work
+completed, both at the time the adapter says it was closed. An issue that was
+awaiting a merge is not recorded as closed: the adapter's search for completed work
 can lag, and its `merged` comes when it catches up. The program keeps the first of each per issue. A
 snapshot before that is missing, not one, or more than an hour old counts as
 none: the run then records only `merged` and `closed`. Nothing older than ten
@@ -247,7 +257,7 @@ minutes old, which is what a failed read leaves, and then it warns of nothing.
 | `status` | Meaning                                                                                  | HTTP |
 | -------- | ---------------------------------------------------------------------------------------- | ---- |
 | `pass`   | Taking work, idle or in a cycle                                                          | 200  |
-| `warn`   | The queue snapshot is more than ten minutes old: GitHub did not answer the last polls, and `output` says how old. Or GitHub failed three calls or more in the last ten minutes (`checks.github`; `output` counts them and quotes the last). Or paused (the pause flag on this host), or the dispatcher holds everything because the slice is missing or cannot be read, or there are no resources (the model endpoint does not answer or does not offer the model), or too low on disk to build previews, or the free space could not be read, or the platform checkout has been behind origin's default branch for more than a day (`output` says how many commits; run `tehas update`), or the state store has no daily backup or the newest is more than two days old, or an idle poll cost more than its budget (`TEHAS_POLL_BUDGET`, `checks.poll_cost`), or systemd gave up on a tehas unit (`checks.units`, null when that read did not answer), or no cycle runs and the last poll held every issue in line on its own (`checks.slice.held`: issue, why, text, clear), as one whose last cycle parked on the body it still has, or an open issue labelled `epic` has no sub-issues (`checks.epics`; `output` names up to five and says to link their parts as sub-issues), or the MCP server is on and does not answer (`checks.mcp`), or the sandbox image is behind the pi-rukas the host follows (`checks.harness.behind`; run `tehas update`), or the image was built from another instance layer than the instance's `sandbox.Dockerfile` is now (`checks.harness.detail.layerMoved`; run `tehas update`), or `TEHAS_TEST_FEATURES` is set or this is a lab build (`checks.testFeatures`) | 200  |
+| `warn`   | The queue snapshot is more than ten minutes old: the adapter did not answer the last polls, or the site refused the last read, and `output` says how old and, for a refusal, why (`checks.queue.staleWhy`). Or the adapter failed three calls or more in the last ten minutes (`checks.adapter`; `output` counts them and quotes the last). Or paused (the pause flag on this host), or the dispatcher holds everything because the slice is missing or cannot be read, or there are no resources (the model endpoint does not answer or does not offer the model), or too low on disk to build previews, or the free space could not be read, or the platform checkout has been behind origin's default branch for more than a day (`output` says how many commits; run `tehas update`), or the state store has no daily backup or the newest is more than two days old, or an idle poll cost more than its budget (`TEHAS_POLL_BUDGET`, `checks.poll_cost`), or systemd gave up on a tehas unit (`checks.units`, null when that read did not answer), or no cycle runs and the last poll held every issue in line on its own (`checks.slice.held`: issue, why, text, clear), as one whose last cycle parked on the body it still has, or an open issue labelled `epic` has no sub-issues (`checks.epics`; `output` names up to five and says to link their parts as sub-issues), or the MCP server is on and does not answer (`checks.mcp`), or the sandbox image is behind the pi-rukas the host follows (`checks.harness.behind`; run `tehas update`), or the image was built from another instance layer than the instance's `sandbox.Dockerfile` is now (`checks.harness.detail.layerMoved`; run `tehas update`), or `TEHAS_TEST_FEATURES` is set or this is a lab build (`checks.testFeatures`) | 200  |
 | `fail`   | The last cycle ended as anything but `merged` or `handoff` and no cycle has started since (a running cycle with no `startedAt` counts as started since), or there is no queue snapshot, or the sandbox cannot push (`checks.pushFault`) and the factory is not paused | 503  |
 
 `output` says the same in a sentence. `checks.queue` has the time its lists
@@ -255,22 +265,23 @@ were read (`queueAt`, or the snapshot's time when it has none, whichever is
 older) and the counts in line, building, in review and stopped, and `stale`
 when the snapshot kept a part from an earlier read: the age of the snapshot is
 the age of its lists, so lists kept through ten minutes of failed reads warn as
-an old snapshot does. `checks.github` is `{failed, windowSeconds, lastAt, last}`:
-the GitHub reads the poll, `tehasbot status` and `console tidy run` could not make
-in the last ten minutes, from `~/tehas/state/github-failures`, and the newest
-of them. `last` is a fixed line in tehas's words for the kind of failure, not
-gh's text: `GitHub's rate limit was reached`, `GitHub failed with a server
-error`, `GitHub refused the call`, `GitHub did not answer in time`, `GitHub
-could not be reached`, `GitHub's answer could not be read`, or `a call to
-GitHub failed`. The log line of the poll and of the tidy's search still
-names gh's words; a read through the tickets port, such as status's read of the
-shipped issues and of the issues in work, names the port's
-outcome, and its kind here is named from that answer: a spent budget is
-`GitHub's rate limit was reached`, a timeout `GitHub did not answer in time`,
-and so for the six lines above: `a call to GitHub failed` is the classifier's
-own line, which no answer gives. The tidy's search is the reader left: its
-kind is still read out of the logged words, `a call to GitHub failed` for the
-words its classifier does not know. A read cleared by its retry is not on it. `checks.cycles` has the
+an old snapshot does. `checks.adapter` carries the failed calls beside `on`
+and `installed`, as `{failed, windowSeconds, lastAt, last}`: the reads of the adapter that
+the poll, `tehasbot status` and `console tidy run` could not make in the last
+ten minutes, from `~/tehas/state/adapter-failures`, and the newest of them.
+2.2 merged these fields out of `checks.github` into `checks.adapter`; a health
+file written before the merge keeps them there, and `tehasbot status` reads the
+old name with a notice until 2.3 takes it away. `last` is a fixed line in
+tehas's words for the kind of failure, not the words of the call: `the adapter's
+rate limit was reached`, `the adapter failed with a server error`, `the adapter
+refused the call`, `the adapter did not answer in time`, `the adapter could not
+be reached`, or `the adapter's answer could not be read`. A read through the
+tickets port, such as status's read of the shipped issues and of the issues in
+work and the tidy's search, names the port's outcome in its log line, and its
+kind here is named from that answer: a spent budget is `the adapter's rate
+limit was reached`, a timeout `the adapter did not answer in time`, and so for
+the six lines above. A read of the poll whose answer names no kind is `the
+adapter's answer could not be read`. A read cleared by its retry is not on it. `checks.cycles` has the
 issue, status, step and times of every running cycle, and its `statusText`
 (the status in a line) and `console` (the file of its console) where the view
 holds them; `checks.cycle` is the
@@ -369,15 +380,22 @@ without --lab-build goes back.`, and a release says the variable is set and not
 read, so take it out of the units' environment. See [proving a building
 feature on a lab host](/tools-update#proving-a-building-feature-on-a-lab-host).
 
-`checks.adapter` is `{on, installed}` while the adapter is on, which it is
-by default: `installed` is whether the adapter host, `libexec/tehas-adapter`,
+`checks.adapter` is `{on, installed}`, with the failed calls of the last ten
+minutes beside them (above), while the adapter is on, which it is by default:
+`installed` is whether the adapter host, `libexec/tehas-adapter`,
 is in the home. When it is not, `reason` says why: `tehas-adapter is not
 installed: the adapter is on, but this tree carries no adapter component,
 which only a release carries`. An install from a checkout leaves it out. It
-raises no warning and leaves the status as it was. A `checks.adapter` of
-`{on, installed}` says the adapter host is installed and selected, not that
-the callers use it: until the host's units give them its socket directory
-they read GitHub directly.
+raises no warning and leaves the status as it was. A `checks.adapter` whose
+`installed` is true says the adapter host is installed and selected, not that
+the callers reach it: until the host's units give them its socket directory,
+none of them reads or writes an issue or a pull request, and none asks the code host
+another way. The poll stops with 78, says what to do and starts nothing, and
+the plugins' gate stops with 78. `tehas start` ends 1, says that no site serves
+the port and records nothing. The cure is a run of `bootstrap.sh plugins` by root, which stands up the
+adapter host and writes the callers' drop ins; the first run names the
+repository with `--repo`, and a factory behind an upstream gives the options
+of the upstream too (see [the plugins part](/bootstrap)).
 
 `checks.backup` is the newest daily copy of the state store, `{time,
 ageSeconds}`, or `null` when there is none (see [Backups and
@@ -425,7 +443,8 @@ of `console health report` that is given no `--mcp` leaves it `null`.
 `{at, login, line}`, each a string or `null`. A start whose push check was
 refused writes it, and the poll holds new cycles while it stands (see
 [the sandbox cannot push](/troubleshooting#the-sandbox-cannot-push)). `output`
-then says `The sandbox cannot push: <line> (<login>).`
+then says `The sandbox cannot push: <line> (<login>). The install of the
+adapter's app needs Contents write on the product repository.`
 
 `checks.demand` is what the dispatcher's last poll wrote to
 `live/demand.json`: `{time, waiting, oldest}`, the issues that would start if

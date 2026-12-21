@@ -32,15 +32,19 @@ use hyper::body::Bytes;
 use hyper::header::{HeaderName, HeaderValue};
 use hyper::{HeaderMap, Method, Request, Uri, Version};
 use hyper_util::rt::TokioIo;
-use rustls::AlertDescription;
+use rustls::pki_types::ServerName;
+use rustls::{AlertDescription, ClientConfig};
+use tehas_adapter_api::caller::SINK_QUIET;
 use tehas_adapter_api::http::grant::Credential;
 use tehas_adapter_api::http::wire::{dns_name, unservable, Cause, Fault, Incoming, Outgoing, Wire};
-use tehas_ports::Sent;
+use tehas_ports::{json::write, Sent};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
-use super::mint::Mint;
+use super::app::App;
+use super::mint::{Mint, Word};
+use super::signin::SignIn;
 use super::{Inner, Upstream, ALPN, CONNECT_MAX, HEADERS_MAX, HEAD_MAX, REQUEST_MAX};
 
 /// The `User-Agent` of a request whose adapter named none: the upstream
@@ -51,8 +55,66 @@ const AGENT: &str = "tehas-adapter";
 /// The longest port method the upstream is told of.
 const CALL_MAX: usize = 128;
 
-/// The longest permission name of a bound.
-const PERMISSION_MAX: usize = 40;
+/// The whole bounds this client's fixed table names, each with the one
+/// scope word its request carries. A bound is taken pair for pair, in
+/// order: a list that only covers one of these, or whose nearest this
+/// one is, is not it. The writer's bound, the agent's, the session's, the
+/// adapter's reads and the files reads are the only bounds the road
+/// knows; the table stands here whole so the refusals can read it too.
+const SCOPES: &[(&str, &[(&str, &str)])] = &[
+    (
+        "full",
+        &[
+            ("contents", "write"),
+            ("issues", "write"),
+            ("pull_requests", "write"),
+            ("metadata", "read"),
+            ("actions", "read"),
+            ("checks", "read"),
+            ("statuses", "read"),
+        ],
+    ),
+    (
+        "agent",
+        &[
+            ("contents", "read"),
+            ("issues", "write"),
+            ("pull_requests", "write"),
+            ("metadata", "read"),
+            ("actions", "read"),
+            ("checks", "read"),
+            ("statuses", "read"),
+        ],
+    ),
+    (
+        "session",
+        &[
+            ("contents", "write"),
+            ("pull_requests", "write"),
+            ("issues", "read"),
+        ],
+    ),
+    (
+        "read",
+        &[
+            ("contents", "read"),
+            ("pull_requests", "read"),
+            ("issues", "read"),
+        ],
+    ),
+    (
+        "read",
+        &[
+            ("contents", "read"),
+            ("issues", "read"),
+            ("pull_requests", "read"),
+        ],
+    ),
+    (FILES, &[("contents", "read")]),
+];
+
+/// The word of the files reads: a mint's alone, on no port call.
+const FILES: &str = "files";
 
 /// The adapter header names the wire never sends: the request's framing,
 /// its upgrade, the upstream's own words, a credential and what names a
@@ -78,6 +140,26 @@ const REFUSED: &[&str] = &[
 /// The adapter header name prefixes the wire never sends.
 const REFUSED_PREFIXES: &[&str] = &["proxy-", "tehas-", "x-forwarded-"];
 
+/// One destination of a request, whichever way out it goes: the name
+/// the handshake shows, the port to dial, and the client config that
+/// holds. Both wires build one, so the connection, the handshake, the
+/// one exchange and the answer read are this client's one code.
+pub(crate) struct Dial {
+    pub(crate) name: ServerName<'static>,
+    pub(crate) port: u16,
+    pub(crate) tls: Arc<ClientConfig>,
+}
+
+impl From<&Inner> for Dial {
+    fn from(inner: &Inner) -> Dial {
+        Dial {
+            name: inner.name.clone(),
+            port: inner.port,
+            tls: inner.tls.clone(),
+        }
+    }
+}
+
 /// What the answer said before its body was read: its status and
 /// headers, whether it is gzip, and the address it came from.
 struct Answered {
@@ -88,15 +170,83 @@ struct Answered {
     peer: IpAddr,
 }
 
+/// The caller's writer a sink's 200 body streams into, with the port's
+/// own bound on the bytes. What is written stays written: a read cut
+/// short by the bound, by a silence or by a fault of the writer leaves
+/// its bytes behind, and the answer the gate is given says so.
+pub(crate) struct Sink<'a> {
+    pub(crate) into: &'a mut dyn std::io::Write,
+    pub(crate) limit: u64,
+    /// The bytes passed on so far.
+    pub(crate) written: u64,
+}
+
+impl Sink<'_> {
+    /// Takes `data` if the bound allows it: false where the body has
+    /// passed its bound, and a refusal of the writer both come back as
+    /// a fault of the stream.
+    fn give(&mut self, data: &[u8]) -> Result<(), Fault> {
+        if self.written.saturating_add(data.len() as u64) > self.limit {
+            return Err(Fault::TooLarge);
+        }
+        self.into
+            .write_all(data)
+            .map_err(|_| Fault::Unavailable(Sent::Maybe))?;
+        self.written += data.len() as u64;
+        Ok(())
+    }
+}
+
 impl Wire for Upstream {
     fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault> {
         let inner = &*self.0;
         if !inner.in_dates() {
             return Err(Fault::Upstream(Sent::No, Cause::CertificateExpired));
         }
-        let request = head(inner, out, (inner.clock)())?;
+        let request = head(inner, out, (inner.clock)(), false)?;
         let addresses = resolved_addresses(inner, out.resolved)?;
-        answered(inner, request, out.deadline, out.answer, addresses)
+        answered(
+            &Dial::from(inner),
+            request,
+            out.deadline,
+            out.answer,
+            addresses,
+        )
+    }
+
+    /// A sink's request: as `send`, save that the body of a 200 answer
+    /// goes into the caller's writer as its frames come, each frame
+    /// given no more time to arrive than [`SINK_QUIET`], and the whole
+    /// of it held to the port's `limit` rather than to the answer cap
+    /// the gate names. A head that is not a 200 is read whole, as any
+    /// other answer, and comes back whole for the gate to fold or
+    /// follow. A gzipped 200 is the one answer that cannot stream:
+    /// gzip must be taken apart whole before its first byte is of any
+    /// use, so it is read whole, inflated under the gate's answer cap
+    /// (never the caller's `limit`, which must not steer host
+    /// allocation), and written under that same `limit` as any other
+    /// sink byte.
+    fn send_into(
+        &mut self,
+        out: &Outgoing<'_>,
+        limit: u64,
+        into: &mut dyn std::io::Write,
+    ) -> Result<Incoming, Fault> {
+        let inner = &*self.0;
+        if !inner.in_dates() {
+            return Err(Fault::Upstream(Sent::No, Cause::CertificateExpired));
+        }
+        let request = head(inner, out, (inner.clock)(), true)?;
+        let addresses = resolved_addresses(inner, out.resolved)?;
+        streamed_to(
+            &Dial::from(inner),
+            request,
+            out.deadline,
+            out.answer,
+            limit,
+            addresses,
+            into,
+        )
     }
 
     fn upstream(&self) -> bool {
@@ -107,34 +257,16 @@ impl Wire for Upstream {
 /// One formed request's connection, handshake, one exchange and answer
 /// read to `cap`, on a runtime of its own that drops with it: the gate's
 /// calls go through here, and so does the cycle mint's request of the
-/// upstream (#4421 G2a).
-fn answered(
-    inner: &Inner,
+/// upstream (#4421 G2a). Both wires come through here, each with the
+/// destination it dials.
+pub(crate) fn answered(
+    dial: &Dial,
     request: Request<Full<Bytes>>,
     deadline: Instant,
     cap: u32,
     addresses: Vec<IpAddr>,
 ) -> Result<Incoming, Fault> {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_io()
-        .enable_time()
-        .build()
-        .map_err(|_| Fault::Upstream(Sent::No, Cause::Down))?;
-    let wrote = Arc::new(AtomicBool::new(false));
-    let until = tokio::time::Instant::from_std(deadline);
-    // The timer is the runtime's: it is made inside it.
-    let got = rt.block_on(async {
-        tokio::time::timeout_at(
-            until,
-            exchange(inner, &addresses, request, cap, wrote.clone()),
-        )
-        .await
-    });
-    drop(rt);
-    let answered = match got {
-        Ok(answered) => answered?,
-        Err(_) => return Err(Fault::Timeout(sent(&wrote))),
-    };
+    let answered = answered_to(dial, request, deadline, cap, addresses, None)?;
     let cap = cap as usize;
     let mut headers = answered.headers;
     // An answer with no body, a HEAD, a 204, a 304 or an empty 200,
@@ -152,6 +284,105 @@ fn answered(
         // gate is given.
         headers.retain(|(k, _)| k != "content-encoding" && k != "content-length");
         inflated
+    } else {
+        answered.body
+    };
+    Ok(Incoming {
+        status: answered.status,
+        headers,
+        body,
+        peer: Some(answered.peer),
+    })
+}
+
+/// `answered` with the 200 body's destination open: where a `sink` is
+/// given, the frames of a 200 answer that is not gzipped go into it as
+/// they come, each frame waited for at most [`SINK_QUIET`], and the body
+/// that reaches the caller is the one that came, held to the sink's own
+/// bound. Where none is given, the read is the whole-answer one.
+fn answered_to(
+    dial: &Dial,
+    request: Request<Full<Bytes>>,
+    deadline: Instant,
+    cap: u32,
+    addresses: Vec<IpAddr>,
+    sink: Option<&mut Sink<'_>>,
+) -> Result<Answered, Fault> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()
+        .map_err(|_| Fault::Upstream(Sent::No, Cause::Down))?;
+    let wrote = Arc::new(AtomicBool::new(false));
+    let until = tokio::time::Instant::from_std(deadline);
+    // The timer is the runtime's: it is made inside it.
+    let got = rt.block_on(async {
+        tokio::time::timeout_at(
+            until,
+            exchange(dial, &addresses, request, cap, wrote.clone(), sink),
+        )
+        .await
+    });
+    drop(rt);
+    match got {
+        Ok(answered) => answered,
+        Err(_) => Err(Fault::Timeout(sent(&wrote))),
+    }
+}
+
+/// One request's sink answer, the one streamed read both wires'
+/// `send_into` run: the body of a 200 goes into `into` as its frames
+/// come, each frame given no more time to arrive than [`SINK_QUIET`],
+/// the whole of it held to `limit` rather than to the answer cap the
+/// gate names; the call's own deadline bounds the whole. A head that is
+/// not a 200 is read whole, as any other answer, and comes back whole
+/// for the gate to fold or follow. A gzipped 200 is the one answer that
+/// cannot stream: it is read whole and inflated under the gate's answer
+/// cap (never `limit`, which must not steer host allocation), then
+/// written under `limit` as any other sink byte. What reached `into`
+/// stays written when the read is cut by the bound, the silence or a
+/// fault of the writer: the answer never said it was whole, and the
+/// caller throws those bytes away with the failed call.
+pub(crate) fn streamed_to(
+    dial: &Dial,
+    request: Request<Full<Bytes>>,
+    deadline: Instant,
+    cap: u32,
+    limit: u64,
+    addresses: Vec<IpAddr>,
+    into: &mut dyn std::io::Write,
+) -> Result<Incoming, Fault> {
+    let mut sink = Sink {
+        into,
+        limit,
+        written: 0,
+    };
+    let answered = answered_to(dial, request, deadline, cap, addresses, Some(&mut sink))?;
+    let mut headers = answered.headers;
+    let body = if answered.status == 200 {
+        if answered.gzip {
+            // The whole file is inflated before a byte of it can be
+            // used; the gate's own answer cap bounds the inflate, so
+            // a caller's limit never makes the host hold what a
+            // supplier chose to inflate, and the answer cap refusal
+            // stands here as it stands for every other whole read.
+            // The caller's bound cuts the bytes written, and the
+            // bytes written stay written.
+            let mut inflated = Vec::new();
+            MultiGzDecoder::new(answered.body.as_slice())
+                .take(cap as u64 + 1)
+                .read_to_end(&mut inflated)
+                .map_err(|_| unreadable(&headers))?;
+            let over = inflated.len() as u64 > cap as u64;
+            sink.give(&inflated)?;
+            if over {
+                return Err(Fault::TooLarge);
+            }
+            // The framing named the bytes that came, not the ones
+            // the gate is given.
+            headers.retain(|(k, _)| k != "content-encoding" && k != "content-length");
+        }
+        Vec::new()
     } else {
         answered.body
     };
@@ -191,7 +422,7 @@ fn resolved_addresses(
 /// judged and kept in its canonical form, so a `::ffff:` address of four
 /// written in six is dialled as four, and none unspecified, multicast
 /// or broadcast is dialled in either form.
-fn dialed(resolved: &[(String, Vec<IpAddr>)], host: &str) -> Vec<IpAddr> {
+pub(crate) fn dialed(resolved: &[(String, Vec<IpAddr>)], host: &str) -> Vec<IpAddr> {
     resolved
         .iter()
         .find(|(name, _)| name == host)
@@ -245,15 +476,16 @@ mod tests {
 /// The request's connection, its handshake and its one exchange, read to
 /// the answer's cap.
 async fn exchange(
-    inner: &Inner,
+    dial: &Dial,
     addresses: &[IpAddr],
     request: Request<Full<Bytes>>,
     cap: u32,
     wrote: Arc<AtomicBool>,
+    mut sink: Option<&mut Sink<'_>>,
 ) -> Result<Answered, Fault> {
-    let (tcp, peer) = dial(inner.port, addresses).await?;
-    let tls = TlsConnector::from(inner.tls.clone())
-        .connect(inner.name.clone(), tcp)
+    let (tcp, peer) = dial_at(dial.port, addresses).await?;
+    let tls = TlsConnector::from(dial.tls.clone())
+        .connect(dial.name.clone(), tcp)
         .await
         .map_err(|e| shaken(&e))?;
     // rustls takes a server that picks no protocol: the upstream must.
@@ -327,18 +559,37 @@ async fn exchange(
         _ => return Err(unreadable(&headers)),
     };
     let cap = cap as usize;
+    // The frames of a 200 that came plain go to the caller as they
+    // come; every other answer is read whole, as ever.
+    let streaming = sink.is_some() && parts.status.as_u16() == 200 && !gzip;
     let mut got: Vec<u8> = Vec::new();
-    while let Some(frame) = body.frame().await {
+    loop {
         // An answer whose body breaks after its head is an answer the
         // host cannot read, not a connection lost: its error header
         // names the cause, and an answer that named none is the host's
-        // own catch-all.
+        // own catch-all. A streamed body that sends no frame for
+        // `SINK_QUIET` is a dead connection: the read ends then, with
+        // what was written left written.
+        let next = if streaming {
+            match tokio::time::timeout(SINK_QUIET, body.frame()).await {
+                Ok(next) => next,
+                Err(_) => return Err(Fault::Timeout(sent(&wrote))),
+            }
+        } else {
+            body.frame().await
+        };
+        let Some(frame) = next else { break };
         let frame = frame.map_err(|_| unreadable(&headers))?;
         if let Ok(data) = frame.into_data() {
-            if got.len().saturating_add(data.len()) > cap {
+            if streaming {
+                sink.as_mut()
+                    .expect("a streaming read has its sink")
+                    .give(&data)?;
+            } else if got.len().saturating_add(data.len()) > cap {
                 return Err(Fault::TooLarge);
+            } else {
+                got.extend_from_slice(&data);
             }
-            got.extend_from_slice(&data);
         }
     }
     Ok(Answered {
@@ -352,7 +603,7 @@ async fn exchange(
 
 /// A connection to the first of `addresses` to take one on `port`, each
 /// given at most `CONNECT_MAX`; the call's deadline bounds them all.
-async fn dial(port: u16, addresses: &[IpAddr]) -> Result<(TcpStream, IpAddr), Fault> {
+async fn dial_at(port: u16, addresses: &[IpAddr]) -> Result<(TcpStream, IpAddr), Fault> {
     for &ip in addresses {
         let tried =
             tokio::time::timeout(CONNECT_MAX, TcpStream::connect(SocketAddr::new(ip, port)));
@@ -437,8 +688,15 @@ fn broke(wrote: &AtomicBool, e: &hyper::Error) -> Fault {
 
 /// The request as the upstream takes it, every part checked before a
 /// socket opens: a refusal is the request unformed, and a deadline
-/// already gone is a timeout, both `Sent::No`.
-fn head(inner: &Inner, out: &Outgoing<'_>, now: SystemTime) -> Result<Request<Full<Bytes>>, Fault> {
+/// already gone is a timeout, both `Sent::No`. A `sink` asks for the
+/// bytes it is given: its `accept-encoding` is identity, so the stream
+/// that reaches the caller is the file's own bytes.
+fn head(
+    inner: &Inner,
+    out: &Outgoing<'_>,
+    now: SystemTime,
+    sink: bool,
+) -> Result<Request<Full<Bytes>>, Fault> {
     let unformed = || Fault::Upstream(Sent::No, Cause::Unformed);
     let method = match out.method {
         "GET" => Method::GET,
@@ -470,8 +728,12 @@ fn head(inner: &Inner, out: &Outgoing<'_>, now: SystemTime) -> Result<Request<Fu
         Credential::Factory => "adapter",
         Credential::Person => "person",
         Credential::None => "none",
+        // The credential port's classes are not on the upstream's
+        // wire yet: a hop of one is no request this way can form
+        // (tehas-app/tehas-factory#5179).
+        Credential::App | Credential::Taken => return Err(unformed()),
     };
-    let mut target = format!("/v1/{class}/{host}{path}");
+    let mut target = format!("/v2/{class}/{host}{path}");
     if let Some(query) = url.query() {
         target.push('?');
         target.push_str(query);
@@ -499,9 +761,15 @@ fn head(inner: &Inner, out: &Outgoing<'_>, now: SystemTime) -> Result<Request<Fu
     let value = |text: &str| HeaderValue::from_str(text).map_err(|_| unformed());
     let mut own = stamped_headers(inner, *id, secs)?;
     own.push(("tehas-port-method", value(call)?));
+    // The scope word rides the adapter class alone: a person's call and
+    // a call of no credential carry no scope, and a bound the fixed
+    // table does not name is refused here, before a socket opens, and so
+    // is the files word, which no port call carries.
     if out.class == Credential::Factory {
-        let bound = permissions(out.bound).ok_or_else(unformed)?;
-        own.push(("tehas-permissions", value(&bound)?));
+        let scope = scope_of(out.bound)
+            .filter(|word| *word != FILES)
+            .ok_or_else(unformed)?;
+        own.push(("tehas-scope", value(scope)?));
     }
     if let Some(token) = out.credential {
         let token = token.secret.expose();
@@ -531,7 +799,7 @@ fn head(inner: &Inner, out: &Outgoing<'_>, now: SystemTime) -> Result<Request<Fu
         None if matches!(method, Method::POST | Method::PUT | Method::PATCH) => Some(0),
         None => None,
     };
-    client_tail(headers, !agent, length);
+    client_tail(headers, !agent, length, sink);
     Ok(request)
 }
 
@@ -576,13 +844,15 @@ fn stamped_headers(
 /// caller's own headers: the client's own agent when `carry_agent`
 /// asks for it, the encodings it takes, the close word, and the length
 /// it sends.
-fn client_tail(headers: &mut HeaderMap, carry_agent: bool, length: Option<usize>) {
+fn client_tail(headers: &mut HeaderMap, carry_agent: bool, length: Option<usize>, sink: bool) {
     if carry_agent {
         headers.append(hyper::header::USER_AGENT, HeaderValue::from_static(AGENT));
     }
+    // A sink takes the file's own bytes: identity, so the stream can
+    // pass them on as they come. Every other read takes gzip.
     headers.append(
         hyper::header::ACCEPT_ENCODING,
-        HeaderValue::from_static("gzip"),
+        HeaderValue::from_static(if sink { "identity" } else { "gzip" }),
     );
     headers.append(hyper::header::CONNECTION, HeaderValue::from_static("close"));
     if let Some(n) = length {
@@ -595,68 +865,130 @@ fn client_tail(headers: &mut HeaderMap, carry_agent: bool, length: Option<usize>
 /// core resolved, and one exchange. Kept beside `head` and `answered`
 /// so the mint's request cannot drift from a port call's (#4421 G2a).
 pub(super) fn mint_answer(inner: &Inner, ask: &Mint<'_>) -> Result<Incoming, Fault> {
-    let request = mint_head(inner, ask, (inner.clock)())?;
+    let request = mint_head(inner, ask)?;
     let addresses = resolved_addresses(inner, ask.resolved)?;
-    answered(inner, request, ask.deadline, ask.answer, addresses)
+    answered(
+        &Dial::from(inner),
+        request,
+        ask.deadline,
+        ask.answer,
+        addresses,
+    )
 }
 
 /// The mint's request: the same name, authority, deadline header and
-/// header order as any other request of this client, its own path and
-/// its `Tehas-Permissions` of the bound asked. No `Authorization`, no
-/// `Idempotency-Key`, no port method: the mint is the host's own
-/// request, not a port call, and nothing in it crosses further.
-fn mint_head(
+/// header order as any other request of this client, and its own path,
+/// which carries the asked scope as its last part. The scope is the
+/// fixed table's word for the bound the caller handed: a bound the
+/// table does not name is refused before a socket opens, and nothing
+/// of the bound leaves as words of its own.
+fn mint_head(inner: &Inner, ask: &Mint<'_>) -> Result<Request<Full<Bytes>>, Fault> {
+    let scope = scope_of(Some(ask.bound)).ok_or(Fault::Upstream(Sent::No, Cause::Unformed))?;
+    let path = format!("/v2/mint/{scope}");
+    let stamp = (ask.request, ask.until);
+    own_head(inner, Method::POST, &path, stamp, Some(&[]))
+}
+
+/// The host's own App question and its answer, kept beside
+/// `mint_answer` so its head cannot drift (tehas-app/tehas-industry#3100).
+pub(super) fn app_answer(inner: &Inner, ask: &App<'_>) -> Result<Incoming, Fault> {
+    let stamp = (ask.request, ask.until);
+    let request = own_head(inner, Method::GET, "/v2/app", stamp, None)?;
+    let addresses = resolved_addresses(inner, ask.resolved)?;
+    answered(
+        &Dial::from(inner),
+        request,
+        ask.deadline,
+        ask.answer,
+        addresses,
+    )
+}
+
+/// The sign-in's one exchange and its answer, beside the two above so
+/// its head cannot drift. The body is the code and the back and nothing
+/// else, written by the strict reader's own writer, so neither can
+/// leave its string.
+pub(super) fn sign_in_answer(inner: &Inner, ask: &SignIn<'_>) -> Result<Incoming, Fault> {
+    let text = |name: &str, value: &str| (name.to_string(), Word::Text(value.to_string()));
+    let body = write(&Word::Object(vec![
+        text("code", ask.code.expose()),
+        text("back", ask.back),
+    ]));
+    let path = "/v2/signin/exchange";
+    let stamp = (ask.request, ask.until);
+    let request = own_head(inner, Method::POST, path, stamp, Some(&body))?;
+    let addresses = resolved_addresses(inner, ask.resolved)?;
+    answered(
+        &Dial::from(inner),
+        request,
+        ask.deadline,
+        ask.answer,
+        addresses,
+    )
+}
+
+/// The head of a request the host makes of its own, under the request id
+/// and the deadline of `stamp`: the header order of any other request of
+/// this client, and `body` as JSON where it holds any. No scope header,
+/// no `Tehas-Permissions`, no `Authorization`, no `Idempotency-Key`, no
+/// port method: it is no port call, and nothing in it crosses further.
+fn own_head(
     inner: &Inner,
-    ask: &Mint<'_>,
-    now: SystemTime,
+    method: Method,
+    path: &str,
+    stamp: (Option<[u8; 16]>, SystemTime),
+    body: Option<&[u8]>,
 ) -> Result<Request<Full<Bytes>>, Fault> {
     let unformed = || Fault::Upstream(Sent::No, Cause::Unformed);
-    let uri: Uri = "/v1/mint/cycle".parse().map_err(|_| unformed())?;
-    let id = ask.request.ok_or_else(unformed)?;
-    let secs = deadline_secs(ask.until, now)?;
-    // The bound goes out as the client's own formatter reads it: an
-    // ill-formed name or level, or a name that came twice, refuses the
-    // request before a socket opens, so no header is ever made from
-    // text that could carry one.
-    let bound = permissions(Some(ask.bound)).ok_or_else(unformed)?;
-    let value = |text: &str| HeaderValue::from_str(text).map_err(|_| unformed());
-    let mut own = stamped_headers(inner, id, secs)?;
-    own.push(("tehas-permissions", value(&bound)?));
+    let uri: Uri = path.parse().map_err(|_| unformed())?;
+    let id = stamp.0.ok_or_else(unformed)?;
+    let secs = deadline_secs(stamp.1, (inner.clock)())?;
+    let own = stamped_headers(inner, id, secs)?;
+    let bytes = body.unwrap_or_default();
+    if bytes.len() > REQUEST_MAX {
+        return Err(unformed());
+    }
     let mut request = Request::builder()
-        .method(Method::POST)
+        .method(method)
         .uri(uri)
         .version(Version::HTTP_11)
-        .body(Full::new(Bytes::new()))
+        .body(Full::new(Bytes::copy_from_slice(bytes)))
         .map_err(|_| unformed())?;
     let headers = request.headers_mut();
     for (name, v) in own {
         headers.append(HeaderName::from_static(name), v);
     }
-    client_tail(headers, true, Some(0));
+    if !bytes.is_empty() {
+        let json = HeaderValue::from_static("application/json");
+        headers.append(hyper::header::CONTENT_TYPE, json);
+    }
+    client_tail(headers, true, body.map(<[u8]>::len), false);
     Ok(request)
 }
 
-/// The `Tehas-Permissions` of an adapter's request: the bound core sent,
-/// `name:level` pairs split by one space in core's order, each name of
-/// lower case letters and underscores once, each level read or write.
-fn permissions(bound: Option<&[(String, String)]>) -> Option<String> {
+/// The scope word the fixed table gives `bound`: the word whose whole
+/// list `bound` equals pair for pair, in order. None is a bound the
+/// table does not name, which is a refusal, never a guess: the client
+/// never sends a scope for a bound that only covers one of the lists,
+/// and never the nearest one.
+pub(crate) fn scope_of(bound: Option<&[(String, String)]>) -> Option<&'static str> {
     let bound = bound.filter(|b| !b.is_empty())?;
-    let mut pairs: Vec<String> = Vec::with_capacity(bound.len());
-    for (at, (name, level)) in bound.iter().enumerate() {
-        let named = (1..=PERMISSION_MAX).contains(&name.len())
-            && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
-        let twice = bound[..at].iter().any(|(n, _)| n == name);
-        if !named || twice || !matches!(level.as_str(), "read" | "write") {
-            return None;
-        }
-        pairs.push(format!("{name}:{level}"));
-    }
-    Some(pairs.join(" "))
+    SCOPES
+        .iter()
+        .find(|(_, list)| {
+            list.len() == bound.len()
+                && list
+                    .iter()
+                    .zip(bound.iter())
+                    .all(|((name, level), (asked, got))| name == asked && level == got)
+        })
+        .map(|(word, _)| *word)
 }
 
 /// An adapter header's name, as the wire sends it: an RFC 9110 token,
-/// and none of the names the wire keeps for itself.
-fn adapter_header(name: &str) -> Option<HeaderName> {
+/// and none of the names the wire keeps for itself. The direct wire
+/// keeps the gate's headers to the same list (`egress::direct`).
+pub(crate) fn adapter_header(name: &str) -> Option<HeaderName> {
     let token = !name.is_empty()
         && name
             .bytes()

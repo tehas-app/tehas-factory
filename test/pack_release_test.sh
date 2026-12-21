@@ -26,7 +26,7 @@ tree=$T/tree
 # The pin values a release is given, and the shape one of the two checks.
 commit=0123456789abcdef0123456789abcdef01234567
 digest=sha256:$(printf 'a%.0s' {1..64})
-tar_gz=tehas-v9.9.9-linux-x86_64.tar.gz
+tar_gz=tehas-v2.1.9-linux-x86_64.tar.gz
 # A console of one name and content, made once; a case that needs a particular
 # content or architecture makes its own.
 stub=$build/console
@@ -70,7 +70,7 @@ make_program() { # make_program <path> [machine] [text]
 # every run is handed is an x86_64 program: the one the tarball's name promises.
 make_program "$stub"
 
-# t_pack_reset empties the out dir; t_pack runs the script for v9.9.9 against
+# t_pack_reset empties the out dir; t_pack runs the script for v2.1.9 against
 # this checkout, or against the tree TEHAS_PACK_ROOT names when the caller sets
 # it, so a case says only what it changes. It gives the console stub, and a
 # caller that names its own --console overrides that.
@@ -83,9 +83,9 @@ t_pack() {
   # the manual show. t_run runs from elsewhere, hence the cd of its own, given
   # the path to the script so it does not depend on the directory it starts in.
   if [ -n "${TEHAS_PACK_CWD:-}" ]; then
-    t_run "cd '$cwd' && \"$pack\" v9.9.9 '$dist' $args"
+    t_run "cd '$cwd' && \"$pack\" v2.1.9 '$dist' $args"
   else
-    t_run "TEHAS_PACK_ROOT='$root' \"$pack\" v9.9.9 '$dist' $args"
+    t_run "TEHAS_PACK_ROOT='$root' \"$pack\" v2.1.9 '$dist' $args"
   fi
 }
 # A tree with one real file in each directory the pack copies, the files a tehas
@@ -127,19 +127,47 @@ list=$(tar -tzf "$dist/$tar_gz" | LC_ALL=C sort)
 # Every file of the two lists, and one real file of each directory: a release
 # missing any of them stops on the adopter's host, so the list checked here is
 # the one the script read rather than a copy of it kept in this file.
-wants=("${want_plain[@]}")
+for f in "${want_plain[@]}"; do
+  case $list in
+    *"tehas-v2.1.9/$f"*) ;;
+    *) t_bad "tehas-v2.1.9/$f is not in the tarball" ;;
+  esac
+done
 for d in "${want_dirs[@]}"; do
-  for f in "$T_ROOT/$d"/*; do [ ! -f "$f" ] || wants+=("${f#"$T_ROOT/"}"); done
+  for f in "$T_ROOT/$d"/*; do
+    [ -f "$f" ] || continue
+    case $list in
+      *"tehas-v2.1.9/${f#"$T_ROOT/"}"*) ;;
+      *) t_bad "tehas-v2.1.9/${f#"$T_ROOT/"} is not in the tarball" ;;
+    esac
+  done
 done
 # Named by hand: the files an adopter's install and its host depend on.
-wants+=(bin/tehas bin/tehasbot libexec/setup libexec/console lib/config.sh VERSION \
-  host/versions.env host/sandbox/build.sh host/docs/tools.md host/release/minisign.pub \
-  host/docs/tools-{dispatch,work,plan,dev,setup,control,status,tehasbot,health,github,clean,update,releases}.md)
-for want in "${wants[@]}"; do
-  case $list in *"tehas-v9.9.9/$want"*) ;; *) t_bad "tehas-v9.9.9/$want is not in the tarball" ;; esac
+for want in tehas-v2.1.9/bin/tehas tehas-v2.1.9/bin/tehasbot \
+  tehas-v2.1.9/libexec/setup tehas-v2.1.9/libexec/console tehas-v2.1.9/lib/config.sh \
+  tehas-v2.1.9/VERSION tehas-v2.1.9/host/versions.env \
+  tehas-v2.1.9/host/sandbox/build.sh tehas-v2.1.9/host/docs/tools.md \
+  tehas-v2.1.9/host/docs/tools-dispatch.md \
+  tehas-v2.1.9/host/docs/tools-work.md \
+  tehas-v2.1.9/host/docs/tools-plan.md \
+  tehas-v2.1.9/host/docs/tools-dev.md \
+  tehas-v2.1.9/host/docs/tools-setup.md \
+  tehas-v2.1.9/host/docs/tools-control.md \
+  tehas-v2.1.9/host/docs/tools-status.md \
+  tehas-v2.1.9/host/docs/tools-tehasbot.md \
+  tehas-v2.1.9/host/docs/tools-health.md \
+  tehas-v2.1.9/host/docs/tools-adapter.md \
+  tehas-v2.1.9/host/docs/tools-clean.md \
+  tehas-v2.1.9/host/docs/tools-update.md \
+  tehas-v2.1.9/host/docs/tools-releases.md \
+  tehas-v2.1.9/host/release/minisign.pub; do
+  case $list in
+    *"$want"*) ;;
+    *) t_bad "$want is not in the tarball" ;;
+  esac
 done
-# One top directory, so unpacking leaves tehas-v9.9.9/ and nothing beside it.
-t_eq "$(cut -d/ -f1 <<<"$list" | LC_ALL=C sort -u | tr '\n' ' ')" "tehas-v9.9.9 "
+# One top directory, so unpacking leaves tehas-v2.1.9/ and nothing beside it.
+t_eq "$(cut -d/ -f1 <<<"$list" | LC_ALL=C sort -u | tr '\n' ' ')" "tehas-v2.1.9 "
 
 t_case "the list packs what lib/release.sh did, and the tarball carries the list"
 # The sections hold what the three functions of lib/release.sh printed, in the
@@ -148,9 +176,9 @@ t_case "the list packs what lib/release.sh did, and the tarball carries the list
 t_eq "$(release_list dirs | tr '\n' ' ')" "bin libexec lib host "
 t_eq "$(release_list plain | tr '\n' ' ')" "install.sh bootstrap.sh LICENSE NOTICE AGENTS.md CHANGELOG.md "
 t_eq "$(release_list extra | tr '\n' ' ')" "instances/example api "
-t_contains "$list" "tehas-v9.9.9/lib/release.list"
+t_contains "$list" "tehas-v2.1.9/lib/release.list"
 case $list in
-  *"tehas-v9.9.9/lib/release.sh"*) t_bad "the retired lib/release.sh is in the tarball" ;;
+  *"tehas-v2.1.9/lib/release.sh"*) t_bad "the retired lib/release.sh is in the tarball" ;;
 esac
 
 # Two statements in one list would read as a guard that holds, so they are
@@ -165,14 +193,14 @@ list=$(tar -tzf "$dist/$tar_gz" | LC_ALL=C sort)
 # lib/release.list names, so no copy could bring them: named to say so.
 for absent in console/ preview/ docs/; do
   case $list in
-    *"tehas-v9.9.9/$absent"*) t_bad "$absent is in the tarball" ;;
+    *"tehas-v2.1.9/$absent"*) t_bad "$absent is in the tarball" ;;
   esac
 done
 # The example instance is packed, and no instance of a running factory with it.
-t_contains "$list" "tehas-v9.9.9/instances/example/instance.env"
-t_eq "$(grep '^tehas-v9.9.9/instances/[^/]*/' <<<"$list" | grep -v '^tehas-v9.9.9/instances/example/')" ""
+t_contains "$list" "tehas-v2.1.9/instances/example/instance.env"
+t_eq "$(grep '^tehas-v2.1.9/instances/[^/]*/' <<<"$list" | grep -v '^tehas-v2.1.9/instances/example/')" ""
 # The rules of the settings, for a tool that checks instance.env off the host.
-t_contains "$list" "tehas-v9.9.9/api/settings-rules.json"
+t_contains "$list" "tehas-v2.1.9/api/settings-rules.json"
 
 # The git record is the one thing beside those directories that the copy could
 # have carried with the tree, so the tree is made to look like a checkout: a
@@ -188,7 +216,7 @@ t_eq "$t_rc" 0
 list=$(tar -tzf "$dist/$tar_gz" | LC_ALL=C sort)
 for absent in .git/ .git .github/ .pi/; do
   case $list in
-    *"tehas-v9.9.9/$absent"*) t_bad "$absent is in the tarball" ;;
+    *"tehas-v2.1.9/$absent"*) t_bad "$absent is in the tarball" ;;
   esac
 done
 
@@ -197,20 +225,20 @@ t_pack_reset
 make_program "$build/other" "" "the console of this release"
 t_pack --console "$build/other"
 t_eq "$t_rc" 0
-rm -rf "$T/tehas-v9.9.9"
+rm -rf "$T/tehas-v2.1.9"
 tar -xzf "$dist/$tar_gz" -C "$T"
 for f in libexec/console bin/tehas host/sandbox/build.sh; do
   # install.sh compares an installed file's mode, so what is packed executable
   # has to stay executable through the tarball.
-  [ -x "$T/tehas-v9.9.9/$f" ] || t_bad "$f is not executable in the tarball"
+  [ -x "$T/tehas-v2.1.9/$f" ] || t_bad "$f is not executable in the tarball"
 done
 # The console of --console, header and all, read from the unpacked file rather
 # than with `tar -O`: a command substitution drops the null bytes of an ELF
 # header and prints a warning for each, so the text is the file's second line
 # and od, not a string compare, says which architecture the pack vouched for.
-t_eq "$(sed -n 2p "$T/tehas-v9.9.9/libexec/console")" "the console of this release"
-t_eq "$(od -An -tx1 -j18 -N2 "$T/tehas-v9.9.9/libexec/console" | tr -d ' \n')" "$machine_x86_64_hex"
-t_eq "$(stat -c '%a' "$T/tehas-v9.9.9/libexec/console")" 755
+t_eq "$(sed -n 2p "$T/tehas-v2.1.9/libexec/console")" "the console of this release"
+t_eq "$(od -An -tx1 -j18 -N2 "$T/tehas-v2.1.9/libexec/console" | tr -d ' \n')" "$machine_x86_64_hex"
+t_eq "$(stat -c '%a' "$T/tehas-v2.1.9/libexec/console")" 755
 
 t_case "the analytics program and the MCP server are packed when given, executable"
 t_pack_reset
@@ -218,11 +246,11 @@ make_program "$build/analytics" "" "analytics of this release"
 make_program "$build/tehas-mcp" "" "mcp of this release"
 t_pack --analytics "'$build/analytics'" --mcp "'$build/tehas-mcp'"
 t_eq "$t_rc" 0
-rm -rf "$T/tehas-v9.9.9"
+rm -rf "$T/tehas-v2.1.9"
 tar -xzf "$dist/$tar_gz" -C "$T"
-t_eq "$(sed -n 2p "$T/tehas-v9.9.9/libexec/analytics")" "analytics of this release"
-t_eq "$(sed -n 2p "$T/tehas-v9.9.9/libexec/tehas-mcp")" "mcp of this release"
-t_eq "$(stat -c '%a' "$T/tehas-v9.9.9/libexec/analytics" "$T/tehas-v9.9.9/libexec/tehas-mcp" | tr '\n' ' ')" "755 755 "
+t_eq "$(sed -n 2p "$T/tehas-v2.1.9/libexec/analytics")" "analytics of this release"
+t_eq "$(sed -n 2p "$T/tehas-v2.1.9/libexec/tehas-mcp")" "mcp of this release"
+t_eq "$(stat -c '%a' "$T/tehas-v2.1.9/libexec/analytics" "$T/tehas-v2.1.9/libexec/tehas-mcp" | tr '\n' ' ')" "755 755 "
 
 t_case "an --analytics or --mcp that is not a program is a bad argument, and writes nothing"
 t_pack_reset
@@ -232,7 +260,7 @@ t_eq "$t_rc" 64
 t_contains "$t_out" "not a program the pack can run"
 t_pack --mcp "'$build/missing'"
 t_eq "$t_rc" 64
-t_run "\"$pack\" v9.9.9 '$dist' --console '$stub' --mcp"
+t_run "\"$pack\" v2.1.9 '$dist' --console '$stub' --mcp"
 t_eq "$t_rc" 64
 t_contains "$t_out" "--mcp needs a path"
 t_eq "$(find "$dist" -maxdepth 1 -type f 2>/dev/null | wc -l)" 0
@@ -242,25 +270,25 @@ t_pack_reset
 make_program "$build/store" "" "store of this release"
 t_pack --store "'$build/store'" --commit "${commit^^}"
 t_eq "$t_rc" 0
-rm -rf "$T/tehas-v9.9.9"
+rm -rf "$T/tehas-v2.1.9"
 tar -xzf "$dist/$tar_gz" -C "$T"
-t_eq "$(sed -n 2p "$T/tehas-v9.9.9/libexec/store")" "store of this release"
-t_eq "$(stat -c '%a' "$T/tehas-v9.9.9/libexec/store")" 755
+t_eq "$(sed -n 2p "$T/tehas-v2.1.9/libexec/store")" "store of this release"
+t_eq "$(stat -c '%a' "$T/tehas-v2.1.9/libexec/store")" 755
 # Lower case, the shape install.sh accepts.
-t_eq "$(cat "$T/tehas-v9.9.9/COMMIT")" "$commit"
+t_eq "$(cat "$T/tehas-v2.1.9/COMMIT")" "$commit"
 t_pack_reset
 t_pack
-t_eq "$(tar -tzf "$dist/$tar_gz" | grep -c '^tehas-v9.9.9/COMMIT$')" 0
+t_eq "$(tar -tzf "$dist/$tar_gz" | grep -c '^tehas-v2.1.9/COMMIT$')" 0
 
 t_case "the attachment checker is packed when given, executable"
 t_pack_reset
 make_program "$build/attach" "" "attach of this release"
 t_pack --attach "'$build/attach'"
 t_eq "$t_rc" 0
-rm -rf "$T/tehas-v9.9.9"
+rm -rf "$T/tehas-v2.1.9"
 tar -xzf "$dist/$tar_gz" -C "$T"
-t_eq "$(sed -n 2p "$T/tehas-v9.9.9/libexec/attach")" "attach of this release"
-t_eq "$(stat -c '%a' "$T/tehas-v9.9.9/libexec/attach")" 755
+t_eq "$(sed -n 2p "$T/tehas-v2.1.9/libexec/attach")" "attach of this release"
+t_eq "$(stat -c '%a' "$T/tehas-v2.1.9/libexec/attach")" 755
 t_pack_reset
 chmod 644 "$build/attach"
 t_pack --attach "'$build/attach'"
@@ -276,7 +304,7 @@ t_contains "$t_out" "not a program the pack can run"
 t_pack --commit deadbeef
 t_eq "$t_rc" 1
 t_contains "$t_out" "--commit must be 40 hex digits"
-t_run "\"$pack\" v9.9.9 '$dist' --console '$stub' --commit"
+t_run "\"$pack\" v2.1.9 '$dist' --console '$stub' --commit"
 t_eq "$t_rc" 64
 t_contains "$t_out" "--commit needs a commit"
 t_eq "$(find "$dist" -maxdepth 1 -type f 2>/dev/null | wc -l)" 0
@@ -285,7 +313,7 @@ t_case "the tarball holds CHANGELOG.md, the checkout's own"
 t_pack_reset
 t_pack
 t_eq "$t_rc" 0
-t_eq "$(tar -xzf "$dist/$tar_gz" -O tehas-v9.9.9/CHANGELOG.md)" "$(cat "$T_ROOT/CHANGELOG.md")"
+t_eq "$(tar -xzf "$dist/$tar_gz" -O tehas-v2.1.9/CHANGELOG.md)" "$(cat "$T_ROOT/CHANGELOG.md")"
 
 notes=$T_ROOT/scripts/release-notes.sh
 changelog=$T/CHANGELOG.md
@@ -340,7 +368,7 @@ t_case "VERSION holds the tag"
 t_pack_reset
 t_pack
 t_eq "$t_rc" 0
-t_eq "$(tar -xzf "$dist/$tar_gz" -O tehas-v9.9.9/VERSION)" "v9.9.9"
+t_eq "$(tar -xzf "$dist/$tar_gz" -O tehas-v2.1.9/VERSION)" "v2.1.9"
 
 t_case "the tree of the working directory is the tree it packs"
 # The default a person gets with no TEHAS_PACK_ROOT, and the one --help and the
@@ -354,7 +382,7 @@ printf 'a file of this tree\n' >"$tree/lib/only-here.sh"
 TEHAS_PACK_CWD=$tree t_pack
 t_eq "$t_rc" 0
 t_eq "$(head -n 1 <<<"$t_out")" "$dist/$tar_gz"
-packed=$(tar -tzf "$dist/$tar_gz" | sed 's|^tehas-v9.9.9/||' | grep -v '/$' |
+packed=$(tar -tzf "$dist/$tar_gz" | sed 's|^tehas-v2.1.9/||' | grep -v '/$' |
   LC_ALL=C sort)
 case $packed in
   *"lib/only-here.sh"*) ;;
@@ -366,9 +394,9 @@ esac
 t_eq "$(grep -c '^libexec/console$' <<<"$packed")" 1
 # Read from the file the tarball left, not from `tar -O`: a command substitution
 # drops the null bytes of the ELF header, and prints a warning for each.
-rm -rf "$T/tehas-v9.9.9"
+rm -rf "$T/tehas-v2.1.9"
 tar -xzf "$dist/$tar_gz" -C "$T"
-t_eq "$(sed -n 2p "$T/tehas-v9.9.9/libexec/console")" "console built by the workflow"
+t_eq "$(sed -n 2p "$T/tehas-v2.1.9/libexec/console")" "console built by the workflow"
 
 t_case "a tree whose list names nothing is refused, and writes nothing"
 # Two empty lists pass every existence check below them, so a list whose
@@ -396,7 +424,7 @@ rm "$tree/host/escape"
 # With the link gone the same tree packs, and holds no link of its own.
 TEHAS_PACK_ROOT=$tree t_pack
 t_eq "$t_rc" 0
-t_eq "$(tar -tzf "$dist/$tar_gz" | grep -c '^tehas-v9.9.9/host/escape$')" 0
+t_eq "$(tar -tzf "$dist/$tar_gz" | grep -c '^tehas-v2.1.9/host/escape$')" 0
 
 # What lib/release.list promises: every file install.sh reads from the tree is
 # among the packed ones, so a release cannot be missing one install.sh wants.
@@ -487,14 +515,14 @@ t_case "without pins, versions.env is the checkout's own"
 t_pack_reset
 t_pack
 t_eq "$t_rc" 0
-t_eq "$(tar -xzf "$dist/$tar_gz" -O tehas-v9.9.9/host/versions.env)" \
+t_eq "$(tar -xzf "$dist/$tar_gz" -O tehas-v2.1.9/host/versions.env)" \
   "$(cat "$T_ROOT/host/versions.env")"
 
 t_case "the pins are the last lines, and what the release does not pin is kept"
 t_pack_reset
 t_pack --rukas-commit "$commit" --rukas-digest "$digest"
 t_eq "$t_rc" 0
-packed=$(tar -xzf "$dist/$tar_gz" -O tehas-v9.9.9/host/versions.env)
+packed=$(tar -xzf "$dist/$tar_gz" -O tehas-v2.1.9/host/versions.env)
 t_contains "$packed" "PI_RUKAS_FOLLOW=commit:$commit"
 t_contains "$packed" "PI_RUKAS_IMAGE_DIGEST=$digest"
 # Every version the release does not pin is still in the file it ships with.
@@ -515,7 +543,7 @@ printf 'PI_RUKAS_IMAGE_DIGEST=sha256:%s\n' "$(printf 'b%.0s' {1..64})" >>"$tree/
 printf 'LAST_LINE_WITHOUT_A_NEWLINE=x' >>"$tree/host/versions.env"
 TEHAS_PACK_ROOT=$tree t_pack --rukas-commit "$commit" --rukas-digest "$digest"
 t_eq "$t_rc" 0
-packed=$(tar -xzf "$dist/$tar_gz" -O tehas-v9.9.9/host/versions.env)
+packed=$(tar -xzf "$dist/$tar_gz" -O tehas-v2.1.9/host/versions.env)
 t_eq "$(grep -c '^PI_RUKAS_IMAGE_DIGEST=' <<<"$packed")" 1
 t_contains "$packed" "PI_RUKAS_IMAGE_DIGEST=$digest"
 t_eq "$(grep -c '^LAST_LINE_WITHOUT_A_NEWLINE=x$' <<<"$packed")" 1
@@ -523,31 +551,31 @@ t_eq "$(tail -n 1 <<<"$packed")" "PI_RUKAS_IMAGE_DIGEST=$digest"
 
 t_case "the tag must be vX.Y.Z, and the arguments it needs are named"
 t_pack_reset
-t_run "\"$pack\" release-v9.9.9 '$dist' --console '$stub'"
+t_run "\"$pack\" release-v2.1.9 '$dist' --console '$stub'"
 t_eq "$t_rc" 64
 t_contains "$t_out" "must be vX.Y.Z"
 t_run "'$pack' --console '$stub'"
 t_eq "$t_rc" 64
 t_contains "$t_out" "name the tag"
-t_run "\"$pack\" v9.9.9"
+t_run "\"$pack\" v2.1.9"
 t_eq "$t_rc" 64
 t_contains "$t_out" "name the output directory"
 
 t_case "the console is needed, and must be a file the pack can run"
 t_pack_reset
-t_run "\"$pack\" v9.9.9 '$dist'"
+t_run "\"$pack\" v2.1.9 '$dist'"
 t_eq "$t_rc" 64
 t_contains "$t_out" "--console names the console"
-t_run "\"$pack\" v9.9.9 '$dist' --console"
+t_run "\"$pack\" v2.1.9 '$dist' --console"
 t_eq "$t_rc" 64
 t_contains "$t_out" "--console needs a path"
 mkdir -p "$build/inside"
-t_run "\"$pack\" v9.9.9 '$dist' --console '$build/inside'"
+t_run "\"$pack\" v2.1.9 '$dist' --console '$build/inside'"
 t_eq "$t_rc" 64
 t_contains "$t_out" "no console at"
 printf 'not a binary\n' >"$build/plain"
 chmod 644 "$build/plain"
-t_run "\"$pack\" v9.9.9 '$dist' --console '$build/plain'"
+t_run "\"$pack\" v2.1.9 '$dist' --console '$build/plain'"
 t_eq "$t_rc" 64
 t_contains "$t_out" "not executable"
 
@@ -556,7 +584,7 @@ t_case "the commit pin alone is the last line, with no digest"
 t_pack_reset
 t_pack --rukas-commit "$commit"
 t_eq "$t_rc" 0
-packed=$(tar -xzf "$dist/$tar_gz" -O tehas-v9.9.9/host/versions.env)
+packed=$(tar -xzf "$dist/$tar_gz" -O tehas-v2.1.9/host/versions.env)
 t_eq "$(grep -c '^PI_RUKAS_FOLLOW=' <<<"$packed")" 1
 t_eq "$(tail -n 1 <<<"$packed")" "PI_RUKAS_FOLLOW=commit:$commit"
 t_lacks "$packed" "PI_RUKAS_IMAGE_DIGEST="
@@ -582,7 +610,7 @@ t_pack_reset
 t_pack --rukas-commit "$(tr 'a-f' 'A-F' <<<"$commit")" \
   --rukas-digest "sha256:$(printf 'A%.0s' {1..64})"
 t_eq "$t_rc" 0
-packed=$(tar -xzf "$dist/$tar_gz" -O tehas-v9.9.9/host/versions.env)
+packed=$(tar -xzf "$dist/$tar_gz" -O tehas-v2.1.9/host/versions.env)
 t_contains "$packed" "PI_RUKAS_FOLLOW=commit:$commit"
 t_eq "$(tail -n 1 <<<"$packed")" "PI_RUKAS_IMAGE_DIGEST=$digest"
 
@@ -621,12 +649,12 @@ t_pack_reset
 make_program "$build/arm-analytics" "$machine_aarch64" "analytics for arm"
 t_pack --arch aarch64 --console "'$build/arm-console'" --analytics "'$build/arm-analytics'"
 t_eq "$t_rc" 0
-t_eq "$(head -n 1 <<<"$t_out")" "$dist/tehas-v9.9.9-linux-aarch64.tar.gz"
+t_eq "$(head -n 1 <<<"$t_out")" "$dist/tehas-v2.1.9-linux-aarch64.tar.gz"
 t_eq "$(find "$dist" -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort | tr '\n' ' ')" \
-  "tehas-v9.9.9-linux-aarch64.tar.gz tehas-v9.9.9-linux-aarch64.tar.gz.sha256 "
+  "tehas-v2.1.9-linux-aarch64.tar.gz tehas-v2.1.9-linux-aarch64.tar.gz.sha256 "
 # The hash line names the aarch64 tarball alone, as the x86_64 one's does, so
 # the check still runs from the directory the two are in.
-t_run "cd '$dist' && sha256sum -c 'tehas-v9.9.9-linux-aarch64.tar.gz.sha256'"
+t_run "cd '$dist' && sha256sum -c 'tehas-v2.1.9-linux-aarch64.tar.gz.sha256'"
 t_eq "$t_rc" 0
 t_contains "$t_out" ": OK"
 # A program of the other architecture is refused whoever it is: the pack reads
@@ -645,7 +673,7 @@ for name in riscv64 arm64 x86 RISC-V; do
   t_eq "$t_rc" 64
   t_contains "$t_out" "--arch must be x86_64 or aarch64, got: $name"
 done
-t_run "\"$pack\" v9.9.9 '$dist' --console '$stub' --arch"
+t_run "\"$pack\" v2.1.9 '$dist' --console '$stub' --arch"
 t_eq "$t_rc" 64
 t_contains "$t_out" "--arch needs"
 # A run that was refused for its architecture wrote no tarball, whatever the
@@ -662,7 +690,7 @@ t_pack_reset
 t_pack --consolex yes
 t_eq "$t_rc" 64
 t_contains "$t_out" "unknown argument"
-t_run "\"$pack\" v8.8.8 v9.9.9 '$dist' --console '$stub'"
+t_run "\"$pack\" v8.8.8 v2.1.9 '$dist' --console '$stub'"
 t_eq "$t_rc" 64
 t_contains "$t_out" "too many arguments"
 t_run "\"$pack\" --help"
@@ -728,9 +756,9 @@ t_contains "$t_out" "is the tree's own build of it"
 t_pack_reset
 TEHAS_PACK_ROOT=$tree t_pack --console "$stub"
 t_eq "$t_rc" 0
-rm -rf "$T/tehas-v9.9.9"
+rm -rf "$T/tehas-v2.1.9"
 tar -xzf "$dist/$tar_gz" -C "$T"
-t_eq "$(sed -n 2p "$T/tehas-v9.9.9/libexec/console")" "console built by the workflow"
+t_eq "$(sed -n 2p "$T/tehas-v2.1.9/libexec/console")" "console built by the workflow"
 
 t_case "the .sha256 is in sha256sum's format, checks, and fails on a changed tarball"
 t_pack_reset
@@ -763,9 +791,171 @@ t_contains "$t_out" "already exists"
 t_eq "$(sha256sum <"$dist/$tar_gz" | awk '{print $1}')" "$before"
 
 t_case "an out dir that cannot be made is a bad argument"
-t_run "TEHAS_PACK_ROOT='$T_ROOT' \"$pack\" v9.9.9 '$build/plain/nested' --console '$stub'"
+t_run "TEHAS_PACK_ROOT='$T_ROOT' \"$pack\" v2.1.9 '$build/plain/nested' --console '$stub'"
 t_eq "$t_rc" 64
 t_contains "$t_out" "cannot make"
+
+# The two packages of the new name. FIRST_NEW on the pack side is
+# v2.2.0-alpha.7: a tag at or past it is written under tehas-factory-<tag>/
+# as well as under tehas-<tag>/, the two read back and compared before the
+# pack says done. An older tag, which every t_pack above packs, keeps the
+# old file alone.
+
+new_tag=v2.2.0-alpha.7
+new_gz=tehas-factory-$new_tag-linux-x86_64.tar.gz
+old_gz=tehas-$new_tag-linux-x86_64.tar.gz
+
+# t_pack_tag <tag> [more]: the pack of one tag against this checkout.
+t_pack_tag() {
+  local tag=$1
+  shift
+  local args=${*:-}
+  [[ $args == *--console* ]] || args="--console '$stub' $args"
+  t_run "TEHAS_PACK_ROOT='$T_ROOT' \"$pack\" $tag '$dist' $args"
+}
+
+t_case "the two tarballs hold the same entries"
+t_pack_reset
+t_pack_tag "$new_tag"
+t_eq "$t_rc" 0
+t_eq "$(find "$dist" -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort | tr '\n' ' ')" \
+  "$new_gz $new_gz.sha256 $old_gz $old_gz.sha256 "
+# The caller is told about the new file, as it was told about the one, and
+# the verdict of the read back is said.
+t_contains "$t_out" "$dist/$new_gz"
+t_contains "$t_out" "agree entry for entry"
+# The same entries in the same order, their names under their own tops: the
+# paths, and beside each path its mode and its bytes.
+a=$(tar -tzf "$dist/$old_gz" | sed "s|^tehas-$new_tag/||" | LC_ALL=C sort)
+b=$(tar -tzf "$dist/$new_gz" | sed "s|^tehas-factory-$new_tag/||" | LC_ALL=C sort)
+t_eq "$b" "$a"
+a=$(tar -tvzf "$dist/$old_gz" | awk '{print $1, $3}')
+b=$(tar -tvzf "$dist/$new_gz" | awk '{print $1, $3}')
+t_eq "$b" "$a"
+# Each file checks against its own .sha256, from the directory holding all four.
+t_run "cd '$dist' && sha256sum -c '$old_gz.sha256' '$new_gz.sha256'"
+t_eq "$t_rc" 0
+t_contains "$t_out" ": OK"
+
+t_case "a release leaves the fixtures out"
+# The list keeps api/fixtures/ out of the stage, so it travels in no
+# package: a release carries what an adopter's host reads, and tests read
+# the fixtures from the source tree alone.
+[ -n "$(find "$T_ROOT/api/fixtures" -type f | head -n 1)" ] ||
+  t_bad "the checkout holds no fixtures, so this case would say nothing"
+t_pack_reset
+t_pack
+t_eq "$t_rc" 0
+t_eq "$(tar -tzf "$dist/$tar_gz" | grep -c 'api/fixtures/')" 0
+t_pack_reset
+t_pack_tag "$new_tag"
+t_eq "$t_rc" 0
+for f in "$old_gz" "$new_gz"; do
+  t_eq "$(tar -tzf "$dist/$f" | grep -c 'api/fixtures/')" 0
+done
+t_contains "$(tar -tzf "$dist/$new_gz")" "$new_tag/api/settings-rules.json"
+
+t_case "every path fits under the new top folder"
+# The strict reader of a package takes each member name whole from the
+# 100 byte name field of its header: no ustar prefix, no long name header.
+# The higher top, tehas-factory-<tag>/, is 31 bytes at the longest tag
+# allowed, so nothing inside it may run past 69.
+t_pack_reset
+t_pack_tag "$new_tag"
+t_eq "$t_rc" 0
+over=$(tar -tzf "$dist/$new_gz" | awk 'length($0) > 100 { print }')
+t_eq "$over" ""
+over=$(tar -tzf "$dist/$new_gz" | sed "s|^tehas-factory-$new_tag/||" |
+  awk 'length($0) > 69 { print }')
+t_eq "$over" ""
+longest=$(tar -tzf "$dist/$new_gz" | sed "s|^tehas-factory-$new_tag/||" |
+  awk '{ if (length($0) > m) m = length($0) } END { print m }')
+t_eq "$longest" 49
+
+# The sign step of the workflow, taken out of the file and run as the runner
+# runs it, with minisign stubbed as it is on a host: a signing run writes the
+# .minisig of -m with the trusted comment of -t, and a verify run is silent.
+sign_step=$T/sign.sh
+awk '
+  /^      - name: sign, and check the signature with the key in the tree$/ { on = 1; next }
+  on && /^      - name: / { exit }
+  on && /^        run: \|$/ { run = 1; next }
+  on && run { print substr($0, 11) }
+' "$T_ROOT/.github/workflows/release.yml" >"$sign_step"
+grep -q 'minisign -S' "$sign_step" || t_bad "the sign step was not taken out of release.yml"
+mkdir -p "$T/bin" "$T/rt"
+cat >"$T/bin/minisign" <<'STUB'
+#!/usr/bin/env bash
+echo "minisign $*" >>"${MINISIGN_CALLS:?}"
+mode= m= t=
+while [ $# -gt 0 ]; do
+  case $1 in
+    -S) mode=S ;;
+    -V) mode=V ;;
+    -m) m=$2; shift ;;
+    -t) t=$2; shift ;;
+  esac
+  shift
+done
+if [ "$mode" = S ]; then
+  {
+    echo 'untrusted comment: tehas release'
+    echo 'RWZzdHVi'
+    echo "trusted comment: $t"
+    echo 'c3R1Yg=='
+  } >"$m.minisig"
+fi
+STUB
+chmod 755 "$T/bin/minisign"
+run_sign() { # the sign step over $dist, as the runner runs it
+  rm -f "$T/minisign-calls"
+  t_run "cd '$T_ROOT' && TAG='$new_tag' DIST='$dist' RUNNER_TEMP='$T/rt' \
+    MINISIGN_SECRET_KEY='a key' MINISIGN_CALLS='$T/minisign-calls' \
+    bash -eo pipefail '$sign_step'"
+}
+
+t_case "the workflow signs each file by its own name"
+t_pack_reset
+t_pack_tag "$new_tag"
+t_eq "$t_rc" 0
+run_sign
+t_eq "$t_rc" 0
+t_eq "$(grep -c 'minisign -S ' "$T/minisign-calls")" 2
+t_eq "$(grep -c 'minisign -V ' "$T/minisign-calls")" 2
+t_contains "$(cat "$T/minisign-calls")" "-t tehas $new_tag $old_gz"
+t_contains "$(cat "$T/minisign-calls")" "-t tehas-factory $new_tag $new_gz"
+# Each signature says the comment of its own file, checked against the key
+# kept in the tree.
+grep -qx "trusted comment: tehas $new_tag $old_gz" "$dist/$old_gz.minisig" ||
+  t_bad "the old package's signature does not say its own name"
+grep -qx "trusted comment: tehas-factory $new_tag $new_gz" "$dist/$new_gz.minisig" ||
+  t_bad "the new package's signature does not say its own name"
+# A file beside the six stops the job before any key is touched.
+rm -f "$dist"/*.minisig
+printf 'x\n' >"$dist/stray"
+run_sign
+t_eq "$t_rc" 1
+t_contains "$t_out" "stray"
+t_contains "$t_out" "nothing was published"
+[ ! -e "$T/minisign-calls" ] || t_bad "a set refused beside the packages still reached the key"
+rm -f "$dist/stray" "$dist"/*.minisig
+
+t_case "two packages with another mode are not signed"
+# The pack's own comparison keeps the two files alike; the workflow trusts
+# no one: a package whose bytes are no longer the ones the pack hashed
+# fails its .sha256 and never reaches the key.
+t_pack_reset
+t_pack_tag "$new_tag"
+t_eq "$t_rc" 0
+rm -rf "$T/un"
+mkdir -p "$T/un"
+tar -xzf "$dist/$old_gz" -C "$T/un"
+chmod 600 "$T/un/tehas-$new_tag/lib/config.sh"
+tar -czf "$dist/$old_gz" -C "$T/un" "tehas-$new_tag"
+run_sign
+t_eq "$t_rc" 1
+t_contains "$t_out" "FAILED"
+[ ! -e "$T/minisign-calls" ] || t_bad "a package failing its sum still reached the key"
 
 t_case "the names the release workflow is written against are the ones this writes"
 # The workflow is a person's file and is not in the gate, so the names the two
@@ -798,12 +988,12 @@ args=${args//'<out dir>'/"'$dist'"}
 args=${args//'<path>'/"'$stub'"}
 args=${args//'<40 hex>'/"$commit"}
 t_pack_reset
-t_run "TEHAS_PACK_ROOT='$T_ROOT' \"$pack\" v9.9.9 $args"
+t_run "TEHAS_PACK_ROOT='$T_ROOT' \"$pack\" v2.1.9 $args"
 t_eq "$t_rc" 0
 t_eq "$(head -n 1 <<<"$t_out")" "$dist/$tar_gz"
 # The values the manual's placeholders were filled with are the ones the tarball
 # carries, so the command above is the workflow's and not merely a working one.
-packed=$(tar -xzf "$dist/$tar_gz" -O tehas-v9.9.9/host/versions.env)
+packed=$(tar -xzf "$dist/$tar_gz" -O tehas-v2.1.9/host/versions.env)
 t_eq "$(tail -n 1 <<<"$packed")" "PI_RUKAS_FOLLOW=commit:$commit"
 
 t_case "the statuses the manual says the workflow branches on are the two it gives"
@@ -820,18 +1010,18 @@ half=${half//'<path>'/"'$stub'"}
 half=${half//'<40 hex>'/"$commit"}
 half=${half//'<64 hex>'/"$digest"}
 t_pack_reset
-t_run "TEHAS_PACK_ROOT='$T_ROOT' \"$pack\" v9.9.9 $half"
+t_run "TEHAS_PACK_ROOT='$T_ROOT' \"$pack\" v2.1.9 $half"
 t_eq "$t_rc" 64
 t_contains "$t_out" "--rukas-digest needs --rukas-commit"
 wrong=${args//"$commit"/deadbeef}
 t_pack_reset
-t_run "TEHAS_PACK_ROOT='$T_ROOT' \"$pack\" v9.9.9 $wrong"
+t_run "TEHAS_PACK_ROOT='$T_ROOT' \"$pack\" v2.1.9 $wrong"
 t_eq "$t_rc" 1
 t_contains "$t_out" "40 hex digits"
 t_eq "$(find "$dist" -maxdepth 1 -type f 2>/dev/null | wc -l)" 0
 # The two names the manual says the workflow uploads are the two the run wrote.
 t_pack_reset
-t_run "TEHAS_PACK_ROOT='$T_ROOT' \"$pack\" v9.9.9 $args"
+t_run "TEHAS_PACK_ROOT='$T_ROOT' \"$pack\" v2.1.9 $args"
 t_eq "$t_rc" 0
 t_eq "$(find "$dist" -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort | tr '\n' ' ')" \
   "$tar_gz $tar_gz.sha256 "

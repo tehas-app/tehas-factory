@@ -581,7 +581,7 @@
     "picked": [],
     "nothing": true,
     "log": [
-     "ERROR: GitHub's answer for #7 could not be read"
+     "ERROR: the adapter's answer for #7 could not be read"
     ]
    }
   },
@@ -599,7 +599,7 @@
     "picked": [],
     "nothing": true,
     "log": [
-     "ERROR: GitHub's answer for #7 could not be read"
+     "ERROR: the adapter's answer for #7 could not be read"
     ]
    }
   },
@@ -664,7 +664,7 @@
     "picked": [],
     "nothing": true,
     "log": [
-     "ERROR: GitHub's answer for #7 could not be read"
+     "ERROR: the adapter's answer for #7 could not be read"
     ]
    }
   },
@@ -682,7 +682,7 @@
     "picked": [],
     "nothing": true,
     "log": [
-     "ERROR: GitHub's answer for #7 could not be read"
+     "ERROR: the adapter's answer for #7 could not be read"
     ]
    }
   },
@@ -1139,7 +1139,7 @@
        },
        "userContentEdits": {
         "failed": true,
-        "line": "ERROR: gh api graphql failed"
+        "line": "ERROR: the answer does not read"
        }
       }
      }
@@ -1150,7 +1150,7 @@
     "exit": 1,
     "picked": [],
     "log": [
-     "ERROR: unreadable edit history of #7: gh api graphql failed"
+     "ERROR: unreadable edit history of #7: the answer does not read"
     ],
     "nothing": true
    }
@@ -1179,7 +1179,7 @@
        },
        "userContentEdits": {
         "failed": true,
-        "line": "ERROR: gh api graphql failed"
+        "line": "ERROR: the answer does not read"
        }
       }
      }

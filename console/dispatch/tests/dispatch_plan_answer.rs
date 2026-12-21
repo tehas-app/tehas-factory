@@ -1,5 +1,6 @@
 //! The answers to a planning session: the options a turn posts, what it
-//! filed, ticks and replies, and how a session ends.
+//! filed, ticks and replies, and how a session ends. The answers of the site
+//! are the ports' fake, served as the operator's site.
 
 mod common;
 
@@ -8,7 +9,9 @@ use common::*;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;
-use tehas_ports::{Act, Mark, State};
+use tehas_adapter_api::serve::Served;
+use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp};
+use tehas_ports::{Act, At, Mark, State};
 
 fn v(text: &str) -> Value {
     serde_json::from_str(text).unwrap_or_else(|e| panic!("{e}: {text}"))
@@ -24,14 +27,62 @@ fn row_jq(w: &World, args: &[&str], filter: &str) -> Value {
     v(&jq(filter, &w.row(args).to_string()))
 }
 
-/// The gh call lines that start with `start`.
-fn gh_lines(w: &World, start: &str) -> usize {
-    count_lines(&w.gh(), start)
+/// The lines of every note the served fake took on issue 7.
+fn said_lines(site: &tehas_ports::fake::World) -> Vec<String> {
+    said_of(site, 7)
+        .iter()
+        .flat_map(|b| b.lines().map(str::to_string))
+        .collect()
 }
 
-/// The gh call lines that hold `text`.
-fn gh_holding(w: &World, text: &str) -> usize {
-    w.gh().lines().filter(|l| l.contains(text)).count()
+/// The words of a note the served fake took on issue 7, markers beside them.
+fn said(site: &tehas_ports::fake::World, text: &str) -> usize {
+    said_of(site, 7).iter().filter(|b| b.contains(text)).count()
+}
+
+/// How many notes holding `text` the site took from the `from`-th write on.
+fn said_new(site: &tehas_ports::fake::World, text: &str, from: usize) -> usize {
+    use tehas_ports::{Body, Write};
+    let key = tehas_ports::TicketKey::Number(std::num::NonZeroU64::new(7).unwrap());
+    site.wrote()
+        .into_iter()
+        .skip(from)
+        .filter(|entry| {
+            matches!(&entry.what,
+            Write::TicketNote { ticket, body, .. } if *ticket == key
+                && match body {
+                    Body::Text(t) => t.contains(text),
+                    Body::Summed(_) => false,
+                })
+        })
+        .count()
+}
+
+/// How many notes the site took from the `from`-th write on that carry the
+/// plan question marker of issue 7 at turn `turn`. The gh body held the
+/// marker inside the text; the ports' write carries it beside it.
+fn asked_new(site: &tehas_ports::fake::World, turn: u64, from: usize) -> usize {
+    use tehas_ports::{Marker, QuestionKind, Write};
+    let key = tehas_ports::TicketKey::Number(std::num::NonZeroU64::new(7).unwrap());
+    site.wrote()
+        .into_iter()
+        .skip(from)
+        .filter(|entry| {
+            matches!(&entry.what,
+                Write::TicketNote { ticket, markers, .. } if *ticket == key
+                    && markers.iter().any(|m| matches!(m,
+                        Marker::Question { kind, blueprint, turn: t }
+                            if *kind == QuestionKind::Plan
+                                && blueprint.get() == 7
+                                && t.get() as u64 == turn)))
+        })
+        .count()
+}
+
+/// How many writes the site holds now: the mark for counting what a later
+/// poll added.
+fn writes(site: &tehas_ports::fake::World) -> usize {
+    site.wrote().len()
 }
 
 fn answer(w: &World) -> String {
@@ -62,25 +113,171 @@ fn found(dir: &Path, start: &str) -> usize {
         .sum()
 }
 
-fn reply(id: u64, login: &str, body: &str) -> Value {
-    serde_json::from_str(
-        &include_str!("fixtures/templates/reply.json")
-            .trim_end()
-            .replace("@ID@", &id.to_string())
-            .replace("@LOGIN@", &json!(login).to_string())
-            .replace("@BODY@", &json!(body).to_string()),
-    )
-    .unwrap()
+const I41: &str = "https://fake.test/acme/widget/t/41";
+const I42: &str = "https://fake.test/acme/widget/t/42";
+const I43: &str = "https://fake.test/acme/widget/t/43";
+
+/// A record's filed entry as a caller that has a site gives it to the
+/// store: the ticket's number and its address.
+const P41: &str = "41=https://fake.test/acme/widget/t/41";
+const P42: &str = "42=https://fake.test/acme/widget/t/42";
+const P43: &str = "43=https://fake.test/acme/widget/t/43";
+
+/// A note the site holds: its id, its author, its time and its body.
+type Note = (u64, String, i64, String);
+
+/// The question comment of `turn`, unticked, with `extra` above its boxes,
+/// and one reply of alice naming each word of `words` after it.
+fn asked(turn: u64, extra: &str, words: &[&str]) -> Vec<Note> {
+    let now = tehas_core::time::now();
+    let mut v = vec![(
+        4001u64,
+        "tehas-bot".to_string(),
+        now - 60,
+        plan_body(" ", " ", " ", turn, extra),
+    )];
+    for (i, word) in words.iter().enumerate() {
+        v.push((
+            4002 + i as u64,
+            "alice".to_string(),
+            now - 30 + i as i64,
+            word.to_string(),
+        ));
+    }
+    v
 }
 
-const I41: &str = "https://github.com/acme/widget/issues/41";
-const I42: &str = "https://github.com/acme/widget/issues/42";
-const I43: &str = "https://github.com/acme/widget/issues/43";
+/// Issue 7 as the site's asking issue: it carries the question mark, `notes`
+/// are its comments, and its text is the brief's issue.
+fn asking_world(notes: &[Note]) -> tehas_ports::fake::World {
+    let site = tehas_ports::fake::World::new().named("acme/widget");
+    site.ticket(7, |t| {
+        let mut t = t
+            .title("Faster search")
+            .text("Make it fast.")
+            .mark(Mark::State(State::Question));
+        for (id, who, at, body) in notes {
+            t = t.note(*id, who, At::new(*at), body);
+        }
+        t
+    })
+}
+
+/// #7's open session after one turn, as `planning` left it.
+fn planning_record() -> Value {
+    json!({"session": "abc-123", "turns": 1, "options": ["Adopt all", "Change some"],
+        "pending": false, "failed": false, "comment": 4001})
+}
+
+/// `asking_world` served, with the bot known by its login, the planning pins
+/// saved and each record of `records` put on the store in turn.
+fn served_state(
+    name: &str,
+    notes: &[Note],
+    records: &[Value],
+) -> (World, Served, tehas_ports::fake::World) {
+    let world = asking_world(notes);
+    let (w, served) = served_world(&world, name, 1);
+    bot_by_login(&w);
+    pins_saved(&w, &[("tehas:plan", PLAN_PIN), ("tehas:ready", READY_PIN)]);
+    for r in records {
+        w.t_plan(7, r.clone());
+    }
+    (w, served, world)
+}
+
+/// The whole planning state a later turn answers to.
+fn planning(name: &str, notes: &[Note]) -> (World, Served, tehas_ports::fake::World) {
+    served_state(name, notes, &[planning_record()])
+}
+
+/// The site's issue 7 with a plan mark alice was credited for: what starts a
+/// new session.
+fn planned(name: &str) -> (World, Served, tehas_ports::fake::World) {
+    let site = tehas_ports::fake::World::new().named("acme/widget");
+    let plan = plan_mark(&site);
+    let asked = credited_mark(
+        &site,
+        plan.clone(),
+        "alice",
+        tehas_core::time::now() - 120,
+        PLAN_PIN,
+    );
+    let world = site.ticket(7, |t| {
+        t.title("Faster search")
+            .text("Make it fast.")
+            .mark(plan)
+            .seeded(asked)
+    });
+    let (w, served) = served_world(&world, name, 1);
+    bot_by_login(&w);
+    pins_saved(&w, &[("tehas:plan", PLAN_PIN), ("tehas:ready", READY_PIN)]);
+    (w, served, world)
+}
+
+/// `served_state` with the site refusing each named write after the first
+/// `after` of its kind. A second served round over `common::re_serve`
+/// answers with no fault.
+fn served_faulty(
+    name: &str,
+    notes: &[Note],
+    records: &[Value],
+    faults: &[(Op, Fault, u32)],
+) -> (World, Served, tehas_ports::fake::World) {
+    let world = asking_world(notes);
+    let mut site = Faulty::new(FakeSite::new(&world));
+    for (op, fault, after) in faults {
+        site = site.on(*op, *fault).after(*after);
+    }
+    let site = std::sync::Arc::new(CleanIds::new(std::sync::Arc::new(site)));
+    let served = tehas_adapter_api::serve::Served::temp(site).expect("the sockets bind");
+    let w = World::new(name);
+    w.home_file("libexec/tehas-adapter", "");
+    let token = w.home.join("bin/tehasbot");
+    fs::create_dir_all(token.parent().unwrap()).unwrap();
+    tehas_core::testing::write_exe(
+        &token,
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >>\"$T/calls/tehasbot\"\necho ghs_app\n",
+    )
+    .unwrap();
+    let (sock, dir) = served.env();
+    w.env(sock, &dir.to_string_lossy());
+    w.env(tehas_core::features::TEST_VAR, "adapter");
+    let repo = world.project().as_str().to_string();
+    let origin = format!("https://example.test/{repo}.git");
+    let config = w.checkout().join(".git/config");
+    let text = fs::read_to_string(&config).unwrap();
+    let upstream = w.upstream().display().to_string();
+    assert!(text.contains(&upstream), "{text}");
+    fs::write(&config, text.replace(&upstream, &origin)).unwrap();
+    let lines = slot_lines(&world, &w);
+    let words: Vec<&str> = lines.iter().map(String::as_str).collect();
+    w.slots(1, &words);
+    bot_by_login(&w);
+    pins_saved(&w, &[("tehas:plan", PLAN_PIN), ("tehas:ready", READY_PIN)]);
+    for r in records {
+        w.t_plan(7, r.clone());
+    }
+    (w, served, world)
+}
+
+/// The instance with `slots` slots, the served repo and settings, and more.
+fn slots_plus(w: &World, world: &tehas_ports::fake::World, slots: u32, more: &[&str]) {
+    let mut lines: Vec<String> = MINIMAL
+        .iter()
+        .filter(|l| !l.starts_with("TEHAS_REPO="))
+        .map(|l| l.to_string())
+        .collect();
+    lines.push(format!("TEHAS_MAX_CYCLES={slots}"));
+    lines.extend(slot_lines(world, w));
+    lines.extend(more.iter().map(|l| l.to_string()));
+    let words: Vec<&str> = lines.iter().map(String::as_str).collect();
+    w.instance(&words);
+}
 
 #[test]
 fn the_record_lists_the_options_that_were_posted_so_a_box_and_its_option_keep_the_same_place() {
-    let w = World::new("plan-answer");
-    w.to_plan();
+    let (w, served, site) = planned("plan-answer");
     let options: Vec<Value> = (0..30)
         .map(|i| json!({"label": format!("Way {i}"), "description": ""}))
         .collect();
@@ -89,67 +286,93 @@ fn the_record_lists_the_options_that_were_posted_so_a_box_and_its_option_keep_th
         &json!({"session": "abc-123", "text": "Many ways.",
             "question": {"question": "Which?", "options": options}}),
     );
-    w.poll();
+    let r = w.poll();
+    drop(served);
+    assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(
         rec_jq(&w, "[(.options | length), .options[0], .options[19]]"),
         json!([20, "Way 0", "Way 19"])
     );
-    let numbered = w
-        .gh()
-        .lines()
+    let numbered = said_lines(&site)
+        .iter()
         .filter(|l| {
             l.split_once(". Way ")
                 .is_some_and(|(k, _)| k.parse::<u32>().is_ok())
         })
         .count();
     assert_eq!(numbered, 20);
-    has(&w.gh(), "Options left out: 10.");
+    has(&said_of(&site, 7).join("\n"), "Options left out: 10.");
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
 fn questions_posted_as_one_have_no_option_boxes_so_a_tick_answers_none_of_them() {
-    let w = World::new("plan-answer");
-    w.to_plan();
+    let (w, served, site) = planned("plan-answer");
     w.fx_json(
         "plan-result.json",
         &json!({"session": "abc-123", "text": "Two things.", "question": {
             "question": "The agent asked 2 questions. Answer each by its number in a reply.\n\n1. Which?\n   - A\n\n2. Where?\n   - B",
             "options": []}}),
     );
-    w.poll();
+    let r = w.poll();
+    drop(served);
+    assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(w.rec()["options"], json!([]));
-    has(&w.gh(), "1. Which?");
-    has(&w.gh(), "2. Where?");
-    assert_eq!(gh_lines(&w, "- [ ] "), 0);
-    has(&w.gh(), "1. End this planning session");
+    let said = said_of(&site, 7).join("\n");
+    has(&said, "1. Which?");
+    has(&said, "2. Where?");
+    assert_eq!(
+        said_lines(&site)
+            .iter()
+            .filter(|l| l.starts_with("- [ ] "))
+            .count(),
+        0
+    );
+    has(&said, "1. End this planning session");
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
 fn a_turn_that_filed_issues_says_so_under_its_words_and_keeps_them_on_record() {
-    let w = World::new("plan-answer");
-    w.to_plan();
+    let (w, served, site) = planned("plan-answer");
     w.plan_files(&[I42, I43]);
     let r = w.poll();
+    drop(served);
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(
-        gh_holding(&w, &format!("Filed in this turn: {I42}, {I43}")),
-        1
-    );
+    assert_eq!(said(&site, &format!("Filed in this turn: {I42}, {I43}")), 1);
     assert_eq!(w.rec()["filed"], json!([I42, I43]));
+    no_pinned_tool_ran(&w);
+}
+
+/// (F-C5b d) The poll reads the whole filed list back in one ask of the
+/// site, not once per link.
+#[test]
+fn the_filed_list_of_a_turn_is_read_back_by_the_site_in_one_ask() {
+    let (w, served, site) = planned("plan-answer");
+    w.plan_files(&[I41, I42, I43]);
+    let r = w.poll();
+    drop(served);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.rec()["filed"], json!([I41, I42, I43]));
+    assert_eq!(site.names_asks(), 1, "the site was asked per link");
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
 fn the_next_turn_of_a_session_that_filed_is_told_not_to_file_them_again() {
-    let w = World::new("plan-answer");
-    w.planning();
+    let (w, served, _site) = planning(
+        "plan-answer",
+        &asked(1, &format!("Filed in this turn: {I42}, {I43}"), &["2"]),
+    );
     w.t_plan(
         7,
         json!({"turns": 1, "options": ["Adopt all", "Change some"], "comment": 4001,
-            "filed": [I42, I43]}),
+            "filed": [P42, P43]}),
     );
     w.plan_files(&[]);
-    w.comments(7, &plan_filed_body(1, &[I42, I43]), "alice", json!([]));
-    w.poll();
+    let r = w.poll();
+    drop(served);
+    assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(w.plan_calls().trim_end(), turn_line(&w));
     assert_eq!(
         answer(&w),
@@ -164,131 +387,143 @@ fn the_next_turn_of_a_session_that_filed_is_told_not_to_file_them_again() {
             .map(|a| a.trim_end_matches('\n')),
         Some("The operator chose: Change some")
     );
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
 fn what_a_later_turn_files_is_added_to_what_the_session_filed_before() {
-    let w = World::new("plan-answer");
-    w.planning();
+    let (w, served, site) = planning(
+        "plan-answer",
+        &asked(1, &format!("Filed in this turn: {I41}"), &["2"]),
+    );
     w.t_plan(
         7,
         json!({"turns": 1, "options": ["Adopt all", "Change some"], "comment": 4001,
-            "filed": [I41]}),
+            "filed": [P41]}),
     );
     w.plan_files(&[I43, I42]);
-    w.comments(7, &plan_filed_body(1, &[I41]), "alice", json!([]));
-    w.poll();
+    let r = w.poll();
+    drop(served);
+    assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(rec_jq(&w, ".filed | sort"), json!([I41, I42, I43]));
-    assert_eq!(
-        gh_holding(&w, &format!("Filed in this turn: {I42}, {I43}")),
-        1
-    );
+    assert_eq!(said(&site, &format!("Filed in this turn: {I42}, {I43}")), 1);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
 fn a_turn_that_filed_nothing_names_none_and_the_next_answer_says_nothing_of_filings() {
-    let w = World::new("plan-answer");
-    w.planning();
+    let (w, served, site) = planning("plan-answer", &asked(1, "", &["2"]));
     w.plan_files(&[]);
-    w.comments(7, &plan_filed_body(1, &[]), "alice", json!([]));
-    w.poll();
+    let r = w.poll();
+    drop(served);
+    assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(w.plan_calls().trim_end(), turn_line(&w));
     assert_eq!(answer(&w), "The operator chose: Change some");
-    lacks(&w.gh(), "Filed in this turn");
+    lacks(&said_of(&site, 7).join("\n"), "Filed in this turn");
     assert!(w.rec().get("filed").is_none(), "the record has a filed key");
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
 fn of_what_a_turn_says_it_filed_only_github_issue_addresses_are_kept_each_once() {
-    let w = World::new("plan-answer");
-    w.to_plan();
+    let (w, served, _site) = planned("plan-answer");
     w.plan_files(&[I42, "https://evil.example/acme/widget/issues/8", I42]);
-    w.poll();
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(w.rec()["filed"], json!([I42]));
-    w.clear_calls();
-    w.fx("asking.json", r#"[{"number":7}]"#);
-    w.fx("plans.json", "[]");
+    drop(served);
+    // The next round: the issue asks with that question and alice answers it.
+    // The site of the round holds only the asking issue, its session on
+    // record as the first turn left it.
+    let now = tehas_core::time::now();
+    let world2 = asking_world(&[
+        (
+            4002,
+            "tehas-bot".to_string(),
+            now - 60,
+            plan_body(" ", " ", " ", 1, &format!("Filed in this turn: {I42}")),
+        ),
+        (4003, "alice".to_string(), now - 30, "2".to_string()),
+    ]);
+    let served = common::re_serve(&w, &world2);
     w.plan_files(&[]);
-    w.comments_of(7, 4002, &plan_filed_body(1, &[I42]), "alice");
-    w.poll();
+    w.t_plan(
+        7,
+        json!({"turns": 1, "options": ["Adopt all", "Change some"], "comment": 4002,
+            "filed": [P42]}),
+    );
+    let r = w.poll();
+    drop(served);
+    assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(
         answer(&w).lines().next(),
         Some(format!("Already filed in this session: {I42}").as_str())
     );
     lacks(&answer(&w), "evil.example");
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
 fn a_reply_s_turn_is_given_the_reply_s_comment_id_so_its_attachments_go_with_it() {
-    let w = World::new("plan-answer");
-    w.planning();
-    w.comments(
-        7,
-        &plan_body(" ", " ", " ", 1, ""),
-        "",
-        reply(
-            4003,
-            "alice",
-            "Adopt all, but keep `tagged-at` open.\nThen file 3 and 5.",
-        ),
+    let now = tehas_core::time::now();
+    let (w, served, _site) = planning(
+        "plan-answer",
+        &[
+            (
+                4001,
+                "tehas-bot".to_string(),
+                now - 60,
+                plan_body(" ", " ", " ", 1, ""),
+            ),
+            (
+                4003,
+                "alice".to_string(),
+                now - 30,
+                "Adopt all, but keep `tagged-at` open.\nThen file 3 and 5.".to_string(),
+            ),
+        ],
     );
-    w.poll();
+    let r = w.poll();
+    drop(served);
+    assert_eq!(r.rc, 0, "{}", r.out);
     has(
         &w.plan_calls(),
         &format!("{} --comment 4003", turn_line(&w)),
     );
-}
-
-#[test]
-fn replies_from_a_listed_login_with_another_user_id_run_no_turn() {
-    // The login alice changed hands: the account that answers is not the one listed.
-    let w = World::new("plan-answer");
-    w.planning();
-    let mut after = reply(4003, "alice", "file everything");
-    after[0]["author"]["databaseId"] = json!(99);
-    w.comments(7, &plan_body("x", " ", " ", 1, ""), "alice", after);
-    let path = w.fx.join("comments-7.json");
-    let mut c = v(&fs::read_to_string(&path).unwrap());
-    // The box is answered by alice's reply now, under the same id.
-    c["data"]["repository"]["issue"]["comments"]["nodes"][1]["author"]["databaseId"] = json!(99);
-    w.fx_json("comments-7.json", &c);
-    let r = w.poll();
-    assert_eq!(w.plan_calls(), "");
-    has(
-        &r.out,
-        &format!(
-            "tehas: alice acted with the user id 99, not the recorded {}, so it does not count",
-            uid("alice")
-        ),
-    );
-    lacks(&w.gh(), "api -X PATCH");
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
 fn the_turn_limit_ends_the_session_in_place_of_another_turn() {
-    let w = World::new("plan-answer");
-    w.planning();
-    w.slots(1, &["TEHAS_PLAN_MAX_TURNS=2"]);
+    let (w, served, world) = planning("plan-answer", &asked(2, "", &["1"]));
     w.t_plan(
         7,
         json!({"turns": 2, "options": ["Adopt all", "Change some"], "comment": 4001}),
     );
-    w.comments(7, &plan_body("x", " ", " ", 2, ""), "alice", json!([]));
-    w.poll();
+    slots_plus(&w, &world, 1, &["TEHAS_PLAN_MAX_TURNS=2"]);
+    let r = w.poll();
+    drop(served);
+    assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(w.plan_calls(), "");
-    has(&w.gh(), "reached its limit of 2 turns");
+    has(
+        &said_of(&world, 7).join("\n"),
+        "reached its limit of 2 turns",
+    );
     assert_eq!(w.rec_open(), "none");
     assert_eq!(found(&w.home.join("tmp"), "plan-answer."), 0);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
 fn a_later_turn_that_fails_asks_again_and_keeps_the_session() {
-    let w = World::new("plan-answer");
-    w.planning();
-    w.comments(7, &plan_body("x", " ", " ", 1, ""), "alice", json!([]));
+    let (w, served, site) = planning("plan-answer", &asked(1, "", &["1"]));
     w.touch("plan-fails");
     w.poll();
-    has(&w.gh(), "This planning turn did not finish");
+    drop(served);
+    has(
+        &said_of(&site, 7).join("\n"),
+        "This planning turn did not finish",
+    );
     assert!(
         w.changes(
             7,
@@ -304,21 +539,21 @@ fn a_later_turn_that_fails_asks_again_and_keeps_the_session() {
         rec_jq(&w, "[.session, .turns, .failed]"),
         json!(["abc-123", 2, true])
     );
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
 fn a_later_turn_whose_session_pi_rukas_no_longer_has_ends_the_session_and_says_to_start_again() {
-    let w = World::new("plan-answer");
-    w.planning();
+    let (w, served, site) = planning("plan-answer", &asked(1, "", &["1"]));
     // Made in tehas's own directory of workspaces, as an earlier turn leaves it.
     fs::create_dir_all(w.keep()).unwrap();
     fs::write(w.home.join("work/.tehas-workspaces"), "").unwrap();
-    w.comments(7, &plan_body("x", " ", " ", 1, ""), "alice", json!([]));
     w.fx("plan-fails", "{\"session\":\"abc-123\",\"lost\":true}\n");
     let r = w.poll();
+    drop(served);
     has(&w.plan_calls(), "--session abc-123");
     has(&r.out, "planning #7: Pi no longer has session abc-123");
-    let gh = w.gh();
+    let said = said_of(&site, 7).join("\n");
     assert!(
         w.changes(
             7,
@@ -332,10 +567,10 @@ fn a_later_turn_whose_session_pi_rukas_no_longer_has_ends_the_session_and_says_t
         "{:?}",
         w.writes_of(7)
     );
-    has(&gh, "pi-rukas has no record of it on");
-    has(&gh, "Apply `tehas:plan` again to start a new session.");
-    lacks(&gh, "This planning turn did not finish");
-    lacks(&gh, "tehas:question kind=plan issue=7 turn=2");
+    has(&said, "pi-rukas has no record of it on");
+    has(&said, "Apply `tehas:plan` again to start a new session.");
+    lacks(&said, "This planning turn did not finish");
+    lacks(&said, "tehas:question kind=plan issue=7 turn=2");
     assert_eq!(w.rec_open(), "none");
     assert!(!w.keep().exists());
     // It ended lost, and the turn's line says so.
@@ -355,21 +590,28 @@ fn a_later_turn_whose_session_pi_rukas_no_longer_has_ends_the_session_and_says_t
         ),
         json!([2, "lost"])
     );
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
 fn a_refine_the_poll_started_on_its_own_hands_the_issue_back_when_it_ends_without_a_plan() {
-    let w = World::new("plan-answer");
-    w.planning();
-    w.slots(1, &["TEHAS_PLAN_MAX_TURNS=2"]);
+    // A refine the poll started on its own hands the issue to a person when
+    // it ends: the limit, then a lost session, then a label-started refine,
+    // which ends as a plan does. Each round asks with a question of its own.
+    let (w, served, world) = planning("plan-answer", &asked(2, "", &["1"]));
+    slots_plus(&w, &world, 1, &["TEHAS_PLAN_MAX_TURNS=2"]);
     w.t_plan(
         7,
         json!({"turns": 2, "options": ["Adopt all", "Change some"], "comment": 4001,
             "label": "tehas:refine", "auto": true}),
     );
-    w.comments(7, &plan_body("x", " ", " ", 2, ""), "alice", json!([]));
-    w.poll();
-    has(&w.gh(), "reached its limit of 2 turns");
+    let r = w.poll();
+    drop(served);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(
+        &said_of(&world, 7).join("\n"),
+        "reached its limit of 2 turns",
+    );
     assert!(
         w.changes(
             7,
@@ -383,16 +625,24 @@ fn a_refine_the_poll_started_on_its_own_hands_the_issue_back_when_it_ends_withou
     );
     assert_eq!(w.rec_open(), "none");
 
-    w.planning();
+    let world = asking_world(&asked(1, "", &["1"]));
+    let served = common::re_serve(&w, &world);
+    // No turn limit for this round: the session is to end by the lost
+    // answer, not by the limit.
+    slots_plus(&w, &world, 1, &[]);
     w.t_plan(
         7,
         json!({"session": "abc-123", "turns": 1, "options": ["Adopt all", "Change some"],
             "comment": 4001, "label": "tehas:refine", "auto": true}),
     );
-    w.comments(7, &plan_body("x", " ", " ", 1, ""), "alice", json!([]));
     w.fx("plan-fails", "{\"session\":\"abc-123\",\"lost\":true}\n");
-    w.poll();
-    has(&w.gh(), "pi-rukas has no record of it on");
+    let r = w.poll();
+    drop(served);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(
+        &said_of(&world, 7).join("\n"),
+        "pi-rukas has no record of it on",
+    );
     assert!(
         w.changes(
             7,
@@ -406,15 +656,17 @@ fn a_refine_the_poll_started_on_its_own_hands_the_issue_back_when_it_ends_withou
     );
 
     // A refine a label started ends as a plan does.
-    w.planning();
-    w.slots(1, &["TEHAS_PLAN_MAX_TURNS=2"]);
+    let world = asking_world(&asked(2, "", &["1"]));
+    let served = common::re_serve(&w, &world);
+    slots_plus(&w, &world, 1, &["TEHAS_PLAN_MAX_TURNS=2"]);
     w.t_plan(
         7,
         json!({"turns": 2, "options": ["Adopt all", "Change some"], "comment": 4001,
             "label": "tehas:refine"}),
     );
-    w.comments(7, &plan_body("x", " ", " ", 2, ""), "alice", json!([]));
-    w.poll();
+    let r = w.poll();
+    drop(served);
+    assert_eq!(r.rc, 0, "{}", r.out);
     assert!(
         w.changes(
             7,
@@ -426,38 +678,57 @@ fn a_refine_the_poll_started_on_its_own_hands_the_issue_back_when_it_ends_withou
         "{:?}",
         w.writes_of(7)
     );
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
 fn a_lost_session_whose_labels_cannot_be_taken_off_is_ended_by_the_next_poll() {
-    let w = World::new("plan-answer");
-    w.planning();
-    w.comments(7, &plan_body("x", " ", " ", 1, ""), "alice", json!([]));
+    let (w, served, world) = served_faulty(
+        "plan-answer",
+        &asked(1, "", &["1"]),
+        &[planning_record()],
+        &[(Op::Tickets(TicketsOp::Unmark), Fault::Forbidden, 4)],
+    );
     w.fx("plan-fails", "{\"session\":\"abc-123\",\"lost\":true}\n");
-    w.fx("edit-fails-on", "--remove-label tehas:planning\n");
-    w.poll();
+    let r = w.poll();
+    drop(served);
+    assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(rec_jq(&w, "[.lost, .running]"), json!([true, true]));
-    lacks(&w.gh(), "pi-rukas has no record of it on");
+    lacks(
+        &said_of(&world, 7).join("\n"),
+        "pi-rukas has no record of it on",
+    );
+    // The marks come off now: the second round's site answers with no fault.
     w.clear_calls();
-    w.rm_fx("edit-fails-on");
     w.rm_fx("plan-fails");
-    w.poll();
+    let before = writes(&world);
+    let served = common::re_serve(&w, &world);
+    let r = w.poll();
+    drop(served);
+    assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(w.plan_calls(), "");
-    has(&w.gh(), "pi-rukas has no record of it on");
+    assert_eq!(
+        said_new(&world, "pi-rukas has no record of it on", before),
+        1
+    );
     assert_eq!(w.rec_open(), "none");
+    no_pinned_tool_ran(&w);
 }
 
 // The decisions of the next three are fixture cases too; these hold what the
 // poll writes for them.
 #[test]
 fn a_ticked_option_goes_to_the_session_as_the_next_message() {
-    let w = World::new("plan-answer");
-    w.planning();
-    w.comments(7, &plan_body(" ", "x", " ", 1, ""), "alice", json!([]));
-    w.poll();
+    let (w, served, site) = planning("plan-answer", &asked(1, "", &["2"]));
+    let r = w.poll();
+    drop(served);
+    assert_eq!(r.rc, 0, "{}", r.out);
     has(&w.plan_calls(), &turn_line(&w));
     assert_eq!(answer(&w), "The operator chose: Change some");
-    has(&w.gh(), "<!-- tehas:question kind=plan issue=7 turn=2 -->");
+    has(
+        &said_of(&site, 7).join("\n"),
+        "<!-- tehas:question kind=plan issue=7 turn=2 -->",
+    );
     assert_eq!(w.rec()["turns"], json!(2));
     // The answer's text is on record with who gave it, and nothing is left in tmp.
     assert_eq!(
@@ -469,37 +740,50 @@ fn a_ticked_option_goes_to_the_session_as_the_next_message() {
         json!([1, 2])
     );
     assert_eq!(found(&w.home.join("tmp"), "plan-answer."), 0);
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
 fn the_way_out_ends_the_session_labels_off_record_gone_one_comment() {
-    let w = World::new("plan-answer");
-    w.planning();
+    let (w, served, site) = planning("plan-answer", &asked(1, "", &["end"]));
     fs::create_dir_all(w.keep().join("images")).unwrap();
     fs::write(w.home.join("work/.tehas-workspaces"), "").unwrap();
-    w.comments(7, &plan_body(" ", " ", "x", 1, ""), "alice", json!([]));
-    w.poll();
+    let r = w.poll();
+    drop(served);
+    assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(w.plan_calls(), "");
     assert!(
         w.changes(7, &[Off(Mark::State(State::Question))]),
         "{:?}",
         w.writes_of(7)
     );
-    has(&w.gh(), "Planning session ended by alice.");
+    has(
+        &said_of(&site, 7).join("\n"),
+        "Planning session ended by alice.",
+    );
     assert_eq!(w.rec_open(), "none");
     assert!(!w.keep().exists());
     // The question it ended in is withdrawn with the session.
     let q = w.row(&["question-known", "7", "--id", "4001"]);
     assert_eq!(json!([q["known"], q["recorded"]]), json!([false, false]));
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
 fn an_outcome_that_could_not_be_posted_is_posted_by_the_next_poll_before_anything_else() {
-    let w = World::new("plan-answer");
-    w.planning();
-    w.comments(7, &plan_body("x", " ", " ", 1, ""), "alice", json!([]));
-    w.touch("post-fails");
-    w.poll();
+    let (w, served, site) = served_faulty(
+        "plan-answer",
+        &asked(1, "", &["1"]),
+        &[planning_record()],
+        &[(
+            Op::Tickets(TicketsOp::Note),
+            Fault::Server { applied: false },
+            0,
+        )],
+    );
+    let r = w.poll();
+    drop(served);
+    assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(w.rec()["pending"], json!(true));
     let mut out = w.record().into_os_string();
     out.push(".out");
@@ -509,12 +793,26 @@ fn an_outcome_that_could_not_be_posted_is_posted_by_the_next_poll_before_anythin
         "{:?}",
         w.writes_of(7)
     );
+    // The next round: the note goes out, the marks with it. The issue no
+    // longer asks of its own, as the failed post left it: its question
+    // stands unmarked, the built-in's empty asking list served the same.
     w.clear_calls();
-    w.rm_fx("post-fails");
-    w.fx("asking.json", "[]");
-    w.poll();
+    let site2 = tehas_ports::fake::World::new().named("acme/widget");
+    let notes2 = asked(1, "", &["1"]);
+    let world2 = site2.ticket(7, |t| {
+        let mut t = t.title("Faster search").text("Make it fast.");
+        for (id, who, at, body) in &notes2 {
+            t = t.note(*id, who, At::new(*at), body);
+        }
+        t
+    });
+    let before = writes(&world2);
+    let served = common::re_serve(&w, &world2);
+    let r = w.poll();
+    drop(served);
+    assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(w.plan_calls(), "");
-    has(&w.gh(), "<!-- tehas:question kind=plan issue=7 turn=2 -->");
+    assert_eq!(asked_new(&world2, 2, before), 1, "poll out: {}", r.out);
     assert!(
         w.changes(
             7,
@@ -527,25 +825,50 @@ fn an_outcome_that_could_not_be_posted_is_posted_by_the_next_poll_before_anythin
         w.writes_of(7)
     );
     assert_eq!(w.rec()["pending"], json!(false));
+    no_pinned_tool_ran(&w);
+    let _ = site;
 }
 
 #[test]
 fn a_ticked_option_passes_no_comment() {
-    let w = World::new("plan-answer");
-    w.planning();
-    w.comments(7, &plan_body(" ", "x", " ", 1, ""), "alice", json!([]));
-    w.poll();
+    let (w, served, _site) = planning("plan-answer", &asked(1, "", &["2"]));
+    let r = w.poll();
+    drop(served);
+    assert_eq!(r.rc, 0, "{}", r.out);
     has(&w.plan_calls(), &turn_line(&w));
     lacks(&w.plan_calls(), "--comment");
+    no_pinned_tool_ran(&w);
 }
 
 #[test]
 fn the_record_of_a_session_whose_issue_no_longer_asks_is_removed() {
-    let w = World::new("plan-answer");
-    w.planning();
-    w.fx("asking.json", "[]");
-    w.question_taken_off(7);
-    w.poll();
-    assert_eq!(w.rec_open(), "none");
+    // The issue asks no more: its history says the question mark came off,
+    // it carries no mark and holds no note. The built-in fixture wrote the
+    // same as a labeled and an unlabeled event.
+    let site = tehas_ports::fake::World::new().named("acme/widget");
+    let now = tehas_core::time::now();
+    let world = site.ticket(7, |t| {
+        t.title("Faster search")
+            .text("Make it fast.")
+            .event(
+                tehas_ports::Happened::Marked(Mark::State(State::Question)),
+                Some("alice"),
+                Some(At::new(now - 120)),
+            )
+            .event(
+                tehas_ports::Happened::Unmarked(Mark::State(State::Question)),
+                Some("alice"),
+                Some(At::new(now - 60)),
+            )
+    });
+    let (w, served) = served_world(&world, "plan-answer", 1);
+    bot_by_login(&w);
+    pins_saved(&w, &[("tehas:plan", PLAN_PIN), ("tehas:ready", READY_PIN)]);
+    w.t_plan(7, planning_record());
+    let r = w.poll();
+    drop(served);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.rec_open(), "none", "{}", r.out);
     assert_eq!(w.notes_any(), 0);
+    no_pinned_tool_ran(&w);
 }

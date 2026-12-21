@@ -13,7 +13,6 @@
       "console/cycle/tests",
       "console/dispatch/tests",
       "console/front/tests",
-      "console/github/tests",
       "console/ops/tests",
       "console/store/tests"
     ],

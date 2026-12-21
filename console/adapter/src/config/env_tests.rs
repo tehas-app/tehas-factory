@@ -101,7 +101,15 @@ fn the_host_reads_the_upstream_settings_as_they_are() {
 #[test]
 fn the_other_settings_of_spaces_alone_read_as_unset() {
     let spaces = |_: &str| Some(" \t".to_string());
-    for name in [REPO, RUN, COMPONENT, SOCK_DIR, LOGIN_UID, CREDENTIALS] {
+    for name in [
+        REPO,
+        RUN,
+        COMPONENT,
+        SOCK_DIR,
+        LOGIN_UID,
+        AGENT_UID,
+        CREDENTIALS,
+    ] {
         assert_eq!(setting(&spaces, name), None, "{name}");
     }
     let given = |_: &str| Some("x".to_string());

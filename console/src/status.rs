@@ -376,15 +376,30 @@ pub fn state_lines(h: &J, now: i64, stale: bool, poll: &str) -> Vec<String> {
         .filter_map(|p| p.as_str().map(oneline))
         .collect();
     if !stale.is_empty() {
+        let why = match q.get("staleWhy").as_str() {
+            Some(why) => oneline(why),
+            None => "the adapter did not answer".to_string(),
+        };
         lines.push(format!(
-            "queue     stale: {} kept from an earlier read, GitHub did not answer",
+            "queue     stale: {} kept from an earlier read, {why}",
             stale.join(" and ")
         ));
     }
-    let g = checks.get("github");
+    // The failed adapter calls answer under `checks.adapter` since 2.2
+    // merged the old `checks.github` into it. A health file of a host that
+    // has not updated yet still carries them under the old name: read with
+    // a notice until 2.3 takes that name away.
+    let g = checks.get("adapter");
+    let carried = g.get("failed").is_null() && checks.get("github").truthy();
+    let g = if carried { checks.get("github") } else { g };
     if g.get("failed").above_zero() {
+        if carried {
+            lines.push(
+                "adapter   checks.github: 2.2 renamed it into checks.adapter, and the old name is read with a notice until 2.3".to_string(),
+            );
+        }
         lines.push(format!(
-            "github    {} failed calls in the last {} min, the last {}: {}",
+            "adapter   {} failed calls in the last {} min, the last {}: {}",
             g.get("failed").text(),
             g.get("windowSeconds").as_f64().unwrap_or(600.0) as i64 / 60,
             age(g.get("lastAt"), now),
@@ -1268,8 +1283,10 @@ fn titled(said: &mut [(String, J)], q: &J) {
 /// dashboard draws them: the four lists, the links beside them, whether the
 /// last round found no resources, the time the file was written
 /// (`queueTime`), and the starts of a read-only instance. A list is there
-/// when the file names it as an array; the links and the word are left out
-/// when the file gives them incompletely, the time when it does not read as
+/// when the file names it as an array; the links carry the pages the site
+/// answered and leave out the ones it did not, and the object is left out
+/// whole when the file gives it incompletely; the word is left out when the
+/// file gives it incompletely; the time when it does not read as
 /// one (it stands alone when the file gives nothing else), and all of it
 /// when the file is not there, cannot be read, or is not valid JSON, as on
 /// a host that never polled. `read_only` is what the health record says,
@@ -1293,6 +1310,11 @@ fn queue_fields(q: &J, read_only: bool) -> Vec<(String, J)> {
             ));
         }
     }
+    // The links carry the pages the site answered and leave out the ones it
+    // did not, as the schema allows: a null of `page_link` is no answer to
+    // show, but it hides none of the others. The object is left out whole
+    // only when the queue's own file gives it incompletely: not an object,
+    // or a key missing, or a key that is neither a page's link nor null.
     let l = q.get("links");
     let keys = [
         queue_lists::QUEUED,
@@ -1301,13 +1323,22 @@ fn queue_fields(q: &J, read_only: bool) -> Vec<(String, J)> {
         queue_lists::COMPLETED,
         "all",
     ];
-    if keys
+    // A key the file does not give at all is no null of `page_link`: the
+    // object stands incomplete. `J::get` answers null for both, so the
+    // object's own pairs are read for the difference.
+    let complete = matches!(l, J::Obj(o) if keys.iter().all(|k| o
         .iter()
-        .all(|k| l.get(k).as_str().is_some_and(|s| s.starts_with("https://")))
-    {
+        .find(|(key, _)| key == k)
+        .is_some_and(|(_, v)| matches!(v, J::Null)
+            || v.as_str().is_some_and(|s| s.starts_with("https://")))));
+    if complete {
         out.push((
             "links".to_string(),
-            obj(keys.iter().map(|k| (*k, l.get(k).clone())).collect()),
+            obj(keys
+                .iter()
+                .filter(|k| l.get(k).as_str().is_some_and(|s| s.starts_with("https://")))
+                .map(|k| (*k, l.get(k).clone()))
+                .collect()),
         ));
     }
     if matches!(q.get("noResources"), J::Bool(_)) {
@@ -1468,12 +1499,31 @@ mod tests {
             done[0].get(queue_lists::CLOSED_AT).as_str(),
             Some("2026-10-04T00:00:00Z")
         );
-        // Links without one of the five give no links; a word that is no
-        // bool gives no word.
+        // A links object the file gives incompletely (a key of the five is
+        // not there at all) gives no links; a word that is no bool gives no
+        // word.
         let q = h(r#"{"queued":[],"links":{"queued":"https://a"},"noResources":"yes"}"#);
         let f = queue_fields(&q, false);
         let names: Vec<&str> = f.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(names, [queue_lists::QUEUED]);
+        // A page the site answered with null is left out of the links and
+        // hides none of the others: the object carries the pages answered.
+        let q = h(
+            r#"{"queued":[],"links":{"queued":"https://a","awaiting":null,"stopped":"https://b","completed":null,"all":"https://c"}}"#,
+        );
+        let f = queue_fields(&q, false);
+        let links = f.iter().find(|(k, _)| k == "links").map(|(_, v)| v);
+        assert_eq!(
+            links.map(J::dump).as_deref(),
+            Some(r#"{"queued":"https://a","stopped":"https://b","all":"https://c"}"#)
+        );
+        // A links object complete but answered with nothing at all is there,
+        // carrying nothing.
+        let q = h(
+            r#"{"queued":[],"links":{"queued":null,"awaiting":null,"stopped":null,"completed":null,"all":null}}"#,
+        );
+        let f = queue_fields(&q, false);
+        assert!(f.iter().any(|(k, v)| k == "links" && v.dump() == "{}"));
         // A file that holds only its time gives that time as queueTime and
         // nothing else: no lists, no links, no word (#3897).
         let f = queue_fields(&h(r#"{"generatedAt":"2026-10-17T13:58:00Z"}"#), false);
@@ -1535,22 +1585,35 @@ mod tests {
     #[test]
     fn a_cycle_waiting_to_be_finished_has_its_next_try_or_why_not() {
         use tehas_core::end_fault::EndFault;
-        let seen = |n, step, err, at| EndFault {
-            host: true,
-            ..EndFault::new(n, 1, step, err, at)
+        use tehas_ports::{Outcome, Passing, Pool, Refusal, Sent};
+        // The records are replanted from typed answers, as the cycle's
+        // report writes them: whose fault a failure was is the answer's,
+        // never read out of words.
+        let site = Outcome::Unavailable {
+            why: Passing::Server,
+            sent: Sent::Maybe,
         };
-        let mut push = seen(7, "push", "HTTP 502: Bad Gateway", NOW - 60);
+        let spent = Outcome::Spent {
+            pool: Pool::Writes,
+            until: tehas_ports::At::new(NOW),
+        };
+        let own = Outcome::Refused(Refusal::Invalid);
+        let seen = |n, step, answer: &Outcome, at| EndFault {
+            host: true,
+            ..EndFault::of_outcome(n, 1, step, answer, at)
+        };
+        let mut push = seen(7, "push", &site, NOW - 60);
         push.tries.push(NOW - 60);
-        let fresh = seen(8, "pr", "HTTP 429", NOW);
-        let own = EndFault::new(9, 1, "pr", "HTTP 422: Validation Failed", NOW);
-        let told = EndFault::new(10, 1, "push", "HTTP 502", NOW);
+        let fresh = seen(8, "pr", &spent, NOW);
+        let request_own = EndFault::of_outcome(9, 1, "pr", &own, NOW);
+        let told = EndFault::of_outcome(10, 1, "push", &site, NOW);
         assert_eq!(
-            end_lines(&[push, fresh, own, told], NOW),
+            end_lines(&[push, fresh, request_own, told], NOW),
             vec![
-                "finish    #7: its push failed on GitHub's side (HTTP 502); the poll tries to finish it in 9 min, 1 of 3 tries made",
-                "finish    #8: its pull request failed on GitHub's side (HTTP 429); the poll finishes it at its next run, 0 of 3 tries made",
-                "finish    #9: its pull request failed by a fault of the request itself (HTTP 422); waits for tehas:finish: the failure was the request's own, not GitHub's, so only tehas:finish finishes it",
-                "finish    #10: its push failed on GitHub's side (HTTP 502); waits for tehas:finish: only the cycle's own result says so, so only tehas:finish finishes it",
+                "finish    #7: its push failed on the code host's side (the site failed; it may have been sent); the poll tries to finish it in 9 min, 1 of 3 tries made",
+                "finish    #8: its pull request failed on the code host's side (the budget is spent until later); the poll finishes it at its next run, 0 of 3 tries made",
+                "finish    #9: its pull request failed (refused: an input is not valid); waits for tehas:finish: the host did not see the step fail, so only tehas:finish finishes it",
+                "finish    #10: its push failed (the site failed; it may have been sent); waits for tehas:finish: the host did not see the step fail, so only tehas:finish finishes it",
             ]
         );
     }
@@ -1706,23 +1769,56 @@ mod tests {
     }
 
     #[test]
-    fn stale_lists_and_failed_github_calls_have_their_lines() {
+    fn stale_lists_and_failed_adapter_calls_have_their_lines() {
         let health = h(
-            r#"{"status":"warn","output":"x","time":"2026-10-17T14:00:00Z","checks":{"queue":{"time":"2026-10-17T13:40:20Z","inLine":0,"building":0,"review":0,"stopped":0,"stale":["queue","completed"]},"github":{"failed":3,"windowSeconds":600,"lastAt":"2026-10-17T13:59:20Z","last":"GitHub failed with a server error"}}}"#,
+            r#"{"status":"warn","output":"x","time":"2026-10-17T14:00:00Z","checks":{"queue":{"time":"2026-10-17T13:40:20Z","inLine":0,"building":0,"review":0,"stopped":0,"stale":["queue","completed"]},"adapter":{"on":true,"installed":true,"failed":3,"windowSeconds":600,"lastAt":"2026-10-17T13:59:20Z","last":"GitHub failed with a server error"}}}"#,
         );
         let lines = state_lines(&health, NOW, false, "");
         assert_eq!(
             &lines[1..4],
             [
                 "queue     0 in line, 0 building, 0 in review, 0 stopped (20 min ago)",
-                "queue     stale: queue and completed kept from an earlier read, GitHub did not answer",
-                "github    3 failed calls in the last 10 min, the last 60 s ago: GitHub failed with a server error",
+                "queue     stale: queue and completed kept from an earlier read, the adapter did not answer",
+                "adapter   3 failed calls in the last 10 min, the last 60 s ago: GitHub failed with a server error",
             ]
         );
         let quiet = h(
-            r#"{"status":"pass","output":"x","time":"2026-10-17T14:00:00Z","checks":{"queue":{"inLine":0},"github":{"failed":0}}}"#,
+            r#"{"status":"pass","output":"x","time":"2026-10-17T14:00:00Z","checks":{"queue":{"inLine":0},"adapter":{"failed":0}}}"#,
         );
         assert_eq!(state_lines(&quiet, NOW, false, "").len(), 2);
+    }
+
+    /// A read the site refused is said as a refusal in the port's words,
+    /// in one line, not as a site that did not answer.
+    #[test]
+    fn a_stale_list_the_site_refused_says_why() {
+        let health = h(
+            r#"{"status":"warn","output":"x","time":"2026-10-17T14:00:00Z","checks":{"queue":{"time":"2026-10-17T13:40:20Z","inLine":0,"building":0,"review":0,"stopped":0,"stale":["queue"],"staleWhy":"refused: an input is not valid"}}}"#,
+        );
+        let lines = state_lines(&health, NOW, false, "");
+        assert_eq!(
+            lines[2],
+            "queue     stale: queue kept from an earlier read, refused: an input is not valid"
+        );
+    }
+
+    #[test]
+    fn a_health_file_of_the_old_name_reads_the_failed_calls_with_a_notice() {
+        // A host that has not updated yet: 2.1 kept the failed calls in
+        // `checks.github`. The line is the same one, and the notice says the
+        // old name is read until 2.3.
+        let old = h(
+            r#"{"status":"warn","output":"x","time":"2026-10-17T14:00:00Z","checks":{"queue":{"inLine":0},"adapter":{"on":true,"installed":true},"github":{"failed":3,"windowSeconds":600,"lastAt":"2026-10-17T13:59:20Z","last":"GitHub failed with a server error"}}}"#,
+        );
+        let lines = state_lines(&old, NOW, false, "");
+        assert!(
+            lines.contains(&"adapter   checks.github: 2.2 renamed it into checks.adapter, and the old name is read with a notice until 2.3".to_string()),
+            "{lines:?}"
+        );
+        assert!(
+            lines.contains(&"adapter   3 failed calls in the last 10 min, the last 60 s ago: GitHub failed with a server error".to_string()),
+            "{lines:?}"
+        );
     }
 
     #[test]

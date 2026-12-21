@@ -13,13 +13,13 @@ use tehas_core::file::base64;
 /// With a `callback`, GitHub sends a person who signs in to the plugins'
 /// views back there (docs/specs/2026-11-21-plugins-web.md).
 pub fn json(name: &str, owner_url: &str, redirect: &str, callback: Option<&str>) -> String {
-    // The host's own token asks for all of these and no more
-    // (`github::Caller::Writer`, #3338): one table for both.
-    let permissions: serde_json::Map<String, Value> = crate::github::Caller::Writer
-        .permissions(false)
-        .iter()
-        .map(|(what, level)| (what.to_string(), Value::from(*level)))
-        .collect();
+    // The host's own token asks for all of these and no more (the full
+    // scope, #3338): one table for both.
+    let permissions: serde_json::Map<String, Value> =
+        tehas_adapter_api::stamp::permissions(tehas_ports::Scope::Full, false)
+            .iter()
+            .map(|(what, level)| (what.to_string(), Value::from(*level)))
+            .collect();
     let mut manifest = json!({
         "name": name,
         "url": owner_url,
@@ -56,14 +56,15 @@ fn escaped(text: &str) -> String {
 /// goes in the address, where GitHub takes it and sends it back.
 pub fn page(manifest: &str, action: &str, state: &str) -> String {
     format!(
-        "<!doctype html>\n<meta charset=\"utf-8\">\n<title>New GitHub App</title>\n\
+        "<!doctype html>\n<meta charset=\"utf-8\">\n<title>New app on {label}</title>\n\
 <form method=\"post\" action=\"{}?state={}\">\n\
 <input type=\"hidden\" name=\"manifest\" value=\"{}\">\n\
-<button type=\"submit\">Create the GitHub App</button>\n</form>\n\
+<button type=\"submit\">Create the app on {label}</button>\n</form>\n\
 <script>document.forms[0].submit()</script>\n",
         escaped(action),
         escaped(state),
-        escaped(manifest)
+        escaped(manifest),
+        label = escaped(tehas_core::plugin::adapter_label())
     )
 }
 
@@ -114,7 +115,7 @@ pub fn checked_code(pasted: &str, state: &str) -> Result<String, &'static str> {
     let pasted = pasted.trim();
     let code = code_of(pasted).ok_or("that is not an address with a code, nor a code")?;
     if is_url(pasted) && query_value(pasted, "state") != Some(state) {
-        return Err("the address does not carry the state this run sent to GitHub");
+        return Err("the address does not carry the state this run sent");
     }
     Ok(code)
 }
@@ -124,43 +125,6 @@ pub fn new_state() -> io::Result<String> {
     let mut bytes = [0u8; 24];
     fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
-}
-
-/// What is kept of GitHub's answer to the conversion. The webhook secret is
-/// not kept. No Debug: the key and the client secret are in it.
-pub struct Made {
-    pub id: String,
-    pub slug: String,
-    pub pem: String,
-    /// The client id and secret, for the plugins' sign-in; none when the
-    /// answer has no good pair.
-    pub client: Option<(String, String)>,
-}
-
-pub fn made(answer: &[u8]) -> Option<Made> {
-    let answer: Value = serde_json::from_slice(answer).ok()?;
-    let id = answer["id"].as_u64()?.to_string();
-    let slug = answer["slug"].as_str()?;
-    let good_slug = tehas_core::settings::rules::is_login(slug);
-    let pem = answer["pem"].as_str()?;
-    let client = match (
-        answer["client_id"].as_str(),
-        answer["client_secret"].as_str(),
-    ) {
-        (Some(id), Some(secret))
-            if tehas_core::plugin::is_client_value(id)
-                && tehas_core::plugin::is_client_value(secret) =>
-        {
-            Some((id.to_string(), secret.to_string()))
-        }
-        _ => None,
-    };
-    (good_slug && pem.starts_with("-----BEGIN")).then(|| Made {
-        id,
-        slug: slug.to_string(),
-        pem: pem.to_string(),
-        client,
-    })
 }
 
 /// A directory that is a directory, not a link to one.
@@ -383,34 +347,9 @@ mod tests {
     }
 
     #[test]
-    fn a_conversion_answer_gives_the_id_slug_and_key() {
-        let m = made(br#"{"id":9,"slug":"acme-factory","pem":"-----BEGIN RSA PRIVATE KEY-----\nx\n-----END RSA PRIVATE KEY-----\n","client_secret":"cs","webhook_secret":"ws"}"#).unwrap();
-        assert_eq!(m.id, "9");
-        assert_eq!(m.slug, "acme-factory");
-        assert!(m.pem.starts_with("-----BEGIN"));
-        // A secret without its id is no client.
-        assert!(m.client.is_none());
-        let pem = r#""pem":"-----BEGIN x""#;
-        let both =
-            format!(r#"{{"id":9,"slug":"a",{pem},"client_id":"Iv1.ab","client_secret":"cs"}}"#);
-        assert_eq!(
-            made(both.as_bytes()).unwrap().client,
-            Some(("Iv1.ab".to_string(), "cs".to_string()))
-        );
-        let spaced =
-            format!(r#"{{"id":9,"slug":"a",{pem},"client_id":"Iv1.ab","client_secret":"c s"}}"#);
-        let m = made(spaced.as_bytes()).unwrap();
-        assert!(m.client.is_none(), "the app is kept, its client is not");
-        assert!(made(br#"{"id":9,"slug":"acme-factory"}"#).is_none());
-        assert!(made(br#"{"id":9,"slug":"a b","pem":"-----BEGIN x"}"#).is_none());
-        assert!(made(br#"{"slug":"a","pem":"-----BEGIN x"}"#).is_none());
-        assert!(made(br#"{"id":9,"slug":"a","pem":"not a key"}"#).is_none());
-    }
-
-    #[test]
     fn the_key_is_new_and_600() {
         let d = tehas_core::testdir::TestDir::new("manifest-key");
-        let f = d.join("github-app.pem");
+        let f = d.join("adapter-app.pem");
         write_key(&f, "-----BEGIN x\n").unwrap();
         assert_eq!(fs::read_to_string(&f).unwrap(), "-----BEGIN x\n");
         assert_eq!(

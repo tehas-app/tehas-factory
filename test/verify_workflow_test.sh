@@ -11,13 +11,13 @@ workflow=$T_ROOT/.github/workflows/verify.yml
 # The on: block, from its line to the next top-level key.
 triggers=$(awk '/^on:$/ {s = 1; next} s && /^[^ ]/ {exit} s {print}' "$workflow")
 
-t_case "pull requests run the gate only when they are into main, a release/ branch, the v2 branch or v2.1"
+t_case "pull requests run the gate only when they are into main, a release/ branch, the v2 branch, a minor's branch or v22_riphub"
 t_eq "$(grep -A1 '^  pull_request:' <<<"$triggers")" "  pull_request:
-    branches: [main, 'release/**', refactor/coding-standard-v2, v2.1]"
+    branches: [main, 'release/**', refactor/coding-standard-v2, 'v[0-9]+.[0-9]+', v22_riphub]"
 
-t_case "pushes run the gate only on main, the release/ branches, the v2 branch and v2.1"
+t_case "pushes run the gate only on main, the release/ branches, the v2 branch, a minor's branch and v22_riphub"
 t_eq "$(grep -A1 '^  push:' <<<"$triggers")" "  push:
-    branches: [main, 'release/**', refactor/coding-standard-v2, v2.1]"
+    branches: [main, 'release/**', refactor/coding-standard-v2, 'v[0-9]+.[0-9]+', v22_riphub]"
 
 t_case "a train is not a release/ branch, so it runs no gate"
 t_lacks "$triggers" 'train'
@@ -45,6 +45,7 @@ gate=$T/gate
 mkdir -p "$gate/scripts"
 cat >"$gate/scripts/verify.sh" <<'STUB'
 #!/usr/bin/env bash
+if [ -n "${TEHAS_VERIFY_STOP:-}" ]; then printf 'stop=%s\n' "$TEHAS_VERIFY_STOP" >&2; fi
 printf '%s\n' ran "$@"
 STUB
 chmod 755 "$gate/scripts/verify.sh"
@@ -87,8 +88,43 @@ t_case "an epic-express- batch branch gets the full run on the speedlane runners
 t_eq "$(gate_call pull_request epic-express-4839-4834)" "ran"
 t_eq "$(gate_runners epic-express-4839-4834)" "speedlane"
 
+t_case "a train pull request gets the changed run that goes on past a red, on the tehas runners"
+t_eq "$(gate_call pull_request train/alpha-13)" "$(printf 'ran\n--changed')"
+t_contains "$step_block" "TEHAS_VERIFY_STOP=0 scripts/verify.sh --changed"
+t_eq "$(gate_runners train/alpha-13)" "tehas"
+
 t_case "a push gets the full run on the tehas runners"
 t_eq "$(gate_call push '')" "ran"
 t_eq "$(gate_runners '')" "tehas"
+
+# A push first asks the seen job whether its tree passed the whole gate as a
+# batch's pull request; the seen step's body runs against a stub of the script.
+seen_job=$(awk '/^  seen:$/ { s = 1; next } s && /^  [a-z]/ { exit } s' "$workflow")
+seen_body=$(awk '/^        run: \|$/ { s = 1; next } s && !/^          / { exit } s { sub(/^          /, ""); print }' <<<"$seen_job")
+seen_out() { # what the stub prints, then its status: what the step hands the verify job
+  printf '#!/usr/bin/env bash\n%s\nexit %s\n' "$1" "$2" >"$gate/scripts/seen-tree.sh"
+  chmod 755 "$gate/scripts/seen-tree.sh"
+  : >"$T/out"
+  (cd "$gate" && RUNNER_TEMP=$T GITHUB_OUTPUT=$T/out bash -eo pipefail -c "$seen_body") >/dev/null 2>&1
+  cat "$T/out"
+}
+
+t_case "only a push asks, with read access to the runs and the pull requests and nothing more"
+t_contains "$seen_job" "if: github.event_name == 'push'"
+t_contains "$seen_job" "continue-on-error: true"
+t_eq "$(sed -n '/^    permissions:$/,/^    outputs:$/p' <<<"$seen_job")" "    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:"
+t_contains "$verify_job" "needs: seen"
+t_contains "$verify_job" "if: \${{ !cancelled() && needs.seen.outputs.passed != 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}"
+
+t_case "only a printed yes skips the gate: a no, no answer or a failed script runs it"
+t_eq "$(seen_out 'echo passed=true; echo why' 0)" "passed=true"
+t_eq "$(seen_out 'echo passed=false; echo why' 0)" "passed=false"
+t_eq "$(seen_out 'echo nothing' 0)" "passed=false"
+t_eq "$(seen_out 'echo passed=true' 1)" "passed=false"
+t_eq "$(seen_out '' 2)" "passed=false"
 
 t_done

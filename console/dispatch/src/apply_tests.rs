@@ -1,31 +1,27 @@
-//! apply, against stubs of gh, the store and docker that write down each
-//! call and fail the ones a test names.
+//! apply, on the ports' fake provider: reads and writes go to the fake
+//! site, the store and docker answer from stubs that write down each call
+//! and fail the ones a test names, and the only gh in the world is the
+//! denied recorder: a law that runs it fails at its read and at the world's
+//! Drop.
 
 use super::*;
 use crate::poll::End;
-use crate::read::run::{gh_process, Calls, RetryPolicy};
+use crate::read::run::Calls;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::{Arc, Mutex, Weak};
 use tehas_core::plan::REFUSED;
 use tehas_core::testdir::TestDir;
 
-/// A stub answers each call, writes `<name> <args>` and its standard input
-/// to calls.log, and exits 1 when a line of fail-<name> is in its args. When
-/// want-token-<name> names a file, the stub says one word on that file of the
-/// world if it ran with a token; the word is the only thing it writes, so a
-/// test can count the processes that were given one without any part of a
-/// token reaching a file, a log or an argument. want-from-poll-<name> is the
-/// same for `TEHAS_FROM_POLL`, the name the poll gives the status alone.
+/// A stub answers each call, writes `<name> <args>` to calls.log, and exits
+/// 1 when a line of fail-<name> is in its args. want-from-poll-<name> is
+/// the file the stub says its word on for `TEHAS_FROM_POLL`, the name the
+/// poll gives the status alone.
 const STUB: &str = r#"#!/bin/bash
 d=$(dirname "$0")
 name=$(basename "$0")
 input=""
-case $name in gh) input=$(cat) ;; esac
 printf '%s %s%s\n' "$name" "$*" "${input:+ <<< $input}" >>"$d/calls.log"
-if [ -f "$d/want-token-$name" ] && [ -n "${TEHAS_GH_TOKEN:-}" ]; then
-  printf 'token\n' >>"$d/$(cat "$d/want-token-$name")"
-fi
 if [ -f "$d/want-from-poll-$name" ]; then
   [ "${TEHAS_FROM_POLL:-absent}" = 1 ] && printf 'from-poll\n' >>"$d/$(cat "$d/want-from-poll-$name")"
   printf '%s\n' "${TEHAS_FROM_POLL:-absent}" >>"$d/$(cat "$d/want-from-poll-$name").seen"
@@ -36,7 +32,7 @@ if [ -f "$d/fail-$name" ]; then
     [ "$w" != "$line" ] || w=busy
     case "$* $input" in *"$p"*)
       case "$p" in slow*) sleep "$(cat "$d/slow" 2>/dev/null || echo 5)" ;; esac
-      case "$*" in *DELETE*) echo "gh: Not Found (HTTP 404)" >&2 ;; *) echo "store: $w: stub" >&2 ;; esac
+      echo "store: $w: stub" >&2
       case $w in absent | unreadable) exit 78 ;; esac
       exit 1 ;;
     esac
@@ -64,8 +60,19 @@ case "$name $1" in
     for a; do [ "${prev:-}" != --text-file ] || cp "$a" "$d/answer"; prev=$a; done
     cat "$d/answered" 2>/dev/null || echo '{"api":1,"verb":"plan-answer","ok":true,"planning":{"answer":"Do A.\n"}}' ;;
   "store plan-show") cat "$d/plan" 2>/dev/null || echo '{"api":1,"verb":"plan-show","ok":true,"planning":null}' ;;
+  "store plan-wait") n=$(($(cat "$d/waits" 2>/dev/null || echo 0) + 1)); echo "$n" >"$d/waits"
+    echo "{\"api\":1,\"verb\":\"plan-wait\",\"ok\":true,\"waits\":$(cat "$d/waits")}" ;;
   "store plan-end") case "$*" in
-      *--turn*) if [ -f "$d/plan" ]; then sed 's/"verb":"plan-show"/"verb":"plan-end"/' "$d/plan"; else echo '{"api":1,"verb":"plan-end","ok":true}'; fi ;;
+      *--turn*)
+        want="" prev=""
+        for a in "$@"; do [ "${prev:-}" = --turn ] && want=$a; prev=$a; done
+        held=$(sed -n 's/.*"turns": *\([0-9]\{1,\}\).*/\1/p' "$d/plan" 2>/dev/null)
+        # The store ends only the turn the row carries plus one, alone.
+        if [ -n "$held" ] && [ "$want" != "$((held + 1))" ]; then
+          echo "store: turn: stub" >&2
+          exit 1
+        fi
+        if [ -f "$d/plan" ]; then sed 's/"verb":"plan-show"/"verb":"plan-end"/' "$d/plan"; else echo '{"api":1,"verb":"plan-end","ok":true}'; fi ;;
       *) echo '{"api":1,"verb":"plan-end","ok":true}' ;;
     esac ;;
   "store cycle-end") cat "$d/end" 2>/dev/null || echo '{"api":1,"verb":"cycle-end","ok":true}' ;;
@@ -77,19 +84,6 @@ case "$name $1" in
   "store plan-note") echo "{\"api\":1,\"verb\":\"plan-note\",\"ok\":true,\"said\":$(cat "$d/said" 2>/dev/null || echo true)}" ;;
   "store "*) echo "{\"api\":1,\"verb\":\"$1\",\"ok\":true}" ;;
   "docker rm") echo "$3" ;;
-  "gh api") case "$*" in *"-X POST"*/comments*) echo 99 ;; esac
-    case "$2" in
-      repos/*/issues/[0-9]*) case "$2" in
-          */comments*) ;;
-          */events*) f=${2#*/issues/}; cat "$d/events-${f%%/*}" 2>/dev/null || echo '{}' ;;
-          */sub_issues*) f=${2#*/issues/}; cat "$d/sub-issues-${f%%/*}" 2>/dev/null || echo '[]' ;;
-          *) f=${2#*/issues/}; if [ -f "$d/issue-$f" ]; then cat "$d/issue-$f"; else echo '{"id":555}'; fi ;;
-        esac ;;
-    esac
-    case "$2" in
-      */issues/[0-9]*/comments*) f=${2#*/issues/}; f=$d/comments-${f%%/*}
-        if [ -f "$f" ]; then cat "$f"; else cat "$d/comments" 2>/dev/null || echo '[]'; fi ;;
-    esac ;;
   "git -C") case "$3" in
       status) cat "$d/dirty" 2>/dev/null ;;
       rev-parse) echo "abc1234" ;;
@@ -237,6 +231,23 @@ fn open_issues() -> tehas_ports::fake::World {
     })
 }
 
+/// The site the plan's end reads a filed address through, named as the
+/// world's repository so its own filings read as its own.
+fn filed_site() -> tehas_ports::fake::FakeSite {
+    tehas_ports::fake::FakeSite::new(
+        &tehas_ports::fake::World::new().named("example-owner/example-product"),
+    )
+}
+
+/// The world's readings of a whole address, of a site named `project`:
+/// for a world whose repository is named otherwise.
+fn reads_links_from(t: &mut World, project: &str) {
+    let site = tehas_ports::fake::FakeSite::new(&tehas_ports::fake::World::new().named(project));
+    let reading = site.clone();
+    t.w.named_link =
+        std::sync::Arc::new(move |urls: &[String]| crate::apply::read_links(&reading, urls));
+}
+
 /// Whether the writes hold the label change gh's words `flags` give on
 /// issue `n` (`--add-label a --remove-label b`), as one write of the ports
 /// a part.
@@ -355,6 +366,22 @@ fn reads_faulty_ops(
     });
 }
 
+/// The reads of the ports from a faultless site holding `world`, the wrapper
+/// kept: its `asked` log is how a case says a read it forbids was never
+/// made of the site.
+fn reads_watch(
+    t: &mut World,
+    world: &tehas_ports::fake::World,
+) -> tehas_ports::fake::Faulty<tehas_ports::fake::FakeSite> {
+    let faulty = tehas_ports::fake::Faulty::new(tehas_ports::fake::FakeSite::new(world));
+    let writes = t.w.ports.take().unwrap().writes;
+    t.w.ports = Some(Handles {
+        writes,
+        ..site_handles(&faulty)
+    });
+    faulty
+}
+
 /// The line of a mark put on (`on`) or taken off issue `n`.
 fn marked(n: u64, label: &str, on: bool) -> String {
     let (ticket, mark) = (key(n), mark(label));
@@ -391,7 +418,6 @@ pub(super) fn world() -> World {
     };
     let stub = held.join("stub");
     for name in [
-        "gh",
         "store",
         "docker",
         "start",
@@ -404,30 +430,29 @@ pub(super) fn world() -> World {
     ] {
         std::os::unix::fs::symlink(&stub, dir.join(name)).unwrap();
     }
+    // The only gh of the world: the denied recorder, never a stub. A law
+    // that runs it fails at its own read and at the world's Drop.
+    tehas_core::testing::write_exe(
+        dir.join("gh"),
+        "#!/bin/bash\nd=$(dirname \"$0\")\nprintf '%s %s\\n' gh \"$*\" >>\"$d/denied\"\nprintf '%s\\n' 'no stub stands in for gh' >&2\nexit 97\n",
+    )
+    .unwrap();
     let s = |n: &str| dir.join(n).to_string_lossy().into_owned();
     let heard = Arc::new(Mutex::new(Vec::new()));
     let h = Arc::clone(&heard);
     let w = Writer {
         repo: "example-owner/example-product".into(),
         home: dir.join("home"),
-        gh: s("gh"),
         docker: s("docker"),
         calls: Calls {
             home: None,
             bound: Duration::from_secs(10),
             store_bound: Duration::from_secs(10),
-            gh: Some(s("gh")),
             store: s("store"),
-            gh_count: 0,
-            gh_token: None,
-            retry: RetryPolicy::default(),
-            run_gh: gh_process,
         },
-        gh_on_host: true,
         poll_at: 1000,
         row_not_begun: false,
         before: 990,
-        bound: Duration::from_secs(10),
         store_retry: Duration::from_secs(1),
         host: start::Host {
             name: "tehas-tehas".into(),
@@ -469,17 +494,16 @@ pub(super) fn world() -> World {
             launch_poll: Duration::from_millis(500),
             read_only: false,
             container_mb: 8 * 1024,
-            push_probe_cmd: None,
-            push_probe_wait: Duration::from_secs(5),
-            aliases: String::new(),
         },
         ended: None,
         spend: None,
         status_due: false,
         changed: false,
         port_calls: Default::default(),
+        wrote: Default::default(),
         unposted: 0,
         starts: 0,
+        one_start: None,
         fetched: false,
         looked: Default::default(),
         say_now: None,
@@ -494,6 +518,10 @@ pub(super) fn world() -> World {
             ..handles(&open_issues())
         }),
         mark_of: std::sync::Arc::new(mark_of_word),
+        named_link: {
+            let site = filed_site();
+            std::sync::Arc::new(move |urls: &[String]| crate::apply::read_links(&site, urls))
+        },
         assignee: None,
         credits: Some(credits()),
         ready_off: Vec::new(),
@@ -506,7 +534,27 @@ pub(super) fn world() -> World {
     }
 }
 
+impl Drop for World {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            return;
+        }
+        self.denied_nothing();
+    }
+}
+
 impl World {
+    /// The denied recorder holds no line: no law of this file asks GitHub.
+    /// The law that means to prove it says so itself; the rest rest on the
+    /// world's Drop, as the harness of `tests/common` does.
+    fn denied_nothing(&self) {
+        let said = fs::read_to_string(self.dir.join("denied")).unwrap_or_default();
+        assert!(
+            !said.lines().any(|l| !l.is_empty()),
+            "the denied recorder spoke: {said}"
+        );
+    }
+
     fn fail(&self, name: &str, pattern: &str) {
         let p = self.dir.join(format!("fail-{name}"));
         let mut s = fs::read_to_string(&p).unwrap_or_default();
@@ -522,24 +570,6 @@ impl World {
             .lines()
             .map(str::to_string)
             .collect()
-    }
-
-    /// Make <program>'s stub record a line in <file> of the world when it ran
-    /// with `TEHAS_GH_TOKEN` set. One line per process that saw a token.
-    fn asks_for_token(&self, program: &str, file: &str) {
-        fs::write(
-            self.dir.join(format!("want-token-{program}")),
-            format!("{file}\n"),
-        )
-        .unwrap();
-    }
-
-    /// The three host commands of a poll - tidy, the status and health - each
-    /// recording its word in <file> when it was given a token.
-    fn expects_a_token_on_its_host_commands(&self, file: &str) {
-        for program in ["tidy", "status", "health"] {
-            self.asks_for_token(program, file);
-        }
     }
 
     /// Make <program>'s stub record a line in <file> of the world when it ran
@@ -562,8 +592,8 @@ impl World {
         }
     }
 
-    /// The words the stubs said for the token, one line per process that was
-    /// given one.
+    /// The words the stubs said for the name they were asked about, one line
+    /// per process that said one.
     fn token_said(&self, file: &str) -> Vec<String> {
         self.lines_of(file)
     }
@@ -572,7 +602,7 @@ impl World {
         self.lines_of("calls.log")
     }
 
-    /// The gh and docker calls, without the journal's.
+    /// The docker calls and the ports' writes, without the journal's.
     fn writes(&self) -> Vec<String> {
         self.calls()
             .into_iter()
@@ -611,344 +641,59 @@ fn push_fault_of(t: &World) -> Option<Value> {
     serde_json::from_str(text.trim_end()).ok()
 }
 
-/// A stand-in for the probe, with the body given.
-fn probe(t: &mut World, name: &str, body: &str) {
-    let exe = t.dir.join(name);
-    tehas_core::testing::write_exe(&exe, body).unwrap();
-    t.w.host.push_probe_cmd = Some(exe.to_string_lossy().into_owned());
-}
-
+/// A fault of a long-ago hour: past the ten minutes the poll holds on.
 const OLD: &str = "2026-10-30T23:40:00Z";
 
+/// The poll freed one start of this writer: it goes, says why it goes
+/// alone, and the rest of the run stays held by the record, which the poll
+/// touched nowhere. The law that frees it is the passing check's: a start's
+/// check that passes removes the file (`cycle`'s `record_fault` with an
+/// empty line, at its push check's pass), and its refusal writes it fresh.
 #[test]
-fn a_probe_that_passes_takes_the_fault_off_and_lets_the_poll_start() {
+fn the_released_start_goes_alone_says_so_and_leaves_the_record_standing() {
     let mut t = world();
-    probe(&mut t, "probe-ok", "#!/bin/sh\nexit 0\n");
     push_fault_file(&t, OLD);
-    let (lines, holds) = t.w.push_probe(false);
-    assert_eq!(
-        lines,
-        vec!["push probe: the sandbox can push: the fault is off"]
-    );
-    assert!(holds, "the record is the rules' to read");
-    assert!(push_fault_of(&t).is_none(), "a passing probe takes it off");
-    let a = t.apply(json!([start_of(7, "approved")]));
-    assert_eq!(a.exit, None);
+    t.w.one_start = Some(OLD.into());
+    let a = t.apply(json!([start_of(7, "approved"), start_of(8, "approved")]));
+    assert_eq!(a.exit, None, "{:?}", a.log);
+    let calls = t.calls();
+    assert!(calls.iter().any(|c| c.starts_with("start 7")), "{calls:?}");
     assert!(
-        t.calls().iter().any(|c| c.starts_with("start 7")),
+        !calls.iter().any(|c| c.starts_with("start 8")),
+        "the second start stays held by the standing record: {calls:?}"
+    );
+    assert!(
+        a.log.iter().any(|l| l
+            == &format!(
+            "starting #{n} alone: the sandbox could not push at {OLD}, and this start asks again",
+            n = 7
+        )),
         "{:?}",
-        t.calls()
+        a.log
     );
+    let kept = push_fault_of(&t).expect("the poll touches no file: the record stands");
+    assert_eq!(kept["at"], OLD);
 }
 
+/// The released one was refused before it began: it used up itself and
+/// nothing more. No second start goes this poll, and the record still
+/// stands to hold the next one until it ages out again.
 #[test]
-fn a_probe_that_is_refused_writes_the_fault_fresh() {
-    let mut t = world();
-    probe(
-        &mut t,
-        "probe-bad",
-        "#!/bin/sh\nprintf '%s\\n' 'remote: Permission to acme/widget denied to tehas-bot' >&2\nexit 1\n",
-    );
-    push_fault_file(&t, OLD);
-    let (lines, holds) = t.w.push_probe(false);
-    assert_eq!(
-        lines,
-        vec!["push probe: the sandbox cannot push: remote: Permission to acme/widget denied to tehas-bot"]
-    );
-    assert!(holds, "the renewed record holds the starts");
-    let f = push_fault_of(&t).expect("the fault stands");
-    assert_eq!(
-        f["line"],
-        "remote: Permission to acme/widget denied to tehas-bot"
-    );
-    assert_ne!(f["at"], OLD, "the fault is written fresh");
-    assert!(
-        !t.w.home.join("logs/dispatch-preflight.log").exists(),
-        "the probe's log is removed once read"
-    );
-}
-
-#[test]
-fn a_dry_run_asks_nothing_and_keeps_the_hold() {
-    let mut t = world();
-    probe(&mut t, "probe-ok", "#!/bin/sh\ntouch \"$0.ran\"\nexit 0\n");
-    push_fault_file(&t, OLD);
-    let (lines, holds) = t.w.push_probe(true);
-    assert!(lines.is_empty() && holds);
-    assert_eq!(push_fault_of(&t).unwrap()["at"], OLD);
-    assert!(!t.dir.join("probe-ok.ran").exists(), "nothing was run");
-}
-
-/// A probe the host could not run is no answer of the sandbox: nothing is
-/// written, and the poll starts as it did before there was a probe, so the
-/// start's own check decides. Holding instead would hold forever on a host
-/// fault the probe cannot see past.
-#[test]
-fn a_probe_the_host_could_not_run_records_nothing_and_holds_nothing() {
-    type Set = Box<dyn Fn(&mut World)>;
-    let mut cases: Vec<(&str, Set, &str)> = vec![
-        (
-            "no log",
-            Box::new(|t: &mut World| {
-                probe(t, "probe-ok", "#!/bin/sh\nexit 0\n");
-                fs::write(t.w.home.join("logs"), "").unwrap();
-            }),
-            "no place to write the check's log",
-        ),
-        (
-            "no image",
-            Box::new(|t: &mut World| t.w.host.image = String::new()),
-            "no sandbox image to ask",
-        ),
-        (
-            "small ceiling",
-            Box::new(|t: &mut World| t.w.host.container_mb = 6),
-            "tehas.slice gives a container less than the 10m it needs",
-        ),
-        (
-            "no token",
-            Box::new(|_: &mut World| {}),
-            "no cycle token from the app",
-        ),
-        (
-            "no copy of the checkout",
-            Box::new(|t: &mut World| {
-                let bin = t.w.home.join("bin");
-                fs::create_dir_all(&bin).unwrap();
-                tehas_core::testing::write_exe(
-                    bin.join("tehasbot"),
-                    "#!/bin/sh\necho cycle-token-x\n",
-                )
-                .unwrap();
-            }),
-            "the checkout could not be copied for the check",
-        ),
-    ];
-    for (name, body) in [
-        (
-            "no client",
-            format!(
-                "#!/bin/sh\nprintf '%s\\n' \"timeout: failed to run command '{}': No such file or directory\" >&2\nexit 127\n",
-                tehas_core::testing::DOCKER_BIN
-            ),
-        ),
-        (
-            "no image pulled",
-            "#!/bin/sh\nprintf '%s\\n' 'docker: Error response from daemon: No such image:' >&2\nexit 125\n"
-                .to_string(),
-        ),
-        (
-            "no daemon",
-            "#!/bin/sh\nprintf '%s\\n' 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock.' >&2\nexit 1\n"
-                .to_string(),
-        ),
-    ] {
-        cases.push((
-            name,
-            Box::new(move |t: &mut World| probe(t, "probe-host", &body)),
-            "",
-        ));
-    }
-    for (name, set, why) in cases {
-        let mut t = world();
-        push_fault_file(&t, OLD);
-        set(&mut t);
-        let (lines, holds) = t.w.push_probe(false);
-        assert_eq!(lines.len(), 1, "{name}: {lines:?}");
-        assert!(
-            lines[0].starts_with("WARN: the sandbox could not be asked whether it can push: ")
-                && lines[0].contains(why)
-                && lines[0].ends_with(": no fault recorded"),
-            "{name}: {lines:?}"
-        );
-        assert!(!holds, "{name}: no answer, no hold");
-        assert_eq!(
-            push_fault_of(&t).unwrap()["at"],
-            OLD,
-            "{name}: the fault keeps its time"
-        );
-    }
-}
-
-/// A product checkout with `origin/main`, as the poll's fetch leaves it, made
-/// with the host's own git: the probe copies it as a cycle's start does.
-fn checkout_with_origin(t: &World) {
-    let git = |dir: &std::path::Path, args: &[&str]| {
-        let ok = std::process::Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
-            .args(args)
-            .status()
-            .unwrap()
-            .success();
-        assert!(ok, "git {args:?}");
-    };
-    let upstream = t.dir.join("upstream");
-    fs::create_dir_all(&upstream).unwrap();
-    git(&upstream, &["init", "-q", "-b", "main"]);
-    git(
-        &upstream,
-        &["commit", "-q", "--allow-empty", "-m", "product"],
-    );
-    let checkout = std::path::PathBuf::from(&t.w.host.checkout);
-    fs::create_dir_all(&checkout).unwrap();
-    git(&checkout, &["init", "-q", "-b", "main"]);
-    git(
-        &checkout,
-        &[
-            "remote",
-            "add",
-            "origin",
-            "https://github.com/example-owner/example-product.git",
-        ],
-    );
-    let up = upstream.to_string_lossy().into_owned();
-    git(
-        &checkout,
-        &[
-            "fetch",
-            "-q",
-            &up,
-            "+refs/heads/main:refs/remotes/origin/main",
-        ],
-    );
-    // What a cycle's push check is never given: the host checkout's own hooks
-    // and the files beside its history.
-    fs::write(checkout.join(".git/hooks/pre-push"), "#!/bin/sh\nexit 0\n").unwrap();
-    fs::write(checkout.join("untracked.txt"), "host only\n").unwrap();
-}
-
-/// On a host the probe is the cycle's own push check: docker run of the image
-/// with git as its entrypoint, the cycle's git configuration that hands git the
-/// token through gh, and the App's narrowed cycle token as GH_TOKEN by name,
-/// never as an argument. Like the cycle's, it runs in a fresh copy of the
-/// checkout that carries only the remote, never in the host's checkout, and
-/// with the host's own image, never one pulled inside the poll.
-#[test]
-fn a_probe_on_a_host_runs_the_cycles_push_check_with_the_cycle_token() {
+fn a_first_start_refused_before_it_begins_uses_up_itself_and_no_more() {
     let mut t = world();
     push_fault_file(&t, OLD);
-    checkout_with_origin(&t);
-    let bin = t.w.home.join("bin");
-    fs::create_dir_all(&bin).unwrap();
-    tehas_core::testing::write_exe(
-        bin.join("tehasbot"),
-        "#!/bin/sh\n[ \"$*\" = 'github-token --cycle' ] && echo cycle-token-x && exit 0\necho app-token-y\n",
-    )
-    .unwrap();
-    let seen = t.dir.join("docker.seen");
-    let tree_seen = t.dir.join("tree.seen");
-    let docker = t.dir.join("docker-probe");
-    tehas_core::testing::write_exe(
-        &docker,
-        format!(
-            "#!/bin/sh\nprintf '%s\\n' \"GH_TOKEN=$GH_TOKEN\" \"$@\" > '{}'\nprev=''\nfor a; do [ \"$prev\" = -w ] && ls -A \"$a\" > '{}' && git -C \"$a\" remote get-url origin >> '{}'; prev=$a; done\nexit 0\n",
-            seen.display(),
-            tree_seen.display(),
-            tree_seen.display()
-        ),
-    )
-    .unwrap();
-    t.w.docker = docker.to_string_lossy().into_owned();
-    let (lines, holds) = t.w.push_probe(false);
-    assert_eq!(
-        lines,
-        vec!["push probe: the sandbox can push: the fault is off"]
-    );
-    assert!(holds);
-    assert!(push_fault_of(&t).is_none());
-    let seen = fs::read_to_string(&seen).unwrap();
-    let words: Vec<&str> = seen.lines().collect();
-    assert_eq!(words[0], "GH_TOKEN=cycle-token-x", "{seen}");
+    t.w.one_start = Some(OLD.into());
+    t.fail("start", "7");
+    let a = t.apply(json!([start_of(7, "approved"), start_of(8, "approved")]));
+    let calls = t.calls();
+    assert!(calls.iter().any(|c| c.starts_with("start 7")), "{calls:?}");
     assert!(
-        !words[1..].iter().any(|w| w.contains("cycle-token-x")),
-        "{seen}"
+        !calls.iter().any(|c| c.starts_with("start 8")),
+        "the refused one used up itself and nothing more: {calls:?}"
     );
-    let checkout = &t.w.host.checkout;
-    assert!(
-        !words.iter().any(|w| w.contains(checkout.as_str())),
-        "the host's checkout is given to no container: {seen}"
-    );
-    // Every word, in order, as a cycle's push check has them, the poll's own
-    // docker aside.
-    let tree = Home::new(&t.w.home).state(State::PushProbe);
-    let tree = tree.to_string_lossy();
-    let user = tehas_core::sandbox::user();
-    let got: Vec<String> = words[1..]
-        .iter()
-        .map(|w| w.replace(tree.as_ref(), "@TREE@").replace(&user, "@USER@"))
-        .collect();
-    let want = [
-        "run",
-        "--pull=never",
-        "--rm",
-        "--cap-drop",
-        "ALL",
-        "--cap-add",
-        "CHOWN",
-        "--cap-add",
-        "FOWNER",
-        "--security-opt",
-        "no-new-privileges:true",
-        "--tmpfs",
-        "/tmp:rw,exec,nosuid,nodev,size=4096m,mode=1777",
-        "--user",
-        "@USER@",
-        "-e",
-        "HOME=/home/vscode",
-        "-e",
-        "GH_TOKEN",
-        "-e",
-        "PI_ENSEMBLE_SANDBOX_MODE=1",
-        "-e",
-        "PI_ENSEMBLE_WORKSPACE_ROOT=@TREE@",
-        "-e",
-        "CBM_CACHE_DIR=/home/vscode/.tehas-cache",
-        "-e",
-        "GIT_CONFIG_COUNT=4",
-        "-e",
-        "GIT_CONFIG_KEY_0=credential.https://github.com.helper",
-        "-e",
-        "GIT_CONFIG_VALUE_0=",
-        "-e",
-        "GIT_CONFIG_KEY_1=credential.https://github.com.helper",
-        "-e",
-        "GIT_CONFIG_VALUE_1=!gh auth git-credential",
-        "-e",
-        "GIT_CONFIG_KEY_2=user.name",
-        "-e",
-        "GIT_CONFIG_VALUE_2=",
-        "-e",
-        "GIT_CONFIG_KEY_3=user.email",
-        "-e",
-        "GIT_CONFIG_VALUE_3=",
-        "-e",
-        "GIT_TERMINAL_PROMPT=0",
-        "-w",
-        "@TREE@",
-        "-v",
-        "@TREE@:@TREE@",
-        "--entrypoint",
-        "git",
-        "tehas-sandbox:test",
-        "push",
-        "--dry-run",
-        "origin",
-        "HEAD:refs/heads/tehas-preflight",
-    ];
-    assert_eq!(got, want, "{seen}");
-    // The copy carries the remote and the commit, none of the host's files or
-    // hooks, and is gone once the probe has its answer.
-    let in_tree = fs::read_to_string(&tree_seen).unwrap();
-    assert_eq!(
-        in_tree, ".git\nhttps://github.com/example-owner/example-product.git\n",
-        "{in_tree}"
-    );
-    assert!(
-        !Home::new(&t.w.home).state(State::PushProbe).exists(),
-        "the copy is removed"
-    );
+    assert_eq!(a.exit, Some(1), "{:?}", a.log);
+    let kept = push_fault_of(&t).expect("a refused start records nothing anew here");
+    assert_eq!(kept["at"], OLD);
 }
 
 // The words of the tests' label change, named once each; the running
@@ -956,7 +701,12 @@ fn a_probe_on_a_host_runs_the_cycles_push_check_with_the_cycle_token() {
 const READY: &str = "tehas:ready";
 const NHA: &str = "needs-human-attention";
 const REPLACED: &str = "tehas:replaced";
-const RUNNING: &str = crate::read::github::RUNNING;
+const REFINED: &str = "tehas:refined";
+const RUNNING: &str = crate::read::queue_shapes::RUNNING;
+const PLAN: &str = crate::read::queue_shapes::PLAN;
+const REFINE: &str = crate::read::queue_shapes::REFINE;
+const PLANNING: &str = crate::read::queue_shapes::PLANNING;
+const QUESTION: &str = crate::read::queue_shapes::QUESTION;
 
 /// The words of the change that fails to go, as its line names them.
 fn failed_flags() -> String {
@@ -975,12 +725,12 @@ fn a_label_change_that_worked_is_followed_by_its_line_and_comment() {
     let a = t.apply(json!([label()]));
     assert_eq!(a.log, vec!["clear #7: done"]);
     assert!(a.left.is_empty());
-    // What comes off, then what goes on, one write each, then the note.
+    // What goes on, then what comes off, one write each, then the note.
     assert_eq!(
         t.writes(),
         vec![
-            marked(7, "tehas:ready", false),
             marked(7, "needs-human-attention", true),
+            marked(7, "tehas:ready", false),
             note(7, "Tehas took it off."),
         ]
     );
@@ -998,11 +748,12 @@ fn a_refused_label_change_logs_the_sites_reason() {
 }
 
 /// A part that fails stops the change there: what would follow it is not
-/// sent, and nothing is said.
+/// sent, and nothing is said. The mark that goes on is the first part, so
+/// an issue whose change stopped is never left with neither mark.
 #[test]
 fn a_failed_label_change_logs_its_line_and_says_nothing() {
     let mut t = world();
-    t.fail("send", r#""Unmark""#);
+    t.fail("send", r#""Mark""#);
     let a = t.apply(json!([label()]));
     assert_eq!(a.log.len(), 1);
     assert!(
@@ -1010,7 +761,7 @@ fn a_failed_label_change_logs_its_line_and_says_nothing() {
         "{:?}",
         a.log
     );
-    assert_eq!(t.writes(), vec![marked(7, "tehas:ready", false)]);
+    assert_eq!(t.writes(), vec![marked(7, NHA, true)]);
 }
 
 /// A change that rests on a mark read again: the mark is gone from the
@@ -1053,8 +804,8 @@ fn a_label_change_whose_reread_mark_is_still_on_goes_on() {
     assert_eq!(
         t.writes(),
         vec![
-            marked(7, READY, false),
             marked(7, NHA, true),
+            marked(7, READY, false),
             note(7, "Tehas took it off."),
         ]
     );
@@ -1071,7 +822,7 @@ fn a_label_change_whose_reread_cannot_be_read_ends_the_poll() {
     let a = t.apply(json!([a]));
     assert_eq!(
         a.log,
-        vec!["ERROR: GitHub's answer for #7 could not be read"]
+        vec!["ERROR: the adapter's answer for #7 could not be read"]
     );
     assert_eq!(a.exit, Some(1));
     assert!(t.writes().is_empty());
@@ -1086,7 +837,7 @@ fn a_label_no_mark_has_is_not_sent() {
     let a = t.apply(json!([label()]));
     assert_eq!(
         a.log,
-        vec!["WARN: label change on #7 failed: --remove-label tehas:ready --add-label needs-human-attention: tehas:ready is no mark this poll knows"]
+        vec!["WARN: label change on #7 failed: --remove-label tehas:ready --add-label needs-human-attention: needs-human-attention is no mark this poll knows"]
     );
     assert!(t.writes().is_empty());
 }
@@ -1119,13 +870,13 @@ fn the_ask_word_is_answered_by_the_map_the_site_open_made() {
     assert_eq!(
         t.writes(),
         vec![
-            sent(&tehas_ports::Write::Unmark {
-                ticket: key(7),
-                mark: tehas_ports::Mark::Act(tehas_ports::Act::Approve),
-            }),
             sent(&tehas_ports::Write::Mark {
                 ticket: key(7),
                 mark: tehas_ports::Mark::State(tehas_ports::State::NeedsPerson),
+            }),
+            sent(&tehas_ports::Write::Unmark {
+                ticket: key(7),
+                mark: tehas_ports::Mark::Act(tehas_ports::Act::Approve),
             }),
             note(7, "Tehas took it off."),
         ]
@@ -1171,85 +922,32 @@ fn a_projects_own_word_of_an_ask_reaches_the_ticket_as_its_mark() {
     assert_eq!(
         t.writes(),
         vec![
-            sent(&tehas_ports::Write::Unmark {
-                ticket: key(7),
-                mark: tehas_ports::Mark::Act(tehas_ports::Act::Approve),
-            }),
             sent(&tehas_ports::Write::Mark {
                 ticket: key(7),
                 mark: tehas_ports::Mark::Project(tehas_ports::MarkName::new("my-project").unwrap()),
+            }),
+            sent(&tehas_ports::Write::Unmark {
+                ticket: key(7),
+                mark: tehas_ports::Mark::Act(tehas_ports::Act::Approve),
             }),
             note(7, "Tehas took it off."),
         ]
     );
 }
 
-/// The token both token tests give the poll, and the file their stubs say
-/// their word on.
-const TOKEN: &str = "ghs_poll";
+/// The file the from-poll stubs say their word on.
 const GIVEN: &str = "given";
 
 #[test]
-fn the_poll_gives_its_host_commands_its_token() {
-    // tidy, the status and health are host commands the poll runs through
-    // status_of: each of them gets the poll's token as TEHAS_GH_TOKEN, the same
-    // value the poll's own gh calls get, so the shim of a gh they run asks for
-    // none. The stubs say one word when they saw a token; the poll's taking of
-    // it is the case of the same name in read/run.rs, so here the poll starts
-    // out holding one.
-    let mut t = world();
-    t.expects_a_token_on_its_host_commands(GIVEN);
-    t.w.calls.gh_token = Some(TOKEN.into());
-    let mut printed = Vec::new();
-    runs_host_commands(&mut t.w, true, &mut printed);
-    assert_eq!(t.token_said(GIVEN), vec!["token"; 3]);
-    // The three lines are the three commands' own words, so neither of them
-    // stands in for another: the token reaches no output of any of them.
-    assert_eq!(
-        printed,
-        vec!["the tidy line", "the status line", "the health line"]
-    );
-    // The issue's rule: the token is in no log line and no argument.
-    assert!(!t.calls().iter().any(|c| c.contains(TOKEN)));
-    // The end's own arguments: a dry poll's tidy is asked for a dry run, the
-    // way End sends it and no other way. The name is a path, so the call is
-    // named by the word after its last slash.
-    let tidy = t.w.host.tidy_cmd.rsplit('/').next().unwrap().to_string();
-    assert!(t
-        .calls()
-        .iter()
-        .any(|c| c.starts_with(&format!("{tidy} tidy run --dry-run"))));
-}
-
-#[test]
-fn host_commands_get_none_without_a_token() {
-    // With no app named, or no token the poll could take, nothing is given. The
-    // gh side of the rule is `a_token_that_could_not_be_had_leaves_the_calls_as_they_were`
-    // in read/run.rs.
-    let mut t = world();
-    t.expects_a_token_on_its_host_commands(GIVEN);
-    assert_eq!(t.w.calls.gh_token, None);
-    let mut printed = Vec::new();
-    runs_host_commands(&mut t.w, true, &mut printed);
-    assert_eq!(t.token_said(GIVEN), Vec::<String>::new());
-    assert_eq!(
-        printed,
-        vec!["the tidy line", "the status line", "the health line"]
-    );
-}
-
-#[test]
 fn the_status_is_told_the_poll_ran_it_and_the_others_are_not() {
-    // The bug of #1169: the status took "the poll gave me its token" for "the
-    // poll ran me", so on a host with a machine-user token, or after a token
-    // read that failed, it ran health and the poll ran it again. The name of
-    // the poll is its own and says nothing about a token, so this world holds
-    // none: the status still learns it, and tidy and health do not - health
-    // especially, since it is the command the poll runs next and the one that
-    // must refresh the file itself.
+    // The bug of #1169: the status took the one name the poll gives it for a
+    // sign that any host command of the poll had run it, so it ran health and
+    // the poll ran it again. The name is the status's alone: the status still
+    // learns it, and tidy and health do not - health especially, since it is
+    // the command the poll runs next and the one that must refresh the file
+    // itself.
     let mut t = world();
     t.expects_from_poll_on_its_host_commands(GIVEN);
-    assert_eq!(t.w.calls.gh_token, None);
     let mut printed = Vec::new();
     runs_host_commands(&mut t.w, true, &mut printed);
     assert_eq!(t.token_said(GIVEN), vec!["from-poll"]);
@@ -1263,6 +961,14 @@ fn the_status_is_told_the_poll_ran_it_and_the_others_are_not() {
         printed,
         vec!["the tidy line", "the status line", "the health line"]
     );
+    // The end's own arguments: a dry poll's tidy is asked for a dry run, the
+    // way End sends it and no other way. The name is a path, so the call is
+    // named by the word after its last slash.
+    let tidy = t.w.host.tidy_cmd.rsplit('/').next().unwrap().to_string();
+    assert!(t
+        .calls()
+        .iter()
+        .any(|c| c.starts_with(&format!("{tidy} tidy run --dry-run"))));
 }
 
 #[test]
@@ -1342,13 +1048,13 @@ fn every_write_is_journaled_before_and_settled_after() {
     let row = ["record", "attempt", "send", "settle"];
     assert_eq!(steps, row.repeat(3));
     assert!(
-        c[0].contains(r#"--poll 1000 --write {"type":"Unmark""#),
+        c[0].contains(r#"--poll 1000 --write {"type":"Mark""#),
         "{}",
         c[0]
     );
     assert!(c[0].contains("--before 990"));
     assert!(c[3].ends_with("--action 1 --result ok"));
-    assert!(c[4].contains(r#"--write {"type":"Mark""#));
+    assert!(c[4].contains(r#"--write {"type":"Unmark""#));
     assert!(c[8].contains(r#"--write {"type":"TicketNote""#));
     assert!(c[11].ends_with("--action 3 --result read-failed"));
 }
@@ -1525,11 +1231,7 @@ fn a_comment_whose_text_holds_an_untyped_marker_is_not_posted() {
         vec!["WARN: the comment on #7 holds a marker of ours with none typed beside it, so it was not posted"]
     );
     let w = t.writes();
-    assert!(
-        !w.iter()
-            .any(|c| c.starts_with("send ") || c.starts_with("gh ")),
-        "{w:?}"
-    );
+    assert!(!w.iter().any(|c| c.starts_with("send ")), "{w:?}");
 }
 
 /// The finish's reply: its marker typed beside its text, through the port
@@ -1558,7 +1260,7 @@ fn a_marked_text_given_its_markers_never_reaches_gh() {
     assert_eq!(a.log, vec!["WARN: comment on #7 failed"]);
     let w = t.writes();
     assert_eq!(w, vec![note_marked(7, &body, reply.markers.clone())]);
-    assert!(!t.calls().iter().any(|c| c.starts_with("gh ")), "{w:?}");
+    t.denied_nothing();
 }
 
 #[test]
@@ -2721,7 +2423,7 @@ fn a_mark_answered_unknown_that_landed_starts_the_cycle() {
     assert_eq!(a.exit, None, "{:?}", a.log);
     assert!(
         a.log.contains(
-            &"#7 is marked tehas:running: the mark GitHub did not answer was made".to_string()
+            &"#7 is marked tehas:running: the mark the adapter did not answer was made".to_string()
         ),
         "{:?}",
         a.log
@@ -3122,21 +2824,67 @@ fn a_comments_retry_records_the_text_of_the_issue_and_its_pull_requests() {
     assert_eq!(ctx[5]["pr"], 32);
     // No record names the links of comments.
     assert!(input.get("comment_links").is_none());
-    // A list that cannot be read starts nothing.
-    for op in [
-        tehas_ports::fake::CodeHostOp::Changes,
-        tehas_ports::fake::CodeHostOp::Reviews,
-        tehas_ports::fake::CodeHostOp::ReviewComments,
+    // A list that cannot be read starts nothing, and the line names it.
+    let comments = "ERROR: the comments on the pull request of #7 could not be read";
+    let list = "ERROR: the list of the bot's pull requests for #7 could not be read: \
+                the site could not be reached";
+    for (op, line) in [
+        (tehas_ports::fake::CodeHostOp::Changes, list),
+        (tehas_ports::fake::CodeHostOp::Reviews, comments),
+        (tehas_ports::fake::CodeHostOp::ReviewComments, comments),
     ] {
         let mut t = world();
         let w = open_issues().change(30, "feature/issue-7-x", |c| c.body(""));
         reads_faulty_ops(&mut t, &w, &[tehas_ports::fake::Op::CodeHost(op)]);
         let r = t.apply(json!([comments_retry()]));
-        assert_eq!(
-            r.log[1], "ERROR: the comments on the pull request of #7 could not be read",
-            "{op:?}"
-        );
+        assert_eq!(r.log[1], line, "{op:?}");
     }
+}
+
+/// The bot's pull requests are asked from the creation of the issue on: one
+/// nobody touched since is left out of the question, and one made before the
+/// issue and touched after it is not lost.
+#[test]
+fn a_comments_retry_asks_the_pull_requests_touched_since_the_issue_was_made() {
+    let mut t = world();
+    let at = fake_at("2026-10-26T08:00:00Z");
+    let start = tehas_ports::fake::World::new()
+        .change(40, "old", |c| {
+            c.body("Fixes #7").review(1, "alice", at, "long ago")
+        })
+        .change(41, "older-but-used", |c| c.body("Fixes #7"));
+    start.advance(60);
+    let w = start.ticket(7, |i| i.title("an issue")).with_account(
+        "alice",
+        tehas_ports::AccountKind::Person,
+        tehas_ports::Standing::Write,
+    );
+    w.advance(60);
+    let w = w.change(42, "feature/issue-7-x", |c| c.review(3, "alice", at, "new"));
+    let touched = tehas_ports::fake::FakeSite::new(&w);
+    tehas_ports::Site::code_host_writes(
+        &touched,
+        &tehas_ports::Actor::Ours(tehas_ports::Scope::Full),
+        tehas_ports::Caller::new("test"),
+    )
+    .unwrap()
+    .mark_change(
+        tehas_ports::ChangeNo::new(41).unwrap(),
+        &tehas_ports::Mark::Epic,
+    )
+    .unwrap();
+    let site = reads_watch(&mut t, &w);
+    t.apply(json!([comments_retry()]));
+    let asked: Vec<u64> = site
+        .asked()
+        .iter()
+        .filter(|c| c.op == tehas_ports::fake::Op::CodeHost(tehas_ports::fake::CodeHostOp::Reviews))
+        .filter_map(|c| match c.item {
+            Some(tehas_ports::Item::Change(no)) => Some(no.get()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked, [41, 42]);
 }
 
 #[test]
@@ -3426,9 +3174,9 @@ fn a_unit_that_did_not_start_is_stopped_when_its_approval_stays() {
     let mut t = world();
     t.w.host.start_wait = Duration::from_millis(200);
     t.fail("store", "--undo|conflict");
-    fs::write(t.dir.join("fail-start"), "x\n").unwrap();
-    t.w.host.start_cmd = Some(t.dir.join("gh").to_string_lossy().into_owned());
-    t.fail("gh", "7");
+    let start_ok = t.dir.join("start-ok");
+    tehas_core::testing::write_exe(&start_ok, "#!/bin/sh\nexit 0\n").unwrap();
+    t.w.host.start_cmd = Some(start_ok.to_string_lossy().into_owned());
     t.w.host.stop_cmd = Some(t.dir.join("status").to_string_lossy().into_owned());
     let a = t.apply(json!([start_of(8, "approved")]));
     assert!(!a.log.iter().any(|l| l.starts_with("WARN: could not stop")));
@@ -3897,7 +3645,7 @@ fn a_sweep_removes_a_link_and_never_what_it_points_at() {
     assert!(keep.join("inside").is_dir());
 }
 
-use super::plan::{no_later_parts, plan_view, q_render};
+use super::plan::{plan_view, q_render};
 use tehas_core::question::{q_clean, ASK_PLAN, ONLY_ALLOWED};
 
 #[test]
@@ -3938,31 +3686,6 @@ fn a_planning_question_is_rendered_as_the_bash_renders_it() {
     assert!(!r.contains("- [ ]"));
 }
 
-#[test]
-fn later_parts_of_none_and_of_something() {
-    assert!(no_later_parts(
-        "## Plan\nx\n## Later parts\nNone.\n## Next\nmore"
-    ));
-    assert!(no_later_parts("**Later parts:** none"));
-    assert!(!no_later_parts("## Later parts\n- the rest"));
-    assert!(!no_later_parts("no section at all"));
-    assert!(no_later_parts("Later parts (if any): None"));
-    for (body, none) in [
-        ("No later parts here.\n## Later parts\n\n- none\n", true),
-        ("## Later parts\nNone.\n## Evidence\nx - a:1\n", true),
-        ("## Spec\nLater parts: none\n", true),
-        ("### Later parts\n1. Next\n## Evidence\n", false),
-        ("## Later Parts\n- Cache it\n", false),
-        ("**Later parts**\n- Cache it\n", false),
-        ("## Later parts:\n- Cache it\n", false),
-        ("### Later parts (not this issue)\n- Cache it\n", false),
-        ("Later parts: cache it\n", false),
-        ("## Deliverables\n1. All of it\n", false),
-    ] {
-        assert_eq!(no_later_parts(body), none, "{body}");
-    }
-}
-
 fn plan_row(t: &World, planning: Value) {
     fs::write(
         t.dir.join("plan"),
@@ -3979,16 +3702,13 @@ fn turn_ended(t: &World, n: u64, rc: &str, out: Value) {
 #[test]
 fn a_turn_that_ended_is_recorded_and_its_question_posted() {
     let mut t = world();
-    plan_row(
-        &t,
-        json!({"turns": 1, "session": "s-1", "label": "tehas:plan"}),
-    );
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": PLAN}));
     turn_ended(
         &t,
         7,
         "0",
         json!({"session": "s-2", "text": "Which?", "question": {"question": "Q", "options": [{"label": "A"}]},
-        "filed": ["https://github.com/example-owner/example-product/issues/9", "no address"]}),
+        "filed": ["https://fake.test/example-owner/example-product/t/9", "no address"]}),
     );
     let a = t.apply(json!([{"plan_collect": 7}]));
     assert_eq!(a.log, vec!["done planning #7 turn=2 rc=0"]);
@@ -3997,11 +3717,9 @@ fn a_turn_that_ended_is_recorded_and_its_question_posted() {
         .iter()
         .find(|c| c.starts_with("store plan-end 7 --turn"))
         .unwrap();
-    assert!(end.contains("--turn 2 --outcome finished --rc 0 --session s-2 --option A --filed https://github.com/example-owner/example-product/issues/9 --out "));
+    assert!(end.contains("--turn 2 --outcome finished --rc 0 --session s-2 --option A --filed 9=https://fake.test/example-owner/example-product/t/9 --out "));
     assert!(w.iter().any(|c| asked(c, 7)
-        && c.contains(
-            "Filed in this turn: https://github.com/example-owner/example-product/issues/9"
-        )));
+        && c.contains("Filed in this turn: https://fake.test/example-owner/example-product/t/9")));
     assert!(w.contains(&"store question-asked 7 --id 4002 --kind plan".to_string()));
     assert!(changed(
         &w,
@@ -4011,6 +3729,480 @@ fn a_turn_that_ended_is_recorded_and_its_question_posted() {
     assert!(w.contains(&"store plan-end 7 --posted".to_string()));
     assert!(!Home::new(&t.w.home).plan_file(7, ".rc").exists());
     assert!(!Home::new(&t.w.home).plan_file(7, ".out").exists());
+}
+
+/// The options the store keeps mirror the question as posted: the end of the
+/// session stands before the answer that files and closes, so a tick or an
+/// answer numbers them as the person was shown them.
+#[test]
+fn the_options_on_record_keep_the_end_before_the_answer_that_closes() {
+    let mut t = world();
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
+    turn_ended(
+        &t,
+        7,
+        "0",
+        json!({"session": "s-1", "text": "Drafted.", "question": {"question": "Q", "options": [
+        {"label": "Update this issue"}, {"label": "File as a new issue"},
+        {"label": tehas_core::plan::FILE_AND_CLOSE}]}
+        }),
+    );
+    t.apply(json!([{"plan_collect": 7}]));
+    let end = t
+        .writes()
+        .iter()
+        .find(|c| c.starts_with("store plan-end 7 --turn"))
+        .unwrap()
+        .clone();
+    assert!(
+        end.contains("--option Update this issue --option File as a new issue --option End this planning session --option File as a new issue and close this one"),
+        "{end}"
+    );
+}
+
+/// (F-C5b a) The filed list is read by the site, not by its letters. An
+/// address of another case is the ticket the site names in it, an address
+/// of another project keeps that item's own number, and a closing slash is
+/// no word of the address: the real reading trims it and names the item,
+/// and the row stores the address as the site named it, without the
+/// slash, so a whole-name reading lands on what stands in the store. An
+/// address that is no whole address at all answers none, as a text that
+/// holds no address was before.
+#[test]
+fn the_filed_list_is_read_by_the_site_and_not_by_its_letters() {
+    let mut t = world();
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": PLAN}));
+    turn_ended(
+        &t,
+        7,
+        "0",
+        json!({"session": "s-2", "text": "Words.", "filed": [
+            "https://fake.test/Example-Owner/Example-Product/t/9",
+            "https://fake.test/other/place/t/3",
+            "https://fake.test/example-owner/example-product/t/11/"
+        ]}),
+    );
+    t.apply(json!([{"plan_collect": 7}]));
+    let end = t
+        .writes()
+        .iter()
+        .find(|c| c.starts_with("store plan-end 7 --turn"))
+        .cloned()
+        .expect("the plan-end call");
+    assert!(
+        end.contains("--filed 9=https://fake.test/Example-Owner/Example-Product/t/9"),
+        "{end}"
+    );
+    assert!(
+        end.contains("--filed 3=https://fake.test/other/place/t/3"),
+        "{end}"
+    );
+    assert!(
+        end.contains("--filed 11=https://fake.test/example-owner/example-product/t/11"),
+        "{end}"
+    );
+    assert!(
+        !end.contains("example-product/t/11/"),
+        "the row stores the address without the closing slash: {end}"
+    );
+}
+
+/// A reading of the site that failed is no answer of the site: the end
+/// waits for the next poll and says why, and records no end.
+#[test]
+fn a_plan_end_whose_reading_failed_waits_with_a_line() {
+    let mut t = world();
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": PLAN}));
+    let site =
+        tehas_ports::fake::Faulty::new(filed_site()).on_reads(tehas_ports::fake::Fault::Timeout);
+    t.w.named_link =
+        std::sync::Arc::new(move |urls: &[String]| crate::apply::read_links(&site, urls));
+    turn_ended(
+        &t,
+        7,
+        "0",
+        json!({"session": "s-1", "filed": ["https://fake.test/example-owner/example-product/t/9"]}),
+    );
+    let a = t.apply(json!([{"plan_collect": 7}]));
+    assert!(
+        a.log.iter().any(|l| l
+            == "WARN: the site could not read the addresses the turn of #7 filed; the next poll tries again"),
+        "{:?}",
+        a.log
+    );
+    assert!(!t
+        .writes()
+        .iter()
+        .any(|c| c.starts_with("store plan-end 7 --turn")));
+}
+
+/// An address the site reads whole and names nothing of is no filing of
+/// ours: the turn ends on this poll, with no filed entry for it. Waiting
+/// for such an address to be named is waiting for an answer the site has
+/// already given.
+#[test]
+fn a_filed_address_of_another_host_ends_the_turn_at_once() {
+    let mut t = world();
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": PLAN}));
+    turn_ended(
+        &t,
+        7,
+        "0",
+        json!({"session": "s-1", "filed": ["https://other.test/x"]}),
+    );
+    t.apply(json!([{"plan_collect": 7}]));
+    let end = t
+        .writes()
+        .iter()
+        .find(|c| c.starts_with("store plan-end 7 --turn"))
+        .cloned()
+        .unwrap_or_default();
+    assert!(end.contains("--outcome finished"), "{end}");
+    assert!(!end.contains("other.test"), "{end}");
+}
+
+/// The replace asks the project's own page nothing: the reading of the
+/// address itself says whose item it names, so a site whose page reading
+/// answers nothing replaces with its own filing as any other site does.
+/// Before, a failed page reading held the replace waiting at every poll,
+/// the person read nothing, and the same replace repeated for ever.
+#[test]
+fn a_replace_asks_no_home_page_and_judges_the_filing_by_its_reading() {
+    let mut t = world();
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
+    reads_issue(&mut t, 9, |i| i.text("The plan.\n## Later parts\nNone"));
+    turn_ended(
+        &t,
+        7,
+        "0",
+        json!({"session": "s-1", "text": "Done.", "filed": ["https://fake.test/example-owner/example-product/t/9"]}),
+    );
+    let a = t.apply(json!([{"plan_collect": 7}]));
+    assert_eq!(
+        a.log,
+        vec![
+            "planning #7 ended: tehas:replaced by https://fake.test/example-owner/example-product/t/9",
+            "done planning #7 turn=2 rc=0"
+        ],
+        "the page is asked nothing and the replace stands: {:?}",
+        a.log
+    );
+    assert!(t.writes().contains(&sent(&tehas_ports::Write::Close {
+        ticket: key(7),
+        reason: tehas_ports::CloseReason::NotPlanned,
+    })));
+}
+
+/// A turn that waits on a reading of the site waits a named number of
+/// polls: the tenth ends it, with the count in its line, and its files
+/// are kept.
+#[test]
+fn a_waiting_plan_turn_ends_after_ten_polls_and_keeps_its_files() {
+    let mut t = world();
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": PLAN}));
+    let site =
+        tehas_ports::fake::Faulty::new(filed_site()).on_reads(tehas_ports::fake::Fault::Timeout);
+    t.w.named_link =
+        std::sync::Arc::new(move |urls: &[String]| crate::apply::read_links(&site, urls));
+    fs::create_dir_all(t.w.home.join("tmp")).unwrap();
+    fs::write(t.w.home.join("tmp/plan-7.brief.md"), "the brief").unwrap();
+    turn_ended(
+        &t,
+        7,
+        "0",
+        json!({"session": "s-1", "text": "Words.",
+               "question": {"question": "Q", "options": [{"label": "A"}]},
+               "filed": ["https://fake.test/example-owner/example-product/t/9"]}),
+    );
+    for _ in 0..9 {
+        t.apply(json!([{"plan_collect": 7}]));
+        assert!(!t
+            .writes()
+            .iter()
+            .any(|c| c.starts_with("store plan-end 7 --turn")));
+    }
+    let a = t.apply(json!([{"plan_collect": 7}]));
+    assert!(a.log.iter().any(|l| l.contains("10 polls")), "{:?}", a.log);
+    let end = t
+        .writes()
+        .iter()
+        .find(|c| c.starts_with("store plan-end 7 --turn 2 --outcome finished"))
+        .cloned()
+        .unwrap_or_default();
+    assert!(!end.is_empty(), "the bound ends the turn: {:?}", a.log);
+    // The boxes the person was shown stand on the record with the end:
+    // a tick reads the options on record, and none kept is a tick with
+    // nothing to answer. The filed addresses stand too, as the session
+    // gave them and without a number no reading gave one: this is where
+    // the next turn reads that this one filed.
+    assert!(end.contains("--option A"), "the boxes are kept: {end}");
+    assert!(
+        end.contains("--filed https://fake.test/example-owner/example-product/t/9")
+            && !end.contains("--filed 9="),
+        "the addresses stand without a number: {end}"
+    );
+    assert!(
+        t.w.home.join("tmp/plan-7.brief.md").exists(),
+        "the turn ends with its files kept"
+    );
+}
+
+/// A filed address may hold an equals sign, for a query names a page:
+/// the bound end passes it whole and keeps it without a number, and the
+/// turn ends. Split at the first sign such an address would be no
+/// marker, the store would refuse the whole end, and the turn would
+/// stand for ever, the very fault the ended wait cured.
+#[test]
+fn a_filed_address_holding_an_equals_sign_ends_the_bound_turn_whole() {
+    let mut t = world();
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": PLAN}));
+    let site =
+        tehas_ports::fake::Faulty::new(filed_site()).on_reads(tehas_ports::fake::Fault::Timeout);
+    t.w.named_link =
+        std::sync::Arc::new(move |urls: &[String]| crate::apply::read_links(&site, urls));
+    turn_ended(
+        &t,
+        7,
+        "0",
+        json!({"session": "s-1", "text": "Words.",
+               "filed": ["https://fake.test/example-owner/example-product/t/9?ref=1"]}),
+    );
+    for _ in 0..9 {
+        t.apply(json!([{"plan_collect": 7}]));
+    }
+    let a = t.apply(json!([{"plan_collect": 7}]));
+    assert!(a.log.iter().any(|l| l.contains("10 polls")), "{:?}", a.log);
+    let end = t
+        .writes()
+        .iter()
+        .find(|c| c.starts_with("store plan-end 7 --turn 2 --outcome finished"))
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        end.contains("--filed https://fake.test/example-owner/example-product/t/9?ref=1")
+            && !end.contains("--filed 9="),
+        "the address with a query stands whole: {end}"
+    );
+}
+
+/// A filed text that is no address holds no end either: the bound end
+/// leaves it out of the kept list and names it in the log, so the turn
+/// ends instead of standing for ever on a store that must refuse the
+/// whole end for one such text.
+#[test]
+fn a_filed_text_that_is_no_address_is_left_out_named_and_the_turn_ends() {
+    let mut t = world();
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": PLAN}));
+    let site =
+        tehas_ports::fake::Faulty::new(filed_site()).on_reads(tehas_ports::fake::Fault::Timeout);
+    t.w.named_link =
+        std::sync::Arc::new(move |urls: &[String]| crate::apply::read_links(&site, urls));
+    turn_ended(
+        &t,
+        7,
+        "0",
+        json!({"session": "s-1", "text": "Words.",
+               "filed": ["https://fake.test/example-owner/example-product/t/9", "no address at all"]}),
+    );
+    for _ in 0..9 {
+        t.apply(json!([{"plan_collect": 7}]));
+    }
+    let a = t.apply(json!([{"plan_collect": 7}]));
+    assert!(a.log.iter().any(|l| l.contains("10 polls")), "{:?}", a.log);
+    assert!(
+        a.log
+            .iter()
+            .any(|l| l.contains("no address at all") && l.contains("no filed entry")),
+        "the bad text is named in the log: {:?}",
+        a.log
+    );
+    let end = t
+        .writes()
+        .iter()
+        .find(|c| c.starts_with("store plan-end 7 --turn 2 --outcome finished"))
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        end.contains("--filed https://fake.test/example-owner/example-product/t/9")
+            && !end.contains("no address at all"),
+        "the good address stands and the bad text is out: {end}"
+    );
+}
+
+/// The post of a turn whose reading of the filed addresses failed counts
+/// its wait as the collect counts it: the poll bumps the count and posts
+/// nothing, and the wait has an end.
+#[test]
+fn a_plan_post_whose_reading_failed_counts_the_wait() {
+    let mut t = world();
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": PLAN}));
+    let site =
+        tehas_ports::fake::Faulty::new(filed_site()).on_reads(tehas_ports::fake::Fault::Timeout);
+    t.w.named_link =
+        std::sync::Arc::new(move |urls: &[String]| crate::apply::read_links(&site, urls));
+    fs::write(
+        Home::new(&t.w.home).plan_file(7, ".out"),
+        json!({"session": "s-1", "text": "Words.",
+               "question": {"question": "Q", "options": [{"label": "A"}]},
+               "filed": ["https://fake.test/example-owner/example-product/t/9"]})
+        .to_string(),
+    )
+    .unwrap();
+    t.apply(json!([{"plan_post": 7}]));
+    let w = t.writes();
+    assert!(
+        w.iter().any(|c| c.starts_with("store plan-wait 7")),
+        "the poll takes the count as the collect does: {w:?}"
+    );
+    assert!(
+        !w.iter().any(|c| c.starts_with("store question-asked")),
+        "the wait posts nothing: {w:?}"
+    );
+}
+
+/// The bound of that wait posts the question: one line says the
+/// addresses could not be read, the session's files stay, and the
+/// labels are passed on as any other ask passes them.
+#[test]
+fn a_plan_post_at_the_bound_posts_the_question_and_keeps_its_files() {
+    let mut t = world();
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": PLAN}));
+    let site =
+        tehas_ports::fake::Faulty::new(filed_site()).on_reads(tehas_ports::fake::Fault::Timeout);
+    t.w.named_link =
+        std::sync::Arc::new(move |urls: &[String]| crate::apply::read_links(&site, urls));
+    let keep = t.dir.join("works/tehas-work-plan-7.keep");
+    fs::create_dir_all(&keep).unwrap();
+    fs::write(keep.join("draft.json"), "{}").unwrap();
+    fs::write(
+        Home::new(&t.w.home).plan_file(7, ".out"),
+        json!({"session": "s-1", "text": "Words.",
+               "question": {"question": "Q", "options": [{"label": "A"}]},
+               "filed": ["https://fake.test/example-owner/example-product/t/9/",
+                         "https://other.test/x"]})
+        .to_string(),
+    )
+    .unwrap();
+    for _ in 0..9 {
+        t.apply(json!([{"plan_post": 7}]));
+        assert!(
+            !t.writes()
+                .iter()
+                .any(|c| c.starts_with("store question-asked")),
+            "the wait posts nothing before the bound"
+        );
+    }
+    t.apply(json!([{"plan_post": 7}]));
+    let w = t.writes();
+    assert!(
+        w.iter()
+            .any(|c| c.starts_with("store question-asked 7 --id") && c.contains("--kind plan")),
+        "the bound posts the question: {w:?}"
+    );
+    assert!(
+        w.iter()
+            .any(|c| asked(c, 7)
+                && c.contains("The addresses of what was filed could not be read")),
+        "one line says the reading failed: {w:?}"
+    );
+    // The line names each address the turn filed, cleaned: the record
+    // alone will hold them after this ask, and the person reads the
+    // question before the ask removes the file that named them.
+    assert!(
+        w.iter().any(|c| asked(c, 7)
+            && c.contains("https://fake.test/example-owner/example-product/t/9,")
+            && c.contains("https://other.test/x")),
+        "the posted line names each address: {w:?}"
+    );
+    assert!(
+        !w.iter().any(|c| asked(c, 7) && c.contains("t/9/")),
+        "the line cleans the closing slash: {w:?}"
+    );
+    assert!(
+        changed(
+            &w,
+            7,
+            &format!("--remove-label {PLANNING} --add-label {QUESTION}")
+        ),
+        "the labels are passed on: {w:?}"
+    );
+    assert!(w.contains(&"store plan-end 7 --posted".to_string()));
+    assert!(
+        keep.join("draft.json").exists(),
+        "the session's files stay through the bound"
+    );
+}
+
+/// The same count at the replace: a re-reading that failed waits with the
+/// count, and its bound asks the person instead of replacing, with the
+/// files kept.
+#[test]
+fn a_plan_replace_at_the_bound_asks_instead_of_replacing_and_keeps_its_files() {
+    let mut t = world();
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
+    reads_issue(&mut t, 9, |i| i.text("the plan"));
+    // The post's own reading stands; it is the replace's re-reading that
+    // fails, which is the path that waited without a count.
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let good = filed_site();
+    let bad =
+        tehas_ports::fake::Faulty::new(filed_site()).on_reads(tehas_ports::fake::Fault::Timeout);
+    let seen = calls.clone();
+    t.w.named_link = std::sync::Arc::new(move |urls: &[String]| {
+        let turn = seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if turn.is_multiple_of(2) {
+            crate::apply::read_links(&good, urls)
+        } else {
+            crate::apply::read_links(&bad, urls)
+        }
+    });
+    let keep = t.dir.join("works/tehas-work-plan-7.keep");
+    fs::create_dir_all(&keep).unwrap();
+    fs::write(keep.join("draft.json"), "{}").unwrap();
+    fs::write(
+        Home::new(&t.w.home).plan_file(7, ".out"),
+        json!({"session": "s-1", "text": "Words.",
+               "question": {"question": "Q", "options": [{"label": "A"}]},
+               "filed": ["https://fake.test/example-owner/example-product/t/9"]})
+        .to_string(),
+    )
+    .unwrap();
+    for _ in 0..9 {
+        t.apply(json!([{"plan_post": 7}]));
+        assert!(
+            !t.writes()
+                .iter()
+                .any(|c| c
+                    .contains("Replaced by https://fake.test/example-owner/example-product/t/9")),
+            "the wait replaces nothing before the bound"
+        );
+    }
+    let w_after = t.writes();
+    assert!(
+        w_after.iter().any(|c| c.starts_with("store plan-wait 7")),
+        "the replace counts the wait too: {w_after:?}"
+    );
+    t.apply(json!([{"plan_post": 7}]));
+    let w = t.writes();
+    assert!(
+        w.iter()
+            .any(|c| c.starts_with("store question-asked 7 --id") && c.contains("--kind plan")),
+        "the bound asks the person: {w:?}"
+    );
+    assert!(
+        w.iter()
+            .any(|c| asked(c, 7)
+                && c.contains("The addresses of what was filed could not be read")),
+        "one line says the reading failed: {w:?}"
+    );
+    assert!(
+        !w.iter().any(|c| c.contains("Replaced by")),
+        "the bound asks, it does not replace: {w:?}"
+    );
+    assert!(
+        keep.join("draft.json").exists(),
+        "the files stay through the bound"
+    );
 }
 
 #[test]
@@ -4337,19 +4529,16 @@ fn a_session_pi_lost_is_ended_and_said_once() {
 #[test]
 fn a_refine_that_filed_replaces_its_issue() {
     let mut t = world();
-    plan_row(
-        &t,
-        json!({"turns": 1, "session": "s-1", "label": "tehas:refine"}),
-    );
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
     reads_issue(&mut t, 9, |i| i.text("The plan.\n## Later parts\nNone"));
     turn_ended(
         &t,
         7,
         "0",
-        json!({"session": "s-1", "text": "Done.", "filed": ["https://github.com/example-owner/example-product/issues/9"]}),
+        json!({"session": "s-1", "text": "Done.", "filed": ["https://fake.test/example-owner/example-product/t/9"]}),
     );
     let a = t.apply(json!([{"plan_collect": 7}]));
-    assert_eq!(a.log, vec!["planning #7 ended: tehas:replaced by https://github.com/example-owner/example-product/issues/9", "done planning #7 turn=2 rc=0"]);
+    assert_eq!(a.log, vec!["planning #7 ended: tehas:replaced by https://fake.test/example-owner/example-product/t/9", "done planning #7 turn=2 rc=0"]);
     let w = t.writes();
     assert!(edit_of(&w, 9).is_some_and(|(_, b)| b.starts_with("Replaces #7")));
     assert!(w.contains(&sent(&tehas_ports::Write::AddPart {
@@ -4379,12 +4568,63 @@ fn a_refine_that_filed_replaces_its_issue() {
     assert_eq!(p.at, tehas_ports::At::new(1793008800));
     let ledger = fs::read_to_string(Home::new(&t.w.home).state(State::Refined)).unwrap();
     assert!(ledger.contains(
-        r#""source":7,"filed":9,"url":"https://github.com/example-owner/example-product/issues/9"}"#
+        r#""source":7,"filed":9,"url":"https://fake.test/example-owner/example-product/t/9"}"#
     ));
     // Its room for planning is free for the next poll, and the issue closed
     // waits for nothing.
     assert!(Home::new(&t.w.home).state(State::DispatchAgain).exists());
     assert!(t.w.plans_ended.is_empty(), "{:?}", t.w.plans_ended);
+}
+
+#[test]
+fn a_refine_that_filed_a_closing_slashed_address_stands_it_without_one() {
+    // The address of a filed refined plan keeps no closing slash, so a
+    // later reading by the whole address finds what stands in the store.
+    // This law files the refine's issue by an address whose raw form ends
+    // with a slash, and every word the store keeps of it names none.
+    let mut t = world();
+    plan_row(
+        &t,
+        json!({"turns": 1, "session": "s-1", "label": refine_word()}),
+    );
+    reads_issue(&mut t, 9, |i| i.text("The plan.\n## Later parts\nNone"));
+    turn_ended(
+        &t,
+        7,
+        "0",
+        json!({"session": "s-1", "text": "Done.",
+            "filed": ["https://fake.test/example-owner/example-product/t/9/"]}),
+    );
+    let a = t.apply(json!([{"plan_collect": 7}]));
+    // The turn ends as a replace, as it does without the closing slash.
+    assert!(
+        a.log
+            .iter()
+            .any(|l| l.starts_with(&format!("planning #7 ended: {REPLACED} by"))),
+        "{:?}",
+        a.log
+    );
+    assert!(
+        a.log.iter().any(|l| l == "done planning #7 turn=2 rc=0"),
+        "{:?}",
+        a.log
+    );
+    // The store keeps the refined line with the whole address: the url
+    // ends where the address ends, and a closing slash stands on none of
+    // it, so the reading back finds the line by the name it gives.
+    let ledger = fs::read_to_string(Home::new(&t.w.home).state(State::Refined)).unwrap();
+    let line = ledger
+        .lines()
+        .find(|l| l.contains(r#""source":7,"filed":9"#))
+        .unwrap_or_else(|| panic!("no refined line for the filed issue: {ledger}"));
+    assert!(
+        line.contains(r#""url":"https://fake.test/example-owner/example-product/t/9"}"#),
+        "the refined line does not stand the address whole: {line}"
+    );
+    assert!(
+        !line.contains("t/9/"),
+        "the refined line kept the closing slash of the raw address: {line}"
+    );
 }
 
 // The refine label, as `host/labels.tsv` names it: the table owns the word.
@@ -4404,7 +4644,7 @@ fn a_close_the_journal_said_done_raises_no_ticket_closed() {
         &t,
         7,
         "0",
-        json!({"session": "s-1", "text": "Done.", "filed": ["https://github.com/example-owner/example-product/issues/9"]}),
+        json!({"session": "s-1", "text": "Done.", "filed": ["https://fake.test/example-owner/example-product/t/9"]}),
     );
     // The poll's settle read the close done: an earlier call landed it.
     // This poll must not close it again, and must not raise its
@@ -4414,7 +4654,7 @@ fn a_close_the_journal_said_done_raises_no_ticket_closed() {
         reason: tehas_ports::CloseReason::NotPlanned,
     };
     let kept = tehas_core::journal::kept(&close).unwrap();
-    let k = looked_key(7, "", &json!(kept), &Value::Null);
+    let k = looked_key(7, &json!(kept));
     t.w.looked.insert(k, Looked::Done(String::new()));
     t.apply(json!([{"plan_collect": 7}]));
     let w = t.writes();
@@ -4441,7 +4681,7 @@ fn a_close_the_site_answered_without_a_time_raises_no_event() {
         &t,
         7,
         "0",
-        json!({"session": "s-1", "text": "Done.", "filed": ["https://github.com/example-owner/example-product/issues/9"]}),
+        json!({"session": "s-1", "text": "Done.", "filed": ["https://fake.test/example-owner/example-product/t/9"]}),
     );
     fs::write(t.dir.join("closed-at"), "none\n").unwrap();
     let a = t.apply(json!([{"plan_collect": 7}]));
@@ -4532,7 +4772,7 @@ fn a_close_answered_but_not_recorded_raises_once_from_the_settle() {
         &t,
         7,
         "0",
-        json!({"session": "s-1", "text": "Done.", "filed": ["https://github.com/example-owner/example-product/issues/9"]}),
+        json!({"session": "s-1", "text": "Done.", "filed": ["https://fake.test/example-owner/example-product/t/9"]}),
     );
     // The close is the eighth journalled write of this refine: only its
     // settle is refused. The close was sent and answered; nothing is
@@ -4642,7 +4882,6 @@ fn a_plan_chosen_for_its_issue_is_written_onto_it_and_ends_the_session() {
 /// asked for, which none of the checks of #1210 refuses. `plan_clear` writes
 /// the draft's own text, not the document's, so this is the text a case that
 /// reaches the write must hold.
-const PLAN_LABELLED: &str = "2026-10-01T00:00:00Z";
 /// A line of a plan that says something of the issue, which no check of
 /// #1210 refuses. The stub of the world records a body given on standard
 /// input as one line of its log per line of the text, so a case that names
@@ -4667,19 +4906,13 @@ fn plan_draft() -> String {
 const LABEL_OFF: &str = "--remove-label tehas:question --remove-label tehas:planning --remove-label tehas:plan --remove-label needs-human-attention --add-label tehas:ready";
 
 /// The poll a drafted plan with no open points ends in, up to the store's
-/// `clear`: a session of `by`, its `tehas:plan` by `labeller`, the issue open
-/// and the draft kept.
-fn clear_plan(t: &mut World, session: Value, labeller: &str) {
-    clear_draft(
-        t,
-        session,
-        labeller,
-        &json!({"title": PLAN_TITLE, "spec": PLAN_BODY}),
-    );
+/// `clear`: a session of `by`, the issue open and the draft kept.
+fn clear_plan(t: &mut World, session: Value) {
+    clear_draft(t, session, &json!({"title": PLAN_TITLE, "spec": PLAN_BODY}));
 }
 
 /// The same poll with some other draft kept beside the session.
-fn clear_draft(t: &mut World, session: Value, labeller: &str, draft: &Value) {
+fn clear_draft(t: &mut World, session: Value, draft: &Value) {
     plan_row(t, session);
     turn_ended(
         t,
@@ -4691,15 +4924,9 @@ fn clear_draft(t: &mut World, session: Value, labeller: &str, draft: &Value) {
     let keep = t.dir.join("works/tehas-work-plan-7.keep");
     fs::create_dir_all(&keep).unwrap();
     fs::write(keep.join("draft.json"), draft.to_string()).unwrap();
-    fs::write(
-        t.dir.join("events-7"),
-        json!([{"event": "labeled", "label": {"name": "tehas:plan"},
-            "actor": {"login": labeller}, "created_at": PLAN_LABELLED}])
-        .to_string(),
-    )
-    .unwrap();
     // The issue as the tickets port reads it for the plan: open, its title
-    // and its text what `made` and the sum read.
+    // and its text what `made` and the sum read. The event that says who put
+    // the planning mark on is the judged read's, of `credits_with`.
     reads_issue(t, 7, |i| i.title("search").text("make it fast"));
 }
 
@@ -4747,7 +4974,7 @@ fn asks(t: &World) {
 #[test]
 fn a_plan_with_no_open_points_from_an_allowed_account_updates_and_starts() {
     let mut t = world();
-    clear_plan(&mut t, alices_session(), "alice");
+    clear_plan(&mut t, alices_session());
     let a = t.apply(json!([{"plan_collect": 7}]));
     let w = t.writes();
     assert!(
@@ -4801,7 +5028,6 @@ fn a_plan_with_no_open_points_goes_on_masked_and_its_sum_binds_the_masked_text()
     clear_draft(
         &mut t,
         alices_session(),
-        "alice",
         &json!({"title": title, "spec": body}),
     );
     t.apply(json!([{"plan_collect": 7}]));
@@ -4873,7 +5099,7 @@ fn a_ticked_plan_is_written_masked_with_its_title_cut_to_what_github_holds() {
 #[test]
 fn the_plan_goes_on_with_the_issues_words_folded_as_the_tick_does() {
     let mut t = world();
-    clear_plan(&mut t, alices_session(), "alice");
+    clear_plan(&mut t, alices_session());
     t.apply(json!([{"plan_collect": 7}]));
     let all = fs::read_to_string(t.dir.join("calls.log")).unwrap();
     assert!(
@@ -4893,7 +5119,7 @@ const SPEC_BLOCK: &str = "```pi-spec v1\n{\"intent\":\"faster search\"}\n```";
 #[test]
 fn an_issue_s_spec_block_survives_the_plan_and_is_in_the_sum_the_ready_must_match() {
     let mut t = world();
-    clear_plan(&mut t, alices_session(), "alice");
+    clear_plan(&mut t, alices_session());
     // The issue on the tickets port, with the block at the top of its text.
     reads_issue(&mut t, 7, |i| {
         i.title("search")
@@ -4939,7 +5165,6 @@ fn a_plan_that_links_a_new_attachment_is_refused_whether_or_not_the_block_links_
     clear_draft(
         &mut t,
         alices_session(),
-        "alice",
         &json!({"title": PLAN_TITLE,
                 "spec": format!("{PLAN_BODY}\n\nSee {added}")}),
     );
@@ -4957,7 +5182,7 @@ fn a_plan_that_links_a_new_attachment_is_refused_whether_or_not_the_block_links_
 #[test]
 fn a_plan_that_could_not_be_written_is_written_by_the_next_poll_on_the_same_terms() {
     let mut t = world();
-    clear_plan(&mut t, alices_session(), "alice");
+    clear_plan(&mut t, alices_session());
     t.fail("send", "EditTicket");
     let a = t.apply(json!([{"plan_collect": 7}]));
     assert!(a.log.iter().any(|l| l.contains("could not be written")));
@@ -4989,7 +5214,6 @@ fn a_masked_or_cut_plan_that_could_not_be_written_is_written_by_the_next_poll() 
         clear_draft(
             &mut t,
             alices_session(),
-            "alice",
             &json!({"title": title, "spec": spec}),
         );
         t.fail("send", "EditTicket");
@@ -5007,7 +5231,7 @@ fn a_masked_or_cut_plan_that_could_not_be_written_is_written_by_the_next_poll() 
 #[test]
 fn a_plan_with_open_points_asks() {
     let mut t = world();
-    clear_plan(&mut t, alices_session(), "alice");
+    clear_plan(&mut t, alices_session());
     turn_ended(
         &t,
         7,
@@ -5026,7 +5250,7 @@ fn a_refine_session_asks_whatever_its_outcome_says() {
     let mut t = world();
     let mut row = alices_session();
     row["label"] = json!("tehas:refine");
-    clear_plan(&mut t, row, "alice");
+    clear_plan(&mut t, row);
     t.apply(json!([{"plan_collect": 7}]));
     asks(&t);
 }
@@ -5036,7 +5260,7 @@ fn an_automatic_session_asks() {
     let mut t = world();
     let mut row = alices_session();
     row["auto"] = json!(true);
-    clear_plan(&mut t, row, "alice");
+    clear_plan(&mut t, row);
     t.apply(json!([{"plan_collect": 7}]));
     asks(&t);
 }
@@ -5047,14 +5271,14 @@ fn the_millwrights_tehas_plan_asks_even_on_the_list() {
     t.w.host.allowed.push("mill-bot".into());
     let mut row = alices_session();
     row["by"] = json!("mill-bot");
-    clear_plan(&mut t, row, "mill-bot");
+    clear_plan(&mut t, row);
     t.apply(json!([{"plan_collect": 7}]));
     asks(&t);
     let mut t = world();
     t.w.host.allowed.push("mill-bot".into());
     let mut row = alices_session();
     row["by"] = json!("mill-bot[bot]");
-    clear_plan(&mut t, row, "mill-bot[bot]");
+    clear_plan(&mut t, row);
     t.apply(json!([{"plan_collect": 7}]));
     asks(&t);
 }
@@ -5065,7 +5289,7 @@ fn a_plan_the_millwright_answered_for_asks() {
     let mut row = alices_session();
     row["answers"] = json!([{"turn": 1, "by": "alice", "millwright": false},
         {"turn": 2, "by": "mill-bot", "millwright": true}]);
-    clear_plan(&mut t, row, "alice");
+    clear_plan(&mut t, row);
     t.apply(json!([{"plan_collect": 7}]));
     asks(&t);
 }
@@ -5075,7 +5299,7 @@ fn an_account_outside_the_list_asks() {
     let mut t = world();
     let mut row = alices_session();
     row["by"] = json!("mallory");
-    clear_plan(&mut t, row, "mallory");
+    clear_plan(&mut t, row);
     t.apply(json!([{"plan_collect": 7}]));
     asks(&t);
 }
@@ -5083,7 +5307,7 @@ fn an_account_outside_the_list_asks() {
 #[test]
 fn a_session_the_label_events_do_not_bear_out_asks() {
     let mut t = world();
-    clear_plan(&mut t, alices_session(), "mallory");
+    clear_plan(&mut t, alices_session());
     // The judged read of the label events credits another account's plan.
     t.w.credits = Some(credits_with(PlanProof::By("mallory")));
     t.apply(json!([{"plan_collect": 7}]));
@@ -5096,30 +5320,30 @@ fn an_unknown_labeller_asks() {
     let mut t = world();
     let mut row = alices_session();
     row["by"] = Value::Null;
-    clear_plan(&mut t, row, "alice");
+    clear_plan(&mut t, row);
     t.apply(json!([{"plan_collect": 7}]));
     asks(&t);
     // No event on the issue at all.
     let mut t = world();
-    clear_plan(&mut t, alices_session(), "alice");
+    clear_plan(&mut t, alices_session());
     t.w.credits = Some(credits_with(PlanProof::None));
     t.apply(json!([{"plan_collect": 7}]));
     asks(&t);
     // An event that names nobody.
     let mut t = world();
-    clear_plan(&mut t, alices_session(), "alice");
+    clear_plan(&mut t, alices_session());
     t.w.credits = Some(credits_with(PlanProof::NoAccount));
     t.apply(json!([{"plan_collect": 7}]));
     asks(&t);
     // An answer that is no list of events.
     let mut t = world();
-    clear_plan(&mut t, alices_session(), "alice");
+    clear_plan(&mut t, alices_session());
     t.w.credits = Some(credits_with(PlanProof::Unread));
     t.apply(json!([{"plan_collect": 7}]));
     asks(&t);
     // Events that could not be read.
     let mut t = world();
-    clear_plan(&mut t, alices_session(), "alice");
+    clear_plan(&mut t, alices_session());
     t.w.credits = Some(credits_with(PlanProof::Unread));
     t.apply(json!([{"plan_collect": 7}]));
     asks(&t);
@@ -5132,7 +5356,7 @@ fn an_unknown_labeller_asks() {
 #[test]
 fn the_kept_plan_record_names_the_event_the_credits_credit() {
     let mut t = world();
-    clear_plan(&mut t, alices_session(), "alice");
+    clear_plan(&mut t, alices_session());
     t.apply(json!([{"plan_collect": 7}]));
     let record: Value = serde_json::from_str(&fs::read_to_string(the_record(&t)).unwrap()).unwrap();
     assert_eq!(record["by"], "alice");
@@ -5145,7 +5369,7 @@ fn the_kept_plan_record_names_the_event_the_credits_credit() {
 #[test]
 fn a_credit_that_names_no_event_asks() {
     let mut t = world();
-    clear_plan(&mut t, alices_session(), "alice");
+    clear_plan(&mut t, alices_session());
     t.w.credits = Some(credits_with(PlanProof::NoEventId));
     let a = t.apply(json!([{"plan_collect": 7}]));
     asks(&t);
@@ -5164,7 +5388,7 @@ fn a_credit_that_names_no_event_asks() {
 #[test]
 fn a_label_list_not_read_whole_asks() {
     let mut t = world();
-    clear_plan(&mut t, alices_session(), "alice");
+    clear_plan(&mut t, alices_session());
     t.w.credits = Some(credits_with(PlanProof::NoLabels));
     let a = t.apply(json!([{"plan_collect": 7}]));
     asks(&t);
@@ -5184,7 +5408,7 @@ fn a_label_list_not_read_whole_asks() {
 #[test]
 fn a_plan_retry_asks_the_credit_again() {
     let mut t = world();
-    clear_plan(&mut t, alices_session(), "alice");
+    clear_plan(&mut t, alices_session());
     t.fail("send", "EditTicket");
     let a = t.apply(json!([{"plan_collect": 7}]));
     assert!(
@@ -5238,7 +5462,7 @@ fn an_issue_that_cannot_be_read_or_is_not_waiting_asks() {
     // says, as `plan_clear`'s own guard stays for the race between the two.
     {
         let mut t = world();
-        clear_plan(&mut t, alices_session(), "alice");
+        clear_plan(&mut t, alices_session());
         reads_issue(&mut t, 7, approved);
         t.apply(json!([{"plan_collect": 7}]));
         asks(&t);
@@ -5249,7 +5473,7 @@ fn an_issue_that_cannot_be_read_or_is_not_waiting_asks() {
     // on the reads, set after the clear's own `reads_issue`.
     for fault in [Fault::Unreachable, Fault::Server { applied: false }] {
         let mut t = world();
-        clear_plan(&mut t, alices_session(), "alice");
+        clear_plan(&mut t, alices_session());
         let faulty =
             tehas_ports::fake::Faulty::new(tehas_ports::fake::FakeSite::new(&open_issues()))
                 .on(tehas_ports::fake::Op::Tickets(TicketsOp::Ticket), fault);
@@ -5266,7 +5490,7 @@ fn an_issue_that_cannot_be_read_or_is_not_waiting_asks() {
 #[test]
 fn a_draft_that_is_gone_asks() {
     let mut t = world();
-    clear_plan(&mut t, alices_session(), "alice");
+    clear_plan(&mut t, alices_session());
     fs::remove_file(t.dir.join("works/tehas-work-plan-7.keep/draft.json")).unwrap();
     t.apply(json!([{"plan_collect": 7}]));
     asks(&t);
@@ -5299,7 +5523,7 @@ fn a_turn_that_ends_after_its_issue_was_closed_is_dropped_and_its_session_closed
     // person closed it, and posted its plan, its open points and its boxes, and
     // put tehas:question back for the tidy to take off again.
     let mut t = world();
-    clear_plan(&mut t, alices_session(), "alice");
+    clear_plan(&mut t, alices_session());
     issue_state(&mut t, false);
     let a = t.apply(json!([{"plan_collect": 7}]));
     posts_nothing_of_itself(&t);
@@ -5355,7 +5579,7 @@ fn a_turn_that_ends_while_its_issue_is_open_posts_as_before() {
     // The other side of the same read: an open issue answers OPEN and the turn
     // of the case above is posted whole.
     let mut t = world();
-    clear_plan(&mut t, alices_session(), "alice");
+    clear_plan(&mut t, alices_session());
     issue_state(&mut t, true);
     turn_ended(
         &t,
@@ -5489,7 +5713,6 @@ fn a_clear_plan_that_fails_the_check_asks_and_starts_nothing() {
         clear_draft(
             &mut t,
             alices_session(),
-            "alice",
             &json!({"title": title, "spec": spec}),
         );
         // What a refused plan must not do, made to fail if it is ever tried:
@@ -5621,10 +5844,6 @@ fn a_refused_draft_is_refused_once_however_often_the_poll_comes_back() {
         .unwrap();
     let second = &w[second..];
     assert!(!second.iter().any(|c| noted(c, Some(7))), "{w:?}");
-    assert!(
-        !second.iter().any(|c| c.starts_with("gh api -X POST")),
-        "{w:?}"
-    );
     assert!(!a.log.iter().any(|l| l.contains(REFUSED)), "{:?}", a.log);
     assert!(!edited(&w, 7), "{w:?}");
 }
@@ -5640,7 +5859,6 @@ fn a_clear_refusal_whose_outcome_cannot_be_kept_posts_it_once() {
     clear_draft(
         &mut t,
         alices_session(),
-        "alice",
         &json!({"title": REFUSED_TITLE, "spec": PLAN_BODY}),
     );
     let file = Home::new(&t.w.home).plan_file(7, ".out");
@@ -5818,7 +6036,7 @@ fn a_chosen_draft_that_passes_the_check_is_written_as_it_was() {
 #[test]
 fn a_plan_that_links_an_attachment_the_issue_did_not_asks() {
     let mut t = world();
-    clear_plan(&mut t, alices_session(), "alice");
+    clear_plan(&mut t, alices_session());
     let link = "https://github.com/user-attachments/assets/abc";
     fs::write(
         t.dir.join("works/tehas-work-plan-7.keep/draft.json"),
@@ -5835,7 +6053,7 @@ fn a_plan_that_links_an_attachment_the_issue_did_not_asks() {
     let mut t = world();
     let mut row = alices_session();
     row["brief"] = json!(format!("# search\n\nLook: {link}\n"));
-    clear_plan(&mut t, row, "alice");
+    clear_plan(&mut t, row);
     fs::write(
         t.dir.join("works/tehas-work-plan-7.keep/draft.json"),
         json!({"title": "t", "spec": format!("See {link} there")}).to_string(),
@@ -5926,25 +6144,204 @@ fn a_new_session_spends_the_record_of_the_old() {
 #[test]
 fn a_refine_with_later_parts_is_refined_and_stays_open() {
     let mut t = world();
-    plan_row(
-        &t,
-        json!({"turns": 1, "session": "s-1", "label": "tehas:refine"}),
-    );
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
     reads_issue(&mut t, 9, |i| i.text("## Later parts\n- part two"));
     turn_ended(
         &t,
         7,
         "0",
-        json!({"session": "s-1", "filed": ["https://github.com/example-owner/example-product/issues/9"]}),
+        json!({"session": "s-1", "filed": ["https://fake.test/example-owner/example-product/t/9"]}),
     );
     t.apply(json!([{"plan_collect": 7}]));
     let w = t.writes();
     assert!(changed(
         &w,
         7,
-        "--remove-label tehas:replaced --add-label tehas:refined"
+        &format!("--remove-label {REPLACED} --add-label {REFINED}")
     ));
     assert!(!w.iter().any(|c| c.starts_with(r#"send {"type":"Close""#)));
+    // The comment on the open original says why in one sentence.
+    assert!(w
+        .iter()
+        .any(|c| noted(c, Some(7)) && c.contains("the plan names later parts")));
+}
+
+/// A plain "File as a new issue" of a plan that has no Later parts section
+/// leaves the original open as before, and its comment now says so and why.
+#[test]
+fn a_filed_plan_that_says_nothing_keeps_the_issue_open_and_says_why() {
+    let mut t = world();
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
+    reads_issue(&mut t, 9, |i| i.text("The plan."));
+    turn_ended(
+        &t,
+        7,
+        "0",
+        json!({"session": "s-1", "text": "Done.", "filed": ["https://fake.test/example-owner/example-product/t/9"]}),
+    );
+    t.apply(json!([{"plan_collect": 7}]));
+    let w = t.writes();
+    assert!(changed(
+        &w,
+        7,
+        &format!("--remove-label {REPLACED} --add-label {REFINED}")
+    ));
+    assert!(!w.iter().any(|c| c.starts_with(r#"send {"type":"Close""#)));
+    assert!(w
+        .iter()
+        .any(|c| noted(c, Some(7))
+            && c.contains("This issue stays open, for the plan does not say whether anything is left: close it by hand if nothing is left.")),
+        "{w:?}"
+    );
+}
+
+/// The answer that files and closes: the plan is filed as with the plain
+/// answer, and the original closes the way a None section closes it today,
+/// with the same comment and no sentence about staying open.
+#[test]
+fn a_tick_to_close_files_the_plan_and_closes_the_original() {
+    let mut t = world();
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
+    reads_issue(&mut t, 9, |i| i.text("The plan."));
+    turn_ended(
+        &t,
+        7,
+        "0",
+        json!({"session": "s-1", "text": "Done.",
+            "filed": ["https://fake.test/example-owner/example-product/t/9"], "close": true}),
+    );
+    let a = t.apply(json!([{"plan_collect": 7}]));
+    assert!(
+        a.log
+            .iter()
+            .any(|l| l.starts_with(&format!("planning #7 ended: {REPLACED} by"))),
+        "{:?}",
+        a.log
+    );
+    let w = t.writes();
+    assert!(w.contains(&sent(&tehas_ports::Write::Close {
+        ticket: key(7),
+        reason: tehas_ports::CloseReason::NotPlanned,
+    })));
+    assert!(edit_of(&w, 9).is_some_and(|(_, b)| b.starts_with("Replaces #7")));
+    let comments: Vec<&String> = w.iter().filter(|c| noted(c, Some(7))).collect();
+    assert!(
+        comments.iter().any(|c| c.contains("Replaced by #9.")),
+        "{comments:?}"
+    );
+    assert!(
+        !comments.iter().any(|c| c.contains("stays open")),
+        "{comments:?}"
+    );
+}
+
+/// The document of a turn that settled a lost filing answer, as the console
+/// writes it: no question, the found plan filed, and the kept wish to close.
+/// One step applies it and closes the original exactly once.
+#[test]
+fn a_settled_filing_closes_the_original_once() {
+    let mut t = world();
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
+    reads_issue(&mut t, 9, |i| i.text("The plan."));
+    let link = "https://fake.test/example-owner/example-product/t/9";
+    turn_ended(
+        &t,
+        7,
+        "0",
+        json!({"session": "s-1", "text": format!("Filed {link}: Faster search."),
+            "question": null, "filed": [link], "close": true}),
+    );
+    t.apply(json!([{"plan_collect": 7}]));
+    let w = t.calls();
+    let closes = w
+        .iter()
+        .filter(|c| {
+            c.contains(&sent(&tehas_ports::Write::Close {
+                ticket: key(7),
+                reason: tehas_ports::CloseReason::NotPlanned,
+            }))
+        })
+        .count();
+    assert_eq!(closes, 1, "{w:?}");
+}
+
+/// The answer never guesses: with the tick to close, a filed plan whose
+/// section still names more work leaves the original open, and says why.
+#[test]
+fn a_tick_to_close_still_leaves_a_plan_that_names_later_parts_open() {
+    let mut t = world();
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
+    reads_issue(&mut t, 9, |i| i.text("## Later parts\n- part two"));
+    turn_ended(
+        &t,
+        7,
+        "0",
+        json!({"session": "s-1", "filed": ["https://fake.test/example-owner/example-product/t/9"], "close": true}),
+    );
+    t.apply(json!([{"plan_collect": 7}]));
+    let w = t.writes();
+    assert!(changed(
+        &w,
+        7,
+        &format!("--remove-label {REPLACED} --add-label {REFINED}")
+    ));
+    assert!(!w.iter().any(|c| c.starts_with(r#"send {"type":"Close""#)));
+    assert!(w
+        .iter()
+        .any(|c| noted(c, Some(7)) && c.contains("the plan names later parts")));
+}
+
+/// A store that did not take the end: the turn's document stands beside the
+/// session with its filed list and its close, so the next poll ends the
+/// session filed once and closed. The close key is not read off an answer
+/// the host no longer holds.
+#[test]
+fn an_end_the_store_refused_closes_the_original_once_when_taken() {
+    let mut t = world();
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
+    reads_issue(&mut t, 9, |i| i.text("The plan."));
+    turn_ended(
+        &t,
+        7,
+        "0",
+        json!({"session": "s-1", "text": "Done.",
+            "filed": ["https://fake.test/example-owner/example-product/t/9"], "close": true}),
+    );
+    // The first poll loses the end of the turn: nothing of the replace
+    // stands, and the turn is not ended on record.
+    t.fail("store", "plan-end");
+    t.apply(json!([{"plan_collect": 7}]));
+    let w = t.writes();
+    assert!(
+        !w.iter().any(|c| c.starts_with(r#"send {"type":"Close""#)),
+        "{w:?}"
+    );
+    assert!(Home::new(&t.w.home).plan_file(7, ".rc").exists());
+    // The next poll: the same outcome answers, the plan is filed once, and
+    // the original closes the way a None section closes it.
+    fs::remove_file(t.dir.join("fail-store")).unwrap();
+    let a = t.apply(json!([{"plan_collect": 7}]));
+    assert!(
+        a.log
+            .iter()
+            .any(|l| l.starts_with(&format!("planning #7 ended: {REPLACED} by"))),
+        "{:?}",
+        a.log
+    );
+    let w = t.calls();
+    let closes = w
+        .iter()
+        .filter(|c| {
+            c.contains(&sent(&tehas_ports::Write::Close {
+                ticket: key(7),
+                reason: tehas_ports::CloseReason::NotPlanned,
+            }))
+        })
+        .count();
+    assert_eq!(closes, 1, "{w:?}");
+    let replaces = w.iter().filter(|c| c.contains("Replaces #7")).count();
+    assert_eq!(replaces, 1, "{w:?}");
+    assert!(!Home::new(&t.w.home).plan_file(7, ".rc").exists());
 }
 
 #[test]
@@ -6005,10 +6402,24 @@ fn a_session_ended_by_a_person_is_closed_and_said() {
 #[test]
 fn a_session_the_poll_finds_over_is_closed_and_asks_for_the_next_poll() {
     let mut t = world();
-    t.apply(json!([{"plan_close": 7, "reason": {"kind": "question-off", "issue": 7}}]));
+    let a = t.apply(json!([{"plan_close": 7, "reason": {"kind": "question-off", "issue": 7}}]));
+    assert_eq!(
+        a.log,
+        vec!["planning #7 ended: its question label was taken off by hand"]
+    );
     assert!(t.writes().contains(&"store plan-end 7 --close".to_string()));
     assert!(Home::new(&t.w.home).state(State::DispatchAgain).exists());
     assert_eq!(t.w.plans_ended, vec![7]);
+}
+
+#[test]
+fn a_session_the_store_would_not_end_is_not_said_to_have_ended() {
+    let mut t = world();
+    t.fail("store", "plan-end 7 --close");
+    let a = t.apply(json!([{"plan_close": 7, "reason": {"kind": "question-off", "issue": 7}}]));
+    assert_eq!(a.log.len(), 1, "{:?}", a.log);
+    assert!(a.log[0].contains("could not be ended on the state store"));
+    assert!(t.w.plans_ended.is_empty());
 }
 
 #[test]
@@ -6161,7 +6572,7 @@ fn a_question_already_posted_is_not_posted_again() {
     .unwrap();
     assert!(t.apply(json!([{"plan_post": 7}])).log.is_empty());
     let w = t.writes();
-    assert!(!w.iter().any(|c| c.contains("/comments")));
+    assert!(!w.iter().any(|c| noted(c, None)), "{w:?}");
     assert!(w.contains(&"store plan-end 7 --posted".to_string()));
     // A record the store will not update after the post is said, and the
     // labels wait for the next poll.
@@ -6248,30 +6659,24 @@ fn a_plan_not_said_stops_its_boxes_too() {
 fn a_refine_that_filed_elsewhere_or_again_is_refined_once() {
     // An issue of another repository is said, never edited: the original stays.
     let mut t = world();
-    plan_row(
-        &t,
-        json!({"turns": 1, "session": "s-1", "label": "tehas:refine"}),
-    );
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
     turn_ended(
         &t,
         7,
         "0",
-        json!({"session": "s-1", "filed": ["https://github.com/other/place/issues/3"]}),
+        json!({"session": "s-1", "filed": ["https://fake.test/other/place/t/3"]}),
     );
     t.apply(json!([{"plan_collect": 7}]));
     let w = t.writes();
     assert!(changed(&w, 7, "--add-label tehas:refined"));
     assert!(w
         .iter()
-        .any(|c| c.contains("Replaced by https://github.com/other/place/issues/3.")));
+        .any(|c| c.contains("Replaced by https://fake.test/other/place/t/3.")));
     assert!(!edited(&w, 3));
     // A second poll after a body that says Replaces already, and the mark on:
     // nothing is edited or said again.
     let mut t = world();
-    plan_row(
-        &t,
-        json!({"turns": 1, "session": "s-1", "label": "tehas:refine"}),
-    );
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
     reads_from(
         &mut t,
         &open_issues()
@@ -6282,7 +6687,7 @@ fn a_refine_that_filed_elsewhere_or_again_is_refined_once() {
     );
     fs::write(
         Home::new(&t.w.home).plan_file(7, ".out"),
-        json!({"filed": ["https://github.com/example-owner/example-product/issues/9"]}).to_string(),
+        json!({"filed": ["https://fake.test/example-owner/example-product/t/9"]}).to_string(),
     )
     .unwrap();
     plan_row(
@@ -6302,11 +6707,12 @@ fn a_refine_that_filed_elsewhere_or_again_is_refined_once() {
 fn a_repository_named_issues_is_its_own() {
     let mut t = world();
     t.w.repo = "owner/issues".into();
+    reads_links_from(&mut t, "owner/issues");
     plan_row(&t, json!({"turns": 1, "label": "tehas:refine"}));
     reads_issue(&mut t, 5, |i| i.text("x"));
     fs::write(
         Home::new(&t.w.home).plan_file(7, ".out"),
-        json!({"filed": ["https://github.com/owner/issues/issues/5"]}).to_string(),
+        json!({"filed": ["https://fake.test/owner/issues/t/5"]}).to_string(),
     )
     .unwrap();
     t.apply(json!([{"plan_post": 7}]));
@@ -6324,15 +6730,12 @@ fn the_refined_ledger_keeps_its_last_500_lines() {
             .collect::<String>(),
     )
     .unwrap();
-    plan_row(
-        &t,
-        json!({"turns": 1, "session": "s-1", "label": "tehas:refine"}),
-    );
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
     turn_ended(
         &t,
         7,
         "0",
-        json!({"session": "s-1", "filed": ["https://github.com/example-owner/example-product/issues/9"]}),
+        json!({"session": "s-1", "filed": ["https://fake.test/example-owner/example-product/t/9"]}),
     );
     t.apply(json!([{"plan_collect": 7}]));
     let lines: Vec<String> = fs::read_to_string(&ledger)
@@ -6637,7 +7040,7 @@ fn a_next_turn_is_given_the_answer_on_record_with_what_was_filed() {
         json!({"turns": 2, "session": "s-1", "label": "tehas:plan"}),
     );
     fs::write(t.dir.join("answered"), json!({"api": 1, "verb": "plan-answer", "ok": true, "planning": {"answer": "Do A.\n",
-        "filed": ["https://github.com/example-owner/example-product/issues/9", "https://github.com/example-owner/example-product/issues/9"]}}).to_string()).unwrap();
+        "filed": ["https://fake.test/example-owner/example-product/t/9", "https://fake.test/example-owner/example-product/t/9"]}}).to_string()).unwrap();
     fs::create_dir_all(t.dir.join("works")).unwrap();
     fs::write(t.dir.join("works/.tehas-workspaces"), "").unwrap();
     let a = t.apply(
@@ -6659,7 +7062,7 @@ fn a_next_turn_is_given_the_answer_on_record_with_what_was_filed() {
     assert!(changed(&w, 7, "--add-label tehas:planning --remove-label tehas:plan --remove-label tehas:question --remove-label needs-human-attention"));
     let keep = t.dir.join("works/tehas-work-plan-7.keep");
     assert_eq!(fs::read_to_string(keep.join("answer.md")).unwrap(),
-        "Already filed in this session: https://github.com/example-owner/example-product/issues/9\n\nDo A.\n");
+        "Already filed in this session: https://fake.test/example-owner/example-product/t/9\n\nDo A.\n");
     let unit = fs::read_to_string(t.dir.join("calls.log")).unwrap();
     assert!(unit.contains(&format!(
         "--session s-1 --answer {}/answer.md --comment 55",
@@ -6673,10 +7076,7 @@ fn a_next_turn_is_given_the_answer_on_record_with_what_was_filed() {
 #[test]
 fn a_next_turn_of_a_refine_session_says_so() {
     let mut t = world();
-    plan_row(
-        &t,
-        json!({"turns": 1, "session": "s-1", "label": "tehas:refine"}),
-    );
+    plan_row(&t, json!({"turns": 1, "session": "s-1", "label": REFINE}));
     fs::write(
         t.dir.join("answered"),
         json!({"api": 1, "verb": "plan-answer", "ok": true, "planning": {"answer": "Do A.\n"}})
@@ -7167,32 +7567,15 @@ fn settled(t: &World) -> Vec<String> {
 }
 
 /// An open label-add row of the journal, aimed at its issue and asking its
-/// label: `state` 'intended' carries no attempted time, as the store leaves it.
+/// label: `state` 'intended' carries no attempted time, as the store leaves
+/// it. A row that wants a read of its write carries `args.write`, as the
+/// send of the ports keeps it; these rows name none, and ask for no read.
 fn open_label_add(id: u64, issue: u64, state: &str) -> Value {
     let mut row = json!({"id": id, "kind": "label-add", "issue": issue, "state": state,
-        "intended_at": 990,
-        "args": {"gh": ["issue", "edit", issue.to_string(), "--repo", "r", "--add-label", "tehas:running"]}});
+        "intended_at": 990});
     if state != "intended" {
         row["attempted_at"] = json!(991);
     }
-    row
-}
-
-/// The same row aimed at its issue and taking its label off: the pair the
-/// settling of a running cycle looks for.
-fn open_label_swap(id: u64, issue: u64) -> Value {
-    let mut row = open_label_add(id, issue, "attempted");
-    row["args"]["gh"] = json!([
-        "issue",
-        "edit",
-        issue.to_string(),
-        "--repo",
-        "r",
-        "--remove-label",
-        "tehas:ready",
-        "--add-label",
-        "tehas:running"
-    ]);
     row
 }
 
@@ -7208,11 +7591,7 @@ fn a_poll_the_store_would_not_begin_still_settles_the_journal_it_holds() {
         r#"{"api":1,"verb":"poll-begin","ok":true}"#,
     )
     .unwrap();
-    left_open(
-        &t,
-        json!([{"id": 3, "kind": "label-add", "issue": 7, "state": "intended", "intended_at": 990,
-         "args": {"gh": ["issue", "edit", "7", "--repo", "r", "--add-label", "tehas:running"]}}]),
-    );
+    left_open(&t, json!([open_label_add(3, 7, "intended")]));
     let mut log = Vec::new();
     t.w.settle(1000, &mut log);
     assert_eq!(
@@ -7323,10 +7702,10 @@ fn a_poll_whose_row_the_store_would_not_begin_says_it_once() {
         vec!["WARN: the state store began no poll row, so no write was made"]
     );
     // Two asks, one per action: the label of each is refused and its comment
-    // never asked for. No record and no gh call anywhere.
+    // never asked for. No record, and the denied recorder stayed silent.
     assert_eq!(t.writes(), vec!["store poll-begin", "store poll-begin"]);
     assert!(!t.calls().iter().any(|l| l.starts_with("store journal-")));
-    assert!(!t.calls().iter().any(|l| l.starts_with("gh ")));
+    t.denied_nothing();
     assert_eq!(t.w.poll_at, 0);
 }
 
@@ -7368,214 +7747,6 @@ fn a_journal_the_store_would_not_answer_is_not_read_as_an_empty_one() {
         ["WARN: the journal's open actions could not be read (busy); the next poll tries again"]
     );
     assert!(settled(&t).is_empty());
-}
-
-#[test]
-fn a_write_never_attempted_is_abandoned_and_one_that_landed_is_done() {
-    let mut t = world();
-    left_open(
-        &t,
-        json!([
-            open_label_add(3, 7, "intended"),
-            open_label_swap(4, 8),
-            open_label_add(5, 9, "attempted"),
-        ]),
-    );
-    fs::write(
-        t.dir.join("issue-8"),
-        r#"{"labels":[{"name":"tehas:running"}]}"#,
-    )
-    .unwrap();
-    fs::write(
-        t.dir.join("issue-9"),
-        r#"{"labels":[{"name":"tehas:ready"}]}"#,
-    )
-    .unwrap();
-    let mut log = Vec::new();
-    t.w.settle(1000, &mut log);
-    assert_eq!(log, vec![
-        "journal: action 3 (label-add on #7, 10s old) did not happen (it was never attempted); this poll decides it again",
-        "journal: action 4 (label-add on #8, 10s old) was done",
-        "journal: action 5 (label-add on #9, 10s old) did not happen (the labels are not as it wanted them); this poll decides it again",
-    ]);
-    let s = settled(&t);
-    assert_eq!(s[0], "store journal-settle --action 3 --abandoned");
-    assert!(s[1].starts_with("store journal-settle --action 4 --result ok --evidence "));
-    assert_eq!(s[2], "store journal-settle --action 5 --abandoned");
-}
-
-#[test]
-fn a_comment_is_found_by_its_sum_and_one_not_there_is_not_posted_again() {
-    use sha2::{Digest, Sha256};
-    let sum: String = Sha256::digest(b"Tehas cycle started.")
-        .iter()
-        .map(|x| format!("{x:02x}"))
-        .collect();
-    let open = |id: u64| {
-        json!({"id": id, "kind": "comment-post", "issue": 7, "state": "attempted", "intended_at": 1792000000,
-        "attempted_at": 1792000000, "args": {"gh": ["issue", "comment", "7"], "input": {"sha256": sum, "bytes": 20}}})
-    };
-    let mut t = world();
-    left_open(&t, json!([open(6)]));
-    fs::write(
-        t.dir.join("comments"),
-        json!([{"id": 41, "body": "Tehas cycle started.", "user": {"login": "tehas-bot"},
-        "created_at": "2026-10-15T00:00:00Z", "updated_at": "2026-10-15T00:00:00Z"}])
-        .to_string(),
-    )
-    .unwrap();
-    let mut log = Vec::new();
-    t.w.settle(1792000010, &mut log);
-    assert_eq!(
-        log,
-        vec!["journal: action 6 (comment-post on #7, 10s old) was done"]
-    );
-    let mut t = world();
-    left_open(&t, json!([open(6)]));
-    let mut log = Vec::new();
-    t.w.settle(1792000010, &mut log);
-    assert!(log[0].contains("did not happen (no comment of the bot with its text is there)"));
-    assert!(!t.calls().iter().any(|c| noted(c, None)));
-}
-
-/// #2200: the settle folds logins as the poll does, one `[bot]` off.
-#[test]
-fn a_comment_by_a_login_with_two_bot_suffixes_is_not_the_bots() {
-    use sha2::{Digest, Sha256};
-    let sum: String = Sha256::digest(b"Tehas cycle started.")
-        .iter()
-        .map(|x| format!("{x:02x}"))
-        .collect();
-    let open = json!([{"id": 6, "kind": "comment-post", "issue": 7, "state": "attempted",
-        "intended_at": 1792000000, "attempted_at": 1792000000,
-        "args": {"gh": ["issue", "comment", "7"], "input": {"sha256": sum, "bytes": 20}}}]);
-    let comment = |id: u64, login: &str| {
-        json!({"id": id, "body": "Tehas cycle started.", "user": {"login": login},
-        "created_at": "2026-10-15T00:00:00Z", "updated_at": "2026-10-15T00:00:00Z"})
-    };
-    let mut t = world();
-    t.w.host.bot = "acme-bot[bot]".into();
-    left_open(&t, open.clone());
-    fs::write(
-        t.dir.join("comments"),
-        json!([comment(41, "acme-bot[bot][bot]")]).to_string(),
-    )
-    .unwrap();
-    let mut log = Vec::new();
-    t.w.settle(1792000010, &mut log);
-    assert!(
-        log[0].contains("did not happen (no comment of the bot with its text is there)"),
-        "{log:?}"
-    );
-    let mut t = world();
-    t.w.host.bot = "acme-bot[bot]".into();
-    left_open(&t, open);
-    fs::write(
-        t.dir.join("comments"),
-        json!([comment(41, "acme-bot[bot][bot]"), comment(42, "acme-bot")]).to_string(),
-    )
-    .unwrap();
-    let mut log = Vec::new();
-    t.w.settle(1792000010, &mut log);
-    assert_eq!(
-        log,
-        vec!["journal: action 6 (comment-post on #7, 10s old) was done"]
-    );
-    assert!(settled(&t)[0].contains("--result ok"), "{:?}", settled(&t));
-}
-
-/// #1754: the park's tell as a poll sends it, and the row the store would keep
-/// for it once its post was answered with a 5xx: `unknown`, attempted, open.
-fn park_tell() -> Value {
-    json!([{"issue": 4, "park_told": true, "say": "Not started."}])
-}
-
-fn unknown_tell(id: u64) -> Value {
-    use sha2::{Digest, Sha256};
-    let sum: String = Sha256::digest(b"Not started.")
-        .iter()
-        .map(|x| format!("{x:02x}"))
-        .collect();
-    json!({"id": id, "kind": "comment-post", "issue": 4, "state": "unknown",
-        "intended_at": 1792000000, "attempted_at": 1792000000,
-        "args": {"repo": "example-owner/example-product",
-            "gh": ["issue", "comment", "4", "--repo", "example-owner/example-product", "--body-file", "-"],
-            "input": {"sha256": sum, "bytes": 12}}})
-}
-
-fn gh_comments(t: &World) -> usize {
-    t.calls().iter().filter(|c| noted(c, None)).count()
-}
-
-#[test]
-fn a_write_github_took_but_answered_with_a_5xx_is_not_sent_again() {
-    let mut t = world();
-    t.fail("send", "TicketNote|maybe");
-    let a = t.apply(park_tell());
-    assert_eq!(gh_comments(&t), 1);
-    assert!(
-        settled(&t)[0].ends_with("--result unknown"),
-        "{:?}",
-        settled(&t)
-    );
-    // Not told: the tell is not on record until a read says it was posted.
-    assert!(!t.calls().iter().any(|c| c.starts_with("store park-told")));
-    assert!(
-        a.log.iter().any(|l| l.contains("may have been posted")),
-        "{:?}",
-        a.log
-    );
-    // The next poll: GitHub had taken it. The read settles it done, and the
-    // poll that decides the tell again records it and sends nothing.
-    fs::remove_file(t.dir.join("fail-send")).unwrap();
-    left_open(&t, json!([unknown_tell(1)]));
-    fs::write(
-        t.dir.join("comments"),
-        json!([{"id": 41, "body": "Not started.", "user": {"login": "tehas-bot"},
-        "created_at": "2026-10-15T00:00:00Z"}])
-        .to_string(),
-    )
-    .unwrap();
-    let mut log = Vec::new();
-    t.w.settle(1792000010, &mut log);
-    assert_eq!(
-        log,
-        vec!["journal: action 1 (comment-post on #4, 10s old) was done"]
-    );
-    t.apply(park_tell());
-    assert_eq!(gh_comments(&t), 1);
-    assert!(t.calls().iter().any(|c| c.starts_with("store park-told 4")));
-}
-
-#[test]
-fn an_unknown_write_a_read_cannot_settle_is_not_sent() {
-    let mut t = world();
-    left_open(&t, json!([unknown_tell(1)]));
-    t.fail("gh", "comments");
-    let mut log = Vec::new();
-    t.w.settle(1792000010, &mut log);
-    assert!(log[0].contains("could not be settled"), "{log:?}");
-    assert!(settled(&t).is_empty());
-    let a = t.apply(park_tell());
-    assert_eq!(gh_comments(&t), 0);
-    assert!(!t.calls().iter().any(|c| c.starts_with("store park-told")));
-    assert!(
-        a.log.iter().any(|l| l.contains("may have been posted")),
-        "{:?}",
-        a.log
-    );
-}
-
-#[test]
-fn an_unknown_write_a_read_finds_missing_is_sent_once() {
-    let mut t = world();
-    left_open(&t, json!([unknown_tell(1)]));
-    let mut log = Vec::new();
-    t.w.settle(1792000010, &mut log);
-    assert_eq!(settled(&t), ["store journal-settle --action 1 --abandoned"]);
-    t.apply(park_tell());
-    assert_eq!(gh_comments(&t), 1);
-    assert!(t.calls().iter().any(|c| c.starts_with("store park-told 4")));
 }
 
 /// A question of before 2.0 asked again: its text a note of the tickets
@@ -7704,68 +7875,6 @@ fn an_old_sum_is_adopted_in_the_store_alone() {
     );
 }
 
-/// A question a poll before T4.7 posted, found by this poll's settle, is
-/// not asked again: its row's comment is the one recorded.
-#[test]
-fn a_question_a_1x_row_posted_is_not_posted_again() {
-    use tehas_core::question::{q_render, Kind};
-    let mut t = world();
-    let out = json!({"question": {"question": "Adopt?", "options": [{"label": "Adopt all"}]}});
-    let body = q_render(Kind::Plan, 7, 1, &out, "");
-    let (args, input) = t.w.question_1x(7, &body);
-    let sum = tehas_core::journal::summed(&args, Some(&input)).unwrap();
-    let key = looked_key(7, "comment-post", &json!(args), &sum);
-    t.w.looked.insert(key, Looked::Done("41".into()));
-    t.apply(
-        json!([{"reask": 7, "kind": "plan", "old": "2101", "old_body": "Adopt?",
-        "body": body, "offers": ""}]),
-    );
-    let w = t.writes();
-    assert!(!w.iter().any(|c| noted(c, None)), "{w:?}");
-    assert!(
-        w.contains(&"store question-asked 7 --id 41 --kind plan".to_string()),
-        "{w:?}"
-    );
-}
-
-#[test]
-fn a_question_posted_as_json_is_found_by_the_sum_of_its_body() {
-    let mut t = world();
-    let args: Vec<String> = [
-        "api",
-        "-X",
-        "POST",
-        "repos/r/issues/7/comments",
-        "--input",
-        "-",
-    ]
-    .map(String::from)
-    .to_vec();
-    let input = json!({"body": "Which?"}).to_string();
-    // The call of gh as a 1.x row keeps it.
-    let call = json!({"repo": "r", "gh": args,
-        "input": tehas_core::journal::summed(&args, Some(&input))});
-    left_open(
-        &t,
-        json!([{"id": 6, "kind": "comment-post", "issue": 7, "state": "attempted", "intended_at": 1792000000,
-        "attempted_at": 1792000000, "args": call}]),
-    );
-    // GitHub's clock a few seconds behind the host's.
-    fs::write(
-        t.dir.join("comments"),
-        json!([{"id": 41, "body": "Which?", "user": {"login": "tehas-bot"},
-        "created_at": crate::decide::iso(1791999995), "updated_at": crate::decide::iso(1791999995)}])
-        .to_string(),
-    )
-    .unwrap();
-    let mut log = Vec::new();
-    t.w.settle(1792000010, &mut log);
-    assert_eq!(
-        log,
-        vec!["journal: action 6 (comment-post on #7, 10s old) was done"]
-    );
-}
-
 #[test]
 fn a_malformed_open_action_is_left_open_and_reads_nothing() {
     // None of the three fields may be stood in for by 0: it would settle an
@@ -7794,8 +7903,9 @@ fn a_malformed_open_action_is_left_open_and_reads_nothing() {
         .insert("kind".into(), json!(12));
     // A row whose state is not text is not 'intended', so a time is asked of
     // it: the WARN says so, and the row is left open with no read made of it
-    // at all. Its issue is answered by the stub, so were the guard to let it
-    // through it would be settled from that read.
+    // at all. The site answers a read of its issue with the mark these rows
+    // want, so were the guard to let one through it would be settled from
+    // that read.
     let mut numeric_state = open_label_add(10, 7, "intended");
     numeric_state
         .as_object_mut()
@@ -7819,13 +7929,9 @@ fn a_malformed_open_action_is_left_open_and_reads_nothing() {
             numeric_state_and_time
         ]),
     );
-    // The stub answers a read of issue 0 with the label the rows want, so a
+    // The site answers a read of issue 7 with the mark the rows want, so a
     // row that fell through the guard would be settled from it.
-    fs::write(
-        t.dir.join("issue-0"),
-        r#"{"labels":[{"name":"tehas:running"}]}"#,
-    )
-    .unwrap();
+    let site = reads_watch(&mut t, &ports_world());
     let mut log = Vec::new();
     t.w.settle(1000, &mut log);
     assert_eq!(log, vec![
@@ -7845,24 +7951,15 @@ fn a_malformed_open_action_is_left_open_and_reads_nothing() {
         "WARN: the journal's  action label-add is malformed (attempted_at is not a positive integer; id 11, #7); it is left open for a person to settle with store journal-settle --action N",
     ]);
     // Nothing of a malformed row was read or settled: an arm of the guard
-    // that let one through would have read its issue, and the stub answers
-    // issues 0 and 7 with the labels these rows want, so a read of either
-    // would settle it. The only row settled is the intended one whose kind is
-    // not text: it is well formed.
+    // that let one through would have read its issue, and the site answers a
+    // read with the mark these rows want, so a read of either would settle
+    // it. The only row settled is the intended one whose kind is not text:
+    // it is well formed.
     assert_eq!(settled(&t), ["store journal-settle --action 8 --abandoned"]);
     assert!(
-        !t.calls()
-            .iter()
-            .any(|c| c.starts_with("gh api repos/example-owner/example-product/issues/0")),
+        site.asked().is_empty(),
         "a malformed action was read: {:?}",
-        t.calls()
-    );
-    assert!(
-        !t.calls()
-            .iter()
-            .any(|c| c.starts_with("gh api repos/example-owner/example-product/issues/7")),
-        "a malformed action was read: {:?}",
-        t.calls()
+        site.asked()
     );
 }
 
@@ -7873,6 +7970,9 @@ fn an_intended_action_is_asked_for_no_time() {
     // reads each one makes, are the ones the older test settles.
     let mut t = world();
     left_open(&t, json!([open_label_add(3, 7, "intended")]));
+    // The site is watched: a row the guard let through as well formed makes
+    // no read of it, so its `asked` log must stay empty.
+    let site = reads_watch(&mut t, &ports_world());
     let mut log = Vec::new();
     t.w.settle(1000, &mut log);
     assert_eq!(log, vec![
@@ -7880,9 +7980,9 @@ fn an_intended_action_is_asked_for_no_time() {
     ]);
     assert_eq!(settled(&t), ["store journal-settle --action 3 --abandoned"]);
     assert!(
-        !t.calls().iter().any(|c| c.starts_with("gh api")),
+        site.asked().is_empty(),
         "an intended action was read: {:?}",
-        t.calls()
+        site.asked()
     );
 }
 
@@ -7904,12 +8004,11 @@ fn a_write_row_of_the_ports_is_never_settled_by_a_1x_read() {
     ];
     for (i, kind) in words.iter().enumerate() {
         let mut t = world();
-        t.w.ports = Some(handles(&ports_world()));
-        fs::write(
-            t.dir.join("issue-7"),
-            r#"{"number": 7, "state": "closed", "labels": [], "body": "Replaces #1"}"#,
-        )
-        .unwrap();
+        // Issue 7 of the ports' fake, running: a read of it would tell the
+        // rows of these kinds a story none of their writes asks. A row of
+        // the ports is read by its write alone, and a write no rule knows is
+        // never read at all.
+        let site = reads_watch(&mut t, &ports_world());
         let id = i as u64 + 3;
         left_open(
             &t,
@@ -7931,7 +8030,7 @@ fn a_write_row_of_the_ports_is_never_settled_by_a_1x_read() {
             ["store journal-settle --action 99 --abandoned"],
             "{kind}"
         );
-        assert!(!t.calls().iter().any(|c| c.starts_with("gh ")), "{kind}");
+        assert!(site.asked().is_empty(), "{kind}: the site was read");
     }
 }
 
@@ -8016,9 +8115,10 @@ fn a_write_row_of_the_ports_is_settled_by_the_read_its_kind_names() {
             "store journal-settle --action 4 --abandoned",
         ]
     );
-    assert!(!t.calls().iter().any(|c| c.starts_with("gh ")));
+    // The settle read the site through the ports and asked no gh.
+    t.denied_nothing();
     // The write found there is not sent again this poll.
-    let key = looked_key(7, "", &json!(on), &Value::Null);
+    let key = looked_key(7, &json!(on));
     assert!(matches!(t.w.looked.get(&key), Some(Looked::Done(_))));
 }
 
@@ -8027,17 +8127,20 @@ fn a_write_row_of_the_ports_is_settled_by_the_read_its_kind_names() {
 #[test]
 fn a_write_row_no_read_can_tell_of_stays_open() {
     use tehas_ports::Write;
-    let reopen = Write::Reopen { ticket: ticket_7() };
+    let set_kind = Write::SetKind {
+        ticket: ticket_7(),
+        kind: None,
+    };
     let mut t = world();
     t.w.ports = Some(handles(&ports_world()));
-    left_open(&t, json!([open_write!(3, "issue-reopen", reopen)]));
+    left_open(&t, json!([open_write!(3, "ticket-kind", set_kind)]));
     let mut log = Vec::new();
     t.w.settle(1000, &mut log);
     assert_eq!(log, vec![
-        "WARN: the journal's action 3 (issue-reopen on #7, 10s old) could not be settled: no read could tell whether it landed; the next poll tries again",
+        "WARN: the journal's action 3 (ticket-kind on #7, 10s old) could not be settled: no read could tell whether it landed; the next poll tries again",
     ]);
     assert!(settled(&t).is_empty());
-    let key = looked_key(7, "", &json!(reopen), &Value::Null);
+    let key = looked_key(7, &json!(set_kind));
     assert!(matches!(t.w.looked.get(&key), Some(Looked::Unread(_))));
 
     let mark = Write::Mark {
@@ -8069,74 +8172,6 @@ fn a_write_row_no_read_can_tell_of_stays_open() {
 }
 
 #[test]
-fn an_action_a_read_cannot_settle_stays_open() {
-    let mut t = world();
-    left_open(
-        &t,
-        json!([{"id": 3, "kind": "issue-close", "issue": 7, "state": "attempted", "intended_at": 990,
-        "attempted_at": 991, "args": {"gh": ["issue", "close", "7"]}}]),
-    );
-    t.fail("gh", "repos/example-owner/example-product/issues/7");
-    let mut log = Vec::new();
-    t.w.settle(1000, &mut log);
-    assert_eq!(log, vec!["WARN: the journal's action 3 (issue-close on #7, 10s old) could not be settled: gh api repos/example-owner/example-product/issues/7 failed; the next poll tries again"]);
-    assert!(settled(&t).is_empty());
-}
-
-/// An attempted sub-issue-add on #7, its `-F` field as given.
-fn open_sub_issue_add(id: u64, field: &str) -> Value {
-    json!({"id": id, "kind": "sub-issue-add", "issue": 7, "state": "attempted", "intended_at": 990,
-    "attempted_at": 991, "args": {"gh": ["api", "-X", "POST", "repos/r/issues/7/sub_issues", "-F", field]}})
-}
-
-#[test]
-fn a_sub_issue_add_is_done_only_when_its_own_id_is_linked() {
-    let mut t = world();
-    left_open(
-        &t,
-        json!([
-            open_sub_issue_add(3, "sub_issue_id=555"),
-            open_sub_issue_add(4, "sub_issue_id=556")
-        ]),
-    );
-    fs::write(
-        t.dir.join("sub-issues-7"),
-        r#"[{"number": 9}, {"id": 555}]"#,
-    )
-    .unwrap();
-    let mut log = Vec::new();
-    t.w.settle(1000, &mut log);
-    assert_eq!(log, vec![
-        "journal: action 3 (sub-issue-add on #7, 10s old) was done",
-        "journal: action 4 (sub-issue-add on #7, 10s old) did not happen (the sub-issue is not linked); this poll decides it again",
-    ]);
-    let s = settled(&t);
-    assert!(s[0].starts_with("store journal-settle --action 3 --result ok --evidence "));
-    assert!(s[0].contains(r#""sub_issue":555"#), "{}", s[0]);
-    assert_eq!(s[1], "store journal-settle --action 4 --abandoned");
-}
-
-#[test]
-fn a_sub_issue_add_without_a_readable_id_stays_open() {
-    // A linked row with no id must not stand in for the id the record lacks.
-    for field in ["sub_issue_id=x555", "sub_issue_id=", "issue_id=555"] {
-        let mut t = world();
-        left_open(&t, json!([open_sub_issue_add(3, field)]));
-        fs::write(
-            t.dir.join("sub-issues-7"),
-            r#"[{"number": 9}, {"id": null}]"#,
-        )
-        .unwrap();
-        let mut log = Vec::new();
-        t.w.settle(1000, &mut log);
-        assert_eq!(log, vec![
-            "WARN: the journal's action 3 (sub-issue-add on #7, 10s old) could not be settled: it names no sub-issue id; the next poll tries again",
-        ], "{field}");
-        assert!(settled(&t).is_empty(), "{field}");
-    }
-}
-
-#[test]
 fn an_action_without_its_intended_time_is_not_said_to_be_new() {
     let mut t = world();
     let mut row = open_label_add(3, 7, "intended");
@@ -8147,105 +8182,6 @@ fn an_action_without_its_intended_time_is_not_said_to_be_new() {
     assert_eq!(log, vec![
         "journal: action 3 (label-add on #7, of unknown age) did not happen (it was never attempted); this poll decides it again",
     ]);
-}
-
-/// The refreshing mark on and off a pull request is settled by its labels,
-/// under its words and under the 1.x words of a row from before the update.
-#[test]
-fn a_changes_mark_is_settled_by_its_labels_under_either_word() {
-    let mut t = world();
-    let row = |id: u64, kind: &str| {
-        json!({"id": id, "kind": kind, "issue": 12, "state": "attempted", "intended_at": 990,
-            "attempted_at": 991, "args": {}})
-    };
-    left_open(
-        &t,
-        json!([
-            row(3, "change-mark"),
-            row(4, "refresh-begin"),
-            row(5, "change-unmark"),
-            row(6, "refresh-end")
-        ]),
-    );
-    fs::write(
-        t.dir.join("issue-12"),
-        r#"{"title":"t","body":"b","labels":[]}"#,
-    )
-    .unwrap();
-    let mut log = Vec::new();
-    t.w.settle(1000, &mut log);
-    let not = "did not happen (the pull request's mark is not as it wanted it); this poll decides it again";
-    assert_eq!(
-        log,
-        vec![
-            format!("journal: action 3 (change-mark on #12, 10s old) {not}"),
-            format!("journal: action 4 (refresh-begin on #12, 10s old) {not}"),
-            "journal: action 5 (change-unmark on #12, 10s old) was done".to_string(),
-            "journal: action 6 (refresh-end on #12, 10s old) was done".to_string(),
-        ]
-    );
-}
-
-/// A row from before the journal kept the sum of what it wrote.
-#[test]
-fn a_plans_issue_edit_is_settled_by_its_title() {
-    let mut t = world();
-    let edit = |id: u64, title: &str| {
-        json!({"id": id, "kind": "issue-edit", "issue": 7, "state": "attempted", "intended_at": 990, "attempted_at": 991,
-        "args": {"gh": ["issue", "edit", "7", "--repo", "r", "--title", title, "--body-file", "-"]}})
-    };
-    left_open(
-        &t,
-        json!([edit(3, "feat: faster search"), edit(4, "feat: other")]),
-    );
-    fs::write(
-        t.dir.join("issue-7"),
-        r#"{"title":"feat: faster search","body":"Outcome","labels":[]}"#,
-    )
-    .unwrap();
-    let mut log = Vec::new();
-    t.w.settle(1000, &mut log);
-    assert_eq!(log, vec![
-        "journal: action 3 (issue-edit on #7, 10s old) was done",
-        "journal: action 4 (issue-edit on #7, 10s old) did not happen (its body is not the text it wrote); this poll decides it again",
-    ]);
-}
-
-/// A plan's edit that did not land leaves the old body; settle says so even
-/// when the plan kept the issue's title or the body says what it replaces.
-#[test]
-fn a_plans_issue_edit_is_settled_by_its_body_not_its_title() {
-    use sha2::{Digest, Sha256};
-    let plan = "Outcome: the plan.";
-    let sum: String = Sha256::digest(plan.as_bytes())
-        .iter()
-        .map(|x| format!("{x:02x}"))
-        .collect();
-    let edit = json!({"id": 3, "kind": "issue-edit", "issue": 7, "state": "attempted",
-        "intended_at": 990, "attempted_at": 991,
-        "args": {"gh": ["issue", "edit", "7", "--repo", "r", "--title", "feat: faster search", "--body-file", "-"],
-                 "input": {"sha256": sum, "bytes": plan.len()}}});
-    for (body, done) in [
-        ("Outcome: the old text.", false),
-        ("Replaces #3\n\nThe old text.", false),
-        (plan, true),
-    ] {
-        let mut t = world();
-        left_open(&t, json!([edit.clone()]));
-        fs::write(
-            t.dir.join("issue-7"),
-            json!({"title": "feat: faster search", "body": body, "labels": []}).to_string(),
-        )
-        .unwrap();
-        let mut log = Vec::new();
-        t.w.settle(1000, &mut log);
-        let want = if done {
-            "journal: action 3 (issue-edit on #7, 10s old) was done"
-        } else {
-            "journal: action 3 (issue-edit on #7, 10s old) did not happen (its body is not the text it wrote); this poll decides it again"
-        };
-        assert_eq!(log, vec![want], "{body}");
-    }
 }
 
 /// A lock of `t`'s home for the issue: held for as long as the value lives.
@@ -8272,7 +8208,7 @@ fn an_open_action_of_a_cycle_whose_lock_is_held_is_left_alone() {
     t.w.settle(1000, &mut log);
     assert!(log.is_empty(), "{log:?}");
     assert!(settled(&t).is_empty());
-    assert!(!t.calls().iter().any(|c| c.starts_with("gh ")));
+    t.denied_nothing();
     // The cycle is gone: its rows are read as any other's.
     drop(held);
     t.w.settle(1000, &mut log);
@@ -8294,54 +8230,6 @@ fn an_open_action_of_a_cycle_that_has_no_lock_is_settled() {
         settled(&t),
         vec!["store journal-settle --action 3 --abandoned"]
     );
-}
-
-#[test]
-fn a_body_written_whole_settles_as_done_by_its_sum() {
-    use sha2::{Digest, Sha256};
-    let mut t = world();
-    let body = "Fix the drain.\n\n<!-- tehas:last-attempt -->";
-    let sum: String = Sha256::digest(body.as_bytes())
-        .iter()
-        .map(|x| format!("{x:02x}"))
-        .collect();
-    let row = |id: u64, sum: &str| {
-        json!({"id": id, "kind": "issue-edit", "issue": 7, "state": "attempted",
-            "intended_at": 990, "attempted_at": 991,
-            "args": {"gh": ["api", "-X", "PATCH", "repos/r/issues/7", "--input", "-"],
-                     "input": {"sha256": sum, "bytes": body.len()}}})
-    };
-    left_open(&t, json!([row(3, &sum), row(4, "0000")]));
-    fs::write(t.dir.join("issue-7"), json!({"body": body}).to_string()).unwrap();
-    let mut log = Vec::new();
-    t.w.settle(1000, &mut log);
-    assert_eq!(
-        log[0],
-        "journal: action 3 (issue-edit on #7, 10s old) was done"
-    );
-    assert!(log[1].contains("did not happen"), "{log:?}");
-}
-
-/// A cycle's note that did not land on an issue a refine filed: the body
-/// still says what it replaces, but it is not the note.
-#[test]
-fn a_note_that_did_not_land_on_a_filed_issue_did_not_happen() {
-    let mut t = world();
-    let row = json!({"id": 3, "kind": "issue-edit", "issue": 7, "state": "attempted",
-        "intended_at": 990, "attempted_at": 991,
-        "args": {"gh": ["api", "-X", "PATCH", "repos/r/issues/7", "--input", "-"],
-                 "input": {"sha256": "0000", "bytes": 4}}});
-    left_open(&t, json!([row]));
-    fs::write(
-        t.dir.join("issue-7"),
-        json!({"body": "Replaces #3\n\nFix the drain."}).to_string(),
-    )
-    .unwrap();
-    let mut log = Vec::new();
-    t.w.settle(1000, &mut log);
-    assert_eq!(log, vec![
-        "journal: action 3 (issue-edit on #7, 10s old) did not happen (its body is not the text it wrote); this poll decides it again",
-    ]);
 }
 
 /// The outcome file of issue 7 and its sibling, as `outcome_kept` names them.
@@ -8754,7 +8642,7 @@ mod resilience {
     fn a_plan_whose_issue_cannot_be_read_is_not_written() {
         for fault in read_faults() {
             let mut t = world();
-            clear_plan(&mut t, alices_session(), "alice");
+            clear_plan(&mut t, alices_session());
             // After the clear's own reads, which shape the ports: the fault
             // has to be the last word on the reads of this poll.
             reads_faulted(&mut t, Op::Tickets(TicketsOp::Several), fault);

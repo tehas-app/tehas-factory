@@ -77,7 +77,7 @@ for f in $gone; do
   t_contains "$t_out" "removed: $f"
   t_eq "$([ -e "$f" ] && echo there)" ""
 done
-for f in config.sh paths.sh github-app.sh release.list; do
+for f in config.sh paths.sh adapter-app.sh release.list; do
   t_eq "$([ -e "$th/lib/$f" ] && echo there)" "there"
 done
 

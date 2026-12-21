@@ -253,7 +253,7 @@ virsh domtime --sync tehas-tehas          # the guest's clock to the hypervisor'
 in the guest. A restored VM's clock is the one it had when it stopped, and the
 factory's work is full of stamps: the dispatcher compares label events, the
 park records when a cycle stopped, and a token older than its own hour is
-refused by GitHub. So sync it, and then check the units:
+refused by the adapter. So sync it, and then check the units:
 
 ```
 systemctl --user list-units 'tehas-*' --state=active   # the timers and the containers
@@ -277,7 +277,7 @@ saved with them, and both are handled outside tehas:
   again once, without an answer, when the endpoint answers. So one
   request is lost, and the cycle loses the minutes of that one call, not the
   cycle.
-- **The GitHub call in flight**, same shape: the call fails, the host retries
+- **The adapter call in flight**, same shape: the call fails, the host retries
   it, and where a label change never happened the poll sorts the label out on a
   later pass.
 
@@ -345,7 +345,7 @@ Ruled out for three reasons, each of which is enough on its own:
   host, and the feature is not a supported artefact. Nothing in tehas would be
   able to rely on it.
 - **It does not carry the connections that matter.** A cycle's container holds
-  open sockets to the model endpoint and to GitHub. criu can only save a
+  open sockets to the model endpoint and to the code host. criu can only save a
   connection whose both ends it can save, so those go, and what the agent gets
   back is a process whose conversation has stopped mid-call: the same failure
   as the VM save above, but with tehas code added to reach it.

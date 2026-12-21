@@ -8,7 +8,7 @@ description: "The tarball, its notes, its pins and the workflow that makes it, a
 ## Releases
 
 A release of tehas is one tarball an adopter can install without git and
-without a Rust toolchain. GitHub publishes it for each `vX.Y.Z` tag; a person
+without a Rust toolchain. github.com publishes it for each `vX.Y.Z` tag; a person
 gets it from the release's list of files.
 
 `scripts/pack-release.sh` makes it, and the release workflow for a tag is a
@@ -64,10 +64,14 @@ never wrong. A pin of either shape
 is written to `versions.env` in lower case, so a value `git rev-parse` or a
 registry gave in upper case is accepted.
 
-What it writes is `tehas-<tag>-linux-<arch>.tar.gz` and one `.sha256` file
-beside it, and it writes neither before both are ready, so a run that fails
-leaves no tarball for the next one to be refused against. Unpacked, the tarball
-is a single `tehas-<tag>/` directory holding what `install.sh` reads: its
+What it writes is `tehas-factory-<tag>-linux-<arch>.tar.gz` and
+`tehas-<tag>-linux-<arch>.tar.gz`, each with one `.sha256` file beside it,
+and it writes none of them before all are ready, so a run that fails leaves
+no tarball for the next one to be refused against. A tag older than the
+first release under the new name writes the older file and its `.sha256`
+alone. The two files are read back after the write and compared entry by
+entry, and a difference leaves neither. Unpacked, a tarball
+is a single top directory, named for its file, holding what `install.sh` reads: its
 `bin/`, `libexec/`, `lib/` and `host/`, the top-level files an install needs,
 `instances/example/`, the console as `libexec/console` and the other three
 programs when they were given, a `VERSION` file with the tag, a `COMMIT` file
@@ -122,8 +126,14 @@ tag.
 
 ### Branches
 
-`main` is the line that is released: every tag, patch, minor or prerelease,
-is cut from it, and the release workflow publishes only a tag on `main`.
+`main` is the line that is released: every final and every release
+candidate is cut from it, and the release workflow publishes those only from
+`main`. An alpha or a beta of the next minor may also be cut from the branch
+where that minor is made, named for it, `v2.3` for 2.3 (2.2 alone is made on a
+branch of another name, `v22_riphub`): the workflow takes an alpha or a beta
+whose commit is on that branch, and `scripts/tag-release.sh --version v2.3.0
+--pre alpha --branch v2.3` tags its head. Before its first alpha a minor may
+have pre-alphas, `v2.3.0-alpha.0.1`: a git tag alone, which starts no release.
 Between minor releases two branches are open:
 
 - `main` takes the fixes of the current minor line, released as patches
@@ -141,9 +151,11 @@ carries that to the release branch; the next minor's wait there.
 
 The next minor lands with a last merge of `main` into its branch, one pull
 request of the branch into `main`, and `scripts/tag-release.sh --minor`. Its
-prereleases are tagged from `main` too, so the pull request lands before the
-first one. Patches to the old line after that need a branch to tag from that
-is not `main`, which the release workflow does not take today.
+alphas and betas may be tagged from its own branch before that, with
+`--branch`, once the newest final has been merged into it; its release
+candidates and its final are tagged from `main`, so the pull request lands
+before the first candidate. Patches to the old line after that need a branch
+to tag from that is not `main`, which the release workflow does not take today.
 
 `--version vX.Y.Z` names the release instead of raising a part, so a
 release can skip a version: from v1.2.0, `--version v1.4.0` tags v1.4.0,
@@ -263,7 +275,7 @@ Every tool in `host/versions.env` and in the npm trees beside it
 `bootstrap.sh` installs only what the file says. `scripts/tag-release.sh`
 moves the pins before it tags, through `scripts/pins.sh move` (`console pins`):
 each to the newest release of the major version it has, taken from the tool's
-own source: nodejs.org, GitHub releases (gh, bun, shellcheck, jq, Rust,
+own source: nodejs.org, github.com releases (bun, shellcheck, jq, Rust,
 codebase-memory-mcp, OSV-Scanner) or tags (rustup), npm (the npm trees, and
 tsc), crates.io (vipune, oo) and Docker Hub (Caddy). Each version moves with what the header of `versions.env` pairs
 with it: the publisher's checksum or the hash of the download, the lockfile
@@ -321,8 +333,8 @@ fails, and checked against its hash), and Rust at its `RUST_VERSION` with the mu
 target, and musl-tools with apt: the static MCP server reaches wasmtime, whose
 build compiles C, so the musl build needs `musl-gcc`. The first step's jq is
 the image's. Before it runs anything of the
-tagged tree it checks that the tagged commit is on the default branch `main`
-and that the account that pushed the tag is an admin of the repository, not a
+tagged tree it checks that the tagged commit is on the default branch `main`,
+or, for an alpha or a beta, on the branch its minor is made on, and that the account that pushed the tag is an admin of the repository, not a
 bot; a tag that fails either check publishes nothing. It builds the console, the
 analytics program, the store, the attachment checker, `tehas-dispatch`,
 `tehas-cycle` and the MCP
@@ -332,11 +344,13 @@ on the same kind of runner, so a commit the gate passed is one the release can
 build. It resolves the pins, runs
 the pack command above (which refuses any program whose e_machine is not the
 one its `--arch` promises) with the front and the plugin engine
-`api/engine/pin` names ("The plugin engine", below), signs the tarball with
-minisign, checks the signature against `host/release/minisign.pub`, and
-publishes the release with three files for each architecture: the tarball
-named above, its `.sha256` and its `.minisig`. Nothing else is published
-beside them. Under `tehas-vX.Y.Z/` the tarball carries, beside the programs:
+`api/engine/pin` names ("The plugin engine", below), signs each tarball with
+minisign by its exact name, checks each signature against
+`host/release/minisign.pub`, and publishes the release with six files for
+each architecture: the two tarballs, each with its `.sha256` and its
+`.minisig`. Nothing else is published beside them. A release through 2.2
+publishes the six; from 2.3 a release publishes the `tehas-factory-` three
+alone. Under its top folder a tarball carries, beside the programs:
 
 | Path | What it is |
 | --- | --- |
@@ -344,16 +358,22 @@ beside them. Under `tehas-vX.Y.Z/` the tarball carries, beside the programs:
 | `libexec/front/tehas-front` | the front of a machine with no factory, static, which a part of the family installs as tehas where no tehas is; `install.sh` does not install it |
 | `api/plugins-default`, `api/plugins-blessed` | the release's default vetted entries and its blessed list, which a chain run reads from a release alone |
 | `libexec/engine/engine.wasm`, `libexec/engine/engine.wasm.wit` | the plugin engine and its WIT listing, as `api/engine/pin` names them |
+| `libexec/tools/vipune`, `libexec/tools/oo` | vipune and oo, built once by the sandbox base's stage `cargo-tools-out`: the base image and `bootstrap.sh` take them instead of compiling them on each host, and compile them when they are missing or do not start |
 | `libexec/adapter/adapter.wasm` | the adapter's component, as `api/adapter/component.pin` names it |
+| `libexec/adapter/dist/routes.json`, `libexec/adapter/dist/operations.json` | the adapter's route table and its persisted operations, which the host reads beside the component; the pack carries all three from the one checked plugin package and refuses a table whose hash is not the `routes_sha256` of the default entry of the pinned component |
+| `libexec/adapter/kit/` | the release's kit, when the pinned component's package carries one: `kit.json` and the `bin/` of the programs it names, which the pack stages as 644 beside the component and holds to the `kit_sha256` the default entry of the pinned component names; `install.sh` holds the folder to that entry before its first write, installs the kit.json as 644 and each program as 755 in the names of its own table, and sweeps the home's folder when the entry names none |
 
-The one signature covers every file of the tarball. The tarball holds files
-and directories only, under one top directory, so `tehas update` and the
-installer of every release since 2.0 take it. Releases up to v2.1.0-beta.2
+The signature of a package covers every file of it, and its comment names
+the file it signs. The two packages hold the same files: the pack reads the
+two written files back and compares them entry by entry before either is
+signed, so a release never signs two packages that disagree. A package holds
+files and directories only, under one top directory, so `tehas update` and
+the installer of every release since 2.0 take it. Releases up to v2.1.0-beta.2
 also published `install`, the front and the plugin lists as files of their
 own, each signed; those releases keep them.
 
 The adapter's component is read by a job of its own: the job that
-downloads the github plugin's released asset, checks its hash and
+downloads the adapter plugin's released asset, checks its hash and
 unpacks it holds only read access to the repository and waits in no
 approval queue, and hands the component to the release job as an
 artifact kept for a week. The release job checks that file against
@@ -452,7 +472,7 @@ by `wit_sha256` alone.
 A prerelease is a release of a version before it is final: `vX.Y.Z-alpha.N`,
 then `vX.Y.Z-beta.N`, then `vX.Y.Z-rc.N`, then `vX.Y.Z`. The release workflow
 builds, signs and publishes a prerelease tag from its one commit exactly as it
-does a release, and marks it a prerelease on GitHub, never the latest release.
+does a release, and marks it a prerelease on github.com, never the latest release.
 Its notes are its own section of `CHANGELOG.md`, or else what is new under
 `Unreleased` since the tag before it
 ([Release notes](#release-notes-and-the-adopter-action)).
@@ -491,6 +511,54 @@ reads them there. A candidate or a final without those lines is not tagged.
 named, `tehas update --to v1.0.0-alpha.1`. A host on a prerelease stays on it
 through a plain `tehas update` until a newer release is out.
 
+### Withdrawing a plugin version
+
+A bad version of the adapter's plugin, the adapter plugin the release pins in
+`api/adapter/component.pin`, is withdrawn by a patch release of tehas. The
+steps:
+
+1. **The plugin.** A fixed release is tagged, or an earlier good release
+   that fits the same core is chosen. The bad release stays published:
+   `tehas update` first fetches the package of the release that is running,
+   so deleting it would stop the update that replaces it. A published
+   release cannot be changed, so a fix is always a new version, tagged on
+   the plugin's main. It is published before the factory is tagged, since
+   the factory's release job downloads it.
+2. **The factory.** `api/adapter/component.pin` and `api/plugins-default`
+   move together in one pull request, with the release law's constants in
+   `console/xtask/src/tag/lane.rs` and a changelog fragment. The first two
+   are gate files, approved by a maintainer. Write the new `tag`, `commit`
+   and `asset-sha256` into `component.pin` by hand. Then
+   `cargo xtask adapter-vet --package <tgz> --write` checks the package
+   against them and writes the rest of the pin and the entry. The constants
+   in `lane.rs` are changed by hand. A patch never waits for the tool.
+   - **By hand:** download the release. Check its provenance (the plugin's
+     release workflow, the tag, the commit), that the commit is on the
+     plugin's main, and every file against the package's index. Stop if the
+     origins, the grants or the world differ from the vetted entry: a
+     person decides. Then write the values and run the laws of the pin, the
+     entry, the adapter host and the update.
+   - **A second read:** a second person or session works out the values
+     again. A change that the tool does not call `same`, a return to an
+     earlier plugin and every change made by hand also get a security read.
+3. **The checks.** The full release gate, then a green chain run on the
+   signed candidate ([Prereleases](#prereleases)).
+4. **The tag.** A maintainer cuts the candidate. The owner tags the
+   final patch.
+5. **Industry.** It always needs a patch of its own, since its hosts run the
+   same plugin. Its adapter pin and its vendored tehas move together, then
+   it is tagged.
+6. **The hosts.** Industry first, then its factories: industry reads a
+   factory's release through its own plugin, so it cannot fetch the fixed
+   one while the bad plugin is still in it. Industry's own upgrade needs no
+   plugin. A factory alone runs `tehas update`.
+7. **A factory alone whose plugin cannot read releases.** As root, run the
+   first install's script for that version, without its bootstrap:
+   `curl -fsSL https://raw.githubusercontent.com/tehas-app/tehas-factory/main/host/release/get | sudo sh -s -- --version <fixed> --no-bootstrap <user>`.
+   It puts the release in `~<user>/tehas/versions/<fixed>` and points
+   `~<user>/tehas/current` at it. Then, as the user, run
+   `~/tehas/current/install.sh`: until it has run, the bad plugin stays in use.
+
 ### The installer
 
 `host/release/get` is the first install of a host, a POSIX shell script
@@ -500,26 +568,35 @@ served from the repository and run as root:
 curl -fsSL https://raw.githubusercontent.com/tehas-app/tehas-factory/main/host/release/get | sudo sh -s -- boss
 ```
 
-From v2.1.0-beta.3 a release publishes its tarball, its `.sha256` and its
-`.minisig` only: the installer is inside the tarball, at
-`tehas-<version>/host/release/install`, and no longer published beside it.
+From v2.1.0-beta.3 a release publishes its tarballs, their `.sha256` files
+and their `.minisig` files only: the installer is inside each tarball, at
+its `<top>/host/release/install`, and no longer published beside it. A
+release from v2.2.0-alpha.8 through 2.2 publishes six files: the same tree
+twice, under `tehas-factory-<version>/` and under `tehas-<version>/`, so a
+host of 2.0 or 2.1 keeps finding the file it asks for.
 get downloads the newest release (or the release or prerelease `--version`
 names) of this machine: the asset is `tehas-<version>-linux-<arch>.tar.gz`,
-`<arch>` the architecture `uname -m` answers. The release workflow builds for
+`<arch>` the architecture `uname -m` answers. From 2.3 on it is
+`tehas-factory-<version>-linux-<arch>.tar.gz`. The release workflow builds for
 `x86_64` only, with `amd64` read as that. A machine whose `uname -m` says
 anything else, `aarch64` among them, stops before anything is downloaded,
 with the words it answered, and the machine is checked before `minisign` is
 installed. It installs `minisign` with apt-get when the host has none, and
 checks the `.sha256` and the signature with the key written
 into it, which `test/release_install_test.sh` keeps equal to
-`host/release/minisign.pub`. Only after both checks pass does it extract the
+`host/release/minisign.pub`. The signature's trusted comment has to name this
+version and this file, whole. Only after these checks pass does it extract the
 release's own installer from the checked tarball, as a regular file at its
 exact path, and run it with `--from`, the resolved `--version` and the
 arguments it was given; `--from` itself is refused here (64), because get
-exists to download. Nothing from the download runs before both checks pass.
-The installer checks the `.sha256` and the signature again before it unpacks
-anything. It runs that release's `bootstrap.sh root <user>` (not with
-`--no-bootstrap`), then puts the release in
+exists to download. Nothing from the download runs before they pass.
+The installer downloads nothing: without `--from` it stops with 64 and names
+get. It takes the files under the name `tehas-factory-<version>` when one of
+them is in the directory, and under the older name `tehas-<version>` when none
+is. A set that is not whole, or fails a check, stops it: the other name is not
+tried. It checks the `.sha256`, the signature and the signature's comment
+again before it unpacks anything. It runs that release's
+`bootstrap.sh root <user>` (not with `--no-bootstrap`), then puts the release in
 `~<user>/tehas/versions/<version>`, points `~<user>/tehas/current` at it,
 gives both to the user and says to run `tehas setup` as that user. A failed
 check or a failed `bootstrap.sh` puts nothing in the user's home. The adapter
@@ -533,10 +610,10 @@ upstream. Every download get makes, the newest-release lookup
 among them, refuses anything but https, a redirect included.
 
 A host that will not pipe a script can do the same steps by hand. Take the
-three files of a release, with `gh`:
+files of a release, the three older-named ones, with `gh`:
 
 ```
-gh release download <tag> -R tehas-app/tehas-factory --pattern 'tehas-*'
+gh release download <tag> -R tehas-app/tehas-factory --pattern 'tehas-v*'
 ```
 
 or with `curl` of the tarball, its `.sha256` and its `.minisig` from the
@@ -639,14 +716,14 @@ Nothing merges on its own.
 A pi-rukas that cannot be asked stops the release with 1: whether a polyfill
 is still needed is not known.
 
-Each polyfill it keeps is checked against GitHub. When its upstream issue or
+Each polyfill it keeps is checked against github.com. When its upstream issue or
 pull request cannot be found, or the pull request was closed without a merge,
 the release stops with 1 and names it: nothing upstream will replace it, so it
 is no longer a polyfill. Name a live pull request in it, or remove it. A
 polyfill whose pull request is merged while the answer still lacks the feature
 is named and kept: the feature is not released yet, or came under another
 name, and a person decides. `check` reads only the tree, so the gate checks
-that both lines are there, not that GitHub has them.
+that both lines are there, not that github.com has them.
 
 ## bootstrap.sh
 

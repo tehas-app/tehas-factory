@@ -368,7 +368,7 @@ fn one_line(t: &str) -> String {
 /// The reply of a finish that opened its pull request.
 pub fn opened(n: u64, by: &str, url: &str) -> Reply {
     let text = format!(
-        "Tehas took `{LABEL}` off this issue and opened a draft pull request from what its stopped cycle left, as {} asked: {}\n\nIts gate did not pass. The checks and the review decide on it as on any other pull request.",
+        "Tehas took `{LABEL}` off this issue and opened a draft pull request from what its stopped cycle left, as {} asked: {}\n\nNothing in the draft is vouched for by the cycle's gate: the finish rebased its branch onto the default branch and ran no gate after that. The checks and the review decide on it as on any other pull request.",
         disarm(by),
         disarm(url)
     );

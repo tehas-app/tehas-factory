@@ -903,7 +903,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/9",
+      "url": "https://fake.test/acme/widget/c/9",
+      "number": 9,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/x",
@@ -921,7 +922,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=10 status=handoff step=commit-pr minutes=0 pr=https://github.com/acme/widget/pull/9 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=10 status=handoff step=commit-pr minutes=0 pr=https://fake.test/acme/widget/c/9 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -952,11 +953,11 @@
     ],
     [
      "comment",
-     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://github.com/acme/widget/pull/9"
+     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://fake.test/acme/widget/c/9"
     ],
     [
      "pr_comment",
-     "https://github.com/acme/widget/pull/9\nTehas cycle for #7: status `handoff`, last step `commit-pr`, 0 min.\n\nNo token usage was recorded for this cycle."
+     "https://fake.test/acme/widget/c/9\nTehas cycle for #7: status `handoff`, last step `commit-pr`, 0 min.\n\nNo token usage was recorded for this cycle."
     ]
    ]
   }
@@ -1037,7 +1038,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/9",
+      "url": "https://fake.test/acme/widget/c/9",
+      "number": 9,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/x",
@@ -1061,7 +1063,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=20 status=aborted step=develop minutes=0 pr=https://github.com/acme/widget/pull/9 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=20 status=aborted step=develop minutes=0 pr=https://fake.test/acme/widget/c/9 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -1101,7 +1103,7 @@
     ],
     [
      "question",
-     "Tehas cycle stopped with pull request #9 open: status `aborted`, last step `develop`, 0 min (runner exit 20). The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. Its branch has an open pull request: https://github.com/acme/widget/pull/9\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=develop kind= provider=0 sig=f25ff331a7f9960c458526d7b95b14f9fedd00ddfe504a1800921c36c4c7908c -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle stopped with pull request #9 open: status `aborted`, last step `develop`, 0 min (runner exit 20). The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. Its branch has an open pull request: https://fake.test/acme/widget/c/9\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=develop kind= provider=0 sig=f25ff331a7f9960c458526d7b95b14f9fedd00ddfe504a1800921c36c4c7908c -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "relabel",
@@ -1186,7 +1188,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/9",
+      "url": "https://fake.test/acme/widget/c/9",
+      "number": 9,
       "state": "MERGED",
       "body": "Fixes #7",
       "headRefName": "feature/x",
@@ -1203,7 +1206,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=0 status=merged step=done minutes=0 pr=https://github.com/acme/widget/pull/9 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=0 status=merged step=done minutes=0 pr=https://fake.test/acme/widget/c/9 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -1232,7 +1235,7 @@
     ],
     [
      "comment",
-     "Tehas cycle finished: status `merged`, last step `done`, 0 min. The change was merged: https://github.com/acme/widget/pull/9"
+     "Tehas cycle finished: status `merged`, last step `done`, 0 min. The change was merged: https://fake.test/acme/widget/c/9"
     ]
    ]
   }
@@ -1313,7 +1316,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/9",
+      "url": "https://fake.test/acme/widget/c/9",
+      "number": 9,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/x",
@@ -1331,7 +1335,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=10 status=handoff step=commit-pr minutes=0 pr=https://github.com/acme/widget/pull/9 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=10 status=handoff step=commit-pr minutes=0 pr=https://fake.test/acme/widget/c/9 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -1362,11 +1366,11 @@
     ],
     [
      "comment",
-     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://github.com/acme/widget/pull/9"
+     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://fake.test/acme/widget/c/9"
     ],
     [
      "pr_comment",
-     "https://github.com/acme/widget/pull/9\nTehas cycle for #7: status `handoff`, last step `commit-pr`, 0 min.\n\nNo token usage was recorded for this cycle."
+     "https://fake.test/acme/widget/c/9\nTehas cycle for #7: status `handoff`, last step `commit-pr`, 0 min.\n\nNo token usage was recorded for this cycle."
     ]
    ]
   }
@@ -1447,7 +1451,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/9",
+      "url": "https://fake.test/acme/widget/c/9",
+      "number": 9,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/x",
@@ -1471,7 +1476,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=20 status=aborted step=develop minutes=0 pr=https://github.com/acme/widget/pull/9 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=20 status=aborted step=develop minutes=0 pr=https://fake.test/acme/widget/c/9 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -1511,7 +1516,7 @@
     ],
     [
      "question",
-     "Tehas cycle stopped with pull request #9 open: status `aborted`, last step `develop`, 0 min (runner exit 20). The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. Its branch has an open pull request: https://github.com/acme/widget/pull/9\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=develop kind= provider=0 sig=f25ff331a7f9960c458526d7b95b14f9fedd00ddfe504a1800921c36c4c7908c -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle stopped with pull request #9 open: status `aborted`, last step `develop`, 0 min (runner exit 20). The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. Its branch has an open pull request: https://fake.test/acme/widget/c/9\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=develop kind= provider=0 sig=f25ff331a7f9960c458526d7b95b14f9fedd00ddfe504a1800921c36c4c7908c -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "relabel",
@@ -1733,7 +1738,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/9",
+      "url": "https://fake.test/acme/widget/c/9",
+      "number": 9,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/x",
@@ -1751,7 +1757,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=10 status=handoff step=commit-pr minutes=0 pr=https://github.com/acme/widget/pull/9 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=10 status=handoff step=commit-pr minutes=0 pr=https://fake.test/acme/widget/c/9 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -1782,11 +1788,11 @@
     ],
     [
      "comment",
-     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://github.com/acme/widget/pull/9"
+     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://fake.test/acme/widget/c/9"
     ],
     [
      "pr_comment",
-     "https://github.com/acme/widget/pull/9\nTehas cycle for #7: status `handoff`, last step `commit-pr`, 0 min.\n\nNo token usage was recorded for this cycle."
+     "https://fake.test/acme/widget/c/9\nTehas cycle for #7: status `handoff`, last step `commit-pr`, 0 min.\n\nNo token usage was recorded for this cycle."
     ]
    ]
   }
@@ -1867,7 +1873,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/9",
+      "url": "https://fake.test/acme/widget/c/9",
+      "number": 9,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/x",
@@ -1891,7 +1898,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=10 status=handoff step=lens-review minutes=0 pr=https://github.com/acme/widget/pull/9 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=10 status=handoff step=lens-review minutes=0 pr=https://fake.test/acme/widget/c/9 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -1933,7 +1940,7 @@
     ],
     [
      "question",
-     "Tehas cycle handed off with its pull request open: status `handoff`, last step `lens-review`, 0 min (runner exit 10). pi-rukas stopped on the cap `review-incomplete`. Read the pull request before you retry: https://github.com/acme/widget/pull/9. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=lens-review kind= provider=0 sig=45112f80b8e4c44b88bcd47712c53e963e773771e719a5330521b62fa8f43bbf -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle handed off with its pull request open: status `handoff`, last step `lens-review`, 0 min (runner exit 10). pi-rukas stopped on the cap `review-incomplete`. Read the pull request before you retry: https://fake.test/acme/widget/c/9. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=lens-review kind= provider=0 sig=45112f80b8e4c44b88bcd47712c53e963e773771e719a5330521b62fa8f43bbf -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "relabel",
@@ -2018,7 +2025,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/9",
+      "url": "https://fake.test/acme/widget/c/9",
+      "number": 9,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/x",
@@ -2042,7 +2050,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=10 status=handoff step=commit-pr minutes=0 pr=https://github.com/acme/widget/pull/9 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=10 status=handoff step=commit-pr minutes=0 pr=https://fake.test/acme/widget/c/9 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -2082,7 +2090,7 @@
     ],
     [
      "question",
-     "Tehas cycle handed off with its pull request open: status `handoff`, last step `commit-pr`, 0 min (runner exit 10). The result names no cap, so it is not taken for a pull request that waits only for a merge. Read the pull request before you retry: https://github.com/acme/widget/pull/9. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=commit-pr kind= provider=0 sig=dd89f8445ad582d93b571556a98fdcb24cc7d1a90e4b31363e6ec72fc64eff13 -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle handed off with its pull request open: status `handoff`, last step `commit-pr`, 0 min (runner exit 10). The result names no cap, so it is not taken for a pull request that waits only for a merge. Read the pull request before you retry: https://fake.test/acme/widget/c/9. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=commit-pr kind= provider=0 sig=dd89f8445ad582d93b571556a98fdcb24cc7d1a90e4b31363e6ec72fc64eff13 -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "relabel",
@@ -2167,7 +2175,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/9",
+      "url": "https://fake.test/acme/widget/c/9",
+      "number": 9,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/x",
@@ -2191,7 +2200,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=10 status=handoff step=ci minutes=0 pr=https://github.com/acme/widget/pull/9 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=10 status=handoff step=ci minutes=0 pr=https://fake.test/acme/widget/c/9 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -2233,7 +2242,7 @@
     ],
     [
      "question",
-     "Tehas cycle handed off with its pull request open: status `handoff`, last step `ci`, 0 min (runner exit 10). pi-rukas stopped on the cap `awaiting-human-merge`. Its review ran out of rounds with findings still open, so it is not waiting only for a merge. Read the pull request before you retry: https://github.com/acme/widget/pull/9. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=ci kind= provider=0 sig=a11236985fced9d6efd259c83c3830a4b01fb2767382c0dbcbf8159abde106fe -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle handed off with its pull request open: status `handoff`, last step `ci`, 0 min (runner exit 10). pi-rukas stopped on the cap `awaiting-human-merge`. Its review ran out of rounds with findings still open, so it is not waiting only for a merge. Read the pull request before you retry: https://fake.test/acme/widget/c/9. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=ci kind= provider=0 sig=a11236985fced9d6efd259c83c3830a4b01fb2767382c0dbcbf8159abde106fe -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "relabel",
@@ -2317,7 +2326,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/9",
+      "url": "https://fake.test/acme/widget/c/9",
+      "number": 9,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/x",
@@ -2341,7 +2351,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=10 status=handoff step=ci minutes=0 pr=https://github.com/acme/widget/pull/9 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=10 status=handoff step=ci minutes=0 pr=https://fake.test/acme/widget/c/9 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -2386,7 +2396,7 @@
     ],
     [
      "question",
-     "Tehas cycle handed off with its pull request open: status `handoff`, last step `ci`, 0 min (runner exit 10). pi-rukas stopped on the cap `awaiting-human-merge`. Its progress does not say whether its review left findings open, so it is not taken for a pull request that waits only for a merge. Read the pull request before you retry: https://github.com/acme/widget/pull/9. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=ci kind= provider=0 sig=a11236985fced9d6efd259c83c3830a4b01fb2767382c0dbcbf8159abde106fe -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle handed off with its pull request open: status `handoff`, last step `ci`, 0 min (runner exit 10). pi-rukas stopped on the cap `awaiting-human-merge`. Its progress does not say whether its review left findings open, so it is not taken for a pull request that waits only for a merge. Read the pull request before you retry: https://fake.test/acme/widget/c/9. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=ci kind= provider=0 sig=a11236985fced9d6efd259c83c3830a4b01fb2767382c0dbcbf8159abde106fe -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "relabel",
@@ -2471,7 +2481,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/9",
+      "url": "https://fake.test/acme/widget/c/9",
+      "number": 9,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/x",
@@ -2496,7 +2507,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=10 status=handoff step=ci minutes=0 pr=https://github.com/acme/widget/pull/9 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=10 status=handoff step=ci minutes=0 pr=https://fake.test/acme/widget/c/9 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -2538,7 +2549,7 @@
     ],
     [
      "question",
-     "Tehas cycle handed off with its pull request open: status `handoff`, last step `ci`, 0 min (runner exit 10). pi-rukas stopped on the cap `awaiting-human-merge`. Read the pull request before you retry: https://github.com/acme/widget/pull/9. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=ci kind= provider=0 sig=a11236985fced9d6efd259c83c3830a4b01fb2767382c0dbcbf8159abde106fe -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle handed off with its pull request open: status `handoff`, last step `ci`, 0 min (runner exit 10). pi-rukas stopped on the cap `awaiting-human-merge`. Read the pull request before you retry: https://fake.test/acme/widget/c/9. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=ci kind= provider=0 sig=a11236985fced9d6efd259c83c3830a4b01fb2767382c0dbcbf8159abde106fe -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "relabel",
@@ -2623,7 +2634,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/9",
+      "url": "https://fake.test/acme/widget/c/9",
+      "number": 9,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/x",
@@ -2648,7 +2660,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=10 status=handoff step=ci minutes=0 pr=https://github.com/acme/widget/pull/9 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=10 status=handoff step=ci minutes=0 pr=https://fake.test/acme/widget/c/9 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -2692,7 +2704,7 @@
     ],
     [
      "question",
-     "Tehas cycle handed off with its pull request open: status `handoff`, last step `ci`, 0 min (runner exit 10). pi-rukas stopped on the cap `awaiting-human-merge`. Read the pull request before you retry: https://github.com/acme/widget/pull/9. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=ci kind= provider=0 sig=a11236985fced9d6efd259c83c3830a4b01fb2767382c0dbcbf8159abde106fe -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle handed off with its pull request open: status `handoff`, last step `ci`, 0 min (runner exit 10). pi-rukas stopped on the cap `awaiting-human-merge`. Read the pull request before you retry: https://fake.test/acme/widget/c/9. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=ci kind= provider=0 sig=a11236985fced9d6efd259c83c3830a4b01fb2767382c0dbcbf8159abde106fe -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "relabel",
@@ -2916,7 +2928,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/9",
+      "url": "https://fake.test/acme/widget/c/9",
+      "number": 9,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/x",
@@ -2934,7 +2947,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=10 status=handoff step=ci minutes=0 pr=https://github.com/acme/widget/pull/9 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=10 status=handoff step=ci minutes=0 pr=https://fake.test/acme/widget/c/9 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -2965,11 +2978,11 @@
     ],
     [
      "comment",
-     "Tehas cycle finished: status `handoff`, last step `ci`, 0 min. Pull request waiting for a human: https://github.com/acme/widget/pull/9"
+     "Tehas cycle finished: status `handoff`, last step `ci`, 0 min. Pull request waiting for a human: https://fake.test/acme/widget/c/9"
     ],
     [
      "pr_comment",
-     "https://github.com/acme/widget/pull/9\n<!-- pi-rukas:handoff issue=7 cap=awaiting-human-merge -->\nTehas cycle for #7: status `handoff`, last step `ci`, 0 min.\n\n## Ready to merge\n\nNo token usage was recorded for this cycle."
+     "https://fake.test/acme/widget/c/9\n<!-- pi-rukas:handoff issue=7 cap=awaiting-human-merge -->\nTehas cycle for #7: status `handoff`, last step `ci`, 0 min.\n\n## Ready to merge\n\nNo token usage was recorded for this cycle."
     ]
    ]
   }
@@ -3505,7 +3518,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/9",
+      "url": "https://fake.test/acme/widget/c/9",
+      "number": 9,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/x",
@@ -3523,7 +3537,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=10 status=handoff step=commit-pr minutes=0 pr=https://github.com/acme/widget/pull/9 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=10 status=handoff step=commit-pr minutes=0 pr=https://fake.test/acme/widget/c/9 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -3554,11 +3568,11 @@
     ],
     [
      "comment",
-     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://github.com/acme/widget/pull/9"
+     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://fake.test/acme/widget/c/9"
     ],
     [
      "pr_comment",
-     "https://github.com/acme/widget/pull/9\nTehas cycle for #7: status `handoff`, last step `commit-pr`, 0 min.\n\nNo token usage was recorded for this cycle."
+     "https://fake.test/acme/widget/c/9\nTehas cycle for #7: status `handoff`, last step `commit-pr`, 0 min.\n\nNo token usage was recorded for this cycle."
     ]
    ]
   }
@@ -3639,7 +3653,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/9",
+      "url": "https://fake.test/acme/widget/c/9",
+      "number": 9,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/x",
@@ -3657,7 +3672,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=10 status=handoff step=commit-pr minutes=0 pr=https://github.com/acme/widget/pull/9 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=10 status=handoff step=commit-pr minutes=0 pr=https://fake.test/acme/widget/c/9 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -3688,11 +3703,11 @@
     ],
     [
      "comment",
-     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://github.com/acme/widget/pull/9"
+     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://fake.test/acme/widget/c/9"
     ],
     [
      "pr_comment",
-     "https://github.com/acme/widget/pull/9\nTehas cycle for #7: status `handoff`, last step `commit-pr`, 0 min.\n\n| Role | Dispatches | Turns | Input | Output | Cache read |\n|---|---|---|---|---|---|\n| developer | 2 | 3 | 30 | 10 | 1 |\n| **total, all dispatches** | 3 | 4 | 35 | 11 | 1 |"
+     "https://fake.test/acme/widget/c/9\nTehas cycle for #7: status `handoff`, last step `commit-pr`, 0 min.\n\n| Role | Dispatches | Turns | Input | Output | Cache read |\n|---|---|---|---|---|---|\n| developer | 2 | 3 | 30 | 10 | 1 |\n| **total, all dispatches** | 3 | 4 | 35 | 11 | 1 |"
     ]
    ]
   }
@@ -3788,7 +3803,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/9",
+      "url": "https://fake.test/acme/widget/c/9",
+      "number": 9,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/issue-7-x",
@@ -3806,7 +3822,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=10 status=handoff step=commit-pr minutes=0 pr=https://github.com/acme/widget/pull/9 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=10 status=handoff step=commit-pr minutes=0 pr=https://fake.test/acme/widget/c/9 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -3837,11 +3853,11 @@
     ],
     [
      "comment",
-     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://github.com/acme/widget/pull/9"
+     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://fake.test/acme/widget/c/9"
     ],
     [
      "pr_comment",
-     "https://github.com/acme/widget/pull/9\nTehas cycle for #7: status `handoff`, last step `commit-pr`, 0 min.\n\nNo token usage was recorded for this cycle."
+     "https://fake.test/acme/widget/c/9\nTehas cycle for #7: status `handoff`, last step `commit-pr`, 0 min.\n\nNo token usage was recorded for this cycle."
     ],
     [
      "refresh_off",
@@ -4236,7 +4252,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/9",
+      "url": "https://fake.test/acme/widget/c/9",
+      "number": 9,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/x",
@@ -4254,7 +4271,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=10 status=handoff step=commit-pr minutes=0 pr=https://github.com/acme/widget/pull/9 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=10 status=handoff step=commit-pr minutes=0 pr=https://fake.test/acme/widget/c/9 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -4285,11 +4302,11 @@
     ],
     [
      "comment",
-     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://github.com/acme/widget/pull/9"
+     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://fake.test/acme/widget/c/9"
     ],
     [
      "pr_comment",
-     "https://github.com/acme/widget/pull/9\nTehas cycle for #7: status `handoff`, last step `commit-pr`, 0 min.\n\nNo token usage was recorded for this cycle."
+     "https://fake.test/acme/widget/c/9\nTehas cycle for #7: status `handoff`, last step `commit-pr`, 0 min.\n\nNo token usage was recorded for this cycle."
     ]
    ]
   }

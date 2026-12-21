@@ -184,7 +184,7 @@ fn issue_row() -> Value {
                     "The issue title, third-party text: one line, cut to 200 characters.",
                 ),
             ),
-            ("url", prop("string", "Its link on GitHub.")),
+            ("url", prop("string", "Its link.")),
             ("updatedAt", given("When it last changed, UTC.")),
             (
                 "closedAt",
@@ -545,7 +545,7 @@ fn attempt_row() -> Value {
                 "prUrl",
                 prop(
                     "string",
-                    "Its pull request on GitHub. Left out without a pull request or a valid repo.",
+                    "Its pull request. Left out without a pull request or a valid repo.",
                 ),
             ),
         ],
@@ -561,7 +561,7 @@ fn issue_schema() -> Value {
             "issueUrl",
             prop(
                 "string",
-                "The issue on GitHub. Left out without a valid repo.",
+                "The issue. Left out without a valid repo.",
             ),
         ),
         (

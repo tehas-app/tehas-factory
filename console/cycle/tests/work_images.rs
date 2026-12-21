@@ -5,16 +5,20 @@ mod work;
 
 use std::fs;
 use std::path::Path;
-use tehas_core::testing::{install_gh_shim, DOCKER_BIN};
+use tehas_core::testing::DOCKER_BIN;
+use tehas_ports::fake::{BlueprintsOp, Fault, Op, TicketsOp};
 use work::{
-    count_of, has, lacks, security_of, timeline_call, unknown_options, World, A, DOCKER_OPTS, F,
-    GIF, JPG, PNG, RUNNER, WANT, WEBP,
+    count_of, has, lacks, security_of, unknown_options, World, A, DOCKER_OPTS, F, GIF, JPG, PNG,
+    RUNNER, WANT, WEBP,
 };
 
 fn world(name: &str) -> World {
     let w = World::new(name);
-    install_gh_shim(&w.home).unwrap();
-    w.stub_github();
+    // The home keeps no shim of gh: the reads answer on the served site. A
+    // run that still asked gh would reach the denied recorder of the PATH and
+    // fail by name.
+    // What the curl stub hands out for the files the fetch asks.
+    w.stub_curl();
     w
 }
 
@@ -124,7 +128,7 @@ fn with_images_off_github_is_not_asked_nothing_is_fetched_and_no_directory_is_ma
     w.net(&format!("{A}/1111"), PNG);
     let r = w.work7();
     assert_eq!(r.rc, 2, "{}", r.out);
-    assert_eq!(format!("{}{}", w.gh(), w.calls("curl")), "");
+    assert_eq!(w.calls("curl"), "");
     assert!(!w.imgs.exists());
     assert_eq!(sorted(w.after("-v")), mounts(&w, &[]));
     assert_eq!(sorted(names(w.after("-e"))), want(&[]));
@@ -137,15 +141,13 @@ fn a_setting_that_is_not_0_or_1_starts_nothing_and_asks_nobody() {
     w.minimal(&["TEHAS_WORK_IMAGES=yes"]);
     let r = w.work7();
     assert_eq!(r.rc, 78, "{}", r.out);
-    assert_eq!(
-        format!("{}{}{}", w.gh(), w.calls("curl"), w.calls(DOCKER_BIN)),
-        ""
-    );
+    assert_eq!(format!("{}{}", w.calls("curl"), w.calls(DOCKER_BIN)), "");
     assert!(!w.home.join("work").exists());
 }
 
 /// A start with images on, of an issue that links each kind GitHub keeps and
-/// some it does not.
+/// some it does not. The issue is read on the site and the start's notes go
+/// to it, as on a served host.
 fn many(name: &str) -> World {
     let w = world(name);
     w.images_on(&[]);
@@ -168,6 +170,7 @@ and https://example.com/not-ours.png"
         "",
         "",
     );
+    w.writes_to_site();
     let r = w.work7();
     assert_eq!(r.rc, 2, "{}", r.out);
     w
@@ -191,7 +194,15 @@ fn the_push_checks_container_is_given_no_image_and_not_the_variable() {
     let pre = w.preflight_args();
     assert_eq!(
         security_of(&pre, "-v"),
-        vec![format!("{}:{}", w.ws.display(), w.inside.display())]
+        vec![
+            format!("{}:{}", w.ws.display(), w.inside.display()),
+            format!(
+                "{}:/run/tehas/adapter:ro",
+                tehas_core::home::Home::new(&w.home)
+                    .token_dir(tehas_core::home::TokenDir::Cycle)
+                    .display()
+            ),
+        ]
     );
     assert_eq!(sorted(names(security_of(&pre, "-e"))), want(&["HOME"]));
 }
@@ -236,24 +247,39 @@ fn another_type_is_left_out_and_said_and_one_known_by_its_name_is_not_fetched() 
     lacks(&curl, "example.com");
 }
 
+/// On the served path the start holds no app token: the fetch runs with
+/// none and a named limit, and it crosses the console socket now, not a
+/// curl of its own (cycle/src/main.rs, `served`). What the start still
+/// holds to is that no token of any kind rides the fetch, nothing on the
+/// roads the run can see names one; the going of a token on standard input
+/// is the fetch's own law (attach, the token and github.com alone).
 #[test]
-fn the_token_goes_to_github_com_on_standard_input_never_on_the_command_line() {
+fn no_token_rides_the_image_fetch_of_a_served_start() {
     let w = many("images-token");
+    // The fetch went over the sockets: the five files the issue links that
+    // the checker could not know by name were each asked of the site by
+    // the id the site gave for its link.
+    assert_eq!(
+        w.site_calls(Op::Blueprints(BlueprintsOp::Fetch)),
+        5,
+        "the image fetches crossed the console socket"
+    );
+    // The claim the curl days wrote stands: no token rides the fetch. No
+    // curl call the host can see names one, and none rode a header.
     lacks(&w.calls("curl"), "ghs_app");
-    let headers = w.calls("curl-headers");
-    has(&headers, &format!("{A}/1111 Authorization: Bearer ghs_app"));
-    lacks(&headers, "githubusercontent");
+    lacks(&w.calls("curl"), "ghs_cycle");
+    lacks(&w.calls("curl-headers"), "Authorization");
 }
 
 #[test]
 fn the_issue_is_told_how_many_images_the_cycle_was_given_and_what_was_left_out() {
     let w = many("images-told");
     has(
-        &w.gh(),
-        "issue comment 7 --repo acme/widget --body Tehas gave this cycle 4 images from the issue text.",
+        &w.notes(),
+        "Tehas gave this cycle 4 images from the issue text.",
     );
     has(
-        &w.gh(),
+        &w.notes(),
         &format!("- {F}/23/all.zip: Not a png, jpg, webp or gif image."),
     );
 }
@@ -261,21 +287,22 @@ fn the_issue_is_told_how_many_images_the_cycle_was_given_and_what_was_left_out()
 #[test]
 fn the_limit_counts_all_images_together_each_fetch_may_take_what_is_left() {
     let w = many("images-limit");
-    let re = regex::Regex::new(r"--max-filesize [0-9]*").unwrap();
-    let got: String = re
-        .find_iter(&w.calls("curl"))
-        .map(|m| format!("{} ", m.as_str()))
-        .collect();
+    // The same ladder the curl --max-filesize flags once carried, read
+    // where the cap now stands: each fetch is asked over the socket with
+    // the `most` the limit leaves, the taken bytes spend it and an unknown
+    // left out leaves its turn whole.
     assert_eq!(
-        got,
-        "--max-filesize 10485760 --max-filesize 10485745 --max-filesize 10485734 --max-filesize 10485734 --max-filesize 10485721 "
+        w.site_fetch_caps(),
+        vec![10_485_760, 10_485_745, 10_485_734, 10_485_734, 10_485_721],
     );
 }
 
-/// A start with images on of an issue that links one png.
+/// A start with images on of an issue that links one png. The issue is read
+/// on the site and the start's notes go to it, as on a served host.
 fn one_png(w: &World, assoc: &str) {
     w.net(&format!("{A}/1111"), PNG);
     w.issue_is(&format!("![shot]({A}/1111)"), assoc, "");
+    w.writes_to_site();
 }
 
 #[test]
@@ -284,13 +311,14 @@ fn an_image_the_sandbox_image_does_not_read_is_said_as_fetched_and_not_shown_and
     w.images_on(&[]);
     w.reads_image("0");
     one_png(&w, "");
+    w.writes_to_site();
     let r = w.work7();
     assert_eq!(r.rc, 2, "{}", r.out);
     assert!(w.after("-v").contains(&images_mount(&w)));
     assert_eq!(image_vars(&w), vec![images_var(&w)]);
-    lacks(&w.gh(), "Tehas gave this cycle");
+    lacks(&w.notes(), "Tehas gave this cycle");
     has(
-        &w.gh(),
+        &w.notes(),
         "Tehas fetched 1 image from the issue text and mounted it read-only in the container of this cycle. The pi-rukas in the sandbox image does not read them, so no agent was shown one.",
     );
 }
@@ -301,11 +329,12 @@ fn a_sandbox_image_that_says_nothing_is_not_claimed_to_have_shown_the_images() {
     w.images_on(&[]);
     w.reads_image("none");
     one_png(&w, "");
+    w.writes_to_site();
     let r = w.work7();
     assert_eq!(r.rc, 2, "{}", r.out);
-    lacks(&w.gh(), "Tehas gave this cycle");
+    lacks(&w.notes(), "Tehas gave this cycle");
     has(
-        &w.gh(),
+        &w.notes(),
         &format!(
             "The sandbox image does not say whether its pi-rukas reads them: rebuild it with {}/sandbox/build.sh, which records the answer.",
             w.home.display()
@@ -319,11 +348,12 @@ fn a_sandbox_image_that_reads_them_is_said_to_have_given_them() {
     w.images_on(&[]);
     w.reads_image("1");
     one_png(&w, "");
+    w.writes_to_site();
     let r = w.work7();
     assert_eq!(r.rc, 2, "{}", r.out);
     has(
-        &w.gh(),
-        "issue comment 7 --repo acme/widget --body Tehas gave this cycle 1 image from the issue text.",
+        &w.notes(),
+        "Tehas gave this cycle 1 image from the issue text.",
     );
 }
 
@@ -341,6 +371,7 @@ fn bytes_that_are_not_the_image_the_name_says_are_left_out() {
         "",
         "",
     );
+    w.writes_to_site();
     let r = w.work7();
     assert_eq!(r.rc, 2, "{}", r.out);
     assert_eq!(
@@ -356,15 +387,17 @@ fn an_issue_with_no_image_still_gets_the_mount_with_an_empty_list_and_no_comment
     let w = world("images-none");
     w.images_on(&[]);
     w.issue_is("Words only.", "", "");
+    w.writes_to_site();
     let r = w.work7();
     assert_eq!(r.rc, 2, "{}", r.out);
     assert_eq!(w.manifest("[.images, .leftOut]"), "[[],[]]");
     assert_eq!(
         w.manifest(".linksUnavailable"),
-        r#""The text links no file of GitHub's storage.""#
+        r#""The text links no file of the code host's storage.""#
     );
     assert!(w.after("-v").contains(&images_mount(&w)));
-    lacks(&w.gh(), "issue comment");
+    // No comment: the site took no note of the start.
+    assert_eq!(w.notes(), "");
 }
 
 #[test]
@@ -392,7 +425,11 @@ fn an_outsiders_issue_that_an_allowed_account_labelled_is_given_its_images() {
     let w = world("images-outsider-labelled");
     w.images_on(&[]);
     one_png(&w, "NONE");
-    w.labelled_by("alice");
+    // The read of who applied the label asks the site: the event of
+    // `alice` applying tehas:ready is seeded on the site's issue, as the
+    // landed served laws of this file seed it, and the read goes there.
+    w.ready_marked("alice");
+    w.writes_to_site();
     let r = w.work7();
     assert_eq!(r.rc, 2, "{}", r.out);
     assert_eq!(
@@ -400,7 +437,6 @@ fn an_outsiders_issue_that_an_allowed_account_labelled_is_given_its_images() {
         format!("[[\"{A}/1111\"],[]]")
     );
     assert!(w.after("-v").contains(&images_mount(&w)));
-    has(&w.gh(), &timeline_call());
 }
 
 #[test]
@@ -408,7 +444,9 @@ fn one_labelled_last_by_an_account_outside_the_list_is_not_and_nothing_is_fetche
     let w = world("images-mallory");
     w.images_on(&[]);
     one_png(&w, "NONE");
-    w.labelled_by("mallory");
+    // The ready mark's one event names `mallory`, an account outside the
+    // list: the judged read of the site sees it and credits nobody.
+    w.ready_marked("mallory");
     let r = w.work7();
     assert_eq!(r.rc, 2, "{}", r.out);
     assert_eq!(w.calls("curl"), "");
@@ -420,7 +458,9 @@ fn events_that_cannot_be_read_start_no_cycle_exit_4_said_on_the_issue() {
     let w = world("images-events-fail");
     w.images_on(&[]);
     w.issue_is(&format!("![shot]({A}/1111)"), "NONE", "");
-    w.fx("events-fail", "");
+    w.ready_marked("author");
+    w.writes_to_site();
+    w.site_refuses(Op::Tickets(TicketsOp::History), Fault::Cut);
     let r = w.work7();
     assert_eq!(r.rc, 4, "{}", r.out);
     has(
@@ -429,9 +469,10 @@ fn events_that_cannot_be_read_start_no_cycle_exit_4_said_on_the_issue() {
     );
     assert_eq!(docker_runs(&w), 0);
     assert_eq!(w.calls("curl"), "");
+    w.denied_nothing();
     has(
-        &w.gh(),
-        "issue comment 7 --repo acme/widget --body Tehas started no cycle: the issue's label events could not be read",
+        &w.notes(),
+        "Tehas started no cycle: the issue's label events could not be read",
     );
 }
 
@@ -445,6 +486,7 @@ fn at_most_eight_images_the_ninth_is_left_out_and_not_fetched() {
         body.push_str(&format!(" ![s]({A}/000{i})"));
     }
     w.issue_is(&body, "", "");
+    w.writes_to_site();
     let r = w.work7();
     assert_eq!(r.rc, 2, "{}", r.out);
     assert_eq!(
@@ -458,9 +500,13 @@ fn at_most_eight_images_the_ninth_is_left_out_and_not_fetched() {
 fn an_image_over_what_is_left_of_the_limit_is_left_out_and_the_cycle_starts() {
     let w = world("images-big");
     w.images_on(&[]);
-    w.net(&format!("{A}/1111"), PNG);
-    w.net_rc(&format!("{A}/1111"), 63);
+    // One byte over the 10 MB the issue may give: the store hands nothing
+    // past the `most` the fetch is asked with, so the row is left out with
+    // the limit's word, the truth the curl `--max-filesize` of 63 once
+    // carried, told at the socket now.
+    w.net(&format!("{A}/1111"), vec![0x42u8; 10 * 1024 * 1024 + 1]);
     w.issue_is(&format!("![big]({A}/1111)"), "", "");
+    w.writes_to_site();
     let r = w.work7();
     assert_eq!(r.rc, 2, "{}", r.out);
     assert_eq!(
@@ -482,19 +528,20 @@ fn an_image_that_cannot_be_fetched_curl_rc_starts_no_cycle_exit_4_said_on_the_is
         w.net(&format!("{A}/2222"), PNG);
         w.net_rc(&format!("{A}/2222"), rc);
         w.issue_is(&format!("![a]({A}/1111) ![b]({A}/2222)"), "", "");
+        w.writes_to_site();
         let r = w.work7();
         assert_eq!(r.rc, 4, "curl {rc}: {}", r.out);
+        // The store cannot hand the link out: the fetch ends with the
+        // host's word and the start is held with it.
         has(
             &r.out,
-            &format!("tehas work: {A}/2222 could not be fetched, not starting a cycle"),
+            &format!("tehas work: {A}/2222 could not be fetched: the site could not be reached, not starting a cycle"),
         );
         assert_eq!(docker_runs(&w), 0);
         assert!(!w.imgs.exists() && !w.ws.exists());
         has(
-            &w.gh(),
-            &format!(
-                "issue comment 7 --repo acme/widget --body Tehas started no cycle: {A}/2222 could not be fetched"
-            ),
+            &w.notes(),
+            &format!("Tehas started no cycle: {A}/2222 could not be fetched"),
         );
     }
 }
@@ -504,6 +551,10 @@ fn an_issue_github_does_not_hand_out_starts_no_cycle_and_what_the_last_cycle_lef
 ) {
     let w = world("images-no-issue");
     w.images_on(&[]);
+    // The site holds no issue 7: the fetch of the images has nothing to
+    // read the links from, as on a host whose GitHub does not hand the
+    // issue out.
+    w.serve(tehas_ports::fake::World::new().named("acme/widget"));
     fs::create_dir_all(&w.ws).unwrap();
     w.home_file("work/.tehas-workspaces", "");
     fs::write(w.ws.join("kept.txt"), "unpushed\n").unwrap();
@@ -521,7 +572,8 @@ fn an_issue_github_does_not_hand_out_starts_no_cycle_and_what_the_last_cycle_lef
         "tehas work: the issue could not be read for its images, not starting a cycle",
     );
     assert_eq!(docker_runs(&w), 0);
-    w.fx("issue.json", "not json\n");
+    // Again: the issue is still not there to hand out, and the start says
+    // the same and still runs no container.
     let r = w.work7();
     assert_eq!(r.rc, 4, "{}", r.out);
     assert_eq!(docker_runs(&w), 0);
@@ -532,13 +584,19 @@ fn a_comment_that_cannot_be_posted_does_not_stop_the_cycle() {
     let w = world("images-comment-fails");
     w.images_on(&[]);
     one_png(&w, "");
-    w.fx("comment-fails", "");
+    // The note the start tries to leave is refused by the site, as a
+    // comment GitHub refuses on a host.
+    w.site_refuses(
+        Op::Tickets(TicketsOp::Note),
+        Fault::Server { applied: false },
+    );
     let r = w.work7();
     assert_eq!(r.rc, 2, "{}", r.out);
     has(
         &cycle_line(&w),
         &format!("{RUNNER} work-classic 7 --timeout 360 --json"),
     );
+    w.denied_nothing();
 }
 
 #[test]
@@ -549,6 +607,7 @@ fn the_images_are_remade_for_every_cycle_what_an_earlier_one_left_is_gone() {
     w.home_file("work/.tehas-workspaces", "");
     fs::write(w.imgs.join("image-9.png"), "old\n").unwrap();
     w.issue_is("Words only.", "", "");
+    w.writes_to_site();
     w.work7();
     assert_eq!(found(&w.imgs), "./manifest.json ");
 }
@@ -558,6 +617,7 @@ fn a_path_of_the_instances_own_for_the_variable_is_replaced_not_added_to() {
     let w = world("images-own-path");
     w.images_on(&["PI_ENSEMBLE_EXTRA_IMAGE_DIRS=/elsewhere"]);
     w.issue_is("Words only.", "", "");
+    w.writes_to_site();
     w.work7();
     assert_eq!(image_vars(&w), vec![images_var(&w)]);
     lacks(&all_docker_args(&w), "/elsewhere");
@@ -575,6 +635,7 @@ fn an_instance_that_still_sets_describe_loads_and_nothing_is_described() {
     );
     w.net(&format!("{A}/1111"), PNG);
     w.issue_is(&format!("![a]({A}/1111)"), "", "");
+    w.writes_to_site();
     let r = w.work7();
     assert_eq!(r.rc, 2, "{}", r.out);
     has(&r.out, "TEHAS_WORK_DESCRIBE is no longer read");

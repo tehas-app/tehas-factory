@@ -12,8 +12,17 @@ Usage:
   tehasbot mcp fetch            fetch the MCP server's shared checkout (tehas-mcp-fetch.socket)
   tehasbot plugin-gate          the gate of the plugins' views, while plugins
                                 are on (the service)
-  tehasbot github-token [--cycle]
-                                the GitHub App's token, or the cycle's (the gh shim);
-                                --check is tehas github check, by its old name
-  tehasbot github-writes        tehas github writes, by its old name
+  tehasbot adapter-token [--cycle | --session | --read | --release] [--check]
+                                the adapter's app's token, or a narrowed one:
+                                --cycle the cycle's (the reads on a
+                                read-only instance), --session the agent
+                                session's, --read the gate's reads,
+                                --release the update's read of the
+                                instance's release repository; with no
+                                flag, the host's own;
+                                --check is tehas adapter check; the old name
+                                tehasbot github-token --check stays as an internal alias
+  tehasbot git-credential get|store|erase
+                                git's credential helper on the host: the
+                                host's own token, for the project's site alone
   tehasbot help                 this text

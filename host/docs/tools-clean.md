@@ -142,7 +142,7 @@ starting cycles:
    is not low, <n> bytes`, or `its target was written within <N> hours, <n>
    bytes`, and a taken one
    `removed <path>: the build output of clone <name>, <n> bytes`.
-8. **A caller's token no session holds.** `~/tehas/state/github-logins/<login>`,
+8. **A caller's token no session holds.** `~/tehas/state/adapter-logins/<login>`,
    the token a caller gave a session that acts as its login
    ([A session that acts as its caller](/tools-dev#a-session-that-acts-as-its-caller)),
    when no one holds that session's lock, `<login>.lock` beside it: what a
@@ -215,14 +215,14 @@ and cannot reach, is on [Previews](/edge).
 The head of the repository's default branch has a preview too: a container
 `tehas-preview-main` at `uat-main.<domain>`, image `tehas-preview:main`, state
 in `~/tehas/preview/main/state.json`, log `~/tehas/logs/preview-main.log`. Every
-run asks GitHub for the default branch and its head (`gh api repos/<repo>` and
+run asks the adapter for the default branch and its head (the repository and
 the branch under it), fetches it into the same clone and builds it as a pull
 request's commit is built, with the same options and the same free-space floor.
 A new commit is built while the old container keeps serving; a commit without
 `preview/Dockerfile` has no main preview and the state is `no-recipe`. It does
 not count against `TEHAS_PREVIEW_MAX`, there is no notice for it, and neither
-the run nor `--sweep` removes it. A call to GitHub that fails or answers
-nothing clear leaves what runs: `main: GitHub did not say what the default
+the run nor `--sweep` removes it. A call to the adapter that fails or answers
+nothing clear leaves what runs: `main: the adapter did not say what the default
 branch is at, left as it is`. `previews.json` carries it as the first entry,
 with `name` set to `main` and no `number`. Its log lines start `main:` where a
 pull request's start `#<pr>:`. It is looked at before the pull requests, so a
@@ -249,9 +249,9 @@ are enabled. Both write to `~/tehas/logs/preview.log`.
 2. It measures the free space: the smaller of the file system of `~/tehas`
    and the one Docker keeps its images on. This is done once Docker has
    answered, before the network is checked.
-3. It asks GitHub for the open pull requests, all of them, in pages of 100,
+3. It asks the adapter for the open pull requests, all of them, in pages of 100,
    newest first, and keeps the bytes of each page. It stops when a page is
-   short, which is where GitHub ends.
+   short, which is where the adapter's list ends.
    When the tenth page comes back full it asks for one more: an empty answer
    means the list ended there, so a thousand open pull requests is a list it
    has read. Anything in that answer means it stopped before the end, and it
@@ -280,13 +280,13 @@ are enabled. Both write to `~/tehas/logs/preview.log`.
    the container, the image, the fetched commit, the state and the build log.
    Membership in that list is not enough on its own, because a pull request can
    fall between two pages and look closed. Before it removes anything the run
-   asks GitHub about that pull request by itself, as `tehasbot preview --sweep`
-   does, and what GitHub answers is what the log says: `#<pr>: pull request no
+   asks the adapter about that pull request by itself, as `tehasbot preview --sweep`
+   does, and what the adapter answers is what the log says: `#<pr>: pull request no
    longer open, removed` for one that is closed or not there at all, `#<pr>:
    its branch is not in <repo>, removed` and `#<pr>: it was not opened by
    someone of <repo>, removed` for one that is open but not built here. Nothing
-   is removed where GitHub does not answer clearly: `#<pr>: no answer from
-   GitHub, kept`, nor where it says the pull request is open and one of ours:
+   is removed where the adapter does not answer clearly: `#<pr>: no answer from
+   the adapter, kept`, nor where it says the pull request is open and one of ours:
    `#<pr>: open though the list did not say so, kept`.
 6. Each pull request that is due is fetched and built. The commit is fetched
    into the bare clone `~/tehas/preview/repo.git`, and its
@@ -373,7 +373,7 @@ once for each commit and state. Write your own text outside the two marker
 lines. To hand the block back after changing it, remove both marker lines: the
 notice comes at the run that sees the change.
 Everything after the closing marker line of a block of the bot's is kept as
-GitHub gave it, blank lines at the end included.
+the adapter gave it, blank lines at the end included.
 
 **What a notice is proof of.** It is proof of what this host decided, read from
 `~/tehas/live/previews.json`, the dashboard and `/health`. Anyone can write the
@@ -385,14 +385,14 @@ description is the author's own text.
 **One record for each commit and state.** What was said about a commit and state
 is on record in `~/tehas/preview/<pr>/.notice`, as `<commit> <state> <what>
 [attempts] [time]`: `none`, `said`, `refused`, `failed` with how many writes
-GitHub did not take, or `gaveup`. The time is the one GitHub gives for that pull
+the adapter did not take, or `gaveup`. The time is the one the adapter gives for that pull
 request at the last look. Nothing is written or said twice about a commit and
 state: a full disk is not an edit every five minutes, and the log carries one
-line for each write GitHub did not take, the last of them saying it is left to
+line for each write the adapter did not take, the last of them saying it is left to
 the next commit or state.
 
 The record does not stop the reading. The description is read again whenever
-GitHub gives a later time for the pull request than the one on record, which is
+the adapter gives a later time for the pull request than the one on record, which is
 what editing a description does. A notice a person removes therefore comes back
 at the next run, and so is a block someone wrote at the top in the shape of the
 bot's: ownership of a description is only its text, so it is looked at again
@@ -403,21 +403,21 @@ again too.
 A call that
 failed is tried at the next run: `#<pr>: the description could not be read (not
 found, or not visible to this actor), tried again at the next run`, with
-`this actor may not do this` when GitHub refuses the token, `the budget is
+`this actor may not do this` when the adapter refuses the token, `the budget is
 spent until later` for a rate limit, and
 `#<pr>: the answer about this pull request was not understood ...` when it
 answered with something that is not that pull request's description. Three
-writes GitHub did not take are said once, with the third of them, as
+writes the adapter did not take are said once, with the third of them, as
 `#<pr>: the notice was not written three times, left to the next commit or
 state`. A description that already says what
 it should say is not written at all.
 
-The description is asked for at the moment of the edit, with `gh api
-repos/<repo>/pulls/<pr>`, and not from the list of open pull requests the run
+The description is asked for at the moment of the edit, by itself,
+and not from the list of open pull requests the run
 was given minutes ago: an edit made before that read is kept, and so is what
-GitHub says about the pull request itself. One merged or closed in between gets
+the adapter says about the pull request itself. One merged or closed in between gets
 nothing written, and the log says `#<pr>: the pull request is no longer open,
-nothing was written`. GitHub takes no condition on a write of a description, so
+nothing was written`. github.com takes no condition on a write of a description, so
 an edit made in the moment between the read and the write is not kept, and the
 later write wins: [The host](/host) says an agent in a cycle may edit a
 description with the same token. What the command read is
@@ -428,7 +428,7 @@ is visible on the host and can be copied back from there.
 **What one pull request leaves on the host.** Under `~/tehas/preview/<pr>/`:
 `state.json` (the state, above), `pull.json` (its title and address), `.retry`
 (a commit whose container did not start, and how many starts it had), `.notice`
-(what was said about a commit and state) and `.description` (what GitHub had as
+(what was said about a commit and state) and `.description` (what the code host had as
 the description before the last write). All of it goes with the pull request,
 at the next run after it is merged or closed.
 
@@ -440,7 +440,7 @@ a comment written by the version of this command that commented instead (until
 where they are.
 
 **The sweep**, every three hours, is the second check that nothing of a merged
-or closed pull request stays on the host. It does not work from GitHub's list
+or closed pull request stays on the host. It does not work from the adapter's list
 of open pull requests. It starts from what it finds on the host: containers
 and images with the label `tehas.preview`, fetched commits and state
 directories. It waits up to 30 minutes for a run to end, and no run starts
@@ -450,8 +450,8 @@ while it works.
   repository is removed, and so is an image with the label that is not tagged
   `tehas-preview:<pr>` or is another repository's. Docker refuses to remove
   an image that a container runs.
-- It then asks GitHub for the repository itself. If GitHub does not show it,
-  nothing more is removed, and the log says `GitHub does not show <repo>;
+- It then asks the adapter for the repository itself. If the adapter does not show it,
+  nothing more is removed, and the log says `the adapter does not show <repo>;
   nothing was swept by its word`. A token that lost its access gets a 404 for
   every pull request, and that must not remove every preview.
 - It asks about each pull request by itself. Only four answers remove: a
@@ -464,7 +464,7 @@ while it works.
   build log. When Docker did not remove one of them, the rest stays as well,
   and the log says `#<pr>: a container could not be removed, tried again at
   the next sweep`. Any other answer keeps everything: `#<pr>: no answer from
-  GitHub, kept`.
+  the adapter, kept`.
 - For a pull request that is open and ours, a container of its number that
   has a name, none of which is `tehas-preview-<pr>`, is removed.
 - A container is removed by the id Docker listed it with. A line of the
@@ -477,7 +477,7 @@ time of the last sweep and how many things it removed are `lastSweep` in
 
 | Exit | Meaning |
 | ---- | ------- |
-| 0    | Done. Also when GitHub or Docker did not answer and what runs was left running, and when another run holds the lock |
+| 0    | Done. Also when the adapter or Docker did not answer and what runs was left running, and when another run holds the lock |
 | 1    | It cannot write under `~/tehas` |
 | 64   | A wrong argument |
 | 78   | The instance settings are invalid, `TEHAS_PREVIEWS` is not `1`, or the console is not installed beside the command (run `install.sh`) |

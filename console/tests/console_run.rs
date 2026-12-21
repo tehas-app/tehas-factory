@@ -297,7 +297,7 @@ fn with_an_instance_file_that_ends_its_shell(command: &str) {
 fn with_no_tehas_repo(command: &str) {
     let h = Host::new("no-repo");
     h.instance(&[
-        "TEHAS_GITHUB_APP_ID=1",
+        "TEHAS_ADAPTER_APP_ID=1",
         "TEHAS_ALLOWED_LABELERS=alice",
         "PI_ENSEMBLE_SUBAGENT_MODEL=test-model",
         "PI_ENSEMBLE_SUBAGENT_PROVIDER=test-provider",
@@ -347,7 +347,7 @@ fn an_order_with_no_state_store_is_78_and_says_to_install_as_history_is() {
 #[test]
 fn a_refresh_stops_on_the_settings_it_needs() {
     let h = Host::new("refresh-settings");
-    h.instance(&["TEHAS_GITHUB_APP_ID=1", "TEHAS_ALLOWED_LABELERS=alice"]);
+    h.instance(&["TEHAS_ADAPTER_APP_ID=1", "TEHAS_ALLOWED_LABELERS=alice"]);
     let r = h.sh(&format!("{} refresh --pr 50", h.bot()));
     rc(&r, 78);
     has(&r.out, "TEHAS_REPO is not set (see ");
@@ -404,6 +404,89 @@ fn tehas_github_check_with_another_word_is_64_before_the_settings_are_read() {
 }
 
 #[test]
+fn the_carried_token_verb_answers_as_the_new_verb_with_its_notice() {
+    let h = Host::new("token-carry");
+    h.no_instance();
+    let new = h.cmd("tehasbot adapter-token");
+    let old = h.cmd("tehasbot github-token");
+    rc(&new, 78);
+    rc(&old, 78);
+    has(&new.out, "no instance.env");
+    has(
+        &old.out,
+        "github-token is deprecated in tehas 2.2: renamed adapter-token",
+    );
+    let answered: Vec<&str> = old
+        .out
+        .lines()
+        .filter(|l| !l.contains("is deprecated in tehas"))
+        .collect();
+    assert_eq!(
+        answered.join("\n"),
+        new.out,
+        "the old verb answers as the new one"
+    );
+    h.untouched();
+}
+
+#[test]
+fn the_dead_writes_verb_refuses_both_its_old_words_with_plain_words_and_a_one() {
+    let h = Host::new("writes-refused");
+    let (tehas, bot) = (h.tehas(), h.bot());
+    for given in [
+        format!("{tehas} github writes"),
+        format!("{bot} github-writes"),
+    ] {
+        let r = h.sh(&given);
+        rc(&r, 1);
+        has(
+            &r.out,
+            "the factory no longer keeps a list of the writes of a gh shim: the operator adapter makes them",
+        );
+    }
+    h.untouched();
+}
+
+#[test]
+fn the_carried_check_word_answers_as_the_new_check_word_for_word_and_in_exit() {
+    let h = Host::new("check-carry");
+    let tehas = h.tehas();
+    let new = h.sh(&format!("{tehas} adapter check"));
+    let old = h.sh(&format!("{tehas} github check"));
+    assert_eq!(old.rc, new.rc, "one exit for both words");
+    has(
+        &old.out,
+        "tehas github is deprecated in tehas 2.2: renamed tehas adapter",
+    );
+    let answered: Vec<&str> = old
+        .out
+        .lines()
+        .filter(|l| !l.contains("is deprecated in tehas"))
+        .collect();
+    assert_eq!(
+        answered.join("\n"),
+        new.out,
+        "the old word answers as the new one"
+    );
+    h.untouched();
+}
+
+#[test]
+fn the_check_before_setup_says_only_its_own_words() {
+    let h = Host::new("check-no-setup");
+    h.no_instance();
+    let r = h.sh(&format!("{} adapter check", h.tehas()));
+    rc(&r, 78);
+    assert!(
+        r.out.starts_with("tehas: no instance.env in "),
+        "the first line is the clean one: {}",
+        r.out
+    );
+    lacks(&r.out, "No such file or directory");
+    h.untouched();
+}
+
+#[test]
 fn an_instance_with_previews_off_is_78_and_says_so() {
     let h = Host::new("previews-off");
     let r = h.sh(&format!("{} preview", h.bot()));
@@ -431,7 +514,7 @@ fn a_check_that_refuses_is_its_own_status_and_the_settings_are_not_read() {
         format!("{bot} dispatch --dry-run --help"),
         format!("{bot} preview --what"),
         format!("{bot} clean --what"),
-        format!("{bot} github-token --print"),
+        format!("{bot} adapter-token --print"),
         format!("{bot} refresh --what"),
     ] {
         let r = h.sh(&bad);
@@ -633,7 +716,7 @@ cases!(with_no_instance_env {
     tehasbot_preview_with_no_instance_env_is_78_and_calls_and_writes_nothing: "tehasbot preview";
     tehasbot_refresh_pr_50_with_no_instance_env_is_78_and_calls_and_writes_nothing: "tehasbot refresh --pr 50";
     tehasbot_clean_with_no_instance_env_is_78_and_calls_and_writes_nothing: "tehasbot clean";
-    tehasbot_github_token_with_no_instance_env_is_78_and_calls_and_writes_nothing: "tehasbot github-token";
+    tehasbot_github_token_with_no_instance_env_is_78_and_calls_and_writes_nothing: "tehasbot adapter-token";
 });
 
 cases!(with_a_setting_no_rule_allows {
@@ -658,7 +741,7 @@ cases!(with_a_setting_no_rule_allows {
     tehasbot_preview_with_a_setting_no_rule_allows_is_78_and_calls_and_writes_nothing: "tehasbot preview";
     tehasbot_refresh_pr_50_with_a_setting_no_rule_allows_is_78_and_calls_and_writes_nothing: "tehasbot refresh --pr 50";
     tehasbot_clean_with_a_setting_no_rule_allows_is_78_and_calls_and_writes_nothing: "tehasbot clean";
-    tehasbot_github_token_with_a_setting_no_rule_allows_is_78_and_calls_and_writes_nothing: "tehasbot github-token";
+    tehasbot_github_token_with_a_setting_no_rule_allows_is_78_and_calls_and_writes_nothing: "tehasbot adapter-token";
 });
 
 cases!(with_an_instance_file_that_ends_its_shell {
@@ -683,7 +766,7 @@ cases!(with_an_instance_file_that_ends_its_shell {
     tehasbot_preview_with_an_instance_file_that_ends_its_shell_is_78_and_calls_and_writes_nothing: "tehasbot preview";
     tehasbot_refresh_pr_50_with_an_instance_file_that_ends_its_shell_is_78_and_calls_and_writes_nothing: "tehasbot refresh --pr 50";
     tehasbot_clean_with_an_instance_file_that_ends_its_shell_is_78_and_calls_and_writes_nothing: "tehasbot clean";
-    tehasbot_github_token_with_an_instance_file_that_ends_its_shell_is_78_and_calls_and_writes_nothing: "tehasbot github-token";
+    tehasbot_github_token_with_an_instance_file_that_ends_its_shell_is_78_and_calls_and_writes_nothing: "tehasbot adapter-token";
 });
 
 cases!(with_no_tehas_repo {

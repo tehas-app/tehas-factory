@@ -7,20 +7,29 @@
 . "$(dirname "$0")/lib.sh" || exit 1
 # shellcheck source=test/install_lib.sh
 . "$(dirname "$0")/install_lib.sh" || exit 1
+# install_lib.sh sources test/serve_lib.sh, the served fake and its planters.
 real_console
 
 t_case "--check on a home not made yet makes nothing, the marker neither"
 fresh
 instance
 t_run "$install --check"
-t_eq "$([ -e "$th" ] && echo made)" ""
+t_eq "$(find "$th" -mindepth 1 ! -path "$th/libexec" ! -path "$th/libexec/tehas-adapter")" ""
 
 t_case "a fresh install: exactly these files"
 fresh
 instance
+# The operator's road, as the first-install cases take it: the release-carried
+# adapter host stands in the home, the reads settle on the served site and the
+# record of ids asks the child. No gh of the person's runs on this road.
+saved_env=("${T_ENV[@]}")
+plant_adapter "$T/world.json"
+printf '{"accounts":{"alice":%s}}\n' "$(t_uid alice)" >"$T/world.json"
+t_serve "$T/world.json"
 t_run "$install"
 t_eq "$t_rc" 0
-t_eq "$(install_list_report "$(sorted "$files")" "$(core_files)")" ""
+# The planter stands the one file no checkout copy brings, so the list expects it.
+t_eq "$(install_list_report "$files" "$(core_files)")" ""
 # The console's loader is installed beside the other commands, ready to run, and
 # the table of labels beside the libraries.
 t_eq "$([ -x "$th/libexec/console" ] && cmp -s "$fixture/host/labels.tsv" "$th/lib/labels.tsv" && echo both)" "both"
@@ -41,9 +50,15 @@ t_eq "$(git -C "$T_ROOT" ls-files lib | while read -r f; do [ -f "$fixture/$f" ]
 # restarts the units has reloaded it.
 t_eq "$(t_calls systemctl)" "--user daemon-reload
 --user enable --now tehas-dispatch.timer tehas-dispatch.path"
-t_contains "$(t_calls gh)" "label create tehas:ready --repo=acme/widget"
 t_contains "$t_out" "first install: labels made in acme/widget, enabled tehas-dispatch.timer tehas-dispatch.path"
 t_eq "$([ -e "$th/state/first-install" ] && echo owed)" ""
+t_serve_end
+# The label makings went to the served site as writings through the port, and
+# no gh of the person's ran anywhere on this road.
+[ "$(asked_count tickets:EnsureMark)" -gt 0 ] || t_bad "the labels asked for no making: $(cat "$SERVE_DIR/asked.json" "$T/asked-child.json" 2>/dev/null)"
+[ "$(writes_total)" -gt 0 ] || t_bad "the first install wrote nothing through the port"
+t_eq "$(t_calls gh)" ""
+T_ENV=("${saved_env[@]}")  # the next cases of this file run on the gh stubs again
 # It makes the previews' network where there is none, and asks nothing else.
 t_eq "$(t_calls docker)" "$net_inspect"
 t_lacks "$t_out" "tehas-previews"
@@ -87,25 +102,34 @@ t_run "TEHAS_FIRST_INSTALL=1 $install"
 t_eq "$t_rc" 0
 t_contains "$t_out" "tehas: the ids of the accounts come with the first update, which records them"
 
-# The mint port has no host in these tests: the token the mint would have
-# kept stands where the mint leaves one, marked as minted through the
-# upstream, so the record gets past the mint and the ids are asked of the
-# stub gh, which answers the login with 404. The record then ends 78, not
-# 75, and the first install stops with it: the go-on word belongs to 75
-# alone.
+# The mint port has no host in these tests, and the folder planted here is
+# the one an older alpha leaves behind: a token, its expiry and the mark
+# that it came through the upstream, with no name file beside them. Such a
+# folder answers for nothing (console/ops/src/github.rs), and the mint,
+# holding its lock, completes it: the name is known on the host, so the
+# token answers with it and no ask of the network goes out. The record
+# then gets past the mint and the ids are asked of the home's adapter
+# program, whose world holds no alice. The record ends 78, not 75, and the first
+# install stops with it: the go-on word belongs to 75 alone. This is the
+# upgrade in the small, proved by the install itself.
 t_case "a first upstream install whose record ends 78 stops with 78, not with the first-update word"
 fresh
 instance TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org "TEHAS_ADAPTER_UPSTREAM_SPKI='00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100'" TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/tehas/adapter.crt TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/tehas/adapter.key
-mkdir -p "$th/state/github-cycle"
-printf '%s\n' ghs_planted_upstream_token >"$th/state/github-cycle/token"
-printf '%s\n' $(( $(date +%s) + 3600 )) >"$th/state/github-cycle/token.expires"
-: >"$th/state/github-cycle/token.upstream"
-t_gh_fail 1 1 "gh: Not Found (HTTP 404)"
+mkdir -p "$th/state/adapter-cycle"
+printf '%s\n' ghs_planted_upstream_token >"$th/state/adapter-cycle/token"
+printf '%s\n' $(( $(date +%s) + 3600 )) >"$th/state/adapter-cycle/token.expires"
+: >"$th/state/adapter-cycle/token.upstream"
+echo '{"accounts":{}}' >"$T/no-alice.json"
+plant_home_child "$T/no-alice.json"
 t_run "$install"
 t_eq "$t_rc" 78
 t_contains "$t_out" "tehas: nothing was installed"
 t_lacks "$t_out" "come with the first update"
 t_eq "$([ -e "$th/bin/tehas" ] || [ -e "$th/state/account-ids" ] || echo none)" none
+# The folder gained its name while keeping its token: the completion ran
+# under the lock, and 78 (not the 75 of an ask that found no host) is the
+# proof that the token answered with it and nothing was asked.
+t_eq "$([ -e "$th/state/adapter-cycle/user" ] && echo some || echo none)" some
 
 # An unfinished first install: the copies of a run that stopped midway left
 # env.sh and the marker, and the units never came up, so the owed file
@@ -174,6 +198,7 @@ late=$T/home/late/tehas
 hold_s=1
 wait_s=$((hold_s + 4))
 ( exec 6>>"$lock"; flock -n 6; sleep "$hold_s" ) & holder=$!
+th=$late plant_home_child "$T/ids-world.json"
 t_run "export TEHAS_UPDATE_LOCK_WAIT=$wait_s; TEHAS_HOME='$late' '$install'"
 wait "$holder"
 t_eq "$t_rc" 0
@@ -181,7 +206,7 @@ t_lacks "$t_out" "another update is running"
 # The files of a fresh install, asked of the second home: the wait was taken,
 # and the install ran. The units go where $HOME puts them, outside a home; the
 # state, the pages and the marker are each asked about by a case of their own.
-t_eq "$(cd "$late" && find . -type f ! -path './state/*' ! -path './docs/*' ! -path './fun/*' ! -name '.tehas-home' | LC_ALL=C sort)" \
+t_eq "$(cd "$late" && find . -type f ! -path './state/*' ! -path './docs/*' ! -path './fun/*' ! -name '.tehas-home' ! -path ./libexec/tehas-adapter | LC_ALL=C sort)" \
   "$(printf '%s\n' "${files[@]}" | grep -v -e '^\./\.bashrc$' -e '^\./\.config/' -e '^\./\.pi/' -e '^\./tehas/docs/' -e '^\./tehas/fun/' -e '^\./tehas/state/' -e "^\./tehas/$install_marker$" | sed 's|^\./tehas/|./|' | LC_ALL=C sort)"
 t_eq "$([ -f "$late/.tehas-home" ] && echo there)" "there"
 
@@ -247,10 +272,11 @@ t_eq "$(cd "$th/docs" && find . -type f ! -name version.txt | LC_ALL=C sort)" \
 t_case "a login that does not resolve stops the install with 78 before the first copy, also with the upstream set to direct"
 fresh
 instance TEHAS_ADAPTER_UPSTREAM=direct
-t_gh_fail 1 1 "gh: Not Found (HTTP 404)"
+echo '{"accounts":{}}' >"$T/no-alice.json"
+plant_home_child "$T/no-alice.json"
 t_run "$install"
 t_eq "$t_rc" 78
-t_contains "$t_out" "tehas: the login alice does not resolve to a GitHub account"
+t_contains "$t_out" "tehas: the login alice does not resolve to an account"
 t_contains "$t_out" "tehas: nothing was installed"
 t_eq "$([ -e "$th/bin/tehas" ] || [ -e "$th/state/account-ids" ] || echo none)" none
 

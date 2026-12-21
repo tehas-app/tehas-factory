@@ -14,7 +14,7 @@ for args in "--check--tests" "--chek" "--help" "--tests" "--tests --check" "--ch
   t_run "$install $args"
   t_eq "$t_rc" 64
   t_contains "$t_out" "usage:"
-  t_eq "$(ls -A "$home")" ""
+  t_eq "$(find "$home" -mindepth 1 ! -path "$th" ! -path "$th/libexec" ! -path "$th/libexec/tehas-adapter")" ""
   t_eq "$(cat "$T"/calls/* 2>/dev/null)" ""
 done
 

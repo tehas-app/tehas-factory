@@ -5,11 +5,12 @@
 //!
 //! A kind is a closed list and takes no free-form variable or mount. Not given
 //! to any container, and not a setting: the Docker socket, SSH keys,
-//! ~/.config/tehas, the product checkout, the rest of the host environment. Of
-//! ~/.config/tehas/env a container is given the bot's token and the model
-//! endpoints' tokens that models.json names, by name, never by value. A
-//! container that pushes, or asks whether it can, is given a fresh copy of the
-//! checkout ([`clone`]) that carries only the remote.
+//! ~/.config/tehas, the product checkout, the rest of the host environment.
+//! No container is given a GitHub token by name: its git signs from the two
+//! files of the adapter directory ([`ADAPTER_DIR`]), and a container is given
+//! only the model endpoints' tokens that models.json names, by name, never by
+//! value. A container that pushes, or asks whether it can, is given a fresh
+//! copy of the checkout ([`clone`]) that carries only the remote.
 //!
 //! Every list here is docker options, one word each.
 
@@ -31,10 +32,9 @@ pub const CACHE_DIR: &str = "/home/vscode/.tehas-cache";
 /// workspace, the read-write mount, so on the host's disk.
 pub const TARGET_DIR: &str = "/home/vscode/.tehas-target";
 
-// tehas setup asks the host's git for it too, and lib/github-app.sh gives a
+// tehas setup asks the host's git for it too, and lib/adapter-app.sh gives a
 // login shell's git the same key.
 pub const HELPER_KEY: &str = "credential.https://github.com.helper";
-pub const HELPER: &str = "!gh auth git-credential";
 
 // A cycle's own: `tehas work` gives these itself, or not at all, whatever the
 // instance says. An instance's image directory would name a path no one mounted.
@@ -92,8 +92,9 @@ impl Kind {
 }
 
 /// Whose GitHub token a container acts with. `App`: its kind's, made from
-/// the App, read from the kind's token directory and given as GH_TOKEN by
-/// name. `Caller`: for a session alone, the token its caller gave for the
+/// the App, kept fresh by the host in the kind's token directory, which the
+/// container is given read-only; no container is given a token by name.
+/// `Caller`: for a session alone, the token its caller gave for the
 /// login named (#3426), read only from that login's token directory, which
 /// the factory names from the login itself. Never in the container's
 /// environment and never on a command line.
@@ -115,8 +116,9 @@ pub fn caller_login_ok(login: &str) -> bool {
         && crate::accounts::folded(login) == login
 }
 
-/// The host directory of the token a container of `kind` reads at
-/// /run/tehas/github, under `home`. Err is the line for standard error.
+/// The host directory of the token a container of `kind` reads, under
+/// `home`: the one folder mounted at the adapter directory. Err is the line
+/// for standard error.
 fn token_source(kind: Kind, home: &str, token: Token) -> Result<Option<String>, String> {
     match token {
         Token::App => Ok(kind.app_dir().map(|dir| format!("{home}/{dir}"))),
@@ -136,38 +138,74 @@ fn token_source(kind: Kind, home: &str, token: Token) -> Result<Option<String>, 
 }
 
 /// Where a cycle's container has its issue relay, read and written by both
-/// sides: host/sandbox/gh-shim asks there and the host answers.
+/// sides: host/sandbox/tehas-ask asks there and the host answers.
 pub const RELAY_DIR: &str = "/run/tehas/relay";
 
-/// Where the host mounts its `tehas-gh`, read only, in every container: the
-/// image's gh (host/sandbox/gh-shim) execs it as `tehas-gh sandbox`, so the
-/// container decides each gh call by the host's own rules
-/// (tehas-app/tehas-factory#4860).
-pub const GH_BIN: &str = "/run/tehas/bin/tehas-gh";
+/// Where a container has the two files of its origin's credential, the
+/// secret and the name git sends with it, kept fresh by the host and read
+/// by host/sandbox/tehas-git-credential and by the gh of the plugin's kit.
+/// The one place a token is mounted at. The image's own age is asked first:
+/// a start of a cycle, a planning turn or a dev session refuses an image that
+/// carries no [`CREDENTIAL_HELPER`] with 78 and the name of the command that
+/// builds the image, so a folder of today is never mounted into a git that
+/// cannot read it (tehas-app/tehas-factory#5087).
+pub const ADAPTER_DIR: &str = "/run/tehas/adapter";
 
-/// The variable that holds the token a cycle's containers are given as their
-/// GH_TOKEN: `tehas work` sets it to the app's narrowed cycle token (#1814).
+/// The credential helper of a container's git, at its installed place in
+/// the image. git runs it with the one origin of the vetted entry and the
+/// verb; it answers from the two files of [`ADAPTER_DIR`] and nothing
+/// else. The token of the host travels to no container: no kind of
+/// container is given `GH_TOKEN`.
+pub const CREDENTIAL_HELPER: &str = "/usr/local/bin/tehas-git-credential";
+
+/// The release's own pin and default entries, compiled in: install.sh
+/// installs no api/, so a host has no copy of them to read.
+const ADAPTER_PIN: &str = include_str!("../../../api/adapter/component.pin");
+const DEFAULT_ENTRIES: &[u8] = include_bytes!("../../../api/plugins-default");
+
+/// The one origin a container's git may ask credentials for: the
+/// `git_root` of the release's default adapter entry, its trailing slash
+/// removed, as the helper of [`CREDENTIAL_HELPER`] takes it. The light
+/// read: the pin through [`crate::features::AdapterPin::parse`], the
+/// default entries through [`crate::plugin::vetted::parse_defaults`], and
+/// the entry through [`crate::plugin::vetted::default_adapter`]. A pin
+/// that does not read, entries that do not take, and an entry that names
+/// no git root each hold the start of the cycle with the cause named:
+/// git never runs with no origin. The helper line of a container reads it
+/// through [`GitConfig::of`], and the helper of the host's own git
+/// (`tehasbot git-credential`) answers for it alone.
+pub fn adapter_origin() -> Result<String, String> {
+    origin_of(ADAPTER_PIN, DEFAULT_ENTRIES)
+}
+
+/// [`adapter_origin`] over given pin text and entries: the one reading,
+/// asked of whatever bytes a law puts under it.
+fn origin_of(pin: &str, defaults: &[u8]) -> Result<String, String> {
+    let pinned = crate::features::AdapterPin::parse(pin)
+        .map_err(|why| format!("the release's adapter pin does not read: {why}"))?;
+    let read = crate::plugin::vetted::parse_defaults(defaults)
+        .map_err(|why| format!("the release's default entries do not read: {why}"))?;
+    let one = crate::plugin::vetted::default_adapter(&read, &pinned)
+        .map_err(|why| format!("the release's adapter entry is held: {why}"))?;
+    one.entry
+        .git_root
+        .as_deref()
+        .map(|r| r.trim_end_matches('/').to_string())
+        .filter(|r| !r.is_empty())
+        .ok_or_else(|| {
+            format!(
+                "the default adapter entry of {} names no git root",
+                one.plugin
+            )
+        })
+}
+
+/// The variable that holds the cycle's narrowed token between the host's
+/// own commands: `tehas work` sets it to the app's narrowed cycle token
+/// (#1814), and the fetch of an attachment takes it as the session's
+/// token (#4986). It names no container: no container is given a GitHub
+/// token by name; its git signs from the two files of [`ADAPTER_DIR`].
 pub const CYCLE_TOKEN: &str = "GH_CYCLE_TOKEN";
-
-/// A docker client that starts a cycle's container: its GH_TOKEN, which the
-/// container takes by name, is the cycle token. Without one it has none, so the
-/// host's token cannot reach the container.
-pub fn give_cycle_token(cmd: &mut Command) -> &mut Command {
-    match env::var(CYCLE_TOKEN) {
-        Ok(t) if !t.is_empty() => cmd.env("GH_TOKEN", t),
-        _ => cmd.env_remove("GH_TOKEN"),
-    }
-}
-
-/// A docker client that starts a container acting with `token`: the App's
-/// as [`give_cycle_token`] gives it, and for a caller's none at all, so no
-/// token of the host's reaches a container that acts as a person.
-pub fn give_token<'c>(cmd: &'c mut Command, token: Token) -> &'c mut Command {
-    match token {
-        Token::App => give_cycle_token(cmd),
-        Token::Caller(_) => cmd.env_remove("GH_TOKEN"),
-    }
-}
 
 /// The record of a sandbox that cannot push: `<home>/state/push-fault.json`,
 /// one host fact with no issue in its name. The cycle supervisor writes it when
@@ -269,12 +307,12 @@ fn probe_line(text: &[u8]) -> String {
 }
 
 /// Ask the sandbox whether it can push, outside a cycle: `words` is the whole
-/// command, [`push_check`]'s on a host, given `token` as its GH_TOKEN and the
-/// bound `timeout -k` gives the cycle's own check. What it prints goes to `log`
-/// and only its first line is kept.
+/// command, [`push_check`]'s on a host, and the bound `timeout -k` gives the
+/// cycle's own check. The docker client carries no GH_TOKEN: the check signs
+/// from the two files of [`ADAPTER_DIR`], not from a variable. What it prints
+/// goes to `log` and only its first line is kept.
 pub fn probe_push(
     words: &[String],
-    token: Option<&str>,
     bound: std::time::Duration,
     log: &std::path::Path,
 ) -> ProbeOutcome {
@@ -298,10 +336,9 @@ pub fn probe_push(
     cmd.stdin(Stdio::null());
     cmd.stdout(out);
     cmd.stderr(err);
-    match token {
-        Some(t) => cmd.env("GH_TOKEN", t),
-        None => cmd.env_remove("GH_TOKEN"),
-    };
+    // The client of a check that signs from the adapter directory carries no
+    // token of the host, under any name git or gh would read.
+    cmd.env_remove("GH_TOKEN");
     // A child the host could not even start is no answer of the sandbox: it
     // records no fault, so the status is read here rather than folded into the
     // exit code of a check that ran.
@@ -387,27 +424,16 @@ pub struct GitConfig {
 impl GitConfig {
     /// The git configuration of a container: the pair of each key it is given.
     /// The four every container has: the credential helper of the image's taken
-    /// away, then the helper that hands git the bot's token through gh
-    /// (`GH_TOKEN`, which the caller gives by name), and the identity of <who>.
-    /// On a read-only instance (#608) the two keys that keep its pushes inside
-    /// the workspace follow them, at the indexes the four leave.
-    pub fn of(who: &Identity, read_only: bool) -> Self {
-        let mut c = GitConfig::default();
-        c.add(HELPER_KEY, "");
-        c.add(HELPER_KEY, HELPER);
-        c.add("user.name", who.name);
-        c.add("user.email", who.email);
-        if read_only {
-            // A push to origin lands in the workspace's own repository, which is
-            // where the cycle's branch stays, and a push that names a URL of
-            // github.com fails before it leaves the container.
-            c.add("remote.origin.pushurl", who.tree);
-            c.add(
-                &format!("url.{NO_PUSH}.pushInsteadOf"),
-                "https://github.com/",
-            );
-        }
-        c
+    /// away, then the installed helper of this line, asked with the one origin
+    /// of the vetted entry, which answers from the two files of the adapter
+    /// directory ([`ADAPTER_DIR`], [`CREDENTIAL_HELPER`], [`adapter_origin`]),
+    /// and the identity of <who>. On a read-only instance (#608) the two keys
+    /// that keep its pushes inside the workspace follow them, at the indexes
+    /// the four leave. Err names why no container may start: git never runs
+    /// with no origin.
+    pub fn of(who: &Identity, read_only: bool) -> Result<Self, String> {
+        let helper = format!("{CREDENTIAL_HELPER} {}", adapter_origin()?);
+        Ok(of_with(who, read_only, &helper))
     }
 
     /// The pair of one key, at the index after the last one held.
@@ -432,6 +458,27 @@ impl GitConfig {
     }
 }
 
+/// [`GitConfig::of`] with the helper line given, so a law puts a word
+/// under the helper key without leaning on the release's own bytes.
+fn of_with(who: &Identity, read_only: bool, helper: &str) -> GitConfig {
+    let mut c = GitConfig::default();
+    c.add(HELPER_KEY, "");
+    c.add(HELPER_KEY, helper);
+    c.add("user.name", who.name);
+    c.add("user.email", who.email);
+    if read_only {
+        // A push to origin lands in the workspace's own repository, which is
+        // where the cycle's branch stays, and a push that names a URL of
+        // github.com fails before it leaves the container.
+        c.add("remote.origin.pushurl", who.tree);
+        c.add(
+            &format!("url.{NO_PUSH}.pushInsteadOf"),
+            "https://github.com/",
+        );
+    }
+    c
+}
+
 /// The words of one config: the count, then the key and value of every index
 /// below it, in the order they were added. The count goes first, as the argv
 /// goldens and the shell tests of the docker line read it.
@@ -445,53 +492,27 @@ fn git_config_words(c: &GitConfig) -> Vec<String> {
 }
 
 /// The -e options. The same variables as the pi-rukas wrapper sets, without the
-/// host's whole environment: the bot token by name, the PI_ENSEMBLE_* settings
-/// in `ensemble`, git's configuration, and in `tokens` the model endpoints'
-/// tokens by name: Pi reads "$TEHAS_MODEL_KEY_<NAME>" from its environment.
+/// host's whole environment: the PI_ENSEMBLE_* settings in `ensemble`, git's
+/// configuration, and in `tokens` the model endpoints' tokens by name: Pi reads
+/// "$TEHAS_MODEL_KEY_<NAME>" from its environment. No GitHub token by name: the
+/// name of the variable that carried one stands in no kind's list; a
+/// container's git signs from the two files of [`ADAPTER_DIR`].
 ///
 /// git inside the sandbox has no configuration of its own: no credential helper
 /// and no identity. Without the helper the driver commits but cannot push, and
-/// a cycle parks after all the work is done. git is handed the bot's token
-/// through gh (which reads GH_TOKEN) and an identity, as environment-level
-/// config: it outranks any file, reaches every agent process, and writes
-/// nothing into the tree.
+/// a cycle parks after all the work is done. git is handed the installed
+/// helper of [`CREDENTIAL_HELPER`], asked with the one origin of the vetted
+/// entry, and an identity, as environment-level config: it outranks any file,
+/// reaches every agent process, and writes nothing into the tree. Err names
+/// why the start is held: git never runs with no origin.
 pub fn env_options(
     kind: Kind,
     who: &Identity,
     ensemble: &[String],
     tokens: &[String],
-) -> Vec<String> {
-    env_options_with(kind, who, ensemble, tokens, Token::App)
-}
-
-/// [`env_options`] of a container acting with `token`. A caller's token is
-/// read from its directory alone: the container is given no GH_TOKEN.
-pub fn env_options_with(
-    kind: Kind,
-    who: &Identity,
-    ensemble: &[String],
-    tokens: &[String],
-    token: Token,
-) -> Vec<String> {
+) -> Result<Vec<String>, String> {
     let read_only = crate::read_only::on();
-    let vars = env_options_of(kind, who, ensemble, tokens, read_only);
-    match token {
-        Token::App => vars,
-        Token::Caller(_) => without_gh_token(vars),
-    }
-}
-
-/// The -e options with the one of GH_TOKEN taken out.
-fn without_gh_token(vars: Vec<String>) -> Vec<String> {
-    let mut out = Vec::with_capacity(vars.len());
-    let mut words = vars.into_iter();
-    while let Some(flag) = words.next() {
-        let value = words.next().unwrap_or_default();
-        if value != "GH_TOKEN" {
-            out.extend([flag, value]);
-        }
-    }
-    out
+    env_options_of(kind, who, ensemble, tokens, read_only)
 }
 
 /// [`env_options`] with the host's read-only setting given, not read: the
@@ -503,20 +524,19 @@ fn env_options_of(
     ensemble: &[String],
     tokens: &[String],
     read_only: bool,
-) -> Vec<String> {
+) -> Result<Vec<String>, String> {
     let mut vars = Vec::new();
     vars.extend([
-        "GH_TOKEN".to_string(),
         "PI_ENSEMBLE_SANDBOX_MODE=1".to_string(),
         format!("PI_ENSEMBLE_WORKSPACE_ROOT={}", who.tree),
         format!("CBM_CACHE_DIR={CACHE_DIR}"),
     ]);
-    vars.extend(git_config_words(&GitConfig::of(who, read_only)));
+    vars.extend(git_config_words(&GitConfig::of(who, read_only)?));
     vars.push("GIT_TERMINAL_PROMPT=0".to_string());
     if read_only {
-        // The setting itself: the image's gh refuses every call that may write
-        // when its container is told it runs on a read-only instance
-        // (host/sandbox/gh-shim).
+        // The setting itself: the gh of the plugin's kit refuses every call
+        // that may write when its container is told it runs on a read-only
+        // instance.
         vars.push(format!("{}=1", crate::read_only::NAME));
     }
     vars.extend_from_slice(ensemble);
@@ -524,7 +544,7 @@ fn env_options_of(
     if kind == Kind::Session {
         vars.push(format!("CARGO_TARGET_DIR={TARGET_DIR}"));
     }
-    pair("-e", vars)
+    Ok(pair("-e", vars))
 }
 
 /// Where a push to a URL of github.com goes on a read-only instance: nowhere a
@@ -575,13 +595,17 @@ pub fn cycle_variables(verify: &str, child_seconds: u64, deadline: Option<i64>) 
 /// an hour of model time: a dry run needs the same credentials a real push does
 /// and creates nothing. It is outside the slice: a container of a few seconds.
 /// `network` is the cycle's [`network`], so it reaches only what the cycle can.
+/// `at` names the check's own three folders ( [`CheckMounts`] ): the workspace
+/// at the path its container has and its place on the host, and the cycle's
+/// credential folder, mounted read-only at [`ADAPTER_DIR`] beside the
+/// workspace mount: the git of this check signs from the two files there as a
+/// cycle's does.
 pub fn push_check(
     security: &[String],
     user: &str,
     env: &[String],
     network: &[String],
-    tree: &str,
-    host: &str,
+    at: &CheckMounts,
     image: &str,
 ) -> Vec<String> {
     let mut w = words(&["docker", "run", NEVER_PULL, "--rm"]);
@@ -589,11 +613,30 @@ pub fn push_check(
     w.extend(words(&["--user", user, "-e", "HOME=/home/vscode"]));
     w.extend_from_slice(env);
     w.extend_from_slice(network);
-    w.extend(words(&["-w", tree, "-v", &format!("{host}:{tree}")]));
+    w.extend(words(&[
+        "-w",
+        at.tree,
+        "-v",
+        &format!("{}:{}", at.host, at.tree),
+    ]));
+    w.extend(words(&[
+        "-v",
+        &format!("{}:{ADAPTER_DIR}:ro", at.credentials),
+    ]));
     w.extend(words(&["--entrypoint", "git", image]));
     w.extend(words(&["push", "--dry-run", "origin"]));
     w.push("HEAD:refs/heads/tehas-preflight".to_string());
     w
+}
+
+/// The folders the push check is given: the workspace at the path its
+/// container has (`tree`) and its place on the host (`host`), and the host's
+/// folder of the cycle's two credential files, the name and the token
+/// (`credentials`).
+pub struct CheckMounts<'a> {
+    pub tree: &'a str,
+    pub host: &'a str,
+    pub credentials: &'a str,
 }
 
 /// The container that installs the product's dependencies in a cycle's
@@ -679,6 +722,67 @@ pub fn capabilities(image: &str) -> Vec<String> {
         RUNNER,
         "--capabilities",
     ])
+}
+
+/// The words that ask an image whether it carries the credential helper of
+/// a container's git: `test -x` at the helper's installed place, no mounts
+/// and no variables, one file answering for itself.
+pub fn helper_present(image: &str) -> Vec<String> {
+    let mut w = words(&[
+        "docker",
+        "run",
+        NEVER_PULL,
+        "--rm",
+        "--entrypoint",
+        "test",
+        image,
+    ]);
+    w.extend(words(&["-x", CREDENTIAL_HELPER]));
+    w
+}
+
+/// The question of the helper file, asked of the image before any start
+/// that signs with it begins. An image of an older release carries no
+/// [`CREDENTIAL_HELPER`]: the push check's git then prints not found and
+/// `could not read Username`, a start takes that for a refused push and
+/// writes `state/push-fault.json`, which then holds starts off for its ten
+/// minutes and frees one to be tried again when it ages out
+/// (tehas-app/tehas-factory#5087). Ok is the image's own
+/// answer, the word of `test -x`: true when the file stands, false when
+/// it does not. Err is the host failing to ask at all, its own words and
+/// not the image's absence: every start that cannot reach its docker has
+/// that question to answer elsewhere, and none of them stops a cycle for
+/// a daemon it cannot reach here.
+pub fn image_holds_helper(image: &str) -> Result<bool, String> {
+    let mut cmd = Command::new("timeout");
+    cmd.arg("-k");
+    cmd.arg("10");
+    cmd.arg("30");
+    for w in helper_present(image) {
+        cmd.arg(w);
+    }
+    cmd.stdin(Stdio::null());
+    // The ask runs no git and signs nothing: the docker client of the
+    // question carries no GH_TOKEN of the host's own environment
+    // (tehas-app/tehas-factory#5087).
+    cmd.env_remove("GH_TOKEN");
+    let out = cmd.output().map_err(|e| e.to_string())?;
+    let rc = out.status.code().unwrap_or(NOT_EXECUTABLE);
+    let line = probe_line(&out.stderr);
+    if host_words(&line, rc) {
+        return Err(if line.is_empty() {
+            format!("the image could not be asked about its credential helper (exit {rc})")
+        } else {
+            line
+        });
+    }
+    match rc {
+        0 => Ok(true),
+        1 => Ok(false),
+        _ => Err(format!(
+            "the image answered the helper question oddly (exit {rc})"
+        )),
+    }
 }
 
 /// The shape `TEHAS_CAPS_WAIT` accepts, in the words a refusal names.
@@ -884,8 +988,8 @@ pub struct Paths<'a> {
 /// each provider on the endpoint picked now.
 ///
 /// `app` is the host directory of the GitHub App's token when the instance
-/// names an app: the image's gh (host/sandbox/gh-shim) reads the token the host
-/// keeps fresh there. Not the key, which stays in ~/.config/tehas. For a cycle
+/// names an app: the container's git and gh read the token the host keeps
+/// fresh there. Not the key, which stays in ~/.config/tehas. For a cycle
 /// it is the directory of the narrowed cycle token, which the caller names.
 pub fn mount_options(kind: Kind, p: &Paths, agent: &str, app: Option<&str>) -> Vec<String> {
     let (tree, host, state, runs) = (p.tree, p.host, p.state, p.runs);
@@ -901,7 +1005,7 @@ pub fn mount_options(kind: Kind, p: &Paths, agent: &str, app: Option<&str>) -> V
         format!("{agent}/settings.json:{pi}/settings.json:ro"),
     ];
     if let (Some(app), true) = (app, kind.app_dir().is_some()) {
-        mounts.push(format!("{app}:/run/tehas/github:ro"));
+        mounts.push(format!("{app}:{ADAPTER_DIR}:ro"));
     }
     // A cycle's token reads issues only; its issue writes go to the host
     // through this directory (console/cycle/src/relay.rs). Its own, in its
@@ -976,26 +1080,7 @@ pub fn prepared_mounts_with(kind: Kind, p: &Paths, token: Token) -> Result<Vec<S
     for dir in dirs {
         fs::create_dir_all(&dir).map_err(|e| format!("tehas: cannot make {dir}: {e}"))?;
     }
-    let mut words = mount_options(kind, p, &agent_dir(), app.as_deref());
-    words.extend(gh_mount(&env::var("TEHAS_HOME").unwrap_or_default()));
-    Ok(words)
-}
-
-/// The -v option of the host's `tehas-gh` at [`GH_BIN`], read only: none when
-/// the home has no runnable `libexec/tehas-gh`. The image's gh then refuses
-/// every call rather than decide one by rules of its own.
-pub fn gh_mount(home: &str) -> Vec<String> {
-    if home.is_empty() {
-        return Vec::new();
-    }
-    let gh = format!("{home}/libexec/tehas-gh");
-    let runnable = fs::metadata(&gh).is_ok_and(|m| {
-        m.is_file() && std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0
-    });
-    if !runnable {
-        return Vec::new();
-    }
-    pair("-v", vec![format!("{gh}:{GH_BIN}:ro")])
+    Ok(mount_options(kind, p, &agent_dir(), app.as_deref()))
 }
 
 /// The account a container runs as, `<uid>:<gid>`, as `id` says it.
@@ -1349,6 +1434,52 @@ mod tests {
         );
     }
 
+    /// The law of the image that lacks the file: the image answers for
+    /// itself, a start of every kind asks before it begins, and a host
+    /// that cannot ask the image has that question nowhere: the words of
+    /// docker or its daemon are not the absence of the file, and no start
+    /// stops a cycle for a daemon it cannot reach here
+    /// (tehas-app/tehas-factory#5087).
+    #[test]
+    fn an_image_without_the_helper_answers_no_and_the_host_that_cannot_ask_answers_err() {
+        let d = crate::testdir::TestDir::new("helper-ask");
+        let fake = d.join("docker");
+        crate::testing::write_exe(
+            &fake,
+            "#!/bin/sh\ncase \"$*\" in\n *\"-x /usr/local/bin/tehas-git-credential\")\n   case \"$TEHAS_FAKE_IMAGE\" in\n     old) exit 1 ;;\n     daemon) printf '%s\\n' 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock.' >&2; exit 1 ;;\n     odd) exit 9 ;;\n     *) exit 0 ;;\n   esac ;;\nesac\nexit 0\n",
+        )
+        .unwrap();
+        let old = std::env::var_os("PATH");
+        std::env::set_var(
+            "PATH",
+            format!(
+                "{}:{}",
+                d.path().display(),
+                old.clone().unwrap_or_default().to_string_lossy()
+            ),
+        );
+        for (answer, want) in [("new", Ok(true)), ("old", Ok(false))] {
+            std::env::set_var("TEHAS_FAKE_IMAGE", answer);
+            assert_eq!(
+                image_holds_helper("tehas/sandbox:t1"),
+                want,
+                "the image {answer} answers for itself"
+            );
+        }
+        for answer in ["daemon", "odd"] {
+            std::env::set_var("TEHAS_FAKE_IMAGE", answer);
+            assert!(
+                image_holds_helper("tehas/sandbox:t1").is_err(),
+                "the host's words of {answer} are no answer of the image"
+            );
+        }
+        std::env::remove_var("TEHAS_FAKE_IMAGE");
+        match old {
+            Some(v) => std::env::set_var("PATH", v),
+            None => std::env::remove_var("PATH"),
+        }
+    }
+
     /// A passing probe takes the file off; a refusal writes it fresh, and the
     /// probe's own word fills a log that git wrote nothing into.
     #[test]
@@ -1364,7 +1495,6 @@ mod tests {
         assert!(home.join(PUSH_FAULT).is_file(), "the fault of the start");
         let r = probe_push(
             &[ok.to_string_lossy().into_owned()],
-            None,
             std::time::Duration::from_secs(5),
             &log,
         );
@@ -1384,7 +1514,6 @@ mod tests {
         .unwrap();
         let r = probe_push(
             &[bad.to_string_lossy().into_owned()],
-            None,
             std::time::Duration::from_secs(5),
             &log,
         );
@@ -1405,7 +1534,6 @@ mod tests {
         crate::testing::write_exe(&mute, "#!/bin/sh\nexit 128\n").unwrap();
         let r = probe_push(
             &[mute.to_string_lossy().into_owned()],
-            None,
             std::time::Duration::from_secs(5),
             &log,
         );
@@ -1422,7 +1550,6 @@ mod tests {
         .unwrap();
         let r = probe_push(
             &[missing.to_string_lossy().into_owned()],
-            None,
             std::time::Duration::from_secs(5),
             &log,
         );
@@ -1458,7 +1585,6 @@ mod tests {
             crate::testing::write_exe(&exe, body).unwrap();
             let r = probe_push(
                 &[exe.to_string_lossy().into_owned()],
-                None,
                 std::time::Duration::from_secs(5),
                 &log,
             );
@@ -1559,7 +1685,8 @@ mod tests {
                 email: WHO.email,
             },
             true,
-        );
+        )
+        .unwrap();
         let count = container.count();
         let git = |args: &[&str]| {
             let mut c = Command::new("git");
@@ -1625,7 +1752,7 @@ mod tests {
     #[test]
     fn the_read_only_variables_follow_the_four_keys_and_name_the_setting() {
         assert_eq!(
-            GitConfig::of(&WHO, false).count(),
+            GitConfig::of(&WHO, false).unwrap().count(),
             4,
             "the four keys a container always has"
         );
@@ -1737,6 +1864,7 @@ mod tests {
             &["TEHAS_MODEL_KEY_MAIN".to_string()],
             read_only,
         )
+        .expect("the release's adapter entry names an origin")
     }
 
     fn shared_env() -> Vec<String> {
@@ -1746,7 +1874,10 @@ mod tests {
              -e GIT_CONFIG_KEY_0=credential.https://github.com.helper -e GIT_CONFIG_VALUE_0= \
              -e GIT_CONFIG_KEY_1=credential.https://github.com.helper",
         );
-        e.extend(["-e", "GIT_CONFIG_VALUE_1=!gh auth git-credential"].map(String::from));
+        e.extend([
+            "-e".to_string(),
+            format!("GIT_CONFIG_VALUE_1={CREDENTIAL_HELPER} https://github.com"),
+        ]);
         e.extend(words("-e GIT_CONFIG_KEY_2=user.name"));
         e.extend(["-e", "GIT_CONFIG_VALUE_2=A Bot"].map(String::from));
         e.extend(words(
@@ -1756,12 +1887,73 @@ mod tests {
         e
     }
 
+    /// The name of the variable that once carried the token into a container
+    /// stands in no kind's list: no agent process of any kind holds a GitHub
+    /// token in its environment, and no `-e` option names it.
     #[test]
-    fn a_cycle_and_a_turn_are_given_the_token_by_name_and_first() {
-        let mut want = words("-e GH_TOKEN");
-        want.extend(shared_env());
+    fn no_kind_is_given_the_token_by_name() {
+        for kind in [Kind::Cycle, Kind::Turn, Kind::Session] {
+            let env = env_of(kind);
+            for (i, w) in env.iter().enumerate() {
+                if w == "-e" {
+                    let name = env.get(i + 1).expect("a value after -e");
+                    let name = name.split_once('=').map_or(name.as_str(), |(n, _)| n);
+                    assert_ne!(name, "GH_TOKEN", "{kind:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_cycle_and_a_turn_are_given_the_same_list_first_to_last() {
+        let want = shared_env();
         assert_eq!(env_of(Kind::Cycle), want);
         assert_eq!(env_of(Kind::Turn), want);
+    }
+
+    /// The helper git is handed is the installed one of the image, asked with
+    /// the one origin of the vetted entry: the helper of
+    /// [`CREDENTIAL_HELPER`] answers from the two files of [`ADAPTER_DIR`]
+    /// alone, for that origin and no other.
+    #[test]
+    fn the_helper_is_the_installed_one_asked_with_the_one_origin() {
+        let env = env_of(Kind::Cycle);
+        assert_eq!(env_word(&env, "GIT_CONFIG_KEY_0"), Some(HELPER_KEY));
+        assert_eq!(env_word(&env, "GIT_CONFIG_VALUE_0"), Some(""));
+        assert_eq!(env_word(&env, "GIT_CONFIG_KEY_1"), Some(HELPER_KEY));
+        assert_eq!(
+            env_word(&env, "GIT_CONFIG_VALUE_1"),
+            Some(&format!("{CREDENTIAL_HELPER} {}", adapter_origin().unwrap())[..])
+        );
+    }
+
+    /// The origin is the one the release's vetted entry names, read the light
+    /// way: pin, default entries, entry, git root, its trailing slash gone.
+    #[test]
+    fn the_origin_is_the_one_the_vetted_entry_names() {
+        assert_eq!(adapter_origin().unwrap(), "https://github.com");
+    }
+
+    /// Each hold names its own cause: a pin that does not read, entries that
+    /// do not take, and an entry that names no git root. A start refused this
+    /// way says why, and git never runs with no origin.
+    #[test]
+    fn each_hold_of_the_origin_names_its_cause() {
+        let why = origin_of("not a pin", DEFAULT_ENTRIES).unwrap_err();
+        assert!(why.contains("pin does not read"), "{why}");
+        let why = origin_of(ADAPTER_PIN, b"not entries").unwrap_err();
+        assert!(why.contains("entries do not read"), "{why}");
+        // The release's own entries with the git root taken off the adapter
+        // entry: no origin to ask with, so the start is held.
+        let mut doc: serde_json::Value = serde_json::from_slice(DEFAULT_ENTRIES).unwrap();
+        let entries = doc["entries"].as_array_mut().unwrap();
+        let adapter = entries
+            .iter_mut()
+            .find(|e| e["entry"]["git_root"].is_string())
+            .expect("the default adapter entry");
+        adapter["entry"]["git_root"] = serde_json::Value::Null;
+        let why = origin_of(ADAPTER_PIN, &serde_json::to_vec(&doc).unwrap()).unwrap_err();
+        assert!(why.contains("names no git root"), "{why}");
     }
 
     #[test]
@@ -1776,20 +1968,9 @@ mod tests {
 
     #[test]
     fn a_session_is_given_its_build_output_last() {
-        let mut want = words("-e GH_TOKEN");
-        want.extend(shared_env());
-        want.extend(words("-e CARGO_TARGET_DIR=/home/vscode/.tehas-target"));
-        assert_eq!(env_of(Kind::Session), want);
-    }
-
-    #[test]
-    fn a_session_acting_with_its_callers_token_is_given_no_gh_token() {
         let mut want = shared_env();
         want.extend(words("-e CARGO_TARGET_DIR=/home/vscode/.tehas-target"));
-        assert_eq!(without_gh_token(env_of(Kind::Session)), want);
-        // Only the name GH_TOKEN goes: a value that merely holds it stays.
-        let kept = words("-e GH_TOKEN_X -e A=GH_TOKEN");
-        assert_eq!(without_gh_token(kept.clone()), kept);
+        assert_eq!(env_of(Kind::Session), want);
     }
 
     #[test]
@@ -1817,7 +1998,7 @@ mod tests {
     fn only_a_session_reads_a_callers_token_and_from_its_logins_directory() {
         assert_eq!(
             token_source(Kind::Session, "/h", Token::Caller("alice")),
-            Ok(Some("/h/state/github-logins/alice".to_string()))
+            Ok(Some("/h/state/adapter-logins/alice".to_string()))
         );
         for kind in [Kind::Cycle, Kind::Turn] {
             assert_eq!(
@@ -1831,21 +2012,51 @@ mod tests {
         }
         assert_eq!(
             token_source(Kind::Session, "/h", Token::App),
-            Ok(Some("/h/state/github-session".to_string()))
+            Ok(Some("/h/state/adapter-session".to_string()))
         );
         assert_eq!(
             token_source(Kind::Cycle, "/h", Token::App),
-            Ok(Some("/h/state/github-cycle".to_string()))
+            Ok(Some("/h/state/adapter-cycle".to_string()))
         );
     }
 
+    /// The push check signs from the two files of [`ADAPTER_DIR`] as a
+    /// cycle's git does: the credential folder is mounted there read-only,
+    /// beside the workspace mount, and no `-e` option of the check names the
+    /// variable that once carried a token.
     #[test]
-    fn a_docker_client_of_a_callers_session_carries_no_gh_token() {
-        let mut cmd = Command::new("true");
-        cmd.env("GH_TOKEN", "host");
-        give_token(&mut cmd, Token::Caller("alice"));
-        let token = cmd.get_envs().find(|(k, _)| *k == "GH_TOKEN");
-        assert_eq!(token, Some((std::ffi::OsStr::new("GH_TOKEN"), None)));
+    fn the_push_check_is_given_the_credential_folder_read_only_and_no_token_name() {
+        let none: [String; 0] = [];
+        let w = push_check(
+            &none,
+            "1000",
+            &env_of(Kind::Cycle),
+            &none,
+            &CheckMounts {
+                tree: "/w/widget",
+                host: "/host/tree",
+                credentials: "/h/state/adapter-cycle",
+            },
+            "img",
+        );
+        // The mount stands beside the workspace mount, and read-only.
+        let at = w.iter().position(|x| x == "-v").unwrap();
+        assert_eq!(w[at + 1], "/host/tree:/w/widget");
+        assert_eq!(w[at + 2], "-v");
+        assert_eq!(w[at + 3], "/h/state/adapter-cycle:/run/tehas/adapter:ro");
+        assert!(w[at + 3].ends_with(":ro"));
+        for (i, word) in w.iter().enumerate() {
+            if word == "-e" {
+                let name = w.get(i + 1).unwrap();
+                let name = name.split_once('=').map_or(name.as_str(), |(n, _)| n);
+                assert_ne!(name, "GH_TOKEN", "{w:?}");
+            }
+        }
+        // The check is git pushing a dry run, as it was.
+        assert_eq!(
+            w[w.len() - 6..],
+            words("git img push --dry-run origin HEAD:refs/heads/tehas-preflight")[..]
+        );
     }
 
     const PATHS: Paths = Paths {
@@ -1881,7 +2092,7 @@ mod tests {
 
     #[test]
     fn a_token_directory_is_read_only() {
-        let want = format!("{EIGHT} -v /g:/run/tehas/github:ro");
+        let want = format!("{EIGHT} -v /g:/run/tehas/adapter:ro");
         assert_eq!(
             mount_options(Kind::Turn, &PATHS, "/a", Some("/g")),
             words(&want)
@@ -1890,6 +2101,17 @@ mod tests {
             mount_options(Kind::Cycle, &PATHS, "/a", Some("/g")),
             words(&format!("{want} -v /s/relay:/run/tehas/relay"))
         );
+    }
+
+    /// The folder of a token is mounted once, at the place the helper and the
+    /// kit's gh read: no container is given it at a second one.
+    #[test]
+    fn a_token_directory_is_mounted_at_one_place_alone() {
+        for kind in [Kind::Cycle, Kind::Turn, Kind::Session] {
+            let all = mount_options(kind, &PATHS, "/a", Some("/g"));
+            let of: Vec<_> = all.iter().filter(|w| w.starts_with("/g:")).collect();
+            assert_eq!(of, [&format!("/g:{ADAPTER_DIR}:ro")], "{kind:?}");
+        }
     }
 
     #[test]
@@ -1905,7 +2127,7 @@ mod tests {
     #[test]
     fn a_sessions_build_output_comes_after_the_shared_list() {
         let want =
-            format!("{EIGHT} -v /g:/run/tehas/github:ro -v /s/target:/home/vscode/.tehas-target");
+            format!("{EIGHT} -v /g:/run/tehas/adapter:ro -v /s/target:/home/vscode/.tehas-target");
         assert_eq!(
             mount_options(Kind::Session, &PATHS, "/a", Some("/g")),
             words(&want)

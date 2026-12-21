@@ -1,6 +1,8 @@
 //! `tehas host-message` end to end: set, list and clear through bin/tehas,
 //! the file that holds the list, and the schema of list --json. The list's
-//! rules are beside its code in console/ops/src/host_message.rs.
+//! rules are beside its code in console/ops/src/host_message.rs. The host is
+//! served: the command reaches the ports' fake over the real sockets and
+//! asks it for nothing.
 
 mod common;
 
@@ -9,10 +11,27 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use tehas_core::home::State;
 
-fn host(name: &str) -> World {
+fn host(name: &str) -> (World, Stand) {
     let w = World::new(&format!("host-message-{name}"));
-    w.gh_stub("");
-    w
+    let s = w.serve(served_world());
+    (w, s)
+}
+
+/// A law of the served host: the command took nothing to the site, and no
+/// denied program ran. The harness's Drop checks the record of denied
+/// runs, so a case cannot forget that part.
+#[track_caller]
+fn wrote_nothing(s: &Stand) {
+    assert!(
+        s.writes().is_empty(),
+        "the host-message wrote: {:?}",
+        s.writes()
+    );
+    assert!(
+        s.asked().iter().all(|c| !c.op.is_write()),
+        "the host-message asked a write: {:?}",
+        s.asked()
+    );
 }
 
 fn hm(w: &World, words: &[&str]) -> Run {
@@ -21,7 +40,7 @@ fn hm(w: &World, words: &[&str]) -> Run {
 
 #[test]
 fn a_message_is_set_listed_and_cleared() {
-    let w = host("round");
+    let (w, s) = host("round");
     let kept = w.at().state(State::HostMessages);
     let r = hm(
         &w,
@@ -57,16 +76,17 @@ fn a_message_is_set_listed_and_cleared() {
     assert!(!kept.exists());
     let r = hm(&w, &["list", "--json"]);
     assert_eq!((r.rc, r.out.as_str()), (0, r#"{"api":1,"messages":[]}"#));
-    assert_eq!(w.gh(), "");
+    wrote_nothing(&s);
 }
 
 #[test]
 fn a_bad_argument_is_64_and_writes_nothing() {
-    let w = host("bad");
+    let (w, s) = host("bad");
     let _ = fs::remove_dir_all(w.at().state_dir());
     let r = hm(&w, &["set", "disk-low", "--level", "loud", "--text", "x"]);
     assert_eq!(r.rc, 64, "{}", r.out);
     assert!(!w.at().state_dir().exists());
+    wrote_nothing(&s);
 }
 
 #[test]
@@ -83,8 +103,9 @@ fn the_sample_fits_the_schema_and_an_unknown_level_does_not() {
 
 #[test]
 fn the_help_text_names_the_command() {
-    let w = host("help");
+    let (w, s) = host("help");
     let r = w.tehas("help", &["host-message"]);
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&r.out, "Usage: tehas host-message");
+    wrote_nothing(&s);
 }

@@ -85,7 +85,7 @@ fn a_token_that_dies_mid_call_stops_at_the_next_hop() {
         saw.contains("authorization: bearer ghs_shortlived"),
         "the first hop carried the person's token: {saw}"
     );
-    assert!(saw.contains("/v1/person/"), "{saw}");
+    assert!(saw.contains("/v2/person/"), "{saw}");
 }
 
 /// The pass's budget spent while a write call runs: the read after it

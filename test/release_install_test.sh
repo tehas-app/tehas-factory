@@ -4,9 +4,9 @@
 # two check with is the repository's, a failed check puts nothing in the user's
 # home and runs no installer, and a good tarball, engine and front included, is
 # placed as versions/<version> with current at it after bootstrap.sh root ran.
-# id, getent and chown are stubs; minisign accepts a signature file saying
-# "signed"; the curl of get's cases copies the three files of the release from
-# the test's own directory, so no case reaches the network.
+# id, getent and chown are stubs; minisign takes a signature file that begins
+# "signed" and answers -Q with its last line; the curl of get's cases copies a
+# release from the test's own directory, so no case reaches the network.
 # shellcheck disable=SC2016  # stub bodies are expanded when the stub runs
 # shellcheck source=test/lib.sh
 . "$(dirname "$0")/lib.sh" || exit 1
@@ -38,12 +38,12 @@ make_release() { # [machine]
   rm -rf "$T/src" "$rel"
   mkdir -p "$src/bin" "$src/libexec/engine" "$src/libexec/front" "$rel"
   echo "$v" >"$src/VERSION"
-  printf '#!/bin/sh\nprintf "bootstrap %%s\\n" "$*" >>"%s/calls/bootstrap"\nprintf "%%s\\n" "$@" >"%s/calls/bootstrap-args"\nexit "${BOOT_RC:-0}"\n' "$T" "$T" >"$src/bootstrap.sh"
+  printf '#!/bin/sh\nprintf "bootstrap %%s\\n" "$*" >>"%s/calls/bootstrap"\nprintf "%%s\\n" "$@" >"%s/calls/bootstrap-args"\n[ -z "${BOOT_SIG:-}" ] || kill -s "$BOOT_SIG" "$PPID"\nexit "${BOOT_RC:-0}"\n' "$T" "$T" >"$src/bootstrap.sh"
   chmod +x "$src/bootstrap.sh"
   for f in bin/tehas libexec/engine/engine.wasm libexec/front/tehas-front; do echo tehas >"$src/$f"; done
   tar -czf "$rel/$name" -C "$T/src" "tehas-$v"
   (cd "$rel" && sha256sum "$name" >"$name.sha256")
-  echo signed >"$rel/$name.minisig"
+  printf 'signed\ntehas %s %s\n' "$v" "$name" >"$rel/$name.minisig"
 }
 
 stubs() { # [machine, as uname -m answers it]
@@ -60,7 +60,7 @@ for a in "$@"; do b=$a; done
 case " ${BASE_BAD:-} " in *" $b "*) echo "1000 755" ;; *) echo "${BASE_STAT:-0 755}" ;; esac'
   t_stub minisign 'x=""; prev=""
 for a in "$@"; do [ "$prev" != -x ] || x=$a; prev=$a; done
-[ "$(cat "$x")" = signed ]'
+[ "$(head -n 1 "$x")" = signed ] && case " $* " in *" -Q "*) tail -n 1 "$x" ;; esac'
 }
 
 t_case "the key the installer and get check with is host/release/minisign.pub"
@@ -206,6 +206,19 @@ t_eq "$(check_it /)" root
 t_eq "$(check_it /usr)" root
 mkdir -p "$T/own/under"; t_eq "$(check_it "$T/own/under")" loose
 
+t_case "a relative staging base is refused with its reason, before anything is made"
+stubs
+t_run "cd '$T' && TEHAS_INSTALL_STAGE=rel sh '$installer' --from '$rel' --version v1.0.0 bob"
+t_eq "$t_rc:$(t_calls bootstrap)$(ls -d "$T/rel" 2>/dev/null)" "1:"
+t_contains "$t_out" "the staging base rel is not an absolute path"
+
+t_case "a run ended by SIGINT or SIGTERM removes its staged tree and ends with the signal's status"
+for sig in INT:130 TERM:143; do
+  stubs
+  t_run "BOOT_SIG=${sig%:*} env --default-signal=INT,TERM sh '$installer' --from '$rel' --version v1.0.0 bob"
+  t_eq "$t_rc:$(t_calls bootstrap):$(ls -A "$T/stage")$(ls -A "$bob")" "${sig#*:}:bootstrap root bob:"
+done
+
 t_case "a prerelease is installed when --version names it"
 VER=v1.0.0-beta.1 make_release
 stubs
@@ -274,7 +287,7 @@ make_get_release() { # the release of get's cases: the tarball carries the stub 
   chmod 755 "$src/host/release/install"
   tar -czf "$rel/$name" -C "$T/src" "tehas-$v"
   (cd "$rel" && sha256sum "$name" >"$name.sha256")
-  echo signed >"$rel/$name.minisig"
+  printf 'signed\ntehas %s %s\n' "$v" "$name" >"$rel/$name.minisig"
 }
 
 get_stubs() { # curl answers a GET by copying the named file from $T/release

@@ -17,8 +17,6 @@ name = "tehas-dispatch"
 path = "src/main.rs"
 
 [dependencies]
-# The one link rule (src/text.rs).
-attach = { path = "../attach" }
 regex = "1"
 # The Serialize trait, for the page's timeline nodes (src/read/board.rs).
 serde = "1"
@@ -30,8 +28,6 @@ sha2 = "0.10"
 # the dispatcher's own caller socket.
 tehas-adapter-api = { path = "../adapter-api" }
 tehas-core = { path = "../core", features = ["mask"] }
-# The GitHub adapter, named by the program's wiring (src/main.rs) alone.
-tehas-github = { path = "../github" }
 # The dispatcher of the events a poll raises (src/events.rs).
 tehas-ports = { path = "../ports" }
 
