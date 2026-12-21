@@ -1339,7 +1339,6 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("delta", L("blueprints_page_on"), Why::NotServed(NO_READER), &[P::BlueprintsDelta]),
     ("delta", L("a_changed_ticket_has_its_parts"), Why::NotServed(NO_READER), &[P::TicketsDelta]),
     ("blueprints", L("an_attachment_has_a_link_and_a_pasted_one_no_name"), Why::NotServed(NO_READER), &[P::Attachments]),
-    ("code_host", L("the_marked_release_is_the_latest"), Why::NotServed(NO_READER), &[P::LatestRelease]),
     ("code_host", L("a_change_gives_its_reviews_and_notes"), Why::NotServed(NO_READER), &[P::Reviews]),
     ("code_host", L("a_change_without_reviews_gives_none"), Why::NotServed(NO_READER), &[P::Reviews]),
     ("code_host", L("conversation_is_the_changes_conversation"), Why::NotServed(NO_READER), &[P::Conversation]),
