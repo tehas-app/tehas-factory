@@ -8,7 +8,7 @@ description: "The tarball, its notes, its pins and the workflow that makes it, a
 ## Releases
 
 A release of tehas is one tarball an adopter can install without git and
-without a Rust toolchain. GitHub publishes it for each `vX.Y.Z` tag; a person
+without a Rust toolchain. github.com publishes it for each `vX.Y.Z` tag; a person
 gets it from the release's list of files.
 
 `scripts/pack-release.sh` makes it, and the release workflow for a tag is a
@@ -275,7 +275,7 @@ Every tool in `host/versions.env` and in the npm trees beside it
 `bootstrap.sh` installs only what the file says. `scripts/tag-release.sh`
 moves the pins before it tags, through `scripts/pins.sh move` (`console pins`):
 each to the newest release of the major version it has, taken from the tool's
-own source: nodejs.org, GitHub releases (bun, shellcheck, jq, Rust,
+own source: nodejs.org, github.com releases (bun, shellcheck, jq, Rust,
 codebase-memory-mcp, OSV-Scanner) or tags (rustup), npm (the npm trees, and
 tsc), crates.io (vipune, oo) and Docker Hub (Caddy). Each version moves with what the header of `versions.env` pairs
 with it: the publisher's checksum or the hash of the download, the lockfile
@@ -373,7 +373,7 @@ also published `install`, the front and the plugin lists as files of their
 own, each signed; those releases keep them.
 
 The adapter's component is read by a job of its own: the job that
-downloads the github plugin's released asset, checks its hash and
+downloads the adapter plugin's released asset, checks its hash and
 unpacks it holds only read access to the repository and waits in no
 approval queue, and hands the component to the release job as an
 artifact kept for a week. The release job checks that file against
@@ -472,7 +472,7 @@ by `wit_sha256` alone.
 A prerelease is a release of a version before it is final: `vX.Y.Z-alpha.N`,
 then `vX.Y.Z-beta.N`, then `vX.Y.Z-rc.N`, then `vX.Y.Z`. The release workflow
 builds, signs and publishes a prerelease tag from its one commit exactly as it
-does a release, and marks it a prerelease on GitHub, never the latest release.
+does a release, and marks it a prerelease on github.com, never the latest release.
 Its notes are its own section of `CHANGELOG.md`, or else what is new under
 `Unreleased` since the tag before it
 ([Release notes](#release-notes-and-the-adopter-action)).
@@ -513,7 +513,7 @@ through a plain `tehas update` until a newer release is out.
 
 ### Withdrawing a plugin version
 
-A bad version of the adapter's plugin, the github plugin the release pins in
+A bad version of the adapter's plugin, the adapter plugin the release pins in
 `api/adapter/component.pin`, is withdrawn by a patch release of tehas. The
 steps:
 
@@ -716,14 +716,14 @@ Nothing merges on its own.
 A pi-rukas that cannot be asked stops the release with 1: whether a polyfill
 is still needed is not known.
 
-Each polyfill it keeps is checked against GitHub. When its upstream issue or
+Each polyfill it keeps is checked against github.com. When its upstream issue or
 pull request cannot be found, or the pull request was closed without a merge,
 the release stops with 1 and names it: nothing upstream will replace it, so it
 is no longer a polyfill. Name a live pull request in it, or remove it. A
 polyfill whose pull request is merged while the answer still lacks the feature
 is named and kept: the feature is not released yet, or came under another
 name, and a person decides. `check` reads only the tree, so the gate checks
-that both lines are there, not that GitHub has them.
+that both lines are there, not that github.com has them.
 
 ## bootstrap.sh
 

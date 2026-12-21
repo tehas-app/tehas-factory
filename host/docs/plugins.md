@@ -10,7 +10,7 @@ view to the factory's dashboard and may report on the pull requests a cycle
 leaves. It gets nothing a person did not grant, by name, for that commit.
 tehas fetches and checks a plugin but runs none now: the 1.x run path, with
 the container each run had, is gone ([What a run gets](#what-a-run-gets)).
-The GitHub plugin's path through an adapter upstream is still being built,
+The adapter plugin's path through an adapter upstream is still being built,
 does no work in this release, and a factory that has to work names no
 upstream.
 
@@ -89,7 +89,7 @@ each setting.
 
 1. **Pin it.** Add `<name>=<url>@<commit>` to `TEHAS_PLUGINS`: at most
    `TEHAS_PLUGINS_MAX` plugins (42 by default), each an `https://` address. A private repository works only when
-   the factory's GitHub App is installed on it.
+   the adapter's app is installed on it.
 2. **Read what it asks.** `tehas plugin review <name>` fetches the pin and
    prints each ask with the line of [the capability
    table](#what-each-capability-gives), whether the model runs on this host
@@ -104,7 +104,7 @@ each setting.
    person in: `read`, `triage`, `write`, `maintain` or `admin`. The gate
    reads the person's standing as the code host port's `Identity::standing`
    gives it. A custom role counts as `read` at most, never above, whatever
-   it allows, as it does for the dispatcher. On a public repository every GitHub account has `read`, so
+   it allows, as it does for the dispatcher. On a public repository every account on github.com has `read`, so
    the gate lets no one in with `read` or `triage` while the repository is
    public.
 5. **Bound it.** `model:<tokens>` is the most one run may spend.
@@ -262,9 +262,9 @@ else:
 A view is served only by the gate, `tehas-plugin-gate`, at
 `plugin-<name>.<domain>`, and only to a person who signed in with GitHub and
 has at least `TEHAS_PLUGIN_ACCESS` on `TEHAS_REPO`. The sign-in goes through
-the factory's GitHub App at `plugins.<domain>`. The gate checks the person's
+the adapter's app at `plugins.<domain>`. The gate checks the person's
 permission again every 10 minutes and on every press, by user id, and keeps
-no GitHub token. A session ends after 2 hours unused or 12 hours after the
+no adapter token. A session ends after 2 hours unused or 12 hours after the
 GitHub sign-in. Signing in on a second plugin name from the same sign-in
 does not start the 12 hours again, and a sign-in code taken after them opens
 nothing. A restart of the gate signs everyone out. The gate reads its
@@ -406,7 +406,7 @@ code, which lives 60 seconds and works once. A request from a preview or
 another site cannot press an action.
 
 The gate holds at most 1024 sign-ins under way, each for up to 10 minutes,
-and at most 4 trips to GitHub for one sign-in. When that many are open, a
+and at most 4 trips to github.com for one sign-in. When that many are open, a
 new one gets "Too many sign-ins under way" (503) and the ones already under
 way still finish, so a flood of requests cannot end a person's sign-in. A
 flood can hold off new sign-ins, though: about 1024 requests fill the gate
@@ -431,7 +431,7 @@ on `TEHAS_PLUGIN_GATE_ADDR`, by default `TEHAS_HOST_ADDR`'s address on port
 8095, where the edge router reaches it. It ends with 78, and is not started
 again, when a setting or the App's client files are missing.
 [The gate of the views](/tools-control#the-gate-of-the-views) has the rest.
-A blessed plugin's vetted entry names its repository exactly as GitHub
+A blessed plugin's vetted entry names its repository exactly as the adapter
 answers it, owner and name in the same case, so after a rename or a case
 change the plugin is not blessed, the reason naming both spellings, until
 the entry is written the new way.

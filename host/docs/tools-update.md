@@ -87,7 +87,7 @@ the load, the settings every instance sets itself, and the models
 each finding, `fail <NAME>: <why>`, then `pass` or `fail`. It exits 0 on a
 pass and 78 on a fail, and 78 before it reads anything when `--settings` is
 missing or names no directory. It reads only the instance directory: no
-GitHub, Docker or git, and no writes.
+adapter, Docker or git, and no writes.
 
 `--env <file>` stands a file for the host's `~/.config/tehas/env`, for a
 program that renders instance directories for many factories, or a test
@@ -172,7 +172,7 @@ factory it manages takes v0.32.0 and then any 1.0 release.
 
 Releases are read from the repository built into tehas, the
 `TEHAS_RELEASE_REPO` line of `host/versions.env` when the release was built.
-An instance may name another, owner/name on GitHub, with `TEHAS_RELEASE_REPO`
+An instance may name another, owner/name on the code host, with `TEHAS_RELEASE_REPO`
 in `instance.env`. The `versions.env` on the host is not read for it: a
 release writes that file, so it cannot choose where the next one comes from.
 The repository was `tehas-app/tehas` before 2.0. An instance that still
@@ -184,14 +184,14 @@ checkout" says.
 The list and the download ride the App's own token when the instance names
 `TEHAS_RELEASE_REPO` and the app is installed on that repository. Otherwise
 the reads go out as nobody, so a repository the app is not installed on has
-to be public. The token goes to GitHub's API host alone: a redirect to the
+to be public. The token goes to the code host's API host alone: a redirect to the
 store of the file does not carry it, it stands in no program argument, no
 log line and no file but the kept release token of mode 600, and a refused
-or expired token ends the read with its cause: when GitHub refuses the
+or expired token ends the read with its cause: when the code host refuses the
 token the update does not try again as nobody and hide the reason
 (tehas-app/tehas-factory#5622). The token command says when the app is not
 installed on the repository, and then the read goes out as nobody. A token
-that cannot be had for any other cause, such as GitHub not reached, a key
+that cannot be had for any other cause, such as the code host not reached, a key
 that cannot be read, another command holding the token's lock, or a token
 command that cannot be run, is said on a `tehas: warning:` line with the
 command's own words, and the read goes out as nobody once: a public
@@ -210,12 +210,12 @@ repository public, or take the line out. Nothing is changed: the version install
 stand as they were. The sha256 and the signature are checked the same on
 every road.
 
-A failure of GitHub's fails the update as it is.
+A failure of the code host's fails the update as it is.
 The list reads every release, and each of the three files is
 fetched alone through a scratch directory under the system's temporary
 directory; a file over 1 GiB is refused before it is fetched, and one served
 at another size is refused. A file is fetched from
-GitHub's API and its file hosts alone, following at most two redirects.
+the code host's API and its file hosts alone, following at most two redirects.
 
 The newest is the newest release, never a prerelease (`vX.Y.Z-alpha.N`,
 `-beta.N` or `-rc.N`): a plain `tehas update` passes over them, and a host
@@ -353,9 +353,9 @@ version and runs with the hold there.
 
 ### Accounts by user id
 
-A GitHub login can be renamed, and a login that was freed can be registered by
+A login on github.com can be renamed, and a login that was freed can be registered by
 someone else. So a login alone does not say who applied a label. Before
-anything moves, `tehas update` asks GitHub for the user id of each login of
+anything moves, `tehas update` asks the adapter for the user id of each login of
 `TEHAS_ALLOWED_LABELERS` and the millwright (`GET /users/<login>`)
 and records the pairs in `~/tehas/state/account-ids`, one
 `<realm> <login> <id>` a line, the realm `code-host` for these logins
@@ -371,12 +371,12 @@ minted it stops with 78 before anything moves.
 the older one still in `~/tehas/libexec`. It asks the one in `~/tehas/libexec`
 when the tree it runs from carries no adapter, as a checkout does, or when
 another account can write to the release's `libexec`, which it then says; with
-no adapter there either it asks `gh`. On the first update from 2.1 with an
+no adapter there either it stops with 78 and asks no `gh`, as below. On the first update from 2.1 with an
 upstream named, the adapter host that runs is still 2.1's, so `install.sh`
 asks with the token the update had minted just before, kept in
 `state/github-cycle`.
 
-A GitHub App's bot is recorded under its whole login, `<slug>[bot]`, and a
+An app's bot is recorded under its whole login, `<slug>[bot]`, and a
 person or an organisation under its login. An organisation and the bot of an
 app with its name are two accounts, each with its own pair. A file written by
 an older tehas keeps a bot under its bare slug, which is also the login of an
@@ -387,8 +387,8 @@ account of that name, so tehas does not read that pair as either:
   `console ids record`, no listed login counts, and no account is the
   factory's own. `tehas update` runs the record.
 - The record writes the bare pair under the bot's whole login when it holds
-  the id GitHub gives the bot. A bare pair with another id stops it with 78
-  and names both ids, unless the id is the one GitHub gives a listed login of
+  the id the adapter gives the bot. A bare pair with another id stops it with 78
+  and names both ids, unless the id is the one the adapter gives a listed login of
   that name. If the bare pair was the bot,
   `tehas update --accept-id <slug>[bot]` records the bot's id; the bare pair
   stays.
@@ -401,7 +401,7 @@ reads it as `<login>#<id>`, which no list matches, and says why on standard
 error. With no id recorded for a login, nothing of it counts until
 `tehas update` records one. An account counts as a listed login of its own
 kind only: a person or an organisation is not the listed bot of its name,
-nor a bot the listed person. GitHub logins are one account in any case, so
+nor a bot the listed person. Logins on github.com are one account in any case, so
 within a kind the check ignores ASCII case: `Alice` is checked against the id recorded for
 `alice`, and does not count with another id. A file that gives one login
 two different ids in two cases cannot be read, as below. `tehas update`
@@ -431,7 +431,7 @@ as by `tehas plan`, `tehas dev` and a cycle started by hand.
 - A file whose lines only end in spaces, tabs or carriage returns is read as
   the pairs it holds. The ids are checked against those pairs as above, and
   only when the check passes is the file written back in its plain form.
-- A file that cannot be read with certainty stops them with 78 before GitHub
+- A file that cannot be read with certainty stops them with 78 before the adapter
   is asked, and nothing is written. The message names the file, the line if
   there is one, what is wrong and how to repair it:
   - A line that is not `<realm> <login> <id>` (or 1.x's `<login> <id>`)
@@ -453,7 +453,7 @@ as by `tehas plan`, `tehas dev` and a cycle started by hand.
   holds a parked issue whose Retry it would read, and its log says the bot's
   user id cannot be read. Only a file that is not there leaves the bot known
   by its login, as before the first record.
-- GitHub that cannot be asked stops them with 78 as well, before anything is
+- An adapter that cannot be asked stops them with 78 as well, before anything is
   installed.
 - The ids are asked of the adapter program, started as a child host: the
   release's own, or the one in `~/tehas/libexec`. With no adapter program
@@ -491,7 +491,7 @@ branch, or one whose `origin/HEAD` is not set, changes nothing and exits 1. To
 install another branch, run `./install.sh` in the checkout by hand.
 `git remote set-head origin --auto` sets `origin/HEAD`.
 
-When the URL of the checkout's `origin` names `tehas-app/tehas` on GitHub,
+When the URL of the checkout's `origin` names `tehas-app/tehas` on github.com,
 the name the repository had before 2.0, the update still fetches from it
 while github.com redirects the old name, and each run, `--check` included, says
 `checkout: the repository tehas-app/tehas is now tehas-app/tehas-factory`,
@@ -765,8 +765,8 @@ user`. The pins moved, and the tools on the host, pi-rukas among them, follow
 them only when that runs; until then `--check` says `Dependencies: NOT OK`. It
 is no step of `tehas update`, because it fetches from the network.
 
-**The cycle token.** A real run that ended well then proves that the GitHub
-App's cycle token can push, before the factory starts work on this version. It
+**The cycle token.** A real run that ended well then proves that the cycle
+token of the adapter's app can push, before the factory starts work on this version. It
 asks `tehasbot adapter-token --cycle` for the token and makes a dry-run push with
 it from the product checkout (`TEHAS_WORK_REPO`) to its `origin`, to the branch
 the sandbox's own push check names. The token reaches git through its

@@ -25,7 +25,7 @@ removes it before the poll runs. While a poll runs, systemd does not start a
 second one: the file waits, and the next poll starts when the running one ends.
 Asking again before that poll starts asks for the same poll. This is the way
 for another program on the host, such as a webhook receiver or a script, to
-wake the dispatcher between two runs of the timer; it needs no GitHub token and
+wake the dispatcher between two runs of the timer; it needs no adapter token and
 calls nothing. [`tehas wake`](/api#tehas-wake) is the same ask in the factory
 API, with `--json`.
 
@@ -76,7 +76,7 @@ title or text changed since the host approved it at <time>; run `tehas start
 N` again to approve it`. A list of those approvals the poll cannot read is
 logged as `WARN: the host's approvals could not be read from the state store:
 no issue starts on one this poll`, and the labelled issues start as before.
-Every rule that reads an issue's text reads it as GitHub holds it, markers
+Every rule that reads an issue's text reads it as the code host holds it, markers
 included. When the poll's read gave no such text, the issue waits, logged
 once a poll as `wait #N: its text could not be read`: nothing starts,
 nothing is taken off or written, and the issues behind it go on. A refresh
@@ -92,7 +92,7 @@ stands for one: who applied it is read the same way, after its blockers. A
 `tehas:blocked` is checked then too, and costs two
 reads: the issue's last 100 comments, and the states of the issues
 they name (see [What happens next](/operating#3-what-happens-next)). A poll never asks
-GitHub the same question twice.
+the adapter the same question twice.
 
 Every poll that gets past the bot's login ends by running `console tidy run`,
 however the poll ends; the poll's exit status stays its own. It takes tehas's
@@ -116,8 +116,8 @@ waits for that cycle. To the issues it tidies
 that do not carry `tehas:shipped` it adds the label, in the same edit, when the
 last closed event of the issue is a merged pull request of this repository, or,
 when that event names no pull request of this repository as its closer, when
-GitHub lists a merged pull request of this repository as closing the issue.
-That list is what GitHub derives from the text and the links of the issue, not
+the adapter lists a merged pull request of this repository as closing the issue.
+That list is what github.com derives from the text and the links of the issue, not
 what the close event recorded, so a pull request that merely names the issue in
 its text is on it. A pull request of another repository never earns the label.
 One further read a poll answers that for all of them at once, through the
@@ -130,32 +130,31 @@ read as it bounds the search.
 The search is asked about at most a hundred issues, the page of that read: past
 it an issue is not named and keeps its labels for a later poll. An issue whose
 closer the read answered as a person or an unmerged pull request, and which
-GitHub lists no merged pull request as closing, keeps no label: the state labels
+the adapter lists no merged pull request as closing, keeps no label: the state labels
 still come off and the line says
 `WARN: tidy #N: no merged pull request was read as the closer, tehas:shipped was
 not added`, which covers both the closer that was read as unmerged and the
 closer the read could not name as a pull request. When the read itself failed or
 timed out, or did not read one of the issues, that line is said once for
 the whole poll as `WARN: tidy: the read of what closed these issues failed: <reason>,
-tehas:shipped was not added for N issues`, so a search GitHub refused reads
+tehas:shipped was not added for N issues`, so a search the adapter refused reads
 differently from a factory that shipped nothing. The reason is the tickets
 port's, in tehas's words, such as `the site failed; it may have been sent` or
-`timed out; it may have been sent`, not gh's. A dry run passes `--dry-run` and
+`timed out; it may have been sent`. A dry run passes `--dry-run` and
 logs `tidy #N: would remove <labels>` instead, and `would add tehas:shipped` for
 the label it would give.
 A search that fails, times out or cannot be read is logged
 as `WARN: tidy: the search for closed issues with state labels failed: <reason>`, a
 label change that fails as `WARN: tidy #N: could not remove <labels>`, and
-neither stops the poll. The reason is gh's own words of the fixed list the
-poll's lines use (`HTTP 502`, `timed out`, ...), and `(tried 2 times)` follows
-it when the read was tried again: tidy's two reads follow the poll's rule of a
+neither stops the poll. The reason is the tickets
+port's, as above: tidy's two reads follow the poll's rule of a
 bad minute ([Operating](/operating)), and its edits are made once. Each failed read also goes on
-the host's record of failed GitHub calls that
+the host's record of failed adapter calls that
 [tehasbot health](/tools-health#tehasbot-health) counts.
 
 Every real poll that holds the dispatcher's lock ends with one sample in the
 factory's analytics, `~/tehas/state/analytics.db`, when its work could have
-changed the queue: a write to GitHub, a start, a stop or a planning turn. A
+changed the queue: a write to the code host, a start, a stop or a planning turn. A
 paused, held or failed poll that changed nothing takes none, so an idle factory
 writes no row rather than the same reading again. One consequence: the report counts each sample
 for the time to the next, at most ten minutes (see
@@ -319,7 +318,7 @@ no answer counts. A store that cannot be used stops the poll
 with exit 78. Only the last 100
 comments of an issue are read; a question further back than that is skipped
 with a line in the log. See [Operating](/operating). The dispatcher stops with exit 78 if
-the bot's own login is in `TEHAS_ALLOWED_LABELERS`, and with exit 1 when GitHub
+the bot's own login is in `TEHAS_ALLOWED_LABELERS`, and with exit 1 when the adapter
 answers without one. Every poll reads that login once, before it reads a label
 event or an answer and before it changes a label or comments, so a list naming
 the bot is refused whatever else the poll would have done. A planning turn's
@@ -433,7 +432,7 @@ that ... needs a person`, or the line about no open record), stops nothing and
 records nothing. A paused factory does not stop it.
 
 An issue is taken only when an allowed account applied `tehas:ready` and
-nobody else has changed its title or body since, and only while GitHub says the
+nobody else has changed its title or body since, and only while the adapter says the
 number is an open issue. Every edit of the body after the label is judged,
 not only the last: an outside account's edit holds the issue even when an
 allowed account saves the body after it. For an issue its labels would start
@@ -441,18 +440,18 @@ that was edited, and for an edited issue with a question a person may answer
 `retry` to, the poll reads the body's edit history, up to a hundred
 versions counted from the text as created;
 a longer history, one whose versions do not agree (a version deleted from
-it among them), one GitHub's answer leaves out or names an error at that
+it among them), one the adapter's answer leaves out or names an error at that
 issue for, or an edit that names no account (a deleted one among them),
 holds that issue alone (`skip #N: its text was changed by 'unknown' ...`).
-A call that fails, an answer that cannot be read, an error GitHub names no
+A call that fails, an answer that cannot be read, an error the adapter names no
 one issue for (the repository not found, or not visible to the token,
-among them), or an issue GitHub cannot find ends the poll with exit 1
+among them), or an issue the adapter cannot find ends the poll with exit 1
 (`ERROR: unreadable edit history of #N: ...`). The poll reads the history
-through the GitHub adapter's handles, which it makes again every poll; a
+through the adapter's handles, which it makes again every poll; a
 poll that cannot make them reads every history it needs as unreadable, so
 it ends the same way. A closed issue and a pull request are never taken,
 whatever label they carry. The poll's lists are of open issues, so what this
-catches is a number that changed since the list was read. The poll asks GitHub
+catches is a number that changed since the list was read. The poll asks the adapter
 what a number is once a poll, and only for an issue its labels would otherwise
 take; the skip is said once a poll at most (`skip #N: it is closed, and a
 closed issue is never taken`, or `skip #N: it is a pull request, not an issue
@@ -460,7 +459,7 @@ the factory works on`). An answer that cannot be read ends the poll with exit
 1.
 
 An issue that an open pull request closes is not taken: a cycle would find
-the work done after paying for its explore and plan. GitHub links the two when
+the work done after paying for its explore and plan. github.com links the two when
 the pull request's description says `Closes #N` (or `Fixes` or `Resolves`) and
 the pull request targets the default branch, or when a person links them by
 hand. A pull request of another branch, stacked on another, earns no such
@@ -472,7 +471,7 @@ text is a description nobody has reviewed, from any author: all it can do is
 hold an issue back, never start one. The poll asks once, for an issue it would
 otherwise take, takes `tehas:ready` off and says on the issue which pull
 request it is. The log line is `skip #N: pull request <url> is open and closes
-it`, the same whether GitHub linked the two or the description says so. A
+it`, the same whether the code host linked the two or the description says so. A
 merged or closed pull request holds nothing back. A
 page that answered no list of open pull requests holds nothing on a body, and
 a call that fails, an answer that cannot be read, or more than 5000 open pull
@@ -495,7 +494,7 @@ label waits for an answer and a new approval. While the issue's own cycle is ali
 says `wait #N: its cycle is still running`, and the issue is taken once that
 cycle has ended. Every list of issues is read up to 1000. A cycle starts only once the
 issue is marked `tehas:running`; if that label change fails, the poll stops.
-A label change GitHub did not answer (a timeout, a 5xx or a connection that
+A label change the adapter did not answer (a timeout, a 5xx or a connection that
 broke after it was made) is read back once:
 when the issue carries `tehas:running` and not the labels the change takes
 off, the change was made and the cycle starts.
@@ -510,7 +509,7 @@ after a provider outage, or `host` for an approval of `tehas start`, whose `by`
 is `host` too), `body_sha256`, the sha256 of the body that approval
 was checked against with carriage returns dropped, `title_sha256`, the sha256
 of the issue's title held the same way (line ends dropped), and as the start's
-inputs `links`, the links to GitHub's attachment storage in that body, and
+inputs `links`, the links to the code host's attachment storage in that body, and
 `driver` when the start [chose lean](/operating#choosing-the-driver). A record
 with no `driver` is classic. The record keeps a proof too: `event` for a
 start a label event credits, `comment` for a start an approval comment credits
@@ -522,7 +521,7 @@ and with it the id of the label event or comment and of the label, and
 `rests_issue_at` the `at` of the row it rests on; the store copies that row's
 proof, event id and label id into the new row, never what a caller gives for
 it, and refuses to record a row whose root holds no proof. `at` is
-the time GitHub gave the label or the answer, or the time the approval comment
+the time the adapter gave the label or the answer, or the time the approval comment
 was written; a refresh and the retry after an
 outage rest on an approval that started a cycle already, and are on record at
 the time the poll decided them. The body, the title and the record of who last
@@ -542,7 +541,7 @@ started, with `WARN: the cycle for #N holds its lock but did not say so in
 The undo is asked three times while the store is busy. When the approval
 still stays on record, the poll stops `tehas-cycle@N.service` before it
 labels the issue, so a unit that comes up late cannot use it.
-A state store that is not installed stops the poll before it asks GitHub
+A state store that is not installed stops the poll before it asks the adapter
 anything: `ERROR: the state store is not installed (run install.sh)`, exit
 78. So does a bound of a planning turn the poll cannot read: it hands
 `TEHAS_PLAN_TIMEOUT` and `TEHAS_PLAN_MAX_TURNS` to the unit of a turn, so it

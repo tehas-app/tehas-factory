@@ -58,7 +58,7 @@ each given to it read only:
 - `~/tehas/mcp/`, the two files `tehasbot status` asks `analytics` to write on
   each poll: the sessions snapshot `sessions.jsonl` and the outcomes counts
   `outcomes.jsonl`, each with a `.stamp` line beside it, and the
-  [tickets](#tickets) the status run reads from GitHub. All are private to the
+  [tickets](#tickets) the status run reads from the adapter. All are private to the
   tehas user and never published;
 - `~/tehas/logs/`, where each cycle and planning turn leaves its logs, and
   where the dispatcher and refresh write `dispatch.log` and `refresh.log`.
@@ -66,7 +66,7 @@ each given to it read only:
 With `TEHAS_MCP_CHECKOUT` set, it reads a fourth: the
 [shared checkout](#the-shared-checkout), read only.
 
-It reads nothing else on the host and calls nothing: not GitHub, not Docker,
+It reads nothing else on the host and calls nothing: not the adapter, not Docker,
 not a model, and no `git` program. It reads the checkout itself. Each tool copies only the keys it names from those
 files. A key the files gain later is not served until a release names it.
 
@@ -279,7 +279,7 @@ last whole run. A read that fails keeps what it wrote. With the server off it
 reads nothing.
 
 A full key is served `factory_ticket` and `factory_tickets` from those files.
-The server asks GitHub nothing, and the directory is part of `~/tehas/mcp`, so
+The server asks the adapter nothing, and the directory is part of `~/tehas/mcp`, so
 the container is given nothing new. Bodies, comments and titles are masked as
 a log is, and a search matches the masked text, so a secret the mask hides is
 not found by its value either. A dashboard key is served neither.
@@ -397,7 +397,7 @@ says, is served as `unknown`. The schemas list the same words.
 them: `time` is when the health file was written, `queue.time` when the queue
 snapshot it counted `queue` from was written, and `generatedAt` when the
 snapshot served beside it was. The dispatcher writes them each poll, every two
-minutes, but a poll that cannot read GitHub still writes the health file, so a
+minutes, but a poll that cannot read the adapter still writes the health file, so a
 fresh `time` can sit beside counts from an older snapshot. `stale` is true when
 any of the three is more than ten minutes ago, and left out when none can be
 read. `cycles` comes from the health file and `queue.building` from the
@@ -448,7 +448,7 @@ the one pattern of a work run's result of that issue. A result over 1 MiB, a
 link, or one that is not JSON is not read, and the answer says `unreadable`.
 `sig` is the hash the cycle signs its park with, of the step, cap, park reason,
 failure kind and cause the run recorded, so it matches the marker on the
-issue's park comment without a call to GitHub. The check lines are the
+issue's park comment without a call to the adapter. The check lines are the
 runner's own extract of the evidence, then the lines of its evidence that say
 `FAIL`, `FAILED`, `not ok` or `failed checks`. A line held in another, as
 the runner cuts or quotes one, is given once, the longer kept. When the

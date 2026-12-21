@@ -34,14 +34,14 @@ given and left out is printed; nothing is said on the issue. Without
 `--issue` the session gets neither, and an instance's
 `PI_ENSEMBLE_EXTRA_IMAGE_DIRS` is not passed on. A slice that cannot be used, a
 clone's directory that is not a clone or a stored author that is malformed
-stops the command before GitHub is called and before anything is written.
+stops the command before the adapter is called and before anything is written.
 
 | Exit | Meaning                                                                                   |
 | ---- | ----------------------------------------------------------------------------------------- |
 | any  | The session's own exit status, as Docker reports it                                       |
-| 1    | With `--disposable`: the branch could not be fetched from the product's remote, or with `--login` GitHub could not be asked whose the token is; nothing made, no container |
+| 1    | With `--disposable`: the branch could not be fetched from the product's remote, or with `--login` the adapter could not be asked whose the token is; nothing made, no container |
 | 4    | With `--issue`: an image the issue links could not be fetched, or the issue or its label events could not be read; no container |
-| 64   | A wrong argument, a malformed author, no bot token or no git identity; with `--login`: no `--disposable`, no token given for the login in time, or a token GitHub does not take as the login's; no container |
+| 64   | A wrong argument, a malformed author, no bot token or no git identity; with `--login`: no `--disposable`, no token given for the login in time, or a token the adapter does not take as the login's; no container |
 | 74   | A disposable session ended and what it leaves could not all be removed; each path that stayed is named, and its marker stays |
 | 78   | The instance settings are invalid, the clone's directory is not a clone, `--disposable` names a kept clone, a session without it names what a disposable one left, `<name>.disposable` is not a regular file, another session of that clone holds its lock and none is given within five minutes, with `--login` a session that acts as the login is open, the clone's cargo target directory cannot be made or is not a directory of the user the session runs as, `tehas.slice` cannot be used, or `--issue` was given and the instance gives no images; no container |
 
@@ -162,8 +162,8 @@ output as any clone's, and takes nothing while its session is open.
 tehas dev <name> --disposable --login <login> [--author "Name <email>"] [-- <pi arguments>]
 ```
 
-A disposable session that acts on GitHub as a person, with a GitHub App user
-access token its caller gives for them, in place of the bot's. The session
+A disposable session that acts as a person, with a user access token of the
+adapter's app its caller gives for them, in place of the bot's. The session
 opens first; then the caller, as the factory's user, gives the token on
 standard input, never as an argument:
 

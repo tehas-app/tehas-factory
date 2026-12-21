@@ -1,13 +1,13 @@
 ---
 title: Pi software factory
 faq: Questions
-description: "Tehas is a software factory powered by the Pi coding agent and pi-rukas: a GitHub issue goes in, a reviewed pull request comes out, on self-hosted models."
+description: "Tehas is a software factory powered by the Pi coding agent and pi-rukas: an issue goes in, a reviewed pull request comes out, on self-hosted models."
 ---
 
 # A software factory powered by the Pi coding agent
 
 Tehas, [The Lean Software Factory](/lean-software-factory), is a Pi software
-factory. It takes a GitHub issue, runs the
+factory. It takes an issue, runs the
 [Pi coding agent](https://pi.dev) on it inside a sandbox, and hands back a
 reviewed pull request. Nobody sits in the agent session. A person writes the
 issue, applies one label, and later reviews and merges.
@@ -37,7 +37,7 @@ work is Pi.
 | Pi             | The coding agent. Tehas runs pi-rukas's one-shot runner, `pi-rukas-headless work-classic <issue>` (`work-lean` on driver lean), in a container, so it needs no terminal; the runner starts Pi for each agent.                                           |
 | pi-rukas       | A Pi extension that provides `/work`. It runs the cycle, starts child Pi processes by role (explore, developer, adversarial developer, code review) and keeps them in git worktrees. |
 | Tehas          | The factory: the dispatcher that reads the queue, the check of who applied the label, the sandbox with its limits, the settings, the dashboard and the live console.                  |
-| GitHub         | The queue, the state and the results. Issues are the work orders, labels are the state machine, and the outcome is a pull request with comments.                                   |
+| The code host  | The queue, the state and the results. Issues are the work orders, labels are the state machine, and the outcome is a pull request with comments.                                   |
 | Model endpoint | All inference. A self-hosted, OpenAI-compatible endpoint the operator names, for example a [viiwork](https://github.com/janit/viiwork) mesh. The factory host needs no GPU. |
 | A person       | Writes the issue, authorizes it with a label, reviews the pull request and merges.                                                                                                  |
 
@@ -74,7 +74,7 @@ short, and [Operating](/operating) covers the day-to-day.
 
 | Running Pi yourself                          | With tehas                                                                                                    |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| You start a session and stay with it         | Issues wait in GitHub and are picked up as slots come free, in the start order if one is set                 |
+| You start a session and stay with it         | Issues wait on the code host and are picked up as slots come free, in the start order if one is set                 |
 | Whoever has the terminal decides what runs   | Only a label from an account on the allow list starts work                                                    |
 | The agent runs with your files and your keys | It runs in a container with memory and process limits and one bot token: no Docker socket, no SSH keys            |
 | You decide when it is done                   | The repository's own gates decide, and the cycle halts if its patch touches `.pi/`, `.github/`, `CODEOWNERS` or `agents.json`. An edit to `AGENTS.md` is not halted: it ships, and the cycle is judged against the doctrine at its base commit |
