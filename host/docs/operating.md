@@ -2675,9 +2675,12 @@ Three things run there:
   and runs `scripts/plugin-laws.sh`: the laws of `host::plugin_laws_tests` on
   the package's component, answered from the source's recordings. The run
   requires the laws, so a missing component or recordings, a law that
-  skips, or a run with no law passed fails it. A plugin's candidate or final
-  is tagged only on a green run on the commit and package it will release.
-  The run lends no token and writes nothing.
+  skips, or a run in which no law that needs the component passed fails it.
+  The script sets `TEHAS_PLUGIN_ADAPTER_WASM` and
+  `TEHAS_PLUGIN_ADAPTER_RECORDED`, so it needs a head whose laws read those
+  names. A plugin's candidate or final is tagged only on a green run on the
+  commit and package it will release. The run lends no token and writes
+  nothing.
 - **Express batches.** `verify.yml` runs a pull request whose head branch
   starts with `choo-choore-` or `epic-express-` on `[self-hosted, speedlane]`,
   with its full gate. Every other pull request into main or a `release/`

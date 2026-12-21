@@ -7,10 +7,16 @@
 # The package's sum is checked before anything is unpacked from it, and the
 # component is held to its own line of the package's index. The run requires
 # the laws: a missing component or recordings fails it, and so does any law
-# that says it skipped, or a run in which no law of the module passed. The
-# laws of the pinned world (the_published_*, the_staged_*) are left out:
-# they need the vetted entry of the pin, and scripts/pinworld-laws.sh runs
-# them.
+# that says it skipped, or a run in which no law that needs the component
+# passed. The module's pure laws run too but do not count, since they pass
+# on any component. The laws of the pinned world (the_published_*,
+# the_staged_*) are left out: they need the vetted entry of the pin, and
+# scripts/pinworld-laws.sh runs them.
+#
+# The script sets TEHAS_PLUGIN_ADAPTER_WASM and TEHAS_PLUGIN_ADAPTER_RECORDED
+# only. A tree whose laws still read the old TEHAS_PLUGIN_GITHUB_* names,
+# before the codemod that renames them, finds no component here: the
+# required setting stops the run red, by the missing variable's name.
 #
 # Usage: scripts/plugin-laws.sh <package.tgz> <package sha256> <plugin tests dir>
 #   The tests dir is the plugin source's tests/, holding recorded/ and
@@ -44,17 +50,17 @@ line=$(grep -E "^[0-9a-f]{64}  dist/wasm/adapter\.wasm\$" "$dir/$index")
 (cd "$dir" && sha256sum -c - <<<"$line") || { echo "the component is not the one its index names" >&2; exit 1; }
 wasm_sum=${line%% *}
 echo "the component run: $wasm_sum"
-# The laws read the ADAPTER names once the codemod renames them; until then
-# they read the GITHUB ones, so both are set.
+module=host::plugin_laws_tests
+# The laws that start the host on the component, and the replay of its
+# recordings: the only ones the guard below counts.
+needs='([a-z_]+_laws|samples_[a-z_]+|the_replay_answers_every_recorded_exchange)'
+filter="test(/^$module::/) - test(/the_published_|the_staged_/)"
 env -u TEHAS_PINWORLD_DIR \
   TEHAS_PLUGIN_ADAPTER_WASM="$dir/$component" \
   TEHAS_PLUGIN_ADAPTER_RECORDED="$tests" \
-  TEHAS_PLUGIN_GITHUB_WASM="$dir/$component" \
-  TEHAS_PLUGIN_GITHUB_RECORDED="$tests" \
   TEHAS_PLUGIN_ADAPTER_REQUIRED=1 \
   cargo nextest run --locked --manifest-path console/Cargo.toml -p tehas-adapter \
-  --no-tests fail --success-output immediate \
-  -E 'test(/^host::plugin_laws_tests::/) - test(/the_published_|the_staged_/)' >"$laws" 2>&1
+  --no-tests fail --success-output immediate -E "$filter" >"$laws" 2>&1
 rc=$?
 cat "$laws"
 if [ "$rc" != 0 ]; then
@@ -65,9 +71,9 @@ if grep -qE 'skipped:|SKIPPED' "$laws"; then
   echo "a plugin law skipped: a run meant to test may not pass on nothing" >&2
   exit 1
 fi
-passed=$(grep -cE 'PASS .* host::plugin_laws_tests::' "$laws")
+passed=$(grep -cE "PASS .* $module::$needs\$" "$laws")
 if [ "$passed" = 0 ]; then
-  echo "no plugin law passed" >&2
+  echo "no plugin law that needs the component passed" >&2
   exit 1
 fi
 echo "$passed plugin laws ran green on the component $wasm_sum"
