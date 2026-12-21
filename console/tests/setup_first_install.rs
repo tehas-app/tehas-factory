@@ -133,6 +133,61 @@ fn the_upstream_install_runs_its_network_git_with_the_run_own_home() {
     );
 }
 
+/// A record of served calls switched on for setup stays on for the
+/// install.sh it runs from the swept variables, and so for the
+/// `console ids record` that install.sh runs: the network git of
+/// install.sh sees the word.
+#[test]
+fn the_install_setup_runs_keeps_the_live_record() {
+    let mut h = Host::new("install-live-record");
+    let th = s(&h.home);
+    h.instance_with(&[
+        "TEHAS_REPO=acme/widget",
+        "TEHAS_ALLOWED_LABELERS=alice",
+        "PI_ENSEMBLE_SUBAGENT_MODEL=test-model",
+        "PI_ENSEMBLE_SUBAGENT_PROVIDER=test-provider",
+        &format!("TEHAS_WORK_REPO={th}/work"),
+        "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org",
+        &format!("TEHAS_ADAPTER_UPSTREAM_SPKI=\"{SPKI}\""),
+        "TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/adapter.crt",
+        "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/adapter.key",
+    ]);
+    h.real_platform();
+    let record = s(&h.join("calls.tsv"));
+    h.env("TEHAS_LIVE_CALLS", &record);
+    fs::create_dir_all(h.home.join("work/.git")).unwrap();
+    h.stub(
+        "curl",
+        "cat >/dev/null\necho '{\"data\":[{\"id\":\"test-model\"}]}'",
+    );
+    let real_git = std::process::Command::new("which")
+        .arg(tehas_core::testing::GIT_BIN)
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    assert!(!real_git.is_empty(), "a real git stands beside the stub");
+    tehas_core::testing::write_exe(
+        h.join("bin/git"),
+        format!(
+            "#!/bin/sh\ncase \"$*\" in\n  *rev-parse*) exec {real_git} \"$@\" ;;\nesac\n{{\n  echo \"GIT $*\"\n  echo \"LIVE=${{TEHAS_LIVE_CALLS-unset}}\"\n}} >>\"$T/git-calls\"\nexit 0\n"
+        ),
+    )
+    .unwrap();
+    let r = setup(&h);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let log = fs::read_to_string(h.join("git-calls")).unwrap_or_default();
+    let lines: Vec<&str> = log.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| l.ends_with("remote set-head origin -a"))
+        .unwrap_or_else(|| panic!("install.sh made its network git call: {log}"));
+    assert_eq!(
+        lines[at + 1],
+        format!("LIVE={record}"),
+        "install.sh run by setup keeps the record: {log}"
+    );
+}
+
 /// The same call as `tehas update` reaches it: install.sh runs in the
 /// person's whole environment, with no hygiene of setup's behind the
 /// spawn (on the update path the record's guard has given the process
