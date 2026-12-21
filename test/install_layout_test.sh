@@ -16,15 +16,15 @@ echo "# the gh an older bootstrap.sh put there" >"$th/bin/gh"
 mkdir -p "$th/shim" && echo "# the host's gh shim of 2.1" >"$th/shim/gh"
 t_run "$install --check"
 t_eq "$t_rc" 1
-# The nine commands, and the gh and the shim 2.2 retires: bootstrap.sh installs none.
-t_contains "$t_out" "Installed:    DRIFT (11 files)"
-t_contains "$t_out" "stale: $th/bin/gh"
+# The nine commands and the shim 2.2 retires; the gh stays for a version before 2.2.
+t_contains "$t_out" "Installed:    DRIFT (10 files)"
+t_lacks "$t_out" "stale: $th/bin/gh"
 t_contains "$t_out" "stale: $th/shim/"
 t_eq "$(printf '%s\n' "$t_out" | grep -c "stale: $th/bin/tehas-")" 9
 t_contains "$t_out" "stale: $th/bin/tehas-dispatch"
 t_eq "$([ -e "$th/bin/tehas-dispatch" ] && echo there)" "there"
 
-t_case "a real run removes them, the retired gh and the shim, and nothing else in bin"
+t_case "a real run removes them and the shim, and keeps the gh in bin"
 rm -f "$T/calls/systemctl"
 t_run "$install"
 t_eq "$t_rc" 0
@@ -37,7 +37,7 @@ t_contains "$t_out" "removed: $th/bin/tehas-test"
 t_lacks "$t_out" "next: units"
 # systemd reloaded before the files its old units name were removed.
 t_eq "$(t_calls systemctl | head -n 1)" "--user daemon-reload"
-t_eq "$(cd "$th/bin" && find . -type f | LC_ALL=C sort | tr '\n' ' ')" "./tehas ./tehasbot "
+t_eq "$(cd "$th/bin" && find . -type f | LC_ALL=C sort | tr '\n' ' ')" "./gh ./tehas ./tehasbot "
 t_run "$install"
 t_contains "$t_out" "tehas is up to date"
 
