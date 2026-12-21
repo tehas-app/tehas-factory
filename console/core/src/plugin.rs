@@ -39,6 +39,7 @@ mod schema;
 pub mod skill;
 pub mod state;
 pub mod supervise;
+pub mod unit;
 pub mod verdict;
 pub mod vetted;
 
