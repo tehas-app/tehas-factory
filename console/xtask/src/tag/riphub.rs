@@ -2,11 +2,14 @@
 //! refused without the fixture proof of the neutral adapter host and a
 //! complete live ledger; a release candidate and a final are refused
 //! further while the built-in code host crate stands in the console
-//! workspace, the count ceiling file is absent, or the red list holds a
-//! row. An alpha carries no extra refusal. Every read is of the tree at the
-//! head being tagged; nothing here runs anything outside.
+//! workspace, the head's own counter refuses the head (its count ceiling
+//! and the exception rows of the packages that still name the code host),
+//! or the red list holds a row. An alpha carries no extra refusal. Every
+//! read is of the tree at the head being tagged; the counter's run is
+//! handed in by the caller.
 
 use super::needs_proofs;
+use tehas_core::call::Ran;
 use tehas_core::version::Stage as Pre;
 
 /// The live ledger of measure 5: one row per site-interface method, the
@@ -23,9 +26,10 @@ const LEDGER_HEADER: &str = "method\tfirst_served_day";
 /// query list or plugin name of it.
 const PROOF: &str = ".tehas/riphub-neutral.proof";
 const PROOF_KEYS: [&str; 4] = ["fixture", "digest", "host", "day"];
-/// The count ceiling of measure 2; the daily tooling holds its totals to,
-/// the gate only asks that the file is there.
-const COUNT_MAX: &str = ".tehas/riphub-count.max";
+/// The counter of measure 2, run from its blob at the head with `--gate`:
+/// it refuses a count ceiling that is not the head's measurement, and a
+/// package still counted without its row of exceptions.
+pub const COUNTER: &str = "scripts/riphub-count.py";
 /// The red test targets of the alpha stage; its tolerated rows are
 /// cut-ledger entries, gone before a freeze tag.
 const RED_LIST: &str = ".tehas/riphub-red.list";
@@ -41,12 +45,14 @@ const NAMED_MAX: usize = 5;
 /// proof of measure 4a, the complete factory ledger of measure 5, and the
 /// industry ledger to stand; the kinds the proofs bind ask further that
 /// the built-in code host crate has left the console workspace (measure
-/// 1), that the count ceiling file is there (measure 2), that the red list
-/// holds nothing, and that the industry ledger is whole too. `read` gives
-/// the blob of one path at the head being tagged, and `today` is the UTC
-/// day, YYYY-MM-DD.
+/// 1), that the head's counter holds the head (measure 2, [`count_whys`]),
+/// that the red list holds nothing, and that the industry ledger is whole
+/// too. `read` gives the blob of one path at the head being tagged; `count`
+/// runs the counter's text with `--gate` on the head and is called only for
+/// those kinds; `today` is the UTC day, YYYY-MM-DD.
 pub fn measure_whys(
     read: impl Fn(&str) -> Option<Vec<u8>>,
+    count: impl FnOnce(&str) -> Ran,
     today: &str,
     pre: Option<Pre>,
 ) -> Vec<String> {
@@ -65,13 +71,54 @@ pub fn measure_whys(
         return whys;
     }
     whys.extend(built_in_held(text(WORKSPACE)));
-    if read(COUNT_MAX).is_none() {
-        whys.push(format!(
-            "{COUNT_MAX} is missing at the head: measure 2 keeps its count ceiling beside the tree"
-        ));
-    }
+    whys.extend(count_whys(text(COUNTER), count));
     whys.extend(red_list_refusal(text(RED_LIST)));
     whys
+}
+
+/// What the head's counter refuses at the head: each line it printed is one
+/// refusal. A counter missing at the head, one that could not run (no
+/// python3, out of time), and one that could not measure (exit 2 or 64)
+/// are one refusal each, which says so.
+pub fn count_whys(script: Option<String>, count: impl FnOnce(&str) -> Ran) -> Vec<String> {
+    let Some(script) = script else {
+        return vec![format!(
+            "the head has no {COUNTER}: measure 2 is held by the head's own counter, run with --gate"
+        )];
+    };
+    let ran = count(&script);
+    let said = || {
+        ran.err
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("it said nothing")
+            .to_string()
+    };
+    let lines = || {
+        ran.out
+            .lines()
+            .map(str::trim_end)
+            .filter(|l| !l.trim().is_empty())
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    match ran.status {
+        _ if ran.unread => vec![format!(
+            "the count gate of measure 2 could not read the answer of {COUNTER} of the head: {}",
+            said()
+        )],
+        None => vec![format!(
+            "the count gate of measure 2 could not run {COUNTER} of the head under python3: {}",
+            said()
+        )],
+        Some(0) => lines(),
+        Some(1) if !lines().is_empty() => lines(),
+        Some(n) => vec![format!(
+            "{COUNTER} of the head could not measure the head (exit {n}): {}",
+            said()
+        )],
+    }
 }
 
 /// Why the live ledger at `path` does not stand complete, or None: the
