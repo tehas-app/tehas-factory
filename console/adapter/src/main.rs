@@ -476,6 +476,23 @@ fn held_then_fenced(read: &Path, write: &Path) -> Result<confine::Fenced, String
 /// its directory goes with it either way: the child leaves nothing of
 /// itself behind.
 fn child_run(words: &[&str]) -> Result<Over, String> {
+    child_path(words, child_serving)
+}
+
+/// What a fenced child serves its sockets with: the site each
+/// connection is answered by, and the ask and credential ports.
+type Serving = (Arc<Make>, Arc<ChildServers>);
+
+/// The child's path, its serving made by `serving` under the fence: the
+/// arguments, the directory, the folders and the one socket, the record
+/// held and the fence up, then `serving`, then the serving until the
+/// caller or the bound ends it. `serving` says the ready line or stops
+/// the child; the laws give one of fakes and run the rest as the child
+/// runs it.
+fn child_path(
+    words: &[&str],
+    serving: impl FnOnce(&config::Config, &Path, &confine::Fenced) -> Result<Serving, String>,
+) -> Result<Over, String> {
     let own = rustix::process::geteuid().as_raw();
     // Unknowable words are the caller's mistake, as in the service's
     // own argument rule: usage and 64, before anything is made.
@@ -513,35 +530,52 @@ fn child_run(words: &[&str]) -> Result<Over, String> {
     let fenced = held_then_fenced(read_dir, &dir).inspect_err(|_| {
         let _ = std::fs::remove_dir_all(&dir);
     })?;
-    let rt = match host::Runtime::open(
+    let (make, servers) = serving(&cfg, &dir, &fenced).inspect_err(|_| {
+        let _ = std::fs::remove_dir_all(&dir);
+    })?;
+    let _threads = child_threads(&cfg, bound, make, servers);
+    let over = wait_over(
+        || {
+            let mut sink = [0u8; 256];
+            let stdin = std::io::stdin();
+            let mut read = stdin.lock();
+            while matches!(read.read(&mut sink), Ok(1..)) {}
+        },
+        CHILD_LIMIT,
+    );
+    // The child leaves nothing of itself behind, whichever end came
+    // first (DS4 3.2): the directory it made is taken away with it.
+    take_away(&dir)?;
+    Ok(over)
+}
+
+/// The child's serving, under its fence: the runtime opened, a held
+/// component or way refused, the ready line said, and the site, the
+/// ask and the credential ports made.
+fn child_serving(
+    cfg: &config::Config,
+    dir: &Path,
+    fenced: &confine::Fenced,
+) -> Result<Serving, String> {
+    let rt = host::Runtime::open(
         &cfg.component,
         "child",
         &[],
         cfg.repo.as_deref(),
         &host::Release::SHIPPED,
-    ) {
-        Ok(rt) => rt,
-        Err(why) => {
-            let _ = std::fs::remove_dir_all(&dir);
-            return Err(why);
-        }
-    };
+    )?;
     // A component or a table of another release is held, and a held
     // child serves nothing: it prints no ready line and stops with the
     // reason (DS4 3.2). Its directory goes with it.
     if let Some(why) = rt.held() {
-        let _ = std::fs::remove_dir_all(&dir);
         return Err(format!("the adapter is held: {why}"));
     }
-    let way = child_way().map_err(|why| {
-        let _ = std::fs::remove_dir_all(&dir);
-        format!("the adapter is held: {why}")
-    })?;
+    let way = child_way().map_err(|why| format!("the adapter is held: {why}"))?;
     // The one line the caller waits on: compiling is done by now, so a
     // caller's bound runs only after it (DS4 3.2).
-    let code = tehas_core::out::print(&confine::ready_line(&dir, &fenced));
+    let code = tehas_core::out::print(&confine::ready_line(dir, fenced));
     if code != 0 {
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(dir);
         std::process::exit(code as i32);
     }
     let rt = Arc::new(rt);
@@ -568,21 +602,7 @@ fn child_run(words: &[&str]) -> Result<Over, String> {
     // The child has no upstream, so its mint port answers as a host with
     // none does (DS4 3.2, 3.3).
     let mint = Arc::new(host::CycleMint::new(None, cfg.repo.clone()));
-    let servers = Arc::new(ChildServers { mint, cred });
-    let _threads = child_threads(&cfg, bound, make, servers);
-    let over = wait_over(
-        || {
-            let mut sink = [0u8; 256];
-            let stdin = std::io::stdin();
-            let mut read = stdin.lock();
-            while matches!(read.read(&mut sink), Ok(1..)) {}
-        },
-        CHILD_LIMIT,
-    );
-    // The child leaves nothing of itself behind, whichever end came
-    // first (DS4 3.2): the directory it made is taken away with it.
-    take_away(&dir)?;
-    Ok(over)
+    Ok((make, Arc::new(ChildServers { mint, cred })))
 }
 
 /// Takes the child's own directory away. One that is not there is gone
