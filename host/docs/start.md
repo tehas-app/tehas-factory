@@ -29,10 +29,10 @@ decide:
    time.
 2. **A model endpoint.** The address of an OpenAI-compatible endpoint the
    host can reach, with its `/v1`, and its key if it takes one.
-3. **The factory's GitHub App.** You open one link, check what the app may
+3. **The adapter's app.** You open one link, check what the app may
    do and create it, then install it on the repository. Two steps in your
    browser, signed in to GitHub. tehas keeps the app's key itself.
-4. **Who may start work.** The GitHub logins whose `tehas:ready` label
+4. **Who may start work.** The logins whose `tehas:ready` label
    spends compute. Never the bot.
 5. **The onboarding pull request.** The bot opens one pull request with
    the files your repository lacks: `AGENTS.md` if there is none, and the

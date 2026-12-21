@@ -1,22 +1,22 @@
 ---
 title: A GitHub App for a factory
-description: "Making the GitHub App a tehas factory acts as, instead of a machine user."
+description: "Making the adapter's app a tehas factory acts as, instead of a machine user."
 ---
 
 # A GitHub App for a factory
 
-A factory acts on GitHub as one identity: it labels, comments, pushes branches
-and opens pull requests. That identity is a **GitHub App**, one app for
-everything this factory does. A machine user (a second GitHub account with a
-personal access token) is not used: GitHub can suspend a user account that
+A factory acts as one identity: it labels, comments, pushes branches
+and opens pull requests. That identity is **the adapter's app**, one app for
+everything this factory does. A machine user (a second account with a
+personal access token) is not used: github.com can suspend a user account that
 automation drives hard, and then everything the account wrote is hidden and
 every poll fails. That happened to tehas-tehas on 2026-10-24.
 
 An app is not a user. Its installation tokens last one hour, reach only the
 repositories it is installed on, and its writes show as `<slug>[bot]`. tehas
 makes and renews the tokens itself: nothing on the host holds a long-lived
-GitHub token. The factory is named by one setting, `TEHAS_ADAPTER_APP_ID`. The
-installation and the bot's login are looked up at GitHub and kept in
+adapter token. The factory is named by one setting, `TEHAS_ADAPTER_APP_ID`. The
+installation and the bot's login are looked up at the code host and kept in
 `~/tehas/state/github`; they are not settings.
 
 ## Make the app with tehas setup
@@ -49,12 +49,12 @@ tehas setup --app-id <App ID> --app-key-file <downloaded>.private-key.pem
 
 ### The client, for the plugins' sign-in
 
-A plugin's view is served only to a person GitHub says has access to the
+A plugin's view is served only to a person the adapter says has access to the
 repository, who signs in through the app's web flow
 ([the gate of the views](/tools-control#the-gate-of-the-views)). That needs
 two things of the app: a callback URL and a client secret. `tehas setup
 --new-app` sets the callback in the manifest when `instance.env` has
-`TEHAS_DOMAIN`, and keeps the client id and secret GitHub returns in
+`TEHAS_DOMAIN`, and keeps the client id and secret the code host returns in
 `~/.config/tehas/adapter-app.client-id` and `adapter-app.client-secret`, mode
 600. With `TEHAS_EDGE_ONE_LEVEL=on` the name is `plugins-<sub>.<domain>`.
 
@@ -136,7 +136,7 @@ TEHAS_ADAPTER_APP_ID=<App ID>
 
 The key stays in `~/.config/tehas`, outside the instance directory, and is
 never given to a cycle's container. The installation ID and the bot's login
-are not written down: the first command that needs them asks GitHub with the
+are not written down: the first command that needs them asks the code host with the
 app's key and keeps the answers in `~/tehas/state/github/installation` and
 `~/tehas/state/github/login`. If the app is not installed on `TEHAS_REPO`,
 every command says which repository and gives the install link.
@@ -166,8 +166,8 @@ with their own login.
 
 With `TEHAS_BRANCH_CHECK` set, each poll reads that check on the branch's
 head commit: its check runs, the commit's statuses and the workflow runs of
-GitHub Actions that the check runs belong to, in one GraphQL question. GitHub
-needs these repository permissions on the app for it:
+GitHub Actions that the check runs belong to, in one GraphQL question. The
+adapter needs these repository permissions on the app for it:
 
 | Permission | Access | What the poll reads with it |
 | --- | --- | --- |
@@ -175,7 +175,7 @@ needs these repository permissions on the app for it:
 | Checks | Read-only | The check runs of the commit |
 | Commit statuses | Read-only or more | The commit's statuses |
 
-When GitHub refuses the read, the poll says so once each poll:
+When the adapter refuses the read, the poll says so once each poll:
 
 ```text
 WARN: the code host refused to say the checks of main; the factory's account may lack a permission (host/docs/adapter-app.md#the-permission-to-read-the-checks)
@@ -220,11 +220,11 @@ named stops every command with exit 78; take them out too.
 
 - `tehasbot adapter-token` asks the adapter host for a new token, on the
   cycle's socket, and keeps it in `~/tehas/state/github/token` (mode 600)
-  until fewer than 10 minutes are left. The host asks GitHub, and the
+  until fewer than 10 minutes are left. The host asks the code host, and the
   command signs the short JSON Web Token with the key for that one call
   alone. The answer must be for the scope and the repository asked, with
   its end ahead, and for the project's id on record; otherwise the token
-  is dropped and nothing is kept. The App mints the token in this
+  is dropped and nothing is kept. The app mints the token in this
   process, as in 2.1, with the project's id held, in two cases alone. In
   the first no adapter host takes the call: no socket directory is set,
   the release's list of hosts cannot be read, or nothing listens on the
@@ -232,7 +232,7 @@ named stops every command with exit 78; take them out too.
   the credential port at all, as a host older than the port does. A host
   updated from 2.1 before its adapter host is set up takes this road, and
   in 2.2 such a host keeps it. Either way one line on standard error says
-  why, and for what the App mints in this process: over every repository
+  why, and for what the app mints in this process: over every repository
   it is installed on, with every permission it holds, for the host's own
   token, and for the one repository asked for every other token. While a
   host token minted that way is kept, each command that is handed it says
@@ -241,13 +241,13 @@ named stops every command with exit 78; take them out too.
   ends the command with exit 1 and the socket's own words. A host that
   took the call and failed ends the command with exit 1 and the host's
   line, nothing kept and nothing minted in this process: a plugin it
-  could not start, GitHub it could not reach, or any refusal of its own.
-  An App without Contents, Issues or Pull requests write is told so by
+  could not start, the code host it could not reach, or any refusal of its own.
+  An app without Contents, Issues or Pull requests write is told so by
   name, after a refusal of the host. Each mint holds the
   project's id against the id on record in the state store: an answer that
   names the token's repository is held by that id; a narrowing's answer
   that names none is refused and kept by no hand; and the host's own bare
-  ask, where GitHub names no repository, reads the repository's id with the
+  ask, where the answer names no repository, reads the repository's id with the
   new token itself before anything is kept, only where a record stands. A
   token answered for another project is dropped with exit 78 and the
   project-made-again words, and nothing is kept; with nothing on record a
@@ -295,14 +295,14 @@ named stops every command with exit 78; take them out too.
   in the cycle's work log, never a token, and is tried again after 30 seconds,
   so two failures in a row no longer let the token run out. One renewal
   that runs past 60 seconds is stopped, with what it started, and counts as a
-  failed one, so a hung call to GitHub neither stops the renewals nor holds
+  failed one, so a hung call to the adapter neither stops the renewals nor holds
   the end of the cycle. The renewer is
   `tehas-cycle renew` (`console/cycle/src/renew.rs`). It ends within a second
   of a `tehas work` that was killed outright, so it does not keep the issue's
   lock after its cycle is gone.
 - The dispatcher and the refresh take the bot's login from
   `~/tehas/state/github/login`, because an installation token cannot ask
-  GitHub who it is. The millwright is that same login unless
+  github.com who it is. The millwright is that same login unless
   `TEHAS_MILLWRIGHT_APP` names a second app, and only a second app's labels
   can start an epic's parts (see [the millwright](/operating#the-millwright)).
 - When a new token finds the app renamed (see
@@ -330,8 +330,8 @@ Two shapes of token come from the same app.
 The container's token, the one a cycle's, a planning turn's and a
 session's container is given, is narrowed at the mint: the ask names the
 product repository and the cycle's own permissions and nothing else, so
-GitHub hands out a token that cannot write more than the container is
-meant to. GitHub refuses a mint that names a permission the installation
+the adapter hands out a token that cannot write more than the container is
+meant to. The adapter refuses a mint that names a permission the installation
 does not hold, so a container needs the app to hold that table before it
 starts.
 
@@ -340,22 +340,22 @@ supervisor and the console act with and `tehas setup` checks, is made
 in one of two ways, by who takes the call of `tehasbot adapter-token`.
 
 Without an upstream, when the adapter host takes it, the host asks
-GitHub with the mint row of the GitHub plugin. The ask names the repository of `TEHAS_REPO` alone,
-so the token reaches no other repository the App is installed on. It
+the code host with the mint row of the adapter plugin. The ask names the repository of `TEHAS_REPO` alone,
+so the token reaches no other repository the app is installed on. It
 asks for the permissions of the plugin's `full` row: Contents, Issues and
 Pull requests write, and Actions, Checks, Metadata and Statuses read. Each
 is asked at no more than the installation was granted, and a permission
-the installation was not granted is left out, so an App made with fewer
+the installation was not granted is left out, so an app made with fewer
 read permissions still gets a token. But when the installation lacks
 Contents, Issues or Pull requests write, the host does not send the mint
 and refuses it. The token command then stops with exit 1 and keeps
-nothing, and the App does not mint in this process instead.
+nothing, and the app does not mint in this process instead.
 
 When no adapter host takes the call, as
-[What tehas does with it](#what-tehas-does-with-it) says, the App mints
+[What tehas does with it](#what-tehas-does-with-it) says, the app mints
 the token in this process, as in 2.1, and the host's own token asks
-nothing at the mint: its body is empty and GitHub gives it the
-permissions the installation holds, over every repository the App is
+nothing at the mint: its body is empty and the code host gives it the
+permissions the installation holds, over every repository the app is
 installed on. Its bound is the app itself: the manifest of
 `tehas setup --new-app` and the owner's acceptance of it, never a list
 pinned at the mint. A host token can still never reach more than the app
@@ -375,24 +375,24 @@ repository and on nothing else:
 | Issues        | read   |
 | Metadata      | read   |
 
-GitHub lets a token with Pull requests write manage the repository's labels:
-create, rename and delete them. GitHub's tables list Issues write or Pull
+github.com lets a token with Pull requests write manage the repository's labels:
+create, rename and delete them. Its tables list Issues write or Pull
 requests write for those calls. So a container can rename a label, though it
 cannot apply one to an issue or comment on one with this token. The
 dispatcher does not take a label's name as proof of what it is: it pins each
 granting label, as the next section says. The host token, the app's own, is
-not narrowed like these container tokens. Where the App mints it in this
-process, it also reaches every repository the App is installed on, so
-install the App only where the factory works.
+not narrowed like these container tokens. Where the app mints it in this
+process, it also reaches every repository the app is installed on, so
+install the app only where the factory works.
 
 ## Label pins
 
-The dispatcher keeps the GitHub node id of each label whose application
+The dispatcher keeps the node id of each label whose application
 grants work (`tehas:ready`, `tehas:plan`, `tehas:refine`, `tehas:finish`,
 `tehas:blocked`, `tehas:lean` and `tehas:classic`) in `~/tehas/state/labels`,
 one `<name><tab><id>` line each. The queue read of each poll asks the
 tickets for the repository's `tehas:` labels with their ids, and the label
-events read from GitHub carry the id of their label:
+events read from the adapter carry the id of their label:
 
 - `tehas labels`, which `install.sh` runs and `tehas update` runs when the
   table of labels changes, makes the labels and then pins them, and prints
@@ -401,7 +401,7 @@ events read from GitHub carry the id of their label:
   the file exists it pins only a label it made itself, one that did not exist
   before it ran: a label that was already there with no pin could be another
   label renamed to the name, so it is named (`not pinned: ... was there before
-  with no pin`) and the command exits 1. The one exception is a label GitHub
+  with no pin`) and the command exits 1. The one exception is a label the adapter
   says was created within a minute of a label that is pinned and still that
   label: the same `tehas labels` run made both, so it is pinned (`pinned the
   label <name> as <id> in state/labels: it was made with the pinned labels`).
@@ -422,7 +422,7 @@ events read from GitHub carry the id of their label:
   granting name is not the pinned one, no application of it counts that poll,
   and the log says `refused: the label <name> is not the one pinned`.
 - The log names such an application's account `unknown`. It is no account:
-  it counts as nobody's even when `TEHAS_ALLOWED_LABELERS` names a GitHub
+  it counts as nobody's even when `TEHAS_ALLOWED_LABELERS` names an
   account called `unknown`, whose own application of a pinned label counts
   as any listed account's does. The same holds for a millwright app called
   `unknown`.
@@ -437,7 +437,7 @@ events read from GitHub carry the id of their label:
   a name on two lines. Each poll then logs one line, `WARN: the label pins in
   state/labels cannot be read (<why>)`, no application of a granting label
   counts, and the poll writes nothing to the file. `tehas labels` stops with
-  exit 78 and the same line, before it asks GitHub anything, and leaves the
+  exit 78 and the same line, before it asks the adapter anything, and leaves the
   file as it is. Only a file that is not there at all is pinned at first
   sight. Blank lines, CRLF line ends and spaces or tabs after an id are
   read past: the pins count as written, the poll leaves the file as it is,
@@ -454,26 +454,26 @@ the old label.
 To delete and recreate a `tehas:` label, remove its line from
 `~/tehas/state/labels` and delete the label, then run `tehas labels`: it makes
 the label and pins it. To pin a label that is there and has no pin, after
-checking on GitHub that it is the label it should be, add its line
+checking on the code host that it is the label it should be, add its line
 (`<name><tab><id>`, the id `tehas labels` printed) to the file by hand.
 `tehas labels` never changes a pin that is there. Until a label is pinned its
 applications count for nothing.
 
 To repair a file that cannot be read, make `~/tehas/state/labels` a regular
 file owned by and readable by the tehas user, of `<name><tab><id>` lines, one
-per label. If it cannot be repaired, check on GitHub that each granting
+per label. If it cannot be repaired, check on the code host that each granting
 `tehas:` label is the one it should be, remove the file and run
 `tehas labels`: with no file it pins every granting label it finds.
 
 ## The relay is a security channel
 
-The relay is the one way a cycle's container reaches GitHub's issues with
+The relay is the one way a cycle's container reaches the code host's issues with
 more than read access, so it is a host channel and is held to the rule that
 nothing may widen what a container is given (the mounts and variables of
 `tehas work` are pinned by `console/cycle/tests/work_container.rs`). The container gets a
 directory to leave requests in. It gets no token for it and no way to ask for
 anything but the three commands. The host reads each request, checks it and
-makes the write itself through the GitHub adapter, with no word of the
+makes the write itself through the adapter, with no word of the
 request given to gh as an argument. It refuses, with the reason written back
 to the cycle:
 
@@ -496,18 +496,18 @@ to the cycle:
 Before an edit the host reads the issue twice, and it edits only if the
 title and body are the same in both reads. If another account changed them
 in between, the cycle's `gh` fails with one line that says so, and the agent
-reads the issue again. GitHub cannot make the write itself conditional, so
+reads the issue again. The adapter cannot make the write itself conditional, so
 this covers the moment of the edit only, not an edit made before it.
 
 The container waits 120 seconds for the answer, and the host ends its calls to
-GitHub 110 seconds after the request was left. A request that waited so long
+the adapter 110 seconds after the request was left. A request that waited so long
 behind others that under 60 of them are left is refused, and nothing was
 written. When the end of a write is not known, the answer says so and asks the
 agent to read the issue before it writes again.
 
 A write that is made answers the cycle's `gh` with its link, as gh prints
-one. A write GitHub refuses or that cannot reach it answers with one line in
-tehas's words, never GitHub's own error text.
+one. A write the adapter refuses or that cannot reach it answers with one line in
+tehas's words, never the adapter's own error text.
 
 A title and a body that pass are posted masked as the console masks a log:
 tokens, keys, passwords, private addresses and the host's names are taken
@@ -523,7 +523,7 @@ as the factory's.
 - A token's answer for a repository says `"push": false`. That field is a
   user's access and is not filled for an app; Contents write is what lets it
   push.
-- GitHub names the app `<slug>[bot]` in REST answers and `<slug>` in GraphQL
+- github.com names the app `<slug>[bot]` in REST answers and `<slug>` in GraphQL
   and `gh --json`. tehas drops the `[bot]` where it compares the two.
 - Moving an existing factory from a machine user to an app: comments the old
   account wrote stay where they are, but if that account is suspended they are
