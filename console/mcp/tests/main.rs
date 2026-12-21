@@ -14,6 +14,7 @@ mod decisions;
 mod events;
 mod git;
 mod logs;
+mod mask_bot_email;
 mod outcomes;
 mod park;
 mod rpc;
