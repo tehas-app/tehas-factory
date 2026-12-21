@@ -122,7 +122,7 @@
 
   // Where a ticket links on the dashboard: the host's page for a ticket of the
   // factory's own repository, or null to keep the link the view has. Only an
-  // issue address of that repository matches, so a pull request keeps GitHub.
+  // issue address of that repository matches, so a pull request keeps its link.
   function ticketHref(answer, repo, url) {
     if (!answer || !answer.ticketLink || typeof repo !== "string" || !REPO.test(repo) || typeof url !== "string") return null;
     const m = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/issues\/([1-9][0-9]{0,8})$/.exec(url);

@@ -4,14 +4,14 @@ Asks for what it is not given, when there is a terminal to ask on:
 
   --repo <owner/name>        the product repository
   --labelers "<a> <b>"       the logins whose labels count; never the bot
-  --new-app                  make the GitHub App the factory acts as, in the
+  --new-app                  make the adapter's app the factory acts as, in the
                              browser: setup prints one link, and you paste
                              back the address GitHub opens after you create
                              the app, or the code in it
   --app-owner <login>        the organisation or user that owns the new app
                              (the repository's owner)
   --app-name <name>          the new app's name (<repository>-factory)
-  --app-id <id>              a GitHub App you have, in place of --new-app:
+  --app-id <id>              an app you have, in place of --new-app:
   --app-key-file <file>      its ID and its private key. Both or neither
   --app-client-id <id>       for an app made before: its client id and a
   --app-secret-file <file>   client secret made on its settings page, for

@@ -1,4 +1,4 @@
-The factory's GitHub App, for a person: is its token good.
+The adapter's app, for a person: is its token good.
 
 check makes one installation token of the app named by TEHAS_ADAPTER_APP_ID,
 looks up its login, and says when the token runs out and whether it reaches

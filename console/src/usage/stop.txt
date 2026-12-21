@@ -9,7 +9,7 @@ nothing of that failed, it reads the issue's labels and takes tehas:running
 off when it is there and no cycle of this issue holds its lock again. An open
 issue whose park is on record and that lacks needs-human-attention gets that
 label first. It adds no other label and writes no comment. A run that found
-nothing to do on this host asks GitHub for nothing, so a second run is a no-op
+nothing to do on this host asks the adapter for nothing, so a second run is a no-op
 twice.
 
 What goes is only what says a cycle runs, is owed, or is parked:

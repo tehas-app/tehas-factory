@@ -561,7 +561,7 @@ t_case "root goes on over a host with an instance, no adapter host unit and no k
 upfresh
 t_run "$bootstrap root alice --root-only"
 t_eq "$t_rc:$([ -e "$unit" ] && echo there):$([ -e "$etc/systemd/system/tehas-ad-$a.service.d" ] && echo there):$(dropins alice):$(t_calls systemctl | grep ^enable)" "0:::0::$(printf '%s\n' "enable --now docker" "enable --now tehas-op-$a.service")"
-t_contains "$t_out" "so the adapter host unit and the callers' drop ins were left out and no call of this instance reaches GitHub"
+t_contains "$t_out" "so the adapter host unit and the callers' drop ins were left out and no call of this instance reaches the code host"
 t_contains "$t_out" "run sudo ./bootstrap.sh plugins alice --repo <owner/name>"
 rm -f "$T"/calls/* && t_run "$bootstrap root alice --root-only"
 t_eq "$t_rc:$(t_calls systemctl)" "0:$(printf '%s\n' "enable --now docker" "show tehas-op-$a.service -p NeedDaemonReload" "is-enabled --quiet tehas-op-$a.service" "is-enabled --quiet tehas-af-$a.timer")"

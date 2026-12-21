@@ -76,10 +76,10 @@ t_contains "$t_out" "Usage:"
 # What --help prints is the text file of the dispatcher's own package, which is
 # the one `console update sources` counts in its sum. An edit of the help is the
 # only way to change it, and such an edit changes this line on purpose: the last
-# was the 78 of a tehas-dispatch that cannot run.
+# named the adapter where the text named GitHub.
 t_case "the refresh text is the words it has"
 t_eq "$(sha256sum <"$T_ROOT/console/dispatch/src/usage/refresh.txt" | cut -d' ' -f1)" \
-  "6db7ce20411e236c4ca6d671b9773d05ce8b5f812ab40ff11e34b51ea29a94c8"
+  "39f19f122086e5d82f3875ab4aaefb007cb23a66b39ab30f83f0343b06b40edf"
 
 t_case "the refresh text says drafts are kept, as the rule keeps them"
 t_lacks "$(cat "$T_ROOT/console/dispatch/src/usage/refresh.txt")" "no draft"

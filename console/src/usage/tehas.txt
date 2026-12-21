@@ -34,7 +34,7 @@ Usage:
   tehas console <issue> [--json]   the tail of an issue's console file
   tehas analytics copy --to <f>    the factory's last 365 days of runs
   tehas mcp key                    a new key for the read-only MCP server
-  tehas adapter check               the GitHub App's token
+  tehas adapter check               the adapter's app's token
   tehas pause [--reason TEXT]      stop this host from starting new work
   tehas resume                     lift this host's pause flag
   tehas stop <issue> [--keep-workspace]  end a cycle by hand, clear what it left
