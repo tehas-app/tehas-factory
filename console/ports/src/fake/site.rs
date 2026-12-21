@@ -17,9 +17,9 @@ use crate::{
     Board, BoardAsk, Bound, Caller, ChangeAsk, ChangeItem, ChangeNo, Cite, Cites, CodeHost,
     CodeHostWrites, Comment, CommentId, Depth, Filter, GitRemote, Got, Identity, Item, Join,
     KeyText, Login, MarkHeld, Marker, MarkerEdit, MeterRow, Named, OpenWork, Outcome, Pool,
-    PortName, ProjectId, ProjectName, Realm, Ref, Refusal, Report, Reports, Revision, Scope, Site,
-    SitePage, Standing, TargetId, TicketDigest, TicketKey, TicketWrites, Tickets, TokenStore, Took,
-    Unread, WebLink, Whole, Window, WorkItem, Write, ALL_MAX,
+    PortName, ProjectId, ProjectName, Realm, Ref, Refusal, Report, Reports, Revision, Runs, Scope,
+    Site, SitePage, Standing, TargetId, TicketDigest, TicketKey, TicketWrites, Tickets, TokenStore,
+    Took, Unread, WebLink, Whole, Window, WorkItem, Write, ALL_MAX,
 };
 
 /// How long a token the fake mints is good for, in seconds.
@@ -413,6 +413,12 @@ impl Site for FakeSite {
             },
             world: self.world.clone(),
         }))
+    }
+
+    /// The world's runs, read only. A site that does not serve the code
+    /// host's realm has none to read: `Refused(Unsupported)`.
+    fn runs(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Runs + Send>> {
+        Ok(Box::new(self.handle(by, caller, PortName::Runs, false)?))
     }
 
     fn meter(&self) -> Vec<MeterRow> {
