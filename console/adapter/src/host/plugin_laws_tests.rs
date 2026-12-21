@@ -528,8 +528,21 @@ fn table(dist: &Path, repository: &str) -> Table {
     let read = |name: &str| fs::read(dist.join(name));
     let shipped = read(routes::ROUTES).expect("the plugin's route table reads");
     let operations = read(operations::OPERATIONS).ok();
+    load_shipped(&shipped, operations.as_deref(), repository)
+        .unwrap_or_else(|why| panic!("the plugin's table does not load for {repository}: {why}"))
+}
+
+/// The plugin's route table `shipped` and its operations, loaded against
+/// the shipped entry as the host loads them: its documents, its reach and
+/// the origins it grants (`host.rs`, the entry's `origins`), never the
+/// origins the table names for itself.
+fn load_shipped(
+    shipped: &[u8],
+    operations: Option<&[u8]>,
+    repository: &str,
+) -> Result<Table, String> {
     let mut all: serde_json::Value =
-        serde_json::from_slice(&shipped).expect("the plugin's route table is JSON");
+        serde_json::from_slice(shipped).expect("the plugin's route table is JSON");
     let top = all.as_object_mut().expect("the route table is one object");
     if !top.contains_key("methods") {
         let methods: serde_json::Map<String, serde_json::Value> = METHODS
@@ -546,25 +559,60 @@ fn table(dist: &Path, repository: &str) -> Table {
     // the pass that re-files it says so: the component gives the value of
     // a rest route's path, never the port call.
     let fixed = super::replay_tests::fix_component_words(&all.to_string());
-    let origins = super::replay_tests::provider_origins(&fixed);
     let entry = shipped_entry();
     let documents = entry
         .operations
         .as_ref()
         .expect("the shipped entry holds its operations");
+    let origins = entry
+        .origins
+        .as_ref()
+        .expect("the shipped entry grants its origins");
     let reach = entry
         .reach
         .as_ref()
         .expect("the shipped entry holds its reach");
     super::table_tests::load_at(
         &fixed,
-        operations.as_deref(),
+        operations,
         documents,
-        &origins,
+        origins,
         reach,
         Some(repository),
     )
-    .unwrap_or_else(|why| panic!("the plugin's table does not load for {repository}: {why}"))
+}
+
+/// A route table naming an origin the shipped entry does not grant is
+/// refused at its load, as the host refuses it; the same table with the
+/// entry's own origins alone loads.
+#[test]
+fn an_origin_the_shipped_entry_does_not_grant_is_refused_at_load() {
+    let granted: Vec<serde_json::Value> = shipped_entry()
+        .origins
+        .expect("the shipped entry grants its origins")
+        .iter()
+        .map(|o| {
+            let credential = if o.credential { "factory" } else { "none" };
+            serde_json::json!({"id": o.id, "host": o.host, "credential": credential})
+        })
+        .collect();
+    let table = |origins: &[serde_json::Value]| {
+        serde_json::json!({"mapping": 1, "origins": origins, "routes": [], "methods": {}})
+            .to_string()
+    };
+    load_shipped(table(&granted).as_bytes(), None, PROJECT)
+        .unwrap_or_else(|why| panic!("the entry's own origins load: {why}"));
+    let mut more = granted;
+    more.push(
+        serde_json::json!({"id": "elsewhere", "host": "elsewhere.example", "credential": "none"}),
+    );
+    let why = load_shipped(table(&more).as_bytes(), None, PROJECT)
+        .err()
+        .expect("an origin the entry does not grant is refused");
+    assert!(
+        why.contains("elsewhere: an origin the vetted entry does not grant"),
+        "{why}"
+    );
 }
 
 /// The vetted entry the release ships for the adapter's plugin, read from
