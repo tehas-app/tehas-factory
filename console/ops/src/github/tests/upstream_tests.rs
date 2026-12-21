@@ -145,6 +145,10 @@ struct Asked {
 #[derive(Clone)]
 enum Reply {
     Yes(String, i64),
+    /// The planted token for an hour, answered for this project and id,
+    /// of this scope where one is given, else of the scope asked: the
+    /// answer of a host that mints for what it was not asked.
+    For(&'static str, &'static str, Option<tehas_ports::Scope>),
     No(Fault),
 }
 
@@ -162,8 +166,9 @@ impl Rig {
     }
 }
 
-/// The project every mint of the rig is answered for, and its id: the
-/// instance's `TEHAS_REPO`, and the id a law that records a pin records.
+/// The project every mint of the rig is answered for unless the law
+/// plants another, and its id: the instance's `TEHAS_REPO`, and the id a
+/// law that records a pin records.
 const RIG_PROJECT: &str = "acme/widget";
 const RIG_ID: &str = "123456";
 
@@ -203,6 +208,16 @@ impl CredentialHost for Rig {
                 scope.unwrap_or(tehas_ports::Scope::Unknown),
                 ProjectName::new(RIG_PROJECT),
                 ProjectId::new(RIG_ID),
+            ))
+            .ok_or(Outcome::Unread(tehas_ports::Unread::Inconsistent)),
+            Reply::For(project, id, answered) => cred::end_mint(&Minted::new(
+                Token::new(
+                    Secret::new(PLANTED.to_string()),
+                    At::new(time::now() + 3600),
+                ),
+                answered.or(scope).unwrap_or(tehas_ports::Scope::Unknown),
+                ProjectName::new(project),
+                ProjectId::new(id),
             ))
             .ok_or(Outcome::Unread(tehas_ports::Unread::Inconsistent)),
             Reply::No(fault) => {
@@ -1174,6 +1189,162 @@ fn an_answer_carrying_no_token_or_no_expiry_keeps_nothing() {
             );
         });
     }
+}
+
+/// A store of the law's own in `home`'s libexec: `answer` is its whole
+/// script, as the state store a setup recorded the project with would
+/// stand there.
+fn plant_store(home: &TestDir, answer: &str) {
+    let lib = home.join("libexec");
+    fs::create_dir_all(&lib).unwrap();
+    let store = lib.join("store");
+    fs::write(&store, answer).unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A store that answers `id` as the project's id on record.
+fn pin_store(id: &str) -> String {
+    format!(
+        "#!/bin/sh\ncase \"$*\" in *--show*) printf '{{\"api\":1,\"ok\":true,\"verb\":\"project-pin\",\"id\":\"{id}\"}}\\n' ;; esac\n"
+    )
+}
+
+/// One answer the upstream road must drop (tehas-app/tehas-factory#5638),
+/// asked through the command: it ends 1, keeps no token, no expiry and no
+/// mark, writes the refusal minute, says `why` on its refused line, and
+/// asks again nothing inside the minute.
+fn a_dropped_answer(name: &str, reply: Reply, pin: Option<&str>, why: &str) -> String {
+    let d = law_dir(name);
+    if let Some(pin) = pin {
+        plant_store(&d, &pin_store(pin));
+    }
+    let (rig, sock) = rig_with(vec![reply.clone(), reply]);
+    law(&[], |_| {
+        let _env = Env::upstream(&d, &sock_of(&sock));
+        let (rc, out, err) = ask_in_child(&["--cycle"]);
+        assert_eq!(rc, 1, "{why}");
+        assert!(child_out(&out).is_empty(), "{why}: a token was said");
+        let said = String::from_utf8_lossy(&err).to_string();
+        assert!(
+            child_out(&err).contains(&refused_line("cycle token", why)),
+            "{why}: {said}"
+        );
+        assert!(!said.contains(PLANTED), "{why}: the token was said");
+        let kept = kept_dir(&d, TokenDir::Cycle);
+        for name in ["token", "token.expires", UPSTREAM_MARK, READ_ONLY_MARK] {
+            assert!(!kept.join(name).exists(), "{why}: {name} stands");
+        }
+        let failed = fs::read_to_string(kept.join(FAILED_FILE)).expect("the minute is kept");
+        assert!(failed.trim().parse::<i64>().is_ok(), "{why}: {failed}");
+        assert_eq!(rig.ask().len(), 1, "{why}");
+        // Inside the minute nothing is asked again: it cooled down.
+        assert_eq!(main(&words(&["--cycle"])), 1, "{why}");
+        assert_eq!(rig.ask().len(), 1, "{why}: asked again inside the minute");
+        said
+    })
+}
+
+/// A host that answers a token of another scope than the one asked has
+/// its answer dropped: nothing is kept, and the minute is written.
+#[test]
+fn an_answer_of_another_scope_keeps_nothing() {
+    a_dropped_answer(
+        "other-scope",
+        Reply::For(RIG_PROJECT, RIG_ID, Some(tehas_ports::Scope::Full)),
+        None,
+        "its answer was a token of another scope",
+    );
+}
+
+/// A host that answers a token for another repository than `TEHAS_REPO`
+/// has its answer dropped; the same repository in other letters is the
+/// same repository, and is kept.
+#[test]
+fn an_answer_for_another_repository_keeps_nothing() {
+    a_dropped_answer(
+        "other-repo",
+        Reply::For("acme/other", RIG_ID, None),
+        None,
+        "its answer was a token for another repository than acme/widget",
+    );
+    let d = law_dir("repo-case");
+    let (_rig, sock) = rig_with(vec![Reply::For("Acme/Widget", RIG_ID, None)]);
+    law(&[], |_| {
+        let _env = Env::upstream(&d, &sock_of(&sock));
+        assert_eq!(main(&words(&["--cycle"])), 0, "the name in other letters");
+        let kept = kept_dir(&d, TokenDir::Cycle);
+        assert_eq!(
+            fs::read_to_string(kept.join("token")).unwrap().trim(),
+            PLANTED
+        );
+    });
+}
+
+/// With a pin on record, a host that answers a token for another id has
+/// its answer dropped, and the line says the project was made again
+/// under its name; an answer for the id on record is kept.
+#[test]
+fn an_answer_for_another_id_than_the_one_on_record_keeps_nothing() {
+    let said = a_dropped_answer(
+        "other-id",
+        Reply::For(RIG_PROJECT, "999999", None),
+        Some(RIG_ID),
+        "its answer was not held to the project's id on record",
+    );
+    let made_again = crate::github::made_again_words("999999", RIG_ID);
+    assert!(
+        said.lines().any(|l| l == made_again),
+        "the made-again words: {said}"
+    );
+    let d = law_dir("same-id");
+    plant_store(&d, &pin_store(RIG_ID));
+    let (_rig, sock) = rig_with(vec![yes()]);
+    law(&[], |_| {
+        let _env = Env::upstream(&d, &sock_of(&sock));
+        assert_eq!(main(&words(&["--cycle"])), 0, "the id on record");
+        let kept = kept_dir(&d, TokenDir::Cycle);
+        assert_eq!(
+            fs::read_to_string(kept.join("token")).unwrap().trim(),
+            PLANTED
+        );
+    });
+}
+
+/// A store that cannot answer the id on record is no answer for another
+/// project: the token is dropped and kept nowhere, the line names the
+/// record that could not be read and not another id, and no refusal
+/// minute holds the next ask off.
+#[test]
+fn a_store_that_cannot_answer_the_record_is_no_other_id_and_writes_no_minute() {
+    let d = law_dir("store-down");
+    // Exit 0 with no answer: the store's answer is garbled.
+    plant_store(&d, "#!/bin/sh\nexit 0\n");
+    let (rig, sock) = rig_with(vec![yes(), yes()]);
+    law(&[], |_| {
+        let _env = Env::upstream(&d, &sock_of(&sock));
+        let (rc, out, err) = ask_in_child(&["--cycle"]);
+        assert_eq!(rc, 1);
+        assert!(child_out(&out).is_empty(), "a token was said");
+        let said = String::from_utf8_lossy(&err).to_string();
+        let want = refused_line(
+            "cycle token",
+            "the project's id on record could not be read: its answer is kept nowhere",
+        );
+        assert!(child_out(&err).contains(&want), "{said}");
+        assert!(
+            !said.contains("not held to the project's id on record")
+                && !said.contains("made again"),
+            "a store failure read as another id: {said}"
+        );
+        assert!(!said.contains(PLANTED), "the token was said");
+        let kept = kept_dir(&d, TokenDir::Cycle);
+        for name in ["token", "token.expires", UPSTREAM_MARK, FAILED_FILE] {
+            assert!(!kept.join(name).exists(), "{name} stands");
+        }
+        // No minute: the next ask is asked of the host at once.
+        assert_eq!(main(&words(&["--cycle"])), 1);
+        assert_eq!(rig.ask().len(), 2, "the next ask was held off");
+    });
 }
 
 /// GitHub sets an answer's expiry at its own clock plus one hour, so a

@@ -1103,12 +1103,24 @@ fn recorded_project(home: &Path) -> Result<Option<tehas_ports::ProjectId>, u8> {
 /// unless the caller records. The store's own answers come through
 /// [`recorded_project`].
 pub(crate) fn holds_the_recorded_project(home: &Path, id: &str) -> Result<(), u8> {
+    if held_by_the_record(home, id)? {
+        Ok(())
+    } else {
+        Err(78)
+    }
+}
+
+/// Whether `id` is held by the record of `home`: true where it is the id
+/// on record or nothing pins, false where another id stands (and
+/// [`made_again_words`] were said), and the store's own status where it
+/// could not answer, kept apart from another id.
+fn held_by_the_record(home: &Path, id: &str) -> Result<bool, u8> {
     match recorded_project(home)? {
-        None => Ok(()),
-        Some(pin) if pin.as_str() == id => Ok(()),
+        None => Ok(true),
+        Some(pin) if pin.as_str() == id => Ok(true),
         Some(pin) => {
             eprintln!("{}", made_again_words(id, pin.as_str()));
-            Err(78)
+            Ok(false)
         }
     }
 }
@@ -1909,6 +1921,20 @@ struct UpstreamMint {
     now: Clock,
 }
 
+/// How one ask of the upstream mint missed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AskMiss {
+    /// The socket took no connection: no host reached.
+    Unreached,
+    /// The host refused, or its answer was dropped: the refusal minute
+    /// holds the next ask off.
+    Refused,
+    /// The token came, but the state store could not answer the
+    /// project's id on record: it is dropped, and no minute is written,
+    /// for the store's trouble is no refusal of the mint.
+    Store,
+}
+
 /// The resolver of the upstream's name, as `Stamped::of` takes it.
 type Resolve = std::sync::Arc<dyn Fn(&str) -> Vec<IpAddr> + Send + Sync>;
 
@@ -2091,13 +2117,16 @@ impl UpstreamMint {
                 let _ = fs::remove_file(dir.join(FAILED_FILE));
                 Ok(token)
             }
-            Err((reached, why)) => {
+            Err((missed, why)) => {
                 eprintln!("{}", refused_line(what, &why));
-                if reached {
-                    self.failed(dir);
-                    return Err(Miss::Reached);
+                match missed {
+                    AskMiss::Refused => {
+                        self.failed(dir);
+                        Err(Miss::Reached)
+                    }
+                    AskMiss::Store => Err(Miss::Reached),
+                    AskMiss::Unreached => Err(Miss::Unreached),
                 }
-                Err(Miss::Unreached)
             }
         }
     }
@@ -2176,20 +2205,26 @@ impl UpstreamMint {
     /// #5638): of the scope asked, for `TEHAS_REPO` in any letter case, a
     /// token in the charset with its end ahead and within a day, and for
     /// the project's id on record of `TEHAS_HOME`. A token that fails one
-    /// of them is dropped. `Err` says whether the socket took the
-    /// connection at all: one that did not is no host reached, and writes
-    /// no refusal minute.
+    /// of them is dropped. `Err` says how the ask missed: a socket that
+    /// took no connection is no host reached, and a store that could not
+    /// answer the id on record refused nothing; neither writes a refusal
+    /// minute.
     fn ask(
         &self,
         sock: &Path,
         lookup: &dyn Fn(&str) -> Option<String>,
         read_only: bool,
-    ) -> Result<(String, i64), (bool, String)> {
+    ) -> Result<(String, i64), (AskMiss, String)> {
         let repo = lookup("TEHAS_REPO").unwrap_or_default();
         let scope = Narrowing::of(&repo, tehas_ports::Scope::Session, read_only)
             .as_ref()
             .and_then(port_scope)
-            .ok_or_else(|| (true, format!("TEHAS_REPO ({repo}) is not <owner>/<name>")))?;
+            .ok_or_else(|| {
+                (
+                    AskMiss::Refused,
+                    format!("TEHAS_REPO ({repo}) is not <owner>/<name>"),
+                )
+            })?;
         let keys: std::sync::Arc<dyn Lender> = self.keys.clone();
         let mut port =
             tehas_adapter_api::credential::AdapterCredentials::new(sock, Socket::Cycle, keys, None);
@@ -2197,10 +2232,10 @@ impl UpstreamMint {
             Ok(minted) => minted,
             Err(why) => {
                 if let Some(down) = port.unconnected() {
-                    return Err((false, down.to_string()));
+                    return Err((AskMiss::Unreached, down.to_string()));
                 }
                 return Err((
-                    true,
+                    AskMiss::Refused,
                     port.cause()
                         .map(host_cause)
                         .unwrap_or_else(|| why.line().to_string()),
@@ -2210,22 +2245,28 @@ impl UpstreamMint {
         // No word of the answer is said: a host's own text reaches no
         // line, as its cause does not.
         if minted.scope != scope {
-            return Err((true, "its answer was a token of another scope".to_string()));
+            return Err((
+                AskMiss::Refused,
+                "its answer was a token of another scope".to_string(),
+            ));
         }
         if !minted.project.as_str().eq_ignore_ascii_case(&repo) {
             return Err((
-                true,
+                AskMiss::Refused,
                 format!("its answer was a token for another repository than {repo}"),
             ));
         }
         let token = minted.token.secret.expose();
         if !is_token(token) {
-            return Err((true, "its answer held no token".to_string()));
+            return Err((AskMiss::Refused, "its answer held no token".to_string()));
         }
         let until = minted.token.until.secs();
         let now = (self.now)();
         if until <= now {
-            return Err((true, "its answer held no expiry ahead".to_string()));
+            return Err((
+                AskMiss::Refused,
+                "its answer held no expiry ahead".to_string(),
+            ));
         }
         // Only an expiry no kept reader could ever read back is no
         // answer: GitHub sets its expiry at its own clock plus one hour,
@@ -2237,18 +2278,30 @@ impl UpstreamMint {
             .is_some_and(|cap| until <= cap)
         {
             return Err((
-                true,
+                AskMiss::Refused,
                 "its answer held an expiry no reader could keep".to_string(),
             ));
         }
         // The project's id is held at each mint, as on the direct road:
-        // its own line says why where it is not the id on record.
+        // its own line says why where it is not the id on record. A store
+        // that could not answer the record said its own line: that is no
+        // answer for another project, and it holds no mint off.
         let home = PathBuf::from(lookup("TEHAS_HOME").unwrap_or_default());
-        if holds_the_recorded_project(&home, minted.id.as_str()).is_err() {
-            return Err((
-                true,
-                "its answer was not held to the project's id on record".to_string(),
-            ));
+        match held_by_the_record(&home, minted.id.as_str()) {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err((
+                    AskMiss::Refused,
+                    "its answer was not held to the project's id on record".to_string(),
+                ));
+            }
+            Err(_) => {
+                return Err((
+                    AskMiss::Store,
+                    "the project's id on record could not be read: its answer is kept nowhere"
+                        .to_string(),
+                ));
+            }
         }
         Ok((token.to_string(), until))
     }
