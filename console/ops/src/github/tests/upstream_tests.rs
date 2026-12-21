@@ -1,6 +1,7 @@
 //! The laws of the upstream mint path (#4421 G2b): with
 //! `TEHAS_ADAPTER_UPSTREAM` naming an upstream, `adapter-token --cycle`
-//! and `--session` mint through the mint port the host serves, the no
+//! and `--session` mint through the credential port the host serves,
+//! held to the project and its id (tehas-app/tehas-factory#5638), the no
 //! flag ask answers with the cycle's mint through the same port and
 //! never more than its table, the App is asked nothing and reads no
 //! key, the asks the App answers alone (--read and --check)
@@ -10,10 +11,11 @@
 //! answers as it did before the port existed.
 //!
 //! The host stands in for the adapter: the five sockets bound in a
-//! directory of their own, each answered by `serve::answer_with` with a
-//! `Minter` of the law's. The frame the mint port saw is what the law
-//! reads: the choice of the cycle's two tables, the scope word it
-//! carried, and the addresses resolved for it. A fake GitHub beside every law
+//! directory of their own, each answered by `serve::answer_credentials`
+//! with a credential host of the law's, and asked by the real credential
+//! client. The call the port saw is what the law reads: the scope it
+//! asked, which the read-only setting alone chooses, and the addresses
+//! resolved for it. A fake GitHub beside every law
 //! counts what the App path would have asked: with an upstream named it
 //! must be nothing.
 
@@ -33,15 +35,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tehas_adapter_api::caller::end_of;
-use tehas_adapter_api::credential::Minter;
+use tehas_adapter_api::credential::{self as cred, Args, CredentialHost, Method};
+use tehas_adapter_api::frame::Item;
 use tehas_adapter_api::frame::{self, Frame, Kind as FrameKind};
-use tehas_adapter_api::http::wire::{Cause, Fault, Keys, Stamp};
+use tehas_adapter_api::http::wire::{Cause, Fault, Keys};
 use tehas_adapter_api::lend::Desk;
 use tehas_adapter_api::{serve, sockets};
 use tehas_core::home::{Home, TokenDir};
 use tehas_core::testdir::TestDir;
 use tehas_ports::fake::{FakeSite, World};
-use tehas_ports::{At, Outcome, Passing, Secret, Sent, Token};
+use tehas_ports::{At, Minted, Outcome, Passing, ProjectId, ProjectName, Secret, Sent, Token};
 
 /// A token no law's line, record or file may ever carry but the kept one.
 const PLANTED: &str = "ghs_planted_upstream_4421g2b";
@@ -159,12 +162,34 @@ impl Rig {
     }
 }
 
-impl Minter for Rig {
-    fn cycle(&self, read_only: bool, stamp: &Stamp, _until: Option<i64>) -> Result<Token, Fault> {
+/// The project every mint of the rig is answered for, and its id: the
+/// instance's `TEHAS_REPO`, and the id a law that records a pin records.
+const RIG_PROJECT: &str = "acme/widget";
+const RIG_ID: &str = "123456";
+
+/// The rig answers the credential port's mint, the one call the upstream
+/// road asks of the host (tehas-app/tehas-factory#5638): the scope asked,
+/// the addresses the stamp resolved, and an end that names the project
+/// and its id, as the host's desk names them. A fault of the upstream
+/// rides the end with its cause, as the desk's own does.
+impl CredentialHost for Rig {
+    fn credential(
+        &self,
+        _socket: sockets::Socket,
+        method: Method,
+        args: &Args,
+        _for_project: Option<&str>,
+        _at: Option<At>,
+        desk: &Desk,
+    ) -> Result<Item, Outcome> {
+        if method != Method::Mint {
+            return Err(Outcome::Refused(tehas_ports::Refusal::Unsupported));
+        }
+        let scope = args.scope;
         self.asked.lock().unwrap().push(Asked {
-            read_only,
-            scope: stamp.scope,
-            resolved: stamp.resolved.clone(),
+            read_only: scope == Some(tehas_ports::Scope::Read),
+            scope,
+            resolved: desk.stamp().resolved,
         });
         let reply = self
             .replies
@@ -173,8 +198,19 @@ impl Minter for Rig {
             .pop_front()
             .unwrap_or(Reply::No(Fault::Upstream(Sent::No, Cause::MintFailed)));
         match reply {
-            Reply::Yes(secret, until) => Ok(Token::new(Secret::new(secret), At::new(until))),
-            Reply::No(fault) => Err(fault),
+            Reply::Yes(secret, until) => cred::end_mint(&Minted::new(
+                Token::new(Secret::new(secret), At::new(until)),
+                scope.unwrap_or(tehas_ports::Scope::Unknown),
+                ProjectName::new(RIG_PROJECT),
+                ProjectId::new(RIG_ID),
+            ))
+            .ok_or(Outcome::Unread(tehas_ports::Unread::Inconsistent)),
+            Reply::No(fault) => {
+                if let Fault::Upstream(_, cause) = &fault {
+                    desk.clone().failed(*cause);
+                }
+                Err(cred::outcome(fault))
+            }
         }
     }
 }
@@ -231,7 +267,14 @@ fn host(rig: Arc<Rig>) -> SockDir {
                     let world = World::same_item();
                     let site = FakeSite::new(&world);
                     let desk = Desk::new(Duration::from_secs(540));
-                    serve::answer_with(stream, socket, &site, &desk, Some(rig.as_ref()));
+                    serve::answer_credentials(
+                        stream,
+                        socket,
+                        &site,
+                        &desk,
+                        None,
+                        Some(rig.as_ref()),
+                    );
                 });
             }
         });
@@ -393,8 +436,8 @@ fn the_cycle_token_is_minted_through_the_port_and_the_app_is_asked_nothing() {
         assert!(!asked[0].read_only);
         assert_eq!(
             asked[0].scope,
-            Some(tehas_ports::Scope::Cycle),
-            "the frame carried the cycle's scope word"
+            Some(tehas_ports::Scope::Session),
+            "the call asked the session's scope, the cycle's writable table"
         );
         assert_eq!(
             asked[0].resolved,
@@ -468,7 +511,12 @@ fn the_frame_scope_names_the_body_table_and_the_read_only_ask_alone_decides_it()
             assert_eq!(asked.len(), 1);
             assert_eq!(asked[0].read_only, read_only);
             let scope = asked[0].scope.expect("a scope word");
-            assert_eq!(scope, tehas_ports::Scope::Cycle, "read_only: {read_only}");
+            let want = if read_only {
+                tehas_ports::Scope::Read
+            } else {
+                tehas_ports::Scope::Session
+            };
+            assert_eq!(scope, want, "read_only: {read_only}");
             // The cycle's own mint is the port's; the narrowing the
             // session asks builds its body from the one table its scope
             // names, at the read-only setting too.
@@ -543,7 +591,7 @@ fn the_no_flag_ask_answers_the_cycle_mint_through_the_port() {
         let asked = rig.ask();
         assert_eq!(asked.len(), 1, "one mint frame");
         assert!(!asked[0].read_only);
-        assert_eq!(asked[0].scope, Some(tehas_ports::Scope::Cycle));
+        assert_eq!(asked[0].scope, Some(tehas_ports::Scope::Session));
         assert_eq!(f.count(MINTED_WITH_ID.0), 0, "the App mint was asked");
         assert!(
             f.hits.lock().unwrap().is_empty(),
@@ -637,9 +685,14 @@ fn the_no_flag_ask_never_yields_more_than_the_cycle_scope() {
             let asked = rig.ask();
             assert_eq!(asked.len(), 1, "{read_only}");
             assert_eq!(asked[0].read_only, read_only);
+            let want = if read_only {
+                tehas_ports::Scope::Read
+            } else {
+                tehas_ports::Scope::Session
+            };
             assert_eq!(
                 asked[0].scope,
-                Some(tehas_ports::Scope::Cycle),
+                Some(want),
                 "the no flag ask carried another scope (read only: {read_only})"
             );
             assert_ne!(
@@ -771,7 +824,7 @@ fn token_env_answers_the_cycle_mint_with_an_upstream_named() {
         assert_eq!(token_env(), Ok(PLANTED.to_string()));
         let asked = rig.ask();
         assert_eq!(asked.len(), 1);
-        assert_eq!(asked[0].scope, Some(tehas_ports::Scope::Cycle));
+        assert_eq!(asked[0].scope, Some(tehas_ports::Scope::Session));
         assert_ne!(
             asked[0].scope,
             Some(tehas_ports::Scope::Full),
@@ -861,7 +914,7 @@ fn git_s_credential_is_the_cycle_s_mint_and_a_refused_mint_is_no_answer() {
             }
             let asked = rig.ask();
             assert_eq!(asked.len(), 1);
-            assert_eq!(asked[0].scope, Some(tehas_ports::Scope::Cycle));
+            assert_eq!(asked[0].scope, Some(tehas_ports::Scope::Session));
             assert!(f.hits.lock().unwrap().is_empty(), "the App asked GitHub");
         });
     }
@@ -1018,7 +1071,10 @@ fn every_refusal_names_its_cause_keeps_nothing_and_cools_down() {
             let _env = Env::upstream(&d, &sock_of(&sock));
             // The cause rides the end in the host's own words.
             let mint = UpstreamMint::of(&env_lookup, law_resolve()).expect("an upstream");
-            assert_eq!(mint.ask(&sock_of(&sock), false).unwrap_err().1, cause);
+            assert_eq!(
+                mint.ask(&sock_of(&sock), &env_lookup, false).unwrap_err().1,
+                cause
+            );
             rig.asked.lock().unwrap().clear();
             rig.replies.lock().unwrap().clear();
             assert_eq!(main(&words(&["--cycle"])), 1, "{cause}");
@@ -1166,7 +1222,7 @@ fn an_expiry_no_reader_could_keep_is_no_answer() {
             let _env = Env::upstream(&d, &sock_of(&sock));
             let mint = UpstreamMint::of(&env_lookup, law_resolve()).expect("an upstream");
             assert_eq!(
-                mint.ask(&sock_of(&sock), false).unwrap_err().1,
+                mint.ask(&sock_of(&sock), &env_lookup, false).unwrap_err().1,
                 "its answer held an expiry no reader could keep",
                 "{far}"
             );
@@ -1362,7 +1418,7 @@ fn the_lines_name_the_path_and_the_cause_and_never_the_token() {
         );
         // The next end refused: its words name the cause and no secret.
         let mint = UpstreamMint::of(&env_lookup, law_resolve()).expect("an upstream");
-        let err = mint.ask(&sock_of(&sock), false).unwrap_err().1;
+        let err = mint.ask(&sock_of(&sock), &env_lookup, false).unwrap_err().1;
         assert!(!watcher.secret_in(err.as_bytes()), "{err}");
     });
 }

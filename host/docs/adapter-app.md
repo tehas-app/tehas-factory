@@ -229,14 +229,20 @@ named stops every command with exit 78; take them out too.
   the release's list of hosts cannot be read, or nothing listens on the
   cycle's socket. In the second the host answers that it does not serve
   the credential port at all, as a host older than the port does. A host
-  updated from 2.1 before its adapter host is set up takes this road.
-  Either way one line on standard error says why, and that the App mints
-  in this process over every repository it is installed on. A host that
+  updated from 2.1 before its adapter host is set up takes this road, and
+  in 2.2 such a host keeps it. Either way one line on standard error says
+  why, and for what the App mints in this process: over every repository
+  it is installed on, with every permission it holds, for the host's own
+  token, and for the one repository asked for every other token. While a
+  host token minted that way is kept, each command that is handed it says
+  so on standard error, until a new token replaces it. A socket that
+  stands but does not take the call, such as one this user may not open,
+  ends the command with exit 1 and the socket's own words. A host that
   took the call and failed ends the command with exit 1 and the host's
   line, nothing kept and nothing minted in this process: a plugin it
   could not start, GitHub it could not reach, or any refusal of its own.
   An App without Contents, Issues or Pull requests write is told so by
-  name. Each mint holds the
+  name, after a refusal of the host. Each mint holds the
   project's id against the id on record in the state store: an answer that
   names the token's repository is held by that id; a narrowing's answer
   that names none is refused and kept by no hand; and the host's own bare
