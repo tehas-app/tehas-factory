@@ -579,6 +579,26 @@ fn a_count_call_that_fails_leaves_the_field_out() {
     assert_eq!(sc(&w, "[.completed[].number]"), "[20]");
 }
 
+// The count is the run's last read of the issues: a refusal there is named
+// too, by its type alone.
+#[test]
+fn a_count_github_refused_is_named_by_its_type() {
+    let w = World::new("count-refused");
+    w.one_shipped();
+    w.fx(
+        "count.json",
+        r#"{"errors":[{"type":"RESOURCE_LIMITS_EXCEEDED","path":["search"],"message":"acme/widget is too big"}]}"#,
+    );
+    let r = w.status();
+    ok(&r);
+    has(
+        &r.out,
+        "WARN status: GitHub refused the read as RESOURCE_LIMITS_EXCEEDED",
+    );
+    lacks(&r.out, "acme/widget");
+    assert_eq!(sr(&w, "has(\"completedCount\")"), "false");
+}
+
 #[test]
 fn a_count_that_cannot_be_read_leaves_the_field_out_and_the_rest_of_the_snapshot_is_written() {
     let w = World::new("count-bad");

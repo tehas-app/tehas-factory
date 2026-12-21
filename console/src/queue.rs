@@ -954,6 +954,7 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
         },
     )
     .and_then(whole_count);
+    refusals(reads.take_lines());
 
     if stopped() {
         return;
