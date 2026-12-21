@@ -2,7 +2,7 @@
  "packages": {
   "(root files)": 31,
   ".pi": 1,
-  ".tehas": 70,
+  ".tehas": 69,
   "api": 169,
   "console/adapter": 2500,
   "console/adapter-api": 220,
@@ -13,6 +13,7 @@
   "console/dispatch": 2154,
   "console/host-feed": 1,
   "console/mcp": 99,
+  "console/operator": 2,
   "console/ops": 1049,
   "console/plugin": 58,
   "console/plugin-api": 5,
@@ -20,7 +21,7 @@
   "console/ports": 246,
   "console/src": 391,
   "console/store": 73,
-  "console/tests": 678,
+  "console/tests": 679,
   "console/wiki-collect": 2,
   "console/wiki-render": 2,
   "console/xtask": 377,
@@ -48,9 +49,9 @@
   "gh_ident": 886,
   "graphql": 3782,
   "host": 1963,
-  "name": 4784,
+  "name": 4786,
   "path": 6,
   "token": 924,
-  "total": 11596
+  "total": 11598
  }
 }
