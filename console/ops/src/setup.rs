@@ -33,7 +33,6 @@
 //! malformed or differs from the one there without --force, or git's
 //! config could not be read.
 
-use crate::forge::runnable;
 use crate::github;
 use crate::poll_timer;
 use crate::settings;
@@ -49,6 +48,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use tehas_core::exit;
+use tehas_core::file::runnable;
 use tehas_core::settings::load::{self, Vars};
 use tehas_core::settings::rules::{check as rule_check, is_login, is_repo};
 use tehas_core::verb::Verb;

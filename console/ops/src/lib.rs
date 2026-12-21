@@ -8,7 +8,6 @@ pub mod config;
 pub mod curl;
 pub mod disk;
 pub mod edge;
-pub mod forge;
 pub mod freeze;
 pub mod github;
 pub mod health;
