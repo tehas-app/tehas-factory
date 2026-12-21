@@ -127,11 +127,21 @@ command then names the write the App lacks. Where no adapter host takes the
 call (no socket directory set, the release's list of hosts unreadable, or
 nothing listening on the cycle's socket), or the host answers that it does not
 serve the credential port at all, the App mints the token in this process, as
-in 2.1, with the project's id held, as the rest of this section says, and one
-line on standard error says why and that the App mints over every repository.
-A host that took the call and failed (its plugin would not start, GitHub could
+in 2.1, with the project's id held, as the rest of this section says. This is
+the road of a host updated from 2.1 before its adapter host is set up, and in
+2.2 such a host keeps it. One line on standard error says why, and for what the
+App mints: over every repository it is installed on, with every permission it
+holds, for the host's own token, and for `TEHAS_REPO` alone for every other
+token. While a host token minted that way is kept, each command that is handed
+it says so on standard error, until a new token replaces it. A cycle's socket
+that stands but does not take the call, such as one this user may not open or
+a host that takes no more connections, ends the command with exit 1 and the
+socket's own words, and the App mints nothing in this process. A host that
+took the call and failed (its plugin would not start, GitHub could
 not be reached, or it refused) ends the command with exit 1 and the host's
-line: nothing is kept and the App mints nothing in this process. On that road the
+line: nothing is kept and the App mints nothing in this process. Only a
+refusal, or an answer the host could not read, is followed by the question of
+which write the App lacks; a time out or an unreachable GitHub is not. On that road the
 host's own token asks nothing at the mint: its body is empty and GitHub gives it
 the permissions the installation holds, over every repository the App is
 installed on, and an app that holds fewer permissions than the manifest asks

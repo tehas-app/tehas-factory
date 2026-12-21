@@ -2176,10 +2176,16 @@ deferred setup also leaves a mark of its own, `state/project-pin-owed`;
 the first poll start with an answering host records the id once, before
 its first mint, and takes the mark away. A token the host mints for a project
 other than the id on record is dropped with 78 and the
-project-made-again words; behind a gateway the mint is the gateway's
-and the gateway holds the factory to the gateway's own project, so
-this hold is of the host's own mint; with no record on the pin a mint
-is refused only by the run that records. A
+project-made-again words. Behind a gateway the mint is the gateway's,
+and the gateway holds the factory to the gateway's own project: the
+token of a cycle, a planning turn or a session is asked of the adapter
+host's credential port, whose answer names the project and its id the
+gateway gave, and the token command holds both, the project to
+`TEHAS_REPO` and the id to the one on record, before it keeps the
+token; a token for another is dropped, kept by no hand, with exit 1. A
+state store that cannot answer the id on record drops the token as well,
+with exit 1 and the store's own line, and holds no later ask off. With
+no record on the pin a mint is refused only by the run that records. A
 person's command reaches the mint port through the socket directory
 named in `~/.config/tehas/adapter-sock.env`, the file `bootstrap.sh
 plugins` writes for it. A `TEHAS_ADAPTER_SOCK_DIR` set but empty, or
