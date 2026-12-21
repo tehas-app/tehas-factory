@@ -1,0 +1,8 @@
+# The test moves' ledger for console/dispatch/tests/dispatch_adapter_reads.rs (RipHub 2.2, the F-T0 record of 2026-12-15).
+# Laws are seeded from the record's tables; the unit that moves the file
+# fills the after columns, sets state landed and clears this file of the gh word.
+# The pattern to copy: a real poll over the served world, with no stub on the PATH (record section 2).
+# file console/dispatch/tests/dispatch_adapter_reads.rs
+# state seeded
+law	before_test	kinds	after_test	how	note
+Which project is asked is the world's name: another repository gets the rename line	dispatch_adapter_reads.rs:176	13			

@@ -551,11 +551,13 @@ rules stay in the normative file.
 
   | Crate | Under 2.0.0 |
   | --- | --- |
-  | `attach`, `items` (store, serving), `issue_feed`, `mesh-feed`, `host-feed` | Stay in core and make a grant's input (`files:`, `feed:mesh`, `feed:host`, the lab's issues). The plugin reads it with `fs.read`. No host function |
+  | `attach`, `mesh-feed`, `host-feed` | Stay in core and make a grant's input (`files:`, `feed:mesh`, `feed:host`). The plugin reads it with `fs.read`. No host function |
   | The wiki's renderer and collector, and the words of an image's description | Left core with nothing kept (#5636). The wiki plugin's own module holds its check, keep and render code, and reads the product's history through `git.*`. The given plugin holds the description's rules. Core has no Markdown renderer and no host function for one (#3413 is closed) |
   | `review-render` (review only) | Move to the plugin. The Rust code lives in the plugin's own `src/` and is built to its `dist/wasm/` from there, for `wasm32-unknown-unknown`, and called through `wasm.load`. They must reach "rebuilt from source: matches". One owner (R1), no JS copy, no copy left in core |
-  | `items`' page writer | The pure part goes to WebAssembly. The JS writes the result through `fs.write` under its grants |
 
+  - The lab's item store, its page writer and its issue feed are not kept:
+    2.2 took them out, as nothing called them and the lab plugin is not
+    built. They are in the history (`docs/specs/parked-protolab.md`).
   - A crate used by one plugin that gains a second user moves back to core
     through a plugin surface request.
   - The kept-for-2.1 marker of a moved crate comes off, and the crate

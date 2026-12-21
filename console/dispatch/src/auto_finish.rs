@@ -1,12 +1,13 @@
-//! The poll finishes a cycle whose push or pull request failed on GitHub's
-//! side (#1726, part 5 of #823): the same `tehas-cycle finish` the ask of
-//! `tehas:finish` runs (src/finish.rs), from the kept workspace, with no ask.
+//! The poll finishes a cycle whose push or pull request failed on the code
+//! host's side (#1726, part 5 of #823): the same `tehas-cycle finish` the ask
+//! of `tehas:finish` runs (src/finish.rs), from the kept workspace, with no
+//! ask.
 //!
 //! The cycle's report keeps the record (`tehas_core::end_fault`). A try is
 //! made at the first poll after the failure, the next at least ten minutes
 //! after the one before, three at most, all within the hour after the failure.
 //! A try that opens the draft removes the record and tells the issue. A try
-//! that GitHub failed again is counted. A refusal of anything else, the tries
+//! the finish could not wait through is counted. A refusal of anything else, the tries
 //! spent or the hour over leave the cycle stopped for the ask, and the issue is
 //! told so once.
 //!
@@ -45,7 +46,7 @@ pub struct Case {
     /// The issue carries `tehas:finish`, or a cycle of it runs or starts in
     /// this poll.
     pub held: bool,
-    /// The issue as GitHub's REST API gives it; None when it was not read or
+    /// The issue as its site gives it; None when it was not read or
     /// the read failed.
     pub issue: Option<Value>,
     /// The issue's approval on record, read as [`Approval`]; Err when the
@@ -64,10 +65,11 @@ pub trait Hands {
     fn drop(&mut self, n: u64);
 }
 
-/// Whether a refusal of `tehas-cycle finish` was GitHub's again.
+/// Whether a refusal of `tehas-cycle finish` is one to try again: only the
+/// command that did not end within its bound, where the code host may have
+/// taken the time. The words a refusal said decide nothing.
 pub fn githubs(why: &str) -> bool {
-    tehas_core::retry::githubs_fault(why)
-        || why.starts_with("tehas-cycle finish did not end within")
+    why.starts_with("tehas-cycle finish did not end within")
 }
 
 fn labels(issue: &Value) -> Vec<&str> {
@@ -114,7 +116,7 @@ fn verdict(issue: &Value) -> Verdict {
 /// The reply of a try that opened the draft.
 pub fn opened(r: &EndFault, url: &str) -> Reply {
     let text = format!(
-        "The last cycle of this issue stopped because {}. Tehas finished it from the kept workspace on its own and opened a draft pull request: {}\n\nIts gate did not pass. The checks and the review decide on it as on any other pull request.",
+        "The last cycle of this issue stopped because {}. Tehas finished it from the kept workspace on its own and opened a draft pull request: {}\n\nNothing in the draft is vouched for by the cycle's gate: the finish rebased its branch onto the default branch and ran no gate after that. The checks and the review decide on it as on any other pull request.",
         r.failure(),
         disarm(url)
     );
@@ -234,7 +236,7 @@ pub fn step(cases: Vec<Case>, now: i64, hands: &mut dyn Hands, settings: &Settin
                     }
                     _ => {
                         hands.log(format!(
-                            "auto-finish #{n}: try {k} of {TRIES} failed on GitHub's side: {why}"
+                            "auto-finish #{n}: try {k} of {TRIES} failed on the code host's side: {why}"
                         ));
                         if !hands.keep(&r) {
                             hands.log(format!("WARN: the try of #{n} is not on record"));
@@ -291,8 +293,17 @@ mod tests {
     }
 
     const AT: i64 = 1_000_000;
-    /// A GitHub failure of the provider's side, as the end fault holds it.
-    const E502: &str = "HTTP 502";
+    /// The fixed line the typed server answer gives the record, quoted
+    /// beside the failure where the laws read it.
+    const SITE_FAILED: &str = "the site failed; it may have been sent";
+
+    /// The answer of a site that failed the call itself.
+    fn site_failed() -> tehas_ports::Outcome {
+        tehas_ports::Outcome::Unavailable {
+            why: tehas_ports::Passing::Server,
+            sent: tehas_ports::Sent::Maybe,
+        }
+    }
 
     fn settings() -> Settings {
         Settings::parse(&json!({
@@ -315,17 +326,18 @@ mod tests {
         json!({"number": 7, "state": "open", "labels": [{"name": PARKED}]})
     }
 
-    /// A record of a failure the host saw itself.
-    fn seen(n: u64, step: &str, err: &str, at: i64) -> EndFault {
+    /// A record of a code-host failure the host saw itself, made from the
+    /// typed answer as the cycle's report makes it.
+    fn seen(n: u64, step: &str, at: i64) -> EndFault {
         EndFault {
             host: true,
-            ..EndFault::new(n, 1, step, err, at)
+            ..EndFault::of_outcome(n, 1, step, &site_failed(), at)
         }
     }
 
-    fn case(step: &str, err: &str) -> Case {
+    fn case(step: &str) -> Case {
         Case {
-            rec: seen(7, step, err, AT),
+            rec: seen(7, step, AT),
             held: false,
             issue: Some(parked()),
             approval: Ok(Some(approval("alice", Some("event")))),
@@ -340,7 +352,7 @@ mod tests {
         let c = Case {
             issue: Some(json!({"number": 7, "state": "open",
                 "labels": [{"name": PARKED}, {"name": crate::finish::LABEL}]})),
-            ..case("push", "connection reset by peer")
+            ..case("push")
         };
         step(vec![c], AT + 60, &mut f, &settings());
         assert!(f.finished.is_empty(), "{:?}", f.finished);
@@ -359,7 +371,7 @@ mod tests {
         for at in [AT + 60, AT + 3700] {
             let mut f = Fake::default();
             let c = Case {
-                rec: EndFault::new(7, 1, "push", "HTTP 502: Bad Gateway", AT),
+                rec: EndFault::of_outcome(7, 1, "push", &site_failed(), AT),
                 held: false,
                 issue: Some(parked()),
                 approval: Ok(Some(approval("alice", Some("event")))),
@@ -388,18 +400,13 @@ mod tests {
     }
 
     #[test]
-    fn a_push_that_failed_502_once_is_finished_on_the_next_poll() {
+    fn a_push_the_site_failed_once_is_finished_on_the_next_poll() {
         let mut f = Fake::default();
-        step(
-            vec![case("push", &format!("{E502}: Bad Gateway"))],
-            AT + 60,
-            &mut f,
-            &settings(),
-        );
+        step(vec![case("push")], AT + 60, &mut f, &settings());
         assert_eq!(f.finished.len(), 1);
-        assert!(f.finished[0]
-            .1
-            .contains("its push failed on GitHub's side (HTTP 502)"));
+        assert!(f.finished[0].1.contains(&format!(
+            "its push failed on the code host's side ({SITE_FAILED})"
+        )));
         assert!(f.finished[0].1.contains("try 1 of 3"));
         assert_eq!(f.dropped, vec![7]);
         assert_eq!(f.said[0].1.markers, [finish(7, FinishResult::Opened)]);
@@ -409,18 +416,20 @@ mod tests {
             .contains("https://github.com/acme/widget/pull/90"));
         assert_eq!(
             f.log,
-            vec!["auto-finish #7: opened https://github.com/acme/widget/pull/90, try 1 of 3: its push failed on GitHub's side (HTTP 502)"]
+            vec![format!(
+                "auto-finish #7: opened https://github.com/acme/widget/pull/90, try 1 of 3: its push failed on the code host's side ({SITE_FAILED})"
+            )]
         );
     }
 
     #[test]
-    fn a_pull_request_that_fails_429_three_times_is_left_for_the_ask() {
+    fn a_pull_request_the_finish_times_out_on_three_times_is_left_for_the_ask() {
         let again = || {
             vec![Err(
-                "could not open the draft: HTTP 429: Too Many Requests".to_string()
+                "tehas-cycle finish did not end within 300 seconds".to_string()
             )]
         };
-        let rec = case("pr", "HTTP 429: Too Many Requests").rec;
+        let rec = case("pr").rec;
         let (f, rec) = poll(rec, AT + 60, again());
         assert_eq!((f.finished.len(), rec.tries.len(), f.said.len()), (1, 1, 0));
         // Too soon: the next try is ten minutes after the first.
@@ -440,11 +449,17 @@ mod tests {
         assert!(f.finished.is_empty() && f.said.is_empty() && f.kept.is_empty());
     }
 
+    /// A record whose answer was the request's own: a 4xx of the request,
+    /// told typed, is never tried.
     #[test]
-    fn a_422_is_not_retried_and_nothing_is_said() {
+    fn a_request_the_site_refused_is_not_retried_and_nothing_is_said() {
         let mut f = Fake::default();
+        let own = tehas_ports::Outcome::Refused(tehas_ports::Refusal::Invalid);
         step(
-            vec![case("pr", "HTTP 422: Validation Failed")],
+            vec![Case {
+                rec: EndFault::of_outcome(7, 1, "pr", &own, AT),
+                ..case("pr")
+            }],
             AT + 60,
             &mut f,
             &settings(),
@@ -454,7 +469,7 @@ mod tests {
 
     #[test]
     fn a_refusal_that_is_not_githubs_stops_at_once() {
-        let rec = case("push", "HTTP 503").rec;
+        let rec = case("push").rec;
         let (f, rec) = poll(
             rec,
             AT + 60,
@@ -470,7 +485,7 @@ mod tests {
 
     #[test]
     fn an_issue_asked_with_tehas_finish_or_running_is_not_run() {
-        let mut c = case("push", "HTTP 502");
+        let mut c = case("push");
         c.held = true;
         assert!(!wants(&c, AT + 60));
         let mut f = Fake::default();
@@ -484,7 +499,7 @@ mod tests {
             json!({"state": "closed", "labels": [{"name": PARKED}]}),
             json!({"state": "open", "labels": [{"name": PARKED}, {"name": "tehas:ready"}]}),
         ] {
-            let mut c = case("push", "HTTP 502");
+            let mut c = case("push");
             c.issue = Some(issue);
             let mut f = Fake::default();
             step(vec![c], AT + 60, &mut f, &settings());
@@ -500,7 +515,7 @@ mod tests {
         let mut f = Fake::default();
         let c = Case {
             issue: Some(json!({"number": 7, "state": "open", "labels": []})),
-            ..case("push", "connection reset by peer")
+            ..case("push")
         };
         step(vec![c], AT + 60, &mut f, &settings());
         assert!(f.finished.is_empty(), "{:?}", f.finished);
@@ -516,7 +531,7 @@ mod tests {
     #[test]
     fn an_hour_with_no_poll_stops_it_and_says_so_once() {
         let mut f = Fake::default();
-        step(vec![case("push", E502)], AT + 3700, &mut f, &settings());
+        step(vec![case("push")], AT + 3700, &mut f, &settings());
         assert!(f.finished.is_empty());
         assert_eq!(f.kept[0].stopped, "the hour after the failure is over");
         assert_eq!(f.said.len(), 1);
@@ -525,7 +540,7 @@ mod tests {
     #[test]
     fn a_handoff_comment_is_never_finished() {
         let mut f = Fake::default();
-        step(vec![case("handoff", E502)], AT + 60, &mut f, &settings());
+        step(vec![case("handoff")], AT + 60, &mut f, &settings());
         assert!(f.finished.is_empty() && f.said.is_empty() && f.kept.is_empty());
     }
 
@@ -533,7 +548,7 @@ mod tests {
     fn three_finishes_at_most_in_one_poll() {
         let cases: Vec<Case> = (1..=5)
             .map(|n| Case {
-                rec: seen(n, "push", "HTTP 502", AT),
+                rec: seen(n, "push", AT),
                 held: false,
                 issue: Some(parked()),
                 approval: Ok(Some(approval("alice", Some("event")))),
@@ -555,7 +570,7 @@ mod tests {
     #[test]
     fn the_replies_of_the_poll_carry_their_marker_beside_a_text_that_holds_none() {
         let agent = "<!-- tehas:millwright issue=7 action=retry -->";
-        let mut r = seen(7, "push", "HTTP 502", 1000);
+        let mut r = seen(7, "push", 1000);
         r.stopped = format!("the push said {agent}");
         let said = stopped(&r);
         let tehas_ports::Marker::Finish(m) = &said.markers[0] else {
@@ -568,6 +583,13 @@ mod tests {
         assert!(!tehas_core::text::has_marker(&said.text), "{said:?}");
         assert!(said.text.contains(crate::finish::ASK_FORM), "{said:?}");
         let said = opened(&r, &format!("https://example.test/pull/1{agent}"));
+        assert!(
+            said.text.contains(
+                "Nothing in the draft is vouched for by the cycle's gate: the finish rebased its branch onto the default branch and ran no gate after that"
+            ),
+            "{said:?}"
+        );
+        assert!(!said.text.contains("did not pass"), "{said:?}");
         assert_eq!(said.markers, [finish(7, FinishResult::Opened)]);
         assert!(!tehas_core::text::has_marker(&said.text), "{said:?}");
     }
@@ -590,7 +612,7 @@ mod tests {
             let mut f = Fake::default();
             let c = Case {
                 approval,
-                ..case("push", E502)
+                ..case("push")
             };
             step(vec![c], AT + 60, &mut f, &settings());
             assert!(f.finished.is_empty(), "{:?}", f.finished);
@@ -601,7 +623,7 @@ mod tests {
         }
         // Told once: the next poll of a record already said says nothing.
         let mut f = Fake::default();
-        let mut rec = seen(7, "push", E502, AT);
+        let mut rec = seen(7, "push", AT);
         rec.said = true;
         let c = Case {
             rec,
@@ -615,7 +637,7 @@ mod tests {
         let mut f = Fake::default();
         let c = Case {
             approval: Err(()),
-            ..case("push", E502)
+            ..case("push")
         };
         step(vec![c], AT + 60, &mut f, &settings());
         assert!(f.finished.is_empty() && f.said.is_empty() && f.kept.is_empty());
@@ -630,7 +652,7 @@ mod tests {
             "proof": "host"});
         let c = Case {
             approval: Ok(Some(Approval::of(&host))),
-            ..case("push", E502)
+            ..case("push")
         };
         step(vec![c], AT + 60, &mut f, &settings());
         assert_eq!(f.finished.len(), 1, "{:?}", f.log);
@@ -655,7 +677,7 @@ mod tests {
         let mut f = Fake::default();
         let c = Case {
             approval: Ok(Some(retry(Some("event"), "alice"))),
-            ..case("push", E502)
+            ..case("push")
         };
         step(vec![c], AT + 60, &mut f, &settings());
         assert_eq!(f.finished.len(), 1, "the root holds: {:?}", f.log);
@@ -663,7 +685,7 @@ mod tests {
             let mut f = Fake::default();
             let c = Case {
                 approval: Ok(Some(retry(proof, by))),
-                ..case("push", E502)
+                ..case("push")
             };
             step(vec![c], AT + 60, &mut f, &settings());
             assert!(f.finished.is_empty(), "{proof:?} {by}");

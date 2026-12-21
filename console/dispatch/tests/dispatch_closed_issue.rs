@@ -1,20 +1,18 @@
-//! Issue #2214: a planning turn whose issue was closed is dropped.
+//! Issue #2214: a planning turn whose issue was closed is dropped. The
+//! issue answers from the ports' fake, served as the operator's site.
 
 mod common;
 
-use common::{has, lacks, plan_body, World};
+use common::{has, lacks, plan_body, said_of, served_world, World};
 use serde_json::json;
 use std::fs;
+use tehas_ports::{At, Mark, State};
 
-/// A planning turn that ended and waits to be posted, and an empty queue: the
-/// poll has one thing to do, post that turn or drop it. The record is set
-/// pending here, as a turn on a running or closed-out session is not
-/// scheduled for the post.
+/// A planning turn that ended and waits to be posted: the poll has one
+/// thing to do, post that turn or drop it. The record is set pending here,
+/// as a turn on a running or closed-out session is not scheduled for the
+/// post.
 fn turn_pending(w: &World) {
-    w.reset();
-    for f in ["ready.json", "plans.json", "asking.json"] {
-        w.fx(f, "[]");
-    }
     w.t_plan(
         7,
         json!({"session": "abc-123", "turns": 1, "pending": true, "comment": null}),
@@ -26,46 +24,76 @@ fn turn_pending(w: &World) {
     w.clear_calls();
 }
 
+/// The site's issue 7, open or closed, with `more` built on it.
+fn issue7(
+    closed: bool,
+    more: impl FnOnce(tehas_ports::fake::TicketSpec) -> tehas_ports::fake::TicketSpec,
+) -> tehas_ports::fake::World {
+    let world = tehas_ports::fake::World::new();
+    world.ticket(7, |t| {
+        let t = t.title("Seven").text("Words.");
+        let t = if closed {
+            t.closed(tehas_ports::CloseReason::NotPlanned)
+        } else {
+            t
+        };
+        more(t)
+    })
+}
+
 #[test]
 fn a_turn_that_ends_after_its_issue_was_closed_posts_nothing_and_its_session_ends() {
-    let w = World::new("closed-issue");
+    let site = issue7(true, |t| t);
+    let (w, served) = served_world(&site, "closed-issue", 1);
     turn_pending(&w);
-    w.fx("state-7.json", r#"{"state":"CLOSED"}"#);
     let r = w.poll();
+    drop(served);
     assert_eq!(r.rc, 0, "{}", r.out);
-    // Nothing of the turn reached GitHub: no outcome, no boxes, no question label.
-    lacks(&w.gh(), "kind=plan issue=7 turn=1");
-    lacks(&w.gh(), "--add-label tehas:question");
+    // Nothing of the turn reached the site: no outcome, no boxes, no question label.
+    assert_eq!(said_of(&site, 7), Vec::<String>::new(), "the turn posted");
+    assert_eq!(w.marks(Some(7)), 0, "{:?}", w.writes_of(7));
     has(&r.out, "planning #7 dropped: the issue is closed");
     assert_eq!(w.rec_open(), "none");
 }
 
 #[test]
 fn a_waiting_turn_of_a_closed_issue_is_dropped_with_no_line_of_its_own() {
-    let w = World::new("closed-issue");
-    turn_pending(&w);
     // The question of the first turn went out and the issue carries its
     // label: what remains is the write of the plan's boxes.
-    w.fx(
-        "asking.json",
-        r#"[{"number":7,"labels":[{"name":"tehas:question"}]}]"#,
-    );
-    w.comments_of(7, 4001, &plan_body(" ", "x", " ", 1, ""), "tehas-bot");
-    w.fx("state-7.json", r#"{"state":"CLOSED"}"#);
+    let note = plan_body(" ", "x", " ", 1, "");
+    let site = issue7(true, |t| {
+        t.mark(Mark::State(State::Question))
+            .note(4001, "tehas-bot", At::new(1), &note)
+    });
+    let (w, served) = served_world(&site, "closed-issue", 1);
+    turn_pending(&w);
     let r = w.poll();
+    drop(served);
     assert_eq!(r.rc, 0, "{}", r.out);
-    lacks(&w.gh(), "issue edit 7 --repo acme/widget --body");
+    assert!(
+        common::patched_of(&site, 7).is_empty(),
+        "the site was edited"
+    );
     has(&r.out, "planning #7 dropped: the issue is closed");
     assert_eq!(w.rec_open(), "none");
 }
 
 #[test]
 fn a_turn_that_ends_while_its_issue_is_open_posts_as_before() {
-    let w = World::new("closed-issue");
+    let site = issue7(false, |t| t);
+    let (w, served) = served_world(&site, "closed-issue", 1);
     turn_pending(&w);
-    w.fx("state-7.json", r#"{"state":"OPEN"}"#);
     let r = w.poll();
+    drop(served);
     assert_eq!(r.rc, 0, "{}", r.out);
-    has(&w.gh(), "<!-- tehas:question kind=plan issue=7 turn=1 -->");
+    // The question went out as a note of the ports, its marker typed beside
+    // the text: the box of turn 1 of #7's planning question.
+    assert!(
+        said_of(&site, 7)
+            .iter()
+            .any(|b| b.contains("tehas:question kind=plan issue=7 turn=1")),
+        "{:?}",
+        said_of(&site, 7)
+    );
     lacks(&r.out, "dropped: the issue is closed");
 }

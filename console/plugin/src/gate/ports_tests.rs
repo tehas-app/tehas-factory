@@ -10,8 +10,8 @@ use tehas_core::access::{check, AccountId, Level};
 use tehas_ports::fake::{FakeSite, Fault, Faulty, IdentityOp, Op, World};
 use tehas_ports::{
     Account, AccountKind, Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost,
-    CodeHostWrites, Login, Mark, MeterRow, PortName, ProjectName, Realm, Report, Reports, Scope,
-    Secret, SignInCode, SignInState, Standing, TicketWrites, Tickets, Token, Unread, WebLink,
+    CodeHostWrites, Login, Mark, MeterRow, PortName, Realm, Report, Reports, Scope, Standing,
+    TicketWrites, Tickets, Unread,
 };
 
 /// A handle asked of the site: as whom, of which port, and whether a write
@@ -92,6 +92,15 @@ impl Site for Spy {
     fn mark_name(&self, mark: &Mark) -> String {
         self.inner.mark_name(mark)
     }
+    fn read_names(&self, text: &str) -> tehas_ports::Got<Vec<tehas_ports::Named>> {
+        self.inner.read_names(text)
+    }
+    fn read_page(
+        &self,
+        page: &tehas_ports::SitePage,
+    ) -> tehas_ports::Got<Option<tehas_ports::WebLink>> {
+        self.inner.read_page(page)
+    }
     fn until(&self, until: At) -> Arc<dyn Site> {
         self.inner.until(until)
     }
@@ -101,7 +110,7 @@ impl Site for Spy {
 struct Gone(Box<dyn Identity + Send>);
 
 impl Reports for Gone {
-    fn take_reports(&mut self) -> Vec<Report> {
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
         self.0.take_reports()
     }
 }
@@ -113,29 +122,11 @@ impl Identity for Gone {
     fn standing(&mut self, _: &AccountId) -> Got<Standing> {
         Err(Outcome::NotFound)
     }
-    fn account(&mut self, who: &AccountId) -> Got<Account> {
-        self.0.account(who)
-    }
     fn account_by_login(&mut self, login: &Login) -> Got<Account> {
         self.0.account_by_login(login)
     }
-    fn is_organisation(&mut self, name: &Login) -> Got<bool> {
-        self.0.is_organisation(name)
-    }
     fn assignable(&mut self, who: &AccountId) -> Got<bool> {
         self.0.assignable(who)
-    }
-    fn token(&mut self, scope: Scope) -> Got<Token> {
-        self.0.token(scope)
-    }
-    fn token_over(&mut self, scope: Scope, projects: &[ProjectName]) -> Got<Token> {
-        self.0.token_over(scope, projects)
-    }
-    fn sign_in_link(&self, state: &SignInState) -> Got<WebLink> {
-        self.0.sign_in_link(state)
-    }
-    fn signed_in(&mut self, code: &SignInCode) -> Got<(Account, Secret)> {
-        self.0.signed_in(code)
     }
     fn public(&mut self) -> Got<bool> {
         self.0.public()
@@ -162,7 +153,6 @@ fn id_of(w: &World, login: &str) -> AccountId {
 }
 
 const AS_FACTORY: Asked = (Actor::Ours(Scope::Full), PortName::Identity, false);
-const SIGN_IN: Asked = (Actor::Ours(Scope::Read), PortName::Identity, false);
 const PUBLIC: Asked = (Actor::Ours(Scope::Read), PortName::Identity, false);
 
 #[test]
@@ -302,22 +292,6 @@ fn the_gate_reads_whether_the_project_is_public_over_its_own_socket() {
 }
 
 #[test]
-fn a_sign_in_is_the_identity_of_the_factory_at_read_scope() {
-    let w = world();
-    let spy = Spy::of(FakeSite::new(&w));
-    let p = ports(&spy);
-    let mut handle = p.handle().unwrap();
-    let link = handle.sign_in_link(&SignInState::new("st8")).unwrap();
-    assert!(link.as_str().contains("st8"), "{}", link.as_str());
-    let (who, _) = handle.signed_in(&SignInCode::new("good")).unwrap();
-    assert_eq!(who.login.as_str(), "alice");
-    assert_eq!(who.id, Some(id_of(&w, "alice")));
-    // Each request makes its own handle.
-    let _again = p.handle().unwrap();
-    assert_eq!(spy.seen(), vec![SIGN_IN, SIGN_IN]);
-}
-
-#[test]
 fn the_gate_asks_for_no_write_handle_and_no_other_port() {
     let w = world();
     let spy = Spy::of(FakeSite::new(&w));
@@ -360,19 +334,6 @@ fn a_site_that_cannot_answer_is_a_failure_never_a_no() {
         Faulty::new(FakeSite::new(&w)).on(Op::Identity(IdentityOp::Standing), Fault::Forbidden);
     let p = Ports::new(Arc::new(site));
     assert_eq!(p.permission("alice"), Err(Outcome::Forbidden));
-}
-
-#[test]
-fn a_site_that_makes_no_handle_is_a_failure() {
-    // A site that serves no identity and no code host for the factory.
-    let w = world().without_sign_in();
-    let p = Ports::new(Arc::new(FakeSite::realm(&w, Realm::Tickets)));
-    assert_eq!(p.public(), Err(Outcome::Refused(Refusal::Unsupported)));
-    let h = p.handle().unwrap();
-    assert_eq!(
-        h.sign_in_link(&SignInState::new("s")),
-        Err(Outcome::Refused(Refusal::Unsupported))
-    );
 }
 
 #[test]

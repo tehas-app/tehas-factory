@@ -244,9 +244,24 @@ impl<'de> Deserialize<'de> for RunLog {
     }
 }
 
+/// The site the preflight kept, when it kept one: the report reads its
+/// addresses back through it. Its debug says only whether there is one.
+#[derive(Clone, Default)]
+pub struct ReportSite(pub Option<std::sync::Arc<dyn tehas_ports::Site>>);
+
+impl std::fmt::Debug for ReportSite {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "site:{}", self.0.is_some())
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Facts {
     pub issue: u64,
+    /// The site the run was given. Nothing of the report reads it: a
+    /// change's number comes from the digest that carries it, and a
+    /// stored address prints as it was stored.
+    pub site: ReportSite,
     pub repo: String,
     /// $HOME, for a path said in ~ form.
     pub home: String,
@@ -358,6 +373,7 @@ impl Facts {
             .and_then(|r| serde_json::from_value::<RunLog>(r.clone()).ok());
         Ok(Facts {
             issue,
+            site: ReportSite::default(),
             repo,
             home: st(v, "home"),
             hostname: st(v, "hostname"),

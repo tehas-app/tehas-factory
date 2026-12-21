@@ -17,7 +17,7 @@
 //! that cannot be read is never taken for a run by hand. Run on its own the
 //! approval of the issue's latest start counts, and none is a run by hand.
 
-use crate::apply::{Handles, HandlesOf};
+use crate::apply::{call_bound, Handles, HandlesOf};
 use crate::host;
 use serde_json::Value;
 use std::fs::{self, OpenOptions};
@@ -25,14 +25,15 @@ use std::io::Write;
 use std::num::NonZeroU64;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tehas_core::approval::{self, Refusal};
-use tehas_core::call::GRACE;
 use tehas_core::driver::Driver;
 use tehas_core::text::disarm;
 use tehas_core::verb::Verb;
 use tehas_ports::{Blueprint, BlueprintNo, Depth, Item, Outcome, Passing, Relation};
+
+/// What a start that could not read its issue says, before why.
+const UNREAD: &str = "the issue could not be read for its text";
 
 /// `[1-9][0-9]{0,8}`: an attempt as the store gives it.
 pub fn attempt_shaped(a: &str) -> bool {
@@ -219,10 +220,10 @@ pub struct Text {
 /// pull request's number is no blueprint: the ports are asked what the number
 /// is, so a pull request is said as one and a number that names nothing as a
 /// refused read. A failed read's outcome, in the ports' words, is kept beside
-/// the cycle's log.
+/// the cycle's log. Past that number, only a refusal is said as one.
 fn read_issue(t: &Text, h: &mut Handles) -> Result<Blueprint, String> {
-    let words = "the issue could not be read for its text";
-    let refused = format!("{words}: GitHub refused the read");
+    let words = UNREAD;
+    let refused = refused();
     let no = BlueprintNo::new(t.issue).ok_or_else(|| refused.clone())?;
     let e = match h.blueprints.blueprint(no, Depth::Cut { notes: 0 }) {
         Ok(b) => return Ok(b),
@@ -237,10 +238,47 @@ fn read_issue(t: &Text, h: &mut Handles) -> Result<Blueprint, String> {
         Outcome::Unavailable {
             why: Passing::Timeout,
             ..
-        } => format!("{words}: no answer within {}s", t.wait),
-        Outcome::Unread(_) => words.to_string(),
-        _ => refused,
+        } => late(t),
+        Outcome::Refused(_) | Outcome::Forbidden => refused,
+        _ => words.to_string(),
     })
+}
+
+fn refused() -> String {
+    format!("{UNREAD}: the adapter refused the read")
+}
+
+/// A read that did not end within the wait it was given.
+fn late(t: &Text) -> String {
+    let held = call_bound(Duration::from_secs(t.wait));
+    format!("{UNREAD}: no answer within {}s", held.as_secs())
+}
+
+/// The issue read through the handles `handles` makes for the read's
+/// wait. What a first open pays once is paid before that wait begins.
+fn read(home: &Path, t: &Text, handles: HandlesOf) -> Result<Blueprint, String> {
+    let mut h = handles(home, &t.repo, Duration::from_secs(t.wait)).map_err(|e| {
+        keep_outcome(t, &e);
+        unmade(t, &e)
+    })?;
+    read_issue(t, &mut h)
+}
+
+/// Why the handles of the read could not be made, by the cause `e` names:
+/// nothing was read, and a refusal is said only where the site refused.
+fn unmade(t: &Text, e: &Outcome) -> String {
+    match e {
+        Outcome::Unavailable {
+            why: Passing::Timeout,
+            ..
+        } => late(t),
+        Outcome::Unavailable {
+            why: Passing::Unreachable | Passing::Broken,
+            ..
+        } => format!("{UNREAD}: the adapter host could not be reached"),
+        Outcome::Refused(_) | Outcome::Forbidden => refused(),
+        _ => UNREAD.to_string(),
+    }
 }
 
 /// The outcome of a failed read, beside the cycle's log.
@@ -261,7 +299,7 @@ fn keep_outcome(t: &Text, e: &Outcome) {
 
 fn not_open(t: &Text) -> String {
     format!(
-        "#{} is not an open issue, as GitHub answers for it",
+        "#{} is not an open issue, as the adapter answers for it",
         t.issue
     )
 }
@@ -311,34 +349,11 @@ fn no_cycle_body(why: &str) -> String {
     )
 }
 
-/// A comment that says why no cycle started: a note through the tickets
-/// port of `notes` where the operator's adapter serves it, else made by `gh`.
-fn comment(
-    home: &Path,
-    notes: Option<HandlesOf>,
-    issue: u64,
-    repo: &str,
-    wait: u64,
-    why: &str,
-    gh: &Path,
-) {
+/// A comment that says why no cycle started: one note through `notes`, said on failure.
+fn comment(home: &Path, notes: Option<HandlesOf>, issue: u64, repo: &str, wait: u64, why: &str) {
     let body = no_cycle_body(why);
-    if let Some(handles) = notes {
-        if !note(home, handles, issue, repo, wait, &body) {
-            eprintln!("tehas work: the comment on #{issue} failed");
-        }
-        return;
-    }
-    let done = Command::new("timeout")
-        .args(["-k", "10", &wait.to_string()])
-        .arg(gh)
-        .args(["issue", "comment"])
-        .args([&issue.to_string(), "--repo", repo, "--body", &body])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    if !done.is_ok_and(|s| s.success()) {
+    let told = notes.is_some_and(|handles| note(home, handles, issue, repo, wait, &body));
+    if !told {
         eprintln!("tehas work: the comment on #{issue} failed");
     }
 }
@@ -360,35 +375,21 @@ pub fn note(
         body: tehas_ports::Body::Text(body.to_string()),
         markers: Vec::new(),
     };
-    handles(home, repo, Duration::from_secs(wait), GRACE)
+    handles(home, repo, Duration::from_secs(wait))
         .and_then(|mut h| h.writes.send(&note, &tehas_ports::NoBlobs))
         .is_ok()
 }
 
 /// A comment that says why no cycle started: a note through the tickets port
-/// where the ports are served, else made by gh on the host.
+/// of `notes`.
 pub fn tell(home: &Path, notes: Option<HandlesOf>, issue: u64, repo: &str, wait: u64, why: &str) {
-    comment(
-        home,
-        notes,
-        issue,
-        repo,
-        wait,
-        why,
-        &crate::relay::gh_word(),
-    );
+    comment(home, notes, issue, repo, wait, why);
 }
 
 /// The `text` step: the private file of what the attach program is given of
 /// the issue, none for a run by hand; or the exit status. The issue is read
-/// once, through the handles `handles` makes. `gh` names the program of the
-/// no-cycle comment, as a test's stub of it; none takes the run's own.
-pub fn text(
-    home: &Path,
-    t: &Text,
-    handles: HandlesOf,
-    gh: Option<&Path>,
-) -> Result<Option<PathBuf>, i32> {
+/// once, through the handles `handles` makes.
+pub fn text(home: &Path, t: &Text, handles: HandlesOf) -> Result<Option<PathBuf>, i32> {
     let stop = |why: &str, path: bool| {
         let shown = if path {
             format!("{why} ({})", t.record)
@@ -396,9 +397,8 @@ pub fn text(
             why.to_string()
         };
         eprintln!("tehas work: {shown}, not starting a cycle");
-        let made = gh.map(PathBuf::from).unwrap_or_else(crate::relay::gh_word);
         let notes = t.served.then_some(handles);
-        comment(home, notes, t.issue, &t.repo, t.wait, why, &made);
+        comment(home, notes, t.issue, &t.repo, t.wait, why);
         Err(i32::from(tehas_core::exit::work::NOT_STARTED))
     };
     if !t.why.is_empty() {
@@ -411,13 +411,7 @@ pub fn text(
         );
         return Ok(None);
     }
-    let read = handles(home, &t.repo, Duration::from_secs(t.wait), GRACE)
-        .map_err(|e| {
-            keep_outcome(t, &e);
-            "the issue could not be read for its text: GitHub refused the read".to_string()
-        })
-        .and_then(|mut h| read_issue(t, &mut h));
-    let issue = match read {
+    let issue = match read(home, t, handles) {
         Ok(b) => b,
         Err(why) => return stop(&why, false),
     };
@@ -511,7 +505,7 @@ mod tests {
         use tehas_ports::fake::{FakeSite, World};
         use tehas_ports::CloseReason;
         let h = home("not-open");
-        let not_open = "#7 is not an open issue, as GitHub answers for it".to_string();
+        let not_open = "#7 is not an open issue, as the adapter answers for it".to_string();
         let closed = World::new().ticket(7, |t| t.text("Words.").closed(CloseReason::Done));
         let site = FakeSite::new(&closed);
         let t = text_in(&h, "Words.", "");
@@ -530,7 +524,7 @@ mod tests {
         let t = text_in(&h, "Words.", "");
         assert_eq!(
             read_issue(&t, &mut handles(&site)).err().as_deref(),
-            Some("the issue could not be read for its text: GitHub refused the read")
+            Some("the issue could not be read for its text: the adapter refused the read")
         );
     }
 
@@ -539,18 +533,35 @@ mod tests {
         use tehas_ports::fake::{BlueprintsOp, FakeSite, Fault, Faulty, Op, World};
         let h = home("timeout");
         let w = World::new().ticket(7, |t| t.text("Words."));
-        let t = text_in(&h, "Words.", "");
-        for (fault, words) in [
+        let mut t = text_in(&h, "Words.", "");
+        for (wait, fault, words) in [
             (
+                60,
                 Fault::Timeout,
-                "the issue could not be read for its text: no answer within 30s",
+                "the issue could not be read for its text: no answer within 29s",
             ),
-            (Fault::Malformed, "the issue could not be read for its text"),
             (
+                3,
+                Fault::Timeout,
+                "the issue could not be read for its text: no answer within 3s",
+            ),
+            (
+                60,
+                Fault::Malformed,
+                "the issue could not be read for its text",
+            ),
+            (
+                60,
                 Fault::Forbidden,
-                "the issue could not be read for its text: GitHub refused the read",
+                "the issue could not be read for its text: the adapter refused the read",
+            ),
+            (
+                60,
+                Fault::Unreachable,
+                "the issue could not be read for its text",
             ),
         ] {
+            t.wait = wait;
             let site =
                 Faulty::new(FakeSite::new(&w)).on(Op::Blueprints(BlueprintsOp::Blueprint), fault);
             assert_eq!(
@@ -564,7 +575,7 @@ mod tests {
     }
 
     /// The wiring's handles, refusing before any read is made.
-    fn broken(_: &Path, _: &str, _: Duration, _: Duration) -> tehas_ports::Got<Handles> {
+    fn broken(_: &Path, _: &str, _: Duration) -> tehas_ports::Got<Handles> {
         Err(tehas_ports::Outcome::Unavailable {
             why: tehas_ports::Passing::Unreachable,
             sent: tehas_ports::Sent::No,
@@ -575,18 +586,7 @@ mod tests {
     fn handles_that_refuse_keep_their_outcome_beside_the_log_and_stop_the_start() {
         let h = home("handles-refused");
         let t = text_in(&h, "Words.", "");
-        // The no-cycle comment goes through gh: the case answers it at home
-        // and reads the words the person was told. The stub reaches the
-        // comment through the call, as the run's own gh would, and not
-        // through the process's PATH, which other tests share.
-        let (bin, seen) = (h.join("bin"), h.join("comment-args"));
-        fs::create_dir_all(&bin).unwrap();
-        let gh = tehas_core::testing::stub_gh(
-            &bin,
-            format!("printf '%s\\n' \"$*\" >'{}'", seen.display()),
-        )
-        .unwrap();
-        let got = text(h.path(), &t, broken, Some(&gh));
+        let got = text(h.path(), &t, broken);
         assert_eq!(
             got.err(),
             Some(i32::from(tehas_core::exit::work::NOT_STARTED))
@@ -596,83 +596,128 @@ mod tests {
             kept,
             "tehas work: the read of the issue: the site could not be reached\n"
         );
-        let told = fs::read_to_string(&seen).unwrap();
-        assert!(
-            told.contains(
-                "Tehas started no cycle: the issue could not be read for its text: GitHub refused the read."
-            ),
-            "{told}"
-        );
     }
 
-    /// The no cycle comment on #7: one note through the ticket port where
-    /// the operator's adapter serves it, a gh that records and fails never
-    /// run; through that gh otherwise.
+    thread_local! {
+        static BOUNDS: std::cell::RefCell<Vec<Duration>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// The wiring's handles on the case's world, each bound asked kept.
+    fn kept_bounds(home: &Path, repo: &str, bound: Duration) -> tehas_ports::Got<Handles> {
+        BOUNDS.with(|b| b.borrow_mut().push(bound));
+        crate::apply::world::handles(home, repo, bound)
+    }
+
+    /// Handles the wait ran out on before anything was sent.
+    fn late_unsent(_: &Path, _: &str, _: Duration) -> tehas_ports::Got<Handles> {
+        Err(Outcome::Unavailable {
+            why: Passing::Timeout,
+            sent: tehas_ports::Sent::No,
+        })
+    }
+
+    fn refusing(_: &Path, _: &str, _: Duration) -> tehas_ports::Got<Handles> {
+        Err(Outcome::Refused(tehas_ports::Refusal::Unsupported))
+    }
+
+    /// The handles of the read are asked once, with the read's wait.
+    #[test]
+    fn the_handles_of_the_read_are_asked_for_the_wait_of_the_read() {
+        let h = home("read-bounds");
+        let w = tehas_ports::fake::World::new().ticket(7, |t| t.text("Words."));
+        crate::apply::world::set(&w);
+        let mut t = text_in(&h, "Words.", "");
+        for wait in [1, 60] {
+            t.wait = wait;
+            BOUNDS.with(|b| b.borrow_mut().clear());
+            assert!(read(h.path(), &t, kept_bounds).is_ok());
+            let asked = BOUNDS.with(|b| b.borrow().clone());
+            assert_eq!(asked, vec![Duration::from_secs(wait)]);
+        }
+    }
+
+    /// Handles the wait ran out on, nothing sent, are said as the timeout
+    /// they are, never as a refusal, and the outcome is kept.
+    #[test]
+    fn handles_the_wait_ran_out_on_are_said_as_the_timeout() {
+        let h = home("handles-late");
+        let mut t = text_in(&h, "Words.", "");
+        for (wait, words) in [(3, "no answer within 3s"), (60, "no answer within 29s")] {
+            t.wait = wait;
+            assert_eq!(
+                read(h.path(), &t, late_unsent).err(),
+                Some(format!("the issue could not be read for its text: {words}"))
+            );
+        }
+        let kept = fs::read_to_string(side(&t.log, ".err")).unwrap();
+        assert!(kept.contains("timed out before sending"), "{kept}");
+    }
+
+    /// Handles that could not be made name the cause: an adapter host out
+    /// of reach is said as that, and only a refusal as one.
+    #[test]
+    fn handles_that_cannot_be_made_are_said_by_their_cause() {
+        let h = home("handles-cause");
+        let t = text_in(&h, "Words.", "");
+        let refusal = refused();
+        for (handles, words) in [
+            (
+                broken as HandlesOf,
+                "the issue could not be read for its text: the adapter host could not be reached",
+            ),
+            (refusing, refusal.as_str()),
+        ] {
+            assert_eq!(read(h.path(), &t, handles).err().as_deref(), Some(words));
+        }
+    }
+
+    /// The no cycle comment on #7: one note through the ticket port.
     #[test]
     fn a_served_no_cycle_comment_is_a_note_through_the_port_and_runs_no_gh() {
         use crate::apply::world;
         let h = home("comment-served");
-        let log = h.join("gh.log");
-        let gh =
-            tehas_core::testing::stub_gh(&h, format!("echo \"$*\" >>'{}'\nexit 1", log.display()))
-                .unwrap();
-        for served in [true, false] {
-            let w = tehas_ports::fake::World::new().ticket(7, |t| t.title("T"));
-            world::set(&w);
-            let notes = served.then_some(world::handles as HandlesOf);
-            comment(h.path(), notes, 7, "acme/widget", 5, "why", &gh);
-            let wrote = w.wrote();
-            let notes = wrote
-                .iter()
-                .filter(|x| matches!(x.what, tehas_ports::Write::TicketNote { .. }));
-            assert_eq!(notes.count(), usize::from(served));
-            let ran = fs::read_to_string(&log).unwrap_or_default();
-            assert_eq!(ran.contains("issue comment 7"), !served, "{ran}");
-        }
+        let w = tehas_ports::fake::World::new().ticket(7, |t| t.title("T"));
+        world::set(&w);
+        let notes = Some(world::handles as HandlesOf);
+        comment(h.path(), notes, 7, "acme/widget", 5, "why");
+        let wrote = w.wrote();
+        let notes = wrote
+            .iter()
+            .filter(|x| matches!(x.what, tehas_ports::Write::TicketNote { .. }));
+        assert_eq!(notes.count(), 1);
     }
 
     /// A served no cycle comment the port does not take, refused or lost
-    /// to a fault of the site, is said and never falls back to gh.
+    /// to a fault of the site, is said and writes nothing.
     #[test]
     fn a_served_comment_the_port_does_not_take_runs_no_gh() {
         use tehas_ports::fake::{Fault, Op, TicketsOp};
         let h = home("comment-refused");
-        let log = h.join("gh.log");
-        let gh =
-            tehas_core::testing::stub_gh(&h, format!("echo \"$*\" >>'{}'\nexit 1", log.display()))
-                .unwrap();
         let no = Fault::Refused(tehas_ports::Refusal::Unsupported);
         for fault in [no, Fault::Server { applied: false }] {
             let w = tehas_ports::fake::World::new().ticket(7, |t| t.title("T"));
             crate::apply::world::set_faulty(&w, Op::Tickets(TicketsOp::Note), fault);
             let notes = Some(crate::apply::world::handles as HandlesOf);
-            comment(h.path(), notes, 7, "acme/widget", 5, "why", &gh);
+            comment(h.path(), notes, 7, "acme/widget", 5, "why");
             assert!(w.wrote().is_empty(), "{fault:?}");
-            assert!(!log.exists(), "{fault:?}: gh ran");
         }
     }
 
-    /// A served start stopped before its read: one note through the port,
-    /// the gh it names never run.
+    /// A served start stopped before its read: one note through the port.
     #[test]
     fn a_served_text_stop_is_one_note_and_runs_no_gh() {
         let h = home("text-served");
-        let log = h.join("gh.log");
-        let gh =
-            tehas_core::testing::stub_gh(&h, format!("echo \"$*\" >>'{}'\nexit 1", log.display()))
-                .unwrap();
         let w = tehas_ports::fake::World::new().ticket(7, |t| t.title("T"));
         crate::apply::world::set(&w);
         let mut t = text_in(&h, "Words.", "T");
         (t.served, t.why) = (true, "no approval".to_string());
-        let got = text(h.path(), &t, crate::apply::world::handles, Some(&gh));
+        let got = text(h.path(), &t, crate::apply::world::handles);
         assert_eq!(got, Err(i32::from(tehas_core::exit::work::NOT_STARTED)));
         let notes = w
             .wrote()
             .into_iter()
             .filter(|x| matches!(x.what, tehas_ports::Write::TicketNote { .. }));
         assert_eq!(notes.count(), 1);
-        assert!(!log.exists(), "gh ran");
     }
 
     #[test]

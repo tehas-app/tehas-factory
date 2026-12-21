@@ -86,7 +86,11 @@ fn an_event_makes_the_database_and_a_run_without_history_is_65() {
 /// Openers each in a process of its own, the case the threads of
 /// `tests.rs` cannot make: each exits, closing its connection while the
 /// others work, and none loses its write. The database's turn, its lock
-/// file, is what serialises them.
+/// file, is what serialises the opens; the writes queue on the database's
+/// own lock, and an opener that waits for it and then writes passes this
+/// the same as one that never met it. What is asserted after the last
+/// opener exits is that every event stands exactly once: none lost, none
+/// written twice.
 #[test]
 fn programs_that_open_the_database_at_once_all_write_their_event() {
     let home = scratch("events-at-once");
@@ -116,4 +120,85 @@ fn programs_that_open_the_database_at_once_all_write_their_event() {
         .query_row("SELECT count(*) FROM issue_events", [], |r| r.get(0))
         .unwrap();
     assert_eq!(events, 8, "an opener lost its write");
+    // Not merely eight rows: each issue's one event stands exactly once.
+    let mut stmt = conn
+        .prepare("SELECT issue, count(*) FROM issue_events WHERE event = 'ready' GROUP BY issue")
+        .unwrap();
+    let each: Vec<(i64, i64)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    let once: Vec<(i64, i64)> = (1..=8i64).map(|i| (i, 1)).collect();
+    assert_eq!(each, once, "an event is not there exactly once");
+}
+
+/// The lost events of a slow disk, made by the holder itself: it holds the
+/// write lock and commits every two milliseconds, synchronous off, for
+/// twice the busy timeout plus a second. No fixed wait outwaits that, so
+/// only a write that restarts while the file moves lands its event. None
+/// may exit with the locked error, none may say a word, every event must
+/// be in the file.
+#[test]
+fn programs_writing_behind_a_holder_that_keeps_the_file_moving_all_write_their_event() {
+    const BUSY_TIMEOUT_SECS: u64 = 5; // db::BUSY_TIMEOUT, the open's busy timeout
+    let holder_on = std::time::Duration::from_secs(2 * BUSY_TIMEOUT_SECS + 1);
+    let home = scratch("events-behind-holder");
+    let h = home.to_str().unwrap();
+    let db_file = Home::new(home.path()).state(State::AnalyticsDb);
+    assert_eq!(
+        status(Some(h), &["event", "1", "ready"]),
+        (0, String::new())
+    );
+    let holder = rusqlite::Connection::open(&db_file).unwrap();
+    // The progress laws' holder trick: no sync, so a commit moves the file
+    // when it writes, not when the machine's disk confirms it.
+    holder
+        .execute_batch(
+            "PRAGMA synchronous = OFF;
+             CREATE TABLE holder_progress (seq INTEGER);
+             BEGIN IMMEDIATE;",
+        )
+        .unwrap();
+    let holder = std::thread::spawn(move || {
+        let start = std::time::Instant::now();
+        let mut seq = 0i64;
+        while start.elapsed() < holder_on {
+            seq += 1;
+            holder.execute_batch("COMMIT; BEGIN IMMEDIATE;").unwrap();
+            holder
+                .execute(
+                    "INSERT INTO holder_progress VALUES (?1)",
+                    rusqlite::params![seq],
+                )
+                .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        holder.execute_batch("COMMIT").unwrap();
+    });
+    let children: Vec<_> = (10..=17i64)
+        .map(|i| {
+            Command::new(ANALYTICS)
+                .args(["event", &i.to_string(), "ready"])
+                .env_remove("TEHAS_HOME")
+                .env("TEHAS_HOME", h)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for child in children {
+        let out = child.wait_with_output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "an opener failed: {said}");
+        assert_eq!(said, "", "an opener spoke");
+    }
+    holder.join().unwrap();
+    let conn = rusqlite::Connection::open(&db_file).unwrap();
+    let events: i64 = conn
+        .query_row("SELECT count(*) FROM issue_events", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(events, 9, "an opener lost its write");
 }

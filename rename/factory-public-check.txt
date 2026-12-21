@@ -1,0 +1,37 @@
+would rewrite changelog.d/5183.md (10 names)
+would rewrite console/core/src/carry.rs (23 names)
+would rewrite console/core/src/settings/load.rs (5 names)
+would rewrite console/ops/src/update/carry.rs (10 names)
+would rewrite console/src/commands.rs (5 names)
+would rewrite console/src/front.rs (8 names)
+would rewrite console/tests/console_run.rs (4 names)
+would rewrite host/docs/adapter-app.md (1 names)
+would rewrite host/docs/tools.md (2 names)
+would rewrite host/env.sh (3 names)
+would rewrite rename/factory-public-check.txt (23 names)
+would rewrite test/refresh_test.sh (2 names)
+would move lib/github-app.sh -> lib/adapter-app.sh
+would move host/docs/github-app.md -> host/docs/adapter-app.md
+would move host/docs/tools-github.md -> host/docs/tools-adapter.md
+would write console/core/src/carry.rs (17 carried names)
+row TEHAS_GITHUB_API -> TEHAS_ADAPTER_API: 6 in 5 files; NEW NAME ALREADY IN THE TREE 23 times
+row TEHAS_GITHUB_APP_ID -> TEHAS_ADAPTER_APP_ID: 8 in 6 files; NEW NAME ALREADY IN THE TREE 144 times
+row TEHAS_GITHUB_APP_KEY -> TEHAS_ADAPTER_APP_KEY: 5 in 5 files; NEW NAME ALREADY IN THE TREE 36 times
+row TEHAS_GITHUB_RENEW_EVERY -> TEHAS_ADAPTER_RENEW_EVERY: 6 in 6 files; NEW NAME ALREADY IN THE TREE 27 times
+row TEHAS_GITHUB_WRITES_LOG -> TEHAS_ADAPTER_WRITES_LOG: 5 in 5 files; NEW NAME ALREADY IN THE TREE 4 times
+row github-access -> adapter-access: 2 in 2 files; NEW NAME ALREADY IN THE TREE 9 times
+row github-app.client-id -> adapter-app.client-id: 3 in 3 files; NEW NAME ALREADY IN THE TREE 9 times
+row github-app.client-secret -> adapter-app.client-secret: 3 in 3 files; NEW NAME ALREADY IN THE TREE 9 times
+row github-app.pem -> adapter-app.pem: 4 in 4 files; NEW NAME ALREADY IN THE TREE 59 times
+row github-cycle -> adapter-cycle: 2 in 2 files; NEW NAME ALREADY IN THE TREE 27 times
+row github-failures -> adapter-failures: 6 in 3 files; NEW NAME ALREADY IN THE TREE 9 times
+row github-logins -> adapter-logins: 2 in 2 files; NEW NAME ALREADY IN THE TREE 22 times
+row github-release -> adapter-release: 2 in 2 files; NEW NAME ALREADY IN THE TREE 12 times
+row github-session -> adapter-session: 2 in 2 files; NEW NAME ALREADY IN THE TREE 27 times
+row github-token -> adapter-token: 12 in 6 files; NEW NAME ALREADY IN THE TREE 125 times
+row github-writes -> adapter-writes: 9 in 7 files; NEW NAME ALREADY IN THE TREE 19 times
+row host/docs/github-app.md -> host/docs/adapter-app.md: 2 in 1 files; NEW NAME ALREADY IN THE TREE 8 times
+row host/docs/tools-github.md -> host/docs/tools-adapter.md: 2 in 1 files; NEW NAME ALREADY IN THE TREE 3 times
+row lib/github-app.sh -> lib/adapter-app.sh: 7 in 3 files; NEW NAME ALREADY IN THE TREE 27 times
+row tehas github -> tehas adapter: 8 in 5 files; NEW NAME ALREADY IN THE TREE 27 times
+apply_map: 12 files, 3 moves, the carry module

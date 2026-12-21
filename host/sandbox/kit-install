@@ -1,0 +1,79 @@
+#!/bin/sh
+# kit-install <kit folder> <kit.json sha256>: put a plugin's kit into the image
+# at its build (host/sandbox/Dockerfile). It reads the kit during the build and
+# checks everything before the first write or fetch: kit.json answers the hash
+# the build was given, every program the hash its record names, and no name of
+# the kit already answers to command -v, a kit never replacing a program of the
+# image. A refusal leaves no half kit. Then each tool is fetched with curl under
+# the Dockerfile's own bounds, only its NAMED member taken (a member that is a
+# link or leaves its folder is refused), and placed at $KIT_ROOT/<name> mode
+# 755; each program is installed at $KIT_ROOT/bin/<name> mode 755 with a link at
+# $KIT_BIN/<name>, the one named folder on the path. The kit lives in one
+# root-owned folder a container can be started without; none of it is run.
+# KIT_ROOT and KIT_BIN are the seam a test drives it at. The hash the build is
+# given is the vetted entry's, never the folder's own: an absent kit.json and
+# an empty hash is the entry naming no kit, and one standing without the other
+# is a refusal. Every name of the kit is one plain word before aught else of
+# its row is read, and one name stands once in a kit.
+# Exit: 0 installed or nothing to install; 1 refused.
+# Lint: shellcheck -s sh; test/kit_install_test.sh names that shell.
+set -eu
+kit=${1:?usage: kit-install <kit folder> <kit.json sha256>}
+want=${2-}
+root=${KIT_ROOT:-/opt/tehas/kit}
+bin=${KIT_BIN:-/usr/local/bin}
+say() { echo "kit-install: $*" >&2; exit 1; } # <words...>
+plain() { # <what> <name>: one plain word, [a-z0-9] then [a-z0-9._-], no two dots
+  case $2 in "" | [!a-z0-9]* | *[!a-z0-9._-]* | *..*) say "$1 $2 is not one plain word" ;; esac
+}
+[ -f "$kit/kit.json" ] || {
+  [ -n "$want" ] || { echo "kit-install: no kit named, nothing to install"; exit 0; }
+  say "the build was given a kit hash and the folder holds no kit.json"
+}
+echo "$want  $kit/kit.json" | sha256sum -c - >/dev/null 2>&1 ||
+  say "kit.json is not the hash the build was given"
+tab=$(printf '\t'); progs=$(mktemp); tools=$(mktemp); names=$(mktemp)
+trap 'rm -f -- "$progs" "$tools" "$names"' EXIT HUP INT TERM
+jq -r '(.programs // [])[] | [.name, .path, .sha256] | @tsv' "$kit/kit.json" >"$progs"
+jq -r '(.tools // [])[] | [.name, .url, .sha256, .member] | @tsv' "$kit/kit.json" >"$tools"
+
+# Everything is checked before a first thing is written or fetched.
+while IFS=$tab read -r name path sha; do
+  plain program "$name"
+  [ "$path" = "dist/kit/bin/$name" ] || say "program $name names no path of ours: $path"
+  [ -f "$kit/bin/$name" ] || say "the kit names program $name and its folder holds no bin/$name"
+  echo "$sha  $kit/bin/$name" | sha256sum -c - >/dev/null 2>&1 ||
+    say "program $name is not the hash its record names"
+done <"$progs"
+while IFS=$tab read -r name url sha member; do
+  plain tool "$name"
+  case $url in https://*) ;; *) say "tool $name names no https address" ;; esac
+  case $member in -* | *[!a-zA-Z0-9._/-]*) say "tool $name names a member no plain path: $member" ;; esac
+  case "/$member/" in *//* | */./* | */../*) say "tool $name names a member that leaves its folder: $member" ;; esac
+done <"$tools"
+cut -f1 "$progs" "$tools" >"$names"
+if sort "$names" | uniq -d | grep -q .; then
+  say "the kit names one name twice"
+fi
+while IFS= read -r name; do
+  command -v "$name" >/dev/null 2>&1 && say "$name already answers in the image: a kit never replaces a program of the image"
+done <"$names"
+# All is checked and nothing has been written.
+mkdir -p "$root/bin"; chmod 755 "$root" "$root/bin"
+while IFS=$tab read -r name url sha member; do
+  arc=$(mktemp); curl -fsSL --connect-timeout 20 --max-time 300 --retry 3 --retry-all-errors \
+    --retry-connrefused --retry-delay 5 --retry-max-time 300 --proto '=https' --tlsv1.2 \
+    "$url" -o "$arc" || say "tool $name could not be fetched"
+  echo "$sha  $arc" | sha256sum -c - >/dev/null 2>&1 || say "tool $name is not the archive its record names"
+  home=$(mktemp -d)
+  tar -tzf "$arc" | grep -qxF -- "$member" || say "tool $name names a member the archive does not hold"
+  [ "$(tar -tzvf "$arc" -- "$member" | head -n 1 | cut -c1)" = - ] ||
+    say "tool $name names a member that is a link: $member"
+  tar -xzOf "$arc" -- "$member" >"$home/$name" || say "tool $name names no member"
+  install -m 755 "$home/$name" "$root/$name"
+  rm -rf -- "$home" "$arc"
+done <"$tools"
+while IFS=$tab read -r name path sha; do
+  install -m 755 "$kit/bin/$name" "$root/bin/$name"
+  ln -sf -- "$root/bin/$name" "$bin/$name"
+done <"$progs"

@@ -12,6 +12,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use tehas_core::plugin::supervise::{self, Report};
+use tehas_core::plugin::unit;
 use tehas_core::testing::SYSTEMCTL_BIN;
 
 /// The unit file of the repository, the source of truth for the start
@@ -251,19 +252,15 @@ fn the_operator_unit_names_the_record_of_the_instance() {
     let second = keep.path().join("srv/second");
     records(&recs, &[("0a1b2c3d", &first.display().to_string())]);
     assert_eq!(
-        supervise::op_unit(&recs, &first).as_deref(),
+        unit::op_unit(&recs, &first).as_deref(),
         Some("tehas-op-0a1b2c3d.service"),
         "the record of the directory names its unit"
     );
-    assert_eq!(
-        supervise::op_unit(&recs, &second),
-        None,
-        "no record names it"
-    );
+    assert_eq!(unit::op_unit(&recs, &second), None, "no record names it");
 
     records(&recs, &[("deadbeef", &second.display().to_string())]);
     assert_eq!(
-        supervise::op_unit(&recs, &second).as_deref(),
+        unit::op_unit(&recs, &second).as_deref(),
         Some("tehas-op-deadbeef.service"),
         "the record beside another still names its own"
     );
@@ -277,7 +274,7 @@ fn a_record_of_no_eight_hex_digits_names_no_unit() {
     for bad in ["zzzzzzzz", "0a1b2c3", "0a1b2c3d4", "0A1B2C3D"] {
         records(&recs, &[(bad, &dir.display().to_string())]);
         assert_eq!(
-            supervise::op_unit(&recs, &dir).as_deref(),
+            unit::op_unit(&recs, &dir).as_deref(),
             None,
             "a name of none of the ids the bootstrap makes names no unit: {bad}"
         );
@@ -285,13 +282,13 @@ fn a_record_of_no_eight_hex_digits_names_no_unit() {
     }
     records(&recs, &[("0a1b2c3d", &dir.display().to_string())]);
     assert_eq!(
-        supervise::op_unit(&recs, &dir).as_deref(),
+        unit::op_unit(&recs, &dir).as_deref(),
         Some("tehas-op-0a1b2c3d.service"),
         "the record of an unreadable sibling does not blind the scan"
     );
     fs::write(recs.join("0a1b2c3d"), [0xffu8; 8]).expect("the record is no text");
     assert_eq!(
-        supervise::op_unit(&recs, &dir),
+        unit::op_unit(&recs, &dir),
         None,
         "a record that does not read names no unit"
     );

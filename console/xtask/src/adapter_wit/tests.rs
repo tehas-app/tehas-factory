@@ -25,7 +25,7 @@ use crate::ids::opaque;
 /// What a handle met.
 pub trait Reports {
     /// The reports since the last take.
-    fn take_reports(&mut self) -> Vec<Report>;
+    fn take_reports(&mut self) -> Got<Vec<Report>>;
 }
 
 /// People, of one realm.
@@ -141,6 +141,7 @@ const SMALL: World = World {
     site: &["realms"],
     cores: &[("People", "token")],
     later: &[],
+    held_cases: &[],
     imports: &["outcome"],
 };
 
@@ -186,10 +187,10 @@ fn the_world_is_tehas_adapter_and_imports_its_type_owner_alone() {
         text.contains(&format!("\npackage {};\n", package())),
         "{text}"
     );
-    assert!(package().ends_with(":adapter@2.0.0"), "{}", package());
+    assert!(package().ends_with(":adapter@3.1.0"), "{}", package());
     assert_eq!(
         block(&text, "world adapter {"),
-        "world adapter {\n  import outcome;\n  export site;\n}"
+        "world adapter {\n  import outcome;\n  export site;\n  export credential;\n}"
     );
 }
 
@@ -208,7 +209,7 @@ fn the_world_imports_what_it_lists_in_order() {
     .expect("the small world renders");
     assert_eq!(
         block(&text, "world adapter {"),
-        "world adapter {\n  import outcome;\n  import http;\n  import log;\n  export site;\n}"
+        "world adapter {\n  import outcome;\n  import http;\n  import log;\n  export site;\n  export credential;\n}"
     );
 }
 
@@ -387,6 +388,7 @@ fn the_ports_make_a_write_handle_beside_the_read_it_pairs_with() {
             ("CodeHost", "code_host"),
             ("CodeHostWrites", "code_host_writes"),
             ("Board", "board"),
+            ("Runs", "runs"),
         ]
     );
     let text = generate(&root()).unwrap();
@@ -469,8 +471,8 @@ fn the_ports_board_holds_its_joined_reads_and_the_provided_as_blockers() {
 }
 
 /// The real ports: the code host's `download` and `archive` are sinks,
-/// its `remote` answers the URL alone, and its writes that send files
-/// name them by sum, the bytes read through `blobs`, which the world
+/// its `remote` answers the URL alone, and its write that sends files
+/// names them by sum, the bytes read through `blobs`, which the world
 /// imports last.
 #[test]
 fn the_ports_code_host_streams_as_sinks_and_its_writes_read_blobs() {
@@ -486,15 +488,11 @@ fn the_ports_code_host_streams_as_sinks_and_its_writes_read_blobs() {
         assert!(reads.contains(line), "{line} is not in:\n{reads}");
     }
     let writes = block(&text, "resource code-host-writes {");
-    for line in [
-        "    propose: func(p: proposal) -> result<proposed, applied-proposal-part>;\n",
-        "    upload: func(release: release-id, name: file-name, file: sum) -> result<_, outcome>;\n",
-    ] {
-        assert!(writes.contains(line), "{line} is not in:\n{writes}");
-    }
+    let line = "    propose: func(p: proposal) -> result<proposed, applied-proposal-part>;\n";
+    assert!(writes.contains(line), "{line} is not in:\n{writes}");
     assert_eq!(
         writes.matches(BLOBS_DOCS.lines().next().unwrap()).count(),
-        2
+        1
     );
     assert!(
         text.contains("  import log;\n  import blobs;\n  export site;\n"),
@@ -750,7 +748,12 @@ fn the_ports_site_holds_its_meter_and_names_and_leaves_until_to_the_host() {
             "realms",
             "meter",
             "mark_name",
-            "marker_text"
+            "marker_text",
+            "names_in",
+            "project_of",
+            "page",
+            "holds_marker",
+            "commit_email",
         ],
         "the site's own answers, the naming of the instance first"
     );
@@ -762,6 +765,11 @@ fn the_ports_site_holds_its_meter_and_names_and_leaves_until_to_the_host() {
         "  meter: func() -> list<meter-row>;\n",
         "  mark-name: func(mark: mark) -> string;\n",
         "  marker-text: func(marker: marker) -> string;\n",
+        "  names-in: func(text: string) -> list<named>;\n",
+        "  project-of: func(remote: git-remote) -> option<project-name>;\n",
+        "  page: func(page: site-page) -> option<web-link>;\n",
+        "  holds-marker: func(text: string) -> bool;\n",
+        "  commit-email: func(who: account) -> option<string>;\n",
     ] {
         assert!(site.contains(line), "{line} is not in:\n{site}");
     }
@@ -829,10 +837,17 @@ fn the_ports_world_parses_as_wit() {
     wit_parser::Resolve::new()
         .push_str(OUT, &text)
         .unwrap_or_else(|e| panic!("{OUT} does not parse: {e:?}\n{text}"));
-    let small = small();
+    parses("small.wit", &small(), "the small world does not parse");
+}
+
+/// A rendered text, resolved alone: the world names the credential
+/// interface, whose home is the file beside it in the real directory, so
+/// the empty shape of it is written into the same document first.
+fn parses(name: &str, text: &str, why: &str) {
+    let whole = format!("{}\ninterface credential {{}}\n", text);
     wit_parser::Resolve::new()
-        .push_str("small.wit", &small)
-        .unwrap_or_else(|e| panic!("the small world does not parse: {e:?}\n{small}"));
+        .push_str(name, &whole)
+        .unwrap_or_else(|e| panic!("{why}: {e:?}\n{whole}"));
 }
 
 fn with(extra: &str) -> Result<String, String> {
@@ -940,9 +955,7 @@ fn a_generic_type_is_written_once_for_each_use_named_by_its_arguments() {
         text.contains("all: func() -> result<whole-login, outcome>;"),
         "{text}"
     );
-    wit_parser::Resolve::new()
-        .push_str("generic.wit", &text)
-        .unwrap_or_else(|e| panic!("{e:?}\n{text}"));
+    parses("generic.wit", &text, "the generic world does not parse");
 }
 
 #[test]
@@ -1039,9 +1052,7 @@ pub enum Note {
     );
     assert!(text.contains("    bare(note-bare),\n"), "{text}");
     assert!(text.contains("    read: option<note-inner>,\n"), "{text}");
-    wit_parser::Resolve::new()
-        .push_str("note.wit", &text)
-        .unwrap_or_else(|e| panic!("{e:?}\n{text}"));
+    parses("note.wit", &text, "the note world does not parse");
 }
 
 #[test]
@@ -1127,4 +1138,67 @@ closed_set! {
         }
         _ => panic!("the closed set declares no enum"),
     }
+}
+
+#[test]
+fn a_held_case_is_left_out_of_its_enum() {
+    let text = render(
+        &World {
+            held_cases: &[("Kind", "Person")],
+            ..SMALL
+        },
+        &[
+            ("site.rs".to_string(), SITE.to_string()),
+            ("people.rs".to_string(), PEOPLE.to_string()),
+        ],
+    )
+    .expect("the small world renders");
+    assert_eq!(
+        block(&text, "enum kind {"),
+        "enum kind {\n\
+         \x20   /// The site does not say.\n\
+         \x20   unknown,\n\
+         \x20 }"
+    );
+}
+
+#[test]
+fn the_world_holds_the_runs_handle_and_its_port_name_waits() {
+    let text = generate(&root()).unwrap();
+    let runs = block(&text, "resource runs {");
+    for line in [
+        "open: static func(by: actor, caller: caller) -> result<runs, outcome>;",
+        "take-reports: func() -> list<report>;",
+        "list-runs: func(filter: run-filter, first: u32) -> result<took-run, outcome>;",
+        "run: func(id: run-id) -> result<run, outcome>;",
+    ] {
+        assert!(runs.contains(line), "{line} in {runs}");
+    }
+    let port = block(&text, "enum port-name {");
+    assert!(!port.contains("    runs,"), "{port}");
+    assert!(
+        port.trim_end_matches('}').trim_end().ends_with("unknown,"),
+        "{port}"
+    );
+}
+
+#[test]
+fn a_method_named_as_its_resource_is_written_list_name() {
+    let text = render(
+        &SMALL,
+        &[
+            ("site.rs".to_string(), SITE.to_string()),
+            (
+                "people.rs".to_string(),
+                PEOPLE.replace("fn count(", "fn people("),
+            ),
+        ],
+    )
+    .expect("the small world renders");
+    let people = block(&text, "resource people {");
+    assert!(
+        people.contains("    list-people: func(since: at) -> "),
+        "{people}"
+    );
+    assert!(!people.contains("    people: func("), "{people}");
 }

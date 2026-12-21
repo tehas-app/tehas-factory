@@ -11,6 +11,7 @@ use regex::Regex;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::sync::LazyLock;
+use tehas_ports::WebLink;
 
 /// Each item's text, in characters, and the whole blob, in bytes.
 pub const CUT_ITEM: usize = 4000;
@@ -111,7 +112,7 @@ struct Item {
 
 /// One entry of the record as an item of the blob, or None when it is of no
 /// shape this start may be given.
-fn item(e: &Told, how: &str, issue: u64, repo: &str) -> Option<Item> {
+fn item(e: &Told, how: &str, issue: u64, repo: &str, link: Option<&WebLink>) -> Option<Item> {
     let (by, at, text, source) = (e.by, e.at, e.text, e.source);
     if source == "refresh" {
         // The dispatcher's own words, on a refresh only.
@@ -119,6 +120,7 @@ fn item(e: &Told, how: &str, issue: u64, repo: &str) -> Option<Item> {
             return None;
         }
         let url = format!("https://github.com/{repo}/issues/{issue}");
+        let url = link.map_or(url, |l| l.as_str().to_string());
         if !URL.is_match(&url) {
             return None;
         }
@@ -145,7 +147,7 @@ fn item(e: &Told, how: &str, issue: u64, repo: &str) -> Option<Item> {
         }
         // GitHub keeps a pull request's conversation comment as an issue
         // comment, and the old record names no pull request.
-        let url = tehas_core::forge::issue_comment_url(repo, id);
+        let url = issue_comment_url(repo, id);
         if !URL.is_match(&url) {
             return None;
         }
@@ -208,7 +210,7 @@ fn item(e: &Told, how: &str, issue: u64, repo: &str) -> Option<Item> {
 
 /// The blob of an approval record, or None when it gives nothing. Items are
 /// oldest first; past `BLOB_MAX` the oldest are dropped and counted.
-pub fn blob(record: &Value, issue: u64, repo: &str) -> Option<Blob> {
+pub fn blob(record: &Value, issue: u64, repo: &str, link: Option<&WebLink>) -> Option<Blob> {
     let how = record.get("how").and_then(Value::as_str).unwrap_or("");
     let mut items: Vec<Item> = Vec::new();
     for e in record
@@ -236,7 +238,7 @@ pub fn blob(record: &Value, issue: u64, repo: &str) -> Option<Blob> {
             path: e.get("path").and_then(Value::as_str),
             line: e.get("line").and_then(Value::as_u64),
         };
-        let Some(i) = item(&told, how, issue, repo) else {
+        let Some(i) = item(&told, how, issue, repo, link) else {
             continue;
         };
         if i.source == "refresh" && items.iter().any(|x| x.source == "refresh") {
@@ -277,6 +279,12 @@ pub fn blob(record: &Value, issue: u64, repo: &str) -> Option<Blob> {
         items.remove(0);
         dropped += 1;
     }
+}
+
+/// The API's address of an issue comment of `repo` (`owner/name`). A pull
+/// request's conversation comment is an issue comment too.
+fn issue_comment_url(repo: &str, id: u64) -> String {
+    format!("https://api.github.com/repos/{repo}/issues/comments/{id}")
 }
 
 #[cfg(test)]
@@ -425,6 +433,7 @@ mod tests {
             &json!({"how": how, "at": "2026-11-04T10:12:00Z", "retry_context": ctx}),
             ISSUE,
             "acme/widget",
+            None,
         )
     }
 
@@ -536,7 +545,7 @@ mod tests {
         ] {
             let record =
                 json!({"how": "reply", "at": "2026-11-04T10:12:00Z", "retry_context": [bad]});
-            assert_eq!(blob(&record, ISSUE, "acme/widget"), None, "{bad}");
+            assert_eq!(blob(&record, ISSUE, "acme/widget", None), None, "{bad}");
         }
     }
 
@@ -576,7 +585,11 @@ mod tests {
         ] {
             let mut record = untilless.clone();
             record["retry_context"] = json!(ctx);
-            assert_eq!(blob(&record, ISSUE, "acme/widget"), None, "{untilless}");
+            assert_eq!(
+                blob(&record, ISSUE, "acme/widget", None),
+                None,
+                "{untilless}"
+            );
         }
         let b = of("reply", &ctx).unwrap();
         assert_eq!(
@@ -674,6 +687,14 @@ mod tests {
     }
 
     #[test]
+    fn an_issue_comment_url_is_the_api_one() {
+        assert_eq!(
+            issue_comment_url("acme/widget", 7),
+            "https://api.github.com/repos/acme/widget/issues/comments/7"
+        );
+    }
+
+    #[test]
     fn a_record_of_before_gives_its_pull_request_comments_as_issue_comments() {
         let old = [bare("pr-comment:7", "alice", "x")];
         let b = of("reply", &old).unwrap();
@@ -684,11 +705,11 @@ mod tests {
                 7,
                 "alice",
                 "2026-11-03T09:00:00Z",
-                &tehas_core::forge::issue_comment_url("acme/widget", 7),
+                &issue_comment_url("acme/widget", 7),
                 "x"
             )
         );
-        let url = tehas_core::forge::issue_comment_url("acme/widget", 7);
+        let url = issue_comment_url("acme/widget", 7);
         assert_eq!(
             b.text,
             format!(
@@ -751,6 +772,6 @@ mod tests {
     fn a_record_that_gives_nothing_has_no_blob() {
         assert_eq!(of("reply", &[]), None);
         let null = json!({"how": "reply", "at": "2026-11-04T10:12:00Z", "retry_context": null});
-        assert_eq!(blob(&null, ISSUE, "acme/widget"), None);
+        assert_eq!(blob(&null, ISSUE, "acme/widget", None), None);
     }
 }

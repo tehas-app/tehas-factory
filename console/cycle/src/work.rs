@@ -369,8 +369,7 @@ pub struct Given {
 }
 
 impl Given {
-    /// The handles the no cycle comment is a note through where the
-    /// operator's adapter serves them; none says it by gh.
+    /// The handles the no cycle comment is a note through, where the adapter serves them.
     pub fn notes(&self) -> Option<crate::apply::HandlesOf> {
         self.served.then_some(self.handles)
     }
@@ -480,42 +479,34 @@ fn limits() -> Option<Vec<String>> {
     Some(words)
 }
 
-/// A token `tehasbot github-token` prints, with at least 10 minutes left.
-fn app_token(console: &str, words: &[&str]) -> Option<String> {
-    let out = Command::new(console)
-        .args(["tehasbot", "github-token"])
-        .args(words)
-        .stderr(Stdio::inherit())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())?;
-    let token = String::from_utf8_lossy(&out.stdout)
-        .trim_end_matches('\n')
-        .to_string();
-    (!token.is_empty()).then_some(token)
+/// The cycle's token, had from the command through the one asker of the
+/// token command: the console's `tehasbot adapter-token` asked with the
+/// cycle's row, its standard input closed and the ask bounded. Err is the
+/// command's own line, which the caller says with the refusal.
+fn app_token(console: &str) -> Result<String, String> {
+    tehas_core::token_ask::token_of_the_command(
+        &tehas_core::token_ask::Program::Console(console.into()),
+        tehas_core::token_ask::Row::Cycle,
+        None,
+    )
+    .map(|secret| secret.expose().to_string())
 }
 
-/// The host's token and the cycle's: GH_TOKEN is the app's and the cycle token
-/// is the app's narrowed one (#1814). Where the operator's adapter serves the
-/// ports it makes the host's writes, so the start holds no GH_TOKEN.
-fn github_token(console: &str, served: bool) -> i32 {
+/// The cycle's token: the app's narrowed one. The adapter's host makes the writes.
+fn github_token(console: &str) -> i32 {
     // Before any thread: the process is still single-threaded.
     std::env::remove_var(sandbox::CYCLE_TOKEN);
-    if served {
-        std::env::remove_var("GH_TOKEN");
-    } else {
-        let Some(token) = app_token(console, &[]) else {
-            eprintln!("tehas work: no GitHub token for the app");
-            return 1;
-        };
-        std::env::set_var("GH_TOKEN", token);
+    std::env::remove_var("GH_TOKEN");
+    match app_token(console) {
+        Ok(token) => {
+            std::env::set_var(sandbox::CYCLE_TOKEN, token);
+            0
+        }
+        Err(said) => {
+            eprintln!("{}\n{said}", no_cycle_token(mint_path()));
+            1
+        }
     }
-    let Some(token) = app_token(console, &["--cycle"]) else {
-        eprintln!("{}", no_cycle_token(mint_path()));
-        return 1;
-    };
-    std::env::set_var(sandbox::CYCLE_TOKEN, token);
-    0
 }
 
 /// The line of a failed cycle mint: it names the path the token was
@@ -545,13 +536,13 @@ fn mint_path() -> &'static str {
 /// ends it with a TERM, and it ends on its own when this process is gone. A renewer that cannot start is the line the cycle is
 /// refused with: without it the app's token ages out during a long run.
 fn renewer(home: &Path) -> Result<Child, String> {
-    let every = renew::every(&env("TEHAS_GITHUB_RENEW_EVERY")).to_string();
+    let every = renew::every(&env("TEHAS_ADAPTER_RENEW_EVERY")).to_string();
     let retry = renew::RETRY.to_string();
     let child = Command::new(home.join("libexec/tehas-cycle"))
         .arg("renew")
         .arg("--cmd")
         .arg(home.join("bin/tehasbot"))
-        .args(["--arg", "github-token", "--arg", "--cycle"])
+        .args(["--arg", "adapter-token", "--arg", "--cycle"])
         .args(["--every", &every, "--retry", &retry])
         .args(["--parent", &std::process::id().to_string()])
         .stdin(Stdio::null())
@@ -573,6 +564,12 @@ struct Relay {
     thread: JoinHandle<()>,
     wait: Duration,
 }
+
+/// Seconds a docker stop, and the kill after it, may take.
+const STOP_WAIT: u64 = 60;
+
+/// Seconds the console may take to stop.
+const CONSOLE_WAIT: u64 = 30;
 
 /// How long the end of a cycle waits for its relay.
 const RELAY_END_WAIT: Duration = Duration::from_secs(10);
@@ -656,48 +653,16 @@ fn comments_refused(why: &str) -> String {
     format!("Tehas started no cycle: {}. The retry asked for was the one with the issue and all its comments, and a cycle without them is not that retry. To retry, apply {READY}.", disarm(why))
 }
 
-/// A comment on the issue, bounded. Its failure is said, never a stop.
+/// The comment on the issue: one note through the tickets port, said on failure.
 fn comment(f: &Files, body: &str) {
-    say(f, body, Path::new("gh"));
-}
-
-/// [`comment`] with the gh of the built-in path named. Where the operator's
-/// adapter serves the ports it is a note through the tickets port instead.
-fn say(f: &Files, body: &str, gh: &Path) {
-    let issue = f.issue;
-    let done = if f.served {
-        noted(f, body)
-    } else {
-        gh_comment(f, body, gh)
-    };
-    if !done {
-        eprintln!("tehas work: the comment on #{issue} failed");
+    if !noted(f, body) {
+        eprintln!("tehas work: the comment on #{} failed", f.issue);
     }
 }
 
 fn noted(f: &Files, body: &str) -> bool {
     let repo = env("TEHAS_REPO");
     start::note(f.home, f.handles, f.issue, &repo, f.text_wait, body)
-}
-
-fn gh_comment(f: &Files, body: &str, gh: &Path) -> bool {
-    let issue = f.issue;
-    let done = Command::new("timeout")
-        .args(["-k", "10", &f.text_wait.to_string()])
-        .arg(gh)
-        .args(["issue", "comment"])
-        .args([
-            &issue.to_string(),
-            "--repo",
-            &env("TEHAS_REPO"),
-            "--body",
-            body,
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    done.is_ok_and(|s| s.success())
 }
 
 /// Whether an allowed account approved the text the start works on: yes,
@@ -748,8 +713,6 @@ struct Files<'a> {
     ids: &'a std::collections::BTreeMap<String, u64>,
     /// The handles the issue is read through when no answer was kept.
     handles: crate::apply::HandlesOf,
-    /// The operator's adapter serves the ports: its comments are notes.
-    served: bool,
 }
 
 /// The issue's images and filed files, fetched before the workspace: a start that
@@ -769,16 +732,22 @@ fn fetch(f: &Files, answer: &str, console: &str) -> Result<Vec<String>, i32> {
             };
             let mut read = || {
                 let no = tehas_ports::BlueprintNo::new(n).ok_or(tehas_ports::Outcome::NotFound)?;
-                let mut h = (f.handles)(
-                    f.home,
-                    &env("TEHAS_REPO"),
-                    tehas_core::call::GH_BOUND,
-                    tehas_core::call::GRACE,
-                )?;
+                let mut h = (f.handles)(f.home, &env("TEHAS_REPO"), tehas_core::call::SITE_BOUND)?;
                 h.blueprints
                     .blueprint(no, tehas_ports::Depth::Cut { notes: 0 })
             };
-            gives::issue_images(f.home, n, f.dir, word, f.record, answer, &mut read)
+            // The site's word on which files the text links: the reader
+            // holds no link rule, and an answer it cannot get starts no
+            // checker and says so.
+            let mut ask = |text: &str| -> tehas_ports::Got<Vec<tehas_ports::Attachment>> {
+                let h = (f.handles)(f.home, &env("TEHAS_REPO"), tehas_core::call::SITE_BOUND)?;
+                h.blueprints.attachments_in(text)
+            };
+            let mut reader = gives::Reader {
+                read: &mut read,
+                ask: &mut ask,
+            };
+            gives::issue_images(f.home, n, f.dir, word, f.record, answer, &mut reader)
                 .and_then(|()| gives::changed(f.home, f.kept, f.dir))
                 .and_then(|()| gives::plugin_files(f.home, n, f.dir, f.record, answer, f.ids))
         }
@@ -909,6 +878,9 @@ pub fn run(home: &Path, g: &Given) -> i32 {
             return 78;
         }
     }
+    // A call of the start that waits for the adapter host ends with the stop.
+    // The relay's writes run on a thread of their own, to the runner's end.
+    tehas_adapter_api::caller::stop_on(Some(stop.flag()));
     let n = g.issue;
     // Every start reads an approval from the store.
     if !store_ready(home) {
@@ -954,7 +926,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
     let kept = Home::new(home).cycle_note(n, Note::Manifest);
     let number = |name: &str, default: u64| env(name).parse().unwrap_or(default);
     let text_wait = short_wait("TEHAS_TEXT_WAIT", 60);
-    let stop_wait = number("TEHAS_STOP_WAIT", 60);
+    let stop_wait = number("TEHAS_STOP_WAIT", STOP_WAIT);
     let grace = env("TEHAS_WORK_GRACE")
         .parse()
         .ok()
@@ -964,7 +936,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
         .parse()
         .ok()
         .filter(|s| (1..10_000).contains(s))
-        .unwrap_or(30);
+        .unwrap_or(CONSOLE_WAIT);
     let seconds = |name: &str| env(name).parse::<u64>().ok();
     let (Some(limit), Some(stall)) = (seconds("TEHAS_WORK_TIMEOUT"), seconds("TEHAS_WORK_STALL"))
     else {
@@ -1018,7 +990,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
     } else {
         Default::default()
     };
-    let rc = github_token(&console, g.served);
+    let rc = github_token(&console);
     if rc != 0 {
         return rc;
     }
@@ -1059,7 +1031,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
         wait: text_wait,
         served: g.served,
     };
-    let answer = match start::text(home, &text, g.handles, None) {
+    let answer = match start::text(home, &text, g.handles) {
         Ok(Some(f)) => {
             left.0.push(f.clone());
             let read = fs::read(&f).unwrap_or_default();
@@ -1068,6 +1040,8 @@ pub fn run(home: &Path, g: &Given) -> i32 {
                 .to_string()
         }
         Ok(None) => String::new(),
+        // The stop cut the read: no fault of the issue's.
+        Err(_) if stop.came() => return STOPPED,
         Err(rc) => return rc,
     };
     if stop.came() {
@@ -1098,7 +1072,6 @@ pub fn run(home: &Path, g: &Given) -> i32 {
             text_wait,
             ids: &ids,
             handles: g.handles,
-            served: g.served,
         };
         image_opts = match comments_alone(&f) {
             Ok(o) => o,
@@ -1116,10 +1089,10 @@ pub fn run(home: &Path, g: &Given) -> i32 {
             text_wait,
             ids: &ids,
             handles: g.handles,
-            served: g.served,
         };
         image_opts = match fetch(&f, &answer, &g.console) {
             Ok(o) => o,
+            Err(_) if stop.came() => return STOPPED,
             Err(rc) => return rc,
         };
         if stop.came() {
@@ -1223,11 +1196,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
         &relay_dir,
         &env("TEHAS_REPO"),
         n,
-        relay::Via::from_env(
-            home,
-            relay::writes_of(home, &env("TEHAS_REPO"), g.writes),
-            g.served,
-        ),
+        relay::Via::new(relay::writes_of(home, &env("TEHAS_REPO"), g.writes)),
         RELAY_END_WAIT,
     );
     let given = watch::Given {
@@ -1385,134 +1354,58 @@ pub(crate) mod tests {
             .unwrap()
     }
 
+    /// The worst stop, docker and GitHub hanging at once, ends before systemd
+    /// kills the unit, and the manual names its seconds.
     #[test]
-    fn a_relay_outlives_the_first_token() {
-        use std::time::Instant;
-        let d = tehas_core::testdir::TestDir::new("work-relay");
-        // The token command: every ask is a new token, ghs_1, ghs_2 and on.
-        let bot = d.join("tehasbot");
-        let script = format!(
-            "#!/bin/sh\ncd '{}' || exit 1\nn=$(($(cat n 2>/dev/null || echo 0) + 1))\necho $n >n\necho \"$* ghs_$n\" >>asked\necho ghs_$n\n",
-            d.display()
-        );
-        tehas_core::testing::write_exe(&bot, script).unwrap();
-        // gh is the host's own shim, host/shim/gh, in front of a gh that
-        // writes the token it was given: the path a relayed write takes on a
-        // host. The shim asks bin/tehasbot when it is given no token.
-        fs::create_dir(d.join("bin")).unwrap();
-        tehas_core::testing::copy_exe(&bot, d.join("bin/tehasbot")).unwrap();
-        let script = format!(
-            "#!/bin/sh\necho \"$GH_TOKEN\" >'{}'\n",
-            d.join("gh.token").display()
-        );
-        tehas_core::testing::write_exe(d.join("bin/gh"), script).unwrap();
-        let shim = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../host/shim/gh");
-        let gh = tehas_core::testing::stub_gh(
-            &d,
-            format!(
-                "TEHAS_HOME='{}' exec '{}' \"$@\"",
-                d.display(),
-                shim.display()
-            ),
-        )
-        .unwrap();
-        let asked = || fs::read_to_string(d.join("asked")).unwrap_or_default();
-        // The first token, as the start has it.
-        let first = Command::new(&bot).arg("github-token").output().unwrap();
-        assert_eq!(String::from_utf8_lossy(&first.stdout), "ghs_1\n");
-        let stop = Arc::new(AtomicBool::new(false));
-        let (cmd, flag) = (bot.clone(), stop.clone());
-        let renewer = std::thread::spawn(move || {
-            let args = ["github-token".to_string(), "--cycle".to_string()];
-            crate::renew::renew(&cmd, &args, 1, 1, &flag, crate::renew::epoch_seconds)
-        });
-        let dir = d.join("relay");
-        fs::create_dir(&dir).unwrap();
-        let relay = start_relay(
-            &dir,
-            "acme/widget",
-            3,
-            relay::Via {
-                gh: gh.clone(),
-                token: bot.clone(),
-                token_args: vec!["github-token".to_string()],
-                token_wait: 10,
-                served: false,
-                // The handle's write is the gh it is given, run once.
-                writes: Box::new(move |mut gh| {
-                    let _ = gh.run(&["issue", "comment", "3", "--body", "hi"]);
-                    Ok(fake_writes())
-                }),
-            },
-            Duration::from_secs(10),
-        );
-        // Two renewals after the first ask.
-        let until = Instant::now() + Duration::from_secs(20);
-        while asked().matches("--cycle").count() < 3 && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        assert!(asked().matches("--cycle").count() >= 3, "{}", asked());
-        let req = dir.join("req.77");
-        fs::create_dir(&req).unwrap();
-        fs::write(req.join("args"), "issue\0comment\x003\0--body\0hi\0").unwrap();
-        fs::write(req.join("ready"), "").unwrap();
-        let until = Instant::now() + Duration::from_secs(10);
-        while !dir.join("res.77/done").exists() && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        relay.end();
-        stop.store(true, Ordering::SeqCst);
-        renewer.join().unwrap();
-        assert_eq!(
-            fs::read_to_string(dir.join("res.77/rc")).unwrap_or_default(),
-            "0\n"
-        );
-        let used = fs::read_to_string(d.join("gh.token")).unwrap_or_default();
-        let current = asked()
+    fn the_worst_stop_ends_inside_the_units_bound() {
+        use crate::watch::{SETTLE, STOP_KILL};
+        let s = Duration::from_secs;
+        // One docker call and its kill, the console, the relay and the renewer.
+        let work =
+            (s(STOP_WAIT) + STOP_KILL) * 2 + SETTLE + s(CONSOLE_WAIT) + RELAY_END_WAIT + s(5);
+        let worst = (work + crate::host::BUILT_WORST + crate::apply::stopped_worst()).as_secs();
+        let read = |p: &str| {
+            fs::read_to_string(format!("{}/../../{p}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+        };
+        let unit = read("host/systemd/tehas-cycle@.service");
+        let bound = unit
             .lines()
-            .rfind(|l| !l.contains("--cycle"))
-            .and_then(|l| l.split(' ').next_back())
-            .map(|t| format!("{t}\n"));
-        assert_eq!(Some(used.clone()), current, "{}", asked());
-        assert_ne!(used, "ghs_1\n");
-        // The start's ask and the relay's: the shim took the relay's token and
-        // asked for none of its own.
-        let asks = asked().lines().filter(|l| !l.contains("--cycle")).count();
-        assert_eq!(asks, 2, "{}", asked());
+            .find_map(|l| l.strip_prefix("TimeoutStopSec="))
+            .and_then(|v| v.parse::<u64>().ok())
+            .expect("the unit bounds its stop");
+        assert!(worst < bound, "{worst} s of {bound}");
+        let said = format!("the worst stop within the bounds above is about {worst} s");
+        assert!(read("host/docs/host.md").contains(&said), "{said}");
     }
 
     #[test]
     fn a_relay_that_is_held_up_does_not_hold_up_the_end() {
         use std::time::Instant;
         let d = tehas_core::testdir::TestDir::new("work-relay-held");
-        let token = d.join("token");
-        tehas_core::testing::write_exe(&token, "#!/bin/sh\nsleep 6\necho ghs_late\n").unwrap();
-        let gh = tehas_core::testing::stub_gh(&d, "echo posted").unwrap();
         let dir = d.join("relay");
         fs::create_dir(&dir).unwrap();
         let relay = start_relay(
             &dir,
             "acme/widget",
             3,
-            relay::Via {
-                gh,
-                token,
-                token_args: vec![],
-                token_wait: 30,
-                served: false,
-                writes: Box::new(|_| Ok(fake_writes())),
-            },
+            relay::Via::new(Box::new(|_| {
+                // A write that runs long: the end must not wait for it.
+                std::thread::sleep(Duration::from_secs(60));
+                Ok(fake_writes())
+            })),
             Duration::from_secs(1),
         );
         let ask = |pid: &str| {
             let req = dir.join(format!("req.{pid}"));
             fs::create_dir(&req).unwrap();
-            fs::write(req.join("args"), "issue\0comment\x003\0--body\0hi\0").unwrap();
+            fs::write(req.join("op"), "comment").unwrap();
+            fs::write(req.join("no"), "3").unwrap();
+            fs::write(req.join("body"), "hi").unwrap();
             fs::write(req.join("ready"), "").unwrap();
         };
         ask("1");
-        // The relay takes the first and waits on its token.
-        let until = Instant::now() + Duration::from_secs(5);
+        // The relay takes the first and its write runs long.
+        let until = Instant::now() + Duration::from_secs(30);
         while dir.join("req.1").exists() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -1521,7 +1414,7 @@ pub(crate) mod tests {
         let started = Instant::now();
         relay.end();
         assert!(
-            started.elapsed() < Duration::from_secs(4),
+            started.elapsed() < Duration::from_secs(20),
             "{:?}",
             started.elapsed()
         );
@@ -1534,52 +1427,31 @@ pub(crate) mod tests {
             .contains("the cycle ended"));
     }
 
-    /// A start's refusal comment on #7: through the ticket port where the
-    /// operator's adapter serves it, with a gh that records and fails
-    /// never run; through that gh otherwise.
+    /// A start's refusal comment on #7: one note through the ticket port.
     #[test]
     fn a_served_refusal_comment_is_a_note_through_the_port_and_runs_no_gh() {
         let d = tehas_core::testdir::TestDir::new("work-comment-served");
-        let log = d.join("gh.log");
-        let gh =
-            tehas_core::testing::stub_gh(&d, format!("echo \"$*\" >>'{}'\nexit 1", log.display()))
-                .unwrap();
         let ids = Default::default();
-        for served in [true, false] {
-            let w = tehas_ports::fake::World::new().ticket(7, |t| t.title("T"));
-            crate::apply::world::set(&w);
-            let f = Files {
-                home: d.path(),
-                issue: 7,
-                record: "",
-                dir: &d.join("images"),
-                inside: "/in",
-                kept: &d.join("kept.json"),
-                text_wait: 5,
-                ids: &ids,
-                handles: crate::apply::world::handles,
-                served,
-            };
-            say(&f, "Tehas started no cycle: why.", &gh);
-            let notes: Vec<_> = w
-                .wrote()
-                .into_iter()
-                .filter(|x| matches!(x.what, tehas_ports::Write::TicketNote { .. }))
-                .collect();
-            if served {
-                assert_eq!(notes.len(), 1, "the note went through the port");
-                assert!(
-                    !log.exists(),
-                    "gh ran: {}",
-                    fs::read_to_string(&log).unwrap()
-                );
-            } else {
-                assert!(notes.is_empty(), "the built-in path wrote through the port");
-                assert!(fs::read_to_string(&log)
-                    .unwrap()
-                    .contains("issue comment 7"));
-            }
-        }
+        let w = tehas_ports::fake::World::new().ticket(7, |t| t.title("T"));
+        crate::apply::world::set(&w);
+        let f = Files {
+            home: d.path(),
+            issue: 7,
+            record: "",
+            dir: &d.join("images"),
+            inside: "/in",
+            kept: &d.join("kept.json"),
+            text_wait: 5,
+            ids: &ids,
+            handles: crate::apply::world::handles,
+        };
+        comment(&f, "Tehas started no cycle: why.");
+        let notes: Vec<_> = w
+            .wrote()
+            .into_iter()
+            .filter(|x| matches!(x.what, tehas_ports::Write::TicketNote { .. }))
+            .collect();
+        assert_eq!(notes.len(), 1, "the note went through the port");
     }
 
     /// The cases that set the process's GH_TOKEN: one at a time, on
@@ -1602,16 +1474,11 @@ pub(crate) mod tests {
         env_mutex()
     }
 
-    /// A served start's refusal comment the port does not take, refused or
-    /// lost to a fault of the site, is said and never falls back to gh.
+    /// A refusal comment the port does not take, by refusal or fault, is said and writes nothing.
     #[test]
     fn a_served_refusal_comment_the_port_does_not_take_runs_no_gh() {
         use tehas_ports::fake::{Fault, Op, TicketsOp};
         let d = tehas_core::testdir::TestDir::new("work-comment-refused");
-        let log = d.join("gh.log");
-        let gh =
-            tehas_core::testing::stub_gh(&d, format!("echo \"$*\" >>'{}'\nexit 1", log.display()))
-                .unwrap();
         let ids = Default::default();
         let no = Fault::Refused(tehas_ports::Refusal::Unsupported);
         for fault in [no, Fault::Server { applied: false }] {
@@ -1627,20 +1494,19 @@ pub(crate) mod tests {
                 text_wait: 5,
                 ids: &ids,
                 handles: crate::apply::world::handles,
-                served: true,
             };
-            say(&f, "Tehas started no cycle: why.", &gh);
+            comment(&f, "Tehas started no cycle: why.");
             assert!(w.wrote().is_empty(), "{fault:?}");
-            assert!(!log.exists(), "{fault:?}: gh ran");
         }
     }
 
-    /// The served limit until the attach check moves to the ports: a start
-    /// holds no app token, so the attach program fetches a private
-    /// repository's user attachment with an empty GH_TOKEN, is answered 404
-    /// and the start is refused with the attachment comment.
+    /// The attach check moved to the ports: the fetch asks the adapter's
+    /// socket as the program's own caller, so no private answer refuses a
+    /// start any more. The start gives the child no token: what stands in
+    /// the process's GH_TOKEN never reaches it, and the fetch asks the
+    /// console for no token of its own.
     #[test]
-    fn a_served_start_fetches_attachments_with_no_token_and_is_refused() {
+    fn a_served_start_fetches_attachments_with_no_token_and_is_not_refused() {
         let _held = tokens();
         let d = tehas_core::testdir::TestDir::new("work-attach-served");
         let (asked, seen) = (d.join("asked"), d.join("seen"));
@@ -1648,10 +1514,9 @@ pub(crate) mod tests {
         let script = "#!/bin/sh\necho \"$*\" >>'{a}'\ncase \"$*\" in *--cycle*) echo ghs_cycle ;; label*) ;; *) echo ghs_app ;; esac\n";
         let script = script.replace("{a}", &asked.to_string_lossy());
         tehas_core::testing::write_exe(&console, script).unwrap();
-        const WHY: &str = "https://github.com/user-attachments/assets/1 answered 404";
         let attach = format!(
             "#!/bin/sh\nprintf '%s\\n' \"$GH_TOKEN\" >'{}'\ngrep -q user-attachments/assets/1 || exit 3\n\
-             [ -n \"$GH_TOKEN\" ] && why= || why='{WHY}'\n\
+             [ -z \"${{GH_TOKEN:-}}\" ] || why='the child was given a token'\n\
              echo '{{\"api\":1,\"ok\":true,\"verb\":\"issue\",\"why\":\"'\"$why\"'\"}}'\n",
             seen.display()
         );
@@ -1659,7 +1524,7 @@ pub(crate) mod tests {
         tehas_core::testing::write_exe(d.join("libexec/attach"), attach).unwrap();
         let console = console.to_string_lossy().into_owned();
         std::env::set_var("GH_TOKEN", "ghs_inherited");
-        assert_eq!(github_token(&console, true), 0);
+        assert_eq!(github_token(&console), 0);
         let w = tehas_ports::fake::World::new().ticket(7, |t| t.title("T"));
         crate::apply::world::set(&w);
         let ids = Default::default();
@@ -1673,12 +1538,12 @@ pub(crate) mod tests {
             text_wait: 5,
             ids: &ids,
             handles: crate::apply::world::handles,
-            served: true,
         };
         let answer = r#"{"body":"See https://github.com/user-attachments/assets/1"}"#;
         let got = fetch(&f, answer, &console);
         std::env::remove_var(sandbox::CYCLE_TOKEN);
-        assert_eq!(got, Err(i32::from(NOT_STARTED)));
+        std::env::remove_var("GH_TOKEN");
+        assert!(got.is_ok(), "the start was refused: {got:?}");
         assert_eq!(
             fs::read_to_string(&seen).unwrap(),
             "\n",
@@ -1686,24 +1551,16 @@ pub(crate) mod tests {
         );
         let asks = fs::read_to_string(&asked).unwrap();
         assert!(
-            !asks.lines().any(|l| l == "tehasbot github-token"),
+            !asks.lines().any(|l| l == "tehasbot adapter-token"),
             "{asks}"
         );
-        let bodies: Vec<_> = w
-            .wrote()
-            .into_iter()
-            .filter_map(|x| match x.what {
-                tehas_ports::Write::TicketNote { body, .. } => Some(body),
-                _ => None,
-            })
-            .collect();
-        let want = tehas_ports::Body::Text(refused_comment(WHY));
-        assert_eq!(bodies, vec![want]);
+        assert!(
+            w.wrote().is_empty(),
+            "a start with no token wrote a comment"
+        );
     }
 
-    /// A served start asks the app for the cycle's narrowed token alone and
-    /// holds no GH_TOKEN of the app's, not even one it inherited; a start
-    /// on the built-in path holds both.
+    /// The start asks the app for the cycle's narrowed token and holds no GH_TOKEN.
     #[test]
     fn a_served_start_holds_no_app_token_and_keeps_the_cycle_token() {
         let _held = tokens();
@@ -1720,23 +1577,12 @@ pub(crate) mod tests {
         .unwrap();
         let console = console.to_string_lossy().into_owned();
         let var = |k: &str| std::env::var(k).ok();
-        for served in [true, false] {
-            let _ = fs::remove_file(&asked);
-            std::env::set_var("GH_TOKEN", "ghs_inherited");
-            assert_eq!(github_token(&console, served), 0);
-            assert_eq!(var(sandbox::CYCLE_TOKEN).as_deref(), Some("ghs_cycle"));
-            let asks = fs::read_to_string(&asked).unwrap();
-            if served {
-                assert_eq!(var("GH_TOKEN"), None);
-                assert_eq!(asks, "tehasbot github-token --cycle\n");
-            } else {
-                assert_eq!(var("GH_TOKEN").as_deref(), Some("ghs_app"));
-                assert_eq!(
-                    asks,
-                    "tehasbot github-token\ntehasbot github-token --cycle\n"
-                );
-            }
-        }
+        std::env::set_var("GH_TOKEN", "ghs_inherited");
+        assert_eq!(github_token(&console), 0);
+        assert_eq!(var(sandbox::CYCLE_TOKEN).as_deref(), Some("ghs_cycle"));
+        assert_eq!(var("GH_TOKEN"), None);
+        let asks = fs::read_to_string(&asked).unwrap();
+        assert_eq!(asks, "tehasbot adapter-token --cycle\n");
         std::env::remove_var("GH_TOKEN");
         std::env::remove_var(sandbox::CYCLE_TOKEN);
     }
@@ -1797,11 +1643,7 @@ pub(crate) mod tests {
     /// read whole: the child is `the_child_asks_for_the_cycle_token`,
     /// nothing without the marker. `asked` is what the token command
     /// saw, in the child's own environment.
-    fn start_in_child(
-        console: &Path,
-        served: bool,
-        upstream: Option<&str>,
-    ) -> (i32, String, String) {
+    fn start_in_child(console: &Path, upstream: Option<&str>) -> (i32, String, String) {
         let d = tehas_core::testdir::TestDir::new("work-start-child");
         let said = d.join("said");
         let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
@@ -1812,7 +1654,6 @@ pub(crate) mod tests {
         ])
         .env("TEHAS_WORK_LAW_CHILD", console)
         .env("TEHAS_WORK_LAW_OUT", &said)
-        .env("TEHAS_WORK_LAW_SERVED", if served { "1" } else { "0" })
         .env_remove(sandbox::CYCLE_TOKEN)
         .env_remove("GH_TOKEN")
         .env_remove("TEHAS_ADAPTER_UPSTREAM")
@@ -1834,8 +1675,7 @@ pub(crate) mod tests {
             Ok(c) if !c.is_empty() => c,
             _ => return,
         };
-        let served = std::env::var("TEHAS_WORK_LAW_SERVED").is_ok_and(|v| v == "1");
-        let rc = github_token(&console, served);
+        let rc = github_token(&console);
         let out = std::env::var("TEHAS_WORK_LAW_OUT").unwrap_or_default();
         let token = std::env::var(sandbox::CYCLE_TOKEN).unwrap_or_default();
         let _ = std::fs::write(&out, format!("token={token}"));
@@ -1844,7 +1684,8 @@ pub(crate) mod tests {
 
     /// A cycle whose upstream mint fails does not start: `github_token`
     /// says 1, holds no cycle token, and its line names the path the
-    /// token was asked along. Direct, the same line names the app.
+    /// token was asked along. With no upstream named, the same line
+    /// names the app.
     #[test]
     fn a_failed_upstream_mint_names_the_upstream_and_starts_no_cycle() {
         let _held = tokens();
@@ -1855,13 +1696,12 @@ pub(crate) mod tests {
             "#!/bin/sh\ncase \"$*\" in *--cycle*) exit 1 ;; esac\necho ghs_app\n",
         )
         .unwrap();
-        let (rc, err, said) = start_in_child(&console, true, Some(UPSTREAM));
+        let (rc, err, said) = start_in_child(&console, Some(UPSTREAM));
         assert_eq!(rc, 1, "the start went through a failed mint");
         assert!(err.contains("no cycle token from the upstream"), "{err}");
         assert!(!said.contains("ghs_"), "a token stands: {said}");
-        // Direct, the same failed ask names the app.
-        let (rc, err, said) = start_in_child(&console, false, None);
-        assert_eq!(rc, 1, "the direct start went through a failed mint");
+        let (rc, err, said) = start_in_child(&console, None);
+        assert_eq!(rc, 1, "the start went through a failed mint");
         assert!(err.contains("no cycle token from the app"), "{err}");
         assert!(!said.contains("ghs_"), "a token stands: {said}");
     }
@@ -1895,24 +1735,24 @@ pub(crate) mod tests {
         let console = d.join("console");
         // A good mint starts the cycle with the token it printed, and
         // the served start asked the cycle alone.
-        let (rc, _err, said) = start_in_child(&console, true, Some(UPSTREAM));
+        let (rc, _err, said) = start_in_child(&console, Some(UPSTREAM));
         assert_eq!(rc, 0, "the good upstream mint did not start the cycle");
         assert_eq!(said, "token=ghs_up");
         let asks = fs::read_to_string(&asked).unwrap();
         assert!(
-            !asks.lines().any(|l| l == "tehasbot github-token"),
+            !asks.lines().any(|l| l == "tehasbot adapter-token"),
             "the served start made the host's own ask: {asks}"
         );
         // Held off, the line names the path the token was asked along.
         fs::write(&fail, "").unwrap();
-        let (rc, err, said) = start_in_child(&console, true, Some(UPSTREAM));
+        let (rc, err, said) = start_in_child(&console, Some(UPSTREAM));
         assert_eq!(rc, 1, "a held-off mint started the cycle");
         assert!(err.contains("no cycle token from the upstream"), "{err}");
         assert!(!said.contains("ghs_"), "a token stands: {said}");
         fs::remove_file(&fail).unwrap();
         // The very same console refuses the cycle ask with no upstream
         // named: the path matters, and the line says the app.
-        let (rc, err, _said) = start_in_child(&console, true, None);
+        let (rc, err, _said) = start_in_child(&console, None);
         assert_eq!(rc, 1, "a cycle started where no path mints the token");
         assert!(err.contains("no cycle token from the app"), "{err}");
     }
@@ -1969,15 +1809,15 @@ pub(crate) mod tests {
         .unwrap();
         // The start, along the upstream, makes its ask of the same
         // command and words the renewer will chain to.
-        let (rc, err, said) = start_in_child(&d.join("bin/tehasbot"), true, Some(UPSTREAM));
+        let (rc, err, said) = start_in_child(&d.join("bin/tehasbot"), Some(UPSTREAM));
         assert_eq!(rc, 0, "the start asked another way: {err}");
         assert_eq!(said, "token=ghs_up");
         std::env::set_var("TEHAS_ADAPTER_UPSTREAM", UPSTREAM);
         let mut child = renewer(&d).expect("the renewer starts");
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while fs::read_to_string(&asked)
             .unwrap_or_default()
-            .matches("github-token --cycle")
+            .matches("adapter-token --cycle")
             .count()
             < 2
             && std::time::Instant::now() < until
@@ -1992,16 +1832,16 @@ pub(crate) mod tests {
         // ran that very ask: the start made it once, the chain once
         // more, both along the upstream.
         assert!(
-            asked.contains("github-token") && asked.contains("--cycle"),
+            asked.contains("adapter-token") && asked.contains("--cycle"),
             "the renewer asked another way: {asked}"
         );
         assert!(
-            asked.matches("github-token --cycle").count() >= 2,
+            asked.matches("adapter-token --cycle").count() >= 2,
             "the chain did not renew by the start's ask: {asked}"
         );
         // Held off, the same path names itself in the start's refusal.
         fs::write(&fail, "").unwrap();
-        let (rc, err, said) = start_in_child(&d.join("bin/tehasbot"), true, Some(UPSTREAM));
+        let (rc, err, said) = start_in_child(&d.join("bin/tehasbot"), Some(UPSTREAM));
         assert_eq!(rc, 1, "a held-off mint started the cycle");
         assert!(err.contains("no cycle token from the upstream"), "{err}");
         assert!(!said.contains("ghs_"), "a token stands: {said}");

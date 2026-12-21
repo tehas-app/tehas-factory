@@ -573,7 +573,8 @@ install_host_toolchain
 t_run "\"$home/build.sh\" >/dev/null"
 t_eq "$t_rc" 0
 while read -r arg; do
-  case $arg in PI_RUKAS_IMAGE | PI_RUKAS_COMMIT | TEHAS_UID | TEHAS_RUKAS_IMAGES) continue ;; esac
+  # KIT_SHA256 is a figure of the installed release, named by no versions.env line.
+  case $arg in PI_RUKAS_IMAGE | PI_RUKAS_COMMIT | TEHAS_UID | TEHAS_RUKAS_IMAGES | KIT_SHA256) continue ;; esac
   grep -q "^$arg=" "$T_ROOT/host/versions.env" || t_bad "$arg is not in versions.env"
   grep -qF -- "--build-arg $arg=\"\$$arg\"" "$build" || t_bad "build.sh does not pass $arg"
 done < <(sed -n 's/^ARG \([A-Z0-9_]*\).*/\1/p' "$dockerfile")
@@ -742,5 +743,29 @@ t_eq "$t_rc" 0
 t_contains "$t_out" "is on aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 T_ENV=()
 t_eq "$(test -e "$T/home/tehas/fun/rukas-version.txt" && echo there)" ""
+
+t_case "the kit folder the install left at the home goes to the build as a context of its own"
+# The kit of the installed release, as an install of a release that names one
+# leaves it, and the console of that release answering its entry's hash.
+setup
+kit=$T/home/tehas/libexec/adapter/kit
+mkdir -p "$kit/bin"
+printf '#!/bin/sh\necho forge\n' >"$kit/bin/forge"
+fhash=$(sha256sum <"$kit/bin/forge" | cut -d' ' -f1)
+printf '{"kit":1,"programs":[{"name":"forge","path":"dist/kit/bin/forge","sha256":"%s"}],"env_prefixes":["FORGE_"]}' "$fhash" >"$kit/kit.json"
+khash=$(sha256sum <"$kit/kit.json" | cut -d' ' -f1)
+cat >"$T/kitconsole" <<EOF
+#!/bin/sh
+if [ "\$1" = sandbox ] && [ "\$2" = kit-hash ]; then printf '%s\n' '$khash'; exit 0; fi
+exec '$T_CONSOLE' "\$@"
+EOF
+chmod 755 "$T/kitconsole"
+T_ENV_ALWAYS+=(TEHAS_CONSOLE="$T/kitconsole")
+t_run "\"$home/build.sh\""
+t_eq "$t_rc" 0
+build_call=$(docker_calls | grep -m 1 '^build ')
+t_contains "$build_call" "--build-arg KIT_SHA256=$khash"
+t_contains "$build_call" "--build-context kit=$kit"
+unset 'T_ENV_ALWAYS[-1]'
 
 t_done

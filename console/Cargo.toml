@@ -3,18 +3,16 @@
 # of the workspace, so the gate's cargo commands on this manifest cover the
 # analytics program in analytics/, the store in store/, the MCP server in
 # mcp/, the attachment checker in attach/, the library they share in core/,
-# the dispatcher's decisions in dispatch/, the GitHub adapter in github/,
-# the one gh wrapper in gh/, a cycle's report in cycle/, the files of an
-# item and their page in items/, the operations
-# modules in ops/, the cut of the 2.1 `feed:host` in host-feed/, the mesh
-# read of the 2.1 `feed:mesh` in mesh-feed/, the plugins' program in
-# plugin/, the plugins' world in plugin-api/, the adapter host in adapter/,
+# the dispatcher's decisions in dispatch/,
+# a cycle's report in cycle/, the operations modules in ops/, the cut of
+# the 2.1 `feed:host` in host-feed/, the mesh read of the 2.1 `feed:mesh`
+# in mesh-feed/, the plugins' program in plugin/, the plugins' world in plugin-api/, the adapter host in adapter/,
 # the adapters' world in adapter-api/, the plugins' operator in
 # operator/, the plugins' gate in plugin-gate/, the ports' types in ports/,
 # and the development tasks behind scripts/ in xtask/ as well.
 [workspace]
-members = ["adapter", "adapter-api", "analytics", "attach", "core", "cycle", "dispatch", "front", "gh", "github", "host-feed", "items", "mcp", "mesh-feed", "operator", "ops", "plugin", "plugin-api", "plugin-gate", "ports", "store", "xtask"]
-default-members = [".", "adapter", "adapter-api", "analytics", "attach", "core", "cycle", "dispatch", "front", "gh", "github", "host-feed", "items", "mcp", "mesh-feed", "operator", "ops", "plugin", "plugin-api", "plugin-gate", "ports", "store", "xtask"]
+members = ["adapter", "adapter-api", "analytics", "attach", "core", "cycle", "dispatch", "front", "host-feed", "mcp", "mesh-feed", "operator", "ops", "plugin", "plugin-api", "plugin-gate", "ports", "store", "xtask"]
+default-members = [".", "adapter", "adapter-api", "analytics", "attach", "core", "cycle", "dispatch", "front", "host-feed", "mcp", "mesh-feed", "operator", "ops", "plugin", "plugin-api", "plugin-gate", "ports", "store", "xtask"]
 
 [workspace.package]
 # The toolchain floor for the workspace: the version host/versions.env
@@ -43,13 +41,14 @@ signal-hook = "0.3"
 store = { path = "store" }
 tehas-core = { path = "core", features = ["mask"] }
 tehas-cycle = { path = "cycle" }
-# The GitHub adapter, which only the wiring in src/main.rs names.
-tehas-github = { path = "github" }
 # The operations modules (ops/src), which main.rs takes by one use line.
 tehas-ops = { path = "ops" }
 # The cycle id of status and history (src/history.rs), the events' own word,
 # and the tickets port the commands take from the wiring.
 tehas-ports = { path = "ports" }
+# The caller's starter of the child host: the release reads start their
+# children through it, the same crate their laws bind their fake sites in.
+tehas-adapter-api = { path = "adapter-api" }
 
 [dev-dependencies]
 # The core's test hook (core/src/testing.rs), for the tests of this crate too.
@@ -65,6 +64,13 @@ tehas-ports = { path = "ports" }
 # The MCP server's tool table, which the tool lines of the surface are read
 # from (tests/surface.rs).
 tehas-mcp = { path = "mcp" }
+# The adapter host's served sockets, which the console's and cycle's laws
+# bind in the tests so the attachment checker reads an issue through a fake
+# site handle (adapter-api/src/serve.rs).
+tehas-adapter-api = { path = "adapter-api" }
+# The database of an older version, made in the update tests
+# (tests/update_from_2_1.rs).
+rusqlite = { version = "0.41", features = ["bundled"] }
 
 # Line tables only, and no incremental data: a build of the workspace in the
 # dev and test profiles is about a third the size. Backtraces keep file and

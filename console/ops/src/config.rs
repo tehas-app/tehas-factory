@@ -512,7 +512,7 @@ mod tests {
         start: Vars,
     }
 
-    const ENV: &str = "# the counts\nTEHAS_REPO=acme/widget\nTEHAS_GITHUB_APP_ID=12345\nTEHAS_MAX_CYCLES=2\nTEHAS_SLICE_CONTAINERS=2\nTEHAS_CYCLE_RESERVE=2g\nGH_TOKEN_NOTE='kept as it is'\n";
+    const ENV: &str = "# the counts\nTEHAS_REPO=acme/widget\nTEHAS_ADAPTER_APP_ID=12345\nTEHAS_MAX_CYCLES=2\nTEHAS_SLICE_CONTAINERS=2\nTEHAS_CYCLE_RESERVE=2g\nGH_TOKEN_NOTE='kept as it is'\n";
 
     fn factory(name: &str, text: &str) -> Factory {
         let dir = TestDir::new(&format!("config-{name}"));
@@ -593,7 +593,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             fs::read_to_string(&f.file).unwrap(),
-            "# the counts\nTEHAS_REPO=acme/widget\nTEHAS_GITHUB_APP_ID=12345\nTEHAS_MAX_CYCLES=4\nTEHAS_SLICE_CONTAINERS=4\nTEHAS_CYCLE_RESERVE=2g\nGH_TOKEN_NOTE='kept as it is'\n"
+            "# the counts\nTEHAS_REPO=acme/widget\nTEHAS_ADAPTER_APP_ID=12345\nTEHAS_MAX_CYCLES=4\nTEHAS_SLICE_CONTAINERS=4\nTEHAS_CYCLE_RESERVE=2g\nGH_TOKEN_NOTE='kept as it is'\n"
         );
         let mode = fs::metadata(&f.file).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);

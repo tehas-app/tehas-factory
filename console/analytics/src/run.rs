@@ -829,7 +829,11 @@ pub fn insert(conn: &Connection, run: &Run) -> rusqlite::Result<()> {
 /// stable `verify-completed` lines. The caller keeps the steps only where the
 /// result held none; the gate rows are always read, because no result holds
 /// them.
-fn stream_lines(log: &Path, issue: i64, ended: Option<i64>) -> (Vec<Step>, Vec<GateRun>) {
+pub(crate) fn stream_lines(
+    log: &Path,
+    issue: i64,
+    ended: Option<i64>,
+) -> (Vec<Step>, Vec<GateRun>) {
     let Some(file) = plain_file(log) else {
         return (Vec::new(), Vec::new());
     };
@@ -842,6 +846,10 @@ fn stream_lines(log: &Path, issue: i64, ended: Option<i64>) -> (Vec<Step>, Vec<G
         if !(line.contains("step-started") || line.contains("verify-completed")) {
             continue;
         }
+        // pi-rukas 1.0 writes each event inside a log line: the shared rule
+        // hands the event to the parse below, so a step it wrapped is still
+        // named and counted.
+        let line = tehas_core::runstream::unwrap(&line);
         let Ok(line) = serde_json::from_str::<StreamLine>(&line) else {
             continue;
         };

@@ -8,6 +8,15 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use tehas_ports::{Access, Outcome};
+
+/// The exit of a remote the code host refused: the configuration error.
+/// The refusal is decided where the remote is answered, never here: this
+/// only reads what the code host said. Any other failure keeps the way
+/// it has: no URL, no build, and the run is tried again at the next one.
+fn refused_exit(answer: &Outcome) -> Option<u8> {
+    matches!(answer, Outcome::Refused(_)).then_some(tehas_core::exit::SETTINGS)
+}
 
 const RECIPE: &str = "preview/Dockerfile";
 const BUILD_LIMIT: u64 = 900;
@@ -184,7 +193,7 @@ impl Preview {
 
     /// The product checkout knows the address and how to sign in to it. Read
     /// on every build, so a repository that moved is followed here too.
-    fn origin(&self) -> String {
+    fn origin(&self, host: &mut super::Host) -> Option<String> {
         let out = Command::new("git")
             .arg("-C")
             .arg(&self.work_repo)
@@ -193,10 +202,27 @@ impl Preview {
             .stderr(Stdio::null())
             .output();
         match out {
-            Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout)
-                .trim_end_matches('\n')
-                .to_string(),
-            _ => format!("https://github.com/{}.git", self.repo),
+            Ok(out) if out.status.success() => {
+                let url = String::from_utf8_lossy(&out.stdout);
+                Some(url.trim_end_matches('\n').to_string())
+            }
+            _ => match host.as_mut()?.remote(Access::Fetch) {
+                Ok(remote) => Some(remote.url.as_str().to_string()),
+                Err(e) => {
+                    // A refused remote is a settings fault: the command
+                    // ends on the configuration error here, before the
+                    // repository is initialised and before anything is
+                    // fetched or cloned. Any other failure is today's:
+                    // no URL, and the build stops as it did.
+                    if let Some(code) = refused_exit(&e) {
+                        eprintln!(
+                            "console preview: the code host refused the fetch remote; nothing was cloned"
+                        );
+                        std::process::exit(i32::from(code));
+                    }
+                    None
+                }
+            },
         }
     }
 
@@ -333,7 +359,7 @@ impl Preview {
         answer.unwrap_or_default().trim_end_matches('\n') == "true 0"
     }
 
-    pub(super) fn build(&self, n: &str, main_branch: &str) {
+    pub(super) fn build(&self, host: &mut super::Host, n: &str, main_branch: &str) {
         let log = self.logs.join(format!("preview-{n}.log"));
         let retry = self.root.join(n).join(".retry");
         let who = if n == MAIN {
@@ -341,7 +367,8 @@ impl Preview {
         } else {
             format!("#{n}")
         };
-        if !self.clone_follows(&self.origin()) {
+        let url = self.origin(host);
+        if !url.is_some_and(|url| self.clone_follows(&url)) {
             return;
         }
         let _ = File::create(&log);
@@ -460,6 +487,32 @@ impl Preview {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tehas_ports::{Passing, Refusal, Sent, Unread};
+
+    /// A refused remote maps to the configuration error, the exit the
+    /// command ends on with nothing cloned. Every other answer keeps the
+    /// way it has: no exit of its own.
+    #[test]
+    fn a_refused_remote_maps_to_the_settings_exit_and_other_answers_do_not() {
+        assert_eq!(tehas_core::exit::SETTINGS, 78);
+        assert_eq!(refused_exit(&Outcome::Refused(Refusal::Invalid)), Some(78));
+        assert_eq!(
+            refused_exit(&Outcome::Refused(Refusal::Unsupported)),
+            Some(78)
+        );
+        for answer in [
+            Outcome::SignedOut,
+            Outcome::Forbidden,
+            Outcome::NotFound,
+            Outcome::Unavailable {
+                why: Passing::Unreachable,
+                sent: Sent::No,
+            },
+            Outcome::Unread(Unread::Malformed),
+        ] {
+            assert_eq!(refused_exit(&answer), None, "{answer:?} keeps today's way");
+        }
+    }
 
     #[test]
     fn volumes_in_memory_or_none_are_fine() {

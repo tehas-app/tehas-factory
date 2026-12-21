@@ -145,6 +145,10 @@ impl Keys for KitKeys {
             .is_some_and(|s| bytes.windows(s.len()).any(|w| w == s.as_slice()))
     }
 
+    fn longest_secret(&self) -> usize {
+        self.secret.as_ref().map_or(0, |s| s.len())
+    }
+
     fn stamp(&self) -> Stamp {
         self.stamp.clone()
     }
@@ -154,25 +158,23 @@ impl Keys for KitKeys {
     }
 }
 
-/// The stamp of a stamped call: a request id, no bound (the class none
+/// The stamp of a stamped call: a request id, no scope (the class none
 /// and the class person stamp none), and the upstream resolved to the
 /// loopback the fake listens on.
 pub fn stamp(request: [u8; 16]) -> Stamp {
     Stamp {
         request: Some(request),
-        bound: None,
+        scope: None,
         resolved: vec![(NAME.to_string(), vec![loopback()])],
     }
 }
 
-/// The stamp of a factory call through the upstream: its bound comes
-/// with the frame, or the gate holds the request unsent.
+/// The stamp of a factory call through the upstream: its scope word
+/// comes with the frame, or the gate holds the request unsent. The
+/// read word answers the pairs the laws check, from the one table.
 pub fn stamped_bound(request: [u8; 16]) -> Stamp {
     Stamp {
-        bound: Some(vec![
-            ("issues".to_string(), "read".to_string()),
-            ("contents".to_string(), "read".to_string()),
-        ]),
+        scope: Some(Scope::Read),
         ..stamp(request)
     }
 }
@@ -379,20 +381,40 @@ pub fn try_begin(
     )
 }
 
+/// The search rule of the reach the kit makes its operations under: the
+/// words the corpus's searches qualify by, as the factory's corpus rule
+/// spells them. `Operation::new` judges every text's search against the
+/// vetted entry's rule; the kit's entry holds this one.
+pub fn search_rule() -> p::Search {
+    let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    p::Search {
+        scope: "repo".to_string(),
+        plain: words(&["is", "label", "sort", "in", "state", "no"]),
+        dated: words(&["closed", "created", "updated"]),
+        refused: vec![],
+        field: Some("search".to_string()),
+        argument: Some("query".to_string()),
+        key: Some("q".to_string()),
+        order: None,
+    }
+}
+
 /// The persisted operation of `name` and `kind`, held to the sha256 of
-/// its own text: the kit gives the host what `dist/operations.json`
-/// would, and the laws ask what the gate does with it.
+/// its own text and judged by the search rule `search`: the kit gives
+/// the host what `dist/operations.json` would, and the laws ask what the
+/// gate does with it.
 pub fn operation(
     name: &str,
     kind: tehas_adapter_api::http::grant::Kind,
     text: &str,
+    search: &p::Search,
 ) -> Result<tehas_adapter_api::http::grant::Operation, String> {
     use sha2::{Digest, Sha256};
     let sum: String = Sha256::digest(text.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    tehas_adapter_api::http::grant::Operation::new(name, kind, &sum, text)
+    tehas_adapter_api::http::grant::Operation::new(name, kind, &sum, text, search)
 }
 
 /// As [`begin`], with the person's token and without unwrapping: the
@@ -624,6 +646,12 @@ impl Site for Probe {
     }
     fn mark_name(&self, mark: &p::Mark) -> String {
         self.fake.mark_name(mark)
+    }
+    fn read_names(&self, text: &str) -> p::Got<Vec<p::Named>> {
+        self.fake.read_names(text)
+    }
+    fn read_page(&self, page: &p::SitePage) -> p::Got<Option<p::WebLink>> {
+        self.fake.read_page(page)
     }
     fn until(&self, _until: At) -> Arc<dyn Site> {
         unreachable!("the kit's callers set no deadline")

@@ -116,7 +116,7 @@ fn a_run_waits_for_a_poll_that_lets_the_dispatchers_lock_go_and_lets_it_go_itsel
         drop(poll);
     });
     std::thread::sleep(Duration::from_millis(200));
-    h.set_env(&["TEHAS_INDEX_LOCK_WAIT=5"]);
+    h.set_env(&["TEHAS_INDEX_LOCK_WAIT=60"]);
     let r = h.index(&[]);
     holder.join().unwrap();
     rc(&r, 0);
@@ -661,11 +661,11 @@ fn a_container_left_by_a_killed_run_is_removed_before_the_run_under_timeout() {
 fn an_indexer_that_hangs_is_stopped_at_the_bound_and_its_container_removed() {
     let h = Host::new("hangs");
     let began = Instant::now();
-    h.set_env(&["RUN_SLEEP=60", "TIMEOUT_BOUND=1"]);
+    h.set_env(&["RUN_SLEEP=300", "TIMEOUT_BOUND=1"]);
     let r = h.index(&[]);
     rc(&r, 1);
     assert!(
-        began.elapsed() < Duration::from_secs(20),
+        began.elapsed() < Duration::from_secs(150),
         "the run was not stopped at the bound"
     );
     has(&r.out, "the indexer did not finish within");

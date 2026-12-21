@@ -37,13 +37,6 @@
 //!                                     stopped the cycle, and
 //!                                     the next poll (src/after.rs). A flag
 //!                                     with nothing to say may be left out
-//!   tehas-cycle gh-port <gh's words>  one gh call of the gh wrapper's table
-//!                                     (an issue view, comment, create or
-//!                                     edit of TEHAS_REPO) made through the
-//!                                     operator's site, printed as gh prints
-//!                                     it (src/gh_port.rs); 75 with nothing
-//!                                     sent where the port did not take it,
-//!                                     and the wrapper runs gh
 //!   tehas-cycle last-attempt <issue> <result.json> <workspace>
 //!                                     the issue as GitHub's REST API answers
 //!                                     it on standard input: what a cycle
@@ -233,15 +226,13 @@
 //! and the verb's home holds `tehas-adapter` in its libexec directory,
 //! where install.sh puts it. The units give it where the plugin part is
 //! installed (`bootstrap.sh plugins <user>` writes the drop in); elsewhere
-//! they give none and the verbs read GitHub directly, as in 2.0. Where they
-//! do, the ports come over the
-//! cycle caller's own socket
+//! they give none. A verb whose preflight kept no site opens no handle,
+//! and its steps stop with the words they already have for it. The ports
+//! come over the cycle caller's own socket
 //! (console/adapter-api, 10.5): the realm question is asked on the bare
 //! connection when the verb starts, and a host that is down, silent or
 //! unreadable stops the command there, with no request of its own sent and
-//! no write handle asked anywhere. Otherwise, and in a test or lab build
-//! that keeps the gh stub, a verb takes the direct path: the GitHub site of
-//! the repository, made with the gh of its PATH.
+//! no write handle asked anywhere.
 //!
 //! cycle and report <issue> read $TEHAS_HOME, TEHAS_REPO and TEHAS_WORK_DIR
 //! from the environment, as tehas_load leaves them, what after reads, and
@@ -255,13 +246,13 @@
 //! the record of its failed GitHub step, is not on record; 1 what it reads could not be
 //! read, said on standard error, or run could not exec, or `clock check` said
 //! `stalled`, or `finish` refused, or a caps or runner verb said no as above;
-//! 2 `clock check` said `over`; 3 `clock check` said `unknown`; 75 gh-port: the port did not take the call
-//! and nothing was sent; 64 an argument
+//! 2 `clock check` said `over`; 3 `clock check` said `unknown`; 64 an argument
 //! it does not know; 78 run without an absolute TEHAS_HOME, or `finish` with
 //! a TEHAS_ALLOWED_LABELERS that names no account or ids under --home that
 //! cannot be read, or a work, cycle, report or finish verb whose operator's
 //! adapter host is installed, its socket directory is given, and it is
-//! empty, not readable as text, or cannot be reached.
+//! empty, not readable as text, or cannot be reached, or `finish` whose code
+//! host remote is refused.
 //!
 //! finish is asked the whole of its words and reads no setting of its own, so it
 //! takes no TEHAS_HOME: part 2's poll step, the only caller today, passes the
@@ -327,7 +318,6 @@ fn main() {
         ["index", branch, base, "--before-cycle"] => {
             index_verb(&home, || index::main(branch, base, true))
         }
-        ["gh-port", ..] => gh_port_verb(&home, &args[1..]),
         ["sandbox", ..] => match sandbox::main(&args[1..]) {
             Some(status) => std::process::exit(status),
             None => wrong(&args),
@@ -532,9 +522,9 @@ fn cycle_verb(home: &Path, n: u64, args: &[String], rest: &[&str]) -> ! {
 }
 
 /// Whether the verb takes the operator's adapter host: only where it is
-/// installed and the host's own units give the verb its socket directory,
-/// and otherwise it reads GitHub directly
-/// (`tehas_core::features::adapter_host_in`).
+/// installed and the host's own units give the verb its socket directory;
+/// otherwise it keeps no site and its steps stop with the ports' own
+/// refusal (`tehas_core::features::adapter_host_in`).
 fn adapter_on(lookup: &dyn Fn(&str) -> Option<String>, home: &Path) -> bool {
     tehas_core::features::adapter_host_in(lookup, Some(home))
 }
@@ -549,18 +539,18 @@ fn stop(why: &str) -> ! {
 }
 
 /// The site the operator's adapter gave at the verb's preflight, kept for
-/// the process on the adapter branch. The wiring below opens every handle
-/// from this one site rather than building a `GitHubSite`, so the answer of
-/// the one realm question serves them all instead of a connection and a
-/// realm question per handle. A test of the served path puts its own site
-/// here, under `ADAPTER_TEST` with the assertions that depend on it.
+/// the process. The wiring below opens every handle from this one site,
+/// so the answer of the one realm question serves them all instead of a
+/// connection and a realm question per handle. A test of the served path
+/// puts its own site here, under `ADAPTER_TEST` with the assertions that
+/// depend on it.
 static OPERATOR: std::sync::Mutex<Option<Arc<dyn tehas_ports::Site>>> = std::sync::Mutex::new(None);
 
 /// The cycle caller's site over the socket directory the operator gives in
 /// the environment (10.6, `Socket::Cycle`). The realm question is the
 /// preflight, asked on the bare connection before any handle opens: `Err`
 /// names a host that is down, silent or unreadable. Its writes are pinned
-/// by the id on record under `home`, as the direct site's are (#3437).
+/// by the id on record under `home` (#3437).
 fn adapter_site(
     lookup: &dyn Fn(&str) -> Option<String>,
     home: &Path,
@@ -568,9 +558,9 @@ fn adapter_site(
     tehas_adapter_api::operator::connect_with(
         lookup,
         tehas_adapter_api::sockets::Socket::Cycle,
-        tehas_github::project_pin(home),
-        // The bot id on record, as the in tree site reads it: the host
-        // reads the factory's own account by it.
+        tehas_core::call::project_pin(home),
+        // The bot id on record: the host reads the factory's own account
+        // by it.
         tehas_core::accounts::bot(home).1,
         cycle_lender(lookup),
     )
@@ -579,16 +569,41 @@ fn adapter_site(
 }
 
 /// The cycle supervisor's lender (10.4): on the upstream path the
-/// stamping lender, which stamps the Cycle socket's bound and the
+/// stamping lender, which stamps the Cycle socket's scope word and the
 /// addresses the factory resolved for the upstream's host, and lends no
-/// token; on the direct path it lends nothing: the supervisor cannot
+/// token; on the direct path the entry's lender: the supervisor cannot
 /// reach the app's mint, which is ops'. The law in the tests below
-/// reads the bound this one function gives, so a wrong socket at the
+/// reads the scope this one function gives, so a wrong socket at the
 /// connect site goes red.
 fn cycle_lender(
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>> {
-    tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Cycle, lookup)
+    tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Cycle, lookup).or_else(
+        || {
+            tehas_adapter_api::direct::lender(
+                tehas_core::features::release_entry_hosts(),
+                cycle_token(lookup),
+                &|why| eprintln!("tehas-cycle: {why}, so the supervisor dials no host"),
+            )
+        },
+    )
+}
+
+/// The supervisor's token half of the direct arm: the host's own row asked
+/// of the console of this host, through the one lender of the holder, as the
+/// dispatcher asks it. The supervisor labels and comments, which the
+/// cycle's row may not: that row is the container's, asked in work.rs.
+fn cycle_token(
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>> {
+    let program = tehas_core::token_ask::Program::of_this_host(lookup);
+    let row = tehas_core::token_ask::Row::Host;
+    let ask = tehas_core::token_ask::whole_token_ask(program, row, None, lookup);
+    Some(tehas_adapter_api::holder::lender(
+        Box::new(ask),
+        Box::new(|why| eprintln!("tehas-cycle: {why}, so this call carries no token")),
+        Box::new(std::time::Instant::now),
+    ))
 }
 
 /// The operator's adapter, asked before the verb's work: the realm question
@@ -617,177 +632,62 @@ fn ports_start(home: &Path) {
     }
 }
 
-/// `gh-port <gh's words>` (#4860): one call of the gh wrapper's table made
-/// through the operator's site, as `tehas_cycle::gh_port` says. Nothing is
-/// sent, and the answer is `NOT_TAKEN` so the wrapper runs the real gh,
-/// when the words are no shape, name another repository than TEHAS_REPO,
-/// or the operator's adapter does not serve this host's ports.
-fn gh_port_verb(home: &Path, words: &[String]) -> ! {
-    use tehas_cycle::gh_port::{answer, NOT_TAKEN};
-    use tehas_ports::{Actor, Caller, Scope, Site};
-    let fallback = |why: &str| -> ! {
-        eprintln!("tehas-gh: the port did not take the call ({why}); gh makes it");
-        std::process::exit(NOT_TAKEN)
-    };
-    let Some(shape) = tehas_github::gh_shapes::shape(words) else {
-        fallback("not a call of the table")
-    };
-    let own = std::env::var("TEHAS_REPO").unwrap_or_default();
-    if own.is_empty() || shape.repo() != Some(own.as_str()) {
-        fallback("not this factory's repository")
-    }
-    if let Err(why) = preflight(&tehas_core::features::env_lookup, home) {
-        fallback(&format!("the adapter is not reachable: {why}"))
-    }
-    let Some(site) = OPERATOR.lock().unwrap().clone() else {
-        fallback("the adapter host does not serve this host")
-    };
-    let mut w = match site.blueprint_writes(&Actor::Ours(Scope::Full), Caller::new("gh-port")) {
-        Ok(w) => w,
-        Err(e) => fallback(e.line()),
-    };
-    let Some(ask) = ask_of(&shape) else {
-        fallback("a body on standard input")
-    };
-    let s = answer(&ask, &mut *w);
-    tehas_core::out!("{}", s.out);
-    eprint!("{}", s.err);
-    std::process::exit(s.rc)
-}
-
-/// A call of the gh wrapper's table in tehas's terms, for `gh_port`: the
-/// wiring is the one place that reads the GitHub adapter's shapes. None for
-/// a body on standard input, which is gh's alone.
-fn ask_of(shape: &tehas_github::gh_shapes::Shape) -> Option<tehas_cycle::gh_port::Ask> {
-    use tehas_cycle::gh_port::{Ask, Shown, Text};
-    use tehas_github::gh_shapes::{Body, Field, Shape};
-    let no = |n: std::num::NonZeroU64| tehas_ports::BlueprintNo::new(n.get());
-    let text = |b: &Body| match b {
-        Body::Text(t) => Some(Text::Given(t.clone())),
-        Body::File(p) => Some(Text::File(p.clone())),
-        Body::Stdin => None,
-    };
-    Some(match shape {
-        Shape::View { no: n, fields, .. } => Ask::View {
-            no: no(*n)?,
-            shown: fields
-                .iter()
-                .map(|f| match f {
-                    Field::Number => Shown::Number,
-                    Field::Title => Shown::Title,
-                    Field::Body => Shown::Body,
-                    Field::State => Shown::State,
-                    Field::Url => Shown::Url,
-                })
-                .collect(),
-        },
-        Shape::Comment { no: n, body, .. } => Ask::Comment {
-            no: no(*n)?,
-            body: text(body)?,
-        },
-        Shape::Open { title, body, .. } => Ask::Open {
-            title: title.clone(),
-            body: text(body)?,
-        },
-        Shape::Edit {
-            no: n, title, body, ..
-        } => Ask::Edit {
-            no: no(*n)?,
-            title: title.clone(),
-            body: match body {
-                Some(b) => Some(text(b)?),
-                None => None,
-            },
-        },
-    })
-}
-
 /// Whether the verb's preflight kept the operator's site, which then serves
 /// its ports and the start holds no app GH_TOKEN. The cycle token is still
-/// minted and the finish still finds gh. The attach fetch runs with no token,
-/// a named limit until it moves to the ports.
+/// minted. The attach fetch runs with no token, a named limit until it moves
+/// to the ports.
 fn served() -> bool {
     OPERATOR.lock().unwrap().is_some()
 }
 
 /// The site the wiring opens its handles on: the operator's, when the
-/// verb's preflight reached it, and the direct `GitHubSite` of the
-/// repository otherwise. The adapter branch builds no site of its own and
+/// verb's preflight kept it. The wiring builds no site of its own and
 /// hands no runner: the operator runs the gh it holds, under the bounds it
-/// serves, so the caller's bound and the relay's token go unused there.
-fn ports_site(built_in: impl FnOnce() -> tehas_github::GitHubSite) -> Arc<dyn tehas_ports::Site> {
+/// serves, so the caller's bound and the relay's token go unused there. A
+/// run whose preflight kept none gets the one refused outcome: its steps
+/// stop with the words they already have for a handle that cannot be made.
+fn ports_site() -> tehas_ports::Got<Arc<dyn tehas_ports::Site>> {
     match OPERATOR.lock().unwrap().clone() {
-        Some(site) => site,
-        None => Arc::new(built_in()),
+        Some(site) => Ok(site),
+        None => Err(tehas_ports::Outcome::Refused(
+            tehas_ports::Refusal::Unsupported,
+        )),
     }
 }
 
-/// The relay's blueprints write handle, from the GitHub adapter's site,
-/// acting as the factory's account. The gh it runs is the relay's own, with
-/// the token the relay asked for this request: the site is handed that
-/// runner and holds no token of its own. On the adapter branch the
-/// operator's adapter answers the handle and the runner is never asked for:
-/// no token of the relay crosses the socket.
+/// The relay's blueprints write handle, from the operator's site: no token
+/// of the relay crosses the socket. Its calls end by `until`.
 fn writes(
-    home: &Path,
-    repo: &str,
-    gh: Box<dyn tehas_core::forge::GhRunner>,
+    _home: &Path,
+    _repo: &str,
+    until: tehas_ports::At,
 ) -> tehas_ports::Got<Box<dyn tehas_ports::BlueprintWrites>> {
     use tehas_ports::{Actor, Caller, Scope, Site};
-    let (login, id) = tehas_core::accounts::bot(home);
-    let runner = std::sync::Mutex::new(Some(gh));
-    let site =
-        ports_site(|| {
-            let make: tehas_github::MakeRunner =
-                Arc::new(move |_| {
-                    runner.lock().ok().and_then(|mut r| r.take()).ok_or(
-                        tehas_ports::Outcome::Refused(tehas_ports::Refusal::Unsupported),
-                    )
-                });
-            tehas_github::GitHubSite::new(repo, &login, id, make)
-                .with_pin(tehas_github::project_pin(home))
-        });
+    let site = ports_site()?.until(until);
     let writes: Box<dyn tehas_ports::BlueprintWrites> =
         site.blueprint_writes(&Actor::Ours(Scope::Full), Caller::new("relay"))?;
     Ok(writes)
 }
 
-/// The host a finish run asks, from a `PATH` value: the two lookups decide
-/// on whether the preflight kept the operator's site. Where it did, the
-/// finish builds its host and asks its ports with the tool not on the path,
-/// and a call that names the tool is refused by the host itself; the push
-/// keeps the host's git credential either way. Where it did not, both
-/// lookups and every run stay as they are.
+/// The host a finish run asks, from a `PATH` value: git is the one lookup,
+/// whatever the preflight kept. The tool of the command line client is
+/// wanted nowhere: the preflight's site answers the rest through the ports,
+/// and a call that names the tool is refused by the host itself. The push
+/// keeps the host's git credential.
 fn finish_host(path: &str) -> Result<finish::Live, String> {
-    finish::Live::on_path(path, served())
+    finish::Live::on_path(path)
 }
 
-/// What a finish asks of the code host, from the GitHub adapter's site acting
-/// as the factory's account, its gh the host's own under the finish's bound.
-/// On the adapter branch the handles come from the operator's site
-/// instead, and the finish's bound is the operator's to keep.
+/// What a finish asks of the code host, from the operator's site acting as
+/// the factory's account; the finish's bound is the operator's to keep. The
+/// run's own accounts, the ids under --home, count the open pull requests.
 fn finish_ports(
     home: &Path,
-    repo: &str,
     accounts: tehas_core::accounts::Accounts,
 ) -> tehas_ports::Got<finish::Ports> {
     use tehas_ports::{Actor, Caller, Scope, Site};
-    let (login, id) = tehas_core::accounts::bot(home);
-    let site = ports_site(|| {
-        let make: tehas_github::MakeRunner = Arc::new(move |_| {
-            let mut b =
-                tehas_core::forge::Bounded::new(tehas_github::host_gh(), finish::cmd::BOUND);
-            b.grace = finish::cmd::GRACE;
-            Ok(Box::new(b) as Box<dyn tehas_core::forge::GhRunner>)
-        });
-        // The list of open pull requests is vouched by the run's own
-        // accounts, the ids under --home, never by TEHAS_HOME's. The
-        // accounts and the bot's id are the run's own facts either way:
-        // they count the open pull requests on both branches.
-        tehas_github::GitHubSite::new(repo, &login, id, make)
-            .with_accounts(accounts.clone())
-            .with_pin(tehas_github::project_pin(home))
-    });
+    let id = tehas_core::accounts::bot(home).1;
+    let site = ports_site()?;
     let (by, c) = (Actor::Ours(Scope::Full), Caller::new("finish"));
     Ok(finish::Ports {
         code_host: site.code_host(&by, c)?,
@@ -797,38 +697,50 @@ fn finish_ports(
     })
 }
 
-/// The GitHub adapter's site on `repo`, knowing the factory's account by the
-/// bot's recorded id, its gh the host's own under `bound` and `grace`. The
-/// host's gh takes the factory's token itself: the site is handed a runner
-/// and holds none. The direct maker, which the wiring uses where the adapter
-/// host is not installed, its socket directory is not given, or a test
-/// keeps the gh stub.
-fn host_site(
-    home: &Path,
-    repo: &str,
+/// The handles a cycle's report writes through, from the operator's site.
+/// Their calls end `bound` from now: the deadline goes with each call to the
+/// host. A bound at or past the host's own of one call names no deadline,
+/// since each call ends by the host's and the handles serve the next one.
+fn handles(
+    _home: &Path,
+    _repo: &str,
     bound: Duration,
-    grace: Duration,
-) -> tehas_github::GitHubSite {
-    let (login, id) = tehas_core::accounts::bot(home);
-    let make: tehas_github::MakeRunner = Arc::new(move |_| {
-        let mut b = tehas_core::forge::Bounded::new(tehas_github::host_gh(), bound);
-        b.grace = grace;
-        Ok(Box::new(b) as Box<dyn tehas_core::forge::GhRunner>)
-    });
-    tehas_github::GitHubSite::new(repo, &login, id, make).with_pin(tehas_github::project_pin(home))
+) -> tehas_ports::Got<tehas_cycle::apply::Handles> {
+    handles_on(ports_site()?, bound)
 }
 
-/// The handles a cycle's report writes through, from the GitHub adapter, its
-/// gh the host's own under the report's bound. On the adapter branch
-/// they come from the operator's site instead, under the bounds it serves.
-fn handles(
-    home: &Path,
-    repo: &str,
+/// The handles the start of `tehas work` reads its issue and comments
+/// through, as [`handles`] makes them, save that what a first open pays
+/// once, the connection, the addresses of the names and the token, is paid
+/// before `bound` begins: on a view of the host's own bound, which the view
+/// of `bound` is made of and takes its names from. That open only
+/// prepares, so its failure is left to the handles.
+fn start_handles(
+    _home: &Path,
+    _repo: &str,
     bound: Duration,
-    grace: Duration,
 ) -> tehas_ports::Got<tehas_cycle::apply::Handles> {
-    use tehas_ports::{Actor, Caller, Scope, Site};
-    let site = ports_site(|| host_site(home, repo, bound, grace));
+    use tehas_adapter_api::caller::SERVED_CALL_CAP;
+    use tehas_ports::{Actor, At, Caller, Scope, Site};
+    let mut site = ports_site()?;
+    if bound < SERVED_CALL_CAP {
+        let cap = i64::try_from(SERVED_CALL_CAP.as_secs()).unwrap_or(i64::MAX);
+        site = site.until(At::new(tehas_core::time::now() + cap + 1));
+        drop(site.blueprints(&Actor::Ours(Scope::Full), Caller::new("report")));
+    }
+    handles_on(site, bound)
+}
+
+fn handles_on(
+    mut site: Arc<dyn tehas_ports::Site>,
+    bound: Duration,
+) -> tehas_ports::Got<tehas_cycle::apply::Handles> {
+    use tehas_ports::{Actor, At, Caller, Scope, Site};
+    if bound < tehas_adapter_api::caller::SERVED_CALL_CAP {
+        // A deadline is whole seconds: the one begun is not taken off.
+        let secs = i64::try_from(bound.as_secs()).unwrap_or(i64::MAX);
+        site = site.until(At::new(tehas_core::time::now() + secs + 1));
+    }
     let (by, c) = (Actor::Ours(Scope::Full), Caller::new("report"));
     let writes: Box<dyn tehas_ports::Writes> = if tehas_core::read_only::on() {
         Box::new(tehas_ports::ReadOnly)
@@ -856,7 +768,7 @@ fn merge_at(home: &Path) -> Box<dyn FnMut(tehas_ports::ChangeNo) -> Option<tehas
     let repo = std::env::var("TEHAS_REPO").unwrap_or_default();
     // The very handles the report writes through: a cycle holds one set of
     // runner settings, and a read that cannot even be wired answers nothing.
-    let mut h = match handles(home, &repo, Duration::from_secs(30), Duration::from_secs(5)) {
+    let mut h = match handles(home, &repo, Duration::from_secs(30)) {
         Ok(h) => h,
         Err(_) => return Box::new(|_| None),
     };
@@ -871,7 +783,7 @@ fn work_verb(home: &Path, n: u64, args: &[String], rest: &[&str]) -> ! {
         driver: None,
         console: String::new(),
         writes,
-        handles,
+        handles: start_handles,
         served: false,
     };
     let mut it = rest.iter();
@@ -1130,7 +1042,7 @@ fn finish_verb(n: u64, args: &[String], rest: &[&str]) -> ! {
         Ok(host) => host,
         Err(e) => fail(e),
     };
-    let mut ports = match finish_ports(&plan.home, &plan.repo, accounts) {
+    let mut ports = match finish_ports(&plan.home, accounts) {
         Ok(p) => p,
         Err(e) => fail(format!("the code host gives no handle: {}", e.line())),
     };
@@ -1140,10 +1052,22 @@ fn finish_verb(n: u64, args: &[String], rest: &[&str]) -> ! {
             finish::say(n, &format!("{}{}", finish::SAID, done.said));
         }
         finish::say(n, &done.why);
-        std::process::exit(1);
+        std::process::exit(exit_of(&done));
     }
     tehas_core::outln!("{}", done.url);
     std::process::exit(0);
+}
+
+/// The exit of a finish that refused: the configuration error when the
+/// code host refused its remote, and the plain 1 for every other why, as
+/// it has been. The refusal is decided where the remote is answered,
+/// never here; this only reads the word that carries it.
+fn exit_of(done: &finish::Finished) -> i32 {
+    if done.why == finish::run::REFUSED_REMOTE {
+        tehas_core::exit::SETTINGS as i32
+    } else {
+        1
+    }
 }
 
 /// The renewer of a cycle's GitHub token: it runs to the end of the cycle and
@@ -1241,7 +1165,7 @@ fn last_attempt(n: u64, result: &str, workspace: &Path) {
 
 #[cfg(test)]
 mod tests {
-    use super::{adapter_on, finish_ports, handles, preflight, writes};
+    use super::{adapter_on, finish_ports, handles, preflight, start_handles, writes};
     use std::io::Read as _;
     use std::os::unix::net::UnixListener;
     use std::path::{Path, PathBuf};
@@ -1250,7 +1174,6 @@ mod tests {
     use tehas_adapter_api::operator::SOCK_DIR;
     use tehas_adapter_api::serve::Served;
     use tehas_adapter_api::sockets::{opened_port, serves, Port, Socket, WORLD_PORTS};
-    use tehas_core::forge::GhRunner;
     use tehas_ports::fake::{FakeSite, World};
     use tehas_ports::{
         Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites, Got,
@@ -1261,26 +1184,150 @@ mod tests {
     const REPO: &str = "acme/widget";
 
     /// G1: the connect site's lender gives the Cycle socket the writer's
-    /// bound on a real setting, and lends no token: a wrong socket at
-    /// the site reads a different bound here.
+    /// scope on a real setting, and lends no token: a wrong socket at
+    /// the site reads a different scope here.
     #[test]
-    fn the_connect_site_lender_stamps_the_cycle_bound() {
+    fn the_connect_site_lender_stamps_the_cycle_scope() {
         let lookup = |name: &str| {
             (name == "TEHAS_ADAPTER_UPSTREAM").then(|| "https://adapter.example.org".to_string())
         };
         let keys = super::cycle_lender(&lookup).expect("an upstream named makes the lender");
         assert!(keys.lend().is_none(), "the upstream path lends no token");
-        let bound = keys.bound().expect("the cycle stamps its bound");
-        assert!(
-            bound.iter().any(|(_, level)| level == "write"),
-            "the cycle writes: {bound:?}"
+        assert_eq!(
+            keys.scope(),
+            Some(tehas_ports::Scope::Full),
+            "the writer's scope, not the reader's"
         );
-        assert!(
-            bound
-                .iter()
-                .any(|(name, level)| name == "issues" && level == "write"),
-            "the writer's bound, not the reader's: {bound:?}"
+    }
+
+    /// The direct path's lender is the one of the checked entry (10.3):
+    /// it stands so the host dials by name, and it lends no token and
+    /// stamps no scope, as the supervisor lent nothing and stamped
+    /// nothing before the wrap.
+    #[test]
+    fn the_direct_lender_names_the_entrys_hosts() {
+        let keys =
+            super::cycle_lender(&lookup(&[])).expect("the direct path lends the entry's hosts");
+        assert!(keys.lend().is_none(), "the supervisor lends no token");
+        assert_eq!(keys.scope(), None, "and stamps no scope");
+    }
+
+    /// A token of the laws: about 520 characters of a real shape,
+    /// holding dots, as the longest answers of the host are.
+    fn law_token() -> String {
+        let head = "eyJhbGci0iJzdGEi0IJyczI10iIsInR5cCI6IkpXVCJ9";
+        let body = "eyJpYXQiOjE3NjAwMDAwMDAsImV4cCI6MTc2MDAwMzYwMH0";
+        format!(
+            "{head}.{body}.{}",
+            "Z".repeat(520 - head.len() - body.len() - 2)
+        )
+    }
+
+    /// The console of the laws: it records each ask and answers with a
+    /// token of the laws. It stands under `libexec`, as install.sh puts
+    /// it, so the home whose kept folder holds the pair is this directory.
+    fn law_console(dir: &std::path::Path, body: &str) -> PathBuf {
+        let bin = dir.join("libexec/console");
+        std::fs::create_dir_all(bin.parent().expect("the folder of the console"))
+            .expect("the libexec folder is made");
+        tehas_core::testing::write_exe(&bin, format!("#!/bin/sh\n{body}\n"))
+            .expect("the law's console stands");
+        bin
+    }
+
+    /// A console body that records each ask, keeps the token and its true
+    /// end in the row's folder as the host's console does, and answers
+    /// with a token.
+    fn answer(record: &std::path::Path, kept: &std::path::Path) -> String {
+        let until = tehas_core::time::now() + 86400;
+        format!(
+            "mkdir -p '{}'\necho \"$0 $*\" >> '{}'\nprintf '%s\\n' '{}' > '{}/token'\nprintf '%s\\n' '{}' > '{}/token.expires'\nprintf '%s\\n' '{}'",
+            kept.display(),
+            record.display(),
+            law_token(),
+            kept.display(),
+            until,
+            kept.display(),
+            law_token()
+        )
+    }
+
+    /// The direct arm lends the host's row of the token command: the
+    /// record of the command shows the bare ask, and the entry's lender
+    /// stands beside the token.
+    #[test]
+    fn the_direct_lender_lends_the_hosts_row_of_the_token_command() {
+        let dir = tehas_core::testdir::TestDir::new("token-row");
+        let record = dir.join("asked");
+        let kept = tehas_core::home::Home::new(dir.path().to_path_buf())
+            .token_dir(tehas_core::token_ask::Row::Host.kept_dir());
+        let bin = law_console(&dir, &answer(&record, &kept));
+        let keys = super::cycle_lender(&lookup(&[("TEHAS_CONSOLE_CMD", bin.to_str().unwrap())]))
+            .expect("the direct path lends the entry's hosts and the token");
+        let token = keys
+            .lend()
+            .expect("the token had under the host's row is lent");
+        assert_eq!(
+            token.secret.expose(),
+            law_token(),
+            "the very token of the law"
         );
+        assert_eq!(
+            std::fs::read_to_string(&record)
+                .expect("the command said what it was asked")
+                .trim(),
+            format!("{} tehasbot adapter-token", bin.display()),
+            "the host's row alone"
+        );
+        assert_eq!(
+            keys.scope(),
+            None,
+            "the entry's lender still stamps no scope"
+        );
+        assert_eq!(
+            keys.resolved(Some(std::time::Duration::ZERO)),
+            Vec::new(),
+            "and answers past its time"
+        );
+    }
+
+    /// The whole law of the direct arm: a copy of this law binary beside
+    /// its own console, both test names unset, lends the token of that console.
+    #[test]
+    fn the_direct_lender_lends_the_console_beside_the_running_program() {
+        let dir = tehas_core::testdir::TestDir::new("token-beside");
+        let record = dir.join("asked");
+        let kept = tehas_core::home::Home::new(dir.path().to_path_buf())
+            .token_dir(tehas_core::token_ask::Row::Host.kept_dir());
+        let bin = law_console(&dir, &answer(&record, &kept));
+        let child = dir.join("libexec/law-child");
+        tehas_core::testing::copy_exe(std::env::current_exe().unwrap(), &child).expect("a copy");
+        let out = dir.join("found");
+        let ran = std::process::Command::new(&child)
+            .args(["--exact", "tests::the_child_lends_beside_it"])
+            .env("TEHAS_CYCLE_LAW_CHILD", &out)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("the child runs");
+        assert!(ran.status.success(), "the child law ran to its end");
+        let spoke = std::fs::read_to_string(&out).expect("the child spoke");
+        let kept = std::fs::read_to_string(&record).expect("the ask was kept");
+        let tok = law_token();
+        let cmd = bin.display().to_string();
+        let want = format!("{tok}|{cmd} tehasbot adapter-token");
+        assert_eq!(format!("{}|{}", spoke.trim(), kept.trim()), want, "one ask");
+    }
+
+    /// The child's half, run by the law above: lends from the console beside it.
+    #[test]
+    fn the_child_lends_beside_it() {
+        let out = match std::env::var("TEHAS_CYCLE_LAW_CHILD") {
+            Ok(o) if !o.is_empty() => o,
+            _ => return,
+        };
+        let keys = super::cycle_lender(&lookup(&[])).expect("the direct path lends");
+        let token = keys.lend().expect("the console beside the program answers");
+        let _ = std::fs::write(&out, token.secret.expose());
     }
 
     /// A lookup over fixed pairs: what tehas_load and the operator leave in
@@ -1346,16 +1393,6 @@ mod tests {
             }
         });
         dir
-    }
-
-    /// A runner of gh that runs none: the relay's handle of the built-in
-    /// site is handed one, and the adapter branch must never ask for it.
-    struct NoRun;
-
-    impl GhRunner for NoRun {
-        fn run(&mut self, _: &[&str]) -> Result<String, String> {
-            Err("the test runs no gh".to_string())
-        }
     }
 
     /// The accounts a test hands the finish: one listed login, no ids.
@@ -1440,9 +1477,112 @@ mod tests {
         fn mark_name(&self, mark: &Mark) -> String {
             self.inner.mark_name(mark)
         }
-        fn until(&self, until: At) -> Arc<dyn Site> {
-            self.inner.until(until)
+        fn read_names(&self, text: &str) -> tehas_ports::Got<Vec<tehas_ports::Named>> {
+            self.inner.read_names(text)
         }
+        fn read_page(
+            &self,
+            page: &tehas_ports::SitePage,
+        ) -> tehas_ports::Got<Option<tehas_ports::WebLink>> {
+            self.inner.read_page(page)
+        }
+        fn until(&self, until: At) -> Arc<dyn Site> {
+            self.note("until");
+            Arc::new(Recorded {
+                repo: self.repo.clone(),
+                inner: self.inner.until(until),
+            })
+        }
+    }
+
+    /// The bound of the report's calls goes to the site as a deadline. One
+    /// past the host's own bound of a call says nothing, or it would end the
+    /// calls after the first.
+    #[test]
+    fn a_bound_shorter_than_the_hosts_is_the_deadline_of_the_calls() {
+        let _serial = ADAPTER_TEST.lock().unwrap();
+        clear();
+        let home = temp("home");
+        for (bound, asked) in [(20, 1), (60, 0), (120, 0)] {
+            let repo = format!("acme/bound-{bound}");
+            *super::OPERATOR.lock().unwrap() = Some(Arc::new(Recorded {
+                repo: repo.clone(),
+                inner: Arc::new(FakeSite::new(&World::new())),
+            }));
+            handles(&home, &repo, std::time::Duration::from_secs(bound)).expect("the handles");
+            let untils = opened(&repo).iter().filter(|p| **p == "until").count();
+            assert_eq!(untils, asked, "{bound}");
+        }
+        clear();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The start of tehas work opens one handle on a view of the host's own
+    /// bound before the view of its bound is made of it, so that view's time
+    /// is its calls'. The report opens none first, and a bound at or past
+    /// the host's own makes no view.
+    #[test]
+    fn the_start_pays_for_a_first_open_before_its_bound_and_the_report_does_not() {
+        let _serial = ADAPTER_TEST.lock().unwrap();
+        clear();
+        let home = temp("home");
+        let seven = [
+            "ticket-writes",
+            "blueprint-writes",
+            "code-host-writes",
+            "tickets",
+            "blueprints",
+            "code-host",
+            "board",
+        ];
+        type Of = tehas_cycle::apply::HandlesOf;
+        for (name, of, bound, want) in [
+            (
+                "start-20",
+                start_handles as Of,
+                20,
+                [&["until", "blueprints", "until"], &seven[..]].concat(),
+            ),
+            (
+                "report-20",
+                handles as Of,
+                20,
+                [&["until"], &seven[..]].concat(),
+            ),
+            ("start-60", start_handles as Of, 60, seven.to_vec()),
+        ] {
+            let repo = format!("acme/{name}");
+            *super::OPERATOR.lock().unwrap() = Some(Arc::new(Recorded {
+                repo: repo.clone(),
+                inner: Arc::new(FakeSite::new(&World::new())),
+            }));
+            of(&home, &repo, std::time::Duration::from_secs(bound)).expect("the handles");
+            assert_eq!(opened(&repo), want, "{name}");
+        }
+        clear();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A minute from now, the time a relayed write is given here.
+    fn soon() -> tehas_ports::At {
+        tehas_ports::At::new(tehas_core::time::now() + 60)
+    }
+
+    /// The time of a relayed request goes to the site as the deadline.
+    #[test]
+    fn the_relays_calls_carry_the_time_of_their_request() {
+        let _serial = ADAPTER_TEST.lock().unwrap();
+        clear();
+        let home = temp("home");
+        let repo = "acme/relay-until".to_string();
+        *super::OPERATOR.lock().unwrap() = Some(Arc::new(Recorded {
+            repo: repo.clone(),
+            inner: Arc::new(FakeSite::new(&World::new())),
+        }));
+        writes(&home, &repo, soon()).expect("the handle");
+        assert!(opened(&repo).contains(&"until"));
+        clear();
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// The variables of a case, the home, and whether the adapter is taken.
@@ -1581,11 +1721,33 @@ mod tests {
         preflight(&found, &home).expect("the direct path needs no adapter");
         // The one question the environment was asked was the stub: the
         // direct path looks for no socket directory of the operator,
-        // and keeps no site: the wiring builds its own.
+        // and keeps no site: the wiring opens no handle.
         assert_eq!(*ASKED.lock().unwrap(), vec![stub.to_string()]);
         assert!(super::OPERATOR.lock().unwrap().is_none());
-        // So the verbs take the built-in path: gh and the app's token.
+        // So the verbs take the direct path: the gh of their PATH.
         assert!(!super::served());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The wiring builds no site of its own: a run whose preflight kept
+    /// none opens no handle, and each wiring answers with the one refusal
+    /// its steps already stop on.
+    #[test]
+    fn the_wiring_opens_no_handle_without_a_kept_site() {
+        let _serial = ADAPTER_TEST.lock().unwrap();
+        clear();
+        let home = temp("nosite");
+        let got = [
+            writes(&home, REPO, soon()).map(|_| ()),
+            handles(&home, REPO, std::time::Duration::from_secs(30)).map(|_| ()),
+            finish_ports(&home, accounts()).map(|_| ()),
+        ];
+        for o in got {
+            let Err(e) = o else {
+                panic!("a handle opened over no socket");
+            };
+            assert_eq!(e.line(), "refused: not supported here", "{e:?}");
+        }
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -1618,7 +1780,7 @@ mod tests {
         // So the verbs write through it, and the start holds no app GH_TOKEN.
         assert!(super::served());
         let home = temp("home");
-        let mut ports = finish_ports(&home, REPO, accounts()).expect("the finish gets its handles");
+        let mut ports = finish_ports(&home, accounts()).expect("the finish gets its handles");
         assert!(ports.code_host.facts().is_ok(), "the read crossed");
         ports
             .writes
@@ -1631,14 +1793,13 @@ mod tests {
                 closes: Vec::new(),
             })
             .expect("the served host opens the change");
-        // The relay's handle, its gh never asked for: a runner that runs
-        // none answers nothing, and the read still crossed. The handle's
+        // The relay's handle: the read crosses. The handle's
         // own write method is named `open`, which the in process host
         // reads as a port open before it looks at the handle (serve.rs),
         // so a blueprint write cannot cross this host yet: the change
         // write above is the proof that a write crosses, and the ask to
         // route the method by its handle is in the run's report.
-        let mut relay = writes(&home, REPO, Box::new(NoRun)).expect("the relay gets its handle");
+        let mut relay = writes(&home, REPO, soon()).expect("the relay gets its handle");
         let plan = relay
             .blueprint(
                 tehas_ports::BlueprintNo::new(1).unwrap(),
@@ -1648,13 +1809,8 @@ mod tests {
         assert_eq!(plan.title, "a plan");
         // The report's handles open over the socket too, its writer with
         // them: a read-only instance is not asked here.
-        let h = handles(
-            &home,
-            REPO,
-            std::time::Duration::from_secs(30),
-            std::time::Duration::from_secs(5),
-        )
-        .expect("the report gets its handles");
+        let h = handles(&home, REPO, std::time::Duration::from_secs(30))
+            .expect("the report gets its handles");
         assert!(!h.writes.read_only());
         assert_eq!(w.wrote().len(), 1, "the change write crossed the socket");
         clear();
@@ -1680,9 +1836,10 @@ mod tests {
         bin.display().to_string()
     }
 
-    /// The finish's host follows the verb's preflight: served, the lookups
-    /// build it with the tool not on the path; direct, they refuse the run
-    /// before it begins, as they do today.
+    /// The finish's host and its ports follow the verb's preflight: served,
+    /// the host is built with the tool not on the path and the ports give
+    /// their handles; with no site kept the host still builds, the tool
+    /// wanted nowhere, and it is the ports that refuse the run.
     #[test]
     fn the_finish_host_follows_the_verb_preflight() {
         let _serial = ADAPTER_TEST.lock().unwrap();
@@ -1697,29 +1854,36 @@ mod tests {
             .expect("the operator answers");
         assert!(super::served());
         super::finish_host(&path).expect("served, the finish builds its host without the tool");
-        // Direct: the lookup refuses the run before it begins, as today.
+        super::finish_ports(&home, accounts()).expect("served, the finish gets its handles");
+        // With no site kept the host still builds: the tool is wanted
+        // nowhere. The ports are what stops the run, refused closed.
         clear();
-        let why = super::finish_host(&path).expect_err("direct, the tool is wanted");
-        assert!(why.contains("gh is not on PATH"), "{why}");
+        super::finish_host(&path).expect("the host builds with no site kept");
+        let Err(e) = super::finish_ports(&home, accounts()) else {
+            panic!("a finish over no kept site opened a handle");
+        };
+        assert_eq!(e.line(), "refused: not supported here");
         clear();
         drop(served);
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// The host the finish built served without the tool still refuses a
-    /// call that names it, in the words the host has always used for a tool
-    /// that is not there. The name of the tool comes from its one owner, as
-    /// every caller takes it.
+    /// The verb's exit of a refused remote is the configuration error;
+    /// every other why ends on the plain 1 it has always had.
     #[test]
-    fn a_served_host_built_without_the_tool_refuses_a_call_that_names_it() {
-        let dir = temp("served-no-tool-call");
-        let mut host = super::finish::Live::on_path(&toolless_path(&dir), true)
-            .expect("served, the tool's absence is no refusal");
-        let d = super::finish::Host::run(&mut host, tehas_github::host_gh(), &[], &dir);
-        assert!(!d.ok(), "{d:?}");
-        assert!(d.err.contains("gh is not on PATH"), "{}", d.err);
-        let _ = std::fs::remove_dir_all(&dir);
+    fn a_refused_remote_exits_the_configuration_error() {
+        let refused = super::finish::Finished {
+            url: String::new(),
+            why: super::finish::run::REFUSED_REMOTE.to_string(),
+            said: String::new(),
+        };
+        assert_eq!(super::exit_of(&refused), 78);
+        let other = super::finish::Finished {
+            why: "the remote could not be named".to_string(),
+            ..refused
+        };
+        assert_eq!(super::exit_of(&other), 1);
     }
 
     #[test]
@@ -1811,22 +1975,17 @@ mod tests {
             inner: held,
         }));
         let home = temp("home");
-        let _ports = finish_ports(&home, REPO, accounts()).expect("the finish gets its handles");
-        let _relay = writes(&home, REPO, Box::new(NoRun)).expect("the relay gets its handle");
-        let _report = handles(
-            &home,
-            REPO,
-            std::time::Duration::from_secs(30),
-            std::time::Duration::from_secs(5),
-        )
-        .expect("the report gets its handles");
+        let _ports = finish_ports(&home, accounts()).expect("the finish gets its handles");
+        let _relay = writes(&home, REPO, soon()).expect("the relay gets its handle");
+        let _report = handles(&home, REPO, std::time::Duration::from_secs(30))
+            .expect("the report gets its handles");
         // The finish opens the code host's two handles, the relay the
         // blueprints' write handle, the report the writes of all three and
         // the reads of tickets, blueprints, code host and board. Every one
         // of them is a port the caller's own socket serves (10.5).
         let ports = opened(REPO);
         assert!(!ports.is_empty());
-        for word in ports.iter() {
+        for word in ports.iter().filter(|w| **w != "until") {
             let port = Port::parse(word).expect(word);
             assert!(
                 serves(Socket::Cycle, port),

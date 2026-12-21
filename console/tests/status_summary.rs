@@ -10,6 +10,24 @@ use std::fs;
 use std::path::Path;
 use tehas_core::home::State;
 use tehas_core::time::{iso, now};
+use tehas_ports::{Act, Mark, State as SiteState};
+
+/// The drained status asks the operator's site for every read: a served
+/// fake answers from the pages the reset planted.
+fn arm_site(w: &World) {
+    let site = served_world();
+    let marks = [
+        Mark::Act(Act::Approve),
+        Mark::Act(Act::Approve),
+        Mark::State(SiteState::AwaitingMerge),
+        Mark::State(SiteState::NeedsPerson),
+    ];
+    for (n, m) in [3u64, 4, 5, 6].into_iter().zip(marks) {
+        site.clone()
+            .ticket(n, |t| t.title("t").text("Words.").mark(m.clone()));
+    }
+    let _st = w.serve(site);
+}
 
 /// `$status && $summary <words>`, the two outputs as one.
 fn status_then(w: &World, words: &[&str]) -> Run {
@@ -129,6 +147,7 @@ fn field(v: &Value, keys: &[&str]) -> Value {
 #[test]
 fn summary_a_health_file_older_than_ten_minutes_is_not_believed_exit_3() {
     let w = World::new("summary-old");
+    arm_site(&w);
     w.status();
     health_time(&w, json!(iso(now() - 3 * 3600)));
     let r = w.summary(&[]);
@@ -144,6 +163,7 @@ fn summary_a_health_file_older_than_ten_minutes_is_not_believed_exit_3() {
 #[test]
 fn summary_nine_minutes_old_is_still_believed() {
     let w = World::new("summary-nine");
+    arm_site(&w);
     w.status();
     health_time(&w, json!(iso(now() - 9 * 60)));
     let r = w.summary(&[]);
@@ -154,6 +174,7 @@ fn summary_nine_minutes_old_is_still_believed() {
 #[test]
 fn summary_a_time_that_cannot_be_read_counts_as_old() {
     let w = World::new("summary-unread");
+    arm_site(&w);
     w.status();
     health_time(&w, json!("yesterday"));
     let r = w.summary(&[]);
@@ -167,6 +188,7 @@ fn summary_a_time_that_cannot_be_read_counts_as_old() {
 #[test]
 fn summary_no_snapshot_yet_fails_exit_3_with_the_reason() {
     let w = World::new("summary-no-snapshot");
+    arm_site(&w);
     let h = w.health();
     let r = w.summary(&[]);
     let out = format!("{}\n{}", h.out, r.out);
@@ -178,6 +200,7 @@ fn summary_no_snapshot_yet_fails_exit_3_with_the_reason() {
 #[test]
 fn summary_no_health_file_is_exit_3_with_one_line_and_nothing_is_written() {
     let w = World::new("summary-no-health");
+    arm_site(&w);
     let r = w.summary(&[]);
     assert_eq!(r.rc, 3, "{}", r.out);
     has(
@@ -193,6 +216,7 @@ fn summary_no_health_file_is_exit_3_with_one_line_and_nothing_is_written() {
 #[test]
 fn summary_a_health_file_that_is_not_json_is_the_same() {
     let w = World::new("summary-not-json");
+    arm_site(&w);
     fs::create_dir_all(&w.live).unwrap();
     fs::write(w.live_file("health.json"), "not json\n").unwrap();
     let r = w.summary(&[]);
@@ -203,6 +227,7 @@ fn summary_a_health_file_that_is_not_json_is_the_same() {
 #[test]
 fn summary_reads_nothing_but_the_health_file_no_settings_no_gh_no_write() {
     let w = World::new("summary-reads");
+    arm_site(&w);
     w.status();
     w.clear_calls();
     w.instance(&[r#"echo "settings were read" >&2; exit 9"#]);
@@ -210,13 +235,14 @@ fn summary_reads_nothing_but_the_health_file_no_settings_no_gh_no_write() {
     let r = w.summary(&[]);
     assert_eq!(r.rc, 0, "{}", r.out);
     lacks(&r.out, "settings were read");
-    assert_eq!(w.gh(), "");
+    w.no_gh_ran();
     assert_eq!(sums(&w.live), before);
 }
 
 #[test]
 fn summary_takes_no_argument_but_json() {
     let w = World::new("summary-args");
+    arm_site(&w);
     let r = w.summary(&["--jsn"]);
     assert_eq!(r.rc, 64, "{}", r.out);
     has(&r.out, "usage: tehas status [--json]");
@@ -227,6 +253,7 @@ fn summary_takes_no_argument_but_json() {
 #[test]
 fn status_json_a_fresh_idle_factory_one_object_of_the_promised_shape() {
     let w = World::new("json-idle");
+    arm_site(&w);
     demand(&w, 0, 0, 30);
     let r = status_then(&w, &["--json"]);
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -250,11 +277,15 @@ fn status_json_a_fresh_idle_factory_one_object_of_the_promised_shape() {
 fn status_json_a_read_only_instance_says_so_the_snapshot_lists_what_its_starts_left_and_no_other_instance_has_the_key(
 ) {
     let w = World::new("json-read-only");
+    arm_site(&w);
     demand(&w, 0, 0, 30);
     let r = status_then(&w, &["--json"]);
     assert_eq!(json_of(&r)["readOnly"], Value::Null);
     assert_eq!(w.live_json("status.json")["readOnly"], Value::Null);
     w.reset();
+    // The reset takes the served site's evidence away with the rest of the
+    // run variables: arm it again for the read-only runs.
+    arm_site(&w);
     demand(&w, 0, 0, 30);
     w.minimal(&["TEHAS_READ_ONLY=1"]);
     // The workspace of #7, beside TEHAS_WORK_DIR, the default <home>/work/widget.
@@ -281,6 +312,7 @@ fn status_json_a_read_only_instance_says_so_the_snapshot_lists_what_its_starts_l
 #[test]
 fn status_json_the_demand_with_how_long_the_oldest_has_waited() {
     let w = World::new("json-demand");
+    arm_site(&w);
     demand(&w, 2, 5400, 30);
     let r = status_then(&w, &["--json"]);
     let v = json_of(&r);
@@ -292,6 +324,7 @@ fn status_json_the_demand_with_how_long_the_oldest_has_waited() {
 #[test]
 fn status_a_hold_on_refreshes_is_in_the_demand_and_in_the_text() {
     let w = World::new("refresh-hold");
+    arm_site(&w);
     demand(&w, 0, 0, 30);
     let hold = "the pi-rukas in the sandbox image does not take --continue-pr";
     edit(&w, "demand.json", |v| v["refreshHold"] = json!(hold));
@@ -305,6 +338,7 @@ fn status_a_hold_on_refreshes_is_in_the_demand_and_in_the_text() {
 #[test]
 fn status_issues_tehas_blocked_holds_by_the_label_alone_are_in_the_demand_and_in_the_text() {
     let w = World::new("label-alone");
+    arm_site(&w);
     demand(&w, 0, 0, 30);
     edit(&w, "demand.json", |v| v["labelAlone"] = json!([7, 9]));
     let r = status_then(&w, &["--json"]);
@@ -320,6 +354,7 @@ fn status_issues_tehas_blocked_holds_by_the_label_alone_are_in_the_demand_and_in
 #[test]
 fn status_no_hold_on_refreshes_no_line_and_no_field() {
     let w = World::new("no-refresh-hold");
+    arm_site(&w);
     demand(&w, 0, 0, 30);
     let r = status_then(&w, &[]);
     lacks(&r.out, "refresh   ");
@@ -333,6 +368,7 @@ fn status_no_hold_on_refreshes_no_line_and_no_field() {
 #[test]
 fn status_json_no_demand_from_the_last_ten_minutes_is_null() {
     let w = World::new("json-old-demand");
+    arm_site(&w);
     demand(&w, 2, 5400, 700);
     let r = status_then(&w, &["--json"]);
     assert_eq!(json_of(&r)["demand"], Value::Null);
@@ -342,6 +378,7 @@ fn status_json_no_demand_from_the_last_ten_minutes_is_null() {
 #[test]
 fn status_json_a_busy_factory_lists_its_running_cycles() {
     let w = World::new("json-busy");
+    arm_site(&w);
     w.cycle(true, "running", "develop");
     let r = status_then(&w, &["--json"]);
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -364,6 +401,7 @@ fn status_json_a_busy_factory_lists_its_running_cycles() {
 #[test]
 fn status_json_a_held_factory_says_why_and_the_room_under_each_cap() {
     let w = World::new("json-held");
+    arm_site(&w);
     w.held(
         "count",
         "holding: 1 cycles are running (limit 1)",
@@ -387,6 +425,7 @@ fn status_json_a_held_factory_says_why_and_the_room_under_each_cap() {
 #[test]
 fn status_an_unknown_gate_is_the_hold_in_the_text_and_in_json() {
     let w = World::new("unknown-gate");
+    arm_site(&w);
     demand(&w, 0, 0, 30);
     let text = r#"holding: the check "build / verify (linux)" on main at 0123456789ab finished without saying it passed: cycles start"#;
     w.held("unknown-gate", text, json!(1), json!(3));
@@ -405,6 +444,7 @@ fn status_an_unknown_gate_is_the_hold_in_the_text_and_in_json() {
 #[test]
 fn status_a_red_branch_is_the_hold_in_the_text_and_in_json() {
     let w = World::new("red");
+    arm_site(&w);
     w.held(
         "red",
         "holding: main is red at 0123456789ab",
@@ -423,6 +463,7 @@ fn status_a_red_branch_is_the_hold_in_the_text_and_in_json() {
 #[test]
 fn status_json_room_the_last_poll_did_not_read_is_left_out() {
     let w = World::new("json-room");
+    arm_site(&w);
     w.held("", "", json!(1), Value::Null);
     let r = status_then(&w, &["--json"]);
     let v = json_of(&r);
@@ -433,6 +474,7 @@ fn status_json_room_the_last_poll_did_not_read_is_left_out() {
 #[test]
 fn status_json_a_paused_factory_by_the_flag_is_held_by_the_pause() {
     let w = World::new("json-paused");
+    arm_site(&w);
     w.home_file(
         w.at().state(State::Pause),
         r#"{"by":"boss","at":"2026-10-15T10:00:00Z","reason":"waiting for the gate"}"#,
@@ -453,6 +495,7 @@ fn status_json_a_paused_factory_by_the_flag_is_held_by_the_pause() {
 #[test]
 fn status_json_a_failed_cycle_is_exit_3_as_the_text_is() {
     let w = World::new("json-failed");
+    arm_site(&w);
     w.cycle(false, "aborted", "develop");
     let r = status_then(&w, &["--json"]);
     assert_eq!(r.rc, 3, "{}", r.out);
@@ -464,6 +507,7 @@ fn status_json_a_failed_cycle_is_exit_3_as_the_text_is() {
 #[test]
 fn status_json_a_stale_health_file_is_exit_3_and_says_so() {
     let w = World::new("json-stale");
+    arm_site(&w);
     w.status();
     health_time(&w, json!(iso(now() - 3 * 3600)));
     let r = w.summary(&["--json"]);
@@ -477,6 +521,7 @@ fn status_json_a_stale_health_file_is_exit_3_and_says_so() {
 #[test]
 fn status_json_no_health_file_is_exit_3_with_nothing_on_standard_output() {
     let w = World::new("json-no-health");
+    arm_site(&w);
     let r = w.sh(&format!("{} --json 2>/dev/null", w.summary_cmd()));
     assert_eq!(r.rc, 3, "{}", r.out);
     assert_eq!(r.out, "");
@@ -485,6 +530,7 @@ fn status_json_no_health_file_is_exit_3_with_nothing_on_standard_output() {
 #[test]
 fn status_json_reads_nothing_but_the_health_file_no_settings_no_gh_no_write() {
     let w = World::new("json-reads");
+    arm_site(&w);
     demand(&w, 1, 60, 30);
     w.status();
     w.clear_calls();
@@ -493,6 +539,6 @@ fn status_json_reads_nothing_but_the_health_file_no_settings_no_gh_no_write() {
     let r = w.summary(&["--json"]);
     assert_eq!(r.rc, 0, "{}", r.out);
     lacks(&r.out, "settings were read");
-    assert_eq!(w.gh(), "");
+    w.no_gh_ran();
     assert_eq!(sums(&w.live), before);
 }

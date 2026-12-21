@@ -24,10 +24,10 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use tehas_core::time;
+use tehas_core::{read_only, time};
 use tehas_ports::{
     Bound, ChangeDigest, ChangeFilter, ChangeNo, ChangeState, ChangeStates, CodeHost, Outcome,
-    Passing, Sent, Unread,
+    Passing, Refusal, Sent, Unread,
 };
 
 const MARKER: &str = "<!-- tehas-preview -->";
@@ -46,14 +46,15 @@ const TAIL: &str =
 pub fn tell(
     n: &str,
     stamp: &str,
-    repo: &str,
+    // The repository of the sweep: the notice's own roads name no repo now,
+    // every one of them a port call on the settled site.
+    _repo: &str,
     root: &Path,
     address: &str,
     host: &mut Option<Box<dyn CodeHost + Send>>,
 ) {
     Tell {
         n,
-        repo,
         dir: root.join(n),
         address,
     }
@@ -88,6 +89,15 @@ fn ours(lines: &[&str]) -> bool {
     };
     mine(r.first())
         && (r.len() == 1 || (r.len() == 3 && bare(r[1]).is_empty() && bare(r[2]) == TAIL))
+}
+
+/// The body's edit asked of the operator's site: one `edit_change` of the
+/// code-host writes port, the title and the markers kept as they stand.
+fn edit_on_site(site: &mut dyn tehas_ports::Site, no: ChangeNo, new: &str) -> Result<(), Outcome> {
+    use tehas_ports::{Actor, Caller, MarkerEdit, Scope};
+    site.code_host_writes(&Actor::Ours(Scope::Full), Caller::new("preview"))?
+        .edit_change(no, None, Some(new), &MarkerEdit::default())
+        .map(|_| ())
 }
 
 /// The pull request read on the sweep's code-host handle. Ok(None): the
@@ -174,8 +184,6 @@ fn plan(answer: &ChangeDigest, block: &str, create: bool) -> Result<(Plan, Strin
 
 struct Tell<'a> {
     n: &'a str,
-    /// The repository, for the one write this command still makes with gh.
-    repo: &'a str,
     dir: PathBuf,
     address: &'a str,
 }
@@ -221,14 +229,35 @@ impl Tell<'_> {
         }
     }
 
-    fn gh(&self, args: &[&str]) -> Result<String, String> {
-        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-        let out = tehas_core::call::run("gh", &args, tehas_core::call::GH_BOUND);
-        if out.ok() {
-            Ok(out.out)
-        } else {
-            Err(out.err)
+    /// The edit of the description, on the operator's site alone: an answer
+    /// that gives no site is refused as the site's own refusal is, and the
+    /// host's own command starts for none of it; Ok is the site's time for
+    /// the change read once after it, empty when none.
+    fn edit(
+        &self,
+        new: &str,
+        host: &mut Option<Box<dyn CodeHost + Send>>,
+    ) -> Result<String, Outcome> {
+        let Some(no) = self.n.parse::<u64>().ok().and_then(ChangeNo::new) else {
+            return Err(Outcome::Unread(Unread::Malformed));
+        };
+        use tehas_ops::github::operator_site_in;
+        let (home, pin) = crate::wiring::home_pin();
+        let lookup = tehas_core::features::env_lookup;
+        match crate::wiring::settle(&lookup, home.as_deref(), pin, operator_site_in) {
+            crate::wiring::Settled::Site(mut site) => edit_on_site(&mut *site, no, new)?,
+            crate::wiring::Settled::Direct | crate::wiring::Settled::Refused(_) => {
+                return Err(Outcome::Unavailable {
+                    why: Passing::Unreachable,
+                    sent: Sent::No,
+                });
+            }
         }
+        let after = match read(host, self.n) {
+            Ok(Some(after)) => time::iso(after.updated.secs()),
+            Ok(None) | Err(_) => String::new(),
+        };
+        Ok(after)
     }
 
     fn tell(&self, stamp: &str, host: &mut Option<Box<dyn CodeHost + Send>>) {
@@ -246,6 +275,9 @@ impl Tell<'_> {
         match outcome.as_str() {
             // The record stands while GitHub gives the same time.
             "said" | "none" | "refused" | "gaveup" if was == stamp => return,
+            // Not written by a read-only instance, which says it once. With
+            // the setting off again the notice is written.
+            "held" if was == stamp && read_only::on() => return,
             "failed" if tries >= 3 => {
                 self.record(&key, "gaveup", tries, &was);
                 return;
@@ -341,26 +373,19 @@ impl Tell<'_> {
                 "the description was not backed up, the notice was not written, tried again at the next run",
             );
         }
-        // GitHub answers a write with the pull request as it has it then,
-        // and the time of that answer goes on record, so the notice is not
-        // read back at the next run only to be found unchanged.
-        let path = format!("repos/{}/pulls/{}", self.repo, self.n);
-        let body = format!("body={new}");
-        match self.gh(&["api", "-X", "PATCH", &path, "-f", &body]) {
-            Ok(answer) => {
-                let after = serde_json::from_str::<Value>(&answer)
-                    .ok()
-                    .and_then(|a| {
-                        a.get("updated_at")
-                            .and_then(Value::as_str)
-                            .map(str::to_string)
-                    })
-                    .unwrap_or_default();
+        // The write changes the body alone, and the time to record is the
+        // one the site gives for the change read once after the write.
+        match self.edit(&new, host) {
+            Ok(after) => {
                 let at = if after.is_empty() { seen } else { after };
                 self.record(&key, "said", 0, &at);
                 self.say("the notice was written");
             }
-            Err(_) => {
+            Err(Outcome::Refused(Refusal::ReadOnly)) => {
+                self.record(&key, "held", 0, &seen);
+                self.say("the notice was not written: this host is read-only");
+            }
+            Err(fault) => {
                 tries += 1;
                 if tries >= 3 {
                     // Said once, with the third write GitHub did not take.
@@ -370,7 +395,14 @@ impl Tell<'_> {
                     }
                 } else {
                     self.record(&key, "failed", tries, &seen);
-                    self.say("the notice was not written, tried again at the next run");
+                    if matches!(fault, Outcome::NotFound) {
+                        self.say(&format!(
+                            "the notice was not written ({}), tried again at the next run",
+                            fault.line()
+                        ));
+                    } else {
+                        self.say("the notice was not written, tried again at the next run");
+                    }
                 }
             }
         }
@@ -499,5 +531,35 @@ mod tests {
         assert_eq!(ask("x").unwrap(), None);
         let line = read(&mut None, "12").unwrap_err().line().to_string();
         assert_eq!(line, "the site could not be reached");
+    }
+
+    /// The write of the description on the ports' fake: one `edit_change`
+    /// of the body, its title kept, and the change read back after it
+    /// saying the new body at the time of the write. A change the site
+    /// does not name is `NotFound`, as the answer of no such pull request
+    /// was before this write went onto the port.
+    #[test]
+    fn the_write_is_one_edit_of_the_body_on_the_writes_port() {
+        let world = World::new();
+        world.set_now(At::new(50));
+        let world = world.change(12, "feature/x", |c| {
+            c.body("Hello").title("A change of ours")
+        });
+        world.set_now(At::new(100));
+        let mut site = FakeSite::new(&world);
+        edit_on_site(&mut site, ChangeNo::new(12).unwrap(), "The notice").unwrap();
+        let mut host = site
+            .code_host(&Actor::Ours(Scope::Full), Caller::new("notice"))
+            .unwrap();
+        let change = host
+            .change(ChangeNo::new(12).unwrap(), Bound::new(8).unwrap())
+            .unwrap();
+        assert_eq!(change.body, "The notice");
+        assert_eq!(change.digest.title, "A change of ours");
+        assert_eq!(change.digest.updated.secs(), 100);
+        assert_eq!(
+            edit_on_site(&mut site, ChangeNo::new(13).unwrap(), "x"),
+            Err(Outcome::NotFound)
+        );
     }
 }

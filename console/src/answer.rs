@@ -114,7 +114,7 @@ pub fn words(given: &[String]) -> Result<Asked, u8> {
             Some("json") if !json => json = true,
             Some("by") if by.is_none() => match it.next() {
                 Some(l) if is_login(l) => by = Some(l.clone()),
-                Some(l) => return Err(bad(&format!("--by is not a GitHub login: {l}"))),
+                Some(l) => return Err(bad(&format!("--by is not a login: {l}"))),
                 None => return Err(bad("--by needs a login")),
             },
             Some("text") if text.is_none() => match it.next() {

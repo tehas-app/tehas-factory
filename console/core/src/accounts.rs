@@ -13,10 +13,10 @@
 //! which no check of the list matches. A login of no list is left as it is.
 //! While the file cannot be read with certainty no listed login counts.
 //!
-//! The key of a pair is the account's whole login, as `key` gives it: a
-//! GitHub App's bot `<slug>[bot]`, a person or an organisation its login. An
-//! organisation and the bot of an app with its name are two accounts with two
-//! keys. GitHub logins are ASCII and one account in any case, so within a kind
+//! A bot is looked up by its whole login, `<slug>[bot]`, and known by its
+//! id: the bare slug is another account's login, an organisation's (the
+//! App `tehas-app` and the organisation `tehas-app` are two accounts) or a
+//! person's. One account is one login in any case, so within a kind
 //! the vouch compares them as `folded` gives them: every case variant of a
 //! listed login carries its recorded id or does not count.
 //!
@@ -43,10 +43,8 @@ const BOUND: u64 = 64 * 1024;
 /// The bot's login file, named in what a fault of it says.
 const LOGIN_FILE: &str = crate::home::State::BotLogin.relative();
 
-/// A login as GraphQL gives it: one account is gh's `app/<slug>`, REST's
-/// `<slug>[bot]` and GraphQL's `<slug>`. A login that is only one of the two
-/// marks - `""`, `"[bot]"` or `"app/"` - names nobody and is kept whole, so it
-/// matches no account of any list.
+/// The bare name of `login`: `app/<slug>`, `<slug>[bot]` and `<slug>`.
+/// A login that is only one of the two marks is kept whole and names nobody.
 pub fn account(login: &str) -> &str {
     match login {
         "" | "[bot]" | "app/" => login,
@@ -64,8 +62,11 @@ pub fn folded(login: &str) -> String {
 }
 
 /// The key of `login` in the file: a bot's whole login `<slug>[bot]`, for
-/// REST's `<slug>[bot]` and gh's `app/<slug>`, and any other login as it is.
-/// A login that is only one of the two marks is kept whole and names nobody.
+/// `app/<slug>` is the same bot, and any other login as it is. A pair counts by its
+/// id. The login is trimmed, so a line read from a file names it; a
+/// login that is then empty, holds whitespace, or is only the App's
+/// marks - `""`, `"[bot]"` or `"app/"` - names nobody and is kept whole, so it
+/// matches no account of any list.
 pub fn key(login: &str) -> String {
     match login {
         "" | "[bot]" | "app/" => login.to_string(),
@@ -251,7 +252,7 @@ pub fn parse_bytes(bytes: &[u8]) -> Result<Pairs, Unreadable> {
         if !crate::settings::rules::is_login(account(&key)) {
             return Err(Unreadable::at(
                 n,
-                "is not `<realm> <login> <id>`: the login is not a GitHub login",
+                "is not `<realm> <login> <id>`: the login is not a valid login",
             ));
         }
         match seen.get(&(ticket_realm, folded(&key))) {
@@ -353,8 +354,9 @@ pub fn carried(ids: &BTreeMap<String, u64>, old: &str, new: &str) -> Option<BTre
     Some(out)
 }
 
-/// The factory's account as the adapter knows it: the bot's login and the
-/// user id `state/account-ids` records for it, the bot account's and not the
+/// The factory's account is its App's bot account: `bot_login` as the
+/// factory keeps it (`<slug>[bot]`, a trailing newline trimmed) and
+/// the id is what `state/account-ids` records for it, the bot account's and not the
 /// App's, keyed by the bot's whole login. An ids file that cannot be read,
 /// or that is not `settled`, or no id for the login, gives no id: then no
 /// account is the factory's own, and a write the site may have taken is
@@ -803,6 +805,23 @@ impl Accounts {
         }
     }
 
+    /// Says, once a process, why an action naming `login` with `id` does
+    /// not count: the typed twin of what `vouch` says for an action read
+    /// as JSON. A read that gives no list to doubt says nothing.
+    pub fn say_doubt(&self, login: &str, id: Option<u64>) {
+        if self.listed.is_empty() {
+            return;
+        }
+        match &self.unread {
+            Some(line) => say_once(line.clone()),
+            None => {
+                if let Some(d) = self.doubt(login, id) {
+                    say_once(says(login, id, &d));
+                }
+            }
+        }
+    }
+
     /// Every object of `v` with a `login`: a listed login that does not come
     /// with its recorded id is renamed, and said once on standard error. The id
     /// is REST's `id` or GraphQL's `databaseId`; a GraphQL node `id` is text and
@@ -839,17 +858,6 @@ impl Accounts {
             }
             _ => {}
         }
-    }
-}
-
-/// [`Accounts::from_env_checked`]'s vouch of `v`. A list that names no
-/// account vouches nothing: a read deep in a call cannot stop its program,
-/// and the stop belongs to the entry that reads the list, as the dispatcher
-/// does. Every check of the list reads this same environment, so a process
-/// whose list is empty counts nobody there either.
-pub fn vouch(v: &mut Value) {
-    if let Ok(a) = Accounts::from_env_checked() {
-        a.vouch(v);
     }
 }
 
@@ -1252,11 +1260,7 @@ mod tests {
         ] {
             let u = parse_bytes(text.as_bytes()).unwrap_err();
             assert_eq!(u.line, Some(1), "{text:?}");
-            assert!(
-                u.what.contains("not a GitHub login"),
-                "{text:?}: {}",
-                u.what
-            );
+            assert!(u.what.contains("not a valid login"), "{text:?}: {}", u.what);
         }
         assert!(parse("app/acme 1\nacme-2[bot] 2\n").is_ok());
     }
@@ -1889,7 +1893,7 @@ mod upstream_bot_tests {
     ) -> (crate::settings::load::Vars, Vec<String>, Result<(), String>) {
         let home_dir = home.display().to_string();
         let mut lines = vec![
-            "TEHAS_GITHUB_APP_ID=1".to_string(),
+            "TEHAS_ADAPTER_APP_ID=1".to_string(),
             "TEHAS_REPO=acme/widget".to_string(),
             "TEHAS_ALLOWED_LABELERS=alice".to_string(),
             "PI_ENSEMBLE_SUBAGENT_MODEL=test-model".to_string(),
@@ -1934,7 +1938,7 @@ mod upstream_bot_tests {
             .collect();
         assert_eq!(said.len(), 1, "the login is named once: {warned:?}");
         assert!(
-            said[0].contains("old-app[bot]") && said[0].contains("App era"),
+            said[0].contains("old-app[bot]") && said[0].contains("adapter's app login"),
             "{}",
             said[0]
         );
@@ -1975,7 +1979,8 @@ mod upstream_bot_tests {
             "the refused file login is named once: {warned:?}"
         );
         assert!(
-            said[0].contains("holds no App login") && said[0].contains("acts as no bot"),
+            said[0].contains("holds no login of the adapter's app")
+                && said[0].contains("acts as no bot"),
             "{}",
             said[0]
         );
@@ -2013,7 +2018,8 @@ mod upstream_bot_tests {
                 .collect();
             assert_eq!(said.len(), 1, "{line:?}: said once: {warned:?}");
             assert!(
-                said[0].contains("holds no App login") && said[0].contains("acts as no bot"),
+                said[0].contains("holds no login of the adapter's app")
+                    && said[0].contains("acts as no bot"),
                 "{line:?}: {}",
                 said[0]
             );
@@ -2033,7 +2039,9 @@ mod upstream_bot_tests {
             let (_, warned, got) = loaded(None, d.path());
             assert_eq!(got, Ok(()));
             assert!(
-                warned.iter().all(|l| !l.contains("App login")),
+                warned
+                    .iter()
+                    .all(|l| !l.contains("login of the adapter's app")),
                 "{line:?}: quiet: {warned:?}"
             );
         }

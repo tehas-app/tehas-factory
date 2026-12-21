@@ -1,0 +1,7 @@
+# The test moves' ledger for console/tests/preview_notice_errors.rs (RipHub 2.2, the F-T0 record of 2026-12-15).
+# Laws are seeded from the record's tables; the unit that moves the file
+# fills the after columns, sets state landed and clears this file of the gh word.
+# file console/tests/preview_notice_errors.rs
+# state seeded
+law	before_test	kinds	after_test	how	note
+A merge between the list and the read changes the world while the program runs	preview_notice_errors.rs:311	11			

@@ -41,7 +41,7 @@ pub fn supervise(
     held: &Held,
     now: i64,
 ) -> bool {
-    let Some(unit) = detection::op_unit(records, instance) else {
+    let Some(unit) = tehas_core::plugin::unit::op_unit(records, instance) else {
         return false;
     };
     let Some(report) = detection::unit_status(systemd, &unit) else {

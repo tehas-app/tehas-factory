@@ -13,7 +13,7 @@ use std::process::Command;
 use tehas_core::testing::GIT_BIN;
 
 /// Where the old name stays, and why. A path ending in `/` is a directory.
-const KEPT: [(&str, &str); 12] = [
+const KEPT: [(&str, &str); 10] = [
     (
         "docs/plans/",
         "records of what was true when they were written",
@@ -32,16 +32,11 @@ const KEPT: [(&str, &str); 12] = [
     ),
     ("CHANGELOG.md", "the notes of past releases"),
     (
-        "changelog.d/v2-t10-rename.md",
-        "the note of the rename itself",
-    ),
-    (
         "host/docs/contract.md",
         "Changed in 2.0 names the old name once",
     ),
     ("host/docs/tools-update.md", "the line tehas update says"),
     ("console/core/src/release.rs", "the one rule that knows it"),
-    ("console/tests/update_release.rs", "the test of that rule"),
     (
         "test/fixtures/install-0.30/versions.env",
         "what a 0.30.x release left on a host",
@@ -99,11 +94,9 @@ fn the_old_name_is_the_repository_and_a_longer_name_is_another() {
 
 #[test]
 fn an_unreleased_note_is_no_record_and_names_the_new_repository() {
-    assert!(kept("changelog.d/v2-t10-rename.md"));
     assert!(kept("CHANGELOG.md"));
-    for note in ["changelog.d/fix-x.md", "changelog.d/v2-t10-rename-more.md"] {
-        assert!(!kept(note), "{note} becomes the next release's notes");
-    }
+    let note = "changelog.d/fix-x.md";
+    assert!(!kept(note), "{note} becomes the next release's notes");
 }
 
 #[test]
@@ -129,9 +122,15 @@ fn only_the_history_under_docs_is_a_record_and_a_living_doc_names_the_new_reposi
 }
 
 #[test]
-fn each_kept_directory_is_there() {
-    for (path, _) in KEPT.iter().filter(|(p, _)| p.ends_with('/')) {
-        assert!(root().join(path).is_dir(), "{path}");
+fn each_kept_place_is_there() {
+    for (path, _) in KEPT {
+        let at = root().join(path);
+        let there = if path.ends_with('/') {
+            at.is_dir()
+        } else {
+            at.is_file()
+        };
+        assert!(there, "{path}");
     }
 }
 

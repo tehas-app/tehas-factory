@@ -98,31 +98,23 @@ pub fn word(kind: WriteKind) -> Option<&'static str> {
         K::EditComment => "comment-edit",
         K::EditTicket | K::EditBlueprint => "issue-edit",
         K::AddPart => "sub-issue-add",
-        K::Reopen => "ticket-reopen",
         K::FileTicket => "ticket-file",
         K::SetKind => "ticket-kind",
-        K::SetPriority => "ticket-priority",
         K::WaitOn => "ticket-wait",
         K::StopWaiting => "ticket-unwait",
         K::Assign => "ticket-assign",
-        K::RemovePart => "part-remove",
         K::NewTarget => "target-new",
         K::EditTarget => "target-edit",
         K::SetTarget => "ticket-target",
         K::Prepare => "marks-prepare",
         K::EnsureMark => "mark-ensure",
         K::OpenBlueprint => "blueprint-open",
-        K::CloseBlueprint => "blueprint-close",
         K::OpenChange => "change-open",
         K::CommentChange => "change-comment",
         K::CloseChange => "change-close",
         K::Merge => "change-merge",
         K::Propose => "change-propose",
         K::Tag => "tag-make",
-        K::SetStatus => "status-set",
-        K::NewRelease => "release-new",
-        K::Upload => "release-upload",
-        K::PublishRelease => "release-publish",
         K::MarkChange => "change-mark",
         K::UnmarkChange => "change-unmark",
         K::EditChange | K::Unknown => return None,
@@ -147,23 +139,18 @@ fn issue_of(w: &Write) -> Option<i64> {
         Write::Mark { ticket, .. }
         | Write::Unmark { ticket, .. }
         | Write::Close { ticket, .. }
-        | Write::Reopen { ticket }
         | Write::TicketNote { ticket, .. }
         | Write::EditTicket { ticket, .. }
         | Write::SetKind { ticket, .. }
-        | Write::SetPriority { ticket, .. }
         | Write::WaitOn { ticket, .. }
         | Write::StopWaiting { ticket, .. }
         | Write::Assign { ticket, .. }
         | Write::SetTarget { ticket, .. }
-        | Write::AddPart { parent: ticket, .. }
-        | Write::RemovePart { parent: ticket, .. } => match ticket {
+        | Write::AddPart { parent: ticket, .. } => match ticket {
             TicketKey::Number(n) => n.get(),
             TicketKey::Key(_) => return None,
         },
-        Write::EditBlueprint { no, .. }
-        | Write::Comment { on: no, .. }
-        | Write::CloseBlueprint { no, .. } => no.get(),
+        Write::EditBlueprint { no, .. } | Write::Comment { on: no, .. } => no.get(),
         Write::EditChange { no, .. }
         | Write::MarkChange { no, .. }
         | Write::UnmarkChange { no, .. }
@@ -180,10 +167,6 @@ fn issue_of(w: &Write) -> Option<i64> {
         | Write::OpenChange(_)
         | Write::Propose(_)
         | Write::Tag { .. }
-        | Write::SetStatus { .. }
-        | Write::NewRelease(_)
-        | Write::Upload { .. }
-        | Write::PublishRelease { .. }
         | Write::Unknown => return None,
         // The ports may add a write (`non_exhaustive`): refused until it
         // is named above.

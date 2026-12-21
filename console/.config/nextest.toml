@@ -1,0 +1,9 @@
+# cargo-nextest's settings for the workspace (scripts/verify.sh).
+#
+# A hung test is ended and named, so a run cannot spend the CI job's 120
+# minutes on it: nextest notes a test each period it runs on, and ends it
+# after twenty, 20 minutes at speed 1. The slowest test of the whole run took
+# 240 to 404 s on a busy build host. scripts/verify.sh stretches the period by
+# TEHAS_TEST_SPEED when it is above 1, at most 80 minutes at speed 4.
+[profile.default]
+slow-timeout = { period = "60s", terminate-after = 20 }

@@ -7,7 +7,7 @@
 use std::io::{ErrorKind, Read, Write as _};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -366,6 +366,76 @@ fn the_socket_decides_the_port_set() {
     assert_eq!(gate.tickets(&full(), C).err(), Some(Outcome::Forbidden));
 }
 
+/// The road of an installed host (tehas-app/tehas-factory#5587): the
+/// dispatcher is another process and asks over the socket, while the
+/// host makes the two identity calls of the write answer inside the
+/// call. Over the dispatcher's own socket file, as the shipped table
+/// names it, under the caller row the shipped dispatcher carries, the
+/// answer of a writer reaches Ok(true): the resolve and the standing
+/// are not refused for this caller.
+#[test]
+fn the_dispatcher_on_its_socket_reaches_the_write_answer() {
+    probe_built();
+    let w = World::same_item().with_account("alice", AccountKind::Person, Standing::Write);
+    let world = w.clone();
+    let served = Served::start_with(&dir(), move |_| {
+        Arc::new(probe::adapter(FakeSite::new(&world), probe::Lie::None))
+    })
+    .expect("the sockets bind");
+    // The dispatcher reaches the host by its own socket file, the
+    // operator's name for it as `sockets` ships it.
+    let site = AdapterSite::connect(served.dir(), Socket::Dispatch, Ok(None))
+        .expect("the dispatcher connects");
+    // The caller row of the shipped dispatcher: the name its mains give
+    // every served ask of a poll (`tehas-dispatch`, main.rs).
+    let mut h = site
+        .code_host(&full(), Caller::new("poll"))
+        .expect("the code host opens for the dispatcher");
+    assert_eq!(
+        h.may_write(&Login::new("alice")),
+        Ok(true),
+        "the resolve and the standing the host asks inside the answer are not refused on the dispatcher's socket"
+    );
+}
+
+/// An answer past the one frame that carries it is cut, in the ports' word
+/// and over the shim as over the fake: an issue whose comment was edited
+/// with long texts holds by that word alone, where a broken line would be a
+/// failed read. The connection stays, so the call after it is answered.
+#[test]
+fn an_answer_past_one_frame_is_cut_and_the_connection_stays() {
+    probe_built();
+    let w = World::same_item().ticket(7, |t| t.title("seven"));
+    let seven = std::num::NonZeroU64::new(7).unwrap();
+    let note = w.add_comment(7, "alice", "first").expect("the ticket");
+    let direct = FakeSite::new(&w);
+    let mut own = direct.tickets(&full(), C).unwrap();
+    for n in 0..20 {
+        w.edit_comment_elsewhere(&note, &format!("{n}{}", "x".repeat(60_000)), "alice");
+    }
+    let edits = own.note_edits(&note, ALL_MAX).unwrap().into_items();
+    assert!(
+        edits.iter().map(|e| e.after.len()).sum::<usize>() > frame::MAX_FRAME,
+        "the history is longer than one frame"
+    );
+    let world = w.clone();
+    let shim = Served::start_with(&dir(), move |_| {
+        Arc::new(probe::adapter(FakeSite::new(&world), probe::Lie::None))
+    })
+    .expect("the sockets bind");
+    let (fake, over_fake) = served(&w, Socket::Dispatch);
+    for site in [shim.site(Socket::Dispatch), over_fake] {
+        let mut h = site.tickets(&full(), C).expect("a handle");
+        assert_eq!(
+            h.note_edits(&note, ALL_MAX),
+            Err(Outcome::Unread(Unread::Cut)),
+            "the answer is cut, and no broken line"
+        );
+        assert_eq!(h.what_is(seven), own.what_is(seven));
+    }
+    drop(fake);
+}
+
 #[test]
 fn the_site_names_its_marks_and_realms_as_the_fake_does() {
     let w = World::same_item();
@@ -375,6 +445,69 @@ fn the_site_names_its_marks_and_realms_as_the_fake_does() {
     for mark in [Mark::Epic, Mark::State(State::Running)] {
         assert_eq!(site.mark_name(&mark), direct.mark_name(&mark));
     }
+}
+
+/// The five pure answers cross the socket whole: what the fake reads from
+/// a text, a remote, a page and an account, the site over the socket
+/// answers the same.
+#[test]
+fn the_site_answers_its_pure_questions_as_the_fake_does() {
+    let w = World::same_item().ticket(7, |t| t.title("seven"));
+    let direct = FakeSite::new(&w);
+    let (_served, site) = served(&w, Socket::Console);
+    for text in [
+        "read https://fake.test/fake/project/t/7 here",
+        "read ticket 7 here",
+        "a change 9 of acme/b and code `ticket 7`",
+    ] {
+        assert_eq!(site.names_in(text), direct.names_in(text), "{text:?}");
+    }
+    let remote = direct
+        .code_host(&full(), C)
+        .unwrap()
+        .remote(Access::Fetch)
+        .unwrap()
+        .url;
+    assert_eq!(site.project_of(&remote), direct.project_of(&remote));
+    let other = GitRemote::new("https://other.test/a/b.git").unwrap();
+    assert_eq!(site.project_of(&other), None);
+    assert_eq!(
+        site.page(&SitePage::Project),
+        direct.page(&SitePage::Project)
+    );
+    let filter = Filter {
+        open: Some(true),
+        carrying: vec![Mark::Act(Act::Approve)],
+        ..Default::default()
+    };
+    assert_eq!(
+        site.page(&SitePage::Tickets(filter.clone())),
+        direct.page(&SitePage::Tickets(filter))
+    );
+    assert_eq!(site.page(&SitePage::Unknown), None);
+    let text = direct.marker_text(&Marker::HoldCleared);
+    assert!(!text.is_empty());
+    assert_eq!(site.holds_marker(&text), direct.holds_marker(&text));
+    // Prose with no marker form in it is not held: the fake reads the
+    // text, and the safe true is the shim's, not this fake's.
+    assert!(!site.holds_marker("plain prose about nothing"));
+    let account = w.account("alice", Realm::Tickets);
+    assert_eq!(site.commit_email(&account), direct.commit_email(&account));
+}
+
+/// A site that cannot be reached cannot tell, and cannot tell is the
+/// safe side of each answer: no names, no project, no page, no email,
+/// and every text holds a marker.
+#[test]
+fn an_unreached_site_tells_the_safe_side_of_every_answer() {
+    let site = operator::site_with(&|_| None, Socket::Dispatch, Ok(None));
+    assert!(site.names_in("read ticket 7 here").is_empty());
+    let remote = GitRemote::new("https://fake.test/fake/project.git").unwrap();
+    assert_eq!(site.project_of(&remote), None);
+    assert_eq!(site.page(&SitePage::Project), None);
+    assert!(site.holds_marker("any text at all"));
+    let who = Account::new(Realm::Tickets, Login::new("alice"), AccountKind::Person);
+    assert_eq!(site.commit_email(&who), None);
 }
 
 #[test]
@@ -392,6 +525,125 @@ fn an_outcome_of_the_fake_crosses_whole() {
     assert_eq!(
         h.ticket(&missing, Depth::Cut { notes: 0 }, None).err(),
         direct
+    );
+}
+
+/// The standing side of `closed_before_the_answer`: the served host kept
+/// alive until the law is done (a host gone before the first call would
+/// make the relay refuse at the connect and the law pass with no call cut
+/// in its middle), the relay's own directory, gone with the law as the
+/// served one is, and the count of the targeted calls the relay took in
+/// whole and cut, the proof each fell on a call that stands sent.
+struct CutHost {
+    _served: Served,
+    relay: PathBuf,
+    reached: Arc<AtomicUsize>,
+}
+
+impl Drop for CutHost {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.relay);
+    }
+}
+
+/// The caller's site over a host that dies mid-call: a relay socket hands
+/// every frame to the real `Served` whole until a call asks one of `targets`,
+/// then its frame is taken in and the connection ends with no End frame.
+fn closed_before_the_answer(
+    w: &World,
+    targets: &'static [&'static str],
+) -> (CutHost, Arc<dyn Site>) {
+    let served = Served::start(&dir(), Arc::new(FakeSite::new(w))).expect("the sockets bind");
+    let host_dir = served.dir().to_path_buf();
+    let relay = dir();
+    let reached = Arc::new(AtomicUsize::new(0));
+    let listener = std::os::unix::net::UnixListener::bind(relay.join("dispatch.sock"))
+        .expect("the laws may bind a relay socket");
+    let counted = Arc::clone(&reached);
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let Ok(client) = client else { continue };
+            let host_dir = host_dir.clone();
+            let counted = Arc::clone(&counted);
+            std::thread::spawn(move || -> Option<()> {
+                let mut client = client;
+                let mut host = UnixStream::connect(host_dir.join("dispatch.sock")).ok()?;
+                let mut to_client = client.try_clone().expect("the relay copies");
+                let mut from_host = host.try_clone().expect("the relay copies");
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut from_host, &mut to_client);
+                });
+                loop {
+                    let mut head = [0u8; 4];
+                    client.read_exact(&mut head).ok()?;
+                    let mut whole = head.to_vec();
+                    whole.resize(4 + u32::from_be_bytes(head) as usize, 0);
+                    client.read_exact(&mut whole[4..]).ok()?;
+                    if frame::decode(&whole).is_ok_and(|f| {
+                        f.kind == FrameKind::Call
+                            && f.body.text("method").is_some_and(|m| targets.contains(&m))
+                    }) {
+                        // The call stands sent and the host is gone: both
+                        // directions close, so the caller reads the end;
+                        // the count says the relay read the call whole.
+                        counted.fetch_add(1, Ordering::Relaxed);
+                        let _ = client.shutdown(std::net::Shutdown::Both);
+                        let _ = host.shutdown(std::net::Shutdown::Both);
+                        return None;
+                    }
+                    host.write_all(&whole).ok()?;
+                }
+            });
+        }
+    });
+    let site = operator::site_with(
+        &|name| (name == SOCK_DIR).then(|| relay.display().to_string()),
+        Socket::Dispatch,
+        Ok(None),
+    );
+    (
+        CutHost {
+            _served: served,
+            relay,
+            reached,
+        },
+        site,
+    )
+}
+
+/// The issue the interface closed: a call whose frame went out over a
+/// socket that then gave no answer is a failed read, from `attachments_in`
+/// and from `take_reports` alike. Never an empty list: an empty answer is
+/// the site saying it holds nothing; a call that never answered says nothing.
+#[test]
+fn a_connection_cut_before_the_answer_fails_both_reads_and_invents_no_empty_list() {
+    let w = World::same_item();
+    let (cut, site) = closed_before_the_answer(&w, &["attachments-in", "take-reports"]);
+    let blues = site
+        .blueprints(&full(), C)
+        .expect("the cut falls on the read, not the opening");
+    let mut reports = site
+        .tickets(&full(), C)
+        .expect("the take crosses as a read of its own");
+    let broken = Outcome::Unavailable {
+        why: Passing::Broken,
+        sent: Sent::Maybe,
+    };
+    assert_eq!(
+        blues.attachments_in("see the file").err(),
+        Some(broken.clone()),
+        "no empty list"
+    );
+    assert_eq!(
+        reports.take_reports().err(),
+        Some(broken),
+        "no counted rows are invented"
+    );
+    // The break fell where the law says: both calls crossed the relay whole.
+    assert_eq!(
+        cut.reached.load(Ordering::Relaxed),
+        2,
+        "both targeted calls reached the relay and were cut at its line"
     );
 }
 
@@ -418,7 +670,18 @@ fn no_directory_given_is_a_site_that_cannot_be_reached() {
         sent: Sent::No,
     };
     assert_eq!(site.tickets(&full(), C).err(), Some(unreached.clone()));
-    assert_eq!(site.ticket_writes(&full(), C).err(), Some(unreached));
+    assert_eq!(
+        site.ticket_writes(&full(), C).err(),
+        Some(unreached.clone())
+    );
+    // The readings of the site nobody reached fail the same way: it names
+    // nothing of its own, and the caller waits instead of ending on a
+    // nothing it was never given.
+    assert_eq!(
+        site.read_names("read ticket 7 here").err(),
+        Some(unreached.clone())
+    );
+    assert_eq!(site.read_page(&SitePage::Project).err(), Some(unreached));
     let down = operator::connect_with(&|_| None, Socket::Dispatch, Ok(None), None, None);
     assert!(down.err().is_some_and(|d| d.why.contains(SOCK_DIR)));
     // Set but empty or blank has its own reason, which names the variable.
@@ -670,7 +933,6 @@ fn every_write(w: &World) -> Vec<Write> {
             ticket: t.clone(),
             reason: CloseReason::Done,
         },
-        Write::Reopen { ticket: t.clone() },
         Write::TicketNote {
             ticket: t.clone(),
             body: text("note"),
@@ -697,10 +959,6 @@ fn every_write(w: &World) -> Vec<Write> {
             ticket: t.clone(),
             kind: None,
         },
-        Write::SetPriority {
-            ticket: t.clone(),
-            priority: Priority::Urgent,
-        },
         Write::WaitOn {
             ticket: t.clone(),
             on: item.clone(),
@@ -714,10 +972,6 @@ fn every_write(w: &World) -> Vec<Write> {
             who: AccountId::new("42"),
         },
         Write::AddPart {
-            parent: t.clone(),
-            child: w.key(3),
-        },
-        Write::RemovePart {
             parent: t.clone(),
             child: w.key(3),
         },
@@ -762,10 +1016,6 @@ fn every_write(w: &World) -> Vec<Write> {
             markers: edit.clone(),
             since: rev,
         },
-        Write::CloseBlueprint {
-            no: blueprint,
-            done: true,
-        },
         Write::OpenChange(new_change.clone()),
         Write::EditChange {
             no: change,
@@ -803,30 +1053,6 @@ fn every_write(w: &World) -> Vec<Write> {
         Write::Tag {
             name: tag.clone(),
             at: commit.clone(),
-        },
-        Write::SetStatus {
-            at: commit,
-            status: Status {
-                name: "tehas".into(),
-                state: StatusState::Passed,
-                about: "ok".into(),
-                link: None,
-            },
-        },
-        Write::NewRelease(NewRelease {
-            tag,
-            title: "2.0.0".into(),
-            notes: text("notes"),
-            draft: true,
-            prerelease: false,
-        }),
-        Write::Upload {
-            release: ReleaseId::new("r"),
-            name: FileName::new("tehas.tar.gz").unwrap(),
-            file: file_sum(),
-        },
-        Write::PublishRelease {
-            release: ReleaseId::new("r"),
         },
     ]
 }
@@ -2067,6 +2293,139 @@ fn links_are_the_calls_alone_over_the_socket() {
     assert_eq!(changes.expect("they read").items()[0].closing.len(), 1);
 }
 
+/// The open work asked by marks over the socket is the open tickets that
+/// carry them and no others. The component asks its site through the gate
+/// of the call (`Lie::Gated`), so a held ask is refused: one by a blocker
+/// still is.
+#[test]
+fn the_open_work_by_marks_is_answered_over_the_socket() {
+    probe_built();
+    let running = || Mark::State(State::Running);
+    let w = World::same_item()
+        .ticket(1, |t| t.title("an epic").mark(Mark::Epic))
+        .ticket(2, |t| t.title("running").mark(running()))
+        .ticket(3, |t| t.title("both").mark(Mark::Epic).mark(running()))
+        .ticket(4, |t| t.title("neither"))
+        .ticket(5, |t| {
+            t.title("a closed epic")
+                .mark(Mark::Epic)
+                .closed(CloseReason::Done)
+        });
+    let world = w.clone();
+    let served = Served::start_with(&dir(), move |_| {
+        Arc::new(probe::adapter(FakeSite::new(&world), probe::Lie::Gated))
+    })
+    .expect("the sockets bind");
+    let site =
+        AdapterSite::connect(served.dir(), Socket::Dispatch, Ok(None)).expect("the site connects");
+    let mut h = site.board(&full(), C).expect("the board opens");
+    let mut keys = |filter: Filter| {
+        let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
+        ask.filter = filter;
+        h.open_work(&ask, b(50)).map(|o| {
+            let items = o.items.into_items().into_iter();
+            items
+                .map(|(key, item)| item.map(|_| key).expect("each ticket reads"))
+                .collect::<Vec<_>>()
+        })
+    };
+    let carrying = |marks| Filter {
+        carrying: marks,
+        ..Filter::default()
+    };
+    assert_eq!(
+        keys(carrying(vec![Mark::Epic])),
+        Ok(vec![w.key(1), w.key(3)]),
+        "the open tickets that carry the mark"
+    );
+    assert_eq!(
+        keys(carrying(vec![Mark::Epic, running()])),
+        Ok(vec![w.key(3)]),
+        "the one that carries every mark"
+    );
+    assert_eq!(
+        keys(Filter {
+            carrying_any: vec![Mark::Epic, running()],
+            ..Filter::default()
+        }),
+        Ok(vec![w.key(1), w.key(2), w.key(3)]),
+        "those that carry any of the marks"
+    );
+    assert_eq!(
+        keys(Filter {
+            blocker: Some(w.key(1)),
+            ..carrying(vec![Mark::Epic])
+        }),
+        Err(Outcome::Refused(Refusal::Invalid)),
+        "no word carries a blocker, beside a mark or alone"
+    );
+}
+
+/// The recent tickets and the count asked over the socket by a state and a
+/// mark are answered, narrowed by both. The component asks its site
+/// through the gate of the call (`Lie::Gated`), so a held ask is refused:
+/// one by a blocker, a part or a mention, which the plugin passes over.
+#[test]
+fn the_searches_are_answered_by_what_the_plugin_narrows_over_the_socket() {
+    probe_built();
+    let w = World::same_item()
+        .ticket(1, |t| t.title("an epic").mark(Mark::Epic))
+        .ticket(2, |t| t.title("no epic"))
+        .ticket(3, |t| {
+            t.title("a closed epic")
+                .mark(Mark::Epic)
+                .closed(CloseReason::Done)
+        });
+    let world = w.clone();
+    let served = Served::start_with(&dir(), move |_| {
+        Arc::new(probe::adapter(FakeSite::new(&world), probe::Lie::Gated))
+    })
+    .expect("the sockets bind");
+    let site =
+        AdapterSite::connect(served.dir(), Socket::Dispatch, Ok(None)).expect("the site connects");
+    let mut h = site.tickets(&full(), C).expect("the tickets open");
+    let mut asked = |filter: &Filter| {
+        let first = std::num::NonZeroU32::new(10).expect("a first");
+        let recent = h.recent(filter, first).map(|took| {
+            let items = took.items.into_iter();
+            items.map(|t| t.key).collect::<Vec<_>>()
+        });
+        (recent, h.count(filter))
+    };
+    let open_epics = Filter {
+        open: Some(true),
+        carrying: vec![Mark::Epic],
+        ..Filter::default()
+    };
+    assert_eq!(
+        asked(&open_epics),
+        (Ok(vec![w.key(1)]), Ok(1)),
+        "the open ticket that carries the mark"
+    );
+    let held = [
+        Filter {
+            blocker: Some(w.key(1)),
+            ..Filter::default()
+        },
+        Filter {
+            part: Some(w.key(1)),
+            ..Filter::default()
+        },
+        Filter {
+            mention: Some(w.key(1)),
+            ..open_epics
+        },
+    ];
+    for filter in held {
+        let refused = Outcome::Refused(Refusal::Invalid);
+        assert_eq!(
+            asked(&filter),
+            (Err(refused.clone()), Err(refused)),
+            "{filter:?} is held"
+        );
+    }
+}
+
 /// `w` served by the probe, one adapter for each connection, each handle's
 /// bot id the desk's: the one the open in flight carried.
 fn bot_on_the_desk(w: &World) -> Served {
@@ -2117,4 +2476,27 @@ fn the_bot_id_rides_the_open_frame() {
         author_kind(&served, &w, Some(factory + 1)),
         AccountKind::Bot
     );
+}
+
+/// A component that traps in its own names-in and page is an error at the
+/// far client, never an empty answer: the reading keeps a trap apart from
+/// a site that named nothing. The stub component traps in every site
+/// method but `realms` and the handle makers.
+#[test]
+fn a_component_that_traps_in_its_readings_fails_the_far_client() {
+    let w = World::same_item().ticket(1, |t| t.title("a ticket"));
+    let adapter = probe::stub_realms(FakeSite::new(&w));
+    let served = Served::start(&dir(), Arc::new(adapter)).expect("the sockets bind");
+    let given = served.dir().display().to_string();
+    let site = operator::site_with(
+        &|name| (name == SOCK_DIR).then(|| given.clone()),
+        Socket::Dispatch,
+        Ok(None),
+    );
+    let trapped = Outcome::Unavailable {
+        why: Passing::Server,
+        sent: Sent::Maybe,
+    };
+    assert_eq!(site.read_names("read ticket 1 here"), Err(trapped.clone()));
+    assert_eq!(site.read_page(&SitePage::Project), Err(trapped));
 }

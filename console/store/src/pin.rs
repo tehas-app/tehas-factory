@@ -8,7 +8,9 @@
 //!     id on record stays: the project reached is not the one setup
 //!     recorded. A write handle is pinned to the id on record.
 //!   store project-pin --show
-//!     The id on record, null for none.
+//!     The id on record, null for none. Read from a store `migrate` has not
+//!     brought forward yet as well: `tehas update` asks it before the
+//!     migration, also after an update that was cut between the two.
 //!
 //! The answer is the id on record after the call and whether the call
 //! changed it.
@@ -61,7 +63,7 @@ fn args(rest: &[String]) -> Result<Call, String> {
 pub fn run(home: &Path, call: &Call) -> Result<String, Fail> {
     match call {
         Call::Pin(given) => crate::verbs::write(home, |c| pin(c, given)),
-        Call::Show => crate::verbs::look(home, |c| {
+        Call::Show => crate::verbs::look_before_migrate(home, |c| {
             let held = on_record(c)?;
             Ok(line(VERB, &[("id", j(held)), ("changed", j(false))]))
         }),

@@ -43,7 +43,7 @@ to look at is the public dashboard at <https://tehas.app/>.
 | `/live/endings.json`                    | The last ten cycles that ended, oldest first                   |
 | `/live/console-<issue>.txt`             | That cycle's console, with tokens, keys, passwords and the host's secret settings masked         |
 
-All of it is read-only. Work is submitted and authorized in GitHub, as
+All of it is read-only. Work is submitted and authorized on the code host, as
 [Operating](/operating) describes.
 
 ## Ask this factory over MCP

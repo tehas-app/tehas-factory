@@ -319,13 +319,10 @@ fn each_line_is_masked() {
     let env = Env::new("mask");
     env.append(
         "dispatch.log",
-        &line(T0, &format!("ERROR: gh api failed with {} for #5", token())),
+        &line(T0, &format!("ERROR: api failed with {} for #5", token())),
     );
     let a = poll(&env.dirs, None, None);
-    assert_eq!(
-        texts(&a.events),
-        ["ERROR: gh api failed with ghp_*** for #5"]
-    );
+    assert_eq!(texts(&a.events), ["ERROR: api failed with ghp_*** for #5"]);
     assert_eq!(a.raw["events"][0]["kind"], "error");
     assert!(!a.raw.to_string().contains(&token()));
 }
@@ -621,7 +618,7 @@ fn the_cursor_hash_is_of_the_masked_text() {
         let env = Env::new(name);
         env.append(
             "dispatch.log",
-            &line(T0, &format!("ERROR: gh api failed with {token}")),
+            &line(T0, &format!("ERROR: api failed with {token}")),
         );
         env.append("dispatch.log", &line(T0 + 1, "start #2"));
         let next = poll(&env.dirs, None, None).next;

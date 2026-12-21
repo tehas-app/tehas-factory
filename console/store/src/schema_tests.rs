@@ -111,6 +111,8 @@ fn step_sql(to: i64) -> &'static str {
         33 => db::STEP_33,
         34 => db::STEP_34,
         35 => db::STEP_35,
+        36 => db::STEP_36,
+        37 => db::STEP_37,
         _ => unreachable!("no step to {to}"),
     }
 }
@@ -252,13 +254,18 @@ fn columns(c: &Connection, table: &str) -> Vec<String> {
 }
 
 #[test]
-fn init_writes_schema_35() {
-    assert_eq!(db::SCHEMA_VERSION, 35);
+fn init_writes_schema_37() {
+    assert_eq!(db::SCHEMA_VERSION, 37);
     let home = home("schema-33");
-    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 35);
+    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 37);
     assert_eq!(
         one::<String>(&home, "SELECT value FROM meta WHERE key = 'schema'"),
-        "35"
+        "37"
+    );
+    // Schema 37: the polls a waiting turn has waited, last of the row.
+    assert_eq!(
+        columns(&conn(&home), "planning").last().map(String::as_str),
+        Some("waits")
     );
     // Schema 33: what a question's sum sums.
     assert_eq!(
@@ -679,6 +686,43 @@ fn a_store_older_than_v1_4_is_refused_and_left_as_it_was() {
         assert_eq!(code, 1, "{line}");
         assert!(line.contains("older than v1.4 wrote"), "{line}");
     }
+}
+
+#[test]
+fn the_project_id_is_read_before_the_migration_and_nothing_else_is() {
+    let show = |home: &Path| call(home, &["project-pin", "--show"]).map(|v| v["id"].clone());
+    // 35 is what 2.1 wrote.
+    for schema in [db::OLDEST, 35, db::SCHEMA_VERSION - 1] {
+        let home = at(&format!("pin-{schema}"), schema);
+        assert_eq!(show(&home).unwrap(), serde_json::Value::Null);
+        conn(&home)
+            .execute("INSERT INTO meta VALUES ('project_id', '4001')", [])
+            .unwrap();
+        let before = fs::read(db::path(&home)).unwrap();
+        assert_eq!(show(&home).unwrap(), "4001", "schema {schema}");
+        for args in [&["project-pin", "4001"][..], &["plan-show", "7"]] {
+            let (code, line) = call(&home, args).unwrap_err();
+            assert_eq!(code, 78, "{line}");
+            assert!(line.contains("run store migrate"), "{line}");
+        }
+        assert_eq!(fs::read(db::path(&home)).unwrap(), before);
+        assert_eq!(one::<i64>(&home, "PRAGMA user_version"), schema);
+    }
+    let set = |schema: i64| {
+        let home = at(&format!("pin-{schema}"), db::OLDEST);
+        conn(&home)
+            .pragma_update(None, "user_version", schema)
+            .unwrap();
+        show(&home).unwrap_err()
+    };
+    let (code, line) = set(db::SCHEMA_VERSION + 1);
+    assert_eq!((code, word(&line).as_str()), (78, "future"), "{line}");
+    let (code, line) = set(db::OLDEST - 1);
+    assert_eq!(code, 78, "{line}");
+    assert!(line.contains("update to a v1.4 release first"), "{line}");
+    let (code, line) = set(0);
+    assert_eq!(code, 78, "{line}");
+    assert!(line.contains("holds no schema"), "{line}");
 }
 
 #[test]
@@ -1399,8 +1443,8 @@ fn the_step_to_34_adds_the_approvals_form_null_on_every_row() {
     assert!(kept >= 2, "{kept}");
     let rows = host_rows(&conn(&home));
     migrate(&home).unwrap();
-    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 35);
-    assert_eq!(db::SCHEMA_VERSION, 35);
+    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 37);
+    assert_eq!(db::SCHEMA_VERSION, 37);
     assert_eq!(host_rows(&conn(&home)), rows);
     assert_eq!(count(&home, "approvals WHERE body_form IS NULL"), kept);
     assert!(columns(&conn(&home), "approvals").contains(&"body_form".to_string()));
@@ -1452,7 +1496,7 @@ fn the_step_to_35_reads_null_proof_on_every_old_row() {
     assert!(kept >= 2, "{kept}");
     let rows = host_rows(&conn(&home));
     migrate(&home).unwrap();
-    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 35);
+    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), 37);
     assert_eq!(host_rows(&conn(&home)), rows);
     for column in [
         "event_id",

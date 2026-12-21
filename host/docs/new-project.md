@@ -56,7 +56,10 @@ One install per kind and directory: a directory with `pnpm-lock.yaml` and
 `package-lock.json` runs pnpm only. A lockfile under `node_modules/`, `vendor/`,
 `target/` or a submodule is not the product's. A worktree pi-rukas makes in the
 clone then finds the installed tree in its main checkout, which is what
-`.pi/worktree-setup` scripts that link `node_modules` from there expect. An
+`.pi/worktree-setup` scripts that link `node_modules` from there expect. A Rust
+project commits its `Cargo.lock` or ignores it: with neither, the gate's cargo
+writes the file and the cycle stops at verify, see
+[`verify-failed:develop`](/troubleshooting#verify-faileddevelop). An
 install that fails, or a tool the image does not have, stops the cycle before it
 starts (exit 78). The install has the cycle's limits and security options, the
 workspace and no token. What goes to the container's home, such as cargo's or
@@ -188,7 +191,7 @@ not defaulted. The full reference is pi-rukas's `docs/configuration.md`.
 ## The install
 
 The steps below install from a release, on one Linux machine that can reach
-GitHub and an OpenAI-compatible model endpoint. `bootstrap.sh` supports Ubuntu
+github.com and an OpenAI-compatible model endpoint. `bootstrap.sh` supports Ubuntu
 26.04 on x86_64 only.
 
 ### 1. The release
@@ -212,20 +215,27 @@ the user in the same run, so no logout is needed. The release ends up in
 has what the machine needs.
 
 To install from files you downloaded yourself, for example on a host that
-cannot reach GitHub, pass their directory. The newest release's tag comes from
-`gh release view -R tehas-app/tehas-factory --json tagName`. Check the tarball
-with minisign and `host/release/minisign.pub` from the repository, then take
-the installer out of it:
+cannot reach github.com, pass their directory. The newest release's tag comes from
+`gh release view -R tehas-app/tehas-factory --json tagName`. A release
+through 2.2 carries the same tree twice, under `tehas-factory-<tag>/` and
+under the older `tehas-<tag>/`, six files beside the notes: two tarballs,
+each with its `.sha256` and its `.minisig`. Either package installs the same
+way: the installer takes the newer name when its files are in the directory,
+and the older one when they are not. The installer of v2.2.0-beta.1 and
+before knows the older name alone, so the steps below take that one. Check
+the tarball with minisign and `host/release/minisign.pub` from the
+repository, then take the installer out of it:
 
 ```
-gh release download <tag> -R tehas-app/tehas-factory --pattern 'tehas-*' -D /tmp/tehas-release
+gh release download <tag> -R tehas-app/tehas-factory --pattern 'tehas-v*' -D /tmp/tehas-release
 minisign -Vm /tmp/tehas-release/tehas-<tag>-linux-x86_64.tar.gz -p host/release/minisign.pub
 tar -xzf /tmp/tehas-release/tehas-<tag>-linux-x86_64.tar.gz -C /tmp --strip-components=3 tehas-<tag>/host/release/install
 sudo sh /tmp/install --version <tag> --from /tmp/tehas-release boss
 ```
 
-The installer checks the `.sha256` and the signature again before it unpacks
-anything.
+The installer downloads nothing, so it needs `--from`. It checks the `.sha256`
+and the signature again before it unpacks anything, and refuses a file that
+was signed under another name or for another version.
 
 The tehas user ends up in the `docker` group, which makes it root-equivalent on
 the host. The boundary that matters is the sandbox: agents never get the Docker
@@ -233,7 +243,7 @@ socket.
 
 ### 2. What setup asks for
 
-- The identity the factory acts as on GitHub: [a GitHub App](/github-app),
+- The identity the factory acts as: [the adapter's app](/adapter-app),
   one per factory. Its tokens last an hour, reach only the repositories it is
   installed on, and are renewed by tehas. `tehas setup --new-app` makes it in
   your browser; `--app-id` and `--app-key-file` take one you have.
@@ -264,8 +274,8 @@ fails, it:
    write its contents, issues and pull requests, names any other repository
    of the instance it does not reach;
 2. writes `~/.config/tehas/instance.env` with the required settings and
-   `TEHAS_GITHUB_APP_ID`, `models.json`, the app's key in
-   `~/.config/tehas/github-app.pem` and the model key in
+   `TEHAS_ADAPTER_APP_ID`, `models.json`, the app's key in
+   `~/.config/tehas/adapter-app.pem` and the model key in
    `~/.config/tehas/env`, mode 600;
 3. gives git the bot's name and noreply address, unless it has one; the bot
    is `<slug>[bot]`;

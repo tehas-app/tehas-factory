@@ -185,7 +185,7 @@ t_rc=0
 # Values a minimal valid instance needs. A case that lowers TEHAS_WORK_TIMEOUT
 # below the child bound's default names TEHAS_CHILD_TIMEOUT with it: the load
 # refuses a child that may outlive the cycle.
-T_MINIMAL=(TEHAS_GITHUB_APP_ID=1 TEHAS_REPO=acme/widget TEHAS_ALLOWED_LABELERS=alice
+T_MINIMAL=(TEHAS_ADAPTER_APP_ID=1 TEHAS_REPO=acme/widget TEHAS_ALLOWED_LABELERS=alice
   PI_ENSEMBLE_SUBAGENT_MODEL=test-model PI_ENSEMBLE_SUBAGENT_PROVIDER=test-provider)
 
 t_after=""
@@ -236,9 +236,10 @@ t_lacks() { case "$1" in *"$2"*) t_bad "'$2' should not be in: $1" ;; esac; }
 t_app_world() {
   local home=$T/home/tehas dir until
   until=$(($(date +%s) + 86400))
-  for dir in github github-cycle github-session; do
+  for dir in github adapter-cycle adapter-session; do
     mkdir -p "$home/state/$dir"
-    printf 'ghs_%s\n' "$([ "$dir" = github ] && echo app || echo "${dir#github-}")" >"$home/state/$dir/token"
+    printf '%s\n' "${1:-tehas-bot}[bot]" >"$home/state/$dir/user"
+    printf 'ghs_%s\n' "$([ "$dir" = github ] && echo app || echo "${dir#adapter-}")" >"$home/state/$dir/token"
     printf '%s\n' "$until" >"$home/state/$dir/token.expires"
   done
   printf '%s\n' "${1:-tehas-bot}[bot]" >"$home/state/github/login"
@@ -371,7 +372,6 @@ t_rc=$?
 command -p cat "$t_got.e" >&2
 if [ "$t_rc" = 0 ] && [ ! -s "$t_got" ]; then
   case "$1 $2 $3 $4" in
-    "api users/"*" --jq .id") jq -rn --arg l "${2#users/}" '$l | sub("\\[bot\\]$"; "") | explode | add' >"$t_got" ;;
     # A label's node id (src/labels.rs) is LA_ and its name after tehas:; the labels read before they are made are none; the repository asked before a write is the configured one.
     "api repos/"*/labels/*" --jq .node_id") t_l=${2##*/}; echo "LA_${t_l#tehas:}" >"$t_got" ;;
     "api "*) case "$*" in *"nodes { name color description }"*) cat "$T_ROOT/test/fixtures/labels-none.json" >"$t_got" ;; *"{ databaseId nameWithOwner } }") jq -cn --arg r "${4#owner=}/${6#name=}" '{data: {repository: {databaseId: 7001, nameWithOwner: $r}}}' >"$t_got" ;;
@@ -659,7 +659,7 @@ t_console_source() {
   local member from=${2:-$T_ROOT}
   mkdir -p "$1/console"
   cp -R "$from/console/Cargo.toml" "$from/console/Cargo.lock" "$from/console/src" "$1/console/"
-  for member in adapter adapter-api analytics attach core cycle dispatch front gh github host-feed items mcp mesh-feed operator ops plugin plugin-api plugin-gate ports store xtask; do
+  for member in adapter adapter-api analytics attach core cycle dispatch front host-feed mcp mesh-feed operator ops plugin plugin-api plugin-gate ports store xtask; do
     mkdir -p "$1/console/$member"
     cp -R "$from/console/$member/Cargo.toml" "$from/console/$member/src" "$1/console/$member/"
     [ ! -d "$from/console/$member/assets" ] || cp -R "$from/console/$member/assets" "$1/console/$member/"

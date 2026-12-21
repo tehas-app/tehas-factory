@@ -258,7 +258,7 @@ fn step_6_no_state_store_is_a_warning_and_the_other_steps_still_run() {
 #[test]
 fn step_8_a_callers_token_no_session_holds_goes_and_one_a_session_holds_stays() {
     let h = Host::new("login-tokens");
-    let logins = h.th("/state/github-logins");
+    let logins = h.th("/state/adapter-logins");
     // bob's session was killed before its end; carol's is open.
     write(format!("{logins}/bob/token"), "ghu_bob\n");
     write(format!("{logins}/carol/token"), "ghu_carol\n");

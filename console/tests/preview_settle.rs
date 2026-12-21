@@ -1,5 +1,7 @@
 //! `tehasbot preview`: a container that does not start or stops, and the
-//! moment a run waits before it asks. Run as a host runs it, on the stubs of
+//! moment a run waits before it asks. The host answers the code-host reads
+//! over the operator's socket, from the ports' fake world; what this file
+//! measures is the docker side. Run as a host runs it, on the stubs of
 //! console/tests/preview/. Moved from test/preview_settle_test.sh.
 
 mod common;
@@ -12,61 +14,61 @@ use preview::*;
 
 #[test]
 fn a_container_that_did_not_start_is_marked_and_tried_again_at_the_next_run() {
-    let w = host("run-fails");
-    let a = commit(&w, "feature");
-    pulls(&w, &[&pull(&w, 12, &a)]);
+    let w = served("run-fails");
+    let a = s_commit(&w, "feature");
+    s_pull(&w, 12, &a);
     touch(&w, "run-fails");
-    preview(&w, "");
+    s_run(&w, "");
     assert_eq!(state_of(&w, "12"), "build-failed");
     has(&reason_of(&w, "12"), "container did not start");
     unput(&w, "run-fails");
-    preview(&w, "");
+    s_run(&w, "");
     assert_eq!(state_of(&w, "12"), "serving");
 }
 
 #[test]
 fn a_recipe_less_commit_after_a_failed_start_leaves_nothing_to_retry() {
-    let w = host("recipe-less");
-    let a = commit(&w, "feature");
-    pulls(&w, &[&pull(&w, 12, &a)]);
+    let w = served("recipe-less");
+    let a = s_commit(&w, "feature");
+    s_pull(&w, 12, &a);
     touch(&w, "run-fails");
-    preview(&w, "");
+    s_run(&w, "");
     unput(&w, "run-fails");
-    let a2 = commit_as(&w, "feature", "none");
-    pulls(&w, &[&pull(&w, 12, &a2)]);
-    preview(&w, "");
+    let a2 = s_commit_as(&w, "feature", "none");
+    s_pull(&w, 12, &a2);
+    s_run(&w, "");
     assert_eq!(state_of(&w, "12"), "no-recipe");
     assert_eq!(count(&pdir(&w).join("12"), ".retry"), 0);
     rm_calls(&w, DOCKER_BIN);
-    preview(&w, "");
+    s_run(&w, "");
     assert_eq!(format!("{} {}", builds(&w), runs(&w)), "0 0");
     lacks(&docker(&w), "rm -f -v tehas-preview-12");
 }
 
 #[test]
 fn a_container_that_never_starts_is_tried_three_more_times_then_left_until_a_new_commit() {
-    let w = host("never-starts");
-    let a = commit(&w, "feature");
-    pulls(&w, &[&pull(&w, 12, &a)]);
+    let w = served("never-starts");
+    let a = s_commit(&w, "feature");
+    s_pull(&w, 12, &a);
     touch(&w, "run-fails");
     for _ in 1..=5 {
-        preview(&w, "");
+        s_run(&w, "");
     }
     assert_eq!(grep_c(&docker(&w), "^build "), 4);
     assert_eq!(state_of(&w, "12"), "build-failed");
     unput(&w, "run-fails");
-    let a2 = commit(&w, "feature");
-    pulls(&w, &[&pull(&w, 12, &a2)]);
-    preview(&w, "");
+    let a2 = s_commit(&w, "feature");
+    s_pull(&w, 12, &a2);
+    s_run(&w, "");
     assert_eq!(state_of(&w, "12"), "serving");
 }
 
 #[test]
 fn a_container_is_asked_whether_it_still_runs_a_moment_after_its_start() {
-    let w = host("asked");
-    let a = commit(&w, "feature");
-    pulls(&w, &[&pull(&w, 12, &a)]);
-    preview(&w, "");
+    let w = served("asked");
+    let a = s_commit(&w, "feature");
+    s_pull(&w, 12, &a);
+    s_run(&w, "");
     assert_eq!(state_of(&w, "12"), "serving");
     assert_eq!(calls(&w, "sleep"), "0");
     assert_eq!(
@@ -92,25 +94,25 @@ fn a_container_is_asked_whether_it_still_runs_a_moment_after_its_start() {
 
 #[test]
 fn the_moment_is_five_seconds_where_nothing_says_otherwise() {
-    let w = host("five");
+    let w = served("five");
     w.set_env(&["GH_TOKEN=sekret-token"]);
-    let a = commit(&w, "feature");
-    pulls(&w, &[&pull(&w, 12, &a)]);
-    preview(&w, "");
+    let a = s_commit(&w, "feature");
+    s_pull(&w, 12, &a);
+    s_run(&w, "");
     assert_eq!(calls(&w, "sleep"), "5");
     assert_eq!(state_of(&w, "12"), "serving");
 }
 
 /// The variable can shorten the wait and nothing else.
 fn wait_of(asked: &str, waited: &str) {
-    let w = host("wait");
+    let w = served("wait");
     w.set_env(&[
         "GH_TOKEN=sekret-token",
         &format!("TEHAS_PREVIEW_SETTLE={asked}"),
     ]);
-    let a = commit(&w, "feature");
-    pulls(&w, &[&pull(&w, 12, &a)]);
-    preview(&w, "");
+    let a = s_commit(&w, "feature");
+    s_pull(&w, 12, &a);
+    s_run(&w, "");
     assert_eq!(calls(&w, "sleep"), waited);
     assert_eq!(state_of(&w, "12"), "serving");
 }
@@ -130,14 +132,14 @@ cases!(wait_of {
 
 /// A container that says `answer` after its start.
 fn stopped_after_start(answer: &str) {
-    let w = host("settle");
-    let a = commit(&w, "feature");
-    pulls(&w, &[&pull(&w, 12, &a)]);
+    let w = served("settle");
+    let a = s_commit(&w, "feature");
+    s_pull(&w, 12, &a);
     // The id this build answers with: the preview had no image before this run,
     // so the file names the image of the build and nothing that was there before.
     let served = image_of(&w, &a);
     put(&w, "settle", &format!("{answer}\n"));
-    let r = preview(&w, "");
+    let r = s_run(&w, "");
     rc(&r, 0);
     assert_eq!(state_of(&w, "12"), "build-failed");
     assert_eq!(
@@ -173,10 +175,10 @@ fn stopped_after_start(answer: &str) {
         ),
         "build-failed null"
     );
-    assert_eq!(writes_lines(&w), 1);
-    has(&writes(&w), "Unable to create a preview");
-    has(&writes(&w), "The container started and stopped.");
-    lacks(&writes(&w), "https://uat-12.example.org/");
+    assert_eq!(s_writes_lines(&w), 1);
+    has(&s_told(&w, 12), "Unable to create a preview");
+    has(&s_told(&w, 12), "The container started and stopped.");
+    lacks(&s_told(&w, 12), "https://uat-12.example.org/");
 }
 
 cases!(stopped_after_start {
@@ -187,23 +189,23 @@ cases!(stopped_after_start {
 
 #[test]
 fn a_container_that_stopped_at_once_is_not_started_again_nor_built_again() {
-    let w = host("stopped-once");
-    let a = commit(&w, "feature");
-    pulls(&w, &[&pull(&w, 12, &a)]);
+    let w = served("stopped-once");
+    let a = s_commit(&w, "feature");
+    s_pull(&w, 12, &a);
     put(&w, "settle", "false 0\n");
-    preview(&w, "");
+    s_run(&w, "");
     unput(&w, "settle");
     assert_eq!(count(&pdir(&w).join("12"), ".retry"), 0);
     rm_calls(&w, DOCKER_BIN);
-    preview(&w, "");
+    s_run(&w, "");
     assert_eq!(format!("{} {}", builds(&w), runs(&w)), "0 0");
     assert_eq!(state_of(&w, "12"), "build-failed");
     assert_eq!(image_id(&w, "12"), "");
     // A new commit, which is a different commit, is built and serves: the stopped
     // one holds nothing back for it.
-    let a2 = commit(&w, "feature");
-    pulls(&w, &[&pull(&w, 12, &a2)]);
-    preview(&w, "");
+    let a2 = s_commit(&w, "feature");
+    s_pull(&w, 12, &a2);
+    s_run(&w, "");
     assert_eq!(state_of(&w, "12"), "serving");
     assert_eq!(container_of(&w, "12"), a2);
     assert_eq!(builds(&w), 1);
@@ -211,12 +213,12 @@ fn a_container_that_stopped_at_once_is_not_started_again_nor_built_again() {
 
 #[test]
 fn a_container_that_stopped_at_once_leaves_no_image_is_not_started_again_and_is_built_once() {
-    let w = host("built-once");
-    let a = commit(&w, "feature");
-    pulls(&w, &[&pull(&w, 12, &a)]);
+    let w = served("built-once");
+    let a = s_commit(&w, "feature");
+    s_pull(&w, 12, &a);
     put(&w, "settle", "false 0\n");
     for _ in 1..=5 {
-        preview(&w, "");
+        s_run(&w, "");
     }
     assert_eq!(
         format!("{} {} {}", builds(&w), runs(&w), image_rm_calls(&w)),
@@ -230,28 +232,28 @@ fn a_container_that_stopped_at_once_leaves_no_image_is_not_started_again_and_is_
     let built = image_of(&w, &a);
     assert_eq!(grep(&docker(&w), "^image rm"), format!("image rm {built}"));
     assert_eq!(image_rm_unexpected(&w), "");
-    assert_eq!(writes_lines(&w), 1);
+    assert_eq!(s_writes_lines(&w), 1);
 }
 
 #[test]
 fn a_stopped_commit_takes_its_own_image_and_the_image_of_the_commit_before_it_by_their_ids() {
-    let w = host("two-images");
-    let a = commit(&w, "feature");
-    pulls(&w, &[&pull(&w, 12, &a)]);
-    preview(&w, "");
+    let w = served("two-images");
+    let a = s_commit(&w, "feature");
+    s_pull(&w, 12, &a);
+    s_run(&w, "");
     let served = image_id(&w, "12");
     let first = image_of(&w, &a);
     assert_eq!(served, first, "the first build made another image");
-    let a2 = commit(&w, "feature");
-    pulls(&w, &[&pull(&w, 12, &a2)]);
+    let a2 = s_commit(&w, "feature");
+    s_pull(&w, 12, &a2);
     let stopped = image_of(&w, &a2);
     put(&w, "settle", "false 0\n");
     rm_calls(&w, DOCKER_BIN);
-    preview(&w, ""); // its build made a new image and its container stopped
-                     // The build moved the tag off the image of the commit that served, and that
-                     // commit's container went before the new one was started: nothing runs it and
-                     // nothing names it, so it goes with the image of the stopped commit. Each is
-                     // named by its id once, and never by the tag.
+    s_run(&w, ""); // its build made a new image and its container stopped
+                   // The build moved the tag off the image of the commit that served, and that
+                   // commit's container went before the new one was started: nothing runs it and
+                   // nothing names it, so it goes with the image of the stopped commit. Each is
+                   // named by its id once, and never by the tag.
     assert_eq!(
         format!(
             "{} {} {}",
@@ -267,14 +269,14 @@ fn a_stopped_commit_takes_its_own_image_and_the_image_of_the_commit_before_it_by
 
 #[test]
 fn a_stopped_commit_leaves_no_image_and_nothing_serving_until_a_new_commit_serves() {
-    let w = host("nothing-serving");
-    let a = commit(&w, "feature");
-    pulls(&w, &[&pull(&w, 12, &a)]);
-    preview(&w, "");
-    let a2 = commit(&w, "feature");
-    pulls(&w, &[&pull(&w, 12, &a2)]);
+    let w = served("nothing-serving");
+    let a = s_commit(&w, "feature");
+    s_pull(&w, 12, &a);
+    s_run(&w, "");
+    let a2 = s_commit(&w, "feature");
+    s_pull(&w, 12, &a2);
     put(&w, "settle", "false 0\n");
-    preview(&w, ""); // its build made a new image and its container stopped
+    s_run(&w, ""); // its build made a new image and its container stopped
     assert_eq!(state_of(&w, "12"), "build-failed");
     assert_eq!(image_id(&w, "12"), "");
     assert_eq!(untagged(&w, "12"), "");
@@ -289,14 +291,14 @@ fn a_stopped_commit_leaves_no_image_and_nothing_serving_until_a_new_commit_serve
     );
     // And it stays so at the next run: the same commit is not built again.
     rm_calls(&w, DOCKER_BIN);
-    preview(&w, "");
+    s_run(&w, "");
     assert_eq!(format!("{} {}", builds(&w), runs(&w)), "0 0");
     assert_eq!(count(&docker_fx(&w), "container-12"), 0);
-    let a3 = commit(&w, "feature");
-    pulls(&w, &[&pull(&w, 12, &a3)]);
+    let a3 = s_commit(&w, "feature");
+    s_pull(&w, 12, &a3);
     let next = image_of(&w, &a3);
     unput(&w, "settle");
-    preview(&w, "");
+    s_run(&w, "");
     assert_eq!(state_of(&w, "12"), "serving");
     assert_eq!(container_of(&w, "12"), a3);
     assert_eq!(image_id(&w, "12"), next);
@@ -305,11 +307,11 @@ fn a_stopped_commit_leaves_no_image_and_nothing_serving_until_a_new_commit_serve
 
 #[test]
 fn a_container_that_was_not_created_keeps_its_own_reason_and_is_not_asked_or_logged() {
-    let w = host("not-created");
-    let a = commit(&w, "feature");
-    pulls(&w, &[&pull(&w, 12, &a)]);
+    let w = served("not-created");
+    let a = s_commit(&w, "feature");
+    s_pull(&w, 12, &a);
     touch(&w, "run-fails");
-    preview(&w, "");
+    s_run(&w, "");
     assert_eq!(
         reason_of(&w, "12"),
         "The container did not start. See logs/preview-12.log on the host."

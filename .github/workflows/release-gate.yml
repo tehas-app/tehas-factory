@@ -65,7 +65,7 @@ jobs:
       - name: shellcheck at the pinned version
         run: |
           . host/versions.env
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/shellcheck.tar.xz" \
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/shellcheck.tar.xz" --proto '=https' --tlsv1.2 \
             "https://github.com/koalaman/shellcheck/releases/download/v$SHELLCHECK_VERSION/shellcheck-v$SHELLCHECK_VERSION.linux.x86_64.tar.xz"
           echo "$SHELLCHECK_SHA256  $RUNNER_TEMP/shellcheck.tar.xz" | sha256sum -c -
           tar -xJf "$RUNNER_TEMP/shellcheck.tar.xz" -C "$RUNNER_TEMP"
@@ -75,7 +75,7 @@ jobs:
         run: |
           . host/versions.env
           mkdir -p "$RUNNER_TEMP/jq"
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/jq/jq" \
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/jq/jq" --proto '=https' --tlsv1.2 \
             "https://github.com/jqlang/jq/releases/download/jq-$JQ_VERSION/jq-linux-amd64"
           echo "$JQ_SHA256  $RUNNER_TEMP/jq/jq" | sha256sum -c -
           chmod 755 "$RUNNER_TEMP/jq/jq"
@@ -88,7 +88,7 @@ jobs:
           . host/versions.env
           rm -rf "$RUNNER_TEMP/node"
           mkdir -p "$RUNNER_TEMP/node"
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/node.tar.xz" \
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/node.tar.xz" --proto '=https' --tlsv1.2 \
             "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-x64.tar.xz"
           echo "$NODE_SHA256  $RUNNER_TEMP/node.tar.xz" | sha256sum -c -
           tar -xJf "$RUNNER_TEMP/node.tar.xz" -C "$RUNNER_TEMP/node" --strip-components=1
@@ -135,6 +135,18 @@ jobs:
           bin=$RUNNER_TEMP/tsc/package/lib/tsc
           test "$("$bin" --version)" = "Version $TSC_VERSION"
           echo "TEHAS_TSC=$bin" >> "$GITHUB_ENV"
+      - name: cargo-nextest at the pinned version
+        run: |
+          # The runner of the workspace's tests (scripts/verify.sh). The digest
+          # is of the archive, checked before anything is unpacked from it.
+          . host/versions.env
+          rm -rf "$RUNNER_TEMP/nextest" && mkdir -p "$RUNNER_TEMP/nextest"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/nextest.tar.gz" --proto '=https' --tlsv1.2 \
+            "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$NEXTEST_VERSION/cargo-nextest-$NEXTEST_VERSION-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$NEXTEST_SHA256  $RUNNER_TEMP/nextest.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/nextest.tar.gz" -C "$RUNNER_TEMP/nextest" --no-same-owner cargo-nextest
+          echo "$RUNNER_TEMP/nextest" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/nextest/cargo-nextest" nextest --version | head -n 1 | grep -qF "cargo-nextest $NEXTEST_VERSION "
       - name: the toolchain the gate builds with
         run: |
           # Without cargo every Rust test fails on its own line and the red
@@ -161,13 +173,15 @@ jobs:
         run: |
           # The same comparison scripts/pack-release.sh makes through its pack
           # (console/xtask/src/pack.rs): the asset is the one the pin names, the
-          # component inside it is the one the pin names, and xtask
-          # adapter-component holds that component to the world in api/adapter.
-          # The gate makes it on every gated commit, proofs or no proofs: a cut
-          # whose pin is not of the world fails the gate here and never reaches
-          # pack. The asset is public, as in the component job of release.yml,
-          # so the download carries no credential, and its sum is checked
-          # before anything is unpacked.
+          # component inside it is the one the pin names, the route table and
+          # the operations beside it in the package are the ones the default
+          # entry of the pinned component names and read as the host reads
+          # them, and xtask adapter-component holds that component to the world
+          # in api/adapter. The gate makes it on every gated commit, proofs or
+          # no proofs: a cut whose pin is not of the world fails the gate here
+          # and never reaches pack. The asset is public, as in the component
+          # job of release.yml, so the download carries no credential, and its
+          # sum is checked before anything is unpacked.
           pin=api/adapter/component.pin
           tag=$(sed -n 's/^tag=//p' "$pin")
           asset=$(sed -n 's/^asset-sha256=//p' "$pin")
@@ -177,13 +191,30 @@ jobs:
           dir=$RUNNER_TEMP/adapter-check
           mkdir -p "$dir"
           tgz=$dir/github-$tag.plugin.tgz
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$tgz" \
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$tgz" --proto '=https' --tlsv1.2 \
             "https://github.com/tehas-app/tehas-plugin-github/releases/download/$tag/github-$tag.plugin.tgz"
           echo "$asset  $tgz" | sha256sum -c -
-          tar -xzf "$tgz" -C "$dir" --no-same-owner dist/wasm/adapter.wasm
+          tar -xzf "$tgz" -C "$dir" --no-same-owner dist/wasm/adapter.wasm dist/routes.json dist/operations.json
           echo "$component  $dir/dist/wasm/adapter.wasm" | sha256sum -c -
           cargo run --quiet --locked --manifest-path console/Cargo.toml -p tehas-xtask -- \
-            adapter-component --root . --component "$dir/dist/wasm/adapter.wasm"
+            adapter-component --root . --component "$dir/dist/wasm/adapter.wasm" \
+            --routes "$dir/dist/routes.json" --operations "$dir/dist/operations.json"
+          # The laws of the rig ride the fetched package, on every gated
+          # cut: with the staged release the component starts the host
+          # for real and every law ends at a final answer, the credential
+          # calls of the port among them. The component stands at the
+          # stage root with the route table and the operations in the
+          # dist beside it, as the release carries them; the entry is the
+          # vetted one that stands beside the checkout, the same bytes
+          # the hold read above. One script runs them for both gates and
+          # names the five laws of the credential calls, so a law absent
+          # from the run is a fault, not a pass
+          # (tehas-app/tehas-factory#5533).
+          stage=$dir/host-start
+          mkdir -p "$stage/dist"
+          cp "$dir/dist/wasm/adapter.wasm" "$stage/adapter.wasm"
+          cp "$dir/dist/routes.json" "$dir/dist/operations.json" "$stage/dist/"
+          bash scripts/pinworld-laws.sh "$stage"
       - name: the sandbox base and image, built by host/sandbox/build.sh
         run: |
           . host/versions.env
@@ -255,7 +286,7 @@ jobs:
           # the job's own, so the image's toolchain is not the one that builds.
           . host/versions.env
           export RUSTUP_HOME=$RUNNER_TEMP/rustup CARGO_HOME=$RUNNER_TEMP/cargo
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/rustup-init" \
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/rustup-init" --proto '=https' --tlsv1.2 \
             "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/x86_64-unknown-linux-gnu/rustup-init"
           echo "$RUSTUP_SHA256  $RUNNER_TEMP/rustup-init" | sha256sum -c -
           chmod 755 "$RUNNER_TEMP/rustup-init"
@@ -337,7 +368,7 @@ jobs:
           . host/versions.env
           rm -rf "$RUNNER_TEMP/node"
           mkdir -p "$RUNNER_TEMP/node"
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/node.tar.xz" \
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/node.tar.xz" --proto '=https' --tlsv1.2 \
             "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-x64.tar.xz"
           echo "$NODE_SHA256  $RUNNER_TEMP/node.tar.xz" | sha256sum -c -
           tar -xJf "$RUNNER_TEMP/node.tar.xz" -C "$RUNNER_TEMP/node" --strip-components=1
@@ -410,7 +441,7 @@ jobs:
             # The bundle is large and a dropped download is common, so it is
             # fetched with retries and checked before setup takes it.
             bundle=$RUNNER_TEMP/kani-$KANI_VERSION.tar.gz
-            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$bundle" \
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$bundle" --proto '=https' --tlsv1.2 \
               "https://github.com/model-checking/kani/releases/download/kani-$KANI_VERSION/kani-$KANI_VERSION-x86_64-unknown-linux-gnu.tar.gz"
             echo "$KANI_BUNDLE_SHA256  $bundle" | sha256sum -c -
             rm -rf "$HOME/.kani"

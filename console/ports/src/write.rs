@@ -8,10 +8,9 @@ use serde::{Deserialize, Serialize};
 use crate::mark::unknown_tag;
 use crate::{
     unknown, AccountId, At, Blobs, BlueprintNo, BlueprintWrites, Body, ChangeNo, CloseReason,
-    CodeHostWrites, CommentId, CommitId, Did, FileName, Got, Item, Kind, Mark, MarkSpec, Marker,
-    MarkerEdit, MergeHow, NewBlueprint, NewChange, NewRelease, NewTicket, Outcome, Priority,
-    Proposal, Proposed, Refusal, ReleaseId, Revision, Sha256, Status, Sum, TagName, TargetEdit,
-    TargetId, TicketKey, TicketWrites, WebLink,
+    CodeHostWrites, CommentId, CommitId, Did, Got, Item, Kind, Mark, MarkSpec, Marker, MarkerEdit,
+    MergeHow, NewBlueprint, NewChange, NewTicket, Outcome, Proposal, Proposed, Refusal, Revision,
+    Sha256, TagName, TargetEdit, TargetId, TicketKey, TicketWrites, WebLink,
 };
 
 /// One write, as the journal records it before it is sent. A row names its
@@ -40,11 +39,6 @@ pub enum Write {
         ticket: TicketKey,
         /// Why.
         reason: CloseReason,
-    },
-    /// Open a closed ticket again.
-    Reopen {
-        /// The ticket.
-        ticket: TicketKey,
     },
     /// Write a note on a ticket.
     TicketNote {
@@ -77,13 +71,6 @@ pub enum Write {
         /// The type.
         kind: Option<Kind>,
     },
-    /// Set a ticket's priority.
-    SetPriority {
-        /// The ticket.
-        ticket: TicketKey,
-        /// The priority.
-        priority: Priority,
-    },
     /// A ticket begins to wait on a ticket or a change.
     WaitOn {
         /// The ticket.
@@ -108,13 +95,6 @@ pub enum Write {
     /// Make a ticket a part of another.
     AddPart {
         /// The ticket that gains a part.
-        parent: TicketKey,
-        /// The part.
-        child: TicketKey,
-    },
-    /// Take a part out of a ticket.
-    RemovePart {
-        /// The ticket that loses a part.
         parent: TicketKey,
         /// The part.
         child: TicketKey,
@@ -179,13 +159,6 @@ pub enum Write {
         /// The revision it must still be at.
         since: Revision,
     },
-    /// Close a blueprint.
-    CloseBlueprint {
-        /// The blueprint.
-        no: BlueprintNo,
-        /// Its work is done.
-        done: bool,
-    },
     /// Open a change.
     OpenChange(NewChange),
     /// Edit a change's title and body.
@@ -236,6 +209,27 @@ pub enum Write {
         /// How it merges.
         how: MergeHow,
     },
+    /// Make a change a draft, or ready for review.
+    SetDraft {
+        /// The change.
+        no: ChangeNo,
+        /// True for a draft.
+        draft: bool,
+    },
+    /// Merge a change, if its head is still `head`, with the subject of
+    /// the commit it makes and the drop of its branch after.
+    MergeAs {
+        /// The change.
+        no: ChangeNo,
+        /// The head it must still be at.
+        head: CommitId,
+        /// How it merges.
+        how: MergeHow,
+        /// The subject of the commit the merge makes, if given.
+        subject: Option<String>,
+        /// Delete the change's branch after the merge.
+        drop_head: bool,
+    },
     /// Commit files on a branch and open a change for them.
     Propose(Proposal),
     /// Tag a commit.
@@ -244,29 +238,6 @@ pub enum Write {
         name: TagName,
         /// The commit.
         at: CommitId,
-    },
-    /// Post a status on a commit.
-    SetStatus {
-        /// The commit.
-        at: CommitId,
-        /// The status.
-        status: Status,
-    },
-    /// Make a release of a tag.
-    NewRelease(NewRelease),
-    /// Add a file to a release, its bytes by sum.
-    Upload {
-        /// The release.
-        release: ReleaseId,
-        /// The file's name.
-        name: FileName,
-        /// The file, by its sum.
-        file: Sum,
-    },
-    /// Make a draft release public.
-    PublishRelease {
-        /// The release.
-        release: ReleaseId,
     },
     /// A row this copy does not know: never sent.
     #[serde(
@@ -316,8 +287,6 @@ pub enum Receipt {
     Proposed(Proposed),
     /// A target.
     Target(TargetId),
-    /// A release.
-    Release(Posted<ReleaseId>),
     /// An edit, and where a person opens what it edited.
     Edited(WebLink),
     /// An answer this copy does not know.
@@ -340,8 +309,6 @@ pub enum WriteKind {
     Unmark,
     /// A ticket closed.
     Close,
-    /// A ticket opened again.
-    Reopen,
     /// A note on a ticket.
     TicketNote,
     /// A ticket filed.
@@ -350,8 +317,6 @@ pub enum WriteKind {
     EditTicket,
     /// A ticket's type set.
     SetKind,
-    /// A ticket's priority set.
-    SetPriority,
     /// A ticket made to wait.
     WaitOn,
     /// A ticket's wait taken off.
@@ -360,8 +325,6 @@ pub enum WriteKind {
     Assign,
     /// A part added to a ticket.
     AddPart,
-    /// A part taken out of a ticket.
-    RemovePart,
     /// A target made.
     NewTarget,
     /// A target changed.
@@ -380,8 +343,6 @@ pub enum WriteKind {
     Comment,
     /// A comment edited.
     EditComment,
-    /// A blueprint closed.
-    CloseBlueprint,
     /// A change opened.
     OpenChange,
     /// A change's title and body edited.
@@ -396,18 +357,14 @@ pub enum WriteKind {
     CloseChange,
     /// A change merged.
     Merge,
+    /// A change made a draft or ready.
+    SetDraft,
+    /// A change merged with a subject or its branch dropped.
+    MergeAs,
     /// Files proposed as a change.
     Propose,
     /// A commit tagged.
     Tag,
-    /// A status posted on a commit.
-    SetStatus,
-    /// A release made.
-    NewRelease,
-    /// A file added to a release.
-    Upload,
-    /// A release made public.
-    PublishRelease,
     /// A kind this copy does not know.
     #[serde(other)]
     Unknown,
@@ -420,17 +377,14 @@ impl Write {
             Write::Mark { .. } => WriteKind::Mark,
             Write::Unmark { .. } => WriteKind::Unmark,
             Write::Close { .. } => WriteKind::Close,
-            Write::Reopen { .. } => WriteKind::Reopen,
             Write::TicketNote { .. } => WriteKind::TicketNote,
             Write::FileTicket(_) => WriteKind::FileTicket,
             Write::EditTicket { .. } => WriteKind::EditTicket,
             Write::SetKind { .. } => WriteKind::SetKind,
-            Write::SetPriority { .. } => WriteKind::SetPriority,
             Write::WaitOn { .. } => WriteKind::WaitOn,
             Write::StopWaiting { .. } => WriteKind::StopWaiting,
             Write::Assign { .. } => WriteKind::Assign,
             Write::AddPart { .. } => WriteKind::AddPart,
-            Write::RemovePart { .. } => WriteKind::RemovePart,
             Write::NewTarget { .. } => WriteKind::NewTarget,
             Write::EditTarget { .. } => WriteKind::EditTarget,
             Write::SetTarget { .. } => WriteKind::SetTarget,
@@ -440,7 +394,6 @@ impl Write {
             Write::EditBlueprint { .. } => WriteKind::EditBlueprint,
             Write::Comment { .. } => WriteKind::Comment,
             Write::EditComment { .. } => WriteKind::EditComment,
-            Write::CloseBlueprint { .. } => WriteKind::CloseBlueprint,
             Write::OpenChange(_) => WriteKind::OpenChange,
             Write::EditChange { .. } => WriteKind::EditChange,
             Write::MarkChange { .. } => WriteKind::MarkChange,
@@ -448,12 +401,10 @@ impl Write {
             Write::CommentChange { .. } => WriteKind::CommentChange,
             Write::CloseChange { .. } => WriteKind::CloseChange,
             Write::Merge { .. } => WriteKind::Merge,
+            Write::SetDraft { .. } => WriteKind::SetDraft,
+            Write::MergeAs { .. } => WriteKind::MergeAs,
             Write::Propose(_) => WriteKind::Propose,
             Write::Tag { .. } => WriteKind::Tag,
-            Write::SetStatus { .. } => WriteKind::SetStatus,
-            Write::NewRelease(_) => WriteKind::NewRelease,
-            Write::Upload { .. } => WriteKind::Upload,
-            Write::PublishRelease { .. } => WriteKind::PublishRelease,
             Write::Unknown => WriteKind::Unknown,
         }
     }
@@ -486,8 +437,7 @@ impl Write {
             | Write::Propose(Proposal {
                 change: NewChange { body, .. },
                 ..
-            })
-            | Write::NewRelease(NewRelease { notes: body, .. }) => body,
+            }) => body,
             _ => return Ok(w),
         };
         *body = body
@@ -543,7 +493,6 @@ impl Writes for Writer {
             Write::Mark { ticket, mark } => done(t.mark(ticket, mark)),
             Write::Unmark { ticket, mark } => done(t.unmark(ticket, mark)),
             Write::Close { ticket, reason } => t.close_at(ticket, reason).map(Receipt::Closed),
-            Write::Reopen { ticket } => done(t.reopen(ticket)),
             Write::TicketNote {
                 ticket,
                 body,
@@ -560,12 +509,10 @@ impl Writes for Writer {
                 .edit(ticket, title.as_deref(), opt_text(body)?, markers, since)
                 .map(Receipt::Edited),
             Write::SetKind { ticket, kind } => done(t.set_kind(ticket, kind.as_ref())),
-            Write::SetPriority { ticket, priority } => done(t.set_priority(ticket, *priority)),
             Write::WaitOn { ticket, on } => done(t.wait_on(ticket, on)),
             Write::StopWaiting { ticket, on } => done(t.stop_waiting(ticket, on)),
             Write::Assign { ticket, who } => done(t.assign(ticket, who)),
             Write::AddPart { parent, child } => done(t.add_part(parent, child)),
-            Write::RemovePart { parent, child } => done(t.remove_part(parent, child)),
             Write::NewTarget { title, due } => t.new_target(title, *due).map(Receipt::Target),
             Write::EditTarget { id, edit } => done(t.edit_target(id, edit)),
             Write::SetTarget { ticket, target } => done(t.set_target(ticket, target.as_ref())),
@@ -592,7 +539,6 @@ impl Writes for Writer {
             } => b
                 .edit_comment(id, text(body)?, markers, since)
                 .map(Receipt::Edited),
-            Write::CloseBlueprint { no, done: d } => done(b.close(*no, *d)),
             Write::OpenChange(new) => c.open_change(new).map(Receipt::Change),
             Write::EditChange {
                 no,
@@ -609,6 +555,14 @@ impl Writes for Writer {
                 .map(Receipt::Comment),
             Write::CloseChange { no } => done(c.close_change(*no)),
             Write::Merge { no, head, how } => done(c.merge(*no, head, *how)),
+            Write::SetDraft { no, draft } => done(c.set_draft(*no, *draft)),
+            Write::MergeAs {
+                no,
+                head,
+                how,
+                subject,
+                drop_head,
+            } => done(c.merge_as(*no, head, *how, subject.as_deref(), *drop_head)),
             Write::Propose(p) => match c.propose(p, files) {
                 Ok(proposed) => Ok(Receipt::Proposed(proposed)),
                 Err(applied) => Err(applied
@@ -616,14 +570,6 @@ impl Writes for Writer {
                     .map_or(Outcome::Unread(crate::Unread::Inconsistent), |(_, o)| o)),
             },
             Write::Tag { name, at } => done(c.tag(name, at)),
-            Write::SetStatus { at, status } => done(c.set_status(at, status)),
-            Write::NewRelease(new) => c.new_release(new).map(Receipt::Release),
-            Write::Upload {
-                release,
-                name,
-                file,
-            } => done(c.upload(release, name, file, files)),
-            Write::PublishRelease { release } => done(c.publish_release(release)),
             Write::Unknown => Err(Outcome::Refused(Refusal::Invalid)),
         }
     }

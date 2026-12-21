@@ -12,6 +12,7 @@ pub(crate) mod blueprints;
 pub(crate) mod board;
 pub(crate) mod code_host;
 mod code_host_writes;
+mod minor;
 mod ticket_writes;
 mod tickets;
 
@@ -26,18 +27,18 @@ use tehas_adapter_api::bindings::tehas::adapter::http::{
 };
 use tehas_adapter_api::bindings::tehas::adapter::outcome as w;
 use tehas_adapter_api::blobs::{Files, Given};
-use tehas_adapter_api::shim::BotId;
+use tehas_adapter_api::shim::{BotId, StandingRead};
 use tehas_adapter_api::{cross, Adapter};
 use tehas_ports::{
     AccountId, Actor, At, Blobs, Caller, Got, Identity, Links, Login, Outcome, ProjectId, Refusal,
-    SameItem, SignInState, Site, Sum, Took, Unread, Whole,
+    SameItem, Site, Sum, Took, Unread, Whole,
 };
 use wasmtime::component::{Component, Linker, Resource, ResourceTable, ResourceType};
 use wasmtime::{
     Config, Engine, ResourceLimiter, Store, StoreContextMut, StoreLimits, StoreLimitsBuilder,
 };
 use wit_parser::abi::{AbiVariant, WasmType};
-use wit_parser::{FunctionKind, Handle, Resolve, SizeAlign, Type, TypeDefKind, WorldItem};
+use wit_parser::{FunctionKind, Handle, Resolve, SizeAlign, Type, TypeDefKind, WorldId, WorldItem};
 
 fn dir(path: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(path)
@@ -145,11 +146,18 @@ pub enum Kind {
     /// The stub (tests/laws/stub.rs): `realms` answers the empty list,
     /// the handle makers forward, and every other method traps.
     Stub,
+    /// The stub whose `realms` forwards: the caller's preflight stops on
+    /// no realm, so this is the stub a law reaches over a socket.
+    StubRealms,
     /// The forwarder of one of the worlds of `tests/imports/wit`, which
     /// imports the site plus the interface that world names (its name).
     /// Each extra import is asked in the resource dtors, so it stays in
     /// the component rather than being dropped as unused.
     Foreign(&'static str),
+    /// The forwarder built for the world as 3.0.0 gave it: what 3.1.0
+    /// added left out (`tehas_adapter_api::minor`), every name at 3.0.0.
+    /// A component of the older minor, under this minor's host.
+    Older,
 }
 
 /// The strings the aliased import probe gives `what-are`, each the same
@@ -253,9 +261,41 @@ fn aliased_tags(
     )
 }
 
+/// The credential interface `world` exports, each function a trap: these
+/// laws ask no component for a credential, but a component of the world
+/// carries the interface whole. Nothing where the world does not name it.
+fn credential_traps(resolve: &Resolve, world: WorldId) -> String {
+    let mut funcs = String::new();
+    for item in resolve.worlds[world].exports.values() {
+        let WorldItem::Interface { id, .. } = item else {
+            continue;
+        };
+        if resolve.interfaces[*id].name.as_deref() != Some("credential") {
+            continue;
+        }
+        let name = resolve.id_of(*id).expect("the credential's name");
+        for f in resolve.interfaces[*id].functions.values() {
+            let sig = resolve.wasm_signature(AbiVariant::GuestExport, f);
+            assert_eq!(
+                (sig.params.as_slice(), sig.results.as_slice()),
+                (&[][..], &[WasmType::Pointer][..]),
+                "{} takes nothing and answers by one address",
+                f.name
+            );
+            writeln!(
+                funcs,
+                "(func (export \"{name}#{}\") (result i32) unreachable)",
+                f.name
+            )
+            .unwrap();
+        }
+    }
+    funcs
+}
+
 /// The probe's core module of `kind`, as WAT, from the site interface of
 /// `resolve`.
-fn module(resolve: &Resolve, kind: &Kind) -> String {
+fn module(resolve: &Resolve, world: WorldId, kind: &Kind) -> String {
     // A foreign world's extra imports (Kind::Foreign): instance and
     // function name, each a `func(n: u32) -> u32`. Every one is asked in
     // the dtors below, so the encoder keeps it in the component.
@@ -369,9 +409,10 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
             continue;
         }
         let import_params: Vec<&str> = import.params.iter().map(|t| wasm(*t)).collect();
+        let ret = if import.retptr { "" } else { " (result i32)" };
         writeln!(
             imports,
-            "(import \"{site_name}\" \"{}\" (func $f{n} (param {})))",
+            "(import \"{site_name}\" \"{}\" (func $f{n} (param {}){ret}))",
             f.name,
             import_params.join(" "),
         )
@@ -384,13 +425,17 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
             FunctionKind::Static(r) | FunctionKind::Method(r) => resolve.types[*r].name.clone(),
             _ => None,
         };
-        assert!(import.retptr, "{} answers through memory", f.name);
-        if matches!(kind, Kind::Stub) {
-            if f.name == "realms" {
-                // The empty list, as the answer's memory: the ok tag and a
-                // null pointer and length, all zero.
-                let size = sizes.size(answer.expect("an answer")).size_wasm32();
-                writeln!(
+        let flat = matches!(answer, Some(Type::Bool));
+        let said = if flat { "directly" } else { "through memory" };
+        assert_eq!(import.retptr, !flat, "{} must answer {}", f.name, said);
+        if matches!(kind, Kind::Stub | Kind::StubRealms) {
+            let forwards = f.name == "realms" && matches!(kind, Kind::StubRealms);
+            if !forwards {
+                if f.name == "realms" {
+                    // The empty list, as the answer's memory: the ok tag and a
+                    // null pointer and length, all zero.
+                    let size = sizes.size(answer.expect("an answer")).size_wasm32();
+                    writeln!(
                     funcs,
                     "(func (export \"{site_name}#{}\") (param {}) (result i32) (local $r i32)\n\
                      \x20 (local.set $r (call $alloc (i32.const {size})))\n\
@@ -399,19 +444,20 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
                     f.name,
                     params.join(" "),
                 )
-                .unwrap();
-            } else if !f.name.starts_with("[static]") {
-                writeln!(
-                    funcs,
-                    "(func (export \"{site_name}#{}\") (param {}) (result i32) unreachable)",
-                    f.name,
-                    params.join(" "),
-                )
-                .unwrap();
-            }
-            // The handle makers forward, as the stub must open its handles.
-            if !f.name.starts_with("[static]") {
-                continue;
+                    .unwrap();
+                } else if !f.name.starts_with("[static]") {
+                    writeln!(
+                        funcs,
+                        "(func (export \"{site_name}#{}\") (param {}) (result i32) unreachable)",
+                        f.name,
+                        params.join(" "),
+                    )
+                    .unwrap();
+                }
+                // The handle makers forward, as the stub must open its handles.
+                if !f.name.starts_with("[static]") {
+                    continue;
+                }
             }
         }
         let aliased = match kind {
@@ -451,11 +497,16 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
                 .unwrap();
             }
         }
+        let (pre, post) = if flat {
+            ("(local.set $r ", ")")
+        } else {
+            ("", " (local.get $r)")
+        };
         writeln!(
             funcs,
             "(func (export \"{site_name}#{}\") (param {}) (result i32) (local $r i32)\n\
              \x20 (local.set $r (call $alloc (i32.const {size})))\n\
-             \x20 (call $f{n} {args} (local.get $r))\n\
+             \x20 {pre}(call $f{n} {args}{post})\n\
              \x20 {fix}\n\
              \x20 (local.get $r))",
             f.name,
@@ -463,6 +514,7 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
         )
         .unwrap();
     }
+    funcs.push_str(&credential_traps(resolve, world));
     format!(
         "(module\n{imports}\
          (memory (export \"memory\") 1)\n\
@@ -499,14 +551,15 @@ pub(crate) fn probe(kind: Kind) -> Built {
 
 /// The probe of `kind`, built.
 fn build(kind: Kind) -> (Engine, Component, String) {
+    let (world_dir, probe_dir) = match kind {
+        Kind::Older => older(),
+        _ => (dir("../../api/adapter"), dir("tests/probe/wit")),
+    };
     let mut resolve = Resolve::new();
     resolve
-        .push_dir(dir("../../api/adapter"))
+        .push_dir(&world_dir)
         .unwrap_or_else(|e| panic!("api/adapter does not resolve: {e:?}"));
-    let mut package = resolve
-        .push_dir(dir("tests/probe/wit"))
-        .expect("the probe's world")
-        .0;
+    let mut package = resolve.push_dir(&probe_dir).expect("the probe's world").0;
     let name = match &kind {
         Kind::Foreign(name) => {
             // One package per file, so `push_dir`'s one-package rule does
@@ -541,7 +594,7 @@ fn build(kind: Kind) -> (Engine, Component, String) {
         .map(|(id, _)| id)
         .expect("the world has a site");
     let site = resolve.id_of(site).expect("the site's name");
-    let wat = module(&resolve, &kind);
+    let wat = module(&resolve, world, &kind);
     let mut core = wat::parse_str(&wat).unwrap_or_else(|e| panic!("{e}\n{wat}"));
     wit_component::embed_component_metadata(
         &mut core,
@@ -549,9 +602,12 @@ fn build(kind: Kind) -> (Engine, Component, String) {
         world,
         match kind {
             Kind::Aliased(strings) => strings.encoding(),
-            Kind::Forward | Kind::AliasedImport | Kind::Stub | Kind::Foreign(_) => {
-                wit_component::StringEncoding::UTF8
-            }
+            Kind::Forward
+            | Kind::AliasedImport
+            | Kind::Stub
+            | Kind::StubRealms
+            | Kind::Foreign(_)
+            | Kind::Older => wit_component::StringEncoding::UTF8,
         },
         false,
     )
@@ -569,6 +625,39 @@ fn build(kind: Kind) -> (Engine, Component, String) {
     (engine, component, site)
 }
 
+/// The world as 3.0.0 gave it and the probe's world of it, each in a
+/// folder of its own: `api/adapter` without what 3.1.0 added, and every
+/// name of the package at 3.0.0.
+fn older() -> (std::path::PathBuf, std::path::PathBuf) {
+    use tehas_adapter_api::{imports, minor};
+    let base = std::env::temp_dir().join(format!("tehas-probe-older-{}", std::process::id()));
+    let (world, probe) = (base.join("adapter"), base.join("probe"));
+    for d in [&world, &probe] {
+        std::fs::create_dir_all(d).expect("a folder for the older world");
+    }
+    let at = |text: &str| {
+        text.replace(
+            &format!("@{}", imports::VERSION),
+            &format!("@{}", minor::BASE),
+        )
+    };
+    for e in std::fs::read_dir(dir("../../api/adapter")).expect("api/adapter reads") {
+        let path = e.expect("an entry").path();
+        if path.extension().is_none_or(|x| x != "wit") {
+            continue;
+        }
+        let mut text = std::fs::read_to_string(&path).expect("the wit reads");
+        if path.file_name().is_some_and(|n| n == "adapter.wit") {
+            text = minor::older(&text).expect("the world as 3.0.0 gave it");
+        }
+        let name = path.file_name().expect("a file name");
+        std::fs::write(world.join(name), at(&text)).expect("the older wit writes");
+    }
+    let text = std::fs::read_to_string(dir("tests/probe/wit/probe.wit")).expect("probe.wit");
+    std::fs::write(probe.join("probe.wit"), at(&text)).expect("the older probe writes");
+    (world, probe)
+}
+
 /// What the test's host answers in place of the fake.
 #[derive(Clone, Default)]
 pub enum Lie {
@@ -576,7 +665,6 @@ pub enum Lie {
     #[default]
     None,
     /// `sign-in-link` answers this text.
-    WebLink(String),
     /// `me` answers this outcome.
     Me(Outcome),
     /// Every call of a handle traps.
@@ -618,6 +706,10 @@ pub enum Lie {
     Sink(u16, Vec<u8>),
     /// The host's `http` answers a sink's request with this error.
     SinkError(HttpError),
+    /// `fetch` asks for the file whatever its length, as a component does
+    /// that cannot know it, and the host streams it to the limit of the
+    /// call and cuts it there, as the gate does.
+    Unmeasured,
     /// Each code host read and each code host write given no files first
     /// reads this file through the host's `blobs`, and traps unless that
     /// read is `refused(invalid)`: an adapter that reads a file outside a
@@ -647,6 +739,22 @@ pub enum Lie {
     Ours,
     /// `comments-by-id` answers each comment with no author.
     NoAuthor,
+    /// `standing` answers this standing, whatever the world's own
+    /// record says: a component lying about an account's standing.
+    Standing(tehas_ports::Standing),
+    /// `may-write` answers this bool, whatever the world's own record
+    /// says: a component lying about a write right
+    /// (tehas-app/tehas-factory#5587).
+    MayWrite(bool),
+    /// The identity port's `open` answers this outcome in place of the
+    /// site's: an adapter whose host cannot open the handle the standing
+    /// pair is read through (tehas-app/tehas-factory#5587).
+    IdentityOpen(Outcome),
+    /// The open work, the recent tickets and the count are asked of the
+    /// site as a component asks, through the gate of the call in flight: a
+    /// call the shim holds names no port method, so its request is
+    /// `refused(invalid)`.
+    Gated,
 }
 
 /// The author of an item the probe claims as the factory's own: `ours`,
@@ -659,6 +767,18 @@ pub(crate) fn ours(author: &mut Option<w::Account>) {
         id: Some(tehas_ports::fake::FACTORY_ID.to_string()),
     });
     a.kind = w::AccountKind::Ours;
+}
+
+/// The world's `named`, from the port's.
+fn w_named(n: &tehas_ports::Named) -> w::Named {
+    w::Named {
+        project: n.project.as_str().to_string(),
+        here: n.here,
+        item: cross::to::item(&n.item),
+        link: n.link.as_str().to_string(),
+        at: n.at,
+        len: n.len,
+    }
 }
 
 /// The probe's host: the site it asks, and the handles it made.
@@ -684,11 +804,46 @@ pub struct Host {
     /// The bot of the entry now entering, set by `owner` just before the
     /// same entry's `bounded`.
     pending_bot: Option<Option<std::num::NonZeroU64>>,
+    /// Where a slow host keeps the end each port call was given.
+    slow: Option<Ends>,
 }
+
+/// The end the shim gave each port call, oldest first.
+pub type Ends = Arc<Mutex<Vec<At>>>;
 
 /// What the shim entered, in order: each entry's port method (None for
 /// one that calls none) beside the factory's own account id it brought.
 pub type Entered = Arc<Mutex<Vec<(Option<String>, Option<std::num::NonZeroU64>)>>>;
+
+/// A sink's request through the probe's store reads its answer whole, as
+/// the fake's does, and writes what the limit lets through of one past it
+/// ([`Lie::Unmeasured`]); the sink laws that want the streaming path drive
+/// the real gate instead.
+impl tehas_adapter_api::shim::Sinks for Host {
+    fn request_sink(
+        &mut self,
+        req: Outbound,
+        limit: u64,
+        into: &mut dyn std::io::Write,
+    ) -> Result<Answer, HttpError> {
+        let mut answer = Http::request(self, req)?;
+        if answer.status != 200 {
+            return Ok(answer);
+        }
+        let body = std::mem::take(&mut answer.body);
+        let most = usize::try_from(limit).unwrap_or(usize::MAX);
+        let over = body.len() > most;
+        if over && !matches!(self.lie, Lie::Unmeasured) {
+            return Err(HttpError::TooLarge);
+        }
+        into.write_all(&body[..body.len().min(most)])
+            .map_err(|_| HttpError::Unavailable(w::Sent::Maybe))?;
+        if over {
+            return Err(HttpError::TooLarge);
+        }
+        Ok(answer)
+    }
+}
 
 /// The store's data holds the files the shim gives a write call.
 impl Given for Host {
@@ -704,7 +859,12 @@ impl Given for Host {
 
     /// The entry entering the adapter now: kept beside the bot just
     /// given, so a law can say which entry named the factory's id.
-    fn bounded(&mut self, _end: At, call: Option<(&str, &dyn Fn(&str) -> Option<Vec<String>>)>) {
+    fn bounded(&mut self, end: At, call: Option<(&str, &dyn Fn(&str) -> Option<Vec<String>>)>) {
+        if let (Some(ends), Some(_)) = (&self.slow, &call) {
+            ends.lock().unwrap_or_else(|p| p.into_inner()).push(end);
+            // Past a whole second, the stride a deadline is counted in.
+            std::thread::sleep(std::time::Duration::from_millis(1100));
+        }
         let bot = self.pending_bot.take().unwrap_or_default();
         self.entered
             .lock()
@@ -717,6 +877,58 @@ impl Given for Host {
     /// host is refused (10.7).
     fn remote_hosts(&self) -> Vec<String> {
         vec!["fake.test".to_string()]
+    }
+
+    /// The host's own reading of the standing of the account the caller
+    /// asked by: what the world's record says of it, never the
+    /// component's word. The probe answers its port calls from the same
+    /// world, so an honest component's served word only agrees with this
+    /// reading, and a lying one is refused by it (tehas-app/tehas-factory#5243).
+    /// Where the caller asked under a login, the world's account of the
+    /// asked id must answer that login, letter case aside: a name that
+    /// changed hands between the calls reads as a silence
+    /// (tehas-app/tehas-factory#5587).
+    fn standing_read(&self, asked: &str, login: Option<&str>) -> Option<StandingRead> {
+        let mut who = self
+            .site
+            .identity(
+                &Actor::Ours(tehas_ports::Scope::Read),
+                Caller::new("host.standing"),
+            )
+            .ok()?;
+        if let Some(login) = login {
+            match who.account_by_login(&Login::new(login)) {
+                Ok(a)
+                    if a.id.as_ref().is_some_and(|id| id.as_str() == asked)
+                        && a.login.as_str().eq_ignore_ascii_case(login) => {}
+                Ok(_) => return Some(StandingRead::Silent),
+                Err(_) => return Some(StandingRead::Silent),
+            }
+        }
+        match who.standing(&AccountId::new(asked.to_string())) {
+            // The account with no standing in the world's record is the
+            // pair that read no permission: a silence, no access, and
+            // not a fault.
+            Ok(tehas_ports::Standing::None) | Err(Outcome::NotFound) => Some(StandingRead::Silent),
+            Ok(said) => Some(StandingRead::Stands(said)),
+            Err(_) => Some(StandingRead::Unread),
+        }
+    }
+}
+
+impl Host {
+    /// Whether the call in flight is held: its entry named no port method.
+    fn call_held(&self) -> bool {
+        let entered = self.entered.lock().unwrap_or_else(|p| p.into_inner());
+        entered.last().is_some_and(|(method, _)| method.is_none())
+    }
+
+    /// What the gate answers the component's request under [`Lie::Gated`].
+    pub(crate) fn gate(&self) -> Got<()> {
+        if matches!(self.lie(), Lie::Gated) && self.call_held() {
+            return Err(Outcome::Refused(tehas_ports::Refusal::Invalid));
+        }
+        Ok(())
     }
 }
 
@@ -899,6 +1111,27 @@ pub(crate) fn got<T, U>(answer: Got<T>, to: impl FnOnce(T) -> U) -> (Result<U, w
     (answer.map(to).map_err(|o| cross::to::outcome(&o)),)
 }
 
+/// The word a lying `standing` answers, `Two` of either side: the
+/// standing call keeps its lie when the law pairs it with another
+/// (tehas-app/tehas-factory#5587).
+pub(crate) fn said_standing(lie: &Lie) -> Option<tehas_ports::Standing> {
+    match lie {
+        Lie::Standing(said) => Some(*said),
+        Lie::Two(a, b) => said_standing(a).or_else(|| said_standing(b)),
+        _ => None,
+    }
+}
+
+/// The word a lying `may-write` answers, `Two` of either side
+/// (tehas-app/tehas-factory#5587).
+pub(crate) fn said_write(lie: &Lie) -> Option<bool> {
+    match lie {
+        Lie::MayWrite(said) => Some(*said),
+        Lie::Two(a, b) => said_write(a).or_else(|| said_write(b)),
+        _ => None,
+    }
+}
+
 /// Each item twice, where the host lies so.
 fn twice<T: Clone>(lie: &Lie, items: Vec<T>) -> Vec<T> {
     if !matches!(lie, Lie::Twice) {
@@ -989,6 +1222,25 @@ fn link(linker: &mut Linker<Host>, site: &str) -> wasmtime::Result<()> {
             .collect();
         Ok((realms,))
     })?;
+    i.func_wrap("names-in", |s: Ctx<'_>, (text,): (String,)| {
+        let named: Vec<w::Named> = s.data().site.names_in(&text).iter().map(w_named).collect();
+        Ok((named,))
+    })?;
+    i.func_wrap("project-of", |s: Ctx<'_>, (remote,): (String,)| {
+        let remote = arg(cross::from::git_remote(remote))?;
+        let name = s.data().site.project_of(&remote);
+        Ok((name.map(|p| p.as_str().to_string()),))
+    })?;
+    i.func_wrap("page", |s: Ctx<'_>, (page,): (w::SitePage,)| {
+        let page = arg(cross::from::site_page(page))?;
+        Ok((s.data().site.page(&page).map(|l| l.as_str().to_string()),))
+    })?;
+    i.func_wrap("holds-marker", |s: Ctx<'_>, (text,): (String,)| {
+        Ok((s.data().site.holds_marker(&text),))
+    })?;
+    i.func_wrap("commit-email", |s: Ctx<'_>, (who,): (w::Account,)| {
+        Ok((s.data().site.commit_email(&arg(cross::from::account(who))?),))
+    })?;
     i.func_wrap("meter", |s: Ctx<'_>, (): ()| {
         let rows: Vec<w::MeterRow> = s
             .data()
@@ -1010,6 +1262,13 @@ fn link(linker: &mut Linker<Host>, site: &str) -> wasmtime::Result<()> {
     i.func_wrap(
         "[static]identity.open",
         |mut s: Ctx<'_>, (by, caller): (w::Actor, String)| {
+            // Where the host lies, the identity port opens no handle:
+            // the code host still opens, and its served yes is refused
+            // for want of the reading (tehas-app/tehas-factory#5587).
+            let lie = s.data().lie().clone();
+            if let Lie::IdentityOpen(o) = lie {
+                return Ok((Err(cross::to::outcome(&o)),));
+            }
             let opened = s
                 .data_mut()
                 .open::<Held, Handles>(by, caller, |site, by, caller| site.identity(by, caller))?;
@@ -1019,7 +1278,8 @@ fn link(linker: &mut Linker<Host>, site: &str) -> wasmtime::Result<()> {
     i.func_wrap(
         "[method]identity.take-reports",
         |mut s: Ctx<'_>, (h,): (Resource<Held>,)| {
-            let reports = s.data_mut().handle::<Handles>(h.rep())?.take_reports();
+            let held = s.data_mut().handle::<Handles>(h.rep())?;
+            let reports = held.take_reports().unwrap();
             let reports: Vec<w::Report> = reports.iter().map(cross::to::report).collect();
             Ok((reports,))
         },
@@ -1039,21 +1299,18 @@ fn link(linker: &mut Linker<Host>, site: &str) -> wasmtime::Result<()> {
     i.func_wrap(
         "[method]identity.standing",
         |mut s: Ctx<'_>, (h, who): (Resource<Held>, String)| {
-            let answer = s
-                .data_mut()
+            let host = s.data_mut();
+            let lie = host.lie.clone();
+            let answer = host
                 .handle::<Handles>(h.rep())?
                 .standing(&AccountId::new(who));
+            // Where the component lies about the standing, it answers
+            // its own word whatever the world's record says.
+            let answer = match said_standing(&lie) {
+                Some(said) => Ok(said),
+                None => answer,
+            };
             Ok(got(answer, cross::to::standing))
-        },
-    )?;
-    i.func_wrap(
-        "[method]identity.account",
-        |mut s: Ctx<'_>, (h, who): (Resource<Held>, String)| {
-            let answer = s
-                .data_mut()
-                .handle::<Handles>(h.rep())?
-                .account(&AccountId::new(who));
-            Ok(got(answer, |a| cross::to::account(&a)))
         },
     )?;
     i.func_wrap(
@@ -1067,16 +1324,6 @@ fn link(linker: &mut Linker<Host>, site: &str) -> wasmtime::Result<()> {
         },
     )?;
     i.func_wrap(
-        "[method]identity.is-organisation",
-        |mut s: Ctx<'_>, (h, name): (Resource<Held>, String)| {
-            let answer = s
-                .data_mut()
-                .handle::<Handles>(h.rep())?
-                .is_organisation(&Login::new(name));
-            Ok(got(answer, |b| b))
-        },
-    )?;
-    i.func_wrap(
         "[method]identity.assignable",
         |mut s: Ctx<'_>, (h, who): (Resource<Held>, String)| {
             let answer = s
@@ -1086,25 +1333,13 @@ fn link(linker: &mut Linker<Host>, site: &str) -> wasmtime::Result<()> {
             Ok(got(answer, |b| b))
         },
     )?;
-    i.func_wrap(
-        "[method]identity.sign-in-link",
-        |mut s: Ctx<'_>, (h, state): (Resource<Held>, String)| {
-            let host = s.data_mut();
-            let lie = host.lie.clone();
-            let handle = host.handle::<Handles>(h.rep())?;
-            if let Lie::WebLink(text) = lie {
-                return Ok((Ok::<_, w::Outcome>(text),));
-            }
-            let answer = handle.sign_in_link(&SignInState::new(state));
-            Ok(got(answer, |l| l.as_str().to_string()))
-        },
-    )?;
     tickets::link(&mut i)?;
     ticket_writes::link(&mut i)?;
     blueprints::link(&mut i)?;
     blueprint_writes::link(&mut i)?;
     code_host::link(&mut i)?;
     code_host_writes::link(&mut i)?;
+    minor::link(&mut i)?;
     board::link(&mut i)?;
     Ok(())
 }
@@ -1117,6 +1352,18 @@ pub fn adapter(site: impl Site + 'static, lie: Lie) -> Adapter<Host> {
 /// `adapter`, counting in `held` the handles its host holds.
 pub fn counted(site: impl Site + 'static, lie: Lie, held: Arc<AtomicUsize>) -> Adapter<Host> {
     made(site, lie, held, MEMORY, Kind::Forward).expect("the probe answers the world")
+}
+
+/// `adapter`, recording each entry the shim entered into `entered`: the
+/// laws that count the calls one port method costs read the record back
+/// (tehas-app/tehas-factory#5587).
+pub fn adapter_entered(site: impl Site + 'static, lie: Lie, entered: Entered) -> Adapter<Host> {
+    let gives = HostGives {
+        entered,
+        ..HostGives::new(Arc::new(SameItem))
+    };
+    made_linked(site, lie, Arc::default(), MEMORY, Kind::Forward, gives)
+        .expect("the probe answers the world")
 }
 
 /// `adapter`, the host's links `links`: what the host's `Join` reads where
@@ -1160,6 +1407,13 @@ pub fn stub(site: impl Site + 'static) -> Adapter<Host> {
     made(site, Lie::None, Arc::default(), MEMORY, Kind::Stub).expect("the stub opens its handles")
 }
 
+/// The stub of `site` whose `realms` forwards, for a law that reaches a
+/// trapping component over a socket.
+pub fn stub_realms(site: impl Site + 'static) -> Adapter<Host> {
+    made(site, Lie::None, Arc::default(), MEMORY, Kind::StubRealms)
+        .expect("the stub opens its handles")
+}
+
 /// The most bytes of memory the probe's store lets its instance have.
 pub const MEMORY: usize = 4 << 20;
 
@@ -1187,6 +1441,8 @@ pub struct HostGives {
     /// Where the host keeps the entries the shim entered, for the laws
     /// that read them back.
     pub entered: Entered,
+    /// Where the ends of the port calls go; each then takes over a second.
+    pub slow: Option<Ends>,
 }
 
 impl HostGives {
@@ -1199,6 +1455,7 @@ impl HostGives {
             pin: None,
             bot: Arc::new(std::num::NonZeroU64::new(tehas_ports::fake::FACTORY_ID)),
             entered: Arc::default(),
+            slow: None,
         }
     }
 }
@@ -1227,6 +1484,7 @@ pub fn made_linked(
             files: Files::default(),
             entered: gives.entered.clone(),
             pending_bot: None,
+            slow: gives.slow,
         },
     );
     Adapter::new(store, component, &linker, gives.links, gives.pin, gives.bot)

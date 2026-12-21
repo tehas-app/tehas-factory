@@ -14,29 +14,32 @@ use tehas_adapter_api::http::wire::{Decision, Fault, Incoming, Outgoing, Wire};
 use tehas_adapter_api::lend::Desk;
 use tehas_ports::At;
 
-use super::table_tests::{given, REPO};
+use super::table_tests::{given, provider, REPO};
 use super::{limits, now_secs, Data, Table};
 
 /// The factory's own account id the edit entry brings.
 const BOT: u64 = 4_711;
 
-/// The two words of a comment path, held once so no line of the laws
-/// writes the supplier's path whole.
-const ISSUES: &str = "issues";
-const COMMENTS: &str = "comments";
-
 /// The comment path of the laws, under the instance's repository, its id
-/// the adapter fills.
+/// the adapter fills: the authored shape the edit writes back to.
 fn comment_path() -> String {
-    format!("/repos/acme/{{repo}}/{ISSUES}/{COMMENTS}/{{id}}")
+    super::table_tests::comment_path()
 }
 
 /// A rest route of `op` sending `method` to `path`, on the origin `api`,
-/// the repository's from the instance and the id the adapter gives.
+/// the repository's words from the instance and the id the adapter gives.
 fn route(op: &str, method: &str, path: &str) -> String {
     format!(
-        "{{\"operation\": \"{op}\", \"kind\": \"rest\", \"method\": \"{method}\", \"path\": \"{path}\", \"origin\": \"api\", \"keys\": [], \"pools\": [\"calls\"], \"credential\": \"none\", \"variables\": [{{\"name\": \"repo\", \"ty\": \"text(100)\", \"source\": \"instance\"}}, {{\"name\": \"id\", \"ty\": \"bigid\", \"source\": \"argument\"}}]}}"
+        "{{\"operation\": \"{op}\", \"kind\": \"rest\", \"method\": \"{method}\", \"path\": \"{path}\", \"origin\": \"api\", \"keys\": [], \"pools\": [\"calls\"], \"credential\": \"none\", \"variables\": [{{\"name\": \"owner\", \"ty\": \"text(100)\", \"source\": \"instance\"}}, {{\"name\": \"repo\", \"ty\": \"text(100)\", \"source\": \"instance\"}}, {{\"name\": \"id\", \"ty\": \"bigid\", \"source\": \"adapter\"}}]}}"
     )
+}
+
+/// The reach the laws' vetted entry holds: the provider's, whose authored
+/// shape is the comment the edit writes back to, its author read at the
+/// words the answer carries it in, and whose chosen list names the PATCH
+/// of that comment so the adapter may give its id.
+fn edit_reach() -> tehas_ports::Reach {
+    provider(tehas_ports::Class::Factory)
 }
 
 /// The laws' table: the edit method alone, routed to the read and the
@@ -51,7 +54,7 @@ fn edit_table() -> Table {
         "{{\"mapping\": 1, \"origins\": [{{\"id\": \"api\", \"host\": \"api.example.com\", \"credential\": \"factory\"}}], \"routes\": [{}], \"methods\": {{\"blueprint-writes.edit_comment\": {{\"credential\": \"none\", \"writes\": 1, \"operations\": [\"comments.get\", \"comments.update\"]}}}}}}",
         routes.join(", ")
     );
-    Table::load(json.as_bytes(), None, None, Some(REPO)).expect("the table loads")
+    super::table_tests::load(&json, None, &edit_reach(), Some(REPO)).expect("the table loads")
 }
 
 /// A wire that keeps the method of what left, and answers the comment

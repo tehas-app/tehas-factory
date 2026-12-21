@@ -9,7 +9,7 @@
 //! and what core answers never crosses.
 
 use crate::probe::{self, Lie};
-use tehas_ports::fake::{FakeSite, Fault, Faulty, IdentityOp, Op, World};
+use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, IdentityOp, Op, World};
 use tehas_ports::laws;
 use tehas_ports::*;
 
@@ -109,7 +109,6 @@ fn every_answer_of_the_fake_crosses_as_itself() {
     assert_eq!(through.me(), direct.me());
     for who in [&id, &nobody] {
         assert_eq!(through.standing(who), direct.standing(who));
-        assert_eq!(through.account(who), direct.account(who));
         assert_eq!(through.assignable(who), direct.assignable(who));
     }
     for login in [Login::new("alice"), Login::new("no-such-login")] {
@@ -117,14 +116,11 @@ fn every_answer_of_the_fake_crosses_as_itself() {
             through.account_by_login(&login),
             direct.account_by_login(&login)
         );
-        assert_eq!(
-            through.is_organisation(&login),
-            direct.is_organisation(&login)
-        );
     }
-    let state = SignInState::new("state-1");
-    assert_eq!(through.sign_in_link(&state), direct.sign_in_link(&state));
-    assert_eq!(through.take_reports(), direct.take_reports());
+    assert_eq!(
+        through.take_reports().unwrap(),
+        direct.take_reports().unwrap()
+    );
 }
 
 #[test]
@@ -208,33 +204,6 @@ fn every_outcome_crosses_as_itself() {
 }
 
 #[test]
-fn an_answer_that_does_not_read_is_unread_never_a_value() {
-    let w = World::new();
-    for text in [
-        "http://example.test/sign-in",
-        "https://user@example.test/",
-        "not a link",
-    ] {
-        let adapter = probe::adapter(FakeSite::new(&w), Lie::WebLink(text.to_string()));
-        let h = adapter.identity(&full(), C).unwrap();
-        assert_eq!(
-            h.sign_in_link(&SignInState::new("s")),
-            Err(Outcome::Unread(Unread::Malformed)),
-            "{text}"
-        );
-    }
-    let adapter = probe::adapter(
-        FakeSite::new(&w),
-        Lie::WebLink("https://example.test/sign-in".to_string()),
-    );
-    let h = adapter.identity(&full(), C).unwrap();
-    assert_eq!(
-        h.sign_in_link(&SignInState::new("s")),
-        Ok(WebLink::new("https://example.test/sign-in").unwrap())
-    );
-}
-
-#[test]
 fn a_trap_is_the_ports_failure_and_its_report() {
     let w = World::new().with_account("alice", AccountKind::Person, Standing::Write);
     let id = w.account("alice", Realm::CodeHost).id.unwrap();
@@ -248,7 +217,7 @@ fn a_trap_is_the_ports_failure_and_its_report() {
     assert_eq!(h.me(), Err(trapped.clone()));
     let mut want = Report::new(PortName::Identity, trapped);
     want.calls = 2;
-    assert_eq!(h.take_reports(), vec![want]);
+    assert_eq!(h.take_reports().unwrap(), vec![want]);
 }
 
 #[test]
@@ -256,19 +225,8 @@ fn what_core_answers_never_crosses() {
     let w = World::new();
     let adapter = probe::adapter(FakeSite::new(&w), Lie::Trap);
     let mut h = adapter.identity(&full(), C).unwrap();
-    let unsupported = Outcome::Refused(Refusal::Unsupported);
-    assert_eq!(h.token(Scope::Full).map(|_| ()), Err(unsupported.clone()));
-    assert_eq!(
-        h.token_over(Scope::Read, &[ProjectName::new("a/b")])
-            .map(|_| ()),
-        Err(unsupported.clone())
-    );
-    assert_eq!(
-        h.signed_in(&SignInCode::new("code")).map(|_| ()),
-        Err(unsupported)
-    );
     // The host traps on every call it is asked: none of these was asked.
-    assert_eq!(h.take_reports(), Vec::new());
+    assert_eq!(h.take_reports().unwrap(), Vec::new());
 }
 
 #[test]
@@ -291,9 +249,84 @@ fn a_dropped_handle_is_dropped_in_the_adapter_too() {
     let adapter = probe::counted(FakeSite::new(&w), Lie::None, held.clone());
     let one = adapter.identity(&full(), C).unwrap();
     let two = adapter.identity(&full(), C).unwrap();
-    assert_eq!(held.load(std::sync::atomic::Ordering::SeqCst), 2);
+    // Each identity now also holds the code host opened softly beside it,
+    // so a pair stands for each open, and the drop lets both go
+    // (tehas-app/tehas-factory#5603).
+    assert_eq!(held.load(std::sync::atomic::Ordering::SeqCst), 4);
     drop(one);
-    assert_eq!(held.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(held.load(std::sync::atomic::Ordering::SeqCst), 2);
     drop(two);
     assert_eq!(held.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+/// The standing read sits in the host behind the port method, for every
+/// caller: the same lying component, asked once as the gate's asker and
+/// once by another caller on another socket, is refused at both when
+/// the host's pair reads no standing; and where the pair reads one, the
+/// host's reading stands and the served word lifts nothing
+/// (tehas-app/tehas-factory#5243).
+#[test]
+fn a_lying_standing_is_refused_at_every_socket() {
+    let w = World::new()
+        .with_account("alice", AccountKind::Person, Standing::Read)
+        .with_account("bob", AccountKind::Person, Standing::None);
+    let alice = w.account("alice", Realm::CodeHost).id.unwrap();
+    let bob = w.account("bob", Realm::CodeHost).id.unwrap();
+    let adapter = probe::adapter(FakeSite::new(&w), Lie::Standing(Standing::Admin));
+    let refused = Err(Outcome::Refused(Refusal::Invalid));
+    let mut gate = adapter.identity(&full(), C).unwrap();
+    assert_eq!(
+        gate.standing(&bob),
+        refused,
+        "a served admin beside a pair that reads nothing is refused, not admitted"
+    );
+    let mut other = adapter
+        .identity(&Actor::Ours(Scope::Read), Caller::new("other.sock"))
+        .unwrap();
+    assert_eq!(
+        other.standing(&bob),
+        refused,
+        "the same lie asked by another caller on another socket is refused too"
+    );
+    assert_eq!(
+        gate.standing(&alice),
+        Ok(Standing::Read),
+        "the host's reading stands where it reads one: the served admin decides nothing"
+    );
+    // An honest component answers the host's reading at either socket.
+    let honest = probe::adapter(FakeSite::new(&w), Lie::None);
+    let mut h = honest.identity(&full(), C).unwrap();
+    assert_eq!(h.standing(&alice), Ok(Standing::Read));
+    let mut g = honest
+        .identity(&Actor::Ours(Scope::Read), Caller::new("other.sock"))
+        .unwrap();
+    assert_eq!(g.standing(&alice), Ok(Standing::Read));
+}
+
+/// The public word of the project is read on the code host opened softly
+/// beside the identity, the way the plugin gate asks it with the identity
+/// port alone; a reading that fails is a refusal, as today
+/// (tehas-app/tehas-factory#5603).
+#[test]
+fn the_public_word_is_read_on_the_code_host_beside_it() {
+    let w = World::new();
+    let adapter = probe::adapter(FakeSite::new(&w), Lie::None);
+    let mut h = adapter.identity(&full(), C).unwrap();
+    assert_eq!(h.public(), Ok(true), "the world's project is public");
+    let w = World::new().private();
+    let adapter = probe::adapter(FakeSite::new(&w), Lie::None);
+    let mut h = adapter.identity(&full(), C).unwrap();
+    assert_eq!(h.public(), Ok(false), "the private word crosses too");
+    let faulty = Faulty::new(FakeSite::new(&w)).on(Op::CodeHost(CodeHostOp::Facts), Fault::Timeout);
+    let adapter = probe::adapter(faulty, Lie::None);
+    let mut h = adapter.identity(&full(), C).unwrap();
+    assert_eq!(
+        h.public(),
+        Err(Outcome::Unavailable {
+            why: Passing::Timeout,
+            sent: Sent::No,
+        }),
+        "a failed reading stays a refusal and keeps its own word: the log of
+         the gate tells that GitHub was not read, not that the host lacks the call"
+    );
 }

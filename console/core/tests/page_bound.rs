@@ -95,7 +95,7 @@ fn every_page_at_the_cap_is_vetted_in_bounded_time_and_memory() {
         files.extend(view.into_iter().map(|(p, t)| (p, t.into_bytes())));
         let m = m.clone();
         let (got, took, peak): (Vec<String>, Duration, usize) =
-            measured(move || dist::vet(&m, &files).refusals);
+            measured(move || dist::vet(&m, &files, tehas_core::plugin::hosts::shipped()).refusals);
         let got: Vec<String> = got
             .into_iter()
             .filter(|g| g.starts_with("dist/view/"))

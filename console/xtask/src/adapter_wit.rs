@@ -1,5 +1,5 @@
 //! adapter-wit: `api/adapter/adapter.wit`, the adapter's world
-//! `tehas:adapter@2.0.0`, written from the traits and types of
+//! `tehas:adapter@3.1.0`, written from the traits and types of
 //! `console/ports` (docs/specs/2026-11-25-plugins-2.0.0-operator.md, 10.2).
 //! No type is written twice by hand: the ports own each one, and the gate
 //! fails when the committed WIT is not what this writes.
@@ -25,10 +25,13 @@
 //! - a resource holds its own trait's methods and not a supertrait that
 //!   is another handle (the host pairs a write handle with the read
 //!   handle it opens for the same actor and caller), and `take-reports`
-//!   comes from `Reports` once for every resource;
+//!   comes from `Reports` once for every resource, answering its ok type;
 //! - a method named `open`, the constructor's name, is written
 //!   `open-<item>`, its trait's name less `Writes` (`BlueprintWrites::open`
 //!   is `open-blueprint`);
+//! - a method named as its resource, which the component model does not
+//!   allow beside the resource's own name, is written `list-<name>`
+//!   (`Runs::runs` is `list-runs`);
 //! - a sink, a `&mut dyn Write` argument, is not written: the method
 //!   answers the request to make, `result<outbound, outcome>` with
 //!   `outbound` from `http`, and the host sends it and streams the answer
@@ -49,7 +52,7 @@ use syn::{Attribute, Fields, FnArg, Item, ReturnType, TraitItem, Type, TypeParam
 pub const OUT: &str = "api/adapter/adapter.wit";
 
 /// The world's version: a minor adds, a major breaks an adapter (10.2).
-pub const VERSION: &str = "2.0.0";
+pub const VERSION: &str = "3.1.0";
 
 /// The package the WIT declares, named as the manifest reader names it.
 pub fn package() -> String {
@@ -71,9 +74,19 @@ pub struct World {
     /// Methods not in the world yet, which the shim refuses
     /// `Refused(Unsupported)` until they join.
     pub later: &'static [(&'static str, &'static str)],
+    /// Cases of the ports' enums not in the world yet. The host reads its
+    /// typed exports with each enum's cases exact, so a case added within
+    /// a major would stop a component of an older minor from loading: such
+    /// a case waits for the next major, and the host answers it as the
+    /// enum's `unknown`.
+    pub held_cases: &'static [(&'static str, &'static str)],
     /// The interfaces the world imports, in its order: `outcome`, written
     /// here, and those written by hand beside it (`http.wit`, `log.wit`,
-    /// `blobs.wit`).
+    /// `blobs.wit`). A fifth file stands beside them, `credential.wit`:
+    /// the credential interface of the ports' `Credentials`, written by
+    /// hand the same way, which this writer leaves alone and the tools
+    /// read with the others. It joins the world's exports with the pass
+    /// that lands the socket answering its calls.
     pub imports: &'static [&'static str],
 }
 
@@ -89,6 +102,7 @@ pub const PORTS: World = World {
         ("CodeHost", "code_host"),
         ("CodeHostWrites", "code_host_writes"),
         ("Board", "board"),
+        ("Runs", "runs"),
     ],
     site: &[
         "configure_instance",
@@ -96,17 +110,19 @@ pub const PORTS: World = World {
         "meter",
         "mark_name",
         "marker_text",
+        "names_in",
+        "project_of",
+        "page",
+        "holds_marker",
+        "commit_email",
     ],
     // No secret crosses into the engine (10.2): core mints the tokens and
-    // keeps a person's sign-in, and answers these itself. A deadline is
-    // the host's too: the view `until` makes carries it, and the http gate
-    // refuses a request past it with `timeout(no)`.
-    cores: &[
-        ("Identity", "token"),
-        ("Identity", "token_over"),
-        ("Identity", "signed_in"),
-        ("Site", "until"),
-    ],
+    // keeps a person's sign-in, and the credential port answers those
+    // calls outside the world (tehas-app/tehas-factory#5179), so no
+    // identity token method is a core any more. A deadline is the host's
+    // too: the view `until` makes carries it, and the http gate refuses a
+    // request past it with `timeout(no)`.
+    cores: &[("Site", "until")],
     later: &[
         // The code host's public fact, asked of identity by the plugin
         // gate: host only for all of 2.x (tehas-app/tehas-factory#3325),
@@ -115,6 +131,9 @@ pub const PORTS: World = World {
         // answer, not a waiting room.
         ("Identity", "public"),
     ],
+    // The runs port names itself in the ports, and the host stamps the
+    // reports of a runs handle with it; a component names it at 4.0.0.
+    held_cases: &[("PortName", "Runs")],
     // The type owner, the one way to the network (10.3), the pass's log,
     // and the files the write call in flight was given. More imports join
     // as minors when their host side lands: an older component imports
@@ -703,7 +722,10 @@ impl Writer<'_> {
             ReturnType::Default if sinks => return Err(format!("{name}: a sink answers Did")),
             ReturnType::Default => String::new(),
             ReturnType::Type(_, t) => {
-                let ty = self.ty(t).map_err(|e| format!("{name}: {e}"))?;
+                let ty = match self.bare(name, t) {
+                    Some(ok) => ok,
+                    None => self.ty(t).map_err(|e| format!("{name}: {e}"))?,
+                };
                 if sinks {
                     if ty != "result<_, outcome>" {
                         return Err(format!("{name}: a sink answers Did, not {ty}"));
@@ -720,6 +742,20 @@ impl Writer<'_> {
             kebab(name),
             params.join(", ")
         ))
+    }
+
+    /// The ok type of a `Got` the world holds bare: whether a call gave
+    /// an answer is the world's to carry, not the adapter's to answer.
+    fn bare(&self, name: &str, t: &Type) -> Option<String> {
+        if !matches!(name, "take_reports" | "attachments_in") {
+            return None;
+        }
+        let ty = self.ty(t).ok()?;
+        Some(
+            ty.strip_prefix("result<")?
+                .strip_suffix(", outcome>")?
+                .to_string(),
+        )
     }
 
     fn trait_of(&self, name: &str) -> Result<&syn::ItemTrait, String> {
@@ -761,6 +797,8 @@ impl Writer<'_> {
             // it opens.
             let written = if method == OPEN {
                 format!("{OPEN}_{}", name.strip_suffix("Writes").unwrap_or(name))
+            } else if kebab(&method) == kebab(name) {
+                format!("list_{method}")
             } else {
                 method.clone()
             };
@@ -930,6 +968,9 @@ impl Writer<'_> {
                     if again && holds(&v.fields, name) {
                         continue;
                     }
+                    if (self.world.held_cases.iter()).any(|(e, c)| *e == name && v.ident == *c) {
+                        continue;
+                    }
                     let case = kebab(&v.ident.to_string());
                     text.push_str(&docs(&v.attrs, "    "));
                     match &v.fields {
@@ -1010,8 +1051,11 @@ pub fn render(world: &World, sources: &[(String, String)]) -> Result<String, Str
          interface outcome {{\n{types}}}\n\n\
          {site}\n\
          /// An adapter plugin's world: it exports the site and imports only\n\
-         /// what the host gives it.\n\
-         world adapter {{\n{imports}  export site;\n}}\n",
+         /// what the host gives it. The credential interface is the factory's\n\
+         /// copy beside this file; the plugin exports it from the first build\n\
+         /// and refuses every call of it, never answering a credential call\n\
+         /// itself (tehas-factory#3325 fills what it will serve).\n\
+         world adapter {{\n{imports}  export site;\n  export credential;\n}}\n",
         package()
     ))
 }

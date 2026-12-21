@@ -195,7 +195,7 @@ t_run "$load && echo \"\$TEHAS_REPO\""
 t_eq "$t_out" "acme/widget"
 
 t_case "a setting only in the environment is not used"
-t_instance TEHAS_GITHUB_APP_ID=1
+t_instance TEHAS_ADAPTER_APP_ID=1
 T_ENV=(TEHAS_REPO=other/thing TEHAS_SITE_INDEXING=1 PI_ENSEMBLE_DEBUG=1)
 t_run "$load && echo \"[\${TEHAS_REPO:-}] [\$TEHAS_SITE_INDEXING] [\${PI_ENSEMBLE_DEBUG:-}]\""
 t_eq "$t_out" "[] [0] []"
@@ -221,9 +221,9 @@ t_instance "${T_MINIMAL[@]}"
 T_ENV=(TEHAS_WORK_CMD=fake-work TEHAS_STATUS_CMD=fake-status TEHAS_INDEX_CMD=fake-index
   TEHAS_CYCLE_START_CMD=fake-start TEHAS_CYCLE_START_WAIT=2 TEHAS_PREFLIGHT_WAIT=3 TEHAS_STOP_WAIT=4 TEHAS_FETCH_WAIT=5
   TEHAS_CYCLE_RETRY_WAIT=6 TEHAS_CYCLE_STOP_GH_WAIT=7 TEHAS_CONSOLE_WAIT=8 TEHAS_CYCLE_STOP_CMD=fake-stop
-  TEHAS_TIDY_CMD=fake-tidy TEHAS_TIDY_WAIT=9 TEHAS_ANALYTICS_WAIT=1 TEHAS_BUILD_TIMEOUT=600)
-t_run "$load && echo \"\$TEHAS_WORK_CMD \$TEHAS_STATUS_CMD \$TEHAS_INDEX_CMD \$TEHAS_CYCLE_START_CMD \$TEHAS_CYCLE_START_WAIT \$TEHAS_PREFLIGHT_WAIT \$TEHAS_STOP_WAIT \$TEHAS_FETCH_WAIT \$TEHAS_CYCLE_RETRY_WAIT \$TEHAS_CYCLE_STOP_GH_WAIT \$TEHAS_CONSOLE_WAIT \$TEHAS_CYCLE_STOP_CMD \$TEHAS_TIDY_CMD \$TEHAS_TIDY_WAIT \$TEHAS_ANALYTICS_WAIT \$TEHAS_BUILD_TIMEOUT\""
-t_eq "$t_out" "fake-work fake-status fake-index fake-start 2 3 4 5 6 7 8 fake-stop fake-tidy 9 1 600"
+  TEHAS_TIDY_CMD=fake-tidy TEHAS_ANALYTICS_WAIT=1 TEHAS_BUILD_TIMEOUT=600)
+t_run "$load && echo \"\$TEHAS_WORK_CMD \$TEHAS_STATUS_CMD \$TEHAS_INDEX_CMD \$TEHAS_CYCLE_START_CMD \$TEHAS_CYCLE_START_WAIT \$TEHAS_PREFLIGHT_WAIT \$TEHAS_STOP_WAIT \$TEHAS_FETCH_WAIT \$TEHAS_CYCLE_RETRY_WAIT \$TEHAS_CYCLE_STOP_GH_WAIT \$TEHAS_CONSOLE_WAIT \$TEHAS_CYCLE_STOP_CMD \$TEHAS_TIDY_CMD \$TEHAS_ANALYTICS_WAIT \$TEHAS_BUILD_TIMEOUT\""
+t_eq "$t_out" "fake-work fake-status fake-index fake-start 2 3 4 5 6 7 8 fake-stop fake-tidy 1 600"
 T_ENV=()
 
 t_case "the poll's word to tehasbot status survives from the environment"
@@ -266,7 +266,7 @@ t_contains "$t_out" "no instance.env in $T/home/.config/tehas"
 export TEHAS_INSTANCE_DIR=$saved
 
 t_case "tehas_require_instance_settings names an unset setting and exits 78"
-t_instance TEHAS_GITHUB_APP_ID=1
+t_instance TEHAS_ADAPTER_APP_ID=1
 t_run "$load && tehas_require_instance_settings; echo not-reached"
 t_eq "$t_rc" 78
 t_contains "$t_out" "tehas: TEHAS_REPO is not set (see $T/instance/instance.env)"
@@ -575,7 +575,7 @@ done
 rm -rf "$T/home/tehas/state/github"
 
 t_case "GH_CYCLE_TOKEN and TEHAS_CYCLE_LOGIN stop the load, and so does GH_TOKEN in the factory's credential file"
-refusal="is no longer used: the factory acts as a GitHub App. Run tehas setup --new-app or give --app-id and --app-key-file."
+refusal="is no longer used: the factory acts as the adapter's app. Run tehas setup --new-app or give --app-id and --app-key-file."
 for line in GH_CYCLE_TOKEN=x TEHAS_CYCLE_LOGIN=acme-cycle; do
   t_instance "${T_MINIMAL[@]}" "$line"
   t_run "$load; echo rc=\$?"
@@ -594,20 +594,20 @@ t_run "$load; echo rc=\$?"
 t_eq "$t_out" "rc=0"
 T_ENV=()
 
-t_case "an instance without TEHAS_GITHUB_APP_ID is refused and the line says where it comes from"
+t_case "an instance without TEHAS_ADAPTER_APP_ID is refused and the line says where it comes from"
 t_instance "${T_MINIMAL[@]:1}"
 t_run "$load; echo rc=\$?"
-t_contains "$t_out" "tehas: TEHAS_GITHUB_APP_ID is not set: run tehas setup"
+t_contains "$t_out" "tehas: TEHAS_ADAPTER_APP_ID is not set: run tehas setup"
 t_contains "$t_out" "rc=78"
 t_instance "${T_MINIMAL[@]}"
 
-t_case "with an upstream named the load needs no TEHAS_GITHUB_APP_ID, and without one it still does"
+t_case "with an upstream named the load needs no TEHAS_ADAPTER_APP_ID, and without one it still does"
 t_instance "${T_MINIMAL[@]:1}" "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org" "TEHAS_ADAPTER_UPSTREAM_SPKI='00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100'" TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/tehas/adapter.crt TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/tehas/adapter.key
 t_run "$load; echo rc=\$?"
 t_eq "$t_out" "rc=0"
 t_instance "${T_MINIMAL[@]:1}"
 t_run "$load; echo rc=\$?"
-t_contains "$t_out" "tehas: TEHAS_GITHUB_APP_ID is not set: run tehas setup"
+t_contains "$t_out" "tehas: TEHAS_ADAPTER_APP_ID is not set: run tehas setup"
 t_contains "$t_out" "rc=78"
 t_instance "${T_MINIMAL[@]}"
 
@@ -619,7 +619,7 @@ for old in TEHAS_FIXER_LOGIN=tehas-mill TEHAS_FIXER_MAX_PLAN_ANSWERS=1 TEHAS_FIX
   t_contains "$t_out" "rc=78"
   name=${old%%=*}
   if [ "$name" = TEHAS_FIXER_LOGIN ]; then
-    t_contains "$t_out" "$name is no longer read: the millwright is the GitHub App's login"
+    t_contains "$t_out" "$name is no longer read: the millwright is the login of the adapter's app"
   else
     t_contains "$t_out" "$name is no longer read: rename it TEHAS_MILLWRIGHT_${name#TEHAS_FIXER_}"
   fi

@@ -5,9 +5,9 @@
 {{- $base := printf "%s://%s" $proto .Req.Host -}}
 # Tehas - The Lean Software Factory
 
-> Tehas is The Lean Software Factory, and a Pi software factory: a GitHub issue
+> Tehas is The Lean Software Factory, and a Pi software factory: an issue
 > goes in and a reviewed pull request comes out, built by the Pi coding agent and pi-rukas in a sandbox, on
-> self-hosted models. GitHub issues and labels are the only control plane. A
+> self-hosted models. Issues and labels are the only control plane. A
 > human merges; tehas never merges, deploys or touches production. This host is
 > one running factory and its operating manual.
 
@@ -101,13 +101,13 @@ first, the install in order, and where to stop and ask your human.
 2. In the product repository, add the contract tehas reads: `AGENTS.md`,
    `.pi/verify-cmd`, `.pi/settings.json` and the `.gitignore` entries, then the
    recommended gates. Prove the gates by hand in a clean checkout first.
-3. On the host, follow the guide step by step. Secrets, the GitHub App and the
+3. On the host, follow the guide step by step. Secrets, the adapter's app and the
    allow list are your human's decisions: ask, do not invent them.
 
 - [Start]({{ $base }}/start.md): what to tell an agent, and the order of the install for an agent
 - [A new project]({{ $base }}/new-project.md): the contract, the host, the install
 - [Bootstrap a host]({{ $base }}/bootstrap.md): preparing the machine before the install
-- [A GitHub App for a factory]({{ $base }}/github-app.md): the identity the factory acts as on GitHub, made and installed
+- [A GitHub App for a factory]({{ $base }}/adapter-app.md): the identity the factory acts as, made and installed
 - [Features]({{ $base }}/features.md): what exists and how far each part is proven
 - [The host]({{ $base }}/host.md): layout on the machine and the sandbox contract test
 - [The front end]({{ $base }}/frontend.md): how the dashboard and the manual are built, the island contract, the kit and the byte budgets
@@ -116,7 +116,7 @@ first, the install in order, and where to stop and ask your human.
 - [Commands]({{ $base }}/tools.md): `tehas`, `tehasbot` and what each of their commands does, with the instance settings and the gates
 - [The contract]({{ $base }}/contract.md): what is public and frozen in 2.x, what is internal, what changed in 2.0, and the exit statuses of every public command
 - [Updating from 0.30.x to 1.0]({{ $base }}/operating.md#updating-from-030x-to-10): edit the settings, drain, update, and every setting, label, command, field and exit status 1.0 renamed or removed
-- [The forge]({{ $base }}/forge.md): how tehas asks GitHub about labels, through the tickets port and its GitHub adapter; 2.0 promises no forge interface
+- [The forge]({{ $base }}/forge.md): how tehas asks the adapter about labels, through the tickets port and the adapter plugin; 2.0 promises no forge interface
 - [The factory API]({{ $base }}/api.md): the commands a program drives a factory with, and their JSON
 - [Analytics]({{ $base }}/analytics.md): the factory's 365 days of runs in SQLite, its schema, and how to fetch a copy
 - [The MCP server]({{ $base }}/mcp-server.md): a read-only view of the factory for agents outside the host, behind API keys

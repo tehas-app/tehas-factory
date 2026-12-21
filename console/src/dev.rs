@@ -21,7 +21,7 @@
 //! clone's lock is held here for the session's life, on a file that closes on
 //! exec, so the docker client does not hold it past this program.
 
-use crate::{account, attach, clean, github, label, login_token};
+use crate::{account, attach, clean, label, login_token};
 use serde_json::Value;
 use std::env;
 use std::fs;
@@ -137,10 +137,12 @@ fn parse(given: &[String]) -> Result<Option<Words>, String> {
             }
             "--login" => {
                 let Some(login) = next else {
-                    return Err("--login needs a GitHub login".to_string());
+                    return Err("--login needs a login".to_string());
                 };
                 let Some(folded) = login_token::login_of(login) else {
-                    return Err(format!("not a GitHub login: {login}"));
+                    // Never the word itself: a token mistyped into the
+                    // login's place must not come back on the screen.
+                    return Err("not a login: the word after --login names none".to_string());
                 };
                 words.login = folded;
                 at += 2;
@@ -152,6 +154,12 @@ fn parse(given: &[String]) -> Result<Option<Words>, String> {
             "" => return Err(format!("unknown argument: {word}")),
             w if w.starts_with('-') || named => return Err(format!("unknown argument: {w}")),
             w => {
+                // The word token is taken, whatever shape the call puts
+                // it in: a name is never that word, and the two word
+                // form above is the only way through it.
+                if w == "token" {
+                    return Err("the word token asks a login: tehas dev token <login>".to_string());
+                }
                 words.name = w.to_string();
                 named = true;
                 at += 1;
@@ -570,20 +578,30 @@ fn images(given: &Words) -> Result<(), u8> {
 }
 
 // With --login: the session of the login opened, its caller's first token
-// given and checked with GitHub, or the exit status. The wait for the token
-// is TEHAS_DEV_TOKEN_WAIT seconds, two minutes when unset.
-fn caller(given: &Words, home: &str) -> Result<Option<login_token::Session>, u8> {
+// given and checked with the provider, or the exit status. The wait for the
+// token is TEHAS_DEV_TOKEN_WAIT seconds, two minutes when unset.
+fn caller(
+    given: &Words,
+    home: &str,
+    stopped: &dyn Fn() -> bool,
+) -> Result<Option<login_token::Session>, u8> {
     if given.login.is_empty() {
         return Ok(None);
     }
     let whose = crate::wiring::token_login(&env::var("TEHAS_REPO").unwrap_or_default());
     let whose = whose.ok_or_else(|| refuse("tehas dev: TEHAS_REPO is not owner/name".into()))?;
+    let kind = login_token::kind().ok_or_else(|| {
+        refuse(
+            "tehas dev: the release's default entries name no provider and no token shapes".into(),
+        )
+    })?;
     let wait = env::var("TEHAS_DEV_TOKEN_WAIT")
         .ok()
         .and_then(|w| w.parse().ok())
         .unwrap_or(120);
     let wait = std::time::Duration::from_secs(wait);
-    login_token::start(&Home::of_text(home), &given.login, wait, &*whose).map(Some)
+    let place = Home::of_text(home);
+    login_token::start(&place, &given.login, wait, &*whose, &kind, stopped).map(Some)
 }
 
 // Up to the point the container's words can be made. Err is the exit status.
@@ -593,15 +611,24 @@ fn prepared(given: &Words) -> Result<Taken, u8> {
     settings::checkout().map_err(refuse)?;
     settings::branch().map_err(refuse)?;
     let taken = ready(given)?;
-    // The tokens of the session's container, from the one owner; they go
-    // by name to what is started and are never an argument.
-    github::give_session_tokens("tehas dev")?;
+    // The session's token for the container's git, had from the token
+    // command; it goes by name to what is started and is never an
+    // argument. No token of the App's own and none of the load stands in
+    // the environment any child inherits.
+    crate::session::tokens("tehas dev")?;
     images(given)?;
     Ok(taken)
 }
 
 /// `tehas dev`.
 pub fn start(given: &[String]) -> u8 {
+    // The caller's give, as `tehas dev token <login> < token`: the verb of
+    // src/login_token.rs, which a person reaches through this command too.
+    if let [verb, login] = given {
+        if verb == "token" {
+            return login_token::command(login, crate::wiring::token_login);
+        }
+    }
     let words = match parse(given) {
         Ok(Some(words)) => words,
         Ok(None) => {
@@ -720,10 +747,43 @@ fn session(given: &Words, taken: &Taken) -> u8 {
     } else {
         Token::Caller(&given.login)
     };
-    let caller = match caller(given, &home) {
+    // Ctrl-C belongs to the session: it must not take the terminal's
+    // reset away. The flags are taken BEFORE the caller's first token
+    // can stand: between that wait and the container lie the clone's
+    // lock, the fetch and the clone, and a signal in that window must
+    // find the flags standing, so the token given then goes back with
+    // its session and nothing starts.
+    let interrupted = Arc::new(AtomicBool::new(false));
+    let _ = signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&interrupted));
+    // A disposable session is removed when its container ends, also when the
+    // terminal closes or the command is told to stop.
+    if given.disposable {
+        for sig in [signal_hook::consts::SIGHUP, signal_hook::consts::SIGTERM] {
+            let _ = signal_hook::flag::register(sig, Arc::clone(&interrupted));
+        }
+    }
+    // The question the two waits ask, for the first token and for the
+    // clone's lock, and the answer when one of them is stopped.
+    let stopped = {
+        let standing = Arc::clone(&interrupted);
+        move || standing.load(Ordering::SeqCst)
+    };
+    let stopped_answer = |caller: &mut Option<login_token::Session>| -> u8 {
+        if let Some(session) = caller.take() {
+            session.end();
+        }
+        tehas_core::outln!("tehas dev: stopped before the session started");
+        130
+    };
+    let mut caller = match caller(given, &home, &stopped) {
         Ok(caller) => caller,
         Err(rc) => return rc,
     };
+    // A signal during the wait for the token: what the caller gave goes
+    // back with its session and no container is started.
+    if stopped() {
+        return stopped_answer(&mut caller);
+    }
 
     // The clone's lock, held for the session's life, so no session meets a
     // target half removed.
@@ -734,7 +794,10 @@ fn session(given: &Words, taken: &Taken) -> u8 {
     let target = format!("{state}/target");
     // It makes the build output again under the lock, if the cleaner took it
     // during the wait: docker would make it root's.
-    let Ok(_lock) = clean::open_session(&home, name, wait) else {
+    let Ok(_lock) = clean::open_session(&home, name, wait, &stopped) else {
+        if stopped() {
+            return stopped_answer(&mut caller);
+        }
         return refuse(format!("tehas dev: not starting a session of {name}"));
     };
     // Asked again under the lock: during the wait another session of the name
@@ -804,13 +867,15 @@ fn session(given: &Words, taken: &Taken) -> u8 {
         name: &who.name,
         email: &who.email,
     };
-    let envs = sandbox::env_options_with(
+    let envs = match sandbox::env_options(
         Kind::Session,
         &who_git,
         &sandbox::ensemble(Kind::Session),
         &sandbox::tokens(),
-        token,
-    );
+    ) {
+        Ok(envs) => envs,
+        Err(why) => return undone(format!("tehas dev: {why}, not starting a session")),
+    };
     let paths = Paths {
         tree: &tree,
         host: &tree,
@@ -834,9 +899,7 @@ fn session(given: &Words, taken: &Taken) -> u8 {
 
     tehas_core::outln!("tehas dev: {tree}, commits as {}", who.said);
     if let Token::Caller(login) = token {
-        tehas_core::outln!(
-            "tehas dev: acts on GitHub as {login}, with the token its caller keeps fresh"
-        );
+        tehas_core::outln!("tehas dev: acts as {login}, with the token its caller keeps fresh");
     }
     let view = fs::read_to_string(Home::of_text(&home).live(Live::Running)).unwrap_or_default();
     if let Some(said) = running_said(&view) {
@@ -844,16 +907,6 @@ fn session(given: &Words, taken: &Taken) -> u8 {
     }
     tehas_core::outln!("{}", room_said(&home, &taken.slice, &load));
 
-    // Ctrl-C belongs to the session: it must not take the terminal's reset away.
-    let interrupted = Arc::new(AtomicBool::new(false));
-    let _ = signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&interrupted));
-    // A disposable session is removed when its container ends, also when the
-    // terminal closes or the command is told to stop.
-    if given.disposable {
-        for sig in [signal_hook::consts::SIGHUP, signal_hook::consts::SIGTERM] {
-            let _ = signal_hook::flag::register(sig, Arc::clone(&interrupted));
-        }
-    }
     let images = (!given.issue.is_empty()).then(|| format!("{devs}/{name}.images"));
     let user = sandbox::user();
     let image = var("PI_ENSEMBLE_IMAGE");
@@ -870,10 +923,30 @@ fn session(given: &Words, taken: &Taken) -> u8 {
         image: &image,
         pi: &given.pi,
     };
+    // The session's Pi signs its git with the helper the image must carry:
+    // an image of an older release lacks the file and the person would sit
+    // at a mute git (tehas-app/tehas-factory#5087). Ask before the agent
+    // begins, as the cycle's start does; a docker that cannot ask is the
+    // session's own question to answer. And the client carries no
+    // GH_TOKEN of the host's own environment: the container's git signs
+    // from its credential folder, as the push check's does
+    // (tehas-app/tehas-factory#5087).
+    if tehas_core::sandbox::image_holds_helper(&image) == Ok(false) {
+        return undone(format!(
+            "tehas dev: the sandbox image {image} is older than this host: it carries no {}; build it with {home}/sandbox/build.sh or, for an image of your own, put the helper into it, no session",
+            tehas_core::sandbox::CREDENTIAL_HELPER
+        ));
+    }
+    // A signal during the making: nothing starts now, and what the
+    // caller gave goes back with its session.
+    if interrupted.load(Ordering::SeqCst) {
+        if let Some(session) = caller.take() {
+            session.end();
+        }
+        return undone("tehas dev: stopped before the container started".to_string());
+    }
     let mut run = docker();
-    let status = sandbox::give_token(&mut run, token)
-        .args(line.words())
-        .status();
+    let status = run.args(line.words()).env_remove("GH_TOKEN").status();
     let rc = status.map_or(127, |s| {
         s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0))
     });
@@ -969,6 +1042,17 @@ mod tests {
         }
     }
 
+    /// A token mistyped into the login's place must not come back on
+    /// the screen: the line says it is no login, never what it was.
+    #[test]
+    fn the_login_refusal_never_says_the_word_it_was_given() {
+        // The dot is a token character and no login character: exactly
+        // the line a person mistypes into the login's place.
+        let why = parse(&given(&["--disposable", "--login", "ghu_abc.def456789"])).unwrap_err();
+        assert!(why.starts_with("not a login"), "{why}");
+        assert!(!why.contains("ghu_"), "{why}");
+    }
+
     #[test]
     fn the_words_of_a_session() {
         let w = parse(&given(&[
@@ -1016,6 +1100,26 @@ mod tests {
         ] {
             assert!(parse(&given(&bad)).is_err(), "{bad:?}");
         }
+    }
+
+    /// The taken word is refused wherever a name is taken, so no order of
+    /// the flags lets a clone be named token. The two word form above the
+    /// parse still gives a login its token, and a word only like the
+    /// taken one is a name.
+    #[test]
+    fn the_taken_word_never_names_a_clone_and_a_like_word_still_does() {
+        for bad in [
+            vec!["token"],
+            vec!["--disposable", "token"],
+            vec!["token", "--disposable"],
+        ] {
+            assert_eq!(
+                parse(&given(&bad)).err(),
+                Some("the word token asks a login: tehas dev token <login>".to_string()),
+                "{bad:?}"
+            );
+        }
+        assert_eq!(parse(&given(&["tokens"])).unwrap().unwrap().name, "tokens");
     }
 
     #[test]
@@ -1087,44 +1191,46 @@ mod tests {
         );
     }
 
-    const LAW_APP: &str = "ghs_law_app_token";
     const LAW_SESSION: &str = "ghs_law_session_token";
-    const LAW_CYCLE: &str = "ghs_law_cycle_token";
+    /// The load's own App token, which the road must take out of the
+    /// environment: no load token stands in any child of a session.
+    const LAW_LOAD: &str = "ghs_law_load_token";
 
-    /// One kept token: the file pair the mint and the App read back, with
-    /// the upstream mark when it stands on the upstream's side.
-    fn plant(home: &Path, which: tehas_core::home::TokenDir, token: &str, upstream: bool) {
-        let dir = tehas_core::home::Home::new(home.to_path_buf()).token_dir(which);
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("token"), format!("{token}\n")).unwrap();
-        let until = tehas_core::time::now() + 3600;
-        fs::write(dir.join("token.expires"), until.to_string()).unwrap();
-        if upstream {
-            fs::write(dir.join("token.upstream"), "1\n").unwrap();
-        }
+    /// The token command of the law's home: the stub the law wrote beside
+    /// the console's place, recording each ask in `asked`.
+    fn law_console(home: &Path, body: &str) {
+        tehas_core::testing::write_exe(home.join("console"), body).unwrap();
     }
 
-    /// The child of this test binary runs `github::give_session_tokens`
-    /// with the law's home and path: the home goes into the child's
-    /// environment, as a process-wide set_var in the parallel run would
-    /// race any other test that reads it. The child says one `rc=` line
-    /// the law reads.
+    /// The child of this test binary runs the session road with the law's
+    /// home and token command: the home goes into the child's environment,
+    /// as a process-wide set_var in the parallel run would race any other
+    /// test that reads it. The child says one `rc=` line the law reads.
     fn tokens_cmd(home: &Path) -> std::process::Command {
-        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        tokens_cmd_from(&std::env::current_exe().unwrap(), home)
+    }
+
+    /// The same child run from a program of the law's own choosing, so a
+    /// law can stand a copy of the test binary in the place of the console
+    /// beside itself, as an installed host has it.
+    fn tokens_cmd_from(exe: &Path, home: &Path) -> std::process::Command {
+        let mut cmd = std::process::Command::new(exe);
         cmd.args([
             "--exact",
-            "dev::tests::the_child_holds_the_dev_tokens",
+            "dev::tests::the_child_walks_the_dev_session_road",
             "--nocapture",
         ])
         .env("TEHAS_DEV_TOKEN_CHILD", "1")
         .env("TEHAS_DEV_TOKEN_SAY", home.join("said"))
         .env("TEHAS_HOME", home)
         .env("TEHAS_REPO", "acme/widget")
-        .env("TEHAS_GITHUB_APP_ID", "77")
-        .env("TEHAS_GITHUB_RENEW_EVERY", "3600")
+        .env("TEHAS_ADAPTER_APP_ID", "77")
+        .env("TEHAS_ADAPTER_RENEW_EVERY", "3600")
+        .env("TEHAS_CONSOLE", home.join("console"))
+        .env("GH_TOKEN", LAW_LOAD)
+        .env_remove("TEHAS_CONSOLE_CMD")
         .env_remove("TEHAS_ADAPTER_UPSTREAM")
         .env_remove("TEHAS_ADAPTER_SOCK_DIR")
-        .env_remove("GH_TOKEN")
         .env_remove(sandbox::CYCLE_TOKEN)
         .stdin(std::process::Stdio::null());
         cmd
@@ -1139,38 +1245,13 @@ mod tests {
         )
     }
 
-    fn tokens_in_child(home: &Path, upstream: bool) -> (i32, String, String) {
-        let mut cmd = tokens_cmd(home);
-        if upstream {
-            cmd.env("TEHAS_ADAPTER_UPSTREAM", "https://adapter.example.org")
-                .env("TEHAS_ADAPTER_SOCK_DIR", home.join("sock"));
-        }
-        ran(&mut cmd)
-    }
-
-    /// The child on the branch that keeps the adapter host: the feature
-    /// names the adapter, its program stands in the home's libexec and
-    /// the host's socket directory is given (tehas-factory #4986). The
-    /// App's key stands unreadable on purpose: this branch asks the App
-    /// nothing.
-    fn tokens_in_child_served(home: &Path) -> (i32, String, String) {
-        fs::create_dir_all(home.join("libexec")).unwrap();
-        fs::write(home.join("libexec/tehas-adapter"), "").unwrap();
-        fs::create_dir_all(home.join("sock")).unwrap();
-        let mut cmd = tokens_cmd(home);
-        cmd.env(tehas_core::features::TEST_VAR, "adapter")
-            .env("TEHAS_ADAPTER_SOCK_DIR", home.join("sock"))
-            .env("TEHAS_GITHUB_APP_KEY", home.join("no-such-key.pem"));
-        ran(&mut cmd)
-    }
-
     #[test]
-    fn the_child_holds_the_dev_tokens() {
+    fn the_child_walks_the_dev_session_road() {
         // Only the laws above run it with the marker; alone it is nothing.
         if std::env::var("TEHAS_DEV_TOKEN_CHILD").is_err() {
             return;
         }
-        let line = match github::give_session_tokens("tehas dev") {
+        let line = match crate::session::tokens("tehas dev") {
             Ok(()) => {
                 let gh = env::var("GH_TOKEN").unwrap_or_else(|_| "(none)".to_string());
                 let cycle = env::var(sandbox::CYCLE_TOKEN).unwrap_or_else(|_| "(none)".to_string());
@@ -1192,70 +1273,72 @@ mod tests {
             .to_string()
     }
 
-    /// With an upstream named the dev session takes the session's mint
-    /// alone: the cycle's kept token is not in the environment under any
-    /// name, and no ask of the App is made.
+    fn asked(home: &Path) -> String {
+        fs::read_to_string(home.join("asked")).unwrap_or_default()
+    }
+
+    /// The dev session's token arrives through the token command alone:
+    /// one ask of the session's row, the answer under the container's
+    /// name, and no load token left in the environment for any child.
     #[test]
-    fn the_dev_gives_the_session_mint_alone_when_the_upstream_is_named() {
-        let d = tehas_core::testdir::TestDir::new("dev-token-upstream");
-        plant(d.path(), tehas_core::home::TokenDir::Cycle, LAW_CYCLE, true);
-        plant(
+    fn the_dev_session_token_arrives_through_the_token_command() {
+        let d = tehas_core::testdir::TestDir::new("dev-token-road");
+        law_console(
             d.path(),
-            tehas_core::home::TokenDir::Session,
-            LAW_SESSION,
-            true,
+            "#!/bin/sh\necho \"$*\" >>\"$TEHAS_HOME/asked\"\ncase \"$*\" in *--session*) echo ghs_law_session_token ;; *) echo ghs_other ;; esac\n",
         );
-        let (rc, out, err) = tokens_in_child(d.path(), true);
+        let (rc, out, err) = ran(&mut tokens_cmd(d.path()));
         assert_eq!(rc, 0, "{out}{err}");
         assert_eq!(
             said(d.path()),
             format!("rc=ok gh=(none) cycle={LAW_SESSION}"),
-            "the dev session asked the App or lost the session's mint: {out}{err}"
+            "the dev session kept a token of its own or lost the command's answer: {out}{err}"
+        );
+        assert_eq!(
+            asked(d.path()),
+            "tehasbot adapter-token --session\n",
+            "the road asked the token command once, for the session's row"
         );
     }
 
-    /// On a host that keeps the adapter host the dev start holds the
-    /// session's token core minted, under the container's name alone:
-    /// the kept pair beside the mount answers, no name of the App's own
-    /// stands in the environment, and the start runs with the App's key
-    /// nowhere readable (#4986).
+    /// A session whose token the command will not give starts nothing:
+    /// 1, and the line names the path the token was asked along and never
+    /// the token.
     #[test]
-    fn the_dev_on_a_host_that_keeps_the_adapter_holds_the_session_mint_alone() {
-        let d = tehas_core::testdir::TestDir::new("dev-token-served");
-        plant(
-            d.path(),
-            tehas_core::home::TokenDir::Session,
-            LAW_SESSION,
-            false,
-        );
-        let (rc, out, err) = tokens_in_child_served(d.path());
+    fn the_dev_refuses_when_the_token_command_gives_no_session_token() {
+        let d = tehas_core::testdir::TestDir::new("dev-token-none");
+        tehas_core::testing::write_exe(d.join("console"), "#!/bin/sh\nexit 1\n").unwrap();
+        let (rc, out, err) = ran(&mut tokens_cmd(d.path()));
         assert_eq!(rc, 0, "{out}{err}");
-        assert_eq!(
-            said(d.path()),
-            format!("rc=ok gh=(none) cycle={LAW_SESSION}"),
-            "the dev start on the adapter host lost the session's mint or took the App's own: {out}{err}"
+        assert_eq!(said(d.path()), "rc=1", "the road refused without a token");
+        assert!(err.contains("no session token from the app"), "{err}");
+        assert!(
+            !err.contains(LAW_SESSION) && !err.contains(LAW_LOAD),
+            "{err}"
         );
     }
 
-    /// With no upstream the dev session asks as it did: the App's token
-    /// stands in GH_TOKEN, the session's narrowed one in the name the
-    /// container is given.
+    /// On an installed host `bin/tehas` sets the console without exporting
+    /// it, so neither name reaches the program: the road finds the console
+    /// beside itself, as dev finds itself, and never stops at 78 for a
+    /// name unset. The ask then runs the copy of this test binary that
+    /// stands beside it under the console's own name, which refuses: the
+    /// stop is the ask's 1, not the 78.
     #[test]
-    fn the_dev_asks_the_app_as_it_did_with_no_upstream_named() {
-        let d = tehas_core::testdir::TestDir::new("dev-token-direct");
-        plant(d.path(), tehas_core::home::TokenDir::App, LAW_APP, false);
-        plant(
-            d.path(),
-            tehas_core::home::TokenDir::Session,
-            LAW_SESSION,
-            false,
-        );
-        let (rc, out, err) = tokens_in_child(d.path(), false);
+    fn the_dev_finds_the_console_beside_itself_with_neither_name_set() {
+        let d = tehas_core::testdir::TestDir::new("dev-console-self");
+        let beside = d.join("bin/console");
+        fs::create_dir_all(beside.parent().unwrap()).expect("the bin folder stands");
+        tehas_core::testing::copy_exe(std::env::current_exe().unwrap(), &beside)
+            .expect("a console stands beside the program");
+        let (rc, out, err) = ran(tokens_cmd_from(&beside, d.path())
+            .env_remove("TEHAS_CONSOLE")
+            .env_remove("TEHAS_CONSOLE_CMD"));
         assert_eq!(rc, 0, "{out}{err}");
         assert_eq!(
             said(d.path()),
-            format!("rc=ok gh={LAW_APP} cycle={LAW_SESSION}"),
-            "the dev session stopped asking the App or lost a token: {out}{err}"
+            "rc=1",
+            "the console was found beside the program, only the ask refused: {out}{err}"
         );
     }
 }

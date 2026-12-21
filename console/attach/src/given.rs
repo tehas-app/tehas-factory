@@ -10,7 +10,6 @@
 //! change the bytes of every program of the workspace, so the entries a manifest
 //! keeps from an earlier one go through [`Ordered`].
 
-use crate::link::is_link;
 use regex::Regex;
 use serde::de::{DeserializeOwned, Error as _, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -817,18 +816,20 @@ fn not_given(images: &str, files: &str) -> Option<(&'static str, &'static str)> 
 }
 
 /// A link and where it came from.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Linked {
     pub source: String,
     pub link: String,
 }
 
-/// The record's links of the shape tehas takes, whatever the record holds, once
-/// each.
+/// The record's links, whatever the record holds, once each. Which of them
+/// the site holds as its files is the site's own word, asked on the
+/// blueprints port: a link the site does not list is named left out and
+/// never fetched.
 pub fn record_links(record: &Value) -> Vec<Linked> {
     let mut out: Vec<Linked> = Vec::new();
     for link in record["links"].as_array().into_iter().flatten() {
-        if let Some(link) = link.as_str().filter(|l| is_link(l)) {
+        if let Some(link) = link.as_str() {
             if !out.iter().any(|have| have.link == link) {
                 out.push(Linked {
                     source: "body".to_string(),

@@ -1,4 +1,4 @@
-The tehas dispatcher: one poll of the GitHub issue queue.
+The tehas dispatcher: one poll of the issue queue.
 
 Deterministic, no model. It picks the open issues labelled tehas:ready that
 there is room for, marks each tehas:running and starts its cycle as
@@ -36,8 +36,8 @@ does not know, which starts no poll; 78 instance settings are missing or
 malformed (TEHAS_PLAN_TIMEOUT and TEHAS_PLAN_MAX_TURNS are read again by
 the poll, by the same rules, before the lock), tehas-dispatch is not
 installed or cannot run, or the state store
-is not installed or cannot be used (before any call to GitHub when it is not
-installed); 1 a call to GitHub failed or its
+is not installed or cannot be used (before any call to the adapter when it is not
+installed); 1 a call to the adapter failed or its
 answer could not be read, the state store could not be read, systemd cannot
 load the cycle unit (before any label changes), or a cycle could not be
 started.
@@ -45,7 +45,7 @@ started.
 Rules, in order:
   1. The pause switch stops all dispatch: the flag
      $TEHAS_HOME/state/pause.json, which tehas pause writes on this host and
-     which is read before this poll asks GitHub anything. A flag that cannot
+     which is read before this poll asks the adapter anything. A flag that cannot
      be read counts as paused. The switch says what this poll may start, not
      what it may clean up: rules 2 and 3 run while the factory is paused, so
      a cycle whose work is done or that nobody has heard from is stopped and
@@ -80,7 +80,7 @@ Rules, in order:
      pressure or no resources. With TEHAS_BRANCH_CHECK set, no cycle starts
      while that check failed on the head commit of the branch work lands
      on: every cycle would find the gate red on its base. One call to
-     GitHub a poll asks for it. A check that is pending, missing or cannot
+     the adapter a poll asks for it. A check that is pending, missing or cannot
      be read holds nothing, and the log says so when that changes.
      Running cycles go on, and planning turns are not held.
   4. A reply of an allowed account that names a choice of the bot's
@@ -88,7 +88,7 @@ Rules, in order:
      answer: on a parked cycle, retry or retry-text starts a fresh cycle;
      retry-text records no comment of the issue or its pull request. Rules 2
      and 3 hold both back too. The answer counts only on a parked issue that
-     GitHub still says is open, and once. One on an issue closed since its
+     the adapter still says is open, and once. One on an issue closed since its
      cycle stopped starts nothing. A box ticked in a comment of before 2.0 is
      no answer, and nothing happens. A question open at the move to 2.0
      (marked by tehas update) is asked again first, once, in 2.0's words,
@@ -124,7 +124,7 @@ Rules, in order:
      no cycle or planning session is open on it; its text is the text that
      person approved, renamed or edited by nobody else since; the pull
      request is still the one open pull request that closes it, the bot's,
-     at the head the request names, and GitHub says it is CONFLICTING.
+     at the head the request names, and the adapter says it is CONFLICTING.
      Fewer than TEHAS_REFRESH_MAX_PER_PR refreshes of it since that approval, and
      none that parked. A request that fails a check goes, and the log says
      why; one held by its cap or a park says so on the issue once. A pull
@@ -163,7 +163,7 @@ Rules, in order:
      reads its own login and stops when it is listed. An issue with an open
      planning session on record is not eligible until it is ended; while the
      open sessions cannot be read, no issue is. It is eligible only
-     while GitHub says the number is an open issue: a closed issue and a pull
+     while the adapter says the number is an open issue: a closed issue and a pull
      request start nothing, whatever label they carry. Nothing else the issue
      carries holds it back: tehas's labels of an earlier outcome go with
      the start. needs-human-attention stays: the cycle passes --restart,
@@ -171,7 +171,7 @@ Rules, in order:
      applied after the last start. An issue that an open pull request
      closes is work already done: the poll takes
      tehas:ready off and says so once on the issue, and the wait line names
-     the pull request. It counts whether GitHub links the two or the pull
+     the pull request. It counts whether the code host links the two or the pull
      request's own description names the issue with a closing keyword into a
      branch other than the default one; see tools.md.
      With TEHAS_WORK_IMAGES=1
@@ -197,7 +197,7 @@ Rules, in order:
      open, named by the newest comment with the marker
      <!-- tehas:blocked by=12,34 --> by an allowed account or the
      millwright, one nobody else edited. A label with no such comment, a malformed marker or
-     a state GitHub does not give holds it too, and the log says why.
+     a state the adapter does not give holds it too, and the log says why.
      Alone, on an issue in no other flow, it approves as tehas:ready does.
      With TEHAS_SIZE_MAX_FILES set, the body the label approved is measured
      (console/core/src/size.rs), and an issue whose body names more files than the
@@ -274,19 +274,16 @@ issue), TEHAS_CYCLE_START_WAIT (seconds for a started cycle [30]),
 TEHAS_CYCLE_DONE_WAIT (seconds the stop of a finished cycle may take
 [330]), TEHAS_CGROUP_ROOT (in place of /sys/fs/cgroup), TEHAS_FETCH_WAIT
 (seconds the fetch of the checkout may take [120]), TEHAS_CHECK_WAIT
-(seconds the read of TEHAS_BRANCH_CHECK may take [30]) and
-TEHAS_PUSH_PROBE_CMD (in place of the cycle token and the container that ask
-whether the sandbox can push, run with no arguments). The probe is bounded by
-TEHAS_PREFLIGHT_WAIT, as a start's own push check is [300].
+(seconds the read of TEHAS_BRANCH_CHECK may take [30]).
 
 Before a start changes any label, the poll records what it rests on in the
 state store (libexec/store, approval-record): who approved and when, by the
 label or a retry answered, how, a sha256 of the body that approval was checked
 against (carriage returns dropped), a sha256 of the issue's title held the
-same way, and as the start's inputs the links to GitHub's attachment storage
+same way, and as the start's inputs the links to the code host's attachment storage
 in that body. An answer that names no title records no title sha256, and
 tehas work then checks the body alone. The time is when the approval was
-given, as GitHub says, except for a refresh and the retry after an outage,
+given, as the adapter says, except for a refresh and the retry after an outage,
 which are on record at the time the poll decided them. An issue has one
 approval waiting at most, and an approval starts one cycle: the cycle's own
 start uses it (cycle-start), and a second poll that finds the same approval

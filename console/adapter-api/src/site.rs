@@ -35,11 +35,17 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use tehas_ports as p;
 
-use crate::caller::{Connection, Down, End, CALL_WAIT, QUIET};
+use crate::caller::{Connection, Down, End, StreamBound, CALL_WAIT, QUIET};
 use crate::frame::Item as Wire;
-use crate::lend::{handle_item, links_item, Book};
-use crate::sockets::{self, Port, Socket};
+use crate::lend::{handle_item, links_item, person_item, Book};
+use crate::names::{For, Names, Resolved};
+use crate::sockets::{Port, Serve};
 use crate::typed::{decode, encode};
+
+/// What `Tickets::new_ticket_link` answers where the adapter's call traps
+/// or its link does not keep `WebLink`'s rule: the method has no failure,
+/// so it answers a link that opens nothing (`.invalid`, RFC 6761).
+pub const NO_LINK: &str = "https://adapter.invalid/";
 
 /// The shared half of one site: the connection the calls ride, the socket
 /// whose table this caller is held to and the directory it is found in,
@@ -47,7 +53,7 @@ use crate::typed::{decode, encode};
 /// its own: what crossed is the host's word alone, and `meter` asks it
 /// (10.5, the pin laws read it over the socket).
 struct Inner {
-    socket: Socket,
+    socket: Serve,
     sock_dir: PathBuf,
     link: Mutex<Link>,
     realms: Vec<p::Realm>,
@@ -73,6 +79,14 @@ impl Inner {
     /// A fresh handle of a token from the lender, or None.
     fn lend(&self) -> Option<(u64, p::Token)> {
         let token = self.keys.as_ref()?.lend()?;
+        Some((self.lent.fetch_add(1, Ordering::Relaxed), token))
+    }
+
+    /// A fresh handle of the token of the person `key` names, or None.
+    /// Asked at each call of a handle opened as that person, never for a
+    /// renewal.
+    fn person_lend(&self, key: &p::PersonKey) -> Option<(u64, p::PersonToken)> {
+        let token = self.keys.as_ref()?.person(key)?;
         Some((self.lent.fetch_add(1, Ordering::Relaxed), token))
     }
 }
@@ -110,10 +124,20 @@ struct Confirmed {
     on: Option<u64>,
 }
 
-/// One view: the shared connection and the deadline `Site::until` set.
+/// One view: the shared connection, the deadline `Site::until` set, and
+/// the lender's addresses for the calls that end by it.
 struct SiteView {
     inner: Arc<Inner>,
     until: Option<p::At>,
+    names: Names,
+}
+
+/// What the caller brings to one `over`: the addresses the lender
+/// resolved for the call, and the key of the person the handle was
+/// opened as, None wherever no person's name rides the call.
+struct Pass<'a> {
+    resolved: Vec<(String, Vec<IpAddr>)>,
+    person: Option<&'a p::PersonKey>,
 }
 
 impl SiteView {
@@ -128,17 +152,31 @@ impl SiteView {
         // The lender's slow work goes first, as the links do: a resolver
         // that keeps a call waiting holds no other call, and ages no
         // connection, from behind the connection's lock.
-        let resolved = self.stamp_resolved();
+        let resolved = self.stamp_resolved(For::Call);
         let mut link = self.link();
-        self.over(&mut link, port, method, args, None, resolved)
+        self.over(
+            &mut link,
+            port,
+            method,
+            args,
+            None,
+            Pass {
+                resolved,
+                person: None,
+            },
+        )
     }
 
     /// The lender's addresses for one call, asked before the call takes
-    /// the connection's lock, with the time the call's deadline leaves.
-    fn stamp_resolved(&self) -> Vec<(String, Vec<IpAddr>)> {
-        match &self.inner.keys {
-            Some(keys) => keys.resolved(self.stamp_wait()),
-            None => Vec::new(),
+    /// the connection's lock, with the time the call's deadline leaves. A
+    /// view with a deadline asks once for its handles and its call, since
+    /// the asking takes the call's own time (`names`); a view with none
+    /// lives as long as the program, and asks at each call.
+    fn stamp_resolved(&self, what: For) -> Resolved {
+        match (&self.inner.keys, self.until) {
+            (None, _) => Vec::new(),
+            (Some(keys), None) => keys.resolved(None),
+            (Some(keys), Some(_)) => self.names.of(keys.as_ref(), what, || self.stamp_wait()),
         }
     }
 
@@ -241,19 +279,43 @@ impl SiteView {
     /// step. A host that does not answer the new connection is
     /// unreachable, and the call was never sent. `max_bytes` is the
     /// stream limit of a streaming method, held by the caller as well as
-    /// asked of the host.
-    /// `resolved` is the lender's answer for this call, asked by the
-    /// caller before it took the lock: `over` never asks the lender, so
-    /// no slow answer holds the connection.
+    /// asked of the host; `into`, where given, is the stream's own
+    /// writer: its bytes pass on as they come, not gathered here.
+    /// `pass` carries what the caller brought to the call: the addresses
+    /// the lender resolved, asked before it took the lock (`over` never
+    /// asks the lender, so no slow answer holds the connection), and the
+    /// person a handle was opened as, if it was opened as one: the call
+    /// then carries that person's own credential in place of the
+    /// factory's token, and no token at all.
     fn over(
         &self,
         link: &mut Link,
         port: Port,
         method: &str,
         args: Vec<(String, Wire)>,
-        max_bytes: Option<u64>,
-        resolved: Vec<(String, Vec<IpAddr>)>,
+        bound: Option<StreamBound<'_>>,
+        pass: Pass<'_>,
     ) -> p::Got<(Wire, Vec<u8>)> {
+        let Pass { resolved, person } = pass;
+        // A call made as a person carries that person's credential and
+        // the factory's token never rides with it (10.4). The lender is
+        // asked at each call, never for a renewal: with nothing of
+        // theirs to lend, or with a token past its end, the call answers
+        // `signed-out` here, before anything is sent. A token with its
+        // end close is still good: nine minutes or nine seconds, it is
+        // lent as it stands.
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .and_then(|since| i64::try_from(since.as_secs()).ok())
+            .unwrap_or(i64::MAX);
+        let held = match person {
+            Some(key) => match self.inner.person_lend(key) {
+                Some(carried) if carried.1.token.until.secs() > now => Some(carried),
+                _ => return Err(p::Outcome::SignedOut),
+            },
+            None => None,
+        };
         self.ready(link)?;
         let Some(conn) = link.conn.as_mut() else {
             return Err(p::Outcome::Unavailable {
@@ -268,36 +330,39 @@ impl SiteView {
         let mut args = args;
         // Every call carries a request id of its own (5.4), and the
         // addresses core resolved; a port call carries the calling
-        // socket's bound too (10.4).
-        if let Some(id) = request_id() {
-            args.push(("request".to_string(), Wire::Bytes(id.to_vec())));
-        }
+        // socket's scope too (10.4).
+        args.extend(stamp_args(resolved));
         let keys = self.inner.keys.as_ref();
-        // A bound of no permission and a name of no address say nothing:
-        // neither is sent.
-        let bound = keys
-            .filter(|_| port != Port::Site)
-            .and_then(|k| k.bound())
-            .filter(|b| !b.is_empty());
-        if let Some(bound) = bound {
-            let levels = bound.into_iter().map(|(k, v)| (k, Wire::Text(v)));
-            args.push(("permissions".to_string(), Wire::Map(levels.collect())));
+        // A scope of no word says nothing: it is not sent. The agent's
+        // socket answers no call without its word, so there the site's
+        // own questions carry it too.
+        let scope = keys
+            .filter(|_| port != Port::Site || self.inner.socket == Serve::Agent)
+            .and_then(|k| k.scope())
+            .and_then(crate::words::scope_word);
+        if let Some(word) = scope {
+            args.push(("scope".to_string(), Wire::Text(word.to_string())));
         }
-        let mut resolved = resolved;
-        resolved.retain(|(_, addresses)| !addresses.is_empty());
-        if !resolved.is_empty() {
-            let names = resolved.into_iter().map(|(name, addresses)| {
-                let texts = addresses.iter().map(|a| Wire::Text(a.to_string()));
-                (name, Wire::List(texts.collect()))
-            });
-            args.push(("resolved".to_string(), Wire::Map(names.collect())));
-        }
-        let lent = (port != Port::Site).then(|| self.inner.lend()).flatten();
+        let lent = match &held {
+            Some(_) => None,
+            None => (port != Port::Site).then(|| self.inner.lend()).flatten(),
+        };
         let mut current = lent.as_ref().map(|(id, _)| *id);
         if let Some((id, token)) = &lent {
             args.push(("token".to_string(), handle_item(*id, token)));
         }
+        if let Some((id, carried)) = &held {
+            args.push((
+                "person".to_string(),
+                person_item(*id, &carried.token, &carried.who),
+            ));
+        }
         let mut renew = |asked: u64| {
+            // A person's credential is lent whole for its call alone:
+            // the host's renewal is never asked for one.
+            if held.is_some() {
+                return None;
+            }
             if current != Some(asked) {
                 return None;
             }
@@ -311,7 +376,7 @@ impl SiteView {
             args,
             (self.until, self.until),
             &mut renew,
-            max_bytes,
+            bound,
         );
         // Stamped when the answer ends, not before the call: a long call
         // must not leave the link looking idle to the call after it.
@@ -354,7 +419,9 @@ impl SiteView {
     }
 
     /// One `open` on the link, with the `links` of a board's: the
-    /// handle's number and the connection it belongs to.
+    /// handle's number and the connection it belongs to. An open of a
+    /// person's handle carries that person's credential like their calls
+    /// do, so the `pass` travels with it.
     fn open_on(
         &self,
         link: &mut Link,
@@ -362,7 +429,7 @@ impl SiteView {
         by: &Wire,
         caller: p::Caller,
         links: Option<Wire>,
-        resolved: Vec<(String, Vec<IpAddr>)>,
+        pass: Pass<'_>,
     ) -> p::Got<Opened> {
         let mut args = vec![
             ("by".to_string(), by.clone()),
@@ -373,7 +440,7 @@ impl SiteView {
         ];
         args.extend(links.map(|l| ("links".to_string(), l)));
         args.extend(self.bot_item().map(|b| ("bot".to_string(), b)));
-        match self.over(link, port, "open", args, None, resolved)? {
+        match self.over(link, port, "open", args, None, pass)? {
             (Wire::Int(n), _) if n >= 0 => Ok(Opened {
                 generation: link.generation,
                 number: n as u64,
@@ -426,6 +493,7 @@ fn meter_port_word(port: p::PortName) -> &'static str {
         p::PortName::CodeHost => "code-host",
         p::PortName::Identity => "identity",
         p::PortName::Board => "board",
+        p::PortName::Runs => "runs",
         _ => "unknown",
     }
 }
@@ -438,6 +506,7 @@ fn meter_port_of(word: &str) -> Option<p::PortName> {
         "code-host" => p::PortName::CodeHost,
         "identity" => p::PortName::Identity,
         "board" => p::PortName::Board,
+        "runs" => p::PortName::Runs,
         "unknown" => p::PortName::Unknown,
         _ => return None,
     })
@@ -501,7 +570,7 @@ pub(crate) fn meter_rows(rows: &[p::MeterRow]) -> Wire {
 pub(crate) fn read_meter_rows(item: &Wire) -> Option<Vec<p::MeterRow>> {
     let mut rows = Vec::new();
     for row in item.list()? {
-        let caller = crate::cross::from::caller(row.get("caller")?.text()?);
+        let caller = crate::typed::caller(row.get("caller")?.text()?);
         let port = meter_port_of(row.get("port")?.text()?)?;
         let pool = meter_pool_of(row.get("pool")?.text()?)?;
         let calls = u32::try_from(row.get("calls")?.int()?).ok()?;
@@ -524,18 +593,49 @@ fn request_id() -> Option<[u8; 16]> {
     Some(id)
 }
 
+/// The stamp entries a call carries beside its arguments: a fresh
+/// request id of its own (5.4), and the addresses its lender resolved
+/// (10.3, 10.4): a call with no id carries none, a name of no address
+/// says nothing, and neither entry is then sent. The one function both
+/// callers use: the site's port path, and the credential port's client.
+/// On an upstream row a call without them asks of the upstream
+/// unformed, and nothing is sent (tehas-app/tehas-industry#3100).
+pub fn stamp_args(resolved: Vec<(String, Vec<IpAddr>)>) -> Vec<(String, Wire)> {
+    let mut entries = Vec::new();
+    if let Some(id) = request_id() {
+        entries.push(("request".to_string(), Wire::Bytes(id.to_vec())));
+    }
+    let mut resolved = resolved;
+    resolved.retain(|(_, addresses)| !addresses.is_empty());
+    if !resolved.is_empty() {
+        let names = resolved.into_iter().map(|(name, addresses)| {
+            let texts = addresses.iter().map(|a| Wire::Text(a.to_string()));
+            (name, Wire::List(texts.collect()))
+        });
+        entries.push(("resolved".to_string(), Wire::Map(names.collect())));
+    }
+    entries
+}
+
 /// What a caller sends the host with each port call: the token it lends,
 /// and the fresh one the host's renewal asks for (10.4), the calling
-/// socket's permission bound and the addresses core resolved (10.3,
+/// socket's scope, one word, and the addresses core resolved (10.3,
 /// 10.4). A program that connects with none lends nothing, and the host
 /// then sends nothing that needs the factory's token.
 pub trait Lender: Send + Sync {
     /// A token for one port call, with its expiry; None when core has none
     /// to give, and the call carries none.
     fn lend(&self) -> Option<p::Token>;
-    /// The calling socket's permission bound, as pairs of permission and
-    /// level, carried with each port call; None carries none.
-    fn bound(&self) -> Option<Vec<(String, String)>> {
+    /// The token of the person `key` names, and the account it belongs
+    /// to; None when core has none of theirs to give. A handle opened as
+    /// that person asks here at every call, never for a renewal: with no
+    /// token to lend the call answers `signed-out` with nothing sent.
+    fn person(&self, _key: &p::PersonKey) -> Option<p::PersonToken> {
+        None
+    }
+    /// The calling socket's scope, carried with each port call; None
+    /// carries none.
+    fn scope(&self) -> Option<p::Scope> {
         None
     }
     /// The addresses core resolved, by name, carried with every call;
@@ -545,6 +645,16 @@ pub trait Lender: Send + Sync {
     /// deadline of the call, and the lender's own wait bounds it.
     fn resolved(&self, _within: Option<Duration>) -> Vec<(String, Vec<IpAddr>)> {
         Vec::new()
+    }
+    /// The addresses of the names that `got`, an earlier answer of this
+    /// lender, has none of, asked as `resolved` asks; nothing is asked
+    /// where it has them all. A lender of one name asks where it has none.
+    fn missing(&self, got: &Resolved, within: Option<Duration>) -> Resolved {
+        if got.is_empty() {
+            self.resolved(within)
+        } else {
+            Vec::new()
+        }
     }
 }
 
@@ -570,7 +680,7 @@ impl AdapterSite {
     /// from it too.
     pub fn connect_lending(
         sock_dir: &Path,
-        socket: Socket,
+        socket: impl Into<Serve>,
         pin: Result<Option<p::ProjectId>, String>,
         keys: Arc<dyn Lender>,
     ) -> Result<AdapterSite, Down> {
@@ -590,7 +700,7 @@ impl AdapterSite {
     /// refuses them all before anything is sent.
     pub fn connect(
         sock_dir: &Path,
-        socket: Socket,
+        socket: impl Into<Serve>,
         pin: Result<Option<p::ProjectId>, String>,
     ) -> Result<AdapterSite, Down> {
         AdapterSite::connect_with(sock_dir, socket, pin, None)
@@ -602,7 +712,7 @@ impl AdapterSite {
     /// names no bot id, so nothing it reads is the factory's own.
     pub fn connect_linked(
         sock_dir: &Path,
-        socket: Socket,
+        socket: impl Into<Serve>,
         pin: Result<Option<p::ProjectId>, String>,
         keys: Option<Arc<dyn Lender>>,
         book: Arc<dyn LinkBook>,
@@ -617,7 +727,7 @@ impl AdapterSite {
     /// it (`state/account-ids`); None, or 0, names none.
     pub fn connect_as(
         sock_dir: &Path,
-        socket: Socket,
+        socket: impl Into<Serve>,
         pin: Result<Option<p::ProjectId>, String>,
         bot: Option<u64>,
         keys: Option<Arc<dyn Lender>>,
@@ -628,7 +738,7 @@ impl AdapterSite {
 
     fn connect_with(
         sock_dir: &Path,
-        socket: Socket,
+        socket: impl Into<Serve>,
         pin: Result<Option<p::ProjectId>, String>,
         keys: Option<Arc<dyn Lender>>,
     ) -> Result<AdapterSite, Down> {
@@ -637,7 +747,7 @@ impl AdapterSite {
 
     fn connect_all(
         sock_dir: &Path,
-        socket: Socket,
+        socket: impl Into<Serve>,
         pin: Result<Option<p::ProjectId>, String>,
         keys: Option<Arc<dyn Lender>>,
         book: Option<Arc<dyn LinkBook>>,
@@ -648,6 +758,7 @@ impl AdapterSite {
         // writes: a host that is down, silent or unreadable stops the
         // command (hard rule 2), and never leaves a half-built site over a
         // broken socket.
+        let socket = socket.into();
         let mut conn = Connection::connect(sock_dir, socket)?;
         let mut refused = |_id: u64| None;
         let realms = match conn.call(Port::Site, "realms", Vec::new(), None, None, &mut refused) {
@@ -703,6 +814,7 @@ impl AdapterSite {
                     later: Mutex::new(Vec::new()),
                 }),
                 until: None,
+                names: Names::default(),
             }),
         })
     }
@@ -714,24 +826,41 @@ impl AdapterSite {
     /// handle's calls are metered by the host alone, under this caller's
     /// name as the open carries it.
     fn open(&self, port: Port, by: &p::Actor, caller: p::Caller) -> p::Got<Box<Remote>> {
-        if !sockets::serves(self.view.inner.socket, port) {
+        if !self.view.inner.socket.serves(port) {
             // The port exists and this socket does not serve it: the
             // honest word, with no request (10.5).
             return Err(p::Outcome::Forbidden);
         }
+        // A handle opened as a person keeps that person's key: each of
+        // its calls asks the lender for their credential afresh, in
+        // place of the factory's token.
+        let person = match by {
+            p::Actor::Person(key) => Some(key.clone()),
+            _ => None,
+        };
         let by = encode(by).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))?;
         let links = self.view.links_for(port)?;
-        let resolved = self.view.stamp_resolved();
+        let resolved = self.view.stamp_resolved(For::Handle);
         let opened = {
             let mut link = self.view.link();
-            self.view
-                .open_on(&mut link, port, &by, caller, links, resolved)?
+            self.view.open_on(
+                &mut link,
+                port,
+                &by,
+                caller,
+                links,
+                Pass {
+                    resolved,
+                    person: person.as_ref(),
+                },
+            )?
         };
         Ok(Box::new(Remote {
             view: self.view.clone(),
             port,
             caller,
             by,
+            person,
             handle: Mutex::new(opened),
             confirmed: Mutex::new(Confirmed::default()),
         }))
@@ -745,7 +874,7 @@ impl AdapterSite {
     /// with no upstream answers the port with the refusal its wire gives
     /// with none.
     pub fn mint_cycle(&self, read_only: bool) -> p::Got<p::Token> {
-        if !sockets::serves(self.view.inner.socket, Port::Mint) {
+        if !self.view.inner.socket.serves(Port::Mint) {
             // The port exists and this socket does not serve it: the
             // honest word, with no request (10.5).
             return Err(p::Outcome::Forbidden);
@@ -756,7 +885,7 @@ impl AdapterSite {
         let item = self
             .view
             .call(Port::Mint, "cycle", vec![("args".to_string(), args)])?;
-        crate::mint::of(&item).ok_or(p::Outcome::Unread(p::Unread::Inconsistent))
+        crate::credential::of(&item).ok_or(p::Outcome::Unread(p::Unread::Inconsistent))
     }
 
     /// One question of the site itself, its arguments crossing whole.
@@ -848,16 +977,91 @@ impl p::Site for AdapterSite {
         self.site_text("marker-text", encode(&(marker,)))
     }
 
+    /// The host's names are held to the text they were read from, as the
+    /// shim holds an adapter's: one name past the rule is the reading's
+    /// own fault, as is an answer that does not read. The refusal of a
+    /// host too old to know the request, `refused` of `unsupported`, is a
+    /// failure of the reading and comes back as it came: the caller waits,
+    /// and the host is restarted by the same upgrade that knows the
+    /// request. The refusal is never turned into the site's own empty
+    /// answer, which would end a turn on nothing and lose what was filed.
+    fn read_names(&self, text: &str) -> p::Got<Vec<p::Named>> {
+        let args = encode(&(text,)).map_err(|_| p::Outcome::Unread(p::Unread::Malformed))?;
+        self.view
+            .call(Port::Site, "read-names", vec![("args".to_string(), args)])
+            .and_then(|item| {
+                decode::<Vec<p::Named>>(&item)
+                    .map_err(|_| p::Outcome::Unread(p::Unread::Malformed))
+                    .and_then(|names| crate::kept(names, text))
+            })
+    }
+
+    fn project_of(&self, remote: &p::GitRemote) -> Option<p::ProjectName> {
+        let Ok(args) = encode(&(remote,)) else {
+            return None;
+        };
+        match self
+            .view
+            .call(Port::Site, "project-of", vec![("args".to_string(), args)])
+        {
+            Ok(item) => decode::<Option<p::ProjectName>>(&item).ok().flatten(),
+            Err(_) => None,
+        }
+    }
+
+    /// A link that breaks the ports' rule is the reading's own fault, as
+    /// is an answer that does not read. The refusal of a host too old to
+    /// know the request comes back as it came, as in `read_names`.
+    fn read_page(&self, page: &p::SitePage) -> p::Got<Option<p::WebLink>> {
+        let args = encode(&(page,)).map_err(|_| p::Outcome::Unread(p::Unread::Malformed))?;
+        self.view
+            .call(Port::Site, "read-page", vec![("args".to_string(), args)])
+            .and_then(|item| {
+                decode::<Option<p::WebLink>>(&item)
+                    .map_err(|_| p::Outcome::Unread(p::Unread::Malformed))
+            })
+    }
+
+    /// A call that answered nothing is true: the safe side of the rule.
+    fn holds_marker(&self, text: &str) -> bool {
+        let Ok(args) = encode(&(text,)) else {
+            return true;
+        };
+        match self
+            .view
+            .call(Port::Site, "holds-marker", vec![("args".to_string(), args)])
+        {
+            Ok(item) => decode::<bool>(&item).unwrap_or(true),
+            Err(_) => true,
+        }
+    }
+
+    fn commit_email(&self, who: &p::Account) -> Option<String> {
+        let Ok(args) = encode(&(who,)) else {
+            return None;
+        };
+        match self
+            .view
+            .call(Port::Site, "commit-email", vec![("args".to_string(), args)])
+        {
+            Ok(item) => decode::<Option<String>>(&item).ok().flatten(),
+            Err(_) => None,
+        }
+    }
+
     fn until(&self, until: p::At) -> Arc<dyn p::Site> {
-        // A view of a view keeps the earlier of the two deadlines.
-        let until = match self.view.until {
-            Some(prev) if prev.secs() <= until.secs() => prev,
-            _ => until,
+        // A view of a view keeps the earlier of the two deadlines, and the
+        // names the first asked.
+        let (until, names) = match self.view.until {
+            Some(prev) if prev.secs() <= until.secs() => (prev, self.view.names.kept()),
+            Some(_) => (until, self.view.names.kept()),
+            None => (until, Names::default()),
         };
         Arc::new(AdapterSite {
             view: Arc::new(SiteView {
                 inner: self.view.inner.clone(),
                 until: Some(until),
+                names,
             }),
         })
     }
@@ -876,6 +1080,9 @@ pub struct Remote {
     port: Port,
     caller: p::Caller,
     by: Wire,
+    /// The person this handle was opened as, if it was opened as one:
+    /// each call asks the lender for their credential at its own time.
+    person: Option<p::PersonKey>,
     handle: Mutex<Opened>,
     confirmed: Mutex<Confirmed>,
 }
@@ -892,10 +1099,10 @@ impl Remote {
         held: bool,
         method: &str,
         mut entries: Vec<(String, Wire)>,
-        max_bytes: Option<u64>,
+        bound: Option<StreamBound<'_>>,
     ) -> p::Got<(Wire, Vec<u8>)> {
         let links = self.view.links_for(self.port)?;
-        let resolved = self.view.stamp_resolved();
+        let resolved = self.view.stamp_resolved(For::Call);
         let mut link = self.view.link();
         let on = if held {
             self.confirm(&mut link, &resolved)?
@@ -920,15 +1127,27 @@ impl Remote {
                     &self.by,
                     self.caller,
                     links.clone(),
-                    resolved.clone(),
+                    Pass {
+                        resolved: resolved.clone(),
+                        person: self.person.as_ref(),
+                    },
                 )?;
             }
             handle.number
         };
         entries.push(("handle".to_string(), Wire::Int(number as i64)));
         entries.extend(links.map(|l| ("links".to_string(), l)));
-        self.view
-            .over(&mut link, self.port, method, entries, max_bytes, resolved)
+        self.view.over(
+            &mut link,
+            self.port,
+            method,
+            entries,
+            bound,
+            Pass {
+                resolved,
+                person: self.person.as_ref(),
+            },
+        )
     }
 
     /// The pin before a write or a push remote, as the shim and the native
@@ -962,7 +1181,10 @@ impl Remote {
                     &self.by,
                     self.caller,
                     None,
-                    resolved.to_vec(),
+                    Pass {
+                        resolved: resolved.to_vec(),
+                        person: self.person.as_ref(),
+                    },
                 )?;
                 let number = ask.number;
                 confirmed.ask = Some(ask);
@@ -980,7 +1202,10 @@ impl Remote {
             "facts",
             entries,
             None,
-            resolved.to_vec(),
+            Pass {
+                resolved: resolved.to_vec(),
+                person: self.person.as_ref(),
+            },
         )?;
         let facts: p::Got<p::Facts> =
             decode(&item).map_err(|_| p::Outcome::Unread(p::Unread::Malformed))?;
@@ -1037,12 +1262,15 @@ impl Remote {
         }
     }
 
-    /// A method that writes a stream into `into`: the stream's bytes come
-    /// as `chunk` frames (10.2), and the end carries the method's own
-    /// answer. `limit` is the method's own bound on the stream: the
-    /// caller holds the gathered bytes to it as well, so a host that
-    /// streams past the call's limit is answered too large, never
-    /// gathered on without end.
+    /// A method that writes a stream into `into`: the bytes of each
+    /// `chunk` frame go through `into` as the frame is read (10.2,
+    /// tehas-app/tehas-factory#5174), and the end carries the method's
+    /// own answer. Nothing of the file stands here between the two: a
+    /// read cut short, by the limit or by a fault, leaves its bytes
+    /// written and answers so. `limit` is the method's own bound on the
+    /// stream: the caller holds the written bytes to it as well, so a
+    /// host that streams past the call's limit is cut there, never
+    /// written on without end.
     fn sink<A: Serialize>(
         &self,
         method: &str,
@@ -1051,14 +1279,12 @@ impl Remote {
         into: &mut dyn std::io::Write,
     ) -> p::Did {
         let args = encode(args).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))?;
-        let (item, bytes) =
-            self.raw(false, method, vec![("args".to_string(), args)], Some(limit))?;
+        let bound = StreamBound {
+            max_bytes: limit,
+            into: Some(into),
+        };
+        let (item, _) = self.raw(false, method, vec![("args".to_string(), args)], Some(bound))?;
         let did: p::Did = decode(&item).map_err(|_| p::Outcome::Unread(p::Unread::Malformed))?;
-        into.write_all(&bytes)
-            .map_err(|_| p::Outcome::Unavailable {
-                why: p::Passing::Broken,
-                sent: p::Sent::Maybe,
-            })?;
         did
     }
 
@@ -1076,7 +1302,7 @@ impl Remote {
     ) -> p::Got<R> {
         let args = encode(args).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))?;
         {
-            let resolved = self.view.stamp_resolved();
+            let resolved = self.view.stamp_resolved(For::Call);
             let mut link = self.view.link();
             self.confirm(&mut link, &resolved)?;
         }
@@ -1150,12 +1376,14 @@ fn first_part(step: &p::Step) -> Option<p::StepPart> {
 }
 
 impl p::Reports for Remote {
-    fn take_reports(&mut self) -> Vec<p::Report> {
-        self.ask("take-reports", &()).unwrap_or_default()
+    fn take_reports(&mut self) -> p::Got<Vec<p::Report>> {
+        self.got("take-reports", &())
     }
 }
 
 impl p::Cites for Remote {
+    /// The site's own words of the cite; a call that gave no answer reads
+    /// empty, and an empty cite names nothing.
     fn cite(&self, what: &p::Cite) -> String {
         self.ask("cite", &(what,)).unwrap_or_default()
     }
@@ -1191,9 +1419,6 @@ impl p::Tickets for Remote {
         first: NonZeroU32,
     ) -> p::Got<p::Took<p::TicketDigest>> {
         self.got("recent", &(filter, first))
-    }
-    fn recently_closed(&mut self, first: NonZeroU32) -> p::Got<p::Took<p::ClosedTicket>> {
-        self.got("recently-closed", &(first,))
     }
     fn count(&mut self, filter: &p::Filter) -> p::Got<u64> {
         self.got("count", &(filter,))
@@ -1270,24 +1495,12 @@ impl p::Tickets for Remote {
     fn targets(&mut self, bound: p::Bound) -> p::Got<p::Whole<p::Target>> {
         self.got("targets", &(bound,))
     }
-    fn members(
-        &mut self,
-        target: &p::TargetId,
-        bound: p::Bound,
-    ) -> p::Got<p::Whole<p::TicketDigest>> {
-        self.got("members", &(target, bound))
-    }
-    fn changed(&mut self, since: Option<&p::ChangeToken>) -> p::Got<(bool, p::ChangeToken)> {
-        self.got("changed", &(since,))
-    }
     fn delta(&mut self, from: Option<&p::Cursor>, bound: p::Bound) -> p::Got<p::TicketDelta> {
         self.got("delta", &(from, bound))
     }
     fn new_ticket_link(&self, title: &str, text: &str) -> p::WebLink {
         self.ask("new-ticket-link", &(title, text))
-            .unwrap_or_else(|_| {
-                p::WebLink::new(crate::shim::NO_LINK).expect("NO_LINK keeps the rule")
-            })
+            .unwrap_or_else(|_| p::WebLink::new(NO_LINK).expect("NO_LINK keeps the rule"))
     }
 }
 
@@ -1359,14 +1572,8 @@ impl p::TicketWrites for Remote {
     ) -> p::Got<p::WebLink> {
         self.put("edit", &(key, title, text, markers, since))
     }
-    fn reopen(&mut self, key: &p::TicketKey) -> p::Did {
-        self.put("reopen", &(key,))
-    }
     fn set_kind(&mut self, key: &p::TicketKey, kind: Option<&p::Kind>) -> p::Did {
         self.put("set-kind", &(key, kind))
-    }
-    fn set_priority(&mut self, key: &p::TicketKey, priority: p::Priority) -> p::Did {
-        self.put("set-priority", &(key, priority))
     }
     fn wait_on(&mut self, key: &p::TicketKey, on: &p::Item) -> p::Did {
         self.put("wait-on", &(key, on))
@@ -1379,9 +1586,6 @@ impl p::TicketWrites for Remote {
     }
     fn add_part(&mut self, parent: &p::TicketKey, child: &p::TicketKey) -> p::Did {
         self.put("add-part", &(parent, child))
-    }
-    fn remove_part(&mut self, parent: &p::TicketKey, child: &p::TicketKey) -> p::Did {
-        self.put("remove-part", &(parent, child))
     }
     fn new_target(&mut self, title: &str, due: Option<p::At>) -> p::Got<p::TargetId> {
         self.put("new-target", &(title, due))
@@ -1414,9 +1618,6 @@ impl p::Blueprints for Remote {
     fn body_edits(&mut self, no: p::BlueprintNo, bound: p::Bound) -> p::Got<p::Whole<p::Edit>> {
         self.got("body-edits", &(no, bound))
     }
-    fn comment_edits(&mut self, id: &p::CommentId, bound: p::Bound) -> p::Got<p::Whole<p::Edit>> {
-        self.got("comment-edits", &(id, bound))
-    }
     fn body_edits_of(
         &mut self,
         nos: &[p::BlueprintNo],
@@ -1431,13 +1632,6 @@ impl p::Blueprints for Remote {
     ) -> p::Got<Vec<(p::BlueprintNo, p::Got<p::Whole<p::Edit>>)>> {
         self.got("body-edits-together", &(nos, bound))
     }
-    fn comment_edits_of(
-        &mut self,
-        ids: &[p::CommentId],
-        bound: p::Bound,
-    ) -> Vec<(p::CommentId, p::Got<p::Whole<p::Edit>>)> {
-        self.each("comment-edits-of", &(ids, bound), ids)
-    }
     fn search(
         &mut self,
         words: &str,
@@ -1450,14 +1644,11 @@ impl p::Blueprints for Remote {
     fn attachments(&mut self, no: p::BlueprintNo) -> p::Got<p::Whole<p::Attachment>> {
         self.got("attachments", &(no,))
     }
-    fn attachments_in(&self, text: &str) -> Vec<p::Attachment> {
-        self.ask("attachments-in", &(text,)).unwrap_or_default()
+    fn attachments_in(&self, text: &str) -> p::Got<Vec<p::Attachment>> {
+        self.got("attachments-in", &(text,))
     }
     fn fetch(&mut self, a: &p::AttachmentId, limit: u64, into: &mut dyn std::io::Write) -> p::Did {
         self.sink("fetch", &(a, limit), limit, into)
-    }
-    fn changed(&mut self, since: Option<&p::ChangeToken>) -> p::Got<(bool, p::ChangeToken)> {
-        self.got("changed", &(since,))
     }
     fn delta(&mut self, from: Option<&p::Cursor>, bound: p::Bound) -> p::Got<p::BlueprintDelta> {
         self.got("delta", &(from, bound))
@@ -1466,7 +1657,10 @@ impl p::Blueprints for Remote {
 
 impl p::BlueprintWrites for Remote {
     fn open(&mut self, new: &p::NewBlueprint) -> p::Got<p::Posted<p::BlueprintNo>> {
-        self.put("open", &(new,))
+        // `open-blueprint`, as the WIT contract writes it: a bare `open`
+        // on the wire is the handle-open the host answers before any
+        // port's methods.
+        self.put("open-blueprint", &(new,))
     }
     fn edit(
         &mut self,
@@ -1495,9 +1689,6 @@ impl p::BlueprintWrites for Remote {
     ) -> p::Got<p::WebLink> {
         self.put("edit-comment", &(id, body, markers, since))
     }
-    fn close(&mut self, no: p::BlueprintNo, done: bool) -> p::Did {
-        self.put("close", &(no, done))
-    }
 }
 
 impl p::CodeHost for Remote {
@@ -1507,12 +1698,20 @@ impl p::CodeHost for Remote {
     fn branch(&mut self, name: &p::Branch) -> p::Got<Option<p::CommitId>> {
         self.got("branch", &(name,))
     }
-    fn compare(&mut self, base: &p::CommitId, head: &p::CommitId) -> p::Got<p::Compared> {
-        self.got("compare", &(base, head))
-    }
     fn file(&mut self, path: &p::RepoPath, at: &p::Rev, limit: u64) -> p::Got<Vec<u8>> {
-        let mut bytes = Vec::new();
-        self.sink("file", &(path, at, limit), limit, &mut bytes)?;
+        // The file is the ports' own value, not a sink's stream: it is
+        // gathered, and a host that streams past the limit is answered
+        // the ports' too large with nothing taken.
+        let args =
+            encode(&(path, at, limit)).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))?;
+        let bound = StreamBound {
+            max_bytes: limit,
+            into: None,
+        };
+        let (item, bytes) =
+            self.raw(false, "file", vec![("args".to_string(), args)], Some(bound))?;
+        let did: p::Did = decode(&item).map_err(|_| p::Outcome::Unread(p::Unread::Malformed))?;
+        did?;
         Ok(bytes)
     }
     fn changes(
@@ -1594,9 +1793,6 @@ impl p::CodeHost for Remote {
     fn archive(&mut self, at: &p::CommitId, limit: u64, into: &mut dyn std::io::Write) -> p::Did {
         self.sink("archive", &(at, limit), limit, into)
     }
-    fn changed(&mut self, since: Option<&p::ChangeToken>) -> p::Got<(bool, p::ChangeToken)> {
-        self.got("changed", &(since,))
-    }
     fn delta(&mut self, from: Option<&p::Cursor>, bound: p::Bound) -> p::Got<p::ChangeDelta> {
         self.got("delta", &(from, bound))
     }
@@ -1663,24 +1859,6 @@ impl p::CodeHostWrites for Remote {
     fn tag(&mut self, name: &p::TagName, at: &p::CommitId) -> p::Did {
         self.put("tag", &(name, at))
     }
-    fn set_status(&mut self, at: &p::CommitId, status: &p::Status) -> p::Did {
-        self.put("set-status", &(at, status))
-    }
-    fn new_release(&mut self, new: &p::NewRelease) -> p::Got<p::Posted<p::ReleaseId>> {
-        self.put("new-release", &(new,))
-    }
-    fn upload(
-        &mut self,
-        release: &p::ReleaseId,
-        name: &p::FileName,
-        file: &p::Sum,
-        files: &dyn p::Blobs,
-    ) -> p::Did {
-        self.with_files::<_, p::Did>("upload", &(release, name, file), &[file], files)?
-    }
-    fn publish_release(&mut self, release: &p::ReleaseId) -> p::Did {
-        self.put("publish-release", &(release,))
-    }
 }
 
 impl p::Identity for Remote {
@@ -1690,33 +1868,11 @@ impl p::Identity for Remote {
     fn standing(&mut self, who: &p::AccountId) -> p::Got<p::Standing> {
         self.got("standing", &(who,))
     }
-    fn account(&mut self, who: &p::AccountId) -> p::Got<p::Account> {
-        self.got("account", &(who,))
-    }
     fn account_by_login(&mut self, login: &p::Login) -> p::Got<p::Account> {
         self.got("account-by-login", &(login,))
     }
-    fn is_organisation(&mut self, name: &p::Login) -> p::Got<bool> {
-        self.got("is-organisation", &(name,))
-    }
     fn assignable(&mut self, who: &p::AccountId) -> p::Got<bool> {
         self.got("assignable", &(who,))
-    }
-    fn token(&mut self, _scope: p::Scope) -> p::Got<p::Token> {
-        // No secret crosses the socket (10.2): core mints the tokens.
-        Err(p::Outcome::Refused(p::Refusal::Unsupported))
-    }
-    fn token_over(&mut self, _scope: p::Scope, _projects: &[p::ProjectName]) -> p::Got<p::Token> {
-        // No secret crosses the socket (10.2): core mints the tokens.
-        Err(p::Outcome::Refused(p::Refusal::Unsupported))
-    }
-    fn sign_in_link(&self, state: &p::SignInState) -> p::Got<p::WebLink> {
-        self.got("sign-in-link", &(state,))
-    }
-    fn signed_in(&mut self, _code: &p::SignInCode) -> p::Got<(p::Account, p::Secret)> {
-        // The session's secret is core's (10.1, 10.2): it never crosses
-        // the socket.
-        Err(p::Outcome::Refused(p::Refusal::Unsupported))
     }
     fn public(&mut self) -> p::Got<bool> {
         self.got("public", &())
@@ -1761,13 +1917,35 @@ impl p::Board for Remote {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sockets::Socket;
+
+    #[test]
+    fn each_port_of_the_meter_reads_back_the_runs_port_among_them() {
+        let ports = [
+            p::PortName::Tickets,
+            p::PortName::Blueprints,
+            p::PortName::CodeHost,
+            p::PortName::Identity,
+            p::PortName::Board,
+            p::PortName::Runs,
+            p::PortName::Unknown,
+        ];
+        let rows: Vec<p::MeterRow> = ports
+            .iter()
+            .map(|port| p::MeterRow::new(p::Caller::new("test.meter"), *port, p::Pool::Calls))
+            .collect();
+        let back = read_meter_rows(&meter_rows(&rows)).expect("the rows read back");
+        let read: Vec<p::PortName> = back.iter().map(|r| r.port).collect();
+        assert_eq!(read, ports);
+        assert_eq!(meter_port_word(p::PortName::Runs), "runs");
+    }
 
     /// A view with no connection: enough for a drop, which sends nothing
     /// where there is no connection.
     fn bare_view() -> SiteView {
         SiteView {
             inner: Arc::new(Inner {
-                socket: Socket::Dispatch,
+                socket: Socket::Dispatch.into(),
                 sock_dir: PathBuf::from("."),
                 link: Mutex::new(Link {
                     conn: None,
@@ -1783,6 +1961,7 @@ mod tests {
                 later: Mutex::new(Vec::new()),
             }),
             until: None,
+            names: Names::default(),
         }
     }
 
@@ -1827,5 +2006,186 @@ mod tests {
             "the drop waits in the queue, it is not thrown away"
         );
         assert_eq!(queued[0].1.number, 7, "the queued drop names its handle");
+    }
+
+    use crate::serve::Served;
+    use std::sync::atomic::AtomicUsize;
+    use tehas_ports::fake::{FakeSite, World};
+    use tehas_ports::Site as _;
+
+    /// The lender of the person laws: it lends a person's token when it
+    /// holds one, and counts every ask, so a law can say what a call
+    /// asked of the keyring and what it never asks again.
+    struct StubLender {
+        held: Mutex<Option<p::PersonToken>>,
+        people: Mutex<Vec<String>>,
+        factories: AtomicUsize,
+    }
+
+    impl StubLender {
+        fn with(token: Option<p::PersonToken>) -> Arc<StubLender> {
+            Arc::new(StubLender {
+                held: Mutex::new(token),
+                people: Mutex::new(Vec::new()),
+                factories: AtomicUsize::new(0),
+            })
+        }
+        fn set(&self, token: Option<p::PersonToken>) {
+            *self.held.lock().expect("one lock") = token;
+        }
+        fn asked(&self) -> Vec<String> {
+            self.people.lock().expect("one lock").clone()
+        }
+    }
+
+    impl Lender for StubLender {
+        fn lend(&self) -> Option<p::Token> {
+            self.factories.fetch_add(1, Ordering::Relaxed);
+            None
+        }
+        fn person(&self, key: &p::PersonKey) -> Option<p::PersonToken> {
+            self.people
+                .lock()
+                .expect("one lock")
+                .push(key.as_str().to_string());
+            self.held.lock().expect("one lock").clone()
+        }
+    }
+
+    /// A person's token of the laws: no shape of a live one, an end
+    /// `left` seconds on, and an account of its own.
+    fn person_token(left: i64) -> p::PersonToken {
+        let until = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("a clock")
+            .as_secs() as i64
+            + left;
+        p::PersonToken {
+            token: p::Token::new(p::Secret::new("law-person-token"), p::At::new(until)),
+            who: p::AccountId::new("law-account"),
+        }
+    }
+
+    /// The person of the laws, on the world and in the keys alike.
+    const LAW_PERSON: &str = "law-person";
+
+    /// One console connection over a FakeSite of a world that holds the
+    /// law's person, and a site that lends through `keys`.
+    fn served_person_site(keys: Arc<StubLender>) -> (Served, Arc<FakeSite>, AdapterSite) {
+        let world = World::same_item().person(LAW_PERSON, "law-person");
+        let site = Arc::new(FakeSite::new(&world));
+        let served = Served::temp(site.clone() as Arc<dyn p::Site>).expect("the host is up");
+        let caller = AdapterSite::connect_lending(served.env().1, Socket::Console, Ok(None), keys)
+            .expect("the site connects");
+        (served, site, caller)
+    }
+
+    /// A handle of the law's person on the identity port, asked of a
+    /// site whose lender holds `token` at the open.
+    fn open_person(caller: &AdapterSite, keys: &StubLender) -> Box<dyn p::Identity + Send> {
+        keys.set(Some(person_token(3600)));
+        caller
+            .identity(
+                &p::Actor::Person(p::PersonKey::new(LAW_PERSON)),
+                p::Caller::new("test.person"),
+            )
+            .expect("the host opens the person's handle")
+    }
+
+    /// A call made as a person asks the lender at its own time and
+    /// carries their credential: the factory's lender is never asked for
+    /// such a call, and their own is asked once for the open and once
+    /// for the call.
+    #[test]
+    fn a_persons_call_asks_their_token_at_each_call() {
+        let keys = StubLender::with(None);
+        let (_served, _site, caller) = served_person_site(keys.clone());
+        let mut handle = open_person(&caller, &keys);
+        let before = keys.asked().len();
+        let got = handle.me();
+        assert!(got.is_ok(), "the call rides their own credential: {got:?}");
+        let asked = keys.asked();
+        assert_eq!(
+            asked.len(),
+            before + 1,
+            "the call asked the lender for the person's token"
+        );
+        assert!(
+            asked.iter().all(|w| w == LAW_PERSON),
+            "and asked for that person alone"
+        );
+    }
+
+    /// With nothing of theirs to lend, a call of a person's handle
+    /// answers `signed-out` and reaches the site no further than the
+    /// open did.
+    #[test]
+    fn a_person_call_with_nothing_to_lend_answers_signed_out() {
+        let keys = StubLender::with(None);
+        let (_served, site, caller) = served_person_site(keys.clone());
+        let mut handle = open_person(&caller, &keys);
+        let before = site.meter().len();
+        keys.set(None);
+        let got = handle.me();
+        assert!(
+            matches!(got, Err(p::Outcome::SignedOut)),
+            "no token to lend is the ports' own answer: {got:?}"
+        );
+        assert_eq!(site.meter().len(), before, "nothing of the call was sent");
+    }
+
+    /// A person's token past its end is not lent: the call answers
+    /// `signed-out` with nothing sent, even though the lender holds it.
+    #[test]
+    fn a_person_token_past_its_end_is_not_lent() {
+        let keys = StubLender::with(None);
+        let (_served, site, caller) = served_person_site(keys.clone());
+        let mut handle = open_person(&caller, &keys);
+        let before = site.meter().len();
+        keys.set(Some(person_token(-1)));
+        let got = handle.me();
+        assert!(
+            matches!(got, Err(p::Outcome::SignedOut)),
+            "a token past its end is no credential: {got:?}"
+        );
+        assert_eq!(site.meter().len(), before, "nothing of the call was sent");
+    }
+
+    /// A token with its end close is still good: less than the renewal
+    /// margin of nine minutes left, and the call is made, lent as it
+    /// stands and never renewed.
+    #[test]
+    fn a_person_token_near_its_end_is_still_lent() {
+        let keys = StubLender::with(None);
+        let (_served, site, caller) = served_person_site(keys.clone());
+        let mut handle = open_person(&caller, &keys);
+        // Six minutes: past no end, and far inside the renewal margin.
+        keys.set(Some(person_token(360)));
+        let got = handle.me();
+        assert!(got.is_ok(), "close is not past: {got:?}");
+        assert!(
+            !site.meter().is_empty(),
+            "the call was made under their token"
+        );
+    }
+
+    /// A handle opened as the factory asks the lender for its token as
+    /// ever, and never for a person's: the person question belongs to a
+    /// person's handle alone.
+    #[test]
+    fn a_factory_handle_asks_no_person() {
+        let keys = StubLender::with(Some(person_token(3600)));
+        let (_served, _site, caller) = served_person_site(keys.clone());
+        let mut handle = caller
+            .identity(
+                &p::Actor::Ours(p::Scope::Full),
+                p::Caller::new("test.factory"),
+            )
+            .expect("the host opens the handle");
+        let _ = handle.me();
+        assert!(
+            keys.asked().is_empty(),
+            "a factory call never asks for a person's token"
+        );
     }
 }

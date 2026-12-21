@@ -886,6 +886,75 @@
      }
     ]
    }
+  },
+  {
+   "case": "the millwright's marked reply of 4 on a refine offer runs no turn: it files and closes, which only a person may",
+   "snapshot": {
+    "ready": [],
+    "asking": [
+     {
+      "number": 7
+     }
+    ],
+    "plan_open": [
+     {
+      "issue": 7
+     }
+    ],
+    "endpoint": {
+     "end": "main"
+    },
+    "issues": {
+     "7": {
+      "question": {
+       "plan": {
+        "by": "alice",
+        "label": "tehas:refine",
+        "turns": 1,
+        "options": [
+         "Update this issue",
+         "File as a new issue",
+         "End this planning session",
+         "File as a new issue and close this one"
+        ],
+        "comment_id": 4001,
+        "answers": []
+       },
+       "id": "4001",
+       "kind": "plan"
+      }
+     }
+    }
+   },
+   "asked": {
+    "7": [
+     "Which?\n\nReply in a comment with the number of one of these, or answer in your own words:\n\n1. Update this issue: make the plan above the text of this issue\n2. File as a new issue: file the plan above as one new issue\n3. End this planning session: the session ends, and nothing more is planned.\n4. File as a new issue and close this one: file the plan above as one new issue and close this issue\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:question kind=plan issue=7 turn=1 -->",
+     "",
+     [
+      {
+       "databaseId": 4003,
+       "author": {
+        "login": "tehas-millwright"
+       },
+       "body": "<!-- tehas:millwright issue=7 action=answer -->\n4",
+       "createdAt": "2026-01-01T02:00:00Z"
+      }
+     ]
+    ]
+   },
+   "settings": {
+    "TEHAS_MILLWRIGHT_LOGIN": "tehas-millwright"
+   },
+   "expect": {
+    "log": [
+     "skip #7: the millwright's answer runs no turn: it would file and close the issue, which only a person may"
+    ],
+    "no_actions": [
+     {
+      "plan_turn": 7
+     }
+    ]
+   }
   }
  ]
 }

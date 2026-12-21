@@ -1,7 +1,9 @@
 //! The fixture the adapter host's runtime laws run on: a component of
 //! the world's own WIT under `api/adapter` whose exports the laws ask to
-//! loop, grow, answer or trap, and the short-named temporary directories
-//! the sockets of a served host bind in.
+//! loop, grow, answer or trap, the plain component the neutral host's
+//! laws load, made from the same WIT by the same hand and none of the
+//! adapter's own, and the short-named temporary directories the sockets
+//! of a served host bind in.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -23,7 +25,7 @@ use tehas_ports::{self as p, Actor, At, Bound, Caller, Scope};
 use wasmtime::component::{Component, HasSelf, Linker};
 use wasmtime::{Engine, ResourceLimiter, Store, StoreLimits, StoreLimitsBuilder};
 use wit_parser::abi::{AbiVariant, WasmType};
-use wit_parser::{FunctionKind, Handle, Resolve, SizeAlign, Type, TypeDefKind, WorldId};
+use wit_parser::{FunctionKind, Handle, Resolve, SizeAlign, Type, TypeDefKind, WorldId, WorldItem};
 
 pub const C: Caller = Caller::new("test.runtime");
 
@@ -107,7 +109,7 @@ pub fn test_config(id: &str, sock_dir: &Path, component: PathBuf) -> Config {
         sock_dir: sock_dir.to_path_buf(),
         component,
         run: sock_dir.to_path_buf(),
-        peer: Peer {
+        peer: Peer::Login {
             login_uid: own_uid(),
             login_name: "tehas-user".to_string(),
             group: format!("tehas-{id}"),
@@ -118,6 +120,8 @@ pub fn test_config(id: &str, sock_dir: &Path, component: PathBuf) -> Config {
         group_text: String::new(),
         repo: None,
         upstream: None,
+        settings_row: false,
+        agent: None,
     }
 }
 
@@ -126,19 +130,161 @@ pub fn runtime(cfg: &Config) -> Arc<host::Runtime> {
 }
 
 /// As [`runtime`], with the hosts the served site names: a remote crosses
-/// only a URL whose host is one of them.
+/// only a URL whose host is one of them. The laws' own route file and
+/// release stand in for the installed ones: the release's shipped words
+/// name the shipped component and its shipped table, and a fixture
+/// component is neither, so the host opens on the same production path
+/// with the laws' words, as the host's own laws do.
 pub fn runtime_hosts(cfg: &Config, site_hosts: &[&str]) -> Arc<host::Runtime> {
     let hosts: Vec<String> = site_hosts.iter().map(|h| (*h).to_string()).collect();
+    let dir = cfg.component.parent().unwrap_or(Path::new("/"));
+    fs::create_dir_all(dir.join("dist")).expect("the dist directory");
+    fs::write(dir.join("dist/routes.json"), LAWS_TABLE).expect("the routes file goes");
+    let bytes = fs::read(&cfg.component).unwrap_or_default();
+    let (pin, defaults) = laws_release(&bytes);
+    // A table that binds the instance's word asks the host for its
+    // repository: the served laws are not laws of that setting, so the
+    // fixture stands at a repository where its config names none.
+    let repository = cfg.repo.as_deref().unwrap_or("acme/widgets");
     Arc::new(
         host::Runtime::open(
             &cfg.component,
-            "adapter",
             &cfg.id,
             &hosts,
-            cfg.repo.as_deref(),
+            Some(repository),
+            &host::Release {
+                pin: &pin,
+                defaults: &defaults,
+            },
         )
         .expect("the engine starts"),
     )
+}
+
+/// The text of `api/adapter/component.pin`, and the bytes of
+/// `api/plugins-default`: the release the laws rewrite.
+const COMPONENT_PIN: &str = include_str!("../../../../api/adapter/component.pin");
+const DEFAULT_ENTRIES: &[u8] = include_bytes!("../../../../api/plugins-default");
+
+/// The laws' list of operations, the fixture that stands for the entry's
+/// documents.
+const LAWS_OPS: &[u8] = include_bytes!("../fixtures/laws-operations.json");
+
+/// The route table installed beside the fixture component: one read of
+/// the instance's repository under the laws' reach, of an operation the
+/// laws' list names, and no port method of its own.
+const LAWS_TABLE: &str = include_str!("../fixtures/laws-table.json");
+
+/// The reach the laws' entry holds: the one root of the one origin, on
+/// the instance's repository.
+const LAWS_REACH: &str = include_str!("../fixtures/laws-reach.json");
+
+/// The runtime of the laws that install their own route table and their
+/// own reach, as [`runtime_hosts`] does for the laws' fixture files: the
+/// installed `dist/routes.json` is `table`, the release is rewritten to
+/// its hash and to the reach `reach`, and the production `open` answers
+/// with the runtime or its reason, so a law reads the hold of a table
+/// and a reach it chose, not the fixture's.
+pub fn runtime_words(cfg: &Config, table: &str, reach: &str) -> Result<Arc<host::Runtime>, String> {
+    let dir = cfg.component.parent().unwrap_or(Path::new("/"));
+    fs::create_dir_all(dir.join("dist")).expect("the dist directory");
+    fs::write(dir.join("dist/routes.json"), table).expect("the routes file goes");
+    let bytes = fs::read(&cfg.component).unwrap_or_default();
+    let (pin, defaults) = laws_release_words(&bytes, table, reach);
+    // The laws' table binds the instance's word, as the carrier's does.
+    let repository = cfg.repo.as_deref().unwrap_or("acme/widgets");
+    host::Runtime::open(
+        &cfg.component,
+        &cfg.id,
+        &[],
+        Some(repository),
+        &host::Release {
+            pin: &pin,
+            defaults: &defaults,
+        },
+    )
+    .map(Arc::new)
+}
+
+/// The pin and default entries rewritten to the laws' installed files:
+/// the pin's component sha and the entry's wasm hash become the
+/// component's own, the entry's routes hash that of the installed file,
+/// and the entry gains the label, the origins, the reach and the
+/// operations a default adapter's entry must hold. As the host's own
+/// `laws_release` writes them, read here because the entry's fields are
+/// the production `open`'s subject.
+fn laws_release(wasm: &[u8]) -> (String, Vec<u8>) {
+    laws_release_words(wasm, LAWS_TABLE, LAWS_REACH)
+}
+
+/// As [`laws_release`], on the table and reach a law names: the routes
+/// hash and the entry's reach are the law's own words.
+fn laws_release_words(wasm: &[u8], table: &str, reach: &str) -> (String, Vec<u8>) {
+    use tehas_core::features::AdapterPin;
+    let real = AdapterPin::parse(COMPONENT_PIN).expect("the pin reads");
+    let sha = tehas_core::sum::sha256_hex(wasm);
+    let routes = tehas_core::sum::sha256_hex(table.as_bytes());
+    let pin = COMPONENT_PIN.replace(real.component.as_str(), &sha);
+    let mut all: serde_json::Value =
+        serde_json::from_slice(DEFAULT_ENTRIES).expect("the default entries are JSON");
+    let entry = all["entries"][0]["entry"]
+        .as_object_mut()
+        .expect("the entry is an object");
+    entry["routes_sha256"] = serde_json::json!(routes);
+    entry["wasm"]["dist/wasm/adapter.wasm"]["sha256"] = serde_json::json!(&sha);
+    entry.insert("label".to_string(), serde_json::json!("adapter"));
+    entry.insert(
+        "operations".to_string(),
+        serde_json::from_str(&laws_ops()).expect("the laws' list is JSON"),
+    );
+    entry.insert(
+        "origins".to_string(),
+        serde_json::json!([{"id": "api", "host": "api.example.com", "credential": true}]),
+    );
+    entry["git_root"] = serde_json::Value::Null;
+    entry.insert(
+        "reach".to_string(),
+        serde_json::from_str(reach).expect("the reach reads"),
+    );
+    (pin, all.to_string().into_bytes())
+}
+
+/// The laws' whole list as text, each operation by the sha256 the list
+/// gives it: the documents the entry holds, read whole by whoever needs
+/// it as a value.
+fn laws_ops() -> String {
+    let all: serde_json::Value = serde_json::from_slice(LAWS_OPS).expect("the laws' list reads");
+    let mut map = serde_json::Map::new();
+    for op in all["operations"]
+        .as_array()
+        .expect("the list of operations")
+    {
+        let name = op["name"].as_str().expect("an operation names itself");
+        map.insert(name.to_string(), op["sha256"].clone());
+    }
+    serde_json::Value::Object(map).to_string()
+}
+
+/// As [`laws_release`], with the one entry named `plugin`: the naming
+/// law's release, where the default adapter's name travels with the
+/// entry and with nothing else beside it.
+pub fn release_named(wasm: &[u8], plugin: &str) -> (String, Vec<u8>) {
+    let (pin, bytes) = laws_release(wasm);
+    let mut all: serde_json::Value =
+        serde_json::from_slice(&bytes).expect("the rewritten entries are JSON");
+    all["entries"][0]["plugin"] = serde_json::json!(plugin);
+    (pin, all.to_string().into_bytes())
+}
+
+/// The plugin name the release's default entries give the default
+/// adapter, read from the file and named by nothing else.
+pub fn default_name() -> String {
+    let all: serde_json::Value =
+        serde_json::from_slice(DEFAULT_ENTRIES).expect("the default entries are JSON");
+    all["entries"][0]["plugin"]
+        .as_str()
+        .expect("the entry names its plugin")
+        .to_string()
 }
 
 pub fn bound(n: u32) -> Bound {
@@ -183,9 +329,11 @@ pub enum Kind {
     /// As [`Kind::Grow`], and `[static]board.open` loops too: one host
     /// for both.
     GrowBoard,
-    /// The sink kind: `[method]blueprints.fetch` asks the host's `http`
-    /// once, as [`Kind::Ask`] does, and answers the empty outbound for the
-    /// host to send.
+    /// The sink kind: each road that streams a file,
+    /// `[method]blueprints.fetch`, `[method]code-host.download` and
+    /// `[method]code-host.archive`, asks the host's `http` once, as
+    /// [`Kind::Ask`] does, and answers the empty outbound for the host
+    /// to send (tehas-app/tehas-factory#5588).
     Sink,
     /// The freeing kind: the tickets destructor counts each handle it
     /// frees, and `[method]tickets.count` answers that count, one digit.
@@ -218,6 +366,12 @@ pub enum Kind {
     /// #7 whatever was asked, its link [`LEFT_LINK`] and the rest zeroed.
     /// Every other read traps, so a join that reads a blueprint fails.
     LeftBoard,
+    /// The plain kind, of the fixture that is not the GitHub adapter's:
+    /// `[method]tickets.cite` answers [`PLAIN_ANSWER`], a lone text, and
+    /// every other answer is the site's plain one. It asks nothing, so
+    /// no request shape of the GitHub adapter's and no word of its names
+    /// stands in the component's bytes.
+    Plain,
     /// The naming kind: the site's `configure-instance` records the words
     /// it is given into the module's own memory, `[static]tickets.open`
     /// records the opening of a handle, and `mark-name` answers what was
@@ -380,6 +534,14 @@ pub const PERSISTED: &str = "/api/query";
 /// The path the graphql kind's request is a POST to: the GitHub
 /// adapter's endpoint.
 pub const GRAPHQL: &str = "/graphql";
+
+/// The name the plain component carries in a custom section of the
+/// component: its own name, an entry's plugin named by no word of it.
+pub const PLAIN_NAME: &str = "plain-site";
+
+/// The word the plain component's cite answers: the marker a law reads
+/// back to see the component answering as itself.
+pub const PLAIN_ANSWER: &str = "plain-answer";
 
 fn dir(path: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(path)
@@ -595,13 +757,45 @@ fn naming_export(site_name: &str, params: &str) -> String {
     )
 }
 
+/// The credential interface `world` exports, each function a trap: these
+/// laws ask no component for a credential, but a component of the world
+/// carries the interface whole. Nothing where the world does not name it.
+fn credential_traps(resolve: &Resolve, world: WorldId) -> String {
+    let mut funcs = String::new();
+    for item in resolve.worlds[world].exports.values() {
+        let WorldItem::Interface { id, .. } = item else {
+            continue;
+        };
+        if resolve.interfaces[*id].name.as_deref() != Some("credential") {
+            continue;
+        }
+        let name = resolve.id_of(*id).expect("the credential's name");
+        for f in resolve.interfaces[*id].functions.values() {
+            let sig = resolve.wasm_signature(AbiVariant::GuestExport, f);
+            assert_eq!(
+                (sig.params.as_slice(), sig.results.as_slice()),
+                (&[][..], &[WasmType::Pointer][..]),
+                "{} takes nothing and answers by one address",
+                f.name
+            );
+            writeln!(
+                funcs,
+                "(func (export \"{name}#{}\") (result i32) unreachable)",
+                f.name
+            )
+            .unwrap();
+        }
+    }
+    funcs
+}
+
 /// The core module of the fixture: one export per function the site
 /// interface holds, its types the world's own, and a bump allocator for
 /// the answers. `realms` and the site's plain answers are zeroed memory,
 /// which reads as the empty list or string; the resource makers answer an
 /// own handle; the exports of the law's subject run as `kind` asks; every
 /// other method traps.
-fn module(resolve: &Resolve, kind: &Kind) -> String {
+fn module(resolve: &Resolve, world: WorldId, kind: &Kind) -> String {
     let site = resolve
         .interfaces
         .iter()
@@ -939,6 +1133,25 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
             .unwrap();
             continue;
         }
+        if f.name == "[method]tickets.cite" && matches!(kind, Kind::Plain) {
+            // The plain component's own word: the cite answers the
+            // marker, a lone text crossing as the place of its pointer
+            // and length, as the site's plain answers do.
+            assert_eq!(export.results.len(), 1, "a lone text crosses as its place");
+            writeln!(data, "(data (i32.const {DATA}) \"{PLAIN_ANSWER}\")").unwrap();
+            writeln!(
+                funcs,
+                "(func (export \"{site_name}#{}\") (param {params}) (result i32) (local $r i32)\n\
+                 \x20 (local.set $r (call $alloc (i32.const 8)))\n\
+                 \x20 (i32.store (local.get $r) (i32.const {DATA}))\n\
+                 \x20 (i32.store offset=4 (local.get $r) (i32.const {}))\n\
+                 \x20 (local.get $r))",
+                f.name,
+                PLAIN_ANSWER.len(),
+            )
+            .unwrap();
+            continue;
+        }
         let persisted = match (kind, f.name.as_str()) {
             (Kind::Persisted(op), "[method]tickets.what-is" | "[method]tickets.count") => {
                 Some((*op, PERSISTED))
@@ -997,10 +1210,19 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
                 continue;
             }
         }
-        if f.name == "[method]blueprints.fetch" && matches!(kind, Kind::Sink) {
+        if matches!(kind, Kind::Sink)
+            && [
+                "[method]blueprints.fetch",
+                "[method]code-host.download",
+                "[method]code-host.archive",
+            ]
+            .contains(&f.name.as_str())
+        {
             // The sink's request: it asks the host's `http` one request of
             // its own, then answers the ok tag and an outbound of empty
-            // strings and lists and no body, zeroed memory.
+            // strings and lists and no body, zeroed memory. The three
+            // roads that stream a file fetch the same shape (tehas-app/
+            // tehas-factory#5588).
             let Some((http_params, anssize)) = &http else {
                 unreachable!("the sink kind asks")
             };
@@ -1095,6 +1317,7 @@ fn module(resolve: &Resolve, kind: &Kind) -> String {
         // the one thing a component may always carry.
         writeln!(funcs, "{}", naming_export(site_name, "i32 i32 i32 i32")).unwrap();
     }
+    funcs.push_str(&credential_traps(resolve, world));
     format!(
         "(module\n\
          {imports}\n\
@@ -1138,7 +1361,13 @@ pub fn component(kind: Kind) -> Vec<u8> {
 /// naming's words yet, this is [`component`] whole.
 pub fn component_built_before(kind: Kind) -> Vec<u8> {
     let old = temp();
-    for file in ["adapter.wit", "blobs.wit", "http.wit", "log.wit"] {
+    for file in [
+        "adapter.wit",
+        "blobs.wit",
+        "credential.wit",
+        "http.wit",
+        "log.wit",
+    ] {
         let text = fs::read_to_string(dir("../../api/adapter").join(file))
             .unwrap_or_else(|why| panic!("{file} does not read: {why}"));
         let text = match file {
@@ -1192,10 +1421,55 @@ fn unname(text: &str) -> String {
     text
 }
 
+/// The bytes of the fixture that is not the GitHub adapter's: the same
+/// world's WIT as [`component`], the [`Kind::Plain`] answers whose cite
+/// names [`PLAIN_ANSWER`], and the component carrying [`PLAIN_NAME`] in
+/// a custom section of its own. No word of the GitHub adapter's names
+/// stands in its bytes, and the laws of the neutral host load it.
+pub fn plain() -> Vec<u8> {
+    let mut resolve = Resolve::new();
+    let (package, _) = resolve
+        .push_dir(dir("../../api/adapter"))
+        .expect("api/adapter resolves");
+    let world: WorldId = resolve
+        .select_world(&[package], Some("adapter"))
+        .expect("the adapter world");
+    encode_named(&resolve, world, Kind::Plain, PLAIN_NAME)
+}
+
+/// As [`encode`], with the component carrying `name` in a custom section
+/// of its own: the section holds the name it gives the component by.
+fn encode_named(resolve: &Resolve, world: WorldId, kind: Kind, name: &str) -> Vec<u8> {
+    let mut bytes = encode(resolve, world, kind);
+    // A component's custom section: its id, its length, the name of the
+    // section, and what it holds.
+    let mut section = leb(u32::try_from(name.len()).expect("a short name"));
+    section.extend_from_slice(name.as_bytes());
+    section.extend_from_slice(name.as_bytes());
+    bytes.push(0);
+    bytes.extend(leb(u32::try_from(section.len()).expect("a short section")));
+    bytes.extend(section);
+    bytes
+}
+
+/// The number as unsigned LEB128, the wasm way of counting a section.
+fn leb(mut n: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    loop {
+        let byte = (n & 0x7f) as u8;
+        n >>= 7;
+        if n == 0 {
+            out.push(byte);
+            return out;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
 /// The core module of `kind` wrapped into a component of `world`, as a
 /// component's own build does.
 fn encode(resolve: &Resolve, world: WorldId, kind: Kind) -> Vec<u8> {
-    let wat = module(resolve, &kind);
+    let wat = module(resolve, world, &kind);
     let mut core = wat::parse_str(&wat).unwrap_or_else(|e| panic!("{e}\n{wat}"));
     wit_component::embed_component_metadata(
         &mut core,
@@ -1245,6 +1519,10 @@ pub struct ShimData {
     pub seen: Arc<Mutex<Vec<Seen>>>,
     /// What the shim named as each entry armed, shared as `armed` is.
     pub named: Arc<Mutex<Vec<Named>>>,
+    /// The mark of the handle each entry entered on, one record per arm
+    /// of an entry, in order (`Given::stranger`, the one place the mark
+    /// reaches the data: tehas-app/tehas-factory#5588).
+    pub marks: Arc<Mutex<Vec<bool>>>,
 }
 
 /// What the shim names as an entry arms: the port method, by its name in
@@ -1265,6 +1543,7 @@ impl ShimData {
             made: false,
             seen: Arc::new(Mutex::new(Vec::new())),
             named: Arc::new(Mutex::new(Vec::new())),
+            marks: Arc::new(Mutex::new(Vec::new())),
         }
     }
 }
@@ -1290,6 +1569,10 @@ impl wh::Host for ShimData {
         Err(wh::Error::Unavailable(w::Sent::No))
     }
 }
+
+/// A sink asked of this data reads its answer whole, as the host's fake
+/// answers do: these laws send no request.
+impl tehas_adapter_api::shim::Sinks for ShimData {}
 
 impl wb::Host for ShimData {
     fn read(&mut self, file: w::Sum, at: u32, len: u32) -> Result<Vec<u8>, w::Outcome> {
@@ -1318,6 +1601,13 @@ impl Given for ShimData {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .push(Seen::Armed(end));
+    }
+
+    fn stranger(&mut self, bare: bool) {
+        self.marks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(bare);
     }
 
     fn made_request(&self) -> bool {

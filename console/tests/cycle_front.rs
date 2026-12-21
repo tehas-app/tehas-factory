@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{built, has, root, Run, World, SYSTEMCTL_BIN};
+use common::{built, has, root, Run, Stand, World, SYSTEMCTL_BIN};
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
@@ -18,27 +18,20 @@ fn cycle_binary() -> PathBuf {
     built("tehas-cycle", &BUILT)
 }
 
-/// Issue `@N@` as GitHub's REST read answers it, and what a ticket read asks
-/// beside it: the cycle's own fixtures.
-const ISSUE: &str = include_str!("../cycle/tests/fixtures/templates/issue-rest.json");
-const BESIDE: &str = include_str!("../cycle/tests/fixtures/templates/ticket-beside.json");
-
 /// A host with the store, tehas-cycle beside the console, the launcher of
 /// tehasbot's cycle verb beside them, and the test seams: a work command of its own,
 /// no status and no console to run, and no wait between retries. The
-/// sandbox image has no label: no commit of it is on record.
-fn host(name: &str) -> World {
+/// sandbox image has no label: no commit of it is on record. The host is
+/// served: its programs reach #7, open and opened by alice, over the real
+/// sockets on the ports' fake, and the denied gh records any run that still
+/// asks the gh of its PATH.
+fn host(name: &str) -> (World, Stand) {
     let w = World::new(&format!("cycle-front-{name}"));
-    // An open issue, as GitHub's REST read answers it, with nothing beside
-    // it for the read of its labels, and nothing else of GitHub.
-    let issue = ISSUE.trim_end().replace("@N@", "7");
-    let beside = BESIDE.trim_end().replace("@N@", "7");
-    w.gh_stub(&format!(
-        r#"case "$*" in
-  "api repos/acme/widget/issues/7") echo '{issue}' ;;
-  *"subIssues(first: 100"*) echo '{beside}' ;;
-esac"#
-    ));
+    // #7 stands open on the fake, as the cycle's preflight reads it.
+    let site = tehas_ports::fake::World::new()
+        .relation("alice", tehas_ports::Relation::Outside)
+        .ticket(7, |t| t.title("The issue").text("").raw("").author("alice"));
+    let s = w.serve(site);
     w.stub("fake-work", "");
     w.stub("fake-status", "");
     // lib beside the home, the way a host's tree has it (t_lib_link).
@@ -60,7 +53,7 @@ esac"#
         "TEHAS_CONSOLE_CMD=true",
         "TEHAS_CYCLE_RETRY_WAIT=0",
     ]);
-    w
+    (w, s)
 }
 
 /// The cycle verb of the home, with the number of the open issue.
@@ -73,25 +66,33 @@ fn rc(r: &Run, want: i32) {
     assert_eq!(r.rc, want, "the exit of a run that printed:\n{}", r.out);
 }
 
-/// Nothing of GitHub was asked and no work command ran.
+/// Nothing of the site was asked and no work command ran. The harness's
+/// Drop checks the record of denied runs, so a case cannot forget that the
+/// gh of the PATH was asked for either.
 #[track_caller]
-fn nothing_ran(w: &World) {
-    assert_eq!(w.gh() + &w.calls("fake-work"), "");
+fn nothing_ran(w: &World, s: &Stand) {
+    assert_eq!(w.calls("fake-work"), "");
+    assert!(
+        s.asked().is_empty(),
+        "the run asked the site: {:?}",
+        s.asked()
+    );
+    assert!(s.writes().is_empty(), "the run wrote: {:?}", s.writes());
 }
 
 #[test]
 fn an_invalid_instance_runs_nothing_and_is_78() {
-    let w = host("invalid-instance");
+    let (w, s) = host("invalid-instance");
     w.instance(&[]);
     let r = front(&w);
     rc(&r, 78);
-    nothing_ran(&w);
+    nothing_ran(&w, &s);
 }
 
 #[test]
 fn the_old_report_setting_stops_with_78_before_anything_runs() {
     for v in ["rust", "bash"] {
-        let w = host(&format!("report-{v}"));
+        let (w, s) = host(&format!("report-{v}"));
         let line = format!("TEHAS_CYCLE_REPORT={v}");
         w.minimal(&[line.as_str()]);
         let r = front(&w);
@@ -100,24 +101,26 @@ fn the_old_report_setting_stops_with_78_before_anything_runs() {
             &r.out,
             "TEHAS_CYCLE_REPORT is no longer read: the cycle's report has one form, so take the line out",
         );
-        nothing_ran(&w);
+        nothing_ran(&w, &s);
     }
 }
 
 #[test]
 fn without_the_program_nothing_starts_78_and_nothing_is_asked_of_github() {
-    let w = host("no-program");
+    let (w, s) = host("no-program");
     let cycle = w.home.join("libexec/tehas-cycle");
     fs::remove_file(&cycle).unwrap();
     let r = front(&w);
     rc(&r, 78);
     has(&r.out, &format!("no tehas-cycle at {}", cycle.display()));
-    nothing_ran(&w);
+    nothing_ran(&w, &s);
 }
 
 #[test]
 fn a_cycle_that_runs_from_its_own_copy_runs_that_copies_tehas_cycle() {
-    let w = host("own-copy");
+    let (w, _s) = host("own-copy");
+    // The cycle asks the site what the number is before it runs anything:
+    // #7 stands open there, on the served fake the host stands on.
     let copy = w.at().code_copies().join("cycle-7-1");
     fs::create_dir_all(copy.join("libexec")).unwrap();
     symlink(root().join("lib"), copy.join("lib")).unwrap();
@@ -147,8 +150,10 @@ fn a_cycle_that_runs_from_its_own_copy_runs_that_copies_tehas_cycle() {
 
 #[test]
 fn without_the_test_seams_it_runs_the_scripts_beside_it_not_names_on_path() {
-    let w = host("beside");
+    let (w, _s) = host("beside");
     w.set_env(&[]);
+    // The cycle asks the site what the number is before it runs anything:
+    // #7 stands open there, on the served fake the host stands on.
     // The shell run this case ports carried no TEHAS_CONSOLE; the harness
     // passes it to every run and nothing on this path reads it. If the case
     // grows, the difference matters.

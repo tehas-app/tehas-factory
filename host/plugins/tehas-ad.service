@@ -2,12 +2,20 @@
 # The adapter host: the one process of the instance that reaches the network
 # for an adapter plugin, as a user of its own (plugin spec 10.5). It serves
 # the callers of the login user @LOGIN@ on sockets in @VAR@/sock, which only
-# that user's group for the instance can open.
+# that user's group for the instance can open. It also binds the MCP
+# server's own socket in @VAR@/mcp, the folder of that one socket, which the
+# server's container is given read only.
 [Unit]
 Description=Tehas: the adapter host of the instance @ID@
 # Installed before the program is: until install.sh puts it in place, a start
 # is skipped, not failed.
 ConditionFileIsExecutable=@HOME@/tehas/libexec/tehas-adapter
+# Cycles run under the user manager of @LOGIN@ and report their end through
+# this host. Started before that manager, it is stopped after it. An order
+# only: neither starts, stops or needs the other. With Type=simple the manager
+# and a login wait for no more than the fork, and where a stop of this host is
+# under way for its end, which TimeoutStopSec bounds.
+Before=user@@UID@.service
 
 [Service]
 Type=simple
@@ -15,6 +23,9 @@ User=tehas-ad-@ID@
 Group=tehas-ad-@ID@
 ExecStart=@HOME@/tehas/libexec/tehas-adapter
 Restart=on-failure
+# The host ends at once on a stop. One that did not would hold back a start of
+# the user's manager, and a login with it, for as long as this says.
+TimeoutStopSec=5
 # 78 is the host's stop for a setting or a record it cannot use, and 243
 # systemd's when it cannot load a credential the unit names: a restart would
 # meet the same fault, so the unit stays stopped until the operator fixes it
@@ -30,6 +41,10 @@ BindReadOnlyPaths=@HOME@/tehas/libexec
 InaccessiblePaths=-@HOME@/.config/tehas -@HOME@/tehas/state -@INSTANCE@
 ProtectSystem=strict
 ReadWritePaths=@VAR@/sock
+# The folder of the MCP server's own socket, made by bootstrap.sh with the
+# instance's group and mode 2711: the host binds its one socket in it, and
+# the server's container holds the folder itself read only.
+ReadWritePaths=@VAR@/mcp
 PrivateTmp=yes
 PrivateDevices=yes
 NoNewPrivileges=yes
