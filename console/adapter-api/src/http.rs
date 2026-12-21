@@ -467,17 +467,12 @@ fn operation_body<'a>(
     repository: Option<&str>,
     reach: Option<&Reach>,
 ) -> Result<(&'a Route, Vec<u8>), Unfit> {
-    let (r, sent) = operation_request(routes, body, repository, reach).map_err(Unfit::Rule)?;
-    let asked = PAGE_SIZES
-        .iter()
-        .filter_map(|k| sent["variables"][k].as_u64())
-        .max();
+    let (r, sent, asked) =
+        operation_request(routes, body, repository, reach).map_err(Unfit::Rule)?;
     if let Some(asked) = asked.filter(|n| *n > PAGE_MOST) {
         return Err(Unfit::Page(asked));
     }
-    serde_json::to_vec(&sent)
-        .map(|b| (r, b))
-        .map_err(|_| Unfit::Rule(Rule::Body))
+    Ok((r, sent))
 }
 
 /// Why the gate refuses a graphql body: a rule, or the page size it
@@ -497,14 +492,15 @@ impl Unfit {
     }
 }
 
-/// The graphql route of `routes` a request's `body` names, and the
-/// request the host sends for it, as [`operation_body`] reads them.
+/// The graphql route of `routes` a request's `body` names, the body the
+/// host sends for it, and the largest page size it asks, as
+/// [`operation_body`] reads them.
 fn operation_request<'a>(
     mut routes: impl Iterator<Item = &'a Route>,
     body: Option<&[u8]>,
     repository: Option<&str>,
     reach: Option<&Reach>,
-) -> Result<(&'a Route, serde_json::Value), Rule> {
+) -> Result<(&'a Route, Vec<u8>, Option<u64>), Rule> {
     use serde_json::Value;
     let Some(Value::Object(mut top)) = body.and_then(|b| serde_json::from_slice(b).ok()) else {
         return Err(Rule::Body);
@@ -601,6 +597,10 @@ fn operation_request<'a>(
         };
         vars.insert(k.clone(), value);
     }
+    let asked = PAGE_SIZES
+        .iter()
+        .filter_map(|k| vars.get(*k).and_then(Value::as_u64))
+        .max();
     let search = reach.and_then(|r| r.search.as_ref());
     for k in searches {
         match (vars.get(k), repository) {
@@ -614,7 +614,9 @@ fn operation_request<'a>(
         "operationName": op.name,
         "variables": vars,
     });
-    Ok((r, sent))
+    serde_json::to_vec(&sent)
+        .map(|b| (r, b, asked))
+        .map_err(|_| Rule::Body)
 }
 
 // The fuzz bodies (#3352) drive the two readers of a graphql route as the
