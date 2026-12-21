@@ -50,7 +50,7 @@
 //! `queued`, `awaiting`, `stopped`, `planned`, `planning`) are the file's
 //! before, and when the read of what closed them failed, `completedAt`,
 //! `completed` and `completedCount` are. `stale` names each part kept so:
-//! `queue` or `completed`. When GitHub refused a read as too large,
+//! `queue` or `completed`. When GitHub refused a read whole,
 //! `staleWhy` says so in the adapter's words, naming GitHub's error type.
 //! A watched list cut at its bound is named and its part is stale: the
 //! lists never quietly hold a newest-first part of the queue. A closed
@@ -849,6 +849,15 @@ fn watched_kept(mut kept: Vec<ClosedTicket>, watched: &[Mark]) -> Vec<ClosedTick
     kept
 }
 
+/// Logs each line the reads met since the last take, a refused read's
+/// among them, and gives the first.
+fn refusals(lines: Vec<String>) -> Option<String> {
+    for line in &lines {
+        log(&format!("WARN status: {line}"));
+    }
+    lines.into_iter().next()
+}
+
 fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     let stopped = || stop.load(Ordering::Relaxed);
     let repo = env::var("TEHAS_REPO").unwrap_or_default();
@@ -901,10 +910,7 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     if open.is_none() || closed.is_none() {
         stale.push("queue");
     }
-    let refused = reads.take_lines().first().copied();
-    if let Some(line) = refused {
-        log(&format!("WARN status: {line}"));
-    }
+    let refused = refusals(reads.take_lines());
     if stopped() {
         return;
     }
@@ -972,7 +978,11 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
         flag_paused,
         no_resources: no_resources(&live.join("dispatch.json"), now),
     });
-    let snapshot = stale_why(carried(snapshot, &previous, &stale), &stale, refused);
+    let snapshot = stale_why(
+        carried(snapshot, &previous, &stale),
+        &stale,
+        refused.as_deref(),
+    );
     let starts = tehas_core::read_only::on().then(|| {
         let work = env::var("TEHAS_WORK_DIR").unwrap_or_default();
         read_only_starts(home, &work).unwrap_or_else(|line| {
@@ -1426,6 +1436,67 @@ mod tests {
             stale_why(fresh.clone(), &[], Some(why)).dump(),
             fresh.dump()
         );
+    }
+
+    /// Any type GitHub refuses a whole read with reaches the status line by
+    /// its type, from the answer the list read met to `tehasbot status`.
+    #[test]
+    fn a_read_github_refused_of_any_type_names_it_on_the_status_line() {
+        let recorded = r#"{"errors":[{"type":"EXCESSIVE_PAGINATION","path":["search"],"locations":[{"line":1,"column":60}],"message":"Requesting 200 records on the `search` connection exceeds the `first` limit of 100 records."}]}"#;
+        let d = temp("refused-any-type");
+        let h = d.path();
+        fs::create_dir_all(github_fails::path(h).parent().unwrap()).unwrap();
+        // A gh that prints the recorded answer, as GitHub's HTTP 200 gives it.
+        let gh = h.join(crate::wiring::host_gh());
+        let answer_file = h.join("answer.json");
+        let stub = format!("#!/bin/sh\ncat '{}'\n", answer_file.display());
+        tehas_core::testing::write_exe(&gh, stub).unwrap();
+        for (kind, why) in [
+            (
+                "\"RESOURCE_LIMITS_EXCEEDED\"",
+                "GitHub refused the read as RESOURCE_LIMITS_EXCEEDED",
+            ),
+            (
+                "\"UNKNOWN_KIND\"",
+                "GitHub refused the read as UNKNOWN_KIND",
+            ),
+            (
+                "\"no such repo acme/widget\"",
+                "GitHub refused the read, its error type not shown",
+            ),
+        ] {
+            fs::write(
+                &answer_file,
+                recorded.replace("\"EXCESSIVE_PAGINATION\"", kind),
+            )
+            .unwrap();
+            let mut reads = crate::wiring::tickets_retried("o/r", gh.to_str().unwrap(), READ_WAIT);
+            let open = attempt(h, "the list of issues", Some("queue"), &mut reads, |t| {
+                t.list(
+                    &Filter {
+                        open: Some(true),
+                        carrying_any: WATCHED.to_vec(),
+                        ..Default::default()
+                    },
+                    Bound::from(MOST),
+                )
+            });
+            assert!(open.is_none(), "{kind}");
+            let refused = refusals(reads.take_lines());
+            let snap = stale_why(
+                snapshot(&facts(&[], Vec::new())),
+                &["queue"],
+                refused.as_deref(),
+            );
+            let health = J::parse(&format!(
+                r#"{{"status":"warn","output":"x","time":"2026-10-17T14:00:00Z","checks":{{"queue":{{"time":"2026-10-17T13:40:20Z","inLine":0,"building":0,"review":0,"stopped":0,"stale":["queue"],"staleWhy":{}}}}}}}"#,
+                snap.get("staleWhy").dump()
+            ))
+            .unwrap();
+            let lines = crate::status::state_lines(&health, NOW, false, "");
+            let want = format!("queue     stale: queue kept from an earlier read, {why}");
+            assert!(lines.contains(&want), "{kind}: {lines:?}");
+        }
     }
 
     #[test]

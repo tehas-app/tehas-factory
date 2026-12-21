@@ -59,9 +59,10 @@ the line
 `WARN status: the issues closed since <time> were not read: <why>, no closed events this run`
 goes on no record of failed calls. `stale` names each part kept so, `queue` or
 `completed`, and is absent when every read answered. When GitHub refused a
-read whole, as it does a question that asks more than a hundred a page,
-`staleWhy` says so and names GitHub's error type, for example
-`GitHub refused the read as EXCESSIVE_PAGINATION, more than 100 asked in one page`. A part the file before
+read whole, an answer with errors and no data, `staleWhy` says so and names
+GitHub's error type, for example
+`GitHub refused the read as EXCESSIVE_PAGINATION, more than 100 asked in one page`
+or `GitHub refused the read as RESOURCE_LIMITS_EXCEEDED`. A part the file before
 did not hold is left out. The pause object is always this run's: `paused`
 follows the host's pause flag alone. `planned` lists the open issues labelled `tehas:plan` or
 `tehas:planning`, found by the same search as the lists, and `planning` counts

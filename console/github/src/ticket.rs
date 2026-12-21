@@ -986,7 +986,7 @@ impl GitHub {
             Err((e, answer)) => (answer, Some(e)),
         };
         if let Some(line) = answer.as_deref().and_then(crate::graphql::refused_line) {
-            self.line_once(line);
+            self.line_once(&line);
             return Err(Outcome::Refused(Refusal::Invalid));
         }
         match failed {
