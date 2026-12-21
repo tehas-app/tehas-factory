@@ -4,6 +4,8 @@
 pub mod access;
 pub mod accounts;
 #[cfg(feature = "mask")]
+pub mod adapter_fails;
+#[cfg(feature = "mask")]
 pub mod approval;
 pub mod attach_env;
 pub mod blockers;
@@ -30,8 +32,6 @@ pub mod file;
 #[cfg(any(feature = "fuzzing", test))]
 #[doc(hidden)]
 pub mod fuzz;
-#[cfg(feature = "mask")]
-pub mod github_fails;
 pub mod grammar;
 pub mod grant;
 pub mod hold;

@@ -10,9 +10,9 @@
 //! named as their readers ask for them; every stub records its calls in
 //! `calls/<name>`.
 
-/// GitHub's words, each written once (tests/github_words).
-#[path = "../github_words/mod.rs"]
-pub mod github_words;
+/// GitHub's words, each written once (tests/adapter_words).
+#[path = "../adapter_words/mod.rs"]
+pub mod adapter_words;
 
 #[path = "../built/mod.rs"]
 mod built;

@@ -554,7 +554,7 @@ impl Gate {
         }
     }
 
-    fn github_refusal(&self) -> Response {
+    fn access_refusal(&self) -> Response {
         let who = adapter_label();
         Response::with(
             503,
@@ -569,7 +569,7 @@ impl Gate {
     /// The callback's 503, with the sign-in cookie cleared as the other
     /// callback answers do: the flow is spent, so its cookie is detritus.
     fn signin_refusal(&self) -> Response {
-        let mut r = self.github_refusal();
+        let mut r = self.access_refusal();
         r.add("Set-Cookie", &auth::clear_cookie(auth::SIGNIN));
         r
     }
@@ -618,7 +618,7 @@ impl Gate {
             return self.stale();
         }
         match self.session(req, &Site::SignIn, false, now) {
-            Err(_) => return self.github_refusal(),
+            Err(_) => return self.access_refusal(),
             Ok(Some(s)) => return self.hand(&state, &back, &s, now),
             Ok(None) => {}
         }
@@ -730,7 +730,7 @@ impl Gate {
             Err(_) => return self.signin_refusal(),
         };
         let mut r = match self.access(&person) {
-            Err(_) => self.github_refusal(),
+            Err(_) => self.access_refusal(),
             Ok(false) => Response::with(
                 403,
                 "text/html; charset=utf-8",
@@ -825,7 +825,7 @@ impl Gate {
         let session = match self.session(req, &site, false, now) {
             Err(_) => {
                 return if fetch.navigation() && get {
-                    self.github_refusal()
+                    self.access_refusal()
                 } else {
                     Response::empty(503)
                 }

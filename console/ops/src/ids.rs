@@ -322,7 +322,7 @@ fn login_shaped(login: &str) -> bool {
 
 /// gh by PATH, as `tehas labels` runs it: a login shell has the app's shim
 /// first, and an install from a checkout has the person's own.
-fn ask_github(login: &str) -> Asked {
+fn ask_site(login: &str) -> Asked {
     if !login_shaped(login) {
         return Asked::Missing;
     }
@@ -904,12 +904,7 @@ pub(crate) fn record_then(accept: &[String], first: &mut dyn FnMut() -> u8) -> E
     if rc != 0 {
         return Ended::Status(rc);
     }
-    Ended::Status(record_in(
-        Path::new(&home),
-        &logins,
-        accept,
-        &mut ask_github,
-    ))
+    Ended::Status(record_in(Path::new(&home), &logins, accept, &mut ask_site))
 }
 
 /// The pairs of `home`, or 78 said when its file cannot be read.

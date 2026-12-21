@@ -52,7 +52,7 @@
 //! not asked again; one that failed at once is. One that
 //! still failed says so with the outcome's own words in
 //! a WARN line and goes on the host's record of failed GitHub calls
-//! (tehas_core::github_fails). The snapshot is written with what was read: when
+//! (tehas_core::adapter_fails). The snapshot is written with what was read: when
 //! the read of the watched issues or of the issues closed in the events'
 //! window failed or was cut, the lists of work (`queueAt`, `running`,
 //! `queued`, `awaiting`, `stopped`, `planned`, `planning`) are the file's
@@ -94,8 +94,8 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tehas_core::adapter_fails;
 use tehas_core::file::{write_atomic, Temp};
-use tehas_core::github_fails;
 use tehas_core::home::{Home, State as HomeState};
 use tehas_core::queue_lists::{
     listed, slim, AWAITING, CLOSED_AT, COMPLETED, PLANNED, QUEUED, RUNNING, STOPPED,
@@ -195,7 +195,7 @@ fn attempt<T>(
             }
             let line = tehas_core::text::trim(&line);
             log(&line);
-            github_fails::note_outcome(home, time::now(), &outcome);
+            adapter_fails::note_outcome(home, time::now(), &outcome);
             None
         }
     }
@@ -836,7 +836,7 @@ fn closed_read(
                         outcome.line()
                     ));
                     if !matches!(outcome, Outcome::Unread(_)) {
-                        github_fails::note_outcome(home, time::now(), &outcome);
+                        adapter_fails::note_outcome(home, time::now(), &outcome);
                     }
                     (Some(Vec::new()), None)
                 }
@@ -858,7 +858,7 @@ fn closed_read(
             );
             let line = tehas_core::text::trim(&line);
             log(&line);
-            github_fails::note_outcome(home, time::now(), &outcome);
+            adapter_fails::note_outcome(home, time::now(), &outcome);
             (None, None)
         }
     }
@@ -976,7 +976,7 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
             );
             log(&line);
             if matches!(outcome, tehas_ports::Outcome::Unavailable { .. }) {
-                github_fails::note_outcome(home, time::now(), outcome);
+                adapter_fails::note_outcome(home, time::now(), outcome);
             }
             None
         }
@@ -1203,7 +1203,7 @@ mod tests {
         use tehas_ports::Pool;
         let d = temp("fails-kind");
         let h = d.path();
-        fs::create_dir_all(github_fails::path(h).parent().unwrap()).unwrap();
+        fs::create_dir_all(adapter_fails::path(h).parent().unwrap()).unwrap();
         let faults = [
             (
                 Fault::Spent {
@@ -1238,7 +1238,7 @@ mod tests {
             assert_eq!(got, None, "{fault:?} was read");
             assert_eq!(site.requests(), asks, "{fault:?} asks");
         }
-        let text = fs::read_to_string(github_fails::path(h)).unwrap();
+        let text = fs::read_to_string(adapter_fails::path(h)).unwrap();
         let kept: Vec<&str> = text
             .lines()
             .map(|l| l.split_once('\t').unwrap().1)
@@ -1262,7 +1262,7 @@ mod tests {
     fn count_asks(fault: Fault, ago: Duration, want: u32) {
         let d = temp("retry-law");
         let h = d.path();
-        fs::create_dir_all(github_fails::path(h).parent().unwrap()).unwrap();
+        fs::create_dir_all(adapter_fails::path(h).parent().unwrap()).unwrap();
         let site =
             Faulty::new(FakeSite::new(&World::new())).on(Op::Tickets(TicketsOp::Count), fault);
         let mut t = site
@@ -1331,7 +1331,7 @@ mod tests {
         use tehas_core::retry::RETRIES_PER_CALLS;
         let d = temp("retry-budget");
         let h = d.path();
-        fs::create_dir_all(github_fails::path(h).parent().unwrap()).unwrap();
+        fs::create_dir_all(adapter_fails::path(h).parent().unwrap()).unwrap();
         let site = Faulty::new(FakeSite::new(&World::new())).on(
             Op::Tickets(TicketsOp::Count),
             Fault::Server { applied: false },
@@ -2073,19 +2073,19 @@ mod tests {
         // is cut as well, so the no-events answer stands.
         assert_eq!(got, (Some(Vec::new()), None));
         assert_eq!(site.requests(), 2);
-        assert!(!github_fails::path(d.path()).exists());
+        assert!(!adapter_fails::path(d.path()).exists());
     }
 
     #[test]
     fn a_failed_closed_read_keeps_the_lists_and_leaves_the_shipped_to_their_own_read() {
         let d = temp("closed-failed");
         let h = d.path();
-        fs::create_dir_all(github_fails::path(h).parent().unwrap()).unwrap();
+        fs::create_dir_all(adapter_fails::path(h).parent().unwrap()).unwrap();
         let site = Faulty::new(FakeSite::new(&closed_world()))
             .on(Op::Tickets(TicketsOp::ClosedSince), Fault::Unreachable);
         assert_eq!(read_closed(&site, h, At::new(0), At::new(0)), (None, None));
         assert_eq!(site.requests(), 1);
-        let text = fs::read_to_string(github_fails::path(h)).unwrap();
+        let text = fs::read_to_string(adapter_fails::path(h)).unwrap();
         assert_eq!(text.lines().count(), 1, "{text}");
     }
 
@@ -2127,7 +2127,7 @@ mod tests {
             .unwrap();
         let d = temp("queue-most");
         let h = d.path();
-        fs::create_dir_all(github_fails::path(h).parent().unwrap()).unwrap();
+        fs::create_dir_all(adapter_fails::path(h).parent().unwrap()).unwrap();
         let got = attempt(
             h,
             Instant::now(),
@@ -2138,7 +2138,7 @@ mod tests {
             |t| open_with_any(t, &WATCHED, Bound::from(MOST)),
         );
         assert_eq!(got, None);
-        let text = fs::read_to_string(github_fails::path(h)).unwrap();
+        let text = fs::read_to_string(adapter_fails::path(h)).unwrap();
         assert_eq!(text.lines().count(), 1, "{text}");
     }
 

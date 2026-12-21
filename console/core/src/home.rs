@@ -63,9 +63,9 @@ pub enum State {
     /// answer, `plugin` and `text` beside each (`plugin::gate`).
     GateHeld,
     /// The recent failures of GitHub calls.
-    GithubFailures,
+    AdapterFailures,
     /// The log of the writes made to GitHub.
-    GithubWrites,
+    AdapterWrites,
     /// The messages `tehas host-message` keeps.
     HostMessages,
     /// The pins of the state labels to their node ids.
@@ -169,8 +169,8 @@ impl State {
             State::EgressLock => "state/egress.lock",
             State::FirstInstall => "state/first-install",
             State::GateHeld => "state/gate-held.json",
-            State::GithubFailures => "state/adapter-failures",
-            State::GithubWrites => "state/adapter-writes.log",
+            State::AdapterFailures => "state/adapter-failures",
+            State::AdapterWrites => "state/adapter-writes.log",
             State::HostMessages => "state/host-messages.json",
             State::LabelPins => "state/labels",
             State::Ledger => "state/ledger.json",
@@ -546,8 +546,8 @@ mod tests {
             (State::EgressLock, "/h/state/egress.lock"),
             (State::FirstInstall, "/h/state/first-install"),
             (State::GateHeld, "/h/state/gate-held.json"),
-            (State::GithubFailures, "/h/state/adapter-failures"),
-            (State::GithubWrites, "/h/state/adapter-writes.log"),
+            (State::AdapterFailures, "/h/state/adapter-failures"),
+            (State::AdapterWrites, "/h/state/adapter-writes.log"),
             (State::HostMessages, "/h/state/host-messages.json"),
             (State::LabelPins, "/h/state/labels"),
             (State::Ledger, "/h/state/ledger.json"),

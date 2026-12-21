@@ -1177,8 +1177,8 @@ impl Writer {
             }
         }
         let mut flags = vec![
-            ("--remove-label", crate::read::github::PLANNING),
-            ("--add-label", crate::read::github::QUESTION),
+            ("--remove-label", crate::read::queue_shapes::PLANNING),
+            ("--add-label", crate::read::queue_shapes::QUESTION),
         ];
         if ask.failed {
             flags.push(("--add-label", "needs-human-attention"));

@@ -79,7 +79,7 @@ t_case "a first install with an app and no GH_TOKEN records the ids through the 
 # The shim is not in place before the ids are recorded, so gh (signed out
 # without GH_TOKEN, exit 4) has only the token made from the app's key (#1714).
 # The id read is the one read of the first install the programs still ask
-# gh for themselves (console/ops/src/ids.rs ask_github): this answering
+# gh for themselves (console/ops/src/ids.rs ask_site): this answering
 # stub stands until cut 2 of #5522 moves that read onto the served site,
 # and the law it proves is not bent meanwhile.
 fresh

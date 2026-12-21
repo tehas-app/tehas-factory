@@ -52,8 +52,8 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
+use tehas_core::adapter_fails;
 use tehas_core::features::Tested;
-use tehas_core::github_fails;
 use tehas_core::grammar::an_end;
 use tehas_core::hold;
 use tehas_core::home::{Home, Live, State};
@@ -1272,14 +1272,14 @@ fn adapter_installed(home: &Path, on: bool) -> Option<bool> {
 /// `checks.adapter`: `{on, installed}`, and why it is not installed, with the
 /// failed adapter calls of the last ten minutes: `{failed, windowSeconds,
 /// lastAt, last}` (2.2 merged the `checks.github` of 2.1 into this check).
-fn adapter_check(installed: bool, github: &github_fails::Recent) -> J {
+fn adapter_check(installed: bool, github: &adapter_fails::Recent) -> J {
     let mut fields = vec![("on", J::Bool(true)), ("installed", J::Bool(installed))];
     if !installed {
         fields.push(("reason", J::str(tehas_core::features::ADAPTER_LEFT_OUT)));
     }
     fields.extend(vec![
         ("failed", J::num(github.count as f64)),
-        ("windowSeconds", J::num(github_fails::WINDOW as f64)),
+        ("windowSeconds", J::num(adapter_fails::WINDOW as f64)),
         (
             "lastAt",
             github
@@ -1998,7 +1998,7 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
     };
     let queue_age = (!queue.is_null())
         .then(|| now - queue_at.as_str().and_then(time::from_iso_jq).unwrap_or(0));
-    let github = github_fails::recent(home, now);
+    let github = adapter_fails::recent(home, now);
     let github_out = github.outage();
     let no_start = !slice.is_null()
         && in_list(
@@ -2081,7 +2081,7 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
         format!(
             "GitHub failed {} calls in the last {} min, the last: {}",
             github.count,
-            github_fails::WINDOW / 60,
+            adapter_fails::WINDOW / 60,
             github.last.as_ref().map_or("", |(_, l)| l.as_str())
         )
     } else if let Some(line) = message_line {
@@ -2729,9 +2729,9 @@ mod tests {
             why: tehas_ports::Passing::Server,
             sent: tehas_ports::Sent::Maybe,
         };
-        github_fails::note_outcome(&h.0, NOW - 700, &server);
-        github_fails::note_outcome(&h.0, NOW - 300, &server);
-        github_fails::note_outcome(&h.0, NOW - 60, &server);
+        adapter_fails::note_outcome(&h.0, NOW - 700, &server);
+        adapter_fails::note_outcome(&h.0, NOW - 300, &server);
+        adapter_fails::note_outcome(&h.0, NOW - 60, &server);
         let r = h.report(&given);
         assert_eq!(
             r.get("status").text(),
@@ -2739,7 +2739,7 @@ mod tests {
             "two are below the threshold"
         );
         assert_eq!(r.at(&["checks", "adapter", "failed"]).dump(), "2");
-        github_fails::note_outcome(&h.0, NOW - 20, &server);
+        adapter_fails::note_outcome(&h.0, NOW - 20, &server);
         let r = h.report(&given);
         assert_eq!(
             said(&r),

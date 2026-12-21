@@ -29,7 +29,7 @@
 //! An issue whose cycle holds its lock waits for the cycle. A failed read still
 //! takes the state labels off, and earns no label on a guess. Its line says
 //! the port's outcome for the search and for the closers' read, and it goes
-//! on the host's record of failed GitHub calls (tehas_core::github_fails).
+//! on the host's record of failed GitHub calls (tehas_core::adapter_fails).
 //! The closers' read fails whole when any one issue of it did not read. tehas:shipped,
 //! needs-human-attention and the labels a person chooses never come off.
 //! tehasbot status gives the same label from the same rule (src/shipped.rs).
@@ -45,8 +45,8 @@ use std::env;
 use std::io::Write as _;
 use std::num::NonZeroU32;
 use std::path::Path;
+use tehas_core::adapter_fails;
 use tehas_core::cycle_notes::Note;
-use tehas_core::github_fails;
 use tehas_core::home::Home;
 use tehas_core::lock::{probe, Probe};
 use tehas_core::poll_cost::Tally;
@@ -343,7 +343,7 @@ fn tidy(
         say(&line);
         // A read through the ports knows its own class: record it, as
         // the status snapshot does.
-        github_fails::note_outcome(home, time::now(), outcome);
+        adapter_fails::note_outcome(home, time::now(), outcome);
     };
     let marks: Vec<Mark> = labels.states.iter().map(|(mark, _)| mark.clone()).collect();
     let found = match closed_carrying(site, &marks) {
@@ -1468,7 +1468,7 @@ mod tests {
                 &mut |line| lines.borrow_mut().push(line.to_string()),
             );
         }
-        let noted = github_fails::recent(&home, time::now());
+        let noted = adapter_fails::recent(&home, time::now());
         let _ = std::fs::remove_dir_all(&home);
         assert_eq!(noted.count, 2, "{lines:?}");
     }

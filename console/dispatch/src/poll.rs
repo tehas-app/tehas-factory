@@ -61,14 +61,14 @@ pub fn status_due(home: &Path, now: i64) -> bool {
 }
 
 /// An adapter read the poll could not make: its line in the log, and on the
-/// host's record of failed calls that health counts (tehas_core::github_fails)
+/// host's record of failed calls that health counts (tehas_core::adapter_fails)
 /// as the answer that could not be read. A read that cannot be typed has no
 /// class to name: the record holds the one fixed line for what could not be
 /// read, so health keeps its window; the words of the log line name no class.
 fn failed_read(home: &Path, dry: bool, line: &str) {
     say(line);
     if !dry {
-        tehas_core::github_fails::note_label(
+        tehas_core::adapter_fails::note_label(
             home,
             tehas_core::time::now(),
             "the adapter's answer could not be read",
@@ -910,7 +910,7 @@ fn body(
                 // read out of the line's words.
                 say(&f.line);
                 if !dry {
-                    tehas_core::github_fails::note_label(home, tehas_core::time::now(), kind);
+                    tehas_core::adapter_fails::note_label(home, tehas_core::time::now(), kind);
                 }
             } else {
                 failed_read(home, dry, &f.line);
@@ -1378,7 +1378,7 @@ fn finish_step(
             .unwrap_or_default();
         let marked = labels
             .iter()
-            .any(|l| l["name"] == crate::read::github::RUNNING);
+            .any(|l| l["name"] == crate::read::queue_shapes::RUNNING);
         // The finish asks judge no comment's edits, so no history is read.
         let words = crate::read::comments::Words {
             marker: &src.marker_text,

@@ -245,7 +245,7 @@ pub fn tehas(given: &[String]) -> u8 {
     }
 }
 
-const GITHUB: &str = include_str!("usage/github.txt");
+const GITHUB: &str = include_str!("usage/adapter.txt");
 
 /// The plain words the dead writes verb answers with, as the frozen list
 /// promises: the command went with the built in code host, and the

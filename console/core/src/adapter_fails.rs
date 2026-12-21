@@ -25,7 +25,7 @@ const KEEP_BYTES: u64 = 64 * 1024;
 
 /// The file under a tehas home.
 pub fn path(home: &Path) -> PathBuf {
-    Home::new(home).state(State::GithubFailures)
+    Home::new(home).state(State::AdapterFailures)
 }
 
 /// The line the health check shows for a kind a ports answer names, read

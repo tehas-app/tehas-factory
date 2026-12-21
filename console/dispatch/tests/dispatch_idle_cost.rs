@@ -120,7 +120,7 @@ fn an_idle_poll_of_a_full_host_starts_fewer_processes_than_the_ceiling() {
     for n in 1000..1000 + 500 {
         fs::write(w.cycles_dir().join(format!("{n}.lock")), "").unwrap();
     }
-    let _ = fs::remove_file(Home::new(&w.home).state(tehas_core::home::State::GithubWrites));
+    let _ = fs::remove_file(Home::new(&w.home).state(tehas_core::home::State::AdapterWrites));
     idle_poll(&w);
     let procs = w.procs();
     let list = w.procs_list();
