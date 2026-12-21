@@ -22,8 +22,8 @@
 //!   place of the file, and must have the shape `<slug>[bot]`. TEHAS_MILLWRIGHT_APP, `<slug>[bot]`, names a second app the factory
 //!   trusts as its millwright: the load gives it to TEHAS_MILLWRIGHT_LOGIN
 //!   over the factory's own login, and TEHAS_BOT_LOGIN stays the factory's.
-//!   GH_TOKEN in ~/.config/tehas/env, GH_CYCLE_TOKEN and TEHAS_CYCLE_LOGIN
-//!   stop the load. A TEHAS_FIXER_* name stops it too, and so does every
+//!   GH_TOKEN in ~/.config/tehas/env or in instance.env, GH_CYCLE_TOKEN and
+//!   TEHAS_CYCLE_LOGIN stop the load. A TEHAS_FIXER_* name stops it too, and so does every
 //!   setting tehas 1.0 renamed or removed (renamed.rs).
 //! - Nothing falls back to a project: a setting with no generic default stays
 //!   unset until a command requires it.
@@ -580,9 +580,16 @@ fn credential_file(vars: &Vars) -> String {
 }
 
 /// A personal token or a cycle token as the factory's account is refused.
-/// GH_TOKEN counts only in the factory's credential file: other tools read it
-/// from the environment.
-fn tokens(vars: &Vars, host: &dyn Host, instance: &[u8]) -> Result<(), String> {
+/// GH_TOKEN counts in the factory's credential file and in instance.env
+/// (`file`), whose line would give every command the load serves a token
+/// in the App's place (tehas-app/tehas-factory#5568); in the environment
+/// it is not the load's, as other tools read it there.
+fn tokens(vars: &Vars, host: &dyn Host, instance: &[u8], file: &str) -> Result<(), String> {
+    if assigns(instance, "GH_TOKEN") {
+        return Err(format!(
+            "GH_TOKEN {NO_LONGER_USED} Take the GH_TOKEN line out of {file}: a token there would act in the App's place."
+        ));
+    }
     let creds = host.read(&credential_file(vars)).unwrap_or_default();
     let named = [
         ("GH_TOKEN", assigns(&creds, "GH_TOKEN")),
@@ -1327,7 +1334,7 @@ pub fn load(vars: &mut Vars, host: &mut dyn Host, uid: &str) -> Result<(), Strin
     }
     carried_settings(vars, host);
     role_models(vars, &file)?;
-    tokens(vars, host, &text)?;
+    tokens(vars, host, &text, &file)?;
     retired_names(vars, &file)?;
     ignored_names(vars, host, IGNORED);
     ignored_kinds(vars, host, IGNORED_KINDS);
@@ -3268,6 +3275,20 @@ mod tests {
             refused(&["TEHAS_CYCLE_LOGIN=acme-cycle"]),
             format!("TEHAS_CYCLE_LOGIN {REFUSAL}")
         );
+    }
+
+    /// tehas-app/tehas-factory#5568: a GH_TOKEN line in instance.env is
+    /// refused with the file named, as plain or exported, so no command
+    /// the load serves acts with it in the App's place.
+    #[test]
+    fn a_gh_token_in_instance_env_is_refused_with_the_file_named() {
+        let words = format!(
+            "GH_TOKEN {REFUSAL} Take the GH_TOKEN line out of {FILE}: a token there would act in the App's place."
+        );
+        assert_eq!(refused(&["GH_TOKEN=ghp_x"]), words);
+        assert_eq!(refused(&["export GH_TOKEN=ghp_x"]), words);
+        // A comment that names it is no line of it.
+        run(&mut Fake::with(&["# GH_TOKEN=x"])).1.unwrap();
     }
 
     #[test]
