@@ -111,6 +111,10 @@ pub(super) const KEPT: &[&str] = &[
     // What keeps a test's callers on the gh on their PATH
     // (core/src/features.rs), from the environment only, as above.
     "TEHAS_TEST_GH_STUB",
+    // The live run's record of served calls (adapter-api/src/record.rs), so a
+    // record switched on for a command stays on for what it runs. Unset or
+    // empty is off.
+    "TEHAS_LIVE_CALLS",
 ];
 
 /// The names an earlier version read are refused, not ignored: a line that
@@ -2773,6 +2777,20 @@ mod tests {
         assert_eq!(vars.text("TEHAS_GH_TOKEN"), "ghs_poll");
         let text = String::from_utf8(script(&before, &vars)).unwrap();
         assert!(!text.contains("TEHAS_GH_TOKEN"), "{text}");
+    }
+
+    #[test]
+    fn the_live_record_survives_the_sweep() {
+        let mut vars = start(&[
+            ("TEHAS_LIVE_CALLS", "/run/live/calls.tsv"),
+            ("TEHAS_ASSIGNEE", "acme-dev"),
+        ]);
+        let before = vars.clone();
+        assert_eq!(load(&mut vars, &mut Fake::with(&[]), "1"), Ok(()));
+        assert_eq!(vars.text("TEHAS_LIVE_CALLS"), "/run/live/calls.tsv");
+        assert_ne!(vars.text("TEHAS_ASSIGNEE"), "acme-dev");
+        let text = String::from_utf8(script(&before, &vars)).unwrap();
+        assert!(!text.contains("TEHAS_LIVE_CALLS"), "{text}");
     }
 
     #[test]
