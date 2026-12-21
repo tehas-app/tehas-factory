@@ -46,7 +46,7 @@ The traits that stand between the code and an outside system today.
 
 | Trait | File | Abstracts | In our terms | Fake |
 | --- | --- | --- | --- | --- |
-| `Tickets`, `TicketWrites` | `console/ports/src/tickets.rs`, answered in part by the GitHub adapter in `console/github/` (T4.3) | a ticket's digest, its marks going on and off, the factory's labels made, a mark put on or taken off | yes | `tehas_ports::fake` |
+| `Tickets`, `TicketWrites` | `console/ports/src/tickets.rs`, answered by the adapter (T4.3) | a ticket's digest, its marks going on and off, the factory's labels made, a mark put on or taken off | yes | `tehas_ports::fake` |
 | `GitHub` | `console/core/src/access.rs` | a collaborator's permission | partly | in `access.rs` tests |
 | `Net` | `console/attach/src/take.rs` | fetching an issue's files | yes | in attach's tests |
 | `Hands` | `console/dispatch/src/finish.rs`, `auto_finish.rs` | the finish's effects | partly | in dispatch's tests |
@@ -54,7 +54,7 @@ The traits that stand between the code and an outside system today.
 | `Exec` | `console/ops/src/plugin/exec.rs` | the git commands of a plugin's fetch | partly | in the crate's tests |
 | `Outside`, `Shell` | `console/ops/src/rukas.rs`, `update/` | the update's outside world | partly | in the crate's tests |
 
-v2 adds three ports, with GitHub as their one adapter (T4): **tickets**
+v2 adds three ports, which the adapter answers (T4): **tickets**
 (the work level), **blueprints** (the issues a cycle works from) and the
 **code host** (changes, checks, merges, tags, releases). Each gets a fake.
 The tickets and blueprints ports carry the issue's text as read on `raw`,
@@ -153,17 +153,18 @@ without, and finds the page `decide` reads the same.
 
 ## Write guards
 
-Each of these decides whether a GitHub call writes. They are kept
-separate on purpose; whether any merge is the owner's (T4). Where each
-sits against the ports is in `docs/specs/2026-11-22-ports.md`, "The write
-guards".
+Each of these decides whether a call to the adapter or the code host
+writes. They are kept separate on purpose; whether any merge is the
+owner's (T4). Where each sits against the ports is in
+`docs/specs/2026-11-22-ports.md`, "The write guards".
 
-- the dispatcher's read guard, `gh_reads` in
-  `console/dispatch/src/read/run.rs`, inside the poll;
+- the dispatcher's read, inside the poll, which holds no road to a write: its calls
+  (`Calls` in `console/dispatch/src/read/run.rs`) ask the state store
+  and the host's own tools alone, and its reads go through the ports;
 - the read-only host, `TEHAS_READ_ONLY` (`console/core/src/read_only.rs`),
   asked by git pushes, and in the place of every write handle that the
   console and ops open on the operator's site;
-- the gh of the provider plugin's kit, in a cycle's container: the image has
+- the gh of the adapter plugin's kit, in a cycle's container: the image has
   none of its own, and the plugin's tests hold its guard;
 - cycle's relay (`console/cycle/src/relay.rs`), between the container and
   the host.
@@ -264,7 +265,7 @@ the old term and removed at T9, and agreed with the owner first.
 | Commands and flags | `api/commands.txt`, `surface-2.0.txt`; frozen since v1.0.0-beta.1 | `tehas github check` and `tehas github writes` name a supplier; to be named for the ports |
 | Exit statuses | contract, "Exit statuses"; since v1.0.0-beta.1 | no |
 | Settings | contract, "Settings and the knob rule"; `api/settings-rules.json`; since v1.0.0-beta.1 | settings that choose the adapters; the release repository at the rename (T10) |
-| Labels | `host/labels.tsv`; since v1.0.0-beta.1 | the contract names the act (approve, block, plan, refine); labels become the GitHub adapter's answer |
+| Labels | `host/labels.tsv`; since v1.0.0-beta.1 | the contract names the act (approve, block, plan, refine); labels become the adapter's answer |
 | The factory API | `api/api.schema.json`, `status.schema.json` and the other schemas; since v1.0.0-beta.1, each later name added in the release `tehas api` lists it under | fields that name GitHub's shapes, where the ports rename them |
 | The plugin API | `api/plugin-*.schema.json`, the grants; not frozen until the feature ships | written into the 2.0 contract as it stands; events (`hook:<when>:<event>`) added (T11) |
 | Events | none yet | new: the event names and schemas (T11) |
@@ -292,7 +293,7 @@ its reason, as a floor; a departure from a should rule (R5) likewise.
 | github-rest | 7, in the front pages | `host/fun/factory/tehas-factory-issues.model.js` 5, `host/fun/factory/tehas-factory-console.model.js` 1, `host/fun/console-tabs.js` 1 | the pages read the `updatedAt` of `live/status.json` and `live/running.json`, and the `closedAt` of the completed list of `live/status.json`, the keys of the files of the row above. 7 is what `scripts/architecture.py` counts in `host/fun` on 2026-12-01; the row said 6, missing the issues model's `closedAt`. Counted, not allowed. A count here may only fall |
 | tests-stub-gh | 15, allowed by name | `console/store/tests/fixtures/store-v0.30.0.sql`, `store-v0.30.1.sql`, `store-v0.30.2.sql`, `store-v0.31.0.sql` and `store-v0.32.0.sql` 2 each; `console/core/tests/drafts/tehas-1015.drafted.md` and `tehas-1015.person.md` 2 each; `console/mcp/tests/fixtures/logs/dispatch.log` 1 | test data that keeps an old or a real shape because the test reads that shape: the `actions` rows (`{"gh":[...]}`) of a store made by tehas v0.30 to v0.32, which `console/store/src/schema_tests.rs` gives to the migrate to prove the refusal of a store that old (2.0 updates only from the v1.4 store); the drafts of tehas#1015 as the planner and a person posted them, which `console/core/tests/real_drafts.rs` reads; a gh error line in the sample log the MCP log tools read and mask. Nothing runs gh there. Allowed by name in `.tehas/architecture.toml`, each file with what it covers, so the count fell by 15 (184 to 169). A new fixture is not allowed by this row |
 | git-argv, docker-argv, systemd-calls | 230, 271 and 198 | the counted files, per area | measured floors, TF-B56b: nothing may add a direct git, docker or systemctl call; unit files and the one slice unit line that runs one command are not counted. The patterns were widened before landing (the PM's ruling of 2026-11-30) and are frozen from then on. The split by owner is 2.1 work (#3643). Below, "The commands that run outside the ports" |
-| Actor of the stop handle | a written departure, no check counts it | `console/ops/src/stop.rs`, the handle `stop::main` is given | T4.10 (#2987) made `tehas stop` read and take off the running mark through the tickets port. The handle is the gh on `PATH`, never the site's actor choice: `path_tickets` (`console/src/commands.rs` line 487) makes it through `wiring::tickets` (`console/src/main.rs` line 415). On a host that sourced `host/env.sh` that gh is the GitHub App shim, so the handle writes as the factory's App: it fails with no App, and under `TEHAS_READ_ONLY=1` it does nothing yet reports success (known issue #3653). A shell that never sourced `env.sh` uses the person's own gh. R2 would have it take `Actor::Operator` (`console/ports/src/account.rs` line 105) from the site's actors; this is a written departure from that; it ends when stop takes its handle from the site's actors (#3652, milestone 2.1) |
+| Actor of the stop handle | a written departure, no check counts it | `console/ops/src/stop.rs`, the handle `stop::main` is given | T4.10 (#2987) made `tehas stop` read and take off the running mark through the tickets port. The handle is no gh on `PATH` any more, as tehas puts no gh there: `stop_tickets` (`console/src/commands.rs` line 523) makes it through `wiring::tickets` (`console/src/main.rs` line 651), the ticket writes of the operator's site, asked as the factory's own account (`Actor::Ours`). Where no site stands there is no handle, and stop says why and exits 78. On a read-only instance the site's writes are held, as every write handle's are. R2 would have it take `Actor::Operator` (`console/ports/src/account.rs` line 110) from the site's actors; it takes the factory's account in its place, and this is a written departure from that; it ends when stop asks as the operator (#3652, milestone 2.1) |
 | std4 §7, decisions with weight in proved Rust (a should rule) | a written departure, no check counts it | `console/core/src/credit.rs`, `console/core/src/accounts.rs`, `console/plugin-api/src/grant.rs`, and the rest of the decisions not surveyed yet | where the decisions live holds: the pages decide nothing of weight, their models shape what a page shows, and the permissions, transitions and limits are decided in Rust. The proofs do not: Kani proofs stand in five modules only (`console/core/src/grant.rs`, `slice.rs` and `retry.rs`, `console/attach/src/unpack.rs` and `zip.rs`). Proved first: the credit of an approval (`credit.rs`, `judge`), the accounts that may authorise work (`accounts.rs`, `vouch`) and what a plugin's run may reach (`plugin-api/src/grant.rs`); then the store's transitions and the limits, each proved or written down with its reason. Met by #4359 (milestone 2.2) |
 | Value forms of the upstream settings, written three times | a written departure, no check counts it | `console/core/src/settings/rules.rs` (the `upstream`, `spki-pins` and `path` rules), `bootstrap.sh` (its plugin part) and `host/release/install` | the four settings of an upstream (`TEHAS_ADAPTER_UPSTREAM`, `_SPKI`, `_CERT`, `_CERT_KEY`) are held to their forms by the Rust settings rules when tehas loads, and again by `bootstrap.sh` and the release installer, which take the same values as options. The two scripts run as root before tehas is built or downloaded on the host, so they cannot ask the Rust rules, and a value they let through would be written into the adapter host's unit and then stop every load with 78. So the forms are written once in each, with the same reasons. install.sh compares the unit's four lines with the instance's settings as text and holds no forms. A shared table of good and bad values run against all three would hold them equal (2.1.1) |
 
@@ -315,7 +316,7 @@ What is still bash, and why it stays bash in 2.0:
 | `bootstrap.sh` | the tools of a fresh host at the versions of `host/versions.env` | a fresh host has no Rust toolchain and no program of ours until it has run |
 | the units, `host/systemd/` | when and as whom the programs run | systemd reads them; a unit is given a path, it cannot ask a program for one |
 | `lib/config.sh`, `lib/paths.sh`, `host/env.sh` | loading the instance's settings and the tool PATH into a login shell and a unit | a shell's environment is set by sourcing; the settings' names and rules are core's, which `lib/config.sh` asks through the console |
-| `lib/adapter-app.sh` | a login shell's git acting as the GitHub App | the environment of the shell, git's credential helper given as environment config; the token is made in Rust |
+| `lib/adapter-app.sh` | a login shell's git acting as the adapter's app | the environment of the shell, git's credential helper given as environment config; the token is made in Rust |
 | `bin/`, `libexec/` | finding the console and running it | 24 and 55 lines that exec the console; `libexec/setup` builds one where a new host has none |
 | `host/sandbox/build.sh`, `host/sandbox/kit-install` | the image build, and the plugin's kit put into it | they run before the image stands, and the kit is checked inside the build |
 | `scripts/` | the gate and the release | they run in a checkout and in CI, before anything is built |
@@ -344,10 +345,11 @@ the home, and could ask `Home` for these ten paths if a console verb
 printed them. None does. Adding one is new Rust and a new command in the
 contract (`api/commands.txt`), not a small change to the bash, and the
 owner's freeze leaves it out of 2.0. The units need real paths: systemd
-cannot ask. The gh shim of the sandbox must read `gh`'s arguments to
-decide whether a call writes. The 71 matches in shell tests are those whose point
+cannot ask. The gh shim of the sandbox read `gh`'s arguments to decide
+whether a call writes; it has left the host and the image since, and
+tehas puts no gh on `PATH`. The 71 matches in shell tests were those whose point
 is the bash, as the ports spec keeps them: the shims, the container's
-argument lists (rule 4), the App's shell side, the harness's own gh
+argument lists (rule 4), the adapter's app's shell side, the harness's own gh
 failure, install, bootstrap and setup, the settings library
 and the release script.
 
@@ -558,7 +560,7 @@ The checks at 0 need none.
 
 `github-rest` and `gh-argv`, the counts of T4. T4's Done asks for
 `github-rest` at 0 and `gh-argv` at 0 or at its written floor. What is
-still written outside the GitHub adapter after T4's adapter pull
+still written outside the adapter after T4's adapter pull
 requests is written down here, per area, with its cause. End, for every
 row: T4's remaining lane, planned for 2.1 (#3774).
 
@@ -623,7 +625,7 @@ The causes, per area:
   questions' test data (`questions.rs` 21), and its tests that stub gh,
   not yet on the ports' fakes (`apply_tests.rs` 10 and 38,
   `dispatch/tests/`).
-- **ops.** The App's installation token and the shipped search
+- **ops.** The adapter's app's installation token and the shipped search
   (`github.rs` 4, `shipped.rs` 0 since #3654), the pinned tools' release reads
   (`pins/tools.rs` 2), setup, tidy and ids. Two written floors,
   counted inside github-rest as written floors, not `allowed` in
@@ -691,7 +693,7 @@ alpha.1.
 
 #### label-words
 
-T2 gave the state words their owners: the GitHub adapter's table,
+T2 gave the state words their owners: the adapter's table,
 checked against `host/labels.tsv`, and the acts of the tickets port.
 What is left names a label or marker by its word outside them: 1467,
 most of them in tests. `tehas:ready` alone is about 430, then
@@ -793,7 +795,7 @@ security shim (`gh_shim.rs` 15, gone into the adapter with TF-B52's
 plan PR 14) and status (`status.rs` 8), cycle's
 failed end and supervise. The journal's 5 went in #3265. mesh-feed's 3
 are the factory's own viiwork mesh answering its `judge`, a contract
-tehas makes with itself and asked with no GitHub token: the file is
+tehas makes with itself and asked with no adapter token: the file is
 allowed by name. Whose fault a failed call was is now asked once, of
 `Outcome::sites_fault` on the ports: the end-fault record, the cycle's
 failed end and `retry::sites_fault` ask it and read no status of
