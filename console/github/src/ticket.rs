@@ -869,7 +869,8 @@ impl GitHub {
     /// says a ticket waits past what the question took. The answer is
     /// never `Unread(Cut)`: the newest `first` is all the caller asked.
     /// GitHub gives at most [`SEARCH_PAGE`] hits a page, so more than that
-    /// is read a page at a time.
+    /// is read a page at a time, up to [`PAGES_MAX`] pages after the first:
+    /// past them the hits read so far, with `more`.
     pub(crate) fn recent(&mut self, filter: &Filter, first: NonZeroU32) -> Got<Took<TicketDigest>> {
         let q = format!("{} sort:updated-desc", search_words(self, filter)?);
         let (nodes, more) = if first.get() <= SEARCH_PAGE {
@@ -895,7 +896,7 @@ impl GitHub {
     }
 
     /// The first `want` hits of the search `words`, a page at a time, and
-    /// whether the site holds more.
+    /// whether the site holds more: `more` past [`PAGES_MAX`] pages too.
     fn recent_pages(&mut self, words: &str, want: usize) -> Got<(Vec<Option<Node>>, bool)> {
         let question = paged_search_question();
         let mut hits: Vec<Option<Node>> = Vec::new();
@@ -911,9 +912,13 @@ impl GitHub {
                 hits.truncate(want);
                 return Ok((hits, more));
             }
-            match pages.next(page.page_info)? {
+            let Some(next) = pages.after(page.page_info)? else {
+                return Ok((hits, false));
+            };
+            match pages.turn(next, PAGES_MAX)? {
                 Some(next) => cursor = Some(next),
-                None => return Ok((hits, false)),
+                // Past the page cap the newest part is the answer, never Cut.
+                None => return Ok((hits, true)),
             }
         }
     }

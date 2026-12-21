@@ -1670,6 +1670,18 @@ fn a_marked_list_of_more_than_a_page_follows_its_cursor_whole() {
     assert!(!took.more);
 }
 
+/// A recent read past the page cap (a first page and a hundred more) is
+/// the newest hits read, with `more`: never `Unread(Cut)`, as the port
+/// says.
+#[test]
+fn a_recent_read_past_the_page_cap_is_its_newest_part() {
+    let (mut gh, asked) = search_site(20_000);
+    let took = gh.recent(&running_open(), first(15_000)).unwrap();
+    assert_eq!(took.items.len(), 10_100);
+    assert!(took.more);
+    assert_eq!(asked.lock().unwrap().len(), 101);
+}
+
 /// No request of the search reads asks GitHub for more than a hundred
 /// hits a page, whatever the bound or the count the caller gives.
 #[test]
