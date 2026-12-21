@@ -749,7 +749,7 @@ impl Laws {
             agent: None,
         };
         let (book, log) = (self.book.clone(), self.log.clone());
-        let (naming, repo) = (self.staged, repository.to_string());
+        let repo = repository.to_string();
         let _threads = super::bind_and_serve_with(&cfg, move |desk: &Desk| {
             let wire = Recorded {
                 book: book.clone(),
@@ -783,22 +783,20 @@ impl Laws {
             match made {
                 Ok(adapter) => {
                     // The naming of the instance, as the host's own
-                    // opening speaks it: a copy that carries the naming
-                    // export judges an address `here` only once it has
-                    // heard the repository the setting names.
-                    if naming {
-                        if let Some((owner, name)) = repo
-                            .split_once('/')
-                            .filter(|_| tehas_core::release::repo_ok(&repo))
-                        {
-                            Site::configure_instance(
-                                &adapter,
-                                &InstanceWords {
-                                    owner: owner.to_string(),
-                                    name: name.to_string(),
-                                },
-                            );
-                        }
+                    // opening speaks it for every setting that names a
+                    // repository: a copy that carries the naming export
+                    // judges an address `here` only once it has heard it.
+                    if let Some((owner, name)) = repo
+                        .split_once('/')
+                        .filter(|_| tehas_core::release::repo_ok(&repo))
+                    {
+                        Site::configure_instance(
+                            &adapter,
+                            &InstanceWords {
+                                owner: owner.to_string(),
+                                name: name.to_string(),
+                            },
+                        );
                     }
                     Arc::new(adapter) as Arc<dyn Site>
                 }
