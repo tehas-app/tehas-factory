@@ -73,7 +73,7 @@ const HELD_SHAPES: [(&str, &str, &str); 1] = [
 /// each with its reason: a page token the first page of a walk carries no
 /// value for, and a narrowing the call's own argument does not name, are
 /// the null ones by purpose (tehas-app/tehas-factory#5608).
-const NULLS: [(&str, &str, &str, &str); 19] = [
+const NULLS: [(&str, &str, &str, &str); 16] = [
     (
         "board.work_item",
         "IssueFirst",
@@ -91,18 +91,6 @@ const NULLS: [(&str, &str, &str, &str); 19] = [
         "BoardPullsFiles",
         "head",
         "the board's ask of changes names no head branch: null by purpose",
-    ),
-    (
-        "board.open_changes",
-        "PullEvents",
-        "cursor",
-        "the walk's first page asks with no token; later pages carry the component's own cursor word",
-    ),
-    (
-        "code-host.activity",
-        "PullEvents",
-        "cursor",
-        "the walk's first page asks with no token; later pages carry the component's own cursor word",
     ),
     (
         "code-host.changes",
@@ -143,12 +131,6 @@ const NULLS: [(&str, &str, &str, &str); 19] = [
     (
         "tickets.blockers",
         "IssueBlockers",
-        "cursor",
-        "the walk's first page asks with no token; later pages carry the component's own cursor word",
-    ),
-    (
-        "tickets.history",
-        "IssueEvents",
         "cursor",
         "the walk's first page asks with no token; later pages carry the component's own cursor word",
     ),
