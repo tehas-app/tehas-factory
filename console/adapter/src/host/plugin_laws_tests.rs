@@ -33,6 +33,14 @@
 //! with nothing sent: a law its one request, a sample the requests
 //! `MISSED` names.
 //!
+//! The harness reads its variables in one place, [`named`], and every
+//! test that reads them goes through it. Their 2.1 names,
+//! `TEHAS_PLUGIN_GITHUB_WASM` and `TEHAS_PLUGIN_GITHUB_RECORDED`, are
+//! read no more: set at all, with any value, either one fails every such
+//! test with one line that names it and the name to set instead
+//! ([`retired`]), so a person who still sets an old name gets no silent
+//! skip. With no old name set, nothing changes.
+//!
 //! The table the gate begins each call with is the plugin's own route
 //! table as it ships, with the harness's own `methods` map beside it
 //! (`METHODS`): each read the plugin serves, by the shim's name of its
@@ -50,14 +58,16 @@
 //! cannot change, so a law that moves the site between its reads (a
 //! rename, a move, a push) runs with that step left out.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use serde::Deserialize;
 use tehas_adapter_api::bindings::tehas::adapter::{
@@ -88,6 +98,36 @@ const RECORDED: &str = "TEHAS_PLUGIN_ADAPTER_RECORDED";
 /// The variable that, set and not empty, makes a missing component or
 /// recordings a fault: a run meant to test may not pass on nothing.
 const REQUIRED: &str = "TEHAS_PLUGIN_ADAPTER_REQUIRED";
+/// The 2.1 names of the two variables, each with the name it became.
+/// They are kept here for [`retired`] alone: a person may still set them.
+const RETIRED: [(&str, &str); 2] = [
+    ("TEHAS_PLUGIN_GITHUB_WASM", WASM),
+    ("TEHAS_PLUGIN_GITHUB_RECORDED", RECORDED),
+];
+
+/// The refusal of the old names, given which names the environment sets
+/// (set at all, any value): one line naming each old name set and the
+/// name to set instead, or `None` with no old name set.
+fn retired(set: impl Fn(&str) -> bool) -> Option<String> {
+    let why: Vec<String> = RETIRED
+        .iter()
+        .filter(|(old, _)| set(old))
+        .map(|(old, new)| format!("{old} is no longer read: set {new}"))
+        .collect();
+    (!why.is_empty()).then(|| why.join("; "))
+}
+
+/// Held by [`the_harness_refuses_every_old_name_in_the_real_environment`]
+/// for its whole run, while it sets the old names in the process's
+/// environment, and by every other read of [`named`] for that read.
+static REAL_ENVIRONMENT: Mutex<()> = Mutex::new(());
+
+thread_local! {
+    /// Set on the thread of the law that holds [`REAL_ENVIRONMENT`]: the
+    /// entry points it calls read [`named`] on that thread without taking
+    /// the lock again, which would wait on itself.
+    static WALKING: Cell<bool> = const { Cell::new(false) };
+}
 
 /// The project the recordings were taken against.
 const PROJECT: &str = "acme/widget";
@@ -626,10 +666,29 @@ struct Served {
     site: Arc<dyn Site>,
 }
 
-/// The value of the laws' variable `name`, read once here for every test.
-fn named(name: &str) -> Option<std::ffi::OsString> {
-    let required = std::env::var_os(REQUIRED).is_some_and(|v| !v.is_empty());
-    setting(name, std::env::var_os(name), required)
+/// The value of the laws' variable `name`, read once here for every test:
+/// [`named_in`] over the process's environment and nothing else. The read
+/// takes [`REAL_ENVIRONMENT`], so under plain `cargo test`, where every
+/// test is a thread of one process, no test reads while the law that sets
+/// the old names walks; the walking law's own thread reads without it.
+fn named(name: &str) -> Option<OsString> {
+    let _read = (!WALKING.with(Cell::get)).then(|| {
+        REAL_ENVIRONMENT
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    });
+    named_in(name, |n| std::env::var_os(n))
+}
+
+/// The value of the laws' variable `name` in the environment `var` reads,
+/// under the rule of [`REQUIRED`]. An old name set fails the test that
+/// asks, with the line of [`retired`], before anything else is read.
+fn named_in(name: &str, var: impl Fn(&str) -> Option<OsString>) -> Option<OsString> {
+    if let Some(why) = retired(|n| var(n).is_some()) {
+        panic!("{why}");
+    }
+    let required = var(REQUIRED).is_some_and(|v| !v.is_empty());
+    setting(name, var(name), required)
 }
 
 /// What the variable `name` gives: its value, `None` where it is unset and
@@ -3560,7 +3619,7 @@ fn a_run_not_required_goes_on_without_the_variables() {
 fn the_laws_read_their_variables_through_the_one_rule() {
     let source = include_str!("plugin_laws_tests.rs");
     let reads = source.matches(concat!("env::var_", "os(")).count();
-    assert_eq!(reads, 2, "the variables are read past `named`");
+    assert_eq!(reads, 1, "the variables are read past `named`");
     let body = |head: &str, end: &str| {
         let at = source.find(head).unwrap_or_else(|| panic!("no {head}"));
         let rest = &source[at..];
@@ -3570,6 +3629,251 @@ fn the_laws_read_their_variables_through_the_one_rule() {
     assert!(start.contains("named(WASM)") && start.contains("named(RECORDED)"));
     let replay = body("fn the_replay_answers_every_recorded_exchange() {", "\n}\n");
     assert!(replay.contains("named(RECORDED)"));
+    let reader = body("fn named(name: &str) -> Option<OsString> {", "\n}\n");
+    assert!(
+        reader.contains("named_in(name, "),
+        "`named` reads past its core"
+    );
+    let core = body("fn named_in(", "\n}\n");
+    let check = core.find("retired(").expect("`named_in` asks no `retired`");
+    assert!(
+        core.find("var(name)").is_some_and(|read| check < read),
+        "`named_in` reads before it asks `retired`"
+    );
+}
+
+/// The 2.1 names of the variables refuse loudly, each named with the name
+/// to set instead, whatever else is set; the new names alone, or no name,
+/// are no refusal.
+#[test]
+fn an_old_name_of_a_variable_is_refused_by_name() {
+    let of = |names: &[&str]| retired(|name| names.contains(&name));
+    let wasm = "TEHAS_PLUGIN_GITHUB_WASM is no longer read: set TEHAS_PLUGIN_ADAPTER_WASM";
+    let recorded =
+        "TEHAS_PLUGIN_GITHUB_RECORDED is no longer read: set TEHAS_PLUGIN_ADAPTER_RECORDED";
+    assert_eq!(of(&[]), None);
+    assert_eq!(of(&[WASM, RECORDED, REQUIRED]), None);
+    assert_eq!(of(&["TEHAS_PLUGIN_GITHUB_WASM"]).as_deref(), Some(wasm));
+    assert_eq!(
+        of(&["TEHAS_PLUGIN_GITHUB_RECORDED"]).as_deref(),
+        Some(recorded)
+    );
+    let both = format!("{wasm}; {recorded}");
+    assert_eq!(
+        of(&["TEHAS_PLUGIN_GITHUB_WASM", "TEHAS_PLUGIN_GITHUB_RECORDED"]).as_deref(),
+        Some(both.as_str())
+    );
+    assert_eq!(
+        of(&[WASM, RECORDED, "TEHAS_PLUGIN_GITHUB_WASM"]).as_deref(),
+        Some(wasm)
+    );
+    assert_eq!(
+        of(&[
+            WASM,
+            RECORDED,
+            "TEHAS_PLUGIN_GITHUB_WASM",
+            "TEHAS_PLUGIN_GITHUB_RECORDED"
+        ])
+        .as_deref(),
+        Some(both.as_str())
+    );
+    assert!(!both.contains('\n'), "the refusal is one line");
+}
+
+/// A fake environment of the given names and values, for [`named_in`].
+fn environment(set: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> {
+    let set: Vec<(String, OsString)> = set
+        .iter()
+        .map(|(name, value)| (name.to_string(), OsString::from(value)))
+        .collect();
+    move |name| {
+        set.iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, value)| value.clone())
+    }
+}
+
+/// The reader asks [`retired`] before it reads: an old name set, even to
+/// nothing, fails the test that reads a variable, naming the new name.
+#[test]
+#[should_panic(
+    expected = "TEHAS_PLUGIN_GITHUB_WASM is no longer read: set TEHAS_PLUGIN_ADAPTER_WASM"
+)]
+fn the_harness_refuses_an_old_name_set_to_nothing() {
+    named_in(WASM, environment(&[("TEHAS_PLUGIN_GITHUB_WASM", "")]));
+}
+
+/// The old name of the recordings refuses a read of the component's
+/// variable too: any read refuses any old name.
+#[test]
+#[should_panic(
+    expected = "TEHAS_PLUGIN_GITHUB_RECORDED is no longer read: set TEHAS_PLUGIN_ADAPTER_RECORDED"
+)]
+fn the_harness_refuses_the_old_name_of_the_recordings() {
+    named_in(
+        WASM,
+        environment(&[("TEHAS_PLUGIN_GITHUB_RECORDED", "/plugin/tests")]),
+    );
+}
+
+/// Both old names set refuse on one line that names both.
+#[test]
+#[should_panic(
+    expected = "TEHAS_PLUGIN_GITHUB_WASM is no longer read: set TEHAS_PLUGIN_ADAPTER_WASM; \
+                TEHAS_PLUGIN_GITHUB_RECORDED is no longer read: set TEHAS_PLUGIN_ADAPTER_RECORDED"
+)]
+fn the_harness_refuses_both_old_names_on_one_line() {
+    named_in(
+        RECORDED,
+        environment(&[
+            ("TEHAS_PLUGIN_GITHUB_WASM", "/plugin/dist/adapter.wasm"),
+            ("TEHAS_PLUGIN_GITHUB_RECORDED", ""),
+        ]),
+    );
+}
+
+/// The old name refuses with the new ones set beside it, and with
+/// [`REQUIRED`] set: neither hides the old.
+#[test]
+#[should_panic(
+    expected = "TEHAS_PLUGIN_GITHUB_RECORDED is no longer read: set TEHAS_PLUGIN_ADAPTER_RECORDED"
+)]
+fn the_harness_refuses_an_old_name_beside_the_new() {
+    named_in(
+        RECORDED,
+        environment(&[
+            (WASM, "/plugin/dist/adapter.wasm"),
+            (RECORDED, "/plugin/tests"),
+            (REQUIRED, "1"),
+            ("TEHAS_PLUGIN_GITHUB_RECORDED", "/plugin/tests"),
+        ]),
+    );
+}
+
+/// With no old name set the reader reads the new names from the
+/// environment it is given, and a new name not set reads as absent where
+/// the run does not require the laws.
+#[test]
+fn the_harness_reads_the_new_names_with_no_old_one_set() {
+    let both = environment(&[
+        (WASM, "/plugin/dist/adapter.wasm"),
+        (RECORDED, "/plugin/tests"),
+    ]);
+    assert_eq!(
+        named_in(WASM, &both),
+        Some(OsString::from("/plugin/dist/adapter.wasm"))
+    );
+    assert_eq!(
+        named_in(RECORDED, &both),
+        Some(OsString::from("/plugin/tests"))
+    );
+    assert_eq!(named_in(WASM, environment(&[])), None);
+    assert_eq!(named_in(RECORDED, environment(&[(REQUIRED, "")])), None);
+    let tests = environment(&[(RECORDED, "/plugin/tests")]);
+    assert_eq!(named_in(WASM, &tests), None);
+    assert_eq!(
+        named_in(RECORDED, &tests),
+        Some(OsString::from("/plugin/tests"))
+    );
+}
+
+/// The reader keeps the rule of [`REQUIRED`]: with no old name set, a
+/// required run stops on a missing variable by its name.
+#[test]
+#[should_panic(
+    expected = "TEHAS_PLUGIN_ADAPTER_WASM is not set, and TEHAS_PLUGIN_ADAPTER_REQUIRED"
+)]
+fn the_harness_keeps_the_rule_of_required() {
+    named_in(WASM, environment(&[(REQUIRED, "1"), (RECORDED, "/t")]));
+}
+
+/// An old name set in the process's own environment for the life of one
+/// step of a law, taken out again when the step ends, its panic too.
+struct OldName(&'static str);
+
+impl OldName {
+    fn set(name: &'static str) -> OldName {
+        std::env::set_var(name, "");
+        OldName(name)
+    }
+}
+
+impl Drop for OldName {
+    fn drop(&mut self) {
+        std::env::remove_var(self.0);
+    }
+}
+
+/// The line that refuses the old name of the component's variable.
+const OLD_WASM: (&str, &str) = (
+    "TEHAS_PLUGIN_GITHUB_WASM",
+    "TEHAS_PLUGIN_GITHUB_WASM is no longer read: set TEHAS_PLUGIN_ADAPTER_WASM",
+);
+/// The line that refuses the old name of the recordings' variable.
+const OLD_RECORDED: (&str, &str) = (
+    "TEHAS_PLUGIN_GITHUB_RECORDED",
+    "TEHAS_PLUGIN_GITHUB_RECORDED is no longer read: set TEHAS_PLUGIN_ADAPTER_RECORDED",
+);
+
+/// The mark that the thread holds [`REAL_ENVIRONMENT`], taken off again
+/// when the law ends, its panic too.
+struct Walking;
+
+impl Walking {
+    fn mark() -> Walking {
+        WALKING.with(|w| w.set(true));
+        Walking
+    }
+}
+
+impl Drop for Walking {
+    fn drop(&mut self) {
+        WALKING.with(|w| w.set(false));
+    }
+}
+
+/// Each entry point of the harness reads the process's real environment
+/// through [`named`] and fails on an old name with exactly the line of
+/// that name: the start of the laws, the replay of the recordings called
+/// as a function, and [`named`] itself, each with each old name. The law
+/// walks the six in order, one old name set (to nothing) at a time and
+/// taken out before the next. It holds [`REAL_ENVIRONMENT`] the whole
+/// time, so under plain `cargo test` no other test reads an old name.
+#[test]
+fn the_harness_refuses_every_old_name_in_the_real_environment() {
+    let _held = REAL_ENVIRONMENT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let _walking = Walking::mark();
+    let start = || {
+        let _ = Laws::start();
+    };
+    let replay = the_replay_answers_every_recorded_exchange;
+    let read = || {
+        let _ = named(WASM);
+    };
+    let entries: [(&str, &dyn Fn()); 3] =
+        [("start", &start), ("replay", &replay), ("named", &read)];
+    for (entry, run) in entries {
+        for (old, line) in [OLD_WASM, OLD_RECORDED] {
+            let fault = {
+                let _old = OldName::set(old);
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+            };
+            let Err(fault) = fault else {
+                panic!("{entry}: {old} set in the real environment, and the harness went on");
+            };
+            let said = fault
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| fault.downcast_ref::<&str>().copied());
+            assert_eq!(
+                said,
+                Some(line),
+                "{entry}: {old} set in the real environment"
+            );
+        }
+    }
 }
 
 /// The line of one exchange the replay answers: a check of the
