@@ -127,7 +127,7 @@ fn a_store_that_is_not_installed_or_records_of_an_older_tehas_end_the_poll_with_
     let r = rpoll(&w, "");
     assert_eq!(r.rc, 78, "{}", r.out);
     has(&r.out, "ERROR: records of an older tehas");
-    assert_eq!(w.gh(), "");
+    no_pinned_tool_ran(&w);
     assert_eq!(w.started(), "");
     assert!(Home::new(&w.home).cycle_note(7, "approved.json").exists());
     fs::remove_file(Home::new(&w.home).cycle_note(7, "approved.json")).unwrap();

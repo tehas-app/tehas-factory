@@ -1,12 +1,14 @@
 //! What the tests of the poll share, as test/dispatch_lib.sh and
 //! test/dispatch_procs_lib.sh once did: `tehasbot dispatch` through the console,
-//! with tehas-dispatch beside it, against a stub gh, the real store and a
-//! scratch checkout of acme/widget whose default branch is main.
+//! with tehas-dispatch beside it, against a served fake of the site, the real
+//! store and a scratch checkout of acme/widget whose default branch is main.
+//! No gh answers here: the one on the PATH records the run and fails it, and
+//! the end of a world fails a case that left such a record.
 //!
 //! The world starts as reset() made it: #7 labelled tehas:ready by alice, one
 //! slot, a slice of 20 GiB with nothing in it and 40 GB of disk. Fixtures are
-//! files in `fx/`, named as the stubs read them (the comments of GH and PAGE
-//! say which); every stub records its calls in `calls/<name>`.
+//! files in `fx/`, named as their readers ask for them; every stub records its
+//! calls in `calls/<name>`.
 
 #![allow(dead_code)] // each test file uses a part of this module
 
@@ -23,599 +25,6 @@ use std::sync::Once;
 use tehas_core::home::{Home, Live, State, TokenDir};
 use tehas_core::testdir::TestDir;
 use tehas_core::testing::{copy_exe, link_exe, write_exe};
-
-/// The answers of the stub gh, run by the wrapper in `gh_stub`. `$T/fx/...`
-/// are the fixtures; a call reads the words past `$2` through `rest_verb`
-/// and `rest_path`.
-const GH: &str = r####"# rest_verb, rest_path: the verb and the path of a call of the form
-# gh api -X <verb> <path> ... The words of the call reach this body only
-# through a name given here: the plain positional parameters of the body are
-# filled in when t_stub writes the stub, so only $1, $2 and $* can be read
-# directly.
-rest_verb=$3
-rest_path=$4
-# edit_fails <the change as gh issue edit would say it>: GitHub refuses a
-# label change of the tickets port as $fx/edit-fails and $fx/edit-fails-on
-# refuse the same change made with gh issue edit, so a case names it once.
-edit_fails() {
-  local on
-  if [ -e "$T/fx/edit-fails" ]; then refuse; fi
-  [ -s "$T/fx/edit-fails-on" ] || return 0
-  on=$(<"$T/fx/edit-fails-on")
-  case "$1" in *"$on"*) refuse ;; esac
-}
-# refuse: GitHub answers that this account may not make the change.
-refuse() {
-  echo "gh: Forbidden (HTTP 403)" >&2
-  exit 1
-}
-# fails <fixture> [<fixture of a countdown>]: exit 1 when the first names an
-# outage, or while the second holds a count above 0, which it lowers.
-fails() {
-  local left
-  if [ -s "$T/fx/${2:-none}" ]; then
-    left=$(<"$T/fx/$2")
-    [ "$left" -gt 0 ] || return 0
-    echo $((left - 1)) >"$T/fx/$2"
-    refuse
-  fi
-  [ ! -e "$T/fx/$1" ] || refuse
-}
-# The write log of the host shim (host/shim/gh), when a case keeps one: a line for
-# each write, in the format of the shim.
-if [ -e "$T_GITHUB_WRITES" ]; then
-  case "$1 $2" in
-    "issue edit" | "issue comment" | "api -X") printf "%s\t%s %s\tacme/widget\t-\t0\t-\n" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$2" >>"$T_GITHUB_WRITES" ;;
-  esac
-fi
-# rest_comments <n>: the comments of #n as GitHub's REST pages list them.
-# A case's answer stands in either shape it wrote: the GraphQL comment
-# answer (the nodes of the read) or its REST list; either way the page
-# holds the ids, links, users and times GitHub's pages hold.
-rest_comments() {
-  local n="$1"
-  if [ -r "$T/fx/comments-$n.json" ]; then
-    jq -c --arg n "$n" '[.data.repository.issue.comments.nodes // []
-        | to_entries[] | .value as $c | (.key + 4001) as $fallback
-      | ($c.databaseId // $fallback) as $id
-      | ($c.createdAt // "2000-01-01T00:00:00Z") as $cr
-      | {id: $id, node_id: ("IC_" + ($id | tostring)),
-         html_url: ("https://github.com/acme/widget/issues/\($n)#issuecomment-" + ($id | tostring)),
-         user: ({login: ($c.author.login // "nobody")}
-                + (if ($c.author | has("databaseId")) then {id: $c.author.databaseId} else {} end)),
-         body: ($c.body // ""),
-         created_at: $cr,
-         updated_at: ($c.lastEditedAt // $cr)}] | sort_by(.id)' \
-      "$T/fx/comments-$n.json"
-  elif [ -r "$T/fx/icomments-$n.json" ]; then
-    jq -c --arg n "$n" '[.[] | .id as $id
-      | (.created_at // "2000-01-01T00:00:00Z") as $cr | (.user // {}) as $u
-      | {id: $id, node_id: (.node_id // ("IC_" + ($id | tostring))),
-         html_url: (.html_url // ("https://github.com/acme/widget/issues/\($n)#issuecomment-" + ($id | tostring))),
-         user: ($u + {login: ($u.login // "nobody")}),
-         body: (.body // ""),
-         created_at: $cr,
-         updated_at: (.updated_at // $cr)}] | sort_by(.id)' \
-      "$T/fx/icomments-$n.json"
-  else
-    echo '[]'
-  fi
-}
-# all_comment_answers: every comment any case wrote, each with the issue it
-# stands on and its editor and history as far as the case named them: the
-# source of a nodes(ids:) answer.
-all_comment_answers() {
-  { for f in "$T"/fx/comments-*.json; do
-      [ -r "$f" ] || continue
-      n=$(basename "$f" .json); n=${n#comments-}
-      jq -c --arg n "$n" '.data.repository.issue.comments.nodes // []
-        | .[] | . + {issue: ($n | tonumber)}' "$f"
-    done
-    for f in "$T"/fx/icomments-*.json; do
-      [ -r "$f" ] || continue
-      n=$(basename "$f" .json); n=${n#icomments-}
-      jq -c --arg n "$n" '.[] | {databaseId: .id, issue: ($n | tonumber),
-          author: {login: (((.user // {}).login) // "nobody"),
-                   databaseId: (((.user // {}).id) // null)},
-          body: .body,
-          createdAt: .created_at,
-          lastEditedAt: (if .updated_at != null and .updated_at != .created_at then .updated_at else null end),
-          editor: (if .updated_at != null and .updated_at != .created_at
-                   then {login: (((.user // {}).login) // "nobody"), databaseId: (((.user // {}).id) // null)}
-                   else null end)}' "$f"
-    done; } | jq -s '.'
-}
-# not_found: say what GitHub says for a path it does not have, and fail.
-not_found() { echo "message: Not Found" >&2; exit 1; }
-case "$1 $2" in
-  "repo view") if [ -e "$T/fx/gh-stderr-fails" ]; then
-      cat "$T/fx/gh-stderr" >&2 2>/dev/null; exit 1; fi
-    cat "$T/fx/repo.json" || exit 1 ;;
-  # The state of an issue, which the poll reads before it posts a planning
-  # turn, and the plain read of an issue for every other caller; both reach
-  # this arm. The state read asks GitHub for the one field state and is told
-  # from the plain read by the position of that word, not a substring test: the
-  # page read of the poll is also a gh call whose query text holds the word
-  # states, so a substring match would answer that GraphQL read here. Only a
-  # call that names state beside --json is the state read. Its answer and the
-  # plain read are said below.
-  "issue view")
-    asks_state=""
-    prev=""
-    for a in "$@"; do
-      if [ "$prev" = --json ] && [ "$a" = state ]; then asks_state=1; fi
-      prev=$a
-    done
-    if [ -n "$asks_state" ]; then
-      # The state of an issue, which the poll reads before it posts a planning
-      # turn. A case that means a closed issue writes fx/state-<n>.json and that
-      # file answers the read; an issue no case closed is open, as an issue of
-      # GitHub that no one closed is. The quotes are escaped with a backslash,
-      # as the body loses a single quote and a bare backslash on the way here,
-      # and no bare $ appears, which the test shell would expand.
-      if [ -f "$T/fx/state-$3.json" ]; then
-        cat "$T/fx/state-$3.json" || exit 1
-      else
-        jq -cn "{state: \"OPEN\"}"
-      fi
-    elif [ -f "$T/fx/issue-$3.json" ]; then
-      cat "$T/fx/issue-$3.json" || exit 1
-    else
-      # No answer: a whole read of an issue no case wrote is a read that
-      # fails. The control issue's whole read was the only one that came
-      # here without a fixture, and it has left the poll.
-      echo "issue view $3: no fixture" >&2
-      exit 1
-    fi ;;
-  "issue list")
-    # The closed issues console tidy run searches for, when a case names some.
-    case "$*" in *"--state closed"*) [ ! -e "$T/fx/closed.json" ] || exec cat "$T/fx/closed.json" ;; esac
-    case "$*" in
-      *awaiting-merge*) cat "$T/fx/awaiting.json" || exit 1 ;;
-      *tehas:ready*) cat "$T/fx/ready.json" || exit 1 ;;
-      *tehas:blocked*) cat "$T/fx/blocked.json" 2>/dev/null || echo "[]" ;;
-      *tehas:running*) cat "$T/fx/marked.json" || exit 1 ;;
-      *tehas:question*) cat "$T/fx/asking.json" || exit 1 ;;
-      *tehas:plan*) cat "$T/fx/plans.json" || exit 1 ;;
-      *tehas:refine*) cat "$T/fx/refines.json" 2>/dev/null || echo "[]" ;;
-      *) echo "[]" ;;
-    esac ;;
-  "api user") cat "$T/fx/user.json" || exit 1 ;;
-  # The repository itself: the poll asks its name, which a rename changes
-  # while the id stands.
-  "api repos/acme/widget") cat "$T/fx/repo.json" 2>/dev/null || exit 1 ;;
-  # An account by its login, and by its id: a person, carol unless a case
-  # names another for the id. The tail gives each login its id.
-  "api users/"*) [ ! -e "$T/fx/users-fails" ] || refuse
-    case " $* " in *" --jq "*) ;; *) printf '{"login":"%s","type":"User"}\n' "${2#users/}" ;; esac ;;
-  "api user/"*) id=${2#user/}
-    printf '{"login":"%s","type":"User","id":%s}\n' "$(cat "$T/fx/user-$id" 2>/dev/null || echo carol)" "$id" ;;
-  # The label of a pull request, through the REST issues endpoint: a mark adds
-  # it, an unmark takes it off. A mark fails while $fx/mark-fails-times counts
-  # down, or at once when the file is there but holds nothing, so a case can
-  # say the first two marks fail and the third works. An unmark fails on
-  # $fx/unmark-fails. $fx/label-missing makes either answer 404, as GitHub
-  # does for a label the repository has not got.
-  # A call of gh api -X. The path of a label call is the fourth argument and
-  # the verb the third, both read through the names assigned above: $1 and $2
-  # of the case hold only "api" and "-X", and a pattern may not name them.
-  # A mark adds tehas:refreshing to a pull request and an unmark takes it off,
-  # both through the REST issues endpoint. A mark fails while
-  # $fx/mark-fails-times counts down, or at once when that file is there but
-  # holds nothing, so a case can say the first two marks fail and the third
-  # works. An unmark fails on $fx/unmark-fails. $fx/label-missing makes either
-  # answer 404, as GitHub does for a label the repository has not got.
-  "api -X")
-    case "$rest_verb ${rest_path%%:*}" in
-      "POST repos/acme/widget/issues/"*/assignees)
-        n=${rest_path#repos/acme/widget/issues/}
-        who=$(jq -r '.assignees[0] // empty' <<<"$input" 2>/dev/null)
-        edit_fails "issue edit ${n%%/*} --repo acme/widget --add-assignee $who"
-        jq -cn --argjson n "${n%%/*}" --arg who "$who" \
-          '{number: $n, html_url: "https://github.com/acme/widget/issues/\($n)", assignees: [{login: $who, type: "User"}]}' ;;
-      "POST repos/acme/widget/issues/"*/labels)
-        [ ! -e "$T/fx/label-missing" ] || not_found
-        n=${rest_path#repos/acme/widget/issues/}
-        # The approval on record as the claim's mark goes on, as for gh
-        # issue edit below.
-        case "${6#*=}" in *:running) TEHAS_HOME=$T/home/tehas "$T/store-bin" approval-current "${n%%/*}" >"$T/calls/approved.at-mark" 2>/dev/null ;; esac
-        # The planning record as the issue is marked as planning.
-        case "${6#*=}" in tehas:planning) TEHAS_HOME=$T/home/tehas "$T/store-bin" plan-show "${n%%/*}" >"$T/calls/record.at-mark" 2>/dev/null ;; esac
-        edit_fails "issue edit ${n%%/*} --repo acme/widget --add-label ${6#*=}"
-        fails mark-fails mark-fails-times ;;
-      "DELETE repos/acme/widget/issues/"*/labels/*)
-        [ ! -e "$T/fx/label-missing" ] || not_found
-        n=${rest_path#repos/acme/widget/issues/}
-        label=${rest_path##*/}
-        edit_fails "issue edit ${n%%/*} --repo acme/widget --remove-label $(printf '%b' "${label//%/\\x}")"
-        [ ! -e "$T/fx/unmark-fails" ] || refuse ;;
-      # A comment as the Rust poll posts it, with its method said. Its id
-      # is 4002, or what $fx/post-id-<n> holds for issue n: alone when the
-      # poll asks for the id alone, else as the comment GitHub made.
-      # $fx/post-fails: GitHub refuses it, so it was not made.
-      "POST repos/acme/widget/issues/"*/comments)
-        [ ! -e "$T/fx/post-fails" ] || { echo "gh: Validation Failed (HTTP 422)" >&2; exit 1; }
-        n=${rest_path#repos/acme/widget/issues/}
-        n=${n%%/*}
-        # What was said, kept apart for `World::said`.
-        printf '%s\0' "$body" >>"$T/calls/said-$n"
-        id=$(cat "$T/fx/post-id-$n" 2>/dev/null || echo 4002)
-        case " $* " in *" .id "*) echo "$id" ;;
-          *) printf '{"id":%s,"html_url":"https://github.com/acme/widget/issues/%s#issuecomment-%s"}\n' "$id" "$n" "$id" ;;
-        esac ;;
-      # A comment's edit as the code host's adapter sends it, after its read
-      # below: the text sent is kept for `World::edited`, and the answer is
-      # $fx/rcomment-<id>.json with that text. $fx/patch-fails fails it.
-      "PATCH repos/acme/widget/issues/comments/"*)
-        fails patch-fails
-        printf '%s\0' "$body" >>"$T/calls/edited-${rest_path##*/}"
-        jq -c --arg b "$body" '.body = $b' "$T/fx/rcomment-${rest_path##*/}.json" || exit 1 ;;
-      # An edit of an issue's own text or state, as the tickets port sends
-      # it: kept in calls/patched-<n> for `World::patched`, answered as the
-      # issue it made. $fx/patch-fails refuses it.
-      "PATCH repos/acme/widget/issues/"[0-9]*)
-        n=${rest_path#repos/acme/widget/issues/}
-        case "$n" in */*) fails patch-fails ;; *)
-          fails patch-fails
-          # The edit in gh's words, so edit_fails names it as a case does.
-          if [ "$(jq -r '.state // empty' <<<"$input")" = closed ]; then
-            edit_fails "issue close $n --repo acme/widget"
-          else
-            edit_fails "issue edit $n --repo acme/widget $(jq -r '[if .title then "--title \(.title)" else empty end,
-              if .body then "--body \(.body)" else empty end] | join(" ")' <<<"$input")"
-          fi
-          printf '%s\0' "$input" >>"$T/calls/patched-$n"
-          jq -c --argjson n "$n" '{number: $n, html_url: "https://github.com/acme/widget/issues/\($n)",
-            title: "an issue", body: "", state: "open"} + .' <<<"$input" ;;
-        esac ;;
-      # A part linked under its parent. $fx/part-fails refuses it.
-      "POST repos/acme/widget/issues/"*/sub_issues)
-        fails part-fails
-        n=${rest_path#repos/acme/widget/issues/}
-        printf '%s\n' "$input" >>"$T/calls/parts-${n%%/*}"
-        echo "{}" ;;
-      *) fails patch-fails ;;
-    esac ;;
-  # The parent of an issue: none, unless a case writes $fx/parent-<n>.json.
-  "api repos/acme/widget/issues/"*/parent)
-    n=${2#repos/acme/widget/issues/}
-    cat "$T/fx/parent-${n%%/*}.json" 2>/dev/null || not_found ;;
-  # The reviews and inline comments of a pull request, as REST lists them,
-  # page by page as the code host's adapter asks.
-  "api repos/acme/widget/pulls/"*"/reviews?per_page=100"* | "api repos/acme/widget/pulls/"*"/comments?per_page=100"*)
-    n=${2#repos/acme/widget/pulls/}
-    case "$2" in */reviews*) f=reviews ;; *) f=inline ;; esac
-    cat "$T/fx/$f-${n%%/*}.json" 2>/dev/null || echo "[]" ;;
-  # A pull request as a case wrote it, open with its address when the case
-  # did not say, and with the labels $fx/refreshing.json lists for it when
-  # the case named none of its own.
-  "api repos/acme/widget/pulls/"*) n=${2##*/}
-    rf=$(cat "$T/fx/refreshing.json" 2>/dev/null || echo '[]')
-    pr=$(cat "$T/fx/pull-$n.json" 2>/dev/null || echo '{}')
-    jq -c --argjson n "$n" --argjson rf "$rf" 'if type == "object" then
-        . + {number: (.number // $n), state: (.state // "open"),
-          html_url: (.html_url // "https://github.com/acme/widget/pull/\($n)"),
-          labels: (.labels // [$rf[]? | select(.number == $n) | .labels[]?])}
-      else . end' <<<"$pr" 2>/dev/null || printf '%s\n' "$pr" ;;
-  # Who may write: everyone, unless a case writes $fx/perm-<login>.json.
-  "api repos/acme/widget/collaborators/"*"/permission")
-    n=${2#repos/acme/widget/collaborators/}
-    cat "$T/fx/perm-${n%%/*}.json" 2>/dev/null || echo "{\"permission\":\"write\",\"role_name\":\"write\"}" ;;
-  "api repos/acme/widget/issues/"*"/comments") [ ! -e "$T/fx/post-fails" ] || exit 1; echo 4002 ;;
-  "api repos/acme/widget/issues/"*"/comments?per_page=100&page="*)
-    # The adapter's pages of a ticket's notes: the case's answer stands in
-    # either shape it wrote, and the page holds what GitHub's pages hold.
-    # $fx/icomments-fails makes this read fail as it fails the plain one.
-    [ ! -e "$T/fx/icomments-fails" ] || exit 1
-    n=${2#repos/acme/widget/issues/}
-    n=${n%%/*}
-    n=${n%%\?*}
-    a=$(rest_comments "$n"); printf '%s\n' "$a" ;;
-  "api repos/acme/widget/issues/"*"/comments?per_page=100"*)
-    # The start's own list of the issue's comments, gh's paginated read. It
-    # is answered, as ever, by the REST list the case wrote alone.
-    n=${2#repos/acme/widget/issues/}
-    n=${n%%/*}
-    n=${n%%\?*}
-    # None written is none at all; $fx/icomments-fails makes the read fail.
-    [ ! -e "$T/fx/icomments-fails" ] || exit 1
-    cat "$T/fx/icomments-$n.json" 2>/dev/null || echo "[]" ;;
-  # One comment, as the code host's adapter reads it before its edit: what
-  # `World::comments_of` wrote, else not there.
-  "api repos/acme/widget/issues/comments/"*)
-    cat "$T/fx/rcomment-${2##*/}.json" 2>/dev/null || not_found ;;
-  "api repos/acme/widget/issues/"*)
-    n=${2#repos/acme/widget/issues/}
-    case "$n" in
-      # A label event carries the ids and the stamp the page's timeline
-      # gives it (page-stub.sh), unless the case wrote them (a null too).
-      */*) f="$T/fx/events-${n%/events*}.json"
-        jq -c --argjson n "${n%%/*}" 'def two($x): ($x | tostring) as $t | if ($t | length) < 2 then "0" + $t else $t end;
-          if type != "array" then error("not a list") else to_entries | map(.key as $k | .value
-          | if type == "object" and (.event == "labeled" or .event == "unlabeled") then
-            . + {created_at: (if has("created_at") then .created_at else ("2020-01-01T" + two($k / 3600 | floor) + ":"
-                  + two($k % 3600 / 60 | floor) + ":" + two($k % 60) + "Z") end),
-                 node_id: (.node_id // "LE_\($n)_\($k)")}
-            + (if (.label | type) == "object" then {label: ({node_id: (if .label | has("id") then .label.id
-                  else "LA_" + (.label.name // "" | tostring | ltrimstr("tehas:")) end)} + .label)} else {} end)
-            else . end) end' "$f" 2>/dev/null || cat "$f" || exit 1 ;;
-      # What the number is: an open issue, unless a case writes the fixture.
-      # It carries tehas:running when the list of marked issues names it.
-      *)
-        [ ! -e "$T/fx/work-fails" ] || exit 1
-        # One number alone, for a poll that cannot read that issue.
-        [ ! -e "$T/fx/work-$n-fails" ] || exit 1
-        url="https://github.com/acme/widget/issues/$n"
-        # The issue's own count of its comments: the pages of them are
-        # read by that count.
-        cnt=$(rest_comments "$n" | jq length)
-        # A case's issue, with the address and text a write's read of it
-        # needs when the case wrote none.
-        # The fields of an issue every read of the tickets port needs, where
-        # the case wrote none: its title, times and id (1000 past its number).
-        # The keys a whole ticket read parses are required, not optional:
-        # the body, the close time and the assignees of the issue are named
-        # even when the case wrote none.
-        if [ "$n" = 1 ] && [ -e "$T/fx/issue-1.json" ]; then
-          base=$(jq -c --arg url "$url" --argjson cnt 0 '{number: 1, body: "", title: "an issue", id: 1001,
-            created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", comments: $cnt} +
-            . + {html_url: (.html_url // $url), state: ((.state // "OPEN") | ascii_upcase),
-            closed_at: (.closed_at // null), assignees: (.assignees // [])}' \
-            "$T/fx/issue-1.json")
-        elif [ -e "$T/fx/work-$n.json" ]; then
-          base=$(jq -c --arg url "$url" --argjson n "$n" --argjson cnt "$cnt" 'if type == "object" then {number: $n, state: "open", title: "an issue",
-            created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", labels: [], id: (1000 + $n), comments: $cnt}
-            + . + {html_url: (.html_url // $url), body: (.body // ""), closed_at: (.closed_at // null),
-            assignees: (.assignees // [])} else . end' \
-            "$T/fx/work-$n.json" 2>/dev/null || cat "$T/fx/work-$n.json")
-        else
-          # The state of a case that means a closed issue, read from the
-          # same fixture that answers `gh issue view`, lowercased to the rest
-          # shape the port reads. A closed issue that names no close time is
-          # left without one, as GitHub's read is when it has none.
-          st=$(jq -r '(.state // "open") | ascii_downcase' "$T/fx/state-$n.json" 2>/dev/null || echo open)
-          cs=$(jq -r '.closed_at // empty' "$T/fx/state-$n.json" 2>/dev/null)
-          # A case that means the marks of the issue on the ticket read
-          # writes $fx/labels-<n>.json; else the read carries the running
-          # mark when the list of marked issues names it, as before.
-          if [ -e "$T/fx/labels-$n.json" ]; then
-            lab=$(cat "$T/fx/labels-$n.json")
-          else
-            lab=$(jq -c 'if any(.[]?; type == "object" and .number == '"$n"') then [{name: "tehas:running"}] else [] end' "$T/fx/marked.json" 2>/dev/null || echo "[]")
-          fi
-          base=$(jq -c --argjson n "$n" --arg url "$url" --argjson cnt "$cnt" --arg st "$st" --arg cs "$cs" --argjson lab "$lab" "{number: \$n, state: \$st, html_url: \$url, body: \"\", title: \"an issue\", id: (1000 + \$n),
-            created_at: \"2026-01-01T00:00:00Z\", updated_at: \"2026-01-01T00:00:00Z\", comments: \$cnt, closed_at: (if \$cs == \"\" then null else \$cs end), assignees: [],
-            labels: \$lab}" "$T/fx/marked.json" 2>/dev/null || echo "{\"number\":$n,\"state\":\"$st\",\"html_url\":\"$url\",\"body\":\"\",\"title\":\"an issue\",\"id\":$((1000 + n)),\"created_at\":\"2026-01-01T00:00:00Z\",\"updated_at\":\"2026-01-01T00:00:00Z\",\"closed_at\":null,\"assignees\":[],\"labels\":$lab,\"comments\":$cnt}")
-        fi
-        # The whole ticket and the plain view of it are read from this one
-        # answer, so the text a case wrote as the issue's view answers the
-        # read too. Its text answers the read; its state and labels do not:
-        # the list fixtures keep what the lists say. An answer that is no
-        # object is given as written, so the read fails, as it failed the
-        # view it was made for.
-        if [ ! "$n" = 1 ] && [ -e "$T/fx/issue-$n.json" ]; then
-          if jq -e 'type == "object"' "$T/fx/issue-$n.json" >/dev/null 2>&1; then
-            base=$(jq -c --argjson base "$base" '$base + {body: (.body // $base.body), title: (.title // $base.title)}' "$T/fx/issue-$n.json")
-          else
-            base=$(cat "$T/fx/issue-$n.json")
-          fi
-        fi
-        printf '%s\n' "$base" ;;
-    esac ;;
-  # The check runs of a name on the head commit of the branch, and the
-  # commit's statuses, as the code host adapter reads them.
-  # The workflow runs of the head commit, as the code host adapter folds the
-  # check runs by workflow (#3251): none, so each suite keeps its own key.
-  "api repos/acme/widget/actions/runs?"*)
-    [ ! -e "$T/fx/runs-refused" ] || { cat "$T/fx/runs-refused" >&2; exit 1; }
-    cat "$T/fx/runs.json" 2>/dev/null || echo "{\"total_count\":0,\"workflow_runs\":[]}" ;;
-  "api repos/acme/widget/commits/"*)
-    case "$2" in
-      */status\?*) cat "$T/fx/statuses.json" 2>/dev/null || echo "{\"total_count\":0,\"statuses\":[]}" ;;
-      *)
-        [ ! -e "$T/fx/checks-fails" ] || exit 1
-        [ ! -e "$T/fx/checks-refused" ] || { cat "$T/fx/checks-refused" >&2; exit 1; }
-        [ ! -e "$T/fx/checks-hangs" ] || exec sleep 20
-        cat "$T/fx/checks.json" 2>/dev/null || echo "{\"total_count\":0,\"check_runs\":[]}" ;;
-    esac ;;
-  "api graphql")
-    n=$(printf "%s\n" "$@" | sed -n "s/^number=//p")
-    case "$*" in
-      # The head commit of a branch and the checks of a name on it, in the
-      # one question the code host adapter asks: checks-question.json, else
-      # no checks (tests/synthetic/branch-checks/). A refused read answers
-      # GitHub's FORBIDDEN, and the adapter asks the long way, the REST
-      # reads below.
-      *"checkSuites"*)
-        [ ! -e "$T/fx/checks-fails" ] || exit 1
-        [ ! -e "$T/fx/checks-hangs" ] || exec sleep 20
-        if [ -e "$T/fx/checks-refused" ] || [ -e "$T/fx/runs-refused" ]; then
-          echo "{\"data\":null,\"errors\":[{\"type\":\"FORBIDDEN\"}]}"
-          cat "$T/fx/checks-refused" "$T/fx/runs-refused" >&2 2>/dev/null; exit 1
-        fi
-        cat "$T/fx/checks-question.json" 2>/dev/null || cat "$T/branch-checks-none.json" ;;
-      # The head commit of a branch, as the code host adapter asks it.
-      *"qualifiedName"*) b=$(printf "%s\n" "$@" | sed -n "s|^ref=refs/heads/||p")
-        cat "$T/fx/branch.json" 2>/dev/null ||
-          echo "{\"data\":{\"repository\":{\"ref\":{\"name\":\"$b\",\"prefix\":\"refs/heads/\",\"target\":{\"__typename\":\"Commit\",\"oid\":\"0123456789abcdef0123456789abcdef01234567\"}}}}}" ;;
-      # The open work, as the console's board adapter asks for it: the open
-      # issues, 25 a page, each node holding what its work item holds.
-      *"first: 25, after"*) if [ -e "$T/fx/gh-stderr-fails" ]; then
-          cat "$T/fx/gh-stderr" >&2 2>/dev/null; exit 1; fi
-        "$T/page-stub" || exit 1 ;;
-      # The closed issues that still carry the running mark, as the tickets
-      # port's list of them asks: closedRunning of the queue.
-      *"filterBy:"*) "$T/closed-stub" || exit 1 ;;
-      # The open pull requests of the repository, with their bodies, as the
-      # code host's list of changes asks: what the hold of rule 6 reads.
-      # $fx/pulls-fails makes the retry's list of them unreadable: it fails
-      # only the code host's read of the bot's changes, the question that
-      # names all three states, and not the queue's open list.
-      *"pullRequests(first: 100"*) case "$*" in *"-f states[]=OPEN -f states[]=MERGED -f states[]=CLOSED "*) [ ! -e "$T/fx/pulls-fails" ] || exit 1 ;; esac; "$T/pulls-stub" || exit 1 ;;
-      # The repository's marks with their node ids.
-      *"labels(first: 100, after"* ) if [ -r "$T/fx/labels.json" ]; then
-          jq -c . "$T/fx/labels.json" | page_of labels
-        else
-          echo '[]' | page_of labels
-        fi ;;
-      # The owner's issue types.
-      *"issueTypes(first: 100"*) if [ -r "$T/fx/issue-types.json" ]; then
-          jq -c . "$T/fx/issue-types.json" | page_of issueTypes
-        else
-          echo '[]' | page_of issueTypes
-        fi ;;
-      # The comment pages and the editors and histories behind them come
-      # from the REST reads above: the poll reads a comment nowhere here.
-      # The editors and histories of comments, by their node ids: each
-      # asked id answered as GitHub answers it, in the order asked, from
-      # the comment the case wrote for it. comment-edits.json, when a case
-      # wrote it, answers whole as it stands. It is asked before the body
-      # histories of the issues below, whose query holds the same words.
-      *"nodes(ids:"*) [ ! -e "$T/fx/comment-edits-fail" ] || exit 1
-        if [ -e "$T/fx/comment-edits.json" ]; then
-          cat "$T/fx/comment-edits.json"
-        else
-          ids=$(printf '%s\n' "$@" | sed -n 's/^ids\[\]=//p')
-          all=$(all_comment_answers)
-          acc='[]'
-          for id in $ids; do
-            d=${id#IC_}
-            one=$(jq -c --arg d "$d" --argjson all "$all" '
-              def acct(a): {__typename: (if ((a.login // "") | test("bot")) then "Bot" else "User" end),
-                            login: (a.login // "nobody"),
-                            databaseId: (a.databaseId // ((a.login // "nobody") | sub("\\[bot\\]$";"") | explode | add))};
-              ($all | map(select(.databaseId == ($d | tonumber)))) as $m
-              | (if ($m | length) == 0 then null else $m[0] end) as $c
-              | if $c == null then null else
-                  ($c.createdAt // "2000-01-01T00:00:00Z") as $cr
-                | ($c.lastEditedAt // $cr) as $le
-                | ($c.author // {login: "nobody"}) as $au
-                | ($c.editor // $au) as $ed
-                | ((($c.userContentEdits // {}).nodes) // [$ed]) as $h
-                | {__typename: "IssueComment",
-                   id: ("IC_" + $d),
-                   databaseId: ($d | tonumber),
-                   url: ("https://github.com/acme/widget/issues/" + ($c.issue | tostring) + "#issuecomment-" + $d),
-                   createdAt: $cr,
-                   lastEditedAt: $c.lastEditedAt,
-                   editor: (if $c.lastEditedAt then acct($ed) else null end),
-                   userContentEdits: {totalCount: (($h | length) + 1),
-                     nodes: ((($h // []) | map({editedAt: (.editedAt // $le),
-                                                deletedAt: null,
-                                                diff: ($c.body // ""),
-                                                editor: acct(.editor // $ed)}))
-                            + [{editedAt: $cr, deletedAt: null, diff: ($c.body // ""), editor: acct($au)}])}}
-                end' <<<"$all")
-            acc=$(jq -c --argjson one "$one" '. + [$one]' <<<"$acc")
-          done
-          printf '{"data":{"nodes":%s}}' "$acc"
-        fi ;;
-      # The body edit histories of a chunk of issues, as the GitHub adapter
-      # asks them, one slot s<k> an issue: edits-<n>.json when a case wrote
-      # it, else the last edit of edit-<n>.json (or edit.json) alone, each
-      # with the text as created, oldest and last. edits-errors.json, when a
-      # case wrote it, is GitHub's errors beside the data, and gh exits 1.
-      *"userContentEdits(first"*) [ ! -e "$T/fx/edits-fail" ] || exit 1
-        acc="{}"
-        for kn in $(for a in "$@"; do case "$a" in use*=true) k=${a#use}; k=${k%=true}; for b in "$@"; do case "$b" in "n$k="*) echo "$k:${b#n"$k"=}" ;; esac; done ;; esac; done); do
-          s=${kn%%:*}; k=${kn#*:}
-          f="$T/fx/edit-$k.json"
-          [ -r "$f" ] || f="$T/fx/edit.json"
-          one=$(jq -c --argjson k "$k" --slurpfile e <(cat "$T/fx/edits-$k.json" 2>/dev/null || echo null) ".data.repository.issue | (.createdAt // \"2000-01-01T00:00:00Z\") as \$c | {number: \$k, createdAt: \$c, lastEditedAt, userContentEdits: (\$e[0] // if .lastEditedAt then {totalCount: 2, nodes: [{editedAt: .lastEditedAt, editor, diff: \"\"}, {editedAt: \$c, editor: .author, diff: \"\"}]} else {totalCount: 0, nodes: []} end)}" "$f") || exit 1
-          acc=$(jq -c --arg k "s$s" --argjson one "$one" ". + {(\$k): \$one}" <<<"$acc") || exit 1
-        done
-        if [ -r "$T/fx/edits-errors.json" ]; then
-          jq -c --slurpfile e "$T/fx/edits-errors.json" "{data: {repository: .}, errors: \$e[0]}" <<<"$acc"
-          exit 1
-        fi
-        echo "{\"data\":{\"repository\":$acc}}" ;;
-      # The states of the issues a tehas:blocked comment names.
-      # Pull requests by number, a slot s<k> each, as the code host
-      # reads a few changes: each node as pulls.json's list gives it, or
-      # null for a number it does not hold.
-      *": pullRequest(number: "*) all=$("$T/pulls-stub") || exit 1
-        acc='{"databaseId":111}'
-        for kn in $(for a in "$@"; do case "$a" in use*=true) k=${a#use}; k=${k%=true}; for b in "$@"; do case "$b" in "n$k="*) echo "$k:${b#n"$k"=}" ;; esac; done ;; esac; done); do
-          s=${kn%%:*}; k=${kn#*:}
-          acc=$(jq -c --argjson all "$all" --arg s "$s" --arg k "$k" '. + {("s" + $s): ([$all.data.repository.pullRequests.nodes[] | select(.number == ($k | tonumber))] | first)}' <<<"$acc") || exit 1
-        done
-        echo "{\"data\":{\"repository\":$acc}}" ;;
-      # One pull request, as a refresh reads it at the start.
-      *"pullRequest(number"*) cat "$T/fx/pull-$n.json" || exit 1 ;;
-      *issueOrPullRequest*) [ ! -e "$T/fx/blockers-fail" ] || exit 1
-        cat "$T/fx/blockers.json" || exit 1 ;;
-      # The pull requests that close the issue: none, unless a case writes them.
-      *closedByPullRequestsReferences*)
-        [ ! -e "$T/fx/prs-fails" ] || exit 1
-        cat "$T/fx/prs-$n.json" 2>/dev/null || cat "$T/fx/prs.json" || exit 1 ;;
-      # The ticket read whole, and a history read apart: what stands beside
-      # an issue, and its events of the kinds asked, answered from the same
-      # fixtures the page's timeline reads.
-      *"events: timelineItems"*) "$T/issue-stub" "$n" || exit 1 ;;
-      
-      # The ticket each issue is a part of, as the GitHub adapter asks it
-      # beside the issues' REST reads, one slot s<k> an issue: none.
-      *") { number parent { number repository"*) acc=""
-        for kn in $(for a in "$@"; do case "$a" in use*=true) k=${a#use}; k=${k%=true}; for b in "$@"; do case "$b" in "n$k="*) echo "$k:${b#n"$k"=}" ;; esac; done ;; esac; done); do
-          s=${kn%%:*}; k=${kn#*:}
-          acc="$acc,\"s$s\":{\"number\":$k,\"parent\":null}"
-        done
-        echo "{\"data\":{\"repository\":{${acc#,}}}}" ;;
-      *) cat "$T/fx/edit-$n.json" 2>/dev/null || cat "$T/fx/edit.json" || exit 1 ;;
-    esac ;;
-  "issue edit")
-    # What the host had on record at the moment an issue was marked as planning:
-    # the session as the store gives it.
-    case "$*" in *"--add-label tehas:planning"*) TEHAS_HOME=$T/home/tehas "$T/store-bin" plan-show "$3" >"$T/calls/record.at-mark" 2>/dev/null ;; esac
-    # And the approval on record at the moment an issue was marked as running,
-    # as approval-view shapes it: .approval the one waiting, .current the
-    # one of the last start.
-    case "$*" in *"--add-label tehas:running"*) TEHAS_HOME=$T/home/tehas "$T/store-bin" approval-current "$3" >"$T/calls/approved.at-mark" 2>/dev/null ;; esac
-    [ ! -e "$T/fx/edit-fails" ] || exit 1
-    # An edit whose arguments contain the text in edit-fails-on fails.
-    if [ -s "$T/fx/edit-fails-on" ]; then
-      case "$*" in *"$(<"$T/fx/edit-fails-on")"*) cat "$T/fx/gh-stderr" >&2 2>/dev/null; exit 1 ;; esac
-    fi ;;
-  "pr list") [ ! -e "$T/fx/pr-fails" ] || exit 1
-    # The pull requests marked tehas:refreshing.
-    case "$*" in *tehas:refreshing*) cat "$T/fx/refreshing.json" 2>/dev/null || echo "[]"; exit 0 ;; esac
-    # gh filters by --author before it prints, and what --json lists names no
-    # author at all. A fixture that does name one stands for a pull request
-    # GitHub left out: one of another account, or one with no account behind
-    # it (a deleted one), which --author matches no name of.
-    if [ -e "$T/fx/prlist.json" ]; then
-      au=$(printf "%s\n" "$@" | sed -n "/^--author$/{n;p;}")
-      jq -c --arg au "$au" "[.[] | select((has(\"author\") | not)
-        or ((.author.login // \"\") == \$au))]" "$T/fx/prlist.json"
-    else echo "[]"; fi ;;
-esac"####;
-
-/// The open work, as the console's board adapter asks for one page of it,
-/// made from the fixtures: the lists name the issues and their labels,
-/// events-<n>.json their label events, work-<n>.json and edit-<n>.json (or
-/// edit.json) their text, parts and blockers, prs-<n>.json (or prs.json) the
-/// pull requests that close them, and issue-<n>.json with a state their
-/// state and labels. A cycle that holds its lock is marked running by the
-/// bot, and a label a list gives an issue stands labelled by the bot when
-/// the case wrote no event of it: on GitHub the two agree, and the adapter
-/// refuses an item whose carried marks its timeline does not vouch for.
-const PAGE: &str = include_str!("../fixtures/page-stub.sh");
-
-/// The closed issues that still carry the running mark, as the tickets
-/// port's list of them asks: closedRunning of the queue. Every closed entry
-/// of a list carries it here, as on GitHub a list entry carries its label.
-const CLOSED: &str = include_str!("../fixtures/closed-stub.sh");
-
-/// The open pull requests of the repository, as the code host's list of
-/// changes asks with its bodies: what the hold of rule 6 reads. A case
-/// writes them in `fx/pulls.json`, each as GitHub's own shape gives it.
-const PULLS: &str = include_str!("../fixtures/pulls-stub.sh");
-
-/// One issue as the ticket read whole and a history read apart ask it:
-/// what stands beside the issue, and its events of the kinds asked, from
-/// the same fixtures the page's timeline reads. A read the page cut short
-/// comes here.
-const ISSUE: &str = include_str!("../fixtures/issue-stub.sh");
 
 /// The other stubs, by name: what each does after it records its call.
 /// @TIMEOUT@ is the real timeout.
@@ -861,42 +270,14 @@ const OLD_STATE: &[(Under, &str, &str)] = &[
 /// The fixtures reset() takes away, by exact name or, ending in `*`, by start.
 const RESET_FX: &[&str] = &[
     "pulls.json",
-    "pull-*",
-    "edit-*",
-    "edits-*",
     "start-*",
     "events-*",
     "comments-*",
-    "icomments-*",
-    "perm-*",
-    "reviews-*",
-    "inline-*",
-    "prs.json",
-    "prlist.json",
-    "pr-fails",
-    "pulls-fails",
-    "issue-*",
-    "work-*",
-    "post-fails",
-    "patch-fails",
     "plan-fails",
     "plan-runs",
     "image.during",
     "slice-*",
     "orphan-*",
-    "prs-*",
-    "blockers*",
-    "blocked.json",
-    "checks*",
-    "mark-fails",
-    "mark-fails-times",
-    "unmark-fails",
-    "label-missing",
-    "gh-stderr",
-    "gh-stderr-fails",
-    "closed.json",
-    "labels.json",
-    "issue-types.json",
 ];
 
 /// The paths under the home reset() takes away, `*` in the last name as in
@@ -1198,9 +579,6 @@ pub fn table_marker_text(m: &tehas_ports::Marker) -> Option<String> {
 pub const READY_MARK: &str = "tehas:ready";
 pub const PLAN_MARK: &str = "tehas:plan";
 
-/// gh's own words for a server failure, for a stub answer that is retried.
-pub const BAD_GATEWAY: &str = "HTTP 502: Bad Gateway";
-
 /// One host, as reset() leaves it.
 pub struct World {
     t: TestDir,
@@ -1217,14 +595,6 @@ pub struct World {
     /// environment whole, as the poll's mask does, puts a pair in itself.
     pub odd: RefCell<Vec<(std::ffi::OsString, std::ffi::OsString)>>,
     held: RefCell<Vec<File>>,
-}
-
-/// A synthetic answer under tests/synthetic/ (its README names the
-/// recording each is made from).
-pub fn synthetic(path: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/synthetic")
-        .join(path)
 }
 
 impl World {
@@ -1284,21 +654,10 @@ impl World {
             )
             .unwrap();
         }
-        w.gh_stub(GH);
         let timeout = which("timeout");
         for (name, body) in STUBS {
             w.stub(name, &body.replace("@TIMEOUT@", &timeout));
         }
-        write_exe(w.t.join("page-stub"), PAGE).unwrap();
-        write_exe(w.t.join("closed-stub"), CLOSED).unwrap();
-        write_exe(w.t.join("pulls-stub"), PULLS).unwrap();
-        write_exe(w.t.join("issue-stub"), ISSUE).unwrap();
-        fs::copy(
-            synthetic("branch-checks/none.json"),
-            w.t.join("branch-checks-none.json"),
-        )
-        .unwrap();
-        w.fs("gh-n.lock", "");
         let upstream = w.upstream();
         fs::create_dir_all(&upstream).unwrap();
         git(&["init", "-q", "-b", "main"], &upstream);
@@ -1343,28 +702,12 @@ impl World {
         self.slice_show(&(20 * GIB).to_string(), "");
         self.df_reset();
         self.slice_state("0.00", "");
-        self.fx("asking.json", "[]");
-        self.fx("plans.json", "[]");
-        self.fx("refines.json", "[]");
-        self.fx("user.json", r#"{"login":"tehas-bot"}"#);
-        self.fx(
-            "edit.json",
-            r#"{"data":{"repository":{"issue":{"lastEditedAt":null,"editor":null}}}}"#,
-        );
-        self.fx(
-            "prs.json",
-            r#"{"data":{"repository":{"issue":{"closedByPullRequestsReferences":{"nodes":[]}}}}}"#,
-        );
-        self.fx("repo.json", r#"{"full_name":"acme/widget"}"#);
         self.fx(
             "plan-result.json",
             r#"{"session":"abc-123","text":"Two ways.","question":{"question":"Adopt?","options":[{"label":"Adopt all","description":"Apply all five"},{"label":"Change some","description":""}]}}"#,
         );
-        self.fx("awaiting.json", "[]");
-        self.fx("marked.json", "[]");
-        // The repository's granting labels, each with the id `tehas labels`
-        // pins it to, and the pins it keeps: the marks a poll reads twice
-        // and judges credit on.
+        // The pins `tehas labels` keeps for the granting labels: the marks a
+        // poll reads twice and judges credit on.
         let pins: tehas_core::label_pins::Pins = tehas_core::label_pins::GRANTING
             .iter()
             .map(|l| {
@@ -1374,19 +717,7 @@ impl World {
                 )
             })
             .collect();
-        self.fx_json(
-            "labels.json",
-            &json!(pins
-                .iter()
-                .map(|(name, id)| json!({"id": id, "name": name}))
-                .collect::<Vec<_>>()),
-        );
         tehas_core::label_pins::save(&self.home, &pins).unwrap();
-        self.fx_json(
-            "ready.json",
-            &json!([{"number": 7,
-            "labels": [{"name": READY_MARK}]}]),
-        );
         self.fx_json(
             "events-7.json",
             &json!([{"event": "labeled",
@@ -1523,34 +854,6 @@ impl World {
             )
         };
         write_exe(self.t.join("bin").join(name), text).unwrap();
-    }
-
-    /// The stub gh with these answers in place of GH, as `t_stub gh` writes
-    /// one: each call is numbered, recorded with a body read from standard
-    /// input written out, answered by gh_fail() when it names it, and every
-    /// login in its answer is given the test's user id.
-    pub fn gh_stub(&self, answers: &str) {
-        let text = format!(
-            "#!{}\n{GH_HEAD}\nt_answer() {{\n:\n{answers}\n}}\n{GH_TAIL}",
-            self.bash
-        );
-        write_exe(self.t.join("bin/gh"), text).unwrap();
-    }
-
-    /// The `n`-th gh call of the case prints `message` on stderr and ends
-    /// with `rc`. Several calls may be named.
-    pub fn gh_fail(&self, n: u32, rc: u8, message: &str) {
-        assert!(n > 0 && rc > 0 && !message.contains(['\t', '\n']));
-        let path = self.t.join("gh-fails");
-        let mut text = fs::read_to_string(&path).unwrap_or_default();
-        assert!(
-            !text
-                .lines()
-                .any(|l| l.split('\t').next() == Some(&n.to_string())),
-            "call {n} is already named"
-        );
-        text.push_str(&format!("{n}\t{rc}\t{message}\n"));
-        fs::write(path, text).unwrap();
     }
 
     /// The stub curl of the model endpoint.
@@ -1727,7 +1030,6 @@ impl World {
             .env("CARGO_TARGET_DIR", self.t.join("target"))
             .env("TEHAS_SETTINGS_CMD", &self.console)
             .env("TEHAS_TEST_STORE_ANSWERS", self.t.join("store-answers"))
-            .env("TEHAS_TEST_GH_STUB", "1")
             .env("TMPDIR", self.t.join("tmp"))
             .env("TEHAS_INSTANCE_DIR", self.t.join("instance"))
             // The slice check of every run waits long enough for a slow
@@ -1773,11 +1075,6 @@ impl World {
     /// What a stub was called with, one call per line.
     pub fn calls(&self, name: &str) -> String {
         fs::read_to_string(self.t.join("calls").join(name)).unwrap_or_default()
-    }
-
-    /// The gh calls.
-    pub fn gh(&self) -> String {
-        self.calls("gh")
     }
 
     /// The issues a cycle was started for, each followed by a space.
@@ -2977,11 +2274,6 @@ impl World {
         self.procs_lines().iter().filter(|p| *p == name).count()
     }
 
-    /// How many calls the stub gh had.
-    pub fn gh_reads(&self) -> usize {
-        self.gh().lines().filter(|l| !l.is_empty()).count()
-    }
-
     /// The writes the host's shim of gh logged.
     pub fn writes(&self) -> usize {
         self.read_home(Home::new(&self.home).state(State::GithubWrites))
@@ -3027,73 +2319,6 @@ impl Drop for World {
         assert!(left.is_empty(), "an old record file is there: {left:?}");
     }
 }
-
-/// The start of the stub gh: the call numbered and recorded, and the answer
-/// gh_fail() named for it.
-const GH_HEAD: &str = r####"# The question of the repository's name, asked before a write: the
-# fixture project's, recorded but kept out of the count gh_fail() numbers.
-case "$*" in *"{ databaseId nameWithOwner } }") printf '%s\n' "$*" >>"$T/calls/gh"; echo '{"data":{"repository":{"databaseId":7001,"nameWithOwner":"acme/widget"}}}'; exit 0 ;; esac
-exec 6>>"$T/gh-n.lock" || exit 64
-command -p flock 6
-raw=$(command -p cat "$T/gh-n" 2>/dev/null)
-case $raw in '' | *[!0-9]*) raw=0 ;; esac
-n=$((raw + 1))
-echo "$n" >"$T/gh-n"
-exec 6<&-
-call="$*"
-case " $* " in
-  *" --body-file - "*) body=$(cat); call=${call/--body-file -/--body $body} ;;
-  *" --input - "*) input=$(cat); body=$(jq -r '.body // empty' <<<"$input" 2>/dev/null); call=${call/--input -/-f body=$body} ;;
-esac
-printf '%s\n' "$call" >>"$T/calls/gh"
-f_rc=
-f_answer=
-while IFS=$'\t' read -r f_n f_w f_msg || [ -n "$f_n" ]; do
-  [ "$f_n" = "$n" ] || continue
-  f_rc=$f_w
-  f_answer=$f_msg
-done < <(command -p cat "$T/gh-fails" 2>/dev/null)
-if [ -n "$f_rc" ]; then
-  printf '%s\n' "$f_answer" >&2
-  exit "$f_rc"
-fi
-# The shape of a paged list: the page fields stand, never ending, and the
-# list read of a file becomes the nodes.
-page_of() { jq --arg k "$1" '{data:{repository:{($k):
-  {pageInfo:{hasNextPage:false,endCursor:null},nodes:.}}}}'; }"####;
-
-/// The end of the stub gh: the answer run in the background, so a signal
-/// ends it at once, and every login in it given its user id.
-const GH_TAIL: &str = r####"t_got=$T/gh-out.$$
-# In the background, so a signal to this stub ends it at once, as it did when a
-# body that execs was the stub itself, and writing to files, so a body killed
-# with the stub holds no pipe of the caller open.
-exec 3<&0
-( t_answer "$@" ) <&3 3<&- >"$t_got" 2>"$t_got.e" &
-t_pid=$!
-exec 3<&-
-trap 'kill -TERM "$t_pid" 2>/dev/null; command -p cat "$t_got.e" >&2; command -p rm -f "$t_got" "$t_got.e"; exit 143' TERM INT
-wait "$t_pid"
-t_rc=$?
-command -p cat "$t_got.e" >&2
-if [ "$t_rc" = 0 ] && [ ! -s "$t_got" ]; then
-  case "$1 $2 $3 $4" in
-    "api users/"*" --jq .id") jq -rn --arg l "${2#users/}" '$l | sub("\\[bot\\]$"; "") | explode | add' >"$t_got" ;;
-    # The node id tehas labels pins a label to (src/labels.rs): LA_ and the
-    # label's name after tehas:, unless the body answers it.
-    "api repos/"*/labels/*" --jq .node_id") t_l=${2##*/}; echo "LA_${t_l#tehas:}" >"$t_got" ;;
-  esac
-fi
-if command -p grep -q '"login"' "$t_got" &&
-  jq -c 'walk(if type == "object" and has("login") and (has("id") or has("databaseId") | not)
-    then . + {id: (.login | tostring | sub("\\[bot\\]$"; "") | explode | add)} else . end)' "$t_got" >"$t_got.j" 2>/dev/null; then
-  command -p cat "$t_got.j"
-else
-  command -p cat "$t_got"
-fi
-command -p rm -f "$t_got" "$t_got.j" "$t_got.e"
-exit "$t_rc"
-"####;
 
 fn git(args: &[&str], dir: &Path) {
     let out = Command::new("git")
@@ -3343,8 +2568,6 @@ fn served_over(
 ) -> (World, tehas_adapter_api::serve::Served) {
     let served = tehas_adapter_api::serve::Served::temp(site).expect("the sockets bind");
     let w = World::new(name);
-    // No stub gh: the denied one is the first on the PATH.
-    std::fs::remove_file(w.t().join("bin/gh")).expect("the stub gh is gone");
     w.home_file("libexec/tehas-adapter", "");
     let token = w.home.join("bin/tehasbot");
     std::fs::create_dir_all(token.parent().unwrap()).unwrap();
@@ -3356,7 +2579,6 @@ fn served_over(
     let (sock, dir) = served.env();
     w.env(sock, &dir.to_string_lossy());
     w.env(tehas_core::features::TEST_VAR, "adapter");
-    w.env(tehas_core::features::GH_STUB_VAR, "");
     // The checkout is a clone of the setting, whatever the site names.
     let repo = world.project().as_str().to_string();
     let origin = format!("https://example.test/{repo}.git");
@@ -3489,8 +2711,7 @@ pub fn no_pinned_tool_ran(w: &World) {
 }
 
 /// The texts of the notes the served fake took on issue `n`, oldest first,
-/// each marker of one on its own line beside its text: what `said` reads
-/// of the gh stub, read of the ports' fake.
+/// each marker of one on its own line beside its text.
 pub fn said_of(world: &tehas_ports::fake::World, n: u64) -> Vec<String> {
     use tehas_ports::{Body, Write};
     let key = tehas_ports::TicketKey::Number(std::num::NonZeroU64::new(n).unwrap());
@@ -3522,8 +2743,7 @@ pub fn said_of(world: &tehas_ports::fake::World, n: u64) -> Vec<String> {
         .collect()
 }
 
-/// The edits of issue `n`'s own text the served fake took, oldest first:
-/// what `patched` reads of the gh stub, read of the ports' fake.
+/// The edits of issue `n`'s own text the served fake took, oldest first.
 pub fn patched_of(world: &tehas_ports::fake::World, n: u64) -> Vec<Patched> {
     use tehas_ports::{Body, Write};
     let key = tehas_ports::TicketKey::Number(std::num::NonZeroU64::new(n).unwrap());
@@ -4403,12 +3623,11 @@ impl World {
     /// `serve`, the site wrapped in `Faulty` as `faults` arms it. What the
     /// case that serves by hand does: the sockets of `Served::temp` onto
     /// the child's command through the variable `Served::env` names, the
-    /// adapter feature turned on and the stub's setting emptied, an empty
-    /// adapter sentinel in the home's libexec, the feature check alone
-    /// (not a program),
-    /// and the stub gh taken from the bin so the denied recorder is the
-    /// first gh on the PATH. The checkout is made a clone of the setting,
-    /// whatever the site names, and the poll runs on one slot.
+    /// adapter feature turned on, an empty adapter sentinel in the home's
+    /// libexec, the feature check alone (not a program). The gh on the PATH
+    /// is the denied recorder, as in every world. The checkout is made a
+    /// clone of the setting, whatever the site names, and the poll runs on
+    /// one slot.
     pub fn serve_with(
         &self,
         site: tehas_ports::fake::World,
@@ -4425,9 +3644,6 @@ impl World {
             std::sync::Arc::clone(&faulty) as std::sync::Arc<dyn tehas_ports::Site>
         ));
         let served = tehas_adapter_api::serve::Served::temp(clean).expect("the sockets bind");
-        // No stub gh: the denied recorder is the first gh on the PATH.
-        let _ = fs::remove_file(self.t.join("bin/gh"));
-        assert!(!self.t.join("bin/gh").exists(), "no stub gh stands");
         self.home_file("libexec/tehas-adapter", "");
         let token = self.home.join("bin/tehasbot");
         fs::create_dir_all(token.parent().unwrap()).unwrap();
@@ -4439,7 +3655,6 @@ impl World {
         let (sock, dir) = served.env();
         self.env(sock, &dir.to_string_lossy());
         self.env(tehas_core::features::TEST_VAR, "adapter");
-        self.env(tehas_core::features::GH_STUB_VAR, "");
         // The checkout is a clone of the setting, whatever the site names.
         let repo = site.project().as_str().to_string();
         let origin = format!("https://example.test/{repo}.git");
@@ -4627,7 +3842,6 @@ fn a_served_poll_leaves_the_denied_recorder_empty() {
 #[test]
 fn denied_nothing_fails_when_a_program_runs_the_denied_one() {
     let w = World::new("stand-denied");
-    // The stand takes the stub gh away, so the denied recorder answers for it.
     let _s = w.serve(default_world());
     let r = w.sh("gh --version");
     assert_eq!(r.rc, 97, "{}", r.out);
@@ -4641,6 +3855,25 @@ fn denied_nothing_fails_when_a_program_runs_the_denied_one() {
         failed.is_err(),
         "denied_nothing passed with a line in the record"
     );
+    // The record belongs to this law, not to the world that ends it.
+    fs::write(w.t().join("denied"), "").unwrap();
+}
+
+/// A world that serves nothing answers no gh either: the gh on the PATH is
+/// the denied recorder, and no run is told a stub stands.
+#[test]
+fn a_plain_world_has_no_gh_and_claims_no_stub() {
+    let w = World::new("stand-no-gh");
+    let r = w.sh("gh --version");
+    assert_eq!(r.rc, 97, "{}", r.out);
+    assert!(
+        denied(&w).lines().any(|l| l.starts_with("gh ")),
+        "the recorder held nothing: {:?}",
+        denied(&w)
+    );
+    let r = w.sh(&format!("printenv {}", tehas_core::features::GH_STUB_VAR));
+    assert_ne!(r.rc, 0, "{}", r.out);
+    assert_eq!(r.out, "", "the stub is claimed");
     // The record belongs to this law, not to the world that ends it.
     fs::write(w.t().join("denied"), "").unwrap();
 }

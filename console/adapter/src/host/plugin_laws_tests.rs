@@ -14,7 +14,8 @@
 //! `dist/operations.json` the host loads beside it; and
 //! `TEHAS_PLUGIN_GITHUB_RECORDED` names the plugin's `tests` directory,
 //! which holds `recorded/` and `replay/exchanges.json`. With no component
-//! named, each test says so and passes, so the gate needs neither. With
+//! named, each test says so and passes, so the gate needs neither; with
+//! `TEHAS_PLUGIN_ADAPTER_REQUIRED` set, a missing one of the two fails it. With
 //! one named, each test prints one `score|` line per law or sample (pass,
 //! fail with what the law saw, or not run with its reason and issue from
 //! the one table `NOT_RUN`, only where the call that reason names is
@@ -84,6 +85,9 @@ const C: Caller = Caller::new("test.plugin");
 const WASM: &str = "TEHAS_PLUGIN_GITHUB_WASM";
 /// The variable naming the plugin's `tests` directory.
 const RECORDED: &str = "TEHAS_PLUGIN_GITHUB_RECORDED";
+/// The variable that, set and not empty, makes a missing component or
+/// recordings a fault: a run meant to test may not pass on nothing.
+const REQUIRED: &str = "TEHAS_PLUGIN_ADAPTER_REQUIRED";
 
 /// The project the recordings were taken against.
 const PROJECT: &str = "acme/widget";
@@ -622,14 +626,34 @@ struct Served {
     site: Arc<dyn Site>,
 }
 
+/// The value of the laws' variable `name`, read once here for every test.
+fn named(name: &str) -> Option<std::ffi::OsString> {
+    let required = std::env::var_os(REQUIRED).is_some_and(|v| !v.is_empty());
+    setting(name, std::env::var_os(name), required)
+}
+
+/// What the variable `name` gives: its value, `None` where it is unset and
+/// the run does not require the laws, and a panic naming it where it does.
+fn setting(
+    name: &str,
+    value: Option<std::ffi::OsString>,
+    required: bool,
+) -> Option<std::ffi::OsString> {
+    match value {
+        Some(v) => Some(v),
+        None if required => panic!("{name} is not set, and {REQUIRED} asks the laws to run"),
+        None => None,
+    }
+}
+
 impl Laws {
     /// The laws' setting, or `None` with no component named.
     fn start() -> Option<Laws> {
-        let Some(wasm) = std::env::var_os(WASM) else {
+        let Some(wasm) = named(WASM) else {
             eprintln!("skipped: {WASM} names no component");
             return None;
         };
-        let tests = std::env::var_os(RECORDED).map(PathBuf::from);
+        let tests = named(RECORDED).map(PathBuf::from);
         if tests.is_none() {
             eprintln!("{RECORDED} is not set: the replay answers no request");
         }
@@ -3490,7 +3514,7 @@ fn samples_tickets_marks() {
 /// request is answered by it.
 #[test]
 fn the_replay_answers_every_recorded_exchange() {
-    let Some(tests) = std::env::var_os(RECORDED).map(PathBuf::from) else {
+    let Some(tests) = named(RECORDED).map(PathBuf::from) else {
         eprintln!("skipped: {RECORDED} names no recordings");
         return;
     };
@@ -3510,6 +3534,42 @@ fn the_replay_answers_every_recorded_exchange() {
         );
         eprintln!("{}", replay_line(file));
     }
+}
+
+/// A run that requires the laws stops on a missing variable, by its name.
+#[test]
+#[should_panic(expected = "TEHAS_PLUGIN_GITHUB_WASM is not set")]
+fn a_required_run_stops_on_a_missing_variable_by_its_name() {
+    setting(WASM, None, true);
+}
+
+/// A run that does not require the laws goes on without them; a set
+/// variable gives its value either way.
+#[test]
+fn a_run_not_required_goes_on_without_the_variables() {
+    assert_eq!(setting(WASM, None, false), None);
+    assert_eq!(setting(RECORDED, None, false), None);
+    let at = std::ffi::OsString::from("/plugin/tests");
+    assert_eq!(setting(RECORDED, Some(at.clone()), true), Some(at));
+}
+
+/// The laws' variables are read in [`named`] alone, and both the setting
+/// of the laws and the replay's check take them from it: no test reads one
+/// past the rule of [`REQUIRED`].
+#[test]
+fn the_laws_read_their_variables_through_the_one_rule() {
+    let source = include_str!("plugin_laws_tests.rs");
+    let reads = source.matches(concat!("env::var_", "os(")).count();
+    assert_eq!(reads, 2, "the variables are read past `named`");
+    let body = |head: &str, end: &str| {
+        let at = source.find(head).unwrap_or_else(|| panic!("no {head}"));
+        let rest = &source[at..];
+        &rest[..rest.find(end).unwrap_or_else(|| panic!("no end of {head}"))]
+    };
+    let start = body("    fn start() -> Option<Laws> {", "\n    }\n");
+    assert!(start.contains("named(WASM)") && start.contains("named(RECORDED)"));
+    let replay = body("fn the_replay_answers_every_recorded_exchange() {", "\n}\n");
+    assert!(replay.contains("named(RECORDED)"));
 }
 
 /// The line of one exchange the replay answers: a check of the

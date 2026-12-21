@@ -30,9 +30,9 @@ fn mark_of(word: &str) -> Mark {
         .unwrap_or_else(|| Mark::Project(MarkName::new(word).expect("a label is a mark name")))
 }
 
-/// The four issues `reset()` seeds as gh fixtures, as the fake's world
-/// holds them: the site every served law of this file answers from when
-/// the law names no list of its own.
+/// The four issues `reset()` seeds in the fake's world: the site every
+/// served law of this file answers from when the law names no list of its
+/// own.
 fn open_site() -> FakeWorld {
     let w = served_world();
     for (n, word) in [

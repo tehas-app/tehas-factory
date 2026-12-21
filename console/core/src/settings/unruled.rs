@@ -29,10 +29,6 @@ pub const UNRULED: &[(&str, &str)] = &[
         "a test's file where the store stub writes the calls it was asked to make",
     ),
     (
-        "TEHAS_LIVE_CALLS",
-        "the live run script's word naming the record of served calls: no setting of the instance",
-    ),
-    (
         "TEHAS_WORK_LAW_CHILD",
         "a test's console run by the law child of tehas work",
     ),
@@ -183,6 +179,10 @@ pub const UNRULED: &[(&str, &str)] = &[
     (
         "TEHAS_ADAPTER_SOCK_DIR",
         "the adapter host's socket directory, given by the operator to each program that takes its ports",
+    ),
+    (
+        "TEHAS_LIVE_CALLS",
+        "the live run script's word naming the record of served calls, kept for what a command runs: no setting of the instance",
     ),
     (
         "TEHAS_ADAPTER_COMPONENT",

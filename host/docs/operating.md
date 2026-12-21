@@ -2627,7 +2627,7 @@ time. An ordinary `verify` job asks for `[self-hosted, tehas]` and never takes
 it, so a release gate or an urgent batch does not wait behind them or share
 the machine's cores.
 
-Two things run there:
+Three things run there:
 
 - **The release gate**, `.github/workflows/release-gate.yml`. Started by hand
   (`workflow_dispatch`) with the full commit id to gate, it checks out that
@@ -2668,6 +2668,19 @@ Two things run there:
   run with `proofs=false`, titled `release-gate <commit> without proofs`,
   and such a run gates only an alpha or a beta. A release candidate or a
   release needs a run with both.
+- **The plugin laws**, `.github/workflows/plugin-laws.yml`. Started by hand
+  (`workflow_dispatch`) with a GitHub plugin's tag, the sum of its package
+  and the plugin commit it is cut from, it checks out the plugin's source at
+  that commit, fetches the package from the plugin's release, checks its sum
+  and runs `scripts/plugin-laws.sh`: the laws of `host::plugin_laws_tests` on
+  the package's component, answered from the source's recordings. The run
+  requires the laws, so a missing component or recordings, a law that
+  skips, or a run in which no law that needs the component passed fails it.
+  The script sets `TEHAS_PLUGIN_ADAPTER_WASM` and
+  `TEHAS_PLUGIN_ADAPTER_RECORDED`, so it needs a head whose laws read those
+  names. A plugin's candidate or final is tagged only on a green run on the
+  commit and package it will release. The run lends no token and writes
+  nothing.
 - **Express batches.** `verify.yml` runs a pull request whose head branch
   starts with `choo-choore-` or `epic-express-` on `[self-hosted, speedlane]`,
   with its full gate. Every other pull request into main or a `release/`

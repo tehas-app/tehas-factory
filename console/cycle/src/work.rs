@@ -731,7 +731,7 @@ fn fetch(f: &Files, answer: &str, console: &str) -> Result<Vec<String>, i32> {
             };
             let mut read = || {
                 let no = tehas_ports::BlueprintNo::new(n).ok_or(tehas_ports::Outcome::NotFound)?;
-                let mut h = (f.handles)(f.home, &env("TEHAS_REPO"), tehas_core::call::GH_BOUND)?;
+                let mut h = (f.handles)(f.home, &env("TEHAS_REPO"), tehas_core::call::SITE_BOUND)?;
                 h.blueprints
                     .blueprint(no, tehas_ports::Depth::Cut { notes: 0 })
             };
@@ -739,7 +739,7 @@ fn fetch(f: &Files, answer: &str, console: &str) -> Result<Vec<String>, i32> {
             // holds no link rule, and an answer it cannot get starts no
             // checker and says so.
             let mut ask = |text: &str| -> tehas_ports::Got<Vec<tehas_ports::Attachment>> {
-                let h = (f.handles)(f.home, &env("TEHAS_REPO"), tehas_core::call::GH_BOUND)?;
+                let h = (f.handles)(f.home, &env("TEHAS_REPO"), tehas_core::call::SITE_BOUND)?;
                 h.blueprints.attachments_in(text)
             };
             let mut reader = gives::Reader {

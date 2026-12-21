@@ -8,7 +8,7 @@ mod work;
 use std::fs;
 use std::path::Path;
 use tehas_core::home::{Home, Live};
-use tehas_core::testing::{copy_exe, install_gh_shim, link_exe};
+use tehas_core::testing::{copy_exe, link_exe};
 use tehas_ports::Write;
 use work::{has, lacks, Run, World, A, PNG};
 
@@ -36,7 +36,6 @@ fn installed(name: &str) -> World {
         libexec.join("tehas-cycle"),
     )
     .unwrap();
-    install_gh_shim(&w.home).unwrap();
     // The environment alone names the instance, as ~/.config/tehas/env may:
     // no file under the person's home does.
     assert!(!w.path("home/.config/tehas").exists());

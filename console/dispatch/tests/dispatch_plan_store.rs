@@ -595,7 +595,6 @@ fn served_faulty(
     });
     let served = tehas_adapter_api::serve::Served::temp(site).expect("the sockets bind");
     let w = World::new(name);
-    fs::remove_file(w.t().join("bin/gh")).expect("the stub gh is gone");
     w.home_file("libexec/tehas-adapter", "");
     let token = w.home.join("bin/tehasbot");
     fs::create_dir_all(token.parent().unwrap()).unwrap();
@@ -607,7 +606,6 @@ fn served_faulty(
     let (sock, dir) = served.env();
     w.env(sock, &dir.to_string_lossy());
     w.env(tehas_core::features::TEST_VAR, "adapter");
-    w.env(tehas_core::features::GH_STUB_VAR, "");
     let repo = world.project().as_str().to_string();
     let origin = format!("https://example.test/{repo}.git");
     let config = w.checkout().join(".git/config");

@@ -1772,36 +1772,52 @@ fn comment_where_it_does_not_belong_is_refused() {
 /// The stone of the lenders' move (tehas-app/tehas-factory#5237): a
 /// planning turn starts from the command's own main over the test world,
 /// and the session's token for its container arrives through the token
-/// command alone, over the port: the law's fake host answers the mint,
-/// the session's folder is kept under the upstream mark, the other kept
-/// folders stand untouched, no token of the load stands in any child,
-/// and no in-process mint road is reached, so no ask of GitHub goes out.
+/// command alone, over the credential port: the law's fake host answers
+/// the mint, the session's folder is kept under the upstream mark, the
+/// other kept folders stand untouched, no token of the load stands in any
+/// child, and no in-process mint road is reached, so no ask of GitHub
+/// goes out.
 #[test]
 fn the_turn_s_session_token_arrives_through_the_token_command_over_the_port() {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Mutex;
-    use tehas_adapter_api::credential::Minter;
-    use tehas_adapter_api::http::wire::{Fault, Stamp};
-    use tehas_ports::{At, Secret, Token};
+    use tehas_adapter_api::credential::{self as cred, Args, CredentialHost, Method};
+    use tehas_adapter_api::frame::Item;
+    use tehas_adapter_api::lend::Desk;
+    use tehas_adapter_api::sockets::Socket;
+    use tehas_ports::{At, Minted, Outcome, ProjectId, ProjectName, Scope, Secret, Token};
 
-    /// The fake host's mint service: it records every ask of the token
-    /// command and answers with a token of the law.
+    /// The fake host's credential desk: it records the scope of every
+    /// mint the token command asks and answers with a token of the law,
+    /// for the instance's repository (tehas-app/tehas-factory#5638).
     struct Stone {
-        asked: Mutex<Vec<bool>>,
+        asked: Mutex<Vec<Option<Scope>>>,
     }
 
-    impl Minter for Stone {
-        fn cycle(
+    impl CredentialHost for Stone {
+        fn credential(
             &self,
-            read_only: bool,
-            _stamp: &Stamp,
-            _until: Option<i64>,
-        ) -> Result<Token, Fault> {
-            self.asked.lock().unwrap().push(read_only);
-            Ok(Token::new(
-                Secret::new("ghs_stone_session"),
-                At::new(tehas_core::time::now() + 3600),
+            _socket: Socket,
+            method: Method,
+            args: &Args,
+            _for_project: Option<&str>,
+            _at: Option<At>,
+            _desk: &Desk,
+        ) -> Result<Item, Outcome> {
+            if method != Method::Mint {
+                return Err(Outcome::Forbidden);
+            }
+            self.asked.lock().unwrap().push(args.scope);
+            cred::end_mint(&Minted::new(
+                Token::new(
+                    Secret::new("ghs_stone_session"),
+                    At::new(tehas_core::time::now() + 3600),
+                ),
+                args.scope.unwrap_or(Scope::Unknown),
+                ProjectName::new("acme/widget"),
+                ProjectId::new("1"),
             ))
+            .ok_or(Outcome::Forbidden)
         }
     }
 
@@ -1823,11 +1839,28 @@ fn the_turn_s_session_token_arrives_through_the_token_command_over_the_port() {
     let stone = std::sync::Arc::new(Stone {
         asked: Mutex::new(Vec::new()),
     });
-    let site = std::sync::Arc::new(tehas_ports::fake::FakeSite::new(
-        &tehas_ports::fake::World::new(),
-    ));
-    let served = tehas_adapter_api::serve::Served::start_minting(&dir, site, stone.clone())
-        .expect("the host binds");
+    for (socket, listener) in tehas_adapter_api::sockets::bind(&dir)
+        .expect("the host binds")
+        .into_bound()
+    {
+        let stone = stone.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { return };
+                let world = tehas_ports::fake::World::new();
+                let site = tehas_ports::fake::FakeSite::new(&world);
+                let desk = Desk::new(std::time::Duration::from_secs(540));
+                tehas_adapter_api::serve::answer_credentials(
+                    stream,
+                    socket,
+                    &site,
+                    &desk,
+                    None,
+                    Some(stone.as_ref()),
+                );
+            }
+        });
+    }
     // The instance names the upstream, and the ask runs over the port.
     p.w.minimal(&[
         "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org",
@@ -1852,7 +1885,6 @@ fn the_turn_s_session_token_arrives_through_the_token_command_over_the_port() {
     );
     let r = p.plan(&p.turn());
     assert_eq!(r.rc, 0, "{}", r.out);
-    drop(served);
     let _ = fs::remove_dir_all(&dir);
     // The token command ran, once, for the session's row alone.
     assert_eq!(
@@ -1860,10 +1892,11 @@ fn the_turn_s_session_token_arrives_through_the_token_command_over_the_port() {
         "tehasbot adapter-token --session",
         "the road asked the token command, and its session row alone"
     );
-    // The fake wire saw one mint of the writable table.
+    // The fake desk saw one mint of the session's scope, the writable
+    // table.
     assert_eq!(
         *stone.asked.lock().unwrap(),
-        vec![false],
+        vec![Some(Scope::Session)],
         "the port saw the session's mint alone"
     );
     // The session's folder was kept by the command, under the upstream

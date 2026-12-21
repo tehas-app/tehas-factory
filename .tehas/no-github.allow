@@ -20,6 +20,10 @@ scripts/check_repo_settings_test.py # 2
 test/tag_release_test.sh # 2
 test/pack_release_test.sh # 2
 test/release_workflow_test.sh # 2
+scripts/riphub-count.py # 2
+scripts/riphub_count_test.py # 2
+.tehas/riphub-graphql-fields.txt # 2
+.tehas/riphub-exceptions.tsv # 2
 
 # 3. The default plugin entry (the plugin's name, data)
 api/plugins-default # 3
