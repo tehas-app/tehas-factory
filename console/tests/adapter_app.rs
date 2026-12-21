@@ -97,7 +97,7 @@ case "$*" in
 "#,
     );
     for login in logins {
-        let asked = github_words::user_id(login);
+        let asked = adapter_words::user_id(login);
         body.push_str(&format!("'{asked}') echo {} ;;\n", uid(login)));
     }
     body.push_str("*) exit 1 ;;\nesac");
@@ -279,7 +279,7 @@ fn with_no_token_kept_one_is_made_kept_with_mode_600_and_printed() {
     let curl = w.calls("curl");
     has(&curl, "-X POST");
     has(&curl, "/app/installations/174742089/access_tokens");
-    has(&curl, &format!("{}app/", github_words::API));
+    has(&curl, &format!("{}app/", adapter_words::API));
     // One JWT for the mint and one for GET /app, which says whether the app
     // was renamed since its login was kept.
     assert_eq!(w.calls("auth").lines().count(), 2);
@@ -608,8 +608,8 @@ fn ids_record_with_no_gh_token_asks_gh_with_a_token_made_from_the_key() {
     assert_eq!(
         asked,
         [
-            github_words::user_id("alice"),
-            github_words::user_id("tehas-app-bot[bot]")
+            adapter_words::user_id("alice"),
+            adapter_words::user_id("tehas-app-bot[bot]")
         ]
     );
     lacks(&r.out, "ghs_fresh1");

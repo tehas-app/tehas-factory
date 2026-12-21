@@ -11,8 +11,8 @@
 //! `calls/<name>`.
 
 /// GitHub's words, each written once (tests/github_words).
-#[path = "../github_words/mod.rs"]
-pub mod github_words;
+#[path = "../adapter_words/mod.rs"]
+pub mod adapter_words;
 
 #[path = "../built/mod.rs"]
 mod built;

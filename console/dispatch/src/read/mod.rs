@@ -9,7 +9,7 @@ pub mod build;
 pub mod checks;
 pub mod comments;
 pub mod credit;
-pub mod github;
+pub mod queue_shapes;
 pub mod host;
 pub mod models;
 pub mod own;

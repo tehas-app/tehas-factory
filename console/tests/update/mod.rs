@@ -9,8 +9,8 @@
 
 /// GitHub's words, so the stub gh answers the users-id question with the
 /// very word the tests read the calls against (tests/github_words).
-#[path = "../github_words/mod.rs"]
-pub mod github_words;
+#[path = "../adapter_words/mod.rs"]
+pub mod adapter_words;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -369,7 +369,7 @@ printf '%s\\n' '{SENTINEL}'
         // The users-id case matches github_words' question with a `*` for
         // the login. The case expands `$t_users`, so its `*` stays a match
         // and the word is written once, in tests/github_words.
-        let users = github_words::user_id("*");
+        let users = adapter_words::user_id("*");
         write_exe(
             self.t.join("bin/gh"),
             format!(

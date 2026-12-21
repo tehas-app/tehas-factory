@@ -4,7 +4,7 @@
 #[path = "update/mod.rs"]
 mod common;
 
-use common::{git, github_words, has, lacks, s, uid, Host, Run, DOCKER_BIN, SYSTEMCTL_BIN};
+use common::{git, adapter_words, has, lacks, s, uid, Host, Run, DOCKER_BIN, SYSTEMCTL_BIN};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -713,7 +713,7 @@ fn an_update_asks_github_for_the_ids_and_runs_on_when_they_are_the_recorded_ones
     let h = host(0, "echo \"installed: nothing\"");
     let r = h.update(&[]);
     assert_eq!(r.rc, 0, "{}", r.out);
-    has(&h.calls("gh"), &github_words::user_id("alice"));
+    has(&h.calls("gh"), &adapter_words::user_id("alice"));
     assert_eq!(h.calls("install"), "install ");
 }
 
@@ -790,7 +790,7 @@ fn a_host_with_a_silent_adapter_program_stops_the_ids_step_naming_the_child() {
     has(&r.out, "no child host answers for acme/widget");
     // The record left the gh road: the stop is the child's, said aloud,
     // not a quiet ask of gh that happened to answer.
-    lacks(&h.calls("gh"), &github_words::user_id("alice"));
+    lacks(&h.calls("gh"), &adapter_words::user_id("alice"));
     assert_eq!(h.calls("install"), "");
 }
 

@@ -4,7 +4,7 @@
 //! and locks. Nothing is written.
 
 use super::run::{Calls, GhFail};
-use super::{board, comments, credit, github, host, models, store};
+use super::{board, comments, credit, queue_shapes, host, models, store};
 use crate::apply::{said_file, SAID_MAX};
 use crate::decide::has;
 use crate::settings::Settings;
@@ -95,7 +95,7 @@ pub fn fill(src: &Sources, snap: &mut Value, needs: &[&str]) -> bool {
 /// An open issue of the issue type `name` carries `label` from here on, as
 /// though GitHub had given it: every rule that holds an issue on the label
 /// holds it on the type too. The label itself still counts.
-fn typed_as_label(open: &mut [github::Open], name: &str, label: &str) {
+fn typed_as_label(open: &mut [queue_shapes::Open], name: &str, label: &str) {
     for o in open {
         if o.node.pointer("/issueType/name").and_then(Value::as_str) == Some(name)
             && !has(&o.labels, label)
@@ -105,7 +105,7 @@ fn typed_as_label(open: &mut [github::Open], name: &str, label: &str) {
     }
 }
 
-fn listed(open: &[github::Open], label: &str) -> Value {
+fn listed(open: &[queue_shapes::Open], label: &str) -> Value {
     Value::Array(
         open.iter()
             .filter(|o| has(&o.labels, label))
@@ -316,7 +316,7 @@ fn board_met(board: &mut dyn Board, said: &mut Vec<String>) {
 /// The queue in the page's shapes, the tickets that could not be given as
 /// issues, and the ports' answers the credit reads again.
 struct Queued {
-    queue: github::Queue,
+    queue: queue_shapes::Queue,
     unread: Vec<(u64, String)>,
     work: tehas_ports::OpenWork,
     marks: tehas_ports::Got<tehas_ports::Whole<tehas_ports::MarkHeld>>,
@@ -385,7 +385,7 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     let dropped_of_page: Vec<u64> = q
         .open
         .iter()
-        .filter(|o| github::dropped_events(o, &[github::RUNNING]))
+        .filter(|o| queue_shapes::dropped_events(o, &[queue_shapes::RUNNING]))
         .map(|o| o.number)
         .collect();
     if let Some(t) = &c.improvement_type {
@@ -419,7 +419,7 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     names_from_bodies(&mut s, &q, c, src.code_host.as_deref());
     let mut issues = Map::new();
     for o in &q.open {
-        let mut i = github::issue(o);
+        let mut i = queue_shapes::issue(o);
         if let Some(prs) = i.get_mut("prs").and_then(Value::as_array_mut) {
             prs.retain(|p| own_pull(p, c));
         }
@@ -433,8 +433,8 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     // The open issues the poll labels `epic`. Whether a person took the
     // label off is read of their events: a page whose timeline holds no
     // event of the label may have cut a removal off, so it is read whole.
-    let epic_titled: Vec<&github::Open> =
-        q.open.iter().filter(|o| github::epic_titled(o)).collect();
+    let epic_titled: Vec<&queue_shapes::Open> =
+        q.open.iter().filter(|o| queue_shapes::epic_titled(o)).collect();
     s["epic_titled"] = epic_titled.iter().map(|o| json!(o.number)).collect();
     let dropped: Vec<u64> = q
         .open
@@ -442,7 +442,7 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         .filter(|o| {
             dropped_of_page.contains(&o.number)
                 || (epic_titled.iter().any(|e| e.number == o.number)
-                    && !github::has_event_of(o, text::EPIC))
+                    && !queue_shapes::has_event_of(o, text::EPIC))
         })
         .map(|o| o.number)
         .collect();
@@ -458,7 +458,7 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
                 .map(|t| credit::whole_history(t, no))
         });
         issues[&n.to_string()]["events"] = match page_events(&got) {
-            Some(items) => github::events(&json!({github::TIMELINE: {"nodes":
+            Some(items) => queue_shapes::events(&json!({queue_shapes::TIMELINE: {"nodes":
                 board::event_nodes(items, &src.mark_name)}})),
             None => json!({"failed": true}),
         };
@@ -491,7 +491,7 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     let mut marked: Vec<Value> = q
         .open
         .iter()
-        .filter(|o| has(&o.labels, github::RUNNING))
+        .filter(|o| has(&o.labels, queue_shapes::RUNNING))
         .map(|o| json!({"number": o.number, "state": "OPEN"}))
         .collect();
     marked.extend(
@@ -558,7 +558,7 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     let ended: Vec<u64> = q
         .open
         .iter()
-        .filter(|o| has(&o.labels, github::RUNNING) && !locks.contains(&o.number))
+        .filter(|o| has(&o.labels, queue_shapes::RUNNING) && !locks.contains(&o.number))
         .filter(|o| {
             records.as_ref().map_or(true, |r| {
                 !r.iter().any(|x| x["issue"].as_u64() == Some(o.number))
@@ -887,7 +887,7 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         for &n in &candidates {
             let i = entry(&mut issues, n);
             if i.get("comments").is_some() && park_lifts(&i["park"]) {
-                i["comments"] = github::failed_read(f);
+                i["comments"] = queue_shapes::failed_read(f);
             }
         }
     }
@@ -988,7 +988,7 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     // Last, so the reads above still knew which issues ask: decide skips the
     // questions of a failed list and goes on with the poll.
     if let Some(f) = &ids_unread {
-        s["asking"] = github::failed_read(f);
+        s["asking"] = queue_shapes::failed_read(f);
     }
     Ok(s)
 }
@@ -1020,7 +1020,7 @@ type KnownEntry = (&'static str, Option<String>);
 /// would hold the issue back. The snapshot's `known` and `unread`.
 fn known_of(
     mut tickets: Option<&mut (dyn tehas_ports::Tickets + '_)>,
-    q: &github::Queue,
+    q: &queue_shapes::Queue,
     unread: Vec<(u64, String)>,
     e: &Ends,
     now: i64,
@@ -1084,7 +1084,7 @@ fn ours(
     calls: &mut Calls,
     unread: &[u64],
     locks: &[u64],
-    q: &github::Queue,
+    q: &queue_shapes::Queue,
     c: &Settings,
 ) -> Vec<u64> {
     if unread.is_empty() {
@@ -1106,7 +1106,7 @@ fn ours(
 /// plans, the refines, the questions a ticked Retry starts, the finishes and
 /// the parks owed a cycle. Only one that was ever edited, as one with no edit
 /// has no history to read.
-fn edit_wanted(s: &Value, q: &github::Queue, candidates: &[u64]) -> Vec<u64> {
+fn edit_wanted(s: &Value, q: &queue_shapes::Queue, candidates: &[u64]) -> Vec<u64> {
     let mut want: BTreeSet<u64> = candidates.iter().copied().collect();
     for key in ["plans", "refines", "asking"] {
         want.extend(numbers(&s[key]));
@@ -1183,7 +1183,7 @@ fn edit_histories(
 /// one source of the label, so an issue it did not answer for is not blocked:
 /// it is read as no other rule reads it, rather than written as blocked with
 /// nothing behind it.
-fn is_blocked(q: &github::Queue, n: u64) -> bool {
+fn is_blocked(q: &queue_shapes::Queue, n: u64) -> bool {
     q.open
         .iter()
         .any(|o| o.number == n && has(&o.labels, crate::decide::BLOCKED))
@@ -1198,7 +1198,7 @@ fn is_blocked(q: &github::Queue, n: u64) -> bool {
 /// candidate. An asking issue is read once, by the question read, but it stays
 /// a candidate of rule 6: the rule writes its comments and its blockers from
 /// the answer it already has.
-fn blocked_list(q: &github::Queue, candidates: &[u64], asking: &[u64]) -> Vec<u64> {
+fn blocked_list(q: &queue_shapes::Queue, candidates: &[u64], asking: &[u64]) -> Vec<u64> {
     candidates
         .iter()
         .copied()
@@ -1222,7 +1222,7 @@ fn park_lifts(park: &Value) -> bool {
 /// may lift. An asking issue is read once, by the question read.
 fn lifting_parks(
     asked: &store::Asked,
-    q: &github::Queue,
+    q: &queue_shapes::Queue,
     candidates: &[u64],
     asking: &[u64],
 ) -> Vec<u64> {
@@ -1249,7 +1249,7 @@ fn lifting_parks(
 /// all `Unread(Cut)` at the board, so every issue they hold stays held.
 fn blocker_reads(
     board: Option<&mut dyn Board>,
-    q: &github::Queue,
+    q: &queue_shapes::Queue,
     candidates: &[u64],
     comments: &BTreeMap<u64, Value>,
     asked_of: &BTreeMap<u64, Value>,
@@ -1308,7 +1308,7 @@ fn own_pull(p: &Value, c: &Settings) -> bool {
 
 /// The numbers each open pull request that may hold an issue (`own_pull`)
 /// names with a closing keyword in its description, by pull request.
-fn mentions(q: &github::Queue, c: &Settings) -> BTreeMap<u64, Vec<u64>> {
+fn mentions(q: &queue_shapes::Queue, c: &Settings) -> BTreeMap<u64, Vec<u64>> {
     q.open_pulls
         .as_ref()
         .and_then(Value::as_array)
@@ -1337,7 +1337,7 @@ fn mentions(q: &github::Queue, c: &Settings) -> BTreeMap<u64, Vec<u64>> {
 /// shape a rule reads holds nothing, and no issue is held on a body no poll read.
 fn names_from_bodies(
     s: &mut Value,
-    q: &github::Queue,
+    q: &queue_shapes::Queue,
     c: &Settings,
     host: Option<&(dyn tehas_ports::CodeHost + '_)>,
 ) {
@@ -1470,7 +1470,7 @@ fn history_all(
             let got = NonZeroU64::new(*n)
                 .and_then(|no| tickets.as_deref_mut().map(|t| credit::whole_history(t, no)));
             match page_events(&got) {
-                Some(items) => github::events(&json!({github::TIMELINE: {"nodes":
+                Some(items) => queue_shapes::events(&json!({queue_shapes::TIMELINE: {"nodes":
                     board::event_nodes(items, &mark_name)}})),
                 None => json!({"failed": true}),
             }
@@ -1549,7 +1549,7 @@ mod tests {
     fn the_events_answer_refuses_a_history_holding_more_than_it_took() {
         let mark_name = &|_: &Mark| String::new();
         let answer = |got: &Option<Got<Took<TicketEvent>>>| match page_events(got) {
-            Some(items) => github::events(&json!({github::TIMELINE: {"nodes":
+            Some(items) => queue_shapes::events(&json!({queue_shapes::TIMELINE: {"nodes":
                 board::event_nodes(items, mark_name)}})),
             None => json!({"failed": true}),
         };
@@ -1594,7 +1594,7 @@ mod tests {
                 world.edit_elsewhere(&world.key(*n), "edited", "alice");
             }
         }
-        let q = github::Queue {
+        let q = queue_shapes::Queue {
             open: board::fake::page(&world),
             closed_running: Vec::new(),
             open_pulls: None,
@@ -1611,8 +1611,8 @@ mod tests {
     /// a board answer it.
     #[test]
     fn no_board_leaves_every_blocker_unread() {
-        let q = github::Queue {
-            open: vec![github::Open {
+        let q = queue_shapes::Queue {
+            open: vec![queue_shapes::Open {
                 number: 21,
                 labels: vec![crate::decide::BLOCKED.to_string()],
                 node: Value::Null,
@@ -1635,8 +1635,8 @@ mod tests {
 
     #[test]
     fn a_merged_change_is_read_as_merged() {
-        let q = github::Queue {
-            open: vec![github::Open {
+        let q = queue_shapes::Queue {
+            open: vec![queue_shapes::Open {
                 number: 21,
                 labels: vec![crate::decide::BLOCKED.to_string()],
                 node: Value::Null,
@@ -3656,8 +3656,8 @@ esac"#,
         let pulls = json!([{"number": 90, "body": "Closes #21",
             "author": {"login": "alice"}, "isCrossRepository": false,
             "headRepository": {"nameWithOwner": "acme/widget"}}]);
-        let q = github::Queue {
-            open: vec![github::Open {
+        let q = queue_shapes::Queue {
+            open: vec![queue_shapes::Open {
                 number: 21,
                 labels: Vec::new(),
                 node: json!({}),
