@@ -161,11 +161,8 @@ guards".
 - the dispatcher's read guard, `gh_reads` in
   `console/dispatch/src/read/run.rs`, inside the poll;
 - the read-only host, `TEHAS_READ_ONLY` (`console/core/src/read_only.rs`),
-  asked by the console's shim and by git pushes, and in the place of every
-  write handle that the console and ops open on the operator's site;
-- the console's gh shim (`host/shim/gh`, with the adapter's
-  `console/github/src/gh_shim.rs` and `gh_writes.rs`), under every host
-  `gh` call;
+  asked by git pushes, and in the place of every write handle that the
+  console and ops open on the operator's site;
 - the gh of the provider plugin's kit, in a cycle's container: the image has
   none of its own, and the plugin's tests hold its guard;
 - cycle's relay (`console/cycle/src/relay.rs`), between the container and
@@ -318,7 +315,7 @@ What is still bash, and why it stays bash in 2.0:
 | `bootstrap.sh` | the tools of a fresh host at the versions of `host/versions.env` | a fresh host has no Rust toolchain and no program of ours until it has run |
 | the units, `host/systemd/` | when and as whom the programs run | systemd reads them; a unit is given a path, it cannot ask a program for one |
 | `lib/config.sh`, `lib/paths.sh`, `host/env.sh` | loading the instance's settings and the tool PATH into a login shell and a unit | a shell's environment is set by sourcing; the settings' names and rules are core's, which `lib/config.sh` asks through the console |
-| `lib/adapter-app.sh`, `host/shim/gh` | a login shell acting as the GitHub App | environment and PATH of the shell, and a `gh` on PATH; the token is made in Rust |
+| `lib/adapter-app.sh` | a login shell's git acting as the GitHub App | the environment of the shell, git's credential helper given as environment config; the token is made in Rust |
 | `bin/`, `libexec/` | finding the console and running it | 24 and 55 lines that exec the console; `libexec/setup` builds one where a new host has none |
 | `host/sandbox/build.sh`, `host/sandbox/kit-install` | the image build, and the plugin's kit put into it | they run before the image stands, and the kit is checked inside the build |
 | `scripts/` | the gate and the release | they run in a checkout and in CI, before anything is built |
