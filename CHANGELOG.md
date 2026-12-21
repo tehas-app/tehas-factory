@@ -21,12 +21,12 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## v2.1.7 (2026-12-21)
 
-A patch of tehas 2.1 with one change: a fix of the read of the queue and of the words a refused read is shown with. It pairs with tehas-industry v2.1.3 or later.
+A patch of tehas 2.1 with one change: a read GitHub refuses is shown with the reason GitHub gives. It pairs with tehas-industry v2.1.3 or later.
 
 ### Changes
 
-- The queue of a factory with more than 100 open issues is read again: no read asks GitHub for more than 100 issues a page, and a longer list is read a page at a time up to its bound of 200.
-- A read GitHub refuses is shown as a refusal with its reason, not as GitHub not answering: `tehas status` and the health line say, for example, `GitHub refused the read as EXCESSIVE_PAGINATION, more than 100 asked in one page`.
+- When GitHub refuses a read, `tehas status`, the health line and the `WARN status` line show the reason GitHub gives, by its error type, in place of `GitHub did not answer`: for example `GitHub refused the read as EXCESSIVE_PAGINATION, more than 100 asked in one page` or `GitHub refused the read as RESOURCE_LIMITS_EXCEEDED`.
+- A plugin's read of more than 100 recent issues asks GitHub 100 a page, as GitHub allows.
 
 ### Adopter action
 
