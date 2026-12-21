@@ -75,7 +75,8 @@
 # ${TMPDIR:-/tmp}/tehas-verify; the newest 20 are kept), and a run that failed
 # names it on its last line, "log: <path>": a failure's lines show the tail of
 # a step, and a failing run of the workspace's tests its per-test blocks and
-# failures list as well, capped at 200 lines.
+# failures list as well, capped at 200 lines. A run ended by INT, TERM or HUP
+# keeps its log too, with what the steps still running wrote so far.
 #
 # It needs bash 5.1 or newer: the side by side steps are waited for with
 # wait -n -p. The runners and the hosts have 5.2 or 5.3.
@@ -161,7 +162,7 @@ end_groups() {
     fi
     sleep 0.2
   done
-  trap 'end_groups; wait; exit 130' INT TERM HUP
+  trap 'end_groups; wait; signalled=1 keep_log; exit 130' INT TERM HUP
 }
 # A job waited for: its id may be another process's from here on, so the walk
 # no longer starts from it, and its group goes once nothing is left in it (an
@@ -175,9 +176,24 @@ reaped() {
   for x in "${groups[@]}"; do [ "$x" = "$1" ] || keep+=("$x"); done
   groups=("${keep[@]}")
 }
+# The log of the run, kept before the exit removes $tmp. On a signal, what
+# the steps still running wrote so far goes after it, named so.
+keep_log() {
+  local f
+  logs=${TEHAS_VERIFY_LOGS:-${TMPDIR:-/tmp}/tehas-verify}
+  log=$logs/${mode:-plain}-$(date -u +%Y%m%dT%H%M%SZ)-$$.log
+  mkdir -p "$logs" && {
+    cat "$tmp/log" 2>/dev/null
+    [ -z "${signalled:-}" ] || for f in shell cargo doc; do
+      [ ! -e "$tmp/$f" ] || { echo "== $f: so far, ended by a signal" && cat "$tmp/$f"; }
+    done
+  } >"$log" || return
+  find "$logs" -maxdepth 1 -name '*.log' -printf '%T@ %p\n' | sort -rn | tail -n +21 | cut -d' ' -f2- | xargs -r rm -f
+  [ "$failed${signalled:-}" = 0 ] || echo "log: $log"
+}
 memory=
 trap 'rm -rf "$tmp" ${memory:+"$memory"}; [ "$work" = "$tmp" ] || rm -rf "$work"' EXIT
-trap 'end_groups; wait; exit 130' INT TERM HUP
+trap 'end_groups; wait; signalled=1 keep_log; exit 130' INT TERM HUP
 mode=${1:-}
 mode=${mode#--}
 mode=${mode:-plain}
@@ -761,10 +777,5 @@ if [ "${#left[@]}" -gt 0 ]; then
   printf -v why '%s; ' "${left[@]}"
   echo "note  $stopped, not run: ${why%; }"
 fi
-logs=${TEHAS_VERIFY_LOGS:-${TMPDIR:-/tmp}/tehas-verify}
-log=$logs/$mode-$(date -u +%Y%m%dT%H%M%SZ)-$$.log
-if mkdir -p "$logs" && cp "$tmp/log" "$log" 2>/dev/null; then
-  find "$logs" -maxdepth 1 -name '*.log' -printf '%T@ %p\n' | sort -rn | tail -n +21 | cut -d' ' -f2- | xargs -r rm -f
-  [ "$failed" = 0 ] || echo "log: $log"
-fi
+keep_log
 exit "$failed"
