@@ -376,8 +376,12 @@ pub fn state_lines(h: &J, now: i64, stale: bool, poll: &str) -> Vec<String> {
         .filter_map(|p| p.as_str().map(oneline))
         .collect();
     if !stale.is_empty() {
+        let why = match q.get("staleWhy").as_str() {
+            Some(why) => oneline(why),
+            None => "the adapter did not answer".to_string(),
+        };
         lines.push(format!(
-            "queue     stale: {} kept from an earlier read, the adapter did not answer",
+            "queue     stale: {} kept from an earlier read, {why}",
             stale.join(" and ")
         ));
     }
@@ -1782,6 +1786,20 @@ mod tests {
             r#"{"status":"pass","output":"x","time":"2026-10-17T14:00:00Z","checks":{"queue":{"inLine":0},"adapter":{"failed":0}}}"#,
         );
         assert_eq!(state_lines(&quiet, NOW, false, "").len(), 2);
+    }
+
+    /// A read the site refused is said as a refusal in the port's words,
+    /// in one line, not as a site that did not answer.
+    #[test]
+    fn a_stale_list_the_site_refused_says_why() {
+        let health = h(
+            r#"{"status":"warn","output":"x","time":"2026-10-17T14:00:00Z","checks":{"queue":{"time":"2026-10-17T13:40:20Z","inLine":0,"building":0,"review":0,"stopped":0,"stale":["queue"],"staleWhy":"refused: an input is not valid"}}}"#,
+        );
+        let lines = state_lines(&health, NOW, false, "");
+        assert_eq!(
+            lines[2],
+            "queue     stale: queue kept from an earlier read, refused: an input is not valid"
+        );
     }
 
     #[test]

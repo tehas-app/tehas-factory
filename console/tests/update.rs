@@ -2486,7 +2486,7 @@ fn the_help_and_the_manual_say_a_private_repository_rides_the_apps_token() {
             .replace('`', ""),
     );
     for words in [
-        "token goes to GitHub's API host alone",
+        "token goes to the code host's API host alone",
         "does not carry it",
         "ends the read with its cause",
         "Behind an industry",

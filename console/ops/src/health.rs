@@ -2074,8 +2074,12 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
         )
     } else if old_queue {
         format!(
-            "The queue snapshot is {} old: the adapter did not answer the last polls.",
-            ago(&J::num(queue_age.unwrap_or(0) as f64))
+            "The queue snapshot is {} old: {}.",
+            ago(&J::num(queue_age.unwrap_or(0) as f64)),
+            queue
+                .get("staleWhy")
+                .as_str()
+                .unwrap_or("the adapter did not answer the last polls")
         )
     } else if github_out {
         format!(
@@ -2220,6 +2224,9 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
         ];
         if !queue.get("stale").is_null() {
             q.push(("stale", queue.get("stale").clone()));
+        }
+        if !queue.get("staleWhy").is_null() {
+            q.push(("staleWhy", queue.get("staleWhy").clone()));
         }
         obj(q)
     };
@@ -2671,6 +2678,29 @@ mod tests {
                 "The queue snapshot is 20 min old: the adapter did not answer the last polls."
                     .into()
             )
+        );
+    }
+
+    /// A read the site refused says so, in the port's words, not that
+    /// the site did not answer.
+    #[test]
+    fn an_old_queue_snapshot_the_site_refused_says_why() {
+        let h = home("refused");
+        h.write(
+            Live::Status,
+            r#"{"generatedAt":"2026-10-17T14:00:10Z","queueAt":"2026-10-17T13:40:20Z","stale":["queue"],"staleWhy":"refused: an input is not valid","queued":[],"running":[],"awaiting":[],"stopped":[]}"#,
+        );
+        let r = h.report(&Given::default());
+        assert_eq!(
+            said(&r),
+            (
+                "warn".into(),
+                "The queue snapshot is 20 min old: refused: an input is not valid.".into()
+            )
+        );
+        assert_eq!(
+            r.at(&["checks", "queue", "staleWhy"]).as_str(),
+            Some("refused: an input is not valid")
         );
     }
 
