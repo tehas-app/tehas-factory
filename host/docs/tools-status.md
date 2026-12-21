@@ -46,6 +46,17 @@ queue     stale: queue and completed kept from an earlier read, GitHub did not a
 github    4 failed calls in the last 10 min, the last 40 s ago: GitHub failed with a server error
 ```
 
+When GitHub refused the read, the stale line says why in place of
+`GitHub did not answer`, naming the error type GitHub gave:
+
+```
+queue     stale: queue kept from an earlier read, GitHub refused the read as EXCESSIVE_PAGINATION, more than 100 asked in one page
+queue     stale: queue kept from an earlier read, GitHub refused the read as RESOURCE_LIMITS_EXCEEDED
+```
+
+A type that is not a plain word of letters, digits and underscores is not
+shown: the line says `GitHub refused the read, its error type not shown`.
+
 While [refreshes](/operating#refreshes) are held on this host, with requests
 waiting:
 

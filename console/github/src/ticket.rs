@@ -798,15 +798,8 @@ impl GitHub {
         let mut pages = Pages::default();
         let mut cursor: Option<String> = None;
         loop {
-            let out = self
-                .ask(
-                    "the list of issues",
-                    &question,
-                    &narrow,
-                    None,
-                    cursor.as_deref(),
-                )
-                .map_err(|e| self.outcome_queue_read(&e))?;
+            let got = self.ask_answer("the list of issues", &question, &narrow, cursor.as_deref());
+            let out = self.judged(got, Self::outcome_queue_read)?;
             let page: Page<Node> =
                 crate::graphql::part(&out, "/data/repository/issues", (self.now)())?;
             for node in page.nodes {
@@ -875,22 +868,70 @@ impl GitHub {
     /// the search's own, asked in the one question; `more` when GitHub
     /// says a ticket waits past what the question took. The answer is
     /// never `Unread(Cut)`: the newest `first` is all the caller asked.
+    /// GitHub gives at most [`SEARCH_PAGE`] hits a page, so more than that
+    /// is read a page at a time, up to [`PAGES_MAX`] pages after the first:
+    /// past them the hits read so far, with `more`.
     pub(crate) fn recent(&mut self, filter: &Filter, first: NonZeroU32) -> Got<Took<TicketDigest>> {
         let q = format!("{} sort:updated-desc", search_words(self, filter)?);
-        let out = self.search("the recent issues", &q, first.get())?;
-        let page: Page<Node> = crate::graphql::part(&out, "/data/search", (self.now)())?;
+        let (hits, more) = if first.get() <= SEARCH_PAGE {
+            let out = self.search("the recent issues", &q, first.get())?;
+            let page: Page<Node> = crate::graphql::part(&out, "/data/search", (self.now)())?;
+            let more = page
+                .page_info
+                .and_then(|i| i.has_next_page)
+                .unwrap_or(false);
+            let mut hits = Vec::new();
+            for node in page.nodes {
+                hits.push(self.digest_from(node.ok_or(INCONSISTENT)?)?);
+            }
+            (hits, more)
+        } else {
+            self.recent_pages(&q, first.get() as usize)?
+        };
         let mut took = Took::default();
-        for node in page.nodes {
-            let digest = self.digest_from(node.ok_or(INCONSISTENT)?)?;
+        for digest in hits {
             if filter_takes(filter, &digest) {
                 took.items.push(digest);
             }
         }
-        took.more = page
-            .page_info
-            .and_then(|i| i.has_next_page)
-            .unwrap_or(false);
+        took.more = more;
         Ok(took)
+    }
+
+    /// The first `want` hits of the search `words`, a page at a time, and
+    /// whether the site holds more: `more` past [`PAGES_MAX`] pages too.
+    /// A hit read twice is `Unread(Inconsistent)`, as in `list_marked`:
+    /// the order moved between pages, so a hit may be missed as well.
+    fn recent_pages(&mut self, words: &str, want: usize) -> Got<(Vec<TicketDigest>, bool)> {
+        let question = paged_search_question();
+        let mut hits: Vec<TicketDigest> = Vec::new();
+        let mut pages = Pages::default();
+        let mut cursor: Option<String> = None;
+        loop {
+            let out =
+                self.search_paged("the recent issues", &question, words, cursor.as_deref())?;
+            let page: Page<Node> = crate::graphql::part(&out, "/data/search", (self.now)())?;
+            for node in page.nodes {
+                let digest = self.digest_from(node.ok_or(INCONSISTENT)?)?;
+                if hits.iter().any(|d| d.key == digest.key) {
+                    return Err(INCONSISTENT);
+                }
+                hits.push(digest);
+            }
+            if hits.len() >= want {
+                let more = hits.len() > want || pages.after(page.page_info)?.is_some();
+                hits.truncate(want);
+                return Ok((hits, more));
+            }
+            let Some(next) = pages.after(page.page_info)? else {
+                return Ok((hits, false));
+            };
+            match pages.turn(next, PAGES_MAX)? {
+                Some(next) => cursor = Some(next),
+                // Past the page cap the newest part is the answer, never Cut.
+                None => return Ok((hits, true)),
+            }
+        }
     }
 
     /// How many tickets the filter takes, as the site counts them:
@@ -915,8 +956,8 @@ impl GitHub {
             args.extend(["-F", &hits]);
         }
         args.extend(["-f", &question]);
-        self.call(call, &args)
-            .map_err(|e| self.outcome_queue_read(&e))
+        let got = self.call_answer(call, &args);
+        self.judged(got, Self::outcome_queue_read)
     }
 
     /// A page of the bounded search reads: the hits `words` ask, from
@@ -943,8 +984,31 @@ impl GitHub {
             args.extend(["-f".to_string(), format!("cursor={c}")]);
         }
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        self.call(call, &args)
-            .map_err(|e| self.outcome_queue_read(&e))
+        let got = self.call_answer(call, &args);
+        self.judged(got, Self::outcome_queue_read)
+    }
+
+    /// A GraphQL read's answer as `got` gives it. A question GitHub refused
+    /// whole, in an answer or in what gh printed as it failed, is
+    /// `Refused(Invalid)`, its line kept for [`GitHub::take_lines`]: never
+    /// a site that did not answer. Any other failure is `judge`'s.
+    pub(crate) fn judged(
+        &mut self,
+        got: Result<String, (ForgeError, Option<String>)>,
+        judge: fn(&Self, &ForgeError) -> Outcome,
+    ) -> Got<String> {
+        let (answer, failed) = match got {
+            Ok(out) => (Some(out), None),
+            Err((e, answer)) => (answer, Some(e)),
+        };
+        if let Some(line) = answer.as_deref().and_then(crate::graphql::refused_line) {
+            self.line_once(&line);
+            return Err(Outcome::Refused(Refusal::Invalid));
+        }
+        match failed {
+            Some(e) => Err(judge(self, &e)),
+            None => Ok(answer.unwrap_or_default()),
+        }
     }
 }
 

@@ -579,6 +579,57 @@ fn a_count_call_that_fails_leaves_the_field_out() {
     assert_eq!(sc(&w, "[.completed[].number]"), "[20]");
 }
 
+// The count is the run's last read of the issues: a refusal there is named
+// too, by its type alone.
+#[test]
+fn a_count_github_refused_is_named_by_its_type() {
+    let w = World::new("count-refused");
+    w.one_shipped();
+    w.fx(
+        "count.json",
+        r#"{"errors":[{"type":"RESOURCE_LIMITS_EXCEEDED","path":["search"],"message":"acme/widget is too big"}]}"#,
+    );
+    let r = w.status();
+    ok(&r);
+    has(
+        &r.out,
+        "WARN status: GitHub refused the read as RESOURCE_LIMITS_EXCEEDED",
+    );
+    lacks(&r.out, "acme/widget");
+    assert_eq!(sr(&w, "has(\"completedCount\")"), "false");
+}
+
+// The shipped issues' own read, made when the closed read cannot serve
+// them, is named by its type too: with `completed` the only stale part,
+// the status says GitHub refused it, never that GitHub did not answer.
+#[test]
+fn a_refused_second_read_of_the_shipped_issues_is_named_by_its_type() {
+    let w = World::new("shipped-refused");
+    w.status();
+    // A last read older than the events' window: the closed read does not
+    // serve the shipped issues, and their own read takes shipped.json.
+    status_aged(&w, &["completedAt"], 864_000 + 3600);
+    w.fx("closed.json", &closed_page(&[]));
+    w.fx(
+        "shipped.json",
+        r#"{"errors":[{"type":"RESOURCE_LIMITS_EXCEEDED","path":["search"],"message":"the site's own words"}]}"#,
+    );
+    fs::remove_file(w.live_file("health.json")).unwrap();
+    let r = status_and_summary(&w);
+    ok(&r);
+    assert_eq!(sc(&w, ".stale"), r#"["completed"]"#);
+    has(
+        &r.out,
+        "WARN status: GitHub refused the read as RESOURCE_LIMITS_EXCEEDED",
+    );
+    has(
+        &r.out,
+        "queue     stale: completed kept from an earlier read, GitHub refused the read as RESOURCE_LIMITS_EXCEEDED",
+    );
+    lacks(&r.out, "did not answer");
+    lacks(&r.out, "the site's own words");
+}
+
 #[test]
 fn a_count_that_cannot_be_read_leaves_the_field_out_and_the_rest_of_the_snapshot_is_written() {
     let w = World::new("count-bad");

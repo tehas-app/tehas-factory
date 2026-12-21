@@ -50,7 +50,8 @@
 //! `queued`, `awaiting`, `stopped`, `planned`, `planning`) are the file's
 //! before, and when the read of what closed them failed, `completedAt`,
 //! `completed` and `completedCount` are. `stale` names each part kept so:
-//! `queue` or `completed`.
+//! `queue` or `completed`. When GitHub refused a read whole,
+//! `staleWhy` says so in the adapter's words, naming GitHub's error type.
 //! A watched list cut at its bound is named and its part is stale: the
 //! lists never quietly hold a newest-first part of the queue. A closed
 //! window cut at its bound asks once more narrowed to the watched marks,
@@ -287,6 +288,19 @@ fn carried(snap: J, previous: &J, stale: &[&str]) -> J {
         J::Arr(stale.iter().map(|p| J::str(*p)).collect()),
     ));
     J::Obj(out)
+}
+
+/// The snapshot with `staleWhy`, the words of a read GitHub refused, when a
+/// part of it is stale: the status then says why, not that GitHub did not
+/// answer.
+fn stale_why(snap: J, stale: &[&str], why: Option<&str>) -> J {
+    match (snap, why) {
+        (J::Obj(mut fields), Some(why)) if !stale.is_empty() => {
+            fields.push(("staleWhy".to_string(), J::str(why)));
+            J::Obj(fields)
+        }
+        (snap, _) => snap,
+    }
 }
 
 /// The host's own switch, read without asking GitHub anything. Whether the
@@ -835,6 +849,15 @@ fn watched_kept(mut kept: Vec<ClosedTicket>, watched: &[Mark]) -> Vec<ClosedTick
     kept
 }
 
+/// Logs each line the reads met since the last take, a refused read's
+/// among them, and gives the first.
+fn refusals(lines: Vec<String>) -> Option<String> {
+    for line in &lines {
+        log(&format!("WARN status: {line}"));
+    }
+    lines.into_iter().next()
+}
+
 fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     let stopped = || stop.load(Ordering::Relaxed);
     let repo = env::var("TEHAS_REPO").unwrap_or_default();
@@ -847,27 +870,22 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     // included, go on a handle whose runner asks a failed call once more on
     // a bad minute, from the one budget, as the poll's reads are. A second
     // read of the shipped issues, made only when that one did not serve
-    // them, takes the plain handle, as their only read did before.
-    let mut handle = crate::wiring::tickets(repo, crate::wiring::host_gh(), READ_WAIT);
+    // them, takes the plain handle, as their only read did before. A
+    // refusal there is named as the others' are.
+    let mut handle = crate::wiring::tickets_adapter(repo, crate::wiring::host_gh(), READ_WAIT);
     let mut reads = crate::wiring::tickets_retried(repo, crate::wiring::host_gh(), READ_WAIT);
     let mut stale: Vec<&str> = Vec::new();
     let watched = WATCHED.to_vec();
-    let open = attempt(
-        home,
-        "the list of issues",
-        Some("queue"),
-        &mut *reads,
-        |t| {
-            t.list(
-                &Filter {
-                    open: Some(true),
-                    carrying_any: watched.clone(),
-                    ..Default::default()
-                },
-                Bound::from(MOST),
-            )
-        },
-    );
+    let open = attempt(home, "the list of issues", Some("queue"), &mut reads, |t| {
+        t.list(
+            &Filter {
+                open: Some(true),
+                carrying_any: watched.clone(),
+                ..Default::default()
+            },
+            Bound::from(MOST),
+        )
+    });
     if stopped() {
         return;
     }
@@ -885,7 +903,7 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     let since = shipped_since(&previous, now);
     let (closed, slice) = closed_read(
         home,
-        &mut *reads,
+        &mut reads,
         At::new(now - EVENT_WINDOW),
         since,
         &watched,
@@ -893,12 +911,13 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     if open.is_none() || closed.is_none() {
         stale.push("queue");
     }
+    let refused = refusals(reads.take_lines());
     if stopped() {
         return;
     }
     let read = match slice {
         Some(read) => read,
-        None => shipped::since(&mut *handle, since, &[]),
+        None => shipped::since(&mut handle, since, &[]),
     };
     let nodes: Option<Vec<J>> = match &read {
         Ok(shipped) => Some(completed_of(shipped, &previous)),
@@ -918,6 +937,7 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     if nodes.is_none() {
         stale.push("completed");
     }
+    let refused = refused.or(refusals(handle.take_lines()));
     if stopped() {
         return;
     }
@@ -926,7 +946,7 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
         home,
         "the count of the shipped issues",
         None,
-        &mut *reads,
+        &mut reads,
         |t| {
             t.count(&Filter {
                 open: Some(false),
@@ -936,6 +956,7 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
         },
     )
     .and_then(whole_count);
+    refusals(reads.take_lines());
 
     if stopped() {
         return;
@@ -960,7 +981,11 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
         flag_paused,
         no_resources: no_resources(&live.join("dispatch.json"), now),
     });
-    let snapshot = carried(snapshot, &previous, &stale);
+    let snapshot = stale_why(
+        carried(snapshot, &previous, &stale),
+        &stale,
+        refused.as_deref(),
+    );
     let starts = tehas_core::read_only::on().then(|| {
         let work = env::var("TEHAS_WORK_DIR").unwrap_or_default();
         read_only_starts(home, &work).unwrap_or_else(|line| {
@@ -989,7 +1014,7 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     // and the read names its marks, so one that already holds it is not
     // asked for it: each mark is a request.
     if let Ok(shipped) = &read {
-        mark_shipped(&mut *handle, &shipped::lacking_mark(shipped));
+        mark_shipped(&mut handle, &shipped::lacking_mark(shipped));
     }
 
     if stopped() {
@@ -1065,7 +1090,7 @@ mod tests {
         )
         .unwrap();
         let mut reads = crate::wiring::tickets_retried("o/r", gh.to_str().unwrap(), READ_WAIT);
-        let _ = reads.count(&Filter::default());
+        let _ = Tickets::count(&mut reads, &Filter::default());
         // The words the adapter gives for the same read, kept by a runner.
         struct Kept(Arc<std::sync::Mutex<Vec<String>>>);
         impl tehas_core::forge::GhRunner for Kept {
@@ -1389,6 +1414,92 @@ mod tests {
 
         // Nothing failed: the snapshot as it was made, with no `stale`.
         assert_eq!(carried(fresh.clone(), &before, &[]).dump(), fresh.dump());
+    }
+
+    /// A stale part GitHub refused carries the adapter's words for why;
+    /// with nothing stale, or no refusal, the snapshot is as it was.
+    #[test]
+    fn a_refused_read_says_why_its_part_is_stale() {
+        let fresh = snapshot(&facts(&[], Vec::new()));
+        let why =
+            "GitHub refused the read as EXCESSIVE_PAGINATION, more than 100 asked in one page";
+        let s = stale_why(
+            carried(fresh.clone(), &J::Null, &["queue"]),
+            &["queue"],
+            Some(why),
+        );
+        assert_eq!(s.get("staleWhy").as_str(), Some(why));
+        let s = stale_why(
+            carried(fresh.clone(), &J::Null, &["queue"]),
+            &["queue"],
+            None,
+        );
+        assert!(s.get("staleWhy").is_null());
+        assert_eq!(
+            stale_why(fresh.clone(), &[], Some(why)).dump(),
+            fresh.dump()
+        );
+    }
+
+    /// Any type GitHub refuses a whole read with reaches the status line by
+    /// its type, from the answer the list read met to `tehasbot status`.
+    #[test]
+    fn a_read_github_refused_of_any_type_names_it_on_the_status_line() {
+        let recorded = r#"{"errors":[{"type":"EXCESSIVE_PAGINATION","path":["search"],"locations":[{"line":1,"column":60}],"message":"Requesting 200 records on the `search` connection exceeds the `first` limit of 100 records."}]}"#;
+        let d = temp("refused-any-type");
+        let h = d.path();
+        fs::create_dir_all(github_fails::path(h).parent().unwrap()).unwrap();
+        // A gh that prints the recorded answer, as GitHub's HTTP 200 gives it.
+        let gh = h.join(crate::wiring::host_gh());
+        let answer_file = h.join("answer.json");
+        let stub = format!("#!/bin/sh\ncat '{}'\n", answer_file.display());
+        tehas_core::testing::write_exe(&gh, stub).unwrap();
+        for (kind, why) in [
+            (
+                "\"RESOURCE_LIMITS_EXCEEDED\"",
+                "GitHub refused the read as RESOURCE_LIMITS_EXCEEDED",
+            ),
+            (
+                "\"UNKNOWN_KIND\"",
+                "GitHub refused the read as UNKNOWN_KIND",
+            ),
+            (
+                "\"no such repo acme/widget\"",
+                "GitHub refused the read, its error type not shown",
+            ),
+        ] {
+            fs::write(
+                &answer_file,
+                recorded.replace("\"EXCESSIVE_PAGINATION\"", kind),
+            )
+            .unwrap();
+            let mut reads = crate::wiring::tickets_retried("o/r", gh.to_str().unwrap(), READ_WAIT);
+            let open = attempt(h, "the list of issues", Some("queue"), &mut reads, |t| {
+                t.list(
+                    &Filter {
+                        open: Some(true),
+                        carrying_any: WATCHED.to_vec(),
+                        ..Default::default()
+                    },
+                    Bound::from(MOST),
+                )
+            });
+            assert!(open.is_none(), "{kind}");
+            let refused = refusals(reads.take_lines());
+            let snap = stale_why(
+                snapshot(&facts(&[], Vec::new())),
+                &["queue"],
+                refused.as_deref(),
+            );
+            let health = J::parse(&format!(
+                r#"{{"status":"warn","output":"x","time":"2026-10-17T14:00:00Z","checks":{{"queue":{{"time":"2026-10-17T13:40:20Z","inLine":0,"building":0,"review":0,"stopped":0,"stale":["queue"],"staleWhy":{}}}}}}}"#,
+                snap.get("staleWhy").dump()
+            ))
+            .unwrap();
+            let lines = crate::status::state_lines(&health, NOW, false, "");
+            let want = format!("queue     stale: queue kept from an earlier read, {why}");
+            assert!(lines.contains(&want), "{kind}: {lines:?}");
+        }
     }
 
     #[test]

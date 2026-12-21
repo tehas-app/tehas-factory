@@ -281,9 +281,8 @@ impl GitHub {
             if let Some(after) = &after {
                 args.extend(["-f", after.as_str()]);
             }
-            let out = self
-                .call("the closed issues", &args)
-                .map_err(|e| self.outcome(&e))?;
+            let got = self.call_answer("the closed issues", &args);
+            let out = self.judged(got, Self::outcome)?;
             let mut page: Page<ClosedNode> =
                 crate::graphql::part(&out, "/data/repository/issues", (self.now)())?;
             let info = page.page_info.take();

@@ -1544,3 +1544,241 @@ fn a_pull_request_number_is_no_ticket_without_a_repository_read() {
     assert_eq!(gh.parts(&key(7)), Err(Outcome::NotFound));
     assert_eq!(asked.lock().unwrap().len(), 2);
 }
+
+/// GitHub's search as the site answers it, for the paged reads: `open`
+/// issues, 1 to `open`, each carrying `tehas:running`, a page of what the
+/// question's `first` asks from the cursor `c<n>` on. Like GitHub it
+/// refuses the whole question when `first` asks more than a hundred: gh
+/// exits 1 and prints the answer, which holds only the error. With a
+/// `shift`, a page from a cursor starts that many hits early, as when an
+/// issue updated between two pages moves up past the boundary.
+struct Search {
+    open: u64,
+    shift: u64,
+    asked: Asked,
+}
+
+/// The answer GitHub gives a search whose `first` is above a hundred, as
+/// gh prints it: an HTTP 200 whose `errors` alone say why.
+const EXCESSIVE: &str = r#"{"errors":[{"type":"EXCESSIVE_PAGINATION","path":["search"],"locations":[{"line":1,"column":60}],"message":"Requesting 200 records on the `search` connection exceeds the `first` limit of 100 records."}]}"#;
+
+/// The hits one search request asks: its `-F first=` or the `first:` its
+/// search names in its text.
+fn page_size(request: &str) -> u64 {
+    let digits = |s: &str| -> u64 {
+        s.chars()
+            .take_while(char::is_ascii_digit)
+            .collect::<String>()
+            .parse()
+            .unwrap()
+    };
+    if let Some((_, n)) = request.split_once("-F first=") {
+        return digits(n);
+    }
+    let (_, rest) = request
+        .split_once("search(type: ISSUE, query: $q, first: ")
+        .expect("a search");
+    digits(rest)
+}
+
+impl GhRunner for Search {
+    fn run(&mut self, args: &[&str]) -> Result<String, String> {
+        self.run_answer(args).map_err(|f| f.why)
+    }
+
+    fn run_answer(&mut self, args: &[&str]) -> Result<String, tehas_core::forge::Failed> {
+        let request = args.join(" ");
+        self.asked.lock().unwrap().push(request.clone());
+        let size = page_size(&request);
+        if size > 100 {
+            return Err(tehas_core::forge::Failed {
+                why: ": gh exited 1".to_string(),
+                answer: Some(EXCESSIVE.to_string()),
+            });
+        }
+        let from = args
+            .iter()
+            .find_map(|a| a.strip_prefix("cursor=c"))
+            .map_or(0, |n| n.parse::<u64>().unwrap().saturating_sub(self.shift));
+        let to = (from + size).min(self.open);
+        let running = r#"{"name":"tehas:running"}"#;
+        let nodes: Vec<String> = (from + 1..=to)
+            .map(|n| hit(n, running, "2026-01-02T00:00:00Z"))
+            .collect();
+        let info = format!(r#""hasNextPage":{},"endCursor":"c{to}""#, to < self.open);
+        search_page(&info, &nodes).map_err(|_| unreachable!())
+    }
+}
+
+fn search_site(open: u64) -> (GitHub, Asked) {
+    shifting_search_site(open, 0)
+}
+
+fn shifting_search_site(open: u64, shift: u64) -> (GitHub, Asked) {
+    let asked = Asked::default();
+    let site = Search {
+        open,
+        shift,
+        asked: Arc::clone(&asked),
+    };
+    let gh = GitHub::new(PROJECT, Box::new(site)).on_clock(|| 1_767_225_600);
+    (gh, asked)
+}
+
+fn running_open() -> Filter {
+    Filter {
+        open: Some(true),
+        carrying_any: vec![Mark::State(State::Running)],
+        ..Filter::default()
+    }
+}
+
+fn numbers_of(items: &[TicketDigest]) -> Vec<u64> {
+    items
+        .iter()
+        .map(|d| match &d.key {
+            TicketKey::Number(n) => n.get(),
+            TicketKey::Key(_) => 0,
+        })
+        .collect()
+}
+
+/// The queue's read, a marked list bounded at 200 (the console's
+/// `QUEUE_MOST`): GitHub gives a hundred a page, so 150 open issues come
+/// whole in two pages, the second from the first's cursor, and more than
+/// the bound is cut as before. A recent read of more than a page is paged
+/// the same way.
+#[test]
+fn a_marked_list_of_more_than_a_page_follows_its_cursor_whole() {
+    let (mut gh, asked) = search_site(150);
+    let all = gh.list(&running_open(), bound(200)).unwrap();
+    assert_eq!(numbers_of(all.items()), (1..=150).collect::<Vec<_>>());
+    {
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        assert!(!asked[0].contains("cursor="), "{}", asked[0]);
+        assert!(asked[1].contains("-f cursor=c100"), "{}", asked[1]);
+    }
+
+    let (mut gh, asked) = search_site(201);
+    assert_eq!(
+        gh.list(&running_open(), bound(200)),
+        Err(Outcome::Unread(Unread::Cut))
+    );
+    assert_eq!(asked.lock().unwrap().len(), 3);
+
+    let (mut gh, asked) = search_site(250);
+    let took = gh.recent(&running_open(), first(150)).unwrap();
+    assert_eq!(numbers_of(&took.items), (1..=150).collect::<Vec<_>>());
+    assert!(took.more);
+    assert_eq!(asked.lock().unwrap().len(), 2);
+    let (mut gh, _) = search_site(150);
+    let took = gh.recent(&running_open(), first(150)).unwrap();
+    assert_eq!(took.items.len(), 150);
+    assert!(!took.more);
+}
+
+/// A search whose hits shift by one between pages repeats the boundary
+/// hit on page two: a recent read of more than a page gives no ticket
+/// twice, but `Unread(Inconsistent)`, as the marked list does.
+#[test]
+fn a_recent_read_whose_hits_shift_between_pages_gives_no_ticket_twice() {
+    let inconsistent = || Some(Outcome::Unread(Unread::Inconsistent));
+    let (mut gh, _) = shifting_search_site(250, 1);
+    assert_eq!(gh.list(&running_open(), bound(200)).err(), inconsistent());
+    let (mut gh, asked) = shifting_search_site(250, 1);
+    assert_eq!(gh.recent(&running_open(), first(150)).err(), inconsistent());
+    assert_eq!(asked.lock().unwrap().len(), 2);
+}
+
+/// A recent read past the page cap (a first page and a hundred more) is
+/// the newest hits read, with `more`: never `Unread(Cut)`, as the port
+/// says.
+#[test]
+fn a_recent_read_past_the_page_cap_is_its_newest_part() {
+    let (mut gh, asked) = search_site(20_000);
+    let took = gh.recent(&running_open(), first(15_000)).unwrap();
+    assert_eq!(took.items.len(), 10_100);
+    assert!(took.more);
+    assert_eq!(asked.lock().unwrap().len(), 101);
+}
+
+/// No request of the search reads asks GitHub for more than a hundred
+/// hits a page, whatever the bound or the count the caller gives.
+#[test]
+fn no_search_request_asks_more_than_a_hundred_a_page() {
+    let (mut gh, asked) = search_site(250);
+    let _ = gh.list(&running_open(), bound(200));
+    let _ = gh.list(&running_open(), bound(1000));
+    let _ = gh.recent(&running_open(), first(20));
+    let _ = gh.recent(&running_open(), first(200));
+    let _ = gh.recent(&running_open(), first(1000));
+    let asked = asked.lock().unwrap();
+    assert!(asked.len() >= 5, "{asked:?}");
+    for request in asked.iter() {
+        assert!(page_size(request) <= 100, "{request}");
+    }
+}
+
+/// A gh that answers every call with GitHub's EXCESSIVE_PAGINATION
+/// answer: as gh gives it, exiting 1 with the answer printed, or as a
+/// runner that hands on the HTTP 200 as an answer.
+struct Refuses {
+    exits: bool,
+}
+
+impl GhRunner for Refuses {
+    fn run(&mut self, args: &[&str]) -> Result<String, String> {
+        self.run_answer(args).map_err(|f| f.why)
+    }
+
+    fn run_answer(&mut self, _: &[&str]) -> Result<String, tehas_core::forge::Failed> {
+        match self.exits {
+            true => Err(tehas_core::forge::Failed {
+                why: ": gh exited 1".to_string(),
+                answer: Some(EXCESSIVE.to_string()),
+            }),
+            false => Ok(EXCESSIVE.to_string()),
+        }
+    }
+}
+
+/// A read GitHub refused as EXCESSIVE_PAGINATION is a refusal, never a
+/// site that did not answer, and the adapter keeps the line that names
+/// the type for the caller to show.
+#[test]
+fn a_read_github_refuses_is_a_refusal_naming_its_type() {
+    for exits in [true, false] {
+        let gh = || GitHub::new(PROJECT, Box::new(Refuses { exits })).on_clock(|| 1_767_225_600);
+        let mut list = gh();
+        let got = list.list(&running_open(), bound(200));
+        assert_eq!(got, Err(Outcome::Refused(Refusal::Invalid)), "{exits}");
+        assert!(!got.unwrap_err().sites_fault());
+        let lines = list.take_lines();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].starts_with("GitHub refused the read"),
+            "{}",
+            lines[0]
+        );
+        assert!(lines[0].contains("EXCESSIVE_PAGINATION"), "{}", lines[0]);
+        let mut all = gh();
+        assert_eq!(
+            all.list(&Filter::default(), bound(200)),
+            Err(Outcome::Refused(Refusal::Invalid))
+        );
+        assert_eq!(all.take_lines(), lines);
+        let mut count = gh();
+        assert_eq!(
+            count.count(&running_open()),
+            Err(Outcome::Refused(Refusal::Invalid))
+        );
+        assert_eq!(count.take_lines(), lines);
+        let mut closed = gh();
+        assert_eq!(
+            closed.closed_since(&Filter::default(), tehas_ports::At::new(0), bound(200)),
+            Err(Outcome::Refused(Refusal::Invalid))
+        );
+        assert_eq!(closed.take_lines(), lines);
+    }
+}

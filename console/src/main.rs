@@ -477,12 +477,22 @@ mod wiring {
     /// as it did before the record. Where the store could not be read at
     /// all, the pin refuses its writes before anything is sent.
     pub(crate) fn tickets(repo: &str, program: &str, bound: Duration) -> Box<dyn TicketWrites> {
+        Box::new(tickets_adapter(repo, program, bound))
+    }
+
+    /// [`tickets`] as the adapter itself, so the caller can take the lines
+    /// it keeps beside a refused read.
+    pub(crate) fn tickets_adapter(
+        repo: &str,
+        program: &str,
+        bound: Duration,
+    ) -> tehas_github::GitHub {
         let runner = Box::new(Bounded::new(program, bound));
         let pin = match tehas_core::home::Home::from_env() {
             Some(home) => tehas_github::project_pin(home.root()),
             None => Ok(None),
         };
-        Box::new(tehas_github::GitHub::new(repo, runner).with_pin(pin))
+        tehas_github::GitHub::new(repo, runner).with_pin(pin)
     }
 
     /// The handle `console update carry` reads the live pause of the old
@@ -513,18 +523,19 @@ mod wiring {
     /// A tickets handle on `repo` for the reads a person waits on, asking
     /// the site through `program`, each call tried again on a bad minute
     /// from one shared budget. A write is never asked twice: a command that
-    /// writes takes the plain handle.
+    /// writes takes the plain handle. The adapter itself, so the caller
+    /// can take the lines it keeps beside a refused read.
     pub(crate) fn tickets_retried(
         repo: &str,
         program: &str,
         bound: Duration,
-    ) -> Box<dyn tehas_ports::Tickets> {
+    ) -> tehas_github::GitHub {
         let runner: Box<dyn tehas_core::forge::GhRunner> = Box::new(Retried {
             inner: Bounded::new(program, bound),
             budget: tehas_core::retry::Budget::new(),
             sleep: |secs| std::thread::sleep(Duration::from_secs(secs)),
         });
-        Box::new(tehas_github::GitHub::new(repo, runner))
+        tehas_github::GitHub::new(repo, runner)
     }
 
     /// The blueprints handles on `repo` as the factory, asking the site
