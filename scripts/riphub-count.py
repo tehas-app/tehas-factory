@@ -40,15 +40,17 @@ that rose while the total did not is a move, printed and passed.
 
 --gate prints one line per refusal and exits 1, or prints nothing and exits
 0. It refuses when the ceiling .tehas/riphub-count.max is absent, does not
-parse or differs from the measurement in a package or a category total; when
-a package measured above zero has no row in .tehas/riphub-exceptions.tsv;
-when a row of that file has an empty why, a ticket that is not owner/repo#N,
-a count that is not a number or is not the measured count of its package;
-when a row or a package of the ceiling names a package with no tracked file;
-and when the file does not start with its header line, a row has not four
-tab-separated fields or a package is on two rows. In the exceptions file,
-lines starting with # and empty lines are comments; an absent file has no
-rows.
+parse, or is not what --write would write: it differs from the measurement
+in a package or a category total, has a row for a package the measurement
+does not have (a zero row too) or a key in "total" that is not a category
+or "total". It refuses when a package measured above zero has no row in
+.tehas/riphub-exceptions.tsv; when a row of that file has an empty why, a
+ticket that is not owner/repo#N, a count that is not a number or is not the
+measured count of its package; when a row or a package of the ceiling names
+a package with no tracked file; and when the file does not start with its
+header line, a row has not four tab-separated fields or a package is on two
+rows. In the exceptions file, lines starting with # and empty lines are
+comments; an absent file has no rows.
 Exit: 0 printed or held, 1 a count rose or the gate refused, 2 git or the
 commit cannot be read, 64 bad usage.
 """
@@ -389,6 +391,10 @@ def ceiling_refusals(rep, text, present, where):
     for k in sorted(was["packages"]):
         if k not in present:
             out.append(f"{CEILING} {where} names package {k}, which has no tracked file")
+        elif k not in measured:
+            out.append(f"{CEILING} {where} has a row for package {k}, which the measurement does not have")
+    for key in sorted(set(was["total"]) - set(CATS + ("total",))):
+        out.append(f"{CEILING} {where} has the key {key} in total, which is not a category or total")
     return out
 
 

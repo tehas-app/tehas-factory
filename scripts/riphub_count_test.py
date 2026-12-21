@@ -274,6 +274,24 @@ class Commit(unittest.TestCase):
                 self.assertEqual(2, c.main(["--repo", d, "--commit", "HEAD", "--gate"]))
             self.assertIn("riphub-count:", err.getvalue())
 
+    def test_a_tracked_symlink_is_not_counted(self):
+        # The link's target names github.com and is a file that counts,
+        # but neither the link's text nor what it points to is read.
+        r = Repo(**{".tehas/no-github.allow": ".tehas/\nvendor/github.com/\n", "vendor/github.com/notes.md": "GitHub\n"})
+        os.symlink("../../../vendor/github.com/notes.md", os.path.join(r.root, "crates/web/src/link"))
+        r.commit()
+        self.assertEqual(r.gate(), (0, [], ""))
+        self.assertEqual(r.run("--gate"), (0, "", ""))
+
+    def test_a_blob_git_cannot_give_is_exit_2(self):
+        r = Repo()
+        sha = subprocess.run(["git", "-C", r.root, "rev-parse", "HEAD:crates/web/src/a.rs"],
+                             check=True, capture_output=True, text=True).stdout.strip()
+        os.remove(os.path.join(r.root, ".git", "objects", sha[:2], sha[2:]))
+        code, out, err = r.run("--commit", "HEAD", "--gate")
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn(f"git cat-file gave no blob for {sha}", err)
+
     def test_a_missing_field_list_is_exit_2(self):
         code, _, err = Repo(**{".tehas/riphub-graphql-fields.txt": None}).run("--commit", "HEAD", "--gate")
         self.assertEqual(code, 2)
@@ -306,6 +324,27 @@ class Write(unittest.TestCase):
         self.assertEqual(sorted(rec), ["packages", "total"])
         self.assertEqual(sorted(rec["total"]), sorted(c.CATS + ("total",)))
         self.assertEqual(text, json.dumps(rec, indent=1, sort_keys=True) + "\n")
+
+    def test_the_command_writes_checks_and_prints_json(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "crates", "web", "src"))
+            with open(os.path.join(d, "crates", "web", "src", "a.rs"), "w") as h:
+                h.write("// GitHub\n")
+            fields = os.path.join(d, "fields.txt")
+            with open(fields, "w") as h:
+                h.write("pullRequest\n")
+            subprocess.run(["git", "init", "-q", d], check=True)
+            subprocess.run(["git", "-C", d, "add", "-A"], check=True)
+            mx = os.path.join(d, "max.json")
+            how = ["--repo", d, "--allow", "none", "--fields", fields]
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(0, c.main(how + ["--json", "--write", mx]))
+                self.assertEqual(0, c.main(how + ["--check", mx]))
+                with open(os.path.join(d, "crates", "web", "src", "a.rs"), "a") as h:
+                    h.write("// more GitHub\n")
+                self.assertEqual(1, c.main(how + ["--check", mx]))
+            self.assertEqual(1, json.loads(out.getvalue().split("\n| ")[0])["total"]["name"])
 
     def test_a_ceiling_just_written_holds_at_the_gate(self):
         r = Repo(**{".tehas/riphub-count.max": "stale\n", "docs/x.md": "run gh\n",
@@ -359,6 +398,20 @@ class Gate(unittest.TestCase):
         rec = json.loads(CEILING_OK)
         del rec["total"]["token"]
         self.refused("total token absent, measured 0", **{c.CEILING: json.dumps(rec)})
+
+    def test_a_ceiling_with_a_row_the_measurement_does_not_have(self):
+        # (root files) stands (README.md) but counts nothing: --write leaves it out.
+        for n in (0, 2):
+            lines = self.refused("has a row for package (root files), which the measurement does not have",
+                                 **{c.CEILING: ceiling({"crates/web": 1, "(root files)": n}, name=1, total=1)})
+            self.assertEqual(len(lines), 1 + bool(n), lines)
+
+    def test_a_ceiling_with_a_key_in_total_that_is_no_category(self):
+        for key in ("maybe", "files", "names"):
+            rec = json.loads(CEILING_OK)
+            rec["total"][key] = 0
+            lines = self.refused(f"has the key {key} in total, which is not a category or total", **{c.CEILING: json.dumps(rec)})
+            self.assertEqual(len(lines), 1, lines)
 
     def test_a_long_difference_names_a_few_and_counts_the_rest(self):
         many = {f"pkg{i}": 1 for i in range(8)}
