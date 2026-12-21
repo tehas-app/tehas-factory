@@ -21,7 +21,7 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## v2.1.7 (2026-12-21)
 
-A patch of tehas 2.1 with one change: a read GitHub refuses is shown with the reason GitHub gives. It pairs with tehas-industry v2.1.3 or later.
+A patch of tehas 2.1 with two changes: a read GitHub refuses is shown with the reason GitHub gives, and a plugin's read of more than 100 recent issues asks GitHub 100 a page. It pairs with tehas-industry v2.1.3 or later.
 
 ### Changes
 
