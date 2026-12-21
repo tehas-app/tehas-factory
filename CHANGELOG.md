@@ -19,6 +19,18 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
+## v2.1.5 (2026-12-21)
+
+A patch of tehas 2.1 with one change: a fix of the mask of logs. It pairs with tehas-industry v2.1.3 or later.
+
+### Changes
+
+- Tokens glued to one another in a log are now hidden whole: the mask hides a token together with every token that starts inside it and ends past it.
+
+### Adopter action
+
+Update as for any patch, with `tehas update`. No setting, store step or host step changes.
+
 ## v2.1.4 (2026-12-20)
 
 A patch of tehas 2.1 with two changes: a fix for instances that run read-only, and an update of wasmtime, the component that runs plugins. It pairs with tehas-industry v2.1.3.
