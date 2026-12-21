@@ -3074,9 +3074,9 @@ fn pin_laws() {
     let mut score = Score::new("pin", &laws, Some(s));
     score.law("facts_give_the_projects_id", || {
         let mut h = open!("pin", s.code_host(&full(), C));
-        // The id R_widget, which no recording holds: feeds a law not run,
-        // the facts are not served, tehas-app/tehas-factory#4601.
-        laws::pin::facts_give_the_projects_id(h.as_mut(), &ProjectId::new("R_widget"))
+        // The id 7001, the repository's own id that a rename keeps,
+        // tests/recorded/reads_issue/repos-get-widget.json.
+        laws::pin::facts_give_the_projects_id(h.as_mut(), &ProjectId::new("7001"))
     });
     // Ticket 7, tests/recorded/issue-7/issue.json; the label
     // tehas:question, tests/recorded/vocabulary/live/labels-first.json;
