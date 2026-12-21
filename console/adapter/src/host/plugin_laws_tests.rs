@@ -68,7 +68,8 @@ use tehas_adapter_api::bindings::tehas::adapter::{
 use tehas_adapter_api::blobs::{Files, Given};
 use tehas_adapter_api::http::wire::{Decision, Fault, Incoming, Outgoing, Wire};
 use tehas_adapter_api::lend::Desk;
-use tehas_adapter_api::operator::{self, Unreached};
+use tehas_adapter_api::operator::Unreached;
+use tehas_adapter_api::site::{AdapterSite, Lender};
 use tehas_adapter_api::sockets::Socket;
 use tehas_adapter_api::Adapter;
 use tehas_core::plugin::dist::{operations, routes};
@@ -807,8 +808,34 @@ impl Laws {
             }
         })
         .expect("the sockets bind");
-        let site = operator::site_at(&dir.0, Socket::Console, Ok(None));
+        let lent = Arc::new(Lent);
+        let site: Arc<dyn Site> =
+            match AdapterSite::connect_lending(&dir.0, Socket::Console, Ok(None), lent) {
+                Ok(site) => Arc::new(site),
+                Err(down) => Arc::new(Unreached { why: down.why }),
+            };
         Served { _dir: dir, site }
+    }
+}
+
+/// The caller's lender, as core lends over the socket: a factory token
+/// for each call, since the plugin's own methods ask the factory's
+/// credential and the gate holds a request that needs one and has none.
+/// The recordings answer whatever it carries.
+struct Lent;
+
+/// The end of a lent token: a day on, past any run's renewal window.
+fn lent_until() -> At {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a clock")
+        .as_secs();
+    At::new(i64::try_from(now).expect("a time") + 86_400)
+}
+
+impl Lender for Lent {
+    fn lend(&self) -> Option<Token> {
+        Some(Token::new(Secret::new("plugin-laws-token"), lent_until()))
     }
 }
 
