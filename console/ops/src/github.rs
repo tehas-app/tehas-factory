@@ -6664,6 +6664,7 @@ mod tests {
                         ("TEHAS_HOME", Some(tehas_home)),
                         ("TEHAS_INSTANCE_DIR", Some(&instance)),
                         ("BOOTSTRAP_ETC", Some(&etc)),
+                        ("TEHAS_UPDATE_FROM", None),
                     ],
                     || (check(&app, d.path(), "acme/widget"), owed_adapter_unit()),
                 )
@@ -6760,6 +6761,7 @@ mod tests {
                     ("TEHAS_HOME", Some(&second)),
                     ("TEHAS_INSTANCE_DIR", Some(&instance)),
                     ("BOOTSTRAP_ETC", Some(&etc)),
+                    ("TEHAS_UPDATE_FROM", None),
                 ],
                 || (check(&app, d.path(), "acme/widget"), owed_adapter_unit()),
             )
