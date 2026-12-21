@@ -2527,8 +2527,8 @@ error, when its reader goes away, as in `tehas status | head -1`.
 | Status | When |
 | --- | --- |
 | 0 | Approved, withdrawn, or nothing to withdraw |
-| 1 | GitHub did not answer, or the state store refused or is not installed |
-| 3 | GitHub has no open issue of that number: none, a pull request or a closed issue. Nothing is recorded |
+| 1 | The adapter did not answer, or the state store refused or is not installed |
+| 3 | The code host has no open issue of that number: none, a pull request or a closed issue. Nothing is recorded |
 | 64 | A bad argument; nothing is written |
 | 78 | The settings are missing or malformed; nothing is written |
 
