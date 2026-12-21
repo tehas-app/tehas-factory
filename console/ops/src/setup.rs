@@ -92,6 +92,19 @@ fn say(what: &str) {
     record(what);
 }
 
+/// The tree root's step is worded for: the one the update takes for the
+/// home the run owns, `from` its setting. Not the folder of the program
+/// that runs setup: run again from `~/tehas/bin`, that is `~/tehas`,
+/// which names no version.
+fn step_tree(tehas_home: PathBuf, from: &str) -> PathBuf {
+    let host = crate::update::Host {
+        home: tehas_home,
+        image: String::new(),
+        from: from.to_string(),
+    };
+    crate::update::release::running_tree(&host)
+}
+
 /// For a person reading standard output, which may be gone.
 fn tell(what: &str) {
     let _ = writeln!(io::stdout(), "tehas setup: {what}");
@@ -120,15 +133,16 @@ pub fn main(given: &[String]) -> u8 {
         &Path::new(libexec).join("tehas-adapter"),
     )
     .and_then(|mut written| {
-        steps(Path::new(libexec), &shell, &mut vars, &mut written).map(|()| written.plugins)
+        steps(Path::new(libexec), &shell, &mut vars, &mut written)
+            .map(|()| (written.plugins, written.owes.tehas_home))
     });
     match done {
-        Ok(plugins) => {
+        Ok((plugins, tehas_home)) => {
             // The root step of the adapter host, the last word of the
             // run, from the settings the steps loaded: it is said, not
             // failed.
             if plugins {
-                let tree = Path::new(libexec).join("..");
+                let tree = step_tree(tehas_home, &vars.text("TEHAS_UPDATE_FROM"));
                 let step = root::plugins(&tree, &crate::account::name(), &|name| vars.text(name));
                 tell(&format!("the last step is root's:\n{step}"));
             }
@@ -5146,6 +5160,25 @@ mod tests {
     /// own libexec holds the program, and a first setup of the default
     /// one owes the unit once ~/tehas/libexec does: no dispatcher starts
     /// and root's command is said last (tehas-app/tehas-factory#5605).
+    /// Root's step at the end of a setup run again from `~/tehas/bin`
+    /// names the release the update installed, not the home above the
+    /// program that ran (#5605).
+    #[test]
+    fn the_last_step_names_the_tree_the_update_takes() {
+        let d = scratch("step-tree");
+        let home = d.join("tehas");
+        let current = home.join("versions/v2.2.0");
+        fs::create_dir_all(&current).unwrap();
+        fs::write(current.join("VERSION"), "v2.2.0\n").unwrap();
+        std::os::unix::fs::symlink("versions/v2.2.0", home.join("current")).unwrap();
+        assert_eq!(step_tree(home.clone(), ""), home.join("current"));
+        let step = root::plugins(&step_tree(home.clone(), ""), "boss", &|_| String::new());
+        assert!(
+            step.contains("--detach v2.2.0") && !step.contains("VERSION"),
+            "{step}"
+        );
+    }
+
     #[test]
     fn the_install_step_decides_the_root_step_again_on_the_filled_libexec() {
         // A run of the files with nothing in TEHAS_HOME's libexec yet,
