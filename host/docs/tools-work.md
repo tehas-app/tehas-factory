@@ -132,7 +132,7 @@ and the token, is paid before that time begins, within the adapter host's own
 bounds. Every comment that names
 why a start stopped is bounded the same way: a read that did not end in time is
 said as a timeout, an adapter host that could not be reached as that, and one
-GitHub refused as that. How the read failed is
+the adapter refused as that. How the read failed is
 kept as one line in `work-<issue>-<stamp>.jsonl.err`: `tehas work: the read of
 the issue:` and the outcome's words.
 A body that is not the approved one, a record that cannot be read,
