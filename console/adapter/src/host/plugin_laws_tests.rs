@@ -923,8 +923,6 @@ enum Probe {
     BlueprintWrites,
     /// The opening of a code host write handle.
     CodeHostWrites,
-    /// The project's facts.
-    Facts,
     /// The checks at the recorded head.
     Checks,
     /// The newest two events of ticket 7.
@@ -1038,10 +1036,6 @@ impl Probe {
             Probe::TicketWrites => s.ticket_writes(&full(), C).map(drop),
             Probe::BlueprintWrites => s.blueprint_writes(&full(), C).map(drop),
             Probe::CodeHostWrites => s.code_host_writes(&full(), C).map(drop),
-            Probe::Facts => s
-                .code_host(&full(), C)
-                .and_then(|mut h| h.facts())
-                .map(drop),
             Probe::Checks => s
                 .code_host(&full(), C)
                 .and_then(|mut h| h.checks(&head(), None))
@@ -1311,7 +1305,6 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("scopes", L("a_cycle_marks_and_closes_nothing"), Why::Writes, &[P::CodeHostWrites]),
     ("scopes", L("a_cycle_with_the_merge_grant_merges_its_own_change"), Why::Writes, &[P::CodeHostWrites]),
     ("scopes", L("a_cycle_marks_and_closes_no_ticket"), Why::Writes, &[P::TicketWrites]),
-    ("pin", L("facts_give_the_projects_id"), Why::Facts, &[P::Facts]),
     ("pin", L("its_own_project_is_written"), Why::Writes, &[P::TicketWrites]),
     ("pin", L("another_projects_id_writes_nothing"), Why::Writes, &[P::TicketWrites]),
     ("tickets", L("recent_is_newest_updated_first"), Why::HostWords, &[P::Recent]),
