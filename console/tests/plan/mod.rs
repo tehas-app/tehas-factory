@@ -111,7 +111,6 @@ pub fn host_git(w: &World) -> (PathBuf, PathBuf) {
 /// a host, systemd behind the slice file, and the real attachment checker
 /// beside the home.
 pub fn host_stubs(w: &World) {
-    tehas_core::testing::install_gh_shim(&w.home).unwrap();
     w.stub("nproc", "echo 16");
     w.fx(
         "home/.gitconfig",

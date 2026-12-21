@@ -23,14 +23,14 @@
 //! confirms the bot's id with --accept-id; the pair stays as it is. This
 //! holds for 1.x lines and realm lines alike.
 //!
-//! Where an adapter program stands beside this console with its component,
-//! or in the home's libexec (`child_program`), the ids are not asked through
-//! gh at all: the record starts that program as the child host for
-//! `TEHAS_REPO` and asks the identity port for the account of each login,
-//! lending it the factory's token. A login the port answers
-//! without is `Missing`, any other refusal is `Failed`; the child's own
-//! words are its reasons. Where the host carries no such program, and
-//! under the suites' gh stub, the record keeps the gh road above.
+//! The ids are asked of the adapter program that stands beside this console
+//! with its component, or in the home's libexec (`child_program`): the
+//! record starts it as the child host for `TEHAS_REPO` and asks the identity
+//! port for the account of each login, lending it the factory's token. A
+//! login the port answers without is `Missing`, any other refusal is
+//! `Failed`; the child's own words are its reasons. Where no such program
+//! stands the record starts no gh: it refuses with 78, names the install of
+//! the adapter host as the cure ([`NO_ADAPTER`]), and records nothing.
 //!
 //! Every line is written `<realm> <login> <id>`, the realm `code-host` for
 //! these logins; a pair of the tickets realm is kept as it is. A file of 1.x
@@ -40,23 +40,21 @@
 //! read with certainty stops with 78 before GitHub is asked, names the line,
 //! and is left as it is.
 //!
-//! With an upstream named, gh is given the token minted through the
+//! With an upstream named, the child is lent the token minted through the
 //! upstream, asked the way the cycle's calls ask it (console/ops/src/github.rs):
-//! neither the App's credential nor the person's is used, and a GH_TOKEN
-//! of the person's is replaced. On the direct path, with an app named and
-//! no GH_TOKEN, gh is given the app's token, made from its key as
-//! `tehasbot adapter-token` makes it. A first install runs this before the
-//! shim is in place, so gh has no other token. A token that cannot be had
-//! stops with 78, except on the upstream path and only there: when no
-//! token could be minted through the upstream the record ends with its
-//! own status 75, since the same command may pass once the mint host
-//! answers.
+//! neither the App's credential nor the person's is used. On the direct path
+//! a GH_TOKEN of the person's environment stands, and with none it is lent
+//! the App's token, made from its key as `tehasbot adapter-token` makes it.
+//! A GH_TOKEN line of instance.env never reaches it: the load refuses the
+//! line. A token that cannot be had stops with
+//! 78, except on the upstream path and only there: when no token could be
+//! minted through the upstream the record ends with its own status 75, since
+//! the same command may pass once the mint host answers.
 //!
 //! Exit: 0 recorded, 64 bad words or an --accept-id of no listed login, 75
 //! when no token could be minted through the upstream, 78 as above or
 //! TEHAS_HOME unset or the file cannot be read or written.
 
-use crate::forge::CALL_BOUND;
 use crate::update::findings::{not_ours, Me};
 use std::collections::BTreeMap;
 use std::env;
@@ -68,6 +66,11 @@ use tehas_core::settings::rules::is_login;
 use tehas_ports::{Actor, Caller, Identity, Login, Outcome, RepoName, Scope, Site};
 
 const USAGE: &str = "usage: console ids record [--accept-id <login>]...";
+
+/// Why the record stops where no adapter program stands to ask: it starts
+/// no gh, and the cure is the adapter host a release install puts in the
+/// home.
+pub const NO_ADAPTER: &str = "no adapter program stands beside this console or in the home's libexec, and the record asks no gh: install the adapter host, which a release install puts in libexec/tehas-adapter (tehas update from a release with the adapter on), then run it again; no user id was recorded";
 
 /// What GitHub said of a login.
 #[derive(Debug, PartialEq)]
@@ -221,70 +224,7 @@ fn logins() -> Vec<String> {
     logins_of(&|k| env::var(k).ok().filter(|v| !v.is_empty()))
 }
 
-/// Give gh the token this record acts with, set through `put` under the
-/// two names gh and the factory's shim read. With an upstream named the
-/// token is the one minted through the upstream, by `token_env` in this
-/// process: the record is not among the programs that ask the token
-/// command (plan, dev, the cycle, setup's git and pair, and the gate)
-/// until tehas-app/tehas-factory#5638 moves that mint.
-/// Neither the App's credential nor the person's is used, and a token the
-/// person left in the environment is replaced, so every ask answers as the
-/// factory's own. On the direct path the App's credential is given, and a
-/// token of the person's own stands.
-/// The error is the exit status the refusal deserves, whether an
-/// adapter host was reached, and the one line saying what could not be
-/// had: a mint stopped by the settings is 78, the stop every other
-/// settings fault takes; any other failure to mint through the upstream
-/// is 75, and the same command may pass once the mint host answers.
-fn give_gh_the_token(
-    upstream: bool,
-    mint: &mut dyn FnMut() -> Result<String, u8>,
-    app: &mut dyn FnMut() -> Result<(), u8>,
-    put: &mut dyn FnMut(&str, &str),
-) -> Result<(), Missed> {
-    let missed = |code, reached, why: &str| Missed {
-        code,
-        reached,
-        why: why.to_string(),
-    };
-    if upstream {
-        return match mint() {
-            Ok(token) => {
-                put("GH_TOKEN", &token);
-                put("TEHAS_GH_TOKEN", &token);
-                Ok(())
-            }
-            // A mint that stopped on the settings is not a host that may
-            // yet answer: its 78 comes through, said and retried like
-            // every other settings stop. Only a mint that was refused or
-            // failed is the record's own 75.
-            Err(tehas_core::exit::SETTINGS) => Err(missed(
-                tehas_core::exit::SETTINGS,
-                true,
-                "the upstream mint stopped on the settings, so no user id was recorded",
-            )),
-            Err(crate::github::MINT_NO_HOST) => Err(missed(
-                tehas_core::exit::ids::NO_MINT,
-                false,
-                "no token minted through the upstream: no adapter host answers, so no user id was recorded",
-            )),
-            Err(_) => Err(missed(
-                tehas_core::exit::ids::NO_MINT,
-                true,
-                "no token minted through the upstream, so no user id was recorded",
-            )),
-        };
-    }
-    app().map_err(|_| {
-        missed(
-            tehas_core::exit::SETTINGS,
-            true,
-            "no GitHub token for the app, so no user id was recorded",
-        )
-    })
-}
-
-/// A token the record could not give its gh, or its child.
+/// A token the record could not give its child.
 #[derive(Debug, PartialEq)]
 struct Missed {
     code: u8,
@@ -317,34 +257,9 @@ fn login_shaped(login: &str) -> bool {
     is_login(account(login))
 }
 
-/// gh by PATH, as `tehas labels` runs it: a login shell has the app's shim
-/// first, and an install from a checkout has the person's own.
-fn ask_github(login: &str) -> Asked {
-    if !login_shaped(login) {
-        return Asked::Missing;
-    }
-    let words = ["api", &format!("users/{login}"), "--jq", ".id"].map(str::to_string);
-    read_id(&tehas_core::call::run("gh", &words, CALL_BOUND))
-}
-
-/// What one call of gh said of a login. Its own text is never passed on: it
-/// may name a host or carry a token.
-fn read_id(ran: &tehas_core::call::Ran) -> Asked {
-    match ran.status {
-        Some(0) if ran.unread => Asked::Failed(": gh gave no answer".into()),
-        Some(0) => match ran.out.trim().parse::<u64>() {
-            Ok(id) => Asked::Id(id),
-            Err(_) => Asked::Failed(": its answer held no id".into()),
-        },
-        // 137 is the kill of a call that outlived its bound.
-        None | Some(137) => Asked::Failed(": gh gave no answer".into()),
-        Some(_) if ran.err.contains("HTTP 404") => Asked::Missing,
-        Some(n) => Asked::Failed(format!(": gh exited {n}")),
-    }
-}
-
-/// The adapter program this record starts as its child, None where it asks
-/// gh: the one answer the look and the start both take. It is the program of
+/// The adapter program this record starts as its child, None where none
+/// stands and the record refuses: the one answer the look and the start
+/// both take. It is the program of
 /// the running console's own tree while the component, the table and the
 /// operations stand there with it, since that program knows the words this
 /// console starts it with: on the first update from 2.1 the home still holds
@@ -352,10 +267,8 @@ fn read_id(ran: &tehas_core::call::Ran) -> Asked {
 /// it is the tree current names, under the same terms: a first update that
 /// was cut between its copies leaves the console of this release beside the
 /// program of 2.1, and the next update starts here. Else it is the home's, as for
-/// a console built from a checkout, whose folder has no component. Where
-/// neither stands the record asks gh as ever, and under the suites' stub
-/// their stub answers, as every other caller of the adapter host is asked
-/// there.
+/// a console built from a checkout, whose folder has no component. The
+/// suites' gh stub changes nothing here: the record asks no gh on any road.
 fn child_program(home: &Path) -> Option<PathBuf> {
     let console = env::current_exe().ok();
     child_program_of(
@@ -378,9 +291,6 @@ fn child_program_of(
     me: &Me,
 ) -> Option<PathBuf> {
     use tehas_core::features;
-    if features::gh_stub_in(&|name| look(name).unwrap_or_default()) {
-        return None;
-    }
     program_of_the_release(look, console, home, me).or_else(|| {
         features::adapter_installed_in(look, Some(home))
             .then(|| home.join("libexec").join("tehas-adapter"))
@@ -434,8 +344,7 @@ fn program_of_the_release(
 }
 
 /// The token the child host lends its calls with, held for the length of
-/// the record: the factory's own word, had the way the record's gh had
-/// its. `pub(crate)` because setup's label make lends the same word.
+/// the record: the factory's own word. `pub(crate)` because setup's label make lends the same word.
 pub(crate) struct ChildToken {
     token: String,
     until: i64,
@@ -461,13 +370,14 @@ impl Lender for ChildToken {
     }
 }
 
-/// The token the child host acts with, on the same two roads the record's
-/// gh was given its: with an upstream named the mint port of the host's
-/// service answers through `token_env`, in this process, and the App is
-/// never entered; on the direct path a token the person left
-/// stands and the App's is made when they left none, given to the
-/// environment as `give_gh_the_app` gives it. The error is the ending the
-/// refusal deserves, of the same shape the gh road's `Missed` takes.
+/// The token the child host acts with: with an upstream named the mint
+/// port of the host's service answers through `token_env`, in this
+/// process, and the App is never entered; on the direct path a token the
+/// person left stands and the App's is made when they left none, given to
+/// the environment as `give_gh_the_app` gives it. A GH_TOKEN line of
+/// instance.env never gets this far: the load refuses it
+/// (tehas-app/tehas-factory#5568). The error is the ending the refusal
+/// deserves.
 fn give_the_child_the_token(
     upstream: bool,
     mint: &mut dyn FnMut() -> Result<String, u8>,
@@ -521,8 +431,8 @@ fn give_the_child_the_token(
 /// What the child host's identity port said of a login, shaped as the
 /// record's asks: the id it carries, the absence of the answer of
 /// `not-found`, and every other refusal in the answer's own line. A name
-/// GitHub would not give is the absence of an account, as on the gh road,
-/// and reaches no call.
+/// GitHub would not give is the absence of an account, and reaches no
+/// call.
 fn ask_the_child(who: &mut dyn Identity, login: &str) -> Asked {
     if !login_shaped(login) {
         return Asked::Missing;
@@ -603,11 +513,12 @@ struct Carried<'a> {
 
 /// `record` asked of the adapter's child host: the program bound for the
 /// instance's repository, the factory's token lent with each call, and the
-/// identity port asked for every login. The token is had first, as on the gh road; then `first` runs once, and the
-/// child stands only after both. A child that cannot be started, a name
-/// that is no repository, and an answer that carries no id each stop the
-/// record with its own line and nothing written; a mint that cannot be had
-/// ends it as the gh road ends it.
+/// identity port asked for every login. The token is had first; then
+/// `first` runs once, and the child stands only after both. A child that
+/// cannot be started, a name that is no repository, and an answer that
+/// carries no id each stop the record with its own line and nothing
+/// written; a mint that cannot be had ends it with 75, and a token the
+/// settings refuse with 78.
 fn record_over_child(
     carried: &Carried<'_>,
     first: &mut dyn FnMut() -> u8,
@@ -747,43 +658,7 @@ pub fn record_here(accept: &[String]) -> u8 {
     record_then(accept, &mut || 0).code()
 }
 
-/// The environment of the record's children: names hidden from the
-/// process and names given to it for the length of the record, each put
-/// back when the record ends. The gh the record runs inherits them from
-/// the process; the process stands again as it was found, so the update
-/// that ran the record goes on spawning its other children (install.sh,
-/// the finisher) with the person's own environment, as setup's `tool`
-/// holds its git and gh children apart from the installer's.
-struct ForTheChildren {
-    saved: Vec<(String, Option<std::ffi::OsString>)>,
-}
-
-impl ForTheChildren {
-    fn new() -> ForTheChildren {
-        ForTheChildren { saved: Vec::new() }
-    }
-    fn hide(&mut self, name: &str) {
-        self.saved.push((name.to_string(), env::var_os(name)));
-        env::remove_var(name);
-    }
-    fn give(&mut self, name: &str, value: &std::ffi::OsStr) {
-        self.saved.push((name.to_string(), env::var_os(name)));
-        env::set_var(name, value);
-    }
-}
-
-impl Drop for ForTheChildren {
-    fn drop(&mut self) {
-        for (name, value) in self.saved.drain(..).rev() {
-            match value {
-                Some(v) => env::set_var(name, v),
-                None => env::remove_var(name),
-            }
-        }
-    }
-}
-
-/// `record_here`, with `first` run once gh holds the token and before
+/// `record_here`, with `first` run once the token is had and before
 /// any id is asked: a status other than 0 from it ends the record with
 /// nothing written. The update records the project pin there on the
 /// upstream path, so the ids go on record only once the pin is, and the
@@ -806,107 +681,32 @@ pub(crate) fn record_then(accept: &[String], first: &mut dyn FnMut() -> u8) -> E
         return Ended::Status(code);
     }
     let upstream = crate::github::names_upstream();
-    // With an adapter program to start, the ids ride the child host it
-    // gives; the gh below answers where there is none, and under the suites'
-    // stub.
-    if let Some(program) = child_program(Path::new(&home)) {
-        return record_over_child(
-            &Carried {
-                home: Path::new(&home),
-                program: &program,
-                logins: &logins,
-                accept,
-                upstream,
-                look: &tehas_core::features::env_lookup,
-                open: &open_child,
-            },
-            first,
-            &mut |up| {
-                give_the_child_the_token(
-                    up,
-                    &mut crate::github::token_of_the_record,
-                    &mut crate::github::give_gh_the_app,
-                    &tehas_core::features::env_lookup,
-                )
-            },
-        );
-    }
-    // The socket directory is the host's word for the login user,
-    // written beside the credential file: an update run from a command
-    // that did not start from a login shell finds it there, as env.sh
-    // exports it for one that did. It is the person's own word, not a
-    // credential: it goes to the process before the guard and stays, so
-    // the update's later children (the finisher's `tehasbot
-    // adapter-token --cycle`) find the mint port as they did before the
-    // guard existed.
-    if upstream {
-        crate::github::give_the_process_the_adapter_socket();
-    }
-    // The names the record gives its children live on the process only
-    // for the record's length: the gh the record runs sees them, and
-    // the process holds the person's own again when the record ends, so
-    // the update's later children keep the person's HOME, netrc and gh
-    // config. Never set these on the process past this guard: the
-    // update spawns install.sh in the same process.
-    let mut children = upstream.then(ForTheChildren::new);
-    if let Some(children) = children.as_mut() {
-        // The record acts as the factory, not as the person who ran the
-        // update: no token, host or stored config of theirs reaches the
-        // gh the ids are asked through, which gets a config directory
-        // of its own under the home.
-        for name in crate::github::GH_NAMES_OF_THE_PERSON {
-            children.hide(name);
-        }
-        // gh and git act as the factory, not as the person who ran the
-        // update: the record's children are given NETRC naming an empty
-        // file and HOME an empty directory of the factory's own, so no
-        // netrc or file of the person's home answers a 401 for them.
-        children.give("NETRC", std::ffi::OsStr::new("/dev/null"));
-        let dir = match crate::github::own_gh_config_dir(Path::new(&home)) {
-            Ok(dir) => dir,
-            Err(why) => {
-                eprintln!("tehas: ids record: the gh config directory of the factory's own cannot be made under {home}: {why}");
-                return Ended::Status(78);
-            }
-        };
-        children.give("GH_CONFIG_DIR", dir.as_os_str());
-        let own_home = match crate::github::own_git_home(Path::new(&home)) {
-            Ok(dir) => dir,
-            Err(why) => {
-                eprintln!("tehas: ids record: the home of the factory's own cannot be made under {home}: {why}");
-                return Ended::Status(78);
-            }
-        };
-        children.give("HOME", own_home.as_os_str());
-    }
-    if let Err(missed) = give_gh_the_token(
-        upstream,
-        &mut crate::github::token_of_the_record,
-        &mut crate::github::give_gh_the_app,
-        &mut |k, v| match children.as_mut() {
-            Some(children) => children.give(k, std::ffi::OsStr::new(v)),
-            None => env::set_var(k, v),
+    // The ids ride the child host the adapter program gives; where none
+    // stands the record refuses and starts no gh.
+    let Some(program) = child_program(Path::new(&home)) else {
+        eprintln!("tehas: ids record: {NO_ADAPTER}");
+        return Ended::Status(78);
+    };
+    record_over_child(
+        &Carried {
+            home: Path::new(&home),
+            program: &program,
+            logins: &logins,
+            accept,
+            upstream,
+            look: &tehas_core::features::env_lookup,
+            open: &open_child,
         },
-    ) {
-        eprintln!("tehas: ids record: {}", missed.why);
-        return if missed.code == tehas_core::exit::ids::NO_MINT {
-            Ended::NoMint {
-                reached: missed.reached,
-            }
-        } else {
-            Ended::Status(missed.code)
-        };
-    }
-    let rc = first();
-    if rc != 0 {
-        return Ended::Status(rc);
-    }
-    Ended::Status(record_in(
-        Path::new(&home),
-        &logins,
-        accept,
-        &mut ask_github,
-    ))
+        first,
+        &mut |up| {
+            give_the_child_the_token(
+                up,
+                &mut crate::github::token_of_the_record,
+                &mut crate::github::give_gh_the_app,
+                &tehas_core::features::env_lookup,
+            )
+        },
+    )
 }
 
 /// The pairs of `home`, or 78 said when its file cannot be read.
@@ -974,7 +774,7 @@ pub fn main(given: &[String]) -> u8 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use tehas_core::home::{Home, TokenDir};
 
@@ -1422,126 +1222,6 @@ mod tests {
         fs::remove_dir_all(&h).unwrap();
     }
 
-    /// With an upstream named the record acts with the token minted
-    /// through the upstream: the mint is asked once, its token is what
-    /// gh is given under both names, and the App is never entered. On
-    /// the direct path the App's credential is given and no mint is
-    /// asked. A mint that cannot be had stops the record with its own
-    /// line and gives gh nothing.
-    #[test]
-    fn the_upstream_record_asks_the_mint_and_not_the_app() {
-        let mut minted = 0;
-        let mut app_asks = 0;
-        let mut given: Vec<(String, String)> = Vec::new();
-        let got = give_gh_the_token(
-            true,
-            &mut || {
-                minted += 1;
-                Ok("ghs_up".to_string())
-            },
-            &mut || {
-                app_asks += 1;
-                Ok(())
-            },
-            &mut |k, v| given.push((k.to_string(), v.to_string())),
-        );
-        assert!(got.is_ok(), "the minted token is had");
-        assert_eq!(minted, 1, "the upstream mint was not asked");
-        assert_eq!(app_asks, 0, "the App was entered");
-        assert_eq!(
-            given,
-            vec![
-                ("GH_TOKEN".to_string(), "ghs_up".to_string()),
-                ("TEHAS_GH_TOKEN".to_string(), "ghs_up".to_string()),
-            ],
-            "gh is given the minted token under both names"
-        );
-        // The direct path: the App's credential, no mint, no puts.
-        let mut minted = 0;
-        let mut app_asks = 0;
-        let got = give_gh_the_token(
-            false,
-            &mut || {
-                minted += 1;
-                Ok("no".to_string())
-            },
-            &mut || {
-                app_asks += 1;
-                Ok(())
-            },
-            &mut |_, _| panic!("the direct path puts nothing of its own"),
-        );
-        assert!(got.is_ok(), "the App's token is had");
-        assert_eq!(
-            (app_asks, minted),
-            (1, 0),
-            "the direct path asks the App, not the mint"
-        );
-        // A mint that was refused or failed is the record's own line and
-        // its own status 75: nothing of the App's reaches gh, the words
-        // name the upstream, and the same command may pass once the host
-        // answers. A mint that stopped on the settings is no such
-        // promise: its 78 comes through unchanged.
-        let mut app_asks = 0;
-        let Missed {
-            code, why: line, ..
-        } = give_gh_the_token(
-            true,
-            &mut || Err(1),
-            &mut || {
-                app_asks += 1;
-                Ok(())
-            },
-            &mut |_, _| panic!("a refused mint gives gh nothing"),
-        )
-        .unwrap_err();
-        assert_eq!(app_asks, 0, "the App was entered for a mint refused");
-        assert_eq!(
-            code,
-            tehas_core::exit::ids::NO_MINT,
-            "a mint that was refused or failed is the record's 75"
-        );
-        assert!(
-            line.contains("minted through the upstream")
-                && line.contains("no user id was recorded"),
-            "{line}"
-        );
-        let mut app_asks = 0;
-        let Missed {
-            code, why: line, ..
-        } = give_gh_the_token(
-            true,
-            &mut || Err(78),
-            &mut || {
-                app_asks += 1;
-                Ok(())
-            },
-            &mut |_, _| panic!("a settings refusal gives gh nothing"),
-        )
-        .unwrap_err();
-        assert_eq!(app_asks, 0, "the App was entered for a refused setting");
-        assert_eq!(
-            code,
-            tehas_core::exit::SETTINGS,
-            "the mint's settings refusal is 78, not a 75 to retry later"
-        );
-        assert!(line.contains("no user id was recorded"), "{line}");
-        // Every other failure keeps 78: an App that gives no token on the
-        // direct path is a setting or a key that will not mend by waiting.
-        let Missed { code, .. } = give_gh_the_token(
-            false,
-            &mut || panic!("the direct path mints nothing"),
-            &mut || Err(78),
-            &mut |_, _| panic!("a refused App gives gh nothing"),
-        )
-        .unwrap_err();
-        assert_eq!(
-            code,
-            tehas_core::exit::SETTINGS,
-            "an App that gives no token stays 78"
-        );
-    }
-
     /// The bot's login is listed always, the whole login: with the
     /// millwright's App set the millwright answers as the app's account
     /// and the bot's own line stands beside it, and without it the bot
@@ -1582,7 +1262,7 @@ mod tests {
 
     /// What the law's identity answers of one login.
     #[derive(Clone)]
-    enum Says {
+    pub(crate) enum Says {
         Has(u64),
         Absent,
         WithoutId,
@@ -1592,13 +1272,13 @@ mod tests {
     /// The law's child identity: answers logins from its table, counts
     /// every login it was asked for, and refuses every other ask. The
     /// count is shared with every handle the site hands out.
-    struct Answered {
+    pub(crate) struct Answered {
         table: BTreeMap<String, Says>,
         asked: Arc<Mutex<Vec<String>>>,
     }
 
     impl Answered {
-        fn of(table: &[(&str, Says)]) -> Arc<Answered> {
+        pub(crate) fn of(table: &[(&str, Says)]) -> Arc<Answered> {
             Arc::new(Answered {
                 table: table
                     .iter()
@@ -1653,13 +1333,13 @@ mod tests {
     }
 
     /// The law's child site: the identity of `who`, and no other port.
-    struct ChildOf {
+    pub(crate) struct ChildOf {
         who: Arc<Answered>,
         no_identity: bool,
     }
 
     impl ChildOf {
-        fn of(who: &Arc<Answered>) -> Arc<dyn Site + Send + Sync> {
+        pub(crate) fn of(who: &Arc<Answered>) -> Arc<dyn Site + Send + Sync> {
             Arc::new(ChildOf {
                 who: who.clone(),
                 no_identity: false,
@@ -1873,11 +1553,15 @@ mod tests {
             Some(homes.clone())
         );
 
-        // The suites' stub, and a selector that turns the adapter off.
-        for (name, value) in [(features::GH_STUB_VAR, "1"), ("TEHAS_ADAPTER", "on")] {
-            let look = |n: &str| (n == name).then(|| value.to_string());
-            assert_eq!(child_program_of(&look, Some(&console), &old, &me), None);
-        }
+        // A selector that turns the adapter off leaves none; the suites'
+        // gh stub changes nothing, as the record asks no gh on any road.
+        let off = |n: &str| (n == "TEHAS_ADAPTER").then(|| "on".to_string());
+        assert_eq!(child_program_of(&off, Some(&console), &old, &me), None);
+        let stub = |n: &str| (n == features::GH_STUB_VAR).then(|| "1".to_string());
+        assert_eq!(
+            child_program_of(&stub, Some(&console), &old, &me),
+            Some(new.clone())
+        );
 
         // A build in a checkout has the program beside it and no component,
         // and so has a package that lacks any of the three.
@@ -2128,7 +1812,7 @@ mod tests {
         );
         assert_eq!(got.as_deref(), Ok("ghs_up"), "the minted token is held");
         assert_eq!((minted, app_asks), (1, 0), "the App was not entered");
-        // Each refusal of the mint ends as the gh road's ends: the owed
+        // Each refusal of the mint: the owed
         // settings word is a 78, and any other a 75 that may pass once
         // the host answers, said apart by whether a host was reached.
         let Missed { code, .. } = give_the_child_the_token(
@@ -2219,42 +1903,19 @@ mod tests {
         );
     }
 
-    fn ran(status: Option<i32>, out: &str, err: &str) -> tehas_core::call::Ran {
-        tehas_core::call::Ran {
-            status,
-            out: out.to_string(),
-            err: err.to_string(),
-            truncated: false,
-            unread: false,
-        }
-    }
-
+    /// tehas-app/tehas-factory#5522: the record starts no gh on any road,
+    /// and where no adapter program stands its refusal names the cure.
     #[test]
-    fn a_login_gh_does_not_find_is_missing() {
-        let gone = ran(Some(1), "", "gh: Not Found (HTTP 404)\n");
-        assert_eq!(read_id(&gone), Asked::Missing);
-        assert_eq!(read_id(&ran(Some(0), "510\n", "")), Asked::Id(510));
-    }
-
-    #[test]
-    fn a_failed_call_of_gh_is_named_by_its_exit_and_not_by_its_words() {
-        let said = "gh: could not reach proxy.example.test with ghs_secret";
-        for (status, why) in [
-            (Some(1), ": gh exited 1"),
-            (Some(137), ": gh gave no answer"),
-            (None, ": gh gave no answer"),
-        ] {
-            assert_eq!(
-                read_id(&ran(status, "", said)),
-                Asked::Failed(why.to_string()),
-                "{status:?}"
-            );
+    fn the_record_starts_no_gh_and_its_refusal_names_the_adapter() {
+        let code = include_str!("ids.rs");
+        let code = &code[..code.find("#[cfg(test)]").unwrap()];
+        for start in ["call::run(", "Command::new(", "\"gh\""] {
+            assert!(!code.contains(start), "the record holds {start}");
         }
-        let cut = tehas_core::call::Ran {
-            unread: true,
-            ..ran(Some(0), "51", "")
-        };
-        assert_eq!(read_id(&cut), Asked::Failed(": gh gave no answer".into()));
+        assert_eq!(
+            NO_ADAPTER,
+            "no adapter program stands beside this console or in the home's libexec, and the record asks no gh: install the adapter host, which a release install puts in libexec/tehas-adapter (tehas update from a release with the adapter on), then run it again; no user id was recorded"
+        );
     }
 
     #[test]

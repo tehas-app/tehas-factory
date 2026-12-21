@@ -36,13 +36,14 @@ t_eq "$t_rc" 0
 t_eq "$(cat "$T/rustc-path")" "$T/home/tehas/bin:$T/home/tehas/tools/node/bin:$T/home/.local/bin:$T/home/.bun/bin:$T/home/.cargo/bin:$T_PATH"
 t_eq "$(cat "$T/rustc-homes")" "$T/home/tehas $T/home/.local $T/home/.cargo $T/home/.rustup"
 
-t_case "check reports a tool at another version and exits 1"
-t_stub gh 'echo "gh version 2.0.0 (2022-01-01)"'
+t_case "check reports a tool at another version and exits 1, and has no row of gh"
+t_stub bun 'echo "2.0.0"'
 t_run "$bootstrap check"
 t_eq "$t_rc" 1
-t_contains "$(grep '^gh ' <<<"$t_out")" "2.0.0"
-t_contains "$(grep '^gh ' <<<"$t_out")" "$GH_VERSION"
-t_contains "$(grep '^gh ' <<<"$t_out")" "DIFFERS"
+t_contains "$(grep '^bun ' <<<"$t_out")" "2.0.0"
+t_contains "$(grep '^bun ' <<<"$t_out")" "$BUN_VERSION"
+t_contains "$(grep '^bun ' <<<"$t_out")" "DIFFERS"
+t_eq "$(grep -c '^gh ' <<<"$t_out")" 0
 
 t_case "check reports an npm tool at its version but not on the pinned tree, as user would replace it"
 all_present

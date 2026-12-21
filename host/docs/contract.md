@@ -2160,7 +2160,7 @@ speaks to.
 
 The mint port exists and the factory's own calls use it: with an
 upstream named, the token of a cycle, a planning turn or a session, the
-token of the host's gh and git through the shim, and the ones `console
+token of the host's git, and the ones `console
 ids record` and the `tehas setup` project pin read with are all minted
 through the upstream. The other asks of `tehasbot adapter-token`,
 `--check` and `--read`, stop there with 78:
@@ -2254,10 +2254,9 @@ repository alone, and for that repository alone.
   under the state
   directory with a link at the name refused, so those children read no home
   of the person's, no `~/.netrc` of theirs and no git or gh config of
-  theirs, and gh and git over https ask only the factory's shim, so both
-  fail rather than use a login of the person's without the token minted
-  through the upstream. A run whose shim is still missing after its first
-  install stops with exit 1, naming the file. Neither the run, the first
+  theirs, and git over https asks only the factory's credential helper, so
+  it fails rather than use a login of the person's without the token minted
+  through the upstream. The run starts no gh. Neither the run, the first
   install of `install.sh` nor `tehas update` makes labels on `TEHAS_REPO`:
   with an upstream named this release leaves the labels out, and industry
   create and upgrade make the labels. The run and the update say their skip,

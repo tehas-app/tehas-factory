@@ -169,6 +169,9 @@ fn the_upstream_update_run_s_network_git_gets_no_credential_of_the_person() {
     )
     .unwrap();
     fs::create_dir_all(h.home.join("work/.git")).unwrap();
+    // The run's own git home, as `tehas setup` leaves it on the upstream
+    // road: the record of ids, which asks no gh, makes none of its own.
+    fs::create_dir_all(Home::new(&h.home).state_dir().join("git-home")).unwrap();
     h.stub(
         "curl",
         "cat >/dev/null\necho '{\"data\":[{\"id\":\"test-model\"}]}'",

@@ -9,7 +9,7 @@
 //! verb of this program: in this process, under the settings through `console
 //! run` (src/run.rs) where it needs them. Nothing here loads the settings.
 //!
-//! `tehasbot adapter-token` is what host/shim/gh and the poll run for the app's
+//! `tehasbot adapter-token` is what the poll and the factory's git run for the app's
 //! token, `tehasbot git-credential` is what the host's git asks for it
 //! (lib/adapter-app.sh), and `console tehas dev-login` is what the sudo rule of `bootstrap.sh
 //! dev` names: none has a script of its own.

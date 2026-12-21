@@ -81,6 +81,7 @@ t_case "a home with the marker is installed into though it is not empty"
 mkdir -p "$other/docs"
 echo "a page this checkout does not have" >"$other/docs/gone.md"
 : >"$other/$install_marker"
+th=$other plant_home_child "$T/ids-world.json"
 t_run "TEHAS_HOME='$other' '$install'"
 t_eq "$t_rc" 0
 t_eq "$([ -f "$other/libexec/setup" ] && echo there)" "there"
@@ -96,6 +97,7 @@ for pair in vipune+oo vipune oo none; do
   for f in vipune oo; do
     case $pair in *"$f"*) printf '#!/bin/sh\n' >"$fixture/libexec/tools/$f" && chmod 755 "$fixture/libexec/tools/$f" ;; esac
   done
+  th=$other plant_home_child "$T/ids-world.json"
   t_run "TEHAS_HOME='$other' '$install'"
   t_eq "$t_rc" 0
   installed=$([ -x "$other/libexec/tools/vipune" ] && [ -x "$other/libexec/tools/oo" ] && echo there)
@@ -147,6 +149,7 @@ booted=$T/booted-home
 rm -rf "$booted"
 mkdir -p "$booted/bin" "$booted/tools/node/bin" "$booted/tools/npm/pi" "$booted/repos" "$booted/tmp/dl"
 echo "#!/bin/sh" >"$booted/tools/node/bin/node"
+th=$booted plant_home_child "$T/ids-world.json"
 t_run "TEHAS_HOME='$booted' '$install'"
 t_eq "$t_rc" 0
 t_eq "$([ -f "$booted/$install_marker" ] && echo there)" "there"
@@ -161,6 +164,7 @@ rm -rf "$snapped"
 mkdir -p "$snapped/logs" "$snapped/mcp"
 echo '{"api":1}' >"$snapped/mcp/sessions.jsonl"
 echo '{"api":1,"by":"week"}' >"$snapped/mcp/outcomes.jsonl"
+th=$snapped plant_home_child "$T/ids-world.json"
 t_run "TEHAS_HOME='$snapped' '$install'"
 t_eq "$t_rc" 0
 t_eq "$([ -f "$snapped/$install_marker" ] && echo there)" "there"

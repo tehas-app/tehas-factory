@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for lib/adapter-app.sh and the bash around the app's token: the settings
-# that name the app, tehas_github_app_env, the gh shim and env.sh. The token
+# that name the app, tehas_github_app_env and env.sh. The token
 # itself, tehasbot adapter-token, tehas adapter check and console ids record are
 # tested in Rust (console/tests/github_app.rs).
 # openssl and curl are stubs: no key is read, no network is asked.
@@ -55,53 +55,39 @@ for bad in "TEHAS_ADAPTER_APP_ID=app" "TEHAS_ADAPTER_APP_ID=0"; do
   t_contains "$t_out" "${bad%%=*} is not valid"
 done
 
-# An installed home for the shim and env.sh: the real commands at their
-# installed paths, gh a stub that says the token it was given.
+# An installed home for env.sh: the real commands at their installed paths,
+# and a gh of the person's own on their PATH, a stub that says the token it
+# was given.
 installed() {
   local h=$T/home/tehas
-  mkdir -p "$h/lib" "$h/libexec" "$h/bin" "$h/shim"
+  mkdir -p "$h/lib" "$h/libexec" "$h/bin" "$T/person"
   cp "$T_ROOT/lib/config.sh" "$T_ROOT/lib/adapter-app.sh" "$T_ROOT/lib/paths.sh" "$h/lib/"
   cp "$T_ROOT/bin/tehasbot" "$h/bin/"
   ln -sf "$T_CONSOLE" "$h/libexec/console"
-  cp "$T_ROOT/host/shim/gh" "$h/shim/gh"
   cp "$T_ROOT/host/env.sh" "$h/env.sh"
-  printf '#!/usr/bin/env bash\necho "gh $* token=${GH_TOKEN:-none}"\n' >"$h/bin/gh"
-  chmod +x "$h/bin/gh" "$h/shim/gh" "$h/bin/tehasbot"
+  printf '#!/usr/bin/env bash\necho "gh $* token=${GH_TOKEN:-none}"\n' >"$T/person/gh"
+  chmod +x "$T/person/gh" "$h/bin/tehasbot"
 }
 
-t_case "tehas_github_app_env drops GH_TOKEN, puts the shim first and gives git tehasbot's helper"
+t_case "tehas_github_app_env drops GH_TOKEN, puts nothing on PATH and gives git tehasbot's helper"
 reset
-t_run "GH_TOKEN=ghp_user; $lib && tehas_github_app_env && tehas_github_app_env
-  echo \"token=\${GH_TOKEN:-none}\"; echo \"\$PATH\" | tr : '\n' | grep -c -x \"\$TEHAS_HOME/shim\"; echo \"\${PATH%%:*}\"
+t_run "GH_TOKEN=ghp_user; before=\$PATH; $lib && tehas_github_app_env && tehas_github_app_env
+  echo \"token=\${GH_TOKEN:-none}\"; [ \"\$PATH\" = \"\$before\" ] && echo 'PATH as it was'
   echo \"\$GIT_CONFIG_COUNT|\$GIT_CONFIG_KEY_0|\$GIT_CONFIG_VALUE_0|\$GIT_CONFIG_KEY_1|\$GIT_CONFIG_VALUE_1\""
 t_eq "$t_rc" 0
 t_eq "$t_out" "token=none
-1
-$T/home/tehas/shim
+PATH as it was
 2|credential.https://github.com.helper||credential.https://github.com.helper|!$T/home/tehas/bin/tehasbot git-credential"
 
-t_case "the shim runs no gh when no token could be had"
-reset
-installed
-T_ENV=(CURL_FAILS=1)
-t_run "TEHAS_ADAPTER_APP_ID=5452597 $T/home/tehas/shim/gh pr list"
-t_eq "$t_rc" 1
-t_lacks "$t_out" "gh pr list"
-
-t_case "env.sh with an app: the shim is first, git asks tehasbot, and the user token is gone"
-reset
-installed
-t_run "export GH_TOKEN=ghp_user; . $T/home/tehas/env.sh; command -v gh; echo \"token=\${GH_TOKEN:-none}\"; git config --get-all credential.https://github.com.helper | tail -n 1"
-t_eq "$t_out" "$T/home/tehas/shim/gh
+for ro in 0 1; do
+  t_case "env.sh with an app, read-only $ro: git asks tehasbot, the user token is gone, and gh is the person's own"
+  reset
+  installed
+  T_APP_WORLD=0 t_instance "${app[@]}" TEHAS_READ_ONLY=$ro
+  t_run "export GH_TOKEN=ghp_user PATH=$T/person:\$PATH; . $T/home/tehas/env.sh; command -v gh; echo \"token=\${GH_TOKEN:-none}\"; git config --get-all credential.https://github.com.helper | tail -n 1"
+  t_eq "$t_out" "$T/person/gh
 token=none
 !$T/home/tehas/bin/tehasbot git-credential"
-
-t_case "env.sh on a read-only instance puts the shim first, once"
-reset
-installed
-T_APP_WORLD=0 t_instance "${app[@]}" TEHAS_READ_ONLY=1
-t_run ". $T/home/tehas/env.sh; . $T/home/tehas/env.sh; command -v gh; echo \"\$PATH\" | tr : '\\n' | grep -c -x \"$T/home/tehas/shim\""
-t_eq "$t_out" "$T/home/tehas/shim/gh
-1"
+done
 
 t_done

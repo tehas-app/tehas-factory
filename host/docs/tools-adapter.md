@@ -17,11 +17,9 @@ tail ~/tehas/logs/refresh.log
 1.x, so a program that calls it keeps working, and prints the same words and
 the same object.
 
-It finds the factory's own `gh` whatever `PATH` the caller gives: it puts
-`~/tehas/shim` and `~/tehas/bin` first on `PATH` before it reads GitHub, so a
-caller without a login shell reads through the shim as a login shell would.
-When no `gh` can be run at all, the reason says `gh not found` rather than
-that GitHub did not answer.
+It finds the factory's own tools whatever `PATH` the caller gives: it puts
+`~/tehas/bin` first on `PATH`, so a caller without a login shell runs them as
+a login shell would. It starts no `gh`.
 
 Asks for the refresh of one of the factory's own pull requests that conflicts
 with the branch: it writes a request, `~/tehas/state/refresh/<issue>.json`, for
@@ -114,7 +112,7 @@ tehasbot adapter-token --read    # the reads on TEHAS_REPO, for the plugin gate
 tehasbot adapter-token --release # the read of the instance's release repository
 ```
 
-What the gh shim, the poll and the cycles run for a token. A person checks
+What the host's git, the poll and the cycles run for a token. A person checks
 the token with [tehas adapter check](#tehas-adapter-check).
 
 Makes the installation token of the GitHub App named by `TEHAS_ADAPTER_APP_ID`.
@@ -211,14 +209,11 @@ read.
 `~/tehas/state/github`, `~/tehas/state/adapter-read` and
 `~/tehas/state/adapter-release`.
 
-With an app named, the host acts as the app. `env.sh` puts `~/tehas/shim`
-first on `PATH`: its `gh` takes a token from `tehasbot adapter-token` at every
-call and runs `~/tehas/bin/gh`, so a command that runs for hours never holds an
-expired token. One exception: a call given `TEHAS_GH_TOKEN` in its environment
-uses that as `GH_TOKEN` and runs no `adapter-token` at all. The dispatcher's
-poll takes the token once at its start and gives it to every `gh` it runs that
-way, and to `tidy`, `status` and `health` when it runs them, so twenty calls of
-a poll ask for one token and not twenty (#938, #965). The name of the token is
+With an app named, the host acts as the app. tehas puts no `gh` on `PATH`
+and installs none: a `gh` on the host is the person's own. The dispatcher's
+poll takes the token once at its start and gives it to `tidy`, `status` and
+`health` as `TEHAS_GH_TOKEN` when it runs them, so a poll asks for one token
+and not one for each (#938, #965). The name of the token is
 not how the status knows the poll ran it: the poll gives the status
 `TEHAS_FROM_POLL=1` as well, and nothing else takes that name (see
 [tehasbot health](/tools-health#tehasbot-health)). The
@@ -229,8 +224,9 @@ written). It gives git the host's own token, and the name git sends with it,
 for `https://github.com` alone: another host, another protocol or a question
 with a path gets no answer, and what git asks it to store or erase it lets
 pass. With no token to be had it gives no answer and ends 1, or 78 for a
-missing setting, the reason on standard error. A `GH_TOKEN` in `~/.config/tehas/env` is refused
-(exit 78), so nothing acts as the user it belongs to. The dispatcher and the refresh take the
+missing setting, the reason on standard error. A `GH_TOKEN` in `~/.config/tehas/env` or in
+`instance.env` is refused (exit 78), the second with the file named, so
+nothing acts as the user it belongs to. The dispatcher and the refresh take the
 bot's login from `~/tehas/state/github/login`: an installation token cannot ask
 GitHub who it is.
 
@@ -293,36 +289,20 @@ reads standard input is not retried.
 GitHub names an app `<slug>[bot]` in its REST answers and `<slug>` in GraphQL:
 where tehas compares a GraphQL author with the bot it drops the `[bot]`.
 
-What the shim of `~/tehas/shim/gh` counts as a write is what a call asks GitHub
-to do, and not how it asks it. `gh api graphql` sends POST whatever it asks
-for, a query among them, so the method says nothing there and the shim reads
-the first word of the document instead: a query, a fragment, or a document that
-names no operation reads and is not logged, and only a `mutation` adds a line
-of kind `api POST`. An idle poll of the dispatcher asks nothing but queries, so
-it writes nothing. See [GitHub App identity](/adapter-app).
-
-A write that GitHub refuses for a rate limit is sent once more after 60
-seconds, and only that call: gh shows no `Retry-After`,
-and GitHub asks for a minute when it names none. A rate limit here is a failed
-call whose error stream says `HTTP 429`, or `HTTP 403` together with the words
-`rate limit` in any case (`secondary rate limit` among them). The words with
-no 403 or 429, such as a GraphQL limit, are not sent again: a write of several
-steps sent again can make a second issue. The plugin's `gh` in the container reads a
-limit the same way, except that there the words must come after the 403 in
-the stream, as gh prints them. Both attempts are lines of the log. A write
-that reads standard input is sent once. So is a write typed at a terminal:
-gh's output stays the terminal, so `gh pr create` and the other commands that
-ask still ask, and a rate limit shows at once. Nothing is shared between
-calls, so a call that waits holds up no other.
+The plugin's `gh` in the container sends a write that GitHub refuses for a
+rate limit once more after 60 seconds, and only that call: gh shows no
+`Retry-After`, and GitHub asks for a minute when it names none. A rate limit
+there is a failed call whose error stream says `HTTP 429`, or `HTTP 403`
+followed by the words `rate limit` in any case (`secondary rate limit` among
+them), as gh prints them. The words with no 403 or 429, such as a GraphQL
+limit, are not sent again: a write of several steps sent again can make a
+second issue.
 
 The calls tehas's programs run themselves are sent once: the poll's, those of
 `tehasbot status` and the tidy, the console's commands, and the cycle's report,
 hooks, finish and the files it fetches. A rate-limited write of theirs fails at
-once and is not sent again after the minute. They tell the shim with an
-internal switch that is no setting: an instance.env that sets it is warned of,
-and the line is dropped. The cycle's calls it runs under `timeout` (its start,
-the comments of `tehas work`, the supervisor's) keep the retry, and so do the
-container's gh, the relay's calls for it, and a `gh` you run on the host.
+once and is not sent again after the minute. A `gh` a person runs on the
+host is their own: tehas neither wraps it nor retries it.
 
 A caller with a time limit of its own, such as the poll's 30 seconds a call, ends the call at its limit; the poll's action
 journal settles that write on a later poll. A write that ended at its limit,

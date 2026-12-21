@@ -105,9 +105,11 @@ if real_store "a held cycle lock with no old record refuses nothing"; then
   t_eq "$t_rc" 0
 fi
 
-# The home as 2.1 leaves it: the shim, no adapter library, a token of a cycle.
+# The home as 2.1 leaves it: the gh shim, no adapter library, a token of a
+# cycle. This release installs no shim, so the case puts 2.1's back.
 installed_2_1() {
   installed
+  mkdir -p "$th/shim" && printf '#!/bin/sh\n' >"$th/shim/gh"
   rm "$th/lib/adapter-app.sh"
   mkdir -p "$th/state/github-cycle"
   echo t >"$th/state/github-cycle/token"

@@ -5,7 +5,7 @@ mod work;
 
 use std::fs;
 use std::path::Path;
-use tehas_core::testing::{install_gh_shim, DOCKER_BIN};
+use tehas_core::testing::DOCKER_BIN;
 use tehas_ports::fake::{BlueprintsOp, Fault, Op, TicketsOp};
 use work::{
     count_of, has, lacks, security_of, unknown_options, World, A, DOCKER_OPTS, F, GIF, JPG, PNG,
@@ -14,11 +14,8 @@ use work::{
 
 fn world(name: &str) -> World {
     let w = World::new(name);
-    // The home keeps its own shim of gh, as install.sh leaves it: a law that
-    // asks GitHub goes through it, and the served law answers on the site,
-    // so the runner behind it never runs. Nothing answers the code host: a
+    // The served law answers on the site. Nothing answers the code host: a
     // run that still asks it reaches the denied recorder and fails the test.
-    install_gh_shim(&w.home).unwrap();
     // What the curl stub hands out for the files the fetch asks.
     w.stub_curl();
     w

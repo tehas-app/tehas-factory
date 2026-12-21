@@ -331,7 +331,6 @@ impl Dev {
         let w = World::new(&format!("dev-{name}"));
         // The denied recorder of the PATH stands for gh: it records a run of
         // the command and fails it, so a case that reaches it fails by name.
-        tehas_core::testing::install_gh_shim(&w.home).unwrap();
         w.stub("nproc", "echo 16");
         let t = w.t().to_path_buf();
         let upstream = t.join("git/acme/widget");

@@ -118,7 +118,6 @@ pub fn lint_files(root: &Path, given: &Given) -> Vec<PathBuf> {
         "install.sh",
         "bootstrap.sh",
         "host/env.sh",
-        "host/shim/gh",
         "host/sandbox/build.sh",
         "host/login/tehas",
         "host/release/install",

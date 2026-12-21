@@ -159,7 +159,8 @@ tehas adapter check
 
 It prints the app, the installation, the bot's login, when the token runs out
 and whether the installation reaches `TEHAS_REPO`, and never the token itself.
-`command -v gh` now answers `~/tehas/shim/gh`.
+tehas puts no `gh` on `PATH`: a `gh` on the host is the person's own and acts
+with their own login.
 
 ## The permission to read the checks
 
@@ -245,13 +246,13 @@ named stops every command with exit 78; take them out too.
   token answered for another project is dropped with exit 78 and the
   project-made-again words, and nothing is kept; with nothing on record a
   mint is held by no refusal.
-- `env.sh` puts `~/tehas/shim` first on `PATH`. Its `gh` asks for the token at
-  every call, so a command that runs for hours never holds an expired one.
-  git's github.com credential helper is `tehasbot git-credential`, which
-  answers with the same token and runs no `gh`. The dispatcher's poll is the one caller
-  that asks once: it takes the token at its start, gives it to every `gh` of
-  the poll as `TEHAS_GH_TOKEN`, and gives it to `tidy`, `status` and `health`
-  when the poll runs them, so the `gh` of none of them asks again (#938, #965).
+- `env.sh` gives git's github.com credential helper, `tehasbot
+  git-credential`, which asks for the token at every call, so a command that
+  runs for hours never holds an expired one, and runs no `gh`. The
+  dispatcher's poll is the one caller that asks once: it takes the token at
+  its start and gives it to `tidy`, `status` and `health` as
+  `TEHAS_GH_TOKEN` when the poll runs them, so none of them asks again (#938,
+  #965).
   The poll keeps it in memory only - never in a log, a file, or the
   poll's record.
 - A cycle's container is never given the app's own token. It gets a second
@@ -307,11 +308,9 @@ named stops every command with exit 78; take them out too.
   login only when none is recorded, so a question asked before the rename is
   still found.
 
-The shim's `gh` runs the installed gh with the app's token and gives back what
-gh answers. On a [read-only](/operating#read-only) instance it refuses a call
-that may write before gh runs. It keeps no log of the writes. What the
-dispatcher writes goes through the adapter host and not through the shim, and
-each poll counts its own writes for the `poll` line of `tehas status`
+No program of the factory starts `gh`, and neither `install.sh` nor
+`bootstrap.sh` puts one on the host. What the dispatcher writes goes through
+the adapter host, and each poll counts its own writes for the `poll` line of `tehas status`
 ([What a poll costs](/operating#what-a-poll-costs)). A
 `~/tehas/state/adapter-writes.log` on a host is an older tehas's: nothing writes
 it or reads it any more, and the upkeep of the state directory still rotates it.
@@ -330,7 +329,7 @@ meant to. GitHub refuses a mint that names a permission the installation
 does not hold, so a container needs the app to hold that table before it
 starts.
 
-The host's own token, the one the gh shim, the dispatcher, the cycle
+The host's own token, the one the host's git, the dispatcher, the cycle
 supervisor and the console act with and `tehas setup` checks, is made
 in one of two ways, by who takes the call of `tehasbot adapter-token`.
 

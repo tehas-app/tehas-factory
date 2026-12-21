@@ -1294,7 +1294,7 @@ fn files(dir: &Path, args: &[String], adapter: &Path) -> Result<Written, Fail> {
 /// `files` from the process, a law gives homes of its own and false, so
 /// no law changes the process's environment and none waits on a
 /// question. `tehas_home` is the home the run owns: where the token
-/// caches, the shim and the store live, the one the cycle's supervisor is
+/// caches and the store live, the one the cycle's supervisor is
 /// later given as `TEHAS_HOME`. Both homes come in `boot`, with the
 /// `etc` the instance's bootstrap wrote its records and units under, as
 /// install.sh reads it: the three are what the decision about the adapter
@@ -2107,9 +2107,9 @@ fn git_global(vars: &Vars, key: &str) -> String {
     )
 }
 
-/// lib/adapter-app.sh, tehas_github_app_env, run by bash on `vars`: gh acts as
-/// the app through the shim the install puts in place, and git through
-/// `tehasbot git-credential`. Only what it changes comes back.
+/// lib/adapter-app.sh, tehas_github_app_env, run by bash on `vars`: the
+/// person's GH_TOKEN goes, and git acts as the app through `tehasbot
+/// git-credential`. Only what it changes comes back.
 fn act_as_the_app(vars: &mut Vars, bash: &str, lib: &Path) -> Result<(), Fail> {
     const SCRIPT: &str = r#". "$0" && tehas_github_app_env && env -0"#;
     let done = program(vars, bash)
@@ -2126,7 +2126,6 @@ fn act_as_the_app(vars: &mut Vars, bash: &str, lib: &Path) -> Result<(), Fail> {
     let after = Vars::new(settings::pairs(&done.stdout));
     vars.unset(b"GH_TOKEN");
     for name in [
-        "PATH",
         "GIT_CONFIG_COUNT",
         "GIT_CONFIG_KEY_0",
         "GIT_CONFIG_VALUE_0",
@@ -2749,12 +2748,12 @@ fn the_sandbox(vars: &Vars, libexec: &Path, home: &str) -> Result<(), Fail> {
 }
 
 /// The credential sources of the person that must not reach a child of
-/// an upstream run: gh and git read these before they ask the factory's
-/// shim, and an askpass program, an environment-level helper, a file of
-/// theirs or the ssh agent answers even when the shim fails closed, so
+/// an upstream run: git reads these before it asks the factory's
+/// helper, and an askpass program, an environment-level helper, a file of
+/// theirs or the ssh agent answers even when the helper fails closed, so
 /// every one of them goes before the run's first child runs. The git
 /// config pairs go with their count, so what stands afterwards is only
-/// the tehas helper pair the shim's own script sets; the file sources
+/// the tehas helper pair lib/adapter-app.sh sets; the file sources
 /// go too, so git reads no askpass, no insteadOf and no extra header of
 /// the person's, sees no agent, and answers no 401 with the person's
 /// netrc login. Against that the run names two places: `NETRC=/dev/null`,
@@ -2829,56 +2828,39 @@ fn take_the_person_s_credentials_from_the_run(vars: &mut Vars) -> Result<(), Fai
     Ok(())
 }
 
-/// The gh shim for the run, on both paths: the run's children never
+/// The App's helper for the run, on both paths: the run's children never
 /// carry a credential of the person's. With an upstream named the
 /// factory acts through no App of its own, every credential source of
 /// the person's is dropped before any child runs, and the one line it
-/// says names the shim the run's gh asks, the helper its git carries, and
-/// the mint they are owed through the upstream. Split from the steps so
-/// the law drives this same call the run makes.
-fn give_the_run_the_app_shim(
+/// says names the helper its git carries and the mint it is owed through
+/// the upstream. The run puts nothing of its own on PATH: it starts no
+/// gh. Split from the steps so the law drives this same call the run
+/// makes.
+fn give_the_run_the_app_helper(
     upstream: bool,
     vars: &mut Vars,
     bash: &str,
     libexec: &Path,
 ) -> Result<(), Fail> {
     // Both paths give the run the same hygiene: the person's gh token
-    // goes, and the factory's shim stands first on PATH. The run's own
+    // goes, and git's helper for the host is the factory's. The run's own
     // git calls pin the factory's credential helper in their own
     // arguments (the_factory_git), so a helper of the person's answers
     // nothing for them. With an upstream named it is also the fail-closed
     // choice: every credential source of the person's goes before any
-    // child runs, so no gh or git login of theirs reaches a command of
-    // the run, and gh and git act only on the token minted through the
-    // upstream, of which the run says a plain line.
+    // child runs, so no git login of theirs reaches a command of the run,
+    // and git acts only on the token minted through the upstream, of
+    // which the run says a plain line.
     if upstream {
         take_the_person_s_credentials_from_the_run(vars)?;
     }
     act_as_the_app(vars, bash, &libexec.join("../lib/adapter-app.sh"))?;
     if upstream {
         tell(
-            "no App of the factory's: the run drops the person's gh token, its gh asks the factory's shim and its git the factory's credential helper, on the token minted through the upstream",
+            "no App of the factory's: the run drops the person's gh token, and its git asks the factory's credential helper, on the token minted through the upstream",
         );
     }
     Ok(())
-}
-
-/// With an upstream named the run's gh and git act only through the
-/// factory's shim, on the token minted through the upstream: a missing
-/// shim would let PATH fall through to a gh of the person's own, so the
-/// run stops there with one plain line naming the missing file and
-/// saying that nothing of the person's is used. Checked after the
-/// optional first install, which is what puts the shim in place.
-/// Split from the steps so the law drives this same call the run makes.
-fn the_run_asks_only_the_factory_s_shim(vars: &Vars) -> Result<(), Fail> {
-    let shim = Path::new(&vars.text("TEHAS_HOME")).join("shim/gh");
-    if runnable(&shim) {
-        return Ok(());
-    }
-    Err(Die(format!(
-        "the factory's gh shim is missing at {}: the run asks no gh, askpass or git helper of the person's, so nothing of the person's is used and the run goes no further",
-        shim.display()
-    )))
 }
 
 /// Why the upstream path makes no labels. The one sentence the run's skip
@@ -3109,16 +3091,16 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &mut Written) -> 
     // settings left the name unset, the file bootstrap.sh wrote beside the
     // credential file gives it, kept in `vars` so it travels to every child
     // the way the other setup environment facts do. The run's first gh is
-    // the product clone, whose token the shim mints through the port the
-    // host serves: without the name in the child's environment the mint
-    // sees no host and the fresh run dies on the clone. A name the settings
+    // the product clone, whose token the token command mints through the
+    // port the host serves: without the name in the child's environment
+    // the mint sees no host and the fresh run dies on the clone. A name the settings
     // do set stands as set, empty included, as the pin's own ask holds it.
     if !vars.is_set(crate::github::ADAPTER_SOCK_NAME) {
         if let Some(dir) = crate::github::adapter_sock_from_file() {
             vars.set(crate::github::ADAPTER_SOCK_NAME, dir);
         }
     }
-    give_the_run_the_app_shim(upstream, vars, shell.bash, libexec)?;
+    give_the_run_the_app_helper(upstream, vars, shell.bash, libexec)?;
     give_the_bot_an_identity(vars, &done.bot)?;
 
     shell.load(vars)?;
@@ -3137,27 +3119,27 @@ fn steps(libexec: &Path, shell: &Shell, vars: &mut Vars, done: &mut Written) -> 
     let home_path = Path::new(&home);
     let first_owed =
         Home::new(home_path.to_path_buf()).state(tehas_core::home::State::FirstInstall);
-    if !home_path.join("env.sh").is_file() || first_owed.is_file() {
+    let first = !home_path.join("env.sh").is_file() || first_owed.is_file();
+    if first {
         vars.set("TEHAS_FIRST_INSTALL", "1");
     }
-    // The app's gh and helper are the install's; the install below reads the
-    // clone.
-    let no_shim = !runnable(&Path::new(&home).join("shim/gh"));
-    if no_shim && has_install {
+    // The app's helper and the token command are the install's, and the
+    // clone below needs them: while the first install is owed it runs
+    // once before the clone, and again below, which reads the clone. A
+    // home of 2.1 is past its first install and goes on to the update's
+    // own refusals (install.sh's running_refusal).
+    if first && has_install {
         step("install.sh", &mut program(vars, &install))?;
-    }
-    if upstream {
-        the_run_asks_only_the_factory_s_shim(vars)?;
     }
     // The assignee's ask is the factory's to make through the adapter's
     // child host, the same child the labels ride: the run starts no gh,
     // so the ask carries the factory's own word, minted through the host
     // on the upstream road and the App's on the direct one. A gh of the
     // person's would answer 401 to an owner the site assigns, the hygiene
-    // having taken their credentials away. A valid TEHAS_ASSIGNEE no
-    // longer stops a fresh upstream run before the install on the strength
-    // of the shim: the child host answers now. It still runs before the
-    // clone, as the shell's law holds it.
+    // having taken their credentials away. A valid TEHAS_ASSIGNEE does
+    // not stop a fresh upstream run before the install: the child host
+    // answers it. It still runs before the clone, as the shell's law
+    // holds it.
     if let Some(line) = unassignable_owner(vars, &libexec.join("tehas-adapter")) {
         eprintln!("tehas: {line}");
         return Err(Stop(78));
@@ -4320,14 +4302,14 @@ mod tests {
     }
 
     #[test]
-    fn the_app_gets_its_shim_and_helper_and_loses_a_token() {
+    fn the_app_gets_its_helper_and_loses_a_token_and_the_path_stays() {
         let lib = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib/adapter-app.sh");
         let mut vars = Vars::new([(b"PATH".to_vec(), b"/usr/bin:/bin".to_vec())]);
         vars.set("TEHAS_HOME", "/h");
         vars.set("GH_TOKEN", "old");
         assert!(act_as_the_app(&mut vars, "bash", &lib).is_ok());
         assert!(!vars.is_set("GH_TOKEN"));
-        assert_eq!(vars.text("PATH"), "/h/shim:/usr/bin:/bin");
+        assert_eq!(vars.text("PATH"), "/usr/bin:/bin", "nothing goes on PATH");
         assert_eq!(vars.text("GIT_CONFIG_COUNT"), "2");
         assert_eq!(vars.text("GIT_CONFIG_KEY_0"), HELPER_KEY);
         assert_eq!(vars.text("GIT_CONFIG_VALUE_0"), "");
@@ -4337,7 +4319,7 @@ mod tests {
             "!/h/bin/tehasbot git-credential"
         );
         assert!(act_as_the_app(&mut vars, "bash", &lib).is_ok());
-        assert_eq!(vars.text("PATH"), "/h/shim:/usr/bin:/bin", "once on PATH");
+        assert_eq!(vars.text("PATH"), "/usr/bin:/bin", "nothing goes on PATH");
     }
 
     #[test]
@@ -6276,17 +6258,17 @@ mod tests {
 
     /// With an upstream named the run still acts through no App of the
     /// factory's, and keeps the hygiene the direct path takes: every
-    /// credential source of the person's is dropped, the factory's shim
-    /// stands first on PATH, and git's helper for the host is the
-    /// factory's, the person's ambient one dropped, so every gh and git
+    /// credential source of the person's is dropped, nothing of the run's
+    /// goes on PATH, and git's helper for the host is the
+    /// factory's, the person's ambient one dropped, so every git
     /// of the run reaches no token but the one minted through the
     /// upstream and fails closed without it: no askpass, no environment
     /// helper, no prompt of the person's is left to answer. A child of
     /// the run sees the same.
     #[test]
-    fn the_upstream_run_gives_its_children_the_shim_and_no_token_of_the_person_s() {
+    fn the_upstream_run_gives_its_children_the_helper_and_no_token_of_the_person_s() {
         let libexec = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bin");
-        let d = scratch("up-shim");
+        let d = scratch("up-helper");
         let home = d.path().to_str().unwrap().to_string();
         let mut vars = Vars::new([(b"PATH".to_vec(), b"/usr/bin:/bin".to_vec())]);
         vars.set("TEHAS_HOME", home.as_str());
@@ -6318,10 +6300,10 @@ mod tests {
         said_reset();
         assert!(
             matches!(
-                give_the_run_the_app_shim(true, &mut vars, "bash", &libexec),
+                give_the_run_the_app_helper(true, &mut vars, "bash", &libexec),
                 Ok(())
             ),
-            "the upstream run takes the shim"
+            "the upstream run takes the helper"
         );
         let person = [
             "GH_TOKEN",
@@ -6371,11 +6353,7 @@ mod tests {
             Path::new(&gh_config).is_dir(),
             "the run's gh config directory was made"
         );
-        assert_eq!(
-            vars.text("PATH"),
-            format!("{home}/shim:/usr/bin:/bin"),
-            "the shim stands first"
-        );
+        assert_eq!(vars.text("PATH"), "/usr/bin:/bin", "nothing goes on PATH");
         assert_eq!(
             vars.text("GIT_CONFIG_COUNT"),
             "2",
@@ -6393,7 +6371,7 @@ mod tests {
             "git asks only the factory's helper"
         );
         // A child of the run, as the clone and the install see it: none
-        // of the person's names, the shim's own config standing.
+        // of the person's names, the run's own config standing.
         let probe = program(&vars, "sh").arg("-c").arg("env").output();
         let seen = match probe {
             Ok(done) => String::from_utf8_lossy(&done.stdout).into_owned(),
@@ -6406,7 +6384,7 @@ mod tests {
             );
         }
         for line in [
-            &format!("PATH={home}/shim:/usr/bin:/bin"),
+            "PATH=/usr/bin:/bin",
             "GIT_TERMINAL_PROMPT=0",
             "GH_PROMPT_DISABLED=1",
             "GIT_CONFIG_GLOBAL=/dev/null",
@@ -6422,8 +6400,9 @@ mod tests {
         let said = said_lines();
         assert!(
             said.iter()
-                .any(|l| l.contains("shim") && l.contains("minted through the upstream")),
-            "the run's own words name the shim and the owed mint: {said:?}"
+                .any(|l| l.contains("credential helper")
+                    && l.contains("minted through the upstream")),
+            "the run's own words name the helper and the owed mint: {said:?}"
         );
     }
 
@@ -6433,7 +6412,7 @@ mod tests {
     /// an http extra header, an ssh command of theirs), a gh config that
     /// picks the ssh protocol, a standing ssh agent and a netrc naming
     /// the probe's host answer nothing a child of the run asks and send
-    /// nothing on the wire, even when the shim itself fails and the
+    /// nothing on the wire, even when the factory's helper fails and the
     /// server 401s.
     #[test]
     fn the_upstream_run_keeps_the_person_s_files_and_agent_from_its_children() {
@@ -6475,17 +6454,11 @@ mod tests {
         said_reset();
         assert!(
             matches!(
-                give_the_run_the_app_shim(true, &mut vars, "bash", &libexec),
+                give_the_run_the_app_helper(true, &mut vars, "bash", &libexec),
                 Ok(())
             ),
             "the hostile files do not stop the run"
         );
-        // The shim's gh fails closed, so a helper or an askpass of the
-        // person's would be the only answer left to a child.
-        fs::create_dir_all(format!("{home}/shim")).unwrap();
-        let gh = Path::new(&home).join("shim/gh");
-        fs::write(&gh, "#!/bin/sh\nexit 1\n").unwrap();
-        fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
         // git asks for a credential and gets none of the person's.
         let mut child = tool(&vars, "git")
             .args(["credential", "fill"])
@@ -6641,38 +6614,6 @@ mod tests {
             }
         });
         (port, asked_auth)
-    }
-
-    /// With an upstream named the run's gh is the factory's shim or
-    /// nothing: when the optional first install has run and there is
-    /// still no runnable shim under the home, the run stops with one
-    /// plain line naming the missing file and saying that nothing of the
-    /// person's is used. With the shim in place the run goes on.
-    #[test]
-    fn the_upstream_run_stops_when_the_factory_s_shim_is_missing() {
-        let d = scratch("up-no-shim");
-        let mut vars = Vars::new([(b"PATH".to_vec(), b"/usr/bin:/bin".to_vec())]);
-        vars.set("TEHAS_HOME", d.path().to_str().unwrap());
-        said_reset();
-        match the_run_asks_only_the_factory_s_shim(&vars) {
-            Err(Die(m)) => {
-                assert!(
-                    m.contains("shim/gh") && m.contains("person's"),
-                    "the line names the missing shim and says nothing of the person's is used: {m}"
-                );
-            }
-            Err(_) => panic!("the missing shim stops the run with a plain line"),
-            Ok(()) => panic!("a run whose shim is missing must not go on"),
-        }
-        let shim = d.join("shim");
-        fs::create_dir_all(&shim).unwrap();
-        let gh = d.join("shim/gh");
-        fs::write(&gh, "#!/bin/sh\nexit 0\n").unwrap();
-        fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(
-            matches!(the_run_asks_only_the_factory_s_shim(&vars), Ok(())),
-            "the installed shim lets the run go on"
-        );
     }
 
     /// The upstream run makes no labels and says the skip in one plain
@@ -7369,8 +7310,8 @@ mod tests {
         );
     }
 
-    /// The direct path keeps the shim steps: the run acts as the App
-    /// through the shim, and the upstream's word of the run is not said
+    /// The direct path keeps the App's steps: the run's git acts as the
+    /// App through its helper, and the upstream's word of the run is not said
     /// there. The run's own git calls carry the factory's helper in their
     /// own arguments, so no tell of a helper stands here.
     #[test]
@@ -7381,16 +7322,12 @@ mod tests {
         said_reset();
         assert!(
             matches!(
-                give_the_run_the_app_shim(false, &mut vars, "bash", &libexec),
+                give_the_run_the_app_helper(false, &mut vars, "bash", &libexec),
                 Ok(())
             ),
-            "the direct path takes the shim"
+            "the direct path takes the helper"
         );
-        assert_eq!(
-            vars.text("PATH"),
-            "/h/shim:/usr/bin:/bin",
-            "the shim stands"
-        );
+        assert_eq!(vars.text("PATH"), "/usr/bin:/bin", "nothing goes on PATH");
         assert_eq!(
             vars.text("GIT_CONFIG_COUNT"),
             "2",

@@ -10,8 +10,7 @@
 . "$(dirname "$0")/lib.sh" || exit 1
 # shellcheck source=test/install_lib.sh
 . "$(dirname "$0")/install_lib.sh" || exit 1
-# shellcheck source=test/serve_lib.sh
-. "$(dirname "$0")/serve_lib.sh" || exit 1
+# install_lib.sh sources test/serve_lib.sh, the served fake and its planters.
 real_console
 
 # plant_adapter, the planter of the operator's road, stands in
@@ -75,34 +74,6 @@ t_eq "$(t_calls systemctl)" ""
 t_serve_end
 t_eq "$(t_calls gh)" ""
 
-t_case "a first install with an app and no GH_TOKEN records the ids through the app's token"
-# The shim is not in place before the ids are recorded, so gh (signed out
-# without GH_TOKEN, exit 4) has only the token made from the app's key (#1714).
-# The id read is the one read of the first install the programs still ask
-# gh for themselves (console/ops/src/ids.rs ask_github): this answering
-# stub stands until cut 2 of #5522 moves that read onto the served site,
-# and the law it proves is not bent meanwhile.
-fresh
-instance TEHAS_ADAPTER_APP_ID=5452597
-always=("${T_ENV_ALWAYS[@]}"); T_ENV_ALWAYS=(); for w in "${always[@]}"; do [[ $w == GH_TOKEN=* ]] || T_ENV_ALWAYS+=("$w"); done
-mkdir -p "$home/.config/tehas" && printf 'a key\n' >"$home/.config/tehas/adapter-app.pem"
-t_stub openssl '[ "$1" != dgst ] || { cat >/dev/null; printf signature; }'
-t_stub curl 'cat >/dev/null; case "$*" in *access_tokens*) printf "{\"token\":\"ghs_minted\",\"expires_at\":\"%s\"}" "$(date -u -d "+1 hour" +%FT%TZ)" ;; */installation*) printf "{\"id\":174742089}" ;; */app*) printf "{\"slug\":\"tehas-app-bot\"}" ;; esac'
-# The carry runs signed out, before the ids are recorded: this stub answers
-# a read only to a gh that holds a token, as the real gh of a signed-out
-# host does. The console gives its gh the app's token, the one owner below.
-t_stub gh 'if [ -z "${GH_TOKEN:-}" ]; then echo "gh: not logged in" >&2; exit 4; fi; case "$*" in *"parent {"*) echo "{\"data\":{\"repository\":{\"s0\":{\"number\":1,\"parent\":null}}}}" ;; *"/events"*) echo "[]" ;; *"issues/"*[0-9]) echo "{\"title\":\"control\",\"state\":\"open\",\"created_at\":\"2026-01-01T00:00:00Z\",\"updated_at\":\"2026-01-01T00:00:00Z\",\"html_url\":\"https://github.com/acme/widget/issues/1\",\"labels\":[]}" ;; *"api users/alice"*) printf "%s\n" "$GH_TOKEN" >"$T/gh-token" ;; esac'
-rm -f "$T/gh-token"
-t_run "$install"
-t_eq "$(cat "$th/state/account-ids")" "code-host alice $(t_uid alice)"
-t_eq "$(cat "$T/gh-token")" "ghs_minted"
-t_eq "$t_rc" 0
-t_lacks "$t_out" "ghs_minted"
-t_lacks "$t_out" "nothing was installed"
-t_eq "$([ -e "$th/state/pause-carried" ] && echo carried)" "carried"
-t_eq "$([ -e "$th/state/pause" ] && echo held)" ""
-t_stub gh; T_ENV_ALWAYS=("${always[@]}"); rm -f "$T/bin/openssl" "$T/bin/curl"
-
 # The fixture of install_lib.sh is what every install runs, so this case plants
 # in a checkout of its own: the test files of a run read $T_ROOT in parallel.
 t_case "a fixture is the checkout's tracked files, and no file beside them"
@@ -145,7 +116,7 @@ t_serve_end
 t_eq "$(t_calls gh)" ""
 t_eq "$(cd "$home" && find . -name 'zz-untracked.md' -o -name 'polyfill-zz.sh')" ""
 # The planter stands the release-carried adapter host in the home, a file no checkout copy brings, so the list expects the one name the planter set.
-t_eq "$(install_list_report "$(sorted "$files" "$planted_adapter_file")" "$(core_files)")" ""
+t_eq "$(install_list_report "$files" "$(core_files)")" ""
 # A tracked file a person is mid-way through deleting does not stop the build,
 # and a tag that is no version, above v1.2.0, is not the version it names.
 rm "$planted_fixture/lib/paths.sh" "$planted/lib/paths.sh"

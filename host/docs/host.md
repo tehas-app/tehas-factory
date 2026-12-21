@@ -22,7 +22,7 @@ on [the contract](/contract).
 | `~/tehas/env.sh`                     | Environment for every tehas process, its tool directories taken from `lib/paths.sh`; sourced from `~/.bashrc`           |
 | `~/tehas/lib/config.sh`              | Asks `libexec/console` to load and check the instance settings; sourced by every command |
 | `~/tehas/lib/paths.sh`               | The home of each tool this host installs, and the `PATH` that finds them. `env.sh`, `bootstrap.sh` and `install.sh` all take the list from here |
-| `~/tehas/lib/adapter-app.sh`          | With a GitHub App: puts the `gh` shim first on `PATH` and gives git its credential helper; sourced by `env.sh` |
+| `~/tehas/lib/adapter-app.sh`          | With a GitHub App: drops `GH_TOKEN` and gives git its credential helper; sourced by `env.sh` |
 | `~/tehas/bin/`                       | The two commands on `PATH`: `tehas` for a person, `tehasbot` for the units, each a few lines that run the console's front (`console/src/front.rs`), which chooses the command. Without a console both stop with exit 78, except `tehas setup`, which builds one. Plus `gh` |
 | `~/tehas/libexec/`                   | The scripts behind the two commands, and the programs they run. Three bash scripts (`dev-login`, `setup` and `update`) and the Rust programs `install.sh` builds: the console, analytics, the MCP server, the state store, the attachment checker, the dispatcher and the cycle supervisor. Every other command is a verb of one of those programs. Not on `PATH` |
 | `~/tehas/run/`                       | One copy of `bin/`, `libexec/` and `lib/` for each running cycle (`cycle-<issue>-<pid>`) and planning turn (`plan-<issue>-<pid>`), as hardlinks, so an update leaves the code of what runs as it started. The next start removes the copies whose process has ended |
@@ -1874,7 +1874,7 @@ That stage runs vipune and oo, so a binary that does
 not start stops the base build.
 
 The base is built from pinned inputs only. Both stages start from `ubuntu:24.04`
-by digest. node, gh, bun and rustup are the versions `versions.env` names, each
+by digest. node, bun and rustup are the versions `versions.env` names, each
 download checked against its `_SHA256` there before it runs; the first stage
 builds with `RUST_VERSION`. pi, ctx7 and parallel-cli are installed from their
 npm trees in `npm/` beside `versions.env`, as `bootstrap.sh` installs them on
