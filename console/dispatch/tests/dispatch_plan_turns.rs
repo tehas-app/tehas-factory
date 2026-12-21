@@ -513,8 +513,6 @@ fn served_turns(
         next: std::sync::Mutex::new(5000),
     };
     let served = tehas_adapter_api::serve::Served::temp(Arc::new(at)).expect("the sockets bind");
-    // No stub gh: the denied one is the first on the PATH.
-    fs::remove_file(w.t().join("bin/gh")).expect("the stub gh is gone");
     w.home_file("libexec/tehas-adapter", "");
     let token = w.home.join("bin/tehasbot");
     fs::create_dir_all(token.parent().unwrap()).unwrap();
@@ -526,7 +524,6 @@ fn served_turns(
     let (sock, dir) = served.env();
     w.env(sock, &dir.to_string_lossy());
     w.env(tehas_core::features::TEST_VAR, "adapter");
-    w.env(tehas_core::features::GH_STUB_VAR, "");
     // The checkout is a clone of the setting, whatever the site names.
     let repo = world.project().as_str().to_string();
     let origin = format!("https://example.test/{repo}.git");
