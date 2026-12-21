@@ -4,6 +4,10 @@
 # script is one file, the same in every repository of the tehas system; it
 # changes in all of them together, never in one copy.
 #
+# The job also runs the tests of the RipHub counter,
+# scripts/riphub_count_test.py, first and on every run, whatever the
+# version line: the tag gate runs that counter at an rc and a final.
+#
 # The script runs where .tehas/tehas.toml says v2, v3 or std4 and skips at v1,
 # except on pull requests into refactor/coding-standard-v2, the branch that
 # moves the code to v2 for 2.0.0, where it runs with --force. On a pull
