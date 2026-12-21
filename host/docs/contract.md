@@ -2280,10 +2280,11 @@ repository alone, and for that repository alone.
   says on stderr that the factory acts as the login the App wrote to
   that file until its manager writes the line. Any other non-empty
   first line gives the factory no bot and nothing is refused for it: a
-  command's load then says on stderr that the file holds no App login
-  and that the factory acts as no bot until its manager writes the
-  line, naming the setting and the file and never the value. An absent
-  file, and one whose first line is empty, stay quiet.
+  command's load then says on stderr that the file holds no login of
+  the adapter's app and that the factory acts as no bot until its
+  manager writes the line, naming the setting and the file and never
+  the value. An absent file, and one whose first line is empty, stay
+  quiet.
 - The hosts the adapter's egress refuses and each plugin's origin are
   [adapter-egress](#adapter-egress), still being built.
 - `bootstrap.sh root` and `plugins`, and the release installer, take
