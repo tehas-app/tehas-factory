@@ -44,7 +44,6 @@ fn a_bot_email_and_marker_pieces_of_names_stop_no_server_start() {
     .collect();
     let out = Command::new(BIN)
         .args(&args)
-        .env("TEHAS_TEST_GH_STUB", "1")
         .env("TEHAS_MCP_KEYS", K1)
         .env_remove("TEHAS_MCP_DASHBOARD_KEYS")
         .output()
