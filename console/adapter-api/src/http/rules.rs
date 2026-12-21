@@ -1017,12 +1017,16 @@ mod tests {
         let all: serde_json::Value = serde_json::from_str(&text).expect("shipped entries read");
         let entries = all["entries"].as_array().expect("a list of entries");
         assert!(!entries.is_empty());
+        let mut checked = 0;
         for entry in entries {
-            let names = entry["entry"]["reach"]["headers"]["read"].as_array();
-            for name in names.into_iter().flatten() {
+            let headers = &entry["entry"]["reach"]["headers"];
+            let names = headers["read"].as_array().into_iter().flatten();
+            for name in names.chain(headers.get("request_id")) {
                 let name = name.as_str().expect("a header name");
                 assert!(extra_read_ok(name), "a shipped entry names {name}");
+                checked += 1;
             }
         }
+        assert!(checked > 0, "no shipped entry names a header");
     }
 }
