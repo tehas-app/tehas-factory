@@ -393,11 +393,16 @@ impl CredentialDesk {
     /// answers of the host's own repository alone, and the end names
     /// that project with the answer's id and name, and the scope it
     /// minted: the bound comes from the scope that was asked, never a
-    /// constant. The desk asks two scopes: the reads its callers prove
-    /// with, and, on the settings row's host alone, the files reads the
-    /// settings are pulled with. A call asking any other scope, or none,
-    /// is refused before a socket opens, and no token of one scope goes
-    /// under the name of another.
+    /// constant. The desk asks three scopes: the reads its callers prove
+    /// with, which is also the cycle's and the session's token of a
+    /// read-only instance; the session's, which is the cycle's writable
+    /// table, the one [`CycleMint`] gives any caller of these sockets;
+    /// and, on the settings row's host alone, the files reads the
+    /// settings are pulled with. The factory's cycle and session tokens
+    /// are asked here, so the end names their project and its id
+    /// (tehas-app/tehas-factory#5638). A call asking any other scope, or
+    /// none, is refused before a socket opens, and no token of one scope
+    /// goes under the name of another.
     fn ask_mint(
         &self,
         up: &Upstream,
@@ -406,7 +411,7 @@ impl CredentialDesk {
         end: At,
     ) -> Result<Item, p::Outcome> {
         let Some(scope) = scope.filter(|s| match s {
-            p::Scope::Read => true,
+            p::Scope::Read | p::Scope::Session => true,
             p::Scope::Files => self.settings_row,
             _ => false,
         }) else {
