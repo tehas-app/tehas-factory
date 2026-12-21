@@ -223,9 +223,91 @@ pub fn jobs(setting: Option<&str>, default: impl FnOnce() -> u128) -> u128 {
     }
 }
 
-/// TEHAS_TEST_FILE_TIMEOUT when it is a number, else 300.
-pub fn limit(setting: Option<&str>) -> u128 {
-    setting.and_then(positive).unwrap_or(300)
+/// The milliseconds `probe` takes on the reference, the CI runner that counts
+/// as speed 1. Not measured there yet: 155 is the median of seven runs on an
+/// idle build host (155 to 160 ms, one of 317). To be set from the first CI
+/// run on the reference that prints its probe.
+pub const REFERENCE_PROBE_MS: u128 = 155;
+
+/// How much slower than the reference this machine runs, in tenths: 10 is
+/// speed 1.0, the floor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Speed(pub u128);
+
+impl std::fmt::Display for Speed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}", self.0 / 10, self.0 % 10)
+    }
+}
+
+/// The speed of this machine: TEHAS_TEST_SPEED when it is a number, from 1 to
+/// 1000, and no probe runs; else the median of three probes against
+/// REFERENCE_PROBE_MS, from 1 to 4, rounded up to a tenth. The milliseconds of
+/// the median come back when the probes ran.
+pub fn speed(setting: Option<&str>, mut probe: impl FnMut() -> u128) -> (Speed, Option<u128>) {
+    if let Some(v) = setting
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|v| v.is_finite())
+    {
+        // Less a hair, so 2.6, which is 26.000000000000004 tenths, stays 26.
+        let tenths = (v * 10.0 - 1e-9).ceil().clamp(10.0, 10_000.0) as u128;
+        return (Speed(tenths), None);
+    }
+    let mut ms = [probe(), probe(), probe()];
+    ms.sort_unstable();
+    let tenths = (ms[1] * 10).div_ceil(REFERENCE_PROBE_MS.max(1));
+    (Speed(tenths.clamp(10, 40)), Some(ms[1]))
+}
+
+/// The fork, exec and small-file work the install suites do: 100 short bash
+/// runs that each write and read a file in `dir`. Its time in milliseconds.
+fn probe(dir: &Path) -> u128 {
+    let file = dir.join("speed-probe");
+    let start = Instant::now();
+    for _ in 0..100 {
+        let _ = Command::new("bash")
+            .args(["-c", r#"echo probe >"$1" && read -r _ <"$1""#, "probe"])
+            .arg(&file)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let ms = start.elapsed().as_millis();
+    let _ = fs::remove_file(&file);
+    ms
+}
+
+/// The seconds a task may run, and the speed that scaled them when it did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limit {
+    pub secs: u128,
+    pub scaled: Option<Speed>,
+}
+
+/// "780s (300 s at speed 2.6)", or "300s" when no speed scaled it.
+impl std::fmt::Display for Limit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.scaled {
+            Some(s) => write!(f, "{}s ({BASE_LIMIT} s at speed {s})", self.secs),
+            None => write!(f, "{}s", self.secs),
+        }
+    }
+}
+
+/// The limit of a task at speed 1, in seconds.
+const BASE_LIMIT: u128 = 300;
+
+/// TEHAS_TEST_FILE_TIMEOUT when it is a number, as it is; else 300 times the
+/// speed, rounded up.
+pub fn limit(setting: Option<&str>, speed: Speed) -> Limit {
+    match setting.and_then(positive) {
+        Some(secs) => Limit { secs, scaled: None },
+        None => Limit {
+            secs: (BASE_LIMIT * speed.0).div_ceil(10),
+            scaled: (speed.0 > 10).then_some(speed),
+        },
+    }
 }
 
 /// TEHAS_TEST_SLOWEST when it is a number, empty or not, else 5: how many of
@@ -471,7 +553,7 @@ pub fn judge(
     log_read: bool,
     counted: bool,
     rc: Option<Option<String>>,
-    limit: u128,
+    limit: &Limit,
 ) -> Option<String> {
     let mut reason = (!log_read).then(|| "its output could not be read".to_string());
     let ok;
@@ -486,7 +568,7 @@ pub fn judge(
             if digits(&rc).is_some() {
                 ok = digits(&rc) == Some(0);
                 if rc == "124" || rc == "137" {
-                    reason = Some(format!("timed out after {limit}s"));
+                    reason = Some(format!("timed out after {limit}"));
                 } else if ok && log_read && !counted {
                     reason = Some("ended before t_done".into());
                 }
@@ -876,7 +958,6 @@ pub fn main(root: &Path, args: &[String], recorder: &Path) -> u8 {
     let loadavg = env("TEHAS_TEST_LOADAVG")
         .filter(|l| !l.is_empty())
         .unwrap_or_else(|| "/proc/loadavg".into());
-    let limit = limit(env("TEHAS_TEST_FILE_TIMEOUT").as_deref());
     let slowest_of = slowest_count(env("TEHAS_TEST_SLOWEST").as_deref());
     // Where the kernel of this host puts a dump: `|` is a program it pipes the
     // dump to, a `/` is a path and a `%` a template named after the crash, and
@@ -931,6 +1012,23 @@ pub fn main(root: &Path, args: &[String], recorder: &Path) -> u8 {
         }
         Err(why) => std::env::set_var("T_STORE_WHY", why),
     }
+    // Measured after the build, which it would time too, and given to the
+    // tasks and the runs inside them, so none of them probes again. A limit
+    // that is set needs no speed.
+    let timeout = env("TEHAS_TEST_FILE_TIMEOUT");
+    let speed = if timeout.as_deref().and_then(positive).is_some() {
+        Speed(10)
+    } else {
+        let (speed, probed) = speed(env("TEHAS_TEST_SPEED").as_deref(), || probe(&out));
+        if let Some(ms) = probed {
+            putln(&format!(
+                "test.sh: speed {speed} (probe {ms} ms, reference {REFERENCE_PROBE_MS} ms)"
+            ));
+        }
+        std::env::set_var("TEHAS_TEST_SPEED", speed.to_string());
+        speed
+    };
+    let limit = limit(timeout.as_deref(), speed);
 
     let tests = test_files(root, &given);
     let rel = |p: &Path| p.strip_prefix(root).unwrap_or(p).to_path_buf();
@@ -938,7 +1036,7 @@ pub fn main(root: &Path, args: &[String], recorder: &Path) -> u8 {
         recorder,
         root,
         jobs,
-        limit: limit.to_string(),
+        limit: limit.secs.to_string(),
         cores: cores_kept,
         host_cpus,
         loadavg: PathBuf::from(loadavg),
@@ -983,7 +1081,7 @@ pub fn main(root: &Path, args: &[String], recorder: &Path) -> u8 {
             }
             if rc == "124" || rc == "137" {
                 putln(&format!(
-                    "shellcheck: {} timed out after {limit}s",
+                    "shellcheck: {} timed out after {limit}",
                     rel(f).display()
                 ));
             }
@@ -1025,7 +1123,7 @@ pub fn main(root: &Path, args: &[String], recorder: &Path) -> u8 {
         }
         let rc_path = with_suffix(&key, ".rc");
         let rc = rc_path.is_file().then(|| value(&rc_path));
-        if let Some(why) = judge(log.is_ok(), counted, rc, limit) {
+        if let Some(why) = judge(log.is_ok(), counted, rc, &limit) {
             bad.push(Bad {
                 name,
                 why,
@@ -1037,9 +1135,11 @@ pub fn main(root: &Path, args: &[String], recorder: &Path) -> u8 {
 
     // What the run covered and where its time went.
     if !tests.is_empty() {
+        let speed = limit.scaled.map(|s| format!(", speed {s}"));
         putln(&format!(
-            "test.sh: {cases} cases in {} files, {jobs} at a time",
-            tests.len()
+            "test.sh: {cases} cases in {} files, {jobs} at a time{}",
+            tests.len(),
+            speed.unwrap_or_default()
         ));
         putln("test.sh: the slowest files:");
         for line in slowest(&slow, slowest_of) {

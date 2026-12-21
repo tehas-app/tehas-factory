@@ -347,11 +347,12 @@ jobs:
         # A red check prints only the tail of each task; the script keeps the
         # whole lines of every task in one log and names its file on its last
         # line, and that file dies with the runner when the job ends. On a
-        # failed run only, the log comes with the run, so the reader of a red
-        # finds the per-file refusals the console never showed. A run that
-        # passes uploads nothing, and a failure before the gate wrote any log
+        # failed or cancelled run only, the log comes with the run, so the
+        # reader of a red, or of a job that ran out of its time, finds the
+        # per-file refusals the console never showed. A run that passes
+        # uploads nothing, and a failure before the gate wrote any log
         # uploads nothing either.
-        if: failure()
+        if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: verify-log

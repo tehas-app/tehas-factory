@@ -49,7 +49,7 @@ echo "$*" >>"$T/ran"
 case "$1" in
   fmt) [ ! -e "$T/on.fmt" ] ;;
   nextest)
-    [ ! -e "$T/on.slow" ] || sleep 60
+    [ ! -e "$T/on.slow" ] || { echo "        SLOW [> 60.000s] crate-a tests::hung"; sleep 60; }
     [ ! -e "$T/on.lag" ] || sleep 3
     [ ! -e "$T/on.cargochild" ] || (sleep 60 & echo "$!" >"$T/cargo-orphan")
     [ ! -e "$T/on.empty" ] || exit 0
@@ -165,6 +165,14 @@ wait "$gpid"
 exec 2>&3 3>&-
 for _ in $(seq 50); do [ "$(running)" = 0 ] && break; sleep 0.1; done
 t_eq "$(running)" 0
+
+t_case "a gate ended by TERM keeps its log, with what the tests still running wrote"
+fresh && touch "$T/on.slow" && rm -rf "$T/logs" "$T/tmp" && mkdir -p "$T/tmp"
+env -i PATH="$T/bin:$T/deny:$PATH" HOME="$T/home" T="$T" TMPDIR="$T/tmp" setsid bash -c "$gate" >/dev/null 2>&1 &
+for _ in $(seq 150); do grep -rqs "tests::hung" "$T/tmp" && break; sleep 0.1; done
+kill -TERM -- "-$!"
+for _ in $(seq 300); do grep -qs "tests::hung" "$T"/logs/*.log && break; sleep 0.1; done
+t_contains "$(cat "$T"/logs/*.log 2>&1)" "== cargo: so far, ended by a signal"$'\n'"        SLOW [> 60.000s] crate-a tests::hung"
 
 t_case "nextest runs the tests, with the count, the slowest and the documentation tests"
 fresh

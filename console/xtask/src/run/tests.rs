@@ -135,9 +135,44 @@ fn the_pool_is_the_cpus_the_quota_and_the_memory_allow() {
     assert_eq!(jobs(Some("0"), || 8), 1);
     assert_eq!(jobs(None, || 0), 1);
 
-    assert_eq!(limit(None), 300);
-    assert_eq!(limit(Some("1")), 1);
-    assert_eq!(limit(Some("soon")), 300);
+    assert_eq!(limit(None, Speed(10)).secs, 300);
+    assert_eq!(limit(None, Speed(26)).secs, 780);
+    assert_eq!(limit(Some("1"), Speed(26)).secs, 1);
+    assert_eq!(limit(Some("soon"), Speed(10)).secs, 300);
+}
+
+#[test]
+fn the_speed_is_the_setting_or_the_median_probe_against_the_reference() {
+    let at = |ms: u128| speed(None, move || ms);
+    let reference = REFERENCE_PROBE_MS;
+    assert_eq!(at(reference), (Speed(10), Some(reference)));
+    assert_eq!(at(reference / 2).0, Speed(10));
+    assert_eq!(at(reference * 26 / 10).0, Speed(26));
+    assert_eq!(at(reference * 10).0, Speed(40));
+    // Rounded up: a hair over 2.6 is 2.7.
+    assert_eq!(at(reference * 26 / 10 + 1).0, Speed(27));
+    // The median of three: one slow probe and one fast do not move it.
+    let mut runs = [reference * 3, reference * 2, reference / 3].into_iter();
+    assert_eq!(speed(None, || runs.next().unwrap()).0, Speed(20));
+    let no_probe = || -> u128 { panic!("a speed that is set runs no probe") };
+    assert_eq!(speed(Some("2.5"), no_probe), (Speed(25), None));
+    assert_eq!(speed(Some("2.6"), no_probe), (Speed(26), None));
+    assert_eq!(speed(Some("0.5"), no_probe), (Speed(10), None));
+    assert_eq!(
+        speed(Some("fast"), || reference * 2),
+        (Speed(20), Some(reference * 2))
+    );
+    assert_eq!(speed(Some(""), || reference), (Speed(10), Some(reference)));
+    assert_eq!(Speed(26).to_string(), "2.6");
+}
+
+#[test]
+fn a_huge_speed_is_1000_and_its_limit_does_not_overflow() {
+    for huge in ["1e37", "1e300", "5000"] {
+        let (s, probed) = speed(Some(huge), || panic!("a speed that is set runs no probe"));
+        assert_eq!((s, probed), (Speed(10_000), None));
+        assert_eq!(limit(None, s).secs, 300_000);
+    }
 }
 
 #[test]
@@ -272,40 +307,54 @@ fn a_count_too_big_for_usize_names_every_file() {
 #[test]
 fn a_record_is_judged_by_its_status_its_log_and_the_timeout() {
     let rc = |v: &str| Some(Some(v.to_string()));
-    assert_eq!(judge(true, true, rc("0"), 300), None);
-    assert_eq!(judge(true, true, rc("1"), 300), Some(String::new()));
+    let at = |secs| Limit { secs, scaled: None };
+    assert_eq!(judge(true, true, rc("0"), &at(300)), None);
+    assert_eq!(judge(true, true, rc("1"), &at(300)), Some(String::new()));
     assert_eq!(
-        judge(true, true, rc("124"), 300),
+        judge(true, true, rc("124"), &at(300)),
         Some("timed out after 300s".into())
     );
     assert_eq!(
-        judge(true, true, rc("137"), 1),
+        judge(true, true, rc("137"), &at(1)),
         Some("timed out after 1s".into())
     );
     assert_eq!(
-        judge(true, true, None, 300),
+        judge(true, true, None, &at(300)),
         Some("it did not finish, no result recorded".into())
     );
     assert_eq!(
-        judge(true, true, Some(None), 300),
+        judge(true, true, Some(None), &at(300)),
         Some("its recorded result could not be read".into())
     );
     assert_eq!(
-        judge(true, true, rc("not a number"), 300),
+        judge(true, true, rc("not a number"), &at(300)),
         Some("its recorded result could not be read".into())
     );
     // A passing status does not make up for output the run cannot show.
     assert_eq!(
-        judge(false, false, rc("0"), 300),
+        judge(false, false, rc("0"), &at(300)),
         Some("its output could not be read".into())
     );
     // Nor for a log with no count line from t_done: the file stopped early.
     assert_eq!(
-        judge(true, false, rc("0"), 300),
+        judge(true, false, rc("0"), &at(300)),
         Some("ended before t_done".into())
     );
     // A failing status is named as before; the count line is not the reason.
-    assert_eq!(judge(true, false, rc("1"), 300), Some(String::new()));
+    assert_eq!(judge(true, false, rc("1"), &at(300)), Some(String::new()));
+    // A limit the speed made says so; at speed 1 and when set it reads as ever.
+    assert_eq!(
+        judge(true, true, rc("124"), &limit(None, Speed(26))),
+        Some("timed out after 780s (300 s at speed 2.6)".into())
+    );
+    assert_eq!(
+        judge(true, true, rc("124"), &limit(None, Speed(10))),
+        Some("timed out after 300s".into())
+    );
+    assert_eq!(
+        judge(true, true, rc("137"), &limit(Some("1"), Speed(26))),
+        Some("timed out after 1s".into())
+    );
 }
 
 #[test]

@@ -587,9 +587,20 @@ for a run that must say what another host would have done. A host with no
 `prlimit` cannot run the checks: the run says so and stops with 2, as it does
 for a missing cargo, because every task of it would end `126`.
 
-Each task is stopped after `TEHAS_TEST_FILE_TIMEOUT` seconds (300 by default)
-and counts as a failure, named with `timed out`. A file that hangs therefore
-costs the timeout and nothing more, and the run still prints its block.
+Each task is stopped after `TEHAS_TEST_FILE_TIMEOUT` seconds and counts as a
+failure, named with `timed out`. A file that hangs therefore costs the timeout
+and nothing more, and the run still prints its block. Without the setting the
+limit is 300 seconds times the speed of the machine, rounded up. The speed is
+`TEHAS_TEST_SPEED` when it is a number (below 1 counts as 1, above 1000 as 1000); otherwise the run
+measures it once, after the build: 100 short bash runs that write and read a
+file, three times, the median against the time they take on the CI runner
+that counts as speed 1, from 1 to 4 and rounded up to a tenth. The run prints
+`test.sh: speed 1.0 (probe 155 ms, reference 155 ms)` when it measured, and
+gives the speed to its tasks in `TEHAS_TEST_SPEED`, so a run inside one does
+not measure again. Above speed 1 the count line ends `, speed 2.6` and a file
+that runs out of time is named `timed out after 780s (300 s at speed 2.6)`.
+`scripts/verify.sh` stretches the hang limit of the workspace's tests by the
+same `TEHAS_TEST_SPEED` when it is set (see `console/.config/nextest.toml`).
 
 Each run keeps everything under one root of its own,
 `${TMPDIR:-/tmp}/tehas-tests/run.*`, and gives it to the test files as their
