@@ -983,7 +983,6 @@ fn the_real_install_sh_through_tehas_update_runs_its_follow_ups_in_its_order() {
     let mut h = real("real");
     // A host of one install before, or install.sh makes the labels itself.
     installed_once(&h);
-    h.gh(&gh_for_labels());
     let site = h.serve_site(&site_world());
     let th = s(&h.home);
     let r = h.update(&[]);
@@ -1056,7 +1055,6 @@ fn a_failed_carry_leaves_the_installed_programs_byte_for_byte_untouched() {
     // The site answers the labels; the digest read of the control issue
     // has no answer: the site cannot be reached. Nothing on the host
     // answers that read.
-    h.gh(&gh_for_labels());
     let _site = h.serve_site_faulted(&site_world(), |f| {
         f.on(
             tehas_ports::fake::Op::Tickets(tehas_ports::fake::TicketsOp::Several),
@@ -1111,7 +1109,6 @@ if [ "$2" = is-active ]; then echo active; fi"#,
     // With the labels owed, the record is only whole when the site
     // stands to answer their make.
     h.systemctl_active();
-    h.gh(&gh_for_labels());
     let _site = h.serve_site(&site_world());
     let r = h.update(&[]);
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -1132,7 +1129,6 @@ fn tehas_update_prints_install_shs_later_line_for_a_stale_login_copy_and_runs_no
     let mut h = real("login");
     h.login_setup();
     h.login_age();
-    h.gh(&gh_for_labels());
     let _site = h.serve_site(&site_world());
     let before = h.login_state();
     installed_once(&h);
