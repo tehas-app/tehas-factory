@@ -593,18 +593,16 @@ fn an_origin_the_shipped_entry_does_not_grant_is_refused_at_load() {
             serde_json::json!({"id": o.id, "host": o.host, "credential": credential})
         })
         .collect();
-    // One route of the published table, as the schema asks one or more.
-    let route = serde_json::json!({
-        "operation": "tickets.notes", "kind": "rest", "method": "GET",
-        "path": "/repos/{owner}/{repo}/issues/{number}/comments", "origin": "api",
-        "keys": [["per_page", "number"], ["page", "number"]], "pools": ["calls"],
-        "credential": "factory",
-        "variables": [
-            {"name": "owner", "ty": "text(100)", "source": "instance"},
-            {"name": "repo", "ty": "text(100)", "source": "instance"},
-            {"name": "number", "ty": "number", "source": "adapter"}
-        ]
-    });
+    // One route of the recorded table, as the schema asks one or more.
+    let recorded: serde_json::Value =
+        serde_json::from_str(super::replay_tests::ROUTES).expect("the recorded table is JSON");
+    let route = recorded["routes"]
+        .as_array()
+        .expect("the recorded routes")
+        .iter()
+        .find(|r| r["operation"] == "tickets.notes")
+        .expect("the recorded notes route")
+        .clone();
     let table = |origins: &[serde_json::Value]| {
         serde_json::json!({"mapping": 1, "origins": origins, "routes": [route], "methods": {}})
             .to_string()
