@@ -1877,6 +1877,9 @@ impl wh::Host for Data {
         for line in self.told(before) {
             eprintln!("adapter[{}]: {line}", self.instance);
         }
+        if let Some(words) = self.gate.page_refused() {
+            eprintln!("adapter[{}]: {words}", self.instance);
+        }
         if persisted {
             if let Ok(answer) = &mut out {
                 let repository = self.table.as_ref().and_then(|t| t.repository.clone());
@@ -2762,11 +2765,20 @@ fn mount(rt: &Runtime, mut data: Data, desk: &Desk) -> Result<Adapter<Data>, Str
         // The naming goes over no socket, so the record's line for it is
         // written here. It sends no request and the host reads no meter
         // at mount (that would be one more call into the component): 0.
-        if let Some(live) = rt.names.then(record::Live::opened).flatten() {
+        if let Some(live) = rt.names.then(live_record).flatten() {
             live.line(now_secs(), ["site", "configure-instance", "mount", "ok"], 0);
         }
     }
     Ok(adapter)
+}
+
+/// The record the word names now. Under test the read takes a share of
+/// the laws' lock, so it never reads the word a law set for its own
+/// record (host/live_calls_lock.rs).
+fn live_record() -> Option<record::Live> {
+    #[cfg(test)]
+    let _share = live_calls_lock::reading();
+    record::Live::opened()
 }
 
 /// What every connection of every socket is answered with, beside the
@@ -3034,6 +3046,9 @@ mod loaded_tests;
 
 #[cfg(test)]
 mod naming_tests;
+
+#[cfg(test)]
+mod live_calls_lock;
 
 #[cfg(test)]
 mod author_tests;

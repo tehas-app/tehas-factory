@@ -1,45 +1,54 @@
-//! The ports' laws and the recorded samples over the GitHub adapter plugin
+//! The ports' laws over the GitHub adapter plugin
 //! (#3326): the adapter host serves the plugin's component on its sockets,
 //! every request of the component goes through the host's own gate, and
 //! the gate's wire is answered from the plugin's recorded GitHub
-//! exchanges, read only. Every law of `tehas_ports::laws` and every
-//! sample of `console/ports/samples/github` is asked through the served
-//! socket, one test per law group and one per sample file. The harness is
-//! a test module of the host, beside its replay law, so it can build the
-//! host's own data of a pass over a wire of its own and still serve it
-//! over the host's sockets, with nothing of the host made public for it.
+//! exchanges, read only. Every law of `tehas_ports::laws` is asked through
+//! the served socket, one test per law group. No recorded sample is asked:
+//! the sample files left the factory in the opening of v2.2.0-alpha.13
+//! (see the note where their tests stood), and the samples' rows of
+//! `NOT_RUN` are kept only as rows. The harness is a test module of the
+//! host, beside its replay law, so it can build the host's own data of a
+//! pass over a wire of its own and still serve it over the host's
+//! sockets, with nothing of the host made public for it.
 //!
 //! The component is not built here. `TEHAS_PLUGIN_ADAPTER_WASM` names it,
 //! inside the plugin's release, whose `dist/routes.json` and
-//! `dist/operations.json` the host loads beside it; and
+//! `dist/operations.json` the host loads beside it, against the documents,
+//! the origins and the reach of the vetted entry the release ships in
+//! `api/plugins-default`, as the host itself loads them; and
 //! `TEHAS_PLUGIN_ADAPTER_RECORDED` names the plugin's `tests` directory,
 //! which holds `recorded/` and `replay/exchanges.json`. With no component
 //! named, each test says so and passes, so the gate needs neither; with
-//! `TEHAS_PLUGIN_ADAPTER_REQUIRED` set, a missing one of the two fails it. With
-//! one named, each test prints one `score|` line per law or sample (pass,
-//! fail with what the law saw, or not run with its reason and issue from
-//! the one table `NOT_RUN`, only where the call that reason names is
-//! refused; and the requests the component asked) and fails if any law or
-//! sample it ran failed. The replay's check of the recordings themselves
-//! prints one `check|replay|` line per exchange, apart from the score: no
-//! count of laws and samples takes it. The table holds the plugin's
-//! refusals, the host's missing words (the routes whose variables the
-//! host does not fill yet, each call refused by the gate with nothing
-//! sent, and the cursor word, each sample answered exactly from its first
-//! page alone) and the reads the plugin does not serve at this release
-//! (each under the issue of its row of the plugin's own list), each
-//! asserted to refuse; and the laws and samples whose requests the
-//! recordings do not hold, each asserted to miss exactly its own requests
-//! with nothing sent: a law its one request, a sample the requests
-//! `MISSED` names.
+//! `TEHAS_PLUGIN_ADAPTER_REQUIRED` set, a missing one of the two fails it.
+//! With one named, each test prints one `score|` line per law (pass, fail
+//! with what the law saw, or not run with its reason and issue from the
+//! one table `NOT_RUN`, only where the call that reason names is refused;
+//! and the requests the component asked) and fails if any law it ran
+//! failed. The replay's check of the recordings themselves prints one
+//! `check|replay|` line per exchange, apart from the score. The table
+//! holds the plugin's refusals, the host's missing words (the routes whose
+//! variables the host does not fill yet, each call refused by the gate
+//! with nothing sent) and the reads the plugin does not serve (each under
+//! the issue of its row of the plugin's own list), each asserted to
+//! refuse; and the laws whose one request the recordings do not hold,
+//! each asserted to miss exactly that request with nothing sent.
 //!
-//! The table the gate begins each call with is the plugin's own route
-//! table as it ships, with the harness's own `methods` map beside it
-//! (`METHODS`): each read the plugin serves, by the shim's name of its
-//! port method, on the operations of its routes, with no credential, for
-//! the harness lends no token. The plugin's own map is a later release.
-//! One table and one served host stand for each repository a law or a
-//! sample names.
+//! The harness reads its variables in one place, [`named`], and every
+//! test that reads them goes through it. Their 2.1 names,
+//! `TEHAS_PLUGIN_GITHUB_WASM` and `TEHAS_PLUGIN_GITHUB_RECORDED`, are
+//! read no more: set at all, with any value, either one fails every such
+//! test with one line that names it and the name to set instead
+//! ([`retired`]), so a person who still sets an old name gets no silent
+//! skip. With no old name set, nothing changes.
+//!
+//! The host is served as an instance is: the host names the instance's
+//! repository to the component at its opening, and the caller lends the
+//! factory's token over the socket with each call, as core does, since
+//! the plugin's own methods map asks that credential. A person is lent a
+//! token for the opening of their handle alone. Where the shipped table
+//! names no methods, as older releases did, the harness's own map
+//! (`METHODS`) is set in it. One table and one served host stand for each
+//! repository a law names.
 //!
 //! A request the gate lets out is answered by the exchange of the
 //! recordings it equals whole: origin, method, path, query, and the body
@@ -50,23 +59,24 @@
 //! cannot change, so a law that moves the site between its reads (a
 //! rename, a move, a push) runs with that step left out.
 
-use std::collections::BTreeMap;
+use std::cell::Cell;
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use serde::Deserialize;
 use tehas_adapter_api::bindings::tehas::adapter::{
     blobs as wb, http as wh, log as wl, outcome as w,
 };
 use tehas_adapter_api::blobs::{Files, Given};
 use tehas_adapter_api::http::wire::{Decision, Fault, Incoming, Outgoing, Wire};
 use tehas_adapter_api::lend::Desk;
-use tehas_adapter_api::operator::{self, Unreached};
+use tehas_adapter_api::operator::Unreached;
+use tehas_adapter_api::site::{AdapterSite, Lender};
 use tehas_adapter_api::sockets::Socket;
 use tehas_adapter_api::Adapter;
 use tehas_core::plugin::dist::{operations, routes};
@@ -75,7 +85,7 @@ use tehas_ports::*;
 use wasmtime::component::{Component, HasSelf, Linker};
 use wasmtime::{Engine, ResourceLimiter, Store};
 
-use super::{Data, FromEntry, Table};
+use super::{live_calls_lock, Data, FromEntry, Table};
 use crate::config::Config;
 use crate::peer::Peer;
 
@@ -88,6 +98,36 @@ const RECORDED: &str = "TEHAS_PLUGIN_ADAPTER_RECORDED";
 /// The variable that, set and not empty, makes a missing component or
 /// recordings a fault: a run meant to test may not pass on nothing.
 const REQUIRED: &str = "TEHAS_PLUGIN_ADAPTER_REQUIRED";
+/// The 2.1 names of the two variables, each with the name it became.
+/// They are kept here for [`retired`] alone: a person may still set them.
+const RETIRED: [(&str, &str); 2] = [
+    ("TEHAS_PLUGIN_GITHUB_WASM", WASM),
+    ("TEHAS_PLUGIN_GITHUB_RECORDED", RECORDED),
+];
+
+/// The refusal of the old names, given which names the environment sets
+/// (set at all, any value): one line naming each old name set and the
+/// name to set instead, or `None` with no old name set.
+fn retired(set: impl Fn(&str) -> bool) -> Option<String> {
+    let why: Vec<String> = RETIRED
+        .iter()
+        .filter(|(old, _)| set(old))
+        .map(|(old, new)| format!("{old} is no longer read: set {new}"))
+        .collect();
+    (!why.is_empty()).then(|| why.join("; "))
+}
+
+/// Held by [`the_harness_refuses_every_old_name_in_the_real_environment`]
+/// for its whole run, while it sets the old names in the process's
+/// environment, and by every other read of [`named`] for that read.
+static REAL_ENVIRONMENT: Mutex<()> = Mutex::new(());
+
+thread_local! {
+    /// Set on the thread of the law that holds [`REAL_ENVIRONMENT`]: the
+    /// entry points it calls read [`named`] on that thread without taking
+    /// the lock again, which would wait on itself.
+    static WALKING: Cell<bool> = const { Cell::new(false) };
+}
 
 /// The project the recordings were taken against.
 const PROJECT: &str = "acme/widget";
@@ -98,8 +138,10 @@ const RELEASES: &str = "tehas-app/tehas-rec-releases";
 /// as it ships: each read the plugin serves at this release (its
 /// `SERVED_READS`), by the shim's name of the port method it answers, on
 /// the operations of its routes. Each asks no credential and makes no
-/// write: the harness lends no token, and a read writes nothing. The
-/// plugin's own map is a later release.
+/// write, and a read writes nothing. It fills in only for a table that
+/// ships no `methods` of its own: a table that does (rc.1 does) is read
+/// by its own map, and the harness lends the factory's token as core
+/// does ([`Lent`]).
 const METHODS: [(&str, &[&str]); 30] = [
     ("identity.me", &["Viewer"]),
     ("tickets.notes", &["tickets.notes"]),
@@ -525,8 +567,21 @@ fn table(dist: &Path, repository: &str) -> Table {
     let read = |name: &str| fs::read(dist.join(name));
     let shipped = read(routes::ROUTES).expect("the plugin's route table reads");
     let operations = read(operations::OPERATIONS).ok();
+    load_shipped(&shipped, operations.as_deref(), repository)
+        .unwrap_or_else(|why| panic!("the plugin's table does not load for {repository}: {why}"))
+}
+
+/// The plugin's route table `shipped` and its operations, loaded against
+/// the shipped entry as the host loads them: its documents, its reach and
+/// the origins it grants (`host.rs`, the entry's `origins`), never the
+/// origins the table names for itself.
+fn load_shipped(
+    shipped: &[u8],
+    operations: Option<&[u8]>,
+    repository: &str,
+) -> Result<Table, String> {
     let mut all: serde_json::Value =
-        serde_json::from_slice(&shipped).expect("the plugin's route table is JSON");
+        serde_json::from_slice(shipped).expect("the plugin's route table is JSON");
     let top = all.as_object_mut().expect("the route table is one object");
     if !top.contains_key("methods") {
         let methods: serde_json::Map<String, serde_json::Value> = METHODS
@@ -543,17 +598,84 @@ fn table(dist: &Path, repository: &str) -> Table {
     // the pass that re-files it says so: the component gives the value of
     // a rest route's path, never the port call.
     let fixed = super::replay_tests::fix_component_words(&all.to_string());
-    let origins = super::replay_tests::provider_origins(&fixed);
-    let documents = super::table_tests::all_ops();
+    let entry = shipped_entry();
+    let documents = entry
+        .operations
+        .as_ref()
+        .expect("the shipped entry holds its operations");
+    let origins = entry
+        .origins
+        .as_ref()
+        .expect("the shipped entry grants its origins");
+    let reach = entry
+        .reach
+        .as_ref()
+        .expect("the shipped entry holds its reach");
     super::table_tests::load_at(
         &fixed,
-        operations.as_deref(),
-        &documents,
-        &origins,
-        &super::replay_tests::replay_reach(),
+        operations,
+        documents,
+        origins,
+        reach,
         Some(repository),
     )
-    .unwrap_or_else(|why| panic!("the plugin's table does not load for {repository}: {why}"))
+}
+
+/// A route table naming an origin the shipped entry does not grant is
+/// refused at its load, as the host refuses it; the same table with the
+/// entry's own origins alone loads.
+#[test]
+fn an_origin_the_shipped_entry_does_not_grant_is_refused_at_load() {
+    let granted: Vec<serde_json::Value> = shipped_entry()
+        .origins
+        .expect("the shipped entry grants its origins")
+        .iter()
+        .map(|o| {
+            let credential = if o.credential { "factory" } else { "none" };
+            serde_json::json!({"id": o.id, "host": o.host, "credential": credential})
+        })
+        .collect();
+    // One route of the recorded table, as the schema asks one or more.
+    let recorded: serde_json::Value =
+        serde_json::from_str(super::replay_tests::ROUTES).expect("the recorded table is JSON");
+    let route = recorded["routes"]
+        .as_array()
+        .expect("the recorded routes")
+        .iter()
+        .find(|r| r["operation"] == "tickets.notes")
+        .expect("the recorded notes route")
+        .clone();
+    let table = |origins: &[serde_json::Value]| {
+        serde_json::json!({"mapping": 1, "origins": origins, "routes": [route], "methods": {}})
+            .to_string()
+    };
+    load_shipped(table(&granted).as_bytes(), None, PROJECT)
+        .unwrap_or_else(|why| panic!("the entry's own origins load: {why}"));
+    let mut more = granted;
+    more.push(
+        serde_json::json!({"id": "elsewhere", "host": "elsewhere.example", "credential": "none"}),
+    );
+    let Err(why) = load_shipped(table(&more).as_bytes(), None, PROJECT) else {
+        panic!("an origin the entry does not grant is refused");
+    };
+    assert!(
+        why.contains("elsewhere: an origin the vetted entry does not grant"),
+        "{why}"
+    );
+}
+
+/// The vetted entry the release ships for the adapter's plugin, read from
+/// `api/plugins-default` by the pin as the host reads it: the plugin's
+/// table loads against its documents and its reach, never a fixture's.
+fn shipped_entry() -> tehas_core::plugin::vetted::Entry {
+    let pin = tehas_core::features::AdapterPin::parse(super::Release::SHIPPED.pin)
+        .expect("the release's pin parses");
+    let defaults = tehas_core::plugin::vetted::parse_defaults(super::Release::SHIPPED.defaults)
+        .expect("the release's defaults parse");
+    tehas_core::plugin::vetted::default_adapter(&defaults, &pin)
+        .expect("the release names its default adapter")
+        .entry
+        .clone()
 }
 
 /// The table of the staged setting: no routes, the origins of the
@@ -624,12 +746,33 @@ struct Laws {
 struct Served {
     _dir: Temp,
     site: Arc<dyn Site>,
+    /// No law sets the record's word while the pass's connections read it.
+    _share: live_calls_lock::Reading,
 }
 
-/// The value of the laws' variable `name`, read once here for every test.
-fn named(name: &str) -> Option<std::ffi::OsString> {
-    let required = std::env::var_os(REQUIRED).is_some_and(|v| !v.is_empty());
-    setting(name, std::env::var_os(name), required)
+/// The value of the laws' variable `name`, read once here for every test:
+/// [`named_in`] over the process's environment and nothing else. The read
+/// takes [`REAL_ENVIRONMENT`], so under plain `cargo test`, where every
+/// test is a thread of one process, no test reads while the law that sets
+/// the old names walks; the walking law's own thread reads without it.
+fn named(name: &str) -> Option<OsString> {
+    let _read = (!WALKING.with(Cell::get)).then(|| {
+        REAL_ENVIRONMENT
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    });
+    named_in(name, |n| std::env::var_os(n))
+}
+
+/// The value of the laws' variable `name` in the environment `var` reads,
+/// under the rule of [`REQUIRED`]. An old name set fails the test that
+/// asks, with the line of [`retired`], before anything else is read.
+fn named_in(name: &str, var: impl Fn(&str) -> Option<OsString>) -> Option<OsString> {
+    if let Some(why) = retired(|n| var(n).is_some()) {
+        panic!("{why}");
+    }
+    let required = var(REQUIRED).is_some_and(|v| !v.is_empty());
+    setting(name, var(name), required)
 }
 
 /// What the variable `name` gives: its value, `None` where it is unset and
@@ -724,7 +867,8 @@ impl Laws {
             agent: None,
         };
         let (book, log) = (self.book.clone(), self.log.clone());
-        let (naming, repo) = (self.staged, repository.to_string());
+        let repo = repository.to_string();
+        let share = live_calls_lock::reading();
         let _threads = super::bind_and_serve_with(&cfg, move |desk: &Desk| {
             let wire = Recorded {
                 book: book.clone(),
@@ -758,22 +902,20 @@ impl Laws {
             match made {
                 Ok(adapter) => {
                     // The naming of the instance, as the host's own
-                    // opening speaks it: a copy that carries the naming
-                    // export judges an address `here` only once it has
-                    // heard the repository the setting names.
-                    if naming {
-                        if let Some((owner, name)) = repo
-                            .split_once('/')
-                            .filter(|_| tehas_core::release::repo_ok(&repo))
-                        {
-                            Site::configure_instance(
-                                &adapter,
-                                &InstanceWords {
-                                    owner: owner.to_string(),
-                                    name: name.to_string(),
-                                },
-                            );
-                        }
+                    // opening speaks it for every setting that names a
+                    // repository: a copy that carries the naming export
+                    // judges an address `here` only once it has heard it.
+                    if let Some((owner, name)) = repo
+                        .split_once('/')
+                        .filter(|_| tehas_core::release::repo_ok(&repo))
+                    {
+                        Site::configure_instance(
+                            &adapter,
+                            &InstanceWords {
+                                owner: owner.to_string(),
+                                name: name.to_string(),
+                            },
+                        );
                     }
                     Arc::new(adapter) as Arc<dyn Site>
                 }
@@ -783,8 +925,49 @@ impl Laws {
             }
         })
         .expect("the sockets bind");
-        let site = operator::site_at(&dir.0, Socket::Console, Ok(None));
-        Served { _dir: dir, site }
+        let lent = Arc::new(Lent::default());
+        let site: Arc<dyn Site> =
+            match AdapterSite::connect_lending(&dir.0, Socket::Console, Ok(None), lent) {
+                Ok(site) => Arc::new(site),
+                Err(down) => Arc::new(Unreached { why: down.why }),
+            };
+        Served {
+            _dir: dir,
+            site,
+            _share: share,
+        }
+    }
+}
+
+/// The caller's lender, as core lends over the socket: a factory token
+/// for each call, since the plugin's own methods ask the factory's
+/// credential and the gate holds a request that needs one and has none.
+/// The recordings answer whatever it carries. A person is lent a token
+/// for the opening of their handle alone, then none: they signed out.
+#[derive(Default)]
+struct Lent {
+    person_asked: AtomicU32,
+}
+
+/// The end of a lent token: a day on, past any run's renewal window.
+fn lent_until() -> At {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a clock")
+        .as_secs();
+    At::new(i64::try_from(now).expect("a time") + 86_400)
+}
+
+impl Lender for Lent {
+    fn lend(&self) -> Option<Token> {
+        Some(Token::new(Secret::new("plugin-laws-token"), lent_until()))
+    }
+
+    fn person(&self, _key: &PersonKey) -> Option<PersonToken> {
+        (self.person_asked.fetch_add(1, Ordering::Relaxed) == 0).then(|| PersonToken {
+            token: Token::new(Secret::new("plugin-laws-person"), lent_until()),
+            who: AccountId::new("plugin-laws-person"),
+        })
     }
 }
 
@@ -863,8 +1046,6 @@ enum Probe {
     BlueprintWrites,
     /// The opening of a code host write handle.
     CodeHostWrites,
-    /// The project's facts.
-    Facts,
     /// The checks at the recorded head.
     Checks,
     /// The newest two events of ticket 7.
@@ -978,10 +1159,6 @@ impl Probe {
             Probe::TicketWrites => s.ticket_writes(&full(), C).map(drop),
             Probe::BlueprintWrites => s.blueprint_writes(&full(), C).map(drop),
             Probe::CodeHostWrites => s.code_host_writes(&full(), C).map(drop),
-            Probe::Facts => s
-                .code_host(&full(), C)
-                .and_then(|mut h| h.facts())
-                .map(drop),
             Probe::Checks => s
                 .code_host(&full(), C)
                 .and_then(|mut h| h.checks(&head(), None))
@@ -1242,7 +1419,6 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("markers", L("a_bare_marker_is_bare"), Why::MarkerText, &[P::Text]),
     ("markers", L("words_without_a_field_are_prose"), Why::MarkerText, &[P::Text]),
     ("markers", L("markers_keep_their_order"), Why::MarkerText, &[P::Text]),
-    ("markers", L("another_items_marker_does_not_read"), Why::MarkerText, &[P::Text]),
     ("markers", L("a_block_without_its_close_is_unreadable"), Why::MarkerText, &[P::Text]),
     ("markers", L("a_cited_marker_is_no_marker"), Why::Writes, &[P::BlueprintWrites]),
     ("markers", L("an_unreadable_marker_is_kept"), Why::Writes, &[P::BlueprintWrites]),
@@ -1252,7 +1428,6 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("scopes", L("a_cycle_marks_and_closes_nothing"), Why::Writes, &[P::CodeHostWrites]),
     ("scopes", L("a_cycle_with_the_merge_grant_merges_its_own_change"), Why::Writes, &[P::CodeHostWrites]),
     ("scopes", L("a_cycle_marks_and_closes_no_ticket"), Why::Writes, &[P::TicketWrites]),
-    ("pin", L("facts_give_the_projects_id"), Why::Facts, &[P::Facts]),
     ("pin", L("its_own_project_is_written"), Why::Writes, &[P::TicketWrites]),
     ("pin", L("another_projects_id_writes_nothing"), Why::Writes, &[P::TicketWrites]),
     ("tickets", L("recent_is_newest_updated_first"), Why::HostWords, &[P::Recent]),
@@ -1279,14 +1454,12 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("delta", L("blueprints_page_on"), Why::NotServed(NO_READER), &[P::BlueprintsDelta]),
     ("delta", L("a_changed_ticket_has_its_parts"), Why::NotServed(NO_READER), &[P::TicketsDelta]),
     ("blueprints", L("an_attachment_has_a_link_and_a_pasted_one_no_name"), Why::NotServed(NO_READER), &[P::Attachments]),
-    ("code_host", L("the_marked_release_is_the_latest"), Why::NotServed(NO_READER), &[P::LatestRelease]),
     ("code_host", L("a_change_gives_its_reviews_and_notes"), Why::NotServed(NO_READER), &[P::Reviews]),
     ("code_host", L("a_change_without_reviews_gives_none"), Why::NotServed(NO_READER), &[P::Reviews]),
     ("code_host", L("conversation_is_the_changes_conversation"), Why::NotServed(NO_READER), &[P::Conversation]),
     ("code_host", L("updated_is_at_or_after_every_time"), Why::NotServed(NO_READER), &[P::ChangesWithBodies]),
     ("code_host", L("a_change_gives_its_base_and_what_its_text_closes"), Why::NotServed(NO_READER), &[P::ChangesWithBodies]),
     ("scopes", L("read_scope_fetches_and_writes_nothing"), Why::NotServed(NO_READER), &[P::Remote]),
-    ("named", L("the_remote_of_a_project_names_it"), Why::NotServed(NO_READER), &[P::Remote]),
     ("board", L("one_item_fails_alone"), Why::NotServed(NO_READER), &[P::OpenWorkHistory]),
     ("board", L("a_window_per_kind_cuts_no_other"), Why::NotServed(NO_READER), &[P::WorkItem]),
     ("anonymous", L("reads_public_releases_and_writes_nothing"), Why::NotServed(NO_READER), &[P::LatestRelease]),
@@ -1495,56 +1668,6 @@ impl<'a> Score<'a> {
     fn not_run(&mut self, name: &str, why: &str) {
         let from = self.log.len();
         self.line(name, "not run", why, from);
-    }
-
-    /// A sample, asked with `window` where it has one: the answer of its
-    /// call through the socket against the sample's. A sample of a row of
-    /// [`NOT_RUN`] whose call is refused as its row's reason says is not
-    /// run: a sample of a [`Why::Unrecorded`] row where its call missed
-    /// exactly its requests of [`MISSED`] with nothing sent; any other
-    /// answer fails.
-    fn sample<T: PartialEq + std::fmt::Debug>(
-        &mut self,
-        name: &str,
-        window: Option<Window>,
-        run: impl FnOnce() -> Got<T>,
-        want: &Got<T>,
-    ) {
-        let from = self.log.len();
-        let got = run();
-        if got == *want {
-            return self.line(name, "pass", "", from);
-        }
-        let last = matches!(window, Some(Window::Last(_)));
-        let at = name.split(' ').next().and_then(|i| i.parse::<usize>().ok());
-        let listed = self.rows().find_map(|(_, named, why, _)| match named {
-            Named::Every => Some((*why, None)),
-            Named::Last if last => Some((*why, None)),
-            Named::Samples(these) if at.is_some_and(|i| these.contains(&i)) => Some((*why, None)),
-            Named::FirstPage(these) => at
-                .and_then(|i| these.iter().find(|(j, _)| *j == i))
-                .map(|(_, want)| (*why, Some(want))),
-            _ => None,
-        });
-        let asked = self.log.since(from);
-        let refused = match listed {
-            Some((_, Some(want))) => first_page_alone(&got, want, &asked),
-            Some((Why::HostWords, None)) => host_refused(&got, &asked),
-            Some((Why::Unrecorded, None)) => {
-                at.is_some_and(|i| missed_alone(&got, &asked, &missed(self.group, i)))
-            }
-            _ => refused_unsent(&got, &asked),
-        };
-        let got = format!("{got:?}");
-        let got: String = got.chars().take(300).collect();
-        match listed {
-            Some((why, _)) if refused => self.line(name, "not run", &why.line(), from),
-            Some((why, _)) => {
-                let what = format!("listed not run ({why:?}) but got {got}");
-                self.line(name, "fail", &what, from);
-            }
-            None => self.line(name, "fail", &format!("got {got}"), from),
-        }
     }
 
     fn end(self) {
@@ -3064,9 +3187,9 @@ fn pin_laws() {
     let mut score = Score::new("pin", &laws, Some(s));
     score.law("facts_give_the_projects_id", || {
         let mut h = open!("pin", s.code_host(&full(), C));
-        // The id R_widget, which no recording holds: feeds a law not run,
-        // the facts are not served, tehas-app/tehas-factory#4601.
-        laws::pin::facts_give_the_projects_id(h.as_mut(), &ProjectId::new("R_widget"))
+        // The id 7001, the repository's own id that a rename keeps,
+        // tests/recorded/reads_issue/repos-get-widget.json.
+        laws::pin::facts_give_the_projects_id(h.as_mut(), &ProjectId::new("7001"))
     });
     // Ticket 7, tests/recorded/issue-7/issue.json; the label
     // tehas:question, tests/recorded/vocabulary/live/labels-first.json;
@@ -3116,7 +3239,8 @@ fn identity_laws() {
         || {
             // The person p1 and the account id-mallory, which no recording
             // holds: absent on purpose, the law asks for what is not
-            // there (a signed out person's handle fails before it reads).
+            // there. The person's handle opens with their token and they
+            // sign out after (`Lent`), so its calls fail before they read.
             let mut h = open!(
                 "identity",
                 s.identity(&Actor::Person(PersonKey::new("p1")), C)
@@ -3179,335 +3303,13 @@ fn ledger_laws() {
     score.end();
 }
 
-// The recorded samples, one test per file.
-
-/// The samples of `file`, with REST's `x[bot]` folded to the adapter's one
-/// spelling, as the factory's own sample test reads them.
-fn samples<T: for<'de> Deserialize<'de>>(file: &str) -> Vec<T> {
-    let at = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../ports/samples/github")
-        .join(file);
-    let text = fs::read_to_string(&at).unwrap_or_else(|e| panic!("{}: {e}", at.display()));
-    let mut all: serde_json::Value =
-        serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", at.display()));
-    let mut left = vec![&mut all];
-    while let Some(v) = left.pop() {
-        match v {
-            serde_json::Value::Object(o) => {
-                if o.contains_key("realm") {
-                    if let Some(serde_json::Value::String(login)) = o.get_mut("login") {
-                        *login = tehas_core::accounts::folded(tehas_core::accounts::account(login));
-                    }
-                }
-                left.extend(o.values_mut());
-            }
-            serde_json::Value::Array(a) => left.extend(a.iter_mut()),
-            _ => {}
-        }
-    }
-    serde_json::from_value(all).unwrap_or_else(|e| panic!("{}: {e}", at.display()))
-}
-
-/// The repository a sample's project names: `owner/repo`, or a bare name
-/// the factory's runner gave a fixture of its own, under an owner of the
-/// harness's; the recorded project where it names none.
-fn repository(project: Option<&str>) -> String {
-    match project {
-        Some(p) if p.contains('/') => p.to_string(),
-        Some(name) => format!("tehas-sample/{name}"),
-        None => PROJECT.to_string(),
-    }
-}
-
-/// One served host for each repository of `all`.
-fn hosts(laws: &Laws, all: impl Iterator<Item = String>) -> BTreeMap<String, Served> {
-    let mut hosts = BTreeMap::new();
-    for repository in all {
-        if let std::collections::btree_map::Entry::Vacant(at) = hosts.entry(repository) {
-            let host = laws.serve(at.key());
-            at.insert(host);
-        }
-    }
-    hosts
-}
-
-#[derive(Deserialize)]
-struct Search {
-    actor: Actor,
-    words: String,
-    within: Within,
-    open: Option<bool>,
-    first: u32,
-    answer: Got<Took<BlueprintHit>>,
-}
-
-#[test]
-fn samples_blueprints_search() {
-    let Some(laws) = Laws::start() else { return };
-    let all = samples::<Search>("blueprints-search.json");
-    let hosts = hosts(&laws, all.iter().map(|_| repository(None)));
-    let mut score = Score::new("samples/blueprints-search", &laws, None);
-    for (i, x) in all.into_iter().enumerate() {
-        let host = &hosts[&repository(None)];
-        let got = || {
-            host.site
-                .blueprints(&x.actor, C)
-                .and_then(|mut h| h.search(&x.words, x.within, x.open, n32(x.first)))
-        };
-        score.sample(&format!("{i} {}", x.words), None, got, &x.answer);
-    }
-    score.end();
-}
-
-#[derive(Deserialize)]
-struct OpenChanges {
-    actor: Actor,
-    state: String,
-    ask: ChangeAsk,
-    bound: u32,
-    answer: Got<Whole<ChangeItem>>,
-}
-
-#[test]
-fn samples_board_open_changes() {
-    let Some(laws) = Laws::start() else { return };
-    let all = samples::<OpenChanges>("board-open-changes.json");
-    let hosts = hosts(&laws, all.iter().map(|_| repository(None)));
-    let mut score = Score::new("samples/board-open-changes", &laws, None);
-    for (i, x) in all.into_iter().enumerate() {
-        let host = &hosts[&repository(None)];
-        let got = || {
-            host.site
-                .board(&x.actor, C)
-                .and_then(|mut h| h.open_changes(&x.ask, b(x.bound)))
-        };
-        score.sample(&format!("{i} {}", x.state), None, got, &x.answer);
-    }
-    score.end();
-}
-
-#[derive(Deserialize)]
-struct Activity {
-    actor: Actor,
-    project: String,
-    no: u64,
-    window: Window,
-    answer: Got<Took<ChangeEvent>>,
-}
-
-#[test]
-fn samples_code_host_activity() {
-    let Some(laws) = Laws::start() else { return };
-    let all = samples::<Activity>("code-host-activity.json");
-    let hosts = hosts(&laws, all.iter().map(|x| repository(Some(&x.project))));
-    let mut score = Score::new("samples/code-host-activity", &laws, None);
-    for (i, x) in all.into_iter().enumerate() {
-        let host = &hosts[&repository(Some(&x.project))];
-        let got = || {
-            host.site
-                .code_host(&x.actor, C)
-                .and_then(|mut h| h.activity(cn(x.no), x.window))
-        };
-        score.sample(
-            &format!("{i} {} {}", x.project, x.no),
-            Some(x.window),
-            got,
-            &x.answer,
-        );
-    }
-    score.end();
-}
-
-#[derive(Deserialize)]
-struct BranchSample {
-    actor: Actor,
-    project: String,
-    branch: String,
-    answer: Got<Option<CommitId>>,
-}
-
-#[test]
-fn samples_code_host_branch() {
-    let Some(laws) = Laws::start() else { return };
-    let all = samples::<BranchSample>("code-host-branch.json");
-    let hosts = hosts(&laws, all.iter().map(|x| repository(Some(&x.project))));
-    let mut score = Score::new("samples/code-host-branch", &laws, None);
-    for (i, x) in all.into_iter().enumerate() {
-        let host = &hosts[&repository(Some(&x.project))];
-        let got = || {
-            host.site
-                .code_host(&x.actor, C)
-                .and_then(|mut h| h.branch(&branch(&x.branch)))
-        };
-        score.sample(
-            &format!("{i} {} {}", x.project, x.branch),
-            None,
-            got,
-            &x.answer,
-        );
-    }
-    score.end();
-}
-
-#[derive(Deserialize)]
-struct Changes {
-    actor: Actor,
-    project: String,
-    filter: ChangeFilter,
-    bound: u32,
-    answer: Got<Whole<ChangeDigest>>,
-}
-
-#[test]
-fn samples_code_host_changes() {
-    let Some(laws) = Laws::start() else { return };
-    let all = samples::<Changes>("code-host-changes.json");
-    let hosts = hosts(&laws, all.iter().map(|x| repository(Some(&x.project))));
-    let mut score = Score::new("samples/code-host-changes", &laws, None);
-    for (i, x) in all.into_iter().enumerate() {
-        let host = &hosts[&repository(Some(&x.project))];
-        let got = || {
-            host.site
-                .code_host(&x.actor, C)
-                .and_then(|mut h| h.changes(&x.filter, b(x.bound)))
-        };
-        score.sample(&format!("{i} {}", x.project), None, got, &x.answer);
-    }
-    score.end();
-}
-
-#[derive(Deserialize)]
-struct ChecksSample {
-    actor: Actor,
-    project: String,
-    at: CommitId,
-    name: Option<String>,
-    answer: Got<Checks>,
-}
-
-#[test]
-fn samples_code_host_checks() {
-    let Some(laws) = Laws::start() else { return };
-    let all = samples::<ChecksSample>("code-host-checks.json");
-    let hosts = hosts(&laws, all.iter().map(|x| repository(Some(&x.project))));
-    let mut score = Score::new("samples/code-host-checks", &laws, None);
-    for (i, x) in all.into_iter().enumerate() {
-        let host = &hosts[&repository(Some(&x.project))];
-        let got = || {
-            host.site
-                .code_host(&x.actor, C)
-                .and_then(|mut h| h.checks(&x.at, x.name.as_deref()))
-        };
-        score.sample(&format!("{i} {}", x.project), None, got, &x.answer);
-    }
-    score.end();
-}
-
-#[derive(Deserialize)]
-struct FactsSample {
-    actor: Actor,
-    project: String,
-    answer: Got<Facts>,
-}
-
-#[test]
-fn samples_code_host_facts() {
-    let Some(laws) = Laws::start() else { return };
-    let all = samples::<FactsSample>("code-host-facts.json");
-    let hosts = hosts(&laws, all.iter().map(|x| repository(Some(&x.project))));
-    let mut score = Score::new("samples/code-host-facts", &laws, None);
-    for (i, x) in all.into_iter().enumerate() {
-        let host = &hosts[&repository(Some(&x.project))];
-        let got = || host.site.code_host(&x.actor, C).and_then(|mut h| h.facts());
-        score.sample(&format!("{i} {}", x.project), None, got, &x.answer);
-    }
-    score.end();
-}
-
-#[derive(Deserialize)]
-struct History {
-    actor: Actor,
-    ticket: TicketKey,
-    window: Window,
-    only: Option<Vec<HappenedKind>>,
-    answer: Got<Took<TicketEvent>>,
-}
-
-#[test]
-fn samples_tickets_history() {
-    let Some(laws) = Laws::start() else { return };
-    let all = samples::<History>("tickets-history.json");
-    let hosts = hosts(&laws, all.iter().map(|_| repository(None)));
-    let mut score = Score::new("samples/tickets-history", &laws, None);
-    for (i, x) in all.into_iter().enumerate() {
-        let host = &hosts[&repository(None)];
-        let got = || {
-            host.site
-                .tickets(&x.actor, C)
-                .and_then(|mut h| h.history(&x.ticket, x.window, x.only.as_deref()))
-        };
-        score.sample(
-            &format!("{i} {:?}", x.ticket),
-            Some(x.window),
-            got,
-            &x.answer,
-        );
-    }
-    score.end();
-}
-
-#[derive(Deserialize)]
-struct Labels {
-    actor: Actor,
-    ticket: TicketKey,
-    answer: Got<Vec<String>>,
-}
-
-#[test]
-fn samples_tickets_labels() {
-    let Some(laws) = Laws::start() else { return };
-    let all = samples::<Labels>("tickets-labels.json");
-    let hosts = hosts(&laws, all.iter().map(|_| repository(None)));
-    let mut score = Score::new("samples/tickets-labels", &laws, None);
-    for (i, x) in all.into_iter().enumerate() {
-        let host = &hosts[&repository(None)];
-        let got = || {
-            host.site.tickets(&x.actor, C).and_then(|mut h| {
-                h.several(std::slice::from_ref(&x.ticket))
-                    .pop()
-                    .map_or(Err(Outcome::NotFound), |(_, d)| d.map(|d| d.labels))
-            })
-        };
-        score.sample(&format!("{i} {:?}", x.ticket), None, got, &x.answer);
-    }
-    score.end();
-}
-
-#[derive(Deserialize)]
-struct Marks {
-    actor: Actor,
-    ticket: TicketKey,
-    answer: Got<Vec<Mark>>,
-}
-
-#[test]
-fn samples_tickets_marks() {
-    let Some(laws) = Laws::start() else { return };
-    let all = samples::<Marks>("tickets-marks.json");
-    let hosts = hosts(&laws, all.iter().map(|_| repository(None)));
-    let mut score = Score::new("samples/tickets-marks", &laws, None);
-    for (i, x) in all.into_iter().enumerate() {
-        let host = &hosts[&repository(None)];
-        let got = || {
-            host.site.tickets(&x.actor, C).and_then(|mut h| {
-                h.ticket(&x.ticket, Depth::Cut { notes: 0 }, None)
-                    .map(|t| t.digest.marks)
-            })
-        };
-        score.sample(&format!("{i} {:?}", x.ticket), None, got, &x.answer);
-    }
-    score.end();
-}
+// The recorded samples are not asked. Their files, console/ports/samples/github,
+// left the factory with the first provider's recordings in the opening of
+// v2.2.0-alpha.13, and no fixture of the same samples stands in the tree:
+// the plugin holds what they showed (tehas-app/tehas-plugin-github#288).
+// The ten tests that asked them, one per file, read a file that is gone.
+// The rows of NOT_RUN and MISSED under `samples/` stay as the record of
+// what those samples were judged by.
 
 /// The replay finds every exchange the plugin's recordings list by its
 /// own request whole, and each answer reads: a law that asks a recorded
@@ -3560,7 +3362,7 @@ fn a_run_not_required_goes_on_without_the_variables() {
 fn the_laws_read_their_variables_through_the_one_rule() {
     let source = include_str!("plugin_laws_tests.rs");
     let reads = source.matches(concat!("env::var_", "os(")).count();
-    assert_eq!(reads, 2, "the variables are read past `named`");
+    assert_eq!(reads, 1, "the variables are read past `named`");
     let body = |head: &str, end: &str| {
         let at = source.find(head).unwrap_or_else(|| panic!("no {head}"));
         let rest = &source[at..];
@@ -3570,6 +3372,251 @@ fn the_laws_read_their_variables_through_the_one_rule() {
     assert!(start.contains("named(WASM)") && start.contains("named(RECORDED)"));
     let replay = body("fn the_replay_answers_every_recorded_exchange() {", "\n}\n");
     assert!(replay.contains("named(RECORDED)"));
+    let reader = body("fn named(name: &str) -> Option<OsString> {", "\n}\n");
+    assert!(
+        reader.contains("named_in(name, "),
+        "`named` reads past its core"
+    );
+    let core = body("fn named_in(", "\n}\n");
+    let check = core.find("retired(").expect("`named_in` asks no `retired`");
+    assert!(
+        core.find("var(name)").is_some_and(|read| check < read),
+        "`named_in` reads before it asks `retired`"
+    );
+}
+
+/// The 2.1 names of the variables refuse loudly, each named with the name
+/// to set instead, whatever else is set; the new names alone, or no name,
+/// are no refusal.
+#[test]
+fn an_old_name_of_a_variable_is_refused_by_name() {
+    let of = |names: &[&str]| retired(|name| names.contains(&name));
+    let wasm = "TEHAS_PLUGIN_GITHUB_WASM is no longer read: set TEHAS_PLUGIN_ADAPTER_WASM";
+    let recorded =
+        "TEHAS_PLUGIN_GITHUB_RECORDED is no longer read: set TEHAS_PLUGIN_ADAPTER_RECORDED";
+    assert_eq!(of(&[]), None);
+    assert_eq!(of(&[WASM, RECORDED, REQUIRED]), None);
+    assert_eq!(of(&["TEHAS_PLUGIN_GITHUB_WASM"]).as_deref(), Some(wasm));
+    assert_eq!(
+        of(&["TEHAS_PLUGIN_GITHUB_RECORDED"]).as_deref(),
+        Some(recorded)
+    );
+    let both = format!("{wasm}; {recorded}");
+    assert_eq!(
+        of(&["TEHAS_PLUGIN_GITHUB_WASM", "TEHAS_PLUGIN_GITHUB_RECORDED"]).as_deref(),
+        Some(both.as_str())
+    );
+    assert_eq!(
+        of(&[WASM, RECORDED, "TEHAS_PLUGIN_GITHUB_WASM"]).as_deref(),
+        Some(wasm)
+    );
+    assert_eq!(
+        of(&[
+            WASM,
+            RECORDED,
+            "TEHAS_PLUGIN_GITHUB_WASM",
+            "TEHAS_PLUGIN_GITHUB_RECORDED"
+        ])
+        .as_deref(),
+        Some(both.as_str())
+    );
+    assert!(!both.contains('\n'), "the refusal is one line");
+}
+
+/// A fake environment of the given names and values, for [`named_in`].
+fn environment(set: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> {
+    let set: Vec<(String, OsString)> = set
+        .iter()
+        .map(|(name, value)| (name.to_string(), OsString::from(value)))
+        .collect();
+    move |name| {
+        set.iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, value)| value.clone())
+    }
+}
+
+/// The reader asks [`retired`] before it reads: an old name set, even to
+/// nothing, fails the test that reads a variable, naming the new name.
+#[test]
+#[should_panic(
+    expected = "TEHAS_PLUGIN_GITHUB_WASM is no longer read: set TEHAS_PLUGIN_ADAPTER_WASM"
+)]
+fn the_harness_refuses_an_old_name_set_to_nothing() {
+    named_in(WASM, environment(&[("TEHAS_PLUGIN_GITHUB_WASM", "")]));
+}
+
+/// The old name of the recordings refuses a read of the component's
+/// variable too: any read refuses any old name.
+#[test]
+#[should_panic(
+    expected = "TEHAS_PLUGIN_GITHUB_RECORDED is no longer read: set TEHAS_PLUGIN_ADAPTER_RECORDED"
+)]
+fn the_harness_refuses_the_old_name_of_the_recordings() {
+    named_in(
+        WASM,
+        environment(&[("TEHAS_PLUGIN_GITHUB_RECORDED", "/plugin/tests")]),
+    );
+}
+
+/// Both old names set refuse on one line that names both.
+#[test]
+#[should_panic(
+    expected = "TEHAS_PLUGIN_GITHUB_WASM is no longer read: set TEHAS_PLUGIN_ADAPTER_WASM; \
+                TEHAS_PLUGIN_GITHUB_RECORDED is no longer read: set TEHAS_PLUGIN_ADAPTER_RECORDED"
+)]
+fn the_harness_refuses_both_old_names_on_one_line() {
+    named_in(
+        RECORDED,
+        environment(&[
+            ("TEHAS_PLUGIN_GITHUB_WASM", "/plugin/dist/adapter.wasm"),
+            ("TEHAS_PLUGIN_GITHUB_RECORDED", ""),
+        ]),
+    );
+}
+
+/// The old name refuses with the new ones set beside it, and with
+/// [`REQUIRED`] set: neither hides the old.
+#[test]
+#[should_panic(
+    expected = "TEHAS_PLUGIN_GITHUB_RECORDED is no longer read: set TEHAS_PLUGIN_ADAPTER_RECORDED"
+)]
+fn the_harness_refuses_an_old_name_beside_the_new() {
+    named_in(
+        RECORDED,
+        environment(&[
+            (WASM, "/plugin/dist/adapter.wasm"),
+            (RECORDED, "/plugin/tests"),
+            (REQUIRED, "1"),
+            ("TEHAS_PLUGIN_GITHUB_RECORDED", "/plugin/tests"),
+        ]),
+    );
+}
+
+/// With no old name set the reader reads the new names from the
+/// environment it is given, and a new name not set reads as absent where
+/// the run does not require the laws.
+#[test]
+fn the_harness_reads_the_new_names_with_no_old_one_set() {
+    let both = environment(&[
+        (WASM, "/plugin/dist/adapter.wasm"),
+        (RECORDED, "/plugin/tests"),
+    ]);
+    assert_eq!(
+        named_in(WASM, &both),
+        Some(OsString::from("/plugin/dist/adapter.wasm"))
+    );
+    assert_eq!(
+        named_in(RECORDED, &both),
+        Some(OsString::from("/plugin/tests"))
+    );
+    assert_eq!(named_in(WASM, environment(&[])), None);
+    assert_eq!(named_in(RECORDED, environment(&[(REQUIRED, "")])), None);
+    let tests = environment(&[(RECORDED, "/plugin/tests")]);
+    assert_eq!(named_in(WASM, &tests), None);
+    assert_eq!(
+        named_in(RECORDED, &tests),
+        Some(OsString::from("/plugin/tests"))
+    );
+}
+
+/// The reader keeps the rule of [`REQUIRED`]: with no old name set, a
+/// required run stops on a missing variable by its name.
+#[test]
+#[should_panic(
+    expected = "TEHAS_PLUGIN_ADAPTER_WASM is not set, and TEHAS_PLUGIN_ADAPTER_REQUIRED"
+)]
+fn the_harness_keeps_the_rule_of_required() {
+    named_in(WASM, environment(&[(REQUIRED, "1"), (RECORDED, "/t")]));
+}
+
+/// An old name set in the process's own environment for the life of one
+/// step of a law, taken out again when the step ends, its panic too.
+struct OldName(&'static str);
+
+impl OldName {
+    fn set(name: &'static str) -> OldName {
+        std::env::set_var(name, "");
+        OldName(name)
+    }
+}
+
+impl Drop for OldName {
+    fn drop(&mut self) {
+        std::env::remove_var(self.0);
+    }
+}
+
+/// The line that refuses the old name of the component's variable.
+const OLD_WASM: (&str, &str) = (
+    "TEHAS_PLUGIN_GITHUB_WASM",
+    "TEHAS_PLUGIN_GITHUB_WASM is no longer read: set TEHAS_PLUGIN_ADAPTER_WASM",
+);
+/// The line that refuses the old name of the recordings' variable.
+const OLD_RECORDED: (&str, &str) = (
+    "TEHAS_PLUGIN_GITHUB_RECORDED",
+    "TEHAS_PLUGIN_GITHUB_RECORDED is no longer read: set TEHAS_PLUGIN_ADAPTER_RECORDED",
+);
+
+/// The mark that the thread holds [`REAL_ENVIRONMENT`], taken off again
+/// when the law ends, its panic too.
+struct Walking;
+
+impl Walking {
+    fn mark() -> Walking {
+        WALKING.with(|w| w.set(true));
+        Walking
+    }
+}
+
+impl Drop for Walking {
+    fn drop(&mut self) {
+        WALKING.with(|w| w.set(false));
+    }
+}
+
+/// Each entry point of the harness reads the process's real environment
+/// through [`named`] and fails on an old name with exactly the line of
+/// that name: the start of the laws, the replay of the recordings called
+/// as a function, and [`named`] itself, each with each old name. The law
+/// walks the six in order, one old name set (to nothing) at a time and
+/// taken out before the next. It holds [`REAL_ENVIRONMENT`] the whole
+/// time, so under plain `cargo test` no other test reads an old name.
+#[test]
+fn the_harness_refuses_every_old_name_in_the_real_environment() {
+    let _held = REAL_ENVIRONMENT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let _walking = Walking::mark();
+    let start = || {
+        let _ = Laws::start();
+    };
+    let replay = the_replay_answers_every_recorded_exchange;
+    let read = || {
+        let _ = named(WASM);
+    };
+    let entries: [(&str, &dyn Fn()); 3] =
+        [("start", &start), ("replay", &replay), ("named", &read)];
+    for (entry, run) in entries {
+        for (old, line) in [OLD_WASM, OLD_RECORDED] {
+            let fault = {
+                let _old = OldName::set(old);
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+            };
+            let Err(fault) = fault else {
+                panic!("{entry}: {old} set in the real environment, and the harness went on");
+            };
+            let said = fault
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| fault.downcast_ref::<&str>().copied());
+            assert_eq!(
+                said,
+                Some(line),
+                "{entry}: {old} set in the real environment"
+            );
+        }
+    }
 }
 
 /// The line of one exchange the replay answers: a check of the
@@ -3713,14 +3760,17 @@ fn the_staged_component_answers_a_texts_files_from_the_text_alone() {
 /// The marks law: the poll hears a person who takes the question mark off
 /// by hand from the ticket's history of marks. The law asks it of the
 /// staged component, over its own route table, the vetted reach and the
-/// host's gate, with the recorded history of ticket 7 on the wire. The
-/// whole window answers, a mark's removal in it. With no staged release
-/// standing the law says SKIPPED by its name, never silently.
+/// host's gate, with the recorded history of ticket 7 on the wire: read
+/// forward for the whole window, read back from its newest end for the
+/// newest events. Both answer the same marks, a mark's removal in them.
+/// With no staged release standing the law says SKIPPED by its name,
+/// never silently.
 #[test]
 fn the_published_component_answers_a_tickets_marks_over_the_whole_window() {
-    use super::person_laws::laws::{run, DOCUMENT};
+    use super::person_laws::laws::run;
     const LAW: &str = "the_published_component_answers_a_tickets_marks_over_the_whole_window";
     const PAGE: &str = include_str!("../../tests/fixtures/recorded/issue-7/history.json");
+    const BACK: &str = include_str!("../../tests/fixtures/recorded/issue-7/history-back.json");
     let Some(dir) = super::pinworld_laws::staged() else {
         eprintln!("SKIPPED {LAW}: TEHAS_PINWORLD_DIR names no staged release");
         return;
@@ -3729,7 +3779,10 @@ fn the_published_component_answers_a_tickets_marks_over_the_whole_window() {
     let mut got = None;
     let (sent, refused, _) = run(
         &dir,
-        &[(DOCUMENT, "200", PAGE)],
+        &[
+            ("IssueEvents", "200", PAGE),
+            ("IssueEventsLast", "200", BACK),
+        ],
         super::pinworld_laws::tree_reach(),
         false,
         |a| {
@@ -3747,20 +3800,14 @@ fn the_published_component_answers_a_tickets_marks_over_the_whole_window() {
         what.contains(&Happened::Unmarked(Mark::Act(Act::Approve))),
         "the mark taken off is told: {what:?}"
     );
-    // The newest events alone: the pinned component leaves the ticket's
-    // number out of this one question, so the gate refuses it and only the
-    // whole window's question was sent. This turns when a plugin with the
-    // cure is pinned: the call then answers as the whole window does.
-    assert!(
-        matches!(last, Err(Outcome::Refused(Refusal::Invalid))),
-        "the newest events are refused: saw {last:?}"
-    );
-    assert!(
-        matches!(refused.as_slice(), [one]
-            if one.starts_with("tickets.history ") && one.ends_with("Refused(Rule::Body)")),
-        "the gate refused the one question: {refused:?}"
-    );
-    assert_eq!(sent.len(), 1, "the refused question sends nothing");
+    // The newest events alone: the pinned component names the ticket in
+    // this question too, so the gate lets it out, the backward page
+    // answers it, and the call answers as the whole window does.
+    let last = last.unwrap_or_else(|why| panic!("the newest events fell: {why:?}; {refused:?}"));
+    let newest: Vec<Happened> = last.items.into_iter().map(|e| e.what).collect();
+    assert_eq!(newest, what, "the newest events are the whole window's");
+    assert!(refused.is_empty(), "the gate refused nothing: {refused:?}");
+    assert_eq!(sent.len(), 2, "both questions were sent");
 }
 
 /// The part law: an open issue with a part in another repository stops
@@ -4072,8 +4119,9 @@ mod large {
     }
 
     /// The closed issues under nine marks, for the longest names an owner
-    /// and a repository may have: the one question is refused unsupported
-    /// with nothing sent, and the marks asked in smaller parts all go.
+    /// and a repository may have: the nine marks are too long for one
+    /// search, so the component asks them in three and answers one list,
+    /// the list the marks asked in smaller parts answer.
     #[test]
     fn the_published_component_searches_marks_in_parts_under_a_long_name() {
         let Some(dir) = stage("the_published_component_searches_marks_in_parts_under_a_long_name")
@@ -4106,19 +4154,24 @@ mod large {
             |a| {
                 let mut h = Site::tickets(a, &full(), C).expect("the tickets open");
                 let whole = h.recent(&asked(&marks), n32(100));
-                assert_eq!(whole, Err(Outcome::Refused(Refusal::Unsupported)));
+                let whole = whole.unwrap_or_else(|why| panic!("the nine marks fell: {why:?}"));
+                let mut parts = Vec::new();
                 for part in marks.chunks(2) {
                     let got = h.recent(&asked(part), n32(100));
-                    assert!(got.is_ok(), "{part:?}: {got:?}");
+                    let got = got.unwrap_or_else(|why| panic!("{part:?}: {why:?}"));
+                    parts.extend(got.items);
                 }
+                assert_eq!(whole.items, parts, "the one list is the parts' list");
             },
         );
-        assert_eq!((sent.len(), refused.len()), (5, 0), "{refused:?}");
+        // Three searches for the nine marks, then one for each part.
+        assert_eq!((sent.len(), refused.len()), (8, 0), "{refused:?}");
     }
 
-    /// The search of titles: the gate refuses a word with an accented letter
-    /// or an apostrophe, and takes the plain words with the signs the filing
-    /// of a plan leaves in them.
+    /// The search of titles: a title with an accented letter or an
+    /// apostrophe is asked, its words quoted, and so is a title too long
+    /// for the site's search, by its first words; the plain words go with
+    /// the signs the filing of a plan leaves in them.
     #[test]
     fn the_published_component_searches_the_plain_words_of_a_title() {
         let Some(dir) = stage("the_published_component_searches_the_plain_words_of_a_title") else {
@@ -4132,17 +4185,16 @@ mod large {
             |a| {
                 let mut h = Site::blueprints(a, &full(), C).expect("the blueprints open");
                 let long = "word ".repeat(51);
-                for odd in ["the caf\u{e9} menu", "don't count", long.as_str()] {
-                    let got = h.search(odd, Within::Titles, None, n32(20));
-                    assert_eq!(got, Err(Outcome::Refused(Refusal::Invalid)), "{odd}");
-                }
                 let plain =
                     "menu: (count) and/or parts, a_b-c; v2.2 now! really? -x .5 /y ?z !w ,v ;u";
-                let got = h.search(plain, Within::Titles, None, n32(20));
-                assert!(got.is_ok(), "{got:?}");
+                for title in ["the caf\u{e9} menu", "don't count", long.as_str(), plain] {
+                    let got = h.search(title, Within::Titles, None, n32(20));
+                    assert!(got.is_ok(), "{title}: {got:?}");
+                }
             },
         );
-        assert_eq!((sent.len(), refused.len()), (1, 2), "{refused:?}");
+        // Each of the four titles is asked once, none refused.
+        assert_eq!((sent.len(), refused.len()), (4, 0), "{refused:?}");
     }
 }
 

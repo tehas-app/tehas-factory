@@ -813,7 +813,7 @@ fn the_group_and_the_made_app_end_forbidden_on_the_two_refusals_alone() {
             let way = Some(Way::Upstream(up));
             let d = Arc::new(CredentialDesk::new(rt.clone(), way, false));
             let socks = temp();
-            serve_credentials(&socks, &d);
+            let _share = serve_credentials(&socks, &d);
             assert_eq!(
                 raw_end(&socks, Socket::Cycle, method, &args),
                 End::Outcome(outcome, Some(cause.to_string())),

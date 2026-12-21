@@ -111,6 +111,9 @@ pub(super) const KEPT: &[&str] = &[
     // What keeps a test's callers on the gh on their PATH
     // (core/src/features.rs), from the environment only, as above.
     "TEHAS_TEST_GH_STUB",
+    // The tests' resolver (adapter-api/src/names.rs), which only a build with
+    // debug assertions reads, so a program a test runs asks no real resolver.
+    "TEHAS_TEST_RESOLVER",
     // The live run's record of served calls (adapter-api/src/record.rs), so a
     // record switched on for a command stays on for what it runs. Unset or
     // empty is off.

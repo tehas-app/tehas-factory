@@ -37,6 +37,7 @@ use super::pinworld_laws::{
     held_over, rig, rig_at, staged, tree_reach, Script, BOT, CODE, ORG, REPO as RIG_REPO,
 };
 
+use super::live_calls_lock::{self, Reading};
 use super::sent_tests::common::{component, temp, Kind, Temp};
 use super::table_tests::{comments, corpus_reach, given, load, rest, rest_table, rest_vars, REPO};
 use super::{limits, CredentialDesk, Held, Runtime};
@@ -82,8 +83,11 @@ fn held_desk() -> CredentialDesk {
 /// bound, with no minter and a fake site (this port reaches none): as
 /// the adapter host answers its own callers, through the one public
 /// answer (tehas-app/tehas-industry#3100). The folder's guard is the
-/// caller's.
-pub(super) fn serve_credentials(dir: &Path, d: &Arc<CredentialDesk>) {
+/// caller's, and so is the share of the record's word it hands back:
+/// held while the caller connects, no law sets the word a connection
+/// reads.
+pub(super) fn serve_credentials(dir: &Path, d: &Arc<CredentialDesk>) -> Reading {
+    let share = live_calls_lock::reading();
     for (socket, listener) in sockets::bind(dir).expect("the sockets bind").into_bound() {
         let d = d.clone();
         std::thread::spawn(move || {
@@ -105,6 +109,7 @@ pub(super) fn serve_credentials(dir: &Path, d: &Arc<CredentialDesk>) {
             }
         });
     }
+    share
 }
 
 /// One call of the desk, asked with the arguments of no method's own:
@@ -1046,7 +1051,7 @@ fn the_not_served_cause_rides_the_refused_end() {
         true,
     );
     let socks = temp();
-    serve_credentials(&socks, &up.d);
+    let _share = serve_credentials(&socks, &up.d);
     let mut conn = Connection::connect(&socks, Socket::Cycle).expect("the host answers");
     let end = conn
         .call_credential("app", app_frame(), None, &mut |_| None, &mut |_| None)
@@ -1136,7 +1141,7 @@ fn the_two_refusals_of_the_app_end_forbidden_and_no_other_word_does() {
             let refused = Act::Answer(answer_bytes(UNSERVED, &headers, b"planted"));
             let up = upstream_rig(vec![refused], RIG_REPO, false);
             let socks = temp();
-            serve_credentials(&socks, &up.d);
+            let _share = serve_credentials(&socks, &up.d);
             assert_eq!(
                 raw_end(&socks, socket, method, &args),
                 End::Outcome(outcome, Some(cause.to_string())),
@@ -1210,7 +1215,7 @@ fn the_typed_client_walks_the_upstream_row_end_to_end() {
         false,
     ));
     let socks = temp();
-    serve_credentials(&socks, &d);
+    let _share = serve_credentials(&socks, &d);
     let mut port = cred::AdapterCredentials::new(&socks, Socket::Cycle, Arc::new(RigLender), None);
     let facts = port
         .app()
@@ -1334,7 +1339,7 @@ impl CredentialHolder for Counting {
 /// makes it, and how often its holder was asked.
 fn typed_sign_in(up: &UpstreamRig) -> (Result<tehas_ports::SignedIn, Outcome>, u32) {
     let socks = temp();
-    serve_credentials(&socks, &up.d);
+    let _share = serve_credentials(&socks, &up.d);
     let holder = Arc::new(Counting(AtomicU32::new(0)));
     let mut port = cred::AdapterCredentials::new(
         &socks,
