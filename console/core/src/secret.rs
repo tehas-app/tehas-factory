@@ -285,6 +285,23 @@ impl Runs {
         self.read(site, from, || run_of(b, from, keep))
     }
 
+    /// The length of the run of a provider key's alphabet at `from`, for
+    /// the place of `sk-`, and the first key's row in it, for the place of
+    /// the glued body: one pass reads the rows up to that row and the run
+    /// on from it.
+    fn key(&mut self, b: &[u8], from: usize) -> usize {
+        let mut row = None;
+        let n = self.read(2, from, || {
+            let r = to_key_row(b, from);
+            row = Some(r);
+            r + run_of(b, from + r, base64url)
+        });
+        if let Some(r) = row {
+            self.0[8] = Some((from, from + r));
+        }
+        n
+    }
+
     /// The distance from `from` to the place `read` finds from it, for the
     /// place `site` of `at`. A place `read` finds from `from` it finds from
     /// each place up to it, so an ask from there is answered without reading.
@@ -301,20 +318,28 @@ impl Runs {
 }
 
 /// The distance from `from` to the start of the first key's row at or after
-/// it, or to the end of `b` when none stands there. A key's row is a row of
-/// letters and digits that a provider key's body holds and a word does not:
-/// at least 21 long, or at least 12 long with a capital and a digit in it.
+/// it, or to the end of the run of a provider key's alphabet when none stands
+/// there. A key's row is a row of letters and digits that a provider key's
+/// body holds and a word does not: at least 21 long, or at least 12 long with
+/// a capital and a digit in it. Each byte is read once, and a row is a key's
+/// as soon as the part read of it is.
 fn to_key_row(b: &[u8], from: usize) -> usize {
     let t = b.get(from..).unwrap_or_default();
-    let mut k = 0;
-    while k < t.len() {
-        let n = run_of(t, k, alnum);
-        let row = &t[k..k + n];
-        let mixed = row.iter().any(u8::is_ascii_uppercase) && row.iter().any(u8::is_ascii_digit);
-        if n >= 21 || (n >= 12 && mixed) {
-            return k;
+    let (mut row, mut upper, mut digit) = (0, false, false);
+    for (k, &c) in t.iter().enumerate() {
+        if !alnum(c) {
+            if !base64url(c) {
+                return k;
+            }
+            (row, upper, digit) = (k + 1, false, false);
+            continue;
         }
-        k += n.max(1);
+        upper |= c.is_ascii_uppercase();
+        digit |= c.is_ascii_digit();
+        let n = k + 1 - row;
+        if n >= 21 || (n >= 12 && upper && digit) {
+            return row;
+        }
     }
     t.len()
 }
@@ -338,7 +363,7 @@ fn at(b: &[u8], i: usize, runs: &mut Runs) -> Option<(usize, usize)> {
         return token(i + 11, n, 16);
     }
     if t.starts_with(b"sk-") {
-        let n = runs.of(b, 2, i + 3, base64url);
+        let n = runs.key(b, i + 3);
         if i == 0 || !alnum(b[i - 1]) {
             return token(i + 3, n, 20);
         }
@@ -348,8 +373,8 @@ fn at(b: &[u8], i: usize, runs: &mut Runs) -> Option<(usize, usize)> {
         } else {
             i + 3
         };
-        // The first key's row at or after the body: read once for a scan, as
-        // the runs are. The body starts after a `-`, so its rows are whole.
+        // The first key's row at or after the body, mostly found by the read
+        // of the run. The body starts after a `-`, so its rows are whole.
         let row = body + runs.read(8, body, || to_key_row(b, body));
         return (end >= body + 20 && row < end).then_some((i + 3, end));
     }
