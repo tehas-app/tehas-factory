@@ -58,7 +58,8 @@
 //! `queued`, `awaiting`, `stopped`, `planned`, `planning`) are the file's
 //! before, and when the read of what closed them failed, `completedAt`,
 //! `completed` and `completedCount` are. `stale` names each part kept so:
-//! `queue` or `completed`.
+//! `queue` or `completed`. When the site refused such a read, `staleWhy`
+//! says so in the port's own words for the refusal.
 //! A watched list cut at its bound is named and its part is stale: the
 //! lists never quietly hold a newest-first part of the queue. A closed
 //! window cut at its bound asks once more narrowed to the watched marks,
@@ -86,6 +87,7 @@ use crate::publish::{log, Analytics};
 use crate::rukas;
 use crate::shipped;
 use crate::status::oneline;
+use std::cell::Cell;
 use std::env;
 use std::fs;
 use std::num::NonZeroU32;
@@ -351,6 +353,28 @@ fn carried(snap: J, previous: &J, stale: &[&str]) -> J {
         J::Arr(stale.iter().map(|p| J::str(*p)).collect()),
     ));
     J::Obj(out)
+}
+
+/// The snapshot with `staleWhy`, the port's words for a read the site
+/// refused, when a part of it is stale: the status then says why, not that
+/// the site did not answer.
+fn stale_why(snap: J, stale: &[&str], why: Option<&str>) -> J {
+    match (snap, why) {
+        (J::Obj(mut fields), Some(why)) if !stale.is_empty() => {
+            fields.push(("staleWhy".to_string(), J::str(why)));
+            J::Obj(fields)
+        }
+        (snap, _) => snap,
+    }
+}
+
+/// Keeps in `why` the words of `outcome` for [`stale_why`] when it is the
+/// run's first refusal: only a refusal, so a read that did not answer or
+/// spent its budget is still said as a site that did not answer.
+fn note(why: &Cell<Option<&'static str>>, outcome: &Outcome) {
+    if matches!(outcome, Outcome::Refused(_)) && why.get().is_none() {
+        why.set(Some(outcome.line()));
+    }
 }
 
 /// The host's own switch, read without asking GitHub anything. Whether the
@@ -795,6 +819,7 @@ fn closed_read(
     events_since: At,
     shipped_since: At,
     watched: &[Mark],
+    why: &Cell<Option<&'static str>>,
 ) -> (Option<Vec<ClosedTicket>>, Option<Got<Vec<ClosedTicket>>>) {
     let window = reads.closed_since(&Filter::default(), events_since, Bound::from(CLOSED_BOUND));
     match window {
@@ -851,6 +876,7 @@ fn closed_read(
             (Some(Vec::new()), None)
         }
         Err(outcome) => {
+            note(why, &outcome);
             let line = format!(
                 "WARN status: the issues closed since {} were not read: {}, its part of the snapshot is stale",
                 time::iso(events_since.secs()),
@@ -923,6 +949,8 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
         }
     };
     let mut stale: Vec<&str> = Vec::new();
+    // The words of a read the site refused, for `staleWhy`.
+    let why: Cell<Option<&'static str>> = Cell::new(None);
     let mut budget = Budget::new();
     let watched = WATCHED.to_vec();
     let open = attempt(
@@ -932,7 +960,13 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
         Some("queue"),
         &mut *reads,
         &mut budget,
-        |t| open_with_any(t, &watched, Bound::from(MOST)),
+        |t| {
+            let got = open_with_any(t, &watched, Bound::from(MOST));
+            if let Err(outcome) = &got {
+                note(&why, outcome);
+            }
+            got
+        },
     );
     if stopped() {
         return;
@@ -955,6 +989,7 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
         At::new(now - EVENT_WINDOW),
         since,
         &watched,
+        &why,
     );
     if open.is_none() || closed.is_none() {
         stale.push("queue");
@@ -969,6 +1004,7 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     let nodes: Option<Vec<J>> = match &read {
         Ok(shipped) => Some(completed_of(shipped, &previous)),
         Err(outcome) => {
+            note(&why, outcome);
             let line = format!(
                 "WARN status: the shipped issues closed since {} were not read: {}, its part of the snapshot is stale",
                 time::iso(since.secs()),
@@ -1072,7 +1108,7 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
         flag_paused,
         no_resources: no_resources(&live.join("dispatch.json"), now),
     });
-    let snapshot = carried(snapshot, &previous, &stale);
+    let snapshot = stale_why(carried(snapshot, &previous, &stale), &stale, why.get());
     let starts = tehas_core::read_only::on().then(|| {
         let work = env::var("TEHAS_WORK_DIR").unwrap_or_default();
         read_only_starts(home, &work).unwrap_or_else(|line| {
@@ -1646,6 +1682,126 @@ mod tests {
         assert_eq!(carried(fresh.clone(), &before, &[]).dump(), fresh.dump());
     }
 
+    /// A stale part the site refused carries the port's words for why;
+    /// with nothing stale, or no refusal, the snapshot is as it was.
+    #[test]
+    fn a_refused_read_says_why_its_part_is_stale() {
+        let fresh = snapshot(&facts(&[], Vec::new()));
+        let why = Outcome::Refused(tehas_ports::Refusal::Invalid).line();
+        let s = stale_why(
+            carried(fresh.clone(), &J::Null, &["queue"]),
+            &["queue"],
+            Some(why),
+        );
+        assert_eq!(s.get("staleWhy").as_str(), Some(why));
+        let s = stale_why(
+            carried(fresh.clone(), &J::Null, &["queue"]),
+            &["queue"],
+            None,
+        );
+        assert!(s.get("staleWhy").is_null());
+        assert_eq!(
+            stale_why(fresh.clone(), &[], Some(why)).dump(),
+            fresh.dump()
+        );
+    }
+
+    /// Any refusal of the site reaches the status line in the port's words,
+    /// from the list read to `tehas status`; a read that did not answer or
+    /// spent its budget is still said as a site that did not answer.
+    #[test]
+    fn a_read_the_site_refused_names_it_on_the_status_line() {
+        use tehas_ports::{Pool, Refusal};
+        let d = temp("refused-any-kind");
+        let h = d.path();
+        fs::create_dir_all(adapter_fails::path(h).parent().unwrap()).unwrap();
+        let line = |fault: Fault| -> Option<String> {
+            let site =
+                Faulty::new(FakeSite::new(&closed_world())).on(Op::Tickets(TicketsOp::List), fault);
+            let mut t = site
+                .tickets(&Actor::Operator, Caller::new("status"))
+                .unwrap();
+            let why = Cell::new(None);
+            let open = attempt(
+                h,
+                Instant::now() - READ_WAIT,
+                "the list of issues",
+                Some("queue"),
+                &mut *t,
+                &mut Budget::new(),
+                |t| {
+                    let got = open_with_any(t, &WATCHED, Bound::from(MOST));
+                    if let Err(outcome) = &got {
+                        note(&why, outcome);
+                    }
+                    got
+                },
+            );
+            assert!(open.is_none(), "{fault:?}");
+            let snap = stale_why(snapshot(&facts(&[], Vec::new())), &["queue"], why.get());
+            let health = J::parse(&format!(
+                r#"{{"status":"warn","output":"x","time":"2026-10-17T14:00:00Z","checks":{{"queue":{{"time":"2026-10-17T13:40:20Z","inLine":0,"building":0,"review":0,"stopped":0,"stale":["queue"],"staleWhy":{}}}}}}}"#,
+                snap.get("staleWhy").dump()
+            ))
+            .unwrap();
+            crate::status::state_lines(&health, NOW, false, "")
+                .into_iter()
+                .find(|l| l.starts_with("queue     stale:"))
+        };
+        for (refusal, words) in [
+            (Refusal::Invalid, "refused: an input is not valid"),
+            (Refusal::Unsupported, "refused: not supported here"),
+            (Refusal::Unknown, "refused"),
+        ] {
+            assert_eq!(
+                line(Fault::Refused(refusal)).as_deref(),
+                Some(format!("queue     stale: queue kept from an earlier read, {words}").as_str()),
+                "{refusal:?}"
+            );
+        }
+        for fault in [
+            Fault::Timeout,
+            Fault::Spent {
+                pool: Pool::Calls,
+                until: At::new(NOW),
+            },
+        ] {
+            let line = line(fault).expect("a stale line");
+            assert!(
+                line.starts_with("queue     stale: queue kept from an earlier read, "),
+                "{fault:?}: {line}"
+            );
+            assert!(!line.contains("refused"), "{fault:?}: {line}");
+        }
+    }
+
+    /// The closed read whose failure keeps a part stale notes a refusal
+    /// too, and only a refusal.
+    #[test]
+    fn a_refused_closed_read_is_noted_for_the_stale_line() {
+        use tehas_ports::Refusal;
+        let d = temp("refused-closed");
+        fs::create_dir_all(adapter_fails::path(d.path()).parent().unwrap()).unwrap();
+        for (fault, want) in [
+            (
+                Fault::Refused(Refusal::Invalid),
+                Some("refused: an input is not valid"),
+            ),
+            (Fault::Server { applied: false }, None),
+        ] {
+            let site = Faulty::new(FakeSite::new(&closed_world()))
+                .on(Op::Tickets(TicketsOp::ClosedSince), fault);
+            let mut t = site
+                .tickets(&Actor::Operator, Caller::new("status"))
+                .unwrap();
+            let why = Cell::new(None);
+            let (events, _) =
+                closed_read(d.path(), &mut *t, At::new(0), At::new(0), &WATCHED, &why);
+            assert!(events.is_none(), "{fault:?}");
+            assert_eq!(why.get(), want, "{fault:?}");
+        }
+    }
+
     #[test]
     fn the_keys_of_the_snapshot_stay_in_their_order() {
         let s = snapshot(&facts(&[], Vec::new()));
@@ -2030,7 +2186,7 @@ mod tests {
         let mut t = site
             .tickets(&Actor::Operator, Caller::new("status"))
             .unwrap();
-        closed_read(home, &mut *t, events, shipped, &WATCHED)
+        closed_read(home, &mut *t, events, shipped, &WATCHED, &Cell::new(None))
     }
 
     /// The shipped tickets read on their own, as shipped.rs reads them.

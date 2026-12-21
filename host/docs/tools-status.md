@@ -46,6 +46,15 @@ queue     stale: queue and completed kept from an earlier read, the adapter did 
 adapter   4 failed calls in the last 10 min, the last 40 s ago: the adapter failed with a server error
 ```
 
+When the site refused the read, the stale line says so, in the port's
+words for the refusal:
+
+```
+queue     stale: queue kept from an earlier read, refused: an input is not valid
+```
+
+The site's own text and error type are not shown.
+
 While [refreshes](/operating#refreshes) are held on this host, with requests
 waiting:
 

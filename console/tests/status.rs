@@ -14,7 +14,7 @@ use tehas_core::home::{Live, State};
 use tehas_core::time::{from_iso, iso, now};
 use tehas_ports::fake::{BoardOp, FakeSite, Fault, Faulty, Op, TicketsOp, World as FakeWorld};
 use tehas_ports::{
-    At, ChangeNo, CloseReason, Closer, Mark, MarkName, State as Site, TicketKey, Write,
+    At, ChangeNo, CloseReason, Closer, Mark, MarkName, Refusal, State as Site, TicketKey, Write,
 };
 
 /// The ticket of the number, as the ports name it.
@@ -808,6 +808,94 @@ fn a_count_call_that_fails_leaves_the_field_out() {
     ok(&w.status());
     assert_eq!(sr(&w, "has(\"completedCount\") "), "false");
     assert_eq!(sc(&w, "[.completed[].number]"), "[20]");
+}
+
+// The count is the run's last read of the issues: a refusal there is named
+// too, in the port's own words, and leaves the field out. The count is no
+// stale part, so the snapshot gives no `staleWhy` for it.
+#[test]
+fn a_count_the_site_refused_is_named_in_the_ports_words() {
+    let w = World::new("count-refused");
+    let world = open_site();
+    seed_closed(&world, &[merged_node(20, "")]);
+    let _st = serve_faults(&w, world, |f| {
+        f.on(
+            Op::Tickets(TicketsOp::Count),
+            Fault::Refused(Refusal::Invalid),
+        )
+    });
+    let r = w.status();
+    ok(&r);
+    has(
+        &r.out,
+        "WARN status: the count of the shipped issues was not read: refused: an input is not valid",
+    );
+    assert_eq!(sr(&w, "has(\"completedCount\")"), "false");
+    assert_eq!(sr(&w, "has(\"staleWhy\")"), "false");
+}
+
+// The shipped issues' own read, made when the closed read cannot serve
+// them, is named in the port's words too: with `completed` the only stale
+// part, the status says the site refused it, never that the site did not
+// answer.
+#[test]
+fn a_refused_second_read_of_the_shipped_issues_is_named_in_the_ports_words() {
+    let w = World::new("shipped-refused");
+    let world = open_site();
+    seed_closed(&world, &[merged_node(20, "")]);
+    let _st1 = serve_faults(&w, world.clone(), |f| f);
+    w.status();
+    // A last read older than the events' window: the closed read does not
+    // serve the shipped issues, and their own read is the second read of
+    // the closed issues, which the site refuses.
+    status_aged(&w, &["completedAt"], 864_000 + 3600);
+    let _st2 = serve_faults(&w, world.clone(), |f| {
+        f.on(
+            Op::Tickets(TicketsOp::ClosedSince),
+            Fault::Refused(Refusal::Invalid),
+        )
+        .after(1)
+    });
+    fs::remove_file(w.live_file("health.json")).unwrap();
+    let r = status_and_summary(&w);
+    ok(&r);
+    assert_eq!(sc(&w, ".stale"), r#"["completed"]"#);
+    assert_eq!(sr(&w, ".staleWhy"), "refused: an input is not valid");
+    has(
+        &r.out,
+        "were not read: refused: an input is not valid, its part of the snapshot is stale",
+    );
+    has(
+        &r.out,
+        "queue     stale: completed kept from an earlier read, refused: an input is not valid",
+    );
+    lacks(&r.out, "did not answer");
+}
+
+// A part kept stale because the site did not answer still says so: only a
+// refusal gives `staleWhy`.
+#[test]
+fn a_stale_part_the_site_did_not_answer_gives_no_reason() {
+    let w = World::new("shipped-down-why");
+    let world = open_site();
+    seed_closed(&world, &[merged_node(20, "")]);
+    let _st1 = serve_faults(&w, world.clone(), |f| f);
+    w.status();
+    status_aged(&w, &["completedAt"], 864_000 + 3600);
+    let _st2 = serve_faults(&w, world.clone(), |f| {
+        f.on(Op::Tickets(TicketsOp::ClosedSince), Fault::Timeout)
+            .after(1)
+    });
+    fs::remove_file(w.live_file("health.json")).unwrap();
+    let r = status_and_summary(&w);
+    ok(&r);
+    assert_eq!(sc(&w, ".stale"), r#"["completed"]"#);
+    assert_eq!(sr(&w, "has(\"staleWhy\")"), "false");
+    has(
+        &r.out,
+        "queue     stale: completed kept from an earlier read, ",
+    );
+    lacks(&r.out, "refused");
 }
 
 #[test]
