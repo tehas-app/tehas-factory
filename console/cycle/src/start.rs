@@ -32,6 +32,9 @@ use tehas_core::text::disarm;
 use tehas_core::verb::Verb;
 use tehas_ports::{Blueprint, BlueprintNo, Depth, Item, Outcome, Passing, Relation};
 
+/// What a start that could not read its issue says, before why.
+const UNREAD: &str = "the issue could not be read for its text";
+
 /// `[1-9][0-9]{0,8}`: an attempt as the store gives it.
 pub fn attempt_shaped(a: &str) -> bool {
     (1..=9).contains(&a.len()) && a.bytes().all(|b| b.is_ascii_digit()) && !a.starts_with('0')
@@ -217,10 +220,10 @@ pub struct Text {
 /// pull request's number is no blueprint: the ports are asked what the number
 /// is, so a pull request is said as one and a number that names nothing as a
 /// refused read. A failed read's outcome, in the ports' words, is kept beside
-/// the cycle's log.
+/// the cycle's log. Past that number, only a refusal is said as one.
 fn read_issue(t: &Text, h: &mut Handles) -> Result<Blueprint, String> {
-    let words = "the issue could not be read for its text";
-    let refused = format!("{words}: the adapter refused the read");
+    let words = UNREAD;
+    let refused = refused();
     let no = BlueprintNo::new(t.issue).ok_or_else(|| refused.clone())?;
     let e = match h.blueprints.blueprint(no, Depth::Cut { notes: 0 }) {
         Ok(b) => return Ok(b),
@@ -235,13 +238,47 @@ fn read_issue(t: &Text, h: &mut Handles) -> Result<Blueprint, String> {
         Outcome::Unavailable {
             why: Passing::Timeout,
             ..
-        } => {
-            let held = call_bound(Duration::from_secs(t.wait));
-            format!("{words}: no answer within {}s", held.as_secs())
-        }
-        Outcome::Unread(_) => words.to_string(),
-        _ => refused,
+        } => late(t),
+        Outcome::Refused(_) | Outcome::Forbidden => refused,
+        _ => words.to_string(),
     })
+}
+
+fn refused() -> String {
+    format!("{UNREAD}: the adapter refused the read")
+}
+
+/// A read that did not end within the wait it was given.
+fn late(t: &Text) -> String {
+    let held = call_bound(Duration::from_secs(t.wait));
+    format!("{UNREAD}: no answer within {}s", held.as_secs())
+}
+
+/// The issue read through the handles `handles` makes for the read's
+/// wait. What a first open pays once is paid before that wait begins.
+fn read(home: &Path, t: &Text, handles: HandlesOf) -> Result<Blueprint, String> {
+    let mut h = handles(home, &t.repo, Duration::from_secs(t.wait)).map_err(|e| {
+        keep_outcome(t, &e);
+        unmade(t, &e)
+    })?;
+    read_issue(t, &mut h)
+}
+
+/// Why the handles of the read could not be made, by the cause `e` names:
+/// nothing was read, and a refusal is said only where the site refused.
+fn unmade(t: &Text, e: &Outcome) -> String {
+    match e {
+        Outcome::Unavailable {
+            why: Passing::Timeout,
+            ..
+        } => late(t),
+        Outcome::Unavailable {
+            why: Passing::Unreachable | Passing::Broken,
+            ..
+        } => format!("{UNREAD}: the adapter host could not be reached"),
+        Outcome::Refused(_) | Outcome::Forbidden => refused(),
+        _ => UNREAD.to_string(),
+    }
 }
 
 /// The outcome of a failed read, beside the cycle's log.
@@ -374,13 +411,7 @@ pub fn text(home: &Path, t: &Text, handles: HandlesOf) -> Result<Option<PathBuf>
         );
         return Ok(None);
     }
-    let read = handles(home, &t.repo, Duration::from_secs(t.wait))
-        .map_err(|e| {
-            keep_outcome(t, &e);
-            "the issue could not be read for its text: the adapter refused the read".to_string()
-        })
-        .and_then(|mut h| read_issue(t, &mut h));
-    let issue = match read {
+    let issue = match read(home, t, handles) {
         Ok(b) => b,
         Err(why) => return stop(&why, false),
     };
@@ -524,6 +555,11 @@ mod tests {
                 Fault::Forbidden,
                 "the issue could not be read for its text: the adapter refused the read",
             ),
+            (
+                60,
+                Fault::Unreachable,
+                "the issue could not be read for its text",
+            ),
         ] {
             t.wait = wait;
             let site =
@@ -560,6 +596,79 @@ mod tests {
             kept,
             "tehas work: the read of the issue: the site could not be reached\n"
         );
+    }
+
+    thread_local! {
+        static BOUNDS: std::cell::RefCell<Vec<Duration>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// The wiring's handles on the case's world, each bound asked kept.
+    fn kept_bounds(home: &Path, repo: &str, bound: Duration) -> tehas_ports::Got<Handles> {
+        BOUNDS.with(|b| b.borrow_mut().push(bound));
+        crate::apply::world::handles(home, repo, bound)
+    }
+
+    /// Handles the wait ran out on before anything was sent.
+    fn late_unsent(_: &Path, _: &str, _: Duration) -> tehas_ports::Got<Handles> {
+        Err(Outcome::Unavailable {
+            why: Passing::Timeout,
+            sent: tehas_ports::Sent::No,
+        })
+    }
+
+    fn refusing(_: &Path, _: &str, _: Duration) -> tehas_ports::Got<Handles> {
+        Err(Outcome::Refused(tehas_ports::Refusal::Unsupported))
+    }
+
+    /// The handles of the read are asked once, with the read's wait.
+    #[test]
+    fn the_handles_of_the_read_are_asked_for_the_wait_of_the_read() {
+        let h = home("read-bounds");
+        let w = tehas_ports::fake::World::new().ticket(7, |t| t.text("Words."));
+        crate::apply::world::set(&w);
+        let mut t = text_in(&h, "Words.", "");
+        for wait in [1, 60] {
+            t.wait = wait;
+            BOUNDS.with(|b| b.borrow_mut().clear());
+            assert!(read(h.path(), &t, kept_bounds).is_ok());
+            let asked = BOUNDS.with(|b| b.borrow().clone());
+            assert_eq!(asked, vec![Duration::from_secs(wait)]);
+        }
+    }
+
+    /// Handles the wait ran out on, nothing sent, are said as the timeout
+    /// they are, never as a refusal, and the outcome is kept.
+    #[test]
+    fn handles_the_wait_ran_out_on_are_said_as_the_timeout() {
+        let h = home("handles-late");
+        let mut t = text_in(&h, "Words.", "");
+        for (wait, words) in [(3, "no answer within 3s"), (60, "no answer within 29s")] {
+            t.wait = wait;
+            assert_eq!(
+                read(h.path(), &t, late_unsent).err(),
+                Some(format!("the issue could not be read for its text: {words}"))
+            );
+        }
+        let kept = fs::read_to_string(side(&t.log, ".err")).unwrap();
+        assert!(kept.contains("timed out before sending"), "{kept}");
+    }
+
+    /// Handles that could not be made name the cause: an adapter host out
+    /// of reach is said as that, and only a refusal as one.
+    #[test]
+    fn handles_that_cannot_be_made_are_said_by_their_cause() {
+        let h = home("handles-cause");
+        let t = text_in(&h, "Words.", "");
+        let refusal = refused();
+        for (handles, words) in [
+            (
+                broken as HandlesOf,
+                "the issue could not be read for its text: the adapter host could not be reached",
+            ),
+            (refusing, refusal.as_str()),
+        ] {
+            assert_eq!(read(h.path(), &t, handles).err().as_deref(), Some(words));
+        }
     }
 
     /// The no cycle comment on #7: one note through the ticket port.

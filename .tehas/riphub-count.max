@@ -4,12 +4,12 @@
   ".pi": 1,
   ".tehas": 70,
   "api": 169,
-  "console/adapter": 2475,
-  "console/adapter-api": 219,
+  "console/adapter": 2500,
+  "console/adapter-api": 220,
   "console/analytics": 18,
   "console/attach": 66,
   "console/core": 1068,
-  "console/cycle": 1008,
+  "console/cycle": 1007,
   "console/dispatch": 2169,
   "console/host-feed": 1,
   "console/mcp": 104,
@@ -48,9 +48,9 @@
   "gh_ident": 887,
   "graphql": 3782,
   "host": 1905,
-  "name": 5478,
+  "name": 5503,
   "path": 6,
   "token": 924,
-  "total": 12281
+  "total": 12306
  }
 }

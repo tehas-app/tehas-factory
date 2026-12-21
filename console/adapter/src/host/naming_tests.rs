@@ -23,12 +23,11 @@
 use std::fs;
 
 use tehas_adapter_api::lend::Desk;
-use tehas_adapter_api::record::LIVE_CALLS;
 use tehas_ports::{self as p, Site};
 
 use super::sent_tests::common::{component, component_built_before, full, temp, Kind, C};
 use super::table_tests::REPO;
-use super::{instance, limits, Runtime};
+use super::{instance, limits, live_calls_lock, Runtime};
 
 /// The instance names the served repository to the site once, with the
 /// words the instance setting gives, and the naming stands before the
@@ -190,20 +189,19 @@ fn a_named_project_answers_the_remote_as_before() {
 // over no socket, so the host writes it at mount.
 
 /// The record's text after one mount of `bytes` for `repository`, with
-/// the record on or off: None where no file was made.
+/// the record on or off: None where no file was made. The mount runs
+/// with the laws' lock on the word held alone, so no other test's mount
+/// or served call reads the word set here, and none of this binary's
+/// other laws sets it meanwhile.
 fn recorded(bytes: Vec<u8>, repository: Option<&str>, on: bool) -> Option<String> {
     let dir = temp();
     let wasm = dir.0.join("adapter.wasm");
     fs::write(&wasm, bytes).expect("the component is written");
     let file = dir.0.join("calls.tsv");
-    if on {
-        std::env::set_var(LIVE_CALLS, &file);
-    } else {
-        std::env::remove_var(LIVE_CALLS);
-    }
+    let word = live_calls_lock::set(on.then_some(file.as_path()));
     let rt = Runtime::open_plain(&wasm, "i", &[], repository).expect("the engine starts");
     let _adapter = instance(&rt, &Desk::new(limits().renew), None).expect("the instance opens");
-    std::env::remove_var(LIVE_CALLS);
+    drop(word);
     fs::read_to_string(&file).ok()
 }
 

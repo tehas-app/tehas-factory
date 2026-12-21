@@ -706,8 +706,36 @@ fn handles(
     _repo: &str,
     bound: Duration,
 ) -> tehas_ports::Got<tehas_cycle::apply::Handles> {
+    handles_on(ports_site()?, bound)
+}
+
+/// The handles the start of `tehas work` reads its issue and comments
+/// through, as [`handles`] makes them, save that what a first open pays
+/// once, the connection, the addresses of the names and the token, is paid
+/// before `bound` begins: on a view of the host's own bound, which the view
+/// of `bound` is made of and takes its names from. That open only
+/// prepares, so its failure is left to the handles.
+fn start_handles(
+    _home: &Path,
+    _repo: &str,
+    bound: Duration,
+) -> tehas_ports::Got<tehas_cycle::apply::Handles> {
+    use tehas_adapter_api::caller::SERVED_CALL_CAP;
     use tehas_ports::{Actor, At, Caller, Scope, Site};
     let mut site = ports_site()?;
+    if bound < SERVED_CALL_CAP {
+        let cap = i64::try_from(SERVED_CALL_CAP.as_secs()).unwrap_or(i64::MAX);
+        site = site.until(At::new(tehas_core::time::now() + cap + 1));
+        drop(site.blueprints(&Actor::Ours(Scope::Full), Caller::new("report")));
+    }
+    handles_on(site, bound)
+}
+
+fn handles_on(
+    mut site: Arc<dyn tehas_ports::Site>,
+    bound: Duration,
+) -> tehas_ports::Got<tehas_cycle::apply::Handles> {
+    use tehas_ports::{Actor, At, Caller, Scope, Site};
     if bound < tehas_adapter_api::caller::SERVED_CALL_CAP {
         // A deadline is whole seconds: the one begun is not taken off.
         let secs = i64::try_from(bound.as_secs()).unwrap_or(i64::MAX);
@@ -755,7 +783,7 @@ fn work_verb(home: &Path, n: u64, args: &[String], rest: &[&str]) -> ! {
         driver: None,
         console: String::new(),
         writes,
-        handles,
+        handles: start_handles,
         served: false,
     };
     let mut it = rest.iter();
@@ -1137,7 +1165,7 @@ fn last_attempt(n: u64, result: &str, workspace: &Path) {
 
 #[cfg(test)]
 mod tests {
-    use super::{adapter_on, finish_ports, handles, preflight, writes};
+    use super::{adapter_on, finish_ports, handles, preflight, start_handles, writes};
     use std::io::Read as _;
     use std::os::unix::net::UnixListener;
     use std::path::{Path, PathBuf};
@@ -1460,7 +1488,10 @@ mod tests {
         }
         fn until(&self, until: At) -> Arc<dyn Site> {
             self.note("until");
-            self.inner.until(until)
+            Arc::new(Recorded {
+                repo: self.repo.clone(),
+                inner: self.inner.until(until),
+            })
         }
     }
 
@@ -1481,6 +1512,52 @@ mod tests {
             handles(&home, &repo, std::time::Duration::from_secs(bound)).expect("the handles");
             let untils = opened(&repo).iter().filter(|p| **p == "until").count();
             assert_eq!(untils, asked, "{bound}");
+        }
+        clear();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The start of tehas work opens one handle on a view of the host's own
+    /// bound before the view of its bound is made of it, so that view's time
+    /// is its calls'. The report opens none first, and a bound at or past
+    /// the host's own makes no view.
+    #[test]
+    fn the_start_pays_for_a_first_open_before_its_bound_and_the_report_does_not() {
+        let _serial = ADAPTER_TEST.lock().unwrap();
+        clear();
+        let home = temp("home");
+        let seven = [
+            "ticket-writes",
+            "blueprint-writes",
+            "code-host-writes",
+            "tickets",
+            "blueprints",
+            "code-host",
+            "board",
+        ];
+        type Of = tehas_cycle::apply::HandlesOf;
+        for (name, of, bound, want) in [
+            (
+                "start-20",
+                start_handles as Of,
+                20,
+                [&["until", "blueprints", "until"], &seven[..]].concat(),
+            ),
+            (
+                "report-20",
+                handles as Of,
+                20,
+                [&["until"], &seven[..]].concat(),
+            ),
+            ("start-60", start_handles as Of, 60, seven.to_vec()),
+        ] {
+            let repo = format!("acme/{name}");
+            *super::OPERATOR.lock().unwrap() = Some(Arc::new(Recorded {
+                repo: repo.clone(),
+                inner: Arc::new(FakeSite::new(&World::new())),
+            }));
+            of(&home, &repo, std::time::Duration::from_secs(bound)).expect("the handles");
+            assert_eq!(opened(&repo), want, "{name}");
         }
         clear();
         let _ = std::fs::remove_dir_all(&home);
