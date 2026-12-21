@@ -463,6 +463,53 @@ fn an_answer_gives_the_adapter_the_headers_its_entry_names_and_no_other() {
     );
 }
 
+/// An entry that names a header the host keeps loads, and the adapter does
+/// not get that header: only the port's own and the allowed extra.
+#[test]
+fn an_entry_naming_a_kept_header_does_not_get_it() {
+    let sent = [
+        ("ETag", "e"),
+        ("X-Budget-Left", "0"),
+        ("Proxy-Authenticate", "Basic"),
+        ("Content-Location", "/elsewhere"),
+        ("Tehas-Upstream-Error", "x"),
+    ]
+    .map(|(k, v)| (k.to_string(), v.to_string()));
+    let mut reach = corpus_reach();
+    reach.headers.read = Some(
+        [
+            "x-budget-left",
+            "proxy-authenticate",
+            "content-location",
+            "tehas-upstream-error",
+        ]
+        .map(String::from)
+        .to_vec(),
+    );
+    let table = rest_table(&[rest("comments.list", "GET", comments(), &[])]);
+    let t = load(&table, None, &reach, Some(REPO)).expect("the table loads");
+    let mut d = Data::with_wire(
+        "p",
+        "i",
+        Vec::new(),
+        Some(Arc::new(t)),
+        Box::new(Fixed(Seen::default(), b"[]".to_vec(), sent.to_vec())),
+        &[],
+        Desk::new(limits().renew),
+    )
+    .expect("the data starts");
+    d.enter(Some((&port("comments.list"), &|_: &str| None)), soon());
+    let ask = wh::Outbound {
+        method: "GET".to_string(),
+        path: comments().to_string(),
+        body: None,
+        ..ask_graphql()
+    };
+    let answer = wh::Host::request(&mut d, ask).expect("an answer");
+    let names: Vec<String> = answer.headers.into_iter().map(|(k, _)| k).collect();
+    assert_eq!(names, ["ETag", "X-Budget-Left"]);
+}
+
 // ---------------------------------------------------- the foreign
 // variants: each shape of another repository, refused whole with the
 // count reason, or admitted as the class the request proves it by.
