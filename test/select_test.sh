@@ -10,7 +10,7 @@
 . "$(dirname "$0")/lib.sh" || exit 1
 
 repo=$T/checkout
-T_ENV=(PATH="$T/bin:/usr/bin:/bin" TEHAS_TEST_JOBS=1 TMPDIR="$T")
+T_ENV=(PATH="$T/bin:/usr/bin:/bin" TEHAS_TEST_JOBS=1 TEHAS_TEST_SPEED=1 TMPDIR="$T")
 
 # The task, built once. The scratch checkout has no workspace, so its
 # select-tests.sh runs this build over the checkout.
