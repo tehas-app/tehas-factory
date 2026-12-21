@@ -56,14 +56,15 @@ fn escaped(text: &str) -> String {
 /// goes in the address, where GitHub takes it and sends it back.
 pub fn page(manifest: &str, action: &str, state: &str) -> String {
     format!(
-        "<!doctype html>\n<meta charset=\"utf-8\">\n<title>New GitHub App</title>\n\
+        "<!doctype html>\n<meta charset=\"utf-8\">\n<title>New app on {label}</title>\n\
 <form method=\"post\" action=\"{}?state={}\">\n\
 <input type=\"hidden\" name=\"manifest\" value=\"{}\">\n\
-<button type=\"submit\">Create the GitHub App</button>\n</form>\n\
+<button type=\"submit\">Create the app on {label}</button>\n</form>\n\
 <script>document.forms[0].submit()</script>\n",
         escaped(action),
         escaped(state),
-        escaped(manifest)
+        escaped(manifest),
+        label = escaped(tehas_core::plugin::adapter_label())
     )
 }
 
@@ -114,7 +115,7 @@ pub fn checked_code(pasted: &str, state: &str) -> Result<String, &'static str> {
     let pasted = pasted.trim();
     let code = code_of(pasted).ok_or("that is not an address with a code, nor a code")?;
     if is_url(pasted) && query_value(pasted, "state") != Some(state) {
-        return Err("the address does not carry the state this run sent to GitHub");
+        return Err("the address does not carry the state this run sent");
     }
     Ok(code)
 }

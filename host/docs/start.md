@@ -120,8 +120,8 @@ this is the order and where to stop.
    builds the sandbox image and proves the product's gates in it. A second
    run changes nothing that is right. See
    [tehas setup](/tools-setup#tehas-setup).
-5. **The root step of the adapter host.** The factory reaches GitHub only
-   through the adapter host, and its unit and the files of the tehas
+5. **The root step of the adapter host.** The factory reaches the adapter
+   only through the adapter host, and its unit and the files of the tehas
    account are root's to write: the installer ran that part before there
    was an instance. When they are missing, setup starts no dispatcher and
    its last line is the command. The unit is asked by the same name and
@@ -137,7 +137,7 @@ this is the order and where to stop.
    root. The running session does not have the new group yet, so your
    person logs out and in again, or reboots, before the socket can be
    opened; a second run of setup then starts the dispatcher. Until that
-   run goes, no call of the factory reaches GitHub.
+   run goes, no call of the factory reaches the adapter.
 6. **Onboard the repository:**
 
    ```

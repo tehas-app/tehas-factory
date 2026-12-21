@@ -202,7 +202,7 @@ with `tehas setup --new-app` asks for all three.
 
 `GH_TOKEN` in `~/.config/tehas/env`, `GH_CYCLE_TOKEN` and `TEHAS_CYCLE_LOGIN`
 are refused: any command stops with exit 78 and says
-`<NAME> is no longer used: the factory acts as a GitHub App.` Take them out,
+`<NAME> is no longer used: the factory acts as the adapter's app.` Take them out,
 make or give the app as above, and run any command again.
 `TEHAS_GITHUB_APP_INSTALLATION`, `TEHAS_BOT_LOGIN` and
 `TEHAS_MILLWRIGHT_LOGIN` are not settings, except `TEHAS_BOT_LOGIN` with an

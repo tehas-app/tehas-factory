@@ -1241,7 +1241,7 @@ fn no_token_to_be_had_starts_no_container() {
     has(
         "the command's line",
         &r.out,
-        "the GitHub App's key is not readable",
+        "the key of the adapter's app is not readable",
     );
     has(
         "the road's own words",

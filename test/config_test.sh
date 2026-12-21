@@ -575,7 +575,7 @@ done
 rm -rf "$T/home/tehas/state/github"
 
 t_case "GH_CYCLE_TOKEN and TEHAS_CYCLE_LOGIN stop the load, and so does GH_TOKEN in the factory's credential file"
-refusal="is no longer used: the factory acts as a GitHub App. Run tehas setup --new-app or give --app-id and --app-key-file."
+refusal="is no longer used: the factory acts as the adapter's app. Run tehas setup --new-app or give --app-id and --app-key-file."
 for line in GH_CYCLE_TOKEN=x TEHAS_CYCLE_LOGIN=acme-cycle; do
   t_instance "${T_MINIMAL[@]}" "$line"
   t_run "$load; echo rc=\$?"
@@ -619,7 +619,7 @@ for old in TEHAS_FIXER_LOGIN=tehas-mill TEHAS_FIXER_MAX_PLAN_ANSWERS=1 TEHAS_FIX
   t_contains "$t_out" "rc=78"
   name=${old%%=*}
   if [ "$name" = TEHAS_FIXER_LOGIN ]; then
-    t_contains "$t_out" "$name is no longer read: the millwright is the GitHub App's login"
+    t_contains "$t_out" "$name is no longer read: the millwright is the login of the adapter's app"
   else
     t_contains "$t_out" "$name is no longer read: rename it TEHAS_MILLWRIGHT_${name#TEHAS_FIXER_}"
   fi

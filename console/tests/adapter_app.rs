@@ -271,7 +271,7 @@ fn with_no_token_kept_one_is_made_kept_with_mode_600_and_printed() {
     // line on standard error says so before the token (#5226).
     has(
         &r.out,
-        "no adapter host is asked, so the App mints the token in this process over every repository it is installed on",
+        "no adapter host is asked, so the adapter's app mints the token in this process over every repository it is installed on",
     );
     assert_eq!(kept(&w), r.out.lines().last().unwrap_or_default());
     let mode = fs::metadata(kept_file(&w)).unwrap().permissions().mode();
@@ -331,7 +331,7 @@ fn an_exchange_that_fails_prints_no_token_keeps_the_old_one_and_says_why() {
     lacks(&r.out, "ghs_");
     has(
         &r.out,
-        "GitHub did not give the app a token for installation 174742089",
+        "the code host did not give the app a token for installation 174742089",
     );
     assert_eq!(kept(&w), "ghs_kept");
 }
@@ -363,7 +363,7 @@ fn no_readable_key_asks_nothing_of_github() {
     has(
         &r.out,
         &format!(
-            "the GitHub App's key is not readable at {}",
+            "the key of the adapter's app is not readable at {}",
             key(&w).display()
         ),
     );
@@ -630,13 +630,13 @@ fn ids_record_with_no_gh_token_and_no_usable_key_stops_with_78_and_asks_gh_nothi
     has(
         &r.out,
         &format!(
-            "the GitHub App's key is not readable at {}",
+            "the key of the adapter's app is not readable at {}",
             key(&w).display()
         ),
     );
     has(
         &r.out,
-        "tehas: ids record: no GitHub token for the app, so no user id was recorded",
+        "tehas: ids record: no adapter token for the app, so no user id was recorded",
     );
     w.no_gh_ran();
     assert_eq!(w.calls("curl"), "");
@@ -647,7 +647,7 @@ fn ids_record_with_no_gh_token_and_no_usable_key_stops_with_78_and_asks_gh_nothi
     w.instance(&lines);
     let r = ids_record(&w);
     assert_eq!(r.rc, 78, "{}", r.out);
-    has(&r.out, "tehas: ids record: no GitHub token for the app");
+    has(&r.out, "tehas: ids record: no adapter token for the app");
     w.no_gh_ran();
 }
 
@@ -738,7 +738,7 @@ fn the_gates_token_is_kept_apart_from_the_hosts() {
     assert_eq!(r.rc, 0, "{}", r.out);
     has(
         &r.out,
-        "no adapter host is asked, so the App mints the token in this process for acme/widget alone",
+        "no adapter host is asked, so the adapter's app mints the token in this process for acme/widget alone",
     );
     let kept = w.at().token_dir(TokenDir::Access).join("token");
     assert_eq!(

@@ -950,7 +950,7 @@ Tests:        not run (./install.sh --check --tests runs them)"
             vec!["remote: Write access to repository not granted.".into()],
         ));
         let (out, found) = said(&a, &mut o);
-        assert!(out.contains("Cycle token:  CANNOT PUSH (acme-factory[bot] was refused a dry-run push to origin)\n    remote: Write access to repository not granted.\n  The cycle token is the GitHub App's, narrowed to acme/widget"), "{out}");
+        assert!(out.contains("Cycle token:  CANNOT PUSH (acme-factory[bot] was refused a dry-run push to origin)\n    remote: Write access to repository not granted.\n  The cycle token is that of the adapter's app, narrowed to acme/widget"), "{out}");
         assert!(found);
     }
 
@@ -980,7 +980,7 @@ Tests:        not run (./install.sh --check --tests runs them)"
             "{out}"
         );
         assert!(
-            !out.contains("The cycle token is the GitHub App's"),
+            !out.contains("The cycle token is that of the adapter's app"),
             "{out}"
         );
         assert!(found);
@@ -992,7 +992,7 @@ Tests:        not run (./install.sh --check --tests runs them)"
         };
         let (out, found) = said(&a, &mut o);
         assert!(
-            out.contains("The cycle token is the GitHub App's, narrowed to acme/widget"),
+            out.contains("The cycle token is that of the adapter's app, narrowed to acme/widget"),
             "{out}"
         );
         assert!(!out.contains("minted through the adapter host"), "{out}");

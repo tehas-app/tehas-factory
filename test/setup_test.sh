@@ -328,7 +328,7 @@ t_case "options setup no longer takes are unknown, 64, named, before any call"
 fresh
 run_setup "${args[@]}" --token-file "$T/token"
 t_eq "$t_rc" 64
-t_contains "$t_out" "--token-file is no longer used: the factory acts as a GitHub App. Run tehas setup --new-app or give --app-id and --app-key-file."
+t_contains "$t_out" "--token-file is no longer used: the factory acts as the adapter's app. Run tehas setup --new-app or give --app-id and --app-key-file."
 run_setup "${args[@]}" --app-installation 88 --no-build
 t_eq "$t_rc" 64
 t_contains "$t_out" "--app-installation is no longer used"
@@ -561,7 +561,7 @@ T_ENV=("APP_ANSWER={}")
 run_setup "${app_args[@]}" --no-build
 T_ENV=()
 t_eq "$t_rc" 1
-t_contains "$t_out" "GitHub's answer for app 77 held no slug"
+t_contains "$t_out" "the code host's answer for app 77 held no slug"
 t_contains "$t_out" "nothing was written"
 t_eq "$([ -e "$cfg/instance.env" ] && echo written)" ""
 
@@ -613,7 +613,7 @@ T_ENV=(APP_REPOS=acme/other)
 run_setup "${app_args[@]}" --no-build
 T_ENV=()
 t_eq "$t_rc" 1
-t_contains "$t_out" "the GitHub App is not installed on acme/widget; install it at https://github.com/apps/tehas-app/installations/new"
+t_contains "$t_out" "the adapter's app is not installed on acme/widget; install it at https://github.com/apps/tehas-app/installations/new"
 t_contains "$t_out" "nothing was written"
 t_eq "$([ -e "$cfg" ] && echo written)" ""
 t_eq "$(ls -A "$T/home/tehas/state" 2>/dev/null)" "$before"
@@ -665,7 +665,7 @@ t_eq "$(grep '^TEHAS_ADAPTER_APP_ID=' "$cfg/instance.env")" "TEHAS_ADAPTER_APP_I
 t_eq "$(grep -c '^TEHAS_ADAPTER_APP_ID=' "$cfg/instance.env")" 1
 t_eq "$(cat "$T/home/tehas/state/github/login")" "widget-factory[bot]"
 t_eq "$(git config -f "$T/home/.gitconfig" user.email)" "9191+widget-factory[bot]@users.noreply.github.com"
-t_contains "$t_out" "made the GitHub App widget-factory: TEHAS_ADAPTER_APP_ID=9 written to"
+t_contains "$t_out" "made the adapter's app widget-factory: TEHAS_ADAPTER_APP_ID=9 written to"
 t_contains "$t_out" "Install the app on acme: https://github.com/apps/widget-factory/installations/new"
 t_contains "$t_out" "new-app.html on this host is the same page. Copy it to the machine your browser runs on"
 t_eq "$([ -e "$cfg/new-app.html" ] && echo kept)" ""
@@ -697,7 +697,7 @@ run_setup "${new_args[@]}"
 T_ENV=()
 t_eq "$t_rc" 0
 t_contains "$t_out" "instance.env names the app 9 and its key is at $cfg/adapter-app.pem: it is checked, no new app is made"
-t_lacks "$t_out" "made the GitHub App"
+t_lacks "$t_out" "made the adapter's app"
 t_lacks "$(t_calls cred)" "app-made"  # the port was asked no made app
 t_lacks "$t_out" "data:text/html"
 
@@ -779,7 +779,7 @@ t_case "--new-app with the model key on standard input is 78: the code comes the
 fresh
 run_setup "${new_args[@]}" --model-key-file -
 t_eq "$t_rc" 78
-t_contains "$t_out" "--new-app reads GitHub's code on standard input"
+t_contains "$t_out" "--new-app reads the code on standard input"
 
 t_case "a step that fails stops the run with its status"
 fresh

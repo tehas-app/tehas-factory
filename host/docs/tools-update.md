@@ -176,7 +176,7 @@ An instance may name another, owner/name on GitHub, with `TEHAS_RELEASE_REPO`
 in `instance.env`. The `versions.env` on the host is not read for it: a
 release writes that file, so it cannot choose where the next one comes from.
 The repository was `tehas-app/tehas` before 2.0. An instance that still
-names it updates from it while GitHub redirects the old name, and each
+names it updates from it while github.com redirects the old name, and each
 update, `--check` included, says `release: the repository tehas-app/tehas
 is now tehas-app/tehas-factory`: remove the line or name the new one. An
 update from the checkout says the same of its `origin`, as "From the
@@ -201,7 +201,7 @@ Behind an industry the gateway mints a token for its own repository alone,
 so behind one the release repository has to be public.
 
 Where even the read as nobody finds nothing, the name is wrong or the
-repository is private, and GitHub answers the same for both; `tehas update`
+repository is private, and github.com answers the same for both; `tehas update`
 then exits 1 and names the cures: install the app on the repository, make
 it public, or take the line out of `instance.env` and update from tehas's
 own releases. Where the token could not be had for another cause, it names
@@ -330,8 +330,8 @@ back, in three steps:
 
 1. On the industry's host, take `adapter_client_cert` and `adapter_client_key`
    out of `factories/<project>/factory.toml` and commit that, then run
-   `industry factory upgrade <project> --tag <version>`. It gives the factory
-   its App key, runs this same update on it and stops.
+   `industry factory upgrade <project> --tag <version>`. It gives the factory the key
+   of the adapter's app, runs this same update on it and stops.
 2. On the factory's machine, root runs the lines the refusal prints: they
    clone root's copy, or fetch it, and run `bootstrap.sh plugins <user>
    --upstream direct` of the version that runs, which takes the upstream's
@@ -436,7 +436,7 @@ as by `tehas plan`, `tehas dev` and a cycle started by hand.
   there is one, what is wrong and how to repair it:
   - A line that is not `<realm> <login> <id>` (or 1.x's `<login> <id>`)
     with one space between, a realm that is not `code-host` or `tickets`, a login that
-    is not a GitHub login, an id that is not a number, a login given two ids
+    is not a valid login, an id that is not a number, a login given two ids
     in one case or two, or text that is not UTF-8: fix or remove that line,
     then run `tehas update`.
   - A link or other file that is not a regular one, a file over 64 KiB, or
@@ -486,7 +486,7 @@ install another branch, run `./install.sh` in the checkout by hand.
 
 When the URL of the checkout's `origin` names `tehas-app/tehas` on GitHub,
 the name the repository had before 2.0, the update still fetches from it
-while GitHub redirects the old name, and each run, `--check` included, says
+while github.com redirects the old name, and each run, `--check` included, says
 `checkout: the repository tehas-app/tehas is now tehas-app/tehas-factory`,
 naming the checkout whose origin still names the old one: set its URL to the
 new one. The URL is read as written, and the update never rewrites it.

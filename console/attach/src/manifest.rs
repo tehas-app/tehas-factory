@@ -70,7 +70,7 @@ pub const VERSION: i64 = 1;
 
 /// What `linksUnavailable` says of a text with no link to fetch: an empty
 /// list is then no image to give, not an image the cycle could not see.
-pub const NO_LINKS: &str = "The text links no file of GitHub's storage.";
+pub const NO_LINKS: &str = "The text links no file of the code host's storage.";
 
 /// What one start of an issue was given. `files` is absent where the instance
 /// gives a cycle none. `unavailable`, where given, is `linksUnavailable`: why

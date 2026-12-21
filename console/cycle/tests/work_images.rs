@@ -393,7 +393,7 @@ fn an_issue_with_no_image_still_gets_the_mount_with_an_empty_list_and_no_comment
     assert_eq!(w.manifest("[.images, .leftOut]"), "[[],[]]");
     assert_eq!(
         w.manifest(".linksUnavailable"),
-        r#""The text links no file of GitHub's storage.""#
+        r#""The text links no file of the code host's storage.""#
     );
     assert!(w.after("-v").contains(&images_mount(&w)));
     // No comment: the site took no note of the start.

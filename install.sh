@@ -1587,7 +1587,7 @@ plugin_units() {
     stale=$( (export "${!TEHAS_@}"; exec "$loaded_console" update root-unit "$root" "$etc/systemd/system/$unit" "$rid" "${instance%/}") 2>/dev/null) || stale=""
   done
   [ "$owed$refused$stale" != 0 ] || return 0
-  why="until that run goes, no call of the factory reaches GitHub and the factory starts nothing$note"
+  why="until that run goes, no call of the factory reaches the adapter and the factory starts nothing$note"
   [ "$owed" = 1 ] || why=$stale
   [ -z "$refused" ] || why+="${why:+; }sudo did not let this account restart$refused ($words): the rule for it comes with that run; run ./install.sh again after it, for the restart"
   echo "later: the adapter host's unit, the callers' drop ins and the person's socket file are what a plugins run writes for this account; $why. Root's step:"

@@ -2199,7 +2199,7 @@ named and how big they may grow is on [The front end](/frontend).
   [GitHub App](/adapter-app), mode 600. Never given to a container: it is given
   a token narrowed to the product repository, from `~/tehas/state/adapter-cycle` or `~/tehas/state/adapter-session`, read-only.
 - `~/.config/tehas/env`: no GitHub token. `GH_TOKEN` and `GH_CYCLE_TOKEN`
-  in it stop every command with 78, since the factory acts as a GitHub App.
+  in it stop every command with 78, since the factory acts as the adapter's app.
   It holds the model
   endpoints' tokens (`TEHAS_MODEL_KEY_*`, see
   [A backup model endpoint](#a-backup-model-endpoint)), mode 600.

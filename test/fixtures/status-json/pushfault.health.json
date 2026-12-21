@@ -1,7 +1,7 @@
 {
   "status": "fail",
   "time": "2026-10-17T13:59:40Z",
-  "output": "The sandbox cannot push: remote: Permission to acme/widget denied to tehas-bot (tehas-bot). The App's install needs Contents write on the product repository.",
+  "output": "The sandbox cannot push: remote: Permission to acme/widget denied to tehas-bot (tehas-bot). The install of the adapter's app needs Contents write on the product repository.",
   "checks": {
     "queue": {"time": "2026-10-17T13:59:30Z", "paused": false, "inLine": 2, "building": 0, "review": 0, "stopped": 0},
     "cycle": null,

@@ -2193,7 +2193,7 @@ fn a_release_repository_that_is_not_public_changes_nothing_and_says_why() {
             &r.out,
             "there is no release to read from acme/widget: the name is wrong, or the repository is private",
         );
-        has(&r.out, "GitHub answers the same for both");
+        has(&r.out, "github.com answers the same for both");
         has(&r.out, "install the app on acme/widget");
         has(&r.out, "make acme/widget public");
         has(&r.out, "take TEHAS_RELEASE_REPO out of instance.env");

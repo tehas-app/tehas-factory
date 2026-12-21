@@ -108,10 +108,10 @@ pub fn record(
         asked.push(folded(&key));
         match ask(login) {
             Asked::Missing => faults.push(format!(
-                "tehas: the login {login} does not resolve to a GitHub account; take it out of the settings or correct it"
+                "tehas: the login {login} does not resolve to an account; take it out of the settings or correct it"
             )),
             Asked::Failed(why) => faults.push(format!(
-                "tehas: GitHub could not be asked for the user id of {login}{why}"
+                "tehas: the user id of {login} could not be read{why}"
             )),
             Asked::Id(id) => answers.push((login, key, id)),
         }
@@ -282,7 +282,7 @@ fn give_gh_the_token(
         missed(
             tehas_core::exit::SETTINGS,
             true,
-            "no GitHub token for the app, so no user id was recorded",
+            "no adapter token for the app, so no user id was recorded",
         )
     })
 }
@@ -334,15 +334,15 @@ fn ask_site(login: &str) -> Asked {
 /// may name a host or carry a token.
 fn read_id(ran: &tehas_core::call::Ran) -> Asked {
     match ran.status {
-        Some(0) if ran.unread => Asked::Failed(": gh gave no answer".into()),
+        Some(0) if ran.unread => Asked::Failed(": the read gave no answer".into()),
         Some(0) => match ran.out.trim().parse::<u64>() {
             Ok(id) => Asked::Id(id),
             Err(_) => Asked::Failed(": its answer held no id".into()),
         },
         // 137 is the kill of a call that outlived its bound.
-        None | Some(137) => Asked::Failed(": gh gave no answer".into()),
+        None | Some(137) => Asked::Failed(": the read gave no answer".into()),
         Some(_) if ran.err.contains("HTTP 404") => Asked::Missing,
-        Some(n) => Asked::Failed(format!(": gh exited {n}")),
+        Some(n) => Asked::Failed(format!(": the read exited {n}")),
     }
 }
 
@@ -509,14 +509,14 @@ fn give_the_child_the_token(
         missed(
             tehas_core::exit::SETTINGS,
             true,
-            "no GitHub token for the app, so no user id was recorded",
+            "no adapter token for the app, so no user id was recorded",
         )
     })?;
     look("GH_TOKEN").filter(|t| !t.is_empty()).ok_or_else(|| {
         missed(
             tehas_core::exit::SETTINGS,
             true,
-            "no GitHub token for the app, so no user id was recorded",
+            "no adapter token for the app, so no user id was recorded",
         )
     })
 }
@@ -2238,9 +2238,9 @@ mod tests {
     fn a_failed_call_of_gh_is_named_by_its_exit_and_not_by_its_words() {
         let said = "gh: could not reach proxy.example.test with ghs_secret";
         for (status, why) in [
-            (Some(1), ": gh exited 1"),
-            (Some(137), ": gh gave no answer"),
-            (None, ": gh gave no answer"),
+            (Some(1), ": the read exited 1"),
+            (Some(137), ": the read gave no answer"),
+            (None, ": the read gave no answer"),
         ] {
             assert_eq!(
                 read_id(&ran(status, "", said)),
@@ -2252,7 +2252,10 @@ mod tests {
             unread: true,
             ..ran(Some(0), "51", "")
         };
-        assert_eq!(read_id(&cut), Asked::Failed(": gh gave no answer".into()));
+        assert_eq!(
+            read_id(&cut),
+            Asked::Failed(": the read gave no answer".into())
+        );
     }
 
     #[test]

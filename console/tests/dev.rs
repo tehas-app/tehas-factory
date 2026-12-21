@@ -826,7 +826,7 @@ fn no_token_to_be_had_starts_no_container() {
     assert_eq!(r.rc, 1, "{}", r.out);
     // The token command says its own refusal, and dev says its own in
     // its own words: nothing is left without a line.
-    has(&r.out, "the GitHub App's key is not readable");
+    has(&r.out, "the key of the adapter's app is not readable");
     has(
         &r.out,
         "tehas dev: no session token from the app, not starting",
