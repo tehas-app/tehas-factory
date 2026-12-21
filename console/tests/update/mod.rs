@@ -98,10 +98,9 @@ if [ -n "$fails" ]; then
 fi
 "#;
 
-/// The gh stub's tail: the body's answer, or a user id, or a label's node id,
-/// or the repository's name, and an id for every login an answer names without
-/// one. The users-id case runs on `$t_users`, the question of github_words
-/// with a `*` for the login, which gh() writes ahead of this.
+/// The gh stub's tail: the body's answer, or else a user id. The users-id
+/// case runs on `$t_users`, the question of github_words with a `*` for the
+/// login, which gh() writes ahead of this.
 const GH_TAIL: &str = r#"}
 t_got=$T/gh-out.$$
 exec 3<&0
@@ -115,22 +114,10 @@ command -p cat "$t_got.e" >&2
 if [ "$t_rc" = 0 ] && [ ! -s "$t_got" ]; then
   case "$1 $2 $3 $4" in
     $t_users) jq -rn --arg l "${2#users/}" '$l | sub("\\[bot\\]$"; "") | explode | add' >"$t_got" ;;
-    "api repos/"*/labels/*" --jq .node_id") t_l=${2##*/}; echo "LA_${t_l#tehas:}" >"$t_got" ;;
-    "api "*) case "$*" in
-        *"nodes { name color description }"*) cat "$T_ROOT/test/fixtures/labels-none.json" >"$t_got" ;;
-        # The question of the repository's name, before a write.
-        *"{ databaseId nameWithOwner } }") echo '{"data":{"repository":{"databaseId":7001,"nameWithOwner":"acme/widget"}}}' >"$t_got" ;;
-      esac ;;
   esac
 fi
-if command -p grep -q '"login"' "$t_got" &&
-  jq -c 'walk(if type == "object" and has("login") and (has("id") or has("databaseId") | not)
-    then . + {id: (.login | tostring | sub("\\[bot\\]$"; "") | explode | add)} else . end)' "$t_got" >"$t_got.j" 2>/dev/null; then
-  command -p cat "$t_got.j"
-else
-  command -p cat "$t_got"
-fi
-command -p rm -f "$t_got" "$t_got.j" "$t_got.e"
+command -p cat "$t_got"
+command -p rm -f "$t_got" "$t_got.e"
 exit "$t_rc"
 "#;
 
@@ -267,7 +254,8 @@ pub struct Host {
 }
 
 impl Host {
-    /// A host with a gh that answers user ids, and nothing else stubbed.
+    /// A host with a gh that answers only user ids, for the record of ids
+    /// (#5522), and nothing else stubbed.
     pub fn new(name: &str) -> Host {
         let t = TestDir::new(&format!("update-{name}"));
         for d in ["bin", "calls", "home", "deny", "tmp"] {
@@ -372,9 +360,10 @@ printf '%s\\n' '{SENTINEL}'
         .unwrap();
     }
 
-    /// The gh stub, with `body` answering first. A call it leaves unanswered
-    /// gets a user id or a label's node id, and a login without an id is given
-    /// `uid`'s.
+    /// The gh stub, with `body` answering first; a call it leaves unanswered
+    /// for a user id gets one. It stands only for the record of ids, which
+    /// asks gh where no adapter program stands, and leaves with
+    /// tehas-app/tehas-factory#5522.
     pub fn gh(&self, body: &str) {
         let body = if body.is_empty() { ":" } else { body };
         // The users-id case matches github_words' question with a `*` for
@@ -1428,19 +1417,6 @@ pub fn site_world() -> FakeWorld {
         .on_clock(tehas_ports::fake::Clock::new(tehas_ports::At::new(
             tehas_core::time::now(),
         )))
-}
-
-/// The gh stub's body for a host whose labels go through the site: the
-/// node-id question of `tehas labels` says nothing while the labels of the
-/// table have not been read once (the seven are not there yet), and its id
-/// for every label afterwards, as the drained command asks it.
-pub fn gh_for_labels() -> String {
-    r#"case "$*" in
-  "api repos/"*/labels/*) c=$(cat "$T/label-reads" 2>/dev/null || echo 0)
-    printf '%s' "$((c+1))" >"$T/label-reads"
-    [ "$c" -ge 7 ] || exit 1 ;;
-esac"#
-        .to_string()
 }
 
 impl Drop for Host {
