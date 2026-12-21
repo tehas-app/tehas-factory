@@ -3760,14 +3760,17 @@ fn the_staged_component_answers_a_texts_files_from_the_text_alone() {
 /// The marks law: the poll hears a person who takes the question mark off
 /// by hand from the ticket's history of marks. The law asks it of the
 /// staged component, over its own route table, the vetted reach and the
-/// host's gate, with the recorded history of ticket 7 on the wire. The
-/// whole window answers, a mark's removal in it. With no staged release
-/// standing the law says SKIPPED by its name, never silently.
+/// host's gate, with the recorded history of ticket 7 on the wire: read
+/// forward for the whole window, read back from its newest end for the
+/// newest events. Both answer the same marks, a mark's removal in them.
+/// With no staged release standing the law says SKIPPED by its name,
+/// never silently.
 #[test]
 fn the_published_component_answers_a_tickets_marks_over_the_whole_window() {
-    use super::person_laws::laws::{run, DOCUMENT};
+    use super::person_laws::laws::run;
     const LAW: &str = "the_published_component_answers_a_tickets_marks_over_the_whole_window";
     const PAGE: &str = include_str!("../../tests/fixtures/recorded/issue-7/history.json");
+    const BACK: &str = include_str!("../../tests/fixtures/recorded/issue-7/history-back.json");
     let Some(dir) = super::pinworld_laws::staged() else {
         eprintln!("SKIPPED {LAW}: TEHAS_PINWORLD_DIR names no staged release");
         return;
@@ -3776,7 +3779,7 @@ fn the_published_component_answers_a_tickets_marks_over_the_whole_window() {
     let mut got = None;
     let (sent, refused, _) = run(
         &dir,
-        &[(DOCUMENT, "200", PAGE)],
+        &[("IssueEvents", "200", PAGE), ("IssueEventsLast", "200", BACK)],
         super::pinworld_laws::tree_reach(),
         false,
         |a| {
@@ -3794,20 +3797,14 @@ fn the_published_component_answers_a_tickets_marks_over_the_whole_window() {
         what.contains(&Happened::Unmarked(Mark::Act(Act::Approve))),
         "the mark taken off is told: {what:?}"
     );
-    // The newest events alone: the pinned component leaves the ticket's
-    // number out of this one question, so the gate refuses it and only the
-    // whole window's question was sent. This turns when a plugin with the
-    // cure is pinned: the call then answers as the whole window does.
-    assert!(
-        matches!(last, Err(Outcome::Refused(Refusal::Invalid))),
-        "the newest events are refused: saw {last:?}"
-    );
-    assert!(
-        matches!(refused.as_slice(), [one]
-            if one.starts_with("tickets.history ") && one.ends_with("Refused(Rule::Body)")),
-        "the gate refused the one question: {refused:?}"
-    );
-    assert_eq!(sent.len(), 1, "the refused question sends nothing");
+    // The newest events alone: the pinned component names the ticket in
+    // this question too, so the gate lets it out, the backward page
+    // answers it, and the call answers as the whole window does.
+    let last = last.unwrap_or_else(|why| panic!("the newest events fell: {why:?}; {refused:?}"));
+    let newest: Vec<Happened> = last.items.into_iter().map(|e| e.what).collect();
+    assert_eq!(newest, what, "the newest events are the whole window's");
+    assert!(refused.is_empty(), "the gate refused nothing: {refused:?}");
+    assert_eq!(sent.len(), 2, "both questions were sent");
 }
 
 /// The part law: an open issue with a part in another repository stops
@@ -4119,8 +4116,9 @@ mod large {
     }
 
     /// The closed issues under nine marks, for the longest names an owner
-    /// and a repository may have: the one question is refused unsupported
-    /// with nothing sent, and the marks asked in smaller parts all go.
+    /// and a repository may have: the nine marks are too long for one
+    /// search, so the component asks them in three and answers one list,
+    /// the list the marks asked in smaller parts answer.
     #[test]
     fn the_published_component_searches_marks_in_parts_under_a_long_name() {
         let Some(dir) = stage("the_published_component_searches_marks_in_parts_under_a_long_name")
@@ -4153,19 +4151,24 @@ mod large {
             |a| {
                 let mut h = Site::tickets(a, &full(), C).expect("the tickets open");
                 let whole = h.recent(&asked(&marks), n32(100));
-                assert_eq!(whole, Err(Outcome::Refused(Refusal::Unsupported)));
+                let whole = whole.unwrap_or_else(|why| panic!("the nine marks fell: {why:?}"));
+                let mut parts = Vec::new();
                 for part in marks.chunks(2) {
                     let got = h.recent(&asked(part), n32(100));
-                    assert!(got.is_ok(), "{part:?}: {got:?}");
+                    let got = got.unwrap_or_else(|why| panic!("{part:?}: {why:?}"));
+                    parts.extend(got.items);
                 }
+                assert_eq!(whole.items, parts, "the one list is the parts' list");
             },
         );
-        assert_eq!((sent.len(), refused.len()), (5, 0), "{refused:?}");
+        // Three searches for the nine marks, then one for each part.
+        assert_eq!((sent.len(), refused.len()), (8, 0), "{refused:?}");
     }
 
-    /// The search of titles: the gate refuses a word with an accented letter
-    /// or an apostrophe, and takes the plain words with the signs the filing
-    /// of a plan leaves in them.
+    /// The search of titles: a title with an accented letter or an
+    /// apostrophe is asked, its words quoted, and so is a title too long
+    /// for the site's search, by its first words; the plain words go with
+    /// the signs the filing of a plan leaves in them.
     #[test]
     fn the_published_component_searches_the_plain_words_of_a_title() {
         let Some(dir) = stage("the_published_component_searches_the_plain_words_of_a_title") else {
@@ -4179,17 +4182,16 @@ mod large {
             |a| {
                 let mut h = Site::blueprints(a, &full(), C).expect("the blueprints open");
                 let long = "word ".repeat(51);
-                for odd in ["the caf\u{e9} menu", "don't count", long.as_str()] {
-                    let got = h.search(odd, Within::Titles, None, n32(20));
-                    assert_eq!(got, Err(Outcome::Refused(Refusal::Invalid)), "{odd}");
-                }
                 let plain =
                     "menu: (count) and/or parts, a_b-c; v2.2 now! really? -x .5 /y ?z !w ,v ;u";
-                let got = h.search(plain, Within::Titles, None, n32(20));
-                assert!(got.is_ok(), "{got:?}");
+                for title in ["the caf\u{e9} menu", "don't count", long.as_str(), plain] {
+                    let got = h.search(title, Within::Titles, None, n32(20));
+                    assert!(got.is_ok(), "{title}: {got:?}");
+                }
             },
         );
-        assert_eq!((sent.len(), refused.len()), (1, 2), "{refused:?}");
+        // Each of the four titles is asked once, none refused.
+        assert_eq!((sent.len(), refused.len()), (4, 0), "{refused:?}");
     }
 }
 
