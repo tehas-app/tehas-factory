@@ -41,6 +41,112 @@ fn base64url(c: u8) -> bool {
     alnum(c) || c == b'_' || c == b'-'
 }
 
+/// The least length of a provider key's body, past `sk-`, or past
+/// `sk-proj-` where it has that.
+const KEY_BODY_LEAST: usize = 20;
+
+/// The unbroken run of letters and digits that makes a provider key's body
+/// glued behind a word a key's without a capital and a digit: longer than the
+/// least body, as a hex or lowercase key's is, and longer than the run of a
+/// word.
+const KEY_RUN_LEAST: usize = KEY_BODY_LEAST + 1;
+
+/// The unbroken run of letters and digits that makes a provider key's body
+/// glued behind a word a key's when the run holds a capital and a digit:
+/// longer than a name such as JIRA1234 or Login2.
+const KEY_MIXED_LEAST: usize = 12;
+
+/// What the run of a key's alphabet holds from `from`, where it was first
+/// read, to its end: where the last unbroken run of letters and digits in it
+/// that is at least [`KEY_RUN_LEAST`] long starts, and where the last one
+/// that is at least [`KEY_MIXED_LEAST`] long and holds a capital and a digit
+/// starts. A run starts at `from`, or past a `-` or `_`.
+#[derive(Clone, Copy)]
+struct Body {
+    from: usize,
+    end: usize,
+    long: Option<usize>,
+    mixed: Option<usize>,
+}
+
+impl Body {
+    fn read(b: &[u8], from: usize) -> Body {
+        let mut body = Body {
+            from,
+            end: from,
+            long: None,
+            mixed: None,
+        };
+        let (mut start, mut upper, mut digit) = (from, false, false);
+        while body.end < b.len() && base64url(b[body.end]) {
+            let (k, c) = (body.end, b[body.end]);
+            if alnum(c) {
+                upper |= c.is_ascii_uppercase();
+                digit |= c.is_ascii_digit();
+                let n = k + 1 - start;
+                if n >= KEY_RUN_LEAST {
+                    body.long = Some(start);
+                }
+                if n >= KEY_MIXED_LEAST && upper && digit {
+                    body.mixed = Some(start);
+                }
+            } else {
+                (start, upper, digit) = (k + 1, false, false);
+            }
+            body.end += 1;
+        }
+        body
+    }
+
+    /// Whether the run from `s`, at or past where it was read and where a
+    /// run of letters and digits starts, is a key's body behind a letter or
+    /// digit.
+    fn key(&self, s: usize) -> bool {
+        let at = |p: Option<usize>| p.is_some_and(|p| p >= s);
+        self.end - s >= KEY_BODY_LEAST && (at(self.long) || at(self.mixed))
+    }
+}
+
+/// Where a provider key starts: an `sk-` at the start of a word, or behind a
+/// letter or digit when its body, the run of a key's alphabet after `sk-` or
+/// `sk-proj-`, is one: at least [`KEY_BODY_LEAST`] bytes that hold an
+/// unbroken run of [`KEY_RUN_LEAST`] letters and digits, or one of
+/// [`KEY_MIXED_LEAST`] that holds a capital and a digit. So a key is a key
+/// wherever it stands, also glued to a word, a number or another token, and
+/// a word such as task-1234-add-login, risk-free-run or one whose capitals
+/// and digits stand in short parts, as damask-v2-Login-worker, stays a word.
+/// A body starts past the `-` of `sk-`, so where a run starts. The
+/// length of a whole key is asked where its end is read. A scan asks from the
+/// start of the text on, and the run it read last is kept: each byte of a run
+/// is read once, so a scan stays linear, and nothing grows with the text.
+#[derive(Default)]
+struct Keys {
+    last: std::cell::Cell<Option<Body>>,
+}
+
+impl Keys {
+    /// Whether a provider key starts at `i`.
+    fn at(&self, b: &[u8], i: usize) -> bool {
+        let t = &b[i..];
+        if !t.starts_with(b"sk-") {
+            return false;
+        }
+        if i == 0 || !alnum(b[i - 1]) {
+            return true;
+        }
+        let s = i + if t.starts_with(b"sk-proj-") { 8 } else { 3 };
+        let body = match self.last.get() {
+            Some(body) if body.from <= s && s < body.end => body,
+            _ => {
+                let body = Body::read(b, s);
+                self.last.set(Some(body));
+                body
+            }
+        };
+        body.key(s)
+    }
+}
+
 /// The type words and the end of a private key's header or footer whose words
 /// start at `from`, just past its opening dashes: the words, then
 /// `PRIVATE KEY-----`, or the armor of a PGP key, which repeats the words and
@@ -299,8 +405,9 @@ impl Found {
     /// The token that starts at `i`: where its kept prefix ends and where it
     /// ends. One of the entry's shapes or one of the host's own; where more
     /// than one fits, the one that ends last. A token is a token whatever
-    /// comes before it, as a URL-encoded one follows a letter or a digit,
-    /// except a provider key, whose `sk-` also ends words such as task-.
+    /// comes before it, as a URL-encoded one follows a letter or a digit; a
+    /// provider key behind a letter or digit has a body long enough to be
+    /// one, as [`Keys`] reads it.
     fn at(&self, i: usize) -> Option<(usize, usize)> {
         let k = i - self.from;
         self.entry[k]
@@ -474,6 +581,7 @@ fn host_tokens(b: &[u8], from: usize) -> Vec<Option<(usize, usize)>> {
     let word = runs(b, from, base64url);
     let slack = runs(b, from, |c| alnum(c) || c == b'-');
     let aws = runs(b, from, |c| c.is_ascii_digit() || c.is_ascii_uppercase());
+    let keys = Keys::default();
     let run = |run: &[usize], k: usize| run[k - from];
     let token = |keep: usize, n: usize, least: usize| (n >= least).then_some((keep, keep + n));
     let at = |i: usize| {
@@ -482,8 +590,8 @@ fn host_tokens(b: &[u8], from: usize) -> Vec<Option<(usize, usize)>> {
             return None;
         }
         let t = &b[i..];
-        if t.starts_with(b"sk-") && (i == 0 || !alnum(b[i - 1])) {
-            return token(i + 3, run(&word, i + 3), 20);
+        if keys.at(b, i) {
+            return token(i + 3, run(&word, i + 3), KEY_BODY_LEAST);
         }
         if t.len() >= 5 && t.starts_with(b"xox") && b"abprs".contains(&t[3]) && t[4] == b'-' {
             return token(i + 5, run(&slack, i + 5), 10);
@@ -560,12 +668,13 @@ fn tokens_with(b: &[u8], entry: &[TokenShape]) -> Vec<(usize, usize, usize)> {
 /// word and no table is longer than this.
 const WORD_MOST: usize = 1 << 16;
 
-/// The bytes of a word: what a token of any shape holds, its prefix too; and
-/// the first bytes of the prefixes.
+/// The bytes of a word: what a token of any shape holds, its prefix too; the
+/// first bytes of the prefixes; and the provider keys, asked word by word.
 struct Words<'a> {
     entry: &'a [TokenShape],
     held: [bool; 256],
     first: [bool; 256],
+    keys: Keys,
 }
 
 impl Words<'_> {
@@ -586,7 +695,12 @@ impl Words<'_> {
                 first[usize::from(c)] = true;
             }
         }
-        Words { entry, held, first }
+        Words {
+            entry,
+            held,
+            first,
+            keys: Keys::default(),
+        }
     }
 
     /// The length of the shortest prefix of a shape that starts at `i`.
@@ -595,7 +709,7 @@ impl Words<'_> {
             return None;
         }
         let t = &b[i..];
-        let key = t.starts_with(b"sk-") && (i == 0 || !alnum(b[i - 1]));
+        let key = self.keys.at(b, i);
         let slack =
             t.len() >= 5 && t.starts_with(b"xox") && b"abprs".contains(&t[3]) && t[4] == b'-';
         let host = if key || t.starts_with(b"eyJ") {
@@ -881,8 +995,7 @@ mod tests {
             shape("FIX_", TokenRest::Alnum),
         ];
         let entry: Vec<TokenShape> = shipped.iter().cloned().chain(own).collect();
-        let mut first = tokens_of("A1b2", "ABCDEFGH12345678", JWT, "1234567");
-        first.push((format!("sk-{}", "A1b2".repeat(9)), Vec::new()));
+        let first = tokens_of("A1b2", "ABCDEFGH12345678", JWT, "1234567");
         let other = "eyJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJ0d28ifQ.c2Vjb25kc2ln";
         let second = tokens_of("Q7r5", "QRSTUVWX87654321", other, "7654321");
         let mut shown = Vec::new();
@@ -901,6 +1014,143 @@ mod tests {
         assert!(shown.is_empty(), "{shown:#?}");
     }
 
+    #[test]
+    fn a_provider_key_glued_to_a_word_shows_none_of_its_body() {
+        // A key is hidden wherever it stands: behind a token of each shape,
+        // a plain word, a letter or a digit, with `sk-` or `sk-proj-`, and a
+        // body of capitals, small letters and digits with `-` and `_`, of
+        // small letters alone or of hex, of 32 bytes and more.
+        let bodies = [
+            ["Zq4", "W9x", "-mK2", "_vT8", "pL3n"].concat().repeat(3),
+            ["qwhz", "nrtk", "plmv", "bxsd"].concat().repeat(3),
+            ["3f9a", "c41e", "07bd", "62e8"].concat().repeat(4),
+            ["qwhz", "nrtk", "plmv", "bxsd"].concat().repeat(2),
+            ["3f9a", "c41e", "07bd", "62e8"].concat().repeat(2),
+            ["Zq4W", "9xmK", "2vT8", "pL3n"].concat().repeat(3),
+        ];
+        let leads = [
+            ["ghp", "_", &"A".repeat(36)].concat(),
+            ["ghp", "_", &"A".repeat(4)].concat(),
+            ["github", "_pat_", &"B7".repeat(11)].concat(),
+            ["AKIA", "BCDEFGH123456789"].concat(),
+            "word".to_string(),
+            "ta".to_string(),
+            "x".to_string(),
+            "7".to_string(),
+            JWT.to_string(),
+            ["xoxb", "-", &"1".repeat(12)].concat(),
+        ];
+        let mut shown = Vec::new();
+        for body in &bodies {
+            for lead in &leads {
+                for proj in ["-", "-proj-"] {
+                    let text = format!("log {lead}sk{proj}{body} end");
+                    let read = hide(&text);
+                    let piece = (0..=body.len() - 6).any(|i| read.contains(&body[i..i + 6]));
+                    if piece
+                        || !read.ends_with("*** end")
+                        || !secret(text.as_bytes())
+                        || secret(read.as_bytes())
+                    {
+                        shown.push(read);
+                    }
+                }
+            }
+        }
+        assert!(shown.is_empty(), "{shown:#?}");
+        // The run of a GitHub token ends nowhere inside the key, also where
+        // that run takes the letters of `sk`.
+        let text = format!("log ghp_{}sk-{} end", "A".repeat(36), bodies[1]);
+        assert_eq!(hide(&text), "log ghp_*** end");
+        let text = format!("log word{}{} end", ["sk", "-proj-"].concat(), bodies[2]);
+        assert_eq!(hide(&text), "log wordsk-*** end");
+        for body in &bodies {
+            assert_eq!(
+                hide(&format!("AKIA{}sk-{body}", "B".repeat(16))),
+                "AKIA***sk-***"
+            );
+            assert_eq!(hide(&format!("7sk-{body}")), "7sk-***");
+        }
+        // A run of 21 letters and digits after a word part is a key's.
+        for proj in ["", "proj-"] {
+            let line = format!("branch tasksk-{proj}notes-{} done", "a".repeat(21));
+            assert_eq!(hide(&line), "branch tasksk-*** done");
+            assert!(secret(line.as_bytes()), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_word_with_sk_inside_that_is_no_key_stays_whole() {
+        // Glued to a letter or digit, sk- is a key only with a body of at
+        // least 20 bytes of a key's alphabet that holds an unbroken run of
+        // more than 20 letters and digits, or one of at least 12 that holds a
+        // capital and a digit.
+        let short = "a".repeat(19);
+        let mixed = ["Login", "2", "Revie"].concat();
+        let parted = [
+            ["damask", "-v2-", "Login", "-factor-", "worker"].concat(),
+            ["task", "-", "Login", "-factor-", "v2", "-for-the-team"].concat(),
+            ["task", "-", "JIRA", "1234", "-fix-the-login-page"].concat(),
+            ["task", "-", "Login", "-v2-", "authentication", "-fix"].concat(),
+            [
+                "task", "-", "PR", "-Review", "-v2-", "rc1", "-x86-", "build",
+            ]
+            .concat(),
+            ["risk", "-", &mixed, "-and-more-words"].concat(),
+            ["task", "-", "2026-12-21", "-release-notes-for-the-team"].concat(),
+            ["task", "-", "inter", "nationali", "zation"].concat(),
+            ["task", "-", "inter", "nationali", "zation", "-of-the-app"].concat(),
+            ["x", "sk-", &"a".repeat(20)].concat(),
+            // A run of 12 with no capital or no digit, and a mixed run of 12
+            // in a body under 20.
+            ["task", "-", "abcdefghijk1", "-xxxxxxxx"].concat(),
+            ["task", "-", "ABCDEFGHIJKL", "-xxxxxxxx"].concat(),
+            ["task", "-", &mixed, "e-", &"a".repeat(6)].concat(),
+            ["x", "sk-proj-", "Abcdefghijk1", "-zz"].concat(),
+            ["fla", "sk-", "Zq9xLm2Pw8RtYb4Kc7V"].concat(),
+            ["fla", "sk-proj-", "Zq9xLm2Pw8Rt"].concat(),
+            // Digit runs of 19 joined by `_`.
+            ["ta", "sk-", &"7".repeat(19), "_", &"8".repeat(19)].concat(),
+        ];
+        for text in parted {
+            let text = format!("log {text} end");
+            assert_eq!(hide(&text), text);
+            assert!(!secret(text.as_bytes()), "{text}");
+        }
+        // One part more and the run is a key's.
+        for (lead, rest) in [
+            ("risk", [&mixed, "e", "-and-more-words"].concat()),
+            (
+                "task",
+                ["inter", "nationali", "zations", "-of-the-app"].concat(),
+            ),
+            ("task", [&mixed, "e-", &"a".repeat(7)].concat()),
+        ] {
+            let text = format!("log {lead}-{rest} end");
+            assert_eq!(hide(&text), format!("log {lead}-*** end"));
+            assert!(secret(text.as_bytes()), "{text}");
+        }
+        for text in [
+            "a task-12 and a risk-free run".to_string(),
+            "the disk-usage-first check".to_string(),
+            "branch task-1234-add-login".to_string(),
+            ["task", "-", "1234-add-the-login-page-for-all"].concat(),
+            ["risk", "-", "free-runs-of-the-whole-fleet-today"].concat(),
+            ["Task", "-", "Add-The-Login-Page-For-Admins"].concat(),
+            ["subtask", "-", "Fix1-x"].concat(),
+            ["ask", "-", &short].concat(),
+            ["ask", "-", &"a".repeat(20)].concat(),
+            ["7sk", "-", &short].concat(),
+            ["ask", "-proj-", &short].concat(),
+            ["ask", "-", &"a.b/".repeat(10)].concat(),
+            ["risk", "-", &"é".repeat(24)].concat(),
+            "the sk-short word".to_string(),
+        ] {
+            assert_eq!(hide(&text), text);
+            assert!(!secret(text.as_bytes()), "{text}");
+        }
+    }
+
     /// A token of each shape, made of the parts given, and the parts of it
     /// that are its own: what the mask may not show.
     fn tokens_of(body: &str, upper: &str, jwt: &str, id: &str) -> Vec<(String, Vec<String>)> {
@@ -913,6 +1163,8 @@ mod tests {
             "ghr_",
             "github_pat_",
             "fix_",
+            "sk-",
+            "sk-proj-",
             "xoxb-",
         ];
         let mut made: Vec<(String, Vec<String>)> = prefixes
@@ -975,6 +1227,92 @@ mod tests {
         let text = format!("log ghp_{} end", "xoxb-".repeat(WORD_MOST / 5 - 1));
         let read = hidden_in_time(text, bound);
         assert_eq!(read, ("log ghp_*** end".to_string(), true));
+    }
+
+    #[test]
+    fn a_long_chain_of_glued_sk_is_read_in_time() {
+        // Each glued sk- has a body that runs to the end of the word: of a
+        // word, and of a key.
+        let bound = std::time::Duration::from_secs(2);
+        let words = [
+            (60_000, WORD_MOST / 5 - 1, ["ta", "sk-"].concat()),
+            (50_000, WORD_MOST / 6 - 1, ["a", "sk-", "Q7"].concat()),
+        ];
+        for (many, most, part) in words {
+            for n in [many, most] {
+                let text = format!("log {} end", part.repeat(n));
+                let read = hidden_in_time(text.clone(), bound);
+                assert_eq!(read, (text, false));
+            }
+        }
+        let keys = [
+            (
+                25_000,
+                WORD_MOST / 12 - 1,
+                ["a", "sk-", "Q7rT5vW9x"].concat(),
+            ),
+            (
+                15_000,
+                WORD_MOST / 22 - 1,
+                ["a", "sk-", &"b".repeat(18)].concat(),
+            ),
+        ];
+        for (many, most, part) in keys {
+            for n in [many, most] {
+                let text = format!("log {} end", part.repeat(n));
+                let read = hidden_in_time(text, bound);
+                assert_eq!(read, ("log ask-*** end".to_string(), true));
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_run_of_token_starts_is_read_in_time() {
+        let n = 100_000;
+        let texts = [
+            "eyJ".repeat(n),
+            format!("xoxb-{}", "eyJ".repeat(n)),
+            format!("ghp_{}", "AKIA".repeat(n)),
+            "github_pat_".repeat(n / 4),
+            format!("sk-{}.eyJzdWIiOiIxIn0", "eyJhbGciOiJ".repeat(n / 4)),
+            format!("{}Zq9xLm2Pw8Rt", "9sk-".repeat(n)),
+            format!("{}{}", "Xsk-".repeat(n), "a".repeat(21)),
+            format!("{}{}", "9sk-".repeat(n), "a".repeat(20)),
+            format!("{}Zq9xLm2Pw8R", "ask-".repeat(n)),
+        ];
+        let words = [texts[7].clone(), texts[8].clone()];
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let read: Vec<(String, bool)> = texts
+                .iter()
+                .map(|t| (hide(t), secret(t.as_bytes())))
+                .collect();
+            tx.send(read).ok();
+        });
+        let read = rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("the scan ends within its bound");
+        let hidden: Vec<&str> = read.iter().map(|(h, _)| h.as_str()).collect();
+        assert_eq!(
+            hidden,
+            [
+                // Text 0 is one word longer than WORD_MOST, hidden after its first prefix.
+                "eyJ***",
+                "xoxb-***",
+                "ghp_***",
+                "github_pat_***",
+                "sk-***",
+                "9sk-***",
+                "Xsk-***",
+                words[0].as_str(),
+                words[1].as_str()
+            ]
+        );
+        let seen: Vec<bool> = read.iter().map(|(_, s)| *s).collect();
+        assert_eq!(
+            seen,
+            [true, true, true, true, true, true, true, false, false]
+        );
     }
 
     #[test]

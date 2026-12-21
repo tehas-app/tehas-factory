@@ -19,6 +19,52 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
+## v2.2.0-beta.4 (2026-12-21)
+
+The fourth beta of the 2.2 line, with the GitHub plugin v2.0.0-beta.3 still. A provider key glued to a word, a number or another token is hidden whole in logs, as in v2.1.6, which this release holds. For test hosts only.
+
+### Changes
+
+New since v2.2.0-beta.3:
+
+- Tokens glued to one another are hidden whole. A provider key (`sk-`, `sk-proj-`) in a log is hidden whole wherever it stands, also glued to a word, a number or another token. Words with `sk-` inside, such as `task-` and `risk-` words, stay whole unless they look like a key (tehas-app/tehas-factory#5090)
+- The release holds v2.1.6; its section is below.
+
+### Known issues
+
+- The record of which calls of the GitHub plugin were seen to work against GitHub is that of v2.2.0-beta.2: of the 79 calls a factory makes, 72 were seen to work in a recorded run. Seven rest on reading the code alone: `site.configure-instance`, `identity.assignable`, `ticket-writes.prepare`, `tickets.link`, `code-host.cite`, `code-host.link` and `code-host.recent-releases`. Five were served only with a stand-in for the planner or with a section of a plan written by hand. The record is made anew from the run of the first release candidate.
+- These still ask GitHub directly and not through the adapter host:
+  - `gh` in the container of a cycle, the one of the GitHub plugin's kit, with the token from the mounted folder: what the agent reads with it, and the pull request at the end of the cycle (tehas-app/tehas-factory#5181).
+  - `tehas adapter check` and the read of the App's login sign with the App's key in their own process, and so does `tehasbot adapter-token` where no adapter host takes the call (tehas-app/tehas-factory#5226).
+  - `tehas setup` checks that the App reaches your repository and makes its token by calls of its own (tehas-app/tehas-factory#5240).
+  - An install from a checkout of the source, where no adapter program stands yet, asks for the user ids of the accounts through `gh`. An install from a release does not (tehas-app/tehas-factory#5522).
+  - Git fetches and pushes as before, with its token from `tehasbot git-credential`, and so does the build of the sandbox image.
+- Behind an industry the tokens come from the industry's gateway. With `TEHAS_ADAPTER_UPSTREAM` set, the record of the user ids and the pins of `tehas setup` get their token in a process of their own (tehas-app/tehas-factory#5638).
+- The known issues of the GitHub plugin v2.0.0-beta.3 hold for this release too, except the one on the pause GitHub asks, which v2.2.0-beta.3 ended.
+- An open issue whose history of label and title changes is past the limit of the plugin's read is left out of every poll: no work starts on it, and a cycle of it is not stopped or finished by the poll. Close that issue, and open a new one for its work.
+- Signing in on the page of the plugin gate was run against recorded answers of GitHub alone, so please try it on a test host first (tehas-app/tehas-factory#5533).
+- At a shutdown of the computer a cycle that is not done within the few seconds the system gives it does not finish its work. `tehas drain --wait 3600` before a shutdown avoids it; no work starts after a drain until you run `tehas limit clear`.
+- After root's step `systemctl --failed` lists `tehas-op-<id>.service`, the program for start hooks of plugins. It has no socket yet and ends at once. Nothing else needs it, and you can leave it as it is.
+- A planning session does not end by itself when you take `tehas:question` off an issue whose history of label changes cannot be read whole. The poll says so and names the issue. Close the issue, or put the label back and reply `End this planning session`.
+- Pictures and attached files of an issue in a private repository do not arrive. With `TEHAS_WORK_IMAGES=on` such an issue starts no cycle, and the line says why: leave the setting off there. Those of a public repository arrive.
+- A project whose name begins with a dot or ends in `.lock` gets no token (tehas-app/tehas-plugin-github#310). 2.1 could serve such a project, so do not update a host that has one.
+- A host that reaches GitHub through a proxy alone cannot take this release. The adapter host speaks to GitHub directly and reads no proxy setting, where 2.1 asked `gh`, which does. The update stops before it changes anything.
+- On a host that runs v2.2.0-alpha.13 to alpha.16, `tehas update` cannot list the releases, with `--to` too (tehas-app/tehas-plugin-github#301). Set such a host up anew with this version.
+- A long run of letters and digits glued after a word that ends in sk-, such as disk- followed by a hash, is hidden as a key would be.
+
+### Adopter action
+
+- Upgrade a test host only. `latest` never points at a pre-release, so name the version.
+- From v2.2.0-beta.3, as the tehas user. End your development sessions first, and any `tehas plan` you started by hand:
+
+  ```
+  tehas drain --wait 3600
+  tehas update --to v2.2.0-beta.4
+  ```
+
+  Then run `tehas adapter check`, and `tehas limit clear` to let work start again after the drain. Nothing new is asked since v2.2.0-beta.3: no setting and no store step changes, and root has no new step: `bootstrap.sh` is that of v2.2.0-beta.3.
+- From v2.2.0-beta.2, from v2.2.0-beta.1 or from 2.1, follow the Adopter action of v2.2.0-beta.3 in this changelog, with `v2.2.0-beta.4` in place of `v2.2.0-beta.3` in its commands. Its notes hold for this release too.
+
 ## v2.2.0-beta.3 (2026-12-21)
 
 The third beta of the 2.2 line, with the GitHub plugin v2.0.0-beta.3. A limit of GitHub now ends with the pause it asks, `tehas update` can take its releases from a private repository that the App is installed on, a plan drafted by pi-rukas 1.0 can be made the issue's text or filed, an issue whose pictures pass 10 MB starts its cycle again, and a cycle that ends while the adapter host is down keeps its end. For test hosts only.
@@ -792,6 +838,18 @@ The third alpha of the 2.2 line. The GitHub code moves out of the factory into t
 ### Adopter action
 
 - Upgrade a test host only, and name the tag (sudo factory upgrade --version v2.2.0-alpha.3), since latest never points at a pre-release.
+
+## v2.1.6 (2026-12-21)
+
+A patch of tehas 2.1 with one change: a fix of the mask of logs. It pairs with tehas-industry v2.1.3 or later.
+
+### Changes
+
+- A provider key (`sk-`, `sk-proj-`) in a log is hidden whole wherever it stands, also glued to a word, a number or another token. Words with `sk-` inside, such as task- and risk- words, stay whole unless they look like a key.
+
+### Adopter action
+
+Update as for any patch, with `tehas update`. No setting, store step or host step changes.
 
 ## v2.1.5 (2026-12-21)
 
