@@ -168,8 +168,8 @@
 //! output cannot be written, 2 usage.
 
 use tehas_ops::{
-    account, clean, disk, edge, forge, freeze, github, health, holds, host_message, ids, mcp,
-    rukas, sandbox, settings, setup, shipped, slice, stop, store, tidy, update,
+    account, clean, disk, edge, freeze, github, health, holds, host_message, ids, mcp, rukas,
+    sandbox, settings, setup, shipped, slice, stop, store, tidy, update,
 };
 mod answer;
 mod api;
@@ -715,7 +715,7 @@ mod wiring {
     /// reads the pause no other way, so it says what it cannot read and
     /// fails closed, as it did when no repository stood.
     pub(crate) fn carry_tickets() -> Option<Box<dyn tehas_ports::Tickets>> {
-        tehas_ops::forge::repo()?;
+        tehas_core::settings::repo()?;
         tickets_over("update carry").ok()
     }
 

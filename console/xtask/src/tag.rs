@@ -27,6 +27,7 @@ use std::fs::File;
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 use tehas_core::version::{self, Stage as Pre};
 use tehas_ports::{At, Body, Branch, ChangeNo, ChangeState, NewChange, WebLink, ALL_MAX};
 
@@ -89,21 +90,19 @@ pub trait CodeHost {
 /// gh's own name for the branch a pull request merges from.
 const HEAD: &str = "headRefName";
 
+/// The bound of one call of the operator's gh.
+const ASK_BOUND: Duration = Duration::from_secs(30);
+
 /// Every question is the operator's own, as the gh of the operator's shell
 /// asked them.
 pub struct Operator;
 
 impl Operator {
-    /// One call of gh of the operator's PATH, in the forge's bound: its
+    /// One call of gh of the operator's PATH, in [`ASK_BOUND`]: its
     /// standard output, or why it failed.
     fn ask(&self, args: &[&str], input: Option<&str>) -> Result<String, String> {
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-        answer(tehas_core::call::run_input(
-            "gh",
-            &args,
-            input,
-            tehas_ops::forge::CALL_BOUND,
-        ))
+        answer(tehas_core::call::run_input("gh", &args, input, ASK_BOUND))
     }
 }
 

@@ -18,7 +18,6 @@
 //! Which issue to ask about, and what to do when its events cannot be read, is
 //! the caller's. 64 is bad words.
 
-use crate::forge::{repo, repo_shaped};
 use std::env;
 use std::num::NonZeroU64;
 use std::path::Path;
@@ -27,6 +26,7 @@ use tehas_core::credit::{
     self, Account, Approvers, Consumed, Credit, CreditRead, GrantLabel, IssueRead, PinState, Why,
 };
 use tehas_core::label_pins;
+use tehas_core::settings::{repo, repo_shaped};
 use tehas_ports::{Act, Choice, HappenedKind, Mark, TicketKey, Tickets, Window, ALL_MAX};
 
 const USAGE: &str = "usage: console label allowed <issue> <label>";

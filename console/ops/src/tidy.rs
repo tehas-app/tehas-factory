@@ -283,7 +283,7 @@ fn settings(get: impl Fn(&str) -> Option<String>) -> Result<Settings, String> {
             .ok_or_else(|| format!("{name} is not set (see {file})"))
     };
     let repo = set("TEHAS_REPO")?;
-    if !crate::forge::repo_shaped(&repo) {
+    if !tehas_core::settings::repo_shaped(&repo) {
         return Err(format!(
             "TEHAS_REPO is not valid: expected owner/name (see {file})"
         ));
