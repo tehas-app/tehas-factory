@@ -14,8 +14,8 @@ checkouts and tehas itself come after it, on the [new project page](/new-project
 
 - Ubuntu 26.04 on x86_64. The script stops on anything else.
 - One Unix user for tehas, and root once, for the first step.
-- A private network to reach the dashboard on, and outbound HTTPS to GitHub,
-  the package and release hosts.
+- A private network to reach the dashboard on, and outbound HTTPS to the code
+  host, the package and release hosts.
 - An OpenAI-compatible model endpoint it can reach.
   [viiwork](https://github.com/janit/viiwork) is one, and the one the example
   instance uses.
@@ -267,7 +267,7 @@ if it runs.
 agent that gets a socket of its own. No run of `bootstrap.sh` writes that
 line, and without it there is no such socket. Two things hold where somebody
 adds it. The adapter host does not know `TEHAS_READ_ONLY`, so an agent that
-writes its own frames to the socket can write to GitHub from a read-only
+writes its own frames to the socket can write to the code host from a read-only
 instance. And the uid may be that of `<user>` only where `/etc/group` does not
 list `<user>` in the group `tehas-<id>`. This command does list it, so on an
 instance it made the agent needs a uid of its own.
@@ -573,7 +573,7 @@ with both:
 - **chrony stepping.** chrony's own default is `makestep 1 3`: it steps the
   clock only in its first three updates after boot, and slews the difference
   after that. A slew of hours takes hours, and a clock behind real time is
-  enough for GitHub to refuse the App's JWT, which stops the queue. The step
+  enough for the code host to refuse the JWT of the adapter's app, which stops the queue. The step
   writes `/etc/chrony/conf.d/tehas.conf`:
 
   ```
@@ -770,12 +770,12 @@ them; they are here so the error is recognisable if it comes back.
 Not created by the script. All of them go in `~/.config/tehas/`, mode 600,
 never in git.
 
-**The factory's GitHub identity.** A [GitHub App](/adapter-app). `tehas setup
+**The factory's identity.** [The adapter's app](/adapter-app). `tehas setup
 --new-app` makes it in your browser, and `tehas setup --app-id <id>
 --app-key-file <key>` takes one you have. Its key goes in
 `~/.config/tehas/adapter-app.pem`, mode 600, and its ID in `instance.env` as
 `TEHAS_ADAPTER_APP_ID`. tehas makes the app's tokens itself, an hour each, and
-nothing on the host holds a long-lived GitHub token. A `GH_TOKEN` in
+nothing on the host holds a long-lived adapter token. A `GH_TOKEN` in
 `~/.config/tehas/env` is refused. The app is used for reading the queue and
 label events, relabelling and commenting, editing the description of a pull
 request to say where its preview is, pushing the cycle's branch and opening

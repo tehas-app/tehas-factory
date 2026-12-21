@@ -175,7 +175,7 @@ Run `tehas dispatch --dry-run` and read what it prints.
   The line says why, and the session asks as it does for any plan. See
   [A plan with no open points](/operating#a-plan-with-no-open-points).
 - `skip #N: pull request <url> is open and closes it`: the work is in that
-  pull request already, whether GitHub links the two or the pull request's own
+  pull request already, whether the adapter links the two or the pull request's own
   description says `Closes #N` into a branch other than the default one. The
   dispatcher took `tehas:ready` off and said so on
   the issue. Merge or close the pull request, then apply `tehas:ready` if work
@@ -361,7 +361,7 @@ Run `tehas dispatch --dry-run` and read what it prints.
   user's own session, not in a `sudo -iu` shell, which has no user bus.
 - `ERROR: the state store is not installed (run install.sh)`: the poll, a
   cycle, `tehas work`, `tehas stop`, `tehas history` and `tehas export` need
-  `~/tehas/libexec/store` and `~/tehas/state/tehas.db`, and stop at exit 78 before they ask GitHub
+  `~/tehas/libexec/store` and `~/tehas/state/tehas.db`, and stop at exit 78 before they ask the adapter
   anything. Run `install.sh`, which builds the store and makes the database.
 - `ERROR: the cycle for #N did not start: <why>`: the unit did not put a new
   attempt on record within `TEHAS_CYCLE_START_WAIT` and holds no lock, or it
@@ -418,8 +418,8 @@ Run `tehas dispatch --dry-run` and read what it prints.
   A 5xx was tried once more already, and the line ends `(tried 2 times)`.
   The poll ends there on purpose: the pause switch, the limit and the
   labeller check are never decided on an answer that did not come. When it
-  repeats, `tehas status` shows a `github` line with the count of the last
-  ten minutes; GitHub's status page is often green through these.
+  repeats, `tehas status` shows an `adapter` line with the count of the last
+  ten minutes; github.com's status page is often green through these.
 - `ERROR: unreadable comments of #N` (or `edit record of #N`, `pull requests
   of #N`, `pull request #N`): the poll holds no usable answer for that read
   and ends there, for the same reason. When a gh call is what failed, its
@@ -428,14 +428,14 @@ Run `tehas dispatch --dry-run` and read what it prints.
   5xx tried once more ends the line `(tried 2 times)`. With nothing after
   the read, no gh call failed: the answer came without that issue or that
   field.
-- `ERROR: <repo> is now <other> on GitHub`: the repository was renamed or
+- `ERROR: <repo> is now <other> on the code host`: the repository was renamed or
   moved. Until it is put right the dashboard shows empty lists. Set
   `TEHAS_REPO` to the new name. Point the product checkout's `origin` at it, move the
   checkout if its directory was named after the old one, and run
   `install.sh`. When the product is tehas itself, point the platform
   checkout's `origin` at it as well, or `tehas update` pulls from the old
   name. Previews follow the product checkout on their next run. The
-  dispatcher checks this at every poll because GitHub answers a list call
+  dispatcher checks this at every poll because the adapter answers a list call
   under the old name with an empty list, not an error.
 - `tehas: ... is a checkout of ..., not of ...` or `no product checkout at ...`:
   the product checkout is missing or is a clone of another repository than
@@ -494,7 +494,7 @@ touching a running cycle.
 
 A poll that fails does not stop the polling. `tehas-dispatch.timer` counts two
 minutes from the last end of the poll's unit and from its last start, so a poll
-that exits non-zero - a disk that filled, a GitHub call that failed - is
+that exits non-zero - a disk that filled, a call to the adapter that failed - is
 followed by the next poll two minutes later, or `TEHAS_POLL_SECS` seconds
 later where that is set. What a failed poll cost is the
 work it did not do, not the queue. Read `~/tehas/logs/dispatch.log` for the
@@ -505,10 +505,10 @@ error and `systemctl --user status tehas-dispatch.service` for its exit status.
 The dispatcher cannot reach the repository at all. Ask GitHub as the factory
 does: `. ~/tehas/env.sh; gh api repos/<owner>/<name> --jq .full_name`.
 
-- `Sorry. Your account was suspended` (403): GitHub suspended the bot's user
+- `Sorry. Your account was suspended` (403): github.com suspended the bot's user
   account. Everything it wrote is hidden until it is reinstated, and its token
-  does nothing. Pause the factory (`tehas pause`), move it to [a GitHub
-  App](/adapter-app), and take the old account off the repository. Cycles that
+  does nothing. Pause the factory (`tehas pause`), move it to [the adapter's
+  app](/adapter-app), and take the old account off the repository. Cycles that
   were running keep their commits in `~/tehas/work/<name>-<n>` but could not
   push: apply `tehas:ready` to them again once the factory runs.
 - `Bad credentials` (401): the token in `~/.config/tehas/env` expired or was
@@ -970,10 +970,10 @@ retry, as for `lens-review-timeout`.
 ### `lens-fix-reposition`
 
 In the review stage, the next round of fixes could not fetch the branch from
-GitHub (`couldn't find remote ref`). Both times it was seen, the pull request
+the code host (`couldn't find remote ref`). Both times it was seen, the pull request
 had been merged while the review ran, and its branch was gone. Then nothing
 is left to do. If the pull request is not merged, look for why the branch is
-not on GitHub.
+not on the code host.
 
 ### `integration-worktree-violation`
 
@@ -1020,9 +1020,9 @@ and the hold begins again from that moment. A start refused before it begins
 uses up itself and nothing more: the next poll frees one start again when the
 file is ten minutes old. Planning turns and refreshes run through the hold.
 
-The fix is nearly always the App's install rather than the host's git: the
+The fix is nearly always the install of the adapter's app rather than the host's git: the
 install whose token the sandbox is given needs **Contents: Read and write** on
-the product repository. Check it on the App's page under *Installation access*,
+the product repository. Check it on the app's page under *Installation access*,
 or with a person's own credentials:
 
 ```
@@ -1031,7 +1031,7 @@ git -C ~/tehas/repos/<name> push --dry-run origin HEAD:refs/heads/tehas-prefligh
 
 When that push is refused too, the repository, not the container, is the
 problem. When it works, the fault is in what the sandbox is given: a token
-without Contents write, a remote that is not the App's, or an expired install.
+without Contents write, a remote that is not the app's, or an expired install.
 
 The work of a parked cycle is not lost. Its commits are in the cycle's own
 workspace, `~/tehas/work/<product>-<N>/.worktrees/issue-<N>-*`, and the
@@ -1068,15 +1068,15 @@ before it could write its result, so tehas read the step it was in from its run
 log and asked the adapter for the bot's pull request of the branch that
 `commit-pr` pushed.
 
-- The comment names the pull request when GitHub lists one. Read it: the change
+- The comment names the pull request when the adapter lists one. Read it: the change
   is up for review, and a clean retry redoes what it already holds. That
   comment offers no retry, and the issue carries `needs-human-attention`.
 - A run log longer than the 200 KB tehas reads is read from its end, and only
   what that end says is known. Such a cycle is not handed off: tehas cannot say
   that nothing came after the step its log's end names, so the issue is parked
-  with the retry choices, and the comment still names the pull request GitHub
-  lists on the branch. Read `~/tehas/logs/work-<N>-*.jsonl` for the rest.
-- The comment says no pull request was found when GitHub lists none. The
+  with the retry choices, and the comment still names the pull request the
+  adapter lists on the branch. Read `~/tehas/logs/work-<N>-*.jsonl` for the rest.
+- The comment says no pull request was found when the adapter lists none. The
   change is then either unpushed or pushed without a pull request. The
   commits are in the cycle's workspace, on the local branch
   `feature/issue-<N>-...` there: `git -C ~/tehas/work/<product>-<N> log
@@ -1175,7 +1175,7 @@ tehas work <issue> --restart
 
 The new run starts in a fresh workspace. The old one, its state file
 included, is moved to `~/tehas/work/<product>-<issue>.before-retry`, and the
-next run replaces that. Branches pushed to GitHub are kept.
+next run replaces that. Branches pushed to the code host are kept.
 
 ## The verify gate fails on code the cycle did not touch
 
@@ -1217,7 +1217,7 @@ answers the same way, and the same steps mend it.
 
 ## tehas update says the cycle token cannot push
 
-A cycle's container pushes with the GitHub App's cycle token, which
+A cycle's container pushes with the cycle token of the adapter's app, which
 `tehasbot adapter-token --cycle` makes: the app's token narrowed to
 `TEHAS_REPO`, with Contents and Pull requests write and Issues read. A real
 `tehas update` and `install.sh --check` push with it once, as a dry run, from
@@ -1580,7 +1580,7 @@ the proxy sends to. See "The edge router is not running" above.
 For `over-limit` and `no-recipe` a notice that is already there is changed to
 say there is no preview, and none is made. What was said about a commit and
 state is on record in `~/tehas/preview/<pr>/.notice` and is not said twice, but
-the description is looked at again whenever GitHub gives a later time for the
+the description is looked at again whenever the adapter gives a later time for the
 pull request than the one on record, so a notice a person removed comes back at
 the next run. The rules are in
 [tehasbot preview](/tools). The log line says which case it is:
@@ -1593,17 +1593,17 @@ the next run. The rules are in
 - `#<pr>: the description has a preview notice that is not this one, left
   alone`. Someone wrote the marker lines, or put text of their own inside a
   notice. The description is left as it is, once for each commit and state.
-- `#<pr>: the answer about this pull request was not understood`. GitHub
+- `#<pr>: the answer about this pull request was not understood`. The adapter
   answered with something that is not that pull request's description.
 - `#<pr>: the notice was not written, tried again at the next run`, and after
   three of them `#<pr>: the notice was not written three times, left to the next
-  commit or state`. What GitHub had as the description before the last write is
+  commit or state`. What the code host had as the description before the last write is
   in `~/tehas/preview/<pr>/.description`.
 - `#<pr>: the pull request is no longer open, nothing was written`. It was
   merged or closed between the list the run was given and the read.
 - `#<pr>: the description was not backed up, the notice was not written, tried
   again at the next run`. The host could not write
-  `~/tehas/preview/<pr>/.description`, so nothing was sent to GitHub. Check that
+  `~/tehas/preview/<pr>/.description`, so nothing was sent to the adapter. Check that
   `~/tehas/preview` belongs to the tehas user and has room.
 
 A comment written by the version of previews that commented instead (until
@@ -1616,7 +1616,7 @@ also one that builds nothing. An old time means no run came by:
 
 ## A preview is still there after its pull request closed
 
-The five minute run removes it at its next turn, if GitHub answered with a
+The five minute run removes it at its next turn, if the adapter answered with a
 list. The sweep is the second check, every three hours. Its lines in
 `~/tehas/logs/preview.log` have the word `swept`, and the time of the last
 one is `jq .lastSweep ~/tehas/live/previews.json`. Run it by hand:
@@ -1625,7 +1625,7 @@ one is `jq .lastSweep ~/tehas/live/previews.json`. Run it by hand:
 tehasbot preview --sweep
 ```
 
-A run asks GitHub about a pull request by itself before it removes anything of
+A run asks the adapter about a pull request by itself before it removes anything of
 it, because the list of open pull requests is read in pages and can move while
 it is read. What it removed is in the log as `#<pr>: pull request no longer
 open, removed`, `#<pr>: its branch is not in <repo>, removed` or `#<pr>: it was

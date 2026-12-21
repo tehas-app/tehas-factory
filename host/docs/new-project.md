@@ -185,7 +185,7 @@ not defaulted. The full reference is pi-rukas's `docs/configuration.md`.
 ## The install
 
 The steps below install from a release, on one Linux machine that can reach
-GitHub and an OpenAI-compatible model endpoint. `bootstrap.sh` supports Ubuntu
+github.com and an OpenAI-compatible model endpoint. `bootstrap.sh` supports Ubuntu
 26.04 on x86_64 only.
 
 ### 1. The release
@@ -209,7 +209,7 @@ the user in the same run, so no logout is needed. The release ends up in
 has what the machine needs.
 
 To install from files you downloaded yourself, for example on a host that
-cannot reach GitHub, pass their directory. The newest release's tag comes from
+cannot reach github.com, pass their directory. The newest release's tag comes from
 `gh release view -R tehas-app/tehas-factory --json tagName`. A release
 through 2.2 carries the same tree twice, under `tehas-factory-<tag>/` and
 under the older `tehas-<tag>/`, six files beside the notes: two tarballs,
@@ -237,7 +237,7 @@ socket.
 
 ### 2. What setup asks for
 
-- The identity the factory acts as on GitHub: [a GitHub App](/adapter-app),
+- The identity the factory acts as: [the adapter's app](/adapter-app),
   one per factory. Its tokens last an hour, reach only the repositories it is
   installed on, and are renewed by tehas. `tehas setup --new-app` makes it in
   your browser; `--app-id` and `--app-key-file` take one you have.

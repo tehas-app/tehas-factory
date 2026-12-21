@@ -1,6 +1,6 @@
 ---
 title: The forge
-description: "How tehas asks GitHub about labels: the tickets port its commands take, and the GitHub adapter's terms behind it, each with what it returns and how GitHub answers it. Internal: tehas 2.0 promises no forge interface."
+description: "How tehas asks the adapter about labels: the tickets port its commands take, and the adapter's terms behind it, each with what it returns and how github.com answers it. Internal: tehas 2.0 promises no forge interface."
 ---
 
 # The forge
@@ -15,9 +15,9 @@ labels in `host/labels.tsv`: the built-in adapter crate left the
 workspace, and a command's wiring opens the operator's site alone. This
 page describes the terms for a person who reads or changes that code.
 
-The port is internal. tehas 2.0 promises no forge interface: GitHub is the
+The port is internal. tehas 2.0 promises no forge interface: github.com is the
 only forge, nothing on a host chooses another, and the port may change in any
-release. What tehas writes to GitHub, and the labels it reads, are
+release. What tehas writes to the code host, and the labels it reads, are
 what the [contract](/contract) freezes. Every term is backed by labels. The
 port names no endpoint, no field and no JSON shape, so an adapter is free to
 answer a call from a label or from a native field of its site. A caller never
@@ -26,8 +26,8 @@ names the site's own fields.
 The questions tehas asks about issues, labels, the board and pull requests go
 through a port, and the adapter host answers them. Where the adapter has no
 answer for a method yet, the host refuses the call, and the command does not
-ask GitHub another way. Some calls are no questions of a port and still go to
-GitHub themselves: the App's token and the lookups of its installation where
+ask the code host another way. Some calls are no questions of a port and still go to
+the code host themselves: the token of the adapter's app and the lookups of its installation where
 no upstream is named, git's fetch and push, the download of a release by the
 installer, and the `gh` of a cycle's container: what the agent reads with it,
 and the pull request the agent opens, with the token of the cycle. What each question rides on is in
@@ -39,20 +39,20 @@ Only a program's wiring names the adapter: the console's is a module of
 `console/src/main.rs`, and each command takes its handle from there. A
 method no command asks yet answers `Refused(Unsupported)` before any call.
 
-| Method | Asked by | GitHub mapping |
+| Method | Asked by | github.com mapping |
 | --- | --- | --- |
 | `several(keys)` | `tehas stop`, for the running mark | `GET repos/<owner>/<name>/issues/<n>` per key: the title, state and its reason, type, labels, milestone, author, times and link. An answer without one of the fields every issue has is `Unread(Malformed)`. Then one GraphQL question of the ticket each issue read is a part of, an alias an issue, a hundred issues a question: REST leaves the parent out of an issue that has none. So n keys cost n REST calls and one question for each hundred. A repeated key is read over REST each time it is given but asked of GraphQL once, and a key whose REST read failed is not asked. A question answered with a spent budget spends the keys of the questions after it, which are not asked. |
-| `several_with_closers(keys)` | `console tidy run`, for what closed the issues that may earn `tehas:shipped` | One GraphQL question fifty keys, each issue under an alias of its number: its digest, as `several` reads it, its newest close event's closer, and the pull requests GitHub lists as closing it, a merged one of this repository counted as merged, as `closed_since` counts them. A number that is no issue is `NotFound`, alone. |
+| `several_with_closers(keys)` | `console tidy run`, for what closed the issues that may earn `tehas:shipped` | One GraphQL question fifty keys, each issue under an alias of its number: its digest, as `several` reads it, its newest close event's closer, and the pull requests github.com lists as closing it, a merged one of this repository counted as merged, as `closed_since` counts them. A number that is no issue is `NotFound`, alone. |
 | `history(key, window, kinds)` | `console label allowed`, for who applied a label | The paginated events call below when the kinds asked are marks going on and off alone: one GraphQL question of the issue's timeline when more kinds are asked, the read whose events carry their ids. A login is folded to lower case by `accounts::folded`, the fold the user id check uses too, so it matches the allowed list in any case. |
 | `prepare()` | nothing since 2.2: `tehas labels` makes each label with `ensure_mark` | `gh label create <name> --repo=<owner>/<name> --color=<c> --description=<d> --force` for each row of `host/labels.tsv`, compiled into the adapter. A label that cannot be made stops none of the others; the first that failed is the answer, with its name (`Unprepared`). |
 | `ensure_mark(spec)` | `tehas labels` | The same call for one label, with the colour and text the spec gives. |
-| `closed_since(filter, since, bound)` | `tehasbot status`, for the closed issues of the events' window and the shipped issues closed since its last read | No marks in the filter: one GraphQL question a page: the repository's closed issues filtered by `since`, each with its newest close event's closer and the pull requests GitHub lists as closing it, a merged one of this repository counted as merged. Marks in the filter: their closed issues through the search, `sort:created-asc`, a hundred at a time by the cursor, each hit held to the filter again. A filter asking open tickets is `Refused(Invalid)`, one naming a kind or a target `Refused(Unsupported)`. More than `bound` is `Unread(Cut)`; an answer with errors is `Unread(Inconsistent)`. |
+| `closed_since(filter, since, bound)` | `tehasbot status`, for the closed issues of the events' window and the shipped issues closed since its last read | No marks in the filter: one GraphQL question a page: the repository's closed issues filtered by `since`, each with its newest close event's closer and the pull requests github.com lists as closing it, a merged one of this repository counted as merged. Marks in the filter: their closed issues through the search, `sort:created-asc`, a hundred at a time by the cursor, each hit held to the filter again. A filter asking open tickets is `Refused(Invalid)`, one naming a kind or a target `Refused(Unsupported)`. More than `bound` is `Unread(Cut)`; an answer with errors is `Unread(Inconsistent)`. |
 | `mark(key, mark)`, `unmark(key, mark)` | `mark`: `tehasbot status`, for `tehas:shipped` on each closed issue a merged pull request closed that does not carry it yet, and `tehas stop`, for `needs-human-attention` on a parked issue that lacks it. `unmark`: `tehas stop`, the running mark | `add_label` and `remove_label` below, of the mark's label. |
 | `close(key, reason)` | nothing yet (T4.7) | The issue read, then `PATCH repos/<owner>/<name>/issues/<n>` of `state` and `state_reason` (`completed`, `not_planned`, `duplicate`). A closed issue is done with nothing sent. |
-| `assign(key, who)` | nothing yet (T4.7) | `GET user/<id>` for the account's login, then `POST repos/<owner>/<name>/issues/<n>/assignees`. GitHub answers 201 and drops a login it cannot assign, so the answer's assignees are read: the account missing is `Refused(Invalid)`. A bot or an organisation is `Refused(Invalid)` with nothing sent. |
+| `assign(key, who)` | nothing yet (T4.7) | `GET user/<id>` for the account's login, then `POST repos/<owner>/<name>/issues/<n>/assignees`. github.com answers 201 and drops a login it cannot assign, so the answer's assignees are read: the account missing is `Refused(Invalid)`. A bot or an organisation is `Refused(Invalid)` with nothing sent. |
 | `add_part(parent, child)` | nothing yet (T4.7) | `GET repos/<owner>/<name>/issues/<child>/parent`: already this parent's part is done, another parent's is `Refused(Invalid)` and never moved. Else the child's issue read for its id, then `POST repos/<owner>/<name>/issues/<parent>/sub_issues`. |
 
-A write GitHub refuses with 422 made nothing: it answers `Refused(Invalid)`,
+A write github.com refuses with 422 made nothing: it answers `Refused(Invalid)`,
 never a write that may have been sent.
 
 ## The adapter's terms
@@ -66,7 +66,7 @@ clear a label nobody took off.
 Every term makes its own call. The adapter keeps nothing between terms; a
 caller that wants two answers about one issue holds what it read.
 
-| Method | Returns | Meaning | GitHub mapping |
+| Method | Returns | Meaning | github.com mapping |
 | --- | --- | --- | --- |
 | `labels(issue)` | `Vec<String>` | The labels the issue carries, in the site's order. A name carried twice appears twice. | `GET repos/<owner>/<name>/issues/<n>`, the `name` of each entry of `labels`. An answer with no `labels` list is an error. |
 | `label_state(issue, label)` | `Option<LabelEvent>` | The newest `labeled` or `unlabeled` event of `label`: its kind, the account and the time. `None` when no event carries the label. | `GET repos/<owner>/<name>/issues/<n>/events?per_page=100 --paginate`, every page, then the newest event of the label by the order below. |
@@ -79,13 +79,13 @@ caller that wants two answers about one issue holds what it read.
 `LabelEvent` is `kind` (`labeled` or `unlabeled`), `actor` and `at`.
 `Approval` is `actor` and `at`. `Event` (`tehas_core::events::Event`) is
 `event`, `label`, `actor` and `at`, with `at` optional. A field is empty when
-the site names none, as GitHub does for an event whose account is gone. An
+the site names none, as github.com does for an event whose account is gone. An
 empty `actor` is a fact and not a refusal: the caller compares it with the
 allowed list and finds nobody there.
 
 ### The order of events
 
-GitHub documents no order for an issue's events, so the adapter sorts them:
+github.com documents no order for an issue's events, so the adapter sorts them:
 
 - the time decides, and an event with no time is older than any with one;
 - of two events in one second, the application sorts before the removal, so a
@@ -176,12 +176,12 @@ These questions once stood outside the port. Each is asked through it now:
   made, read from the same tickets port read that lists the marks.
 
 The operator's adapter host answers them. Where it gives no site, the caller
-does not ask GitHub another way. Most commands stop and say that no site
+does not ask the code host another way. Most commands stop and say that no site
 serves the port; the poll's line also says what to do.
 
 ## Testing the adapter
 
-The GitHub adapter's tests, in `console/github/tests/forge.rs`, run it
+The adapter's tests, in `console/github/tests/forge.rs`, run it
 against a stub runner that answers from fixtures, so no test needs a network,
 a token or a repository: the stub returns the site's answers, and each case
 checks the term's answer and the call the adapter made.
