@@ -2475,7 +2475,7 @@ impl<'a> Poll<'a> {
                 Ok(false)
             }
             _ => Err(self.fail(
-                format!("ERROR: GitHub's answer for #{n} could not be read"),
+                format!("ERROR: the adapter's answer for #{n} could not be read"),
                 1,
             )),
         }

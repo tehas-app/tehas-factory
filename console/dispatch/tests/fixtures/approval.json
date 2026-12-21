@@ -581,7 +581,7 @@
     "picked": [],
     "nothing": true,
     "log": [
-     "ERROR: GitHub's answer for #7 could not be read"
+     "ERROR: the adapter's answer for #7 could not be read"
     ]
    }
   },
@@ -599,7 +599,7 @@
     "picked": [],
     "nothing": true,
     "log": [
-     "ERROR: GitHub's answer for #7 could not be read"
+     "ERROR: the adapter's answer for #7 could not be read"
     ]
    }
   },
@@ -664,7 +664,7 @@
     "picked": [],
     "nothing": true,
     "log": [
-     "ERROR: GitHub's answer for #7 could not be read"
+     "ERROR: the adapter's answer for #7 could not be read"
     ]
    }
   },
@@ -682,7 +682,7 @@
     "picked": [],
     "nothing": true,
     "log": [
-     "ERROR: GitHub's answer for #7 could not be read"
+     "ERROR: the adapter's answer for #7 could not be read"
     ]
    }
   },

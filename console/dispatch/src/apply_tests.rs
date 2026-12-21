@@ -822,7 +822,7 @@ fn a_label_change_whose_reread_cannot_be_read_ends_the_poll() {
     let a = t.apply(json!([a]));
     assert_eq!(
         a.log,
-        vec!["ERROR: GitHub's answer for #7 could not be read"]
+        vec!["ERROR: the adapter's answer for #7 could not be read"]
     );
     assert_eq!(a.exit, Some(1));
     assert!(t.writes().is_empty());
@@ -2423,7 +2423,7 @@ fn a_mark_answered_unknown_that_landed_starts_the_cycle() {
     assert_eq!(a.exit, None, "{:?}", a.log);
     assert!(
         a.log.contains(
-            &"#7 is marked tehas:running: the mark GitHub did not answer was made".to_string()
+            &"#7 is marked tehas:running: the mark the adapter did not answer was made".to_string()
         ),
         "{:?}",
         a.log

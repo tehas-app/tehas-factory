@@ -406,7 +406,7 @@ impl Writer<'_> {
             }
             self.unjournaled = true;
             log(&format!(
-                "WARN: the journal will not record the report of #{}: its writes go to GitHub with no row",
+                "WARN: the journal will not record the report of #{}: its writes go to the code host with no row",
                 self.issue
             ));
         }
@@ -2140,7 +2140,7 @@ esac
             // manual name: every later write goes with no row in silence.
             assert_eq!(
                 said.matches(
-                    "WARN: the journal will not record the report of #7: its writes go to GitHub with no row"
+                    "WARN: the journal will not record the report of #7: its writes go to the code host with no row"
                 )
                 .count(),
                 1,

@@ -431,11 +431,11 @@ fn with_nothing_given_an_issue_that_cannot_be_read_starts_no_cycle_exit_4_and_it
     let r = w.work7();
     assert_eq!(r.rc, 4, "{}", r.out);
     assert_eq!(containers(&w), 0);
-    has(&r.out, "tehas work: the issue could not be read for its text: GitHub refused the read, not starting a cycle");
+    has(&r.out, "tehas work: the issue could not be read for its text: the adapter refused the read, not starting a cycle");
     lacks(&r.out, "changed after the approval");
     has(
         &notes(&w),
-        "Tehas started no cycle: the issue could not be read for its text: GitHub refused the read. To retry, apply `tehas:ready`.",
+        "Tehas started no cycle: the issue could not be read for its text: the adapter refused the read. To retry, apply `tehas:ready`.",
     );
 }
 
@@ -521,7 +521,7 @@ fn with_nothing_given_a_number_that_is_a_pull_request_starts_no_cycle_exit_4_bef
     assert_eq!(containers(&w), 0);
     has(
         &r.out,
-        "tehas work: #7 is not an open issue, as GitHub answers for it, not starting a cycle",
+        "tehas work: #7 is not an open issue, as the adapter answers for it, not starting a cycle",
     );
     lacks(&r.out, "changed after the approval");
 }

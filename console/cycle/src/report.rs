@@ -1662,7 +1662,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         r.arm = "prs-unread";
         parked_now = true;
         r.actions.push(park(park_args("", &cap, &status, &step, &pr), format!(
-            "Tehas cycle stopped, and its pull request could not be looked up: GitHub did not list the pull requests of the branch `{}` ({summary}, runner exit {runner_rc}). Look for one there before you retry. {kept_said}; {log_where}.{killed}",
+            "Tehas cycle stopped, and its pull request could not be looked up: the adapter did not list the pull requests of the branch `{}` ({summary}, runner exit {runner_rc}). Look for one on the code host before you retry. {kept_said}; {log_where}.{killed}",
             said_branch(&branch)
         ), String::new()));
     } else if rc == 0 && status == "merged" {
@@ -1761,7 +1761,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         r.actions.push(comment(&|s| {
             format!(
                 "{marker_line}{}",
-                q_clean(&format!("Tehas cycle handed off with its pull request open and its review unfinished: {summary} (runner exit {runner_rc}). Its runner wrote no result, so tehas read its run log for the step it was in and GitHub for the bot's pull request on its branch: {pr}. Read the pull request before you retry: a retry starts over and redoes what it already holds. {kept_said}; {log_where}.{killed}{s}"), 60000)
+                q_clean(&format!("Tehas cycle handed off with its pull request open and its review unfinished: {summary} (runner exit {runner_rc}). Its runner wrote no result, so tehas read its run log for the step it was in and the adapter for the bot's pull request on its branch: {pr}. Read the pull request before you retry: a retry starts over and redoes what it already holds. {kept_said}; {log_where}.{killed}{s}"), 60000)
             )
         }));
         status = "handoff".into();

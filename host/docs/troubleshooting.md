@@ -1065,7 +1065,7 @@ its review unfinished`, or `Tehas cycle stopped without a pull request`, with
 `last step` followed by `read from its run log` and a `runner exit` that is not
 one of the ends of the contract (10, 11, 20, 21). The runner of that cycle died
 before it could write its result, so tehas read the step it was in from its run
-log and asked GitHub for the bot's pull request of the branch that
+log and asked the adapter for the bot's pull request of the branch that
 `commit-pr` pushed.
 
 - The comment names the pull request when GitHub lists one. Read it: the change

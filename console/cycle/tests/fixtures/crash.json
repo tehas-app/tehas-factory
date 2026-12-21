@@ -131,7 +131,7 @@
     ],
     [
      "comment",
-     "Tehas cycle handed off with its pull request open and its review unfinished: status `unknown`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min (runner exit 134). Its runner wrote no result, so tehas read its run log for the step it was in and GitHub for the bot's pull request on its branch: https://fake.test/acme/widget/c/347. Read the pull request before you retry: a retry starts over and redoes what it already holds. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`."
+     "Tehas cycle handed off with its pull request open and its review unfinished: status `unknown`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min (runner exit 134). Its runner wrote no result, so tehas read its run log for the step it was in and the adapter for the bot's pull request on its branch: https://fake.test/acme/widget/c/347. Read the pull request before you retry: a retry starts over and redoes what it already holds. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`."
     ]
    ]
   }
@@ -268,7 +268,7 @@
     ],
     [
      "comment",
-     "Tehas cycle handed off with its pull request open and its review unfinished: status `unknown`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min (runner exit 134). Its runner wrote no result, so tehas read its run log for the step it was in and GitHub for the bot's pull request on its branch: https://fake.test/acme/widget/c/347. Read the pull request before you retry: a retry starts over and redoes what it already holds. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`."
+     "Tehas cycle handed off with its pull request open and its review unfinished: status `unknown`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min (runner exit 134). Its runner wrote no result, so tehas read its run log for the step it was in and the adapter for the bot's pull request on its branch: https://fake.test/acme/widget/c/347. Read the pull request before you retry: a retry starts over and redoes what it already holds. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`."
     ]
    ]
   }
@@ -1411,7 +1411,7 @@
     ],
     [
      "question",
-     "Tehas cycle stopped, and its pull request could not be looked up: GitHub did not list the pull requests of the branch `feature/issue-7-install-sh-checks-instance-env` (status `unknown`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min, runner exit 134). Look for one there before you retry. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=featureissue-7-install-sh-checks-instanc kind= provider=0 sig=227a1980dec6a7313b8793fd6fa2e307511f8e1f4fd3fdb85250b8a3fc700146 -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle stopped, and its pull request could not be looked up: the adapter did not list the pull requests of the branch `feature/issue-7-install-sh-checks-instance-env` (status `unknown`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min, runner exit 134). Look for one on the code host before you retry. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=featureissue-7-install-sh-checks-instanc kind= provider=0 sig=227a1980dec6a7313b8793fd6fa2e307511f8e1f4fd3fdb85250b8a3fc700146 -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "relabel",
@@ -1993,7 +1993,7 @@
     ],
     [
      "comment",
-     "Tehas cycle handed off with its pull request open and its review unfinished: status `killed`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min (runner exit 137). Its runner wrote no result, so tehas read its run log for the step it was in and GitHub for the bot's pull request on its branch: https://fake.test/acme/widget/c/347. Read the pull request before you retry: a retry starts over and redoes what it already holds. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`."
+     "Tehas cycle handed off with its pull request open and its review unfinished: status `killed`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min (runner exit 137). Its runner wrote no result, so tehas read its run log for the step it was in and the adapter for the bot's pull request on its branch: https://fake.test/acme/widget/c/347. Read the pull request before you retry: a retry starts over and redoes what it already holds. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`."
     ]
    ]
   }
@@ -2277,7 +2277,7 @@
     ],
     [
      "comment",
-     "Tehas cycle handed off with its pull request open and its review unfinished: status `unknown`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min (runner exit 134). Its runner wrote no result, so tehas read its run log for the step it was in and GitHub for the bot's pull request on its branch: https://fake.test/acme/widget/c/347. Read the pull request before you retry: a retry starts over and redoes what it already holds. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`."
+     "Tehas cycle handed off with its pull request open and its review unfinished: status `unknown`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min (runner exit 134). Its runner wrote no result, so tehas read its run log for the step it was in and the adapter for the bot's pull request on its branch: https://fake.test/acme/widget/c/347. Read the pull request before you retry: a retry starts over and redoes what it already holds. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`."
     ]
    ]
   }
@@ -2414,7 +2414,7 @@
     ],
     [
      "comment",
-     "Tehas cycle handed off with its pull request open and its review unfinished: status `unknown`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min (runner exit 134). Its runner wrote no result, so tehas read its run log for the step it was in and GitHub for the bot's pull request on its branch: https://fake.test/acme/widget/c/347. Read the pull request before you retry: a retry starts over and redoes what it already holds. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`."
+     "Tehas cycle handed off with its pull request open and its review unfinished: status `unknown`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min (runner exit 134). Its runner wrote no result, so tehas read its run log for the step it was in and the adapter for the bot's pull request on its branch: https://fake.test/acme/widget/c/347. Read the pull request before you retry: a retry starts over and redoes what it already holds. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`."
     ]
    ]
   }
@@ -2689,7 +2689,7 @@
     ],
     [
      "comment",
-     "Tehas cycle handed off with its pull request open and its review unfinished: status `unknown`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min (runner exit 134). Its runner wrote no result, so tehas read its run log for the step it was in and GitHub for the bot's pull request on its branch: https://fake.test/acme/widget/c/347. Read the pull request before you retry: a retry starts over and redoes what it already holds. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`."
+     "Tehas cycle handed off with its pull request open and its review unfinished: status `unknown`, last step `feature/issue-7-install-sh-checks-instance-env` read from its run log, 0 min (runner exit 134). Its runner wrote no result, so tehas read its run log for the step it was in and the adapter for the bot's pull request on its branch: https://fake.test/acme/widget/c/347. Read the pull request before you retry: a retry starts over and redoes what it already holds. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`."
     ]
    ]
   }

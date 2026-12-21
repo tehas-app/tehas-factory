@@ -1896,7 +1896,8 @@ mod tests {
         // The login of a mint that wrote the file after the load, of the
         // App's shape, stands as the poll's bot.
         std::fs::write(Home::new(&*home).state(State::BotLogin), "acme-app[bot]\n").unwrap();
-        let got = adopt_login(&home, &none).expect("a login of the App's shape is adopted");
+        let got =
+            adopt_login(&home, &none).expect("a login of the adapter's app's shape is adopted");
         assert_eq!(got.bot_login, "acme-app[bot]");
     }
 
