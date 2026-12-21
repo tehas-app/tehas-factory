@@ -91,8 +91,7 @@ toml = { version = "1.2.2", default-features = false, features = ["parse", "serd
 # its crate are always built, never held behind a feature.
 sha2 = "0.10"
 # The headings and HTML of a plugin's skill as CommonMark reads them
-# (src/plugin/skill.rs). The same version as tehas-wiki-render, with no
-# feature: only the parser.
+# (src/plugin/skill.rs), with no feature: only the parser.
 pulldown-cmark = { version = "0.13", default-features = false }
 # The opens of `git.status` (src/plugin/gitcall.rs): each part of a work
 # tree path opened from the one before, no symbolic link followed, and

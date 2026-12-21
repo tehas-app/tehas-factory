@@ -17,7 +17,7 @@ const KEPT_ITEMS: [(&str, &[&str], &str); 1] = [(
 )];
 
 /// Each kept crate, its folder under console/, and what in 2.1 uses it.
-const KEPT: [(&str, &str); 7] = [
+const KEPT: [(&str, &str); 4] = [
     (
         "items",
         "the lab plugin's issue feed and page writer (plugin spec 1.4.0, T14)",
@@ -25,15 +25,6 @@ const KEPT: [(&str, &str); 7] = [
     (
         "attach",
         "the `files:` grant and the plugin mode of attachments (1.4.0, 1.5.1)",
-    ),
-    (
-        "describe",
-        "the `given` plugin's image descriptions (1.5.0, section 7)",
-    ),
-    ("wiki-collect", "the `history:` grant's raw sources (1.5.0)"),
-    (
-        "wiki-render",
-        "the `wiki` plugin's check, render and keep rules (1.5.0)",
     ),
     ("mesh-feed", "the host-made `feed:mesh` (1.5.0, section 3)"),
     ("host-feed", "the host-made `feed:host` (1.5.0, section 3)"),

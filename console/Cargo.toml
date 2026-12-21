@@ -4,20 +4,17 @@
 # analytics program in analytics/, the store in store/, the MCP server in
 # mcp/, the attachment checker in attach/, the library they share in core/,
 # the dispatcher's decisions in dispatch/, the GitHub adapter in github/,
-# the one gh wrapper in gh/,
-# the words of an image's description in describe/, a cycle's report in
-# cycle/, the files of an item and their page in items/, the operations
+# the one gh wrapper in gh/, a cycle's report in cycle/, the files of an
+# item and their page in items/, the operations
 # modules in ops/, the cut of the 2.1 `feed:host` in host-feed/, the mesh
 # read of the 2.1 `feed:mesh` in mesh-feed/, the plugins' program in
 # plugin/, the plugins' world in plugin-api/, the adapter host in adapter/,
 # the adapters' world in adapter-api/, the plugins' operator in
 # operator/, the plugins' gate in plugin-gate/, the ports' types in ports/,
-# the product wiki's kept rules in wiki-render/ and its collector in
-# wiki-collect/, and the development tasks behind scripts/ in xtask/ as
-# well.
+# and the development tasks behind scripts/ in xtask/ as well.
 [workspace]
-members = ["adapter", "adapter-api", "analytics", "attach", "core", "cycle", "describe", "dispatch", "front", "gh", "github", "host-feed", "items", "mcp", "mesh-feed", "operator", "ops", "plugin", "plugin-api", "plugin-gate", "ports", "store", "wiki-collect", "wiki-render", "xtask"]
-default-members = [".", "adapter", "adapter-api", "analytics", "attach", "core", "cycle", "describe", "dispatch", "front", "gh", "github", "host-feed", "items", "mcp", "mesh-feed", "operator", "ops", "plugin", "plugin-api", "plugin-gate", "ports", "store", "wiki-collect", "wiki-render", "xtask"]
+members = ["adapter", "adapter-api", "analytics", "attach", "core", "cycle", "dispatch", "front", "gh", "github", "host-feed", "items", "mcp", "mesh-feed", "operator", "ops", "plugin", "plugin-api", "plugin-gate", "ports", "store", "xtask"]
+default-members = [".", "adapter", "adapter-api", "analytics", "attach", "core", "cycle", "dispatch", "front", "gh", "github", "host-feed", "items", "mcp", "mesh-feed", "operator", "ops", "plugin", "plugin-api", "plugin-gate", "ports", "store", "xtask"]
 
 [workspace.package]
 # The toolchain floor for the workspace: the version host/versions.env

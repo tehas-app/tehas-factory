@@ -170,12 +170,9 @@ of a manifest changes the table in the same commit.
 
 | Crate | Depends on | Its tests also use |
 | --- | --- | --- |
-| tehas-describe | nothing of the workspace | |
 | tehas-ports | nothing of the workspace | |
-| tehas-wiki-render | nothing of the workspace | tehas-core |
 | tehas-adapter-api | tehas-ports | |
 | tehas-core | tehas-ports | attach |
-| tehas-wiki-collect | tehas-wiki-render | tehas-core |
 | attach | tehas-adapter-api, tehas-core, tehas-ports | tehas-core |
 | tehas-plugin-api | tehas-core, tehas-ports | tehas-core |
 | analytics | tehas-core | tehas-core, tehas-mcp |
@@ -223,9 +220,6 @@ leaves them alone.
 | --- | --- |
 | `console/items` | the lab plugin's issue feed and page writer |
 | `console/attach` | the `files:` grant and the plugin mode of attachments; 2.0's cycles use it too |
-| `console/describe` | the `given` plugin's image descriptions |
-| `console/wiki-collect` | the `history:` grant's raw sources |
-| `console/wiki-render` | the `wiki` plugin's check, render and keep rules |
 | `console/mesh-feed` | the host-made `feed:mesh` |
 | `console/host-feed` | the host-made `feed:host` |
 
