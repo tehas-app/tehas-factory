@@ -14,7 +14,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use tehas_core::cycle_notes::Note;
 use tehas_core::home::{Home, State, TokenDir};
-use tehas_core::testing::install_gh_shim;
 use tehas_ports::fake::{
     BlueprintsOp, FakeSite, Fault, Faulty, Gate, Op, TicketsOp, World as FakeWorld,
 };
@@ -23,12 +22,9 @@ use work::{has, lacks, uid, World, A, GIF, JPG, PNG, WANT};
 
 fn world(name: &str) -> World {
     let w = World::new(name);
-    // The home keeps its own shim of gh, as install.sh leaves it: the judged
-    // read asks GitHub only through it, and a served law answers the read on
-    // the site, so the runner behind the shim never runs. Nothing answers the
-    // code host here: a run that still asks it reaches the denied recorder
-    // and fails the test.
-    install_gh_shim(&w.home).unwrap();
+    // The home keeps no shim of gh: the reads answer on the served site. A
+    // run that still asked gh would reach the denied recorder of the PATH and
+    // fail by name.
     // What the curl stub hands out for the files the fetch asks.
     w.stub_curl();
     w
