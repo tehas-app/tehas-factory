@@ -79,7 +79,7 @@ use tehas_adapter_api::lend::Desk;
 use tehas_adapter_api::operator::Unreached;
 use tehas_adapter_api::stamp::permissions;
 use tehas_adapter_api::words::Keys;
-use tehas_adapter_api::{serve, shim, sockets, Adapter};
+use tehas_adapter_api::{record, serve, shim, sockets, Adapter};
 use tehas_ports::reach::edge;
 use tehas_ports::{self as p, At, Sent};
 use wasmtime::component::{Component, HasSelf, Linker};
@@ -2095,7 +2095,6 @@ fn instant_of(at: At) -> Instant {
 }
 
 /// The wall clock, seconds since the epoch.
-#[cfg(test)]
 fn now_secs() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2755,6 +2754,12 @@ fn mount(rt: &Runtime, mut data: Data, desk: &Desk) -> Result<Adapter<Data>, Str
     // refusal is the remote's alone.
     if let Some(words) = &words {
         p::Site::configure_instance(&adapter, words);
+        // The naming goes over no socket, so the record's line for it is
+        // written here. It sends no request and the host reads no meter
+        // at mount (that would be one more call into the component): 0.
+        if let Some(live) = rt.names.then(record::Live::opened).flatten() {
+            live.line(now_secs(), ["site", "configure-instance", "mount", "ok"], 0);
+        }
     }
     Ok(adapter)
 }
