@@ -4012,3 +4012,46 @@ fn the_lend_word_is_the_stamps_own_table() {
     more.push(("metadata".to_string(), "read".to_string()));
     assert_eq!(send::scope_of(Some(&more)), None);
 }
+
+/// The shipped entry's lend grant is the stamp's lend table, name for
+/// name and level for level, on every row that holds grants; the
+/// session's grant is still the cycle's mounted table.
+#[test]
+fn the_shipped_lend_grant_is_the_stamps_lend_table() {
+    use std::collections::BTreeMap;
+    use tehas_adapter_api::stamp::{lent, permissions};
+    let shipped: serde_json::Value =
+        serde_json::from_slice(include_bytes!("../../../../../api/plugins-default"))
+            .expect("the shipped entries read");
+    let as_map = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(n, l)| (n.to_string(), l.to_string()))
+            .collect()
+    };
+    let grant = |g: &serde_json::Value| -> BTreeMap<String, String> {
+        g.as_object()
+            .expect("a grant is an object")
+            .iter()
+            .map(|(n, l)| (n.clone(), l.as_str().expect("a level").to_string()))
+            .collect()
+    };
+    let mut rows = 0;
+    for entry in shipped["entries"].as_array().expect("entries") {
+        for row in entry["entry"]["reach"]["exact"]
+            .as_array()
+            .expect("exact rows")
+        {
+            let Some(grants) = row.get("grants") else {
+                continue;
+            };
+            rows += 1;
+            assert_eq!(grant(&grants["cycle-lend"]), as_map(lent(false)));
+            assert_eq!(
+                grant(&grants["session"]),
+                as_map(permissions(Scope::Cycle, false))
+            );
+        }
+    }
+    assert!(rows > 0, "the shipped entry holds the mint's grants");
+}
