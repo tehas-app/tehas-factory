@@ -137,12 +137,12 @@ fn parse(given: &[String]) -> Result<Option<Words>, String> {
             }
             "--login" => {
                 let Some(login) = next else {
-                    return Err("--login needs a GitHub login".to_string());
+                    return Err("--login needs a login".to_string());
                 };
                 let Some(folded) = login_token::login_of(login) else {
                     // Never the word itself: a token mistyped into the
                     // login's place must not come back on the screen.
-                    return Err("not a GitHub login: the word after --login names none".to_string());
+                    return Err("not a login: the word after --login names none".to_string());
                 };
                 words.login = folded;
                 at += 2;
@@ -899,9 +899,7 @@ fn session(given: &Words, taken: &Taken) -> u8 {
 
     tehas_core::outln!("tehas dev: {tree}, commits as {}", who.said);
     if let Token::Caller(login) = token {
-        tehas_core::outln!(
-            "tehas dev: acts on GitHub as {login}, with the token its caller keeps fresh"
-        );
+        tehas_core::outln!("tehas dev: acts as {login}, with the token its caller keeps fresh");
     }
     let view = fs::read_to_string(Home::of_text(&home).live(Live::Running)).unwrap_or_default();
     if let Some(said) = running_said(&view) {
@@ -1051,7 +1049,7 @@ mod tests {
         // The dot is a token character and no login character: exactly
         // the line a person mistypes into the login's place.
         let why = parse(&given(&["--disposable", "--login", "ghu_abc.def456789"])).unwrap_err();
-        assert!(why.starts_with("not a GitHub login"), "{why}");
+        assert!(why.starts_with("not a login"), "{why}");
         assert!(!why.contains("ghu_"), "{why}");
     }
 

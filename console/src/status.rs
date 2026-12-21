@@ -377,7 +377,7 @@ pub fn state_lines(h: &J, now: i64, stale: bool, poll: &str) -> Vec<String> {
         .collect();
     if !stale.is_empty() {
         lines.push(format!(
-            "queue     stale: {} kept from an earlier read, GitHub did not answer",
+            "queue     stale: {} kept from an earlier read, the adapter did not answer",
             stale.join(" and ")
         ));
     }
@@ -1774,7 +1774,7 @@ mod tests {
             &lines[1..4],
             [
                 "queue     0 in line, 0 building, 0 in review, 0 stopped (20 min ago)",
-                "queue     stale: queue and completed kept from an earlier read, GitHub did not answer",
+                "queue     stale: queue and completed kept from an earlier read, the adapter did not answer",
                 "adapter   3 failed calls in the last 10 min, the last 60 s ago: GitHub failed with a server error",
             ]
         );

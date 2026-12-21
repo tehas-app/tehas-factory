@@ -115,7 +115,7 @@ world_fault "$T/world.json" what_is server
 t_serve "$T/world.json"
 t_run "$start_cmd 12"
 t_eq "$t_rc" 1
-t_contains "$t_out" "GitHub did not answer for #12: the site failed; nothing was recorded"
+t_contains "$t_out" "the adapter did not answer for #12: the site failed; nothing was recorded"
 t_serve_end
 t_eq "$(t_row approval-current 12 -- '.approval')" null
 t_eq "$(asked_count tickets:WhatIs)" 1
@@ -130,7 +130,7 @@ world_fault "$T/world.json" what_is timed_out
 t_serve "$T/world.json"
 t_run "$start_cmd 12"
 t_eq "$t_rc" 1
-t_contains "$t_out" "GitHub did not answer for #12: timed out; nothing was recorded"
+t_contains "$t_out" "the adapter did not answer for #12: timed out; nothing was recorded"
 t_serve_end
 t_eq "$(t_row approval-current 12 -- '.approval')" null
 t_eq "$(asked_count tickets:WhatIs)" 1
@@ -141,7 +141,7 @@ world_fault "$T/world.json" what_is unreachable
 t_serve "$T/world.json"
 t_run "$start_cmd 12"
 t_eq "$t_rc" 1
-t_contains "$t_out" "GitHub did not answer for #12: the site could not be reached; nothing was recorded"
+t_contains "$t_out" "the adapter did not answer for #12: the site could not be reached; nothing was recorded"
 t_serve_end
 t_eq "$(t_row approval-current 12 -- '.approval')" null
 t_eq "$(asked_count tickets:WhatIs)" 1

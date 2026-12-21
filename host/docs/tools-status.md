@@ -42,7 +42,7 @@ When the last snapshot kept a part from an earlier read, and while GitHub calls
 failed in the last ten minutes (`checks.adapter`):
 
 ```
-queue     stale: queue and completed kept from an earlier read, GitHub did not answer
+queue     stale: queue and completed kept from an earlier read, the adapter did not answer
 adapter   4 failed calls in the last 10 min, the last 40 s ago: GitHub failed with a server error
 ```
 

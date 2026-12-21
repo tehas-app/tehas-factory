@@ -58,7 +58,7 @@ fn no_answer_keeps_everything() {
     });
     rc(&r, 0);
     assert_eq!(count(&docker_fx(&w), "*-41"), 2);
-    has(&r.out, "#41: no answer from GitHub, kept");
+    has(&r.out, "#41: no answer from the adapter, kept");
 }
 
 // The old rate-limit file failed that one read; at the port the same is a
@@ -85,7 +85,7 @@ fn an_empty_answer_with_exit_0_is_no_answer_and_keeps_everything() {
     rc(&r, 0);
     assert_eq!(count(&docker_fx(&w), "*-46"), 2);
     assert_eq!(count(&pdir(&w), "46"), 1);
-    has(&r.out, "#46: no answer from GitHub, kept");
+    has(&r.out, "#46: no answer from the adapter, kept");
 }
 
 #[test]
@@ -150,12 +150,12 @@ fn an_open_answer_that_does_not_say_who_opened_it_keeps_everything() {
     let r = s_run(&w, "--sweep");
     assert_eq!(count(&docker_fx(&w), "*-43"), 2);
     assert_eq!(count(&pdir(&w), "43"), 1);
-    has(&r.out, "#43: no answer from GitHub, kept");
+    has(&r.out, "#43: no answer from the adapter, kept");
     for odd in ["null", "7", "[\"NONE\"]", "{\"x\":\"NONE\"}"] {
         let _ = odd;
         let r = s_run(&w, "--sweep");
         assert_eq!(count(&docker_fx(&w), "*-43"), 2);
-        has(&r.out, "#43: no answer from GitHub, kept");
+        has(&r.out, "#43: no answer from the adapter, kept");
     }
 }
 

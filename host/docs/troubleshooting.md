@@ -1492,7 +1492,7 @@ build of the sandbox image is then slower.
 **The default branch's preview** (`main` in the list, `uat-main.<domain>`)
 has the same states and the same fixes, with `~/tehas/preview/main/state.json`
 and `~/tehas/logs/preview-main.log`. It is never `over-limit` and is not
-removed by the run or the sweep. A log line `main: GitHub did not say what the
+removed by the run or the sweep. A log line `main: the adapter did not say what the
 default branch is at, left as it is` is one call that failed; the preview that
 runs stays. To start it afresh: `rm -r ~/tehas/preview/main`. A name that
 answers 404 "No such address" is a router from before this existed, or a proxy
@@ -1629,14 +1629,14 @@ it, because the list of open pull requests is read in pages and can move while
 it is read. What it removed is in the log as `#<pr>: pull request no longer
 open, removed`, `#<pr>: its branch is not in <repo>, removed` or `#<pr>: it was
 not opened by someone of <repo>, removed`. What it kept is said too: `#<pr>: open
-though the list did not say so, kept`, or `#<pr>: no answer from GitHub, kept`
+though the list did not say so, kept`, or `#<pr>: no answer from the adapter, kept`
 for a call that failed or answered unclearly.
 
 It removes only on a clear answer, so read what it printed:
 
-- `GitHub does not show <repo>; nothing was swept by its word`: the bot's
+- `the adapter does not show <repo>; nothing was swept by its word`: the bot's
   token cannot see the repository. Check `gh auth status`.
-- `#<pr>: no answer from GitHub, kept`: the call about that pull request
+- `#<pr>: no answer from the adapter, kept`: the call about that pull request
   failed or was unclear. The next sweep asks again.
 - `#<pr>: a container could not be removed, tried again at the next sweep`:
   Docker refused to remove a container of that pull request, so its image

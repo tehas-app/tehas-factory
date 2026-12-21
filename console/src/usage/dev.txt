@@ -19,9 +19,9 @@ Usage: tehas dev [<name>] [--author "Name <email>"] [--issue <number>]
   --disposable
              a fresh clone, made at start and removed with the session:
              see "A disposable session" below.
-  --login    with --disposable: act on GitHub as this GitHub login, with
-             the token its caller keeps, not the bot's: see "A session
-             that acts as its caller" below.
+  --login    with --disposable: act as this login, with the token its
+             caller keeps, not the bot's: see "A session that acts as its
+             caller" below.
   --         what follows is passed to pi, for example: tehas dev -- -r
 
 Exit status: the session's own, as docker reports it, or
@@ -112,8 +112,8 @@ disposable one left. Only a regular file is a marker; anything else at its
 name is refused. The cleaner
 treats its build output as any clone's: never while the session is open.
 
-A session that acts as its caller (--login, with --disposable) acts on
-GitHub as a person, with a user token of the App that expires: the one
+A session that acts as its caller (--login, with --disposable) acts as a
+person, with a user token of the adapter's app that expires: the one
 shape its entry marks as a person's, which the caller gives for them once
 the session is open. The caller, as the factory's user, gives it on
 standard input, never as an argument:

@@ -18,10 +18,10 @@
 //! The clock is the host's. A debug build takes `TEHAS_STORE_TEST_NOW` when it
 //! is set, the store's own test clock; a release build never reads it.
 //!
-//! Exit: 0 approved, withdrawn, or nothing to withdraw; 1 GitHub did not
+//! Exit: 0 approved, withdrawn, or nothing to withdraw; 1 the adapter did not
 //! answer, no site served the read, or the store refused or could not be
-//! read; 3 GitHub has no open issue of that number; 64 a bad argument, or a
-//! test clock that is not a Unix time, which writes nothing.
+//! read; 3 the code host has no open issue of that number; 64 a bad argument,
+//! or a test clock that is not a Unix time, which writes nothing.
 
 use crate::store;
 use serde_json::{json, Value};
@@ -189,12 +189,12 @@ fn not_read(repo: &str, n: u64, why: &Outcome) -> (u8, String) {
             };
             (
                 exit::FAILED,
-                format!("GitHub did not answer for #{n}: {said}"),
+                format!("the adapter did not answer for #{n}: {said}"),
             )
         }
         why => (
             exit::FAILED,
-            format!("GitHub did not answer for #{n}: {}", why.line()),
+            format!("the adapter did not answer for #{n}: {}", why.line()),
         ),
     }
 }
@@ -603,7 +603,7 @@ mod tests {
         assert_eq!(rc, exit::FAILED);
         assert_eq!(
             line,
-            "GitHub did not answer for #12: the answer does not read"
+            "the adapter did not answer for #12: the answer does not read"
         );
     }
 
@@ -683,7 +683,7 @@ mod tests {
             },
         );
         assert_eq!(rc, exit::FAILED);
-        assert_eq!(line, "GitHub did not answer for #12: the site failed");
+        assert_eq!(line, "the adapter did not answer for #12: the site failed");
         let (rc, line) = not_read(
             "acme/widget",
             12,
@@ -695,7 +695,7 @@ mod tests {
         assert_eq!(rc, exit::FAILED);
         assert_eq!(
             line,
-            "GitHub did not answer for #12: the site could not be reached"
+            "the adapter did not answer for #12: the site could not be reached"
         );
         for why in [
             Outcome::Unread(Unread::Malformed),
@@ -705,7 +705,7 @@ mod tests {
             let (rc, line) = not_read("acme/widget", 12, &why);
             assert_eq!(rc, exit::FAILED, "{why:?}");
             assert!(
-                line.starts_with("GitHub did not answer for #12: "),
+                line.starts_with("the adapter did not answer for #12: "),
                 "{line}"
             );
         }
@@ -728,7 +728,7 @@ mod tests {
             },
         );
         assert_eq!(rc, exit::FAILED);
-        assert_eq!(line, "GitHub did not answer for #12: timed out");
+        assert_eq!(line, "the adapter did not answer for #12: timed out");
         let (rc, line) = not_read(
             "acme/widget",
             12,
@@ -740,7 +740,7 @@ mod tests {
         assert_eq!(rc, exit::FAILED);
         assert_eq!(
             line,
-            "GitHub did not answer for #12: timed out before sending"
+            "the adapter did not answer for #12: timed out before sending"
         );
     }
 
@@ -888,7 +888,7 @@ mod tests {
         let (rc, line) = issue_of(tickets.as_mut(), REPO, 12).unwrap_err();
         assert_eq!(rc, exit::FAILED);
         assert_eq!(
-            line, "GitHub did not answer for #12: the site failed",
+            line, "the adapter did not answer for #12: the site failed",
             "the read's failure is not sent: the plain site failure"
         );
 
@@ -898,7 +898,7 @@ mod tests {
         assert_eq!(rc, exit::FAILED);
         assert_eq!(
             line,
-            "GitHub did not answer for #12: the answer does not read"
+            "the adapter did not answer for #12: the answer does not read"
         );
     }
 

@@ -228,7 +228,7 @@ impl Preview {
         let shown = host.as_mut().and_then(|h| h.facts().ok().map(|f| f.name));
         if !repository_shown(shown, &repo) {
             say(format_args!(
-                "GitHub does not show {repo}; nothing was swept by its word"
+                "the adapter does not show {repo}; nothing was swept by its word"
             ));
             numbers.clear();
         }
@@ -242,7 +242,7 @@ impl Preview {
                     continue;
                 }
                 Pull::Unclear => {
-                    say(format_args!("#{n}: no answer from GitHub, kept"));
+                    say(format_args!("#{n}: no answer from the adapter, kept"));
                     continue;
                 }
                 Pull::Closed => "the pull request is closed".to_string(),
