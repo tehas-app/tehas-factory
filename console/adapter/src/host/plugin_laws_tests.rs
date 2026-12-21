@@ -615,9 +615,9 @@ fn an_origin_the_shipped_entry_does_not_grant_is_refused_at_load() {
     more.push(
         serde_json::json!({"id": "elsewhere", "host": "elsewhere.example", "credential": "none"}),
     );
-    let why = load_shipped(table(&more).as_bytes(), None, PROJECT)
-        .err()
-        .expect("an origin the entry does not grant is refused");
+    let Err(why) = load_shipped(table(&more).as_bytes(), None, PROJECT) else {
+        panic!("an origin the entry does not grant is refused");
+    };
     assert!(
         why.contains("elsewhere: an origin the vetted entry does not grant"),
         "{why}"
