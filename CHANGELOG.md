@@ -19,9 +19,9 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
-## v2.2.0-rc.1 (2026-12-21)
+## v2.2.0-beta.6 (2026-12-21)
 
-The first release candidate of the 2.2 line, with the GitHub plugin v2.0.0-rc.2. tehas puts no `gh` on the host: the shim and the `gh` that `bootstrap.sh` installed are gone, the ids of the accounts are asked of the adapter program alone, and a `GH_TOKEN` line in `instance.env` stops every command. A read of the queue that the site refuses, and a read of the issue that the adapter refuses in `tehas work`, are said as refused, and many messages, help texts and pages that named GitHub name the adapter or the code host; some messages still say GitHub (tehas-app/tehas-factory#5671). The release holds v2.1.7. For test hosts only.
+The beta of the 2.2 line that its first release candidate is cut from, with the GitHub plugin v2.0.0-rc.2. tehas puts no `gh` on the host: the shim and the `gh` that `bootstrap.sh` installed are gone, the ids of the accounts are asked of the adapter program alone, and a `GH_TOKEN` line in `instance.env` stops every command. A read of the queue that the site refuses, and a read of the issue that the adapter refuses in `tehas work`, are said as refused, and many messages, help texts and pages that named GitHub name the adapter or the code host; some messages still say GitHub (tehas-app/tehas-factory#5671). The release holds v2.1.7. For test hosts only.
 
 ### Changes
 
@@ -45,7 +45,7 @@ New since v2.2.0-beta.5:
 
 ### Known issues
 
-- The record of which calls of the GitHub plugin work against GitHub is made from the run of this release candidate, with the plugin v2.0.0-rc.2 it pins, and these notes give its counts once that run is done (tehas-app/tehas-factory#5686). Until then the record is that of v2.2.0-beta.2: of the 79 calls a factory makes, 72 were seen to work in a recorded run. Seven rest on reading the code alone: `site.configure-instance`, `identity.assignable`, `ticket-writes.prepare`, `tickets.link`, `code-host.cite`, `code-host.link` and `code-host.recent-releases`. Five were served only with a stand-in for the planner or with a section of a plan written by hand.
+- The record of which calls of the GitHub plugin work against GitHub is made from the run of the first release candidate, with the plugin v2.0.0-rc.2 it pins, and these notes give its counts once that run is done (tehas-app/tehas-factory#5686). Until then the record is that of v2.2.0-beta.2: of the 79 calls a factory makes, 72 were seen to work in a recorded run. Seven rest on reading the code alone: `site.configure-instance`, `identity.assignable`, `ticket-writes.prepare`, `tickets.link`, `code-host.cite`, `code-host.link` and `code-host.recent-releases`. Five were served only with a stand-in for the planner or with a section of a plan written by hand.
 - These still ask GitHub directly and not through the adapter host:
   - `gh` in the container of a cycle, the one of the GitHub plugin's kit, with the token from the mounted folder: what the agent reads with it, and the pull request at the end of the cycle (tehas-app/tehas-factory#5666).
   - `tehas adapter check` and the read of the App's login sign with the App's key in their own process, and so does `tehasbot adapter-token` where no adapter host takes the call (tehas-app/tehas-factory#5226).
@@ -79,14 +79,14 @@ New since v2.2.0-beta.5:
 
   ```
   tehas drain --wait 3600
-  tehas update --to v2.2.0-rc.1
+  tehas update --to v2.2.0-beta.6
   ```
 
   Then run `tehas adapter check`, and `tehas limit clear` to let work start again after the drain. Since v2.2.0-beta.3 no setting and no store step changes, and root has no new step; the alerts below change. The `bootstrap.sh` of this release installs no `gh`, and `host/versions.env` has no `GH_VERSION` or `GH_SHA256`; root need not run it again for this release, since the update itself removes the `~/tehas/bin/gh` that an older `bootstrap.sh user` put there. install.sh's `later:` line asks for `bootstrap.sh user` because `versions.env` changed; it has no tool to install for this release, so it can wait.
 
   Because the `gh` pins left `host/versions.env`, the update rebuilds the sandbox image once, its base and the layer on top, though no tool in the image changes: the update compares the lines of that file it counts as the image's, and the `gh` pins were still counted among them, though the image never used them. This is expected. How long the build takes depends on what Docker still has cached from earlier builds: on the project's build machine such builds took from under a minute to about half an hour. The update waits up to half an hour for the build. If it says that the sandbox step is not done, run `tehas update --pending` before `tehas limit clear`: it runs the build again, and the drain above keeps work from starting until then.
 - From v2.2.0-beta.4 or v2.2.0-beta.3: a script that reads the status of `tehasbot adapter-token` meets exit 1 in the two places the Adopter action of v2.2.0-beta.5 names (tehas-app/tehas-factory#5638).
-- From v2.2.0-beta.2, from v2.2.0-beta.1 or from 2.1, v2.1.7 among them, follow the Adopter action of v2.2.0-beta.3 in this changelog, with `v2.2.0-rc.1` in place of `v2.2.0-beta.3` in its commands. Its notes hold for this release too, and so does the note of v2.2.0-beta.5 on the exit 1 of `tehasbot adapter-token`. v2.1.7 asks nothing of its own to carry over.
+- From v2.2.0-beta.2, from v2.2.0-beta.1 or from 2.1, v2.1.7 among them, follow the Adopter action of v2.2.0-beta.3 in this changelog, with `v2.2.0-beta.6` in place of `v2.2.0-beta.3` in its commands. Its notes hold for this release too, and so does the note of v2.2.0-beta.5 on the exit 1 of `tehasbot adapter-token`. v2.1.7 asks nothing of its own to carry over.
 - From any version: an alert on the queue's words must match the new ones. A read of the queue that did not answer, or whose answer could not be read, says `the adapter did not answer` where earlier versions said `GitHub did not answer`, on the status line, `queue     stale: <what> kept from an earlier read, the adapter did not answer`, and in the health line, `The queue snapshot is <age> old: the adapter did not answer the last polls.`, where it said `The queue snapshot is <age> old: GitHub did not answer the last polls.`. A refused read of the queue says `refused` and the port's reason in both, such as `refused: an input is not valid`, and names no error type of GitHub (tehas-app/tehas-factory#5664); from 2.1, an alert on the words v2.1.7 gives a refused read, `GitHub refused the read as` and GitHub's error type, must match these too. The health line's `GitHub failed <n> calls in the last <m> min, the last: ...` became `The adapter failed <n> calls in the last <m> min, the last: ...`, and its `The App's install needs Contents write on the product repository.` became `The install of the adapter's app needs Contents write on the product repository.`; an alert on another message the Changes above list must match its new form too (tehas-app/tehas-factory#5253).
 
 - The messages of the cycle, the dispatcher and the token renewer listed
