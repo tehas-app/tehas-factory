@@ -87,7 +87,7 @@ use tehas_ports::*;
 use wasmtime::component::{Component, HasSelf, Linker};
 use wasmtime::{Engine, ResourceLimiter, Store};
 
-use super::{Data, FromEntry, Table};
+use super::{live_calls_lock, Data, FromEntry, Table};
 use crate::config::Config;
 use crate::peer::Peer;
 
@@ -688,6 +688,8 @@ struct Laws {
 struct Served {
     _dir: Temp,
     site: Arc<dyn Site>,
+    /// No law sets the record's word while the pass's connections read it.
+    _share: live_calls_lock::Reading,
 }
 
 /// The value of the laws' variable `name`, read once here for every test:
@@ -808,6 +810,7 @@ impl Laws {
         };
         let (book, log) = (self.book.clone(), self.log.clone());
         let (naming, repo) = (self.staged, repository.to_string());
+        let share = live_calls_lock::reading();
         let _threads = super::bind_and_serve_with(&cfg, move |desk: &Desk| {
             let wire = Recorded {
                 book: book.clone(),
@@ -867,7 +870,11 @@ impl Laws {
         })
         .expect("the sockets bind");
         let site = operator::site_at(&dir.0, Socket::Console, Ok(None));
-        Served { _dir: dir, site }
+        Served {
+            _dir: dir,
+            site,
+            _share: share,
+        }
     }
 }
 
