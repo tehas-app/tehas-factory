@@ -270,42 +270,14 @@ const OLD_STATE: &[(Under, &str, &str)] = &[
 /// The fixtures reset() takes away, by exact name or, ending in `*`, by start.
 const RESET_FX: &[&str] = &[
     "pulls.json",
-    "pull-*",
-    "edit-*",
-    "edits-*",
     "start-*",
     "events-*",
     "comments-*",
-    "icomments-*",
-    "perm-*",
-    "reviews-*",
-    "inline-*",
-    "prs.json",
-    "prlist.json",
-    "pr-fails",
-    "pulls-fails",
-    "issue-*",
-    "work-*",
-    "post-fails",
-    "patch-fails",
     "plan-fails",
     "plan-runs",
     "image.during",
     "slice-*",
     "orphan-*",
-    "prs-*",
-    "blockers*",
-    "blocked.json",
-    "checks*",
-    "mark-fails",
-    "mark-fails-times",
-    "unmark-fails",
-    "label-missing",
-    "gh-stderr",
-    "gh-stderr-fails",
-    "closed.json",
-    "labels.json",
-    "issue-types.json",
 ];
 
 /// The paths under the home reset() takes away, `*` in the last name as in
@@ -625,14 +597,6 @@ pub struct World {
     held: RefCell<Vec<File>>,
 }
 
-/// A synthetic answer under tests/synthetic/ (its README names the
-/// recording each is made from).
-pub fn synthetic(path: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/synthetic")
-        .join(path)
-}
-
 impl World {
     pub fn new(name: &str) -> World {
         let t = TestDir::new(&format!("dispatch-{name}"));
@@ -738,28 +702,12 @@ impl World {
         self.slice_show(&(20 * GIB).to_string(), "");
         self.df_reset();
         self.slice_state("0.00", "");
-        self.fx("asking.json", "[]");
-        self.fx("plans.json", "[]");
-        self.fx("refines.json", "[]");
-        self.fx("user.json", r#"{"login":"tehas-bot"}"#);
-        self.fx(
-            "edit.json",
-            r#"{"data":{"repository":{"issue":{"lastEditedAt":null,"editor":null}}}}"#,
-        );
-        self.fx(
-            "prs.json",
-            r#"{"data":{"repository":{"issue":{"closedByPullRequestsReferences":{"nodes":[]}}}}}"#,
-        );
-        self.fx("repo.json", r#"{"full_name":"acme/widget"}"#);
         self.fx(
             "plan-result.json",
             r#"{"session":"abc-123","text":"Two ways.","question":{"question":"Adopt?","options":[{"label":"Adopt all","description":"Apply all five"},{"label":"Change some","description":""}]}}"#,
         );
-        self.fx("awaiting.json", "[]");
-        self.fx("marked.json", "[]");
-        // The repository's granting labels, each with the id `tehas labels`
-        // pins it to, and the pins it keeps: the marks a poll reads twice
-        // and judges credit on.
+        // The pins `tehas labels` keeps for the granting labels: the marks a
+        // poll reads twice and judges credit on.
         let pins: tehas_core::label_pins::Pins = tehas_core::label_pins::GRANTING
             .iter()
             .map(|l| {
@@ -769,19 +717,7 @@ impl World {
                 )
             })
             .collect();
-        self.fx_json(
-            "labels.json",
-            &json!(pins
-                .iter()
-                .map(|(name, id)| json!({"id": id, "name": name}))
-                .collect::<Vec<_>>()),
-        );
         tehas_core::label_pins::save(&self.home, &pins).unwrap();
-        self.fx_json(
-            "ready.json",
-            &json!([{"number": 7,
-            "labels": [{"name": READY_MARK}]}]),
-        );
         self.fx_json(
             "events-7.json",
             &json!([{"event": "labeled",
