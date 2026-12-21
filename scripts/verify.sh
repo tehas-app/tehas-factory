@@ -59,9 +59,10 @@
 # documentation tests, which nextest does not run, in a step of their own.
 # With another nextest or none, cargo test runs them, one program after the
 # other, and a "note" line says so; in CI that fails. RUST_TEST_THREADS bounds
-# the pool as it bounds cargo test. In a run that stops, the tests that
-# failed in the last run on this build directory run first. The five slowest
-# are named.
+# the pool as it bounds cargo test. nextest ends a test that hangs
+# (console/.config/nextest.toml), later by TEHAS_TEST_SPEED when it is above
+# 1. In a run that stops, the tests that failed in the last run on this build
+# directory run first. The five slowest are named.
 # The shell tests keep their scratch in memory where /dev/shm has the room.
 # Prints one line per step. The workspace's tests get an empty TMPDIR
 # of their own, and anything they leave in it fails the gate: a test makes
@@ -448,6 +449,14 @@ nextest_run() {
   local run=(cargo nextest run --locked --cargo-quiet "${tested[@]}" --no-tests pass
     --show-progress none --status-level pass --final-status-level fail --failure-output final)
   [ -z "${RUST_TEST_THREADS:-}" ] || export NEXTEST_TEST_THREADS=${NEXTEST_TEST_THREADS:-$RUST_TEST_THREADS}
+  # A slower machine (TEHAS_TEST_SPEED, scripts/test.sh) gives a test as many
+  # times the period of console/.config/nextest.toml before it is ended.
+  local period
+  period=$(awk -v s="${TEHAS_TEST_SPEED:-}" 'BEGIN {if (s ~ /^[0-9]+(\.[0-9]+)?$/ && s > 1) printf "%d", 60 * s + 0.999}')
+  if [ -n "$period" ]; then
+    sed "s/period = \"60s\"/period = \"${period}s\"/" console/.config/nextest.toml >"$tmp/nextest.toml"
+    run+=(--config-file "$tmp/nextest.toml")
+  fi
   again=$(grep -E '^[A-Za-z0-9_:]+$' "$last" 2>/dev/null | head -n 50 | sed 's/.*/test(=&)/' | paste -sd '+' -)
   if [ -n "$again" ] && [ "$stop" = 1 ]; then
     "${run[@]}" "${keep_on[@]}" -E "$again" >"$tmp/cargo" 2>&1
