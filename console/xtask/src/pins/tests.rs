@@ -611,7 +611,6 @@ fn tags_json(names: &[&str]) -> String {
 /// rustup's tags, each the one page its read asks.
 fn curl_answers() -> Vec<(String, String)> {
     vec![
-        (read_url("cli/cli", "releases"), releases_json(&["v2.1.0"])),
         (
             read_url("oven-sh/bun", "releases"),
             releases_json(&["bun-v1.1.0"]),
@@ -1041,7 +1040,6 @@ fn the_pins_check_reads_the_pins_through_the_real_wiring() {
     let lines = check(&dir, &world).unwrap();
     for want in [
         "Node 22.1.0 22.2.0 held 24.0.0",
-        "gh 2.1.0 2.1.0",
         "shellcheck 0.11.0 0.12.0",
         "jq 1.8.2 1.8.2",
         "rustup 1.29.2 1.29.2",
@@ -1101,8 +1099,6 @@ fn the_pins_move_reads_the_pins_through_the_real_wiring() {
             "held tsc: 7.0.3, 8.0.0 is out",
         ]
     );
-    let env = fs::read_to_string(dir.join("host/versions.env")).unwrap();
-    assert_eq!(env_get(&env, "GH_VERSION").as_deref(), Some("2.1.0"));
     for (url, _) in &answers {
         assert_eq!(
             stub.calls(url).len(),
@@ -1122,7 +1118,7 @@ fn check_refuses_in_its_own_words_when_a_read_fails() {
         curl: AnonCurl::at(stub.path()),
     };
     let e = check(&tree(), &world).unwrap_err();
-    assert!(e.starts_with("gh: cannot read cli/cli: "), "{e}");
+    assert!(e.starts_with("bun: cannot read oven-sh/bun: "), "{e}");
 }
 
 #[test]
@@ -1188,19 +1184,19 @@ fn a_full_page_is_answered_bounded_and_never_none() {
 /// The answers with cli/cli answering a page of exactly a hundred
 /// releases, the pinned `v2.1.0` among them or a later major alone.
 fn full_page_answers(with_pin: bool) -> Vec<(String, String)> {
-    let mut names: Vec<String> = (0..99).map(|i| format!("v9.0.{i}")).collect();
+    let mut names: Vec<String> = (0..99).map(|i| format!("bun-v9.0.{i}")).collect();
     names.push(if with_pin {
-        "v2.1.0".to_string()
+        "bun-v1.1.0".to_string()
     } else {
-        "v9.0.99".to_string()
+        "bun-v9.0.99".to_string()
     });
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     let mut answers = curl_answers();
-    answers[0] = (read_url("cli/cli", "releases"), releases_json(&names));
+    answers[0] = (read_url("oven-sh/bun", "releases"), releases_json(&names));
     answers
 }
 
-/// The check over a cli/cli that answers a full page, pin or none.
+/// The check over an oven-sh/bun that answers a full page, pin or none.
 fn check_with_full_page(with_pin: bool) -> Result<Vec<String>, String> {
     let answers = full_page_answers(with_pin);
     let stub = ScriptedCurl::new(&as_pairs(&answers));
@@ -1218,9 +1214,9 @@ fn a_full_page_carrying_the_pin_is_read_and_the_check_says_how_far_it_read() {
     let lines = check_with_full_page(true).expect("the page carries the pin");
     let line = lines
         .iter()
-        .find(|l| l.starts_with("gh "))
-        .expect("the gh line");
-    assert!(line.starts_with("gh 2.1.0 2.1.0"), "{line}");
+        .find(|l| l.starts_with("bun "))
+        .expect("the bun line");
+    assert!(line.starts_with("bun 1.1.0 1.1.0"), "{line}");
     assert!(
         line.ends_with(" (read 100)"),
         "the line hides the reach: {line}"
@@ -1233,7 +1229,7 @@ fn a_full_page_without_the_pin_is_refused_as_older_and_never_as_absent() {
     // words of none: the list may continue past what was read.
     let e = check_with_full_page(false).unwrap_err();
     assert!(
-        e.starts_with("gh: none of the newest 100 releases of cli/cli"),
+        e.starts_with("bun: none of the newest 100 releases of oven-sh/bun"),
         "{e}"
     );
     assert!(e.contains("refused, not said absent"), "{e}");
@@ -1248,7 +1244,7 @@ fn a_short_page_without_the_pin_may_be_answered_as_none() {
     // A page with room left is the whole list: a pin it does not carry
     // is absent, and the check is free to say so.
     let mut answers = curl_answers();
-    answers[0] = (read_url("cli/cli", "releases"), releases_json(&[]));
+    answers[0] = (read_url("oven-sh/bun", "releases"), releases_json(&[]));
     let stub = ScriptedCurl::new(&as_pairs(&answers));
     let world = CurlWorld {
         fake: sources(),
@@ -1306,7 +1302,6 @@ fn sources() -> Fake {
             "https://nodejs.org/dist/v22.2.0/SHASUMS256.txt",
             format!("{}  node-v22.2.0-linux-arm64.tar.xz\n{H1}  node-v22.2.0-linux-x64.tar.xz\n", "9".repeat(64)),
         )
-        .gh("cli/cli", gh_releases(&["v2.1.0"]))
         .gh("oven-sh/bun", gh_releases(&["bun-v1.1.0"]))
         .gh("koalaman/shellcheck", gh_releases(&["v0.11.0", "v0.12.0"]))
         .with("https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.xz", "tarball")
@@ -1355,7 +1350,7 @@ fn sources() -> Fake {
 /// files are relative to the tree root; the law writes them under its head.
 pub(crate) fn moving_rig(jq_from: &str) -> (Fake, Vec<(&'static str, String)>) {
     let env = format!(
-        "# header\nNODE_VERSION=22.2.0\nGH_VERSION=2.1.0\nBUN_VERSION=1.1.0\nSHELLCHECK_VERSION=0.12.0\nJQ_VERSION={jq_from}\n\
+        "# header\nNODE_VERSION=22.2.0\nBUN_VERSION=1.1.0\nSHELLCHECK_VERSION=0.12.0\nJQ_VERSION={jq_from}\n\
 PI_VERSION=1.5.0\nCTX7_VERSION=0.8.2\nPARALLEL_CLI_VERSION=0.9.4\nPLAYWRIGHT_VERSION=1.64.1\nRUST_VERSION=1.99.1\n\
 RUSTUP_VERSION=1.29.2\nVIPUNE_VERSION=0.20.2\nVIPUNE_MODEL=BAAI/bge-small-en-v1.5\nVIPUNE_MODEL_REVISION={REV}\n\
 OO_VERSION=0.5.0\nCBM_VERSION=0.12.1\nOSV_SCANNER_VERSION=2.7.1\nNEXTEST_VERSION=0.9.2\nTSC_VERSION=7.0.3\n\
@@ -1406,7 +1401,7 @@ pub(crate) fn mute_rig() -> Fake {
 fn tree() -> TestDir {
     let dir = TestDir::new("pins");
     let env = format!(
-        "# header\nNODE_VERSION=22.1.0\nGH_VERSION=2.1.0\nBUN_VERSION=1.1.0\nSHELLCHECK_VERSION=0.11.0\nJQ_VERSION=1.8.2\n\
+        "# header\nNODE_VERSION=22.1.0\nBUN_VERSION=1.1.0\nSHELLCHECK_VERSION=0.11.0\nJQ_VERSION=1.8.2\n\
 PI_VERSION=1.4.0\nCTX7_VERSION=0.8.2\nPARALLEL_CLI_VERSION=0.9.4\nPLAYWRIGHT_VERSION=1.64.1\nRUST_VERSION=1.99.1\n\
 RUSTUP_VERSION=1.29.2\nVIPUNE_VERSION=0.15.0\nVIPUNE_MODEL=BAAI/bge-small-en-v1.5\nVIPUNE_MODEL_REVISION={REV}\n\
 OO_VERSION=0.5.0\nCBM_VERSION=0.12.1\nOSV_SCANNER_VERSION=2.7.0\nNEXTEST_VERSION=0.9.1\nNEXTEST_SHA256=hh\nTSC_VERSION=7.0.2\nTSC_SHA256=gg\nNODE_SHA256=aa\nSHELLCHECK_SHA256=bb\nVIPUNE_MODEL_SHA256_ONNX=cc\n\
@@ -1498,7 +1493,6 @@ fn move_writes_each_version_with_what_moves_with_it() {
         ("VIPUNE_MODEL_REVISION", NEW_REV),
         ("VIPUNE_MODEL_SHA256_ONNX", H1),
         ("VIPUNE_MODEL_SHA256_TOKENIZER", &sha256(b"tokens")),
-        ("GH_VERSION", "2.1.0"),
         ("OSV_SCANNER_VERSION", "2.7.1"),
         ("OSV_SCANNER_SHA256", H1),
         ("NEXTEST_VERSION", "0.9.2"),

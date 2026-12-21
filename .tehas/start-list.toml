@@ -55,7 +55,7 @@
 "console/ops/src/config.rs" = { count = 1, why = "bash evaluates a config's command" }
 "console/ops/src/edge.rs" = { count = 1, why = "docker answers the edge's questions" }
 "console/ops/src/github.rs" = { count = 2, why = "curl mints and openssl signs on the App's direct road; the read lender now asks through the holder's kept token, its start of the command lives in the asker" }
-"console/ops/src/ids.rs" = { count = 2, why = "the record's child host: the adapter's program answers the logins, and where no such program stands the record asks gh, the place [gh] names" }
+"console/ops/src/ids.rs" = { count = 1, why = "the record's child host: the adapter's program answers the logins; where none stands the record refuses and starts no gh (tehas-app/tehas-factory#5522)" }
 "console/ops/src/mcp.rs" = { count = 7, why = "docker runs the MCP server's container" }
 "console/ops/src/plugin/vet.rs" = { count = 1, why = "a vetted program is run to be vetted" }
 "console/ops/src/rukas.rs" = { count = 2, why = "rukas' checks on a run road, and git behind them" }

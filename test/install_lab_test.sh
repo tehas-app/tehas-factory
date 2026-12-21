@@ -97,6 +97,6 @@ t_run "$released/install.sh --lab-build"
 t_eq "$t_rc" 78
 t_contains "$t_out" "--lab-build builds from the source in console/, and $released has none (a release tree); nothing was installed"
 t_eq "$(t_calls cargo)" ""
-t_eq "$(find "$home" -mindepth 1 | wc -l)" 0
+t_eq "$(find "$home" -mindepth 1 ! -path "$th" ! -path "$th/libexec" ! -path "$th/libexec/tehas-adapter" | wc -l)" 0
 
 t_done

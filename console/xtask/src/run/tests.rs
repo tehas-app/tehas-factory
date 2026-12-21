@@ -86,7 +86,7 @@ fn the_lint_reads_the_scripts_and_skips_the_vendored_copy() {
         "test/lib.sh",
         "test/a_test.sh",
         "install.sh",
-        "host/shim/gh",
+        "host/env.sh",
         "host/docs/x.md",
     ] {
         touch(&d, f);
@@ -105,7 +105,7 @@ fn the_lint_reads_the_scripts_and_skips_the_vendored_copy() {
             "test/a_test.sh",
             "test/lib.sh",
             "install.sh",
-            "host/shim/gh",
+            "host/env.sh",
         ]
     );
     let g = given(d.path(), &s(&["lib/config.sh", "host/docs/x.md"])).unwrap();

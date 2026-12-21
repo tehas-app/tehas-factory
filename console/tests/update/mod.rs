@@ -251,11 +251,14 @@ pub struct Host {
     console: PathBuf,
     instance: Option<PathBuf>,
     env: Vec<(String, String)>,
+    /// The child host the record of ids starts from the home's adapter
+    /// program: the record asks no gh (tehas-app/tehas-factory#5522).
+    _ids: Option<ChildHost>,
 }
 
 impl Host {
-    /// A host with a gh that answers only user ids, for the record of ids
-    /// (#5522), and nothing else stubbed.
+    /// A host whose adapter program answers the user ids as a child host,
+    /// and nothing else stubbed.
     pub fn new(name: &str) -> Host {
         let t = TestDir::new(&format!("update-{name}"));
         for d in ["bin", "calls", "home", "deny", "tmp"] {
@@ -275,7 +278,7 @@ impl Host {
         let console = t.join("console-bin");
         copy_exe(env!("CARGO_BIN_EXE_console"), &console).unwrap();
         let home = t.join("home/tehas");
-        let h = Host {
+        let mut h = Host {
             checkout: home.join("platform"),
             owed: Home::new(&home).state(State::UpdatePending),
             dev_etc: t.join("etc"),
@@ -285,9 +288,38 @@ impl Host {
             console,
             instance: None,
             env: vec![],
+            _ids: None,
         };
         h.gh("");
+        let faulty = Arc::new(Faulty::new(FakeSite::new(&site_world())));
+        let child = stand_child(faulty, h.join("child-refused"));
+        h.plant_child(&child);
+        h._ids = Some(child);
         h
+    }
+
+    /// The home's adapter program, as a release install puts it: a child
+    /// start that says ready with the directory of `child`.
+    fn plant_child(&self, child: &ChildHost) {
+        fs::create_dir_all(self.home.join("libexec")).unwrap();
+        write_exe(
+            self.home.join("libexec/tehas-adapter"),
+            format!(
+                "#!/bin/sh\nif [ \"$1\" != --child ]; then echo \"fake child: $*\" >&2; exit 64; fi\n\
+                 sock=\nforw=\nprev=\nfor a in \"$@\"; do\n\
+                 \x20 [ \"$prev\" != --socket ] || sock=$a\n\
+                 \x20 [ \"$prev\" != --for ] || forw=$a\n\
+                 \x20 prev=$a\ndone\n\
+                 case \"$sock\" in console.sock|mcp.sock) ;; *) echo \"fake child: no console socket asked ($sock)\" >&2; exit 64 ;; esac\n\
+                 owner=${{forw%%/*}}\nname=${{forw#*/}}\n\
+                 if [ -z \"$owner\" ] || [ -z \"$name\" ] || [ \"$owner\" = \"$forw\" ]; then\n\
+                 \x20 echo \"fake child: --for names no owner/name ($forw)\" >&2; exit 64; fi\n\
+                 mkdir -p \"{dir}/$owner/$name\" || {{ echo \"fake child: no directory\" >&2; exit 1; }}\n\
+                 echo \"ready {dir}\"\nexec cat >/dev/null 2>&1 || true\n",
+                dir = child.dir.display()
+            ),
+        )
+        .unwrap();
     }
 
     /// The scratch root, `$T`.
@@ -379,6 +411,19 @@ printf '%s\\n' '{SENTINEL}'
         .unwrap();
         let _ = fs::remove_file(self.t.join("gh-fails"));
         let _ = fs::remove_file(self.t.join("gh-n"));
+    }
+
+    /// The child host of the ids answers `login` with no account, as the
+    /// code host answers a login that no longer resolves.
+    pub fn child_gone(&self, login: &str) {
+        use std::io::Write;
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.t.join("child-gone"))
+            .unwrap()
+            .write_all(format!("{login}\n").as_bytes())
+            .unwrap();
     }
 
     /// The `n`th gh call of the case fails with `rc`, saying `msg`.
@@ -602,6 +647,9 @@ printf '%s\\n' '{SENTINEL}'
         }
         for d in ["sandbox", "edge"] {
             fs::create_dir_all(self.home.join(d)).unwrap();
+        }
+        if let Some(child) = &self._ids {
+            self.plant_child(child);
         }
         self.ids(&self.home);
         self.write_install(body, None);
@@ -912,6 +960,9 @@ exec '{}' "$@""#,
         self.stub_cargo();
         self.first_commit();
         self.push_one("change 1");
+        if let Some(child) = &self._ids {
+            self.plant_child(child);
+        }
     }
 
     /// What `sudo ./bootstrap.sh dev` leaves: the marker naming the tehas
@@ -1041,26 +1092,8 @@ exec '{}' "$@""#,
         let (name, dir) = served.env();
         self.env(name, &dir.display().to_string());
         self.env(tehas_core::features::GH_STUB_VAR, "");
-        fs::create_dir_all(self.home.join("libexec")).unwrap();
         let child = stand_child(faulty.clone(), self.join("child-refused"));
-        write_exe(
-            self.home.join("libexec/tehas-adapter"),
-            format!(
-                "#!/bin/sh\nif [ \"$1\" != --child ]; then echo \"fake child: $*\" >&2; exit 64; fi\n\
-                 sock=\nforw=\nprev=\nfor a in \"$@\"; do\n\
-                 \x20 [ \"$prev\" != --socket ] || sock=$a\n\
-                 \x20 [ \"$prev\" != --for ] || forw=$a\n\
-                 \x20 prev=$a\ndone\n\
-                 case \"$sock\" in console.sock|mcp.sock) ;; *) echo \"fake child: no console socket asked ($sock)\" >&2; exit 64 ;; esac\n\
-                 owner=${{forw%%/*}}\nname=${{forw#*/}}\n\
-                 if [ -z \"$owner\" ] || [ -z \"$name\" ] || [ \"$owner\" = \"$forw\" ]; then\n\
-                 \x20 echo \"fake child: --for names no owner/name ($forw)\" >&2; exit 64; fi\n\
-                 mkdir -p \"{dir}/$owner/$name\" || {{ echo \"fake child: no directory\" >&2; exit 1; }}\n\
-                 echo \"ready {dir}\"\nexec cat >/dev/null 2>&1 || true\n",
-                dir = child.dir.display()
-            ),
-        )
-        .unwrap();
+        self.plant_child(&child);
         Serve {
             world: world.clone(),
             faulty,
@@ -1344,6 +1377,12 @@ impl tehas_ports::Identity for ChildIdentity {
         &mut self,
         login: &tehas_ports::Login,
     ) -> tehas_ports::Got<tehas_ports::Account> {
+        // A login `Host::child_gone` named resolves to no account.
+        let gone =
+            fs::read_to_string(self.refused.with_file_name("child-gone")).unwrap_or_default();
+        if gone.lines().any(|l| l == login.as_str()) {
+            return Err(tehas_ports::Outcome::NotFound);
+        }
         let mut account = tehas_ports::Account::new(
             tehas_ports::Realm::CodeHost,
             login.clone(),

@@ -15,7 +15,9 @@ plugin_host() { # <program to put in libexec, or none> <units: yes or no>
   printf '%s\n' "${TEHAS_INSTANCE_DIR%/}" >"$dev_etc/tehas/instances/0a1b2c3d"
   echo "/elsewhere" >"$dev_etc/tehas/instances/99999999"
   [ "$2" = no ] || touch "$dev_etc/systemd/system/tehas-ad-0a1b2c3d.service" "$dev_etc/systemd/system/tehas-op-0a1b2c3d.service"
-  [ "$1" = none ] || { echo '#!/bin/sh' >"$th/libexec/$1" && chmod +x "$th/libexec/$1"; }
+  # The adapter program fresh planted answers the record of ids as a child
+  # host, and stands for the installed one; another program is a stand-in.
+  [ "$1" = none ] || [ "$1" = tehas-adapter ] || { echo '#!/bin/sh' >"$th/libexec/$1" && chmod +x "$th/libexec/$1"; }
 }
 # A sudo and a console that say whether the dispatcher's lock is held when the
 # restart and the wait come; the wait ends with WAIT_RC.
@@ -113,8 +115,7 @@ plugin_host none yes
 other=$T/other-home
 rm -rf "$other"
 mkdir -p "$other/libexec"
-echo '#!/bin/sh' >"$other/libexec/tehas-adapter"
-chmod +x "$other/libexec/tehas-adapter"
+th=$other plant_home_child "$T/ids-world.json"
 t_run "TEHAS_HOME='$other' '$install'"
 t_eq "$t_rc" 0
 t_eq "$(t_calls sudo)" ""
@@ -124,7 +125,7 @@ t_contains "$t_out" "later: the plugin units run the programs in $home/tehas/lib
 u=https://adapter.example.org:8443 p=$(printf 'a%.0s' {1..64}) uc=/etc/tehas/upstream/alice/cert.pem uk=/etc/tehas/upstream/alice/key.pem
 up=("TEHAS_ADAPTER_UPSTREAM=$u" "TEHAS_ADAPTER_UPSTREAM_SPKI=$p" "TEHAS_ADAPTER_UPSTREAM_CERT=$uc" "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=$uk")
 fix=" && sudo /opt/tehas/bootstrap.sh plugins $(id -un) --repo acme/widget --upstream $u --upstream-spki \"$p\" --upstream-cert $uc --upstream-cert-key $uk"
-none="78::./tehas/libexec/tehas-adapter" # refused: the home holds only what plugin_host put there
+none="78::" # refused: the home holds only the adapter program the case planted
 up_unit() { printf '%s\n' "Environment=TEHAS_ADAPTER_UPSTREAM=$1" "Environment=\"TEHAS_ADAPTER_UPSTREAM_SPKI=$2\"" "LoadCredential=upstream-cert:$3" "LoadCredential=upstream-key:$4" >"$dev_etc/systemd/system/tehas-ad-0a1b2c3d.service"; }
 t_case "a unit that carries the instance's upstream, or none for direct, is restarted"
 fresh

@@ -54,7 +54,7 @@ if real_store "a --check run writes nothing, to the database or beside it"; then
   fresh
   instance
   t_run "$install --check"
-  t_eq "$(find "$home" -mindepth 1 | wc -l)" 0
+  t_eq "$(find "$home" -mindepth 1 ! -path "$th" ! -path "$th/libexec" ! -path "$th/libexec/tehas-adapter" | wc -l)" 0
 fi
 
 if real_store "a database the install did not make is migrated and not replaced"; then
@@ -106,7 +106,9 @@ if real_store "a home reached through a link installs a second time"; then
   fresh
   instance
   mkdir -p "$T/disk"
+  rm -rf "$th"
   ln -s "$T/disk" "$th"
+  plant_home_child "$T/ids-world.json"
   t_run "$install"
   t_eq "$t_rc" 0
   t_run "$install"

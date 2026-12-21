@@ -275,7 +275,7 @@ Every tool in `host/versions.env` and in the npm trees beside it
 `bootstrap.sh` installs only what the file says. `scripts/tag-release.sh`
 moves the pins before it tags, through `scripts/pins.sh move` (`console pins`):
 each to the newest release of the major version it has, taken from the tool's
-own source: nodejs.org, GitHub releases (gh, bun, shellcheck, jq, Rust,
+own source: nodejs.org, GitHub releases (bun, shellcheck, jq, Rust,
 codebase-memory-mcp, OSV-Scanner) or tags (rustup), npm (the npm trees, and
 tsc), crates.io (vipune, oo) and Docker Hub (Caddy). Each version moves with what the header of `versions.env` pairs
 with it: the publisher's checksum or the hash of the download, the lockfile

@@ -455,10 +455,17 @@ as by `tehas plan`, `tehas dev` and a cycle started by hand.
   by its login, as before the first record.
 - GitHub that cannot be asked stops them with 78 as well, before anything is
   installed.
-- The ids are asked with the app's token, made from its key as
-  `tehasbot adapter-token` makes it. That is what a
-  first `tehas setup` has: the shim is not in place yet. A token that cannot be
-  made stops them with 78.
+- The ids are asked of the adapter program, started as a child host: the
+  release's own, or the one in `~/tehas/libexec`. With no adapter program
+  there they stop with 78 before anything is installed, ask no `gh`, record
+  nothing, and name the cure: install the adapter host, which a release
+  install puts in `libexec/tehas-adapter`, then run again. An install from a
+  checkout carries no adapter, so it needs a home where a release install has
+  put one.
+- The child is lent a `GH_TOKEN` of the environment where one stands, and
+  otherwise the app's token, made from its key as `tehasbot adapter-token`
+  makes it. A `GH_TOKEN` line in `instance.env` stops every command before
+  that. A token that cannot be made stops them with 78.
 
 ### From the checkout
 
@@ -893,7 +900,9 @@ still runs: tehas drain --wait 3600, then tehas update; nothing was installed`.
 `the planning of #<issue> still runs: tehas drain, then tehas update once it
 ends; nothing was installed`: `tehas status` shows the turn until it has ended.
 A lock file that nobody holds stops nothing. A home is 2.1's while it has
-`shim/gh` and no `lib/adapter-app.sh`; an update from 2.2 on does not ask.
+`shim/gh` and no `lib/adapter-app.sh`; an update from 2.2 on does not ask. The
+update removes `~/tehas/shim` and `~/tehas/bin/gh`: 2.2 puts no `gh` on the
+host.
 
 **From v1.4 only.** This release migrates a store that v1.4.0 or a later
 release wrote, at schema 23 or newer. Before its first copy, while it holds

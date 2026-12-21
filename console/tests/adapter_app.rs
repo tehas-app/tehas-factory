@@ -83,27 +83,6 @@ case "$*" in
   else printf "{\"repositories\":[{\"id\":123456,\"full_name\":\"acme/widget\"}]}"; fi ;;
 esac"#;
 
-/// The program the record of ids asks where no adapter program stands.
-const GH: &str = "gh";
-
-/// gh as the real one stands on a first install: signed out without
-/// GH_TOKEN, exit 4. The token it was given goes to `$T/gh-token`, and the one
-/// question it answers is the user id of each of `logins`, by the rule of `uid`.
-fn gh_signed_out(w: &World, logins: &[&str]) {
-    let mut body = String::from(
-        r#"[ -n "${GH_TOKEN:-}" ] || { echo "gh: not logged in" >&2; exit 4; }
-printf "%s\n" "$GH_TOKEN" >>"$T/gh-token"
-case "$*" in
-"#,
-    );
-    for login in logins {
-        let asked = adapter_words::user_id(login);
-        body.push_str(&format!("'{asked}') echo {} ;;\n", uid(login)));
-    }
-    body.push_str("*) exit 1 ;;\nesac");
-    w.stub(GH, &body);
-}
-
 const APP: &[&str] = &["TEHAS_REPO=acme/widget", "TEHAS_ADAPTER_APP_ID=5452597"];
 
 fn host(name: &str) -> World {
@@ -561,94 +540,28 @@ fn two_commands_at_once_make_one_token() {
 
 // On a first install the shim is not in place yet, so gh has no token unless
 // the record makes one from the app's key (#1714).
+/// tehas-app/tehas-factory#5522: with no adapter program beside the console
+/// or in the home, the record starts no gh, makes no token, records
+/// nothing, and its refusal names the adapter host's install as the cure.
 #[test]
-fn ids_record_with_no_gh_token_asks_gh_with_a_token_made_from_the_key() {
-    let w = host("ids");
-    // The mint of the host is held to the record too: the store must
-    // answer, and a fresh one answers none, which refuses nothing
-    // (tehas-app/tehas-factory#5226). The record makes the ids itself
-    // from the answering stub, so this home starts from no kept ids.
-    w.store_home();
-    fs::remove_file(w.at().state(State::AccountIds)).unwrap();
-    // The record of ids still asks gh for the login ids where no adapter
-    // program stands (console/ops/src/ids.rs): this one answering stub stands
-    // until tehas-app/tehas-factory#5522 moves that record onto the served
-    // site, and it leaves with the head that cures the record.
-    gh_signed_out(&w, &["alice", "tehas-app-bot[bot]"]);
+fn ids_record_with_no_adapter_program_refuses_with_78_naming_the_cure_and_asks_gh_nothing() {
+    let w = host("ids-no-adapter");
+    // The law is that gh is asked nothing: the denied recorder of the PATH
+    // stands for it, records any run and fails it, and the host's end
+    // checks the record of denied runs.
     let mut lines = APP.to_vec();
     lines.push("TEHAS_ALLOWED_LABELERS=alice");
     w.instance(&lines);
-    let r = ids_record(&w);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    // The app's own account is among the logins whose ids are recorded.
-    let mut ids: Vec<String> = fs::read_to_string(w.at().state(State::AccountIds))
-        .unwrap()
-        .lines()
-        .map(String::from)
-        .collect();
-    ids.sort();
-    assert_eq!(
-        ids.join("\n"),
-        format!(
-            "code-host alice {}\ncode-host tehas-app-bot[bot] {}",
-            uid("alice"),
-            uid("tehas-app-bot")
-        )
-    );
-    let given = fs::read_to_string(w.t().join("gh-token")).unwrap();
-    let mut given: Vec<&str> = given.lines().collect();
-    given.sort();
-    given.dedup();
-    assert_eq!(given, ["ghs_fresh1"]);
-    assert_eq!(kept(&w), "ghs_fresh1");
-    // The token goes to gh in its environment, never on its command line.
-    let gh = w.calls(GH);
-    let mut asked: Vec<&str> = gh.lines().collect();
-    asked.sort();
-    assert_eq!(
-        asked,
-        [
-            adapter_words::user_id("alice"),
-            adapter_words::user_id("tehas-app-bot[bot]")
-        ]
-    );
-    lacks(&r.out, "ghs_fresh1");
-}
-
-#[test]
-fn ids_record_with_no_gh_token_and_no_usable_key_stops_with_78_and_asks_gh_nothing() {
-    let w = host("ids-nokey");
-    // The law is that the command is asked nothing: the denied recorder of
-    // the PATH stands for it, records any run and fails it, and the host's
-    // end checks the record of denied runs.
-    let mut lines = APP.to_vec();
-    lines.push("TEHAS_ALLOWED_LABELERS=alice");
-    fs::remove_file(key(&w)).unwrap();
-    w.instance(&lines);
+    let _ = fs::remove_file(w.at().state(State::AccountIds));
     let r = ids_record(&w);
     assert_eq!(r.rc, 78, "{}", r.out);
     has(
         &r.out,
-        &format!(
-            "the GitHub App's key is not readable at {}",
-            key(&w).display()
-        ),
-    );
-    has(
-        &r.out,
-        "tehas: ids record: no GitHub token for the app, so no user id was recorded",
+        &format!("tehas: ids record: {}", tehas_ops::ids::NO_ADAPTER),
     );
     w.no_gh_ran();
-    assert_eq!(w.calls("curl"), "");
+    assert_eq!(w.calls("curl"), "", "no token was made");
     assert!(!w.at().state(State::AccountIds).exists());
-
-    reset(&w);
-    w.set_env(&["CURL_FAILS=1"]);
-    w.instance(&lines);
-    let r = ids_record(&w);
-    assert_eq!(r.rc, 78, "{}", r.out);
-    has(&r.out, "tehas: ids record: no GitHub token for the app");
-    w.no_gh_ran();
 }
 
 /// The body of each mint curl was asked for, in order: the word after

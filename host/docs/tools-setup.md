@@ -127,9 +127,9 @@ In order, stopping at the first step that fails:
    another app ID is replaced only with `--force`, which also drops the token
    kept for the old key, and for another app what was looked up for it. The
    app's login goes to `~/tehas/state/github/login`, so the first poll knows
-   the bot. From here `gh` runs through `~/tehas/shim/gh`,
-   which reads the app from these files and keeps the account of what the
-   factory writes ([GitHub App identity](/adapter-app)).
+   the bot. From here the factory's git acts as the app through `tehasbot
+   git-credential`, which reads the app from these files
+   ([GitHub App identity](/adapter-app)). tehas puts no `gh` on `PATH`.
 3. It gives git the bot's login and noreply address
    (`<id>+<slug>[bot]@users.noreply.github.com`, the ID the one step 1 read),
    unless git already has a name or an email, which it keeps. The factory's

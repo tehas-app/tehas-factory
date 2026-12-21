@@ -18,8 +18,8 @@ Usage:
                                 read-only instance), --session the agent
                                 session's, --read the gate's reads,
                                 --release the update's read of the
-                                instance's release repository; the gh
-                                shim asks bare, for the host's own;
+                                instance's release repository; with no
+                                flag, the host's own;
                                 --check is tehas adapter check; the old name
                                 tehasbot github-token --check stays as an internal alias
   tehasbot git-credential get|store|erase

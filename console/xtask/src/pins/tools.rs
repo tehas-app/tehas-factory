@@ -58,11 +58,6 @@ pub const TOOLS: &[Tool] = &[
         source: Source::Node,
     },
     Tool {
-        key: "GH_VERSION",
-        name: "gh",
-        source: Source::Releases("cli/cli", "v"),
-    },
-    Tool {
         key: "BUN_VERSION",
         name: "bun",
         source: Source::Releases("oven-sh/bun", "bun-v"),
@@ -311,13 +306,6 @@ pub fn companions(
             from_list(
                 format!("https://nodejs.org/dist/v{v}/SHASUMS256.txt"),
                 format!("node-v{v}-linux-x64.tar.xz"),
-            )?,
-        ),
-        "GH_VERSION" => one(
-            "GH_SHA256",
-            from_list(
-                format!("https://github.com/cli/cli/releases/download/v{v}/gh_{v}_checksums.txt"),
-                format!("gh_{v}_linux_amd64.tar.gz"),
             )?,
         ),
         "BUN_VERSION" => one(
