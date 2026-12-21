@@ -62,9 +62,11 @@ goes on no record of failed calls. `stale` names each part kept so, `queue` or
 read whole, an answer with errors and no data, `staleWhy` says so and names
 GitHub's error type, for example
 `GitHub refused the read as EXCESSIVE_PAGINATION, more than 100 asked in one page`
-or `GitHub refused the read as RESOURCE_LIMITS_EXCEEDED`. Two such answers
-are not named so: a rate limit (`RATE_LIMITED`) stays the spent budget, and
-an error that names no type stays as before. A part the file before
+or `GitHub refused the read as RESOURCE_LIMITS_EXCEEDED`. A type that is
+not a plain word of letters, digits and underscores is not shown:
+`GitHub refused the read, its error type not shown`. Two such answers are
+not refusals: a rate limit (`RATE_LIMITED`) stays the spent budget, and an
+error that names no type stays as before. A part the file before
 did not hold is left out. The pause object is always this run's: `paused`
 follows the host's pause flag alone. `planned` lists the open issues labelled `tehas:plan` or
 `tehas:planning`, found by the same search as the lists, and `planning` counts

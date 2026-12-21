@@ -30,7 +30,7 @@ A patch of tehas 2.1 with two changes: a read GitHub refuses is shown with the r
 
 ### Known issues
 
-- A rate limit in the middle of a read of many pages still says `GitHub did not answer`.
+- A rate limit still says `GitHub did not answer` in `tehas status` and the health line, on any page of a read.
 - GitHub's search serves at most 1000 hits, so a read past them says wrongly that there are no more.
 
 ### Adopter action
