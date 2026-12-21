@@ -593,8 +593,20 @@ fn an_origin_the_shipped_entry_does_not_grant_is_refused_at_load() {
             serde_json::json!({"id": o.id, "host": o.host, "credential": credential})
         })
         .collect();
+    // One route of the published table, as the schema asks one or more.
+    let route = serde_json::json!({
+        "operation": "tickets.notes", "kind": "rest", "method": "GET",
+        "path": "/repos/{owner}/{repo}/issues/{number}/comments", "origin": "api",
+        "keys": [["per_page", "number"], ["page", "number"]], "pools": ["calls"],
+        "credential": "factory",
+        "variables": [
+            {"name": "owner", "ty": "text(100)", "source": "instance"},
+            {"name": "repo", "ty": "text(100)", "source": "instance"},
+            {"name": "number", "ty": "number", "source": "adapter"}
+        ]
+    });
     let table = |origins: &[serde_json::Value]| {
-        serde_json::json!({"mapping": 1, "origins": origins, "routes": [], "methods": {}})
+        serde_json::json!({"mapping": 1, "origins": origins, "routes": [route], "methods": {}})
             .to_string()
     };
     load_shipped(table(&granted).as_bytes(), None, PROJECT)
