@@ -1,0 +1,106 @@
+# The plugin laws, on the speed lane: the laws of host::plugin_laws_tests on
+# a packaged GitHub plugin, its component started in the adapter host and
+# answered from the recordings of its source. A plugin's candidate or final
+# is tagged only on a green run on the commit and the package it will
+# release. scripts/plugin-laws.sh requires the laws, so a run with no
+# component, no recordings or a skipped law is red, not green on nothing.
+#
+# The run lends no token and makes no write: the package is public, both
+# checkouts keep no credential, and the job reads only.
+#
+# The laws read TEHAS_PLUGIN_ADAPTER_WASM, TEHAS_PLUGIN_ADAPTER_RECORDED and
+# TEHAS_PLUGIN_ADAPTER_REQUIRED, which scripts/plugin-laws.sh sets: it needs
+# a head that holds the codemod that gives the first two those names.
+name: plugin-laws
+run-name: plugin-laws ${{ inputs.tag }} at ${{ inputs.commit }}
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The plugin tag whose package the laws run on
+        required: true
+        type: string
+      asset-sha256:
+        description: The sha256 of the tag's github-<tag>.plugin.tgz
+        required: true
+        type: string
+      commit:
+        description: The full plugin commit the tag is cut from
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: plugin-laws-${{ inputs.tag }}
+  cancel-in-progress: false
+jobs:
+  laws:
+    runs-on: [self-hosted, speedlane]
+    timeout-minutes: 60
+    env:
+      TAG: ${{ inputs.tag }}
+      ASSET: ${{ inputs.asset-sha256 }}
+      COMMIT: ${{ inputs.commit }}
+    steps:
+      - name: the inputs are a plugin tag, a sha256 and a full commit id
+        run: |
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]] || { echo "not a plugin tag: $TAG" >&2; exit 1; }
+          [[ $ASSET =~ ^[0-9a-f]{64}$ ]] || { echo "not a sha256: $ASSET" >&2; exit 1; }
+          [[ $COMMIT =~ ^[0-9a-f]{40}$ ]] || { echo "not a full commit id: $COMMIT" >&2; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tehas-app/tehas-plugin-github
+          ref: ${{ inputs.commit }}
+          path: plugin-src
+          persist-credentials: false
+      - name: the plugin checkout is the commit
+        run: test "$(git -C plugin-src rev-parse HEAD)" = "$COMMIT"
+      - name: the cargo build kept between runs
+        run: |
+          dir=$HOME/.cache/tehas-target/$RUNNER_NAME
+          mkdir -p "$dir"
+          echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
+      - name: cargo-nextest at the pinned version
+        run: |
+          # The runner of the workspace's tests (scripts/verify.sh). The digest
+          # is of the archive, checked before anything is unpacked from it.
+          . host/versions.env
+          rm -rf "$RUNNER_TEMP/nextest" && mkdir -p "$RUNNER_TEMP/nextest"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/nextest.tar.gz" --proto '=https' --tlsv1.2 \
+            "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$NEXTEST_VERSION/cargo-nextest-$NEXTEST_VERSION-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$NEXTEST_SHA256  $RUNNER_TEMP/nextest.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/nextest.tar.gz" -C "$RUNNER_TEMP/nextest" --no-same-owner cargo-nextest
+          echo "$RUNNER_TEMP/nextest" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/nextest/cargo-nextest" nextest --version | head -n 1 | grep -qF "cargo-nextest $NEXTEST_VERSION "
+      - name: the toolchain the gate builds with
+        run: |
+          # Without cargo every Rust test fails on its own line and the red
+          # reads as the change's. The job stops here with that one cause.
+          missing=()
+          command -v cargo >/dev/null 2>&1 || missing+=(cargo)
+          command -v rustc >/dev/null 2>&1 || missing+=(rustc)
+          cargo fmt --version >/dev/null 2>&1 || missing+=(rustfmt)
+          cargo clippy --version >/dev/null 2>&1 || missing+=(clippy)
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error title=the runner cannot build::runner $RUNNER_NAME has no ${missing[*]} on the job's PATH. No test ran: this failure is the runner's, not the change's."
+            exit 1
+          fi
+          cargo --version
+          rustc --version
+      - name: the plugin package of the tag
+        run: |
+          # The asset is public, so the download carries no credential. Its
+          # sum is checked here and again by the script before it unpacks.
+          dir=$RUNNER_TEMP/plugin-laws
+          rm -rf "$dir" && mkdir -p "$dir"
+          tgz=$dir/github-$TAG.plugin.tgz
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$tgz" --proto '=https' --tlsv1.2 \
+            "https://github.com/tehas-app/tehas-plugin-github/releases/download/$TAG/github-$TAG.plugin.tgz"
+          echo "$ASSET  $tgz" | sha256sum -c -
+      - name: the plugin laws on the package
+        run: |
+          tgz=$RUNNER_TEMP/plugin-laws/github-$TAG.plugin.tgz
+          bash scripts/plugin-laws.sh "$tgz" "$ASSET" plugin-src/tests
