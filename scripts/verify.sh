@@ -162,7 +162,7 @@ end_groups() {
     fi
     sleep 0.2
   done
-  trap 'end_groups; wait; signalled=1 keep_log; exit 130' INT TERM HUP
+  trap 'signalled=1 keep_log; end_groups; wait; signalled=1 keep_log; exit 130' INT TERM HUP
 }
 # A job waited for: its id may be another process's from here on, so the walk
 # no longer starts from it, and its group goes once nothing is left in it (an
@@ -177,11 +177,13 @@ reaped() {
   groups=("${keep[@]}")
 }
 # The log of the run, kept before the exit removes $tmp. On a signal, what
-# the steps still running wrote so far goes after it, named so.
+# the steps still running wrote so far goes after it, named so; it is kept
+# before they are ended too, since that can take longer than a cancelled CI
+# job waits before it kills.
 keep_log() {
-  local f
+  local f again=${log:+1}
   logs=${TEHAS_VERIFY_LOGS:-${TMPDIR:-/tmp}/tehas-verify}
-  log=$logs/${mode:-plain}-$(date -u +%Y%m%dT%H%M%SZ)-$$.log
+  log=${log:-$logs/${mode:-plain}-$(date -u +%Y%m%dT%H%M%SZ)-$$.log}
   mkdir -p "$logs" && {
     cat "$tmp/log" 2>/dev/null
     [ -z "${signalled:-}" ] || for f in shell cargo doc; do
@@ -189,11 +191,11 @@ keep_log() {
     done
   } >"$log" || return
   find "$logs" -maxdepth 1 -name '*.log' -printf '%T@ %p\n' | sort -rn | tail -n +21 | cut -d' ' -f2- | xargs -r rm -f
-  [ "$failed${signalled:-}" = 0 ] || echo "log: $log"
+  [ -n "$again" ] || [ "$failed${signalled:-}" = 0 ] || echo "log: $log"
 }
-memory=
+memory='' log=''
 trap 'rm -rf "$tmp" ${memory:+"$memory"}; [ "$work" = "$tmp" ] || rm -rf "$work"' EXIT
-trap 'end_groups; wait; signalled=1 keep_log; exit 130' INT TERM HUP
+trap 'signalled=1 keep_log; end_groups; wait; signalled=1 keep_log; exit 130' INT TERM HUP
 mode=${1:-}
 mode=${mode#--}
 mode=${mode:-plain}
