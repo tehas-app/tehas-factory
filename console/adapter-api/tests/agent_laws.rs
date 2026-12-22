@@ -88,18 +88,12 @@ fn site(host: &Host, w: &World, scope: Scope) -> AdapterSite {
 
 /// What the world exports and the host does not serve yet, each method
 /// of a port as the WIT names it: all of it is what the minor 3.1.0
-/// added. A method leaves the list in the change that serves it. The runs
-/// resource stays until the host has a port of its own for it: the walk
-/// reads every method it keeps as a port of the table.
-const NOT_SERVED_YET: [(&str, &str); 8] = [
+/// added. A method leaves the list in the change that serves it.
+const NOT_SERVED_YET: [(&str, &str); 4] = [
     ("code-host", "diff"),
     ("code-host", "merge-ways"),
     ("code-host-writes", "set-draft"),
     ("code-host-writes", "merge-as"),
-    ("runs", "open"),
-    ("runs", "take-reports"),
-    ("runs", "list-runs"),
-    ("runs", "run"),
 ];
 
 /// The name of every function the site of the world exports, as the WIT
@@ -163,7 +157,7 @@ fn what_the_host_does_not_serve_yet_is_what_the_minor_added() {
 }
 
 /// The ports that open a handle.
-const HANDLES: [Port; 8] = [
+const HANDLES: [Port; 9] = [
     Port::Tickets,
     Port::TicketWrites,
     Port::Blueprints,
@@ -172,6 +166,7 @@ const HANDLES: [Port; 8] = [
     Port::CodeHostWrites,
     Port::Identity,
     Port::Board,
+    Port::Runs,
 ];
 
 /// One call with no arguments: what the host's frame answers.
@@ -307,6 +302,7 @@ fn no_scope_word_widens_the_agents_socket() {
         Port::CodeHost,
         Port::Identity,
         Port::Board,
+        Port::Runs,
     ];
     assert_eq!(read, reads, "the reading word opens no writes");
 }
@@ -453,6 +449,9 @@ impl Site for Wide {
     fn board(&self, _: &Actor, c: Caller) -> Got<Box<dyn Board + Send>> {
         self.0.board(&FULL, c)
     }
+    fn runs(&self, _: &Actor, c: Caller) -> Got<Box<dyn Runs + Send>> {
+        self.0.runs(&FULL, c)
+    }
     fn meter(&self) -> Vec<MeterRow> {
         self.0.meter()
     }
@@ -594,6 +593,7 @@ fn an_actor_opens_what_the_ports_say() {
             s.code_host_writes(by, C).map(drop),
             s.identity(by, C).map(drop),
             s.board(by, C).map(drop),
+            s.runs(by, C).map(drop),
         ]
     };
     for by in actors {
