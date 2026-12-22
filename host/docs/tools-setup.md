@@ -129,7 +129,7 @@ In order, stopping at the first step that fails:
    app's login goes to `~/tehas/state/github/login`, so the first poll knows
    the bot. From here the factory's git acts as the app through `tehasbot
    git-credential`, which reads the app from these files
-   ([the adapter's app](/adapter-app)). tehas puts no `gh` on `PATH`.
+   ([the adapter's app](/adapter-app)). tehas installs no `gh`; the one an older `bootstrap.sh` put in `~/tehas/bin` stays first on `PATH`, at its old pin, and nothing of 2.2 calls it ([bootstrap.sh](/bootstrap)).
 3. It gives git the bot's login and noreply address
    (`<id>+<slug>[bot]@users.noreply.github.com`, the ID the one step 1 read),
    unless git already has a name or an email, which it keeps. The factory's
