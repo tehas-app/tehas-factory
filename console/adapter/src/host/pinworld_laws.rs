@@ -1104,7 +1104,7 @@ fn standing_pair_reach() -> tehas_ports::Reach {
         "path": "/repos/{owner}/{name}/collaborators/{account-login}/permission",
         "vars": {
             "owner": {"ty": "login", "source": "instance"},
-            "name": {"ty": "tag", "source": "instance"},
+            "name": {"ty": "filename", "source": "instance"},
             "account-login": {"ty": "login", "source": "taken"}
         },
         "keys": {},
