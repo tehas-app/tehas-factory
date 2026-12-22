@@ -451,16 +451,16 @@ impl Table {
             })
     }
 
-    /// The bounds of the table's download row the request of `origin`,
-    /// `method` and template `path` fits: the accept and the expect size
-    /// the row itself names, None where the table plans no download row
-    /// of them. The host walls the streaming path with the row's own
-    /// words, and answers the parsed path of a row it plans as bytes
-    /// with a refusal (10.2, tehas-app/tehas-factory#5557).
-    fn download(&self, origin: &str, method: &str, path: &str) -> Option<(String, u64)> {
-        self.methods
-            .values()
-            .flat_map(|m| m.routes.iter())
+    /// The bounds of the download row of port method `call` the request
+    /// of `origin`, `method` and template `path` fits: the accept and the
+    /// expect size the row names, None where the method plans no such row.
+    /// The host walls the streaming path with them and refuses the parsed
+    /// path of the row (10.2, tehas-app/tehas-factory#5557). The calling
+    /// method's rows alone are read: another method's read of the same
+    /// path hides no row (tehas-app/tehas-factory#5666).
+    fn download(&self, call: &str, origin: &str, method: &str, path: &str) -> Option<(String, u64)> {
+        let rows = &self.methods.get(call)?.routes;
+        rows.iter()
             .find(|p| {
                 p.route.origin == origin && p.route.method == method && p.route.path == path
             })
