@@ -2065,6 +2065,64 @@ pub(crate) mod tests {
         );
     }
 
+    /// The record as install.sh runs it under setup on the upstream road:
+    /// the run's hygiene names /dev/null as git's global file, no system
+    /// file and the factory's helper pairs. The identity still goes to the
+    /// person's own global file, and a plain git of the person's, as the
+    /// cycle's check runs it, reads it back.
+    #[test]
+    fn the_upstream_record_under_setups_hygiene_gives_the_person_s_git_the_identity() {
+        let (login, ids) = bot();
+        let run = GitRun::new("identity-hygiene", &login, &ids);
+        let person = run.d.join("person");
+        let path = env::var("PATH").unwrap_or_default();
+        let mut vars =
+            tehas_core::settings::load::Vars::new([(b"PATH".to_vec(), path.clone().into_bytes())]);
+        vars.set("HOME", person.to_str().unwrap());
+        vars.set("TEHAS_HOME", run.d.join("tehas").to_str().unwrap());
+        vars.set("TEHAS_ADAPTER_UPSTREAM", run.upstream.as_str());
+        vars.set("TEHAS_BOT_LOGIN", login.as_str());
+        vars.set("GIT_CONFIG_PARAMETERS", "'user.name'='someone else'");
+        assert!(crate::setup::the_upstream_run_s_hygiene(&mut vars));
+        // The factory's helper pairs, as lib/adapter-app.sh leaves them.
+        vars.set("GIT_CONFIG_COUNT", "2");
+        vars.set("GIT_CONFIG_KEY_0", "credential.helper");
+        vars.set("GIT_CONFIG_VALUE_0", "");
+        vars.set("GIT_CONFIG_KEY_1", "credential.helper");
+        vars.set("GIT_CONFIG_VALUE_1", "!/nowhere/tehasbot git-credential");
+        assert_eq!(vars.text("GIT_CONFIG_GLOBAL"), "/dev/null");
+        assert_eq!(vars.text("GIT_CONFIG_NOSYSTEM"), "1");
+        assert_eq!(vars.text("HOME"), person.to_str().unwrap());
+        let var = |name: &str| vars.text(name);
+        let git = || crate::setup::the_person_s_git(&vars);
+        assert_eq!(
+            give_the_bot_its_identity(&run.d.join("tehas"), &var, &git),
+            0
+        );
+        assert!(run.written(), "the identity is in the person's own file");
+        // The cycle's check: git with the person's HOME and PATH and no
+        // config named in its environment.
+        let clean = tehas_core::settings::load::Vars::new([
+            (b"PATH".to_vec(), path.into_bytes()),
+            (
+                b"HOME".to_vec(),
+                person.to_str().unwrap().as_bytes().to_vec(),
+            ),
+        ]);
+        let plain = |key: &str| {
+            let out = crate::setup::the_person_s_git(&clean)
+                .args(["config", "--global", key])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        assert_eq!(plain("user.name"), login);
+        assert_eq!(
+            plain("user.email"),
+            crate::setup::noreply("369156487", &login)
+        );
+    }
+
     /// No TEHAS_BOT_LOGIN: refused by name, nothing written.
     #[test]
     fn the_upstream_record_without_a_bot_login_writes_no_identity() {

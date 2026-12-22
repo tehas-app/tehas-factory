@@ -2181,10 +2181,44 @@ pub(crate) fn noreply(id: &str, login: &str) -> String {
 }
 
 /// git as a child of this process, with its environment and so the
-/// person's HOME.
+/// person's HOME, as [`the_person_s_git`] makes it.
 pub(crate) fn git_here() -> Command {
     let here = std::env::vars_os().map(|(k, v)| (k.into_vec(), v.into_vec()));
-    program(&Vars::new(here), GIT)
+    the_person_s_git(&Vars::new(here))
+}
+
+/// git under `vars` for the bot's identity: `--global` there means the
+/// person's own global file under their HOME, the one the cycle's check
+/// reads. The upstream run's hygiene names /dev/null as git's global
+/// file and gives git the factory's helper pairs, and install.sh's ids
+/// record runs under it: for this git every config the environment
+/// names goes, so it neither writes to /dev/null nor reads a pair.
+pub(crate) fn the_person_s_git(vars: &Vars) -> Command {
+    let mut git = program(vars, GIT);
+    for name in [
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_SYSTEM",
+        "GIT_CONFIG_NOSYSTEM",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+    ] {
+        git.env_remove(name);
+    }
+    for (name, _) in vars.iter().filter(|(name, _)| git_config_pair(name)) {
+        git.env_remove(OsStr::from_bytes(name));
+    }
+    git
+}
+
+/// Whether `name` is one of git's environment config pairs,
+/// `GIT_CONFIG_KEY_<n>` or `GIT_CONFIG_VALUE_<n>`.
+fn git_config_pair(name: &[u8]) -> bool {
+    ["GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"].iter().any(|head| {
+        let head = head.as_bytes();
+        name.len() > head.len()
+            && name.starts_with(head)
+            && name[head.len()..].iter().all(u8::is_ascii_digit)
+    })
 }
 
 /// tehas_require_instance_settings, on what the load left: the line for
@@ -2775,6 +2809,13 @@ fn the_sandbox(vars: &Vars, libexec: &Path, home: &str) -> Result<(), Fail> {
     Ok(())
 }
 
+/// The upstream run's hygiene on `vars`, for the ids record's laws: the
+/// environment setup gives install.sh. Whether it held.
+#[cfg(test)]
+pub(crate) fn the_upstream_run_s_hygiene(vars: &mut Vars) -> bool {
+    take_the_person_s_credentials_from_the_run(vars).is_ok()
+}
+
 /// The credential sources of the person that must not reach a child of
 /// an upstream run: git reads these before it asks the factory's
 /// helper, and an askpass program, an environment-level helper, a file of
@@ -2812,14 +2853,7 @@ fn take_the_person_s_credentials_from_the_run(vars: &mut Vars) -> Result<(), Fai
     }
     let pairs: Vec<Vec<u8>> = vars
         .iter()
-        .filter(|(name, _)| {
-            ["GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"].iter().any(|head| {
-                let head = head.as_bytes();
-                name.len() > head.len()
-                    && name.starts_with(head)
-                    && name[head.len()..].iter().all(u8::is_ascii_digit)
-            })
-        })
+        .filter(|(name, _)| git_config_pair(name))
         .map(|(name, _)| name.to_vec())
         .collect();
     for name in pairs {
