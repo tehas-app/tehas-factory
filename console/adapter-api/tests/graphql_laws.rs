@@ -1219,6 +1219,42 @@ fn an_argument_not_of_its_type_is_refused_before_it_is_filled() {
     );
 }
 
+/// An optional argument the call gives no value is left out of the
+/// variables, never sent as null: a site may read null as a filter of its
+/// own, as GitHub reads a null milestone as "no milestone"
+/// (tehas-app/tehas-factory#5729). One the call gives goes out typed.
+#[test]
+fn an_optional_argument_with_no_value_is_left_out_of_the_variables() {
+    let text = "query L($milestone: String, $first: Int) { l(m: $milestone, f: $first) { id } }";
+    let sends = |milestone: Option<&str>, first: Option<&str>| {
+        let vars = vec![
+            (
+                s("milestone"),
+                Var::Argument(Type::Text(255), milestone.map(s)),
+            ),
+            (s("first"), Var::Argument(Type::Number, first.map(s))),
+        ];
+        let mut g = gate();
+        g.begin(
+            call(vec![route(op("L", Kind::Query, text), false, vars)], 0),
+            soon(),
+            None,
+        )
+        .unwrap();
+        g.request(post(&named("L"))).unwrap();
+        let body: serde_json::Value =
+            serde_json::from_slice(&g.wire().seen[0]).expect("a JSON body");
+        body["variables"].clone()
+    };
+    let none = sends(None, None);
+    assert_eq!(none, serde_json::json!({}), "no value sends no key");
+    assert_eq!(
+        sends(Some("3"), Some("7")),
+        serde_json::json!({"milestone": "3", "first": 7}),
+        "a value goes out of its type"
+    );
+}
+
 /// A persisted operation is made of the text the adapter's release holds
 /// and the sha256 the signed vetted entry gives, never of the release
 /// file's own: an entry whose text and sha256 were both changed together
