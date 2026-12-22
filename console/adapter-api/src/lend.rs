@@ -1278,6 +1278,17 @@ mod tests {
         }
     }
 
+    /// A person's token reads no runs: the gh lines of runs the forge
+    /// subset measured are taught to a cycle's agent, none is a dev
+    /// session's on a person's own token, so the runs open under no
+    /// person's handle and neither read is answered, by either spelling.
+    #[test]
+    fn a_person_reads_no_runs() {
+        for method in [PERSON_OPEN, "list-runs", "list_runs", "run", "take-reports"] {
+            assert!(!serves_person("runs", method), "runs.{method}");
+        }
+    }
+
     /// A person's token is the call's alone: outside a call and on
     /// another thread than the call's there is none, the call that
     /// carried none has none, and the close drops it. It is watched like
