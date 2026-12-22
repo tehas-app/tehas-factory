@@ -110,8 +110,13 @@ fn ask_within(home: &Path, verb: &str, args: &[String], secs: u64) -> Result<Val
             .stdout(writer.try_clone().map_err(|_| NoAnswer::NotRun)?)
             .stderr(writer);
         // The child holds no token: the environment is closed, as the
-        // fetch start's is, so no name of the caller rides the start.
+        // fetch start's is, so no name of the caller rides the start. It
+        // is marked as the cycle's own, so it rides the cycles' socket.
         tehas_core::attach_env::close(&mut cmd);
+        cmd.env(
+            tehas_core::attach_env::SOCKET,
+            tehas_core::attach_env::CYCLE_SOCKET,
+        );
         cmd.spawn()
     };
     let mut child = child.map_err(|_| NoAnswer::NotRun)?;
@@ -180,12 +185,19 @@ fn take_within(
     child_args.splice(1..1, args.iter().map(|a| a.to_string()));
     // The child holds no token: what it fetches, it fetches through the
     // adapter's socket, as its own caller with read scope alone. Its
-    // environment is closed: the caller's names do not ride the start.
-    let ran = call::run_input_closed(
+    // environment is closed: the caller's names do not ride the start. It
+    // is marked as the cycle's own, so it rides the cycles' socket and
+    // counts with the cycles, never in a place kept for the console.
+    let mark = [(
+        std::ffi::OsStr::new(tehas_core::attach_env::SOCKET),
+        std::ffi::OsStr::new(tehas_core::attach_env::CYCLE_SOCKET),
+    )];
+    let ran = call::run_input_closed_env(
         &bin.to_string_lossy(),
         &child_args,
         Some(input),
         Duration::from_secs(secs),
+        &mark,
     );
     // What the checker said on its error stream goes to the cycle's log: a
     // check with no token says so there alone.
@@ -1763,6 +1775,39 @@ printf '%s\n' '{"api":1,"ok":true,"verb":"issue"}'
             fs::read_to_string(&record).unwrap_or_default(),
             "",
             "the child saw a planted name"
+        );
+    }
+
+    /// The cycle's checker is started marked as the cycle's, by both
+    /// roads, the verbs that fetch nothing and the fetch: it rides the
+    /// cycles' socket of the host and counts with the cycles, never the
+    /// console's. A mark standing in the cycle's own environment is not
+    /// what rides: the start sets its own.
+    #[test]
+    fn the_cycles_checker_is_started_marked_to_ride_the_cycles_socket() {
+        let _held = crate::testenv::hold();
+        let d = scratch("marked-child");
+        let bin = d.join("libexec/attach");
+        fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        let record = d.join("mark-seen");
+        let script = r#"#!/bin/sh
+printf '%s\n' "$1=${NAME:-none}" >> 'RECORD'
+printf '{"api":1,"ok":true,"verb":"%s"}\n' "$1"
+"#;
+        let script = script
+            .replace("RECORD", &record.to_string_lossy())
+            .replace("NAME", tehas_core::attach_env::SOCKET);
+        tehas_core::testing::write_exe(&bin, &script).unwrap();
+        std::env::set_var(tehas_core::attach_env::SOCKET, "console.sock");
+        let asked = ask(&d, "changed", &[]);
+        let took = take_within(&bin, "issue", &["7", "dir"], "{}", "1", 30);
+        std::env::remove_var(tehas_core::attach_env::SOCKET);
+        assert!(asked.is_ok(), "{asked:?}");
+        assert_eq!(took, Ok(()));
+        let cycle = tehas_core::attach_env::CYCLE_SOCKET;
+        assert_eq!(
+            fs::read_to_string(&record).unwrap_or_default(),
+            format!("changed={cycle}\nissue={cycle}\n"),
         );
     }
 

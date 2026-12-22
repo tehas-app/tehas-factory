@@ -841,3 +841,47 @@ fn the_edges_of_one_supervisor_share_one_bound() {
     }
     assert_eq!(held.now(), 0);
 }
+
+/// The supervisor rides the cycles' socket alone: an edge set on any
+/// other socket of the host, the console's and the others that keep the
+/// host's places among them, asks the host nothing, its containers are
+/// answered unsent, and its accept loop refuses to start.
+#[test]
+fn an_edge_rides_the_cycles_socket_and_no_other() {
+    let world = site_world();
+    let site: Arc<dyn p::Site> = Arc::new(FakeSite::new(&world));
+    let served = Served::temp(site).expect("served");
+    let mut on_cycle = Container::on(edge(served.dir().to_path_buf(), Who::Cycle));
+    on_cycle.ask(Port::Identity, "me", Item::Null);
+    assert!(is_ok(&on_cycle.until_end()), "the cycles' socket answers");
+    on_cycle.close();
+    let others = [
+        Serve::Caller(Socket::Dispatch),
+        Serve::Caller(Socket::Console),
+        Serve::Caller(Socket::Mcp),
+        Serve::Caller(Socket::PluginGate),
+        Serve::Agent,
+    ];
+    for socket in others {
+        let mut off = edge(served.dir().to_path_buf(), Who::Cycle);
+        off.socket = socket;
+        let off = Arc::new(off);
+        let mut c = Container::of(off.clone());
+        c.ask(Port::Identity, "me", Item::Null);
+        let end = c.until_end();
+        assert!(is_unsent(&end), "{}: {end:?}", socket.name());
+        c.close();
+        assert_eq!(off.held.now(), 0, "{}", socket.name());
+        let dir = short_dir();
+        let listener = UnixListener::bind(dir.join("forge.sock")).expect("binds");
+        let stop = Arc::new(AtomicBool::new(true));
+        let why = serve(&listener, &off, &stop).expect_err("the loop refuses to start");
+        assert_eq!(
+            why.kind(),
+            std::io::ErrorKind::InvalidInput,
+            "{}",
+            socket.name()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -2148,13 +2148,18 @@ and no `building` mark.
   What the adapter's parts promise beyond this is contract when a release
   names it.
 - The adapter host serves at most 8 connections at once, over all its
-  sockets. It keeps 3 of the 8 for the dispatcher's, the console's and
-  the MCP server's sockets, one for each: the cycles' socket, the
-  agent's and the plugin gate's hold at most the other 5 together. All
-  running cycles and their supervisors share the one cycles' socket,
-  which holds at most 4 of the 5; the agent's holds at most 3. A
-  connection past any of these bounds is closed before a frame of it
-  is read, and its caller reads that as a host that is not there, with
+  sockets. Of the 8 it keeps one place each for the dispatcher's, the
+  console's and the MCP server's sockets, which no other socket can
+  take. The other 5 are shared: every socket may take them, and the
+  dispatcher's, the console's and MCP's take them only once their own
+  place is held. All running cycles, their attachment checkers and
+  their supervisors share the one cycles' socket, which holds at most 4
+  of the shared places; the agent's holds at most 3. So whatever every
+  other socket asks, one connection each of the dispatcher, the console
+  and MCP is served; a second one of any of them waits for a free
+  shared place. A forge supervisor rides the cycles' socket alone. A
+  connection past any of these bounds is closed before a frame of it is
+  read, and its caller reads that as a host that is not there, with
   nothing sent. A place comes back when its connection ends, however it
   ends. The numbers are the host's own, not contract.
 - `Identity`'s `public` fact, the code host's public view asked of

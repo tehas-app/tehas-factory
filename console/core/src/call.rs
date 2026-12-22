@@ -67,6 +67,18 @@ pub fn run_input_closed(
     input: Option<&str>,
     bound: Duration,
 ) -> Ran {
+    run_input_closed_env(program, args, input, bound, &[])
+}
+
+/// run_input_closed with the pairs of `extra` set after the environment is
+/// closed: the caller's own words for the child, never the parent's.
+pub fn run_input_closed_env(
+    program: &str,
+    args: &[String],
+    input: Option<&str>,
+    bound: Duration,
+    extra: &[(&OsStr, &OsStr)],
+) -> Ran {
     run_capped(
         Path::new(program),
         args,
@@ -76,7 +88,7 @@ pub fn run_input_closed(
             grace: GRACE,
             ceiling: None,
         },
-        &[],
+        extra,
         true,
     )
 }

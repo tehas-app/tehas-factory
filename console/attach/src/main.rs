@@ -5,7 +5,8 @@
 //! the one every opener reads: the adapter host's rule (the socket
 //! directory of the environment or of the dispatcher's drop in) says who
 //! answers the issue read of `issue` and the fetches of `issue` and
-//! `answer`. The caller passes each other as a
+//! `answer`, on the console's socket, or on the cycles' where the cycle
+//! that started it marked it so. The caller passes each other as a
 //! flag, the approval word (rule 5) among them. No verb holds a token:
 //! `issue` and `answer` bring down only what the site's own attachments
 //! answer lists, through the adapter host's socket as this program's own
@@ -76,6 +77,7 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 use std::process::exit;
+use tehas_adapter_api::sockets::Socket;
 
 /// The most bytes of an archive read at all: a fetch is capped well below it.
 const MAX_ARCHIVE: u64 = 64 * 1024 * 1024;
@@ -287,8 +289,21 @@ fn issue_verb(args: &[String]) {
     answer("issue", json!({"why": why}));
 }
 
-/// Open this instance's operator site to read its issues: the console's
-/// own caller socket, at the directory the entry settled, asking as the
+/// The host's socket the checker rides: the cycles' where the cycle that
+/// started it marked it so ([`tehas_core::attach_env::SOCKET`]), so its
+/// connection counts with the cycles' and takes no place the host keeps
+/// for the console; the console's own caller socket else. The cycles'
+/// socket serves every port the console's does and no other, so the mark
+/// moves a checker to no wider right.
+fn socket_of(lookup: &dyn Fn(&str) -> Option<String>) -> Socket {
+    match lookup(tehas_core::attach_env::SOCKET) {
+        Some(word) if word == tehas_core::attach_env::CYCLE_SOCKET => Socket::Cycle,
+        _ => Socket::Console,
+    }
+}
+
+/// Open this instance's operator site to read its issues: the socket of
+/// [`socket_of`], at the directory the entry settled, asking as the
 /// factory. The checker records no project of its own: it is given the
 /// issue to speak of, so the site is asked bare. A host that is down or
 /// silent is the refusal, in its own words: the read then asks GitHub no
@@ -310,46 +325,45 @@ fn operator_site(
     // names an upstream the stamp could not be made from, the checker
     // refuses by name rather than dial the entry and take a factory behind
     // an industry for a standalone one.
-    let keys =
-        match tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Console, lookup)
-        {
-            Some(keys) => Some(keys),
-            None => {
-                tehas_core::features::direct_allowed(lookup)?;
-                // The ask goes through the home's own command, which loads
-                // the instance's settings itself: this program's environment
-                // is closed and holds none of them. The desk asks only where
-                // it has something kept to ask about, as the operator's arm
-                // does.
-                use tehas_core::token_ask::{kept_folder, whole_token_ask, Program, Row};
-                let program = Program::Home(home.map(Into::into).unwrap_or_default());
-                let kept = kept_folder(&program, Row::Host, None, lookup);
-                let stands = kept.as_ref().is_some_and(|dir| dir.is_dir());
-                if !stands {
-                    let at = kept.unwrap_or_default();
-                    eprintln!(
-                        "attach: no folder keeps a token at {}, so the checker carries no token",
-                        at.display()
-                    );
-                }
-                let inner = stands.then(|| {
-                    let ask_token = whole_token_ask(program, Row::Host, None, lookup);
-                    tehas_adapter_api::holder::lender(
-                        Box::new(ask_token),
-                        Box::new(|why| eprintln!("attach: {why}, so the checker carries no token")),
-                        Box::new(std::time::Instant::now),
-                    )
-                });
-                tehas_adapter_api::direct::lender(
-                    tehas_core::features::release_entry_hosts(),
-                    inner,
-                    &|why| eprintln!("attach: {why}, so the checker dials no host"),
-                )
+    let socket = socket_of(lookup);
+    let keys = match tehas_adapter_api::stamp::lender(socket, lookup) {
+        Some(keys) => Some(keys),
+        None => {
+            tehas_core::features::direct_allowed(lookup)?;
+            // The ask goes through the home's own command, which loads
+            // the instance's settings itself: this program's environment
+            // is closed and holds none of them. The desk asks only where
+            // it has something kept to ask about, as the operator's arm
+            // does.
+            use tehas_core::token_ask::{kept_folder, whole_token_ask, Program, Row};
+            let program = Program::Home(home.map(Into::into).unwrap_or_default());
+            let kept = kept_folder(&program, Row::Host, None, lookup);
+            let stands = kept.as_ref().is_some_and(|dir| dir.is_dir());
+            if !stands {
+                let at = kept.unwrap_or_default();
+                eprintln!(
+                    "attach: no folder keeps a token at {}, so the checker carries no token",
+                    at.display()
+                );
             }
-        };
+            let inner = stands.then(|| {
+                let ask_token = whole_token_ask(program, Row::Host, None, lookup);
+                tehas_adapter_api::holder::lender(
+                    Box::new(ask_token),
+                    Box::new(|why| eprintln!("attach: {why}, so the checker carries no token")),
+                    Box::new(std::time::Instant::now),
+                )
+            });
+            tehas_adapter_api::direct::lender(
+                tehas_core::features::release_entry_hosts(),
+                inner,
+                &|why| eprintln!("attach: {why}, so the checker dials no host"),
+            )
+        }
+    };
     tehas_adapter_api::operator::connect_with(
         &ask,
-        tehas_adapter_api::sockets::Socket::Console,
+        socket,
         Ok(None),
         home.and_then(|home| tehas_core::accounts::bot(home).1),
         keys,
@@ -417,6 +431,7 @@ mod tests {
     use super::operator_site;
     use std::sync::Arc;
     use tehas_adapter_api::serve::Served;
+    use tehas_adapter_api::sockets::Socket;
     use tehas_ports::fake::{FakeSite, World};
     use tehas_ports::{Actor, Caller, Item, Scope};
 
@@ -477,5 +492,50 @@ mod tests {
         );
         drop(served);
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The checker a cycle runs, marked so by the cycle's start, rides
+    /// the cycles' socket, where its connection counts with the cycles'
+    /// and takes no place the host keeps for the console. Any other run,
+    /// and a mark of any other word, rides the console's socket: here the
+    /// console's is gone, so such a checker is not answered.
+    #[test]
+    fn a_cycles_checker_rides_the_cycles_socket_and_no_other_run_does() {
+        let w = World::new().ticket(12, |t| t.title("law"));
+        let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
+        std::fs::remove_file(served.dir().join(Socket::Console.name()))
+            .expect("the console's socket taken away");
+        let dir = served.dir().to_str().expect("plain text").to_string();
+        let marked = |word: Option<&'static str>| {
+            move |name: &str| match name {
+                "TEHAS_ADAPTER_UPSTREAM" => Some("direct".to_string()),
+                _ if name == tehas_core::attach_env::SOCKET => word.map(str::to_string),
+                _ => None,
+            }
+        };
+        let cycle = marked(Some(tehas_core::attach_env::CYCLE_SOCKET));
+        let site = operator_site(&cycle, None, &dir).expect("the cycles' socket answers");
+        let mut handle = site
+            .tickets(&Actor::Ours(Scope::Read), Caller::new("attach"))
+            .expect("the cycles' socket serves the read");
+        assert!(
+            matches!(
+                handle.what_is(std::num::NonZeroU64::new(12).expect("twelve")),
+                Ok(Item::Ticket(_))
+            ),
+            "a cycle's checker is answered on the cycles' socket"
+        );
+        for word in [
+            None,
+            Some("console.sock"),
+            Some("dispatch.sock"),
+            Some("cycle"),
+        ] {
+            let other = marked(word);
+            assert!(
+                operator_site(&other, None, &dir).is_err(),
+                "{word:?}: the checker rode no socket but the console's"
+            );
+        }
     }
 }

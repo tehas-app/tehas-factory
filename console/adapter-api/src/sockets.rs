@@ -301,16 +301,13 @@ impl Serve {
         }
     }
 
-    /// Whether a connection here may take one of the [`KEPT`] places:
-    /// the dispatcher's, the console's and the MCP server's may. The
-    /// cycle's, the agent's and the plugin gate's may not, for the
-    /// cycles and their supervisors come many at once, and the gate
-    /// answers the web.
+    /// Whether this socket holds a kept place of its own: the
+    /// dispatcher's, the console's and the MCP server's do, one each
+    /// ([`KEEPERS`]). The cycle's, the agent's and the plugin gate's do
+    /// not, for the cycles and their supervisors come many at once, and
+    /// the gate answers the web.
     pub fn keeps(self) -> bool {
-        matches!(
-            self,
-            Serve::Caller(Socket::Dispatch | Socket::Console | Socket::Mcp)
-        )
+        matches!(self, Serve::Caller(socket) if KEEPERS.contains(&socket))
     }
 }
 
@@ -319,21 +316,28 @@ impl Serve {
 /// the adapter, and threads with them, without end (10.5, #4346).
 pub const MAX_LIVE: usize = 8;
 
-/// The places of [`MAX_LIVE`] that only a socket that [`Serve::keeps`]
-/// may take: one each for the dispatcher, the console and the MCP
-/// server, so each of them is served however many cycles, agents and
-/// gate callers ask at once.
-pub const KEPT: usize = 3;
+/// The sockets that hold a place of [`MAX_LIVE`] of their own, one
+/// each, that no other socket may take: the dispatcher's, the console's
+/// and the MCP server's. Each takes its own place first, and past it a
+/// place of the shared ones ([`MAX_SHARED`]) where one is free, so each
+/// of them is served while every other socket asks past its bound.
+pub const KEEPERS: [Socket; 3] = [Socket::Dispatch, Socket::Console, Socket::Mcp];
 
-/// The places the sockets that do not keep hold together: the cycle's,
-/// the agent's and the plugin gate's. Every cycle and its supervisor
-/// share the one cycle socket.
+/// The places each socket of [`KEEPERS`] holds of its own.
+pub const KEPT_EACH: usize = 1;
+
+/// The kept places: [`KEPT_EACH`] for each socket of [`KEEPERS`].
+pub const KEPT: usize = KEEPERS.len() * KEPT_EACH;
+
+/// The places every socket may take, the cycle's, the agent's and the
+/// plugin gate's, and a socket of [`KEEPERS`] past its own: all of
+/// [`MAX_LIVE`] but the kept ones. Every cycle and its supervisor share
+/// the one cycle socket.
 pub const MAX_SHARED: usize = MAX_LIVE - KEPT;
 
 /// The cycle socket holds at most this many places at once, for all the
-/// cycles and their supervisors together: one supervisor's three host
-/// connections and its cycle's own, and one fewer than [`MAX_SHARED`],
-/// so the agent or the gate finds a place while the cycles are full.
+/// cycles, their checkers and their supervisors together: one fewer
+/// than [`MAX_SHARED`], so the cycles never take every shared place.
 pub const MAX_CYCLE: usize = 4;
 
 /// The agent holds at most this many places at once: its socket is one
@@ -341,7 +345,17 @@ pub const MAX_CYCLE: usize = 4;
 /// host on it.
 pub const MAX_AGENT: usize = 3;
 
-const _: () = assert!(MAX_CYCLE < MAX_SHARED && MAX_AGENT < MAX_SHARED && KEPT < MAX_LIVE);
+// The host's whole is a kept place of its own for each of the three
+// keepers and the shared places, nothing else; the cycles' and the
+// agent's bounds lie inside the shared places, each leaving one to
+// another socket.
+const _: () = assert!(
+    KEEPERS.len() == 3
+        && KEPT_EACH == 1
+        && KEEPERS.len() * KEPT_EACH + MAX_SHARED == MAX_LIVE
+        && MAX_CYCLE < MAX_SHARED
+        && MAX_AGENT < MAX_SHARED
+);
 
 /// The twelve port words the world's sockets serve, in the order the
 /// mains' laws of their sockets walk them when they open every port on
@@ -694,8 +708,7 @@ mod tests {
     use std::os::unix::net::UnixStream;
 
     /// The kept places are the dispatcher's, the console's and the MCP
-    /// server's alone, one each; the cycle's, the agent's and the gate's
-    /// sockets share the rest.
+    /// server's alone, one each; every socket shares the rest.
     #[test]
     fn the_kept_places_are_the_three_callers_of_the_host_alone() {
         let kept: Vec<&str> = NAMES
