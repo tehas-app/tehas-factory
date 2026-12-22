@@ -45,3 +45,6 @@ tehas-core = { path = "../core", features = ["testing"] }
 # This crate's law of its socket reads the shared port-opening check
 # (adapter-api/src/sockets.rs), named for the test builds alone.
 tehas-adapter-api = { path = "../adapter-api", features = ["test-ports"] }
+# forge.sock's rules, held equal to the relay's by tests/forge_rules.rs
+# while the relay stands.
+tehas-forge-supervise = { path = "../forge-supervise" }

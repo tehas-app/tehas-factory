@@ -10,21 +10,19 @@
 //!   as, and the token it is lent.
 //! - `args`: a call's arguments read as the method's own types and written
 //!   again, so no byte of the container's reaches the host as it came.
+//! - `rules`: the relay's rules, held on a cycle's writes: the text as
+//!   posted, the cycle's scope and count, the time, and the make.
 //! - `edge`: the socket's accept loop, and the calls it asks of the
 //!   adapter host on each container connection's behalf.
 //!
-//! The decisions (`wire`, `allow`, `lend`, `args`) are pure; the socket
-//! and the host stand in `edge` alone.
-
-// The relay's rules (the next step of this crate) mask a write's text
-// with the core's mask; the dependency stands with the crate's first
-// commit so its build and its proofs are the ones it keeps.
-use tehas_core as _;
+//! The decisions (`wire`, `allow`, `lend`, `args`, and `rules` but its
+//! make) are pure; the socket and the host stand in `edge` alone.
 
 pub mod allow;
 pub mod args;
 pub mod edge;
 pub mod lend;
+pub mod rules;
 pub mod wire;
 
 // The fuzz body of the fuzz workspace's `forge_frame` target, and its

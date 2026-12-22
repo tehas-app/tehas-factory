@@ -79,12 +79,12 @@ tehas-adapter-api = { path = "adapter-api" }
 # (tests/update_from_2_1.rs).
 rusqlite = { version = "0.41", features = ["bundled"] }
 
-# Line tables only, and no incremental data: a build of the workspace in the
-# dev and test profiles is about a third the size. Backtraces keep file and
-# line, which is why debug is not 0. The worst rebuild costs a few seconds,
-# the cold build saves more than that.
+# No debug info and no incremental data: a build of the workspace and its tests
+# takes about 9 GB, where line tables make it 28. A panic still names its file
+# and line, and a backtrace its functions. For lines in backtraces set
+# CARGO_PROFILE_DEV_DEBUG=line-tables-only, or =full for a debugger.
 [profile.dev]
-debug = "line-tables-only"
+debug = false
 incremental = false
 
 [profile.release]

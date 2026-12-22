@@ -14,6 +14,7 @@ use tehas_ports::{self as p, AccountId, At, PersonToken, Secret, Token};
 
 use super::*;
 use crate::lend::{Lender, Source, Who};
+use crate::rules::Rules;
 use crate::wire::{self, Ask};
 
 /// A lender whose secrets name their source and their number.
@@ -56,6 +57,7 @@ fn edge(dir: PathBuf, who: Who) -> Edge {
         bot: None,
         bound: Duration::from_secs(30),
         held: Arc::default(),
+        rules: Some(Arc::new(Rules::new(3, false))),
     }
 }
 
@@ -189,9 +191,20 @@ fn answer(mut line: Line, kept: &Mutex<Vec<Frame>>) {
                 }
                 line.send(Kind::End, f.call, ok(Item::Null));
             }
+            // A blueprint comment's answer as the host types it: a cycle's
+            // blueprint write is read by the rules on its way back.
+            "comment" => line.send(Kind::End, f.call, ok(commented())),
             _ => line.send(Kind::End, f.call, ok(Item::Text("answered".to_string()))),
         }
     }
+}
+
+/// The answer the hand-written host gives a blueprint comment.
+fn commented() -> Item {
+    let link = p::WebLink::new("https://fake.test/3#c1").expect("a link");
+    let got: p::Got<p::Posted<p::CommentId>> =
+        Ok(p::Posted::new(p::CommentId::new("c1".to_string()), link));
+    encode(&got).expect("encodes")
 }
 
 /// A container's end of forge.sock, served by `edge` on a thread.
@@ -340,10 +353,7 @@ fn the_frame_upstream_is_the_supervisors_own_members_and_the_typed_arguments() {
     let asked = encode(&(bp(3), "hello", vec![p::Marker::HoldCleared])).expect("encodes");
     c.ask(Port::BlueprintWrites, "comment", asked);
     let end = c.until_end();
-    assert_eq!(
-        end.last().and_then(|b| b.get("ok")),
-        Some(Item::Text("answered".to_string()))
-    );
+    assert_eq!(end.last().and_then(|b| b.get("ok")), Some(commented()));
     let opens = host.calls("open");
     assert_eq!(opens.len(), 1);
     let by: p::Actor = decode(&opens[0].get("by").expect("by")).expect("an actor");
@@ -537,7 +547,12 @@ fn through_the_host_an_edit_lands_and_the_hosts_own_merge_check_holds() {
         .change(51, "theirs", |c| c.title("theirs").author("alice"));
     let site: Arc<dyn p::Site> = Arc::new(FakeSite::new(&world));
     let served = Served::temp(site).expect("served");
-    let mut c = Container::on(edge(served.dir().to_path_buf(), Who::Cycle));
+    // A cycle edits only what it created: #1 stands as one it did.
+    let cycle = edge(served.dir().to_path_buf(), Who::Cycle);
+    if let Some(rules) = &cycle.rules {
+        rules.hold().expect("the state").created.insert(1);
+    }
+    let mut c = Container::on(cycle);
     let theirs = p::Revision::new("theirs");
     let asked = encode(&(
         bp(1),
@@ -885,3 +900,5 @@ fn an_edge_rides_the_cycles_socket_and_no_other() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+mod ruled;
