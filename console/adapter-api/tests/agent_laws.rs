@@ -3,9 +3,10 @@
 //! it; and, on the sockets of the other callers, what each actor's scope
 //! gives it. The methods are walked from `api/adapter/adapter.wit`, not listed
 //! here, so one added to a port meets these laws with no line changed.
-//! What the world's minor 3.1.0 added is left out of the walk until the
-//! host serves it (`tehas_adapter_api::minor`): until then the ports answer
-//! it `refused` of `unsupported` before any socket is asked.
+//! What the world exports and the host does not serve yet is left out of
+//! the walk, by one list (`NOT_SERVED_YET`): until the host serves a
+//! method the ports answer it `refused` of `unsupported` before any socket
+//! is asked.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -85,15 +86,25 @@ fn site(host: &Host, w: &World, scope: Scope) -> AdapterSite {
         .expect("the site connects")
 }
 
-/// Whether the world's minor 3.1.0 added the method `method` of `port`.
-fn added_in_the_minor(port: &str, method: &str) -> bool {
-    use tehas_adapter_api::minor;
-    minor::RESOURCES.contains(&port) || minor::METHODS.contains(&(port, method))
-}
+/// What the world exports and the host does not serve yet, each method
+/// of a port as the WIT names it: all of it is what the minor 3.1.0
+/// added. A method leaves the list in the change that serves it. The runs
+/// resource stays until the host has a port of its own for it: the walk
+/// reads every method it keeps as a port of the table.
+const NOT_SERVED_YET: [(&str, &str); 8] = [
+    ("code-host", "diff"),
+    ("code-host", "merge-ways"),
+    ("code-host-writes", "set-draft"),
+    ("code-host-writes", "merge-as"),
+    ("runs", "open"),
+    ("runs", "take-reports"),
+    ("runs", "list-runs"),
+    ("runs", "run"),
+];
 
-/// Every method the world exports, by the port that answers it, save what
-/// the minor 3.1.0 added.
-fn methods() -> Vec<(Port, String)> {
+/// The name of every function the site of the world exports, as the WIT
+/// names it: `realms`, `[method]code-host.facts`, `[static]runs.open`.
+fn exported() -> Vec<String> {
     let mut resolve = Resolve::new();
     resolve
         .push_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../api/adapter"))
@@ -103,14 +114,20 @@ fn methods() -> Vec<(Port, String)> {
         .iter()
         .find(|(_, i)| i.name.as_deref() == Some("site"))
         .expect("the interface of the site");
-    site.functions
-        .keys()
+    site.functions.keys().cloned().collect()
+}
+
+/// Every method the world exports, by the port that answers it, save what
+/// the host does not serve yet.
+fn methods() -> Vec<(Port, String)> {
+    exported()
+        .iter()
         .filter(|name| {
             let Some((_, name)) = name.split_once(']') else {
                 return true;
             };
             let (port, method) = name.split_once('.').expect("a method of a port");
-            !added_in_the_minor(port, method)
+            !NOT_SERVED_YET.contains(&(port, method))
         })
         .map(|name| match name.split_once(']') {
             None => (Port::Site, name.clone()),
@@ -121,6 +138,28 @@ fn methods() -> Vec<(Port, String)> {
             }
         })
         .collect()
+}
+
+/// The list of what the host does not serve yet holds what the minor
+/// 3.1.0 added alone, each a method the world exports: it hides no method
+/// of 3.0.0 from these laws and names none the world does not hold.
+#[test]
+fn what_the_host_does_not_serve_yet_is_what_the_minor_added() {
+    use tehas_adapter_api::minor;
+    let exported = exported();
+    for (port, method) in NOT_SERVED_YET {
+        assert!(
+            minor::RESOURCES.contains(&port) || minor::METHODS.contains(&(port, method)),
+            "{port}.{method} is not what 3.1.0 added"
+        );
+        let want = format!("{port}.{method}");
+        assert!(
+            exported
+                .iter()
+                .any(|name| name.split_once(']').is_some_and(|(_, n)| n == want)),
+            "{want} is no method the world exports"
+        );
+    }
 }
 
 /// The ports that open a handle.
