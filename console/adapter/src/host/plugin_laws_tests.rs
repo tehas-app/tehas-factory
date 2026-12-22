@@ -2666,7 +2666,7 @@ fn code_host_laws() {
     });
     score.law("a_change_gives_its_reviews_and_notes", || {
         let mut h = open!("code_host", c());
-        // The one review and the one note alice left on change 21: their
+        // The one review and the one note Bob left on change 21: their
         // texts, file and line are the seed's, their ids and times the
         // site's, read from the book, so a new capture needs no change
         // here.
@@ -2685,8 +2685,8 @@ fn code_host_laws() {
         laws::code_host::a_change_gives_its_reviews_and_notes(
             h.as_mut(),
             cn(21),
-            &[(r, "alice", reviewed, review)],
-            &[(n, "alice", noted, note, "src/main.rs", 7)],
+            &[(r, "Bob", reviewed, review)],
+            &[(n, "Bob", noted, note, "src/main.rs", 7)],
         )
     });
     score.law("a_change_without_reviews_gives_none", || {
