@@ -1,0 +1,647 @@
+//! The relay's rules (console/cycle/src/relay.rs), held on forge.sock for
+//! a cycle's writes: a session of `Ours(Cycle)` or `Ours(CycleMerge)`.
+//! A planning turn and a person's session have none.
+//!
+//! In the relay's own order, for each write:
+//!
+//! 1. The text as it will be posted ([`posted`]): masked as the console
+//!    masks a log, every `@` mention broken by a zero-width space. The
+//!    checks read that text, never the text as given.
+//! 2. On blueprint-writes: a marker in the title or the body is refused,
+//!    then a text that reads as a used approval mark, then the shape of
+//!    the op (an edit names a title or a body). On code-host-writes the
+//!    text is masked and its mentions broken, and no marker is refused:
+//!    pi-rukas v1.0.0 writes its own spec block into a change's body.
+//! 3. The cycle's scope ([`State::permits`]): at most [`MAX_WRITES`]
+//!    writes across every write port, a comment only on the cycle's own
+//!    issue or one it created, an edit only on one it created.
+//! 4. A read-only run writes nothing and counts nothing.
+//! 5. A write is begun only with [`LEAST`] of its time left, its time
+//!    [`ANSWER_BY`] from the frame's arrival ([`ends_by`]).
+//! 6. Counted, then made ([`make`]): a second open of a title whose first
+//!    open's end is not known is not made until the first is found or
+//!    known not made; an edit is made at the revision the supervisor read,
+//!    with no marker set or dropped; a new blueprint joins the scope.
+//!
+//! The state sits behind one lock from the permit through the make
+//! ([`Rules::hold`]): forge.sock serves several connections at once, and
+//! the count and the dedupe hold across all of them.
+//!
+//! The parity of each relay check with its test here is in
+//! docs/specs/2026-12-22-forge-relay-rules.md.
+
+use std::collections::{HashMap, HashSet};
+use std::num::NonZeroU32;
+use std::sync::{Mutex, MutexGuard};
+
+use tehas_adapter_api::frame::Item;
+use tehas_adapter_api::sockets::Port;
+use tehas_adapter_api::typed::{decode, encode};
+use tehas_core::approval::used_mark_of;
+use tehas_core::text::has_marker;
+use tehas_ports as p;
+use tehas_ports::{
+    AccountKind, Blueprint, BlueprintHit, BlueprintNo, CommentId, Depth, Got, MarkerEdit,
+    NewBlueprint, Outcome, Posted, Refusal, Revision, Sent, Took, WebLink, Within,
+};
+
+/// The most writes one cycle makes, on every write port together.
+pub const MAX_WRITES: usize = 50;
+
+/// How long after its arrival the calls of a write may run, in seconds:
+/// the container's wait of 120 less what the answer's way back takes.
+pub const ANSWER_BY: i64 = 110;
+
+/// The least of that a write is begun with, in seconds: the write and the
+/// look whether it was made.
+pub const LEAST: i64 = 60;
+
+/// How old an open whose end is not known is before a search that does
+/// not find it reads as not made, in seconds: the index lags a write.
+pub const SETTLED_AFTER: i64 = 60;
+
+/// The hits a search for an open whose end is not known reads.
+const HITS: u32 = 20;
+
+/// A blueprint write as the rules planned it, its text as it is posted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Write {
+    Open {
+        title: String,
+        body: String,
+    },
+    Edit {
+        no: BlueprintNo,
+        title: Option<String>,
+        body: Option<String>,
+    },
+    Comment {
+        no: BlueprintNo,
+        body: String,
+    },
+}
+
+impl Write {
+    /// The op the scope reads it as.
+    pub fn op(&self) -> Op {
+        match self {
+            Write::Open { .. } => Op::Open,
+            Write::Edit { no, .. } => Op::Edit(no.get()),
+            Write::Comment { no, .. } => Op::Comment(no.get()),
+        }
+    }
+}
+
+/// A write as the scope reads it: a blueprint's op and its number, or a
+/// write of another port, which the count alone holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Op {
+    Open,
+    Edit(u64),
+    Comment(u64),
+    Other,
+}
+
+/// Why a write is not made: one for each refusal of the relay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// The posted text holds a marker.
+    Marker,
+    /// The posted text reads as a used approval mark.
+    UsedMark,
+    /// An edit with neither a title nor a body.
+    NoText,
+    /// The cycle has made [`MAX_WRITES`].
+    Spent,
+    /// A comment on an issue neither the cycle's nor one it created.
+    CommentScope,
+    /// An edit of an issue the cycle did not create.
+    EditScope,
+    /// A read-only run: nothing is written.
+    ReadOnly,
+    /// Less than [`LEAST`] of the write's time is left.
+    Late,
+    /// An earlier open of the title may have opened it, and its end is
+    /// not known.
+    Held,
+    /// The arguments do not read as the method's.
+    Unread,
+}
+
+impl Why {
+    /// The outcome the container is answered with.
+    pub fn outcome(self) -> Outcome {
+        match self {
+            Why::Marker | Why::UsedMark | Why::NoText | Why::Unread => {
+                Outcome::Refused(Refusal::Invalid)
+            }
+            Why::Spent | Why::CommentScope | Why::EditScope => Outcome::Forbidden,
+            Why::ReadOnly => Outcome::Refused(Refusal::ReadOnly),
+            Why::Late => Outcome::Unavailable {
+                why: p::Passing::Timeout,
+                sent: Sent::No,
+            },
+            Why::Held => Outcome::Refused(Refusal::Exists),
+        }
+    }
+}
+
+/// A title or a body as it is posted: masked as the console masks a log,
+/// and every mention broken, so a cycle's text notifies nobody.
+pub fn posted(text: &str) -> String {
+    let masked = tehas_core::mask::mask(text);
+    let mut out = String::with_capacity(masked.len());
+    let mut chars = masked.chars().peekable();
+    while let Some(c) = chars.next() {
+        out.push(c);
+        if c == '@' && chars.peek().is_some_and(char::is_ascii_alphanumeric) {
+            out.push('\u{200b}');
+        }
+    }
+    out
+}
+
+/// The checks of a blueprint's posted texts: no marker, then no used
+/// approval mark. Only the factory posts a used mark: one from a cycle,
+/// posted as the bot, would spend a person's approval.
+fn checked(texts: &[Option<&str>]) -> Result<(), Why> {
+    let texts = || texts.iter().flatten();
+    if texts().any(|t| has_marker(t)) {
+        return Err(Why::Marker);
+    }
+    if texts().any(|t| used_mark_of(t.trim_start()).is_some()) {
+        return Err(Why::UsedMark);
+    }
+    Ok(())
+}
+
+/// An open, planned.
+pub fn plan_open(title: &str, body: &str) -> Result<Write, Why> {
+    let (title, body) = (posted(title), posted(body));
+    checked(&[Some(&title), Some(&body)])?;
+    Ok(Write::Open { title, body })
+}
+
+/// An edit, planned: a title, a body, or both.
+pub fn plan_edit(no: BlueprintNo, title: Option<&str>, body: Option<&str>) -> Result<Write, Why> {
+    let (title, body) = (title.map(posted), body.map(posted));
+    checked(&[title.as_deref(), body.as_deref()])?;
+    if title.is_none() && body.is_none() {
+        return Err(Why::NoText);
+    }
+    Ok(Write::Edit { no, title, body })
+}
+
+/// A comment, planned.
+pub fn plan_comment(no: BlueprintNo, body: &str) -> Result<Write, Why> {
+    let body = posted(body);
+    checked(&[Some(&body)])?;
+    Ok(Write::Comment { no, body })
+}
+
+/// A blueprint write of `method`, its arguments read as the supervisor
+/// sends them (`crate::args`): an open's body is its text, and an
+/// edit's revision is the supervisor's own read.
+pub fn plan_blueprint(method: &str, call: &crate::args::Call) -> Result<Write, Why> {
+    use crate::args::Call;
+    match (method, call) {
+        ("open-blueprint", Call::Args(item)) => {
+            let (new,): (NewBlueprint,) = decode(item).map_err(|_| Why::Unread)?;
+            match &new.body {
+                p::Body::Text(body) => plan_open(&new.title, body),
+                p::Body::Summed(_) => Err(Why::Unread),
+            }
+        }
+        ("comment", Call::Args(item)) => {
+            let (no, body, _): (BlueprintNo, String, Vec<p::Marker>) =
+                decode(item).map_err(|_| Why::Unread)?;
+            plan_comment(no, &body)
+        }
+        ("edit", Call::EditAt { no, title, body }) => {
+            plan_edit(*no, title.as_deref(), body.as_deref())
+        }
+        _ => Err(Why::Unread),
+    }
+}
+
+/// The arguments of a code host's write of a cycle, its text as posted:
+/// a change's title and body, an edit's, a comment's. No marker is
+/// refused: a cycle's own spec block rides in a change's body.
+pub fn posted_change(method: &str, args: &Item) -> Result<Item, Why> {
+    fn again<T: serde::Serialize + serde::de::DeserializeOwned>(
+        args: &Item,
+        post: impl FnOnce(&mut T),
+    ) -> Result<Item, Why> {
+        let mut typed: T = decode(args).map_err(|_| Why::Unread)?;
+        post(&mut typed);
+        encode(&typed).map_err(|_| Why::Unread)
+    }
+    fn change(new: &mut p::NewChange) {
+        new.title = posted(&new.title);
+        if let p::Body::Text(body) = &mut new.body {
+            *body = posted(body);
+        }
+    }
+    let opt = |t: &mut Option<String>| {
+        if let Some(t) = t.as_mut() {
+            *t = posted(t);
+        }
+    };
+    match method {
+        "propose" => again(args, |(proposal,): &mut (p::Proposal,)| {
+            change(&mut proposal.change)
+        }),
+        "open-change" => again(args, |(new,): &mut (p::NewChange,)| change(new)),
+        "edit-change" => again(
+            args,
+            |(_, title, body, _): &mut (
+                p::ChangeNo,
+                Option<String>,
+                Option<String>,
+                MarkerEdit,
+            )| {
+                opt(title);
+                opt(body);
+            },
+        ),
+        "comment-change" => again(
+            args,
+            |(_, body, _): &mut (p::ChangeNo, String, Vec<p::Marker>)| *body = posted(body),
+        ),
+        _ => Ok(args.clone()),
+    }
+}
+
+/// Whether the rules hold the calls of a session: a cycle's, with the
+/// merge grant or without.
+pub fn ruled(scope: Option<p::Scope>) -> bool {
+    matches!(scope, Some(p::Scope::Cycle | p::Scope::CycleMerge))
+}
+
+/// Whether `port` is one of the write ports whose writes the rules hold.
+pub fn writes_on(port: Port) -> bool {
+    matches!(
+        port,
+        Port::BlueprintWrites | Port::TicketWrites | Port::CodeHostWrites
+    )
+}
+
+/// Whether a write of `op` may be made with `run` made: under the count,
+/// a comment on the cycle's issue `own` or one it created, an edit on one
+/// it created. `created` says whether the op's number is one it created.
+pub fn permitted(run: usize, op: Op, own: u64, created: bool) -> Result<(), Why> {
+    if run >= MAX_WRITES {
+        return Err(Why::Spent);
+    }
+    match op {
+        Op::Open | Op::Other => Ok(()),
+        Op::Comment(no) if no == own || created => Ok(()),
+        Op::Comment(_) => Err(Why::CommentScope),
+        Op::Edit(_) if created => Ok(()),
+        Op::Edit(_) => Err(Why::EditScope),
+    }
+}
+
+/// When the calls of a write that arrived at `arrived` end by. An arrival
+/// to come counts as now, so no write is given more than [`ANSWER_BY`].
+pub fn ends_by(arrived: i64, now: i64) -> i64 {
+    arrived.min(now).saturating_add(ANSWER_BY)
+}
+
+/// Whether a write that ends by `until` may be begun at `now`.
+pub fn in_time(until: i64, now: i64) -> bool {
+    until.saturating_sub(now) >= LEAST
+}
+
+/// What a search for an open whose end is not known found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Found {
+    /// The factory's own open of it.
+    Ours,
+    /// None, and no more hits: not made.
+    None,
+    /// A read that cannot tell.
+    Cannot,
+}
+
+/// What a second open of a title whose first open's end is not known does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Settle {
+    /// Answer with the first open's issue, and write nothing.
+    Answer,
+    /// The first is known not made: open it.
+    Open,
+    /// Refuse it, and write nothing.
+    Held,
+}
+
+/// The second open's way, by what the search found and whether the first
+/// is old enough for the index ([`SETTLED_AFTER`]).
+pub fn settle(found: Found, old: bool) -> Settle {
+    match found {
+        Found::Ours => Settle::Answer,
+        Found::None if old => Settle::Open,
+        Found::None | Found::Cannot => Settle::Held,
+    }
+}
+
+/// Which issues a cycle's writes may touch, how many it has made, and the
+/// opens whose end is not known.
+#[derive(Debug, Default)]
+pub struct State {
+    /// The cycle's own issue.
+    pub own: u64,
+    /// The issues it created.
+    pub created: HashSet<u64>,
+    /// The writes made so far.
+    pub run: usize,
+    /// The opens whose end is not known, by their posted title.
+    pub unknown: HashMap<String, Unknown>,
+}
+
+/// An open whose end is not known: its posted body and when it was asked.
+#[derive(Clone, Debug)]
+pub struct Unknown {
+    pub body: String,
+    pub since: i64,
+}
+
+impl State {
+    pub fn new(own: u64) -> State {
+        State {
+            own,
+            ..State::default()
+        }
+    }
+
+    /// Whether a write of `op` may be made now.
+    pub fn permits(&self, op: Op) -> Result<(), Why> {
+        let created = match op {
+            Op::Edit(no) | Op::Comment(no) => self.created.contains(&no),
+            Op::Open | Op::Other => false,
+        };
+        permitted(self.run, op, self.own, created)
+    }
+
+    /// The checks between the plan and the make, in the relay's order:
+    /// the scope, the read-only run, the time; then the write counted.
+    pub fn admit(&mut self, op: Op, read_only: bool, until: i64, now: i64) -> Result<(), Why> {
+        self.permits(op)?;
+        if read_only {
+            return Err(Why::ReadOnly);
+        }
+        if !in_time(until, now) {
+            return Err(Why::Late);
+        }
+        self.run += 1;
+        Ok(())
+    }
+}
+
+/// One cycle's rules: its state, and whether its run writes nothing.
+#[derive(Debug)]
+pub struct Rules {
+    state: Mutex<State>,
+    read_only: bool,
+}
+
+impl Rules {
+    /// The rules of the cycle of issue `own`. `read_only` is the run's own
+    /// answer, taken once where the supervisor stands up.
+    pub fn new(own: u64, read_only: bool) -> Rules {
+        Rules {
+            state: Mutex::new(State::new(own)),
+            read_only,
+        }
+    }
+
+    pub fn read_only(&self) -> bool {
+        self.read_only
+    }
+
+    /// The state, held from a write's permit through its make. A lock a
+    /// panic left is refused: its count is not known.
+    pub fn hold(&self) -> Result<MutexGuard<'_, State>, Outcome> {
+        self.state.lock().map_err(|_| Outcome::Forbidden)
+    }
+}
+
+/// What a blueprint write is made through: the blueprint-writes handle's
+/// five calls the rules ask.
+pub trait Writer {
+    fn open(&mut self, new: &NewBlueprint) -> Got<Posted<BlueprintNo>>;
+    /// The edit at `since`, no marker set or dropped.
+    fn edit(
+        &mut self,
+        no: BlueprintNo,
+        title: Option<&str>,
+        body: Option<&str>,
+        since: &Revision,
+    ) -> Got<WebLink>;
+    /// A comment with no marker.
+    fn comment(&mut self, no: BlueprintNo, body: &str) -> Got<Posted<CommentId>>;
+    fn blueprint(&mut self, no: BlueprintNo, depth: Depth) -> Got<Blueprint>;
+    /// The open blueprints whose title holds `title`, the first `first`.
+    fn search(&mut self, title: &str, first: NonZeroU32) -> Got<Took<BlueprintHit>>;
+}
+
+/// A port's blueprint-writes handle as a [`Writer`].
+pub struct Through<'a>(pub &'a mut dyn p::BlueprintWrites);
+
+impl Writer for Through<'_> {
+    fn open(&mut self, new: &NewBlueprint) -> Got<Posted<BlueprintNo>> {
+        self.0.open(new)
+    }
+    fn edit(
+        &mut self,
+        no: BlueprintNo,
+        title: Option<&str>,
+        body: Option<&str>,
+        since: &Revision,
+    ) -> Got<WebLink> {
+        self.0.edit(no, title, body, &MarkerEdit::default(), since)
+    }
+    fn comment(&mut self, no: BlueprintNo, body: &str) -> Got<Posted<CommentId>> {
+        self.0.comment(no, body, &[])
+    }
+    fn blueprint(&mut self, no: BlueprintNo, depth: Depth) -> Got<Blueprint> {
+        self.0.blueprint(no, depth)
+    }
+    fn search(&mut self, title: &str, first: NonZeroU32) -> Got<Took<BlueprintHit>> {
+        self.0.search(title, Within::Titles, Some(true), first)
+    }
+}
+
+/// The answer of a blueprint write made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Made {
+    Opened(Got<Posted<BlueprintNo>>),
+    Edited(Got<WebLink>),
+    Commented(Got<Posted<CommentId>>),
+}
+
+impl Made {
+    /// Whether the write was made.
+    pub fn is_ok(&self) -> bool {
+        match self {
+            Made::Opened(got) => got.is_ok(),
+            Made::Edited(got) => got.is_ok(),
+            Made::Commented(got) => got.is_ok(),
+        }
+    }
+
+    /// The answer as the profile's item, the host's own form of it.
+    pub fn item(&self) -> Option<Item> {
+        match self {
+            Made::Opened(got) => encode(got).ok(),
+            Made::Edited(got) => encode(got).ok(),
+            Made::Commented(got) => encode(got).ok(),
+        }
+    }
+}
+
+/// The site may have taken a write that did not answer as made.
+pub fn maybe_sent(e: &Outcome) -> bool {
+    matches!(
+        e,
+        Outcome::Unavailable {
+            sent: Sent::Maybe,
+            ..
+        } | Outcome::Unread(_)
+    )
+}
+
+/// `write` made through `w` at `now`; a new blueprint joins the scope.
+pub fn make(w: &mut dyn Writer, write: &Write, state: &mut State, now: i64) -> Made {
+    match write {
+        Write::Open { title, body } => Made::Opened(open(w, title, body, state, now)),
+        Write::Comment { no, body } => Made::Commented(w.comment(*no, body)),
+        Write::Edit { no, title, body } => {
+            let read = match w.blueprint(*no, Depth::Cut { notes: 0 }) {
+                Ok(read) => read,
+                // Not edited: the edit was never sent.
+                Err(Outcome::Unavailable { why, .. }) => {
+                    return Made::Edited(Err(Outcome::Unavailable {
+                        why,
+                        sent: Sent::No,
+                    }))
+                }
+                Err(e) => return Made::Edited(Err(e)),
+            };
+            Made::Edited(w.edit(*no, title.as_deref(), body.as_deref(), &read.revision))
+        }
+    }
+}
+
+fn open(
+    w: &mut dyn Writer,
+    title: &str,
+    body: &str,
+    state: &mut State,
+    now: i64,
+) -> Got<Posted<BlueprintNo>> {
+    if let Some(first) = state.unknown.get(title).cloned() {
+        let old = now.saturating_sub(first.since) >= SETTLED_AFTER;
+        let (found, posted) = opened(w, title, &first.body, first.since, old, state);
+        match settle(found, old) {
+            Settle::Answer => {
+                if let Some(posted) = posted {
+                    state.created.insert(posted.id.get());
+                    state.unknown.remove(title);
+                    return Ok(posted);
+                }
+                return Err(Why::Held.outcome());
+            }
+            Settle::Open => {
+                state.unknown.remove(title);
+            }
+            Settle::Held => return Err(Why::Held.outcome()),
+        }
+    }
+    let new = NewBlueprint {
+        title: title.to_string(),
+        body: p::Body::Text(body.to_string()),
+        markers: Vec::new(),
+    };
+    match w.open(&new) {
+        Ok(posted) => {
+            state.created.insert(posted.id.get());
+            Ok(posted)
+        }
+        Err(e) if maybe_sent(&e) => match opened(w, title, body, now, false, state) {
+            (Found::Ours, Some(posted)) => {
+                state.created.insert(posted.id.get());
+                Ok(posted)
+            }
+            // A list that answers without ours settles nothing either:
+            // the index lags a write the site may have taken.
+            _ => {
+                state.unknown.insert(
+                    title.to_string(),
+                    Unknown {
+                        body: body.to_string(),
+                        since: now,
+                    },
+                );
+                Err(e)
+            }
+        },
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether an open the site may have taken is there: an open issue with
+/// `title` and `body`, made since `since` and not one the cycle has
+/// already, by the factory's own account. A person's copy is not ours; an
+/// account the site does not vouch for, a read that fails, or an empty
+/// list read too soon for the index (`empty_settles` false) cannot tell.
+fn opened(
+    w: &mut dyn Writer,
+    title: &str,
+    body: &str,
+    since: i64,
+    empty_settles: bool,
+    state: &State,
+) -> (Found, Option<Posted<BlueprintNo>>) {
+    let first = NonZeroU32::new(HITS).unwrap_or(NonZeroU32::MIN);
+    let Ok(hits) = w.search(title, first) else {
+        return (Found::Cannot, None);
+    };
+    if hits.items.is_empty() && !empty_settles {
+        return (Found::Cannot, None);
+    }
+    for hit in hits.items.iter().filter(|h| h.title == title) {
+        if state.created.contains(&hit.no.get()) {
+            continue;
+        }
+        // Its whole body: a cut one would match nothing.
+        let Ok(b) = w.blueprint(
+            hit.no,
+            Depth::Last {
+                notes: NonZeroU32::MIN,
+            },
+        ) else {
+            return (Found::Cannot, None);
+        };
+        let fresh = b.created.secs() >= since.saturating_sub(60);
+        if !(fresh && b.body.trim_end() == body.trim_end()) {
+            continue;
+        }
+        match b.author.as_ref().map(|a| a.kind) {
+            Some(AccountKind::Ours) => return (Found::Ours, Some(Posted::new(hit.no, b.link))),
+            Some(AccountKind::Person) => continue,
+            _ => return (Found::Cannot, None),
+        }
+    }
+    if hits.more {
+        (Found::Cannot, None)
+    } else {
+        (Found::None, None)
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(any(kani, test))]
+mod proofs;

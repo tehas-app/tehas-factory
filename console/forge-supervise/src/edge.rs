@@ -17,6 +17,11 @@
 //! answered unavailable and unsent, and a host connection quiet for the
 //! site's own limit ([`HOLD`]) is given up, its place with it, before the
 //! host closes it. A call is never written on a connection that quiet.
+//!
+//! A cycle's writes are held to the relay's rules (`crate::rules`): its
+//! one state, shared by every connection of the cycle, is held from a
+//! write's permit through its make, and a write's calls end
+//! [`rules::ANSWER_BY`] after its frame arrived.
 
 use std::cell::Cell;
 use std::io::{self, ErrorKind, Read, Write};
@@ -38,6 +43,7 @@ use tehas_ports::{At, Caller, Outcome, Passing, Refusal, Sent, Unread};
 
 use crate::args::{self, Call};
 use crate::lend::{decide, Lender, Lent, Source, Who};
+use crate::rules::{self, Rules, Writer};
 use crate::wire::{self, Ask, Reply};
 
 /// The container connections served at once: past it a connection is
@@ -47,8 +53,10 @@ pub const MAX_CONNECTIONS: usize = 16;
 /// The live connections to the host the supervisor holds at once, for
 /// all its container connections together: well under the host's own
 /// count of live instances across its sockets, as the agent's socket
-/// is, so containers never take the places of the host's other callers.
-pub const MAX_UPSTREAM: usize = 3;
+/// is. Two, so that two busy supervisors and a cycle's own call fit
+/// together in what the host lets the cycles hold; the host's own bound
+/// on the cycles, not this one, keeps the host's other callers served.
+pub const MAX_UPSTREAM: usize = 2;
 
 /// How long a host connection may stay quiet and still carry the next
 /// call: the site's own rule, the host's wait for a caller less one quiet
@@ -94,6 +102,9 @@ pub struct Edge {
     /// every container connection served with this edge, and for those
     /// of every other edge of the same supervisor given the same count.
     pub held: Arc<Held>,
+    /// A cycle's rules, one for every edge of the cycle. A cycle's session
+    /// with none writes nothing.
+    pub rules: Option<Arc<Rules>>,
 }
 
 /// The count of the host connections an [`Edge`] holds.
@@ -164,7 +175,7 @@ pub fn serve_one(stream: UnixStream, edge: &Edge, stop: &AtomicBool) {
     loop {
         match next(&stream, stop, &mut up) {
             Ok(Some(ask)) => {
-                let end = up.ask(&ask, &mut out);
+                let end = up.ask(&ask, now_secs(), &mut out);
                 if out.write_all(&wire::reply(&end)).is_err() {
                     break;
                 }
@@ -263,6 +274,8 @@ struct Upstream<'e> {
     handles: Vec<(Port, u64)>,
     /// The id of the next token handle lent on this connection.
     lent: Cell<u64>,
+    /// The time the calls of a cycle's write in hand end by.
+    until: Option<i64>,
 }
 
 /// A connection to the host, its place of [`MAX_UPSTREAM`], and when a
@@ -288,22 +301,30 @@ impl<'e> Upstream<'e> {
             conn: None,
             handles: Vec::new(),
             lent: Cell::new(0),
+            until: None,
         }
     }
 
-    /// One container ask, answered: the reply that ends it. A stream's
-    /// bytes went to `out` before it.
-    fn ask(&mut self, ask: &Ask, out: &mut dyn Write) -> Reply {
-        match self.answer(ask, out) {
+    /// One container ask that arrived at `arrived`, answered: the reply
+    /// that ends it. A stream's bytes went to `out` before it.
+    fn ask(&mut self, ask: &Ask, arrived: i64, out: &mut dyn Write) -> Reply {
+        match self.answer(ask, arrived, out) {
             Ok(End::Answer(item)) => Reply::Answer(item),
             Ok(End::Outcome(outcome, _)) | Err(outcome) => Reply::Outcome(outcome),
         }
     }
 
-    fn answer(&mut self, ask: &Ask, out: &mut dyn Write) -> Result<End, Outcome> {
+    fn answer(&mut self, ask: &Ask, arrived: i64, out: &mut dyn Write) -> Result<End, Outcome> {
         let lent = decide(&self.edge.who, ask.port, &ask.method).map_err(|_| Outcome::Forbidden)?;
         let call = args::retyped(ask.port, &ask.method, &ask.args)
             .map_err(|_| Outcome::Refused(Refusal::Invalid))?;
+        // A write of a cycle: the method's own row is on a write port, not
+        // its read port's.
+        let write = crate::allow::row_of(ask.port, &ask.method)
+            .is_some_and(|row| rules::writes_on(row.port));
+        if write && rules::ruled(self.edge.who.scope()) {
+            return self.ruled(ask, call, &lent, arrived);
+        }
         let handle = self.handle(ask.port, &lent)?;
         let sent = match call {
             Call::Args(item) => item,
@@ -332,6 +353,46 @@ impl<'e> Upstream<'e> {
             into,
         };
         self.call(ask.port, &ask.method, handle, sent, &lent, Some(bound))
+    }
+
+    /// A cycle's write, held to its rules: planned, then, with the cycle's
+    /// state held, admitted, counted and made.
+    fn ruled(&mut self, ask: &Ask, call: Call, lent: &Lent, arrived: i64) -> Result<End, Outcome> {
+        let held = self.edge.rules.clone().ok_or(Outcome::Forbidden)?;
+        let until = rules::ends_by(arrived, now_secs());
+        let planned = match (ask.port, call) {
+            (Port::BlueprintWrites, call) => {
+                Ok(rules::plan_blueprint(&ask.method, &call).map_err(rules::Why::outcome)?)
+            }
+            (Port::CodeHostWrites, Call::Args(item)) => {
+                Err(rules::posted_change(&ask.method, &item).map_err(rules::Why::outcome)?)
+            }
+            (_, Call::Args(item)) => Err(item),
+            (_, Call::EditAt { .. }) => return Err(invalid()),
+        };
+        let op = planned.as_ref().map_or(rules::Op::Other, rules::Write::op);
+        let mut state = held.hold()?;
+        // Opened once the state is held: a wait for it leaves no handle
+        // on a host connection gone quiet.
+        let handle = self.handle(ask.port, lent)?;
+        state
+            .admit(op, held.read_only(), until, now_secs())
+            .map_err(rules::Why::outcome)?;
+        self.until = Some(until);
+        let end = match planned {
+            Ok(write) => {
+                let mut up = Upward {
+                    up: self,
+                    handle,
+                    lent,
+                };
+                let made = rules::make(&mut up, &write, &mut state, now_secs());
+                made.item().map(End::Answer).ok_or_else(unread)
+            }
+            Err(item) => self.call(ask.port, &ask.method, handle, item, lent, None),
+        };
+        self.until = None;
+        end
     }
 
     /// The live connection, made anew where there is none, the last
@@ -489,9 +550,9 @@ impl<'e> Upstream<'e> {
             current = Some(id);
             Some(handle_item(id, &token))
         };
-        let deadline = Some(At::new(now_secs().saturating_add(
-            i64::try_from(self.edge.bound.as_secs()).unwrap_or(i64::MAX),
-        )));
+        let latest =
+            now_secs().saturating_add(i64::try_from(self.edge.bound.as_secs()).unwrap_or(i64::MAX));
+        let deadline = Some(At::new(self.until.map_or(latest, |u| u.min(latest))));
         let bound = bound.or(Some(StreamBound {
             max_bytes: 0,
             into: None,
@@ -531,6 +592,87 @@ impl<'e> Upstream<'e> {
             }
         }
         self.give_up();
+    }
+}
+
+/// A cycle's blueprint-writes handle on the host, as the rules make their
+/// writes through it.
+struct Upward<'u, 'e> {
+    up: &'u mut Upstream<'e>,
+    handle: u64,
+    lent: &'u Lent,
+}
+
+impl Upward<'_, '_> {
+    /// One call of the handle, its answer read as `T`.
+    fn got<T: serde::de::DeserializeOwned>(
+        &mut self,
+        method: &str,
+        args: Result<Item, Outcome>,
+    ) -> tehas_ports::Got<T> {
+        let args = args?;
+        match self.up.call(
+            Port::BlueprintWrites,
+            method,
+            self.handle,
+            args,
+            self.lent,
+            None,
+        )? {
+            End::Answer(item) => tehas_adapter_api::typed::decode::<tehas_ports::Got<T>>(&item)
+                .map_err(|_| unread())?,
+            End::Outcome(outcome, _) => Err(outcome),
+        }
+    }
+}
+
+fn typed<T: serde::Serialize>(args: &T) -> Result<Item, Outcome> {
+    encode(args).map_err(|_| invalid())
+}
+
+impl Writer for Upward<'_, '_> {
+    fn open(
+        &mut self,
+        new: &tehas_ports::NewBlueprint,
+    ) -> tehas_ports::Got<tehas_ports::Posted<tehas_ports::BlueprintNo>> {
+        self.got("open-blueprint", typed(&(new,)))
+    }
+
+    fn edit(
+        &mut self,
+        no: tehas_ports::BlueprintNo,
+        title: Option<&str>,
+        body: Option<&str>,
+        since: &tehas_ports::Revision,
+    ) -> tehas_ports::Got<tehas_ports::WebLink> {
+        let args = args::edit_at(no, title, body, since).map_err(|_| invalid());
+        self.got("edit", args)
+    }
+
+    fn comment(
+        &mut self,
+        no: tehas_ports::BlueprintNo,
+        body: &str,
+    ) -> tehas_ports::Got<tehas_ports::Posted<tehas_ports::CommentId>> {
+        let none: Vec<tehas_ports::Marker> = Vec::new();
+        self.got("comment", typed(&(no, body, none)))
+    }
+
+    fn blueprint(
+        &mut self,
+        no: tehas_ports::BlueprintNo,
+        depth: tehas_ports::Depth,
+    ) -> tehas_ports::Got<tehas_ports::Blueprint> {
+        self.got("blueprint", typed(&(no, depth)))
+    }
+
+    fn search(
+        &mut self,
+        title: &str,
+        first: std::num::NonZeroU32,
+    ) -> tehas_ports::Got<tehas_ports::Took<tehas_ports::BlueprintHit>> {
+        let args = typed(&(title, tehas_ports::Within::Titles, Some(true), first));
+        self.got("search", args)
     }
 }
 
