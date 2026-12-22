@@ -53,9 +53,16 @@ pub const MAX_CONNECTIONS: usize = 16;
 /// The live connections to the host the supervisor holds at once, for
 /// all its container connections together: under the host's bound of
 /// the cycles' socket ([`MAX_CYCLE`]), the one socket it rides
-/// ([`RIDES`]). Two, so that two busy supervisors and a cycle's own call
-/// fit together in what the host lets the cycles hold; the host keeps the
-/// places of its other callers from the cycles' socket itself.
+/// ([`RIDES`]). One supervisor's bound is under [`MAX_CYCLE`] (checked
+/// below, as the build is made), so a busy supervisor leaves its cycle a
+/// place for the cycle's own calls: its status pass and its checker,
+/// marked onto the cycles' socket. Two busy supervisors fill the cycles'
+/// bound between them, and a further call of a cycle is refused unsent
+/// until a place frees, never left to hang. The host keeps the places of
+/// its other callers, the dispatcher's, the console's and MCP's, itself:
+/// no number of busy supervisors takes those. Two, as small as lets a
+/// container stream an answer while it asks another, and so one busy
+/// supervisor and its cycle's own calls fit in the cycles' bound.
 pub const MAX_UPSTREAM: usize = 2;
 
 const _: () = assert!(MAX_UPSTREAM < MAX_CYCLE);
