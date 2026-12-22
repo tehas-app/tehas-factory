@@ -2669,7 +2669,8 @@ fn code_host_laws() {
         // The one review and the one note Bob left on change 21: their
         // texts, file and line are the seed's, their ids and times the
         // site's, read from the book, so a new capture needs no change
-        // here.
+        // here. The plugin folds a login to lower case, so it gives Bob
+        // as bob.
         let (review, note) = ("looks well done", "use the port here");
         let reviews = ("pulls.reviews", PROJECT, 21);
         let notes = ("pulls.review_comments", PROJECT, 21);
@@ -2685,8 +2686,8 @@ fn code_host_laws() {
         laws::code_host::a_change_gives_its_reviews_and_notes(
             h.as_mut(),
             cn(21),
-            &[(r, "Bob", reviewed, review)],
-            &[(n, "Bob", noted, note, "src/main.rs", 7)],
+            &[(r, "bob", reviewed, review)],
+            &[(n, "bob", noted, note, "src/main.rs", 7)],
         )
     });
     score.law("a_change_without_reviews_gives_none", || {
