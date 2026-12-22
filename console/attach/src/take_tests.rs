@@ -2259,10 +2259,11 @@ impl Site for NoCodeHost {
 }
 
 /// The entry's read, over `site`, of #7, which holds one file that cannot
-/// be fetched: what the start says, the link it asked, and the manifest.
+/// be fetched: what the start says, the link it asked, and the reason its
+/// manifest gives the first link left out, where it wrote one.
 fn entry_of_an_unfetched_file<S: Site + Clone + 'static>(
     site: S,
-) -> (Result<(), String>, String, Option<Value>) {
+) -> (Result<(), String>, String, Option<String>) {
     let (d, base) = scratch();
     let home = adapter_home(&d, "unfetched-home");
     let person = d.join("person-unfetched");
@@ -2286,10 +2287,16 @@ fn entry_of_an_unfetched_file<S: Site + Clone + 'static>(
     );
     let fetched = net.0.fetched.borrow();
     assert_eq!(fetched.len(), 1, "the one file was asked: {got:?}");
-    let manifest = fs::read_to_string(format!("{dir}/manifest.json"))
+    let reason = fs::read_to_string(format!("{dir}/manifest.json"))
         .ok()
-        .map(|m| serde_json::from_str(&m).unwrap());
-    (got, fetched[0].0.clone(), manifest)
+        .map(|m| {
+            let m: Value = serde_json::from_str(&m).unwrap();
+            m["leftOut"][0]["reason"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        });
+    (got, fetched[0].0.clone(), reason)
 }
 
 /// Whether the repository is private is what the code host's facts say. A
@@ -2306,12 +2313,12 @@ fn a_facts_read_that_fails_counts_as_not_private_and_an_unfetched_link_stops_the
     )
     .private();
 
-    let (got, _, m) = entry_of_an_unfetched_file(Faulty::new(FakeSite::new(&w)));
+    let (got, _, reason) = entry_of_an_unfetched_file(Faulty::new(FakeSite::new(&w)));
     assert_eq!(got, Ok(()), "facts that say private let the start go on");
-    let m = m.expect("the start that goes on writes its manifest");
     assert_eq!(
-        m["leftOut"][0]["reason"],
-        "Not fetched: the repository is private, and the code host does not give its files to the factory."
+        reason.as_deref(),
+        Some("Not fetched: the repository is private, and the code host does not give its files to the factory."),
+        "the start that goes on names the link left out in its manifest"
     );
 
     let facts_fail =
