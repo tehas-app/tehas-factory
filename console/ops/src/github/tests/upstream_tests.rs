@@ -20,9 +20,9 @@
 //! must be nothing.
 
 use super::super::{
-    clear_law_resolver, credential, env_lookup, give_gh_the_app, host_whole_token, kept_direct,
-    law_resolve, main, no_route, refused_line, set_law_resolver, time, token, token_env, Narrowing,
-    UpstreamMint, FAILED_FILE, LEFT, READ_ONLY_MARK, UPSTREAM_MARK,
+    clear_law_resolver, credential, env_lookup, host_whole_token, kept_direct, law_resolve, main,
+    no_route, refused_line, set_law_resolver, time, token, token_env, Narrowing, UpstreamMint,
+    FAILED_FILE, LEFT, READ_ONLY_MARK, UPSTREAM_MARK,
 };
 use super::{app_of, fake, Fake, API, INSTALLED, MINTED_WITH_ID, SLUG};
 use serde_json::Value;
@@ -855,31 +855,62 @@ fn token_env_answers_the_cycle_mint_with_an_upstream_named() {
     );
 }
 
-/// `give_gh_the_app` hands the cycle's mint to the gh of this process
-/// under both names it reads, mints once and asks the App nothing.
+/// Neither name gh reads stands in the process's environment.
+fn no_gh_name_in_the_process() -> bool {
+    ["GH_TOKEN", "TEHAS_GH_TOKEN"]
+        .iter()
+        .all(|n| std::env::var_os(n).is_none())
+}
+
+/// The record of the ids lends its token to its child alone
+/// (tehas-app/tehas-factory#5700): on either road, after the record's
+/// token is had, the process's environment holds neither GH_TOKEN nor
+/// TEHAS_GH_TOKEN where it held none before, so no later child of the
+/// update or of install.sh inherits a token of the app. The upstream
+/// road mints once through the port and asks the App nothing; the
+/// direct road with no adapter host mints the App's in this process; a
+/// token of the person's own is lent as it stands and nothing is asked.
 #[test]
-fn give_gh_the_app_lends_the_cycle_mint_to_the_host_gh() {
-    let d = law_dir("lib-give-gh");
+fn the_records_token_leaves_no_name_in_the_process_environment() {
+    let d = law_dir("record-env-direct");
+    let app = app_of(&d);
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
+        let _env = Env::direct(&d);
+        std::env::set_var("TEHAS_ADAPTER_APP_KEY", &app.key);
+        assert!(no_gh_name_in_the_process(), "the law starts bare");
+        let got = crate::ids::the_records_token(false);
+        assert_eq!(got.ok().as_deref(), Some("ghs_new"), "the App's mint");
+        assert_eq!(f.count(MINTED_WITH_ID.0), 1);
+        assert!(
+            no_gh_name_in_the_process(),
+            "the direct record left a token in the process's environment"
+        );
+    });
+    let d = law_dir("record-env-upstream");
     let (rig, sock) = rig_with(vec![yes()]);
     law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
         let _env = Env::upstream(&d, &sock_of(&sock));
-        assert_eq!(give_gh_the_app(), Ok(()));
-        assert_eq!(std::env::var("GH_TOKEN").ok().as_deref(), Some(PLANTED));
-        assert_eq!(
-            std::env::var("TEHAS_GH_TOKEN").ok().as_deref(),
-            Some(PLANTED)
-        );
+        assert!(no_gh_name_in_the_process(), "the law starts bare");
+        let got = crate::ids::the_records_token(true);
+        assert_eq!(got.ok().as_deref(), Some(PLANTED), "the port's mint");
         assert_eq!(rig.ask().len(), 1);
         assert_eq!(f.count(MINTED_WITH_ID.0), 0);
         assert!(f.hits.lock().unwrap().is_empty());
-        // A token of the person's own stands untouched: nothing is asked.
+        assert!(
+            no_gh_name_in_the_process(),
+            "the upstream record left a token in the process's environment"
+        );
+        // A token of the person's own is lent as it stands: nothing is
+        // asked and no second name is set beside it.
         std::env::set_var("GH_TOKEN", "ghs_of_the_person");
-        assert_eq!(give_gh_the_app(), Ok(()));
+        let got = crate::ids::the_records_token(false);
+        assert_eq!(got.ok().as_deref(), Some("ghs_of_the_person"));
+        assert_eq!(rig.ask().len(), 1, "a mint was asked over a held token");
         assert_eq!(
             std::env::var("GH_TOKEN").ok().as_deref(),
             Some("ghs_of_the_person")
         );
-        assert_eq!(rig.ask().len(), 1, "a mint was asked over a held token");
+        assert!(std::env::var_os("TEHAS_GH_TOKEN").is_none());
     });
 }
 

@@ -3245,22 +3245,6 @@ pub fn release_token_failure() -> Option<String> {
 // their own units.
 pub use crate::operator::{operator_site_in, operator_tickets};
 
-/// Give the gh children of this process the app's credential when the
-/// person gave none: the token comes from the one owner `token_env` and
-/// goes under the two names gh and the host's shim read, the way `ids
-/// record` does. A token of the person's own stands untouched. `Err` is
-/// the status `token_env` said its reason for: a host whose gh logs in by
-/// itself still works, so the caller keeps its own words.
-pub fn give_gh_the_app() -> Result<(), u8> {
-    if !env::var("GH_TOKEN").unwrap_or_default().is_empty() {
-        return Ok(());
-    }
-    let token = token_env()?;
-    env::set_var("GH_TOKEN", &token);
-    env::set_var("TEHAS_GH_TOKEN", &token);
-    Ok(())
-}
-
 pub fn main(given: &[String]) -> u8 {
     let ask = match words(given) {
         Ok(ask) => ask,
