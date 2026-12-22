@@ -19,73 +19,13 @@
 //! no pin that was already there, or one that is not the pinned one, is said,
 //! and the command fails. A pins file that is there and cannot be read stops
 //! it with 78 before it asks the site anything, and it never writes over one.
+//! A marks read the site does not answer pins nothing and fails the command.
 
-use std::collections::BTreeMap;
 use std::env;
 use std::path::Path;
+use tehas_core::label_pins::site::{self, holds, rows};
 use tehas_core::read_only::was_held;
-use tehas_ports::{
-    Colour, Mark, MarkHeld, MarkName, MarkSpec, Outcome, TicketWrites, Tickets, ALL_MAX,
-};
-
-/// The factory's own table, the one owner of the rows.
-const THE_TABLE: &str = include_str!("../../host/labels.tsv");
-
-/// One row of the table: the mark's name, the colour and the text it asks
-/// the site for where the row gives them, and the port word naming the
-/// mark the row stands for.
-struct Row {
-    name: MarkName,
-    colour: Option<Colour>,
-    about: Option<String>,
-    word: String,
-}
-
-impl Row {
-    /// The row as `ensure_mark` takes it.
-    fn spec(&self) -> MarkSpec {
-        MarkSpec {
-            name: self.name.clone(),
-            colour: self.colour.clone(),
-            about: self.about.clone(),
-        }
-    }
-}
-
-/// The table's rows, in the table's order.
-fn rows() -> Vec<Row> {
-    THE_TABLE
-        .lines()
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .filter_map(|l| {
-            let c: Vec<&str> = l.split('\t').collect();
-            (c.len() == 4).then_some(Row {
-                name: MarkName::new(c[0]).ok()?,
-                colour: (!c[1].is_empty()).then(|| Colour::new(c[1]).ok()).flatten(),
-                about: (!c[2].is_empty()).then(|| c[2].to_string()),
-                word: c[3].to_string(),
-            })
-        })
-        .collect()
-}
-
-/// The port word of a mark, as the table's last column spells it. A
-/// project's own mark is named by nothing but its name.
-fn word(mark: &Mark) -> String {
-    match mark {
-        Mark::Act(a) => format!("Act::{a:?}"),
-        Mark::State(s) => format!("State::{s:?}"),
-        Mark::Choice(c) => format!("Choice::{c:?}"),
-        Mark::Epic => "Mark::Epic".to_string(),
-        _ => String::new(),
-    }
-}
-
-/// Whether the read holds the row's mark: the mark its port word names,
-/// or a project's own mark of the row's name, as `ensure_mark` leaves it.
-fn holds(held: &MarkHeld, row: &Row) -> bool {
-    held.mark == Mark::Project(row.name.clone()) || word(&held.mark) == row.word
-}
+use tehas_ports::{MarkHeld, Outcome, TicketWrites, Tickets};
 
 /// 64 with the usage: this command takes no argument.
 pub fn words(given: &[String]) -> Result<(), u8> {
@@ -96,68 +36,20 @@ pub fn words(given: &[String]) -> Result<(), u8> {
     Err(64)
 }
 
-/// The marks the site holds, each with its id and its made time; empty
-/// when the site cannot say.
-fn read(tickets: &mut dyn Tickets) -> Vec<MarkHeld> {
-    match tickets.marks(ALL_MAX) {
-        Ok(whole) => whole.into_items(),
-        Err(why) => {
-            eprintln!("tehas labels: the marks could not be read: {}", why.line());
-            Vec::new()
-        }
-    }
+/// The marks the site holds, each with its id and its made time; None,
+/// the read said, when the site cannot say: nothing is pinned from a read
+/// that did not answer.
+fn read(tickets: &mut dyn Tickets) -> Option<Vec<MarkHeld>> {
+    site::read(tickets)
+        .map_err(|why| eprintln!("tehas labels: the marks could not be read: {}", why.line()))
+        .ok()
 }
 
-/// The id the site's read gives the mark the table names `name`: the mark
-/// its port word names, or the project's own mark of that name.
-fn id_of(held: &[MarkHeld], name: &str) -> Option<String> {
-    let row = rows().into_iter().find(|r| r.name.as_str() == name)?;
-    held.iter()
-        .find(|h| holds(h, &row))
-        .map(|h| h.id.as_str().to_string())
-}
-
-/// When each held id's mark was made, in Unix seconds, as the site says;
-/// an id the site gives no time for is not in the map.
-fn made_times(held: &[MarkHeld]) -> BTreeMap<String, i64> {
-    held.iter()
-        .filter_map(|h| h.created.map(|at| (h.id.as_str().to_string(), at.secs())))
-        .collect()
-}
-
-/// Each pinned label's id as `id_of` asks the site for it: the `before`
-/// half of what `pin` judges, read before the labels are made.
-fn ids(id_of: &mut dyn FnMut(&str) -> Option<String>) -> Vec<Option<String>> {
-    tehas_core::label_pins::GRANTING
-        .iter()
-        .map(|n| id_of(n))
-        .collect()
-}
-
-/// Pins the labels of `GRANTING`: `before` from `ids` before the labels were made,
-/// `id_of` asking the site for each one's id now, and `made` when each id's
-/// label was created.
-fn pin(
-    home: &Path,
-    before: Vec<Option<String>>,
-    id_of: &mut dyn FnMut(&str) -> Option<String>,
-    made: &BTreeMap<String, i64>,
-) -> u8 {
-    let seen: Vec<tehas_core::label_pins::Seen> = tehas_core::label_pins::GRANTING
-        .iter()
-        .zip(before)
-        .map(|(n, before)| {
-            let after = id_of(n);
-            let created = after.as_ref().and_then(|id| made.get(id).copied());
-            tehas_core::label_pins::Seen {
-                name: n,
-                before,
-                after,
-                created,
-            }
-        })
-        .collect();
-    let (said, whole) = match tehas_core::label_pins::pin_made(home, &seen) {
+/// What a pin said, printed: each label pinned on the output, the rest on
+/// the error output. 0 when every granting label is pinned, 1 when one is
+/// not, 78 when the pins cannot be read.
+fn told(pinned: Result<(Vec<String>, bool), tehas_core::label_pins::Unreadable>) -> u8 {
+    let (said, whole) = match pinned {
         Ok(r) => r,
         Err(u) => return unreadable(&u),
     };
@@ -247,26 +139,38 @@ pub fn main(given: &[String]) -> u8 {
             return 78;
         }
     };
-    let before = read(&mut *tickets);
+    let Some(before) = read(&mut *tickets) else {
+        return 1;
+    };
     let made = make(&mut *tickets, &before);
-    let after = read(&mut *tickets);
-    let made_at = made_times(&after);
-    let pinned = pin(
-        Path::new(&home),
-        ids(&mut |name| id_of(&before, name)),
-        &mut |name| id_of(&after, name),
-        &made_at,
-    );
-    made.max(pinned)
+    let Some(after) = read(&mut *tickets) else {
+        return 1;
+    };
+    made.max(told(site::pin_reads(Path::new(&home), &before, &after)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    use std::collections::BTreeMap;
     use std::fs;
     use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
-    use tehas_ports::{Actor, At, Caller, MarkId, Passing, Scope, Sent, Site, Write};
+    use tehas_ports::{Actor, Caller, Mark, MarkId, MarkName, Passing, Scope, Sent, Site, Write};
+
+    /// `told` of the core's pin: `before` each granting label's id before
+    /// the labels were made, `id_of` now, and `made` their made times.
+    fn pin(
+        home: &Path,
+        before: Vec<Option<String>>,
+        id_of: &mut dyn FnMut(&str) -> Option<String>,
+        made: &BTreeMap<String, i64>,
+    ) -> u8 {
+        told(site::pin_seen(home, before, id_of, made))
+    }
+
+    /// The factory's own table, as the core's rows read it.
+    const THE_TABLE: &str = include_str!("../../host/labels.tsv");
 
     /// The label names of the table, its first column.
     fn names() -> Vec<&'static str> {
@@ -325,9 +229,10 @@ mod tests {
                 _ => None,
             })
             .collect();
+        let as_held = MarkHeld::new(running.clone(), MarkId::new("LA_x"));
         let running_name = rows()
             .into_iter()
-            .find(|r| r.word == word(&running))
+            .find(|r| holds(&as_held, r))
             .expect("the table's running row")
             .name
             .as_str()
@@ -610,26 +515,5 @@ mod tests {
         let pins = tehas_core::label_pins::load(d.path()).unwrap().pins();
         assert!(!pins.keys().any(|n| phase(n)), "{pins:?}");
         assert!(!pins.values().any(|id| id == "LA_px"), "{pins:?}");
-    }
-
-    #[test]
-    fn the_creation_times_are_read_by_id() {
-        let held = |id: &str, at: Option<i64>, n: usize| {
-            let mut h = MarkHeld::new(
-                Mark::Project(MarkName::new(format!("row-{n}")).unwrap()),
-                MarkId::new(id),
-            );
-            h.created = at.map(At::new);
-            h
-        };
-        let times = made_times(&[
-            held("LA_r", Some(1_760_000_001), 0),
-            held("LA_n", None, 1),
-            held("LA_y", Some(1_760_000_003), 2),
-            held("LA_c", Some(1_760_000_009), 3),
-        ]);
-        assert_eq!(times.len(), 3);
-        assert_eq!(times["LA_c"] - times["LA_r"], 8);
-        assert!(!times.contains_key("LA_n"));
     }
 }
