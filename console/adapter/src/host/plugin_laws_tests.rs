@@ -262,6 +262,11 @@ impl Asked {
 /// answer is.
 struct Exchange {
     asked: Asked,
+    /// The route it is a call of, by its operation, the instance it was
+    /// called for, `owner/name`, and its arguments.
+    operation: String,
+    instance: String,
+    arguments: Vec<(String, String)>,
     recording: String,
     form: Form,
 }
@@ -288,6 +293,10 @@ impl Book {
                     _ => Form::Body,
                 };
                 let body = x.get("body").filter(|b| !b.is_null()).cloned();
+                let word = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
+                let arguments = x["arguments"].as_array().map_or_else(Vec::new, |a| {
+                    a.iter().map(|p| (word(&p[0]), word(&p[1]))).collect()
+                });
                 exchanges.push(Exchange {
                     asked: Asked {
                         origin: s(&x["outbound"]["origin"]),
@@ -297,6 +306,13 @@ impl Book {
                         body,
                         text: x["query_sha256"].as_str().map(str::to_string),
                     },
+                    operation: word(&x["operation"]),
+                    instance: format!(
+                        "{}/{}",
+                        word(&x["instance"]["owner"]),
+                        word(&x["instance"]["repo"])
+                    ),
+                    arguments,
                     recording: s(&x["recording"]),
                     form,
                 });
@@ -316,16 +332,22 @@ impl Book {
     }
 }
 
-/// The id and the time `time` the book's answer to `GET <path>`, any
-/// query, gives its item whose text is `body`: what the site gave it when
-/// the answer was captured. None where the book holds no such answer or
-/// item, or the item no id or time.
-fn recorded_item(book: &Book, path: &str, body: &str, time: &str) -> Option<(u64, At)> {
+/// The id and the time `time` that the book's answer to the route
+/// `operation` for `repository` and the number `no`, any query, gives its
+/// item whose text is `body`: what the site gave it when the answer was
+/// captured. None where the book holds no such answer or item, or the
+/// item no id or time.
+fn recorded_item(
+    book: &Book,
+    (operation, repository, no): (&str, &str, u64),
+    body: &str,
+    time: &str,
+) -> Option<(u64, At)> {
     let root = book.root.as_ref()?;
-    let x = book
-        .exchanges
-        .iter()
-        .find(|x| x.asked.method == "GET" && x.asked.path == path)?;
+    let number = ("number".to_string(), no.to_string());
+    let x = book.exchanges.iter().find(|x| {
+        x.operation == operation && x.instance == repository && x.arguments.contains(&number)
+    })?;
     let answer = answer_of(&root.join(&x.recording), x.form);
     let items: serde_json::Value = serde_json::from_slice(&answer.body).ok()?;
     let item = items.as_array()?.iter().find(|i| i["body"] == body)?;
@@ -333,9 +355,10 @@ fn recorded_item(book: &Book, path: &str, body: &str, time: &str) -> Option<(u64
     Some((item["id"].as_u64()?, at))
 }
 
-/// A review's id and time are read from the book's answer, by its text
-/// and its time field, in the body form and the http form alike; a path,
-/// a text or a time the answer does not hold reads as none.
+/// A review's id and time are read from the book's answer, by its route,
+/// project and number, its text and its time field, in the body form and
+/// the http form alike; another route, project or number, or a text or a
+/// time the answer does not hold, reads as none.
 #[test]
 fn a_recorded_item_is_read_by_its_text() {
     let dir = temp();
@@ -347,23 +370,25 @@ fn a_recorded_item_is_read_by_its_text() {
     fs::write(tests.join("recorded/r/body.json"), answer).expect("body");
     let http = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\r\n{answer}");
     fs::write(tests.join("recorded/r/http"), http).expect("http");
-    let row = |path: &str, recording: &str, form: &str| {
+    let row = |no: &str, recording: &str, form: &str| {
         serde_json::json!({
+            "operation": "pulls.reviews",
+            "instance": {"owner": "acme", "repo": "widget"},
+            "arguments": [["number", no]],
             "outbound": {"origin": "api", "method": "GET"},
-            "sent": {"path": path, "query": "per_page=100&page=1"},
+            "sent": {"path": format!("/{no}"), "query": "per_page=100&page=1"},
             "recording": recording,
             "form": form,
         })
     };
     let book = serde_json::json!({"exchanges": [
-        row("/repos/acme/widget/pulls/21/reviews", "r/body.json", "body"),
-        row("/repos/acme/widget/pulls/22/reviews", "r/http", "http"),
+        row("21", "r/body.json", "body"),
+        row("22", "r/http", "http"),
     ]});
     fs::write(tests.join("replay/exchanges.json"), book.to_string()).expect("book");
     let book = Book::open(Some(tests));
     let at = tehas_ports::events::rfc3339::read("2026-12-22T10:11:12Z").expect("a time");
-    let reviews = |n: u32| format!("/repos/acme/widget/pulls/{n}/reviews");
-    let read = |n, body, time| recorded_item(&book, &reviews(n), body, time);
+    let read = |n, body, time| recorded_item(&book, ("pulls.reviews", PROJECT, n), body, time);
     assert_eq!(
         read(21, "looks well done", "submitted_at"),
         Some((4242, at))
@@ -375,6 +400,20 @@ fn a_recorded_item_is_read_by_its_text() {
     assert_eq!(read(23, "looks well done", "submitted_at"), None);
     assert_eq!(read(21, "not said", "submitted_at"), None);
     assert_eq!(read(21, "looks well done", "created_at"), None);
+    let other = recorded_item(
+        &book,
+        ("pulls.reviews", RELEASES, 21),
+        "looks well done",
+        "submitted_at",
+    );
+    assert_eq!(other, None);
+    let notes = recorded_item(
+        &book,
+        ("pulls.review_comments", PROJECT, 21),
+        "looks well done",
+        "submitted_at",
+    );
+    assert_eq!(notes, None);
 }
 
 /// The answer a recording holds, as the wire hands it to the gate.
@@ -2632,11 +2671,11 @@ fn code_host_laws() {
         // site's, read from the book, so a new capture needs no change
         // here.
         let (review, note) = ("looks well done", "use the port here");
-        let reviews = format!("/repos/{PROJECT}/pulls/21/reviews");
-        let notes = format!("/repos/{PROJECT}/pulls/21/comments");
+        let reviews = ("pulls.reviews", PROJECT, 21);
+        let notes = ("pulls.review_comments", PROJECT, 21);
         let (Some((r, reviewed)), Some((n, noted))) = (
-            recorded_item(&laws.book, &reviews, review, "submitted_at"),
-            recorded_item(&laws.book, &notes, note, "created_at"),
+            recorded_item(&laws.book, reviews, review, "submitted_at"),
+            recorded_item(&laws.book, notes, note, "created_at"),
         ) else {
             return Err(laws::Broken {
                 law: "code_host".to_string(),
