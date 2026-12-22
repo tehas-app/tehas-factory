@@ -3712,7 +3712,10 @@ fn the_pending_gate_with_no_bot_login_records_only_the_set_logins() {
         accounts.contains("alice 1001") && accounts.contains("bob 1002"),
         "the set logins' ids were recorded: {accounts}"
     );
-    assert!(!accounts.contains(&bot()), "no bot was recorded: {accounts}");
+    assert!(
+        !accounts.contains(&bot()),
+        "no bot was recorded: {accounts}"
+    );
     assert_eq!(run.gitconfig(), None, "no identity was written");
 }
 
@@ -3730,7 +3733,11 @@ fn the_pending_gate_with_a_bot_login_and_no_id_for_it_still_records_it() {
     .unwrap();
     let (rc, said) = run.pending();
     assert_eq!(rc, 0, "{said}");
-    assert_eq!(run.rig.ask().len(), 1, "one mint served the bot's id: {said}");
+    assert_eq!(
+        run.rig.ask().len(),
+        1,
+        "one mint served the bot's id: {said}"
+    );
     let accounts = run.accounts();
     assert!(
         accounts.contains(&format!("{} 2001", bot())),

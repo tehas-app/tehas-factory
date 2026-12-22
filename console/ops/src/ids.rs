@@ -849,9 +849,7 @@ pub(crate) fn owed_here() -> bool {
 /// git no identity either.
 pub(crate) fn names_a_bot_here() -> bool {
     let home = env::var("TEHAS_HOME").unwrap_or_default();
-    let (bot, _) = accounts::bot_with(Path::new(&home), &|name| {
-        env::var(name).unwrap_or_default()
-    });
+    let (bot, _) = accounts::bot_with(Path::new(&home), &|name| env::var(name).unwrap_or_default());
     !account(&bot).is_empty()
 }
 
