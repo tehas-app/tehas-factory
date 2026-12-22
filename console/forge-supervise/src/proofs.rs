@@ -185,8 +185,8 @@ pub(crate) fn k6(k: u8, stream: bool) {
 }
 
 /// `serves_person` without the `String` that `method.replace('_', "-")`
-/// allocates, which no Kani run of K4 or K5 on a person's session gets
-/// through: the K4 and K5 harnesses stub it in. It is the same function
+/// allocates, which no Kani run of K3, K4 or K5 on a person's session
+/// gets through: the K3, K4 and K5 harnesses stub it in. It is the same function
 /// on every input, not only on the proofs' domain: `'_'` and `'-'` are
 /// one byte each, and no other character's UTF-8 holds the byte of `'_'`,
 /// so the replace maps byte by byte and keeps the length.
@@ -225,25 +225,27 @@ mod harnesses {
         );
     }
 
-    #[kani::proof]
-    #[kani::unwind(40)]
-    fn k3_only_rows() {
-        super::k3(kani::any(), kani::any(), kani::any());
-    }
-
-    // K4 and K5, split. The original harness of each handed `k4` or `k5`
-    // three `kani::any()` u8 that `who`, `port` and `word` take modulo 4,
-    // 12 and 40: their domain is every (session, port, word) of
-    // `who(0..4)` x `PORTS` x `WORDS`, 1920 calls, and no Kani run of it
-    // ended (over 35 minutes at 20 to 40 GB). Here each of the 48 pairs
-    // (session, port) has a harness of its own for K4 and one for K5,
+    // K3, K4 and K5, split. The original harness of each handed `k3`,
+    // `k4` or `k5` three `kani::any()` u8 that `who`, `port` and `word`
+    // take modulo 4, 12 and 40: their domain is every (session, port,
+    // word) of `who(0..4)` x `PORTS` x `WORDS`, 1920 calls, and no Kani
+    // run of it ended (K3: 42 minutes at 43 GB; K4 and K5: over 35 minutes
+    // at 20 to 40 GB). Here each of the 48 pairs (session, port) has a
+    // harness of its own for K3, one for K4 and one for K5,
     // with the session and the port concrete and the word symbolic,
     // `any_word()`: any index below `WORDS.len()`, which `word` maps onto
     // itself, so the harness asks every word of the list. The 48 pairs
     // are all of `0..4` x `0..PORTS.len()`, each once, and `SPLIT` below
     // fails to build if one is missing or named twice; so the 48 harnesses
     // of a property ask exactly the 1920 calls the original did, no fewer
-    // and none outside them, and assert all it asserted.
+    // and none outside them, and assert all it asserted. A u8 of the
+    // original at or above 4, 12 or 40 asks the same call as its residue,
+    // since `who`, `port` and `word` read nothing but the residue; and
+    // `any_word()` assumes only that the index is below `WORDS.len()`,
+    // which leaves out no word. For K3 that is: on every session, port and
+    // word, an admitted call has its row, its own port's or its read
+    // port's, and a row under the grant is admitted to the merge grant
+    // and a person's session alone; both assertions as they were.
     //
     // A person's session asks `serves_person`, whose `method.replace`
     // allocates a `String`: with a symbolic word Kani does not get through
@@ -254,10 +256,12 @@ mod harnesses {
     // model's doc comment says why they are equal on every input. A
     // harness of the cycle's, the merge grant's or the turn's session
     // never reaches it (`decide` and `k4` ask it of a person's alone).
+    // K3 asks it only through `decide`, and asserts nothing of it, so
+    // the same equality carries K3 over to `serves_person`.
     //
-    // Unwind 31: the longest loop these calls run is `row_of`'s search of
-    // the 30 rows of `ROWS`, which needs 30 passes and the exit test. The
-    // others are shorter: the 17 of `PERSON_METHODS`, the 19 ticket write
+    // Unwind 31: the longest loop these calls run is a search of the 30
+    // rows of `ROWS`, `row_of`'s and, in K3, `k3`'s own `find`, each of
+    // which needs 30 passes and the exit test. The others are shorter: the 17 of `PERSON_METHODS`, the 19 ticket write
     // words of `may`, and the byte compares of words of at most 16 bytes
     // (`code-host-writes`). Kani checks the bound (unwinding assertions),
     // so one too small fails the proof rather than passing it.
@@ -269,11 +273,18 @@ mod harnesses {
         m
     }
 
-    /// A K4 and a K5 harness for each (session, port) named, and `SPLIT`,
-    /// the pairs named.
+    /// A K3, a K4 and a K5 harness for each (session, port) named, and
+    /// `SPLIT`, the pairs named.
     macro_rules! split {
-        ($($k4:ident $k5:ident = $w:literal, $p:literal;)*) => {
+        ($($k3:ident $k4:ident $k5:ident = $w:literal, $p:literal;)*) => {
             $(
+                #[kani::proof]
+                #[kani::unwind(31)]
+                #[kani::stub(tehas_adapter_api::lend::serves_person, super::serves_person_model)]
+                fn $k3() {
+                    super::k3($w, $p, any_word());
+                }
+
                 #[kani::proof]
                 #[kani::unwind(31)]
                 #[kani::stub(tehas_adapter_api::lend::serves_person, super::serves_person_model)]
@@ -294,54 +305,54 @@ mod harnesses {
     }
 
     split! {
-        k4_cycle_site k5_cycle_site = 0, 0;
-        k4_cycle_tickets k5_cycle_tickets = 0, 1;
-        k4_cycle_ticket_writes k5_cycle_ticket_writes = 0, 2;
-        k4_cycle_blueprints k5_cycle_blueprints = 0, 3;
-        k4_cycle_blueprint_writes k5_cycle_blueprint_writes = 0, 4;
-        k4_cycle_code_host k5_cycle_code_host = 0, 5;
-        k4_cycle_code_host_writes k5_cycle_code_host_writes = 0, 6;
-        k4_cycle_identity k5_cycle_identity = 0, 7;
-        k4_cycle_board k5_cycle_board = 0, 8;
-        k4_cycle_runs k5_cycle_runs = 0, 9;
-        k4_cycle_mint k5_cycle_mint = 0, 10;
-        k4_cycle_credential k5_cycle_credential = 0, 11;
-        k4_grant_site k5_grant_site = 1, 0;
-        k4_grant_tickets k5_grant_tickets = 1, 1;
-        k4_grant_ticket_writes k5_grant_ticket_writes = 1, 2;
-        k4_grant_blueprints k5_grant_blueprints = 1, 3;
-        k4_grant_blueprint_writes k5_grant_blueprint_writes = 1, 4;
-        k4_grant_code_host k5_grant_code_host = 1, 5;
-        k4_grant_code_host_writes k5_grant_code_host_writes = 1, 6;
-        k4_grant_identity k5_grant_identity = 1, 7;
-        k4_grant_board k5_grant_board = 1, 8;
-        k4_grant_runs k5_grant_runs = 1, 9;
-        k4_grant_mint k5_grant_mint = 1, 10;
-        k4_grant_credential k5_grant_credential = 1, 11;
-        k4_turn_site k5_turn_site = 2, 0;
-        k4_turn_tickets k5_turn_tickets = 2, 1;
-        k4_turn_ticket_writes k5_turn_ticket_writes = 2, 2;
-        k4_turn_blueprints k5_turn_blueprints = 2, 3;
-        k4_turn_blueprint_writes k5_turn_blueprint_writes = 2, 4;
-        k4_turn_code_host k5_turn_code_host = 2, 5;
-        k4_turn_code_host_writes k5_turn_code_host_writes = 2, 6;
-        k4_turn_identity k5_turn_identity = 2, 7;
-        k4_turn_board k5_turn_board = 2, 8;
-        k4_turn_runs k5_turn_runs = 2, 9;
-        k4_turn_mint k5_turn_mint = 2, 10;
-        k4_turn_credential k5_turn_credential = 2, 11;
-        k4_person_site k5_person_site = 3, 0;
-        k4_person_tickets k5_person_tickets = 3, 1;
-        k4_person_ticket_writes k5_person_ticket_writes = 3, 2;
-        k4_person_blueprints k5_person_blueprints = 3, 3;
-        k4_person_blueprint_writes k5_person_blueprint_writes = 3, 4;
-        k4_person_code_host k5_person_code_host = 3, 5;
-        k4_person_code_host_writes k5_person_code_host_writes = 3, 6;
-        k4_person_identity k5_person_identity = 3, 7;
-        k4_person_board k5_person_board = 3, 8;
-        k4_person_runs k5_person_runs = 3, 9;
-        k4_person_mint k5_person_mint = 3, 10;
-        k4_person_credential k5_person_credential = 3, 11;
+        k3_cycle_site k4_cycle_site k5_cycle_site = 0, 0;
+        k3_cycle_tickets k4_cycle_tickets k5_cycle_tickets = 0, 1;
+        k3_cycle_ticket_writes k4_cycle_ticket_writes k5_cycle_ticket_writes = 0, 2;
+        k3_cycle_blueprints k4_cycle_blueprints k5_cycle_blueprints = 0, 3;
+        k3_cycle_blueprint_writes k4_cycle_blueprint_writes k5_cycle_blueprint_writes = 0, 4;
+        k3_cycle_code_host k4_cycle_code_host k5_cycle_code_host = 0, 5;
+        k3_cycle_code_host_writes k4_cycle_code_host_writes k5_cycle_code_host_writes = 0, 6;
+        k3_cycle_identity k4_cycle_identity k5_cycle_identity = 0, 7;
+        k3_cycle_board k4_cycle_board k5_cycle_board = 0, 8;
+        k3_cycle_runs k4_cycle_runs k5_cycle_runs = 0, 9;
+        k3_cycle_mint k4_cycle_mint k5_cycle_mint = 0, 10;
+        k3_cycle_credential k4_cycle_credential k5_cycle_credential = 0, 11;
+        k3_grant_site k4_grant_site k5_grant_site = 1, 0;
+        k3_grant_tickets k4_grant_tickets k5_grant_tickets = 1, 1;
+        k3_grant_ticket_writes k4_grant_ticket_writes k5_grant_ticket_writes = 1, 2;
+        k3_grant_blueprints k4_grant_blueprints k5_grant_blueprints = 1, 3;
+        k3_grant_blueprint_writes k4_grant_blueprint_writes k5_grant_blueprint_writes = 1, 4;
+        k3_grant_code_host k4_grant_code_host k5_grant_code_host = 1, 5;
+        k3_grant_code_host_writes k4_grant_code_host_writes k5_grant_code_host_writes = 1, 6;
+        k3_grant_identity k4_grant_identity k5_grant_identity = 1, 7;
+        k3_grant_board k4_grant_board k5_grant_board = 1, 8;
+        k3_grant_runs k4_grant_runs k5_grant_runs = 1, 9;
+        k3_grant_mint k4_grant_mint k5_grant_mint = 1, 10;
+        k3_grant_credential k4_grant_credential k5_grant_credential = 1, 11;
+        k3_turn_site k4_turn_site k5_turn_site = 2, 0;
+        k3_turn_tickets k4_turn_tickets k5_turn_tickets = 2, 1;
+        k3_turn_ticket_writes k4_turn_ticket_writes k5_turn_ticket_writes = 2, 2;
+        k3_turn_blueprints k4_turn_blueprints k5_turn_blueprints = 2, 3;
+        k3_turn_blueprint_writes k4_turn_blueprint_writes k5_turn_blueprint_writes = 2, 4;
+        k3_turn_code_host k4_turn_code_host k5_turn_code_host = 2, 5;
+        k3_turn_code_host_writes k4_turn_code_host_writes k5_turn_code_host_writes = 2, 6;
+        k3_turn_identity k4_turn_identity k5_turn_identity = 2, 7;
+        k3_turn_board k4_turn_board k5_turn_board = 2, 8;
+        k3_turn_runs k4_turn_runs k5_turn_runs = 2, 9;
+        k3_turn_mint k4_turn_mint k5_turn_mint = 2, 10;
+        k3_turn_credential k4_turn_credential k5_turn_credential = 2, 11;
+        k3_person_site k4_person_site k5_person_site = 3, 0;
+        k3_person_tickets k4_person_tickets k5_person_tickets = 3, 1;
+        k3_person_ticket_writes k4_person_ticket_writes k5_person_ticket_writes = 3, 2;
+        k3_person_blueprints k4_person_blueprints k5_person_blueprints = 3, 3;
+        k3_person_blueprint_writes k4_person_blueprint_writes k5_person_blueprint_writes = 3, 4;
+        k3_person_code_host k4_person_code_host k5_person_code_host = 3, 5;
+        k3_person_code_host_writes k4_person_code_host_writes k5_person_code_host_writes = 3, 6;
+        k3_person_identity k4_person_identity k5_person_identity = 3, 7;
+        k3_person_board k4_person_board k5_person_board = 3, 8;
+        k3_person_runs k4_person_runs k5_person_runs = 3, 9;
+        k3_person_mint k4_person_mint k5_person_mint = 3, 10;
+        k3_person_credential k4_person_credential k5_person_credential = 3, 11;
     }
 
     // `SPLIT` names every pair of the domain, 4 sessions by every port,
@@ -438,7 +449,7 @@ mod tests {
         }
     }
 
-    /// The model the K4 and K5 harnesses stub in for `serves_person` is
+    /// The model the K3, K4 and K5 harnesses stub in for `serves_person` is
     /// `serves_person` on every port word and every word of the proofs,
     /// on each method word of a person and its underscored spelling, on
     /// the open, and on words that are near misses.
