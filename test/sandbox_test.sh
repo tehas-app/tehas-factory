@@ -185,6 +185,28 @@ done <<<"$(docker_runs "$dockerfile")"
   t_eq "$apt_installs" 1
 t_eq "$apt_unclean" ""
 
+t_case "the browser dependencies step is tried once more after a pause, and no more"
+# Playwright's --with-deps installs the browsers' system packages with apt, so
+# a mirror mid-sync fails it as it fails an apt step. The step's own loop runs
+# here with a playwright that fails as often as asked; rm and sleep only say so.
+pw_loop=$(docker_runs "$dockerfile" | grep -F 'playwright install --with-deps' | grep -o 'for try in 1 2; do .* done')
+mkdir -p "$T/pw/node_modules/.bin"
+printf '#!/bin/sh\necho "playwright $*"\nleft=$(cat fails)\n[ "$left" = 0 ] && exit 0\necho $((left - 1)) >fails\nexit 1\n' >"$T/pw/node_modules/.bin/playwright"
+chmod +x "$T/pw/node_modules/.bin/playwright"
+pw_try() { # <failures>: what the loop ran, and its exit
+  echo "$1" >"$T/pw/fails"
+  (cd "$T/pw" && sh -c 'set -f; rm() { echo "rm $*"; }; sleep() { echo "sleep $*"; }; '"$pw_loop" 2>&1; echo "rc=$?")
+}
+pw_call="playwright install --with-deps --only-shell chromium"
+pw_twice="$pw_call
+sandbox: the browser dependencies failed, trying once more in 30 seconds
+rm -rf /var/lib/apt/lists/*
+sleep 30
+$pw_call"
+t_eq "$(pw_try 0)" "$pw_call"$'\nrc=0'
+t_eq "$(pw_try 1)" "$pw_twice"$'\nrc=0'
+t_eq "$(pw_try 2)" "$pw_twice"$'\nrc=1'
+
 t_case "npm run as root leaves no cache in the cycle user's home"
 # The base sets HOME=/home/vscode and USER root keeps it, so npm run as root
 # writes its cache to /home/vscode/.npm owned by root, and the cycle's own npm
