@@ -413,6 +413,67 @@ fn with_an_upstream_named_a_label_the_industry_made_just_before_is_pinned() {
     }
 }
 
+/// With an upstream named and the pins there, a granting label with no pin
+/// that the site held long before the run may be another label renamed to
+/// the name: it is named and not pinned, a label that is not the pinned one
+/// is named, no label is made and the file is left as it was
+/// (tehas-app/tehas-factory#5724).
+#[test]
+fn with_an_upstream_named_and_the_pins_there_an_older_label_is_named_and_not_pinned() {
+    let (w, world) = host("upstream-pinned");
+    upstream(&w);
+    let table = fs::read_to_string(root().join("host/labels.tsv")).unwrap();
+    let words: Vec<&str> = table
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| l.split('\t').nth(3))
+        .collect();
+    seed(&world, &words, Some(tehas_core::time::now() - 30 * 86_400));
+    let ready = label_of("Act::Approve");
+    let kept = format!("{ready}\tLA_old\n");
+    fs::create_dir_all(pins(&w).parent().unwrap()).unwrap();
+    fs::write(pins(&w), &kept).unwrap();
+    let from = world.wrote().len();
+    let r = labels(&w, &[]);
+    assert_eq!(r.rc, 1, "{}", r.out);
+    assert_eq!(world.wrote().len(), from, "no label was made");
+    lacks(&r.out, "is not in the repository");
+    has(
+        &r.out,
+        &format!(
+            "not pinned: the label {ready} is {}, and state/labels pins LA_old",
+            site_id("Act::Approve")
+        ),
+    );
+    for word in GRANTING.iter().filter(|word| **word != "Act::Approve") {
+        has(
+            &r.out,
+            &format!(
+                "not pinned: the label {} ({}) was there before with no pin",
+                label_of(word),
+                site_id(word)
+            ),
+        );
+    }
+    assert_eq!(pins_text(&w), kept);
+}
+
+/// A marks read the site refuses on the direct road: the command names
+/// the read and fails, makes no label, and writes no pins file
+/// (tehas-app/tehas-factory#5724).
+#[test]
+fn a_marks_read_the_site_refuses_makes_and_pins_nothing() {
+    let w = labels_base("unread");
+    w.site_faults(|f| f.on(Op::Tickets(TicketsOp::Marks), Fault::Forbidden));
+    let r = labels(&w, &[]);
+    assert_eq!(r.rc, 1, "{}", r.out);
+    has(&r.out, "tehas labels: the marks could not be read: ");
+    lacks(&r.out, "made the tehas labels");
+    assert!(w.site_world().wrote().is_empty(), "no label was made");
+    assert!(!pins(&w).exists(), "no pins file");
+    w.no_gh_ran();
+}
+
 #[test]
 fn without_the_repository_nothing_is_called() {
     let (w, _) = host("no-repo");

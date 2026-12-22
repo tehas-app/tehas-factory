@@ -465,7 +465,11 @@ the old label.
 
 To delete and recreate a `tehas:` label, remove its line from
 `~/tehas/state/labels` and delete the label, then run `tehas labels`: it makes
-the label and pins it. To pin a label that is there and has no pin, after
+the label and pins it. With an upstream named `tehas labels` makes no label:
+have the industry make it again, and the `tehas labels` its step runs after it
+pins the label, as one made within a minute of the run. Run later than that,
+`tehas labels` names the label as there before with no pin and exits 1; add
+its line by hand as below. To pin a label that is there and has no pin, after
 checking on the code host that it is the label it should be, add its line
 (`<name><tab><id>`, the id `tehas labels` printed) to the file by hand.
 `tehas labels` never changes a pin that is there. Until a label is pinned its
