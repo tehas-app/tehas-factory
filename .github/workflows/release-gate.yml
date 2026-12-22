@@ -7,7 +7,8 @@
 #
 # The run's title names the commit it gates. The run's own head is the branch
 # it was started on, which can be another commit, so tag-release reads the
-# title, not the head.
+# commit from the title. It takes a run only when it was started from the
+# branch it tags, whose copy of this file is the one that ran.
 #
 # proofs=false skips the Kani proofs and the property tests at their larger
 # number: tag-release asks for that for an alpha or a beta, and such a run

@@ -2707,8 +2707,11 @@ Three things run there:
 
 `scripts/tag-release.sh` gates the head of the default branch before it tags
 it. It looks for a green `release-gate` run whose title names that exact
-commit; a run on another commit does not count. With one, it runs no gate of
-its own. With none, or only red ones, it starts one
+commit; a run on another commit does not count. The run must have been
+started from the branch being tagged, `main` for a release candidate or a
+final: a run started from another branch ran that branch's copy of the
+workflow, so it counts only when `TEHAS_GATE_RUN=<run id>` names it. With
+one, it runs no gate of its own. With none, or only red ones, it starts one
 (`gh workflow run release-gate.yml --ref main -f commit=<sha>`) and waits for
 it; a run already going is waited for. It looks every `TEHAS_GATE_POLL`
 seconds (30) for up to `--gate-wait` minutes (90). A run it waited for that

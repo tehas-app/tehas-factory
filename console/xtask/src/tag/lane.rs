@@ -3,8 +3,12 @@
 //! input names, and its title says which (`release-gate <commit>`): the run's
 //! own head is the branch it was started on, which can be another commit.
 //!
-//! tag-release trusts a green run on the exact commit it tags. With none, it
-//! starts one with `gh workflow run` and waits for it, up to a bound.
+//! tag-release trusts a green run on the exact commit it tags, started from
+//! the branch it tags: main for a release candidate or a final. A run
+//! started from another branch ran that branch's copy of the workflow, which
+//! may gate nothing, so it counts only when it is the run TEHAS_GATE_RUN
+//! names by id. With no run that counts, it starts one with `gh workflow run`
+//! from the branch it tags and waits for it, up to a bound.
 //!
 //! An alpha or a beta needs no Kani proofs and no property tests at their
 //! larger number: its run is started with `proofs=false` and titled
@@ -20,6 +24,9 @@ pub const WORKFLOW: &str = "release-gate.yml";
 pub struct Run {
     pub id: u64,
     pub title: String,
+    /// The branch the run was started from: its workflow file is that
+    /// branch's.
+    pub branch: String,
     pub status: String,
     pub conclusion: String,
     pub url: String,
@@ -38,7 +45,7 @@ pub fn title(commit: &str, proofs: bool) -> String {
 }
 
 /// The fields `parse` reads.
-pub const FIELDS: &str = "databaseId,displayTitle,status,conclusion,url";
+pub const FIELDS: &str = "databaseId,displayTitle,headBranch,status,conclusion,url";
 
 /// The runs of `gh run list --json FIELDS`. None when the text is not a list
 /// of them.
@@ -51,12 +58,28 @@ pub fn parse(json: &str) -> Option<Vec<Run>> {
             Some(Run {
                 id: r.get("databaseId")?.as_u64()?,
                 title: text(r, "displayTitle"),
+                branch: text(r, "headBranch"),
                 status: text(r, "status"),
                 conclusion: text(r, "conclusion"),
                 url: text(r, "url"),
             })
         })
         .collect()
+}
+
+/// Which runs may gate a commit: those started from `branch`, the branch
+/// tag-release tags and starts its own run from, and the one run `named`
+/// by id, whatever its branch.
+#[derive(Debug, Clone, Copy)]
+pub struct Dispatch<'a> {
+    pub branch: &'a str,
+    pub named: Option<u64>,
+}
+
+impl Dispatch<'_> {
+    fn takes(&self, r: &Run) -> bool {
+        r.branch == self.branch || self.named == Some(r.id)
+    }
 }
 
 /// What the runs say of one commit.
@@ -72,14 +95,17 @@ pub enum Verdict {
     Missing,
 }
 
-/// The verdict of the runs that gate `commit` and are newer than `after`.
-/// With `proofs`, a run without them does not count.
-pub fn judge(runs: &[Run], commit: &str, after: u64, proofs: bool) -> Verdict {
+/// The verdict of the runs that gate `commit`, are newer than `after` and
+/// come `from` where a gate may. With `proofs`, a run without them does not
+/// count. A run's status and conclusion are its newest attempt's, so a red
+/// run whose failed jobs passed on a rerun is green.
+pub fn judge(runs: &[Run], commit: &str, after: u64, proofs: bool, from: Dispatch) -> Verdict {
     let full = title(commit, true);
     let bare = title(commit, false);
     let mut mine: Vec<&Run> = runs
         .iter()
         .filter(|r| r.id > after && (r.title == full || (!proofs && r.title == bare)))
+        .filter(|r| from.takes(r))
         .collect();
     mine.sort_by_key(|r| std::cmp::Reverse(r.id));
     if let Some(r) = mine
@@ -121,6 +147,7 @@ pub enum Outcome {
 pub fn gate(
     commit: &str,
     proofs: bool,
+    from: Dispatch,
     mut list: impl FnMut() -> Option<Vec<Run>>,
     start: impl FnOnce() -> bool,
     mut wait: impl FnMut() -> bool,
@@ -131,7 +158,7 @@ pub fn gate(
     };
     let mut after = 0;
     let mut seen = None;
-    match judge(&runs, commit, 0, proofs) {
+    match judge(&runs, commit, 0, proofs, from) {
         Verdict::Green(url) => return Outcome::Green(url),
         Verdict::Running(url) => {
             say(&format!("waiting for the release gate: {url}"));
@@ -153,7 +180,7 @@ pub fn gate(
         let Some(runs) = list() else {
             return Outcome::NoList;
         };
-        match judge(&runs, commit, after, proofs) {
+        match judge(&runs, commit, after, proofs, from) {
             Verdict::Green(url) => return Outcome::Green(url),
             Verdict::Red(url) => return Outcome::Red(url),
             Verdict::Running(url) => {
@@ -174,10 +201,17 @@ mod tests {
     const C: &str = "1111111111111111111111111111111111111111";
     const OTHER: &str = "2222222222222222222222222222222222222222";
 
+    /// A run started from main, as tag-release starts it for a release.
+    const MAIN: Dispatch = Dispatch {
+        branch: "main",
+        named: None,
+    };
+
     fn run(id: u64, commit: &str, status: &str, conclusion: &str) -> Run {
         Run {
             id,
             title: title(commit, true),
+            branch: "main".into(),
             status: status.into(),
             conclusion: conclusion.into(),
             url: format!("u{id}"),
@@ -187,7 +221,7 @@ mod tests {
     #[test]
     fn the_runs_are_read_from_their_json() {
         let json = format!(
-            r#"[{{"databaseId":7,"displayTitle":"{}","status":"in_progress","conclusion":"","url":"https://x/7"}}]"#,
+            r#"[{{"databaseId":7,"displayTitle":"{}","headBranch":"main","status":"in_progress","conclusion":"","url":"https://x/7"}}]"#,
             title(C, true)
         );
         assert_eq!(
@@ -195,6 +229,7 @@ mod tests {
             Some(vec![Run {
                 id: 7,
                 title: title(C, true),
+                branch: "main".into(),
                 status: "in_progress".into(),
                 conclusion: String::new(),
                 url: "https://x/7".into(),
@@ -208,25 +243,28 @@ mod tests {
     #[test]
     fn only_runs_on_the_exact_commit_count() {
         let green_other = [run(5, OTHER, "completed", "success")];
-        assert_eq!(judge(&green_other, C, 0, true), Verdict::Missing);
+        assert_eq!(judge(&green_other, C, 0, true, MAIN), Verdict::Missing);
         // A title that only starts with the commit is another one.
         let mut prefix = run(6, C, "completed", "success");
         prefix.title = format!("release-gate {}", &C[..12]);
-        assert_eq!(judge(&[prefix], C, 0, true), Verdict::Missing);
+        assert_eq!(judge(&[prefix], C, 0, true, MAIN), Verdict::Missing);
         let runs = [
             run(3, C, "completed", "failure"),
             run(4, C, "completed", "success"),
             run(5, OTHER, "in_progress", ""),
         ];
-        assert_eq!(judge(&runs, C, 0, true), Verdict::Green("u4".into()));
-        assert_eq!(judge(&runs, C, 4, true), Verdict::Missing);
+        assert_eq!(judge(&runs, C, 0, true, MAIN), Verdict::Green("u4".into()));
+        assert_eq!(judge(&runs, C, 4, true, MAIN), Verdict::Missing);
         let runs = [run(3, C, "completed", "failure"), run(4, C, "queued", "")];
-        assert_eq!(judge(&runs, C, 0, true), Verdict::Running("u4".into()));
+        assert_eq!(
+            judge(&runs, C, 0, true, MAIN),
+            Verdict::Running("u4".into())
+        );
         let runs = [
             run(3, C, "completed", "failure"),
             run(4, C, "completed", "cancelled"),
         ];
-        assert_eq!(judge(&runs, C, 0, true), Verdict::Red("u4".into()));
+        assert_eq!(judge(&runs, C, 0, true, MAIN), Verdict::Red("u4".into()));
     }
 
     #[test]
@@ -235,22 +273,25 @@ mod tests {
         bare.title = title(C, false);
         assert_eq!(bare.title, format!("release-gate {C} without proofs"));
         assert_eq!(
-            judge(&[bare.clone()], C, 0, false),
+            judge(&[bare.clone()], C, 0, false, MAIN),
             Verdict::Green("u4".into())
         );
-        assert_eq!(judge(&[bare.clone()], C, 0, true), Verdict::Missing);
+        assert_eq!(judge(&[bare.clone()], C, 0, true, MAIN), Verdict::Missing);
         // A run with the proofs gates either.
         let full = run(5, C, "completed", "success");
-        assert_eq!(judge(&[full], C, 0, false), Verdict::Green("u5".into()));
+        assert_eq!(
+            judge(&[full], C, 0, false, MAIN),
+            Verdict::Green("u5".into())
+        );
         let mut running = run(6, C, "in_progress", "");
         running.title = title(C, false);
-        assert_eq!(judge(&[bare, running], C, 0, true), Verdict::Missing);
+        assert_eq!(judge(&[bare, running], C, 0, true, MAIN), Verdict::Missing);
         // A green run titled the old way (the bare commit, before the
         // property tests joined the title) ran no property test at its
         // larger number, so it gates no release that needs them.
         let mut old = run(7, C, "completed", "success");
         old.title = format!("release-gate {C}");
-        assert_eq!(judge(&[old], C, 0, true), Verdict::Missing);
+        assert_eq!(judge(&[old], C, 0, true, MAIN), Verdict::Missing);
     }
 
     /// The lane over a list of answers to `list`, one per look; `wait` says
@@ -262,6 +303,7 @@ mod tests {
         let out = gate(
             C,
             true,
+            MAIN,
             || {
                 calls.borrow_mut().push("list".to_string());
                 answers.next().unwrap_or(Some(vec![]))
@@ -331,6 +373,92 @@ mod tests {
         );
         assert_eq!(out, Outcome::Red("u4".into()));
         assert!(!calls.contains(&"start".to_string()));
+    }
+
+    #[test]
+    fn a_run_started_from_another_branch_is_refused_unless_named_by_id() {
+        // A run started from a side branch ran that branch's workflow file,
+        // which can be green and gate nothing.
+        let side = |id, status: &str, conclusion: &str| Run {
+            branch: "feature".into(),
+            ..run(id, C, status, conclusion)
+        };
+        let green = side(5, "completed", "success");
+        assert_eq!(judge(&[green.clone()], C, 0, true, MAIN), Verdict::Missing);
+        let going = side(6, "in_progress", "");
+        assert_eq!(judge(&[going], C, 0, true, MAIN), Verdict::Missing);
+        let main = run(5, C, "completed", "success");
+        assert_eq!(
+            judge(&[main], C, 0, true, MAIN),
+            Verdict::Green("u5".into())
+        );
+        // A prerelease tagged on its own branch takes the runs started there.
+        let v23 = Dispatch {
+            branch: "v2.3",
+            named: None,
+        };
+        let on_v23 = Run {
+            branch: "v2.3".into(),
+            ..run(7, C, "completed", "success")
+        };
+        assert_eq!(
+            judge(&[on_v23], C, 0, true, v23),
+            Verdict::Green("u7".into())
+        );
+        // The one run named by id counts from any branch, and no other.
+        let named = |id| Dispatch {
+            branch: "main",
+            named: Some(id),
+        };
+        assert_eq!(
+            judge(&[green.clone()], C, 0, true, named(5)),
+            Verdict::Green("u5".into())
+        );
+        assert_eq!(
+            judge(&[green.clone()], C, 0, true, named(4)),
+            Verdict::Missing
+        );
+        // Named, it still gates only its own commit and kind of release.
+        assert_eq!(
+            judge(&[green.clone()], OTHER, 0, true, named(5)),
+            Verdict::Missing
+        );
+        // The lane starts a run of its own beside a green side-branch run.
+        let (out, calls) = lane(
+            vec![
+                Some(vec![green.clone()]),
+                Some(vec![green, run(8, C, "completed", "success")]),
+            ],
+            true,
+            9,
+        );
+        assert_eq!(out, Outcome::Green("u8".into()));
+        assert_eq!(calls, ["list", "start", "wait", "list"]);
+    }
+
+    #[test]
+    fn a_red_run_whose_failed_jobs_pass_on_a_rerun_is_taken() {
+        // tehas-app/tehas-factory#5766: `gh run rerun <run> --failed` runs
+        // the red jobs again in the same run, under the same id and title;
+        // the run's status and conclusion are its newest attempt's.
+        let red = [run(4, C, "completed", "failure")];
+        assert_eq!(judge(&red, C, 0, true, MAIN), Verdict::Red("u4".into()));
+        let rerun = [run(4, C, "in_progress", "")];
+        assert_eq!(
+            judge(&rerun, C, 0, true, MAIN),
+            Verdict::Running("u4".into())
+        );
+        // The rerun going is waited for, and no run is started.
+        let (out, calls) = lane(
+            vec![
+                Some(vec![run(4, C, "in_progress", "")]),
+                Some(vec![run(4, C, "completed", "success")]),
+            ],
+            true,
+            9,
+        );
+        assert_eq!(out, Outcome::Green("u4".into()));
+        assert_eq!(calls, ["list", "wait", "list"]);
     }
 
     const GATE: &str = include_str!("../../../../.github/workflows/release-gate.yml");

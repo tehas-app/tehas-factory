@@ -51,7 +51,7 @@ fresh() {
   t_stub gh 'case "$1 $2" in
   "run list")
     c=$(git -C "$T/origin.git" rev-parse "main^{commit}")
-    printf "[{\"databaseId\":1,\"displayTitle\":\"release-gate %s with proofs and property tests\",\"status\":\"completed\",\"conclusion\":\"success\",\"url\":\"https://github.com/acme/widget/actions/runs/1\"}]\n" "$c" ;;
+    printf "[{\"databaseId\":1,\"displayTitle\":\"release-gate %s with proofs and property tests\",\"headBranch\":\"main\",\"status\":\"completed\",\"conclusion\":\"success\",\"url\":\"https://github.com/acme/widget/actions/runs/1\"}]\n" "$c" ;;
 esac'
   t_stub python3 'cat >/dev/null'
 }
@@ -246,9 +246,9 @@ t_eq "$(git -C "$work" tag --list 'v*' --sort=-v:refname | head -n 1)" v0.1.0
 # started), as a run moving on. `workflow run` puts
 # $T/runs.started in place, as the run it starts. TEHAS_GATE_POLL=0: the
 # looks follow each other at once, and the bound is what --gate-wait says.
-# gate_run <id> <commit> <status> <conclusion> [attempt]: one run, as gh gives it.
+# gate_run <id> <commit> <status> <conclusion> [attempt] [branch, main]: one run, as gh gives it.
 gate_run() {
-  printf '{"databaseId":%s,"attempt":%s,"displayTitle":"release-gate %s with proofs and property tests","status":"%s","conclusion":"%s","url":"https://github.com/acme/widget/actions/runs/%s"}' "$1" "${5:-1}" "$2" "$3" "$4" "$1"
+  printf '{"databaseId":%s,"attempt":%s,"displayTitle":"release-gate %s with proofs and property tests","headBranch":"%s","status":"%s","conclusion":"%s","url":"https://github.com/acme/widget/actions/runs/%s"}' "$1" "${5:-1}" "$2" "${6:-main}" "$3" "$4" "$1"
 }
 lane() {
   fresh
@@ -310,6 +310,18 @@ t_eq "$t_rc" 0
 t_eq "$(tail -n 1 <<<"$t_out")" v0.1.1
 t_contains "$t_out" "the release gate passed on ${c:0:7}, https://github.com/acme/widget/actions/runs/7; no local gate"
 t_eq "$(grep -c 'workflow run' "$T/calls/gh")" 1
+
+t_case "a green gate started from another branch counts only when TEHAS_GATE_RUN names it"
+lane
+c=$(head_of)
+echo "[$(gate_run 5 "$c" completed success 1 feature)]" >"$T/runs.json"
+t_run "$work/scripts/tag-release.sh --gate-wait 0"
+t_eq "$t_rc" 1
+t_contains "$(t_calls gh)" "workflow run release-gate.yml --ref main -f commit=$c"
+T_ENV=(TEHAS_GATE_POLL=0 TEHAS_GATE_RUN=5)
+t_run "$work/scripts/tag-release.sh --gate-wait 1"
+t_eq "$t_rc" 0
+t_contains "$t_out" "the release gate passed on ${c:0:7}, https://github.com/acme/widget/actions/runs/5; no local gate"
 
 t_case "a release gate already running is waited for, and none is started"
 lane

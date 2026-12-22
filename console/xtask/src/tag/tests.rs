@@ -573,8 +573,9 @@ impl Remote {
         r.git(&["-C", "work", "config", "user.name", "t"]);
         r.git(&["-C", "work", "config", "user.email", "t@example.com"]);
         // The release gate on the speed lane: this gh answers a green run
-        // with the proofs on every commit the remote holds, so a case that
-        // reaches the final gate passes it. It also reads the verify_hook
+        // with the proofs on every commit the remote holds, started from
+        // each of its branches, so a case that reaches the final gate
+        // passes it. It also reads the verify_hook
         // of the local gate stub, so a case can move the pi-rukas under the
         // gate however the gate is run.
         fs::create_dir_all(r.at("calls")).unwrap();
@@ -582,7 +583,7 @@ impl Remote {
         r.exe(
             "bin/gh",
             &format!(
-                "#!/usr/bin/env bash\necho \"$*\" >>\"{d}/calls/gh\"\ncase \"$1 $2\" in\n  \"run list\")\n    [ ! -f \"{d}/verify_hook\" ] || . \"{d}/verify_hook\"\n    printf '['\n    first=1\n    while read -r c; do\n      [ \"$first\" = 1 ] || printf ','\n      first=0\n      printf '{{\"databaseId\":1,\"displayTitle\":\"release-gate %s with proofs and property tests\",\"status\":\"completed\",\"conclusion\":\"success\",\"url\":\"https://fake.test/acme/widget/actions/runs/1\"}}' \"$c\"\n    done < <(git -C \"{d}/origin.git\" rev-list --all)\n    printf ']\\n' ;;\nesac\n"
+                "#!/usr/bin/env bash\necho \"$*\" >>\"{d}/calls/gh\"\ncase \"$1 $2\" in\n  \"run list\")\n    [ ! -f \"{d}/verify_hook\" ] || . \"{d}/verify_hook\"\n    mapfile -t heads < <(git -C \"{d}/origin.git\" for-each-ref --format='%(refname:short)' refs/heads)\n    printf '['\n    first=1\n    while read -r c; do\n      for b in \"${{heads[@]}}\"; do\n        [ \"$first\" = 1 ] || printf ','\n        first=0\n        printf '{{\"databaseId\":1,\"displayTitle\":\"release-gate %s with proofs and property tests\",\"headBranch\":\"%s\",\"status\":\"completed\",\"conclusion\":\"success\",\"url\":\"https://fake.test/acme/widget/actions/runs/1\"}}' \"$c\" \"$b\"\n      done\n    done < <(git -C \"{d}/origin.git\" rev-list --all)\n    printf ']\\n' ;;\nesac\n"
             ),
         );
         // The python3 the counter of the head runs under: it keeps what it
