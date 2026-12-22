@@ -138,9 +138,7 @@ Each turn's container gets a copy of them, read-only, at the path a cycle has
 them, with `PI_ENSEMBLE_EXTRA_IMAGE_DIRS` and `PI_ENSEMBLE_PLAN_ISSUE`, the
 issue's number. The copy is
 `~/tehas/work/<name>-plan-<issue>.images`, removed after the turn. An image
-that cannot be fetched starts no session: exit 4, said on the issue. In a
-private repository such a link is left out with that reason instead, as for
-a cycle (see [tehas work](/tools-work#tehas-work)), and the session starts. Where
+that cannot be fetched starts no session: exit 4, said on the issue. Where
 the adapter host is installed and on, these notices of a first and a later
 turn go through its operator, and where its socket directory cannot be
 settled a notice says its line on standard error and the turn goes on.

@@ -57,11 +57,6 @@ const NOT_READ: &str = "the issue could not be read for its images";
 const OUTSIDE: &str = "A path outside the archive.";
 const NOT_WRITTEN: &str = "the issue's images could not be written";
 
-/// Why a link of an issue in a private repository is left out where its fetch
-/// failed: the code host does not give such a file to the factory's token
-/// (tehas-app/tehas-plugin-github#331).
-const PRIVATE: &str = "Not fetched: the repository is private, and the code host does not give its files to the factory.";
-
 const NOT_OPENED: &str = "The issue was not opened by an owner, member or collaborator, and its label was not applied by an allowed account.";
 
 /// A blueprints handle, read by the program's own caller.
@@ -699,9 +694,6 @@ pub struct Take<'a> {
     pub files: Vec<Ordered>,
     pub left: Vec<Ordered>,
     pub names: HashMap<String, Option<String>>,
-    /// The code host says the repository is private: a link whose fetch
-    /// fails is left out, and the start goes on without it.
-    pub private: bool,
 }
 
 impl Take<'_> {
@@ -770,24 +762,6 @@ impl Take<'_> {
         rc
     }
 
-    /// A fetch that gave no bytes stops the start with its words, except in
-    /// a private repository: there the code host gives the factory no file
-    /// at all, so the link is left out with that reason, the host's words
-    /// beside it, and the start goes on.
-    fn unfetched(&mut self, l: &Linked) -> Result<(), String> {
-        if !self.private {
-            return Err(self.not_fetched(l));
-        }
-        let why = self.net.why();
-        let reason = if why.is_empty() {
-            PRIVATE.to_string()
-        } else {
-            format!("{PRIVATE} The fetch said: {why}.")
-        };
-        self.leave(l, &reason, None);
-        Ok(())
-    }
-
     /// The words of a fetch that gave no bytes: the host's own, where the
     /// fetcher has any.
     fn not_fetched(&self, l: &Linked) -> String {
@@ -841,7 +815,7 @@ impl Take<'_> {
                 self.leave(l, OVER, None);
                 return Ok(());
             }
-            _ => return self.unfetched(l),
+            _ => return Err(self.not_fetched(l)),
         }
         let s = self.sniff(&l.link)?;
         if s.bytes > left {
@@ -890,7 +864,7 @@ impl Take<'_> {
                 self.leave(l, over, None);
                 return Ok(());
             }
-            _ => return self.unfetched(l),
+            _ => return Err(self.not_fetched(l)),
         }
         let s = self.sniff(&l.link)?;
         if s.bytes > left {
@@ -945,7 +919,7 @@ impl Take<'_> {
                 self.leave(l, &why, None);
                 return Ok(());
             }
-            _ => return self.unfetched(l),
+            _ => return Err(self.not_fetched(l)),
         }
         let s = self.sniff(&l.link)?;
         if !s.zip {
@@ -1223,7 +1197,7 @@ fn ticket(n: u64) -> Cite {
 /// Remake the directory from the issue's text, with a manifest.json. Err, with
 /// the reason, when the issue's images cannot be given and nothing may start.
 pub fn issue(run: &IssueRun, net: &dyn Net) -> Result<(), String> {
-    issue_read(run, net, None, &mut None, false)
+    issue_read(run, net, None, &mut None)
 }
 
 /// `issue` with the operator's site kept: where the caller read no answer
@@ -1232,16 +1206,13 @@ pub fn issue(run: &IssueRun, net: &dyn Net) -> Result<(), String> {
 /// the issue is not there answer the read as nothing at once; a site fault
 /// is tried `SITE_TRIES` times. Each leaves the empty directory and the
 /// same reason the failed read always gave. Its files are the `attachments` answer.
-/// `private` is the code host's word that the repository is private: a
-/// link whose fetch fails is then left out, and the start goes on.
 pub fn issue_served(
     run: &IssueRun,
     net: &dyn Net,
     tickets: &mut dyn Tickets,
     blues: &mut Option<Handle>,
-    private: bool,
 ) -> Result<(), String> {
-    issue_read(run, net, Some(tickets), blues, private)
+    issue_read(run, net, Some(tickets), blues)
 }
 
 /// The entry of the `attach issue` verb, one function a law can drive.
@@ -1297,28 +1268,18 @@ pub fn issue_entry(
     connect: &SiteOpener,
 ) -> Result<(), String> {
     match operator_at(lookup, home, connect)? {
-        None => issue_read(run, net, None, &mut None, false),
+        None => issue_read(run, net, None, &mut None),
         Some(site) => {
             // A refused opening is a failed ask, not an empty answer: the
             // start is held with the reason the read gives.
             let mut blues = Some(as_attach(site.as_ref())?);
             net.open(as_attach(site.as_ref())?);
-            let private = private(site.as_ref());
             match site.tickets(&Actor::Ours(Scope::Read), Caller::new("attach")) {
-                Ok(mut tickets) => issue_served(run, net, tickets.as_mut(), &mut blues, private),
+                Ok(mut tickets) => issue_served(run, net, tickets.as_mut(), &mut blues),
                 Err(_) => Err("no site serves the tickets port".to_string()),
             }
         }
     }
-}
-
-/// Whether the code host says the repository is private, through this
-/// program's own caller with read scope. A read that fails says nothing:
-/// a fetch that fails then stops the start, as for a public one.
-fn private(by: &dyn Site) -> bool {
-    by.code_host(&Actor::Ours(Scope::Read), Caller::new("attach"))
-        .and_then(|mut host| host.facts())
-        .is_ok_and(|facts| !facts.public)
 }
 
 pub(crate) fn issue_read(
@@ -1326,7 +1287,6 @@ pub(crate) fn issue_read(
     net: &dyn Net,
     site: Option<&mut dyn Tickets>,
     blues: &mut Option<Handle>,
-    private: bool,
 ) -> Result<(), String> {
     // The reason of a read that gave no answer: the same words as ever.
     let not_read = || NOT_READ.to_string();
@@ -1465,7 +1425,6 @@ pub(crate) fn issue_read(
         files: Vec::new(),
         left: Vec::new(),
         names,
-        private,
     };
     take.all(&links)?;
     take.left.extend(left_out);
@@ -1708,7 +1667,6 @@ pub fn answer(
             .collect(),
         left: Vec::new(),
         names: HashMap::new(),
-        private: false,
     };
     if let Err(why) = take.all(&links) {
         let _ = rm_rf(&copy);

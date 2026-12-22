@@ -546,33 +546,6 @@ fn an_image_that_cannot_be_fetched_curl_rc_starts_no_cycle_exit_4_said_on_the_is
     }
 }
 
-/// In a private repository the code host gives the factory no file of an
-/// issue: one that cannot be fetched is left out with that reason, said on
-/// the issue, and the cycle starts with what came (tehas-app/tehas-plugin-github#331).
-#[test]
-fn an_image_of_a_private_repository_that_cannot_be_fetched_is_left_out_and_the_cycle_starts() {
-    let w = world("images-private");
-    w.images_on(&[]);
-    w.net(&format!("{A}/1111"), PNG);
-    w.net_rc(&format!("{A}/2222"), 22);
-    w.issue_is(&format!("![a]({A}/1111) ![b]({A}/2222)"), "", "");
-    w.site_private();
-    w.writes_to_site();
-    let r = w.work7();
-    assert_eq!(r.rc, 2, "{}", r.out);
-    let why = "Not fetched: the repository is private, and the code host does not give its files to the factory. The fetch said: the site could not be reached.";
-    assert_eq!(
-        w.manifest(".leftOut | map(.reason)"),
-        format!(r#"["{why}"]"#)
-    );
-    assert_eq!(w.manifest(".images | length"), "1");
-    has(&w.notes(), &format!("- {A}/2222: {why}"));
-    has(
-        &cycle_line(&w),
-        &format!("{RUNNER} work-classic 7 --timeout 360 --json"),
-    );
-}
-
 #[test]
 fn an_issue_github_does_not_hand_out_starts_no_cycle_and_what_the_last_cycle_left_stays_where_it_is(
 ) {

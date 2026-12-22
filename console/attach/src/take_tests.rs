@@ -123,7 +123,6 @@ fn take<'a>(net: &'a Fake, dir: &'a str, wants: Wants) -> Take<'a> {
         files: Vec::new(),
         left: Vec::new(),
         names: HashMap::new(),
-        private: false,
     }
 }
 
@@ -593,37 +592,6 @@ fn a_fetch_that_fails_stops_the_start_and_says_which_link() {
     );
 }
 
-/// In a private repository the code host gives the factory no file: a fetch
-/// that fails leaves its link out with that reason, of every kind, with the
-/// host's words where it has any, and the start goes on with what came.
-#[test]
-fn in_a_private_repository_a_fetch_that_fails_is_left_out_and_said() {
-    let (_scratch, dir) = scratch();
-    let (md, png, zip, given) = (
-        file(1, "a.md"),
-        file(2, "b.png"),
-        file(3, "c.zip"),
-        file(4, "d.png"),
-    );
-    let mut net = Fake::default();
-    for l in [&md, &png, &zip] {
-        net.rc.insert(l.clone(), 22);
-    }
-    let mut t = take(&net, &dir, ALL);
-    t.private = true;
-    t.all(&[body(&md), body(&png), body(&zip), body(&given)])
-        .unwrap();
-    let why = "Not fetched: the repository is private, and the code host does not give its files to the factory.";
-    assert_eq!(reasons(&t), [why; 3]);
-    assert_eq!(names(&t.images), ["image-1.png"]);
-    // A public one still stops the start on the first.
-    let mut t = take(&net, &dir, ALL);
-    assert_eq!(
-        t.all(&[body(&md)]),
-        Err(format!("{md} could not be fetched"))
-    );
-}
-
 /// A fetch that ends before the file is whole leaves nothing of it behind,
 /// whether it was cut at the limit or failed on its way.
 #[test]
@@ -862,7 +830,6 @@ fn a_path_out_of_a_child_is_held_to_the_shape_of_a_cleaned_name() {
         files: Vec::new(),
         left: Vec::new(),
         names: HashMap::new(),
-        private: false,
     };
     t.all(&[body(&file(1, "a.zip"))]).unwrap();
     assert!(t.files.is_empty());
@@ -1608,14 +1575,7 @@ fn a_served_checker_answers_through_the_port_and_starts_no_process() {
     let mut tickets = served_handle(&faulty);
     let mut files = Some(served_files(&faulty));
     let net = Fake::default();
-    issue_served(
-        &run_of(&dir, "", ""),
-        &net,
-        tickets.as_mut(),
-        &mut files,
-        false,
-    )
-    .unwrap();
+    issue_served(&run_of(&dir, "", ""), &net, tickets.as_mut(), &mut files).unwrap();
     let m: Value =
         serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap()).unwrap();
     took_the_named_file(&net, m["images"][0]["link"].as_str().unwrap());
@@ -1639,14 +1599,7 @@ fn served_shape_read(site: &dyn Site, base: &str, files: Option<Handle>) -> Stri
     let net = Listed(&fake);
     let mut tickets = served_handle(site);
     let mut blues = files;
-    issue_served(
-        &run_of(&dir, "", ""),
-        &net,
-        tickets.as_mut(),
-        &mut blues,
-        false,
-    )
-    .unwrap();
+    issue_served(&run_of(&dir, "", ""), &net, tickets.as_mut(), &mut blues).unwrap();
     assert!(
         fake.fetched.borrow().is_empty(),
         "a link the site does not list is never fetched, though its bytes stand ready"
@@ -1718,13 +1671,7 @@ fn a_served_files_question_that_faults_holds_the_start_and_never_says_no_files()
     let mut tickets = served_handle(&faulty);
     let mut blues = Some(served_files(&faulty));
     assert_eq!(
-        issue_served(
-            &run_of(&dir, "", ""),
-            &net,
-            tickets.as_mut(),
-            &mut blues,
-            false
-        ),
+        issue_served(&run_of(&dir, "", ""), &net, tickets.as_mut(), &mut blues),
         Err("the issue could not be read for its images".to_string()),
         "the faulted files question holds the start with the reason the read gives"
     );
@@ -1753,7 +1700,7 @@ fn where_no_site_stands_the_answer_names_the_host_silent_and_nothing_is_fetched(
     let net = Children::new("attach-under-law");
     let body = format!("See {} and {}", file(1, "a.png"), file(2, "c.txt"));
     let data = json!({"body": body, "author_association": "member"}).to_string();
-    issue_read(&run_of(&dir, &data, ""), &net, None, &mut None, false).unwrap();
+    issue_read(&run_of(&dir, &data, ""), &net, None, &mut None).unwrap();
     let m: Value =
         serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap()).unwrap();
     assert_eq!(m["images"], json!([]), "no host, so no bytes");
@@ -1803,7 +1750,7 @@ fn a_childs_files_ask_that_fails_says_the_files_could_not_be_asked_for() {
     net.open(served_files(&faulty));
     let data = json!({"body": body, "author_association": "member"}).to_string();
     let mut blues = Some(served_files(&faulty));
-    issue_read(&run_of(&dir, &data, ""), &net, None, &mut blues, false).unwrap();
+    issue_read(&run_of(&dir, &data, ""), &net, None, &mut blues).unwrap();
     let m: Value =
         serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap()).unwrap();
     assert_eq!(m["images"], json!([]), "a failed ask fetches nothing");
@@ -2045,14 +1992,7 @@ fn what_the_site_does_not_list_is_never_fetched() {
     let net = Fake::default();
     let mut tickets = served_handle(&faulty);
     let mut files = Some(served_files(&faulty));
-    issue_served(
-        &run_of(&dir, "", ""),
-        &net,
-        tickets.as_mut(),
-        &mut files,
-        false,
-    )
-    .unwrap();
+    issue_served(&run_of(&dir, "", ""), &net, tickets.as_mut(), &mut files).unwrap();
     let m: Value =
         serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap()).unwrap();
     took_the_named_file(&net, m["images"][0]["link"].as_str().unwrap());
@@ -2107,7 +2047,6 @@ fn with_an_approval_record_the_left_out_link_keeps_its_place_in_the_record() {
         &net,
         tickets.as_mut(),
         &mut files,
-        false,
     )
     .unwrap();
     let m: Value =
@@ -2192,7 +2131,7 @@ fn a_served_read_of_a_missing_issue_refuses_as_the_direct_read_does() {
     let mut tickets = served_handle(&faulty);
     let run = run_of(&dir, "", "");
     assert_eq!(
-        issue_served(&run, &Fake::default(), tickets.as_mut(), &mut None, false),
+        issue_served(&run, &Fake::default(), tickets.as_mut(), &mut None),
         Err("the issue could not be read for its images".to_string()),
         "an issue the site says is not there is refused with the words the failed read always gave"
     );
@@ -2213,7 +2152,7 @@ fn a_served_site_fault_reads_as_a_fault_and_is_tried_three_times() {
     let mut tickets = served_handle(&faulty);
     let run = run_of(&dir, "", "");
     assert_eq!(
-        issue_served(&run, &Fake::default(), tickets.as_mut(), &mut None, false),
+        issue_served(&run, &Fake::default(), tickets.as_mut(), &mut None),
         Err("the issue could not be read for its images".to_string()),
         "a site that never answers leaves the empty directory, as a failed read always did"
     );
@@ -2245,7 +2184,7 @@ fn a_served_refresh_note_takes_the_link_the_site_gives() {
     let w = served_site("Words only.", "alice", Relation::Member);
     let faulty = Faulty::new(FakeSite::new(&w));
     let mut tickets = served_handle(&faulty);
-    issue_served(&run, &net, tickets.as_mut(), &mut None, false).unwrap();
+    issue_served(&run, &net, tickets.as_mut(), &mut None).unwrap();
     let blob: Value =
         serde_json::from_str(&fs::read_to_string(format!("{dir}/comments.json")).unwrap()).unwrap();
     assert_eq!(
@@ -2269,7 +2208,7 @@ fn a_served_read_leaves_an_outsiders_links_and_takes_a_members() {
         let net = Fake::default();
         let mut run = run_of(&dir, "", "");
         run.approved = "host";
-        issue_served(&run, &net, tickets.as_mut(), &mut files, false).unwrap();
+        issue_served(&run, &net, tickets.as_mut(), &mut files).unwrap();
         let m: Value =
             serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap())
                 .unwrap();
