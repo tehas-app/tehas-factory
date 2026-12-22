@@ -4,7 +4,9 @@
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
-use tehas_core::credit::{self, Account, Approvers, CreditRead, Credits, IssueRead, PinState};
+use tehas_core::credit::{
+    self, Account, Approvers, Approves, CreditRead, Credits, IssueRead, PinState,
+};
 use tehas_core::label_pins::{Record, GRANTING};
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{
@@ -49,11 +51,38 @@ pub struct Who<'a> {
 /// The reads of a case that failed or fell short: the issues whose labels
 /// were not read whole (`carried`) and whose histories were cut at the
 /// bound (`cut`), and whether the repository's labels were read (`marks`).
+/// `comments` are the approval comments the poll read, with the setting on:
+/// an issue and the login that wrote the one line that approves it.
 #[derive(Default)]
 pub struct Short<'a> {
     pub carried: &'a [u64],
     pub cut: &'a [u64],
     pub marks: bool,
+    pub comments: &'a [(u64, &'a str)],
+}
+
+/// The comments of `n` the comment approval read: one that `by` wrote, the
+/// one line that names the issue and the sum, unedited and never used.
+fn approves(n: u64, by: &str) -> Approves {
+    let sum = "SUM";
+    let mut c = tehas_ports::Comment::new(
+        tehas_ports::CommentId::new(format!("IC_{n}")),
+        At::new(1_577_836_800),
+        tehas_ports::Revision::new("r1"),
+        tehas_ports::WebLink::new("https://fake.test/c").expect("a whole web address"),
+    );
+    let mut a = tehas_ports::Account::new(Realm::CodeHost, Login::new(by), AccountKind::Person);
+    a.id = Some(AccountId::new(uid(by)));
+    c.author = Some(a);
+    c.body = format!("Start #{n} on {sum}");
+    c.raw = Some(c.body.clone());
+    Approves {
+        comments: Ok(Whole::new(vec![c])),
+        sum: sum.to_string(),
+        used: Some(Default::default()),
+        last_start: None,
+        capped: false,
+    }
 }
 
 /// Who credits each approval of a snapshot: every issue's label events
@@ -238,6 +267,11 @@ pub fn of_snapshot(snap: &str, who: &Who, short: &Short) -> Credits {
         .iter()
         .map(|(n, _)| (*n, carried_of(*n).iter().map(|l| mark_of(l)).collect()))
         .collect();
+    let approved: BTreeMap<u64, Approves> = short
+        .comments
+        .iter()
+        .map(|(n, by)| (*n, approves(*n, by)))
+        .collect();
     let reads: Vec<IssueRead> = histories
         .iter()
         .map(|(n, history)| IssueRead {
@@ -245,7 +279,7 @@ pub fn of_snapshot(snap: &str, who: &Who, short: &Short) -> Credits {
             carried: (!short.carried.contains(n)).then(|| carried[n].as_slice()),
             history,
             consumed: tehas_core::credit::Consumed::Never,
-            approve: None,
+            approve: approved.get(n),
             board: None,
         })
         .collect();

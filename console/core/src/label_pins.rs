@@ -1,7 +1,8 @@
 //! The pins of the granting `tehas:` labels: `$TEHAS_HOME/state/labels`, one
 //! `<name>\t<GitHub node id>` line each. The dispatcher judges each label
-//! application against them (tehas_dispatch::pins), and `tehas labels` pins
-//! the labels it made (`pin_made`).
+//! application against them (tehas_dispatch::pins), and `tehas labels` and
+//! the setup that makes the labels on the adapter's child host pin the
+//! labels they made (`pin_made`, from the site's marks through `site`).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -10,6 +11,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use crate::file::ReadError;
+
+pub mod site;
 
 /// The labels whose application the dispatcher takes as a person's word to
 /// start or plan work, the ones `tehas labels` pins. A lone `tehas:blocked` starts an issue once its

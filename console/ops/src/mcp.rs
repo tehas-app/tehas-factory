@@ -142,7 +142,8 @@ fn snapshot_dir(dir: &Path) -> Result<(), String> {
 /// and an account the host does not admit on its socket, leave the mount
 /// out and say so: the answers then carry no links, as they do with no
 /// adapter host. The container's program carries this account's own uid
-/// and gid, so a connection made here is what it can make there.
+/// and gid and no other group; the socket's mode lets in its group and
+/// others alike, so a connection made here is what it can make there.
 fn adapter_folder(home: &str) -> Option<String> {
     let lookup = tehas_core::features::env_lookup;
     if !tehas_core::features::adapter_installed_in(&lookup, Some(Path::new(home))) {
