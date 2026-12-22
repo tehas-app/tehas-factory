@@ -1289,8 +1289,12 @@ mod tests {
                 .collect();
             tx.send(read).ok();
         });
+        // A linear scan of these texts takes under a second of a debug build
+        // on a quiet machine and about two on a loaded one. A scan that reads
+        // the run again for each token start takes minutes, so the bound
+        // stands far above any load and still below that.
         let read = rx
-            .recv_timeout(std::time::Duration::from_secs(2))
+            .recv_timeout(std::time::Duration::from_secs(30))
             .expect("the scan ends within its bound");
         let hidden: Vec<&str> = read.iter().map(|(h, _)| h.as_str()).collect();
         assert_eq!(
