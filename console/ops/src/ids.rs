@@ -793,7 +793,7 @@ pub(crate) fn give_the_bot_its_identity(
             "user.name"
         };
         return refused(format!(
-            "{set} is set and {missing} is not, and a cycle needs both: set {missing} with git config --global, or unset {set} to have the bot's identity written"
+            "{set} is set and {missing} is not, and a cycle needs both: set {missing} in git's global settings, or unset {set} to have the bot's identity written"
         ));
     }
     if held.kept() {
