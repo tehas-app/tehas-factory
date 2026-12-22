@@ -538,6 +538,71 @@ mod tests {
     }
 
     #[test]
+    fn each_part_of_the_gate_on_the_lane_is_a_job_that_reruns_alone() {
+        // tehas-app/tehas-factory#5766: `gh run rerun --failed` runs again
+        // only the red jobs, so a red image build does not run
+        // scripts/verify.sh again. Each job stands alone: it needs no other,
+        // checks the commit, checks it out and sets up its own tools.
+        assert!(jobs(GATE).iter().all(|(n, _)| *n != "gate"));
+        let verify_sh = "run: scripts/verify.sh\n";
+        let laws = "bash scripts/pinworld-laws.sh \"$stage\"\n";
+        let build = "host/sandbox/build.sh\n";
+        let smoke = "vipune search";
+        let kept = "actions/upload-artifact@";
+        let lane = |name: &str, has: &[&str], lacks: &[&str]| {
+            let body = job(GATE, name);
+            assert!(
+                body.contains("    runs-on: [self-hosted, speedlane]\n"),
+                "{name}"
+            );
+            assert!(!body.contains("    needs:"), "{name} waits for another job");
+            for line in [
+                "[[ $COMMIT =~ ^[0-9a-f]{40}$ ]] || ",
+                "ref: ${{ inputs.commit }}\n",
+                "persist-credentials: false\n",
+                "rev-parse HEAD)\" = \"$COMMIT\"\n",
+            ]
+            .iter()
+            .chain(has)
+            {
+                assert!(body.contains(line), "{name}: {line}");
+            }
+            for other in lacks {
+                assert!(!body.contains(other), "{name} also runs {other}");
+            }
+            body
+        };
+        let verify = lane(
+            "verify",
+            &[verify_sh, "TEHAS_TEST_JOBS=", kept],
+            &[laws, build, smoke],
+        );
+        let adapter = lane(
+            "adapter",
+            &["adapter-component --root . ", laws],
+            &[verify_sh, build, smoke, kept],
+        );
+        lane("image", &[build, smoke], &[verify_sh, laws, kept]);
+        // The full log of a red verify is kept by attempt, so the log of a
+        // rerun does not meet the one of the attempt before it.
+        assert!(verify.contains("          name: verify-log-${{ github.run_attempt }}\n"));
+        // A tool both jobs set up is set up the same way in both.
+        let step = |body: &str, name: &str| {
+            let at = body
+                .find(&format!("      - name: {name}\n"))
+                .unwrap_or_else(|| panic!("no step {name}"));
+            let rest = &body[at + 1..];
+            rest[..rest.find("\n      - ").unwrap_or(rest.len())].to_string()
+        };
+        for name in [
+            "cargo-nextest at the pinned version",
+            "the cargo build kept between runs",
+        ] {
+            assert_eq!(step(&verify, name), step(&adapter, name), "{name}");
+        }
+    }
+
+    #[test]
     fn express_batches_go_to_the_lane_and_the_rest_stay() {
         assert!(VERIFY.contains(
             "runs-on: ${{ (startsWith(github.head_ref, 'choo-choore-') || startsWith(github.head_ref, 'epic-express-')) && fromJSON('[\"self-hosted\", \"speedlane\"]') || fromJSON('[\"self-hosted\", \"tehas\"]') }}\n"
