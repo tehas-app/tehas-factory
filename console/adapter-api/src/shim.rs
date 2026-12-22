@@ -90,7 +90,7 @@ use tehas_ports::{
     Within, WorkItem,
 };
 use url::Url;
-use wasmtime::component::{Component, Instance, Linker, ResourceAny, Val};
+use wasmtime::component::{Component, Func, Instance, Linker, ResourceAny, Val};
 use wasmtime::{ResourceLimiter, Store};
 
 use crate::bindings;
@@ -1667,6 +1667,34 @@ type Call<'a, T, W> = Box<
     dyn FnOnce(&Guest, &mut Store<T>, ResourceAny) -> wasmtime::Result<Result<W, w::Outcome>> + 'a,
 >;
 
+/// A call of the site's exports with the raw instance beside the
+/// bindings: an export the host's typed view leaves out (`minor`) is
+/// called off the instance itself (`site_func`).
+type Reach<'a, T, W> = Box<
+    dyn FnOnce(
+            &Guest,
+            &Instance,
+            &mut Store<T>,
+            ResourceAny,
+        ) -> wasmtime::Result<Result<W, w::Outcome>>
+        + 'a,
+>;
+
+/// `call` as a `Reach` that leaves the raw instance alone.
+fn typed<'a, T: 'static, W: 'a>(call: Call<'a, T, W>) -> Reach<'a, T, W> {
+    Box::new(move |g, _, s, h| call(g, s, h))
+}
+
+/// The function `name` of the site's interface in `instance`, looked up
+/// by its name off the instance itself: `[method]code-host.diff`,
+/// `[static]runs.open`. None where the component exports no such
+/// function, as one built for an older minor of the world does not.
+fn site_func<T>(store: &mut Store<T>, instance: &Instance, name: &str) -> Option<Func> {
+    let site = instance.get_export_index(&mut *store, None, SITE)?;
+    let func = instance.get_export_index(&mut *store, Some(&site), name)?;
+    instance.get_func(&mut *store, func)
+}
+
 impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
     /// The adapter of a pass: `component` instantiated in `store` through
     /// `linker`, and the realms it serves, asked once. The store's data
@@ -1756,13 +1784,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
         let Pass {
             store, instance, ..
         } = &mut *pass;
-        let Some(site) = instance.get_export_index(&mut *store, None, SITE) else {
-            return false;
-        };
-        let Some(word) = instance.get_export_index(&mut *store, Some(&site), NAMING) else {
-            return false;
-        };
-        let Some(func) = instance.get_func(&mut *store, word) else {
+        let Some(func) = site_func(store, instance, NAMING) else {
             return false;
         };
         // The call is at the component's own level, where the world's
@@ -1869,14 +1891,50 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
             &String,
         ) -> wasmtime::Result<Result<ResourceAny, w::Outcome>>,
     ) -> Got<Handle<T>> {
+        self.open_export(port, by, caller, None, |g, _, s, by, caller| {
+            open(g, s, by, caller)
+        })
+    }
+
+    /// `open` of a resource the host's typed view may leave out: `export`
+    /// names its `[static]` open in the site's interface, and `open` is
+    /// handed the raw instance to call it off. Where the instance exports
+    /// no such function, as a component of an older minor of the world
+    /// does not, the open answers `LATER` before anything enters the
+    /// component. None names no export: a resource of the typed view.
+    fn open_export(
+        &self,
+        port: PortName,
+        by: &Actor,
+        caller: Caller,
+        export: Option<&str>,
+        open: impl FnOnce(
+            &Guest,
+            &Instance,
+            &mut Store<T>,
+            &w::Actor,
+            &String,
+        ) -> wasmtime::Result<Result<ResourceAny, w::Outcome>>,
+    ) -> Got<Handle<T>> {
         // The lock is let go before the fault is read: `failed_at` takes
         // it again to ask the store what the call made.
         let opened = {
             let mut pass = lock(&self.pass);
+            let Pass {
+                store, instance, ..
+            } = &mut *pass;
+            if export.is_some_and(|name| site_func(store, instance, name).is_none()) {
+                return Err(LATER);
+            }
             bound_pass(&mut pass, self.until, None, false);
-            let Pass { store, world, .. } = &mut *pass;
+            let Pass {
+                store,
+                world,
+                instance,
+            } = &mut *pass;
             open(
                 world.tehas_adapter_site(),
+                instance,
                 &mut *store,
                 &to::actor(by),
                 &caller.as_str().to_string(),
@@ -2465,9 +2523,32 @@ impl<T: Given + Send + 'static> Handle<T> {
         call: Call<'_, T, W>,
         read: impl FnOnce(W) -> Got<R>,
     ) -> Got<R> {
+        self.ask_export(until, None, entry, typed(call), read)
+    }
+
+    /// `ask_by` of an export the host's typed view may leave out: `export`
+    /// names it in the site's interface, and `call` is handed the raw
+    /// instance to call it off. Where the instance exports no such
+    /// function, as a component of an older minor of the world does not,
+    /// the call answers `LATER` first: before its deadline is read, before
+    /// the pin's question (`confirm`) and before any entry, so nothing is
+    /// sent. Past that it is `ask_by`'s call, its bound, deadline, trap
+    /// count and `ANSWER` cap all the same. None names no export: a call
+    /// of the typed view.
+    fn ask_export<W, R>(
+        &mut self,
+        until: Option<At>,
+        export: Option<&str>,
+        entry: &Entry,
+        call: Reach<'_, T, W>,
+        read: impl FnOnce(W) -> Got<R>,
+    ) -> Got<R> {
+        if let Some(name) = export {
+            self.exports(name)?;
+        }
         past(until)?;
         let until = self.confirm(until)?;
-        match self.raw_by(until, Some(entry), call) {
+        match self.raw_export(until, Some(entry), call) {
             Ok(Ok(value)) => {
                 let _bot = from::bot(self.bot);
                 read(value)
@@ -2592,13 +2673,38 @@ impl<T: Given + Send + 'static> Handle<T> {
         entry: Option<&Entry>,
         call: Call<'_, T, W>,
     ) -> Result<Result<W, w::Outcome>, Fault> {
+        self.raw_export(until, entry, typed(call))
+    }
+
+    /// `raw_by` with the raw instance handed to the call beside the
+    /// bindings.
+    fn raw_export<W>(
+        &self,
+        until: Option<At>,
+        entry: Option<&Entry>,
+        call: Reach<'_, T, W>,
+    ) -> Result<Result<W, w::Outcome>, Fault> {
         // The handle's actor decides the entry as it enters: the mark of
         // a stranger's handle rides the call from `bound_end`, whatever
         // the port method named.
         let mut pass = lock(&self.pass);
         bound_pass(&mut pass, until, entry, self.bare);
-        let Pass { store, world, .. } = &mut *pass;
-        call(world.tehas_adapter_site(), store, self.handle).map_err(|e| Fault::of(&e))
+        let Pass {
+            store,
+            world,
+            instance,
+        } = &mut *pass;
+        call(world.tehas_adapter_site(), instance, store, self.handle).map_err(|e| Fault::of(&e))
+    }
+
+    /// `LATER` where the handle's instance exports no function `name` in
+    /// the site's interface. The look up enters nothing.
+    fn exports(&self, name: &str) -> Got<()> {
+        let mut pass = lock(&self.pass);
+        let Pass {
+            store, instance, ..
+        } = &mut *pass;
+        site_func(store, instance, name).map(|_| ()).ok_or(LATER)
     }
 
     /// A call that answers a value of each key it was asked of. Each key
