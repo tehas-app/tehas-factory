@@ -17,7 +17,7 @@ use std::sync::OnceLock;
 const LAYERS: &[&[&str]] = &[
     &["tehas-ports"],
     &["tehas-core", "tehas-adapter-api"],
-    &["attach", "tehas-plugin-api"],
+    &["attach", "tehas-forge-supervise", "tehas-plugin-api"],
     &[
         "store",
         "analytics",

@@ -264,7 +264,7 @@ fn now_secs() -> i64 {
 
 /// A handle as a frame carries it: its id, the token's secret and its
 /// expiry. The caller writes it with the call and in a renewal's answer.
-pub(crate) fn handle_item(id: u64, token: &Token) -> Item {
+pub fn handle_item(id: u64, token: &Token) -> Item {
     Item::Map(vec![
         ("id".to_string(), Item::Int(i64::try_from(id).unwrap_or(-1))),
         (
@@ -288,7 +288,7 @@ pub(crate) fn handle_of(item: &Item) -> Option<(u64, Token)> {
 /// expiry, and the account the token was proved with at the sign-in. The
 /// caller writes it for a handle opened as that person's; a frame that
 /// carries it carries no `token`, and a renewal is never asked for it.
-pub(crate) fn person_item(id: u64, token: &Token, who: &tehas_ports::AccountId) -> Item {
+pub fn person_item(id: u64, token: &Token, who: &tehas_ports::AccountId) -> Item {
     Item::Map(vec![
         ("id".to_string(), Item::Int(i64::try_from(id).unwrap_or(-1))),
         (

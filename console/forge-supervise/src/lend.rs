@@ -1,0 +1,150 @@
+//! Whose session the supervisor serves, what each admitted call is asked
+//! as, and which token it is lent. The frame never picks any of it.
+//!
+//! The rows:
+//!
+//! | session | port | token | asked as |
+//! | --- | --- | --- | --- |
+//! | a cycle, or one with the merge grant | blueprint-writes, ticket-writes | the app's | `Ours(Cycle)` or `Ours(CycleMerge)` |
+//! | a cycle, or one with the merge grant | every other port | the lender's | the same |
+//! | a planning turn | every port | the turn's own | `Ours(Session)` |
+//! | a dev session on a person's token | the person's methods | the person's own | `Person` |
+//!
+//! The app token writes as the cycle, never as `Full`, so the host checks
+//! the text of a blueprint or ticket write a second time. A person's
+//! session admits only the methods a person's token serves
+//! (`tehas_adapter_api::lend::PERSON_METHODS`); any other is refused at
+//! the list, before a token is chosen.
+
+use std::net::IpAddr;
+
+use tehas_adapter_api::lend::serves_person;
+use tehas_adapter_api::may;
+use tehas_adapter_api::sockets::Port;
+use tehas_ports::{Actor, PersonKey, PersonToken, Scope, Token};
+
+use crate::allow;
+
+/// Whose session forge.sock serves.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Who {
+    /// A cycle's container.
+    Cycle,
+    /// A cycle's container with the product's merge grant.
+    CycleMerge,
+    /// A planning turn's container, on the turn's own token.
+    Turn,
+    /// A dev session on the person's own token.
+    Person(PersonKey),
+}
+
+impl Who {
+    /// The actor every call of the session is asked as.
+    pub fn actor(&self) -> Actor {
+        match self {
+            Who::Cycle => Actor::Ours(Scope::Cycle),
+            Who::CycleMerge => Actor::Ours(Scope::CycleMerge),
+            Who::Turn => Actor::Ours(Scope::Session),
+            Who::Person(key) => Actor::Person(key.clone()),
+        }
+    }
+
+    /// The scope a call carries, where the session has one.
+    pub fn scope(&self) -> Option<Scope> {
+        match self.actor() {
+            Actor::Ours(scope) => Some(scope),
+            _ => None,
+        }
+    }
+}
+
+/// Where a call's token comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// The App's installation token.
+    App,
+    /// The token the injected lender lends.
+    Lender,
+    /// The planning turn's own token.
+    Turn,
+    /// The person's own token.
+    Person,
+}
+
+/// One call's lend: where its token comes from, and the actor it is
+/// asked as.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lent {
+    pub from: Source,
+    pub by: Actor,
+}
+
+/// Where the tokens come from: injected, so the supervisor holds no way
+/// of its own to mint one.
+pub trait Lender: Send + Sync {
+    /// A token of `from` (never [`Source::Person`]) for one call or one
+    /// renewal; None when there is none to give.
+    fn token(&self, from: Source) -> Option<Token>;
+    /// The person's own token and account; None when there is none.
+    fn person(&self) -> Option<PersonToken> {
+        None
+    }
+    /// The addresses core resolved, carried with each call.
+    fn resolved(&self) -> Vec<(String, Vec<IpAddr>)> {
+        Vec::new()
+    }
+}
+
+/// Why a call is not admitted. Each answers the container `Forbidden`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// No row of the list names it.
+    Unlisted,
+    /// A row under the merge grant, and the session is neither the
+    /// grant's nor a person's.
+    Grant,
+    /// A person's session, and a method a person's token does not serve.
+    Person,
+    /// The scope does not allow it (`tehas_adapter_api::may`).
+    Scope,
+}
+
+/// The lend of an admitted call on `port`: total, one row for each
+/// session and port.
+pub fn choose(who: &Who, port: Port) -> Lent {
+    let from = match who {
+        Who::Cycle | Who::CycleMerge => match port {
+            Port::BlueprintWrites | Port::TicketWrites => Source::App,
+            _ => Source::Lender,
+        },
+        Who::Turn => Source::Turn,
+        Who::Person(_) => Source::Person,
+    };
+    Lent {
+        from,
+        by: who.actor(),
+    }
+}
+
+/// Whether `who` may ask `method` of `port`, and the lend it is asked
+/// with: a row of the list, the merge grant where the row needs it, a
+/// person's method on a person's session, and the host's scope rule.
+pub fn decide(who: &Who, port: Port, method: &str) -> Result<Lent, Refusal> {
+    let row = allow::row_of(port, method).ok_or(Refusal::Unlisted)?;
+    // A person's session merges by the person's own token, as a person
+    // may; of the factory's sessions, the merge grant's alone.
+    if row.grant && !matches!(who, Who::CycleMerge | Who::Person(_)) {
+        return Err(Refusal::Grant);
+    }
+    if matches!(who, Who::Person(_)) && !serves_person(port.name(), method) {
+        return Err(Refusal::Person);
+    }
+    let lent = choose(who, port);
+    if !may(&lent.by, port, method) {
+        return Err(Refusal::Scope);
+    }
+    Ok(lent)
+}
+
+#[cfg(test)]
+mod tests;

@@ -92,6 +92,10 @@ pub mod stamp;
 pub mod typed;
 pub mod words;
 
+/// What an actor may ask of a handle, as the host rules it on every
+/// socket: a caller that holds the host's rule before it asks (the forge
+/// supervisor) asks it here.
+pub use scopes::may;
 #[cfg(feature = "component")]
 pub use shim::Adapter;
 
