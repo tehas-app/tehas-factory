@@ -1,14 +1,18 @@
 //! The world's minor 3.1.0 under the host. A component built for 3.0.0
-//! (the probe of `Kind::Older`) instantiates and serves as it did, and a
-//! component of 3.1.0 (the forwarding probe) loads beside it. The host
-//! does not ask a component for what 3.1.0 added yet, so under either the
-//! code host's `diff` and `merge-ways`, its writes' `set-draft` and
-//! `merge-as`, and the runs handle answer `refused` of `unsupported`.
+//! (the probe of `Kind::Older`) instantiates and serves as it did, and is
+//! sent nothing of what 3.1.0 added: the code host's `diff` and
+//! `merge-ways`, its writes' `set-draft` and `merge-as`, and the runs
+//! handle answer `refused` of `unsupported` before anything reaches the
+//! site, the pin's question of the project's facts among it. A component
+//! of 3.1.0 (the forwarding probe) loads beside it; the host does not ask
+//! it what 3.1.0 added yet, so under it too each answers `refused` of
+//! `unsupported` until the host serves it.
 
 use std::sync::Arc;
 
-use crate::probe::{self, Kind, Lie, MEMORY};
+use crate::probe::{self, HostGives, Kind, Lie, MEMORY};
 use tehas_adapter_api::imports;
+use tehas_adapter_api::shim::Adapter;
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::*;
 
@@ -18,39 +22,70 @@ fn full() -> Actor {
     Actor::Ours(Scope::Full)
 }
 
+fn unsupported<T>() -> Got<T> {
+    Err(Outcome::Refused(Refusal::Unsupported))
+}
+
 /// The version of the world the probe of `kind` imports.
 fn version(kind: Kind) -> Option<&'static str> {
     let (engine, component, _) = probe::probe(kind);
     imports::version_of(component, engine)
 }
 
-/// The adapter of `kind` over the fake answers what 3.0.0 had and refuses
-/// each method 3.1.0 added as unsupported.
-fn serves_the_old_and_refuses_the_new(kind: Kind) {
-    let w = World::same_item();
-    let adapter = probe::made(FakeSite::new(&w), Lie::None, Arc::default(), MEMORY, kind)
-        .expect("the component instantiates under this host");
-    let unsupported = Err(Outcome::Refused(Refusal::Unsupported));
+/// The adapter of `kind` over the fake of `w`, its writes pinned to the
+/// world's own project: a write that asked the pin's question would send
+/// a read of the project's facts.
+fn pinned(w: &World, kind: Kind) -> Adapter<probe::Host> {
+    let gives = HostGives {
+        pin: Some(w.project_id()),
+        ..HostGives::new(Arc::new(SameItem))
+    };
+    probe::made_linked(
+        FakeSite::new(w),
+        Lie::None,
+        Arc::default(),
+        MEMORY,
+        kind,
+        gives,
+    )
+    .expect("the component instantiates under this host")
+}
+
+/// The adapter answers what 3.0.0 had.
+fn serves_the_old(adapter: &Adapter<probe::Host>) {
     assert!(!adapter.realms().is_empty(), "the site answers its realms");
     let mut reads = adapter.code_host(&full(), C).expect("the code host opens");
     assert!(reads.facts().is_ok(), "a read of 3.0.0 is served");
-    let no = ChangeNo::new(1).unwrap();
+}
+
+/// The code host's reads 3.1.0 added, each refused as unsupported.
+fn code_host_refuses(adapter: &Adapter<probe::Host>, no: ChangeNo) {
+    let mut reads = adapter.code_host(&full(), C).expect("the code host opens");
     let mut sink = Vec::new();
-    assert_eq!(reads.diff(no, 1000, &mut sink), unsupported);
-    assert!(sink.is_empty());
-    assert_eq!(
-        reads.merge_ways(),
-        Err(Outcome::Refused(Refusal::Unsupported))
-    );
+    assert_eq!(reads.diff(no, 1000, &mut sink), unsupported());
+    assert!(sink.is_empty(), "no byte of a diff was written");
+    assert_eq!(reads.merge_ways(), unsupported());
+}
+
+/// The code host's writes 3.1.0 added, each refused as unsupported, the
+/// merges that drop the head among them.
+fn code_host_writes_refuse(adapter: &Adapter<probe::Host>, no: ChangeNo) {
     let mut writes = adapter
         .code_host_writes(&full(), C)
         .expect("the code host's writes open");
-    assert_eq!(writes.set_draft(no, true), unsupported);
+    assert_eq!(writes.set_draft(no, true), unsupported());
     let head = CommitId::new("a".repeat(40)).unwrap();
-    assert_eq!(
-        writes.merge_as(no, &head, MergeHow::Squash, Some("subject"), true),
-        unsupported
-    );
+    for (subject, drop_head) in [(Some("subject"), true), (None, true), (None, false)] {
+        assert_eq!(
+            writes.merge_as(no, &head, MergeHow::Squash, subject, drop_head),
+            unsupported(),
+            "merge-as with subject {subject:?} and drop_head {drop_head}"
+        );
+    }
+}
+
+/// The runs handle 3.1.0 added, refused as unsupported.
+fn runs_refuse(adapter: &Adapter<probe::Host>) {
     assert_eq!(
         adapter.runs(&full(), C).err(),
         Some(Outcome::Refused(Refusal::Unsupported))
@@ -60,11 +95,27 @@ fn serves_the_old_and_refuses_the_new(kind: Kind) {
 #[test]
 fn a_component_of_3_0_0_loads_and_refuses_what_3_1_0_added() {
     assert_eq!(version(Kind::Older), Some("3.0.0"));
-    serves_the_old_and_refuses_the_new(Kind::Older);
+    let w = World::same_item();
+    let adapter = pinned(&w, Kind::Older);
+    serves_the_old(&adapter);
+    let no = ChangeNo::new(1).unwrap();
+    let (sent, meter, wrote) = (w.sent(), adapter.meter(), w.wrote());
+    code_host_refuses(&adapter, no);
+    code_host_writes_refuse(&adapter, no);
+    runs_refuse(&adapter);
+    assert_eq!(w.sent(), sent, "no request reached the site");
+    assert_eq!(adapter.meter(), meter, "the meter did not move");
+    assert_eq!(w.wrote(), wrote, "nothing was written");
 }
 
 #[test]
 fn a_component_of_3_1_0_loads_and_the_host_does_not_ask_it_the_new_methods_yet() {
     assert_eq!(version(Kind::Forward), Some(imports::VERSION));
-    serves_the_old_and_refuses_the_new(Kind::Forward);
+    let w = World::same_item();
+    let adapter = pinned(&w, Kind::Forward);
+    serves_the_old(&adapter);
+    let no = ChangeNo::new(1).unwrap();
+    code_host_refuses(&adapter, no);
+    code_host_writes_refuse(&adapter, no);
+    runs_refuse(&adapter);
 }
