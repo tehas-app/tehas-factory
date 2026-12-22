@@ -1,9 +1,11 @@
 //! The environment the attachment checker's children are given: the names
 //! this program and its socket client really read, measured, and nothing
 //! else. The checker asks the console's socket as its own caller, or the
-//! cycles' where a cycle started it ([`SOCKET`]): no token or key of the
-//! caller rides the start, whatever stands in the parent's environment
-//! when it begins.
+//! cycles' where a cycle started it and set the cycle's mark on the start
+//! (`tehas_adapter_api::sockets::CYCLE_MARK`), which is no name of
+//! [`NAMES`]: [`close`] drops it, so a checker the console starts never
+//! carries it. No token or key of the caller rides the start, whatever
+//! stands in the parent's environment when it begins.
 
 use std::process::Command;
 
@@ -29,19 +31,6 @@ pub const NAMES: &[(&str, &str)] = &[
     ("TEHAS_ALLOWED_LABELERS", "the accounts allowed to label, read behind an upstream with the bot's name"),
     ("TEHAS_MILLWRIGHT_LOGIN", "the millwright's account, read behind an upstream beside the allowed names"),
 ];
-
-/// The name a cycle sets on the start of its own checker, beside the
-/// closed [`NAMES`], with [`CYCLE_SOCKET`] for its value: such a checker
-/// rides the cycles' socket of the host, where its connection counts with
-/// the cycles', and not the console's, whose place the host keeps for the
-/// console. It is no name of [`NAMES`]: [`close`] drops it, so a checker
-/// the console starts never carries it. Whoever sets it by hand only
-/// moves a checker onto a socket that serves no port the console's does
-/// not, under the cycles' smaller bound; any other value is no mark.
-pub const SOCKET: &str = "TEHAS_ATTACH_SOCKET";
-
-/// The value of [`SOCKET`] a cycle gives: the cycles' socket's file name.
-pub const CYCLE_SOCKET: &str = "cycle.sock";
 
 /// Clear `cmd`'s environment and pass only the standing names of [`NAMES`]:
 /// nothing else of the parent reaches the child.

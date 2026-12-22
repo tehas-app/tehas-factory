@@ -1234,6 +1234,44 @@ mod tests {
         drop(served);
     }
 
+    /// The status pass a cycle runs at its end carries the cycle's mark,
+    /// and its reads ride the cycles' socket: they count with the cycles'
+    /// and take no place the host keeps for a person's console command.
+    /// Here the console's socket is gone and the cycles' stands, so the
+    /// marked pass is answered and the pass no cycle ran is not.
+    #[test]
+    fn the_status_pass_a_cycle_runs_rides_the_cycles_socket() {
+        use tehas_adapter_api::sockets::{Socket, CYCLE_MARK};
+        let world = World::new().ticket(12, |t| t.title("A title"));
+        let served = tehas_adapter_api::serve::Served::temp(Arc::new(FakeSite::new(&world)))
+            .expect("the sockets bind");
+        fs::remove_file(served.dir().join(Socket::Console.name()))
+            .expect("the console's socket taken away");
+        let home = temp("status-cycle");
+        fs::create_dir_all(home.path().join("libexec")).expect("the directory is made");
+        fs::write(home.path().join("libexec/tehas-adapter"), "").expect("the program is put");
+        let dir = served.dir().to_str().expect("plain text");
+        let cycle = Socket::Cycle.name();
+        let marked = [
+            (tehas_core::features::TEST_VAR, "adapter"),
+            (tehas_adapter_api::operator::SOCK_DIR, dir),
+            (CYCLE_MARK, cycle),
+        ];
+        let mut reads = status_reads(&fixed(&marked), Some(home.path()), Ok(None))
+            .expect("the cycles' socket answers the status pass");
+        assert_eq!(
+            reads.count(&Filter::default()).expect("the served count"),
+            1,
+            "the status pass a cycle ran was answered on the cycles' socket"
+        );
+        let unmarked = &marked[..2];
+        assert!(
+            status_reads(&fixed(unmarked), Some(home.path()), Ok(None)).is_err(),
+            "a status pass no cycle ran rides the console's socket"
+        );
+        drop(served);
+    }
+
     #[test]
     fn a_failed_snapshot_read_records_the_kind_the_answer_names() {
         use tehas_ports::Pool;

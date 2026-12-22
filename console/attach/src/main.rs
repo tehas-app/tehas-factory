@@ -77,7 +77,6 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 use std::process::exit;
-use tehas_adapter_api::sockets::Socket;
 
 /// The most bytes of an archive read at all: a fetch is capped well below it.
 const MAX_ARCHIVE: u64 = 64 * 1024 * 1024;
@@ -289,21 +288,12 @@ fn issue_verb(args: &[String]) {
     answer("issue", json!({"why": why}));
 }
 
-/// The host's socket the checker rides: the cycles' where the cycle that
-/// started it marked it so ([`tehas_core::attach_env::SOCKET`]), so its
-/// connection counts with the cycles' and takes no place the host keeps
-/// for the console; the console's own caller socket else. The cycles'
-/// socket serves every port the console's does and no other, so the mark
-/// moves a checker to no wider right.
-fn socket_of(lookup: &dyn Fn(&str) -> Option<String>) -> Socket {
-    match lookup(tehas_core::attach_env::SOCKET) {
-        Some(word) if word == tehas_core::attach_env::CYCLE_SOCKET => Socket::Cycle,
-        _ => Socket::Console,
-    }
-}
-
-/// Open this instance's operator site to read its issues: the socket of
-/// [`socket_of`], at the directory the entry settled, asking as the
+/// Open this instance's operator site to read its issues: the console's
+/// own caller socket, or the cycles' where the cycle that started it set
+/// its mark ([`tehas_adapter_api::sockets::console_or_cycle`], the one
+/// pick the operator's site of the console makes too), so its connection
+/// counts with the cycles' and takes no place the host keeps for the
+/// console. At the directory the entry settled, asking as the
 /// factory. The checker records no project of its own: it is given the
 /// issue to speak of, so the site is asked bare. A host that is down or
 /// silent is the refusal, in its own words: the read then asks GitHub no
@@ -325,7 +315,7 @@ fn operator_site(
     // names an upstream the stamp could not be made from, the checker
     // refuses by name rather than dial the entry and take a factory behind
     // an industry for a standalone one.
-    let socket = socket_of(lookup);
+    let socket = tehas_adapter_api::sockets::console_or_cycle(lookup);
     let keys = match tehas_adapter_api::stamp::lender(socket, lookup) {
         Some(keys) => Some(keys),
         None => {
@@ -509,11 +499,11 @@ mod tests {
         let marked = |word: Option<&'static str>| {
             move |name: &str| match name {
                 "TEHAS_ADAPTER_UPSTREAM" => Some("direct".to_string()),
-                _ if name == tehas_core::attach_env::SOCKET => word.map(str::to_string),
+                _ if name == tehas_adapter_api::sockets::CYCLE_MARK => word.map(str::to_string),
                 _ => None,
             }
         };
-        let cycle = marked(Some(tehas_core::attach_env::CYCLE_SOCKET));
+        let cycle = marked(Some(Socket::Cycle.name()));
         let site = operator_site(&cycle, None, &dir).expect("the cycles' socket answers");
         let mut handle = site
             .tickets(&Actor::Ours(Scope::Read), Caller::new("attach"))

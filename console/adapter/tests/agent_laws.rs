@@ -458,6 +458,40 @@ fn four_cycles_a_gate_caller_and_three_cycle_checkers_leave_every_kept_socket_se
     }
 }
 
+/// The attacker's case: the cycles hold their bound on the cycles'
+/// socket, and two of them end at once, each running its status pass.
+/// The pass is a command the cycle starts, so it carries the cycle's mark
+/// and picks its socket where every operator's site of the console does:
+/// it rides the cycles' socket, is refused there past the cycles' bound,
+/// and takes neither the console's kept place nor a shared one. A
+/// person's console command and the agent are each still served.
+#[test]
+fn two_cycles_status_passes_past_the_cycles_bound_leave_the_console_and_the_agent_served() {
+    let (_run, sock, agent, _threads) = host_with_agent();
+    let mut cycles = connect(&sock.join(Socket::Cycle.name()), MAX_CYCLE);
+    assert_eq!(held(&mut cycles), MAX_CYCLE, "the cycles hold their bound");
+    let marked =
+        |name: &str| (name == sockets::CYCLE_MARK).then(|| Socket::Cycle.name().to_string());
+    let status = sockets::console_or_cycle(&marked);
+    let mut passes = connect(&sock.join(status.name()), 2);
+    assert_eq!(
+        held(&mut passes),
+        0,
+        "the status passes count against the cycles' bound, on {}",
+        status.name()
+    );
+    let mut person = connect(&sock.join(Socket::Console.name()), 1);
+    assert!(
+        admitted(&mut person[0]),
+        "the person's console command is served however many cycles run"
+    );
+    let mut agents = connect(&agent.join(sockets::AGENT_NAME), 1);
+    assert!(
+        admitted(&mut agents[0]),
+        "the agent finds a place while the cycles are full"
+    );
+}
+
 /// However many connections one socket that keeps a place makes while
 /// the shared places are full, it holds its own place alone: the kept
 /// places of the other two stay theirs, and each of them is served.

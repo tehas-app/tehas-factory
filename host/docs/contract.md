@@ -2152,16 +2152,28 @@ and no `building` mark.
   console's and the MCP server's sockets, which no other socket can
   take. The other 5 are shared: every socket may take them, and the
   dispatcher's, the console's and MCP's take them only once their own
-  place is held. All running cycles, their attachment checkers and
-  their supervisors share the one cycles' socket, which holds at most 4
-  of the shared places; the agent's holds at most 3. So whatever every
-  other socket asks, one connection each of the dispatcher, the console
-  and MCP is served; a second one of any of them waits for a free
-  shared place. A forge supervisor rides the cycles' socket alone. A
-  connection past any of these bounds is closed before a frame of it is
-  read, and its caller reads that as a host that is not there, with
+  place is held. So whatever every other socket asks, one connection
+  each of the dispatcher, the console and MCP is served. A second
+  connection of any of the three past its own place takes a shared
+  place if one is free, and is otherwise refused at once: it is closed
+  unread and nothing is sent, and the client does not retry.
+- All running cycles share the one cycles' socket, which holds at most
+  4 of the shared places (`MAX_CYCLE`), and the agent's holds at most
+  3. Every connection a cycle makes to the host counts against the 4:
+  its supervisor's, its attachment checker's and its status pass's.
+  tehas-cycle sets the cycle's mark, `TEHAS_CYCLE_MARK`, in the
+  environment of every program it starts, and a command that would ride
+  the console's socket rides the cycles' under it, a socket that serves
+  no port the console's does not; the console passes the mark to no
+  program it starts. A forge supervisor rides the cycles' socket alone.
+  So no more than 4 cycles' host connections, checkers and status passes
+  included, run at once together, below the 7 cycles an instance runs
+  at once by default (`TEHAS_MAX_CYCLES`); a cycle's call past them is
+  refused unsent until a place frees.
+- A connection past any of these bounds is closed before a frame of it
+  is read, and its caller reads that as a host that is not there, with
   nothing sent. A place comes back when its connection ends, however it
-  ends. The numbers are the host's own, not contract.
+  ends.
 - `Identity`'s `public` fact, the code host's public view asked of
   identity, is host only for all of 2.x: the world holds no
   `public` export, the adapter host answers it, and no 2.x minor joins it

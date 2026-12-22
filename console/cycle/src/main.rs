@@ -304,7 +304,22 @@ fn issue(s: &str, args: &[String]) -> u64 {
         .unwrap_or_else(|| wrong(args))
 }
 
+/// The cycle's mark on this process: set first, while the process is
+/// still single-threaded, so every program it starts carries it, by
+/// every road (the status pass, the console's commands, the attachment
+/// checker, the token renewer, git, docker and the rest). A caller of
+/// those that would ride the console's socket rides the cycles' instead
+/// (`tehas_adapter_api::sockets::console_or_cycle`), and counts with the
+/// cycles'. The one start that closes its environment, the checker's,
+/// sets the mark again after the close (src/gives.rs). A mark the cycle
+/// was started with of any other word is replaced, never passed on.
+fn mark_the_cycles() {
+    use tehas_adapter_api::sockets::{Socket, CYCLE_MARK};
+    std::env::set_var(CYCLE_MARK, Socket::Cycle.name());
+}
+
 fn main() {
+    mark_the_cycles();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     let home = PathBuf::from(std::env::var("TEHAS_HOME").unwrap_or_default());

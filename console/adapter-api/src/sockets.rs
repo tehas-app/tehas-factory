@@ -311,6 +311,31 @@ impl Serve {
     }
 }
 
+/// The mark of a cycle's: the name tehas-cycle sets, with the cycles'
+/// socket's own file name for its value, in the environment of every
+/// program it starts (its status pass, its attachment checker, every
+/// command of the console it runs). A caller that would ride the
+/// console's socket rides the cycles' where it stands
+/// ([`console_or_cycle`]): its connection counts with the cycles' under
+/// [`MAX_CYCLE`] and takes no place kept for the console. The cycles'
+/// socket serves no port the console's does not, and admits no person's
+/// frame the console's would refuse, so whoever sets the mark by hand
+/// only moves a caller under the cycles' smaller bound; any other value
+/// is no mark. The console's closed starts drop it with every other name
+/// they do not pass, so a program the console starts never carries it.
+pub const CYCLE_MARK: &str = "TEHAS_CYCLE_MARK";
+
+/// The socket of a caller that would ride the console's: the cycles'
+/// where `lookup` reads [`CYCLE_MARK`] as the cycles' socket's own file
+/// name, the console's else. The operator's site and the attachment
+/// checker both pick their socket here, and nowhere else.
+pub fn console_or_cycle(lookup: &dyn Fn(&str) -> Option<String>) -> Socket {
+    match lookup(CYCLE_MARK) {
+        Some(word) if word == Socket::Cycle.name() => Socket::Cycle,
+        _ => Socket::Console,
+    }
+}
+
 /// The instances at once in the adapter host (10.9): past it a further
 /// connection is closed unread, so one caller cannot make instances of
 /// the adapter, and threads with them, without end (10.5, #4346).
@@ -336,8 +361,12 @@ pub const KEPT: usize = KEEPERS.len() * KEPT_EACH;
 pub const MAX_SHARED: usize = MAX_LIVE - KEPT;
 
 /// The cycle socket holds at most this many places at once, for all the
-/// cycles, their checkers and their supervisors together: one fewer
-/// than [`MAX_SHARED`], so the cycles never take every shared place.
+/// cycles, their supervisors and every program a cycle starts (its
+/// checker, its status pass), which carry the cycle's mark
+/// ([`CYCLE_MARK`]) and ride this socket: one fewer than [`MAX_SHARED`],
+/// so the cycles never take every shared place. It is below the cycles
+/// an instance runs at once by default (`TEHAS_MAX_CYCLES`, 7): past it a
+/// cycle's call is refused unsent until a place frees.
 pub const MAX_CYCLE: usize = 4;
 
 /// The agent holds at most this many places at once: its socket is one
@@ -720,6 +749,39 @@ mod tests {
         assert!(!Serve::Agent.keeps());
         assert_eq!(KEPT, kept.len());
         assert_eq!(MAX_SHARED + KEPT, MAX_LIVE);
+    }
+
+    /// The cycle's mark moves a caller off the console's socket onto the
+    /// cycles' alone, and only on its one word: a socket that serves no
+    /// port the console's does not and holds no kept place.
+    #[test]
+    fn the_cycles_mark_moves_a_caller_onto_the_cycles_socket_alone() {
+        let marked = |word: Option<&'static str>| {
+            move |name: &str| {
+                (name == CYCLE_MARK)
+                    .then_some(word)
+                    .flatten()
+                    .map(str::to_string)
+            }
+        };
+        assert_eq!(console_or_cycle(&marked(Some("cycle.sock"))), Socket::Cycle);
+        for word in [
+            None,
+            Some(""),
+            Some("console.sock"),
+            Some("dispatch.sock"),
+            Some("cycle"),
+        ] {
+            assert_eq!(console_or_cycle(&marked(word)), Socket::Console, "{word:?}");
+        }
+        for word in WORLD_PORTS {
+            let port = Port::parse(word).expect("a port");
+            assert!(
+                !serves(Socket::Cycle, port) || serves(Socket::Console, port),
+                "{word}: the cycles' socket serves a port the console's does not"
+            );
+        }
+        assert!(!Serve::Caller(Socket::Cycle).keeps());
     }
 
     /// A fresh instance directory of the host's own.
