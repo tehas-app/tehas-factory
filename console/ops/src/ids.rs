@@ -816,16 +816,18 @@ pub(crate) fn give_the_bot_its_identity(
 }
 
 /// Whether the upstream road still owes `home` its ids, over the
-/// settings `var` reads: an upstream is named, and the bot's id is not on
-/// record, or a login the record lists has no pair (an absent file has
-/// none). A file that cannot be read owes them too, and the record names
-/// its fault. False on the direct road, where the update records the ids
-/// in its own run.
+/// settings `var` reads: an upstream is named, and a bot login is set
+/// whose id is not on record, or a login the record lists has no pair (an
+/// absent file has none). With no bot login set the bot owes no id, and
+/// only the logins that are set are asked about. A file that cannot be
+/// read owes them too, and the record names its fault. False on the
+/// direct road, where the update records the ids in its own run.
 pub(crate) fn owed(home: &Path, var: &dyn Fn(&str) -> String) -> bool {
     if !tehas_core::settings::load::names_upstream(&var("TEHAS_ADAPTER_UPSTREAM")) {
         return false;
     }
-    if accounts::bot_with(home, var).1.is_none() {
+    let (bot, id) = accounts::bot_with(home, var);
+    if !account(&bot).is_empty() && id.is_none() {
         return true;
     }
     let Ok(had) = accounts::load(home) else {
@@ -840,6 +842,17 @@ pub(crate) fn owed(home: &Path, var: &dyn Fn(&str) -> String) -> bool {
 pub(crate) fn owed_here() -> bool {
     let home = env::var("TEHAS_HOME").unwrap_or_default();
     owed(Path::new(&home), &|name| env::var(name).unwrap_or_default())
+}
+
+/// Whether this process's settings set the bot's login, as
+/// [`give_the_bot_its_identity`] reads it: with none set the bot owes
+/// git no identity either.
+pub(crate) fn names_a_bot_here() -> bool {
+    let home = env::var("TEHAS_HOME").unwrap_or_default();
+    let (bot, _) = accounts::bot_with(Path::new(&home), &|name| {
+        env::var(name).unwrap_or_default()
+    });
+    !account(&bot).is_empty()
 }
 
 /// [`give_the_bot_its_identity`] for this process: its home, its

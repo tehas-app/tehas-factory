@@ -591,12 +591,13 @@ fn gate(asked: &Asked) -> u8 {
 /// that answers yet ends 75 with one line, nothing written and no recorded
 /// step run: the same --pending finishes them once the host answers. A
 /// mint the host refused ends 78 and names it, as `tehas update` does.
+/// With no bot login set the bot owes neither an id nor git's identity.
 fn the_owed_ids() -> u8 {
     if !crate::ids::owed_here() {
         return 0;
     }
     match ids_and_pin(&[]) {
-        Ok(0) => crate::ids::give_the_bot_its_identity_here(),
+        Ok(0) if crate::ids::names_a_bot_here() => crate::ids::give_the_bot_its_identity_here(),
         Ok(rc) => rc,
         Err(true) => {
             tell(&mint_refused("tehas update --pending"));

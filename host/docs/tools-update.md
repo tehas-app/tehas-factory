@@ -649,7 +649,12 @@ can then end 78 as `tehas update` does, also when the adapter host refuses the
 mint, which it names. When no adapter host answers to mint a token through the
 upstream, it ends 75: nothing was recorded and no follow-up ran, and the same
 `--pending` finishes them once the adapter host answers. With the ids on record
-it asks no mint.
+it asks no mint. On a host with no bot login, neither a `TEHAS_BOT_LOGIN` line
+nor `state/github/login`, the bot owes no id and git no identity of it: only the
+logins that are set are asked about, so with theirs on record `--pending` runs
+the recorded follow-ups offline, asks the adapter host for nothing, and ends 0
+when they pass. A host with a bot login whose id is not on record still records
+it first.
 
 Every call outside the command has a limit, and hitting it fails saying how long:
 120s for the fetch, 1800s for install.sh (copies, dependency check and its one
