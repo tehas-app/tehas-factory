@@ -4292,6 +4292,7 @@ dependencies = [
  "signal-hook",
  "tehas-adapter-api",
  "tehas-core",
+ "tehas-forge-supervise",
  "tehas-ports",
 ]
 

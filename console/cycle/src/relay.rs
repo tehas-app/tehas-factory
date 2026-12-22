@@ -284,6 +284,13 @@ impl Scope {
         }
     }
 
+    /// [`Scope::permits`], for the differential test of forge.sock's rules
+    /// (tests/forge_rules.rs) alone.
+    #[doc(hidden)]
+    pub fn permits_seam(&self, ask: &Ask) -> Result<(), String> {
+        self.permits(ask)
+    }
+
     /// Whether `ask` may be made now, or why not.
     fn permits(&self, ask: &Ask) -> Result<(), String> {
         if self.run >= MAX_WRITES {
