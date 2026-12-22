@@ -2880,7 +2880,7 @@ fn give_the_run_the_app_helper(
 /// and the update's labels step say, held in this one place; install.sh's
 /// first-install line of the same words keeps its own copy, pinned by its
 /// shell test.
-pub(crate) const LABELS_LEFT_OUT: &str = "with an upstream named this release leaves the labels out; industry create and upgrade make the labels";
+pub const LABELS_LEFT_OUT: &str = "with an upstream named this release leaves the labels out; industry create and upgrade make the labels";
 
 /// The label set of the repository. The direct run makes them as the App,
 /// whose installation carries issues write. With an upstream named this

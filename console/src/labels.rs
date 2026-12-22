@@ -20,6 +20,10 @@
 //! and the command fails. A pins file that is there and cannot be read stops
 //! it with 78 before it asks the site anything, and it never writes over one.
 //! A marks read the site does not answer pins nothing and fails the command.
+//!
+//! With an upstream named the industry makes the labels: the command makes
+//! none, names each row the site does not hold, and pins the granting
+//! labels the site holds, read through the operator's site as above.
 
 use std::env;
 use std::path::Path;
@@ -124,6 +128,34 @@ fn failed(name: Option<&str>, why: &Outcome) -> String {
     }
 }
 
+/// With an upstream named the industry makes the labels: the command makes
+/// none, says so, names each row the site does not hold, and pins the
+/// granting labels the site holds. 1 when a row is missing.
+fn pin_only(home: &Path) -> u8 {
+    let mut tickets = match crate::wiring::tickets_over("labels") {
+        Ok(handle) => handle,
+        Err(why) => {
+            eprintln!("console labels: {why}");
+            return 78;
+        }
+    };
+    let Some(held) = read(&mut *tickets) else {
+        return 1;
+    };
+    tehas_core::outln!("no labels made: {}", tehas_ops::setup::LABELS_LEFT_OUT);
+    let mut missing = 0;
+    for row in rows() {
+        if !held.iter().any(|h| holds(h, &row)) {
+            eprintln!(
+                "tehas labels: the label {} is not in the repository",
+                row.name.as_str()
+            );
+            missing = 1;
+        }
+    }
+    missing.max(told(site::pin_reads(home, &held, &held)))
+}
+
 pub fn main(given: &[String]) -> u8 {
     if let Err(rc) = words(given) {
         return rc;
@@ -131,6 +163,10 @@ pub fn main(given: &[String]) -> u8 {
     let home = env::var("TEHAS_HOME").unwrap_or_default();
     if let Err(rc) = readable(Path::new(&home)) {
         return rc;
+    }
+    let upstream = env::var("TEHAS_ADAPTER_UPSTREAM").unwrap_or_default();
+    if tehas_core::settings::load::names_upstream(&upstream) {
+        return pin_only(Path::new(&home));
     }
     let mut tickets = match crate::wiring::tickets("labels") {
         Ok(handle) => handle,
