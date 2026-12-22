@@ -146,7 +146,7 @@ fn from_2_1(name: &str, more: &[&str]) -> (Host, Serve) {
     instance(&mut h, &loaded);
     let th = h.home.clone();
     let state = Home::new(&th);
-    for dir in ["lib", "shim", "libexec/adapter"] {
+    for dir in ["lib", "shim", "libexec/adapter", "bin"] {
         fs::create_dir_all(th.join(dir)).unwrap();
     }
     // 2.1 kept the tokens of a cycle and of a session under its own names.
@@ -158,7 +158,7 @@ fn from_2_1(name: &str, more: &[&str]) -> (Host, Serve) {
         )
         .unwrap();
     }
-    for file in ["env.sh", "shim/gh", "lib/github-app.sh"] {
+    for file in ["env.sh", "shim/gh", "lib/github-app.sh", "bin/gh"] {
         fs::write(th.join(file), "# of 2.1\n").unwrap();
     }
     fs::copy(root().join("host/labels.tsv"), th.join("lib/labels.tsv")).unwrap();
@@ -235,6 +235,15 @@ fn the_update_from_2_1_records_the_ids_through_the_adapter_of_the_release() {
     assert_eq!(holds.rc, 0, "{}", holds.out);
     let r = install(&h);
     went_through(&h, &r);
+    // The shim goes. What 2.1's bootstrap.sh put in bin stays, for 2.1 runs
+    // it through its shim when the update goes back to it.
+    assert!(!h.home.join("shim").exists(), "{}", r.out);
+    assert_eq!(
+        fs::read_to_string(h.home.join("bin/gh")).ok().as_deref(),
+        Some("# of 2.1\n"),
+        "{}",
+        r.out
+    );
     // What install.sh left owed is done by the console it installed.
     write_exe(h.home.join("sandbox/build.sh"), "#!/bin/sh\necho built\n").unwrap();
     let r = h.sh(&format!(

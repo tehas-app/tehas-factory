@@ -901,8 +901,9 @@ still runs: tehas drain --wait 3600, then tehas update; nothing was installed`.
 ends; nothing was installed`: `tehas status` shows the turn until it has ended.
 A lock file that nobody holds stops nothing. A home is 2.1's while it has
 `shim/gh` and no `lib/adapter-app.sh`; an update from 2.2 on does not ask. The
-update removes `~/tehas/shim` and `~/tehas/bin/gh`: 2.2 puts no `gh` on the
-host.
+update removes `~/tehas/shim` and leaves `~/tehas/bin/gh`: 2.2 installs no `gh`, `env.sh` keeps that one first on `PATH` in the tehas user's shells and units, so `gh` there runs its old pin, which nothing of 2.2 calls ([bootstrap.sh](/bootstrap)),
+and a version before 2.2 that `--to` goes back to runs that one through
+its shim.
 
 **From v1.4 only.** This release migrates a store that v1.4.0 or a later
 release wrote, at schema 23 or newer. Before its first copy, while it holds

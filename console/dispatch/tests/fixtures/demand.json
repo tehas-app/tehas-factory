@@ -1,0 +1,632 @@
+{
+ "from": "#5713: the demand counts what the start path starts, by the same reading of each approval",
+ "cases": [
+  {
+   "snapshot": {
+    "issues": {
+     "12": {
+      "events": []
+     }
+    },
+    "host_starts": [
+     {
+      "issue": 12,
+      "at": 1793404000,
+      "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "title_sha256": null,
+      "labels": []
+     }
+    ],
+    "ready": []
+   },
+   "case": "no room: a host start waits",
+   "hold": [
+    5
+   ],
+   "expect": {
+    "picked": [],
+    "demand_is": {
+     "waiting": 1,
+     "oldest": "2026-10-30T23:46:40Z"
+    }
+   }
+  },
+  {
+   "settings": {
+    "TEHAS_COMMENT_APPROVAL": "on"
+   },
+   "ready_at": {
+    "7": [
+     "mallory",
+     "2026-10-17T10:00:00Z"
+    ]
+   },
+   "comment_approved": {
+    "7": "alice"
+   },
+   "snapshot": {
+    "issues": {
+     "7": {
+      "approval_said": ""
+     }
+    }
+   },
+   "case": "no room: an approval comment waits",
+   "hold": [
+    5
+   ],
+   "expect": {
+    "picked": [],
+    "demand_is": {
+     "waiting": 1,
+     "oldest": "2020-01-01T00:00:00Z"
+    }
+   }
+  },
+  {
+   "ready_at": {
+    "7": [
+     "alice",
+     "2026-10-17T10:00:00Z"
+    ]
+   },
+   "case": "no room: a credited label waits",
+   "hold": [
+    5
+   ],
+   "expect": {
+    "picked": [],
+    "demand_is": {
+     "waiting": 1,
+     "oldest": "2026-10-17T10:00:00Z"
+    }
+   }
+  },
+  {
+   "ready_at": {
+    "7": [
+     "mallory",
+     "2026-10-17T10:00:00Z"
+    ]
+   },
+   "case": "no room: an uncredited label does not wait",
+   "hold": [
+    5
+   ],
+   "expect": {
+    "picked": [],
+    "demand_is": {
+     "waiting": 0
+    }
+   }
+  },
+  {
+   "settings": {
+    "TEHAS_COMMENT_APPROVAL": "on"
+   },
+   "ready_at": {
+    "7": [
+     "mallory",
+     "2026-10-17T10:00:00Z"
+    ]
+   },
+   "comment_approved": {
+    "7": "mallory"
+   },
+   "snapshot": {
+    "issues": {
+     "7": {
+      "approval_said": ""
+     }
+    }
+   },
+   "case": "no room: an approval comment of an account that may not approve does not wait",
+   "hold": [
+    5
+   ],
+   "expect": {
+    "picked": [],
+    "demand_is": {
+     "waiting": 0
+    }
+   }
+  },
+  {
+   "snapshot": {
+    "issues": {
+     "12": {
+      "events": []
+     }
+    },
+    "host_starts": [
+     {
+      "issue": 12,
+      "at": 1793404000,
+      "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "title_sha256": null,
+      "labels": []
+     }
+    ],
+    "ready": []
+   },
+   "case": "no room: a host start whose text changed since does not wait",
+   "hold": [
+    5
+   ],
+   "expect": {
+    "picked": [],
+    "demand_is": {
+     "waiting": 0
+    }
+   }
+  },
+  {
+   "snapshot": {
+    "ready": [],
+    "blocked": [
+     {
+      "number": 7,
+      "labels": [
+       {
+        "name": "tehas:blocked"
+       }
+      ]
+     }
+    ]
+   },
+   "blocked_by": {
+    "7": "alice"
+   },
+   "notes": {
+    "7": [
+     [
+      10,
+      "alice",
+      "<!-- tehas:blocked by=12 -->"
+     ]
+    ]
+   },
+   "states": {
+    "7": {
+     "12": "CLOSED"
+    }
+   },
+   "case": "no room: tehas:blocked whose blockers are all closed waits",
+   "hold": [
+    5
+   ],
+   "expect": {
+    "picked": [],
+    "demand_is": {
+     "waiting": 1,
+     "oldest": "2026-10-01T00:01:00Z"
+    }
+   }
+  },
+  {
+   "snapshot": {
+    "ready": [],
+    "blocked": [
+     {
+      "number": 7,
+      "labels": [
+       {
+        "name": "tehas:blocked"
+       }
+      ]
+     }
+    ]
+   },
+   "blocked_by": {
+    "7": "alice"
+   },
+   "notes": {
+    "7": [
+     [
+      10,
+      "alice",
+      "<!-- tehas:blocked by=12 -->"
+     ]
+    ]
+   },
+   "states": {
+    "7": {
+     "12": "OPEN"
+    }
+   },
+   "case": "no room: tehas:blocked with a blocker open does not wait",
+   "hold": [
+    5
+   ],
+   "expect": {
+    "picked": [],
+    "demand_is": {
+     "waiting": 0
+    }
+   }
+  },
+  {
+   "case": "no room: a running issue does not wait",
+   "ready_at": {
+    "7": [
+     "alice",
+     "2026-10-17T10:00:00Z"
+    ]
+   },
+   "hold": [
+    7
+   ],
+   "expect": {
+    "picked": [],
+    "demand_is": {
+     "waiting": 0
+    }
+   }
+  },
+  {
+   "case": "no room: an issue under an open planning session does not wait",
+   "ready_at": {
+    "7": [
+     "alice",
+     "2026-10-17T10:00:00Z"
+    ]
+   },
+   "snapshot": {
+    "plan_open": [
+     7
+    ]
+   },
+   "hold": [
+    5
+   ],
+   "expect": {
+    "picked": [],
+    "demand_is": {
+     "waiting": 0
+    }
+   }
+  },
+  {
+   "snapshot": {
+    "issues": {
+     "12": {
+      "events": []
+     }
+    },
+    "host_starts": [
+     {
+      "issue": 12,
+      "at": 1793404000,
+      "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "title_sha256": null,
+      "labels": []
+     }
+    ],
+    "ready": []
+   },
+   "case": "agree: a host start",
+   "settings": {
+    "TEHAS_MAX_CYCLES": 3
+   },
+   "expect": {
+    "agree": true,
+    "demand": {
+     "waiting": 1
+    }
+   }
+  },
+  {
+   "settings": {
+    "TEHAS_COMMENT_APPROVAL": "on",
+    "TEHAS_MAX_CYCLES": 3
+   },
+   "ready_at": {
+    "7": [
+     "mallory",
+     "2026-10-17T10:00:00Z"
+    ]
+   },
+   "comment_approved": {
+    "7": "alice"
+   },
+   "snapshot": {
+    "issues": {
+     "7": {
+      "approval_said": ""
+     }
+    }
+   },
+   "case": "agree: an approval comment",
+   "expect": {
+    "agree": true,
+    "demand": {
+     "waiting": 1
+    }
+   }
+  },
+  {
+   "ready_at": {
+    "7": [
+     "alice",
+     "2026-10-17T10:00:00Z"
+    ]
+   },
+   "case": "agree: a credited label",
+   "settings": {
+    "TEHAS_MAX_CYCLES": 3
+   },
+   "expect": {
+    "agree": true,
+    "demand": {
+     "waiting": 1
+    }
+   }
+  },
+  {
+   "ready_at": {
+    "7": [
+     "mallory",
+     "2026-10-17T10:00:00Z"
+    ]
+   },
+   "case": "agree: an uncredited label",
+   "settings": {
+    "TEHAS_MAX_CYCLES": 3
+   },
+   "expect": {
+    "agree": true,
+    "demand": {
+     "waiting": 0
+    }
+   }
+  },
+  {
+   "settings": {
+    "TEHAS_COMMENT_APPROVAL": "on",
+    "TEHAS_MAX_CYCLES": 3
+   },
+   "ready_at": {
+    "7": [
+     "mallory",
+     "2026-10-17T10:00:00Z"
+    ]
+   },
+   "comment_approved": {
+    "7": "mallory"
+   },
+   "snapshot": {
+    "issues": {
+     "7": {
+      "approval_said": ""
+     }
+    }
+   },
+   "case": "agree: an approval comment of an account that may not approve",
+   "expect": {
+    "agree": true,
+    "demand": {
+     "waiting": 0
+    }
+   }
+  },
+  {
+   "snapshot": {
+    "issues": {
+     "12": {
+      "events": []
+     }
+    },
+    "host_starts": [
+     {
+      "issue": 12,
+      "at": 1793404000,
+      "body_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "title_sha256": null,
+      "labels": []
+     }
+    ],
+    "ready": []
+   },
+   "case": "agree: a host start whose text changed since",
+   "settings": {
+    "TEHAS_MAX_CYCLES": 3
+   },
+   "expect": {
+    "agree": true,
+    "demand": {
+     "waiting": 0
+    }
+   }
+  },
+  {
+   "snapshot": {
+    "ready": [],
+    "blocked": [
+     {
+      "number": 7,
+      "labels": [
+       {
+        "name": "tehas:blocked"
+       }
+      ]
+     }
+    ]
+   },
+   "blocked_by": {
+    "7": "alice"
+   },
+   "notes": {
+    "7": [
+     [
+      10,
+      "alice",
+      "<!-- tehas:blocked by=12 -->"
+     ]
+    ]
+   },
+   "states": {
+    "7": {
+     "12": "CLOSED"
+    }
+   },
+   "case": "agree: tehas:blocked whose blockers are all closed",
+   "settings": {
+    "TEHAS_MAX_CYCLES": 3
+   },
+   "expect": {
+    "agree": true,
+    "demand": {
+     "waiting": 1
+    }
+   }
+  },
+  {
+   "snapshot": {
+    "ready": [],
+    "blocked": [
+     {
+      "number": 7,
+      "labels": [
+       {
+        "name": "tehas:blocked"
+       }
+      ]
+     }
+    ]
+   },
+   "blocked_by": {
+    "7": "alice"
+   },
+   "notes": {
+    "7": [
+     [
+      10,
+      "alice",
+      "<!-- tehas:blocked by=12 -->"
+     ]
+    ]
+   },
+   "states": {
+    "7": {
+     "12": "OPEN"
+    }
+   },
+   "case": "agree: tehas:blocked with a blocker open",
+   "settings": {
+    "TEHAS_MAX_CYCLES": 3
+   },
+   "expect": {
+    "agree": true,
+    "demand": {
+     "waiting": 0
+    }
+   }
+  },
+  {
+   "case": "agree: a running issue",
+   "settings": {
+    "TEHAS_MAX_CYCLES": 3
+   },
+   "ready_at": {
+    "7": [
+     "alice",
+     "2026-10-17T10:00:00Z"
+    ]
+   },
+   "hold": [
+    7
+   ],
+   "expect": {
+    "agree": true,
+    "demand": {
+     "waiting": 0
+    }
+   }
+  },
+  {
+   "case": "agree: an issue under an open planning session",
+   "settings": {
+    "TEHAS_MAX_CYCLES": 3
+   },
+   "ready_at": {
+    "7": [
+     "alice",
+     "2026-10-17T10:00:00Z"
+    ]
+   },
+   "snapshot": {
+    "plan_open": [
+     7
+    ]
+   },
+   "expect": {
+    "agree": true,
+    "demand": {
+     "waiting": 0
+    }
+   }
+  },
+  {
+   "case": "agree: a label, a stranger's label, a host start and an approval comment together",
+   "settings": {
+    "TEHAS_MAX_CYCLES": 4,
+    "TEHAS_COMMENT_APPROVAL": "on"
+   },
+   "ready_n": [
+    7,
+    8,
+    9
+   ],
+   "ready_at": {
+    "7": [
+     "alice",
+     "2026-10-17T10:00:00Z"
+    ],
+    "8": [
+     "mallory",
+     "2026-10-17T10:00:00Z"
+    ],
+    "9": [
+     "mallory",
+     "2026-10-17T10:00:00Z"
+    ]
+   },
+   "comment_approved": {
+    "9": "alice"
+   },
+   "snapshot": {
+    "issues": {
+     "12": {
+      "events": []
+     },
+     "9": {
+      "approval_said": ""
+     },
+     "8": {
+      "approval_said": ""
+     }
+    },
+    "host_starts": [
+     {
+      "issue": 12,
+      "at": 1793404000,
+      "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "title_sha256": null,
+      "labels": []
+     }
+    ]
+   },
+   "expect": {
+    "agree": true,
+    "picked": [
+     7,
+     9,
+     12
+    ],
+    "demand": {
+     "waiting": 3
+    }
+   }
+  }
+ ]
+}
