@@ -1195,9 +1195,22 @@ fn an_argument_not_of_its_type_is_refused_before_it_is_filled() {
     for (ty, v, json) in sent_as {
         assert_eq!(one(ty, v), Ok(s(json)), "{ty:?} {v:?}");
     }
-    assert_eq!(
-        filled(Type::Number, Var::Argument(Type::Number, None)),
-        Ok(s("null"))
+    // An argument with no value is left out of the variables, never sent
+    // as null (tehas-app/tehas-factory#5729).
+    let text = "query V($v: T) { v(v: $v) { id } }";
+    let none = vec![(s("v"), Var::Argument(Type::Number, None))];
+    let mut g = gate();
+    g.begin(
+        call(vec![route(op("V", Kind::Query, text), false, none)], 0),
+        soon(),
+        None,
+    )
+    .unwrap();
+    g.request(post(&named("V"))).unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&g.wire().seen[0]).expect("a JSON body");
+    assert!(
+        body.pointer("/variables/v").is_none(),
+        "no value sends no key: {body}"
     );
     assert_eq!(
         filled(
