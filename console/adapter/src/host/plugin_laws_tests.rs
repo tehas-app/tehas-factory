@@ -2836,10 +2836,10 @@ fn blueprints_laws() {
             bp(7),
             c.as_mut(),
             cn(21),
-            // No recording holds an author's relation: feeds a law not
-            // run, a read the plugin does not serve at rc.5,
-            // tehas-app/tehas-factory#4603.
-            Relation::Collaborator,
+            // Blueprint 7 and change 21 were written by an account of the
+            // project's organization, as every account with access to the
+            // recorded project is: a member.
+            Relation::Member,
         )
     });
     score.law("a_changes_number_is_no_blueprint", || {
