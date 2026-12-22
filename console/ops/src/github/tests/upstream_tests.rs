@@ -3681,37 +3681,55 @@ fn the_pending_gate_asks_no_mint_with_the_ids_on_record() {
     assert_eq!(run.pin(), None, "no pin was asked for");
 }
 
-/// A mint that does not answer yet: `--pending` ends 75 with one line
-/// saying the ids are still owed and how to finish them, and writes
-/// nothing: neither ids, nor pin, nor identity.
+/// No adapter host answers yet: `--pending` ends 75 with one line saying
+/// the ids are still owed and how to finish them, and writes nothing:
+/// neither ids, nor pin, nor identity.
 #[test]
-fn the_pending_gate_ends_75_writing_nothing_when_no_token_comes() {
+fn the_pending_gate_ends_75_writing_nothing_when_no_host_answers() {
     let _held = API.lock().unwrap_or_else(|e| e.into_inner());
-    for (name, no_host) in [("pending-refused", false), ("pending-no-host", true)] {
-        let run = IdsRun::refusing(name);
-        if no_host {
-            fs::remove_file(run.d.join(".config/tehas/adapter-sock.env")).unwrap();
-        }
-        let (rc, said) = run.pending();
-        assert_eq!(rc, 75, "{name}: the owed ids wait for the host: {said}");
-        let lines: Vec<&str> = said
-            .lines()
-            .filter(|l| l.starts_with("tehas update:"))
-            .collect();
-        assert_eq!(lines.len(), 1, "{name}: one line: {said}");
-        assert!(
-            lines[0].contains("the ids of the accounts are still owed")
-                && lines[0].contains("run tehas update --pending again"),
-            "{name}: the line says what is owed and how to finish it: {said}"
-        );
-        assert_eq!(
-            run.accounts(),
-            "someone 7\n",
-            "{name}: no ids were recorded"
-        );
-        assert_eq!(run.pin(), None, "{name}: no pin was recorded");
-        assert_eq!(run.gitconfig(), None, "{name}: no identity was written");
-    }
+    let run = IdsRun::refusing("pending-no-host");
+    fs::remove_file(run.d.join(".config/tehas/adapter-sock.env")).unwrap();
+    let (rc, said) = run.pending();
+    assert_eq!(rc, 75, "the owed ids wait for the host: {said}");
+    let lines: Vec<&str> = said
+        .lines()
+        .filter(|l| l.starts_with("tehas update:"))
+        .collect();
+    assert_eq!(lines.len(), 1, "one line: {said}");
+    assert!(
+        lines[0].contains("the ids of the accounts are still owed")
+            && lines[0].contains("run tehas update --pending again"),
+        "the line says what is owed and how to finish it: {said}"
+    );
+    assert_eq!(run.accounts(), "someone 7\n", "no ids were recorded");
+    assert_eq!(run.pin(), None, "no pin was recorded");
+    assert_eq!(run.gitconfig(), None, "no identity was written");
+}
+
+/// A mint the adapter host refused is no host that is not up yet:
+/// `--pending` ends 78 and names the refusal, as `tehas update` does
+/// (tehas-app/tehas-factory#5725), and writes nothing.
+#[test]
+fn the_pending_gate_stops_at_78_naming_the_refusal_when_the_mint_is_refused() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    let run = IdsRun::refusing("pending-refused");
+    let (rc, said) = run.pending();
+    assert_eq!(rc, 78, "a refused mint ends as the update's does: {said}");
+    let lines: Vec<&str> = said
+        .lines()
+        .filter(|l| l.starts_with("tehas update:"))
+        .collect();
+    assert_eq!(lines.len(), 1, "one line: {said}");
+    assert!(
+        lines[0].starts_with(
+            "tehas update: no token was minted through the upstream: the mint was refused"
+        ) && lines[0].contains("fix what the refusal above names")
+            && lines[0].contains("run tehas update --pending again"),
+        "the line names the refusal and the command to run again: {said}"
+    );
+    assert_eq!(run.accounts(), "someone 7\n", "no ids were recorded");
+    assert_eq!(run.pin(), None, "no pin was recorded");
+    assert_eq!(run.gitconfig(), None, "no identity was written");
 }
 
 /// An identity git already has is kept when `--pending` records the owed
