@@ -1,4 +1,4 @@
-//! The person rule: the thirteen methods a person is served, over the
+//! The person rule: the seventeen methods a person is served, over the
 //! committed table of the staged release, each opened with the desk
 //! lending a person and `serves_person` holding. The rule is an allow:
 //! a route lies with the instance when it stands under one of the

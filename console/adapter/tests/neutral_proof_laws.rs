@@ -220,7 +220,7 @@ fn the_shipped_host_under_the_source_holds_no_foreign_word() {
             for word in &banned {
                 for (at, _) in low.match_indices(word.as_str()) {
                     let said = line.get(at..at + word.len()).unwrap_or("");
-                    if !(on_table && no + 1 == 1061 && said == kind) {
+                    if !(on_table && no + 1 == 1075 && said == kind) {
                         panic!("carries a foreign word at {}:{}", file.display(), no + 1);
                     }
                 }

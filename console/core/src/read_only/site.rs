@@ -84,6 +84,7 @@ impl Site for Held {
         fn code_host(&self, by: &Actor, caller: Caller) -> Got<Box<dyn CodeHost + Send>>;
         fn identity(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Identity + Send>>;
         fn board(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Board + Send>>;
+        fn runs(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Runs + Send>>;
         fn meter(&self) -> Vec<MeterRow>;
         fn mark_name(&self, mark: &Mark) -> String;
         fn marker_text(&self, marker: &Marker) -> String;
@@ -365,5 +366,23 @@ mod tests {
         h.diff(no, 1 << 10, &mut diff).unwrap();
         assert!(diff.starts_with(b"+++ notes.txt\n"), "{diff:?}");
         assert!(h.merge_ways().unwrap().squash);
+    }
+
+    #[test]
+    fn a_read_only_site_passes_the_runs() {
+        let mut run = Run::new(
+            RunId::new(7).unwrap(),
+            CheckStatus::Running,
+            CommitId::new("c".repeat(40)).unwrap(),
+        );
+        run.workflow = "ci".into();
+        let w = World::new().workflow_run(run.clone());
+        let mut h = held(&w).runs(&Actor::Ours(Scope::Read), C).unwrap();
+        let page = h
+            .runs(&RunFilter::default(), std::num::NonZeroU32::MIN)
+            .unwrap();
+        assert_eq!(page.items, [run.clone()]);
+        assert_eq!(h.run(run.id), Ok(run));
+        assert!(w.wrote().is_empty());
     }
 }

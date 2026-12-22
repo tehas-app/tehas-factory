@@ -68,13 +68,14 @@ pub const AGENT_SCOPES: [&str; 2] = ["agent", "read"];
 /// The writes of the code host that the agent's socket serves, and no
 /// others. The list is closed: a write that it does not name is refused
 /// there, one added to the port later too, until it is named here.
-pub const AGENT_CHANGE_WRITES: [&str; 6] = [
+pub const AGENT_CHANGE_WRITES: [&str; 7] = [
     "open-change",
     "edit-change",
     "mark-change",
     "unmark-change",
     "comment-change",
     "close-change",
+    "set-draft",
 ];
 
 /// One caller's socket.
@@ -117,6 +118,9 @@ pub enum Port {
     Identity,
     /// The joined reads.
     Board,
+    /// The runs read handle: the runs of the code host's automation. No
+    /// runs write handle exists.
+    Runs,
     /// The cycle mint: the host is asked to mint the cycle's token
     /// through the upstream (tehas-factory #4421 G2a). No handle and
     /// no site method: it is served on the cycle's and the console's
@@ -149,6 +153,7 @@ impl Port {
             "code-host-writes" => Port::CodeHostWrites,
             "identity" => Port::Identity,
             "board" => Port::Board,
+            "runs" => Port::Runs,
             "mint" => Port::Mint,
             "credential" => Port::Credential,
             _ => return None,
@@ -167,6 +172,7 @@ impl Port {
             Port::CodeHostWrites => "code-host-writes",
             Port::Identity => "identity",
             Port::Board => "board",
+            Port::Runs => "runs",
             Port::Mint => "mint",
             Port::Credential => "credential",
         }
@@ -216,6 +222,10 @@ pub fn serves(socket: Socket, port: Port) -> bool {
         // (tehas-app/tehas-factory#5179).
         Socket::Cycle | Socket::Console => true,
         // The mint and the credential calls are no dispatcher's ports.
+        // The dispatcher and the MCP server are held by what they may not
+        // serve, so a read port such as `runs` is theirs with no line of
+        // its own here; the plugin gate's list names what it serves, and
+        // `runs` is not on it.
         Socket::Dispatch => !matches!(port, Port::Mint | Port::Credential),
         Socket::Mcp => !matches!(
             port,
@@ -233,7 +243,8 @@ pub fn serves(socket: Socket, port: Port) -> bool {
 }
 
 /// The port set of the agent's socket: the reads the world exports and
-/// their writes, the identity and the board, and no mint, no credential.
+/// their writes, the identity, the board and the runs, and no mint, no
+/// credential.
 /// Of the code host's writes it serves [`AGENT_CHANGE_WRITES`] alone. The
 /// agent reads and writes its own work; it mints no token and answers
 /// none of the credential port's five calls, on any frame.
@@ -249,6 +260,7 @@ pub fn serves_agent(port: Port) -> bool {
             | Port::CodeHostWrites
             | Port::Identity
             | Port::Board
+            | Port::Runs
     )
 }
 
@@ -290,7 +302,7 @@ impl Serve {
     }
 }
 
-/// The eleven port words the world's sockets serve, in the order the
+/// The twelve port words the world's sockets serve, in the order the
 /// mains' laws of their sockets walk them when they open every port on
 /// their own socket. The credential port is the world's own answer, not
 /// a handle the world exports: it joins the list because the socket
@@ -300,7 +312,7 @@ impl Serve {
 /// `test-ports` feature of this crate, which the four binaries enable for
 /// their test builds, opens this name and [`opened_port`].
 #[cfg(any(feature = "test-ports", test))]
-pub const WORLD_PORTS: [&str; 11] = [
+pub const WORLD_PORTS: [&str; 12] = [
     "site",
     "tickets",
     "ticket-writes",
@@ -310,6 +322,7 @@ pub const WORLD_PORTS: [&str; 11] = [
     "code-host-writes",
     "identity",
     "board",
+    "runs",
     "mint",
     "credential",
 ];
@@ -318,7 +331,7 @@ pub const WORLD_PORTS: [&str; 11] = [
 /// under `sock_dir`, stands opened: the read every main's law of its own
 /// socket makes when it holds each port to the table of 10.5.
 ///
-/// The nine ports of the world open through the site's own method under
+/// The ten ports of the world open through the site's own method under
 /// the caller, and what comes back of the handle decides nothing: the
 /// opening stands or falls. The mint is the host's own port, asked by a
 /// cycle of its host alone: the socket a cycle works on serves it, the
@@ -352,6 +365,7 @@ pub fn opened_port(
         Port::CodeHostWrites => site.code_host_writes(by, caller).is_ok(),
         Port::Identity => site.identity(by, caller).is_ok(),
         Port::Board => site.board(by, caller).is_ok(),
+        Port::Runs => site.runs(by, caller).is_ok(),
         Port::Mint => {
             let mut conn =
                 crate::caller::Connection::connect(sock_dir, socket).expect("the host is up");
@@ -870,5 +884,40 @@ mod tests {
             !serves(Socket::Mcp, Port::Credential),
             "nor a credential call"
         );
+    }
+
+    #[test]
+    fn each_world_port_reads_back_by_its_word() {
+        assert_eq!(
+            WORLD_PORTS.len(),
+            12,
+            "the ten of the world, the mint, the credential"
+        );
+        for word in WORLD_PORTS {
+            let port = Port::parse(word).expect(word);
+            assert_eq!(port.name(), word);
+        }
+        assert_eq!(Port::parse("runs"), Some(Port::Runs));
+        for word in ["run", "Runs", "runs ", "list-runs", "runs.list_runs"] {
+            assert_eq!(Port::parse(word), None, "{word:?}");
+        }
+    }
+
+    #[test]
+    fn the_runs_are_read_on_every_socket_but_the_plugin_gate() {
+        for socket in [
+            Socket::Dispatch,
+            Socket::Cycle,
+            Socket::Console,
+            Socket::Mcp,
+        ] {
+            assert!(serves(socket, Port::Runs), "{socket:?}");
+        }
+        assert!(
+            !serves(Socket::PluginGate, Port::Runs),
+            "the gate reads none"
+        );
+        assert!(serves_agent(Port::Runs), "the agent reads them");
+        assert!(Serve::Agent.serves(Port::Runs));
     }
 }

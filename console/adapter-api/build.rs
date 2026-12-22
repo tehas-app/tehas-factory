@@ -13,8 +13,10 @@
 //!
 //! The same holds for what the world's minor 3.1.0 added (`src/minor.rs`,
 //! its one owner): the host's view leaves those exports out too, so a
-//! component built for 3.0.0 still instantiates, and the ports answer each
-//! of them `refused` of `unsupported` until the host serves it.
+//! component built for 3.0.0 still instantiates. A method the host serves
+//! of them is called off the instance by its name, as the runs are; the
+//! ports answer each of the rest `refused` of `unsupported` until the host
+//! serves it.
 
 #[path = "src/minor.rs"]
 mod minor;

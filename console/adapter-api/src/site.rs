@@ -958,6 +958,10 @@ impl p::Site for AdapterSite {
         Ok(self.open(Port::Board, by, caller)?)
     }
 
+    fn runs(&self, by: &p::Actor, caller: p::Caller) -> p::Got<Box<dyn p::Runs + Send>> {
+        Ok(self.open(Port::Runs, by, caller)?)
+    }
+
     fn meter(&self) -> Vec<p::MeterRow> {
         // The host's own meter, asked over the socket: it is the truth of
         // what crossed, so a read that never reached a port and a write
@@ -1804,6 +1808,12 @@ impl p::CodeHost for Remote {
         self.asked::<_, p::Got<p::GitRemote>>(push, "remote", &(access,))?
             .map(p::Remote::new)
     }
+    fn diff(&mut self, no: p::ChangeNo, limit: u64, into: &mut dyn std::io::Write) -> p::Did {
+        self.sink("diff", &(no, limit), limit, into)
+    }
+    fn merge_ways(&mut self) -> p::Got<p::MergeWays> {
+        self.got("merge-ways", &())
+    }
 }
 
 impl p::CodeHostWrites for Remote {
@@ -1859,6 +1869,19 @@ impl p::CodeHostWrites for Remote {
     fn tag(&mut self, name: &p::TagName, at: &p::CommitId) -> p::Did {
         self.put("tag", &(name, at))
     }
+    fn set_draft(&mut self, no: p::ChangeNo, draft: bool) -> p::Did {
+        self.put("set-draft", &(no, draft))
+    }
+    fn merge_as(
+        &mut self,
+        no: p::ChangeNo,
+        head: &p::CommitId,
+        how: p::MergeHow,
+        subject: Option<&str>,
+        drop_head: bool,
+    ) -> p::Did {
+        self.put("merge-as", &(no, head, how, subject, drop_head))
+    }
 }
 
 impl p::Identity for Remote {
@@ -1876,6 +1899,15 @@ impl p::Identity for Remote {
     }
     fn public(&mut self) -> p::Got<bool> {
         self.got("public", &())
+    }
+}
+
+impl p::Runs for Remote {
+    fn runs(&mut self, filter: &p::RunFilter, first: NonZeroU32) -> p::Got<p::Took<p::Run>> {
+        self.got("list-runs", &(filter, first))
+    }
+    fn run(&mut self, id: p::RunId) -> p::Got<p::Run> {
+        self.got("run", &(id,))
     }
 }
 
