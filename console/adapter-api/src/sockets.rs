@@ -57,13 +57,14 @@ pub const AGENT_SCOPES: [&str; 2] = ["agent", "read"];
 /// The writes of the code host that the agent's socket serves, and no
 /// others. The list is closed: a write that it does not name is refused
 /// there, one added to the port later too, until it is named here.
-pub const AGENT_CHANGE_WRITES: [&str; 6] = [
+pub const AGENT_CHANGE_WRITES: [&str; 7] = [
     "open-change",
     "edit-change",
     "mark-change",
     "unmark-change",
     "comment-change",
     "close-change",
+    "set-draft",
 ];
 
 /// One caller's socket.

@@ -9,16 +9,26 @@ use tehas_ports::{Actor, MarkerEdit, NewTicket, Priority, Scope};
 
 use crate::sockets::{Port, AGENT_CHANGE_WRITES};
 
-/// The writes on changes of a cycle and of a session: they push branches
-/// and propose, and mark, close, merge and tag nothing.
-const CYCLE_CHANGES: &[&str] = &["propose", "open-change", "edit-change", "comment-change"];
-/// The same, with the product's merge grant ([`merges_its_own_alone`]).
+/// The writes on changes of a cycle and of a session: they push branches,
+/// propose, and make a change a draft or ready, and mark, close, merge and
+/// tag nothing.
+const CYCLE_CHANGES: &[&str] = &[
+    "propose",
+    "open-change",
+    "edit-change",
+    "comment-change",
+    "set-draft",
+];
+/// The same, with the product's merge grant ([`merges_its_own_alone`]):
+/// both merges, the one that sets a subject or drops the head among them.
 const GRANTED_CHANGES: &[&str] = &[
     "propose",
     "open-change",
     "edit-change",
     "comment-change",
+    "set-draft",
     "merge",
+    "merge-as",
 ];
 /// The writes on tickets and on blueprints of a cycle, with text alone
 /// ([`text_alone`]).

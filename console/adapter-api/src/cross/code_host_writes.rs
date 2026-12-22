@@ -1,5 +1,6 @@
 //! The crossings the `code-host-writes` resource reaches: the write's own
-//! types, `to` and `from`, beside the ones `code-host` and the ticket
+//! types, `to` and `from`, and the merge ways the code host's read
+//! answers for its merges, beside the ones `code-host` and the ticket
 //! writes already cross. What the ports check when a value is made,
 //! `from` checks again. The files a write sends are not among them: the
 //! adapter reads them through `blobs`, by the sums the call names.
@@ -27,6 +28,14 @@ pub mod to {
             p::MergeHow::Rebase => w::MergeHow::Rebase,
             p::MergeHow::Site => w::MergeHow::Site,
             _ => w::MergeHow::Unknown,
+        }
+    }
+
+    pub fn merge_ways(v: p::MergeWays) -> w::MergeWays {
+        w::MergeWays {
+            merge: v.merge,
+            squash: v.squash,
+            rebase: v.rebase,
         }
     }
 
@@ -122,6 +131,12 @@ pub mod from {
             w::MergeHow::Site => p::MergeHow::Site,
             w::MergeHow::Unknown => p::MergeHow::Unknown,
         }
+    }
+
+    pub fn merge_ways(v: w::MergeWays) -> p::Got<p::MergeWays> {
+        let mut out = p::MergeWays::new();
+        (out.merge, out.squash, out.rebase) = (v.merge, v.squash, v.rebase);
+        Ok(out)
     }
 
     pub fn new_change(v: w::NewChange) -> p::Got<p::NewChange> {

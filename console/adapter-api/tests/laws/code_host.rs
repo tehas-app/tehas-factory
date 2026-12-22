@@ -8,7 +8,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use crate::probe::{self, Lie};
-use tehas_ports::fake::{CodeHostOp, FakeSite, Faulty, Op, Status, StatusState, World};
+use tehas_ports::fake::{CodeHostOp, FakeSite, Faulty, Op, Status, StatusState, World, OPERATOR};
 use tehas_ports::laws;
 use tehas_ports::*;
 
@@ -865,4 +865,142 @@ fn changes_with_more_numbers_than_the_hundred_parts_hold_are_cut_before_any_requ
         "more numbers than the hundred parts hold answer the cut"
     );
     assert_eq!(site.calls(changes), 0, "nothing was sent");
+}
+
+/// A code host write handle through the probe, over the fake of `w`.
+fn writes_through(w: &World) -> (Adapter, Box<dyn CodeHostWrites + Send>) {
+    let adapter = probe::adapter(FakeSite::new(w), Lie::None);
+    let h = adapter.code_host_writes(&full(), C).unwrap();
+    (adapter, h)
+}
+
+#[test]
+fn a_diff_past_its_limit_is_too_large_through_the_component() {
+    for w in both() {
+        let no = first_change(&w);
+        let w = w.change(no, "work", |c| c.title("work"));
+        w.put_file("work", "notes.txt", &[b'x'; 64]);
+        let (_a, mut h) = through(&w, Lie::None);
+        ok(laws::code_host::a_diff_past_its_limit_is_too_large(
+            h.as_mut(),
+            cn(no),
+            20,
+        ));
+        // The write handle reads its diff through its reads.
+        let (_a, mut wr) = writes_through(&w);
+        ok(laws::code_host::a_diff_past_its_limit_is_too_large(
+            wr.as_mut(),
+            cn(no),
+            20,
+        ));
+    }
+}
+
+#[test]
+fn merge_ways_are_the_projects_through_the_component() {
+    let mut squash = MergeWays::new();
+    squash.squash = true;
+    let w = World::new().merge_ways(squash);
+    let (_a, mut h) = through(&w, Lie::None);
+    ok(laws::code_host::merge_ways_are_the_projects(
+        h.as_mut(),
+        squash,
+    ));
+    let (_a, mut wr) = writes_through(&w);
+    ok(laws::code_host::merge_ways_are_the_projects(
+        wr.as_mut(),
+        squash,
+    ));
+}
+
+#[test]
+fn set_draft_goes_both_ways_through_the_component() {
+    for w in both() {
+        let no = first_change(&w);
+        let w = w.change(no, "work", |c| c.title("work"));
+        let (_a, mut h) = writes_through(&w);
+        ok(laws::code_host::set_draft_goes_both_ways(
+            h.as_mut(),
+            cn(no),
+        ));
+    }
+}
+
+#[test]
+fn merge_as_drops_the_head_only_after_the_merge_through_the_component() {
+    for w in both() {
+        let no = first_change(&w);
+        let w = w
+            .change(no, "drop", |c| c.title("drop"))
+            .change(no + 1, "keep", |c| c.title("keep"));
+        let (_a, mut h) = writes_through(&w);
+        ok(
+            laws::code_host::merge_as_drops_the_head_only_after_the_merge(
+                h.as_mut(),
+                cn(no),
+                cn(no + 1),
+            ),
+        );
+    }
+}
+
+#[test]
+fn merge_as_drops_no_branch_of_another_project_through_the_component() {
+    for w in both() {
+        let no = first_change(&w);
+        let w = w.change(no, "theirs", |c| c.title("theirs").fork(true));
+        let (_a, mut h) = writes_through(&w);
+        let wrote = w.wrote().len();
+        ok(laws::code_host::merge_as_drops_no_branch_of_another_project(h.as_mut(), cn(no)));
+        assert_eq!(w.wrote().len(), wrote, "the refused merge wrote nothing");
+    }
+}
+
+#[test]
+fn merge_as_sets_a_subject_or_refuses_it_through_the_component() {
+    for w in both() {
+        let no = first_change(&w);
+        let w = w.change(no, "work", |c| c.title("work"));
+        let (_a, mut h) = writes_through(&w);
+        ok(laws::code_host::merge_as_sets_a_subject_or_refuses_it(
+            h.as_mut(),
+            cn(no),
+            "Land the work",
+        ));
+    }
+}
+
+#[test]
+fn merge_as_at_a_moved_head_is_a_conflict_through_the_component() {
+    for w in both() {
+        let no = first_change(&w);
+        let w = w.change(no, "work", |c| c.title("work"));
+        let pusher = w.clone();
+        let (_a, mut h) = writes_through(&w);
+        ok(laws::code_host::merge_as_at_a_moved_head_is_a_conflict(
+            h.as_mut(),
+            cn(no),
+            &mut |b: &Branch| {
+                pusher.push(b.as_str(), "more work", OPERATOR);
+            },
+        ));
+    }
+}
+
+/// The host drops no default branch: a merge that would drop the head of
+/// a change whose head is the project's default branch is refused
+/// `Refused(Invalid)` before any write, and the branch stays.
+#[test]
+fn merge_as_drops_no_default_branch() {
+    let w = World::same_item();
+    let main = w.head("main").unwrap();
+    let w = w.change(50, "main", |c| c.title("from main"));
+    let (_a, mut h) = writes_through(&w);
+    let wrote = w.wrote().len();
+    assert_eq!(
+        h.merge_as(cn(50), &main, MergeHow::Squash, None, true),
+        Err(Outcome::Refused(Refusal::Invalid))
+    );
+    assert_eq!(w.wrote().len(), wrote, "nothing was written");
+    assert_eq!(w.head("main"), Some(main), "the default branch stays");
 }

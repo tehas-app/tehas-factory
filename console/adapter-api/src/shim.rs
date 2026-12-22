@@ -81,16 +81,18 @@ use tehas_ports::{
     CloseReason, Closed, ClosedTicket, CodeHost, CodeHostWrites, Comment, CommentId, CommitId,
     Cursor, Depth, Did, Edit, Facts, FileName, Filed, Filter, GitRemote, Got, HappenedKind,
     Identity, InstanceWords, Item, Join, Kind, Links, Login, Mark, MarkHeld, MarkSpec, Marker,
-    MarkerEdit, MarkerKey, MarkerKind, MergeHow, MeterRow, Named, NewBlueprint, NewChange,
-    NewTicket, OpenWork, Outcome, Part, Passing, Pool, PortName, Posted, ProjectId, ProjectName,
-    Proposal, ProposalPart, Proposed, Realm, Refusal, Release, Remote, RepoPath, Report, Reports,
-    Rev, ReviewComment, Revision, Sent, Site, SitePage, Standing, Step, StepPart, Sum, Tag,
-    TagName, Target, TargetEdit, TargetId, Ticket, TicketDelta, TicketDigest, TicketEvent,
-    TicketKey, TicketWrites, Tickets, Took, Unprepared, Unread, WebLink, Whole, Window, WithCloser,
-    Within, WorkItem,
+    MarkerEdit, MarkerKey, MarkerKind, MergeHow, MergeWays, MeterRow, Named, NewBlueprint,
+    NewChange, NewTicket, OpenWork, Outcome, Part, Passing, Pool, PortName, Posted, ProjectId,
+    ProjectName, Proposal, ProposalPart, Proposed, Realm, Refusal, Release, Remote, RepoPath,
+    Report, Reports, Rev, ReviewComment, Revision, Sent, Site, SitePage, Standing, Step, StepPart,
+    Sum, Tag, TagName, Target, TargetEdit, TargetId, Ticket, TicketDelta, TicketDigest,
+    TicketEvent, TicketKey, TicketWrites, Tickets, Took, Unprepared, Unread, WebLink, Whole,
+    Window, WithCloser, Within, WorkItem,
 };
 use url::Url;
-use wasmtime::component::{Component, Func, Instance, Linker, ResourceAny, Val};
+use wasmtime::component::{
+    Component, ComponentNamedList, Func, Instance, Lift, Linker, Lower, ResourceAny, Val,
+};
 use wasmtime::{ResourceLimiter, Store};
 
 use crate::bindings;
@@ -1455,6 +1457,17 @@ fn en_remote() -> Entry {
     Entry::of("code-host.remote", vec![])
 }
 
+fn en_diff(no: ChangeNo, limit: u64) -> Entry {
+    Entry::of(
+        "code-host.diff",
+        vec![("no", as_number(no.get())), ("limit", as_number(limit))],
+    )
+}
+
+fn en_merge_ways() -> Entry {
+    Entry::of("code-host.merge_ways", vec![])
+}
+
 fn en_open_change() -> Entry {
     Entry::of("code-host-writes.open_change", vec![])
 }
@@ -1521,6 +1534,40 @@ fn en_propose(branch: &Branch, files: &[(RepoPath, Sum)]) -> Entry {
             ("files-bytes", as_number(proposal_files_bytes(files))),
         ],
     )
+}
+
+fn en_set_draft(no: ChangeNo, draft: bool) -> Entry {
+    Entry::of(
+        "code-host-writes.set_draft",
+        vec![
+            ("no", as_number(no.get())),
+            ("draft", vec![draft.to_string()]),
+        ],
+    )
+}
+
+/// The merge of `merge`'s head pin, with its subject where one is given,
+/// and, where it drops the head, the change's own branch `dropped` as the
+/// word the route table binds the deleted ref by, in the form the write
+/// sends (heads/<branch>), as the proposal's: the branch the shim read
+/// off the change, never one the adapter names.
+fn en_merge_as(
+    no: ChangeNo,
+    head: &CommitId,
+    subject: Option<&str>,
+    dropped: Option<&Branch>,
+) -> Entry {
+    let mut values = vec![
+        ("no", as_number(no.get())),
+        ("head", as_text(head.as_str())),
+    ];
+    if let Some(subject) = subject {
+        values.push(("subject", as_text(subject)));
+    }
+    if let Some(branch) = dropped {
+        values.push(("ref", as_text(&format!("heads/{}", branch.as_str()))));
+    }
+    Entry::of("code-host-writes.merge_as", values)
 }
 
 fn en_tag(name: &TagName, at: &CommitId) -> Entry {
@@ -1693,6 +1740,35 @@ fn site_func<T>(store: &mut Store<T>, instance: &Instance, name: &str) -> Option
     let site = instance.get_export_index(&mut *store, None, SITE)?;
     let func = instance.get_export_index(&mut *store, Some(&site), name)?;
     instance.get_func(&mut *store, func)
+}
+
+/// The functions the world's minor 3.1.0 added to the code host's
+/// resources (`minor::METHODS`), as the site exports them: a component
+/// of the older minor has none, and each port method of them answers
+/// `LATER` with nothing sent (`Handle::ask_export`).
+const DIFF: &str = "[method]code-host.diff";
+const MERGE_WAYS: &str = "[method]code-host.merge-ways";
+const SET_DRAFT: &str = "[method]code-host-writes.set-draft";
+const MERGE_AS: &str = "[method]code-host-writes.merge-as";
+
+/// A call of the site's function `name` off `instance`, typed by its
+/// parameters and its one result as the world writes them: an export the
+/// host's typed view leaves out. A function of another type, or none,
+/// is the call's fault, as a trap is.
+fn reached<T, P, R>(
+    store: &mut Store<T>,
+    instance: &Instance,
+    name: &str,
+    params: P,
+) -> wasmtime::Result<R>
+where
+    P: ComponentNamedList + Lower,
+    (R,): ComponentNamedList + Lift,
+{
+    let func = site_func(store, instance, name)
+        .ok_or_else(|| wasmtime::format_err!("the site exports no {name}"))?;
+    let (answer,) = func.typed::<P, (R,)>(&*store)?.call(&mut *store, params)?;
+    Ok(answer)
 }
 
 impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
@@ -4904,6 +4980,34 @@ impl<T: Http + Sinks + Given + Send + 'static> CodeHost for CodeHostHandle<T> {
         }
         Ok(remote)
     }
+
+    /// A sink, as `download`: the request that fetches the change's diff.
+    /// The export is the minor's: a component of the older minor is asked
+    /// nothing.
+    fn diff(&mut self, no: ChangeNo, limit: u64, into: &mut dyn std::io::Write) -> Did {
+        let entry = en_diff(no, limit);
+        let no = no.get().to_string();
+        let most = limit.to_string();
+        let req: wh::Outbound = self.0.ask_export(
+            self.0.until,
+            Some(DIFF),
+            &entry,
+            Box::new(move |_, i, s, h| reached(s, i, DIFF, (h, no.as_str(), most.as_str()))),
+            Ok,
+        )?;
+        self.0.sink(&entry, req, limit, into)
+    }
+
+    fn merge_ways(&mut self) -> Got<MergeWays> {
+        let entry = en_merge_ways();
+        self.0.ask_export(
+            self.0.until,
+            Some(MERGE_WAYS),
+            &entry,
+            Box::new(|_, i, s, h| reached(s, i, MERGE_WAYS, (h,))),
+            from::merge_ways,
+        )
+    }
 }
 
 /// The words the host says when it refuses a remote on a port.
@@ -5065,6 +5169,14 @@ impl<T: Http + Sinks + Given + Send + 'static> CodeHost for CodeHostWritesHandle
         }
         self.reads.remote(access)
     }
+
+    fn diff(&mut self, no: ChangeNo, limit: u64, into: &mut dyn std::io::Write) -> Did {
+        self.reads.diff(no, limit, into)
+    }
+
+    fn merge_ways(&mut self) -> Got<MergeWays> {
+        self.reads.merge_ways()
+    }
 }
 
 impl<T: Http + Sinks + Given + Send + 'static> CodeHostWrites for CodeHostWritesHandle<T> {
@@ -5218,6 +5330,72 @@ impl<T: Http + Sinks + Given + Send + 'static> CodeHostWrites for CodeHostWrites
         self.writes.ask(
             &entry,
             Box::new(move |g, s, h| g.code_host_writes().call_tag(s, h, &name, &at)),
+            Ok,
+        )
+    }
+
+    fn set_draft(&mut self, no: ChangeNo, draft: bool) -> Did {
+        let entry = en_set_draft(no, draft);
+        let no = no.get().to_string();
+        self.writes.ask_export(
+            self.writes.until,
+            Some(SET_DRAFT),
+            &entry,
+            Box::new(move |_, i, s, h| reached(s, i, SET_DRAFT, (h, no.as_str(), draft))),
+            Ok,
+        )
+    }
+
+    /// `merge`'s head pin, with the subject and the drop of the head. The
+    /// export is looked for first: a component of the older minor is
+    /// asked nothing, not even the change. A merge that drops the head
+    /// reads the change before it writes: the branch the write deletes is
+    /// the change's own head, never one the adapter names, and a head in
+    /// another project, or the project's default branch, refuses the merge
+    /// `Refused(Invalid)` with nothing written.
+    fn merge_as(
+        &mut self,
+        no: ChangeNo,
+        head: &CommitId,
+        how: MergeHow,
+        subject: Option<&str>,
+        drop_head: bool,
+    ) -> Did {
+        self.writes.exports(MERGE_AS)?;
+        let dropped = if drop_head {
+            let change = self.reads.change(no, tehas_ports::ALL_MAX)?.digest;
+            let default = self.reads.facts()?.default_branch;
+            if change.from_fork || change.head == default {
+                return Err(Outcome::Refused(Refusal::Invalid));
+            }
+            Some(change.head)
+        } else {
+            None
+        };
+        let entry = en_merge_as(no, head, subject, dropped.as_ref());
+        let no = no.get().to_string();
+        let head = head.as_str().to_string();
+        let how = to::merge_how(how);
+        let subject = subject.map(str::to_string);
+        self.writes.ask_export(
+            self.writes.until,
+            Some(MERGE_AS),
+            &entry,
+            Box::new(move |_, i, s, h| {
+                reached(
+                    s,
+                    i,
+                    MERGE_AS,
+                    (
+                        h,
+                        no.as_str(),
+                        head.as_str(),
+                        how,
+                        subject.as_deref(),
+                        drop_head,
+                    ),
+                )
+            }),
             Ok,
         )
     }
@@ -5477,13 +5655,44 @@ impl<T: Given + Send + 'static> Board for BoardHandle<T> {
 #[cfg(test)]
 mod laws {
     use super::{
-        bound_data, cap, own_comment, project_holds, proposal_files_bytes, refuse_remote,
-        remote_authority, remote_holds, secs, Entry, Outcome, Refusal, REMOTE_PORT,
-        SERVED_CALL_CAP,
+        bound_data, cap, en_merge_as, own_comment, project_holds, proposal_files_bytes,
+        refuse_remote, remote_authority, remote_holds, secs, Entry, Outcome, Refusal, DIFF,
+        MERGE_AS, MERGE_WAYS, REMOTE_PORT, SERVED_CALL_CAP, SET_DRAFT,
     };
     use crate::caller::{MARGIN, POLL_BOUND};
     use std::num::NonZeroU64;
     use tehas_ports as p;
+
+    /// The four functions the shim calls off the instance are what the
+    /// minor added to the code host's resources, each once.
+    #[test]
+    fn the_exports_called_off_the_instance_are_the_minors() {
+        let named: Vec<String> = crate::minor::METHODS
+            .iter()
+            .map(|(resource, method)| format!("[method]{resource}.{method}"))
+            .collect();
+        assert_eq!(named, [DIFF, MERGE_WAYS, SET_DRAFT, MERGE_AS]);
+    }
+
+    /// The merge that drops the head carries the change's own branch as
+    /// the ref the route binds the delete by, in the form the write sends;
+    /// one that keeps the head carries no ref, and a subject rides only
+    /// where one is given.
+    #[test]
+    fn the_merge_as_entry_binds_the_ref_to_the_branch_it_is_given() {
+        let no = p::ChangeNo::new(7).unwrap();
+        let head = p::CommitId::new("a".repeat(40)).unwrap();
+        let branch = p::Branch::new("work").unwrap();
+        let dropping = en_merge_as(no, &head, Some("Land"), Some(&branch));
+        assert_eq!(dropping.method, "code-host-writes.merge_as");
+        assert_eq!(dropping.value("ref"), Some(vec!["heads/work".to_string()]));
+        assert_eq!(dropping.value("subject"), Some(vec!["Land".to_string()]));
+        assert_eq!(dropping.value("head"), Some(vec!["a".repeat(40)]));
+        let keeping = en_merge_as(no, &head, None, None);
+        assert_eq!(keeping.value("ref"), None);
+        assert_eq!(keeping.value("subject"), None);
+        assert_eq!(keeping.value("no"), Some(vec!["7".to_string()]));
+    }
 
     fn comment_by(author: Option<(p::AccountKind, &str)>) -> p::Got<p::Comment> {
         let mut c = p::Comment::new(

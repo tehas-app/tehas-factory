@@ -2117,8 +2117,16 @@ and no `building` mark.
   `runs` resource. `api/adapter/shapes-3.0.0.txt` stays beside the new
   list, and a law holds that every member of 3.0.0 stands unchanged. The
   host still loads a component built for 3.0.0, and answers each method it
-  lacks `refused` of `unsupported`; the host serves none of the new methods
-  yet, so they answer the same for a component of 3.1.0.
+  lacks `refused` of `unsupported` with nothing sent to the site. The host
+  serves the code host's four to a component of 3.1.0, on every socket
+  that serves their port: `diff` streams as `download` does, and
+  `merge-ways` is a read. `set-draft` is a write of a cycle, a session and
+  an agent. `merge-as` needs the merge grant, as `merge` does, and merges
+  the cycle's own change alone; asked to drop the head, the host reads the
+  change first and deletes only its own branch, never a branch of another
+  project or the default branch. A person's own token is served both
+  reads and both writes. The `runs` resource is not served yet, so it
+  answers the same for a component of 3.1.0.
 - A release installs its program `tehas-adapter` beside the console; an
   install from a checkout leaves it out. The health file's `checks.adapter`
   is `{on, installed}`, with `reason` when it is not installed. The

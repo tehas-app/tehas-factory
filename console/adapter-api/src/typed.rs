@@ -167,6 +167,31 @@ mod tests {
         assert_eq!(decode::<tehas_ports::Got<u64>>(&item), Ok(got));
     }
 
+    /// What the code host's additions carry on the wire crosses whole:
+    /// the merge ways, the arguments of `merge-as`, a subject or none,
+    /// and those of `set-draft` and `diff`.
+    #[test]
+    fn the_code_hosts_additions_cross_and_come_back_whole() {
+        use tehas_ports as p;
+        let mut ways = p::MergeWays::new();
+        (ways.merge, ways.rebase) = (true, true);
+        let got: p::Got<p::MergeWays> = Ok(ways);
+        let item = encode(&got).expect("the merge ways are in the subset");
+        assert_eq!(decode::<p::Got<p::MergeWays>>(&item), Ok(got));
+        let no = p::ChangeNo::new(50).expect("a number");
+        let head = p::CommitId::new("a".repeat(40)).expect("a commit");
+        for subject in [Some("Land the work".to_string()), None] {
+            let args = (no, head.clone(), p::MergeHow::Squash, subject, true);
+            let item = encode(&args).expect("merge-as's arguments are in the subset");
+            type MergeAs = (p::ChangeNo, p::CommitId, p::MergeHow, Option<String>, bool);
+            assert_eq!(decode::<MergeAs>(&item), Ok(args));
+        }
+        let item = encode(&(no, true)).expect("set-draft's arguments");
+        assert_eq!(decode::<(p::ChangeNo, bool)>(&item), Ok((no, true)));
+        let item = encode(&(no, 4096_u64)).expect("diff's arguments");
+        assert_eq!(decode::<(p::ChangeNo, u64)>(&item), Ok((no, 4096)));
+    }
+
     #[test]
     fn what_the_subset_cannot_carry_is_refused() {
         assert!(encode(&1.5_f64).is_err());

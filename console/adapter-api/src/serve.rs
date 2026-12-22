@@ -224,7 +224,14 @@ fn held_to(by: &p::Actor, on: &mut Open, method: &str, a: &Item) -> Result<(), p
             let (access,): (p::Access,) = arg(a)?;
             access != p::Access::Push || scopes::pushes(by)
         }
-        (Port::CodeHostWrites, "merge") if scopes::merges_its_own_alone(by) => its_own(on, a)?,
+        (Port::CodeHostWrites, "merge") if scopes::merges_its_own_alone(by) => {
+            let (no, _, _): (p::ChangeNo, p::CommitId, p::MergeHow) = arg(a)?;
+            its_own(on, no)?
+        }
+        (Port::CodeHostWrites, "merge-as") if scopes::merges_its_own_alone(by) => {
+            let (no, _, _, _, _): MergeAs = arg(a)?;
+            its_own(on, no)?
+        }
         _ if !scopes::text_alone(by) => true,
         (Port::TicketWrites, "file") => {
             let (new,): (p::NewTicket,) = arg(a)?;
@@ -271,13 +278,17 @@ fn held_to(by: &p::Actor, on: &mut Open, method: &str, a: &Item) -> Result<(), p
     }
 }
 
-/// Whether a merge is of a change the factory's own account opened: the
-/// change is read first, and one whose reading fails is not merged.
-fn its_own(on: &mut Open, a: &Item) -> Result<bool, p::Outcome> {
+/// The arguments of `merge-as`: the change, the head pin, the way, the
+/// subject where one is given, and whether the head is dropped.
+type MergeAs = (p::ChangeNo, p::CommitId, p::MergeHow, Option<String>, bool);
+
+/// Whether a merge of change `no` is of a change the factory's own account
+/// opened: the change is read first, and one whose reading fails is not
+/// merged.
+fn its_own(on: &mut Open, no: p::ChangeNo) -> Result<bool, p::Outcome> {
     let Open::CodeHostWrites(h) = on else {
         return Ok(false);
     };
-    let (no, _, _): (p::ChangeNo, p::CommitId, p::MergeHow) = arg(a)?;
     let author = h.change(no, p::ALL_MAX)?.digest.author;
     Ok(author.is_some_and(|who| who.kind == p::AccountKind::Ours))
 }
@@ -887,6 +898,11 @@ fn code_host(
             // (10.2), and no secret crosses the socket.
             out(&h.remote(access).map(|remote| remote.url))
         }
+        "diff" => {
+            let (no, limit): (p::ChangeNo, u64) = arg(a)?;
+            streamed(stream, |into| h.diff(no, limit, into))
+        }
+        "merge-ways" => out(&h.merge_ways()),
         _ => cites(h, method, a),
     }
 }
@@ -939,6 +955,14 @@ fn code_host_writes(
         "tag" => {
             let (name, at): (p::TagName, p::CommitId) = arg(a)?;
             out(&h.tag(&name, &at))
+        }
+        "set-draft" => {
+            let (no, draft): (p::ChangeNo, bool) = arg(a)?;
+            out(&h.set_draft(no, draft))
+        }
+        "merge-as" => {
+            let (no, head, how, subject, drop_head): MergeAs = arg(a)?;
+            out(&h.merge_as(no, &head, how, subject.as_deref(), drop_head))
         }
         _ => code_host(h, method, a, stream),
     }
@@ -1175,7 +1199,7 @@ impl Peer<'_> {
 
     /// A frame that carries a person's credential is judged whole before
     /// anything of the call runs: it comes on the console socket alone,
-    /// and it asks one of the thirteen methods a person serves, or the
+    /// and it asks one of the seventeen methods a person serves, or the
     /// open of a handle on a port of that list. An open names no handle yet; a
     /// call names one this connection opened as a person, and no other:
     /// a handle that is not one is not what was agreed. Another socket,
@@ -2449,6 +2473,77 @@ mod tests {
         assert_eq!(peer.answer(&body, 3).expect("good again"), before);
     }
 
+    /// A merge that sets its subject or drops its head under the merge
+    /// grant is held to the cycle's own change as `merge` is: one of
+    /// another's is `Forbidden` and writes nothing, and one whose five
+    /// arguments do not read is refused as invalid before anything is
+    /// read or written.
+    #[test]
+    fn a_merge_as_under_the_merge_grant_is_held_to_the_cycles_own_change() {
+        let world =
+            World::new()
+                .change(50, "work", |c| c.title("work"))
+                .change(51, "theirs", |c| c.title("theirs").author("alice"));
+        let site = FakeSite::new(&world);
+        let desk = Desk::new(RENEW);
+        let mut peer = Peer {
+            desk: &desk,
+            socket: sockets::Serve::Caller(Socket::Console),
+            site: &site,
+            minter: None,
+            stamp: None,
+            open: HashMap::new(),
+            persons: BTreeSet::new(),
+            in_call: None,
+            next: 1,
+            later: Default::default(),
+            stream_broke: false,
+            record: None,
+            credential: None,
+            asked_credential: false,
+            served_other: false,
+            close_after: false,
+        };
+        let actor = p::Actor::Ours(p::Scope::CycleMerge);
+        let handle = site.code_host_writes(&actor, p::Caller::new("serve"));
+        peer.open.insert(
+            0,
+            opened(&actor, Open::CodeHostWrites(handle.expect("open"))),
+        );
+        let call = |args: Item| {
+            Body::map(vec![
+                (
+                    "port".to_string(),
+                    Item::Text("code-host-writes".to_string()),
+                ),
+                ("method".to_string(), Item::Text("merge-as".to_string())),
+                ("handle".to_string(), Item::Int(0)),
+                ("args".to_string(), args),
+            ])
+        };
+        let no = p::ChangeNo::new(51).expect("a number");
+        let head = world.head("theirs").expect("a head");
+        let theirs = encode(&(no, &head, p::MergeHow::Squash, None::<String>, true))
+            .expect("the arguments cross");
+        let (wrote, sent) = (world.wrote().len(), world.sent());
+        assert_eq!(
+            peer.answer(&call(theirs), 1).map(|(item, _)| item),
+            Err(p::Outcome::Forbidden),
+            "another's change is not merged under the grant"
+        );
+        assert_eq!(world.wrote().len(), wrote, "nothing was written");
+        assert_eq!(world.head("theirs"), Some(head.clone()), "its branch stays");
+        let three = encode(&(no, &head, p::MergeHow::Squash)).expect("the arguments cross");
+        let sent_before = world.sent();
+        assert_eq!(
+            peer.answer(&call(three), 2).map(|(item, _)| item),
+            Err(p::Outcome::Refused(p::Refusal::Invalid)),
+            "three arguments are no merge-as"
+        );
+        assert_eq!(world.sent(), sent_before, "nothing was read");
+        assert!(sent_before > sent, "the change was read to judge it");
+    }
+
     /// The caller's lender for these laws: a credential call asks the
     /// host for its answer, and lends nothing of its own.
     struct NoLend;
@@ -3117,7 +3212,7 @@ mod tests {
     }
 
     #[test]
-    fn a_method_off_the_thirteen_is_forbidden_before_anything_is_sent() {
+    fn a_method_off_the_seventeen_is_forbidden_before_anything_is_sent() {
         let world = person_world();
         let site = FakeSite::new(&world);
         let desk = Desk::new(RENEW);
@@ -3133,13 +3228,13 @@ mod tests {
         assert_eq!(
             answer.map(|(item, _)| item),
             Err(p::Outcome::Forbidden),
-            "the thirteen are served and nothing else"
+            "the seventeen are served and nothing else"
         );
         assert_eq!(site.meter().len(), before, "the call was never made");
     }
 
     #[test]
-    fn the_thirteen_are_answered_under_a_persons_credential() {
+    fn the_seventeen_are_answered_under_a_persons_credential() {
         let world = person_world();
         let site = FakeSite::new(&world);
         let desk = Desk::new(RENEW);
@@ -3159,7 +3254,7 @@ mod tests {
             let (answer, _) = peer.lent(n as u64 + 1, &frame);
             assert!(
                 !matches!(answer, Err(p::Outcome::Forbidden)),
-                "{port}.{method} is one of the thirteen: {answer:?}"
+                "{port}.{method} is one of the seventeen: {answer:?}"
             );
             assert!(
                 desk.person().is_none(),
@@ -3168,7 +3263,7 @@ mod tests {
         }
         assert!(
             site.meter().len() > before,
-            "the thirteen reached the site their call names"
+            "the seventeen reached the site their call names"
         );
     }
 
