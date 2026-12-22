@@ -1920,15 +1920,13 @@ fn a_line_not_run_for_the_host_or_the_plugin_stands_only_over_a_refusal() {
             "{of}: every sample is no host words row"
         );
     }
-    for issue in [NO_READER] {
-        let rows = NOT_RUN
-            .iter()
-            .filter(|(.., why, _)| *why == Why::NotServed(issue));
-        assert!(rows.count() > 0, "{issue} names no row");
-        assert!(Why::NotServed(issue)
-            .line()
-            .starts_with("a read the plugin does not serve at rc.5 "));
-    }
+    let rows = NOT_RUN
+        .iter()
+        .filter(|(.., why, _)| *why == Why::NotServed(NO_READER));
+    assert!(rows.count() > 0, "{NO_READER} names no row");
+    assert!(Why::NotServed(NO_READER)
+        .line()
+        .starts_with("a read the plugin does not serve at rc.5 "));
 }
 
 /// A sample line not run for the host's missing cursor word stands only
