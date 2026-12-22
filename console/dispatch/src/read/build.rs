@@ -3972,8 +3972,10 @@ esac"#,
 
     /// A person took the question mark off #50, whose planning session is
     /// open. A history of marks that answers ends the session and says
-    /// nothing; one that is cut or fails keeps it, and the poll says so with
-    /// the issue's number, once, and does not hold the issue back as unread.
+    /// nothing. One past what the read holds ends it on the labels, which
+    /// carry no question mark, and says so (#5657); one that fails keeps it.
+    /// Either is said with the issue's number, once, and the issue is not
+    /// held back as unread.
     #[test]
     fn a_session_kept_on_a_failed_history_of_marks_is_said() {
         use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp};
@@ -3993,15 +3995,17 @@ esac"#,
             &json!({"api": 1, "ok": true, "verb": "plan-show", "sessions": [
                 {"issue": 50, "running": false, "pending": false}]}),
         );
-        for (fault, why) in [
-            (None, None),
-            (
-                Some(Fault::Cut),
-                Some("the answer is longer than its bound"),
-            ),
+        let past = "the history of marks of #50 is past what the read holds, so its planning session ends on its labels, which carry no question mark";
+        let kept = |w: &str| {
+            format!("the history of marks of #50 could not be read, so its planning session stays open: {w}")
+        };
+        for (fault, said, ends) in [
+            (None, None, true),
+            (Some(Fault::Cut), Some(past.to_string()), true),
             (
                 Some(Fault::Unreachable),
-                Some("the site could not be reached"),
+                Some(kept("the site could not be reached")),
+                false,
             ),
         ] {
             let mut site = Faulty::new(FakeSite::new(&queue));
@@ -4013,10 +4017,7 @@ esac"#,
                 Ok(s) => s,
                 Err(f) => panic!("the stubs answer: {}", f.line),
             };
-            let line = why.map(|w| {
-                format!("the history of marks of #50 could not be read, so its planning session stays open: {w}")
-            });
-            assert_eq!(src.said, Vec::from_iter(line));
+            assert_eq!(src.said, Vec::from_iter(said));
             assert_eq!(snap["unread"], json!({}), "nothing is held back");
             let parsed = Snapshot::parse(&snap);
             let d = crate::decide(&parsed, &settings(), &credited(&snap.to_string()), false);
@@ -4024,7 +4025,7 @@ esac"#,
                 .actions
                 .iter()
                 .any(|a| matches!(a, crate::decide::Action::PlanClose { issue: 50, .. }));
-            assert_eq!(closed, why.is_none(), "{:?} {:?}", d.actions, snap["known"]);
+            assert_eq!(closed, ends, "{:?} {:?}", d.actions, snap["known"]);
         }
     }
 
