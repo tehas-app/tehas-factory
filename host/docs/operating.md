@@ -174,7 +174,9 @@ compute on the issue.
   applications with it. The dispatcher keeps the id of each granting
   label (`tehas:ready`, `tehas:plan`, `tehas:refine`, `tehas:finish`,
   `tehas:blocked`, `tehas:lean`, `tehas:classic`) in `~/tehas/state/labels`,
-  written by `tehas labels` when it makes the labels, and an application of a
+  written by whatever makes the labels (`tehas setup`, `tehas labels`, or
+  the industry, which runs `tehas labels` after it makes them), and an
+  application of a
   label with another id, or of a granting label with no pin, counts as
   nobody's. The poll logs each refusal with the
   label's name and both ids. If the file is there and cannot be read, no
