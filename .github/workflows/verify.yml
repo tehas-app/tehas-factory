@@ -80,6 +80,9 @@ jobs:
     # tehas-runner, the organization's own runner: it holds cargo (the
     # RUST_VERSION of host/versions.env), bash, git, jq and Docker, and gives
     # the job no sudo. A passing run took 7 to 15 minutes on a hosted runner.
+    # It asks for the label forge, the runners on the machines with the memory
+    # and the disks for it: a full run writes tens of gigabytes, which held up
+    # every other job on the smaller ones (host/docs/operating.md).
     # A pull request from a fork does not run here: the repository is public,
     # and the runner is a machine of ours.
     # A pull request whose head branch starts with a release batch prefix,
@@ -89,7 +92,7 @@ jobs:
     # It runs after seen, which a pull request skips, unless seen showed the
     # tree passed already.
     if: ${{ !cancelled() && needs.seen.outputs.passed != 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: ${{ (startsWith(github.head_ref, 'choo-choore-') || startsWith(github.head_ref, 'epic-express-')) && fromJSON('["self-hosted", "speedlane"]') || fromJSON('["self-hosted", "tehas"]') }}
+    runs-on: ${{ (startsWith(github.head_ref, 'choo-choore-') || startsWith(github.head_ref, 'epic-express-')) && fromJSON('["self-hosted", "speedlane"]') || fromJSON('["self-hosted", "forge"]') }}
     # A train runs every test past a red, and the slow runner needs more than an hour for them.
     timeout-minutes: 120
     # The runners keep their checkout between jobs, and a pull request's code

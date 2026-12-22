@@ -2625,9 +2625,9 @@ Add the person to the list, or have an allowed account link the files.
 
 The speed lane is a self-hosted GitHub Actions runner with the label
 `speedlane` and not `tehas`, on a machine that runs nothing else, one job at a
-time. An ordinary `verify` job asks for `[self-hosted, tehas]` and never takes
-it, so a release gate or an urgent batch does not wait behind them or share
-the machine's cores.
+time. An ordinary `verify` job asks for `[self-hosted, forge]`, the runners on
+the machines with the memory and the disks for a full run, and never takes the
+speed lane, so a release gate or an urgent batch does not wait behind them.
 
 Three things run there:
 
