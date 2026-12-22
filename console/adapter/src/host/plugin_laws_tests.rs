@@ -2247,10 +2247,24 @@ fn proposal(name: &str, files: &[(RepoPath, Sum)]) -> Proposal {
     }
 }
 
-/// The recorded tickets of the project: each number n in
-/// tests/recorded/issue-n/issue.json (7, 8, 17, 19, 20, 21, 25 and 27).
+/// The numbers of the recorded project's changes, 20 to 24: pull
+/// requests, which a read of an issue answers as none.
+const CHANGES: [u64; 5] = [20, 21, 22, 23, 24];
+
+/// The recorded tickets of the project, open and closed: 7 with its parts
+/// 8 and 17, 18 that 7 blocks, 19, 25, 26 closed not planned, and 27
+/// closed by change 21. No change is among them ([`CHANGES`]).
 fn keys() -> Vec<TicketKey> {
-    [7, 8, 17, 19, 20, 21, 25, 27].into_iter().map(k).collect()
+    [7, 8, 17, 18, 19, 25, 26, 27].into_iter().map(k).collect()
+}
+
+/// The recorded tickets name no change: a ticket read of a pull request's
+/// number finds nothing.
+#[test]
+fn the_recorded_tickets_name_no_change() {
+    let changes: Vec<TicketKey> = CHANGES.into_iter().map(k).collect();
+    let both: Vec<TicketKey> = keys().into_iter().filter(|t| changes.contains(t)).collect();
+    assert!(both.is_empty(), "keys name the changes {both:?}");
 }
 
 /// Why the laws that need the host's wiring do not run over a socket.
