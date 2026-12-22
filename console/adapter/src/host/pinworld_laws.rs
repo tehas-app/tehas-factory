@@ -666,6 +666,41 @@ fn the_mint_ends_whole_on_the_answer_as_github_gives_it() {
     let _ = rig.caller.join();
 }
 
+/// A project whose name begins with a dot, as `.github`, or ends in
+/// `.lock` gets its token through the shipped entry: the entry's
+/// installation row and its four other rows that put the project's name
+/// in a path type that name as a file name, which takes both, since the
+/// GitHub plugin v2.0.1. They typed it as a tag before, and git's rules
+/// for a tag refuse both, so such a project got no token
+/// (tehas-app/tehas-plugin-github#310).
+#[test]
+fn a_project_named_like_dot_github_gets_its_token_through_the_shipped_entry() {
+    let Some(dir) = staged() else { return };
+    for repo in ["tehas-app/.github", "tehas-app/x.lock"] {
+        let rig = rig_at(&dir, Script::whole_at(repo), tree_reach(), repo);
+        let got = rig.ended(
+            &format!("the mint of {repo} ends"),
+            rig.call(Method::Mint, Some(p::Scope::Files), None, None, None),
+        );
+        let minted = cred::of_mint(&got).expect("the caller reads the mint back");
+        assert_eq!(
+            minted.project.as_str(),
+            repo,
+            "the project is the instance's"
+        );
+        assert_eq!(minted.token.secret.expose(), "ghs_m1nt-t0k3n");
+        let seen = rig.handed();
+        assert!(
+            seen.iter()
+                .any(|(m, u, _)| m == "GET" && u.ends_with(&format!("/repos/{repo}/installation"))),
+            "the installation row of {repo} went out: {seen:?}"
+        );
+        drop(rig.d);
+        drop(rig.desk);
+        let _ = rig.caller.join();
+    }
+}
+
 /// The equal that does not hold takes nothing. The rig first mints
 /// well — the very script, every member whole, the end read back as
 /// the caller reads it — and only then is the one word the equal

@@ -4501,7 +4501,7 @@
         },
         {
           "name": "name",
-          "ty": "tag",
+          "ty": "filename",
           "source": "instance"
         },
         {
@@ -5381,7 +5381,7 @@
         },
         {
           "name": "name",
-          "ty": "tag",
+          "ty": "filename",
           "source": "instance"
         },
         {
@@ -5523,7 +5523,7 @@
         },
         {
           "name": "name",
-          "ty": "tag",
+          "ty": "filename",
           "source": "instance"
         },
         {
@@ -5559,7 +5559,7 @@
         },
         {
           "name": "name",
-          "ty": "tag",
+          "ty": "filename",
           "source": "instance"
         },
         {
@@ -5670,7 +5670,7 @@
         },
         {
           "name": "name",
-          "ty": "tag",
+          "ty": "filename",
           "source": "instance"
         }
       ]
@@ -6647,10 +6647,11 @@
     },
     "code-host-writes.edit_change": {
       "credential": "factory",
-      "writes": 1,
+      "writes": 2,
       "operations": [
         "pulls.get",
-        "pulls.update"
+        "pulls.update",
+        "issues.update"
       ],
       "intent": {
         "no": "number"
@@ -6687,10 +6688,11 @@
     },
     "code-host-writes.close_change": {
       "credential": "factory",
-      "writes": 1,
+      "writes": 2,
       "operations": [
         "pulls.get",
-        "pulls.update"
+        "pulls.update",
+        "issues.update"
       ],
       "intent": {
         "no": "number"
