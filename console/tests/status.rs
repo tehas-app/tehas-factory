@@ -299,6 +299,39 @@ fn a_status_run_from_a_cycles_copy_carries_the_token_its_home_keeps() {
     assert!(!st.site.asked().is_empty(), "the site was asked");
 }
 
+/// The status run a cycle starts at its end, `bin/tehasbot status` of its
+/// copy with the cycle's mark in its environment, goes through the front,
+/// `console run` and the settings load to the status pass, and its reads
+/// ride the cycles' socket: the load keeps the mark. Here the console's
+/// socket is gone and the cycles' stands, so the run no cycle started asks
+/// the site nothing and the marked run is answered.
+#[test]
+fn the_status_run_a_cycle_starts_rides_the_cycles_socket_through_the_load() {
+    use tehas_adapter_api::sockets::{Socket, CYCLE_MARK};
+    let w = World::new("cycle-mark");
+    let st = w.serve_keeping_gh(open_site());
+    fs::remove_file(st.sock_dir().join(Socket::Console.name()))
+        .expect("the console's socket taken away");
+    let copy = w.copied_install("cycle", w.console());
+    let status = format!("{}/bin/tehasbot status", copy.display());
+    w.unnamed(&format!("unset {CYCLE_MARK}; {status}"));
+    assert!(
+        st.site.asked().is_empty(),
+        "a status run no cycle started rode the cycles' socket: {:?}",
+        st.site.asked()
+    );
+    let r = w.unnamed(&format!(
+        "export {CYCLE_MARK}={}; {status}",
+        Socket::Cycle.name()
+    ));
+    assert_eq!((r.rc, r.out.as_str()), (0, ""));
+    assert!(
+        !st.site.asked().is_empty(),
+        "the status run the cycle started never reached the cycles' socket"
+    );
+    assert_eq!(sr(&w, ".queued | length"), "2");
+}
+
 /// (F-C5b b) A site that is down on its reads never ends the status run:
 /// with the board read unreachable, the run still ends whole, the file is
 /// written, and the five list links, the site's own pure answers, stand

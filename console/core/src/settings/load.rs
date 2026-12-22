@@ -118,6 +118,12 @@ pub(super) const KEPT: &[&str] = &[
     // record switched on for a command stays on for what it runs. Unset or
     // empty is off.
     "TEHAS_LIVE_CALLS",
+    // The cycle's mark (adapter-api/src/sockets.rs CYCLE_MARK), which
+    // tehas-cycle sets for every program it starts: a `tehasbot status` or
+    // other verb it runs loads its settings before it opens the operator's
+    // site, and that site picks the cycles' socket by this mark. Swept, the
+    // cycle's calls would ride the console's socket.
+    "TEHAS_CYCLE_MARK",
 ];
 
 /// The names an earlier version read are refused, not ignored: a line that
@@ -2801,6 +2807,24 @@ mod tests {
         assert_ne!(vars.text("TEHAS_ASSIGNEE"), "acme-dev");
         let text = String::from_utf8(script(&before, &vars)).unwrap();
         assert!(!text.contains("TEHAS_LIVE_CALLS"), "{text}");
+    }
+
+    #[test]
+    fn the_cycles_mark_survives_the_sweep() {
+        let mut vars = start(&[
+            ("TEHAS_CYCLE_MARK", "cycle.sock"),
+            ("TEHAS_ASSIGNEE", "acme-dev"),
+        ]);
+        let before = vars.clone();
+        assert_eq!(load(&mut vars, &mut Fake::with(&[]), "1"), Ok(()));
+        assert_eq!(
+            vars.text("TEHAS_CYCLE_MARK"),
+            "cycle.sock",
+            "the load swept the cycle's mark away"
+        );
+        assert_ne!(vars.text("TEHAS_ASSIGNEE"), "acme-dev");
+        let text = String::from_utf8(script(&before, &vars)).unwrap();
+        assert!(!text.contains("TEHAS_CYCLE_MARK"), "{text}");
     }
 
     #[test]

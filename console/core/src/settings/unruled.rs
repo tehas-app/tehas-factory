@@ -185,6 +185,10 @@ pub const UNRULED: &[(&str, &str)] = &[
         "the live run script's word naming the record of served calls, kept for what a command runs: no setting of the instance",
     ),
     (
+        "TEHAS_CYCLE_MARK",
+        "tehas-cycle's mark on every program it starts, so their calls ride the cycles' socket: no setting of the instance",
+    ),
+    (
         "TEHAS_ADAPTER_COMPONENT",
         "the adapter host's component: a test's seam over the default beside the program",
     ),

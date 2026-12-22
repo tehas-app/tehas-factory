@@ -1503,6 +1503,11 @@ impl Stand {
         self.site.asked().into_iter().skip(self.from.1).collect()
     }
 
+    /// The directory the served sockets stand in.
+    pub fn sock_dir(&self) -> &Path {
+        self._served.dir()
+    }
+
     /// Where the two logs stand now.
     pub fn mark_time(&self) -> Since {
         Since {
