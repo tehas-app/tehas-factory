@@ -605,7 +605,8 @@ impl Gate {
     }
 
     /// `/_auth/start?for=<name>&back=<path>`: the dock's link. The name is
-    /// one of the settings' that the catalog holds ready, and the browser
+    /// one of the settings' that the catalog holds a view of to serve:
+    /// pinned, ready at its pin, granted a view and turned on. The browser
     /// goes on to that name's ask.
     fn start(&self, req: &Request) -> Response {
         let asked = path::query(&req.target, "for").unwrap_or_default();
@@ -613,7 +614,7 @@ impl Gate {
             .settings
             .plugins
             .iter()
-            .find(|p| **p == asked && self.catalog.facts(p).is_some())
+            .find(|p| **p == asked && self.catalog.facts(p).is_some_and(|f| f.view))
         else {
             return not_served();
         };

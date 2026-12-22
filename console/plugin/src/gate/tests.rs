@@ -284,32 +284,58 @@ fn the_whole_host_is_matched_against_the_settings_names() {
     assert_eq!(f.gate.answer(&none, T0).status, 404);
 }
 
+/// Whether `/_auth/start?for=<name>` answers the page that says no plugin
+/// of that name is served here.
+fn refused_at_start(f: &Fix, name: &str) -> bool {
+    let mut r = f
+        .gate
+        .answer(&nav(S, &format!("/_auth/start?for={name}"), ""), T0);
+    let text = String::from_utf8(r.bytes()).unwrap();
+    r.status == 404
+        && r.header("Content-Type") == Some("text/html; charset=utf-8")
+        && text.contains("No plugin of that name is served here")
+}
+
 #[test]
 fn a_sign_in_for_a_plugin_not_served_here_says_so() {
+    // specs is pinned, but the catalog holds no view of it to serve: the
+    // facts the host's catalog gives a plugin that is not ready or is
+    // turned off.
     let mut books = HashMap::new();
     books.insert("floorplan".to_string(), facts(true));
-    // specs is pinned but not ready: the catalog has no facts of it.
+    books.insert("specs".to_string(), Facts::default());
     let f = fixture_of(Level::Write, DOMAIN, false, TestDir::new("gate-s"), |_| {
         Box::new(Books(books))
     });
     for name in ["specs", "other", ""] {
-        let mut r = f
-            .gate
-            .answer(&nav(S, &format!("/_auth/start?for={name}"), ""), T0);
-        assert_eq!(r.status, 404, "{name}");
-        assert_eq!(
-            r.header("Content-Type"),
-            Some("text/html; charset=utf-8"),
-            "{name}"
-        );
-        let text = String::from_utf8(r.bytes()).unwrap();
-        assert!(
-            text.contains("No plugin of that name is served here"),
-            "{name}: {text}"
-        );
+        assert!(refused_at_start(&f, name), "{name}");
     }
     let r = f.gate.answer(&nav(S, "/_auth/start?for=floorplan", ""), T0);
     assert_eq!(r.status, 303);
+
+    // The host's catalog: both pinned, neither ready, as no state.json
+    // says so.
+    let pin = |name: &str| tehas_core::plugin::Pin {
+        name: name.to_string(),
+        url: format!("https://github.com/o/{name}"),
+        commit: "a".repeat(40),
+    };
+    let f = fixture_of(
+        Level::Write,
+        DOMAIN,
+        false,
+        TestDir::new("gate-s"),
+        |home| {
+            Box::new(catalog::Installed::new(
+                home.to_path_buf(),
+                vec![pin("floorplan"), pin("specs")],
+                HashMap::new(),
+            ))
+        },
+    );
+    for name in ["floorplan", "specs"] {
+        assert!(refused_at_start(&f, name), "{name}");
+    }
 }
 
 #[test]

@@ -273,10 +273,13 @@ does not start the 12 hours again, and a sign-in code taken after them opens
 nothing. A restart of the gate signs everyone out.
 
 A sign-in starts from a plugin's view, and only for a plugin that is pinned
-in `TEHAS_PLUGINS`, not named in `TEHAS_PLUGINS_OFF`, and ready (`tehas
-plugin` says `ready`). For any other name `https://plugins.<domain>/_auth/start`
-answers 404 with a page that says no plugin of that name is served here, and
-`plugin-<name>.<domain>` answers 404 for a plugin that is not ready.
+in `TEHAS_PLUGINS`, not named in `TEHAS_PLUGINS_OFF`, ready (`tehas plugin`
+says `ready`) and granted a view. For any other name
+`https://plugins.<domain>/_auth/start` answers 404 with a page that says no
+plugin of that name is served here. `plugin-<name>.<domain>` answers 404 for
+a name that is not pinned or is named in `TEHAS_PLUGINS_OFF` when the gate
+starts. A pinned plugin that is not ready still shows the sign-in page at its
+address, and its link answers that 404 page.
 
 Only an account that can see the adapter's app can sign in. The app that
 `tehas setup --new-app` makes is private: it can be installed only on the
