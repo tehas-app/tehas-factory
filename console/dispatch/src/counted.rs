@@ -139,6 +139,8 @@ impl<T: ?Sized + CodeHost> CodeHost for Counted<T> {
         archive(at: &CommitId, limit: u64, into: &mut dyn std::io::Write) -> Did;
         delta(from: Option<&Cursor>, bound: Bound) -> Got<ChangeDelta>;
         remote(access: Access) -> Got<Remote>;
+        diff(no: ChangeNo, limit: u64, into: &mut dyn std::io::Write) -> Did;
+        merge_ways() -> Got<MergeWays>;
     );
 }
 
@@ -151,4 +153,30 @@ impl<T: ?Sized + Board> Board for Counted<T> {
         open_changes(ask: &ChangeAsk, bound: Bound) -> Got<Whole<ChangeItem>>;
         as_blockers(numbers: &[NonZeroU64]) -> Vec<(NonZeroU64, Got<Blocker>)>;
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tehas_ports::fake::{FakeSite, World};
+
+    /// The code host's diff and merge ways reach the site through the
+    /// counted handle, each counted as every read is: neither answers the
+    /// trait's own refusal.
+    #[test]
+    fn the_diff_and_the_merge_ways_pass_and_are_counted() {
+        let w = World::new().change(50, "work", |c| c.title("work"));
+        w.put_file("work", "notes.txt", b"the work");
+        let calls = Arc::new(AtomicU64::new(0));
+        let inner = FakeSite::new(&w)
+            .code_host(&Actor::Ours(Scope::Full), Caller::new("test.counted"))
+            .expect("the code host opens");
+        let mut h = count(inner, &calls);
+        let mut diff = Vec::new();
+        let no = ChangeNo::new(50).expect("a number");
+        assert_eq!(h.diff(no, 1 << 10, &mut diff), Ok(()));
+        assert!(!diff.is_empty(), "the diff was written");
+        assert!(h.merge_ways().is_ok(), "the merge ways are read");
+        assert_eq!(calls.load(Ordering::Relaxed), 2, "each call is counted");
+    }
 }
