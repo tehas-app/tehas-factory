@@ -316,6 +316,67 @@ impl Book {
     }
 }
 
+/// The id and the time `time` the book's answer to `GET <path>`, any
+/// query, gives its item whose text is `body`: what the site gave it when
+/// the answer was captured. None where the book holds no such answer or
+/// item, or the item no id or time.
+fn recorded_item(book: &Book, path: &str, body: &str, time: &str) -> Option<(u64, At)> {
+    let root = book.root.as_ref()?;
+    let x = book
+        .exchanges
+        .iter()
+        .find(|x| x.asked.method == "GET" && x.asked.path == path)?;
+    let answer = answer_of(&root.join(&x.recording), x.form);
+    let items: serde_json::Value = serde_json::from_slice(&answer.body).ok()?;
+    let item = items.as_array()?.iter().find(|i| i["body"] == body)?;
+    let at = tehas_ports::events::rfc3339::read(item[time].as_str()?)?;
+    Some((item["id"].as_u64()?, at))
+}
+
+/// A review's id and time are read from the book's answer, by its text
+/// and its time field, in the body form and the http form alike; a path,
+/// a text or a time the answer does not hold reads as none.
+#[test]
+fn a_recorded_item_is_read_by_its_text() {
+    let dir = temp();
+    let tests = dir.0.join("tests");
+    fs::create_dir_all(tests.join("replay")).expect("replay");
+    fs::create_dir_all(tests.join("recorded/r")).expect("recorded");
+    let answer = r#"[{"id":5,"body":"other","submitted_at":"2026-01-01T00:00:00Z"},
+        {"id":4242,"body":"looks well done","submitted_at":"2026-12-22T10:11:12Z"}]"#;
+    fs::write(tests.join("recorded/r/body.json"), answer).expect("body");
+    let http = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\r\n{answer}");
+    fs::write(tests.join("recorded/r/http"), http).expect("http");
+    let row = |path: &str, recording: &str, form: &str| {
+        serde_json::json!({
+            "outbound": {"origin": "api", "method": "GET"},
+            "sent": {"path": path, "query": "per_page=100&page=1"},
+            "recording": recording,
+            "form": form,
+        })
+    };
+    let book = serde_json::json!({"exchanges": [
+        row("/repos/acme/widget/pulls/21/reviews", "r/body.json", "body"),
+        row("/repos/acme/widget/pulls/22/reviews", "r/http", "http"),
+    ]});
+    fs::write(tests.join("replay/exchanges.json"), book.to_string()).expect("book");
+    let book = Book::open(Some(tests));
+    let at = tehas_ports::events::rfc3339::read("2026-12-22T10:11:12Z").expect("a time");
+    let reviews = |n: u32| format!("/repos/acme/widget/pulls/{n}/reviews");
+    let read = |n, body, time| recorded_item(&book, &reviews(n), body, time);
+    assert_eq!(
+        read(21, "looks well done", "submitted_at"),
+        Some((4242, at))
+    );
+    assert_eq!(
+        read(22, "looks well done", "submitted_at"),
+        Some((4242, at))
+    );
+    assert_eq!(read(23, "looks well done", "submitted_at"), None);
+    assert_eq!(read(21, "not said", "submitted_at"), None);
+    assert_eq!(read(21, "looks well done", "created_at"), None);
+}
+
 /// The answer a recording holds, as the wire hands it to the gate.
 fn answer_of(at: &Path, form: Form) -> Incoming {
     let bytes = fs::read(at).unwrap_or_else(|e| panic!("{}: {e}", at.display()));
@@ -2558,14 +2619,27 @@ fn code_host_laws() {
     });
     score.law("a_change_gives_its_reviews_and_notes", || {
         let mut h = open!("code_host", c());
-        // The review and note of change 21, their texts, place and time,
-        // which no recording holds: feeds a law not run, a read the plugin does not serve at rc.5, tehas-app/tehas-plugin-github#57.
-        let when = At::new(1_767_225_600);
+        // The one review and the one note alice left on change 21: their
+        // texts, file and line are the seed's, their ids and times the
+        // site's, read from the book, so a new capture needs no change
+        // here.
+        let (review, note) = ("looks well done", "use the port here");
+        let reviews = format!("/repos/{PROJECT}/pulls/21/reviews");
+        let notes = format!("/repos/{PROJECT}/pulls/21/comments");
+        let (Some((r, reviewed)), Some((n, noted))) = (
+            recorded_item(&laws.book, &reviews, review, "submitted_at"),
+            recorded_item(&laws.book, &notes, note, "created_at"),
+        ) else {
+            return Err(laws::Broken {
+                law: "code_host".to_string(),
+                what: "the book holds no review or note of change 21".to_string(),
+            });
+        };
         laws::code_host::a_change_gives_its_reviews_and_notes(
             h.as_mut(),
             cn(21),
-            &[(11, "alice", when, "looks well done")],
-            &[(21, "alice", when, "use the port here", "src/main.rs", 7)],
+            &[(r, "alice", reviewed, review)],
+            &[(n, "alice", noted, note, "src/main.rs", 7)],
         )
     });
     score.law("a_change_without_reviews_gives_none", || {
