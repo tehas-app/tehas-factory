@@ -1277,7 +1277,9 @@ a reply does nothing.
 Where the instance gives a cycle the images an issue links
 (`TEHAS_WORK_IMAGES=on`), a planning session is given them too, by the same
 rules, once at its start. The bot says what it fetched, which it left out, and whether the session was shown
-them. If one cannot be fetched, no session starts and the bot says so. A reply
+them. If one cannot be fetched, no session starts and the bot says so, except
+in a private repository: the code host gives the factory no file there, so
+the link is left out with that reason and the session starts. A reply
 can carry a picture or a file too: the next turn adds what the reply links to
 the session's images, by the same rules and limits, and tells the agent their
 names. What it leaves out the bot says. If one cannot be fetched, the turn
