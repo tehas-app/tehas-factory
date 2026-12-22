@@ -120,8 +120,6 @@ pick() { # same-file-system-only base...: work is the first candidate that fits
   for base; do
     [ -n "$base" ] && [ "${#base}" -le 40 ] && [ -w "$base" ] || continue
     [ "$same" = 0 ] || [ "$(stat -c %d "$base")" = "$(stat -c %d "$built")" ] || continue
-    # What a run killed outright left there, as memory_scratch sweeps its own.
-    find "$base" -maxdepth 1 -name '.tv.*' -user "$(id -un)" -mmin +180 -exec rm -rf {} + 2>/dev/null
     cand=$(mktemp -d "$base/.tv.XXXXXX") || continue
     if [ "${#cand}" -le 48 ]; then work=$cand; return 0; fi
     rmdir "$cand"
