@@ -215,6 +215,10 @@ RUN --mount=type=bind,source=.devcontainer/Dockerfile,target=/tmp/upstream.Docke
  && rm -rf /root/.npm
 
 ENV PI_ENSEMBLE_DIR=/opt/pi-rukas
+# pi-rukas runs the pi this names, the pinned one the npm step put there.
+# Without it pi-rukas takes pi from PATH and warns of that in every cycle's
+# log; when it names no executable, pi-rukas refuses to start.
+ENV PI_ENSEMBLE_PI_BIN=/usr/local/bin/pi
 COPY --chown=vscode:vscode . ${PI_ENSEMBLE_DIR}
 ARG GITHUB_SHA=
 RUN set -e; if printf '%s' "$GITHUB_SHA" | grep -Eq '^[0-9a-f]{40}$'; then \

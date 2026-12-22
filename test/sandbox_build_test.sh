@@ -152,6 +152,14 @@ bins="js native" sh -c 'cd "$1" && . "$2"' sh "$w/tree" "$w/loop.sh" || t_bad "t
 t_eq "$(PATH=$w/product:$PATH "$w/bin/js" a b)" "tehas $w/tree/node_modules/js/bin/cli.js a b"
 t_eq "$(readlink "$w/bin/native")" "$w/tree/node_modules/js/bin/native"
 
+t_case "the base names its pinned pi to pi-rukas, which then takes no pi from PATH and warns of none"
+# pi-rukas runs the pi PI_ENSEMBLE_PI_BIN names, and refuses to start when that
+# is no executable; with none it takes PATH's and warns in every cycle's log.
+recipe=$T_ROOT/host/sandbox/base.Dockerfile
+t_eq "$(grep -E '^ENV .*PI_ENSEMBLE_PI_BIN' "$recipe")" "ENV PI_ENSEMBLE_PI_BIN=/usr/local/bin/pi"
+# It is where the links above put the pinned tree's pi.
+t_contains "$(cat "$recipe")" '>"/usr/local/bin/$bin"'
+
 t_case "the example layer pins the product's node in its own prefix, ahead of tehas's on PATH (#2607)"
 layer=$T_ROOT/instances/example/product-node.Dockerfile
 t_eq "$(grep -vE '^(#|$)' "$layer" | head -n 2)" $'ARG TEHAS_BASE\nFROM $TEHAS_BASE'
