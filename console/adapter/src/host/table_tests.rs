@@ -4865,8 +4865,76 @@ fn each_method_of_the_pinned_table_names_a_port() {
     for key in keys {
         let word = key.split('.').next().unwrap_or(key);
         assert!(
-            Port::parse(word).is_some() || word == "credentials",
+            Port::parse(word).is_some() || word == super::CREDENTIALS,
             "{key} names no port"
         );
     }
+}
+
+/// The runs read: a table whose `runs` method writes, or names a write
+/// route, is refused at load as any reading port's is (H14b).
+#[test]
+fn a_runs_method_with_a_write_refuses_the_table() {
+    let write = |method: &str, writes: u32| {
+        laws_doc("items_create")
+            .replace("{%METHOD%}", method)
+            .replace("{%WRITES%}", &writes.to_string())
+    };
+    for method in ["runs.list_runs", "runs.run"] {
+        let why = load(&write(method, 1), None, &corpus_reach(), Some(REPO))
+            .expect_err("a runs method writes");
+        assert!(
+            why.contains("a method of a reading port writes nothing"),
+            "{method}: {why}"
+        );
+        let why = load(&write(method, 0), None, &corpus_reach(), Some(REPO))
+            .expect_err("a runs method names a write route");
+        assert!(
+            why.contains("a method of a reading port names no write route"),
+            "{method}: {why}"
+        );
+    }
+}
+
+/// A method whose port word names no port the host serves is refused at
+/// load, whatever it writes: no spelling of a reading port's word slips
+/// past H14b as a port of none. A key of no port's shape at all the
+/// table's reader refuses first. The credential port's own word still
+/// loads.
+#[test]
+fn a_method_of_no_port_refuses_the_table() {
+    let write = |method: &str, writes: u32| {
+        laws_doc("items_create")
+            .replace("{%METHOD%}", method)
+            .replace("{%WRITES%}", &writes.to_string())
+    };
+    for method in [
+        "run.list_runs",
+        "runs-writes.list_runs",
+        "runs-reads.run",
+        "ticket.create",
+        "codehost.facts",
+        "sites.realms",
+    ] {
+        for writes in [0, 1] {
+            let why = load(&write(method, writes), None, &corpus_reach(), Some(REPO))
+                .expect_err("a method of no port");
+            assert!(
+                why.contains("a method of no port the host serves"),
+                "{method:?} writing {writes}: {why}"
+            );
+        }
+    }
+    for method in ["runs_runs", "Runs.runs", "runs.Run", "", ".run"] {
+        let why = load(&write(method, 0), None, &corpus_reach(), Some(REPO))
+            .expect_err("a key of no port's shape");
+        assert!(why.contains("a port method is a-z"), "{method:?}: {why}");
+    }
+    assert!(load(
+        &write("ticket-writes.create", 1),
+        None,
+        &corpus_reach(),
+        Some(REPO)
+    )
+    .is_ok());
 }

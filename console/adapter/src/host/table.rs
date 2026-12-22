@@ -30,6 +30,10 @@ use tehas_core::features::{release_routes_sha256, AdapterPin};
 use tehas_core::plugin::dist::{self, operations, routes};
 use tehas_core::plugin::vetted;
 
+/// The word the credential port's own rows of a table are named by:
+/// `credentials.mint`, `credentials.app`.
+const CREDENTIALS: &str = "credentials";
+
 /// The release's pin of the adapter's plugin release, compiled in: the
 /// tag and the commit of the component the release installs beside the
 /// host's program.
@@ -255,10 +259,20 @@ impl Table {
             }
         }
         // H14b: a method of a reading port, any port `mcp.sock` serves,
-        // reads: it writes nothing and names no write route.
+        // reads: it writes nothing and names no write route. A method
+        // names a port of the host's by its word, or the credential
+        // port's rows by theirs: one of no port escapes no law of them.
         for (name, m) in read.routes().methods.iter().flatten() {
             let word = name.split('.').next().unwrap_or(name);
-            if Port::parse(word).is_some_and(|p| sockets::serves(Socket::Mcp, p)) {
+            let port = Port::parse(word);
+            if port.is_none() && word != CREDENTIALS {
+                return Err(format!(
+                    "{}: {}: a method of no port the host serves",
+                    routes::ROUTES,
+                    name
+                ));
+            }
+            if port.is_some_and(|p| sockets::serves(Socket::Mcp, p)) {
                 if m.writes != 0 {
                     return Err(format!(
                         "{}: {}: a method of a reading port writes nothing",
@@ -734,7 +748,7 @@ fn credential_of(name: &str, c: routes::Credential) -> Result<Credential, String
         // proves its rows (#5179). Any other method that asks for one
         // is refused here.
         routes::Credential::App | routes::Credential::Taken
-            if name.split('.').next() == Some("credentials") =>
+            if name.split('.').next() == Some(CREDENTIALS) =>
         {
             Ok(match c {
                 routes::Credential::App => Credential::App,
