@@ -2649,12 +2649,13 @@ fn lists_laws() {
     let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
     let mut score = Score::new("lists", &laws, Some(s));
-    // The held counts are the recordings' own. The list: 5 tickets, in
-    // tests/recorded/five/list.json. The history of ticket 7: 10 events,
-    // in tests/recorded/issue-7/history.json.
+    // The held counts are the recordings' own. The list: the 22 tickets
+    // of the seeded project, numbers 1 to 27 but the changes 20 to 24,
+    // captured and restated to acme/widget. The history of ticket 7: 10
+    // events, in tests/recorded/issue-7/history.json.
     score.law("past_the_bound_is_unread", || {
         let mut h = open!("lists", s.tickets(&full(), C));
-        laws::lists::past_the_bound_is_unread(|bound| h.list(&Filter::default(), bound), 5)
+        laws::lists::past_the_bound_is_unread(|bound| h.list(&Filter::default(), bound), 22)
     });
     score.law("last_n_is_never_cut", || {
         let mut h = open!("lists", s.tickets(&full(), C));
