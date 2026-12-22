@@ -105,9 +105,9 @@ fn typed_as_label(open: &mut [queue_shapes::Open], name: &str, label: &str) {
     }
 }
 
-fn listed(open: &[queue_shapes::Open], label: &str) -> Value {
+fn listed<'a>(open: impl IntoIterator<Item = &'a queue_shapes::Open>, label: &str) -> Value {
     Value::Array(
-        open.iter()
+        open.into_iter()
             .filter(|o| has(&o.labels, label))
             .map(|o| {
                 json!({"number": o.number,
@@ -172,6 +172,7 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
             line: "ERROR: the poll has no board handle to read the queue by".to_string(),
         })?;
         let work = again(|| board.open_work(&ask, bound)).map_err(|o| fail("open work", o))?;
+        let work = from_labels(board.as_mut(), work, ask.changes, &mut src.said);
         board_met(board.as_mut(), &mut src.said);
         work
     };
@@ -288,6 +289,56 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
     })
 }
 
+/// The cut issues a poll reads again from their labels, past which the
+/// rest stay unread.
+const LABEL_READS_MAX: usize = credit::OWN_READS_MAX;
+
+/// The open work, each issue the board cut read again from its labels: the
+/// board cuts an issue whose history of marks is past what it reads whole,
+/// and the second read asks no history at all. That history stands as cut,
+/// so nothing is credited on it and no work starts on it, while what ends a
+/// cycle or a planning session reads the issue as any other. Up to
+/// [`LABEL_READS_MAX`] a poll; past it, or where the second read fails too,
+/// the issue stays the board's cut item and is unread (#5657).
+fn from_labels(
+    board: &mut dyn Board,
+    mut work: tehas_ports::OpenWork,
+    changes: Option<(tehas_ports::ChangeStates, tehas_ports::Window)>,
+    said: &mut Vec<String>,
+) -> tehas_ports::OpenWork {
+    use tehas_ports::{BoardAsk, Depth, TicketKey, Whole};
+    let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
+    ask.changes = changes;
+    let mut read = 0;
+    let mut items = Vec::new();
+    for (key, item) in std::mem::take(&mut work.items).into_items() {
+        let cut = matches!(item, Err(Outcome::Unread(Unread::Cut)));
+        let TicketKey::Number(n) = key else {
+            items.push((key, item));
+            continue;
+        };
+        if !cut || read == LABEL_READS_MAX {
+            items.push((key, item));
+            continue;
+        }
+        read += 1;
+        match board.work_item(&key, &ask) {
+            Ok(mut labels) => {
+                let mut history = Took::default();
+                history.more = true;
+                labels.ticket.history = history;
+                said.push(format!(
+                    "the label history of #{n} is past what the read holds: it is read from its labels, and none of them is credited"
+                ));
+                items.push((key, Ok(labels)));
+            }
+            Err(_) => items.push((key, item)),
+        }
+    }
+    work.items = Whole::new(items);
+    work
+}
+
 /// What the board's handle met under an open work it answered, for the poll
 /// to say: each kind once, and a take that failed as that.
 fn board_met(board: &mut dyn Board, said: &mut Vec<String>) {
@@ -332,6 +383,16 @@ fn page_events(got: &Option<tehas_ports::Got<Took<TicketEvent>>>) -> Option<&[Ti
     match got {
         Some(Ok(took)) if !took.more => Some(&took.items),
         _ => None,
+    }
+}
+
+/// Whether a whole history read says the history is past what it holds:
+/// cut, or answered with more than it took. A read that failed otherwise
+/// may answer the next poll, and holds the issue as before.
+fn past_the_read(got: &tehas_ports::Got<Took<TicketEvent>>) -> bool {
+    match got {
+        Ok(took) => took.more,
+        Err(o) => *o == Outcome::Unread(Unread::Cut),
     }
 }
 
@@ -469,6 +530,21 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
             answers.insert(n, got);
         }
     }
+    // An issue whose history is past what the read holds whole credits no
+    // label, so no rule may start it: it is no candidate of one, and the
+    // rules that read its events never hold it unread for that. Its
+    // question, its finish and the end of its cycle read it as any other
+    // (#5657).
+    let past: BTreeSet<u64> = answers
+        .iter()
+        .filter(|(_, got)| past_the_read(got))
+        .map(|(n, _)| *n)
+        .collect();
+    let startable: Vec<&queue_shapes::Open> = q
+        .open
+        .iter()
+        .filter(|o| !past.contains(&o.number))
+        .collect();
     src.credit = Some(credit::Inputs {
         work,
         cut: dropped.iter().copied().collect(),
@@ -478,12 +554,12 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     for (key, label) in [
         ("ready", "tehas:ready"),
         ("blocked", "tehas:blocked"),
-        ("asking", "tehas:question"),
         ("plans", "tehas:plan"),
         ("refines", "tehas:refine"),
     ] {
-        s[key] = listed(&q.open, label);
+        s[key] = listed(startable.iter().copied(), label);
     }
+    s["asking"] = listed(&q.open, "tehas:question");
     s["awaiting"] = Value::Array(
         q.open
             .iter()
@@ -685,6 +761,9 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
                 .filter_map(|mut h| {
                     let n = h.get("issue").and_then(Value::as_u64)?;
                     let o = q.open.iter().find(|o| o.number == n)?;
+                    if past.contains(&n) {
+                        return None;
+                    }
                     h["labels"] = o.labels.iter().map(|l| json!({"name": l})).collect();
                     candidates.insert(n);
                     Some(h)
@@ -1065,7 +1144,7 @@ fn known_of(
         if !open || e.asking.contains(&n) || asking.contains(&n) {
             continue;
         }
-        if let Some(at) = super::own::question_off(tickets.as_deref_mut(), n, said) {
+        if let Some(at) = super::own::question_off(tickets.as_deref_mut(), n, now, said) {
             known.insert(n, ("open", Some(crate::decide::iso(at.max(0) as u64))));
         }
     }
@@ -1543,6 +1622,48 @@ mod tests {
     use std::time::Duration;
     use tehas_ports::fake::World;
     use tehas_ports::{Mark, TicketKey};
+
+    /// Each issue the board cut is read again from its labels, its history
+    /// said cut, up to the poll's cap of such reads; one whose second read
+    /// fails too, and each past the cap, stays the board's cut item
+    /// (#5657).
+    #[test]
+    fn a_cut_issue_is_read_again_from_its_labels_up_to_the_cap() {
+        use tehas_ports::{Act, Actor, Caller, Scope, Site, Whole};
+        let max = LABEL_READS_MAX as u64;
+        let world = (1..=max).fold(World::new().named("acme/widget"), |w, n| {
+            w.ticket(n, |t| t.title("t").mark(Mark::Act(Act::Approve)))
+        });
+        let mut board = tehas_ports::fake::FakeSite::new(&world)
+            .board(&Actor::Ours(Scope::Full), Caller::new("test"))
+            .unwrap();
+        // #99 is no issue of the site: its second read fails too.
+        let key = |n: u64| TicketKey::Number(NonZeroU64::new(n).unwrap());
+        let cut = || Err(Outcome::Unread(Unread::Cut));
+        let mut work = tehas_ports::OpenWork::default();
+        work.items = Whole::new(
+            std::iter::once(99)
+                .chain(1..=max)
+                .map(|n| (key(n), cut()))
+                .collect(),
+        );
+        let mut said = Vec::new();
+        let got = from_labels(board.as_mut(), work, None, &mut said);
+        let items = got.items.items();
+        assert_eq!(items[0], (key(99), cut()));
+        for (k, item) in &items[1..max as usize] {
+            let item = item.as_ref().unwrap_or_else(|o| panic!("{k:?}: {o:?}"));
+            assert!(item.ticket.history.more, "{k:?}: its history is said cut");
+            assert!(item.ticket.history.items.is_empty(), "{k:?}");
+            assert_eq!(item.ticket.digest.marks, vec![Mark::Act(Act::Approve)]);
+        }
+        assert_eq!(items[max as usize], (key(max), cut()), "past the cap");
+        assert_eq!(said.len(), max as usize - 1, "{said:?}");
+        assert_eq!(
+            said[0],
+            "the label history of #1 is past what the read holds: it is read from its labels, and none of them is credited"
+        );
+    }
 
     /// The page shows a whole history it read, refuses one that failed,
     /// and refuses one that came back holding more than it took: the

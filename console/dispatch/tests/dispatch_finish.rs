@@ -119,6 +119,41 @@ fn an_older_merged_pull_request_does_not_stop_a_cycle_whose_newer_one_is_open() 
     );
 }
 
+/// A running cycle of an issue whose history of marks is past what the read
+/// holds is stopped when its pull request is merged, as any other's: the
+/// poll reads the issue from its labels (#5657).
+#[test]
+fn a_cycle_of_an_issue_past_the_history_read_is_stopped_for_its_merged_pull_request() {
+    let past = 2 * (tehas_ports::ALL_MAX.get() + 1);
+    let world = tehas_ports::fake::World::new().ticket(9, |t| {
+        t.title("Nine")
+            .text("Words.")
+            .mark(Mark::State(State::Running))
+            .events(past, At::new(tehas_core::time::now() - 100_000))
+    });
+    let (w, served, _) = host("finish-past", &world);
+    running_9(&w);
+    bot_pr(
+        world,
+        90,
+        ChangeState::Merged {
+            at: At::new(epoch("2099-01-01T00:00:00Z")),
+            by: None,
+            commit: None,
+        },
+        "2099-01-01T00:00:00Z",
+    );
+    let r = w.poll();
+    drop(served);
+    has(
+        &r.out,
+        "the label history of #9 is past what the read holds",
+    );
+    lacks(&r.out, "skip #9");
+    has(&r.out, "stop #9: its pull request");
+    assert_ne!(w.calls("fake-stop"), "", "{}", r.out);
+}
+
 #[test]
 fn with_no_cycle_running_the_bot_s_pull_requests_are_not_asked_for() {
     let world = tehas_ports::fake::World::new();
