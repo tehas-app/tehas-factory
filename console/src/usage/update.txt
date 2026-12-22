@@ -142,12 +142,19 @@ Usage:
                            it exits 3 when there is something to update.
   tehas update --pending   run only the follow-ups $TEHAS_HOME/state/
                            update-pending lists, in the order
-                           they run, and clear the record. It runs no git command and no install.sh,
-                           so it finishes an install on a checkout that is not
-                           on a branch, or whose remote is not reachable.
-                           Nothing is pulled, installed, built by install.sh
-                           or fetched, and a record with nothing in it is not
-                           a failure.
+                           they run, and clear the record. It runs no
+                           install.sh, and no git command but the git config
+                           of the bot's identity below, so it finishes an install on
+                           a checkout that is not on a branch, or whose remote
+                           is not reachable. Nothing is pulled, installed,
+                           built by install.sh or fetched, bar the mint of the
+                           owed ids below, and a record with nothing in it is
+                           not a failure. When an upstream is named and the
+                           ids of the accounts are owed, --pending first
+                           records them and the pin through the upstream's
+                           mint and gives git the bot's identity, keeping one
+                           that stands; it can then end 78 as tehas update
+                           does.
   tehas update --accept-id <login>
                            as tehas update, and record the new user id
                            of <login>: a person's word that the account whose
@@ -191,6 +198,10 @@ Exit: 0 updated, or already up to date,
         with --check or with --to, --accept-id without a login, with --check
         or --pending, or with a login of neither setting, or an argument this
         command does not know
+      75 --pending, behind an adapter upstream, when the ids of the accounts
+        are still owed and no token could be minted through the upstream (no
+        adapter host answered, or it refused the mint): nothing was recorded
+        and no follow-up ran; run it again once the adapter host mints one
       78 a login of TEHAS_ALLOWED_LABELERS or the millwright's does not
         resolve, the adapter could not be asked for its user id, or its id is not
         the recorded one (nothing is changed),
@@ -201,4 +212,5 @@ Exit: 0 updated, or already up to date,
         beside this command, there is no platform checkout, the host has neither one nor ~/tehas/current and
         no TEHAS_UPDATE_FROM, or the release to switch to asks for a setting
         the instance does not have (nothing is switched). --pending asks for
-        the settings only: a host with no checkout and no current runs it.
+        the settings only, and the ids when they are owed: a host with no
+        checkout and no current runs it.

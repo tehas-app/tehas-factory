@@ -286,8 +286,9 @@ differs is not replaced without `--force`. See [tehas setup](/tools-setup#tehas-
 
 A program that brings a host current without a terminal runs `install.sh` and
 then `tehas update --pending`: the copies, then the follow-ups `install.sh`
-recorded in `~/tehas/state/update-pending`. `--pending` runs no git command and
-no `install.sh`, so it finishes an install on a host whose checkout is at a
+recorded in `~/tehas/state/update-pending`. `--pending` runs no `install.sh`,
+and no git command but the `git config` of the bot's identity when the ids of
+the accounts are owed, so it finishes an install on a host whose checkout is at a
 release tag or whose remote is not reachable, where `tehas update` stops. See
 [tehas update](/tools-update#tehas-update).
 
@@ -474,7 +475,7 @@ After a change to the instance, run `~/tehas/current/install.sh --check`, then
 `tehas update`, which runs `install.sh` and the follow-ups it asks for. Where the
 checkout cannot be moved - it is at a release tag, or its remote does not answer -
 `tehas update --pending` runs the follow-ups `install.sh` recorded and no git
-command; see [tehas update](/tools-update#tehas-update).
+command but the `git config` of the bot's identity when the ids are owed; see [tehas update](/tools-update#tehas-update).
 
 ## Aside: the tehas-tehas instance
 
