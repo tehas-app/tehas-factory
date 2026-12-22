@@ -392,7 +392,9 @@ Run `tehas dispatch --dry-run` and read what it prints.
   ended before it acted on any cycle, exit 1. The next poll asks again.
 - `another poll holds the dispatcher's lock`: a poll is under way. Try again
   in a minute. A running cycle, a planning turn and an index run do not hold
-  this lock.
+  this lock. A `tehas dispatch` or `tehasbot dispatch` that is not a dry run
+  says the same on stderr, ends 0 and does nothing: the poll that holds the
+  lock does the work.
 - `holding: the code index is refreshed first, as tehas-index.service`, then
   `holding: the cycles wait for the code index`: no cycle was running and the
   branch had moved, so the index is rebuilt before cycles start. It takes

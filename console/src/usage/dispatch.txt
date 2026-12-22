@@ -30,7 +30,9 @@ Usage:
                                receiver, to wake the dispatcher
   tehas dispatch -h|--help     print this text and exit 0
 
-Exit: 0 the poll ran, or there was nothing to do, or --soon wrote its file;
+Exit: 0 the poll ran, or there was nothing to do, or another poll holds
+the dispatcher's lock and does the work (the poll says so on stderr, a dry
+run on stdout), or --soon wrote its file;
 1 --soon could not write it; 64 an argument this command
 does not know, which starts no poll; 78 instance settings are missing or
 malformed (TEHAS_PLAN_TIMEOUT and TEHAS_PLAN_MAX_TURNS are read again by

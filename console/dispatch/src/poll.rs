@@ -686,8 +686,13 @@ pub fn run_poll(
             return 1;
         }
         Ok(None) => {
+            // A poll that is not dry says it on stderr: a person who typed it
+            // sees why it did nothing.
+            const HELD: &str = "another poll holds the dispatcher's lock";
             if dry {
-                say("another poll holds the dispatcher's lock");
+                say(HELD);
+            } else {
+                eprintln!("{} {HELD}", iso_now());
             }
             let first = |p: &PathBuf| {
                 std::fs::read(p)
