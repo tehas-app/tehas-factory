@@ -4826,3 +4826,47 @@ fn standing_permission_row(path: &str) -> tehas_ports::Exact {
         form: None,
     }
 }
+
+/// Each method key of the table the release pins names a port of the
+/// host's by its word, `credentials` for the credential port's own rows:
+/// the table the shipped default entry names by its digest is the replay
+/// fixture, and every key of it reads. A refusal of a key whose port
+/// word names no port (H14b) leaves the pinned plugin loading as it did.
+#[test]
+fn each_method_of_the_pinned_table_names_a_port() {
+    use super::replay_tests::{OPERATIONS, ROUTES};
+    use super::Release;
+    use tehas_adapter_api::sockets::Port;
+    let pin = tehas_core::features::AdapterPin::parse(Release::SHIPPED.pin)
+        .expect("the release's pin parses");
+    let defaults =
+        vetted::parse_defaults(Release::SHIPPED.defaults).expect("the release's defaults parse");
+    let entry =
+        vetted::default_adapter(&defaults, &pin).expect("the release names its default adapter");
+    assert_eq!(
+        Some(tehas_core::sum::sha256_hex(ROUTES.as_bytes()).as_str()),
+        entry.entry.routes_sha256.as_deref(),
+        "the replay fixture is the table the default entry pins"
+    );
+    let read = tehas_core::plugin::dist::read_adapter(
+        ROUTES.as_bytes(),
+        Some(OPERATIONS.as_bytes()),
+        None,
+    )
+    .expect("the pinned table reads");
+    let keys: Vec<&String> = read
+        .routes()
+        .methods
+        .iter()
+        .flatten()
+        .map(|(k, _)| k)
+        .collect();
+    assert!(!keys.is_empty(), "the pinned table names its methods");
+    for key in keys {
+        let word = key.split('.').next().unwrap_or(key);
+        assert!(
+            Port::parse(word).is_some() || word == "credentials",
+            "{key} names no port"
+        );
+    }
+}
