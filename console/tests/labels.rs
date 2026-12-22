@@ -311,6 +311,50 @@ fn a_label_that_cannot_be_made_is_named_and_the_rest_are_still_made() {
     w.no_gh_ran();
 }
 
+/// With an upstream named the industry makes the labels and then runs
+/// `tehas labels` on the host: the command makes none, names each row the
+/// site is without, and pins every granting label the site holds, read
+/// through the operator's site.
+#[test]
+fn with_an_upstream_named_it_makes_no_label_and_pins_the_ones_there() {
+    let (w, world) = host("upstream");
+    w.instance(&[
+        "TEHAS_ADAPTER_APP_ID=1",
+        "TEHAS_REPO=acme/widget",
+        "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org",
+        "TEHAS_ADAPTER_UPSTREAM_SPKI=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+        "TEHAS_ADAPTER_UPSTREAM_CERT=/home/u/tehas/adapter.crt",
+        "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/home/u/tehas/adapter.key",
+    ]);
+    // The industry made every row but the running one.
+    let table = fs::read_to_string(root().join("host/labels.tsv")).unwrap();
+    let words: Vec<&str> = table
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| l.split('\t').nth(3))
+        .filter(|word| *word != "State::Running")
+        .collect();
+    seed(&world, &words, None);
+    let from = world.wrote().len();
+    let r = labels(&w, &[]);
+    assert_eq!(r.rc, 1, "a missing label fails the command: {}", r.out);
+    assert_eq!(world.wrote().len(), from, "no label was made");
+    has(&r.out, "no labels made: with an upstream named");
+    has(
+        &r.out,
+        &format!(
+            "the label {} is not in the repository",
+            label_of("State::Running")
+        ),
+    );
+    let pinned = pins_text(&w);
+    for word in GRANTING {
+        let name = label_of(word);
+        has(&pinned, &format!("{name}\t{}", site_id(word)));
+    }
+    assert_eq!(pinned.lines().count(), 7);
+}
+
 #[test]
 fn without_the_repository_nothing_is_called() {
     let (w, _) = host("no-repo");
