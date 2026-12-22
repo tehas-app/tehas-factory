@@ -10,6 +10,13 @@
 //! questions inside a call (a token's renewal) are answered here, from the
 //! lender, and reach the container never; the container is given a
 //! stream's bytes as they come, and the call's end.
+//!
+//! The host holds a few live connections across all its sockets, so the
+//! supervisor's own to it are bounded by [`MAX_UPSTREAM`], one count for
+//! every container connection it serves: an ask past the bound is
+//! answered unavailable and unsent, and a host connection quiet for the
+//! site's own limit ([`HOLD`]) is given up, its place with it, before the
+//! host closes it. A call is never written on a connection that quiet.
 
 use std::cell::Cell;
 use std::io::{self, ErrorKind, Read, Write};
@@ -20,7 +27,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use tehas_adapter_api::caller::{Connection, End, StreamBound};
+use tehas_adapter_api::caller::{Connection, End, StreamBound, CALL_WAIT, QUIET};
 use tehas_adapter_api::frame::{Item, Kind};
 use tehas_adapter_api::lend::{handle_item, person_item};
 use tehas_adapter_api::site::stamp_args;
@@ -36,6 +43,17 @@ use crate::wire::{self, Ask, Reply};
 /// The container connections served at once: past it a connection is
 /// closed on sight.
 pub const MAX_CONNECTIONS: usize = 16;
+
+/// The live connections to the host the supervisor holds at once, for
+/// all its container connections together: well under the host's own
+/// count of live instances across its sockets, as the agent's socket
+/// is, so containers never take the places of the host's other callers.
+pub const MAX_UPSTREAM: usize = 3;
+
+/// How long a host connection may stay quiet and still carry the next
+/// call: the site's own rule, the host's wait for a caller less one quiet
+/// limit. Quieter than that it is given up, never written on.
+pub const HOLD: Duration = CALL_WAIT.saturating_sub(QUIET);
 
 /// How long a container connection may say nothing between two frames.
 pub const IDLE: Duration = Duration::from_secs(20);
@@ -72,6 +90,39 @@ pub struct Edge {
     pub bot: Option<NonZeroU64>,
     /// The bound of one call upstream, [`CALL_BOUND`] on a host.
     pub bound: Duration,
+    /// The host connections held, of [`MAX_UPSTREAM`]: one count for
+    /// every container connection served with this edge, and for those
+    /// of every other edge of the same supervisor given the same count.
+    pub held: Arc<Held>,
+}
+
+/// The count of the host connections an [`Edge`] holds.
+#[derive(Debug, Default)]
+pub struct Held(AtomicUsize);
+
+impl Held {
+    /// The host connections held now.
+    pub fn now(&self) -> usize {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    /// One place, where one of [`MAX_UPSTREAM`] is free.
+    fn take(&self) -> Option<Place<'_>> {
+        if self.0.fetch_add(1, Ordering::SeqCst) >= MAX_UPSTREAM {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+            return None;
+        }
+        Some(Place(self))
+    }
+}
+
+/// One of the places of [`Held`], given back when dropped.
+struct Place<'h>(&'h Held);
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        (self.0).0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// Serve `listener` until `stop` is set: each container connection on a
@@ -111,7 +162,7 @@ pub fn serve_one(stream: UnixStream, edge: &Edge, stop: &AtomicBool) {
     };
     let _ = out.set_write_timeout(Some(FRAME_WAIT));
     loop {
-        match next(&stream, stop) {
+        match next(&stream, stop, &mut up) {
             Ok(Some(ask)) => {
                 let end = up.ask(&ask, &mut out);
                 if out.write_all(&wire::reply(&end)).is_err() {
@@ -130,14 +181,20 @@ pub fn serve_one(stream: UnixStream, edge: &Edge, stop: &AtomicBool) {
 }
 
 /// The next frame of a connection: None where it closed, idled past
-/// [`IDLE`] or `stop` was set before its first byte.
-fn next(stream: &UnixStream, stop: &AtomicBool) -> Result<Option<Ask>, wire::Refused> {
+/// [`IDLE`] or `stop` was set before its first byte. While the container
+/// says nothing, a host connection quiet past [`HOLD`] is given up.
+fn next(
+    stream: &UnixStream,
+    stop: &AtomicBool,
+    up: &mut Upstream<'_>,
+) -> Result<Option<Ask>, wire::Refused> {
     let idle = Instant::now() + IDLE;
     let mut first = [0u8; 1];
     loop {
         if stop.load(Ordering::SeqCst) {
             return Ok(None);
         }
+        up.rest();
         let left = idle.saturating_duration_since(Instant::now());
         if left.is_zero() || stream.set_read_timeout(Some(left.min(LOOK))).is_err() {
             return Ok(None);
@@ -202,10 +259,18 @@ impl Write for Chunks<'_> {
 /// and the handles it opened on it, by port.
 struct Upstream<'e> {
     edge: &'e Edge,
-    conn: Option<Connection>,
+    conn: Option<Live<'e>>,
     handles: Vec<(Port, u64)>,
     /// The id of the next token handle lent on this connection.
     lent: Cell<u64>,
+}
+
+/// A connection to the host, its place of [`MAX_UPSTREAM`], and when a
+/// call on it last ended.
+struct Live<'e> {
+    conn: Connection,
+    last: Instant,
+    _place: Place<'e>,
 }
 
 /// The unsent answer of a refusal or a host out of reach.
@@ -269,21 +334,58 @@ impl<'e> Upstream<'e> {
         self.call(ask.port, &ask.method, handle, sent, &lent, Some(bound))
     }
 
-    /// The live connection, made anew where there is none or the last
-    /// broke; a new one holds no handle of the old.
+    /// The live connection, made anew where there is none, the last
+    /// broke or it was quiet past [`HOLD`]; a new one holds no handle of
+    /// the old, and each is opened again on it as its call comes. Where
+    /// the supervisor holds [`MAX_UPSTREAM`] already the call is answered
+    /// unsent.
     fn conn(&mut self) -> Result<&mut Connection, Outcome> {
-        if self.conn.as_ref().is_some_and(Connection::is_broken) {
-            self.conn = None;
+        if self
+            .conn
+            .as_ref()
+            .is_some_and(|live| live.conn.is_broken() || live.last.elapsed() >= HOLD)
+        {
+            self.give_up();
         }
         if self.conn.is_none() {
             self.handles.clear();
+            let place = self
+                .edge
+                .held
+                .take()
+                .ok_or_else(|| unsent(Passing::Unreachable))?;
             let conn = Connection::connect(&self.edge.sock_dir, self.edge.socket)
                 .map_err(|_| unsent(Passing::Unreachable))?;
-            self.conn = Some(conn);
+            self.conn = Some(Live {
+                conn,
+                last: Instant::now(),
+                _place: place,
+            });
         }
         self.conn
             .as_mut()
+            .map(|live| &mut live.conn)
             .ok_or_else(|| unsent(Passing::Unreachable))
+    }
+
+    /// A host connection quiet past [`HOLD`] given up, and its place
+    /// given back, while the container says nothing.
+    fn rest(&mut self) {
+        if self
+            .conn
+            .as_ref()
+            .is_some_and(|live| live.last.elapsed() >= HOLD)
+        {
+            self.give_up();
+        }
+    }
+
+    /// The host connection closed and its place given back: its handles
+    /// go with it on the host, so none is let go on a connection the
+    /// host may have closed already.
+    fn give_up(&mut self) {
+        self.conn = None;
+        self.handles.clear();
     }
 
     /// The handle on `port` this connection opened, opened now where it
@@ -394,12 +496,22 @@ impl<'e> Upstream<'e> {
             max_bytes: 0,
             into: None,
         }));
-        let conn = self
+        let live = self
             .conn
             .as_mut()
             .ok_or_else(|| unsent(Passing::Unreachable))?;
-        conn.stream(port, method, members, (None, deadline), &mut renew, bound)
-            .map(|(end, _)| end)
+        // The site's rule: a connection quiet past the limit carries no
+        // call, so the host's close of it is never met mid-frame.
+        if live.last.elapsed() >= HOLD {
+            return Err(unsent(Passing::Unreachable));
+        }
+        let got = live
+            .conn
+            .stream(port, method, members, (None, deadline), &mut renew, bound)
+            .map(|(end, _)| end);
+        // Stamped when the answer ends, as the site stamps its link.
+        live.last = Instant::now();
+        got
     }
 
     fn next_id(&self) -> u64 {
@@ -411,11 +523,14 @@ impl<'e> Upstream<'e> {
     /// Every handle of this connection let go, on the connection it was
     /// opened on.
     fn let_go(&mut self) {
-        if let Some(conn) = self.conn.as_mut() {
-            for (port, handle) in self.handles.drain(..) {
-                conn.let_go(port, handle);
+        if let Some(live) = self.conn.as_mut() {
+            if live.last.elapsed() < HOLD {
+                for (port, handle) in self.handles.drain(..) {
+                    live.conn.let_go(port, handle);
+                }
             }
         }
+        self.give_up();
     }
 }
 

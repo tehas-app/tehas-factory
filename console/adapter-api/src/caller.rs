@@ -132,7 +132,7 @@ pub fn stopped() -> bool {
 /// nothing is closed by the read timeout, so silence never holds a host
 /// thread for ever (10.5). The site gives up a connection idle past
 /// three of the limit, so a live call never meets this close mid-frame.
-pub(crate) const CALL_WAIT: Duration = Duration::from_secs(20);
+pub const CALL_WAIT: Duration = Duration::from_secs(20);
 
 /// The seconds a served connection waits for its caller mid-exchange, an
 /// `ack` or a callback answer: one quiet limit. A caller that stops

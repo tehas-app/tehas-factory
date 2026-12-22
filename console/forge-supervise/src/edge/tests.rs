@@ -55,6 +55,7 @@ fn edge(dir: PathBuf, who: Who) -> Edge {
         caller: p::Caller::new("forge"),
         bot: None,
         bound: Duration::from_secs(30),
+        held: Arc::default(),
     }
 }
 
@@ -203,6 +204,12 @@ struct Container {
 
 impl Container {
     fn on(edge: Edge) -> Container {
+        Container::of(Arc::new(edge))
+    }
+
+    /// A container connection of the supervisor whose edge is `edge`,
+    /// beside its others.
+    fn of(edge: Arc<Edge>) -> Container {
         let (stream, theirs) = UnixStream::pair().expect("a pair");
         let stop = Arc::new(AtomicBool::new(false));
         let halt = stop.clone();
@@ -563,4 +570,271 @@ fn through_the_host_an_edit_lands_and_the_hosts_own_merge_check_holds() {
             .is_some_and(|g| g == Err(p::Outcome::Forbidden));
     assert!(refused, "{end:?}");
     c.close();
+}
+
+/// The host's count of live instances across all its sockets
+/// (`MAX_LIVE` of the adapter host): what the model below holds to.
+const HOST_LIVE: usize = 8;
+
+/// The adapter host's count, modelled in front of a served socket: a
+/// `cycle.sock` of its own folder that passes each connection on to
+/// `to`, and closes one on sight while [`HOST_LIVE`] are live, as the
+/// host does. It keeps the most it held at once.
+struct Counted {
+    dir: PathBuf,
+    most: Arc<AtomicU64>,
+}
+
+impl Counted {
+    fn before(to: &std::path::Path) -> Counted {
+        let dir = short_dir();
+        let listener = UnixListener::bind(dir.join("cycle.sock")).expect("binds");
+        let to = to.join("cycle.sock");
+        let live = Arc::new(AtomicU64::new(0));
+        let most = Arc::new(AtomicU64::new(0));
+        let kept = most.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(theirs) = stream else { return };
+                if live.fetch_add(1, Ordering::SeqCst) >= HOST_LIVE as u64 {
+                    live.fetch_sub(1, Ordering::SeqCst);
+                    continue;
+                }
+                kept.fetch_max(live.load(Ordering::SeqCst), Ordering::SeqCst);
+                let Ok(ours) = UnixStream::connect(&to) else {
+                    live.fetch_sub(1, Ordering::SeqCst);
+                    continue;
+                };
+                let live = live.clone();
+                std::thread::spawn(move || {
+                    let pass = |mut from: UnixStream, mut into: UnixStream| {
+                        let _ = std::io::copy(&mut from, &mut into);
+                        let _ = from.shutdown(std::net::Shutdown::Both);
+                        let _ = into.shutdown(std::net::Shutdown::Both);
+                    };
+                    let (a, b) = (theirs.try_clone(), ours.try_clone());
+                    if let (Ok(a), Ok(b)) = (a, b) {
+                        let back = std::thread::spawn(move || pass(b, a));
+                        pass(theirs, ours);
+                        let _ = back.join();
+                    }
+                    live.fetch_sub(1, Ordering::SeqCst);
+                });
+            }
+        });
+        Counted { dir, most }
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn site_world() -> World {
+    World::new()
+        .blueprint(1, |b| b.title("plan").body("old"))
+        .change(50, "work", |c| c.title("work"))
+}
+
+fn is_ok(end: &[Body]) -> bool {
+    end.last().and_then(|b| b.get("ok")).is_some()
+}
+
+fn is_unsent(end: &[Body]) -> bool {
+    end.len() == 1
+        && end[0].text("outcome") == Some("unavailable")
+        && end[0].text("sent") == Some("no")
+}
+
+/// The containers of one supervisor hold at most [`MAX_UPSTREAM`] host
+/// connections, however many of them ask and stay open: an ask past the
+/// bound is answered unsent at once, and a direct caller of `cycle.sock`
+/// is answered beside them, on the served socket's own bound.
+#[test]
+fn container_connections_never_fill_the_hosts_socket() {
+    let world = site_world();
+    let site: Arc<dyn p::Site> = Arc::new(FakeSite::new(&world));
+    let served = Served::temp(site).expect("served");
+    let by = p::Actor::Ours(p::Scope::Full);
+    let caller = p::Caller::new("cycle");
+    let direct = served.site(Socket::Cycle);
+    let before = direct.identity(&by, caller).map(|mut h| h.me());
+    assert!(matches!(before, Ok(Ok(_))), "{before:?}");
+    drop(direct);
+    let edge = Arc::new(edge(served.dir().to_path_buf(), Who::Cycle));
+    let mut containers = Vec::new();
+    let (mut answered, mut unsent) = (0, 0);
+    for _ in 0..MAX_CONNECTIONS {
+        let mut c = Container::of(edge.clone());
+        c.ask(Port::Identity, "me", Item::Null);
+        let end = c.until_end();
+        if is_ok(&end) {
+            answered += 1;
+        } else {
+            assert!(is_unsent(&end), "{end:?}");
+            unsent += 1;
+        }
+        containers.push(c);
+    }
+    assert_eq!(answered, MAX_UPSTREAM);
+    assert_eq!(unsent, MAX_CONNECTIONS - MAX_UPSTREAM);
+    assert_eq!(edge.held.now(), MAX_UPSTREAM);
+    let direct = served.site(Socket::Cycle);
+    let during = direct.identity(&by, caller).map(|mut h| h.me());
+    assert!(matches!(during, Ok(Ok(_))), "{during:?}");
+    for c in containers {
+        c.close();
+    }
+    assert_eq!(edge.held.now(), 0);
+}
+
+/// On a host that holds [`HOST_LIVE`] live connections across its
+/// sockets, closing the next on sight, the hostile containers of two
+/// supervisors together never stop a direct caller of `cycle.sock`.
+#[test]
+fn hostile_containers_leave_the_host_room_for_a_direct_caller() {
+    const { assert!(2 * MAX_UPSTREAM < HOST_LIVE) };
+    let world = site_world();
+    let site: Arc<dyn p::Site> = Arc::new(FakeSite::new(&world));
+    let served = Served::temp(site).expect("served");
+    let host = Counted::before(served.dir());
+    let mut containers = Vec::new();
+    for _ in 0..2 {
+        let edge = Arc::new(edge(host.dir.clone(), Who::Cycle));
+        for _ in 0..MAX_CONNECTIONS {
+            let mut c = Container::of(edge.clone());
+            c.ask(Port::Identity, "me", Item::Null);
+            c.until_end();
+            containers.push(c);
+        }
+    }
+    let by = p::Actor::Ours(p::Scope::Full);
+    let direct = tehas_adapter_api::operator::site_at(&host.dir, Socket::Cycle, Ok(None));
+    let during = direct
+        .identity(&by, p::Caller::new("cycle"))
+        .map(|mut h| h.me());
+    assert!(matches!(during, Ok(Ok(_))), "{during:?}");
+    let most = usize::try_from(host.most.load(Ordering::SeqCst)).expect("a count");
+    assert!(most <= 2 * MAX_UPSTREAM + 1, "the host held {most}");
+    for c in containers {
+        c.close();
+    }
+}
+
+/// A container connection that says nothing gives its host connection
+/// up once it was quiet for [`HOLD`], and its place with it: a container
+/// refused for the bound before is answered after.
+#[test]
+fn an_idle_container_connection_gives_its_place_back() {
+    let host = Host::start();
+    let edge = Arc::new(edge(host.dir.clone(), Who::Cycle));
+    let mut held = Vec::new();
+    for _ in 0..MAX_UPSTREAM {
+        let mut c = Container::of(edge.clone());
+        c.ask(Port::CodeHost, "facts", Item::Null);
+        assert!(is_ok(&c.until_end()));
+        held.push(c);
+    }
+    let mut late = Container::of(edge.clone());
+    late.ask(Port::CodeHost, "facts", Item::Null);
+    assert!(is_unsent(&late.until_end()));
+    std::thread::sleep(HOLD + Duration::from_millis(500));
+    assert_eq!(edge.held.now(), 0);
+    late.ask(Port::CodeHost, "facts", Item::Null);
+    assert!(is_ok(&late.until_end()));
+    late.close();
+    for c in held {
+        c.close();
+    }
+}
+
+/// A frame begun inside the container's idle bound and finished inside
+/// its own bound, past the host's close of a quiet connection, is
+/// answered on a connection made anew, never reported maybe sent.
+#[test]
+fn a_frame_inside_both_bounds_is_asked_on_a_fresh_host_connection() {
+    let world = site_world();
+    let site: Arc<dyn p::Site> = Arc::new(FakeSite::new(&world));
+    let served = Served::temp(site).expect("served");
+    let mut c = Container::on(edge(served.dir().to_path_buf(), Who::Cycle));
+    c.ask(Port::Identity, "me", Item::Null);
+    let end = c.until_end();
+    assert!(is_ok(&end), "{end:?}");
+    std::thread::sleep(Duration::from_millis(18_500));
+    let frame = wire::encode(&Ask {
+        port: Port::CodeHostWrites,
+        method: "set-draft".into(),
+        args: encode(&(ch(50), true)).expect("encodes"),
+    });
+    c.stream.write_all(&frame[..1]).expect("writes");
+    std::thread::sleep(Duration::from_millis(3_000));
+    c.stream.write_all(&frame[1..]).expect("writes");
+    let end = c.until_end();
+    assert!(is_ok(&end), "{end:?}");
+    c.close();
+}
+
+/// A frame whose first byte came while the host connection was still
+/// fresh, and whose last came when it was quiet past [`HOLD`], is asked
+/// on a new connection, its handle opened again there first.
+#[test]
+fn a_host_connection_quiet_past_the_hold_carries_no_call() {
+    let host = Host::start();
+    let mut c = Container::on(edge(host.dir.clone(), Who::Cycle));
+    c.ask(Port::CodeHost, "facts", Item::Null);
+    assert!(is_ok(&c.until_end()));
+    std::thread::sleep(HOLD - Duration::from_secs(1));
+    let frame = wire::encode(&Ask {
+        port: Port::CodeHost,
+        method: "facts".into(),
+        args: Item::Null,
+    });
+    c.stream.write_all(&frame[..1]).expect("writes");
+    std::thread::sleep(Duration::from_secs(2));
+    c.stream.write_all(&frame[1..]).expect("writes");
+    assert!(is_ok(&c.until_end()));
+    assert_eq!(host.calls("open").len(), 2);
+    let handles: Vec<i64> = host
+        .calls("facts")
+        .iter()
+        .filter_map(|b| b.int("handle"))
+        .collect();
+    assert_eq!(handles, vec![7, 7]);
+    c.close();
+}
+
+/// Two forge sockets of one supervisor, their edges given one count,
+/// hold [`MAX_UPSTREAM`] host connections between them.
+#[test]
+fn the_edges_of_one_supervisor_share_one_bound() {
+    let host = Host::start();
+    let held: Arc<Held> = Arc::default();
+    let edges: Vec<Arc<Edge>> = (0..2)
+        .map(|_| {
+            let mut e = edge(host.dir.clone(), Who::Cycle);
+            e.held = held.clone();
+            Arc::new(e)
+        })
+        .collect();
+    let mut containers = Vec::new();
+    let mut answered = 0;
+    for n in 0..2 * MAX_UPSTREAM {
+        let mut c = Container::of(edges[n % 2].clone());
+        c.ask(Port::CodeHost, "facts", Item::Null);
+        let end = c.until_end();
+        if is_ok(&end) {
+            answered += 1;
+        } else {
+            assert!(is_unsent(&end), "{end:?}");
+        }
+        containers.push(c);
+    }
+    assert_eq!(answered, MAX_UPSTREAM);
+    assert_eq!(held.now(), MAX_UPSTREAM);
+    for c in containers {
+        c.close();
+    }
+    assert_eq!(held.now(), 0);
 }
