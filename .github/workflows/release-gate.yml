@@ -457,7 +457,9 @@ jobs:
           # --package=: -p takes several values and would take `list` as one.
           args=(--all-features)
           for crate in $KANI_CRATES; do args+=("--package=$crate"); done
-          cargo kani "${args[@]}" list --format json
+          # The stubs (console/Cargo.toml, [workspace.metadata.kani.unstable])
+          # reach the proofs from the manifest; list takes its own -Z.
+          cargo kani "${args[@]}" list -Z stubbing --format json
           names=$(cargo run --quiet --locked -p tehas-xtask -- kani-shard kani-list.json "$SHARD" "$SHARDS")
           printf 'shard %s of %s:\n%s\n' "$SHARD" "$SHARDS" "$names"
           filters=()

@@ -20,6 +20,12 @@ default-members = [".", "adapter", "adapter-api", "analytics", "attach", "core",
 # installs, so a host, the sandbox image and CI build with one compiler.
 rust-version = "1.100"
 
+# Kani's stubs, for every crate the release gate's proofs job checks: a
+# harness may swap a function for a model that a test or a proof holds
+# equal to it (forge-supervise's K4 and K5 split harnesses, src/proofs.rs).
+[workspace.metadata.kani.unstable]
+stubbing = true
+
 [package]
 name = "console"
 version = "0.1.0"

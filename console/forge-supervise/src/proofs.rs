@@ -4,7 +4,7 @@
 //! in the gate's tests too.
 
 use tehas_adapter_api::frame::{Kind, MAX_FRAME};
-use tehas_adapter_api::lend::serves_person;
+use tehas_adapter_api::lend::{serves_person, PERSON_METHODS, PERSON_OPEN};
 use tehas_adapter_api::may;
 use tehas_adapter_api::sockets::Port;
 use tehas_ports::PersonKey;
@@ -184,6 +184,28 @@ pub(crate) fn k6(k: u8, stream: bool) {
     assert_eq!(passes(kind, stream), want);
 }
 
+/// `serves_person` without the `String` that `method.replace('_', "-")`
+/// allocates, which no Kani run of K4 or K5 on a person's session gets
+/// through: the K4 and K5 harnesses stub it in. It is the same function
+/// on every input, not only on the proofs' domain: `'_'` and `'-'` are
+/// one byte each, and no other character's UTF-8 holds the byte of `'_'`,
+/// so the replace maps byte by byte and keeps the length.
+/// `the_model_of_serves_person_is_serves_person` checks the two equal on
+/// every port word and method word the proofs ask, and more.
+pub(crate) fn serves_person_model(port: &str, method: &str) -> bool {
+    let hyphened = |m: &str| {
+        m.len() == method.len()
+            && m.bytes()
+                .zip(method.bytes())
+                .all(|(a, b)| a == if b == b'_' { b'-' } else { b })
+    };
+    let fits = |m: &str| m == method || hyphened(m);
+    if method == PERSON_OPEN {
+        return PERSON_METHODS.iter().any(|(p, _)| *p == port);
+    }
+    PERSON_METHODS.iter().any(|(p, m)| *p == port && fits(m))
+}
+
 #[cfg(kani)]
 mod harnesses {
     #[kani::proof]
@@ -209,17 +231,141 @@ mod harnesses {
         super::k3(kani::any(), kani::any(), kani::any());
     }
 
-    #[kani::proof]
-    #[kani::unwind(40)]
-    fn k4_within_the_scopes() {
-        super::k4(kani::any(), kani::any(), kani::any());
+    // K4 and K5, split. The original harness of each handed `k4` or `k5`
+    // three `kani::any()` u8 that `who`, `port` and `word` take modulo 4,
+    // 12 and 40: their domain is every (session, port, word) of
+    // `who(0..4)` x `PORTS` x `WORDS`, 1920 calls, and no Kani run of it
+    // ended (over 35 minutes at 20 to 40 GB). Here each of the 48 pairs
+    // (session, port) has a harness of its own for K4 and one for K5,
+    // with the session and the port concrete and the word symbolic,
+    // `any_word()`: any index below `WORDS.len()`, which `word` maps onto
+    // itself, so the harness asks every word of the list. The 48 pairs
+    // are all of `0..4` x `0..PORTS.len()`, each once, and `SPLIT` below
+    // fails to build if one is missing or named twice; so the 48 harnesses
+    // of a property ask exactly the 1920 calls the original did, no fewer
+    // and none outside them, and assert all it asserted.
+    //
+    // A person's session asks `serves_person`, whose `method.replace`
+    // allocates a `String`: with a symbolic word Kani does not get through
+    // it (one pair ran past 15 minutes). Every split harness stubs it with
+    // `serves_person_model`, the same function without the allocation;
+    // the unit test `the_model_of_serves_person_is_serves_person` holds
+    // the two equal on every port word and word of the proofs, and the
+    // model's doc comment says why they are equal on every input. A
+    // harness of the cycle's, the merge grant's or the turn's session
+    // never reaches it (`decide` and `k4` ask it of a person's alone).
+    //
+    // Unwind 31: the longest loop these calls run is `row_of`'s search of
+    // the 30 rows of `ROWS`, which needs 30 passes and the exit test. The
+    // others are shorter: the 17 of `PERSON_METHODS`, the 19 ticket write
+    // words of `may`, and the byte compares of words of at most 16 bytes
+    // (`code-host-writes`). Kani checks the bound (unwinding assertions),
+    // so one too small fails the proof rather than passing it.
+
+    /// Any index of `WORDS`.
+    fn any_word() -> u8 {
+        let m: u8 = kani::any();
+        kani::assume(usize::from(m) < super::WORDS.len());
+        m
     }
 
-    #[kani::proof]
-    #[kani::unwind(40)]
-    fn k5_lend_total() {
-        super::k5(kani::any(), kani::any(), kani::any());
+    /// A K4 and a K5 harness for each (session, port) named, and `SPLIT`,
+    /// the pairs named.
+    macro_rules! split {
+        ($($k4:ident $k5:ident = $w:literal, $p:literal;)*) => {
+            $(
+                #[kani::proof]
+                #[kani::unwind(31)]
+                #[kani::stub(tehas_adapter_api::lend::serves_person, super::serves_person_model)]
+                fn $k4() {
+                    super::k4($w, $p, any_word());
+                }
+
+                #[kani::proof]
+                #[kani::unwind(31)]
+                #[kani::stub(tehas_adapter_api::lend::serves_person, super::serves_person_model)]
+                fn $k5() {
+                    super::k5($w, $p, any_word());
+                }
+            )*
+
+            const SPLIT: &[(u8, u8)] = &[$(($w, $p)),*];
+        };
     }
+
+    split! {
+        k4_cycle_site k5_cycle_site = 0, 0;
+        k4_cycle_tickets k5_cycle_tickets = 0, 1;
+        k4_cycle_ticket_writes k5_cycle_ticket_writes = 0, 2;
+        k4_cycle_blueprints k5_cycle_blueprints = 0, 3;
+        k4_cycle_blueprint_writes k5_cycle_blueprint_writes = 0, 4;
+        k4_cycle_code_host k5_cycle_code_host = 0, 5;
+        k4_cycle_code_host_writes k5_cycle_code_host_writes = 0, 6;
+        k4_cycle_identity k5_cycle_identity = 0, 7;
+        k4_cycle_board k5_cycle_board = 0, 8;
+        k4_cycle_runs k5_cycle_runs = 0, 9;
+        k4_cycle_mint k5_cycle_mint = 0, 10;
+        k4_cycle_credential k5_cycle_credential = 0, 11;
+        k4_grant_site k5_grant_site = 1, 0;
+        k4_grant_tickets k5_grant_tickets = 1, 1;
+        k4_grant_ticket_writes k5_grant_ticket_writes = 1, 2;
+        k4_grant_blueprints k5_grant_blueprints = 1, 3;
+        k4_grant_blueprint_writes k5_grant_blueprint_writes = 1, 4;
+        k4_grant_code_host k5_grant_code_host = 1, 5;
+        k4_grant_code_host_writes k5_grant_code_host_writes = 1, 6;
+        k4_grant_identity k5_grant_identity = 1, 7;
+        k4_grant_board k5_grant_board = 1, 8;
+        k4_grant_runs k5_grant_runs = 1, 9;
+        k4_grant_mint k5_grant_mint = 1, 10;
+        k4_grant_credential k5_grant_credential = 1, 11;
+        k4_turn_site k5_turn_site = 2, 0;
+        k4_turn_tickets k5_turn_tickets = 2, 1;
+        k4_turn_ticket_writes k5_turn_ticket_writes = 2, 2;
+        k4_turn_blueprints k5_turn_blueprints = 2, 3;
+        k4_turn_blueprint_writes k5_turn_blueprint_writes = 2, 4;
+        k4_turn_code_host k5_turn_code_host = 2, 5;
+        k4_turn_code_host_writes k5_turn_code_host_writes = 2, 6;
+        k4_turn_identity k5_turn_identity = 2, 7;
+        k4_turn_board k5_turn_board = 2, 8;
+        k4_turn_runs k5_turn_runs = 2, 9;
+        k4_turn_mint k5_turn_mint = 2, 10;
+        k4_turn_credential k5_turn_credential = 2, 11;
+        k4_person_site k5_person_site = 3, 0;
+        k4_person_tickets k5_person_tickets = 3, 1;
+        k4_person_ticket_writes k5_person_ticket_writes = 3, 2;
+        k4_person_blueprints k5_person_blueprints = 3, 3;
+        k4_person_blueprint_writes k5_person_blueprint_writes = 3, 4;
+        k4_person_code_host k5_person_code_host = 3, 5;
+        k4_person_code_host_writes k5_person_code_host_writes = 3, 6;
+        k4_person_identity k5_person_identity = 3, 7;
+        k4_person_board k5_person_board = 3, 8;
+        k4_person_runs k5_person_runs = 3, 9;
+        k4_person_mint k5_person_mint = 3, 10;
+        k4_person_credential k5_person_credential = 3, 11;
+    }
+
+    // `SPLIT` names every pair of the domain, 4 sessions by every port,
+    // each once, and nothing else.
+    const _: () = {
+        assert!(SPLIT.len() == 4 * super::PORTS.len());
+        let mut w = 0;
+        while w < 4 {
+            let mut p = 0;
+            while p < super::PORTS.len() {
+                let mut seen = 0;
+                let mut i = 0;
+                while i < SPLIT.len() {
+                    if SPLIT[i].0 as usize == w && SPLIT[i].1 as usize == p {
+                        seen += 1;
+                    }
+                    i += 1;
+                }
+                assert!(seen == 1);
+                p += 1;
+            }
+            w += 1;
+        }
+    };
 
     #[kani::proof]
     fn k6_end_and_stream_alone() {
@@ -290,6 +436,47 @@ mod tests {
             k6(k, false);
             k6(k, true);
         }
+    }
+
+    /// The model the K4 and K5 harnesses stub in for `serves_person` is
+    /// `serves_person` on every port word and every word of the proofs,
+    /// on each method word of a person and its underscored spelling, on
+    /// the open, and on words that are near misses.
+    #[test]
+    fn the_model_of_serves_person_is_serves_person() {
+        let mut ports: Vec<&str> = PORTS.iter().map(|p| p.name()).collect();
+        ports.extend(["", "code_host", "code-host-write", "tickets ", "Identity"]);
+        let mut methods: Vec<String> = WORDS.iter().map(|w| w.to_string()).collect();
+        for (_, m) in PERSON_METHODS {
+            methods.push(m.to_string());
+            methods.push(m.replace('-', "_"));
+            methods.push(format!("{m}-"));
+            methods.push(m[..m.len() - 1].to_string());
+        }
+        methods.extend(
+            [
+                "open",
+                "open_",
+                "_",
+                "-",
+                "merge-_as",
+                "merge__as",
+                "me_",
+                "é",
+                "merge_é",
+            ]
+            .map(String::from),
+        );
+        let mut served = 0;
+        for port in &ports {
+            for method in &methods {
+                let want = serves_person(port, method);
+                assert_eq!(serves_person_model(port, method), want, "{port} {method}");
+                served += usize::from(want);
+            }
+        }
+        // The check is not empty on either side.
+        assert!(served > 0 && served < ports.len() * methods.len());
     }
 
     /// The words of the proofs hold every row of the list, so the proofs
