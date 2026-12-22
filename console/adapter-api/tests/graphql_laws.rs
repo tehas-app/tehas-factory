@@ -1656,7 +1656,10 @@ fn a_text_of_many_nested_searches_is_made_and_held_in_bounded_time() {
         }
     };
     let (small, large) = least_times(|| made_and_held(1_000), || made_and_held(16_000));
-    assert!(large < small * 64, "{small:?} for 1000, {large:?} for 16000");
+    assert!(
+        large < small * 64,
+        "{small:?} for 1000, {large:?} for 16000"
+    );
 }
 
 /// A persisted operation's route takes no query key, nor does any route
@@ -1728,7 +1731,10 @@ fn a_text_of_many_searches_of_distinct_variables_is_made_in_bounded_time() {
     let (few, many) = (text(1_000), text(32_000));
     let made = |text: &str| assert!(op_new("S", Kind::Query, &sum(text), text).is_ok());
     let (small, large) = least_times(|| made(&few), || made(&many));
-    assert!(large < small * 96, "{small:?} for 1000, {large:?} for 32000");
+    assert!(
+        large < small * 96,
+        "{small:?} for 1000, {large:?} for 32000"
+    );
 }
 
 /// A variable the adapter gives is typed before any effect: a value that
