@@ -364,27 +364,27 @@ fn recorded_item(
 /// itself for every hit. None where no search answer holds the ticket
 /// with a text.
 fn recorded_text(book: &Book, repository: &str, no: u64) -> Option<String> {
-    fn find(v: &serde_json::Value, no: u64) -> Option<String> {
-        match v {
-            serde_json::Value::Object(o) => {
-                if o.get("number").and_then(serde_json::Value::as_u64) == Some(no) {
-                    if let Some(body) = o.get("body").and_then(serde_json::Value::as_str) {
-                        return Some(body.to_string());
-                    }
-                }
-                o.values().find_map(|v| find(v, no))
-            }
-            serde_json::Value::Array(a) => a.iter().find_map(|v| find(v, no)),
-            _ => None,
-        }
-    }
     let root = book.root.as_ref()?;
     book.exchanges
         .iter()
         .filter(|x| x.operation == "SearchIssues" && x.instance == repository)
         .find_map(|x| {
             let answer = answer_of(&root.join(&x.recording), x.form);
-            find(&serde_json::from_slice(&answer.body).ok()?, no)
+            let mut left: Vec<serde_json::Value> = vec![serde_json::from_slice(&answer.body).ok()?];
+            while let Some(v) = left.pop() {
+                match v {
+                    serde_json::Value::Object(mut o) => {
+                        let body = o.get("body").and_then(|b| b.as_str()).map(str::to_string);
+                        if o.get("number").and_then(|n| n.as_u64()) == Some(no) && body.is_some() {
+                            return body;
+                        }
+                        left.extend(std::mem::take(&mut o).into_iter().map(|(_, v)| v));
+                    }
+                    serde_json::Value::Array(a) => left.extend(a),
+                    _ => {}
+                }
+            }
+            None
         })
 }
 
@@ -406,7 +406,7 @@ fn a_recorded_text_is_read_by_its_number() {
             "operation": operation,
             "instance": {"owner": "acme", "repo": "widget"},
             "outbound": {"origin": "api", "method": "POST"},
-            "sent": {"path": "/graphql", "query": ""},
+            "sent": {"path": "/q", "query": ""},
             "recording": "r/search.json",
         })
     };
