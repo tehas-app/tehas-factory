@@ -2686,7 +2686,7 @@ Three things run there:
 - **Express batches.** `verify.yml` runs a pull request whose head branch
   starts with `choo-choore-` or `epic-express-` on `[self-hosted, speedlane]`,
   with its full gate. Every other pull request into main or a `release/`
-  branch runs on `[self-hosted, tehas]` with only the checks the change can
+  branch runs on `[self-hosted, forge]` with only the checks the change can
   affect, and every push to them runs the full gate where it always has,
   except the squash of a batch whose own pull request passed the full gate on
   the same tree: the `seen` job of `verify.yml` (`scripts/seen-tree.sh`) shows
