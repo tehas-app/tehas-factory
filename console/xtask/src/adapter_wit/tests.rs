@@ -758,6 +758,13 @@ fn the_ports_site_holds_its_meter_and_names_and_leaves_until_to_the_host() {
         "the site's own answers, the naming of the instance first"
     );
     assert!(PORTS.cores.contains(&("Site", "until")));
+    // How a merge lands the host reads from the component's exports:
+    // the world never asks it of a component.
+    assert!(PORTS.cores.contains(&("CodeHostWrites", "merges_as")));
+    assert!(
+        !generate(&root()).unwrap().contains("merges-as"),
+        "the world holds merges-as"
+    );
     let text = generate(&root()).unwrap();
     let site = block(&text, "interface site {");
     for line in [

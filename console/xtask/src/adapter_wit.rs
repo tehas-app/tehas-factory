@@ -121,8 +121,10 @@ pub const PORTS: World = World {
     // calls outside the world (tehas-app/tehas-factory#5179), so no
     // identity token method is a core any more. A deadline is the host's
     // too: the view `until` makes carries it, and the http gate refuses a
-    // request past it with `timeout(no)`.
-    cores: &[("Site", "until")],
+    // request past it with `timeout(no)`. How a merge lands is the
+    // host's to say too: it reads `merges_as` from the component's export
+    // list, so nothing is sent and a 3.0.0 component never exports it.
+    cores: &[("Site", "until"), ("CodeHostWrites", "merges_as")],
     later: &[
         // The code host's public fact, asked of identity by the plugin
         // gate: host only for all of 2.x (tehas-app/tehas-factory#3325),
