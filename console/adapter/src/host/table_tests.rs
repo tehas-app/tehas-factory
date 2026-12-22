@@ -3353,7 +3353,7 @@ fn rows_load(reach: &tehas_ports::Reach) -> Option<String> {
     held.exact.push(none_row(
         "/files/plain",
         tehas_ports::Class::None,
-        &["assets.read"],
+        &["code-host.read_assets"],
         &[],
     ));
     load_at(
@@ -3364,7 +3364,7 @@ fn rows_load(reach: &tehas_ports::Reach) -> Option<String> {
                 \"pools\": [\"calls\"], \"credential\": \"none\", \"variables\": []}"
                     .to_string(),
             ],
-            &[("assets.read", "none", 0, &["assets.read"])],
+            &[("code-host.read_assets", "none", 0, &["assets.read"])],
         ),
         None,
         &all_ops(),
@@ -3412,12 +3412,13 @@ fn token_row(word: tehas_ports::Class, methods: &[&str]) -> tehas_ports::Exact {
 fn token_row_laws() -> (String, tehas_ports::Reach) {
     let table = none_table(
         &[none_rest("assets.read", TOKEN_ROW_PATH, "factory")],
-        &[("assets.read", "factory", 0, &["assets.read"])],
+        &[("code-host.read_assets", "factory", 0, &["assets.read"])],
     );
     let mut reach = cred_reach();
-    reach
-        .exact
-        .push(token_row(tehas_ports::Class::Factory, &["assets.read"]));
+    reach.exact.push(token_row(
+        tehas_ports::Class::Factory,
+        &["code-host.read_assets"],
+    ));
     (table, reach)
 }
 
@@ -3450,9 +3451,10 @@ fn a_factory_route_of_an_origin_of_none_stands_on_its_exact_row_alone() {
     // A row of another word at its place is no row of the route: refused
     // the same, beside its neighbour on the same origin.
     let mut reach = cred_reach();
-    reach
-        .exact
-        .push(token_row(tehas_ports::Class::None, &["assets.read"]));
+    reach.exact.push(token_row(
+        tehas_ports::Class::None,
+        &["code-host.read_assets"],
+    ));
     let why = match none_load(&table, &reach) {
         Ok(_) => panic!("a row of the neighbour's word carries no token"),
         Err(why) => why,
@@ -3467,9 +3469,10 @@ fn a_factory_route_of_an_origin_of_none_stands_on_its_exact_row_alone() {
     // load reads the methods, not the path alone, and the route's own
     // method stands outside it.
     let mut reach = cred_reach();
-    reach
-        .exact
-        .push(token_row(tehas_ports::Class::Factory, &["assets.list"]));
+    reach.exact.push(token_row(
+        tehas_ports::Class::Factory,
+        &["code-host.list_assets"],
+    ));
     let why = match none_load(&table, &reach) {
         Ok(_) => panic!("a row naming another method of the port carries no token for this route"),
         Err(why) => why,
@@ -3477,7 +3480,10 @@ fn a_factory_route_of_an_origin_of_none_stands_on_its_exact_row_alone() {
     // The refusal is the naming of the route, which predates this unit:
     // no row of the place names the method the route is read by, so the
     // load refuses the table before any word of the token is asked.
-    assert!(why.contains("gives no row to assets.read"), "{why}");
+    assert!(
+        why.contains("gives no row to code-host.read_assets"),
+        "{why}"
+    );
 }
 
 /// A row of the factory credential on an origin the table gives no
@@ -3492,7 +3498,7 @@ fn a_token_row_begins_fixed_or_with_the_projects_own_words() {
         reach.exact.push(none_row(
             path,
             tehas_ports::Class::Factory,
-            &["assets.read"],
+            &["code-host.read_assets"],
             vars,
         ));
         rows_load(&reach)
@@ -3567,7 +3573,7 @@ fn a_token_row_is_a_plain_get_of_no_key_and_no_body() {
     let mut post = none_row(
         "/files/{no}",
         tehas_ports::Class::Factory,
-        &["assets.read"],
+        &["code-host.read_assets"],
         &[("no", "number", "argument")],
     );
     post.method = "POST".to_string();
@@ -3579,7 +3585,7 @@ fn a_token_row_is_a_plain_get_of_no_key_and_no_body() {
     let mut keyed = none_row(
         "/files/{no}",
         tehas_ports::Class::Factory,
-        &["assets.read"],
+        &["code-host.read_assets"],
         &[("no", "number", "argument")],
     );
     keyed.keys.insert("page".to_string(), "number".to_string());
@@ -3594,7 +3600,7 @@ fn a_token_row_is_a_plain_get_of_no_key_and_no_body() {
     let mut bodied = none_row(
         "/files/{no}",
         tehas_ports::Class::Factory,
-        &["assets.read"],
+        &["code-host.read_assets"],
         &[("no", "number", "argument")],
     );
     bodied.body = Some(tehas_ports::Shape::Map(BTreeMap::new()));
@@ -3652,7 +3658,10 @@ fn a_strangers_read_of_the_token_row_leaves_the_host_bare() {
     d.stranger(true);
     let no = given(&[]);
     d.enter(
-        Some(("assets.read", &no as &dyn Fn(&str) -> Option<Vec<String>>)),
+        Some((
+            "code-host.read_assets",
+            &no as &dyn Fn(&str) -> Option<Vec<String>>,
+        )),
         tehas_ports::At::new(now_secs() + 30),
     );
     let got = wh::Host::request(
@@ -4371,7 +4380,7 @@ fn a_download_row_of_a_missing_word_refuses_the_table() {
         // serve, so the refusal it meets is the download arm's and not
         // the reading port's own.
         let methods = if why == "asks with GET" {
-            [("storefront.download", ["BoardBlob"].as_slice())]
+            [("code-host-writes.download", ["BoardBlob"].as_slice())]
         } else {
             [("code-host.download", ["BoardBlob"].as_slice())]
         };
