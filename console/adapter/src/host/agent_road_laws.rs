@@ -167,10 +167,10 @@ fn no_pull_write() -> Act {
 }
 
 /// The issue of change 9 as the issues route answers it, with `title`
-/// and `state`.
+/// and `state`: the fields the plugin reads of it.
 fn issue_of_pull(title: &str, state: &str) -> String {
     format!(
-        r#"{{"number":9,"id":909,"node_id":"I_9","title":"{title}","body":"b","state":"{state}","html_url":"https://github.com/tehas-app/tehas-factory/pull/9","pull_request":{{"url":"https://api.github.com/repos/tehas-app/tehas-factory/pulls/9","html_url":"https://github.com/tehas-app/tehas-factory/pull/9","merged_at":null}},"user":{{"login":"tehas-person","id":77,"type":"User"}},"labels":[]}}"#
+        r#"{{"number":9,"id":909,"node_id":"I_9","title":"{title}","body":"b","state":"{state}","html_url":"https://github.com/tehas-app/tehas-factory/pull/9","pull_request":{{"html_url":"https://github.com/tehas-app/tehas-factory/pull/9","merged_at":null}},"user":{{"login":"tehas-person","id":77,"type":"User"}},"labels":[]}}"#
     )
 }
 

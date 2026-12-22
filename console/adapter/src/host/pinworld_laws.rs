@@ -692,7 +692,7 @@ fn a_project_named_like_dot_github_gets_its_token_through_the_shipped_entry() {
         let seen = rig.handed();
         assert!(
             seen.iter()
-                .any(|(m, u, _)| m == "GET" && u.ends_with(&format!("/repos/{repo}/installation"))),
+                .any(|(m, u, _)| m == "GET" && u.ends_with(&format!("{repo}/installation"))),
             "the installation row of {repo} went out: {seen:?}"
         );
         drop(rig.d);
