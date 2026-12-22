@@ -5346,6 +5346,12 @@ impl<T: Http + Sinks + Given + Send + 'static> CodeHostWrites for CodeHostWrites
         )
     }
 
+    /// `LATER` where the component exports no merge-as: the look up
+    /// enters nothing.
+    fn merges_as(&mut self) -> Did {
+        self.writes.exports(MERGE_AS)
+    }
+
     /// `merge`'s head pin, with the subject and the drop of the head. The
     /// export is looked for first: a component of the older minor is
     /// asked nothing, not even the change. A merge that drops the head
@@ -5361,7 +5367,7 @@ impl<T: Http + Sinks + Given + Send + 'static> CodeHostWrites for CodeHostWrites
         subject: Option<&str>,
         drop_head: bool,
     ) -> Did {
-        self.writes.exports(MERGE_AS)?;
+        self.merges_as()?;
         let dropped = if drop_head {
             let change = self.reads.change(no, tehas_ports::ALL_MAX)?.digest;
             let default = self.reads.facts()?.default_branch;

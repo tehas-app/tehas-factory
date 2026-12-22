@@ -7,13 +7,20 @@
 //! of 3.1.0 (the forwarding probe) loads beside it and answers the code
 //! host's four through the host; the host does not ask it the runs yet,
 //! so under it the runs handle answers `refused` of `unsupported` until
-//! the host serves it.
+//! the host serves it. Served on the cycle's socket under the merge
+//! grant, a merge-as of the 3.0.0 component is refused so before the
+//! host's own look at whose change it is: the site is asked nothing.
 
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 use crate::probe::{self, HostGives, Kind, Lie, MEMORY};
 use tehas_adapter_api::imports;
+use tehas_adapter_api::serve::Served;
 use tehas_adapter_api::shim::Adapter;
+use tehas_adapter_api::site::AdapterSite;
+use tehas_adapter_api::sockets::Socket;
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::*;
 
@@ -151,4 +158,71 @@ fn a_component_of_3_1_0_answers_the_code_hosts_new_methods_and_not_the_runs_yet(
     code_host_answers(&adapter, &w, no);
     code_host_writes_answer(&adapter, &w, no);
     runs_refuse(&adapter);
+}
+
+/// A folder of its own for one served site, 0700 as the host wants it.
+fn sock_dir() -> PathBuf {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "minor-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+        .create(&dir)
+        .expect("the laws may make a temporary directory");
+    dir
+}
+
+/// The calls each adapter the host made has metered, all rows of all.
+fn metered(made: &Mutex<Vec<Arc<Adapter<probe::Host>>>>) -> u32 {
+    let made = made.lock().unwrap();
+    made.iter()
+        .flat_map(|adapter| adapter.meter())
+        .map(|row| row.calls)
+        .sum()
+}
+
+#[test]
+fn a_merge_as_under_the_merge_grant_sends_a_component_of_3_0_0_nothing() {
+    // The cycle's own change and another's: the merge grant's look at
+    // whose change it is would read either one, and must read neither
+    // where the component has no merge-as to ask.
+    let w = World::same_item()
+        .change(50, "work", |c| c.title("work"))
+        .change(51, "theirs", |c| c.title("theirs").author("alice"));
+    let made: Arc<Mutex<Vec<Arc<Adapter<probe::Host>>>>> = Arc::default();
+    let dir = sock_dir();
+    let served = Served::start_with(&dir, {
+        let (w, made) = (w.clone(), made.clone());
+        move |_| {
+            let adapter = Arc::new(pinned(&w, Kind::Older));
+            made.lock().unwrap().push(adapter.clone());
+            adapter
+        }
+    })
+    .expect("the sockets bind");
+    let site =
+        AdapterSite::connect(served.dir(), Socket::Cycle, Ok(None)).expect("the cycle connects");
+    let mut writes = site
+        .code_host_writes(&Actor::Ours(Scope::CycleMerge), C)
+        .expect("the code host's writes open under the merge grant");
+    for (n, branch) in [(50, "work"), (51, "theirs")] {
+        let no = ChangeNo::new(n).unwrap();
+        let head = w.head(branch).expect("the change's head");
+        for (subject, drop_head) in [(Some("subject"), true), (None, true), (None, false)] {
+            let (sent, meter, wrote) = (w.sent(), metered(&made), w.wrote());
+            assert_eq!(
+                writes.merge_as(no, &head, MergeHow::Squash, subject, drop_head),
+                unsupported(),
+                "merge-as of {n} with subject {subject:?} and drop_head {drop_head}"
+            );
+            assert_eq!(w.sent(), sent, "no request of {n} reached the site");
+            assert_eq!(metered(&made), meter, "the meter of {n} did not move");
+            assert_eq!(w.wrote(), wrote, "nothing of {n} was written");
+        }
+    }
+    drop(writes);
+    drop(served);
+    let _ = std::fs::remove_dir_all(dir);
 }

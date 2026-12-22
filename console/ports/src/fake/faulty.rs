@@ -2087,6 +2087,9 @@ impl<H: CodeHostWrites + ?Sized> CodeHostWrites for Wrap<H> {
             h.merge_as(no, head, how, subject, drop_head)
         })
     }
+    fn merges_as(&mut self) -> Did {
+        self.inner.merges_as()
+    }
 }
 
 impl<H: Identity + ?Sized> Identity for Wrap<H> {

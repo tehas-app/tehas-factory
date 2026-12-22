@@ -230,7 +230,7 @@ fn held_to(by: &p::Actor, on: &mut Open, method: &str, a: &Item) -> Result<(), p
         }
         (Port::CodeHostWrites, "merge-as") if scopes::merges_its_own_alone(by) => {
             let (no, _, _, _, _): MergeAs = arg(a)?;
-            its_own(on, no)?
+            its_own_as(on, no)?
         }
         _ if !scopes::text_alone(by) => true,
         (Port::TicketWrites, "file") => {
@@ -291,6 +291,17 @@ fn its_own(on: &mut Open, no: p::ChangeNo) -> Result<bool, p::Outcome> {
     };
     let author = h.change(no, p::ALL_MAX)?.digest.author;
     Ok(author.is_some_and(|who| who.kind == p::AccountKind::Ours))
+}
+
+/// `its_own` of a merge-as: the handle is asked first whether it can
+/// merge so at all, and one that cannot, as a component of the older
+/// minor, answers its refusal before the change is read, so nothing
+/// reaches the site.
+fn its_own_as(on: &mut Open, no: p::ChangeNo) -> Result<bool, p::Outcome> {
+    if let Open::CodeHostWrites(h) = on {
+        h.merges_as()?;
+    }
+    its_own(on, no)
 }
 
 /// A call's answer: the end's item, and the bytes of a stream sent before
