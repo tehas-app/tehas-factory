@@ -3009,6 +3009,64 @@ fn search_laws() {
     score.end();
 }
 
+/// The blueprint whose body each marker law reads, one text a law, as
+/// the ports' own run gives each its own: the seeded tickets 6 and 9 to
+/// 15, each holding the one text its law names, and 7, whose body holds
+/// the markers in their order. One body cannot serve them all: a law of
+/// an unreadable marker needs no readable one of its kind beside it.
+const MARKER_TEXTS: &[(&str, u64)] = &[
+    // `> <!-- tehas:blocked by=1 -->`
+    ("a_quoted_marker_is_no_marker", 6),
+    // `<!-- tehas:blocked by=x -->`
+    ("a_bad_field_is_unreadable", 9),
+    // `<!-- tehas:blocked by=01 -->`
+    ("leading_zeros_are_unreadable", 10),
+    // `<!-- tehas:blocked by=1,2,...,21 -->`, one over the limit of 20.
+    ("a_list_over_its_limit_is_unreadable", 11),
+    // `tehas:blocked by=x`, unwrapped.
+    ("a_bare_marker_is_bare", 12),
+    // `The tehas:blocked words have no field here.`
+    ("words_without_a_field_are_prose", 13),
+    // `<!-- tehas:last-attempt base=0...0 -->` with no close line.
+    ("a_block_without_its_close_is_unreadable", 14),
+    // `<!-- tehas:park kind=park issue=9 turn=1 -->`, of blueprint 9.
+    ("another_items_marker_does_not_read", 15),
+    ("markers_keep_their_order", 7),
+];
+
+/// The blueprint the marker law `law` reads, from [`MARKER_TEXTS`].
+fn marker_text(law: &str) -> BlueprintNo {
+    let (_, no) = MARKER_TEXTS
+        .iter()
+        .find(|(l, _)| *l == law)
+        .unwrap_or_else(|| panic!("{law}: no marker text"));
+    bp(*no)
+}
+
+/// Each marker law of a body reads a text of its own: no two share a
+/// blueprint, and each body the markers test reads has its row.
+#[test]
+fn each_marker_law_reads_its_own_text() {
+    let mut numbers: Vec<u64> = MARKER_TEXTS.iter().map(|(_, n)| *n).collect();
+    numbers.sort_unstable();
+    numbers.dedup();
+    assert_eq!(numbers.len(), MARKER_TEXTS.len(), "{MARKER_TEXTS:?}");
+    let ours = include_str!("plugin_laws_tests.rs");
+    let test = ours
+        .split_once("\nfn markers_laws() {\n")
+        .and_then(|(_, b)| b.split("\n}\n").next())
+        .expect("the markers test");
+    let asked: Vec<&str> = test
+        .split("body!(\"")
+        .skip(1)
+        .filter_map(|b| b.split('"').next())
+        .collect();
+    assert_eq!(asked.len(), MARKER_TEXTS.len(), "{asked:?}");
+    for law in asked {
+        marker_text(law);
+    }
+}
+
 #[test]
 fn markers_laws() {
     use laws::markers::{self as m, Text};
@@ -3021,8 +3079,8 @@ fn markers_laws() {
         ($name:literal, |$at:ident| $law:expr) => {
             score.law($name, || {
                 let mut h = open!("markers", s.blueprints(&full(), C));
-                // Blueprint 7, tests/recorded/issue-7/issue.json.
-                let $at = Text::Body(h.as_mut(), bp(7));
+                // The law's own blueprint, `MARKER_TEXTS`.
+                let $at = Text::Body(h.as_mut(), marker_text($name));
                 $law
             });
         };
@@ -3045,13 +3103,11 @@ fn markers_laws() {
     body!("words_without_a_field_are_prose", |at| {
         m::words_without_a_field_are_prose(at)
     });
-    // The ports' own order for this law, which the plugin's blueprint 7
+    // The ports' own order for this law, which the seeded blueprint 7's
     // text answers with: an unreadable blocked marker, a good one,
     // another unreadable, then the hold cleared. The old fixture named
     // only the hold cleared, an order with no marker on each side of a
-    // good one, which fails the law before it reads. No recording holds
-    // this order (blueprint 7's text is not recorded): feeds a law not
-    // run, a blueprint's text is not served, tehas-app/tehas-plugin-github#58.
+    // good one, which fails the law before it reads.
     let order = vec![
         Marker::Unreadable {
             kind: MarkerKind::Blocked,
@@ -3068,10 +3124,12 @@ fn markers_laws() {
         m::markers_keep_their_order(at, &order)
     });
     body!("another_items_marker_does_not_read", |at| {
-        m::another_items_marker_does_not_read(at, &kind)
+        m::another_items_marker_does_not_read(at, &MarkerKind::Park)
     });
+    // A block's open line with no close: the last attempt, as in the
+    // ports' own run; a blocked marker has no close line.
     body!("a_block_without_its_close_is_unreadable", |at| {
-        m::a_block_without_its_close_is_unreadable(at, &kind)
+        m::a_block_without_its_close_is_unreadable(at, &MarkerKind::LastAttempt)
     });
     score.law("a_cited_marker_is_no_marker", || {
         let mut h = open!("markers", s.blueprint_writes(&full(), C));
