@@ -902,7 +902,9 @@ fn watched_kept(mut kept: Vec<ClosedTicket>, watched: &[Mark]) -> Vec<ClosedTick
 /// drive: `lookup`, `home` and `pin` come from the caller. The operator's
 /// site answers these reads where one stands, asked as the factory by
 /// `status`; a site that serves no tickets port is refused, and where none
-/// stands the port's own refusal answers.
+/// stands the port's own refusal answers. The run itself takes its reads
+/// from its one site ([`crate::wiring::OneSite`]), settled the same way.
+#[cfg(test)]
 fn status_reads(
     lookup: &dyn Fn(&str) -> Option<String>,
     home: Option<&Path>,
@@ -928,8 +930,12 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     // direct builds left with the built-in code host crate, so where none
     // stands these handles are refused and the pass says so. A second read
     // of the shipped issues, made only when that one did not serve them,
-    // takes the write handle, as their only read did before.
-    let mut handle = match crate::wiring::tickets("status") {
+    // takes the write handle, as their only read did before. The write
+    // handle, the reads and the pages are of one site, so the run holds
+    // one host link; it lets go of it before its children start, and each
+    // of them holds one of its own.
+    let site = crate::wiring::OneSite::default();
+    let mut handle = match site.ticket_writes("status") {
         Ok(handle) => handle,
         // The operator's site refuses: this pass of the snapshot says so and
         // asks GitHub no other way; the next pass asks the site again.
@@ -938,9 +944,7 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
             return;
         }
     };
-    let (read_home, pin) = crate::wiring::home_pin();
-    let reads = status_reads(&tehas_core::features::env_lookup, read_home.as_deref(), pin);
-    let mut reads = match reads {
+    let mut reads = match site.tickets("status") {
         Ok(handle) => handle,
         // The operator's site refuses: say so, ask no other way, stop here.
         Err(why) => {
@@ -1047,11 +1051,10 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     // same reads were: a page the site has none of stands as null, and the
     // reader shows no link for it. The filters say the same narrowing as
     // the four lists beside them.
-    let pages = crate::wiring::operator_site().ok();
+    let pages = site.pages().ok();
     if pages.is_none() {
         log("WARN no site stands: the queue's pages stand as null");
     }
-    let pages = pages.as_deref();
     let page = |filter: Filter| page_link(pages, filter);
     let links = obj(vec![
         (
@@ -1124,6 +1127,9 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     if stopped() {
         return;
     }
+    // The run's link goes before its children start: each child holds one
+    // of its own, so the run never holds two at once.
+    drop((reads, handle, site));
     epics(repo, live);
     if stopped() {
         return;
@@ -1135,9 +1141,18 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
 
     // A ticket this read finds shipped carries the mark whatever the reason,
     // and the read names its marks, so one that already holds it is not
-    // asked for it: each mark is a request.
+    // asked for it: each mark is a request. The marks go on a site of
+    // their own, its one link taken only where a mark is lacking; a site
+    // that refuses now leaves them for the next run, as a mark that
+    // could not be put on is.
     if let Ok(shipped) = &read {
-        mark_shipped(&mut *handle, &shipped::lacking_mark(shipped));
+        let lacking = shipped::lacking_mark(shipped);
+        if !lacking.is_empty() {
+            let site = crate::wiring::OneSite::default();
+            if let Ok(mut handle) = site.ticket_writes("status") {
+                mark_shipped(&mut *handle, &lacking);
+            }
+        }
     }
 
     if stopped() {

@@ -290,10 +290,11 @@ fn issue_verb(args: &[String]) {
 
 /// Open this instance's operator site to read its issues: the console's
 /// own caller socket, or the cycles' where the cycle that started it set
-/// its mark ([`tehas_adapter_api::sockets::console_or_cycle`], the one
-/// pick the operator's site of the console makes too), so its connection
-/// counts with the cycles' and takes no place the host keeps for the
-/// console. At the directory the entry settled, asking as the
+/// its mark ([`tehas_adapter_api::sockets::console_cycle_or_dispatch`],
+/// the one pick the operator's site of the console makes too), so its
+/// connection counts with the cycles' and takes no place the host keeps
+/// for the console. The dispatcher's mark never reaches it: its closed
+/// start drops it. At the directory the entry settled, asking as the
 /// factory. The checker records no project of its own: it is given the
 /// issue to speak of, so the site is asked bare. A host that is down or
 /// silent is the refusal, in its own words: the read then asks GitHub no
@@ -315,7 +316,7 @@ fn operator_site(
     // names an upstream the stamp could not be made from, the checker
     // refuses by name rather than dial the entry and take a factory behind
     // an industry for a standalone one.
-    let socket = tehas_adapter_api::sockets::console_or_cycle(lookup);
+    let socket = tehas_adapter_api::sockets::console_cycle_or_dispatch(lookup);
     let keys = match tehas_adapter_api::stamp::lender(socket, lookup) {
         Some(keys) => Some(keys),
         None => {

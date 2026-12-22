@@ -472,7 +472,7 @@ fn two_cycles_status_passes_past_the_cycles_bound_leave_the_console_and_the_agen
     assert_eq!(held(&mut cycles), MAX_CYCLE, "the cycles hold their bound");
     let marked =
         |name: &str| (name == sockets::CYCLE_MARK).then(|| Socket::Cycle.name().to_string());
-    let status = sockets::console_or_cycle(&marked);
+    let status = sockets::console_cycle_or_dispatch(&marked);
     let mut passes = connect(&sock.join(status.name()), 2);
     assert_eq!(
         held(&mut passes),
@@ -489,6 +489,57 @@ fn two_cycles_status_passes_past_the_cycles_bound_leave_the_console_and_the_agen
     assert!(
         admitted(&mut agents[0]),
         "the agent finds a place while the cycles are full"
+    );
+}
+
+/// The dispatcher's poll while the cycles hold their bound and the agent
+/// a link: every shared place is taken. The dispatcher's own site holds
+/// the dispatcher's kept place, so a run on that socket finds no place
+/// while it does; the poll lets go of its link before each run it starts.
+/// Its status run and then its tidy carry the dispatcher's mark, ride the
+/// dispatcher's socket on one link each, and are served, and a person's
+/// console command is served beside each of them. After the runs the
+/// dispatcher's site takes a link again at its next call.
+#[test]
+fn the_polls_runs_and_a_persons_command_are_served_while_the_cycles_are_full() {
+    use p::Site as _;
+    let (_run, sock, agent, _threads) = host_with_agent();
+    let dispatcher =
+        AdapterSite::connect(&sock, Socket::Dispatch, Ok(None)).expect("the poll's preflight");
+    let mut cycles = connect(&sock.join(Socket::Cycle.name()), MAX_CYCLE);
+    assert_eq!(held(&mut cycles), MAX_CYCLE, "the cycles hold their bound");
+    let mut agents = connect(&agent.join(sockets::AGENT_NAME), 1);
+    assert_eq!(held(&mut agents), 1, "the agent holds a link");
+    let marked =
+        |name: &str| (name == sockets::DISPATCH_MARK).then(|| Socket::Dispatch.name().to_string());
+    let runs = sockets::console_cycle_or_dispatch(&marked);
+    assert_eq!(runs, Socket::Dispatch, "the poll's runs ride its socket");
+    let mut early = connect(&sock.join(runs.name()), 1);
+    assert!(
+        !admitted(&mut early[0]),
+        "a run finds a place while the dispatcher holds its link"
+    );
+    drop(early);
+    dispatcher.let_go_of_link();
+    std::thread::sleep(Duration::from_millis(200));
+    for run in ["status", "tidy"] {
+        let mut link = connect(&sock.join(runs.name()), 1);
+        assert!(admitted(&mut link[0]), "the poll's {run} run is served");
+        let mut person = connect(&sock.join(Socket::Console.name()), 1);
+        assert!(
+            admitted(&mut person[0]),
+            "a person's console command is served beside the poll's {run} run"
+        );
+        drop((link, person));
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let _tickets = dispatcher
+        .tickets(&p::Actor::Ours(p::Scope::Full), p::Caller::new("poll"))
+        .expect("the dispatcher's site opens a handle on a new link");
+    let mut late = connect(&sock.join(runs.name()), 1);
+    assert!(
+        !admitted(&mut late[0]),
+        "the dispatcher's site took its place again"
     );
 }
 

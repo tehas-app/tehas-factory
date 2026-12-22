@@ -666,16 +666,76 @@ mod wiring {
         }
     }
 
-    /// The operator's site itself, asked as the other reads are: for the
-    /// pure answers a port handle does not give, the pages among them.
-    /// Where no site stands the answer is the refusal, and GitHub is asked
-    /// no other way.
-    pub(crate) fn operator_site() -> Result<std::boxed::Box<dyn tehas_ports::Site>, String> {
-        let (home, pin) = home_pin();
-        match operator_settle(home.as_deref(), pin) {
-            Settled::Site(site) => Ok(site),
-            Settled::Direct => Err("no site stands to answer the pages".to_string()),
-            Settled::Refused(why) => Err(why),
+    /// One operator's site for a whole run, settled at its first ask and
+    /// kept: every handle the run opens and every word it asks rides the
+    /// one host link that site holds, so the run holds one link at a time
+    /// however many handles it takes. Dropped, the link goes with it. Each
+    /// ask keeps its own words for a host where no site stands, as the
+    /// makers above say them.
+    #[derive(Default)]
+    pub(crate) struct OneSite {
+        settled: std::cell::OnceCell<Settled>,
+    }
+
+    impl OneSite {
+        /// The run's one site, settled at the first ask; `direct` is the
+        /// refusal where none stands.
+        fn site(&self, direct: &str) -> Result<&dyn tehas_ports::Site, String> {
+            let settled = self.settled.get_or_init(|| {
+                let (home, pin) = home_pin();
+                operator_settle(home.as_deref(), pin)
+            });
+            match settled {
+                Settled::Site(site) => Ok(site.as_ref()),
+                Settled::Direct => Err(direct.to_string()),
+                Settled::Refused(why) => Err(why.clone()),
+            }
+        }
+
+        /// The site itself, for the pure answers a handle does not give,
+        /// the pages among them.
+        pub(crate) fn pages(&self) -> Result<&dyn tehas_ports::Site, String> {
+            self.site("no site stands to answer the pages")
+        }
+
+        /// A tickets handle on the run's one site, asked as the factory
+        /// by `caller`, as [`tickets_over`] asks it.
+        pub(crate) fn tickets(
+            &self,
+            caller: &'static str,
+        ) -> Result<Box<dyn tehas_ports::Tickets>, String> {
+            use tehas_ports::{Actor, Caller, Scope};
+            let refused = "no site serves the tickets port";
+            self.site(refused)?
+                .tickets(&Actor::Ours(Scope::Full), Caller::new(caller))
+                .map(|h| h as Box<dyn tehas_ports::Tickets>)
+                .map_err(|_| refused.to_string())
+        }
+
+        /// The ticket write handle on the run's one site, asked as the
+        /// factory by `caller`, as [`tickets`] asks it.
+        pub(crate) fn ticket_writes(
+            &self,
+            caller: &'static str,
+        ) -> Result<Box<dyn TicketWrites>, String> {
+            use tehas_ports::{Actor, Caller, Scope};
+            let refused = "no site serves the ticket writes port";
+            self.site(refused)?
+                .ticket_writes(&Actor::Ours(Scope::Full), Caller::new(caller))
+                .map(|h| h as Box<dyn TicketWrites>)
+                .map_err(|_| refused.to_string())
+        }
+
+        /// A mark as the run's one site spells it, for a command that
+        /// writes its label itself: the tidy's search and edit. The
+        /// operator's word where the instance has a site, and its refusal
+        /// of the answer is a refusal of the write: the built-in adapter's
+        /// own table left with that crate, so where no site stands no word
+        /// is spelled and the write is refused.
+        pub(crate) fn mark_name(&self, mark: &Mark) -> Result<String, String> {
+            Ok(self
+                .site("no site answers the mark's word")?
+                .mark_name(mark))
         }
     }
 
@@ -1208,20 +1268,6 @@ mod wiring {
         match operator_settle(Some(home), pin) {
             Settled::Site(site) => site.code_host(&by, c).ok(),
             Settled::Direct | Settled::Refused(_) => None,
-        }
-    }
-
-    /// A mark as the site spells it, for a command that writes its label
-    /// itself: the tidy's search and edit. The operator's word where the
-    /// instance has a site, and its refusal of the answer is a refusal of
-    /// the write: the built-in adapter's own table left with that crate, so
-    /// where no site stands no word is spelled and the write is refused.
-    pub(crate) fn mark_name(mark: &Mark) -> Result<String, String> {
-        let (home, pin) = home_pin();
-        match operator_settle(home.as_deref(), pin) {
-            Settled::Site(site) => Ok(site.mark_name(mark)),
-            Settled::Direct => Err("no site answers the mark's word".to_string()),
-            Settled::Refused(why) => Err(why),
         }
     }
 
@@ -1820,11 +1866,15 @@ fn main() -> ExitCode {
             Some("status") => return ExitCode::from(status::main(&given[1..])),
             Some("shipped") => return ExitCode::from(shipped::main(&given[1..])),
             Some("tidy") => {
+                // The words, the reads and the writes of the tidy share one
+                // site, and so one host link.
+                let site = wiring::OneSite::default();
                 return ExitCode::from(tidy::main(
                     &given[1..],
-                    &|| wiring::tickets_over("tidy"),
-                    &wiring::mark_name,
-                ))
+                    &|| site.tickets("tidy"),
+                    &|| site.ticket_writes("tidy"),
+                    &|mark| site.mark_name(mark),
+                ));
             }
             Some("plan") => return ExitCode::from(plan::main(&given[1..])),
             Some("tehas") => return ExitCode::from(commands::tehas(&given[1..])),

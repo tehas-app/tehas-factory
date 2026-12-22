@@ -88,11 +88,14 @@ pub fn operator_tickets(
 }
 
 /// The operator's site over the console's own caller socket, or the
-/// cycles' where the cycle that started this command set its mark
-/// ([`tehas_adapter_api::sockets::console_or_cycle`], the one pick the
-/// attachment checker makes too): a cycle's status pass and every other
-/// command a cycle runs then counts with the cycles' and takes no place
-/// the host keeps for the console. It is asked at the
+/// cycles' where the cycle that started this command set its mark, or the
+/// dispatcher's where the dispatcher that started it set its own
+/// ([`tehas_adapter_api::sockets::console_cycle_or_dispatch`], the one
+/// pick the attachment checker makes too): a cycle's status pass and
+/// every other command a cycle runs then counts with the cycles', and the
+/// poll's status run and tidy count as the dispatcher's own work, and
+/// none of them takes the place the host keeps for the console. It is
+/// asked at the
 /// socket directory `sock_dir` the caller settled on, or the reason the
 /// site could not be had: the host down or silent, or the project's id on
 /// record unreadable, each said as the poll's preflight says its
@@ -121,7 +124,7 @@ fn operator_site(
             lookup(name)
         }
     };
-    let socket = tehas_adapter_api::sockets::console_or_cycle(lookup);
+    let socket = tehas_adapter_api::sockets::console_cycle_or_dispatch(lookup);
     tehas_adapter_api::operator::connect_with(
         &ask,
         socket,

@@ -16,12 +16,14 @@ use tehas_core::testdir::TestDir;
 /// A stub answers each call, writes `<name> <args>` to calls.log, and exits
 /// 1 when a line of fail-<name> is in its args. want-from-poll-<name> is
 /// the file the stub says its word on for `TEHAS_FROM_POLL`, the name the
-/// poll gives the status alone.
+/// poll gives the status alone. Where `want-marks` stands, it says in
+/// `order` its name and the dispatcher's mark it ran with.
 const STUB: &str = r#"#!/bin/bash
 d=$(dirname "$0")
 name=$(basename "$0")
 input=""
 printf '%s %s%s\n' "$name" "$*" "${input:+ <<< $input}" >>"$d/calls.log"
+[ ! -f "$d/want-marks" ] || printf '%s %s\n' "$name" "${TEHAS_DISPATCH_MARK:-absent}" >>"$d/order"
 if [ -f "$d/want-from-poll-$name" ]; then
   [ "${TEHAS_FROM_POLL:-absent}" = 1 ] && printf 'from-poll\n' >>"$d/$(cat "$d/want-from-poll-$name")"
   printf '%s\n' "${TEHAS_FROM_POLL:-absent}" >>"$d/$(cat "$d/want-from-poll-$name").seen"
@@ -525,6 +527,7 @@ pub(super) fn world() -> World {
         assignee: None,
         credits: Some(credits()),
         ready_off: Vec::new(),
+        let_go: std::sync::Arc::new(|| {}),
     };
     World {
         dir,
@@ -969,6 +972,39 @@ fn the_status_is_told_the_poll_ran_it_and_the_others_are_not() {
         .calls()
         .iter()
         .any(|c| c.starts_with(&format!("{tidy} tidy run --dry-run"))));
+}
+
+/// Each run of the poll it starts is the dispatcher's own work: it carries
+/// the dispatcher's mark, so its site rides the dispatcher's socket, and
+/// the poll lets go of its own site's link before the run starts, so the
+/// dispatcher holds no link while the run goes.
+#[test]
+fn the_polls_runs_carry_the_dispatchers_mark_and_start_after_the_poll_let_go() {
+    let mut t = world();
+    fs::write(t.dir.join("want-marks"), "").unwrap();
+    let order = t.dir.join("order");
+    t.w.let_go = Arc::new(move || {
+        use std::io::Write as _;
+        let mut f = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&order)
+            .unwrap();
+        writeln!(f, "let-go").unwrap();
+    });
+    let mut printed = Vec::new();
+    runs_host_commands(&mut t.w, false, &mut printed);
+    assert_eq!(
+        t.lines_of("order"),
+        vec![
+            "let-go",
+            "tidy dispatch.sock",
+            "let-go",
+            "status dispatch.sock",
+            "let-go",
+            "health dispatch.sock",
+        ]
+    );
 }
 
 #[test]

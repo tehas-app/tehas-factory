@@ -189,6 +189,10 @@ pub const UNRULED: &[(&str, &str)] = &[
         "tehas-cycle's mark on every program it starts, so their calls ride the cycles' socket: no setting of the instance",
     ),
     (
+        "TEHAS_DISPATCH_MARK",
+        "tehas-dispatch's mark on the runs of its poll it starts, so their calls ride the dispatcher's socket: no setting of the instance",
+    ),
+    (
         "TEHAS_ADAPTER_COMPONENT",
         "the adapter host's component: a test's seam over the default beside the program",
     ),

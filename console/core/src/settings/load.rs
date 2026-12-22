@@ -124,6 +124,12 @@ pub(super) const KEPT: &[&str] = &[
     // site, and that site picks the cycles' socket by this mark. Swept, the
     // cycle's calls would ride the console's socket.
     "TEHAS_CYCLE_MARK",
+    // The dispatcher's mark (adapter-api/src/sockets.rs DISPATCH_MARK),
+    // which tehas-dispatch sets on the runs of its poll it starts: the
+    // poll's `tehasbot status` loads its settings before it opens the
+    // operator's site, and that site picks the dispatcher's socket by this
+    // mark. Swept, the poll's calls would ride the console's socket.
+    "TEHAS_DISPATCH_MARK",
 ];
 
 /// The names an earlier version read are refused, not ignored: a line that
@@ -2825,6 +2831,24 @@ mod tests {
         assert_ne!(vars.text("TEHAS_ASSIGNEE"), "acme-dev");
         let text = String::from_utf8(script(&before, &vars)).unwrap();
         assert!(!text.contains("TEHAS_CYCLE_MARK"), "{text}");
+    }
+
+    #[test]
+    fn the_dispatchers_mark_survives_the_sweep() {
+        let mut vars = start(&[
+            ("TEHAS_DISPATCH_MARK", "dispatch.sock"),
+            ("TEHAS_ASSIGNEE", "acme-dev"),
+        ]);
+        let before = vars.clone();
+        assert_eq!(load(&mut vars, &mut Fake::with(&[]), "1"), Ok(()));
+        assert_eq!(
+            vars.text("TEHAS_DISPATCH_MARK"),
+            "dispatch.sock",
+            "the load swept the dispatcher's mark away"
+        );
+        assert_ne!(vars.text("TEHAS_ASSIGNEE"), "acme-dev");
+        let text = String::from_utf8(script(&before, &vars)).unwrap();
+        assert!(!text.contains("TEHAS_DISPATCH_MARK"), "{text}");
     }
 
     #[test]

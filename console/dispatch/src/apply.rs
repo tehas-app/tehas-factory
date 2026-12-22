@@ -132,7 +132,17 @@ pub struct Writer {
     /// label off: a refused plan's start record goes only after that
     /// (ruling-38).
     pub ready_off: Vec<u64>,
+    /// Lets go of the host link of the poll's own site (`Wiring::let_go`),
+    /// before each run of the poll it starts: the run rides the
+    /// dispatcher's socket on its own one link, and the poll holds none
+    /// while it goes. The site's next call takes a new one.
+    pub let_go: LetGo,
 }
+
+/// What lets go of the host link of the poll's kept site: the program's
+/// wiring gives it, as it gives the handles, and a poll with no site lets
+/// go of nothing.
+pub type LetGo = Arc<dyn Fn() + Send + Sync>;
 
 /// What the program's wiring gives a poll: its handles, and the word of a
 /// label as a mark. The library names no adapter (R8).
@@ -162,6 +172,9 @@ pub struct Wiring {
     /// why when it could not be resolved, and the claim then goes without
     /// an assignee.
     pub assignee: Option<Result<tehas_ports::AccountId, String>>,
+    /// Lets go of the host link of the program's kept site, before the
+    /// poll starts a run of its own ([`Writer::let_go`]).
+    pub let_go: LetGo,
 }
 
 /// The wiring's word for a label as a mark, read through the map the host

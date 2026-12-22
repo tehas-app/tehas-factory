@@ -309,7 +309,7 @@ fn issue(s: &str, args: &[String]) -> u64 {
 /// every road (the status pass, the console's commands, the attachment
 /// checker, the token renewer, git, docker and the rest). A caller of
 /// those that would ride the console's socket rides the cycles' instead
-/// (`tehas_adapter_api::sockets::console_or_cycle`), and counts with the
+/// (`tehas_adapter_api::sockets::console_cycle_or_dispatch`), and counts with the
 /// cycles'. The one start that closes its environment, the checker's,
 /// sets the mark again after the close (src/gives.rs). A mark the cycle
 /// was started with of any other word is replaced, never passed on.

@@ -18,6 +18,8 @@ pub mod adapter_words;
 mod built;
 pub use built::built;
 
+mod links;
+
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::fs;
@@ -879,6 +881,7 @@ impl World {
             site: faulty,
             _served: served,
             from: (0, 0),
+            links: Default::default(),
         }
     }
 
@@ -925,6 +928,7 @@ impl World {
             site: faulty,
             _served: served,
             from: (0, 0),
+            links: Default::default(),
         }
     }
 
@@ -1437,6 +1441,9 @@ pub struct Stand {
     _served: Arc<Served>,
     /// Where the two logs stood when this view was made.
     from: (usize, usize),
+    /// What the stand-in in front of the sockets saw, once `count_links`
+    /// put it there.
+    links: Arc<std::sync::Mutex<links::Seen>>,
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
@@ -1524,7 +1531,25 @@ impl Stand {
             site: Arc::clone(&self.site),
             _served: Arc::clone(&self._served),
             from: (t.wrote, t.asked),
+            links: Arc::clone(&self.links),
         }
+    }
+
+    /// Put a stand-in in front of every served socket from here on, which
+    /// counts the host links each run holds (`common/links.rs`).
+    pub fn count_links(&self) {
+        links::count(self.sock_dir(), &self.links);
+    }
+
+    /// The most host links held at once since `count_links`, every socket
+    /// together.
+    pub fn links_most(&self) -> usize {
+        self.links.lock().unwrap().most
+    }
+
+    /// The host links opened on the socket `name` since `count_links`.
+    pub fn links_opened(&self, name: &str) -> usize {
+        *self.links.lock().unwrap().opened.get(name).unwrap_or(&0)
     }
 }
 

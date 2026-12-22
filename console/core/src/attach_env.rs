@@ -4,8 +4,12 @@
 //! cycles' where a cycle started it and set the cycle's mark on the start
 //! (`tehas_adapter_api::sockets::CYCLE_MARK`), which is no name of
 //! [`NAMES`]: [`close`] drops it, so a checker the console starts never
-//! carries it. No token or key of the caller rides the start, whatever
-//! stands in the parent's environment when it begins.
+//! carries it. The dispatcher's mark
+//! (`tehas_adapter_api::sockets::DISPATCH_MARK`) is no name of [`NAMES`]
+//! either, and [`close`] drops it on every start, a cycle's too: the
+//! checker is never the dispatcher's work. No token or key of the caller
+//! rides the start, whatever stands in the parent's environment when it
+//! begins.
 
 use std::process::Command;
 
@@ -49,4 +53,33 @@ pub fn start(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut cmd = Command::new(program);
     close(&mut cmd);
     cmd
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The two marks, by the names adapter-api gives them.
+    const MARKS: [&str; 2] = ["TEHAS_CYCLE_MARK", "TEHAS_DISPATCH_MARK"];
+
+    /// Neither mark is a name the closed start passes, and one set on the
+    /// start before it closes is gone after: the dispatcher's mark never
+    /// reaches a checker, and the cycle's only where the cycle sets it again
+    /// after the close.
+    #[test]
+    fn the_closed_start_drops_both_marks() {
+        for mark in MARKS {
+            assert!(
+                NAMES.iter().all(|(name, _)| *name != mark),
+                "{mark} is passed"
+            );
+            let mut cmd = Command::new("true");
+            cmd.env(mark, "dispatch.sock");
+            close(&mut cmd);
+            assert!(
+                cmd.get_envs().all(|(name, _)| name != mark),
+                "{mark} rode the closed start"
+            );
+        }
+    }
 }
