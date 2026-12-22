@@ -722,6 +722,13 @@ flight; 4 processes in it were killed for memory`. This is not a stop of
 tehas's own: the comment says `Its cause is recorded as the cap
 container-killed`.
 
+A handoff that says `CI failed 2 times in a row` on a repository with no CI
+may be no failure at all: the agent took the empty list of checks for one.
+The pull request stays as it is and can be merged, and a reply to the park
+comment with one of its retries starts the issue again. [A repository with no
+CI](/new-project#what-the-product-repository-must-provide) says the sentence
+to put in the product's `AGENTS.md`.
+
 These are the caps the factory posted on its own issues from 10 to 14 October
 2026, most frequent first.
 
