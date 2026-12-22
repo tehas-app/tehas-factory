@@ -3,9 +3,12 @@
 //! host's typed view of the world without these exports, so a component
 //! built for 3.0.0 still instantiates (wasmtime looks every export of the
 //! typed view up when it makes the instance), and xtask adapter-component
-//! holds such a component to the world as 3.0.0 gave it. The host's ports
-//! answer each method left out `refused` of `unsupported` until the host
-//! serves it. Plain std alone: the build recipe compiles this file too.
+//! holds such a component to the world as 3.0.0 gave it. A method left out
+//! that the host serves, as the runs, is called off the instance by its
+//! name, and a component that exports none of it is refused before it is
+//! entered; the host's ports answer each of the rest `refused` of
+//! `unsupported` until the host serves it. Plain std alone: the build
+//! recipe compiles this file too.
 
 /// The version a component of the older minor names.
 pub const BASE: &str = "3.0.0";

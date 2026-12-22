@@ -12,8 +12,10 @@ use std::num::{NonZeroU32, NonZeroU64};
 use tehas_ports::{
     AccountId, Act, At, Author, BlueprintNo, BoardAsk, Bound, Branch, ChangeAsk, ChangeFilter,
     ChangeNo, CommentId, CommitId, Cursor, Depth, FileName, Filter, HappenedKind, Login, Mark,
-    MarkerKey, RepoPath, State, TagName, TargetId, TicketKey, Window,
+    MarkerKey, RepoPath, RunFilter, RunId, State, TagName, TargetId, TicketKey, Window,
 };
+
+use super::runs::{en_list_runs, en_run};
 
 use super::{
     en_account_by_login, en_activity, en_add_part, en_apply, en_archive, en_as_blockers, en_assign,
@@ -409,6 +411,22 @@ pub fn law_entries() -> Vec<LawEntry> {
     );
     push("code-host-writes.propose", &en_propose(&branch, &[]));
     push("code-host-writes.tag", &en_tag(&tag, &commit));
+    push(
+        "runs.list_runs",
+        &en_list_runs(&RunFilter::default(), first),
+    );
+    push(
+        "runs.list_runs",
+        &en_list_runs(
+            &RunFilter {
+                head_commit: Some(commit.clone()),
+                branch: Some(branch.clone()),
+                workflow: Some("ci".to_string()),
+            },
+            first,
+        ),
+    );
+    push("runs.run", &en_run(RunId::new(7).expect("a run's number")));
     let plain_ask = BoardAsk::new(Depth::Cut { notes: 0 });
     let mut history_ask = BoardAsk::new(Depth::Cut { notes: 0 });
     history_ask.history_by_kind = vec![(HappenedKind::Marked, Window::Whole(tehas_ports::ALL_MAX))];

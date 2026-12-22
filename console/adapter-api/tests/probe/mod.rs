@@ -755,6 +755,9 @@ pub enum Lie {
     /// call the shim holds names no port method, so its request is
     /// `refused(invalid)`.
     Gated,
+    /// `list-runs` answers these runs, and no more, whatever was asked:
+    /// a component lying about a page of runs.
+    Runs(Vec<w::Run>),
 }
 
 /// The author of an item the probe claims as the factory's own: `ours`,

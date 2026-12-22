@@ -84,7 +84,7 @@ use tehas_ports::{
     MarkerEdit, MarkerKey, MarkerKind, MergeHow, MeterRow, Named, NewBlueprint, NewChange,
     NewTicket, OpenWork, Outcome, Part, Passing, Pool, PortName, Posted, ProjectId, ProjectName,
     Proposal, ProposalPart, Proposed, Realm, Refusal, Release, Remote, RepoPath, Report, Reports,
-    Rev, ReviewComment, Revision, Sent, Site, SitePage, Standing, Step, StepPart, Sum, Tag,
+    Rev, ReviewComment, Revision, Runs, Sent, Site, SitePage, Standing, Step, StepPart, Sum, Tag,
     TagName, Target, TargetEdit, TargetId, Ticket, TicketDelta, TicketDigest, TicketEvent,
     TicketKey, TicketWrites, Tickets, Took, Unprepared, Unread, WebLink, Whole, Window, WithCloser,
     Within, WorkItem,
@@ -101,6 +101,7 @@ use crate::blobs::Given;
 use crate::cross::{from, to};
 use crate::http::grant;
 
+mod runs;
 mod words;
 
 pub use words::spelled_kind_words;
@@ -1633,6 +1634,34 @@ pub struct Adapter<T: 'static> {
     project: Arc<Mutex<Option<InstanceWords>>>,
     /// The downloads this pass sent itself (`Handle::sink`).
     sunk: Sunk,
+    /// The callers that opened a handle of a port the world's `port-name`
+    /// does not hold (`unnamed`), with that port.
+    unnamed: Unnamed,
+}
+
+/// Each caller that opened a handle of a port the world cannot name, and
+/// the port: the meter's rows the component could only call the unknown
+/// port's are read back as that port's (`Site::meter`).
+type Unnamed = Arc<Mutex<Vec<(Caller, PortName)>>>;
+
+/// Whether the world's `port-name` holds no word of `port`, as it holds
+/// none of the runs before its next major: a component reports and meters
+/// a call of such a port as the unknown port's.
+fn unnamed(port: PortName) -> bool {
+    port != PortName::Unknown && to::port_name(port) == w::PortName::Unknown
+}
+
+/// `row`, where the component could name no port of it, as the one port
+/// the world cannot name that its caller opened; as it came where its
+/// caller opened none of them, or more than one.
+fn named_row(mut row: MeterRow, opened: &[(Caller, PortName)]) -> MeterRow {
+    if row.port == PortName::Unknown {
+        let mut ports = opened.iter().filter(|(c, _)| *c == row.caller);
+        if let (Some((_, port)), None) = (ports.next(), ports.next()) {
+            row.port = *port;
+        }
+    }
+    row
 }
 
 /// The meter's lines of the requests the shim sends in the component's
@@ -1759,6 +1788,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
             bot,
             project: Arc::new(Mutex::new(None)),
             sunk: Sunk::default(),
+            unnamed: Unnamed::default(),
         })
     }
 
@@ -1940,6 +1970,12 @@ impl<T: AsMut<dyn ResourceLimiter> + Given + Send + 'static> Adapter<T> {
                 &caller.as_str().to_string(),
             )
         };
+        if matches!(opened, Ok(Ok(_))) && unnamed(port) {
+            let mut seen = self.unnamed.lock().unwrap_or_else(|p| p.into_inner());
+            if !seen.contains(&(caller, port)) {
+                seen.push((caller, port));
+            }
+        }
         match opened {
             Ok(Ok(handle)) => Ok(Handle {
                 pass: Arc::clone(&self.pass),
@@ -2338,13 +2374,36 @@ impl<T: AsMut<dyn ResourceLimiter> + Http + Sinks + Given + Send + 'static> Site
         }
     }
 
+    /// The runs resource, which the host's typed view leaves out: opened
+    /// off the instance by its name, and refused as unsupported before
+    /// anything enters a component that exports none of it.
+    fn runs(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Runs + Send>> {
+        let h = self.open_export(
+            PortName::Runs,
+            by,
+            caller,
+            Some(runs::OPEN),
+            |_, i, s, by, caller| runs::open(s, i, by, caller),
+        )?;
+        Ok(Box::new(runs::RunsHandle(h)))
+    }
+
     /// The adapter's meter, each row read back, none where the call gave
     /// no answer, with the downloads the shim sent itself on their lines.
     /// A view shares its site's meter.
     fn meter(&self) -> Vec<MeterRow> {
+        let opened = self
+            .unnamed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
         let mut rows: Vec<MeterRow> = self
             .site_call(|g, s| g.call_meter(s))
-            .map(|rows| rows.into_iter().map(from::meter_row).collect())
+            .map(|rows| {
+                rows.into_iter()
+                    .map(|r| named_row(from::meter_row(r), &opened))
+                    .collect()
+            })
             .unwrap_or_default();
         for row in self.sunk.lock().unwrap_or_else(|p| p.into_inner()).iter() {
             metered(&mut rows, row);
@@ -2433,6 +2492,7 @@ impl<T: AsMut<dyn ResourceLimiter> + Http + Sinks + Given + Send + 'static> Site
             bot: Arc::clone(&self.bot),
             project: Arc::clone(&self.project),
             sunk: Arc::clone(&self.sunk),
+            unnamed: Arc::clone(&self.unnamed),
         })
     }
 }
@@ -2786,11 +2846,24 @@ impl<T: Given + Send + 'static> Handle<T> {
     /// handle's own counted rows alone: its instance is gone with its
     /// counts, and this take keeps no row of its own.
     fn reports(&mut self, take: Call<'_, T, Vec<w::Report>>) -> Got<Vec<Report>> {
-        let mut reports: Vec<Report> = match self.raw(None, take) {
+        self.reports_by(typed(take))
+    }
+
+    /// `reports` of a resource the host's typed view may leave out, its
+    /// take handed the raw instance. A report the component could name
+    /// no port of, as one of a port the world's `port-name` does not
+    /// hold, is the handle's own port's (`unnamed`).
+    fn reports_by(&mut self, take: Reach<'_, T, Vec<w::Report>>) -> Got<Vec<Report>> {
+        let mut reports: Vec<Report> = match self.raw_export(self.until, None, take) {
             Ok(Ok(r)) => r.into_iter().map(from::report).collect(),
             Ok(Err(o)) => return Err(from::outcome(o)),
             Err(_) => Vec::new(),
         };
+        if unnamed(self.port) {
+            for r in reports.iter_mut().filter(|r| r.port == PortName::Unknown) {
+                r.port = self.port;
+            }
+        }
         for (fault, calls) in [
             (Fault::Trapped, self.trapped.take()),
             (Fault::Past, self.past.take()),

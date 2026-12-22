@@ -4,16 +4,22 @@
 //! `merge-ways`, its writes' `set-draft` and `merge-as`, and the runs
 //! handle answer `refused` of `unsupported` before anything reaches the
 //! site, the pin's question of the project's facts among it. A component
-//! of 3.1.0 (the forwarding probe) loads beside it; the host does not ask
-//! it what 3.1.0 added yet, so under it too each answers `refused` of
-//! `unsupported` until the host serves it.
+//! of 3.1.0 (the forwarding probe) loads beside it, and the host serves
+//! its runs: a page of the newest runs and one run, held to what was
+//! asked, its reports and its meter named as the runs'. The host does not
+//! ask it the rest of what 3.1.0 added yet, so under it each of those
+//! answers `refused` of `unsupported` until the host serves it.
 
 use std::sync::Arc;
 
+use std::num::NonZeroU32;
+
 use crate::probe::{self, HostGives, Kind, Lie, MEMORY};
+use tehas_adapter_api::bindings::tehas::adapter::outcome as w;
+use tehas_adapter_api::cross::to;
 use tehas_adapter_api::imports;
 use tehas_adapter_api::shim::Adapter;
-use tehas_ports::fake::{FakeSite, World};
+use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, RunsOp, World};
 use tehas_ports::*;
 
 const C: Caller = Caller::new("test.adapter.minor");
@@ -117,5 +123,183 @@ fn a_component_of_3_1_0_loads_and_the_host_does_not_ask_it_the_new_methods_yet()
     let no = ChangeNo::new(1).unwrap();
     code_host_refuses(&adapter, no);
     code_host_writes_refuse(&adapter, no);
-    runs_refuse(&adapter);
+}
+
+#[track_caller]
+fn ok(law: laws::Law) {
+    if let Err(e) = law {
+        panic!("{}: {}", e.law, e.what);
+    }
+}
+
+fn id(n: u64) -> RunId {
+    RunId::new(n).unwrap()
+}
+
+fn first(n: u32) -> NonZeroU32 {
+    NonZeroU32::new(n).unwrap()
+}
+
+fn run(n: u64, branch: Option<&str>, at: char) -> Run {
+    let mut r = Run::new(
+        id(n),
+        CheckStatus::Done(Conclusion::Passed),
+        CommitId::new(at.to_string().repeat(40)).unwrap(),
+    );
+    r.branch = branch.map(|b| Branch::new(b).unwrap());
+    r.workflow = "ci".to_string();
+    r
+}
+
+/// Four runs, oldest first: two of `main`, one of a feature, one of no
+/// branch.
+fn runs_world() -> World {
+    World::same_item()
+        .workflow_run(run(11, Some("main"), 'a'))
+        .workflow_run(run(12, None, 'a'))
+        .workflow_run(run(13, Some("feature"), 'b'))
+        .workflow_run(run(14, Some("main"), 'c'))
+}
+
+fn on(branch: &str) -> RunFilter {
+    RunFilter {
+        branch: Some(Branch::new(branch).unwrap()),
+        ..RunFilter::default()
+    }
+}
+
+/// The forwarding probe over `site`, the host answering in its place
+/// where it lies.
+fn forward(site: impl Site + 'static, lie: Lie) -> Adapter<probe::Host> {
+    probe::made(site, lie, Arc::default(), MEMORY, Kind::Forward)
+        .expect("the component instantiates under this host")
+}
+
+/// The ports' laws of the runs hold through a component of 3.1.0, and its
+/// pages are the fake's own: newest first, no more than asked, `more`
+/// exactly when the fake holds more. Nothing is written.
+#[test]
+fn a_component_of_3_1_0_serves_the_runs_through_the_host() {
+    let w = runs_world();
+    let adapter = forward(FakeSite::new(&w), Lie::None);
+    let mut h = adapter.runs(&full(), C).expect("the runs open");
+    for (filter, want) in [
+        (RunFilter::default(), vec![id(14), id(13), id(12), id(11)]),
+        (on("main"), vec![id(14), id(11)]),
+        (on("gone"), Vec::new()),
+    ] {
+        ok(laws::runs::a_list_keeps_its_filter(
+            h.as_mut(),
+            &filter,
+            &want,
+        ));
+    }
+    ok(laws::runs::a_listed_run_reads_back_the_same(
+        h.as_mut(),
+        &RunFilter::default(),
+    ));
+    ok(laws::runs::an_unknown_run_is_not_found(h.as_mut(), id(99)));
+    let fake = FakeSite::new(&w);
+    let mut direct = fake.runs(&full(), C).expect("the runs open");
+    for n in 1..=5 {
+        let page = h.runs(&RunFilter::default(), first(n));
+        assert_eq!(page, direct.runs(&RunFilter::default(), first(n)), "{n}");
+        let page = page.expect("the page reads");
+        assert!(page.items.len() <= n as usize, "{n}");
+        assert_eq!(page.more, n < 4, "{n}");
+    }
+    assert!(w.wrote().is_empty(), "nothing was written");
+}
+
+/// The runs' calls enter the host as the runs' port methods, the port
+/// word and the world's method with underscores.
+#[test]
+fn the_runs_enter_as_their_port_methods() {
+    let entered = probe::Entered::default();
+    let adapter = probe::adapter_entered(FakeSite::new(&runs_world()), Lie::None, entered.clone());
+    let mut h = adapter.runs(&full(), C).expect("the runs open");
+    h.runs(&on("main"), first(1)).expect("the page reads");
+    h.run(id(13)).expect("the run reads");
+    let names: Vec<String> = entered
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|(m, _)| m.clone())
+        .collect();
+    assert_eq!(names, ["runs.list_runs", "runs.run"]);
+}
+
+/// A page no site could have given is never a page: more runs than were
+/// asked is cut, a run the filter does not take and a run twice are
+/// inconsistent, and a run numbered zero does not read.
+#[test]
+fn a_page_a_component_lies_about_is_refused() {
+    let w = runs_world();
+    let lying = |runs: Vec<Run>| {
+        let adapter = forward(
+            FakeSite::new(&w),
+            Lie::Runs(runs.iter().map(to::run).collect()),
+        );
+        adapter.runs(&full(), C).expect("the runs open")
+    };
+    let three = vec![
+        run(14, Some("main"), 'c'),
+        run(13, Some("main"), 'b'),
+        run(11, Some("main"), 'a'),
+    ];
+    assert_eq!(
+        lying(three.clone()).runs(&on("main"), first(2)),
+        Err(Outcome::Unread(Unread::Cut))
+    );
+    assert!(
+        lying(three).runs(&on("main"), first(3)).is_ok(),
+        "the page of three reads"
+    );
+    let stray = vec![run(14, Some("main"), 'c'), run(13, Some("feature"), 'b')];
+    assert_eq!(
+        lying(stray).runs(&on("main"), first(5)),
+        Err(Outcome::Unread(Unread::Inconsistent))
+    );
+    let twice = vec![run(14, Some("main"), 'c'), run(14, Some("main"), 'c')];
+    assert_eq!(
+        lying(twice).runs(&RunFilter::default(), first(5)),
+        Err(Outcome::Unread(Unread::Inconsistent))
+    );
+    let mut zero = to::run(&run(14, Some("main"), 'c'));
+    zero.id = "0".to_string();
+    let adapter = forward(FakeSite::new(&w), Lie::Runs(vec![zero]));
+    let mut h = adapter.runs(&full(), C).expect("the runs open");
+    assert_eq!(
+        h.runs(&RunFilter::default(), first(5)),
+        Err(Outcome::Unread(Unread::Malformed))
+    );
+    assert!(w.wrote().is_empty(), "nothing was written");
+}
+
+/// A component's meter and reports cannot name the runs, which the
+/// world's `port-name` does not hold: the host reads them back as the
+/// runs', by the handle that made them, so the runs' calls charge the
+/// runs and no unknown port.
+#[test]
+fn the_runs_calls_are_metered_and_reported_as_the_runs() {
+    let w = runs_world();
+    let adapter = forward(FakeSite::new(&w), Lie::None);
+    let mut h = adapter.runs(&full(), C).expect("the runs open");
+    h.runs(&on("main"), first(1)).expect("the page reads");
+    let rows = adapter.meter();
+    assert!(
+        rows.iter()
+            .any(|r| (r.caller, r.port, r.pool, r.calls) == (C, PortName::Runs, Pool::Calls, 1)),
+        "{rows:?}"
+    );
+    assert!(rows.iter().all(|r| r.port != PortName::Unknown), "{rows:?}");
+    // The world's crossing still names no runs: the host names them.
+    assert_eq!(to::port_name(PortName::Runs), w::PortName::Unknown);
+    let down = Faulty::new(FakeSite::new(&w)).on(Op::Runs(RunsOp::Runs), Fault::Timeout);
+    let adapter = forward(down, Lie::None);
+    let mut h = adapter.runs(&full(), C).expect("the runs open");
+    assert!(h.runs(&RunFilter::default(), first(1)).is_err());
+    let reports = h.take_reports().expect("the reports are taken");
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert_eq!(reports[0].port, PortName::Runs, "{reports:?}");
 }
