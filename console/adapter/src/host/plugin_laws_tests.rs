@@ -30,8 +30,10 @@
 //! variables the host does not fill yet, each call refused by the gate
 //! with nothing sent) and the reads the plugin does not serve (each under
 //! the issue of its row of the plugin's own list), each asserted to
-//! refuse; and the laws whose one request the recordings do not hold,
-//! each asserted to miss exactly that request with nothing sent.
+//! refuse; the laws whose one request the recordings do not hold,
+//! each asserted to miss exactly that request with nothing sent; and the
+//! laws the recordings leave not run, each under the plugin's ticket,
+//! run, and its line not run only where the law does not pass.
 //!
 //! The harness reads its variables in one place, [`named`], and every
 //! test that reads them goes through it. Their 2.1 names,
@@ -1100,8 +1102,6 @@ enum Why {
     Unrecorded,
     /// The plugin serves no answer of whether an account may write.
     MayWrite,
-    /// The plugin serves no blueprint's text, which the markers are read in.
-    MarkerText,
     /// The host gives no words for the route of the call: its gate
     /// refuses the request before any send. It covers the cursor word
     /// too: the host fills no cursor of a paged read, so a sample whose
@@ -1111,6 +1111,11 @@ enum Why {
     /// A read the plugin does not serve at this release, under the issue
     /// of its row in the plugin's own list of what it does not serve.
     NotServed(&'static str),
+    /// A law the recordings of the seeded repository leave not run, under
+    /// the plugin's ticket of its row in the plugin's own list of the port
+    /// laws left not run: no static book can make it pass. The law is run,
+    /// and its line stands only where it does not pass.
+    LeftNotRun(&'static str),
 }
 
 /// The issues of the plugin's rows of the reads it does not serve that
@@ -1120,20 +1125,41 @@ const NO_READER: &str = "tehas-app/tehas-plugin-github#57";
 const NO_ISSUE_READ: &str = "tehas-app/tehas-factory#4603";
 const NO_NEWEST_TAGS: &str = "tehas-app/tehas-factory#4605";
 
+/// The plugin's tickets of the port laws the recordings leave not run: a
+/// request a static book answers one way where the law needs it answered
+/// before and after a step, check runs of a second App, a call the host's
+/// gate refuses before any request, a public repository, and the cite the
+/// plugin does not render.
+const STATIC_BOOK: &str = "tehas-app/tehas-plugin-github#340";
+const TWO_APPS: &str = "tehas-app/tehas-plugin-github#341";
+const HOST_GATE: &str = "tehas-app/tehas-plugin-github#342";
+const PUBLIC_REPO: &str = "tehas-app/tehas-plugin-github#343";
+const CITED_MARKER: &str = "tehas-app/tehas-plugin-github#339";
+
 impl Why {
     /// The reason and its issue, as the score line gives them.
     fn line(self) -> String {
         let line = match self {
-            Why::Writes => "the write handles refuse at their opening tehas-app/tehas-plugin-github#56",
+            Why::Writes => {
+                "the write handles refuse at their opening tehas-app/tehas-plugin-github#56"
+            }
             Why::Facts => "the facts are not served tehas-app/tehas-factory#4601",
             Why::Checks => "the checks are not served tehas-app/tehas-factory#4602",
             Why::Last => "a Last window is not served tehas-app/tehas-factory#4540",
             Why::Samples => "the sample's call is not served tehas-app/tehas-factory#4598",
             Why::Unrecorded => "the requests are not recorded tehas-app/tehas-factory#4606",
-            Why::MayWrite => "whether an account may write is not served tehas-app/tehas-plugin-github#57",
-            Why::MarkerText => "a blueprint's text, which holds the markers, is not served tehas-app/tehas-plugin-github#58",
-            Why::HostWords => "the host gives no words for this route yet tehas-app/tehas-factory#4606",
-            Why::NotServed(issue) => return format!("a read the plugin does not serve at rc.5 {issue}"),
+            Why::MayWrite => {
+                "whether an account may write is not served tehas-app/tehas-plugin-github#57"
+            }
+            Why::HostWords => {
+                "the host gives no words for this route yet tehas-app/tehas-factory#4606"
+            }
+            Why::NotServed(issue) => {
+                return format!("a read the plugin does not serve at rc.5 {issue}")
+            }
+            Why::LeftNotRun(issue) => {
+                return format!("no recording can make this law pass {issue}")
+            }
         };
         line.to_string()
     }
@@ -1164,67 +1190,31 @@ enum Probe {
     Text,
     /// A search of the tickets' titles for `alpha`.
     TicketSearch,
-    /// A search of the blueprints' titles for `alpha`.
-    BlueprintSearch,
     /// The newest two tickets.
     Recent,
     /// The count of every ticket.
     Count,
-    /// The list of the tickets carrying the epic mark.
-    CarryingOne,
     /// The list of the tickets ticket 7 blocks.
     BlockerOne,
-    /// The list of the tickets that are parts of ticket 7.
-    PartOne,
-    /// The list of the tickets that mention ticket 7.
-    MentionOne,
     /// The parts of ticket 7.
     Parts,
-    /// The recorded tickets, several at once.
-    Several,
-    /// The recorded tickets, several at once, each with its closer.
-    SeveralWithClosers,
-    /// Every change carrying the refreshing mark.
-    ChangesCarrying,
-    /// Tickets 7 and 27 and change 21 as blockers.
-    AsBlockers,
-    /// The edits of blueprint 7's body.
-    BodyEdits,
-    /// The edits of the bodies of blueprints 7, 8, 9999 and 7 together.
-    BodyEditsTogether,
     /// The account of the login `tehas-app`.
     Account,
     /// The standing of alice, account 101.
     Standing,
-    /// The tickets' delta from the start.
-    TicketsDelta,
     /// The blueprints' delta from the start.
     BlueprintsDelta,
-    /// Ticket 7.
-    Ticket,
-    /// The attachments of blueprint 7.
-    Attachments,
     /// The newest two tags.
     RecentTags,
-    /// The latest release.
-    LatestRelease,
-    /// The reviews of change 21.
-    Reviews,
-    /// The conversation of change 21.
-    Conversation,
     /// Every change, with its body.
     ChangesWithBodies,
     /// A remote to fetch, at read scope.
     Remote,
-    /// A remote to push, at full scope.
-    PushRemote,
     /// The tickets closed since the epoch, the one request both closed
     /// since laws ask first.
     ClosedSince,
     /// Ticket 7 as a work item, with a window of history per kind.
     WorkItem,
-    /// The open work, each with a window of its history.
-    OpenWorkHistory,
 }
 
 /// The one answer of a read of several: the first answer that is not
@@ -1244,7 +1234,6 @@ impl Probe {
     /// The call, asked of `s`; the opening of a handle refused is the
     /// call refused.
     fn ask(self, s: &dyn Site) -> Got<()> {
-        let invalid = || Outcome::Refused(Refusal::Invalid);
         let every = || ChangeFilter {
             states: ChangeStates::All,
             ..Default::default()
@@ -1256,11 +1245,6 @@ impl Probe {
                 (HappenedKind::Marked, Window::Whole(b(50))),
                 (HappenedKind::Unmarked, Window::Last(n32(1))),
             ];
-            ask
-        };
-        let with_history = || {
-            let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
-            ask.history = Some(Window::Whole(b(3)));
             ask
         };
         match self {
@@ -1287,10 +1271,6 @@ impl Probe {
                 .tickets(&full(), C)
                 .and_then(|mut h| h.search("alpha", Within::Titles, None, n32(50)))
                 .map(drop),
-            Probe::BlueprintSearch => s
-                .blueprints(&full(), C)
-                .and_then(|mut h| h.search("alpha", Within::Titles, None, n32(50)))
-                .map(drop),
             Probe::Recent => s
                 .tickets(&full(), C)
                 .and_then(|mut h| h.recent(&Filter::default(), n32(2)))
@@ -1299,36 +1279,9 @@ impl Probe {
                 .tickets(&full(), C)
                 .and_then(|mut h| h.count(&Filter::default()))
                 .map(drop),
-            Probe::CarryingOne => {
-                let one = Filter {
-                    carrying: vec![Mark::Epic],
-                    ..Filter::default()
-                };
-                s.tickets(&full(), C)
-                    .and_then(|mut h| h.list(&one, b(50)))
-                    .map(drop)
-            }
             Probe::BlockerOne => {
                 let one = Filter {
                     blocker: Some(k(7)),
-                    ..Filter::default()
-                };
-                s.tickets(&full(), C)
-                    .and_then(|mut h| h.list(&one, b(50)))
-                    .map(drop)
-            }
-            Probe::PartOne => {
-                let one = Filter {
-                    part: Some(k(7)),
-                    ..Filter::default()
-                };
-                s.tickets(&full(), C)
-                    .and_then(|mut h| h.list(&one, b(50)))
-                    .map(drop)
-            }
-            Probe::MentionOne => {
-                let one = Filter {
-                    mention: Some(k(7)),
                     ..Filter::default()
                 };
                 s.tickets(&full(), C)
@@ -1339,34 +1292,6 @@ impl Probe {
                 .tickets(&full(), C)
                 .and_then(|mut h| h.parts(&k(7)))
                 .map(drop),
-            Probe::Several => s
-                .tickets(&full(), C)
-                .and_then(|mut h| of_several(h.several(&keys()), invalid())),
-            Probe::SeveralWithClosers => s
-                .tickets(&full(), C)
-                .and_then(|mut h| of_several(h.several_with_closers(&keys()), invalid())),
-            Probe::ChangesCarrying => {
-                let carrying = ChangeFilter {
-                    carrying: vec![Mark::State(State::Refreshing)],
-                    ..every()
-                };
-                s.code_host(&full(), C)
-                    .and_then(|mut h| h.changes(&carrying, ALL_MAX))
-                    .map(drop)
-            }
-            Probe::AsBlockers => {
-                let n = |x| NonZeroU64::new(x).unwrap();
-                s.board(&full(), C)
-                    .and_then(|mut h| of_several(h.as_blockers(&[n(7), n(27), n(21)]), invalid()))
-            }
-            Probe::BodyEdits => s
-                .blueprints(&full(), C)
-                .and_then(|mut h| h.body_edits(bp(7), ALL_MAX))
-                .map(drop),
-            Probe::BodyEditsTogether => s
-                .blueprints(&full(), C)
-                .and_then(|mut h| h.body_edits_together(&[bp(7), bp(8), bp(9999), bp(7)], ALL_MAX))
-                .map(drop),
             Probe::Account => s
                 .identity(&full(), C)
                 .and_then(|mut h| h.account_by_login(&Login::new("tehas-app")))
@@ -1375,37 +1300,13 @@ impl Probe {
                 .identity(&full(), C)
                 .and_then(|mut h| h.standing(&AccountId::new("101")))
                 .map(drop),
-            Probe::TicketsDelta => s
-                .tickets(&full(), C)
-                .and_then(|mut h| h.delta(None, b(1)))
-                .map(drop),
             Probe::BlueprintsDelta => s
                 .blueprints(&full(), C)
                 .and_then(|mut h| h.delta(None, b(1)))
                 .map(drop),
-            Probe::Ticket => s
-                .tickets(&full(), C)
-                .and_then(|mut h| h.ticket(&k(7), Depth::Cut { notes: 0 }, None))
-                .map(drop),
-            Probe::Attachments => s
-                .blueprints(&full(), C)
-                .and_then(|mut h| h.attachments(bp(7)))
-                .map(drop),
             Probe::RecentTags => s
                 .code_host(&full(), C)
                 .and_then(|mut h| h.recent_tags(n32(2)))
-                .map(drop),
-            Probe::LatestRelease => s
-                .code_host(&full(), C)
-                .and_then(|mut h| h.latest_release())
-                .map(drop),
-            Probe::Reviews => s
-                .code_host(&full(), C)
-                .and_then(|mut h| h.reviews(cn(21), ALL_MAX))
-                .map(drop),
-            Probe::Conversation => s
-                .code_host(&full(), C)
-                .and_then(|mut h| h.conversation(cn(21), ALL_MAX))
                 .map(drop),
             Probe::ChangesWithBodies => {
                 let bodies = ChangeFilter {
@@ -1420,10 +1321,6 @@ impl Probe {
                 .code_host(&Actor::Ours(Scope::Read), C)
                 .and_then(|mut h| h.remote(Access::Fetch))
                 .map(drop),
-            Probe::PushRemote => s
-                .code_host(&full(), C)
-                .and_then(|mut h| h.remote(Access::Push))
-                .map(drop),
             Probe::ClosedSince => s
                 .tickets(&full(), C)
                 .and_then(|mut h| h.closed_since(&Filter::default(), At::new(0), b(50)))
@@ -1431,10 +1328,6 @@ impl Probe {
             Probe::WorkItem => s
                 .board(&full(), C)
                 .and_then(|mut h| h.work_item(&k(7), &by_kind()))
-                .map(drop),
-            Probe::OpenWorkHistory => s
-                .board(&full(), C)
-                .and_then(|mut h| h.open_work(&with_history(), b(50)))
                 .map(drop),
         }
     }
@@ -1476,7 +1369,10 @@ use Probe as P;
 /// and issue. It holds the plugin's refusals, the host's missing words
 /// (`Why::HostWords`), the plugin's unserved reads (`Why::NotServed`,
 /// each under its own issue) and the requests the recordings do not hold
-/// (`Why::Unrecorded`). A law of a row is not run only where every call
+/// (`Why::Unrecorded`), and the laws the recordings leave not run
+/// (`Why::LeftNotRun`, each under its plugin ticket, its law run and its
+/// line standing only where the law does not pass). Any other law of a
+/// row is not run only where every call
 /// of its row is refused (`Score::refuses`): refused invalid by the
 /// host's gate with nothing sent for the host's missing words, answered
 /// unavailable with nothing sent from one miss of its one request for the
@@ -1493,91 +1389,42 @@ use Probe as P;
 #[rustfmt::skip]
 const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("tickets", L("a_mark_event_names_the_marks_id"), Why::Writes, &[P::TicketWrites]),
-    ("tickets", L("a_renamed_mark_keeps_its_id"), Why::Writes, &[P::TicketWrites]),
+    ("tickets", L("a_renamed_mark_keeps_its_id"), Why::LeftNotRun(STATIC_BOOK), &[]),
     ("tickets", L("removing_an_absent_mark_is_done"), Why::Writes, &[P::TicketWrites]),
-    ("tickets", L("closing_a_closed_ticket_is_done"), Why::Writes, &[P::TicketWrites]),
-    ("tickets", L("a_part_of_another_parent_is_refused"), Why::Writes, &[P::TicketWrites]),
-    ("tickets", L("an_account_that_cannot_be_assigned_is_refused"), Why::Writes, &[P::TicketWrites]),
-    ("tickets", L("a_part_has_its_own_title"), Why::HostWords, &[P::Parts, P::Several]),
-    ("writes", L("a_write_is_idempotent_by_its_inputs"), Why::Writes, &[P::TicketWrites, P::BlueprintWrites, P::CodeHostWrites]),
-    ("code_host", L("a_release_gives_its_notes"), Why::Writes, &[P::CodeHostWrites]),
-    ("code_host", L("the_sites_way_merges_and_an_unknown_one_is_refused"), Why::Writes, &[P::CodeHostWrites]),
-    ("code_host", L("checks_hold_the_newest_run_of_each_app_and_name"), Why::Checks, &[P::Checks]),
-    ("code_host", L("two_apps_runs_of_one_name_are_both_held"), Why::Checks, &[P::Checks]),
-    ("code_host", L("two_suites_runs_of_one_name_are_both_held"), Why::Checks, &[P::Checks]),
-    ("code_host", L("a_failed_status_beside_a_passing_run_fails"), Why::Checks, &[P::Checks]),
+    ("code_host", L("the_sites_way_merges_and_an_unknown_one_is_refused"), Why::LeftNotRun(STATIC_BOOK), &[]),
+    ("code_host", L("two_apps_runs_of_one_name_are_both_held"), Why::LeftNotRun(TWO_APPS), &[]),
     ("code_host", L("branch_checks_are_the_branch_then_its_checks"), Why::Checks, &[P::Checks]),
     ("code_host", L("may_write_never_guesses_a_name_it_does_not_know"), Why::MayWrite, &[P::MayWrite]),
-    ("code_host", L("merge_at_a_moved_head_is_a_conflict"), Why::Writes, &[P::CodeHostWrites]),
+    ("code_host", L("merge_at_a_moved_head_is_a_conflict"), Why::LeftNotRun(STATIC_BOOK), &[]),
     ("code_host", L("merge_at_the_proposed_head"), Why::Writes, &[P::CodeHostWrites]),
-    ("code_host", L("a_closed_proposal_opens_anew"), Why::Writes, &[P::CodeHostWrites]),
-    ("code_host", L("takeover_by_shape"), Why::Writes, &[P::CodeHostWrites]),
+    ("code_host", L("a_closed_proposal_opens_anew"), Why::LeftNotRun(STATIC_BOOK), &[]),
+    ("code_host", L("takeover_by_shape"), Why::LeftNotRun(STATIC_BOOK), &[]),
     ("lists", L("more_is_exact"), Why::Last, &[P::Last]),
-    ("lists", L("last_n_is_never_cut"), Why::Last, &[P::Last]),
-    ("blueprints", L("only_its_own_comment_is_edited"), Why::Writes, &[P::BlueprintWrites]),
-    ("blueprints", L("an_edit_moves_the_revision"), Why::Writes, &[P::BlueprintWrites]),
-    ("marks", L("prepare_one_makes_the_mark_held"), Why::Writes, &[P::TicketWrites]),
-    ("marks", L("a_cited_mark_reads_back_as_its_name"), Why::Writes, &[P::BlueprintWrites]),
-    ("marks", L("a_mark_keeps_its_time_over_a_rename"), Why::Writes, &[P::TicketWrites]),
+    ("blueprints", L("only_its_own_comment_is_edited"), Why::LeftNotRun(STATIC_BOOK), &[]),
+    ("blueprints", L("an_edit_moves_the_revision"), Why::LeftNotRun(STATIC_BOOK), &[]),
+    ("marks", L("prepare_one_makes_the_mark_held"), Why::LeftNotRun(STATIC_BOOK), &[]),
+    ("marks", L("a_mark_keeps_its_time_over_a_rename"), Why::LeftNotRun(STATIC_BOOK), &[]),
     ("delta", L("a_change_comment_is_in_the_change_delta"), Why::Writes, &[P::CodeHostWrites]),
-    ("markers", L("a_quoted_marker_is_no_marker"), Why::MarkerText, &[P::Text]),
-    ("markers", L("a_bad_field_is_unreadable"), Why::MarkerText, &[P::Text]),
-    ("markers", L("leading_zeros_are_unreadable"), Why::MarkerText, &[P::Text]),
-    ("markers", L("a_list_over_its_limit_is_unreadable"), Why::MarkerText, &[P::Text]),
-    ("markers", L("a_bare_marker_is_bare"), Why::MarkerText, &[P::Text]),
-    ("markers", L("words_without_a_field_are_prose"), Why::MarkerText, &[P::Text]),
-    ("markers", L("markers_keep_their_order"), Why::MarkerText, &[P::Text]),
-    ("markers", L("a_block_without_its_close_is_unreadable"), Why::MarkerText, &[P::Text]),
-    ("markers", L("a_cited_marker_is_no_marker"), Why::Writes, &[P::BlueprintWrites]),
+    ("markers", L("a_cited_marker_is_no_marker"), Why::LeftNotRun(CITED_MARKER), &[]),
     ("markers", L("an_unreadable_marker_is_kept"), Why::Writes, &[P::BlueprintWrites]),
-    ("scopes", L("an_agent_makes_no_file_write_and_no_push"), Why::Writes, &[P::CodeHostWrites]),
-    ("scopes", L("an_agent_merges_and_tags_nothing"), Why::Writes, &[P::CodeHostWrites]),
-    ("scopes", L("a_cycle_merges_and_tags_nothing"), Why::Writes, &[P::CodeHostWrites]),
-    ("scopes", L("a_cycle_marks_and_closes_nothing"), Why::Writes, &[P::CodeHostWrites]),
-    ("scopes", L("a_cycle_with_the_merge_grant_merges_its_own_change"), Why::Writes, &[P::CodeHostWrites]),
-    ("scopes", L("a_cycle_marks_and_closes_no_ticket"), Why::Writes, &[P::TicketWrites]),
-    ("pin", L("its_own_project_is_written"), Why::Writes, &[P::TicketWrites]),
+    ("scopes", L("a_cycle_with_the_merge_grant_merges_its_own_change"), Why::LeftNotRun(STATIC_BOOK), &[]),
+    ("pin", L("its_own_project_is_written"), Why::LeftNotRun(STATIC_BOOK), &[]),
     ("pin", L("another_projects_id_writes_nothing"), Why::Writes, &[P::TicketWrites]),
     ("tickets", L("recent_is_newest_updated_first"), Why::HostWords, &[P::Recent]),
     ("tickets", L("count_is_the_lists_length"), Why::HostWords, &[P::Count]),
-    ("tickets", L("carrying_any_takes_any_of_the_marks"), Why::HostWords, &[P::CarryingOne]),
     ("tickets", L("blocker_takes_the_tickets_it_blocks"), Why::HostWords, &[P::BlockerOne]),
-    ("tickets", L("part_takes_the_parts_of_it"), Why::HostWords, &[P::PartOne]),
-    ("tickets", L("mention_takes_the_tickets_that_mention_it"), Why::HostWords, &[P::MentionOne]),
-    ("tickets", L("a_parent_holds_its_parts"), Why::HostWords, &[P::Parts]),
-    ("tickets", L("a_stable_id_survives_a_move"), Why::HostWords, &[P::Several]),
-    ("tickets", L("stable_ids_are_each_ones"), Why::HostWords, &[P::Several]),
+    ("tickets", L("part_takes_the_parts_of_it"), Why::LeftNotRun(HOST_GATE), &[]),
+    ("tickets", L("mention_takes_the_tickets_that_mention_it"), Why::LeftNotRun(HOST_GATE), &[]),
     ("tickets", L("every_digest_answers_parent_or_refuses"), Why::HostWords, &[P::Parts]),
-    ("tickets", L("every_label_is_in_labels_in_order"), Why::HostWords, &[P::Several]),
-    ("tickets", L("several_carries_each_closer"), Why::HostWords, &[P::Several, P::SeveralWithClosers]),
-    ("search", L("first_n_by_relevance"), Why::HostWords, &[P::BlueprintSearch]),
-    ("search", L("titles_only_matches_titles"), Why::HostWords, &[P::BlueprintSearch]),
     ("search", L("words_never_widen"), Why::HostWords, &[P::TicketSearch]),
-    ("board", L("as_blockers_name_each_number"), Why::HostWords, &[P::AsBlockers]),
-    ("blueprints", L("several_edits_are_each_ones"), Why::HostWords, &[P::BodyEdits, P::BodyEditsTogether]),
-    ("code_host", L("carrying_takes_changes_with_every_mark"), Why::HostWords, &[P::ChangesCarrying]),
+    ("blueprints", L("several_edits_are_each_ones"), Why::LeftNotRun(HOST_GATE), &[]),
+    ("code_host", L("carrying_takes_changes_with_every_mark"), Why::LeftNotRun(HOST_GATE), &[]),
     ("identity", L("an_accounts_spellings_fold_to_one_login"), Why::NotServed(NO_READER), &[P::Account]),
     ("identity", L("standings_are_ranked"), Why::NotServed(NO_READER), &[P::Standing]),
-    ("delta", L("tickets_page_on"), Why::NotServed(NO_READER), &[P::TicketsDelta]),
     ("delta", L("blueprints_page_on"), Why::NotServed(NO_READER), &[P::BlueprintsDelta]),
-    ("delta", L("a_changed_ticket_has_its_parts"), Why::NotServed(NO_READER), &[P::TicketsDelta]),
-    ("blueprints", L("an_attachment_has_a_link_and_a_pasted_one_no_name"), Why::NotServed(NO_READER), &[P::Attachments]),
-    ("code_host", L("a_change_gives_its_reviews_and_notes"), Why::NotServed(NO_READER), &[P::Reviews]),
-    ("code_host", L("a_change_without_reviews_gives_none"), Why::NotServed(NO_READER), &[P::Reviews]),
-    ("code_host", L("conversation_is_the_changes_conversation"), Why::NotServed(NO_READER), &[P::Conversation]),
-    ("code_host", L("updated_is_at_or_after_every_time"), Why::NotServed(NO_READER), &[P::ChangesWithBodies]),
-    ("code_host", L("a_change_gives_its_base_and_what_its_text_closes"), Why::NotServed(NO_READER), &[P::ChangesWithBodies]),
-    ("scopes", L("read_scope_fetches_and_writes_nothing"), Why::NotServed(NO_READER), &[P::Remote]),
-    ("board", L("one_item_fails_alone"), Why::NotServed(NO_READER), &[P::OpenWorkHistory]),
     ("board", L("a_window_per_kind_cuts_no_other"), Why::NotServed(NO_READER), &[P::WorkItem]),
-    ("anonymous", L("reads_public_releases_and_writes_nothing"), Why::NotServed(NO_READER), &[P::LatestRelease]),
-    ("pin", L("another_projects_id_gives_no_push_remote"), Why::NotServed(NO_READER), &[P::PushRemote]),
-    ("cites", L("a_link_is_the_items_own"), Why::NotServed(NO_ISSUE_READ), &[P::Ticket, P::Text]),
-    ("tickets", L("a_ticket_names_its_target_as_targets_does"), Why::NotServed(NO_ISSUE_READ), &[P::Ticket]),
-    ("history", L("oldest_first"), Why::NotServed(NO_ISSUE_READ), &[P::Ticket]),
-    ("blueprints", L("attachments_in_a_text_are_the_blueprints"), Why::NotServed(NO_ISSUE_READ), &[P::Text]),
+    ("anonymous", L("reads_public_releases_and_writes_nothing"), Why::LeftNotRun(PUBLIC_REPO), &[]),
     ("blueprints", L("an_authors_relation_is_given"), Why::NotServed(NO_ISSUE_READ), &[P::Text]),
-    ("blueprints", L("a_changes_number_is_no_blueprint"), Why::NotServed(NO_ISSUE_READ), &[P::Text]),
     ("code_host", L("recent_tags_and_releases_are_newest_first"), Why::NotServed(NO_NEWEST_TAGS), &[P::RecentTags]),
     ("tickets", L("several_lists_merged_as_closed_since"), Why::Unrecorded, &[P::ClosedSince]),
     ("samples/code-host-facts", Named::Every, Why::Facts, &[]),
@@ -1723,6 +1570,11 @@ impl<'a> Score<'a> {
         let row = self
             .rows()
             .find(|(_, named, ..)| matches!(named, Named::Law(l) if name.starts_with(l)));
+        if let Some((_, _, why @ Why::LeftNotRun(_), _)) = row {
+            let (verdict, what) = left_line(*why, run());
+            self.line(name, verdict, &what, from);
+            return;
+        }
         if let Some((_, _, why, probes)) = row {
             let site = self.site.expect("a group of a law not run serves a host");
             let served: Vec<String> = probes
@@ -1789,6 +1641,17 @@ impl<'a> Score<'a> {
     }
 }
 
+/// The verdict and the words of the line of a law the recordings leave
+/// not run, from what the law gave when it was run: not run, under its
+/// reason and ticket, where it does not pass; where it passes, a fail
+/// that says its row stands over a law that passes.
+fn left_line(why: Why, ran: Law) -> (&'static str, String) {
+    match ran {
+        Ok(()) => ("fail", format!("listed not run ({why:?}) but it passes")),
+        Err(_) => ("not run", why.line()),
+    }
+}
+
 /// Whether `got` is the host's refusal of a call it gives no words for:
 /// refused invalid, with each request `asked` refused by the gate on its
 /// route and none sent, held or missed.
@@ -1852,7 +1715,6 @@ fn the_not_run_table_names_the_ruled_reasons_alone() {
         (Why::Samples, "tehas-app/tehas-factory#4598"),
         (Why::Unrecorded, "tehas-app/tehas-factory#4606"),
         (Why::MayWrite, "tehas-app/tehas-plugin-github#57"),
-        (Why::MarkerText, "tehas-app/tehas-plugin-github#58"),
         (Why::HostWords, "tehas-app/tehas-factory#4606"),
         (
             Why::NotServed("tehas-app/tehas-plugin-github#57"),
@@ -1866,32 +1728,114 @@ fn the_not_run_table_names_the_ruled_reasons_alone() {
             Why::NotServed("tehas-app/tehas-factory#4605"),
             "tehas-app/tehas-factory#4605",
         ),
-    ];
-    // The rows the rulings name, each by its law and its issue.
-    let ruled_rows = [
         (
-            "scopes",
-            "read_scope_fetches_and_writes_nothing",
-            Why::NotServed("tehas-app/tehas-plugin-github#57"),
+            Why::LeftNotRun("tehas-app/tehas-plugin-github#340"),
+            "tehas-app/tehas-plugin-github#340",
         ),
+        (
+            Why::LeftNotRun("tehas-app/tehas-plugin-github#341"),
+            "tehas-app/tehas-plugin-github#341",
+        ),
+        (
+            Why::LeftNotRun("tehas-app/tehas-plugin-github#342"),
+            "tehas-app/tehas-plugin-github#342",
+        ),
+        (
+            Why::LeftNotRun("tehas-app/tehas-plugin-github#343"),
+            "tehas-app/tehas-plugin-github#343",
+        ),
+        (
+            Why::LeftNotRun("tehas-app/tehas-plugin-github#339"),
+            "tehas-app/tehas-plugin-github#339",
+        ),
+    ];
+    // The laws an earlier ruling listed not run, which the recordings of
+    // the seeded repository now serve: each runs, and no row names it.
+    let served = [
+        ("scopes", "read_scope_fetches_and_writes_nothing"),
         (
             "code_host",
             "a_change_gives_its_base_and_what_its_text_closes",
-            Why::NotServed("tehas-app/tehas-plugin-github#57"),
         ),
-        ("lists", "last_n_is_never_cut", Why::Last),
-        (
-            "pin",
-            "another_projects_id_gives_no_push_remote",
-            Why::NotServed("tehas-app/tehas-plugin-github#57"),
-        ),
+        ("lists", "last_n_is_never_cut"),
+        ("pin", "another_projects_id_gives_no_push_remote"),
     ];
-    for (group, law, why) in ruled_rows {
+    for (group, law) in served {
         let row = NOT_RUN
             .iter()
             .find(|(of, named, ..)| *of == group && matches!(named, Named::Law(l) if *l == law));
-        assert_eq!(row.map(|(.., w, _)| *w), Some(why), "{group} {law}");
+        assert!(row.is_none(), "{group} {law}");
     }
+    // The port laws the plugin lists as left not run by the recordings of
+    // the seeded repository, each under its ticket there; the tag order
+    // law's ticket is not filed yet, so it keeps its row of the newest
+    // tags.
+    let left = [
+        ("tickets", "a_renamed_mark_keeps_its_id", STATIC_BOOK),
+        ("marks", "a_mark_keeps_its_time_over_a_rename", STATIC_BOOK),
+        (
+            "code_host",
+            "the_sites_way_merges_and_an_unknown_one_is_refused",
+            STATIC_BOOK,
+        ),
+        (
+            "code_host",
+            "merge_at_a_moved_head_is_a_conflict",
+            STATIC_BOOK,
+        ),
+        ("code_host", "a_closed_proposal_opens_anew", STATIC_BOOK),
+        ("code_host", "takeover_by_shape", STATIC_BOOK),
+        ("blueprints", "an_edit_moves_the_revision", STATIC_BOOK),
+        ("blueprints", "only_its_own_comment_is_edited", STATIC_BOOK),
+        (
+            "scopes",
+            "a_cycle_with_the_merge_grant_merges_its_own_change",
+            STATIC_BOOK,
+        ),
+        ("marks", "prepare_one_makes_the_mark_held", STATIC_BOOK),
+        ("pin", "its_own_project_is_written", STATIC_BOOK),
+        (
+            "code_host",
+            "two_apps_runs_of_one_name_are_both_held",
+            TWO_APPS,
+        ),
+        ("tickets", "part_takes_the_parts_of_it", HOST_GATE),
+        (
+            "tickets",
+            "mention_takes_the_tickets_that_mention_it",
+            HOST_GATE,
+        ),
+        (
+            "code_host",
+            "carrying_takes_changes_with_every_mark",
+            HOST_GATE,
+        ),
+        ("blueprints", "several_edits_are_each_ones", HOST_GATE),
+        (
+            "anonymous",
+            "reads_public_releases_and_writes_nothing",
+            PUBLIC_REPO,
+        ),
+        ("markers", "a_cited_marker_is_no_marker", CITED_MARKER),
+    ];
+    let mut listed = Vec::new();
+    for (of, named, why, _) in NOT_RUN {
+        if let (Named::Law(l), Why::LeftNotRun(ticket)) = (named, why) {
+            listed.push((*of, *l, *ticket));
+        }
+    }
+    listed.sort_unstable();
+    let mut want = left.to_vec();
+    want.sort_unstable();
+    assert_eq!(listed, want);
+    let tags = NOT_RUN.iter().find(|(of, named, ..)| {
+        *of == "code_host"
+            && matches!(named, Named::Law(l) if *l == "recent_tags_and_releases_are_newest_first")
+    });
+    assert_eq!(
+        tags.map(|(.., w, _)| *w),
+        Some(Why::NotServed(NO_NEWEST_TAGS))
+    );
     assert!(Why::Last.line().ends_with(" tehas-app/tehas-factory#4540"));
     for (_, named, why, probes) in NOT_RUN {
         let issue = ruled.iter().find(|(w, _)| w == why).map(|(_, i)| *i);
@@ -1899,8 +1843,11 @@ fn the_not_run_table_names_the_ruled_reasons_alone() {
             issue.is_some_and(|i| why.line().ends_with(&format!(" {i}"))),
             "{why:?}"
         );
-        match named {
-            Named::Law(_) => assert!(!probes.is_empty(), "{named:?}: a law's row asks a call"),
+        match (named, why) {
+            (Named::Law(_), Why::LeftNotRun(_)) => {
+                assert!(probes.is_empty(), "{named:?}: the law itself is run");
+            }
+            (Named::Law(_), _) => assert!(!probes.is_empty(), "{named:?}: a law's row asks a call"),
             _ => assert!(probes.is_empty(), "{named:?}: a sample's own call is asked"),
         }
     }
@@ -2081,9 +2028,9 @@ fn a_line_not_run_for_a_refusal_stands_only_over_a_call_that_sent_nothing() {
     for sent in [hit, miss, after] {
         assert!(!refused_unsent(&unsupported, std::slice::from_ref(&sent)));
     }
-    let refused = NOT_RUN
-        .iter()
-        .filter(|(.., why, _)| !matches!(why, Why::HostWords | Why::Unrecorded));
+    let refused = NOT_RUN.iter().filter(|(.., why, _)| {
+        !matches!(why, Why::HostWords | Why::Unrecorded | Why::LeftNotRun(_))
+    });
     for (_, _, why, _) in refused {
         assert!(matches!(
             why,
@@ -2093,9 +2040,41 @@ fn a_line_not_run_for_a_refusal_stands_only_over_a_call_that_sent_nothing() {
                 | Why::Last
                 | Why::Samples
                 | Why::MayWrite
-                | Why::MarkerText
                 | Why::NotServed(_)
         ));
+    }
+}
+
+/// A line of a law the recordings leave not run stands only over a law
+/// that does not pass, under its plugin ticket: a law of such a row that
+/// passes fails, and says its row stands over a law that passes. Only the
+/// laws of these rows are run in place of a call; their rows ask none.
+#[test]
+fn a_line_left_not_run_stands_only_over_a_law_that_does_not_pass() {
+    let why = Why::LeftNotRun(STATIC_BOOK);
+    let broken = laws::Broken {
+        law: "tickets".to_string(),
+        what: "the rename was not seen".to_string(),
+    };
+    let (verdict, what) = left_line(why, Err(broken));
+    assert_eq!(verdict, "not run");
+    assert_eq!(
+        what,
+        "no recording can make this law pass tehas-app/tehas-plugin-github#340"
+    );
+    let (verdict, what) = left_line(why, Ok(()));
+    assert_eq!(verdict, "fail");
+    assert!(what.starts_with("listed not run (LeftNotRun("), "{what}");
+    assert!(what.ends_with(" but it passes"), "{what}");
+    for (of, named, why, probes) in NOT_RUN {
+        if let Why::LeftNotRun(ticket) = why {
+            assert!(matches!(named, Named::Law(_)), "{of}: {named:?}");
+            assert!(probes.is_empty(), "{of}: {named:?}");
+            assert!(
+                ticket.starts_with("tehas-app/tehas-plugin-github#"),
+                "{ticket}"
+            );
+        }
     }
 }
 
