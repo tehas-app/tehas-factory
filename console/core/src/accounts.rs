@@ -369,8 +369,8 @@ pub fn bot(home: &Path) -> (String, Option<u64>) {
 }
 
 /// The bot reader over the environment `var` reads: [`bot`] for the
-/// process's own, the laws for their own.
-fn bot_with(home: &Path, var: &dyn Fn(&str) -> String) -> (String, Option<u64>) {
+/// process's own, the laws and the ids record's identity for their own.
+pub fn bot_with(home: &Path, var: &dyn Fn(&str) -> String) -> (String, Option<u64>) {
     let login = bot_login(home, var);
     let id = Some(&login)
         .filter(|l| !account(l).is_empty())

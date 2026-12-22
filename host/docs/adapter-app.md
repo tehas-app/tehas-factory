@@ -159,8 +159,8 @@ tehas adapter check
 
 It prints the app, the installation, the bot's login, when the token runs out
 and whether the installation reaches `TEHAS_REPO`, and never the token itself.
-tehas puts no `gh` on `PATH`: a `gh` on the host is the person's own and acts
-with their own login.
+tehas installs no `gh`, and a `gh` a person runs acts with their own login. The one an older `bootstrap.sh` put in `~/tehas/bin` stays, first on `PATH` in the tehas user's shells and units, so `gh` there runs that old pin, which nothing of 2.2 calls: run a `gh` of your own by its full path, or remove `~/tehas/bin/gh` if you will not go back to a version before 2.2
+([bootstrap.sh](/bootstrap)).
 
 ## The permission to read the checks
 
@@ -394,9 +394,14 @@ one `<name><tab><id>` line each. The queue read of each poll asks the
 tickets for the repository's `tehas:` labels with their ids, and the label
 events read from the adapter carry the id of their label:
 
-- `tehas labels`, which `install.sh` runs and `tehas update` runs when the
-  table of labels changes, makes the labels and then pins them, and prints
-  `pinned the label <name> as <id>`. With no file yet it pins every granting
+- Whatever makes the labels pins them; the poll never does. `tehas setup`
+  makes the labels on the adapter's host and pins them. `tehas labels`,
+  which `install.sh` runs and `tehas update` runs when the table of labels
+  changes, makes the labels and then pins them, and prints
+  `pinned the label <name> as <id>`. With an upstream named the industry
+  makes the labels and then runs `tehas labels` on the host: there it makes
+  no label, names each one missing, and pins the granting labels it finds.
+  Every road pins the same way. With no file yet it pins every granting
   label it finds, so a host that ran it at install has a pin for each. Once
   the file exists it pins only a label it made itself, one that did not exist
   before it ran: a label that was already there with no pin could be another
@@ -407,10 +412,10 @@ events read from the adapter carry the id of their label:
   label <name> as <id> in state/labels: it was made with the pinned labels`).
   A renamed label keeps its creation time, so this does not take one. This is
   how `tehas:blocked`, pinned from 1.0, gets its pin on a host from before.
-- A host with no file, one from before the pins, is pinned by its first poll
-  that reads the labels: each granting label it finds, and the file is written
-  even when it finds none. A dry run says what it would pin and writes
-  nothing. From then on the poll pins nothing.
+- The poll never pins and never writes the file. A host with no file, a
+  fresh one or one from before the pins, has no granting label that counts,
+  and each poll logs `WARN: no label pins in state/labels: run tehas labels`,
+  whatever room it has, until `tehas labels` pins them.
 - A granting label with no line in the file grants nothing: its applications
   count as nobody's and the poll logs `refused: the label <name> (<id>) has no
   pin`. A label that was missing when the pins were made therefore cannot be
@@ -438,8 +443,8 @@ events read from the adapter carry the id of their label:
   state/labels cannot be read (<why>)`, no application of a granting label
   counts, and the poll writes nothing to the file. `tehas labels` stops with
   exit 78 and the same line, before it asks the adapter anything, and leaves the
-  file as it is. Only a file that is not there at all is pinned at first
-  sight. Blank lines, CRLF line ends and spaces or tabs after an id are
+  file as it is. Only a file that is not there at all is pinned whole by
+  `tehas labels`. Blank lines, CRLF line ends and spaces or tabs after an id are
   read past: the pins count as written, the poll leaves the file as it is,
   and the next `tehas labels` writes it plain.
 - A refused `tehas:blocked` starts nothing, but it still holds: an issue

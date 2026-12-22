@@ -237,3 +237,30 @@ fn limit_with_or_without_its_set_holds_the_same() {
         );
     }
 }
+
+/// A poll with no room still says a factory with no label pins has none:
+/// the line is the poll's own, said before the rules weigh the room.
+#[test]
+fn a_poll_with_no_room_says_there_are_no_label_pins() {
+    let world = tehas_ports::fake::World::new().ticket(7, |t| {
+        t.title("Seven")
+            .text("Words.")
+            .mark(tehas_ports::Mark::Act(tehas_ports::Act::Approve))
+    });
+    let (w, served) = served_world(&world, "limit-no-pins", 2);
+    let _ = std::fs::remove_file(Home::new(&w.home).state(State::LabelPins));
+    w.limit(0, true, "", "r");
+    let r = w.poll();
+    drop(served);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "", "a cycle started");
+    assert_eq!(w.dispatch_state()["why"], json!("limit"), "{}", r.out);
+    assert_eq!(
+        r.out
+            .matches("WARN: no label pins in state/labels: run tehas labels")
+            .count(),
+        1,
+        "{}",
+        r.out
+    );
+}

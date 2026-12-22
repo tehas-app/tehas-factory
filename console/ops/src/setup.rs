@@ -42,7 +42,7 @@ use serde_json::{json, Value};
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, BufRead, IsTerminal, Write};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -2112,14 +2112,6 @@ fn asked(command: &mut Command) -> String {
         .to_string()
 }
 
-fn git_global(vars: &Vars, key: &str) -> String {
-    asked(
-        tool(vars, "git")
-            .args(["config", "--global", key])
-            .stderr(Stdio::inherit()),
-    )
-}
-
 /// lib/adapter-app.sh, tehas_github_app_env, run by bash on `vars`: the
 /// person's GH_TOKEN goes, and git acts as the app through `tehasbot
 /// git-credential`. Only what it changes comes back.
@@ -2152,24 +2144,91 @@ fn act_as_the_app(vars: &mut Vars, bash: &str, lib: &Path) -> Result<(), Fail> {
     Ok(())
 }
 
-fn give_git_an_identity(vars: &Vars, login: &str, id: &str) -> Result<(), Fail> {
-    let name = git_global(vars, "user.name");
-    let email = git_global(vars, "user.email");
-    if !name.is_empty() || !email.is_empty() {
-        tell(&format!("git's identity is kept: {name} <{email}>"));
+/// Whether git's global identity stands, read through the git `git`
+/// makes: a user.name or a user.email set. One that stands is kept and
+/// said so. The one owner of the kept rule, for setup and the ids record.
+pub(crate) fn git_keeps_its_identity(git: &dyn Fn() -> Command) -> bool {
+    let global = |key: &str| {
+        asked(
+            git()
+                .args(["config", "--global", key])
+                .stderr(Stdio::inherit()),
+        )
+    };
+    let (name, email) = (global("user.name"), global("user.email"));
+    if name.is_empty() && email.is_empty() {
+        return false;
+    }
+    tell(&format!("git's identity is kept: {name} <{email}>"));
+    true
+}
+
+/// git's global identity of the bot account `login` with the user `id`,
+/// through the git `git` makes: an identity that stands is kept. The one
+/// owner of the bot's commit identity, for setup and the ids record.
+pub(crate) fn give_git_an_identity(
+    git: &dyn Fn() -> Command,
+    login: &str,
+    id: &str,
+) -> Result<(), String> {
+    if git_keeps_its_identity(git) {
         return Ok(());
     }
-    let noreply = format!("{id}+{login}@users.noreply.github.com");
+    let noreply = noreply(id, login);
     for (key, value) in [("user.name", login), ("user.email", &noreply)] {
-        let set = tool(vars, "git")
-            .args(["config", "--global", key, value])
-            .status();
+        let set = git().args(["config", "--global", key, value]).status();
         if status_of(set) != 0 {
-            return Err(Die("could not set git's identity".into()));
+            return Err("could not set git's identity".into());
         }
     }
     tell(&format!("git commits as {login} <{noreply}>"));
     Ok(())
+}
+
+/// The commit address of the account `login` with the user `id`.
+pub(crate) fn noreply(id: &str, login: &str) -> String {
+    format!("{id}+{login}@users.noreply.github.com")
+}
+
+/// git as a child of this process, with its environment and so the
+/// person's HOME, as [`the_person_s_git`] makes it.
+pub(crate) fn git_here() -> Command {
+    let here = std::env::vars_os().map(|(k, v)| (k.into_vec(), v.into_vec()));
+    the_person_s_git(&Vars::new(here))
+}
+
+/// git under `vars` for the bot's identity: `--global` there means the
+/// person's own global file under their HOME, the one the cycle's check
+/// reads. The upstream run's hygiene names /dev/null as git's global
+/// file and gives git the factory's helper pairs, and install.sh's ids
+/// record runs under it: for this git every config the environment
+/// names goes, so it neither writes to /dev/null nor reads a pair.
+pub(crate) fn the_person_s_git(vars: &Vars) -> Command {
+    let mut git = program(vars, GIT);
+    for name in [
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_SYSTEM",
+        "GIT_CONFIG_NOSYSTEM",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+    ] {
+        git.env_remove(name);
+    }
+    for (name, _) in vars.iter().filter(|(name, _)| git_config_pair(name)) {
+        git.env_remove(OsStr::from_bytes(name));
+    }
+    git
+}
+
+/// Whether `name` is one of git's environment config pairs,
+/// `GIT_CONFIG_KEY_<n>` or `GIT_CONFIG_VALUE_<n>`.
+fn git_config_pair(name: &[u8]) -> bool {
+    ["GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"].iter().any(|head| {
+        let head = head.as_bytes();
+        name.len() > head.len()
+            && name.starts_with(head)
+            && name[head.len()..].iter().all(u8::is_ascii_digit)
+    })
 }
 
 /// tehas_require_instance_settings, on what the load left: the line for
@@ -2760,6 +2819,13 @@ fn the_sandbox(vars: &Vars, libexec: &Path, home: &str) -> Result<(), Fail> {
     Ok(())
 }
 
+/// The upstream run's hygiene on `vars`, for the ids record's laws: the
+/// environment setup gives install.sh. Whether it held.
+#[cfg(test)]
+pub(crate) fn the_upstream_run_s_hygiene(vars: &mut Vars) -> bool {
+    take_the_person_s_credentials_from_the_run(vars).is_ok()
+}
+
 /// The credential sources of the person that must not reach a child of
 /// an upstream run: git reads these before it asks the factory's
 /// helper, and an askpass program, an environment-level helper, a file of
@@ -2797,14 +2863,7 @@ fn take_the_person_s_credentials_from_the_run(vars: &mut Vars) -> Result<(), Fai
     }
     let pairs: Vec<Vec<u8>> = vars
         .iter()
-        .filter(|(name, _)| {
-            ["GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"].iter().any(|head| {
-                let head = head.as_bytes();
-                name.len() > head.len()
-                    && name.starts_with(head)
-                    && name[head.len()..].iter().all(u8::is_ascii_digit)
-            })
-        })
+        .filter(|(name, _)| git_config_pair(name))
         .map(|(name, _)| name.to_vec())
         .collect();
     for name in pairs {
@@ -2880,7 +2939,7 @@ fn give_the_run_the_app_helper(
 /// and the update's labels step say, held in this one place; install.sh's
 /// first-install line of the same words keeps its own copy, pinned by its
 /// shell test.
-pub(crate) const LABELS_LEFT_OUT: &str = "with an upstream named this release leaves the labels out; industry create and upgrade make the labels";
+pub const LABELS_LEFT_OUT: &str = "with an upstream named this release leaves the labels out; industry create and upgrade make the labels";
 
 /// The label set of the repository. The direct run makes them as the App,
 /// whose installation carries issues write. With an upstream named this
@@ -3016,6 +3075,8 @@ fn open_labels_child(
 /// mark of the table, the App's token lent with each call. The token is
 /// had before the child stands: the child that cannot be had, and the
 /// prepare that fails, each stop the run naming what there was to say.
+/// Once made, the granting labels are pinned as `tehas labels` pins them,
+/// from the marks read before and after the prepare.
 fn labels_on_child(
     vars: &Vars,
     look: &dyn Fn(&str) -> Option<String>,
@@ -3058,10 +3119,12 @@ fn labels_on_child(
             return Err(Stop(exit::SETTINGS));
         }
     };
+    let before = marks_of(&mut *writes)?;
     match writes.prepare() {
         Ok(()) => {
             tell("made the tehas labels");
-            Ok(())
+            let after = marks_of(&mut *writes)?;
+            pin_the_labels(Path::new(&vars.text("TEHAS_HOME")), &before, &after)
         }
         // A read-only instance makes none, and the setup goes on.
         Err(u) if u.why == tehas_ports::Outcome::Refused(tehas_ports::Refusal::ReadOnly) => Ok(()),
@@ -3077,6 +3140,46 @@ fn labels_on_child(
             say(&line);
             Err(Stop(exit::SETTINGS))
         }
+    }
+}
+
+/// The marks the site holds, read as `tehas labels` reads them; a read the
+/// site does not answer stops the run naming it, so no pins are taken from
+/// it.
+fn marks_of(tickets: &mut dyn tehas_ports::Tickets) -> Result<Vec<tehas_ports::MarkHeld>, Fail> {
+    tehas_core::label_pins::site::read(tickets).map_err(|why| {
+        say(&format!(
+            "the labels could not be pinned: the marks could not be read: {}",
+            why.line()
+        ));
+        Stop(exit::SETTINGS)
+    })
+}
+
+/// The granting labels the run made, pinned in the home's `state/labels`
+/// as `tehas labels` pins them: the dispatcher refuses every granting
+/// label with no pin. A label that cannot be pinned stops the run.
+fn pin_the_labels(
+    home: &Path,
+    before: &[tehas_ports::MarkHeld],
+    after: &[tehas_ports::MarkHeld],
+) -> Result<(), Fail> {
+    let (said, whole) =
+        tehas_core::label_pins::site::pin_reads(home, before, after).map_err(|u| {
+            say(&u.to_string());
+            Stop(exit::SETTINGS)
+        })?;
+    for l in &said {
+        if l.starts_with("pinned ") {
+            tell(l);
+        } else {
+            say(l);
+        }
+    }
+    if whole {
+        Ok(())
+    } else {
+        Err(Stop(exit::SETTINGS))
     }
 }
 
@@ -3267,17 +3370,17 @@ fn the_install(vars: &Vars, install: Option<&Path>, done: &mut Written) -> Resul
 /// call the run makes, and a run with no bot looked up fails it. With no
 /// bot looked up nothing is written: an identity of an empty login would
 /// leave the host unable to commit. The upstream path looks up no bot, so
-/// it always ends on the empty-login word here; its commit identity is
-/// the cycle's own, which the container's setup gives it.
+/// it always ends on the empty-login word here: the ids record gives the
+/// identity once the bot's id is on record (`crate::ids`).
 fn give_the_bot_an_identity(vars: &mut Vars, bot: &(String, String)) -> Result<(), Fail> {
     let (login, id) = bot;
     if login.is_empty() {
         tell(
-            "git keeps its identity: the bot's login is the TEHAS_BOT_LOGIN line the factory's manager writes, and no identity is written from an empty login",
+            "git's identity comes with the ids record of the install: the TEHAS_BOT_LOGIN line the factory's manager writes, and the id recorded for it",
         );
         return Ok(());
     }
-    give_git_an_identity(vars, login, id)
+    give_git_an_identity(&|| tool(vars, GIT), login, id).map_err(Die)
 }
 
 /// The App's token check, run as every later command on the host will see
@@ -6735,6 +6838,72 @@ mod tests {
             "the make is said: {:?}",
             said_lines()
         );
+    }
+
+    /// A fresh setup on the child road pins the granting labels it made:
+    /// the dispatcher refuses every granting label with no pin, and the
+    /// setup is the only run of a fresh factory that makes them.
+    #[test]
+    fn a_fresh_setup_on_the_child_road_pins_the_labels_it_made() {
+        use tehas_core::label_pins::{load, GRANTING};
+        use tehas_ports::fake::{FakeSite, World};
+        use tehas_ports::{Actor, Caller, Mark, Scope, Site, ALL_MAX};
+        let d = scratch("labels-child-pins");
+        let (vars, adapter) = child_tree(&d);
+        let home = d.path().display().to_string();
+        let world = World::new();
+        said_reset();
+        let made = make_the_labels_over(false, &vars, &home, &adapter, &|_, _, _| {
+            FakeSite::new(&world)
+                .ticket_writes(&Actor::Ours(Scope::Full), Caller::new("test"))
+                .map_err(|why| why.line().to_string())
+        });
+        assert!(matches!(made, Ok(())), "{made:?}: {:?}", said_lines());
+        let ready = FakeSite::new(&world)
+            .tickets(&Actor::Ours(Scope::Full), Caller::new("test"))
+            .unwrap()
+            .marks(ALL_MAX)
+            .unwrap()
+            .into_items()
+            .into_iter()
+            .find(|h| h.mark == Mark::Act(tehas_ports::Act::Approve))
+            .expect("the prepare made the ready mark")
+            .id;
+        let pins = load(d.path()).expect("the pins read").pins();
+        assert_eq!(pins.get(GRANTING[0]), Some(&ready.as_str().to_string()));
+        assert_eq!(pins.len(), GRANTING.len(), "{pins:?}");
+    }
+
+    /// A marks read the site refuses stops the setup's labels step naming
+    /// the read: the run does not say it made the labels, and leaves no
+    /// pins file that would hold every label refused.
+    #[test]
+    fn a_refused_marks_read_stops_the_labels_step_and_names_it() {
+        use tehas_core::label_pins::FILE;
+        use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
+        use tehas_ports::{Actor, Caller, Scope, Site};
+        let d = scratch("labels-child-read");
+        let (vars, adapter) = child_tree(&d);
+        let home = d.path().display().to_string();
+        let world = World::new();
+        let site =
+            Faulty::new(FakeSite::new(&world)).on(Op::Tickets(TicketsOp::Marks), Fault::Forbidden);
+        said_reset();
+        let out = make_the_labels_over(false, &vars, &home, &adapter, &|_, _, _| {
+            site.ticket_writes(&Actor::Ours(Scope::Full), Caller::new("test"))
+                .map_err(|why| why.line().to_string())
+        });
+        assert!(matches!(out, Err(Stop(78))), "{out:?}");
+        let said = said_lines();
+        assert!(
+            said.iter().any(|l| l.contains("marks could not be read")),
+            "the refused read is named: {said:?}"
+        );
+        assert!(
+            !said.iter().any(|l| l.contains("made the tehas labels")),
+            "{said:?}"
+        );
+        assert!(!d.path().join(FILE).exists(), "no pins file is left");
     }
 
     /// A read-only instance's setup makes no label on the child host: it

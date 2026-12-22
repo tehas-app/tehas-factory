@@ -229,8 +229,8 @@ read.
 `~/tehas/state/github`, `~/tehas/state/adapter-read` and
 `~/tehas/state/adapter-release`.
 
-With an app named, the host acts as the app. tehas puts no `gh` on `PATH`
-and installs none: a `gh` on the host is the person's own. The dispatcher's
+With an app named, the host acts as the app. tehas installs no `gh`. The one an older `bootstrap.sh` put in `~/tehas/bin` stays, first on `PATH` in the tehas user's shells and units, so `gh` there runs that old pin, which nothing of 2.2 calls: run a `gh` of your own by its full path
+([bootstrap.sh](/bootstrap)). The dispatcher's
 poll takes the token once at its start and gives it to `tidy`, `status` and
 `health` as `TEHAS_GH_TOKEN` when it runs them, so a poll asks for one token
 and not one for each (#938, #965). The name of the token is

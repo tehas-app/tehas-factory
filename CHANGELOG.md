@@ -19,6 +19,276 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
+## v2.2.0-rc.1 (2026-12-22)
+
+The first release candidate of the 2.2 line, on the code of v2.2.0-beta.6 with three cures for a factory behind an industry, with the GitHub plugin v2.0.0-rc.2. tehas puts no `gh` on the host: the shim is gone and `bootstrap.sh` installs no `gh`, the ids of the accounts are asked of the adapter program alone, and a `GH_TOKEN` line in `instance.env` stops every command. A factory behind an industry counts every issue it would start as waiting, pins its labels where the industry runs `tehas labels` (industry v2.2.0-rc.1 and later) and gives git its bot's identity, so its first cycle can start. A read of the queue that the site refuses, and a read of the issue that the adapter refuses in `tehas work`, are said as refused, and many messages, help texts and pages that named GitHub name the adapter or the code host; some messages still say GitHub (tehas-app/tehas-factory#5671). The release holds v2.1.7. For test hosts only.
+
+### Changes
+
+New since v2.2.0-beta.5:
+
+- The release brings the GitHub plugin v2.0.0-rc.2, the second release candidate of the plugin (tehas-app/tehas-factory#5685). A GraphQL answer in which GitHub ran nothing and said why, with errors and no data, such as one past GitHub's page limit, is told as GitHub's refusal and no longer as an answer that cannot be read. In the open work, an issue whose own read is refused answers that refusal, where it was told as cut (tehas-app/tehas-plugin-github#323). A blueprint's body that was read and given back with a change is edited, where it was refused as invalid (tehas-app/tehas-plugin-github#325). Its own notes have the whole list.
+- The release holds v2.1.7 in the form of 2.2, as the two lines below on a refused read of the queue and on a GraphQL read of more than 100 items a page say; its section is below.
+- The laws that run the pinned GitHub plugin component follow the pinned plugin's answers to the newest events and to searches. Their expectations followed the plugin v2.0.0-beta.1, so the laws that the pull-request checks run on the pin were red from the pin of the GitHub plugin v2.0.0-beta.2 (tehas-app/tehas-factory#5641) until this release. The laws now lend the factory's token as core lends it and load the plugin against the shipped plugin entry, its origins included, and several laws that never ran now run. They read the plugin from `TEHAS_PLUGIN_ADAPTER_WASM` and `TEHAS_PLUGIN_ADAPTER_RECORDED`; a run that still sets `TEHAS_PLUGIN_GITHUB_WASM` or `TEHAS_PLUGIN_GITHUB_RECORDED` fails and names the new name. The whole run of `scripts/plugin-laws.sh` is still red; see Known issues. It was a fault of those tests alone; no answer a factory gives was wrong (tehas-app/tehas-factory#5158).
+- tehas puts no `gh` on the host. The shim at `~/tehas/shim/gh` is gone, `env.sh` puts no shim on `PATH`, on a read-only instance either, and `bootstrap.sh user` installs no `gh` and `bootstrap.sh check` has no row for it. The update removes `~/tehas/shim`. It leaves the `~/tehas/bin/gh` an older `bootstrap.sh` put there, for a version before 2.2 that `tehas update --to` goes back to runs it. `env.sh` puts `~/tehas/bin` first on `PATH` in the tehas user's shells and units, so `gh` there runs that old pin, which nothing of 2.2 calls. Run a `gh` of your own by its full path, or remove `~/tehas/bin/gh` if you will not go back to a version before 2.2. A `gh` you run on the host acts with your own login; the host's git still acts as the App through `tehasbot git-credential` (tehas-app/tehas-factory#5181)
+- `console ids record`, which `install.sh` and `tehas update` run, asks the ids of the accounts only of the adapter program, the release's own or the one in `~/tehas/libexec`, and never of `gh`. Where neither stands it stops with 78, records nothing and names the cure: install the adapter host, which a release install puts in `libexec/tehas-adapter`. So an install from a checkout into a home where no release install put the adapter stops before its first copy (tehas-app/tehas-factory#5522)
+- A `GH_TOKEN` line in `instance.env` stops every command with 78, as one in `~/.config/tehas/env` does, and the refusal names the file, so no command acts with it in the App's place (tehas-app/tehas-factory#5568)
+- `tehas setup` runs `install.sh` before the product clone while the first install is owed, and no longer because `~/tehas/shim/gh` is missing, and an upstream run no longer needs the shim (tehas-app/tehas-factory#5181)
+- The help texts, the dashboard, the front pages, the example instance and the messages of the install scripts name the adapter, the adapter's app and the code host where they named GitHub or its App, and leave the provider out where it adds nothing; the verbs, flags and settings are as they were. Two printed messages changed: `bootstrap.sh plugins` without a repository says `no call of this instance reaches the code host` where it said `reaches GitHub`, and `host/release/get` stops with `could not ask github.com for the newest release of <repo>` where it said `could not ask GitHub` (tehas-app/tehas-factory#5254)
+- `tehas update` keeps the token it reads a private release repository with together with the repository it was asked for. When `TEHAS_RELEASE_REPO` names another repository, the update asks a token for that one, rather than lend the kept token of the old one until it ran out (tehas-app/tehas-factory#5647).
+- The record of served calls that `TEHAS_LIVE_CALLS` names is never written through a symbolic link: where a link stands at its name, no line is written there and the program says that the record could not be opened (tehas-app/tehas-factory#5648).
+- When the site refuses a read of the queue, `tehas status`, the health line and `checks.queue.staleWhy` say it was refused, in the port's words, in place of `the adapter did not answer`. A read that did not answer or spent its budget still says `the adapter did not answer`. This is the part of v2.1.7 that 2.2 takes; GitHub's own error type is not shown (tehas-app/tehas-factory#5664). With the pinned GitHub plugin v2.0.0-rc.2 this holds for a read that GitHub itself refuses in an answer with errors and no data, such as `EXCESSIVE_PAGINATION`, as for one the adapter host refuses before it is sent.
+- Console and MCP messages that named GitHub or its App name the adapter, the adapter's app or a login instead, or leave the provider out: `GitHub did not answer for #<n>: <reason>` became `the adapter did not answer for #<n>: <reason>` (`tehas start`); `queue     stale: <what> kept from an earlier read, GitHub did not answer` became `queue     stale: <what> kept from an earlier read, the adapter did not answer` (`tehas status`); `main: GitHub did not say what the default branch is at, left as it is` became `main: the adapter did not say what the default branch is at, left as it is`, `#<n>: no answer from GitHub, kept` became `#<n>: no answer from the adapter, kept` and `GitHub does not show <repo>; nothing was swept by its word` became `the adapter does not show <repo>; nothing was swept by its word` (the preview run and sweep); `--by is not a GitHub login: <login>` became `--by is not a login: <login>` (`tehas answer`); `--login needs a GitHub login` became `--login needs a login`, `not a GitHub login: the word after --login names none` became `not a login: the word after --login names none` and `tehas dev: acts on GitHub as <login>, with the token its caller keeps fresh` became `tehas dev: acts as <login>, with the token its caller keeps fresh` (`tehas dev`); `not a GitHub login: the word given in its place names none` became `not a login: the word given in its place names none` and `the <label> entry names no such kind: a person brings only a user token of an App that expires` became `the <label> entry names no such kind: a person brings only a user token of the adapter's app that expires` (the login token check); the MCP descriptions `The issue on GitHub. Left out without a valid repo.`, `The pull request on GitHub. Left out without a pull request or a valid repo.`, `Its pull request on GitHub. Left out without a pull request or a valid repo.` and `Its link on GitHub.` became `The issue. Left out without a valid repo.`, `The pull request. Left out without a pull request or a valid repo.`, `Its pull request. Left out without a pull request or a valid repo.` and `Its link.` (tehas-app/tehas-factory#5253)
+- The messages of the setup, the update, the health line, the token, the record of the user ids, the load of the settings, the store and the plugin gate name the adapter, the adapter's app, the code host or github.com where they named GitHub or its App, and leave the provider out where it adds nothing; the verbs, flags and settings are as they were. The health line's two warnings changed: `The queue snapshot is <age> old: GitHub did not answer the last polls.` became `The queue snapshot is <age> old: the adapter did not answer the last polls.`, and `GitHub failed <n> calls in the last <m> min, the last: ...` became `The adapter failed <n> calls in the last <m> min, the last: ...`; its `The App's install needs Contents write on the product repository.` became `The install of the adapter's app needs Contents write on the product repository.`. The setup and the token: `tehas: the GitHub App is not installed on <repo>; ...` became `tehas: the adapter's app is not installed on <repo>; ...`; `tehas: GitHub did not give the app a token for installation <id> on <repo>; if <repo> was renamed on GitHub, set TEHAS_REPO to its new name` became `tehas: the code host did not give the app a token for installation <id> on <repo>; if <repo> was renamed, set TEHAS_REPO to its new name`; `tehas: another command is making the GitHub token` became `tehas: another command is making the adapter token`; `tehas: GitHub answers the token for <id>, not for <pin> (...)` became `tehas: the token was minted for <id>, not for <pin> (...)`; `could not ask GitHub whether <owner> is an organisation ...` became `could not ask the adapter whether <owner> is an organisation ...`; and the refusal of a setting that is no longer used says `the factory acts as the adapter's app` where it said `the factory acts as a GitHub App`. The record of the user ids: `no GitHub token for the app, so no user id was recorded` became `no adapter token for the app, so no user id was recorded`, `tehas: the login <login> does not resolve to a GitHub account; ...` became `tehas: the login <login> does not resolve to an account; ...`, and `tehas: GitHub could not be asked for the user id of <login>...` became `tehas: the user id of <login> could not be read...`. The line that says a plugins run is owed, from the token, the setup, the update and `install.sh`, says `no call of the factory reaches the adapter` where it said `reaches GitHub`. The plugin gate says `the sign-in needs the client id and secret of the adapter's app` where it said `the sign-in needs the GitHub App's client id and secret`, and the store's `--by` and `--by-id` say `is a login` and `is a user id` where they said `is a GitHub login` and `is a GitHub user id` (tehas-app/tehas-factory#5253)
+- A GraphQL read whose page size, its `first` or its `notes`, asks GitHub for more than 100 items a page is refused before it is sent, and the adapter's log line names the limit and the size asked. GitHub refuses such a query whole, which froze the queue on the 2.1 line (tehas-app/tehas-factory#5664).
+- `TEHAS_TEXT_WAIT` is no longer spent on what a first call pays once. The connection to the adapter host, the addresses of the names its calls carry and the token are got before the wait begins, within the adapter host's own bounds, so a slow first connection, resolver or token no longer uses up the wait before the read of the issue's text is sent. When the start cannot read the issue, `tehas work` names the cause in three cases: no answer within the wait, an adapter host that could not be reached before the read was sent, and a read the adapter refused. In the other cases, such as a read that could not reach the site or an answer that could not be read, it says only `the issue could not be read for its text`, and the cause is in the line `tehas work: the read of the issue:` that it keeps in `work-<issue>-<stamp>.jsonl.err`, beside the cycle's log. Before, every failure to get ready for the read, and a read that could not reach the site, was said as `GitHub refused the read` (tehas-app/tehas-factory#5665).
+- The MCP server gives links to issues and pull requests again. The adapter host made the MCP server's socket so that the login user, who holds the instance's group, could not open it, and the server left the links out of its answers. The socket is now made mode 0666, so the login user and the server's container both reach it; the adapter host still closes a connection of any account but the login user and root. The adapter host makes the socket anew when it starts (tehas-app/tehas-factory#5606).
+- The health line of `tehas status` and `tehasbot health` no longer asks for `tehas update` about the sandbox image's instance layer on a host that has no `sandbox.Dockerfile` of its own. It read docker's mark of a missing label as a layer, while the update reads it as none and builds nothing, so the line never went away (tehas-app/tehas-factory#2713)
+- The demand a poll counts, `demand.waiting` in `tehas status --json` and `live/demand.json`, holds every issue the poll would start if there were room, read the way the start reads its approval: an issue approved with `tehas start` on the host, by an approval comment where `TEHAS_COMMENT_APPROVAL` is on, or by an allowed account's `tehas:blocked` whose blockers are all closed now counts, as one with an allowed account's `tehas:ready` did. A factory that industry manages gives such an issue a cycle, where it kept the limit at 0 and the issue never started. A `tehas:blocked` whose blocker is still open, a host approval whose title or text changed since, and the bot's own `tehas:ready` with no plan on record where the bot is the millwright, no longer count: the start path does not start them (tehas-app/tehas-factory#5713).
+- `tehas setup` pins the granting labels it makes on the adapter's host in `~/tehas/state/labels`, as `tehas labels` does. A fresh setup on that road made the labels and left no pins, so the dispatcher counted no `tehas:ready` and no other granting label until a person ran `tehas labels`. A read of the labels that the adapter refuses now stops the step and says so (tehas-app/tehas-factory#5715).
+- With an upstream named, `tehas labels` makes no label: the industry makes them. Industry v2.2.0-rc.1 and later run `tehas labels` on the host on create and upgrade; with an earlier industry, run `tehas labels` once as the tehas user. It names each label missing from the repository and pins, by the same rule, the granting labels it finds. On every road, a read of the labels that fails now fails `tehas labels` and pins nothing, where it went on and could write a file with no pins.
+- The pages say who pins the labels: `tehas setup`, `tehas labels`, or the industry through `tehas labels`. The poll never pins; with no pins it says so on every poll, whatever room it has.
+- A factory with an adapter upstream gets git's identity for its bot account when the ids of its accounts are recorded, by install.sh and by `tehas update`: the login of the `TEHAS_BOT_LOGIN` line and the id recorded for it. Before, no step set it, and the first work cycle stopped with "git user.name and user.email are not set". An identity that is set already is kept, before anything else is asked. Where git has none, a login or an id that is not there is named and nothing is written (tehas-app/tehas-factory#5720).
+
+### Known issues
+
+- The record of which calls of the GitHub plugin work against GitHub is made from the run of this release candidate, with the plugin v2.0.0-rc.2 it pins, and these notes give its counts once that run is done (tehas-app/tehas-factory#5686). Until then the record is that of v2.2.0-beta.2: of the 79 calls a factory makes, 72 were seen to work in a recorded run. Seven rest on reading the code alone: `site.configure-instance`, `identity.assignable`, `ticket-writes.prepare`, `tickets.link`, `code-host.cite`, `code-host.link` and `code-host.recent-releases`. Five were served only with a stand-in for the planner or with a section of a plan written by hand.
+- Three calls in the industry's record are served by no released plugin, so their rows cannot be dated by a run until a plugin serves them: `ticket-writes.wait-on` and `ticket-writes.stop-waiting`, for no released plugin lets the industry read a ticket's blocked marker, so the App never writes the "blocked by" link (tehas-app/tehas-plugin-github#335), and `code-host.archive`, for the plugin asks GitHub for the source archive in a form GitHub refuses (tehas-app/tehas-plugin-github#336). Both are fixed on the plugin's main branch and not yet released. A fourth call, `tickets.filed-by`, is made from the workshop chat, which the test run of this candidate could not drive, so it left the industry record for this release; it comes back, dated, when a later run serves it.
+- These still ask GitHub directly and not through the adapter host:
+  - `gh` in the container of a cycle, the one of the GitHub plugin's kit, with the token from the mounted folder: what the agent reads with it, and the pull request at the end of the cycle (tehas-app/tehas-factory#5666).
+  - `tehas adapter check` and the read of the App's login sign with the App's key in their own process, and so does `tehasbot adapter-token` where no adapter host takes the call (tehas-app/tehas-factory#5226).
+  - `tehas setup` checks that the App reaches your repository and makes its token by calls of its own (tehas-app/tehas-factory#5240).
+  - Git fetches and pushes as before, with its token from `tehasbot git-credential`, and so does the build of the sandbox image (tehas-app/tehas-factory#5687).
+- On a new install, `tehas setup` runs before root's `bootstrap.sh plugins` step, so the host's own token it makes is minted by the adapter's app in this process over every repository the app is installed on. Until that token ends, within the hour, each command it is handed prints a line that begins `tehas: the kept token was minted by the adapter's app in this process when no adapter host took the call`, also after root's step; then the adapter host mints the next one and the line stops (tehas-app/tehas-factory#5658).
+- Behind an industry the tokens come from the industry's gateway. With `TEHAS_ADAPTER_UPSTREAM` set, the record of the user ids and the pins of `tehas setup` get their token in a process of their own (tehas-app/tehas-factory#5638). The App's key is still read in the program itself and not by the adapter host alone: the checks of `tehas setup` and of the App, the signing of the login, the three pins and the release manifest sign with it there, and so does the mint of a host that has no adapter host (tehas-app/tehas-factory#5658).
+- The known issues of the GitHub plugin v2.0.0-rc.2 hold for this release too.
+- With the MCP ticket tools on (`TEHAS_MCP=1`), a pull request shows no body and no issues it closes, and a search does not find text in a pull request's body, because the GitHub plugin v2.0.0-rc.2 reads changes without their bodies (tehas-app/tehas-plugin-github#333).
+- Where a read of the queue fails in any way but a refusal of its input, such as an answer cut at its bound, a rate limit, or a token that is signed out or may not read, `tehas status` and the health line say that the adapter did not answer, and `checks.queue.staleWhy` is left out. A read that GitHub refuses as not valid is said as refused, with the plugin v2.0.0-rc.2 (tehas-app/tehas-factory#5664).
+- A few messages still say GitHub where the adapter answered or failed to answer, such as the dispatcher's `ERROR: GitHub did not answer for pull request #<pr> of <repo>` (tehas-app/tehas-factory#5671).
+- The plugin laws that `scripts/plugin-laws.sh` and the `plugin-laws` workflow run on the packaged GitHub plugin run red: the run on record, on v2.0.0-rc.1, failed 16 of its 33 groups, and v2.0.0-rc.2 does not yet hold the fuller book (tehas-app/tehas-factory#5158). The cause is the plugin's book of recorded answers, which does not hold the requests the laws send; the cure is a fuller book in the plugin (tehas-app/tehas-plugin-github#324).
+- The shell tests' limit follows the speed of the machine, and nextest ends a test that hangs, but the check that GitHub runs on a change can still end red on a slow runner by time alone, with no test failed (tehas-app/tehas-factory#5580). A release is held to the whole check on a faster machine of the project and to the release gate.
+- An open issue whose history of label and title changes is past the limit of the plugin's read is left out of every poll: no work starts on it, and a cycle of it is not stopped or finished by the poll. Close that issue, and open a new one for its work (tehas-app/tehas-factory#5657).
+- Signing in on a plugin's view works only for people who can see the GitHub App, which is private when `tehas setup --new-app` made it: a person outside the account that owns it, an outside collaborator among them, gets GitHub's 404 page, and a sign-in started for a plugin that is not pinned and ready answers an empty 404 (tehas-app/tehas-factory#5708).
+- At a shutdown of the computer a cycle that is not done within the few seconds the system gives it does not finish its work. `tehas drain --wait 3600` before a shutdown avoids it; no work starts after a drain until you run `tehas limit clear` (tehas-app/tehas-factory#5688).
+- In a repository with no CI, the ci step of the cycle's agent may read the empty list of checks as a failure and end the cycle at the ci retry cap, whose handoff says `CI failed 2 times in a row`, though nothing failed. The pull request stays as it is and can be merged by a person, or a reply to the park comment with one of the retries it offers starts the issue again. Seen since v2.2.0-beta.1 (tehas-app/tehas-factory#5698).
+- After root's step `systemctl --failed` lists `tehas-op-<id>.service`, the program for start hooks of plugins. It has no socket yet and ends at once. Nothing else needs it, and you can leave it as it is (tehas-app/tehas-factory#5689).
+- A planning session does not end by itself when you take `tehas:question` off an issue whose history of label changes cannot be read whole. The poll says so and names the issue. Close the issue, or put the label back and reply `End this planning session` (tehas-app/tehas-factory#5657).
+- Pictures and attached files of an issue in a private repository do not arrive. With `TEHAS_WORK_IMAGES=on` such an issue starts no cycle, and the line says why: leave the setting off there. Those of a public repository arrive (tehas-app/tehas-plugin-github#331).
+- A project whose name begins with a dot or ends in `.lock` gets no token (tehas-app/tehas-plugin-github#310). 2.1 could serve such a project, so do not update a host that has one.
+- A host that reaches GitHub through a proxy alone cannot take this release. The adapter host speaks to GitHub directly and reads no proxy setting, where 2.1 asked `gh`, which does. The update stops before it changes anything (tehas-app/tehas-factory#5659).
+- On a host that runs v2.2.0-alpha.13 to alpha.16, `tehas update` cannot list the releases, with `--to` too (tehas-app/tehas-plugin-github#301). Set such a host up anew with this version.
+- A long run of letters and digits glued after a word that ends in sk-, such as disk- followed by a hash, is hidden as a key would be (tehas-app/tehas-factory#5690).
+- `tehas dispatch` or `tehasbot dispatch` typed while another poll holds the dispatcher's lock ends 0 and prints nothing unless the poll that holds the lock has hung for more than half an hour, which it warns of once; the running poll does the work, and `tehas dispatch --dry-run` says that another poll holds the lock (tehas-app/tehas-factory#5709).
+- Behind an industry earlier than v2.2.0-rc.1, nothing pins the labels of a factory the industry made, so no `tehas:ready` is credited and no cycle starts; the dispatcher says `no label pins in state/labels: run tehas labels` on every poll. Run `tehas labels` once as the tehas user, after the industry has made the labels.
+- The adapter host serves at most 8 connections at once, shared by all its callers: the console, the dispatcher, a running cycle and its agent, and the MCP server. When a cycle starts during a status poll, the poll's read of the epics or the tickets can be turned away for that one poll and log "the adapter host refused the realm question: the work asked about ended in error". Nothing is lost: the next poll reads again, and the files of the last good read stay in place (tehas-app/tehas-factory#5719).
+
+### Adopter action
+
+- Upgrade a test host only. `latest` never points at a pre-release, so name the version.
+- From any version, before you update: take any `GH_TOKEN` line out of `instance.env`, for with it every command stops with 78 (tehas-app/tehas-factory#5568). If you used `gh` on the host, install your own: the update removes `~/tehas/shim`, and `bootstrap.sh user` installs no `gh`. The `gh` an older `bootstrap.sh` put in `~/tehas/bin` stays, at its old pin, for the way back to a version before 2.2, and it comes first on `PATH` in the tehas user's shells and units, so `gh` there runs that old pin, which nothing of 2.2 calls. Run your own by its full path, or remove `~/tehas/bin/gh` if you will not go back to a version before 2.2 (tehas-app/tehas-factory#5181).
+- From v2.2.0-beta.6, as the tehas user: this release has the code of v2.2.0-beta.6 and the three cures for a factory behind an industry named in Changes. On such a factory the update gives git the bot's identity; industry v2.2.0-rc.1 and later pin the labels on the upgrade; with an earlier industry, run `tehas labels` once as the tehas user. End your development sessions first, and any `tehas plan` you started by hand, then run `tehas drain --wait 3600`, `tehas update --to v2.2.0-rc.1`, `tehas adapter check`, and `tehas limit clear` to let work start again after the drain. No setting, no store step, no alert word and no step of root changes, but see below for when install.sh and `tehas update` stop with 78 on a factory with an adapter upstream, `bootstrap.sh` is not asked for again, and the sandbox image is not rebuilt.
+- From v2.2.0-beta.5, v2.2.0-beta.4 or v2.2.0-beta.3, as the tehas user. End your development sessions first, and any `tehas plan` you started by hand:
+
+  ```
+  tehas drain --wait 3600
+  tehas update --to v2.2.0-rc.1
+  ```
+
+  Then run `tehas adapter check`, and `tehas limit clear` to let work start again after the drain. Since v2.2.0-beta.3 no setting and no store step changes, and root has no new step; the alerts below change. The `bootstrap.sh` of this release installs no `gh`, and `host/versions.env` has no `GH_VERSION` or `GH_SHA256`; root need not run it again for this release. The update leaves the `~/tehas/bin/gh` that an older `bootstrap.sh user` put there. install.sh's `later:` line asks for `bootstrap.sh user` because `versions.env` changed; it has no tool to install for this release, so it can wait.
+
+  The update from these versions does not rebuild the sandbox image. Nothing the image is built from changed: its files in `host/sandbox`, the lines of `host/versions.env` it reads and the kit of the GitHub plugin are those of v2.2.0-beta.3. The `gh` pins that left `host/versions.env` are not counted as the image's, for the image never used them. The same holds from v2.2.0-beta.2. From v2.2.0-beta.1 or from 2.1 the update rebuilds the image once, its base and the layer on top, because the image's files in `host/sandbox` changed since then, and so did the kit of the GitHub plugin, which 2.1 does not have. How long that build takes depends on what Docker still has cached from earlier builds: on the project's build machine such builds took from under a minute to about half an hour. The update waits up to half an hour for the build. If it says that the sandbox step is not done, run `tehas update --pending` before `tehas limit clear`: it runs the build again, and the drain above keeps work from starting until then.
+- From v2.2.0-beta.4 or v2.2.0-beta.3: a script that reads the status of `tehasbot adapter-token` meets exit 1 in the two places the Adopter action of v2.2.0-beta.5 names (tehas-app/tehas-factory#5638).
+- From v2.2.0-beta.2, from v2.2.0-beta.1 or from 2.1, v2.1.7 among them, follow the Adopter action of v2.2.0-beta.3 in this changelog, with `v2.2.0-rc.1` in place of `v2.2.0-beta.3` in its commands. Its notes hold for this release too, and so does the note of v2.2.0-beta.5 on the exit 1 of `tehasbot adapter-token`. v2.1.7 asks nothing of its own to carry over.
+- From any version: an alert on the queue's words must match the new ones. A read of the queue that did not answer, or whose answer could not be read, says `the adapter did not answer` where earlier versions said `GitHub did not answer`, on the status line, `queue     stale: <what> kept from an earlier read, the adapter did not answer`, and in the health line, `The queue snapshot is <age> old: the adapter did not answer the last polls.`, where it said `The queue snapshot is <age> old: GitHub did not answer the last polls.`. A refused read of the queue says `refused` and the port's reason in both, such as `refused: an input is not valid`, and names no error type of GitHub (tehas-app/tehas-factory#5664); from 2.1, an alert on the words v2.1.7 gives a refused read, `GitHub refused the read as` and GitHub's error type, must match these too. The health line's `GitHub failed <n> calls in the last <m> min, the last: ...` became `The adapter failed <n> calls in the last <m> min, the last: ...`, and its `The App's install needs Contents write on the product repository.` became `The install of the adapter's app needs Contents write on the product repository.`; an alert on another message the Changes above list must match its new form too (tehas-app/tehas-factory#5253).
+
+- The messages of the cycle, the dispatcher and the token renewer listed
+  here name the adapter or the code host where they named GitHub
+  (tehas-app/tehas-factory#5253). An alert on any of these old forms must
+  match the new one:
+  - `refuse #<issue>: GitHub's answer for it could not be read` became
+    `refuse #<issue>: the adapter's answer for it could not be read`.
+  - `refuse #<issue>: GitHub could not be asked what the number is (...)`
+    became
+    `refuse #<issue>: the adapter could not be asked what the number is (...)`.
+  - `refuse #<issue>: GitHub's answer for its labels could not be read (...)`
+    became
+    `refuse #<issue>: the adapter's answer for its labels could not be read (...)`.
+  - `refuse #<issue>: GitHub could not be asked for its labels (3 tries, the last: ...)`
+    became
+    `refuse #<issue>: the adapter could not be asked for its labels (3 tries, the last: ...)`.
+  - `tehas work: the issue could not be read for its text: GitHub refused the read, not starting a cycle`
+    became
+    `tehas work: the issue could not be read for its text: the adapter refused the read, not starting a cycle`,
+    and the issue's comment
+    `` Tehas started no cycle: the issue could not be read for its text: GitHub refused the read. To retry, apply `tehas:ready`. ``
+    became
+    `` Tehas started no cycle: the issue could not be read for its text: the adapter refused the read. To retry, apply `tehas:ready`. ``.
+    Where the start could not get ready for the read, the old form
+    `the issue could not be read for its text: GitHub refused the read`
+    became
+    `the issue could not be read for its text: the adapter host could not be reached`,
+    or `the issue could not be read for its text: no answer within <N>s`
+    when the wait ran out, or `the issue could not be read for its text: the adapter refused the read`
+    where the adapter refused it, or `the issue could not be read for its text`
+    alone for another cause; and where the read itself failed other than
+    by a refusal or the wait, such as a site that could not be reached,
+    the old form became `the issue could not be read for its text` alone
+    (tehas-app/tehas-factory#5665). An alert on the old
+    form must match these too.
+  - `tehas work: #N is not an open issue, as GitHub answers for it, not starting a cycle`
+    became
+    `tehas work: #N is not an open issue, as the adapter answers for it, not starting a cycle`,
+    and the issue's comment
+    `` Tehas started no cycle: #N is not an open issue, as GitHub answers for it. To retry, apply `tehas:ready`. ``
+    became
+    `` Tehas started no cycle: #N is not an open issue, as the adapter answers for it. To retry, apply `tehas:ready`. ``
+  - The report's
+    `WARN: the journal will not record the report of #N: its writes go to GitHub with no row`
+    became
+    `WARN: the journal will not record the report of #N: its writes go to the code host with no row`.
+  - The issue's comment
+    `Tehas cycle stopped, and its pull request could not be looked up: GitHub did not list the pull requests of the branch ... Look for one there before you retry.`
+    became
+    `Tehas cycle stopped, and its pull request could not be looked up: the adapter did not list the pull requests of the branch ... Look for one on the code host before you retry.`
+  - The issue's comment
+    `Tehas cycle handed off with its pull request open and its review unfinished: ... so tehas read its run log for the step it was in and GitHub for the bot's pull request on its branch: ...`
+    became
+    `Tehas cycle handed off with its pull request open and its review unfinished: ... so tehas read its run log for the step it was in and the adapter for the bot's pull request on its branch: ...`.
+  - The dispatcher's `ERROR: GitHub's answer for #N could not be read`
+    became `ERROR: the adapter's answer for #N could not be read`.
+  - The dispatcher's
+    `#N is marked tehas:running: the mark GitHub did not answer was made`
+    became
+    `#N is marked tehas:running: the mark the adapter did not answer was made`.
+  - The token renewer's `tehas: the GitHub token was not renewed, again in Ns`
+    became `tehas: the adapter token was not renewed, again in Ns`.
+
+- The messages of the setup, the token, the settings, the record of the
+  user ids and the update listed here name the adapter, the adapter's app,
+  the code host or github.com where they named GitHub or its App
+  (tehas-app/tehas-factory#5253). The Changes above list others. An alert
+  on any of these old forms must match the new one:
+  - The line that says a plugins run is owed, from `install.sh`, the update,
+    the setup and the token:
+    `until that run goes, no call of the factory reaches GitHub and the factory starts nothing`
+    became
+    `until that run goes, no call of the factory reaches the adapter and the factory starts nothing`.
+  - The settings: `TEHAS_BOT_LOGIN is not valid: expected the login of a GitHub App, <slug>[bot] (see <file>)`
+    became `TEHAS_BOT_LOGIN is not valid: expected the login of the adapter's app, <slug>[bot] (see <file>)`;
+    `TEHAS_BOT_LOGIN is not set: the factory acts as its App era login <login> from state/github/login ...`
+    became `TEHAS_BOT_LOGIN is not set: the factory acts as the adapter's app login <login> from state/github/login ...`;
+    `TEHAS_BOT_LOGIN is not set and state/github/login holds no App login: ...`
+    became `TEHAS_BOT_LOGIN is not set and state/github/login holds no login of the adapter's app: ...`;
+    and `TEHAS_FIXER_LOGIN is no longer read: the millwright is the GitHub App's login, ...`
+    became `TEHAS_FIXER_LOGIN is no longer read: the millwright is the login of the adapter's app, ...`.
+  - A line of `state/account-ids` that names no valid login: `the login is not a GitHub login`
+    became `the login is not a valid login`.
+  - The notice of a release repository or an origin that still names the
+    old repository: `which works only while GitHub redirects it`
+    became `which works only while github.com redirects it`; and the update's
+    `release: there is no release to read from <repo>: the name is wrong, or the repository is private, and GitHub answers the same for both`
+    ends `and github.com answers the same for both`.
+  - The token: `tehas: the GitHub App's key is not readable at <file>`
+    became `tehas: the key of the adapter's app is not readable at <file>`;
+    `tehas: the GitHub App's token could not be signed with <file>`
+    became `tehas: the token of the adapter's app could not be signed with <file>`;
+    `tehas: the GitHub App's login is now <login>, not <old>`
+    became `tehas: the login of the adapter's app is now <login>, not <old>`;
+    `tehas: GitHub did not answer GET /app for app <id>` and
+    `tehas: GitHub's answer for app <id> held no slug`
+    became `tehas: the code host did not answer GET /app for app <id>` and
+    `tehas: the code host's answer for app <id> held no slug`;
+    `tehas: could not find the GitHub App's installation on <repo>: ...`
+    became `tehas: could not find the installation of the adapter's app on <repo>: ...`;
+    `tehas: the kept token was minted by the App in this process when no adapter host took the call: it reaches every repository the App is installed on, ...`
+    became `tehas: the kept token was minted by the adapter's app in this process when no adapter host took the call: it reaches every repository the app is installed on, ...`;
+    `tehas: ..., so the App mints the token in this process ...`
+    became `tehas: ..., so the adapter's app mints the token in this process ...`;
+    `tehas: the App may not write <what> on <repo>: the adapter host mints the host's token only for an App with contents, issues and pull_requests write`
+    became `tehas: the adapter's app may not write <what> on <repo>: the adapter host mints the host's token only for an app with contents, issues and pull_requests write`;
+    `tehas: GitHub answers the token for <name>, not for <named>`
+    became `tehas: the code host answers the token for <name>, not for <named>`;
+    `tehas: GitHub's answer for the token of <named> named no repository: ...`,
+    `tehas: GitHub's answer for the narrowed mint named no repository: ...`,
+    `tehas: GitHub named no repository for the token and would not answer the id of <repo>` and
+    `tehas: GitHub's answer for the app's token held no token and expiry`
+    say `the code host` where they said `GitHub`;
+    `tehas: the App the token is kept for could not be noted in <file>`
+    became `tehas: the adapter's app the token is kept for could not be noted in <file>`;
+    `tehas: <what> has no route through an upstream: it asks the GitHub App alone, and the App is asked on the direct path only`
+    became `tehas: <what> has no route through an upstream: it asks the adapter's app alone, and the adapter's app is asked on the direct path only`,
+    and its `the GitHub App mints it alone` became `the adapter's app mints it alone`;
+    and `read-only: the App mints the writes, and a read-only host asks it for none`
+    became `read-only: the adapter's app mints the writes, and a read-only host asks it for none`.
+  - The making of the app by `tehas setup --new-app`:
+    `To make the GitHub App <name> for the <account> <owner>, paste this link into your browser's address bar:`
+    became `To make the app <name> for the <account> <owner> on GitHub, paste this link into your browser's address bar:`;
+    the question `The factory's GitHub App: new to make one, or the ID of one you have`
+    became `The adapter's app: new to make one, or the ID of one you have`;
+    `--new-app reads GitHub's code on standard input: ...`
+    became `--new-app reads the code on standard input: ...`;
+    `GitHub did not answer the making of the app from the code (...)`
+    became `the adapter did not answer the making of the app from the code (...)`;
+    `find it among your GitHub Apps` became `find it among your apps on GitHub`
+    in the two lines that say so (the second with `Find`), and `If GitHub's answer carried no client id and secret`
+    became `If the adapter's answer carried no client id and secret`;
+    `made the GitHub App <slug>: TEHAS_ADAPTER_APP_ID=<id> written to ...`
+    became `made the adapter's app <slug>: TEHAS_ADAPTER_APP_ID=<id> written to ...`;
+    `GitHub did not say where <slug> is installed (...); ...`
+    became `the adapter did not say where <slug> is installed (...); ...`;
+    `GitHub's answer for the new app held no ID, name and key; find the app among your GitHub Apps, ...`
+    became `the adapter's answer for the new app held no ID, name and key; find the app among your apps on GitHub, ...`;
+    `GitHub's answer for the new app held no client id and secret; ...`
+    became `the adapter's answer for the new app held no client id and secret; ...`;
+    and `the address does not carry the state this run sent to GitHub`
+    became `the address does not carry the state this run sent`.
+  - The checks of `tehas setup`: `GitHub's answer for the app's token held no token; ...`,
+    `GitHub did not say the app's name; ...`,
+    `GitHub could not answer the id of <repo> (...); ...` and
+    `GitHub's list of the app's repositories does not name <repo>; ...`
+    say `the code host` where they said `GitHub`;
+    `GitHub did not give the ID of <login> ...` and
+    `GitHub's answer held no ID for <login>; ...`
+    became `the adapter did not give the ID of <login> ...` and
+    `the adapter's answer held no ID for <login>; ...`;
+    `no GitHub App: give --new-app to make one, or --app-id <id> --app-key-file <key>`
+    became `no adapter's app: give --new-app to make one, or --app-id <id> --app-key-file <key>`;
+    `the labelers are GitHub logins separated by spaces, not: ...`
+    became `the labelers are logins separated by spaces, not: ...`;
+    `the app's owner is a GitHub login, not: <owner>`
+    became `the app's owner is a login, not: <owner>`;
+    `the App's client id is one word with no space, not: ...`,
+    `the App's client secret in <file> is not one word with no space`,
+    `the App's client in <file>`,
+    `could not write the App's client to <file>: ...` and
+    `the App's client id and secret written to <file> and <file>`
+    say `the app's client` where they said `the App's client`.
+  - `tehas setup` with an upstream named:
+    `--app-id, --app-key-file and --new-app are not used with an upstream named: no key is installed and no App is made`
+    ends `no app is made`;
+    `the release's entry names no host for the child to dial, so the App ask stops: nothing was written`
+    says `the app ask stops`;
+    `the App <id> configured before stays in instance.env beside the upstream: ...`
+    became `the adapter's app <id> configured before stays in instance.env beside the upstream: ...`;
+    `no App of the factory's: the run drops the person's gh token, its gh asks the factory's shim and its git the factory's credential helper, on the token minted through the upstream`
+    became `no app of the factory's: the run drops the person's gh token, and its git asks the factory's credential helper, on the token minted through the upstream`;
+    `no App token check: with an upstream named there is no App of the factory's to mint one`
+    became `no app token check: with an upstream named there is no app of the factory's to mint one`.
+  - The pin of the project's id, from the setup and the update:
+    `GitHub could not be asked for the id of <repo>: ...`,
+    `GitHub answers no id for <repo>: the project pin was not recorded`,
+    the same two `through the token minted through the upstream`, and
+    `no answer for the project id of <repo> yet: GitHub gave none, ...`
+    say `the code host` where they said `GitHub`.
+  - `tehas update --check`, for a cycle token that cannot push:
+    `The cycle token is the GitHub App's, narrowed to <repo> with Contents and Pull requests write and Issues read.`
+    became `The cycle token is that of the adapter's app, narrowed to <repo> with Contents and Pull requests write and Issues read.`;
+    with an upstream, `The upstream mints it from its own GitHub App, ...`
+    became `The upstream mints it from its own app, ...`, and
+    `--check asks the App alone` became `--check asks the adapter's app alone`.
+- From any version: if the dispatcher's log says `no label pins in state/labels: run tehas labels`, run `tehas labels` as the tehas user.
+- From any version: on a factory with an adapter upstream that was set up before this release, run `tehas update` once to give git the bot's identity. On a factory with an adapter upstream, install.sh and `tehas update` now stop with exit 78 when git has no identity and the instance has no `TEHAS_BOT_LOGIN` line or no user id is recorded for that login, and name the one that is missing; nothing is installed or updated until it is there.
+
 ## v2.2.0-beta.5 (2026-12-21)
 
 The fifth beta of the 2.2 line, with the GitHub plugin v2.0.0-rc.1. Behind an industry the token of a cycle, a planning turn and a session is asked of the adapter host, as without an industry, and `tehasbot adapter-token` drops a token for another repository, or for an id other than the one on record, with exit 1. The relay refuses a second open of an issue's title while the end of the first is not known, and a plugin is never given answer headers such as `set-cookie`, `www-authenticate` or `location`. For test hosts only.
