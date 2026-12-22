@@ -1287,15 +1287,20 @@ fn the_proposal_moves_the_branch_its_call_named_and_no_other() {
     let mut routes = json(&replay_routes_text(), tehas_core::call::store_failed);
     routes["methods"]["code-host-writes.propose"] = entry;
     let t = load_table(&routes.to_string(), "acme/widgets");
+    // The method's one PATCH is its ref update.
     let update = |words: &[(&str, &[&str])]| {
-        t.call(
-            "code-host-writes.propose",
-            &super::table_tests::given(words),
-        )
-        .expect("the proposal is routed")
-        .routes
-        .into_iter()
-        .find(|r| r.method == "PATCH" && r.path.ends_with("/git/refs/{ref}"))
+        let mut patches: Vec<_> = t
+            .call(
+                "code-host-writes.propose",
+                &super::table_tests::given(words),
+            )
+            .expect("the proposal is routed")
+            .routes
+            .into_iter()
+            .filter(|r| r.method == "PATCH")
+            .collect();
+        assert!(patches.len() <= 1, "one ref update: {patches:?}");
+        patches.pop()
     };
     let moved = update(&[("ref", &["heads/tehas/7-fix-labels"][..])])
         .expect("the ref update stands in the call");
