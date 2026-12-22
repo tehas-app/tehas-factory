@@ -37,8 +37,9 @@ if [ -r "$TEHAS_HOME/lib/config.sh" ]; then
   tehas_load || true
 fi
 # The GitHub App: git acts as the app, and a user token left in the
-# environment is dropped so nothing acts with it. A gh on the host is the
-# person's own: tehas puts none on PATH and installs none.
+# environment is dropped so nothing acts with it. tehas installs no gh. The gh
+# an older bootstrap.sh put in bin stays, first on PATH by tehas_tool_paths
+# above, for a version before 2.2; nothing of 2.2 calls it.
 if [ -r "$TEHAS_HOME/lib/adapter-app.sh" ]; then
   # shellcheck source=lib/adapter-app.sh
   . "$TEHAS_HOME/lib/adapter-app.sh"

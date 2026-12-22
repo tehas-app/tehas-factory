@@ -159,8 +159,8 @@ tehas adapter check
 
 It prints the app, the installation, the bot's login, when the token runs out
 and whether the installation reaches `TEHAS_REPO`, and never the token itself.
-tehas puts no `gh` on `PATH`: a `gh` on the host is the person's own and acts
-with their own login.
+tehas installs no `gh`, and a `gh` a person runs acts with their own login. The one an older `bootstrap.sh` put in `~/tehas/bin` stays, first on `PATH` in the tehas user's shells and units, so `gh` there runs that old pin, which nothing of 2.2 calls: run a `gh` of your own by its full path, or remove `~/tehas/bin/gh` if you will not go back to a version before 2.2
+([bootstrap.sh](/bootstrap)).
 
 ## The permission to read the checks
 

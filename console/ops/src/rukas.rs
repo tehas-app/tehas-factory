@@ -124,8 +124,13 @@ impl Outside for Real {
 }
 
 /// The id and the two labels of a line `image` asked docker for. One space
-/// apart, so a label that is not there leaves two spaces.
+/// apart, so a label that is not there leaves two spaces. With `.Id` in the
+/// format docker writes `<no value>` for a label that is not there: that is
+/// no label, as build.sh's read of the label alone and the update's
+/// same_layer take it. Taken out before the split, for both labels may be
+/// missing.
 fn labels(line: &str) -> (String, String, String) {
+    let line = line.replace("<no value>", "");
     let mut words = line.trim_end().splitn(3, ' ').map(|w| w.trim().to_string());
     let mut next = || words.next().unwrap_or_default();
     (next(), next(), next())
@@ -898,6 +903,59 @@ mod tests {
         assert_eq!(labels("sha256:1 abc "), l("sha256:1", "abc", ""));
         assert_eq!(labels("sha256:1 abc"), l("sha256:1", "abc", ""));
         assert_eq!(labels("sha256:1"), l("sha256:1", "", ""));
+    }
+
+    #[test]
+    fn docker_s_mark_of_a_missing_label_is_no_label() {
+        let l = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
+        assert_eq!(labels("sha256:1 abc <no value>"), l("sha256:1", "abc", ""));
+        assert_eq!(
+            labels("sha256:1 <no value> <no value>"),
+            l("sha256:1", "", "")
+        );
+    }
+
+    /// The image as docker answers the three fields for an image with no
+    /// tehas.layer label: the label's place holds docker's mark.
+    fn unlabelled() -> Fake {
+        let mut f = fake(&hex('b'));
+        f.image = Some(labels(&format!("sha256:1 {} <no value>", hex('b'))));
+        f
+    }
+
+    #[test]
+    fn an_image_with_no_layer_label_and_no_sandbox_dockerfile_has_not_moved() {
+        let d = TestDir::new("rukas-layer-unlabelled");
+        let mut g = given("release:0");
+        g.layer = Some(d.join("instance/sandbox.Dockerfile"));
+        let mut f = unlabelled();
+        let got = read(&d, &g, &mut f, NOW).unwrap();
+        assert!(got.get("layer").is_null());
+        assert!(got.get("instanceLayer").is_null());
+        assert_eq!(got.get("layerMoved"), &J::Bool(false));
+        // The update reads the same pair as current.
+        assert_eq!(crate::sandbox::layer_current("", ""), (String::new(), true));
+    }
+
+    #[test]
+    fn an_image_with_no_layer_label_moved_from_a_sandbox_dockerfile() {
+        let d = TestDir::new("rukas-layer-unlabelled-file");
+        let file = d.join("instance/sandbox.Dockerfile");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "FROM x\n").unwrap();
+        let mut g = given("release:0");
+        g.layer = Some(file.clone());
+        let mut f = unlabelled();
+        let got = read(&d, &g, &mut f, NOW).unwrap();
+        assert!(got.get("layer").is_null());
+        assert_eq!(got.get("layerMoved"), &J::Bool(true));
+        // Built from FROM x, and the file is FROM y now.
+        let sum = crate::sandbox::layer_sum(&file).unwrap();
+        f.image = Some(labels(&format!("sha256:1 {} {sum}", hex('b'))));
+        fs::write(&file, "FROM y\n").unwrap();
+        let got = read(&d, &g, &mut f, NOW).unwrap();
+        assert_eq!(got.get("layer").text(), sum);
+        assert_eq!(got.get("layerMoved"), &J::Bool(true));
     }
 
     #[test]
