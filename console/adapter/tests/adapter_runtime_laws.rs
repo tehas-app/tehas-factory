@@ -40,6 +40,21 @@ use tehas_ports::{
 };
 use wasmtime::{ResourceLimiter, StoreLimits, StoreLimitsBuilder};
 
+/// The socket and the actor of the `n`th of the host's
+/// [`host::MAX_LIVE`] places: the dispatcher's takes its kept place and
+/// every shared one, the console's and MCP's their kept places, so
+/// `0..MAX_LIVE` fills the whole host. MCP's socket answers reads alone.
+fn place(n: usize) -> (Socket, p::Actor) {
+    let dispatch = host::KEPT_EACH + host::MAX_SHARED;
+    if n < dispatch {
+        (Socket::Dispatch, full())
+    } else if n == dispatch {
+        (Socket::Console, full())
+    } else {
+        (Socket::Mcp, p::Actor::Ours(p::Scope::Read))
+    }
+}
+
 /// A file list no `Blobs` is asked of: the proposal of the given entry
 /// carries no files, and its sums are read before the adapter is entered.
 struct NoFiles;
@@ -130,13 +145,14 @@ fn after_eight_looping_calls_all_eight_places_come_back_and_a_ninth_is_served() 
     let rt = runtime(&cfg);
     let _threads = host::bind_and_serve(&cfg, rt).expect("the sockets bind");
     let eight: Vec<_> = (0..host::MAX_LIVE)
-        .map(|_| {
+        .map(|n| {
             let sock = sock.0.clone();
             std::thread::spawn(move || {
-                let site = operator::site_at(&sock, Socket::Dispatch, Ok(None));
+                let (socket, by) = place(n);
+                let site = operator::site_at(&sock, socket, Ok(None));
                 let view = site.until(At::new(secs() + 2));
                 let mut h = view
-                    .tickets(&full(), C)
+                    .tickets(&by, C)
                     .expect("the handle opens before the deadline");
                 assert_eq!(h.list(&p::Filter::default(), bound(4)).err(), Some(TIMEOUT));
             })
@@ -653,25 +669,30 @@ fn a_trapped_call_frees_its_place_while_the_others_run() {
     // Seven calls hold seven of the eight places, and the eighth holds a
     // call that traps on its own: its place must come back at once,
     // while the seven still run, for the ninth connection to be served.
+    // The eight are spread over the sockets that fill the whole host, and
+    // the eighth, the trapped one, takes the last place free: MCP's kept
+    // place, which the ninth then finds again.
     let sock = temp();
     fs::write(sock.join("adapter.wasm"), component(Kind::GrowBoard)).expect("the bytes go");
     let cfg = test_config("0a1b2c3d", &sock, sock.join("adapter.wasm"));
     let rt = runtime(&cfg);
     let _threads = host::bind_and_serve(&cfg, rt).expect("the sockets bind");
     let held: Vec<_> = (0..host::MAX_LIVE - 1)
-        .map(|_| {
+        .map(|n| {
             let sock = sock.0.clone();
             std::thread::spawn(move || {
-                let site = operator::site_at(&sock, Socket::Dispatch, Ok(None));
+                let (socket, by) = place(n);
+                let site = operator::site_at(&sock, socket, Ok(None));
                 let view = site.until(At::new(secs() + 12));
-                let got = view.board(&full(), C);
+                let got = view.board(&by, C);
                 assert!(got.is_err(), "the board's maker loops");
             })
         })
         .collect();
     std::thread::sleep(Duration::from_millis(300)); // the seven are in
-    let site = operator::site_at(&sock, Socket::Dispatch, Ok(None));
-    let mut h = site.tickets(&full(), C).expect("the handle opens");
+    let (eighth, by) = place(host::MAX_LIVE - 1);
+    let site = operator::site_at(&sock, eighth, Ok(None));
+    let mut h = site.tickets(&by, C).expect("the handle opens");
     let got = h.list(&p::Filter::default(), bound(4));
     assert!(
         matches!(
@@ -690,8 +711,8 @@ fn a_trapped_call_frees_its_place_while_the_others_run() {
     let mut served = false;
     let mut last = None;
     for _ in 0..40 {
-        let ninth = operator::site_at(&sock, Socket::Dispatch, Ok(None));
-        match ninth.tickets(&full(), C) {
+        let ninth = operator::site_at(&sock, eighth, Ok(None));
+        match ninth.tickets(&by, C) {
             Ok(_) => {
                 served = true;
                 break;

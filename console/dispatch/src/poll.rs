@@ -464,6 +464,8 @@ fn writer(
         // Made once the poll's wiring opens the site: run_poll.
         ports: None,
         // The wiring's, set with the handles: run_poll.
+        let_go: Arc::new(|| {}),
+        // The wiring's, set with the handles: run_poll.
         mark_of: Arc::new(|_| None),
         named_link: Arc::new(|urls| {
             urls.iter()
@@ -756,6 +758,9 @@ pub fn run_poll(
     // cannot make them leaves the rows of the ports open: the settle says so
     // of each.
     w.ports = (wiring.handles)(home, &w.repo, w.port_calls.clone()).ok();
+    // The runs the poll starts ride the dispatcher's socket on a link of
+    // their own: the poll lets go of its site's link before each of them.
+    w.let_go = wiring.let_go.clone();
     // The word to mark map of the poll, made at the same open: the host
     // inverts the site's `mark-name` over the closed mark list once, and
     // every ask's label word is resolved through it (#3325).
@@ -2006,6 +2011,7 @@ mod tests {
                     .collect()
             }),
             assignee: None,
+            let_go: Arc::new(|| {}),
         }
     }
 

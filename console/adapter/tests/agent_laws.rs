@@ -2,10 +2,12 @@
 //! agent's own alone, where the unit named the uid; the folder and the
 //! file are the host's, made to a fixed shape; and the socket holds at
 //! most its share of the host's places, so no single account spends the
-//! whole host on it.
+//! whole host on it. The cycles' socket holds its share too, and the
+//! places kept for the dispatcher, the console and MCP stay theirs
+//! whatever the cycles, the agent and the gate ask.
 
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -13,7 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tehas_adapter::config::Agent;
-use tehas_adapter::host::{self, MAX_AGENT};
+use tehas_adapter::host::{self, KEPT, KEPT_EACH, MAX_AGENT, MAX_CYCLE, MAX_LIVE, MAX_SHARED};
 use tehas_adapter::peer::Peer;
 use tehas_adapter_api::site::AdapterSite;
 use tehas_adapter_api::sockets::{self, Serve, Socket};
@@ -21,7 +23,7 @@ use tehas_ports as p;
 use tehas_ports::fake::{FakeSite, World};
 
 pub mod common;
-use common::{own_uid, temp, test_config};
+use common::{full, own_uid, temp, test_config, Temp};
 
 /// The host closed this end without an answer: nothing was read, and a
 /// caller reads the close as a host that is not there, never as an answer.
@@ -231,5 +233,364 @@ fn an_agent_of_the_login_users_uid_is_kept_off_the_five_sockets_by_its_group() {
             assert_eq!(site.is_ok(), holds, "{name}");
         }
         AdapterSite::connect(&agent, Serve::Agent, Ok(None)).expect("the agent's socket answers");
+    }
+}
+
+/// A served host with the agent's socket beside the five: the run that
+/// holds them, the socket folder, and the agent's folder.
+fn host_with_agent() -> (
+    Temp,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    Vec<std::thread::JoinHandle<()>>,
+) {
+    let run = temp();
+    let sock = run.join("sock");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&sock)
+        .expect("the socket folder");
+    let agent = run.join("agent");
+    let threads = serve(&sock, Some(agent.clone()));
+    (run, sock, agent, threads)
+}
+
+/// `n` connections to `path`, each registered by the host before the
+/// next arrives, every one kept.
+fn connect(path: &Path, n: usize) -> Vec<UnixStream> {
+    (0..n)
+        .map(|_| {
+            let stream = UnixStream::connect(path).expect("the file admits the connect");
+            std::thread::sleep(Duration::from_millis(50));
+            stream
+        })
+        .collect()
+}
+
+/// Whether the host admitted this connection: one it closed unread
+/// reads its end at once, one it admitted stays open and says nothing.
+fn admitted(stream: &mut UnixStream) -> bool {
+    stream
+        .set_read_timeout(Some(Duration::from_millis(300)))
+        .expect("a read timeout");
+    let mut byte = [0u8; 1];
+    match stream.read(&mut byte) {
+        Ok(0) => false,
+        Ok(_) => panic!("the host wrote to a caller that asked nothing"),
+        Err(_) => true,
+    }
+}
+
+/// The connections of `streams` the host admitted.
+fn held(streams: &mut [UnixStream]) -> usize {
+    streams.iter_mut().map(admitted).filter(|&a| a).count()
+}
+
+/// Many cycles at once, more than the whole host holds, with the agent
+/// and the plugin gate asking past their share as well: the dispatcher,
+/// the console and the MCP server are each served, all three at once,
+/// and a further cycle is answered as a host not there, nothing sent.
+#[test]
+fn past_every_cycle_the_dispatcher_the_console_and_mcp_are_each_served() {
+    let (_run, sock, agent, _threads) = host_with_agent();
+    let mut cycles = connect(&sock.join(Socket::Cycle.name()), 2 * MAX_LIVE + 1);
+    let mut agents = connect(&agent.join(sockets::AGENT_NAME), MAX_AGENT + 1);
+    let mut gate = connect(&sock.join(Socket::PluginGate.name()), MAX_LIVE);
+    let others = held(&mut cycles) + held(&mut agents) + held(&mut gate);
+    assert_eq!(others, MAX_SHARED, "the three sockets hold their share");
+    let mut kept: Vec<UnixStream> = [Socket::Dispatch, Socket::Console, Socket::Mcp]
+        .iter()
+        .flat_map(|s| connect(&sock.join(s.name()), 1))
+        .collect();
+    for (stream, name) in kept.iter_mut().zip(["dispatch", "console", "mcp"]) {
+        assert!(
+            admitted(stream),
+            "{name} is admitted beside the full cycles"
+        );
+    }
+    drop(kept);
+    std::thread::sleep(Duration::from_millis(200));
+    for socket in [Socket::Dispatch, Socket::Console, Socket::Mcp] {
+        let site = AdapterSite::connect(&sock, socket, Ok(None));
+        assert!(site.is_ok(), "{} is served", socket.name());
+    }
+    let late = tehas_adapter_api::operator::site_at(&sock, Socket::Cycle, Ok(None));
+    let refused = late.identity(&full(), p::Caller::new("cycle")).map(|_| ());
+    assert!(
+        matches!(
+            refused,
+            Err(p::Outcome::Unavailable {
+                sent: p::Sent::No,
+                ..
+            })
+        ),
+        "a cycle past the bound is answered unsent: {refused:?}"
+    );
+    assert_eq!(held(&mut cycles), MAX_CYCLE);
+}
+
+/// However many cycle connections arrive, the cycles' socket holds
+/// [`MAX_CYCLE`] places and no more: the agent finds the rest of the
+/// shared places, the gate none past them, and each kept socket its own
+/// kept place alone, up to the whole host.
+#[test]
+fn the_cycles_together_hold_their_bound_and_no_more() {
+    let (_run, sock, agent, _threads) = host_with_agent();
+    let mut cycles = connect(&sock.join(Socket::Cycle.name()), 2 * MAX_LIVE);
+    assert_eq!(held(&mut cycles), MAX_CYCLE);
+    let mut agents = connect(&agent.join(sockets::AGENT_NAME), MAX_AGENT);
+    assert_eq!(held(&mut agents), MAX_SHARED - MAX_CYCLE);
+    let mut gate = connect(&sock.join(Socket::PluginGate.name()), 2);
+    assert_eq!(held(&mut gate), 0, "the shared places are full");
+    let mut kept = 0;
+    for socket in KEEPERS {
+        let mut many = connect(&sock.join(socket.name()), MAX_LIVE);
+        assert_eq!(held(&mut many), KEPT_EACH, "{}", socket.name());
+        kept += KEPT_EACH;
+    }
+    assert_eq!(kept, KEPT, "the whole host is full");
+    assert_eq!(held(&mut cycles), MAX_CYCLE, "a refusal took no place");
+}
+
+/// The agent's bound holds beside the cycles' and composes with it: the
+/// agent first holds [`MAX_AGENT`], the cycles the shared places left,
+/// the gate none, and the dispatcher, the console and MCP their kept
+/// place each; the host holds [`MAX_LIVE`] connections in all and
+/// refuses the next of each kept socket.
+#[test]
+fn the_agents_bound_composes_with_the_cycles_and_the_whole() {
+    let (_run, sock, agent, _threads) = host_with_agent();
+    let mut agents = connect(&agent.join(sockets::AGENT_NAME), MAX_AGENT + 2);
+    let mut cycles = connect(&sock.join(Socket::Cycle.name()), 2 * MAX_LIVE);
+    let mut gate = connect(&sock.join(Socket::PluginGate.name()), MAX_LIVE);
+    let mut kept = Vec::new();
+    for socket in KEEPERS {
+        kept.extend(connect(&sock.join(socket.name()), MAX_LIVE));
+    }
+    let agent_held = held(&mut agents);
+    let cycle_held = held(&mut cycles);
+    assert_eq!(agent_held, MAX_AGENT);
+    assert_eq!(cycle_held, MAX_SHARED - MAX_AGENT);
+    assert_eq!(held(&mut gate), 0);
+    assert_eq!(held(&mut kept), KEPT);
+    for socket in KEEPERS {
+        let mut late = connect(&sock.join(socket.name()), 1);
+        assert!(
+            !admitted(&mut late[0]),
+            "the whole host is full: {}",
+            socket.name()
+        );
+    }
+    assert_eq!(agent_held + cycle_held + KEPT, MAX_LIVE);
+}
+
+/// A place comes back when its connection ends, also one that dies in
+/// the middle of a call's frame: every count is whole again, the
+/// cycles', the shared and the host's, with nothing kept by the dead.
+#[test]
+fn a_place_comes_back_when_its_connection_dies_mid_call() {
+    let (_run, sock, agent, _threads) = host_with_agent();
+    let cycle = sock.join(Socket::Cycle.name());
+    let mut cycles = connect(&cycle, 2 * MAX_LIVE);
+    assert_eq!(held(&mut cycles), MAX_CYCLE);
+    let mut kept: Vec<UnixStream> = KEEPERS
+        .iter()
+        .flat_map(|s| connect(&sock.join(s.name()), 1))
+        .collect();
+    assert_eq!(held(&mut kept), KEPT);
+    for stream in &mut cycles {
+        // The head of a frame of 64 bytes, and three of them: the call
+        // is begun and its caller dies before it is whole.
+        let _ = stream.write_all(&[0, 0, 0, 64, b'a', b'b', b'c']);
+    }
+    drop(cycles);
+    drop(kept);
+    std::thread::sleep(Duration::from_millis(300));
+    let mut cycles = connect(&cycle, 2 * MAX_LIVE);
+    assert_eq!(held(&mut cycles), MAX_CYCLE, "the cycles' places came back");
+    let mut agents = connect(&agent.join(sockets::AGENT_NAME), MAX_AGENT);
+    assert_eq!(
+        held(&mut agents),
+        MAX_SHARED - MAX_CYCLE,
+        "the shared places came back"
+    );
+    let mut kept: Vec<UnixStream> = KEEPERS
+        .iter()
+        .flat_map(|s| connect(&sock.join(s.name()), MAX_LIVE))
+        .collect();
+    assert_eq!(held(&mut kept), KEPT, "the host's places came back");
+}
+
+/// The sockets that keep a place, each its own: the dispatcher's, the
+/// console's and the MCP server's.
+const KEEPERS: [Socket; 3] = sockets::KEEPERS;
+
+/// The readers' case: four cycles and a gate caller hold every shared
+/// place, and three cycles run their attachment checker. Where the
+/// checker rode the console's socket it took the kept places and locked
+/// out the dispatcher and MCP; the console's socket holds its own place
+/// alone past the shared ones, and the checker a cycle runs rides the
+/// cycles' socket, counted with the cycles (attach's own law). Either
+/// way the dispatcher, the console and MCP are each served.
+#[test]
+fn four_cycles_a_gate_caller_and_three_cycle_checkers_leave_every_kept_socket_served() {
+    for checker in [Socket::Console, Socket::Cycle] {
+        let (_run, sock, _agent, _threads) = host_with_agent();
+        let mut cycles = connect(&sock.join(Socket::Cycle.name()), MAX_CYCLE);
+        assert_eq!(held(&mut cycles), MAX_CYCLE, "the four cycles are served");
+        let mut gate = connect(&sock.join(Socket::PluginGate.name()), 1);
+        assert_eq!(held(&mut gate), 1, "the gate caller is served");
+        let mut checkers = connect(&sock.join(checker.name()), 3);
+        let checked = held(&mut checkers);
+        assert!(checked <= 1, "{} checkers took kept places", checked);
+        for socket in KEEPERS {
+            if socket == checker {
+                continue;
+            }
+            let mut one = connect(&sock.join(socket.name()), 1);
+            assert!(
+                admitted(&mut one[0]),
+                "{} is served beside the checkers on {}",
+                socket.name(),
+                checker.name()
+            );
+        }
+    }
+}
+
+/// The attacker's case: the cycles hold their bound on the cycles'
+/// socket, and two of them end at once, each running its status pass.
+/// The pass is a command the cycle starts, so it carries the cycle's mark
+/// and picks its socket where every operator's site of the console does:
+/// it rides the cycles' socket, is refused there past the cycles' bound,
+/// and takes neither the console's kept place nor a shared one. A
+/// person's console command and the agent are each still served.
+#[test]
+fn two_cycles_status_passes_past_the_cycles_bound_leave_the_console_and_the_agent_served() {
+    let (_run, sock, agent, _threads) = host_with_agent();
+    let mut cycles = connect(&sock.join(Socket::Cycle.name()), MAX_CYCLE);
+    assert_eq!(held(&mut cycles), MAX_CYCLE, "the cycles hold their bound");
+    let marked =
+        |name: &str| (name == sockets::CYCLE_MARK).then(|| Socket::Cycle.name().to_string());
+    let status = sockets::console_cycle_or_dispatch(&marked);
+    let mut passes = connect(&sock.join(status.name()), 2);
+    assert_eq!(
+        held(&mut passes),
+        0,
+        "the status passes count against the cycles' bound, on {}",
+        status.name()
+    );
+    let mut person = connect(&sock.join(Socket::Console.name()), 1);
+    assert!(
+        admitted(&mut person[0]),
+        "the person's console command is served however many cycles run"
+    );
+    let mut agents = connect(&agent.join(sockets::AGENT_NAME), 1);
+    assert!(
+        admitted(&mut agents[0]),
+        "the agent finds a place while the cycles are full"
+    );
+}
+
+/// The dispatcher's poll while the cycles hold their bound and the agent
+/// a link: every shared place is taken. The dispatcher's own site holds
+/// the dispatcher's kept place, so a run on that socket finds no place
+/// while it does; the poll lets go of its link before each run it starts.
+/// Its status run and then its tidy carry the dispatcher's mark, ride the
+/// dispatcher's socket on one link each, and are served, and a person's
+/// console command is served beside each of them. After the runs the
+/// dispatcher's site takes a link again at its next call.
+#[test]
+fn the_polls_runs_and_a_persons_command_are_served_while_the_cycles_are_full() {
+    use p::Site as _;
+    let (_run, sock, agent, _threads) = host_with_agent();
+    let dispatcher =
+        AdapterSite::connect(&sock, Socket::Dispatch, Ok(None)).expect("the poll's preflight");
+    let mut cycles = connect(&sock.join(Socket::Cycle.name()), MAX_CYCLE);
+    assert_eq!(held(&mut cycles), MAX_CYCLE, "the cycles hold their bound");
+    let mut agents = connect(&agent.join(sockets::AGENT_NAME), 1);
+    assert_eq!(held(&mut agents), 1, "the agent holds a link");
+    let marked =
+        |name: &str| (name == sockets::DISPATCH_MARK).then(|| Socket::Dispatch.name().to_string());
+    let runs = sockets::console_cycle_or_dispatch(&marked);
+    assert_eq!(runs, Socket::Dispatch, "the poll's runs ride its socket");
+    let mut early = connect(&sock.join(runs.name()), 1);
+    assert!(
+        !admitted(&mut early[0]),
+        "a run finds a place while the dispatcher holds its link"
+    );
+    drop(early);
+    dispatcher.let_go_of_link();
+    std::thread::sleep(Duration::from_millis(200));
+    for run in ["status", "tidy"] {
+        let mut link = connect(&sock.join(runs.name()), 1);
+        assert!(admitted(&mut link[0]), "the poll's {run} run is served");
+        let mut person = connect(&sock.join(Socket::Console.name()), 1);
+        assert!(
+            admitted(&mut person[0]),
+            "a person's console command is served beside the poll's {run} run"
+        );
+        drop((link, person));
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let _tickets = dispatcher
+        .tickets(&p::Actor::Ours(p::Scope::Full), p::Caller::new("poll"))
+        .expect("the dispatcher's site opens a handle on a new link");
+    let mut late = connect(&sock.join(runs.name()), 1);
+    assert!(
+        !admitted(&mut late[0]),
+        "the dispatcher's site took its place again"
+    );
+}
+
+/// However many connections one socket that keeps a place makes while
+/// the shared places are full, it holds its own place alone: the kept
+/// places of the other two stay theirs, and each of them is served.
+#[test]
+fn one_kept_socket_cannot_take_anothers_kept_place() {
+    for greedy in KEEPERS {
+        let (_run, sock, _agent, _threads) = host_with_agent();
+        let mut gate = connect(&sock.join(Socket::PluginGate.name()), MAX_LIVE);
+        assert_eq!(held(&mut gate), MAX_SHARED, "the shared places are full");
+        let mut many = connect(&sock.join(greedy.name()), MAX_LIVE);
+        assert_eq!(held(&mut many), 1, "{} holds its own place", greedy.name());
+        for socket in KEEPERS.into_iter().filter(|s| *s != greedy) {
+            let mut one = connect(&sock.join(socket.name()), 1);
+            assert!(
+                admitted(&mut one[0]),
+                "{} keeps its place from {}",
+                socket.name(),
+                greedy.name()
+            );
+        }
+    }
+}
+
+/// Each socket that keeps a place is served while every other socket
+/// asks past its bound: the cycles', the agent's, the gate's and the
+/// other two kept sockets, all at once. The host then holds its whole,
+/// and a further connection of any socket is closed unread.
+#[test]
+fn each_kept_socket_is_served_while_every_other_socket_is_full() {
+    for kept in KEEPERS {
+        let (_run, sock, agent, _threads) = host_with_agent();
+        let mut others = connect(&sock.join(Socket::Cycle.name()), 2 * MAX_LIVE);
+        others.extend(connect(&agent.join(sockets::AGENT_NAME), MAX_AGENT + 1));
+        others.extend(connect(&sock.join(Socket::PluginGate.name()), MAX_LIVE));
+        for socket in KEEPERS.into_iter().filter(|s| *s != kept) {
+            others.extend(connect(&sock.join(socket.name()), MAX_LIVE));
+        }
+        assert_eq!(
+            held(&mut others),
+            MAX_LIVE - 1,
+            "{} alone is left",
+            kept.name()
+        );
+        let mut own = connect(&sock.join(kept.name()), 1);
+        assert!(admitted(&mut own[0]), "{} is served", kept.name());
+        for name in sockets::NAMES {
+            let mut late = connect(&sock.join(name), 1);
+            assert!(!admitted(&mut late[0]), "{name} past the whole host");
+        }
     }
 }

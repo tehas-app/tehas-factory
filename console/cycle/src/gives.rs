@@ -17,6 +17,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
+use tehas_adapter_api::sockets::{Socket, CYCLE_MARK};
 use tehas_core::call;
 use tehas_core::events;
 use tehas_core::home::{Home, State};
@@ -110,8 +111,10 @@ fn ask_within(home: &Path, verb: &str, args: &[String], secs: u64) -> Result<Val
             .stdout(writer.try_clone().map_err(|_| NoAnswer::NotRun)?)
             .stderr(writer);
         // The child holds no token: the environment is closed, as the
-        // fetch start's is, so no name of the caller rides the start.
+        // fetch start's is, so no name of the caller rides the start. It
+        // is marked as the cycle's own, so it rides the cycles' socket.
         tehas_core::attach_env::close(&mut cmd);
+        cmd.env(CYCLE_MARK, Socket::Cycle.name());
         cmd.spawn()
     };
     let mut child = child.map_err(|_| NoAnswer::NotRun)?;
@@ -180,12 +183,19 @@ fn take_within(
     child_args.splice(1..1, args.iter().map(|a| a.to_string()));
     // The child holds no token: what it fetches, it fetches through the
     // adapter's socket, as its own caller with read scope alone. Its
-    // environment is closed: the caller's names do not ride the start.
-    let ran = call::run_input_closed(
+    // environment is closed: the caller's names do not ride the start. It
+    // is marked as the cycle's own, so it rides the cycles' socket and
+    // counts with the cycles, never in a place kept for the console.
+    let mark = [(
+        std::ffi::OsStr::new(CYCLE_MARK),
+        std::ffi::OsStr::new(Socket::Cycle.name()),
+    )];
+    let ran = call::run_input_closed_env(
         &bin.to_string_lossy(),
         &child_args,
         Some(input),
         Duration::from_secs(secs),
+        &mark,
     );
     // What the checker said on its error stream goes to the cycle's log: a
     // check with no token says so there alone.
@@ -1763,6 +1773,123 @@ printf '%s\n' '{"api":1,"ok":true,"verb":"issue"}'
             fs::read_to_string(&record).unwrap_or_default(),
             "",
             "the child saw a planted name"
+        );
+    }
+
+    /// The cycle's checker is started marked as the cycle's, by both
+    /// roads, the verbs that fetch nothing and the fetch: it rides the
+    /// cycles' socket of the host and counts with the cycles, never the
+    /// console's. A mark standing in the cycle's own environment is not
+    /// what rides: the start sets its own.
+    #[test]
+    fn the_cycles_checker_is_started_marked_to_ride_the_cycles_socket() {
+        let _held = crate::testenv::hold();
+        let d = scratch("marked-child");
+        let bin = d.join("libexec/attach");
+        fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        let record = d.join("mark-seen");
+        let script = r#"#!/bin/sh
+printf '%s\n' "$1=${NAME:-none}" >> 'RECORD'
+printf '{"api":1,"ok":true,"verb":"%s"}\n' "$1"
+"#;
+        let script = script
+            .replace("RECORD", &record.to_string_lossy())
+            .replace("NAME", CYCLE_MARK);
+        tehas_core::testing::write_exe(&bin, &script).unwrap();
+        std::env::set_var(CYCLE_MARK, "console.sock");
+        let asked = ask(&d, "changed", &[]);
+        let took = take_within(&bin, "issue", &["7", "dir"], "{}", "1", 30);
+        std::env::remove_var(CYCLE_MARK);
+        assert!(asked.is_ok(), "{asked:?}");
+        assert_eq!(took, Ok(()));
+        let cycle = Socket::Cycle.name();
+        assert_eq!(
+            fs::read_to_string(&record).unwrap_or_default(),
+            format!("changed={cycle}\nissue={cycle}\n"),
+        );
+    }
+
+    /// No program the cycle starts rides the console's socket: the cycle
+    /// marks its own process before anything else, so every start that
+    /// passes the environment on passes the mark, and the only starts
+    /// that close their environment are the checker's two, which set the
+    /// mark again after the close (the law above). Nothing outside the
+    /// laws takes the mark away from a start or from the process. Each
+    /// file of the crate is read up to its laws.
+    #[test]
+    fn every_start_of_the_cycle_carries_its_mark() {
+        // It moves nothing, but it names the moves it looks for, so it
+        // stands under the one guard the scan of the cases asks for.
+        let _held = crate::testenv::hold();
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = vec![];
+        let mut dirs = vec![root.clone()];
+        while let Some(dir) = dirs.pop() {
+            for entry in fs::read_dir(&dir).expect("the sources read") {
+                let path = entry.expect("an entry").path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    files.push(path);
+                }
+            }
+        }
+        files.sort();
+        let closers = [
+            "env_clear(",
+            "attach_env::close(",
+            "attach_env::start(",
+            "_closed(",
+            "_closed_env(",
+        ];
+        let mut closed = vec![];
+        let mut unmarked = vec![];
+        for path in &files {
+            let name = path
+                .strip_prefix(&root)
+                .expect("under src")
+                .display()
+                .to_string();
+            if name.ends_with("tests.rs") || name == "testenv.rs" {
+                continue;
+            }
+            let text = fs::read_to_string(path).expect("the source reads");
+            let body = text
+                .split("#[cfg(test)]\nmod tests")
+                .next()
+                .unwrap_or_default();
+            for closer in closers {
+                closed.extend(body.matches(closer).map(|_| format!("{name}: {closer}")));
+            }
+            for taker in [
+                "remove_var(CYCLE_MARK",
+                "env_remove(CYCLE_MARK",
+                "TEHAS_CYCLE_MARK",
+            ] {
+                if body.contains(taker) {
+                    unmarked.push(format!("{name}: {taker}"));
+                }
+            }
+        }
+        assert_eq!(
+            closed,
+            ["gives.rs: attach_env::close(", "gives.rs: _closed_env("],
+            "a start closes its environment, and the mark with it"
+        );
+        assert!(unmarked.is_empty(), "the mark is taken away: {unmarked:?}");
+        let main = fs::read_to_string(root.join("main.rs")).expect("main reads");
+        assert!(
+            main.contains("fn main() {\n    mark_the_cycles();\n"),
+            "the cycle marks its process before anything else"
+        );
+        assert!(
+            main.contains("std::env::set_var(CYCLE_MARK, Socket::Cycle.name());"),
+            "the mark is the cycles' socket's name"
+        );
+        let scrubbed = fs::read_to_string(root.join("finish/cmd.rs")).expect("cmd reads");
+        assert!(
+            !scrubbed.contains("CYCLE_MARK"),
+            "the finish scrubs no mark from its starts"
         );
     }
 

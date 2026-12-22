@@ -299,6 +299,95 @@ fn a_status_run_from_a_cycles_copy_carries_the_token_its_home_keeps() {
     assert!(!st.site.asked().is_empty(), "the site was asked");
 }
 
+/// The status run a cycle starts at its end, `bin/tehasbot status` of its
+/// copy with the cycle's mark in its environment, goes through the front,
+/// `console run` and the settings load to the status pass, and its reads
+/// ride the cycles' socket: the load keeps the mark. Here the console's
+/// socket is gone and the cycles' stands, so the run no cycle started asks
+/// the site nothing and the marked run is answered.
+#[test]
+fn the_status_run_a_cycle_starts_rides_the_cycles_socket_through_the_load() {
+    use tehas_adapter_api::sockets::{Socket, CYCLE_MARK};
+    let w = World::new("cycle-mark");
+    let st = w.serve_keeping_gh(open_site());
+    fs::remove_file(st.sock_dir().join(Socket::Console.name()))
+        .expect("the console's socket taken away");
+    let copy = w.copied_install("cycle", w.console());
+    let status = format!("{}/bin/tehasbot status", copy.display());
+    w.unnamed(&format!("unset {CYCLE_MARK}; {status}"));
+    assert!(
+        st.site.asked().is_empty(),
+        "a status run no cycle started rode the cycles' socket: {:?}",
+        st.site.asked()
+    );
+    let r = w.unnamed(&format!(
+        "export {CYCLE_MARK}={}; {status}",
+        Socket::Cycle.name()
+    ));
+    assert_eq!((r.rc, r.out.as_str()), (0, ""));
+    assert!(
+        !st.site.asked().is_empty(),
+        "the status run the cycle started never reached the cycles' socket"
+    );
+    assert_eq!(sr(&w, ".queued | length"), "2");
+}
+
+/// The status run of the dispatcher's poll, `bin/tehasbot status` of the
+/// install as the dispatcher starts it, with the dispatcher's mark and the
+/// poll's name in its environment, holds one host link at a time, its
+/// children's included (the epics and the MCP server's tickets), and every
+/// one of them on the dispatcher's socket: the run counts as the
+/// dispatcher's own work and takes no place the host keeps for a person's
+/// console command, nor a shared one.
+#[test]
+fn the_polls_status_run_holds_one_link_on_the_dispatchers_socket() {
+    use tehas_adapter_api::sockets::{Socket, CYCLE_MARK, DISPATCH_MARK};
+    let w = World::new("one-link");
+    let world = open_site();
+    // A ticket a merge closed and that lacks the shipped mark: the run puts
+    // it on after its children, on a link of its own again.
+    let no = ChangeNo::new(10_050).expect("a change number");
+    world.clone().ticket(50, |t| {
+        t.title("t")
+            .closed_by(CloseReason::Done, Closer::Change { no, merged: true })
+    });
+    let st = w.serve_keeping_gh(world);
+    st.count_links();
+    let copy = w.copied_install("cycle", w.console());
+    let r = w.unnamed(&format!(
+        "unset {CYCLE_MARK}; export {DISPATCH_MARK}={} TEHAS_FROM_POLL=1 TEHAS_MCP=1; {}/bin/tehasbot status",
+        Socket::Dispatch.name(),
+        copy.display()
+    ));
+    assert_eq!((r.rc, r.out.as_str()), (0, ""));
+    assert_eq!(sr(&w, ".queued | length"), "2");
+    assert!(
+        w.home.join("mcp/tickets").is_dir(),
+        "the MCP server's tickets were read"
+    );
+    assert!(
+        st.writes_on(50)
+            .iter()
+            .any(|w| matches!(w, Write::Mark { .. })),
+        "the shipped mark was put on after the children"
+    );
+    assert_eq!(
+        st.links_opened(Socket::Console.name()),
+        0,
+        "the poll's status run rode the console's socket"
+    );
+    assert!(
+        st.links_opened(Socket::Dispatch.name()) > 0,
+        "the poll's status run never reached the dispatcher's socket"
+    );
+    assert_eq!(
+        st.links_most(),
+        1,
+        "the poll's status run held {} host links at once",
+        st.links_most()
+    );
+}
+
 /// (F-C5b b) A site that is down on its reads never ends the status run:
 /// with the board read unreachable, the run still ends whole, the file is
 /// written, and the five list links, the site's own pure answers, stand

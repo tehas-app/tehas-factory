@@ -1,13 +1,15 @@
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tehas_adapter_api::frame::{self, Body, Frame, Item, Kind, PROTOCOL_V};
 use tehas_adapter_api::serve::Served;
-use tehas_adapter_api::sockets::{Port, Serve, Socket};
+use tehas_adapter_api::sockets::{
+    Port, Serve, Socket, KEEPERS, KEPT_EACH, MAX_CYCLE, MAX_LIVE, MAX_SHARED,
+};
 use tehas_adapter_api::typed::{decode, encode};
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{self as p, AccountId, At, PersonToken, Secret, Token};
@@ -587,57 +589,153 @@ fn through_the_host_an_edit_lands_and_the_hosts_own_merge_check_holds() {
     c.close();
 }
 
-/// The host's count of live instances across all its sockets
-/// (`MAX_LIVE` of the adapter host): what the model below holds to.
-const HOST_LIVE: usize = 8;
+/// The sockets of the adapter host the model below stands in front of:
+/// the cycles' and the three that keep a place of their own.
+const MODELLED: [Socket; 4] = [
+    Socket::Cycle,
+    Socket::Dispatch,
+    Socket::Console,
+    Socket::Mcp,
+];
 
-/// The adapter host's count, modelled in front of a served socket: a
-/// `cycle.sock` of its own folder that passes each connection on to
-/// `to`, and closes one on sight while [`HOST_LIVE`] are live, as the
-/// host does. It keeps the most it held at once.
+/// One count of the host a connection takes a place of.
+#[derive(Clone, Copy)]
+enum Count {
+    /// The host's whole ([`MAX_LIVE`]).
+    Live,
+    /// The places every socket may take ([`MAX_SHARED`]).
+    Shared,
+    /// The kept place of the socket of [`KEEPERS`] at this index
+    /// ([`KEPT_EACH`]).
+    Kept(usize),
+    /// The cycles' bound ([`MAX_CYCLE`]).
+    Cycle,
+}
+
+/// The counts of the modelled host, and the most each of the whole and
+/// the cycles' socket held at once.
+#[derive(Default)]
+struct Places {
+    live: AtomicUsize,
+    shared: AtomicUsize,
+    kept: [AtomicUsize; KEEPERS.len()],
+    cycle: AtomicUsize,
+    most_live: AtomicUsize,
+    most_cycle: AtomicUsize,
+}
+
+impl Places {
+    fn count(&self, count: Count) -> (&AtomicUsize, usize) {
+        match count {
+            Count::Live => (&self.live, MAX_LIVE),
+            Count::Shared => (&self.shared, MAX_SHARED),
+            Count::Kept(at) => (&self.kept[at], KEPT_EACH),
+            Count::Cycle => (&self.cycle, MAX_CYCLE),
+        }
+    }
+
+    /// One place of each of `counts`, or none.
+    fn take_each(&self, counts: &[Count]) -> Option<Vec<Count>> {
+        let mut taken = Vec::with_capacity(counts.len());
+        for &count in counts {
+            let (held, most) = self.count(count);
+            if held.fetch_add(1, Ordering::SeqCst) >= most {
+                held.fetch_sub(1, Ordering::SeqCst);
+                self.give(&taken);
+                return None;
+            }
+            taken.push(count);
+        }
+        Some(taken)
+    }
+
+    /// The places a connection on `socket` takes, as the host takes them:
+    /// a socket of [`KEEPERS`] its own kept place first, and past it, as
+    /// every other socket, a shared one, the cycles' socket under its own
+    /// bound as well.
+    fn take(&self, socket: Socket) -> Option<Vec<Count>> {
+        if let Some(at) = KEEPERS.iter().position(|keeper| *keeper == socket) {
+            if let Some(taken) = self.take_each(&[Count::Kept(at), Count::Live]) {
+                return Some(taken);
+            }
+        }
+        let taken = if socket == Socket::Cycle {
+            self.take_each(&[Count::Cycle, Count::Shared, Count::Live])
+        } else {
+            self.take_each(&[Count::Shared, Count::Live])
+        }?;
+        self.most_live
+            .fetch_max(self.live.load(Ordering::SeqCst), Ordering::SeqCst);
+        self.most_cycle
+            .fetch_max(self.cycle.load(Ordering::SeqCst), Ordering::SeqCst);
+        Some(taken)
+    }
+
+    fn give(&self, taken: &[Count]) {
+        for &count in taken {
+            self.count(count).0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Wait until the host holds `live` connections in all, so a caller
+    /// that closed has given its place back before the next is counted.
+    fn settle(&self, live: usize) {
+        let by = Instant::now() + Duration::from_secs(10);
+        while self.live.load(Ordering::SeqCst) != live {
+            assert!(Instant::now() < by, "the host did not settle at {live}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// The adapter host's places, modelled in front of a served folder as
+/// the host counts them ([`MAX_LIVE`], [`MAX_SHARED`], the kept place of
+/// each socket of [`KEEPERS`], [`MAX_CYCLE`]): each socket of
+/// [`MODELLED`] in a folder of its own passes each connection on to the
+/// same socket of `to`, and closes one on sight past its places, as the
+/// host does.
 struct Counted {
     dir: PathBuf,
-    most: Arc<AtomicU64>,
+    places: Arc<Places>,
 }
 
 impl Counted {
     fn before(to: &std::path::Path) -> Counted {
         let dir = short_dir();
-        let listener = UnixListener::bind(dir.join("cycle.sock")).expect("binds");
-        let to = to.join("cycle.sock");
-        let live = Arc::new(AtomicU64::new(0));
-        let most = Arc::new(AtomicU64::new(0));
-        let kept = most.clone();
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(theirs) = stream else { return };
-                if live.fetch_add(1, Ordering::SeqCst) >= HOST_LIVE as u64 {
-                    live.fetch_sub(1, Ordering::SeqCst);
-                    continue;
-                }
-                kept.fetch_max(live.load(Ordering::SeqCst), Ordering::SeqCst);
-                let Ok(ours) = UnixStream::connect(&to) else {
-                    live.fetch_sub(1, Ordering::SeqCst);
-                    continue;
-                };
-                let live = live.clone();
-                std::thread::spawn(move || {
-                    let pass = |mut from: UnixStream, mut into: UnixStream| {
-                        let _ = std::io::copy(&mut from, &mut into);
-                        let _ = from.shutdown(std::net::Shutdown::Both);
-                        let _ = into.shutdown(std::net::Shutdown::Both);
+        let places = Arc::new(Places::default());
+        for socket in MODELLED {
+            let listener = UnixListener::bind(dir.join(socket.name())).expect("binds");
+            let to = to.join(socket.name());
+            let places = places.clone();
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(theirs) = stream else { return };
+                    let Some(taken) = places.take(socket) else {
+                        continue;
                     };
-                    let (a, b) = (theirs.try_clone(), ours.try_clone());
-                    if let (Ok(a), Ok(b)) = (a, b) {
-                        let back = std::thread::spawn(move || pass(b, a));
-                        pass(theirs, ours);
-                        let _ = back.join();
-                    }
-                    live.fetch_sub(1, Ordering::SeqCst);
-                });
-            }
-        });
-        Counted { dir, most }
+                    let Ok(ours) = UnixStream::connect(&to) else {
+                        places.give(&taken);
+                        continue;
+                    };
+                    let places = places.clone();
+                    std::thread::spawn(move || {
+                        let pass = |mut from: UnixStream, mut into: UnixStream| {
+                            let _ = std::io::copy(&mut from, &mut into);
+                            let _ = from.shutdown(std::net::Shutdown::Both);
+                            let _ = into.shutdown(std::net::Shutdown::Both);
+                        };
+                        let (a, b) = (theirs.try_clone(), ours.try_clone());
+                        if let (Ok(a), Ok(b)) = (a, b) {
+                            let back = std::thread::spawn(move || pass(b, a));
+                            pass(theirs, ours);
+                            let _ = back.join();
+                        }
+                        places.give(&taken);
+                    });
+                }
+            });
+        }
+        Counted { dir, places }
     }
 }
 
@@ -669,6 +767,9 @@ fn is_unsent(end: &[Body]) -> bool {
 /// is answered beside them, on the served socket's own bound.
 #[test]
 fn container_connections_never_fill_the_hosts_socket() {
+    // On the host the cycles' socket holds MAX_CYCLE places: one
+    // supervisor's leave its cycle's own caller one.
+    const { assert!(MAX_UPSTREAM < MAX_CYCLE) };
     let world = site_world();
     let site: Arc<dyn p::Site> = Arc::new(FakeSite::new(&world));
     let served = Served::temp(site).expect("served");
@@ -705,18 +806,29 @@ fn container_connections_never_fill_the_hosts_socket() {
     assert_eq!(edge.held.now(), 0);
 }
 
-/// On a host that holds [`HOST_LIVE`] live connections across its
-/// sockets, closing the next on sight, the hostile containers of two
-/// supervisors together never stop a direct caller of `cycle.sock`.
+/// On a host bounded as the adapter host is, the cycles' socket under
+/// [`MAX_CYCLE`] and a kept place for each socket of [`KEEPERS`], the
+/// hostile containers of one supervisor never stop a direct caller of
+/// `cycle.sock`: its cycle's own call is served. Those of two supervisors
+/// fill the cycles' bound and never pass it: a further call of a cycle is
+/// refused unsent at once, never left to hang, and a caller of each kept
+/// socket, the dispatcher's, the console's and MCP's, is still served.
 #[test]
 fn hostile_containers_leave_the_host_room_for_a_direct_caller() {
-    const { assert!(2 * MAX_UPSTREAM < HOST_LIVE) };
+    const { assert!(MAX_UPSTREAM < MAX_CYCLE) };
     let world = site_world();
     let site: Arc<dyn p::Site> = Arc::new(FakeSite::new(&world));
     let served = Served::temp(site).expect("served");
     let host = Counted::before(served.dir());
+    let by = p::Actor::Ours(p::Scope::Full);
+    let direct = |socket: Socket, name: &'static str| {
+        let site = tehas_adapter_api::operator::site_at(&host.dir, socket, Ok(None));
+        let asked = Instant::now();
+        let got = site.identity(&by, p::Caller::new(name)).map(|mut h| h.me());
+        (got, asked.elapsed())
+    };
     let mut containers = Vec::new();
-    for _ in 0..2 {
+    let busy = |containers: &mut Vec<Container>| {
         let edge = Arc::new(edge(host.dir.clone(), Who::Cycle));
         for _ in 0..MAX_CONNECTIONS {
             let mut c = Container::of(edge.clone());
@@ -724,14 +836,46 @@ fn hostile_containers_leave_the_host_room_for_a_direct_caller() {
             c.until_end();
             containers.push(c);
         }
-    }
-    let by = p::Actor::Ours(p::Scope::Full);
-    let direct = tehas_adapter_api::operator::site_at(&host.dir, Socket::Cycle, Ok(None));
-    let during = direct
-        .identity(&by, p::Caller::new("cycle"))
-        .map(|mut h| h.me());
+        assert_eq!(edge.held.now(), MAX_UPSTREAM);
+    };
+    busy(&mut containers);
+    host.places.settle(MAX_UPSTREAM);
+    let (during, _) = direct(Socket::Cycle, "cycle");
     assert!(matches!(during, Ok(Ok(_))), "{during:?}");
-    let most = usize::try_from(host.most.load(Ordering::SeqCst)).expect("a count");
+    host.places.settle(MAX_UPSTREAM);
+    busy(&mut containers);
+    host.places.settle(2 * MAX_UPSTREAM);
+    let held = host.places.cycle.load(Ordering::SeqCst);
+    assert_eq!(
+        held, MAX_CYCLE,
+        "two busy supervisors fill the cycles' bound"
+    );
+    let (further, took) = direct(Socket::Cycle, "cycle");
+    let unsent = matches!(
+        further,
+        Err(p::Outcome::Unavailable {
+            sent: p::Sent::No,
+            ..
+        })
+    );
+    assert!(unsent, "{further:?}");
+    assert!(took < QUIET + FRAME_WAIT, "the refusal took {took:?}");
+    for (socket, name) in [
+        (Socket::Dispatch, "dispatch"),
+        (Socket::Console, "console"),
+        (Socket::Mcp, "mcp"),
+    ] {
+        let (kept, _) = direct(socket, name);
+        assert!(matches!(kept, Ok(Ok(_))), "{}: {kept:?}", socket.name());
+        host.places.settle(2 * MAX_UPSTREAM);
+    }
+    let most = host.places.most_cycle.load(Ordering::SeqCst);
+    assert!(most <= MAX_CYCLE, "the cycles' socket held {most}");
+    assert!(
+        most <= 2 * MAX_UPSTREAM + 1,
+        "the cycles' socket held {most}"
+    );
+    let most = host.places.most_live.load(Ordering::SeqCst);
     assert!(most <= 2 * MAX_UPSTREAM + 1, "the host held {most}");
     for c in containers {
         c.close();
@@ -852,6 +996,50 @@ fn the_edges_of_one_supervisor_share_one_bound() {
         c.close();
     }
     assert_eq!(held.now(), 0);
+}
+
+/// The supervisor rides the cycles' socket alone: an edge set on any
+/// other socket of the host, the console's and the others that keep the
+/// host's places among them, asks the host nothing, its containers are
+/// answered unsent, and its accept loop refuses to start.
+#[test]
+fn an_edge_rides_the_cycles_socket_and_no_other() {
+    let world = site_world();
+    let site: Arc<dyn p::Site> = Arc::new(FakeSite::new(&world));
+    let served = Served::temp(site).expect("served");
+    let mut on_cycle = Container::on(edge(served.dir().to_path_buf(), Who::Cycle));
+    on_cycle.ask(Port::Identity, "me", Item::Null);
+    assert!(is_ok(&on_cycle.until_end()), "the cycles' socket answers");
+    on_cycle.close();
+    let others = [
+        Serve::Caller(Socket::Dispatch),
+        Serve::Caller(Socket::Console),
+        Serve::Caller(Socket::Mcp),
+        Serve::Caller(Socket::PluginGate),
+        Serve::Agent,
+    ];
+    for socket in others {
+        let mut off = edge(served.dir().to_path_buf(), Who::Cycle);
+        off.socket = socket;
+        let off = Arc::new(off);
+        let mut c = Container::of(off.clone());
+        c.ask(Port::Identity, "me", Item::Null);
+        let end = c.until_end();
+        assert!(is_unsent(&end), "{}: {end:?}", socket.name());
+        c.close();
+        assert_eq!(off.held.now(), 0, "{}", socket.name());
+        let dir = short_dir();
+        let listener = UnixListener::bind(dir.join("forge.sock")).expect("binds");
+        let stop = Arc::new(AtomicBool::new(true));
+        let why = serve(&listener, &off, &stop).expect_err("the loop refuses to start");
+        assert_eq!(
+            why.kind(),
+            std::io::ErrorKind::InvalidInput,
+            "{}",
+            socket.name()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 mod ruled;

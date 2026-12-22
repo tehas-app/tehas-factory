@@ -819,6 +819,16 @@ impl AdapterSite {
         })
     }
 
+    /// Let go of the host link the calls ride, where one stands: the
+    /// connection closes now and the host's place comes back, and the next
+    /// call connects anew and opens its handles again on the new link, as
+    /// after a link given up idle. A caller that starts a run of its own
+    /// on the same host lets go first, so it holds no place while the run
+    /// goes.
+    pub fn let_go_of_link(&self) {
+        self.view.link().conn = None;
+    }
+
     /// One `open` call for a handle: the table of 10.5 is mirrored here
     /// so a caller is never made to ask with another caller's ports, and
     /// the host decides it a second time from the socket alone. The actor

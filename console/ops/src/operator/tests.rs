@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use tehas_adapter_api::serve::Served;
+use tehas_adapter_api::sockets::{Socket, CYCLE_MARK};
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{Actor, Caller, Item, Realm, Scope, Site, Tickets};
 
@@ -469,6 +470,59 @@ fn the_adapter_branch_reads_the_operator_and_runs_no_maker() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// A command a cycle runs, its status pass first, carries the cycle's
+/// mark, and its operator's site rides the cycles' socket, where it
+/// counts with the cycles' and takes no place the host keeps for the
+/// console: here the console's socket is gone, and the marked site still
+/// answers. The same command run by no cycle, or under a mark of any
+/// other word, rides the console's socket and is not answered.
+#[test]
+fn a_command_a_cycle_runs_rides_the_cycles_socket_and_no_other_does() {
+    let world = world();
+    let served = Served::temp(Arc::new(FakeSite::new(&world))).expect("the sockets bind");
+    std::fs::remove_file(served.dir().join(Socket::Console.name()))
+        .expect("the console's socket taken away");
+    let home = installed();
+    let with = |word: Option<&str>| {
+        let mut pairs = adapter(served.dir().to_str().unwrap());
+        pairs.push(pair(
+            "TEHAS_ADAPTER_UPSTREAM",
+            "https://adapter.example.org",
+        ));
+        if let Some(word) = word {
+            pairs.push(pair(CYCLE_MARK, word));
+        }
+        pairs
+    };
+    let marked = with(Some(Socket::Cycle.name()));
+    let site = operator_site_in(&lookup(&marked), Some(&home), Ok(None))
+        .expect("the cycles' socket answers")
+        .expect("the adapter host stands");
+    let mut handle = site
+        .tickets(&Actor::Operator, Caller::new("status"))
+        .expect("the cycles' socket serves the read");
+    assert!(
+        matches!(
+            handle.what_is(NonZeroU64::new(12).unwrap()),
+            Ok(Item::Ticket(_))
+        ),
+        "a cycle's command is answered on the cycles' socket"
+    );
+    for word in [
+        None,
+        Some("console.sock"),
+        Some("dispatch.sock"),
+        Some("cycle"),
+    ] {
+        assert!(
+            operator_site_in(&lookup(&with(word)), Some(&home), Ok(None)).is_err(),
+            "{word:?}: the command rode no socket but the console's"
+        );
+    }
+    drop(served);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// The adapter branch on a host that serves no tickets port: the reason
 /// says no site serves the tickets port, and the caller's maker never runs,
 /// so the start refuses by name and no gh is asked.
@@ -878,7 +932,7 @@ fn the_operator_lender_follows_the_path() {
         "TEHAS_ADAPTER_UPSTREAM",
         "https://adapter.example.org",
     )];
-    let keys = super::operator_lender(&lookup(&upstream))
+    let keys = super::operator_lender(Socket::Console, &lookup(&upstream))
         .expect("an upstream named is no refusal")
         .expect("the stamp lends");
     assert!(keys.lend().is_none(), "the upstream path lends no token");
@@ -888,7 +942,7 @@ fn the_operator_lender_follows_the_path() {
         "the Console socket's scope"
     );
     let w = standing_alone("lender");
-    let keys = super::operator_lender(&lookup(&w.pairs))
+    let keys = super::operator_lender(Socket::Console, &lookup(&w.pairs))
         .expect("the file names no upstream")
         .expect("the entry's lender stands");
     assert_eq!(
