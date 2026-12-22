@@ -151,6 +151,22 @@ fn a_component_of_3_0_0_loads_and_refuses_what_3_1_0_added() {
     assert_eq!(w.wrote(), wrote, "nothing was written");
 }
 
+/// The probe of 3.0.0 writes its world into a folder of the TMPDIR and
+/// takes it away again once the component is built: the tests' TMPDIR
+/// holds nothing of it after them.
+#[test]
+fn the_older_probe_leaves_nothing_in_the_tmpdir() {
+    assert_eq!(version(Kind::Older), Some("3.0.0"));
+    let ours = format!("tehas-probe-older-{}", std::process::id());
+    let left: Vec<_> = std::fs::read_dir(std::env::temp_dir())
+        .expect("the TMPDIR reads")
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| *n == ours || n.starts_with(&format!("{ours}-")))
+        .collect();
+    assert!(left.is_empty(), "the probe left {left:?} in the TMPDIR");
+}
+
 #[test]
 fn a_component_of_3_1_0_answers_the_code_hosts_new_methods_through_the_host() {
     assert_eq!(version(Kind::Forward), Some(imports::VERSION));
