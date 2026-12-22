@@ -1242,7 +1242,7 @@ impl Why {
             Why::Samples => "the sample's call is not served tehas-app/tehas-factory#4598",
             Why::Unrecorded => "the requests are not recorded tehas-app/tehas-factory#4606",
             Why::MayWrite => {
-                "whether an account may write is not served tehas-app/tehas-plugin-github#57"
+                return format!("whether an account may write is not served {NO_READER}")
             }
             Why::HostWords => {
                 "the host gives no words for this route yet tehas-app/tehas-factory#4606"
@@ -1702,55 +1702,30 @@ fn missed_alone<T>(got: &Got<T>, asked: &[String], bodies: &[&str]) -> bool {
 /// a group the harness scores, and its samples' rows sample files.
 #[test]
 fn the_not_run_table_names_the_ruled_reasons_alone() {
+    // The plugin's issues by number, as its own lists name them.
+    let plugin = |n: u32| format!("tehas-app/tehas-plugin-github#{n}");
     let ruled = [
-        (Why::Facts, "tehas-app/tehas-factory#4601"),
-        (Why::Checks, "tehas-app/tehas-factory#4602"),
-        (Why::Last, "tehas-app/tehas-factory#4540"),
-        (Why::Samples, "tehas-app/tehas-factory#4598"),
-        (Why::Unrecorded, "tehas-app/tehas-factory#4606"),
-        (Why::MayWrite, "tehas-app/tehas-plugin-github#57"),
-        (Why::HostWords, "tehas-app/tehas-factory#4606"),
+        (Why::Facts, "tehas-app/tehas-factory#4601".to_string()),
+        (Why::Checks, "tehas-app/tehas-factory#4602".to_string()),
+        (Why::Last, "tehas-app/tehas-factory#4540".to_string()),
+        (Why::Samples, "tehas-app/tehas-factory#4598".to_string()),
+        (Why::Unrecorded, "tehas-app/tehas-factory#4606".to_string()),
+        (Why::MayWrite, plugin(57)),
+        (Why::HostWords, "tehas-app/tehas-factory#4606".to_string()),
+        (Why::NotServed(NO_READER), plugin(57)),
+        (Why::LeftNotRun(STATIC_BOOK), plugin(340)),
+        (Why::LeftNotRun(TWO_APPS), plugin(341)),
+        (Why::LeftNotRun(HOST_GATE), plugin(342)),
+        (Why::LeftNotRun(PUBLIC_REPO), plugin(343)),
+        (Why::LeftNotRun(CITED_MARKER), plugin(339)),
+        (Why::LeftNotRun(UNREADABLE_EDIT), plugin(344)),
+        (Why::LeftNotRun(CHANGE_RELATION), plugin(345)),
+        (Why::LeftNotRun(TAG_ORDER), plugin(346)),
+        (Why::LeftNotRun(TWO_MOMENTS), plugin(347)),
         (
-            Why::NotServed("tehas-app/tehas-plugin-github#57"),
-            "tehas-app/tehas-plugin-github#57",
+            Why::NullArgument,
+            "tehas-app/tehas-factory#5729".to_string(),
         ),
-        (
-            Why::LeftNotRun("tehas-app/tehas-plugin-github#340"),
-            "tehas-app/tehas-plugin-github#340",
-        ),
-        (
-            Why::LeftNotRun("tehas-app/tehas-plugin-github#341"),
-            "tehas-app/tehas-plugin-github#341",
-        ),
-        (
-            Why::LeftNotRun("tehas-app/tehas-plugin-github#342"),
-            "tehas-app/tehas-plugin-github#342",
-        ),
-        (
-            Why::LeftNotRun("tehas-app/tehas-plugin-github#343"),
-            "tehas-app/tehas-plugin-github#343",
-        ),
-        (
-            Why::LeftNotRun("tehas-app/tehas-plugin-github#339"),
-            "tehas-app/tehas-plugin-github#339",
-        ),
-        (
-            Why::LeftNotRun("tehas-app/tehas-plugin-github#344"),
-            "tehas-app/tehas-plugin-github#344",
-        ),
-        (
-            Why::LeftNotRun("tehas-app/tehas-plugin-github#345"),
-            "tehas-app/tehas-plugin-github#345",
-        ),
-        (
-            Why::LeftNotRun("tehas-app/tehas-plugin-github#346"),
-            "tehas-app/tehas-plugin-github#346",
-        ),
-        (
-            Why::LeftNotRun("tehas-app/tehas-plugin-github#347"),
-            "tehas-app/tehas-plugin-github#347",
-        ),
-        (Why::NullArgument, "tehas-app/tehas-factory#5729"),
     ];
     // The laws an earlier ruling listed not run, which the recordings of
     // the seeded repository now serve: each runs, and no row names it.
@@ -1863,7 +1838,7 @@ fn the_not_run_table_names_the_ruled_reasons_alone() {
     );
     assert!(Why::Last.line().ends_with(" tehas-app/tehas-factory#4540"));
     for (_, named, why, probes) in NOT_RUN {
-        let issue = ruled.iter().find(|(w, _)| w == why).map(|(_, i)| *i);
+        let issue = ruled.iter().find(|(w, _)| w == why).map(|(_, i)| i);
         assert!(
             issue.is_some_and(|i| why.line().ends_with(&format!(" {i}"))),
             "{why:?}"
