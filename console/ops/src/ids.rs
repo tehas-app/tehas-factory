@@ -800,6 +800,33 @@ pub(crate) fn give_the_bot_its_identity(
     }
 }
 
+/// Whether the upstream road still owes `home` its ids, over the
+/// settings `var` reads: an upstream is named, and the bot's id is not on
+/// record, or a login the record lists has no pair (an absent file has
+/// none). A file that cannot be read owes them too, and the record names
+/// its fault. False on the direct road, where the update records the ids
+/// in its own run.
+pub(crate) fn owed(home: &Path, var: &dyn Fn(&str) -> String) -> bool {
+    if !tehas_core::settings::load::names_upstream(&var("TEHAS_ADAPTER_UPSTREAM")) {
+        return false;
+    }
+    if accounts::bot_with(home, var).1.is_none() {
+        return true;
+    }
+    let Ok(had) = accounts::load(home) else {
+        return true;
+    };
+    logins_of(&|name| Some(var(name)).filter(|v| !v.is_empty()))
+        .iter()
+        .any(|login| accounts::id_of(&had.ids, &key(login)).is_none())
+}
+
+/// [`owed`] for this process: its home and its settings.
+pub(crate) fn owed_here() -> bool {
+    let home = env::var("TEHAS_HOME").unwrap_or_default();
+    owed(Path::new(&home), &|name| env::var(name).unwrap_or_default())
+}
+
 /// [`give_the_bot_its_identity`] for this process: its home, its
 /// settings and the person's git.
 pub(crate) fn give_the_bot_its_identity_here() -> u8 {
