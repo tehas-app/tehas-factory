@@ -1147,7 +1147,7 @@ enum Probe {
     BodyEditsTogether,
     /// The account of the login `tehas-app`.
     Account,
-    /// The standing of alice.
+    /// The standing of alice, account 101.
     Standing,
     /// The tickets' delta from the start.
     TicketsDelta,
@@ -1326,7 +1326,7 @@ impl Probe {
                 .map(drop),
             Probe::Standing => s
                 .identity(&full(), C)
-                .and_then(|mut h| h.standing(&AccountId::new("id-alice")))
+                .and_then(|mut h| h.standing(&AccountId::new("101")))
                 .map(drop),
             Probe::TicketsDelta => s
                 .tickets(&full(), C)
@@ -3402,11 +3402,11 @@ fn identity_laws() {
     );
     score.law("standings_are_ranked", || {
         let mut h = open!("identity", s.identity(&full(), C));
-        // The account id-alice, which no recording holds (alice's standing
-        // is recorded under her login and number): feeds a law not run, a read the plugin does not serve at rc.5, tehas-app/tehas-plugin-github#57.
+        // Alice by her account's number, 101, as the site names an
+        // account: GitHub ids are numbers.
         laws::identity::standings_are_ranked(
             h.as_mut(),
-            &[(AccountId::new("id-alice"), Standing::Admin)],
+            &[(AccountId::new("101"), Standing::Admin)],
         )
     });
     score.end();
