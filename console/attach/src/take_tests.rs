@@ -1535,8 +1535,11 @@ fn an_answer_reads_each_field_as_the_shell_did() {
 
 // --- The served issue read: the tickets port answers, the tool starts no process ---
 
-use tehas_ports::fake::{BlueprintsOp, FakeSite, Fault, Faulty, Op, TicketsOp, World};
-use tehas_ports::{Actor, Caller, Realm, Relation, Scope, Site};
+use tehas_ports::fake::{BlueprintsOp, CodeHostOp, FakeSite, Fault, Faulty, Op, TicketsOp, World};
+use tehas_ports::{
+    Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites, Got, Identity,
+    Mark, MeterRow, Named, Realm, Refusal, Relation, Scope, Site, SitePage, TicketWrites, WebLink,
+};
 
 /// The served site of a case: #7 on the ports' fake, `body` its text as the
 /// site holds it, filed by `login`, which stands to the project as
@@ -2180,6 +2183,153 @@ fn the_entry_asks_as_its_own_caller_with_read_scope_alone() {
     }
     assert_eq!(faulty.calls(Op::Tickets(TicketsOp::Ticket)), 1);
     assert_eq!(faulty.calls(Op::Blueprints(BlueprintsOp::Attachments)), 1);
+}
+
+/// The net of a code host that gives no file: every fetch fails.
+#[derive(Default)]
+struct NoFiles(Fake);
+
+impl Net for NoFiles {
+    fn fetch(&self, link: &str, _file: &str, most: i64) -> i32 {
+        self.0.fetched.borrow_mut().push((link.to_string(), most));
+        22
+    }
+
+    fn sniff(&self, file: &str) -> Result<Sniffed, Failure> {
+        self.0.sniff(file)
+    }
+
+    fn unpack(&self, args: &[String]) -> Result<Vec<Unzipped>, Failure> {
+        self.0.unpack(args)
+    }
+
+    fn listed(&self, text: &str) -> Vec<String> {
+        self.0.listed(text)
+    }
+}
+
+/// A site that serves every port but the code host, whose handle it
+/// refuses: what the code host says of the repository cannot be read.
+#[derive(Clone)]
+struct NoCodeHost(Faulty<FakeSite>);
+
+impl Site for NoCodeHost {
+    fn realms(&self) -> &[Realm] {
+        self.0.realms()
+    }
+    fn tickets(&self, by: &Actor, c: Caller) -> Got<Box<dyn tehas_ports::Tickets + Send>> {
+        self.0.tickets(by, c)
+    }
+    fn ticket_writes(&self, by: &Actor, c: Caller) -> Got<Box<dyn TicketWrites + Send>> {
+        self.0.ticket_writes(by, c)
+    }
+    fn blueprints(&self, by: &Actor, c: Caller) -> Got<Box<dyn Blueprints + Send>> {
+        self.0.blueprints(by, c)
+    }
+    fn blueprint_writes(&self, by: &Actor, c: Caller) -> Got<Box<dyn BlueprintWrites + Send>> {
+        self.0.blueprint_writes(by, c)
+    }
+    fn code_host(&self, _: &Actor, _: Caller) -> Got<Box<dyn CodeHost + Send>> {
+        Err(Outcome::Refused(Refusal::Unsupported))
+    }
+    fn code_host_writes(&self, _: &Actor, _: Caller) -> Got<Box<dyn CodeHostWrites + Send>> {
+        Err(Outcome::Refused(Refusal::Unsupported))
+    }
+    fn identity(&self, by: &Actor, c: Caller) -> Got<Box<dyn Identity + Send>> {
+        self.0.identity(by, c)
+    }
+    fn board(&self, by: &Actor, c: Caller) -> Got<Box<dyn Board + Send>> {
+        self.0.board(by, c)
+    }
+    fn meter(&self) -> Vec<MeterRow> {
+        self.0.meter()
+    }
+    fn mark_name(&self, mark: &Mark) -> String {
+        self.0.mark_name(mark)
+    }
+    fn read_names(&self, text: &str) -> Got<Vec<Named>> {
+        self.0.read_names(text)
+    }
+    fn read_page(&self, page: &SitePage) -> Got<Option<WebLink>> {
+        self.0.read_page(page)
+    }
+    fn until(&self, until: At) -> std::sync::Arc<dyn Site> {
+        self.0.until(until)
+    }
+}
+
+/// The entry's read, over `site`, of #7, which holds one file that cannot
+/// be fetched: what the start says, the link it asked, and the manifest.
+fn entry_of_an_unfetched_file<S: Site + Clone + 'static>(
+    site: S,
+) -> (Result<(), String>, String, Option<Value>) {
+    let (d, base) = scratch();
+    let home = adapter_home(&d, "unfetched-home");
+    let person = d.join("person-unfetched");
+    fs::create_dir_all(&person).unwrap();
+    let dir = format!("{base}/images");
+    let net = NoFiles::default();
+    let mut run = run_of(&dir, "", "");
+    run.approved = "host";
+    let pairs = vec![
+        pair(tehas_core::features::TEST_VAR, "adapter"),
+        pair(tehas_core::features::ADAPTER_SOCK_VAR, "/run/under-law"),
+        pair("HOME", person.to_str().unwrap()),
+    ];
+    let got = issue_entry(
+        &run,
+        &net,
+        None,
+        &fixed(&pairs),
+        Some(&home),
+        &move |_l, _h, _d| Ok(Box::new(site.clone()) as Box<dyn Site>),
+    );
+    let fetched = net.0.fetched.borrow();
+    assert_eq!(fetched.len(), 1, "the one file was asked: {got:?}");
+    let manifest = fs::read_to_string(format!("{dir}/manifest.json"))
+        .ok()
+        .map(|m| serde_json::from_str(&m).unwrap());
+    (got, fetched[0].0.clone(), manifest)
+}
+
+/// Whether the repository is private is what the code host's facts say. A
+/// read of them that fails, the code host's handle refused or its facts
+/// call failing, says nothing: the repository counts as not private, and
+/// a link whose fetch failed stops the start as it always did, here in a
+/// repository that is private (tehas-app/tehas-factory#5775).
+#[test]
+fn a_facts_read_that_fails_counts_as_not_private_and_an_unfetched_link_stops_the_start() {
+    let w = served_site(
+        &format!("See {}", file(1, "a.png")),
+        "alice",
+        Relation::Member,
+    )
+    .private();
+
+    let (got, _, m) = entry_of_an_unfetched_file(Faulty::new(FakeSite::new(&w)));
+    assert_eq!(got, Ok(()), "facts that say private let the start go on");
+    let m = m.expect("the start that goes on writes its manifest");
+    assert_eq!(
+        m["leftOut"][0]["reason"],
+        "Not fetched: the repository is private, and the code host does not give its files to the factory."
+    );
+
+    let facts_fail =
+        Faulty::new(FakeSite::new(&w)).on(Op::CodeHost(CodeHostOp::Facts), Fault::Unreachable);
+    let (got, link, _) = entry_of_an_unfetched_file(facts_fail);
+    assert_eq!(
+        got,
+        Err(format!("{link} could not be fetched")),
+        "a facts call that fails is no word that the repository is private"
+    );
+
+    let refused = NoCodeHost(Faulty::new(FakeSite::new(&w)));
+    let (got, link, _) = entry_of_an_unfetched_file(refused);
+    assert_eq!(
+        got,
+        Err(format!("{link} could not be fetched")),
+        "a code host handle refused is no word that the repository is private"
+    );
 }
 
 #[test]
