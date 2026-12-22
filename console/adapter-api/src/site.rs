@@ -958,6 +958,10 @@ impl p::Site for AdapterSite {
         Ok(self.open(Port::Board, by, caller)?)
     }
 
+    fn runs(&self, by: &p::Actor, caller: p::Caller) -> p::Got<Box<dyn p::Runs + Send>> {
+        Ok(self.open(Port::Runs, by, caller)?)
+    }
+
     fn meter(&self) -> Vec<p::MeterRow> {
         // The host's own meter, asked over the socket: it is the truth of
         // what crossed, so a read that never reached a port and a write
@@ -1876,6 +1880,15 @@ impl p::Identity for Remote {
     }
     fn public(&mut self) -> p::Got<bool> {
         self.got("public", &())
+    }
+}
+
+impl p::Runs for Remote {
+    fn runs(&mut self, filter: &p::RunFilter, first: NonZeroU32) -> p::Got<p::Took<p::Run>> {
+        self.got("list-runs", &(filter, first))
+    }
+    fn run(&mut self, id: p::RunId) -> p::Got<p::Run> {
+        self.got("run", &(id,))
     }
 }
 

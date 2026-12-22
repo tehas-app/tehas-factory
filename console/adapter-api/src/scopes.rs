@@ -34,7 +34,8 @@ pub(crate) enum Writes {
     Only(&'static [&'static str]),
 }
 
-/// Whether a port's handle writes.
+/// Whether a port's handle writes. The runs handle reads alone: no runs
+/// write handle exists, so every actor that reads opens it.
 fn is_write(port: Port) -> bool {
     matches!(
         port,
@@ -117,4 +118,49 @@ pub(crate) fn bare_ticket(new: &NewTicket) -> bool {
 /// Whether an edit touches no marker.
 pub(crate) fn bare_edit(markers: &MarkerEdit) -> bool {
     markers.set.is_empty() && markers.drop.is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tehas_ports::PersonKey;
+
+    /// The runs handle is a read: each scope that reads opens it and
+    /// writes nothing through it, `files` opens it not, and the actors
+    /// that name no scope open it here and are held elsewhere, a person
+    /// by the methods a person's token serves.
+    #[test]
+    fn the_runs_open_where_a_read_does() {
+        assert!(!is_write(Port::Runs));
+        for scope in [
+            Scope::Full,
+            Scope::Cycle,
+            Scope::CycleMerge,
+            Scope::Session,
+            Scope::Agent,
+            Scope::Read,
+        ] {
+            let by = Actor::Ours(scope);
+            assert!(opens(&by, Port::Runs), "{scope:?}");
+            // The wide scopes name every write of the port, and the port
+            // has none; the narrow ones name none.
+            let want = match scope {
+                Scope::Full | Scope::Agent => Writes::All,
+                _ => Writes::Only(&[]),
+            };
+            assert_eq!(writes(&by, Port::Runs), want, "{scope:?}");
+        }
+        for scope in [Scope::Files, Scope::Unknown] {
+            assert!(!opens(&Actor::Ours(scope), Port::Runs), "{scope:?}");
+        }
+        for by in [
+            Actor::Anonymous,
+            Actor::Deploy(PersonKey::new("deploy")),
+            Actor::Operator,
+            Actor::Person(PersonKey::new("person")),
+            Actor::Given(PersonKey::new("given")),
+        ] {
+            assert!(opens(&by, Port::Runs), "{by:?}");
+        }
+    }
 }

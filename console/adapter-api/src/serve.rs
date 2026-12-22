@@ -189,6 +189,7 @@ enum Open {
     CodeHostWrites(Box<dyn p::CodeHostWrites + Send>),
     Identity(Box<dyn p::Identity + Send>),
     Board(Box<dyn p::Board + Send>),
+    Runs(Box<dyn p::Runs + Send>),
 }
 
 impl Open {
@@ -202,6 +203,7 @@ impl Open {
             Open::CodeHostWrites(_) => Port::CodeHostWrites,
             Open::Identity(_) => Port::Identity,
             Open::Board(_) => Port::Board,
+            Open::Runs(_) => Port::Runs,
         }
     }
 }
@@ -968,6 +970,22 @@ fn identity(h: &mut dyn p::Identity, method: &str, a: &Item) -> Answer {
     }
 }
 
+/// The runs handle's reads: a page of the newest runs a filter takes, of
+/// at least one, and one run by its number. Nothing here writes.
+fn runs(h: &mut dyn p::Runs, method: &str, a: &Item) -> Answer {
+    match method {
+        "list-runs" => {
+            let (filter, first): (p::RunFilter, std::num::NonZeroU32) = arg(a)?;
+            out(&h.runs(&filter, first))
+        }
+        "run" => {
+            let (id,): (p::RunId,) = arg(a)?;
+            out(&h.run(id))
+        }
+        _ => reports(h, method),
+    }
+}
+
 fn board(h: &mut dyn p::Board, method: &str, a: &Item) -> Answer {
     match method {
         "open-work" => {
@@ -1380,6 +1398,7 @@ impl Peer<'_> {
                 }
                 Open::Identity(h) => identity(h.as_mut(), &method, &args),
                 Open::Board(h) => board(h.as_mut(), &method, &args),
+                Open::Runs(h) => runs(h.as_mut(), &method, &args),
             }
         }));
         self.in_call = None;
@@ -1565,6 +1584,7 @@ impl Peer<'_> {
             Port::CodeHostWrites => Open::CodeHostWrites(site.code_host_writes(&by, caller)?),
             Port::Identity => Open::Identity(site.identity(&by, caller)?),
             Port::Board => Open::Board(site.board(&by, caller)?),
+            Port::Runs => Open::Runs(site.runs(&by, caller)?),
             Port::Site | Port::Mint | Port::Credential => {
                 return Err(p::Outcome::Refused(p::Refusal::Unsupported))
             }
@@ -1949,6 +1969,9 @@ impl p::Site for ServedSite {
     }
     fn board(&self, by: &p::Actor, c: p::Caller) -> p::Got<Box<dyn p::Board + Send>> {
         self.site.board(by, c)
+    }
+    fn runs(&self, by: &p::Actor, c: p::Caller) -> p::Got<Box<dyn p::Runs + Send>> {
+        self.site.runs(by, c)
     }
     fn meter(&self) -> Vec<p::MeterRow> {
         self.site.meter()
