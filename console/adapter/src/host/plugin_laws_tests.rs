@@ -582,6 +582,26 @@ impl Given for Pass {
         self.data.bounded(end, call);
     }
 
+    // `bounded_export` is not passed on: the host enters the credential
+    // export on an adapter of its own data, never on this pass, and the
+    // laws reach the console socket alone.
+
+    fn owner(&mut self, bot: Option<NonZeroU64>) {
+        self.data.owner(bot);
+    }
+
+    fn stranger(&mut self, bare: bool) {
+        self.data.stranger(bare);
+    }
+
+    fn standing_read(
+        &self,
+        asked: &str,
+        login: Option<&str>,
+    ) -> Option<tehas_adapter_api::shim::StandingRead> {
+        self.data.standing_read(asked, login)
+    }
+
     fn made_request(&self) -> bool {
         self.data.made_request()
     }
