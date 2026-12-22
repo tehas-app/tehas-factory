@@ -339,6 +339,7 @@ impl Book {
 /// item whose text is `body`: what the site gave it when the answer was
 /// captured. None where the book holds no such answer or item, or the
 /// item no id or time.
+// No filter by GET: an operation names one route of one method, and both routes asked are reads.
 fn recorded_item(
     book: &Book,
     (operation, repository, no): (&str, &str, u64),
