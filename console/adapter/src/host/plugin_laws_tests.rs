@@ -3454,10 +3454,11 @@ fn identity_laws() {
     score.law("standings_are_ranked", || {
         let mut h = open!("identity", s.identity(&full(), C));
         // Alice by her account's number, 101, as the site names an
-        // account: GitHub ids are numbers.
+        // account: GitHub ids are numbers. She has write in the recorded
+        // world.
         laws::identity::standings_are_ranked(
             h.as_mut(),
-            &[(AccountId::new("101"), Standing::Admin)],
+            &[(AccountId::new("101"), Standing::Write)],
         )
     });
     score.end();
