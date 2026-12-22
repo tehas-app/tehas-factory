@@ -523,9 +523,12 @@ where the program is (`T_STORE_BIN`) or why there is none (`T_STORE_WHY`).
 The gate's `cargo test`, which `scripts/verify.sh` starts at the same time,
 builds the same crates there: cargo holds the directory's lock only while it
 builds, so one build waits for the other and reuses what it made, and the
-tests of each run side by side. One tree instead of two takes about 170 MB
-off every checkout (#1360); the dev profile keeps line tables and no
-incremental data, so the tree stays under 750 MB. The test files do not run
+tests of each run side by side. One tree instead of two keeps every checkout
+smaller (#1360). The dev profile keeps no debug info and no
+incremental data: with every test program built the tree is about 9 GB, and
+28 GB with line tables. A panic still names its file and line. When a
+backtrace needs them too, set `CARGO_PROFILE_DEV_DEBUG=line-tables-only` for
+the command, or `full` for a debugger. The test files do not run
 the programs in the target: `cargo test` builds them with the features of the
 whole workspace and puts its own in their place while the shell tests run, so
 a test could find no program there (#2495). Once its build ends, the runner

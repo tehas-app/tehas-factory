@@ -551,9 +551,14 @@ pub(crate) fn probe(kind: Kind) -> Built {
 
 /// The probe of `kind`, built.
 fn build(kind: Kind) -> (Engine, Component, String) {
-    let (world_dir, probe_dir) = match kind {
-        Kind::Older => older(),
-        _ => (dir("../../api/adapter"), dir("tests/probe/wit")),
+    // The older world's folder lives until the probe is built, and goes
+    // when this returns or panics.
+    let (world_dir, probe_dir, _older) = match kind {
+        Kind::Older => {
+            let older = older();
+            (older.0.join("adapter"), older.0.join("probe"), Some(older))
+        }
+        _ => (dir("../../api/adapter"), dir("tests/probe/wit"), None),
     };
     let mut resolve = Resolve::new();
     resolve
@@ -625,12 +630,27 @@ fn build(kind: Kind) -> (Engine, Component, String) {
     (engine, component, site)
 }
 
-/// The world as 3.0.0 gave it and the probe's world of it, each in a
-/// folder of its own: `api/adapter` without what 3.1.0 added, and every
-/// name of the package at 3.0.0.
-fn older() -> (std::path::PathBuf, std::path::PathBuf) {
+/// The folder of the older world, removed when the value drops.
+struct Older(std::path::PathBuf);
+
+impl Drop for Older {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The world as 3.0.0 gave it and the probe's world of it, in `adapter`
+/// and `probe` of a folder of this call's own: `api/adapter` without what
+/// 3.1.0 added, and every name of the package at 3.0.0.
+fn older() -> Older {
     use tehas_adapter_api::{imports, minor};
-    let base = std::env::temp_dir().join(format!("tehas-probe-older-{}", std::process::id()));
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let base = std::env::temp_dir().join(format!(
+        "tehas-probe-older-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let older = Older(base.clone());
     let (world, probe) = (base.join("adapter"), base.join("probe"));
     for d in [&world, &probe] {
         std::fs::create_dir_all(d).expect("a folder for the older world");
@@ -655,7 +675,7 @@ fn older() -> (std::path::PathBuf, std::path::PathBuf) {
     }
     let text = std::fs::read_to_string(dir("tests/probe/wit/probe.wit")).expect("probe.wit");
     std::fs::write(probe.join("probe.wit"), at(&text)).expect("the older probe writes");
-    (world, probe)
+    older
 }
 
 /// What the test's host answers in place of the fake.
