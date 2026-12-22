@@ -3543,16 +3543,154 @@ fn the_replay_answers_every_recorded_exchange() {
         "the recordings list no exchange"
     );
     for x in &book.exchanges {
-        let file = &x.recording;
-        let (at, form) = book.find(&x.asked).unwrap_or_else(|| panic!("{file}"));
-        let answer = answer_of(&at, form);
-        assert!(
-            (200..300).contains(&answer.status),
-            "{file}: answers {}",
-            answer.status
-        );
-        eprintln!("{}", replay_line(file));
+        if let Err(why) = replayed(&book, x) {
+            panic!("{why}");
+        }
+        eprintln!("{}", replay_line(&x.recording));
     }
+}
+
+/// The replay of one exchange, held as the plugin's recorded transport
+/// and its replay law hold it: the exchange's own request, whole, finds
+/// its own recording; a whole (http) recording is named by that request,
+/// a write's by its method and body besides; a read answers 200 or a
+/// refusal of the site, a write is answered whole with its 2xx or a
+/// refusal; the body reads, and a refusal says its message.
+fn replayed(book: &Book, x: &Exchange) -> Result<(), String> {
+    let file = &x.recording;
+    let root = book.root.as_ref().ok_or("no recordings")?;
+    let (at, form) = book
+        .find(&x.asked)
+        .ok_or_else(|| format!("{file}: its request finds no recording"))?;
+    if at != root.join(file) {
+        return Err(format!("{file}: its request finds {}", at.display()));
+    }
+    // A write sends a payload; a persisted operation's body is no write.
+    let write = x.asked.body.is_some() && x.asked.text.is_none();
+    if let (Form::Http, Some(name)) = (form, file.rsplit('/').next()) {
+        let key = recording_key(&x.asked, write);
+        if name != key {
+            return Err(format!("{file}: its request names it {key}"));
+        }
+    }
+    let answer = answer_of(&at, form);
+    let status = answer.status;
+    let refusal = (400..500).contains(&status);
+    let fits = match (form, write) {
+        (Form::Body, false) => true,
+        (Form::Body, true) => return Err(format!("{file}: a write is answered whole")),
+        (Form::Http, false) => status == 200 || refusal,
+        (Form::Http, true) => (200..300).contains(&status) || refusal,
+    };
+    if !fits {
+        let what = if write { "write" } else { "read" };
+        return Err(format!("{file}: a {what} answers {status}"));
+    }
+    let body: serde_json::Value = serde_json::from_slice(&answer.body)
+        .map_err(|e| format!("{file}: the body does not read: {e}"))?;
+    if refusal && !body["message"].is_string() {
+        return Err(format!("{file}: a refusal of {status} says no message"));
+    }
+    Ok(())
+}
+
+/// The name a whole recording was taken under, as the plugin's recorded
+/// transport names it: the path and query as sent, the leading slash
+/// left out, each byte that is not an ASCII letter or digit an
+/// underscore; a write's is led by its method and followed by the first
+/// twelve hex digits of the sha256 of its body written as JSON.
+fn recording_key(asked: &Asked, write: bool) -> String {
+    let path = asked.path.trim_start_matches('/');
+    let whole = if asked.query.is_empty() {
+        path.to_string()
+    } else {
+        format!("{path}?{}", asked.query)
+    };
+    let key: String = whole
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    match (&asked.body, write) {
+        (Some(body), true) => {
+            let bytes = serde_json::to_vec(body).unwrap_or_default();
+            let sum = tehas_core::sum::sha256_hex(&bytes);
+            format!("{}_{key}_{}", asked.method, &sum[..12])
+        }
+        _ => key,
+    }
+}
+
+/// The replay takes a recorded refusal of the site as it was taken, and
+/// a write's whole answer by the name its request and body give it; a
+/// read that answers neither 200 nor a refusal, a refusal with no
+/// message, a write in the body form, a whole recording under another
+/// name, and a request no recording holds, each fail.
+#[test]
+fn a_recorded_refusal_replays_as_the_site_gave_it() {
+    let dir = temp();
+    let tests = dir.0.join("tests");
+    fs::create_dir_all(tests.join("replay")).expect("replay");
+    fs::create_dir_all(tests.join("recorded/a")).expect("recorded");
+    let http = |status: &str, body: &str| format!("HTTP/1.1 {status}\r\nx-a: 1\r\n\r\n{body}");
+    let note = r#"{"body":"hi"}"#;
+    let sum = tehas_core::sum::sha256_hex(note.as_bytes());
+    let made = format!("POST_r_7_notes_{}", &sum[..12]);
+    for (name, text) in [
+        ("list.json".to_string(), "[]".to_string()),
+        (
+            "r_7".into(),
+            http("404 Not Found", r#"{"message":"Not Found"}"#),
+        ),
+        ("r_8".into(), http("500 Oops", r#"{"message":"Oops"}"#)),
+        ("r_9".into(), http("404 Not Found", "{}")),
+        (made.clone(), http("201 Created", r#"{"id":1}"#)),
+        ("r_13_notes".into(), http("201 Created", r#"{"id":1}"#)),
+    ] {
+        fs::write(tests.join("recorded/a").join(name), text).expect("recording");
+    }
+    let row = |method: &str, path: &str, name: &str, form: &str| {
+        let mut x = serde_json::json!({
+            "outbound": {"origin": "api", "method": method},
+            "sent": {"path": path, "query": ""},
+            "recording": format!("a/{name}"),
+            "form": form,
+        });
+        if method == "POST" {
+            x["body"] = serde_json::from_str(note).expect("a note");
+        }
+        x
+    };
+    let book = serde_json::json!({"exchanges": [
+        row("GET", "/r/1", "list.json", "body"),
+        row("GET", "/r/7", "r_7", "http"),
+        row("POST", "/r/7/notes", &made, "http"),
+        row("GET", "/r/8", "r_8", "http"),
+        row("GET", "/r/9", "r_9", "http"),
+        row("POST", "/r/12/notes", "list.json", "body"),
+        row("GET", "/r/10", "r_7", "http"),
+        row("POST", "/r/13/notes", "r_13_notes", "http"),
+    ]});
+    fs::write(tests.join("replay/exchanges.json"), book.to_string()).expect("book");
+    let book = Book::open(Some(tests));
+    let got: Vec<Result<(), String>> = book.exchanges.iter().map(|x| replayed(&book, x)).collect();
+    let fault = |why: &str| Err(why.to_string());
+    let want = [
+        Ok(()),
+        Ok(()),
+        Ok(()),
+        fault("a/r_8: a read answers 500"),
+        fault("a/r_9: a refusal of 404 says no message"),
+        fault("a/list.json: a write is answered whole"),
+        fault("a/r_7: its request names it r_10"),
+        fault(&format!(
+            "a/r_13_notes: its request names it POST_r_13_notes_{}",
+            &sum[..12]
+        )),
+    ];
+    assert_eq!(got, want);
+    let mut unheld = book.exchanges[1].asked.clone();
+    unheld.path = "/r/11".into();
+    assert!(book.find(&unheld).is_none(), "a request no recording holds");
 }
 
 /// A run that requires the laws stops on a missing variable, by its name.
