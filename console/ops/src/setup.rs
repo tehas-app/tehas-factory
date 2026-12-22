@@ -2144,14 +2144,10 @@ fn act_as_the_app(vars: &mut Vars, bash: &str, lib: &Path) -> Result<(), Fail> {
     Ok(())
 }
 
-/// git's global identity of the bot account `login` with the user `id`,
-/// through the git `git` makes: an identity that stands is kept. The one
-/// owner of the bot's commit identity, for setup and the ids record.
-pub(crate) fn give_git_an_identity(
-    git: &dyn Fn() -> Command,
-    login: &str,
-    id: &str,
-) -> Result<(), String> {
+/// Whether git's global identity stands, read through the git `git`
+/// makes: a user.name or a user.email set. One that stands is kept and
+/// said so. The one owner of the kept rule, for setup and the ids record.
+pub(crate) fn git_keeps_its_identity(git: &dyn Fn() -> Command) -> bool {
     let global = |key: &str| {
         asked(
             git()
@@ -2160,8 +2156,22 @@ pub(crate) fn give_git_an_identity(
         )
     };
     let (name, email) = (global("user.name"), global("user.email"));
-    if !name.is_empty() || !email.is_empty() {
-        tell(&format!("git's identity is kept: {name} <{email}>"));
+    if name.is_empty() && email.is_empty() {
+        return false;
+    }
+    tell(&format!("git's identity is kept: {name} <{email}>"));
+    true
+}
+
+/// git's global identity of the bot account `login` with the user `id`,
+/// through the git `git` makes: an identity that stands is kept. The one
+/// owner of the bot's commit identity, for setup and the ids record.
+pub(crate) fn give_git_an_identity(
+    git: &dyn Fn() -> Command,
+    login: &str,
+    id: &str,
+) -> Result<(), String> {
+    if git_keeps_its_identity(git) {
         return Ok(());
     }
     let noreply = noreply(id, login);

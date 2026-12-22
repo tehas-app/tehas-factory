@@ -765,8 +765,10 @@ fn record_in(
 /// record has put its id in `home`'s file: the login the load gives
 /// TEHAS_BOT_LOGIN and its recorded id, read by `accounts::bot_with`
 /// over `var`, written through the git `git` makes. 0 on the direct road,
-/// where setup gives it. A missing login or id is named, nothing is
-/// written, and the status is 78.
+/// where setup gives it. An identity git already has is kept, and the
+/// status is 0, before the login and id are looked at: a factory whose
+/// person set it by hand needs neither. Otherwise a missing login or id
+/// is named, nothing is written, and the status is 78.
 pub(crate) fn give_the_bot_its_identity(
     home: &Path,
     var: &dyn Fn(&str) -> String,
@@ -779,6 +781,9 @@ pub(crate) fn give_the_bot_its_identity(
         eprintln!("tehas: git's identity: {why}, so no identity was written");
         tehas_core::exit::SETTINGS
     };
+    if crate::setup::git_keeps_its_identity(git) {
+        return 0;
+    }
     let (login, id) = accounts::bot_with(home, var);
     if account(&login).is_empty() {
         return refused("TEHAS_BOT_LOGIN names no bot login".into());
@@ -2155,6 +2160,45 @@ pub(crate) mod tests {
         assert_eq!(run.give(), 0);
         assert_eq!(run.global("user.name"), "someone");
         assert_eq!(run.global("user.email"), "someone@example.com");
+    }
+
+    /// tehas-app/tehas-factory rc.1 join: an upstream factory whose
+    /// person set git's identity by hand, run as install.sh and tehas
+    /// update run it under setup's hygiene. With no TEHAS_BOT_LOGIN, or
+    /// with a login but no id on record, the identity that stands is
+    /// kept: 0, the person's file unchanged, nothing written.
+    #[test]
+    fn the_upstream_record_keeps_a_hand_set_identity_without_a_login_or_an_id() {
+        let hand = "[user]\n\tname = someone\n\temail = someone@example.com\n";
+        for (login, ids) in [(String::new(), bot().1), (bot().0, String::new())] {
+            let run = GitRun::new("identity-hand", &login, &ids);
+            let person = run.d.join("person");
+            fs::write(person.join(".gitconfig"), hand).unwrap();
+            let mut vars = tehas_core::settings::load::Vars::new([(
+                b"PATH".to_vec(),
+                env::var("PATH").unwrap_or_default().into_bytes(),
+            )]);
+            vars.set("HOME", person.to_str().unwrap());
+            vars.set("TEHAS_HOME", run.d.join("tehas").to_str().unwrap());
+            vars.set("TEHAS_ADAPTER_UPSTREAM", run.upstream.as_str());
+            vars.set("TEHAS_BOT_LOGIN", login.as_str());
+            assert!(crate::setup::the_upstream_run_s_hygiene(&mut vars));
+            assert_eq!(vars.text("GIT_CONFIG_GLOBAL"), "/dev/null");
+            let var = |name: &str| vars.text(name);
+            let git = || crate::setup::the_person_s_git(&vars);
+            assert_eq!(
+                give_the_bot_its_identity(&run.d.join("tehas"), &var, &git),
+                0,
+                "{login:?} {ids:?}"
+            );
+            assert_eq!(
+                fs::read_to_string(person.join(".gitconfig")).unwrap(),
+                hand,
+                "{login:?} {ids:?}"
+            );
+            let names: Vec<_> = fs::read_dir(&person).unwrap().collect();
+            assert_eq!(names.len(), 1, "{login:?} {ids:?}: nothing else is written");
+        }
     }
 
     /// The direct road is setup's: the record writes nothing there.
