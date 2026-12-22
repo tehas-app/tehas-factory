@@ -1136,10 +1136,12 @@ fn held_by_the_record(home: &Path, id: &str) -> Result<bool, u8> {
 #[derive(PartialEq, Eq)]
 enum PortMinted {
     /// No host took the call, or the host serves no credential port: the
-    /// App's mint in this process answers, as before the port, and a line
-    /// said why. A host of 2.1 has no adapter host on the direct road at
-    /// all.
-    Unreached,
+    /// App's mint in this process answers, as before the port, or a kept
+    /// wide token goes out as it stands. A host of 2.1 has no adapter host
+    /// on the direct road at all. The words say why no host minted, for
+    /// the caller to say with what it does instead; None where the ask has
+    /// no scope of the port's and so no host was asked.
+    Unreached(Option<String>),
     /// The token and its end, held to the scope, the project and the id
     /// on record.
     Token(String, i64),
@@ -1151,7 +1153,7 @@ enum PortMinted {
 impl std::fmt::Debug for PortMinted {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            PortMinted::Unreached => f.write_str("Unreached"),
+            PortMinted::Unreached(_) => f.write_str("Unreached"),
             PortMinted::Token(_, until) => f.debug_tuple("Token").field(until).finish(),
             PortMinted::Failed(rc) => f.debug_tuple("Failed").field(rc).finish(),
         }
@@ -1252,7 +1254,7 @@ fn missing_writes(creds: &mut dyn HostPort) -> Option<Vec<&'static str>> {
 /// a day, and for the project's id on record of `pin_home`
 /// (tehas-app/tehas-factory#5226). A token that fails one of them is
 /// dropped. Only a call no host took, or one the host refused as a host
-/// with no credential port, leaves the mint to the App in this process;
+/// with no credential port, is unreached, its words left to the caller;
 /// a host that took the call and failed ends it with its own line. No
 /// line names the token.
 fn held_mint(
@@ -1262,7 +1264,7 @@ fn held_mint(
     now: i64,
 ) -> PortMinted {
     let Some(scope) = port_scope(narrowing) else {
-        return PortMinted::Unreached;
+        return PortMinted::Unreached(None);
     };
     let repo = narrowing.repo();
     let minted = match creds.mint(scope) {
@@ -1270,15 +1272,14 @@ fn held_mint(
         Err(why) => {
             match creds.untaken() {
                 Some(Untaken::NoConnection) => {
-                    tell_in_process("no adapter host took the call on its socket", narrowing);
-                    return PortMinted::Unreached;
+                    return PortMinted::Unreached(Some(
+                        "no adapter host took the call on its socket".to_string(),
+                    ));
                 }
                 Some(Untaken::NoPort) => {
-                    tell_in_process(
-                        "the adapter host does not serve the credential port",
-                        narrowing,
-                    );
-                    return PortMinted::Unreached;
+                    return PortMinted::Unreached(Some(
+                        "the adapter host does not serve the credential port".to_string(),
+                    ));
                 }
                 None => {}
             }
@@ -1406,10 +1407,7 @@ fn the_hosts_port(app: &App) -> Result<Result<Box<dyn HostPort>, String>, u8> {
 fn port_mint(app: &App, narrowing: &Narrowing, pin_home: &Path) -> PortMinted {
     match the_hosts_port(app) {
         Ok(Ok(mut port)) => held_mint(port.as_mut(), narrowing, pin_home, time::now()),
-        Ok(Err(why)) => {
-            tell_in_process(&why, narrowing);
-            PortMinted::Unreached
-        }
+        Ok(Err(why)) => PortMinted::Unreached(Some(why)),
         Err(rc) => PortMinted::Failed(rc),
     }
 }
@@ -1469,7 +1467,7 @@ fn token_held(
     held: HeldTo<'_>,
 ) -> Result<String, u8> {
     let read_only = narrowing.mark();
-    if ident_agrees(dir, ident) {
+    if ident_agrees(dir, ident) && !asks_past_the_wide(app, dir, held, read_only) {
         if let Some(token) = kept_told(dir, read_only) {
             return Ok(token);
         }
@@ -1504,10 +1502,25 @@ fn token_held(
         eprintln!("tehas: another command is making the adapter token");
         return Err(1);
     };
-    // Another command may have made one while this one waited.
+    // Another command may have made one while this one waited. A kept
+    // wide token goes out only once the adapter host was asked: where
+    // one takes the call now, its token replaces the kept one
+    // (tehas-app/tehas-factory#5697).
+    let mut replaced = None;
     if ident_agrees(dir, ident) {
-        if let Some(token) = kept_told(dir, read_only) {
-            return Ok(token);
+        if let (true, HeldTo::Project(pin_home)) =
+            (asks_past_the_wide(app, dir, held, read_only), held)
+        {
+            match port_mint(app, narrowing, pin_home) {
+                PortMinted::Token(token, until) => replaced = Some((token, until)),
+                PortMinted::Failed(rc) => return Err(rc),
+                PortMinted::Unreached(_) => {}
+            }
+        }
+        if replaced.is_none() {
+            if let Some(token) = kept_told(dir, read_only) {
+                return Ok(token);
+            }
         }
     }
     // The folder of the version before the name file, of this path: the
@@ -1517,7 +1530,7 @@ fn token_held(
     // complete, and a token past its time is minted anew as today. A
     // folder kept for another App or repository is none of these: the
     // mint goes out afresh and notes its own name.
-    if !dir.join(UPSTREAM_MARK).exists() && ident_agrees(dir, ident) {
+    if replaced.is_none() && !dir.join(UPSTREAM_MARK).exists() && ident_agrees(dir, ident) {
         match complete_name(dir, time::now() + LEFT, read_only) {
             Ok(Some(token)) => return Ok(token),
             Ok(None) => {}
@@ -1545,13 +1558,19 @@ fn token_held(
     // Only the host's bare ask minted by the App here is wide: every
     // other mint names its repository and its permissions.
     let in_process = || app_mint(app, lookup, narrowing, held);
-    let ((token, until), wide) = match held {
-        HeldTo::Project(pin_home) => match port_mint(app, narrowing, pin_home) {
+    let ((token, until), wide) = match (replaced, held) {
+        (Some(minted), _) => (minted, false),
+        (None, HeldTo::Project(pin_home)) => match port_mint(app, narrowing, pin_home) {
             PortMinted::Token(token, until) => ((token, until), false),
             PortMinted::Failed(rc) => return Err(rc),
-            PortMinted::Unreached => (in_process()?, narrowing.body() == "{}"),
+            PortMinted::Unreached(why) => {
+                if let Some(why) = why {
+                    tell_in_process(&why, narrowing);
+                }
+                (in_process()?, narrowing.body() == "{}")
+            }
         },
-        HeldTo::Repository(_) => (in_process()?, false),
+        (None, HeldTo::Repository(_)) => (in_process()?, false),
     };
     // The token about to be kept is the App's. Only a kept token of the
     // other path goes before it, under the lock, with its expiry and
@@ -1702,6 +1721,18 @@ fn app_mint(
         },
     }
     Ok((token, until))
+}
+
+/// Whether a kept token of the project's would go out under
+/// [`WIDE_MARK`] with the App's key at hand: such a token is handed out
+/// only after one ask of the adapter host's credential port, whose
+/// token replaces it where a host now takes the call
+/// (tehas-app/tehas-factory#5697).
+fn asks_past_the_wide(app: &App, dir: &Path, held: HeldTo<'_>, read_only: Option<bool>) -> bool {
+    matches!(held, HeldTo::Project(_))
+        && dir.join(WIDE_MARK).exists()
+        && app.key_readable()
+        && kept_direct(dir, time::now() + LEFT, read_only).is_some()
 }
 
 /// The kept token of the direct path with [`LEFT`] to spare, as
@@ -6509,6 +6540,101 @@ mod tests {
             take_told().is_empty(),
             "the port's token is handed out unnamed"
         );
+    }
+
+    /// A wide token kept from a fallback is handed out only after one ask
+    /// of the adapter host (tehas-app/tehas-factory#5697). Where no host
+    /// takes the call, or no socket directory is named, the kept token
+    /// goes out as it stands, with its line and no other, and the App
+    /// mints nothing more. A host that takes the call and refuses ends
+    /// the hand-out with its own line and the kept token stays. At the
+    /// first hand-out after a host answers, its token replaces the kept
+    /// one, the mark comes down and no line names it.
+    #[test]
+    fn a_wide_token_kept_from_a_fallback_is_replaced_once_a_host_takes_the_call() {
+        let (d, f, app, _store) = pin_world("port-wide-replaced", &store_answer("\"222\""));
+        let tokens = d.join("tokens");
+        let untaken = || {
+            port_of_law(
+                Err(Outcome::Unavailable {
+                    why: Passing::Unreachable,
+                    sent: Sent::No,
+                }),
+                Some(Untaken::NoConnection),
+                None,
+            )
+        };
+        let hand_out = || {
+            against(&f, || {
+                token(&app, &tokens, d.path(), &writer(), None, d.path())
+            })
+        };
+        {
+            let _port = untaken();
+            assert_eq!(hand_out(), Ok("ghs_new".to_string()), "the App's");
+            assert!(tokens.join(WIDE_MARK).exists(), "the wide token is marked");
+            let _ = take_told();
+            let port = untaken();
+            assert_eq!(hand_out(), Ok("ghs_new".to_string()), "the kept one");
+            assert_eq!(
+                port.asked(),
+                vec![tehas_ports::Scope::Full],
+                "the host was asked once before the hand-out"
+            );
+            assert_eq!(take_told(), vec![WIDE_LINE.to_string()]);
+        }
+        // No socket directory is named at all: no host is asked, and the
+        // kept token goes out with its line.
+        let got = against(&f, || {
+            assert!(env::var_os(operator::SOCK_DIR).is_none());
+            token(&app, &tokens, d.path(), &writer(), None, d.path())
+        });
+        assert_eq!(got, Ok("ghs_new".to_string()), "no directory: the kept one");
+        assert_eq!(take_told(), vec![WIDE_LINE.to_string()]);
+        // A host that takes the call and refuses: its line ends the
+        // hand-out, and the kept token and its mark stay as they were.
+        {
+            let port = port_answers(Err(Outcome::Unavailable {
+                why: Passing::Timeout,
+                sent: Sent::Maybe,
+            }));
+            assert_eq!(hand_out(), Err(1), "a refusal hands out no wide token");
+            assert_eq!(port.asked().len(), 1);
+            assert_eq!(
+                take_told(),
+                vec![format!(
+                    "tehas: the adapter host gave no token on acme/widget: {}",
+                    Outcome::Unavailable {
+                        why: Passing::Timeout,
+                        sent: Sent::Maybe,
+                    }
+                    .line()
+                )]
+            );
+            assert!(tokens.join(WIDE_MARK).exists(), "the mark stays");
+        }
+        assert_eq!(f.count(MINTED_WITH_ID.0), 1, "the App minted once");
+        // A host answers: its token replaces the kept one at the first
+        // hand-out, though the kept one has most of its hour left.
+        let port = port_answers(port_token(
+            "ghs_port",
+            tehas_ports::Scope::Full,
+            "acme/widget",
+            "222",
+        ));
+        assert_eq!(hand_out(), Ok("ghs_port".to_string()), "the host's token");
+        assert_eq!(port.asked(), vec![tehas_ports::Scope::Full]);
+        assert!(!tokens.join(WIDE_MARK).exists(), "the mark came down");
+        assert_eq!(
+            fs::read_to_string(tokens.join("token")).unwrap().trim_end(),
+            "ghs_port",
+            "the host's token is the kept one"
+        );
+        assert!(take_told().is_empty(), "the host's token is not named wide");
+        assert_eq!(hand_out(), Ok("ghs_port".to_string()), "kept, unasked");
+        assert_eq!(port.asked().len(), 1, "a kept narrow token asks nothing");
+        assert!(take_told().is_empty());
+        assert_eq!(f.count(MINTED_WITH_ID.0), 1, "the App minted nothing more");
     }
 
     /// The host's credential desk as the composed law answers it: every
