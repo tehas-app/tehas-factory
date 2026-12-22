@@ -51,6 +51,13 @@
 //! minted through the upstream the record ends with its own status 75, since
 //! the same command may pass once the mint host answers.
 //!
+//! With an upstream named, a record that ends 0 then gives git the bot
+//! account's identity, as the direct road's setup does: the login of
+//! TEHAS_BOT_LOGIN, the id just recorded for it, and an identity that
+//! stands is kept. A login or an id that is not there is named, nothing
+//! is written, and the record ends 78. `tehas update` gives it the same
+//! way after its record. The cycle refuses to start without one.
+//!
 //! Exit: 0 recorded, 64 bad words or an --accept-id of no listed login, 75
 //! when no token could be minted through the upstream, 78 as above or
 //! TEHAS_HOME unset or the file cannot be read or written.
@@ -754,6 +761,51 @@ fn record_in(
     }
 }
 
+/// On the upstream road, git's identity of the bot account, once the
+/// record has put its id in `home`'s file: the login the load gives
+/// TEHAS_BOT_LOGIN and its recorded id, read by `accounts::bot_with`
+/// over `var`, written through the git `git` makes. 0 on the direct road,
+/// where setup gives it. A missing login or id is named, nothing is
+/// written, and the status is 78.
+pub(crate) fn give_the_bot_its_identity(
+    home: &Path,
+    var: &dyn Fn(&str) -> String,
+    git: &dyn Fn() -> std::process::Command,
+) -> u8 {
+    if !tehas_core::settings::load::names_upstream(&var("TEHAS_ADAPTER_UPSTREAM")) {
+        return 0;
+    }
+    let refused = |why: String| {
+        eprintln!("tehas: git's identity: {why}, so no identity was written");
+        tehas_core::exit::SETTINGS
+    };
+    let (login, id) = accounts::bot_with(home, var);
+    if account(&login).is_empty() {
+        return refused("TEHAS_BOT_LOGIN names no bot login".into());
+    }
+    let Some(id) = id else {
+        return refused(format!(
+            "no user id is recorded for {login} in {}",
+            accounts::FILE
+        ));
+    };
+    match crate::setup::give_git_an_identity(git, &login, &id.to_string()) {
+        Ok(()) => 0,
+        Err(why) => refused(why),
+    }
+}
+
+/// [`give_the_bot_its_identity`] for this process: its home, its
+/// settings and the person's git.
+pub(crate) fn give_the_bot_its_identity_here() -> u8 {
+    let home = env::var("TEHAS_HOME").unwrap_or_default();
+    give_the_bot_its_identity(
+        Path::new(&home),
+        &|name| env::var(name).unwrap_or_default(),
+        &crate::setup::git_here,
+    )
+}
+
 pub fn main(given: &[String]) -> u8 {
     let mut words = given.iter();
     if words.next().map(String::as_str) != Some("record") {
@@ -770,7 +822,10 @@ pub fn main(given: &[String]) -> u8 {
             }
         }
     }
-    record_here(&accept)
+    match record_here(&accept) {
+        0 => give_the_bot_its_identity_here(),
+        rc => rc,
+    }
 }
 
 #[cfg(test)]
@@ -1926,5 +1981,130 @@ pub(crate) mod tests {
         assert!(!login_shaped("a?b"));
         assert!(!login_shaped("-x"));
         assert!(!login_shaped(""));
+    }
+
+    /// A home whose record holds `ids`, a person's HOME beside it, and
+    /// the settings of an upstream with `login` as TEHAS_BOT_LOGIN.
+    struct GitRun {
+        d: tehas_core::testdir::TestDir,
+        login: String,
+        upstream: String,
+    }
+
+    impl GitRun {
+        fn new(name: &str, login: &str, ids: &str) -> GitRun {
+            let d = tehas_core::testdir::TestDir::new(name);
+            fs::create_dir_all(d.join("tehas/state")).unwrap();
+            fs::create_dir_all(d.join("person")).unwrap();
+            if !ids.is_empty() {
+                fs::write(d.join("tehas").join(accounts::FILE), ids).unwrap();
+            }
+            GitRun {
+                d,
+                login: login.into(),
+                upstream: "https://gateway.example:8443".into(),
+            }
+        }
+
+        fn direct(mut self) -> GitRun {
+            self.upstream = String::new();
+            self
+        }
+
+        /// git as the person runs it: its HOME and nothing else of theirs.
+        fn git(&self) -> std::process::Command {
+            let mut git = crate::setup::git_here();
+            git.env("HOME", self.d.join("person"))
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env_remove("XDG_CONFIG_HOME")
+                .env_remove("GIT_CONFIG_GLOBAL");
+            git
+        }
+
+        fn give(&self) -> u8 {
+            let var = |name: &str| match name {
+                "TEHAS_ADAPTER_UPSTREAM" => self.upstream.clone(),
+                "TEHAS_BOT_LOGIN" => self.login.clone(),
+                _ => String::new(),
+            };
+            give_the_bot_its_identity(&self.d.join("tehas"), &var, &|| self.git())
+        }
+
+        fn global(&self, key: &str) -> String {
+            let out = self
+                .git()
+                .args(["config", "--global", key])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        }
+
+        fn written(&self) -> bool {
+            self.d.join("person/.gitconfig").exists()
+        }
+    }
+
+    /// The live factory's bot and the line its record holds.
+    fn bot() -> (String, String) {
+        let login = accounts::bot_key("tehas-e2e-lab");
+        let ids = format!("code-host {login} 369156487\n");
+        (login, ids)
+    }
+
+    /// The upstream road, the manager's line and the bot's recorded id:
+    /// git commits as the bot account, as the direct road's setup makes it.
+    #[test]
+    fn the_upstream_record_gives_git_the_bots_identity() {
+        let (login, ids) = bot();
+        let run = GitRun::new("identity-up", &login, &ids);
+        assert_eq!(run.give(), 0);
+        assert_eq!(run.global("user.name"), login);
+        assert_eq!(
+            run.global("user.email"),
+            crate::setup::noreply("369156487", &login)
+        );
+    }
+
+    /// No TEHAS_BOT_LOGIN: refused by name, nothing written.
+    #[test]
+    fn the_upstream_record_without_a_bot_login_writes_no_identity() {
+        let run = GitRun::new("identity-no-login", "", &bot().1);
+        assert_eq!(run.give(), 78);
+        assert!(!run.written());
+    }
+
+    /// A login with no id on record, or no record at all: refused by
+    /// name, nothing written.
+    #[test]
+    fn the_upstream_record_without_the_bots_id_writes_no_identity() {
+        for ids in ["code-host alice 1001\n", ""] {
+            let run = GitRun::new("identity-no-id", &bot().0, ids);
+            assert_eq!(run.give(), 78, "{ids:?}");
+            assert!(!run.written(), "{ids:?}");
+        }
+    }
+
+    /// An identity that stands is kept, as the direct road's setup keeps it.
+    #[test]
+    fn the_upstream_record_keeps_an_identity_that_stands() {
+        let (login, ids) = bot();
+        let run = GitRun::new("identity-kept", &login, &ids);
+        fs::write(
+            run.d.join("person/.gitconfig"),
+            "[user]\n\tname = someone\n\temail = someone@example.com\n",
+        )
+        .unwrap();
+        assert_eq!(run.give(), 0);
+        assert_eq!(run.global("user.name"), "someone");
+        assert_eq!(run.global("user.email"), "someone@example.com");
+    }
+
+    /// The direct road is setup's: the record writes nothing there.
+    #[test]
+    fn the_direct_record_writes_no_identity() {
+        let (login, ids) = bot();
+        let run = GitRun::new("identity-direct", &login, &ids).direct();
+        assert_eq!(run.give(), 0);
+        assert!(!run.written());
     }
 }

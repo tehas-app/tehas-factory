@@ -42,7 +42,7 @@ use serde_json::{json, Value};
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, BufRead, IsTerminal, Write};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -2112,14 +2112,6 @@ fn asked(command: &mut Command) -> String {
         .to_string()
 }
 
-fn git_global(vars: &Vars, key: &str) -> String {
-    asked(
-        tool(vars, "git")
-            .args(["config", "--global", key])
-            .stderr(Stdio::inherit()),
-    )
-}
-
 /// lib/adapter-app.sh, tehas_github_app_env, run by bash on `vars`: the
 /// person's GH_TOKEN goes, and git acts as the app through `tehasbot
 /// git-credential`. Only what it changes comes back.
@@ -2152,24 +2144,47 @@ fn act_as_the_app(vars: &mut Vars, bash: &str, lib: &Path) -> Result<(), Fail> {
     Ok(())
 }
 
-fn give_git_an_identity(vars: &Vars, login: &str, id: &str) -> Result<(), Fail> {
-    let name = git_global(vars, "user.name");
-    let email = git_global(vars, "user.email");
+/// git's global identity of the bot account `login` with the user `id`,
+/// through the git `git` makes: an identity that stands is kept. The one
+/// owner of the bot's commit identity, for setup and the ids record.
+pub(crate) fn give_git_an_identity(
+    git: &dyn Fn() -> Command,
+    login: &str,
+    id: &str,
+) -> Result<(), String> {
+    let global = |key: &str| {
+        asked(
+            git()
+                .args(["config", "--global", key])
+                .stderr(Stdio::inherit()),
+        )
+    };
+    let (name, email) = (global("user.name"), global("user.email"));
     if !name.is_empty() || !email.is_empty() {
         tell(&format!("git's identity is kept: {name} <{email}>"));
         return Ok(());
     }
-    let noreply = format!("{id}+{login}@users.noreply.github.com");
+    let noreply = noreply(id, login);
     for (key, value) in [("user.name", login), ("user.email", &noreply)] {
-        let set = tool(vars, "git")
-            .args(["config", "--global", key, value])
-            .status();
+        let set = git().args(["config", "--global", key, value]).status();
         if status_of(set) != 0 {
-            return Err(Die("could not set git's identity".into()));
+            return Err("could not set git's identity".into());
         }
     }
     tell(&format!("git commits as {login} <{noreply}>"));
     Ok(())
+}
+
+/// The commit address of the account `login` with the user `id`.
+pub(crate) fn noreply(id: &str, login: &str) -> String {
+    format!("{id}+{login}@users.noreply.github.com")
+}
+
+/// git as a child of this process, with its environment and so the
+/// person's HOME.
+pub(crate) fn git_here() -> Command {
+    let here = std::env::vars_os().map(|(k, v)| (k.into_vec(), v.into_vec()));
+    program(&Vars::new(here), GIT)
 }
 
 /// tehas_require_instance_settings, on what the load left: the line for
@@ -3267,17 +3282,17 @@ fn the_install(vars: &Vars, install: Option<&Path>, done: &mut Written) -> Resul
 /// call the run makes, and a run with no bot looked up fails it. With no
 /// bot looked up nothing is written: an identity of an empty login would
 /// leave the host unable to commit. The upstream path looks up no bot, so
-/// it always ends on the empty-login word here; its commit identity is
-/// the cycle's own, which the container's setup gives it.
+/// it always ends on the empty-login word here: the ids record gives the
+/// identity once the bot's id is on record (`crate::ids`).
 fn give_the_bot_an_identity(vars: &mut Vars, bot: &(String, String)) -> Result<(), Fail> {
     let (login, id) = bot;
     if login.is_empty() {
         tell(
-            "git keeps its identity: the bot's login is the TEHAS_BOT_LOGIN line the factory's manager writes, and no identity is written from an empty login",
+            "git's identity comes with the ids record of the install: the TEHAS_BOT_LOGIN line the factory's manager writes, and the id recorded for it",
         );
         return Ok(());
     }
-    give_git_an_identity(vars, login, id)
+    give_git_an_identity(&|| tool(vars, GIT), login, id).map_err(Die)
 }
 
 /// The App's token check, run as every later command on the host will see
