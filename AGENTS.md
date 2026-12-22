@@ -188,6 +188,12 @@ its output. Do not run the whole gate yourself: the driver runs it on your
 work when you finish, and in a cycle's container it takes many minutes.
 Working by hand, run the whole gate once on the final state.
 
+Development builds carry no debug info: a panic names its file and line, a
+backtrace only its functions. When you need the lines, run the one test with
+`CARGO_PROFILE_DEV_DEBUG=line-tables-only RUST_BACKTRACE=1 cargo test --locked -p <crate> <test>`
+from `console/`, or with `full` for a debugger. The first such run builds the
+crate and its dependencies again, beside the ordinary build.
+
 ## Changelog
 
 A change that a person running tehas would notice gets a line in the
