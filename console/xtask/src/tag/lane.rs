@@ -383,8 +383,8 @@ mod tests {
             branch: "feature".into(),
             ..run(id, C, status, conclusion)
         };
-        let green = side(5, "completed", "success");
-        assert_eq!(judge(&[green.clone()], C, 0, true, MAIN), Verdict::Missing);
+        let green = [side(5, "completed", "success")];
+        assert_eq!(judge(&green, C, 0, true, MAIN), Verdict::Missing);
         let going = side(6, "in_progress", "");
         assert_eq!(judge(&[going], C, 0, true, MAIN), Verdict::Missing);
         let main = run(5, C, "completed", "success");
@@ -411,23 +411,17 @@ mod tests {
             named: Some(id),
         };
         assert_eq!(
-            judge(&[green.clone()], C, 0, true, named(5)),
+            judge(&green, C, 0, true, named(5)),
             Verdict::Green("u5".into())
         );
-        assert_eq!(
-            judge(&[green.clone()], C, 0, true, named(4)),
-            Verdict::Missing
-        );
+        assert_eq!(judge(&green, C, 0, true, named(4)), Verdict::Missing);
         // Named, it still gates only its own commit and kind of release.
-        assert_eq!(
-            judge(&[green.clone()], OTHER, 0, true, named(5)),
-            Verdict::Missing
-        );
+        assert_eq!(judge(&green, OTHER, 0, true, named(5)), Verdict::Missing);
         // The lane starts a run of its own beside a green side-branch run.
         let (out, calls) = lane(
             vec![
-                Some(vec![green.clone()]),
-                Some(vec![green, run(8, C, "completed", "success")]),
+                Some(green.to_vec()),
+                Some(vec![green[0].clone(), run(8, C, "completed", "success")]),
             ],
             true,
             9,
