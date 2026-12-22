@@ -7,7 +7,7 @@ seed is raw bytes only: the target decides what they mean, so nothing
 here may carry a stray file, and a file with a name outside a seed list
 below is a handcrafted or campaign-minimised seed.
 
-Two corpora are written by a generator, so a person can regenerate or
+Three corpora are written by a generator, so a person can regenerate or
 extend them and see where each seed comes from:
 
 ```
@@ -38,9 +38,18 @@ python3 -I fuzz/make_corpora.py   # from the repository root
   (`chain.bin`, `empty.bin`, `missing.bin`, `ring.bin`,
   `run-in-later.bin`, `run.bin`, `world.bin`) stay as they are; the
   generator does not touch them.
+- `forge_frame/`: whole frames a container writes on forge.sock, for
+  the supervisor's reader (`console/forge-supervise/src/wire.rs`): a
+  4-byte big-endian length and one map of exactly `port`, `method` and
+  `args`. The seeds that read are calls on the supervisor's list and off
+  it; the rest are refused: a member past the three or one missing, a
+  key twice at the top and inside the arguments, a length of 0 or past
+  the bound, a byte past the map, a cut body, a non-minimal head, a port
+  no port is, and a list for a map.
 
 After any change here, the floor runs with:
 
 ```
 cd console && cargo test --locked -p tehas-operator corpora
+cd console && cargo test --locked -p tehas-forge-supervise corpora
 ```

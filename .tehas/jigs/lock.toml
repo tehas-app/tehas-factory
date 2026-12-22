@@ -25,7 +25,7 @@ jig = "fuzz-target"
 version = "2"
 spec = "fuzz/specs"
 region = "fuzz-targets"
-sha256 = "d0f373aa78ebe3faa17587bb3ee43f132cc38b98934c616c31bcb1219b2a29c3"
+sha256 = "d662e07b7079d465dfa32d8a9af9059d1fc9372657f5501121995985f3c2a5c4"
 
 [[output]]
 path = "fuzz/fuzz_targets/adapter_frame.rs"
@@ -90,6 +90,14 @@ jig = "fuzz-target"
 version = "2"
 spec = "fuzz/specs/door_serve.toml"
 sha256 = "63ef3a5d8e82d6be0482f76b7759422160e93ab1d6757c3859c283cbc1e22f03"
+
+[[output]]
+path = "fuzz/fuzz_targets/forge_frame.rs"
+kind = "generated"
+jig = "fuzz-target"
+version = "2"
+spec = "fuzz/specs/forge_frame.toml"
+sha256 = "3c6fc6c5577b4b1ac3c686606dfffd704a06466e86e40b548fb9c945cda94d66"
 
 [[output]]
 path = "fuzz/fuzz_targets/fs_open.rs"

@@ -1914,12 +1914,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "tehas-forge-supervise"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "tehas-adapter-api",
+ "tehas-core",
+ "tehas-ports",
+]
+
+[[package]]
 name = "tehas-fuzz"
 version = "0.1.0"
 dependencies = [
  "libfuzzer-sys",
  "tehas-adapter-api",
  "tehas-core",
+ "tehas-forge-supervise",
  "tehas-operator",
  "tehas-plugin",
  "tehas-plugin-api",

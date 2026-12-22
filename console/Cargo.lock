@@ -4310,6 +4310,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tehas-forge-supervise"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "tehas-adapter-api",
+ "tehas-core",
+ "tehas-ports",
+]
+
+[[package]]
 name = "tehas-front"
 version = "0.1.0"
 dependencies = [
