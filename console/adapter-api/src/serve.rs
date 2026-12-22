@@ -2224,6 +2224,45 @@ mod tests {
     use tehas_ports::fake::{FakeSite, World};
     use tehas_ports::{Credentials as _, Site as _};
 
+    /// The write words `scopes::may` reads are the words each write
+    /// port's dispatch answers as writes: none of them is a read of the
+    /// port, and each is a word its write dispatch knows. A word dropped
+    /// from a list, or one the dispatch stops knowing, fails here.
+    #[test]
+    fn the_write_words_of_the_scopes_are_the_dispatchs_writes() {
+        let site = FakeSite::new(&World::same_item());
+        let by = p::Actor::Ours(p::Scope::Full);
+        let caller = p::Caller::new("serve");
+        let unsupported = Err(p::Outcome::Refused(p::Refusal::Unsupported));
+        let knows = |answer: &Answer| *answer != unsupported;
+        let mut tickets_w = site.ticket_writes(&by, caller).expect("open");
+        for word in scopes::TICKET_WRITE_WORDS {
+            assert_eq!(
+                tickets(tickets_w.as_mut(), word, &Item::Null),
+                unsupported,
+                "{word}"
+            );
+            assert!(
+                knows(&ticket_writes(tickets_w.as_mut(), word, &Item::Null)),
+                "{word}"
+            );
+        }
+        let mut blueprints_w = site.blueprint_writes(&by, caller).expect("open");
+        for word in scopes::BLUEPRINT_WRITE_WORDS {
+            let read = blueprints(blueprints_w.as_mut(), word, &Item::Null, None);
+            assert_eq!(read, unsupported, "{word}");
+            let write = blueprint_writes(blueprints_w.as_mut(), word, &Item::Null, None);
+            assert!(knows(&write), "{word}");
+        }
+        let mut changes_w = site.code_host_writes(&by, caller).expect("open");
+        for word in scopes::CODE_HOST_WRITE_WORDS {
+            let read = code_host(changes_w.as_mut(), word, &Item::Null, None);
+            assert_eq!(read, unsupported, "{word}");
+            let write = code_host_writes(changes_w.as_mut(), word, &Item::Null, None, None);
+            assert!(knows(&write), "{word}");
+        }
+    }
+
     /// A handle as `open` keeps it, for a law that makes its peer itself.
     fn opened(by: &p::Actor, on: Open) -> Opened {
         Opened { by: by.clone(), on }
