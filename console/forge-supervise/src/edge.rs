@@ -53,8 +53,10 @@ pub const MAX_CONNECTIONS: usize = 16;
 /// The live connections to the host the supervisor holds at once, for
 /// all its container connections together: well under the host's own
 /// count of live instances across its sockets, as the agent's socket
-/// is, so containers never take the places of the host's other callers.
-pub const MAX_UPSTREAM: usize = 3;
+/// is. Two, so that two busy supervisors and a cycle's own call fit
+/// together in what the host lets the cycles hold; the host's own bound
+/// on the cycles, not this one, keeps the host's other callers served.
+pub const MAX_UPSTREAM: usize = 2;
 
 /// How long a host connection may stay quiet and still carry the next
 /// call: the site's own rule, the host's wait for a caller less one quiet
