@@ -22,8 +22,6 @@
   "console/src": 391,
   "console/store": 73,
   "console/tests": 679,
-  "console/wiki-collect": 2,
-  "console/wiki-render": 2,
   "console/xtask": 377,
   "docs": 95,
   "docs/adr": 16,
@@ -49,9 +47,9 @@
   "gh_ident": 886,
   "graphql": 3782,
   "host": 1963,
-  "name": 4786,
+  "name": 4785,
   "path": 6,
-  "token": 924,
+  "token": 920,
   "total": 11598
  }
 }

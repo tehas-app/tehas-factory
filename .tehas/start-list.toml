@@ -90,7 +90,6 @@
 "console/src/snapshot.rs" = { count = 1, why = "a snapshot's command runs on a run road" }
 "console/src/state.rs" = { count = 5, why = "the state's read on a run road, and tar carries a state away" }
 "console/src/top.rs" = { count = 3, why = "the frames are read on run roads" }
-"console/wiki-collect/src/lib.rs" = { count = 2, why = "git reads the wiki's checkout" }
 
 [gh]
 "console/ops/src/github.rs" = { count = 2, why = "curl mints the App's token at GitHub's API and openssl signs the JWT it is minted with, the App's direct road: tehas-app/tehas-factory#5658" }

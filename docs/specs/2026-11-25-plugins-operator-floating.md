@@ -453,7 +453,6 @@ rules stay in the normative file.
 | none: the engine's own `crypto.subtle.digest` and `crypto.getRandomValues` (web standard, random from `wasi:random`) | always | `createHash('sha256')`, `randomBytes` | 8 plugins |
 | `run.module(path, argv, env)` | always | `execFile(process.execPath, ...)` | floorplan |
 | `wasm.load(name)` | a module listed in the manifest | none | any |
-| `markdown.pages(layout, pages)` | always: a pure string transform | `wiki-render`'s `render.rs` in core | wiki (5, revision 10) |
 | `log(...)` | always | `console` | all |
 
 - **A host function fails with a closed error.** Every fallible import
@@ -536,19 +535,6 @@ rules stay in the normative file.
   `/out/_tehas/list.json`, under `api/plugin-list.schema.json`: for each
   page, its issue, title and time. The dashboard reads it. A file that
   fails the schema is dropped and recorded, and the dashboard shows no list.
-- **The core Markdown renderer** (#3413, decision 88). `markdown.pages` is
-  `render.rs`'s `body` and `page` with its escape pass, and no other option:
-  - `markdown.pages(layout, pages)`, where each page is `{markdown, title,
-    build, verified, up}`, returns one string a page;
-  - CommonMark with tables and strikethrough; HTML shown as text; images
-    drawn as text; relative `.md` links written as `.html`; `https` and `#`
-    links passed through;
-  - at most 500 pages, 64 KiB each and 8 MiB in all per call (`check.rs`'s
-    caps). Its answer counts toward the run's output caps (1.4);
-  - it goes on the host's surface list (C3) in its pull request, as a minor
-    of `tehas:plugin@2`, and from then on only grows within the major
-    (tehas-standard v3 §6).
-
 - Every host function checks its grant and its paths in Rust, and each has a
   fuzz target.
 - **A gate's answer is a shape, not a file** (N2). A gate listener's run
@@ -565,9 +551,9 @@ rules stay in the normative file.
 
   | Crate | Under 2.0.0 |
   | --- | --- |
-  | `attach`, `wiki-collect`, `mesh-feed`, `host-feed` | Stay in core and make a grant's input (`files:`, `history:`, `feed:mesh`, `feed:host`). The plugin reads it with `fs.read`. No host function |
-  | `wiki-render`, split (decision 45: "Split it") | Its Markdown renderer (`render.rs`) stays in core: 1.9's public pages render with it, and so does the wiki plugin, through a host function named by a plugin surface request. The wiki's own check and keep rules (`check.rs`, `publish.rs`) move to tehas-plugin-wiki, as `describe` does |
-  | `describe` (given only), `review-render` (review only) | Move to the plugin. The Rust code lives in the plugin's own `src/` and is built to its `dist/wasm/` from there, for `wasm32-unknown-unknown`, and called through `wasm.load`. They must reach "rebuilt from source: matches". One owner (R1), no JS copy, no copy left in core |
+  | `attach`, `mesh-feed`, `host-feed` | Stay in core and make a grant's input (`files:`, `feed:mesh`, `feed:host`). The plugin reads it with `fs.read`. No host function |
+  | The wiki's renderer and collector, and the words of an image's description | Left core with nothing kept (#5636). The wiki plugin's own module holds its check, keep and render code, and reads the product's history through `git.*`. The given plugin holds the description's rules. Core has no Markdown renderer and no host function for one (#3413 is closed) |
+  | `review-render` (review only) | Move to the plugin. The Rust code lives in the plugin's own `src/` and is built to its `dist/wasm/` from there, for `wasm32-unknown-unknown`, and called through `wasm.load`. They must reach "rebuilt from source: matches". One owner (R1), no JS copy, no copy left in core |
 
   - The lab's item store, its page writer and its issue feed are not kept:
     2.2 took them out, as nothing called them and the lab plugin is not

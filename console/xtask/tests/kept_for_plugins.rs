@@ -7,19 +7,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Each kept crate, its folder under console/, and what in 2.1 uses it.
-const KEPT: [(&str, &str); 6] = [
+const KEPT: [(&str, &str); 3] = [
     (
         "attach",
         "the `files:` grant and the plugin mode of attachments (1.4.0, 1.5.1)",
-    ),
-    (
-        "describe",
-        "the `given` plugin's image descriptions (1.5.0, section 7)",
-    ),
-    ("wiki-collect", "the `history:` grant's raw sources (1.5.0)"),
-    (
-        "wiki-render",
-        "the `wiki` plugin's check, render and keep rules (1.5.0)",
     ),
     ("mesh-feed", "the host-made `feed:mesh` (1.5.0, section 3)"),
     ("host-feed", "the host-made `feed:host` (1.5.0, section 3)"),
