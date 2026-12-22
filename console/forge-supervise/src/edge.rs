@@ -1,0 +1,444 @@
+//! The edge of forge.sock: the accept loop, each container connection's
+//! reads, and the calls the supervisor asks of the adapter host on its
+//! behalf (`tehas_adapter_api::caller`).
+//!
+//! A container's frame is read within a bound from its first byte, so a
+//! slow writer holds a connection no longer than that. Each admitted call
+//! is asked on a connection of the supervisor's own to the host, through a
+//! handle the supervisor opened on it: a container names no handle, and
+//! every handle of its connection is let go when it goes. The host's
+//! questions inside a call (a token's renewal) are answered here, from the
+//! lender, and reach the container never; the container is given a
+//! stream's bytes as they come, and the call's end.
+
+use std::cell::Cell;
+use std::io::{self, ErrorKind, Read, Write};
+use std::num::NonZeroU64;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use tehas_adapter_api::caller::{Connection, End, StreamBound};
+use tehas_adapter_api::frame::{Item, Kind};
+use tehas_adapter_api::lend::{handle_item, person_item};
+use tehas_adapter_api::site::stamp_args;
+use tehas_adapter_api::sockets::{Port, Serve};
+use tehas_adapter_api::typed::encode;
+use tehas_adapter_api::words::scope_word;
+use tehas_ports::{At, Caller, Outcome, Passing, Refusal, Sent, Unread};
+
+use crate::args::{self, Call};
+use crate::lend::{decide, Lender, Lent, Source, Who};
+use crate::wire::{self, Ask, Reply};
+
+/// The container connections served at once: past it a connection is
+/// closed on sight.
+pub const MAX_CONNECTIONS: usize = 16;
+
+/// How long a container connection may say nothing between two frames.
+pub const IDLE: Duration = Duration::from_secs(20);
+
+/// How long one frame may take to arrive whole from its first byte.
+pub const FRAME_WAIT: Duration = Duration::from_secs(5);
+
+/// The bound of one call upstream: it ends inside the 120 seconds a
+/// container's client waits.
+pub const CALL_BOUND: Duration = Duration::from_secs(110);
+
+/// The most bytes of a stream passed to the container.
+pub const STREAM_MAX: u64 = 64 << 20;
+
+/// The longest secret the supervisor lends: past it its own members would
+/// not keep to [`wire::OWN_MAX`].
+pub const SECRET_MAX: usize = 4 << 10;
+
+/// How often a wait looks whether the supervisor was told to stop.
+const LOOK: Duration = Duration::from_millis(100);
+
+/// One forge.sock's settings: the host it asks, whose session it serves,
+/// and where the tokens come from.
+pub struct Edge {
+    /// The adapter host's socket folder.
+    pub sock_dir: PathBuf,
+    /// The host's socket the calls ride: the cycle's, or the console's.
+    pub socket: Serve,
+    pub who: Who,
+    pub lender: Arc<dyn Lender>,
+    /// The caller's name each handle is opened with.
+    pub caller: Caller,
+    /// The factory's own account id on record, carried by each open.
+    pub bot: Option<NonZeroU64>,
+    /// The bound of one call upstream, [`CALL_BOUND`] on a host.
+    pub bound: Duration,
+}
+
+/// Serve `listener` until `stop` is set: each container connection on a
+/// thread of its own, at most [`MAX_CONNECTIONS`] at once.
+pub fn serve(listener: &UnixListener, edge: &Arc<Edge>, stop: &Arc<AtomicBool>) -> io::Result<()> {
+    listener.set_nonblocking(true)?;
+    let live = Arc::new(AtomicUsize::new(0));
+    while !stop.load(Ordering::SeqCst) {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                if live.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+                    live.fetch_sub(1, Ordering::SeqCst);
+                    continue;
+                }
+                let (edge, stop, live) = (edge.clone(), stop.clone(), live.clone());
+                std::thread::spawn(move || {
+                    if stream.set_nonblocking(false).is_ok() {
+                        serve_one(stream, &edge, &stop);
+                    }
+                    live.fetch_sub(1, Ordering::SeqCst);
+                });
+            }
+            Err(why) if why.kind() == ErrorKind::WouldBlock => std::thread::sleep(LOOK),
+            Err(why) if why.kind() == ErrorKind::Interrupted => {}
+            Err(why) => return Err(why),
+        }
+    }
+    Ok(())
+}
+
+/// Serve one container connection until it closes, breaks a frame, idles
+/// past [`IDLE`] or `stop` is set; then let every handle of it go.
+pub fn serve_one(stream: UnixStream, edge: &Edge, stop: &AtomicBool) {
+    let mut up = Upstream::new(edge);
+    let Ok(mut out) = stream.try_clone() else {
+        return;
+    };
+    let _ = out.set_write_timeout(Some(FRAME_WAIT));
+    loop {
+        match next(&stream, stop) {
+            Ok(Some(ask)) => {
+                let end = up.ask(&ask, &mut out);
+                if out.write_all(&wire::reply(&end)).is_err() {
+                    break;
+                }
+            }
+            Ok(None) => break,
+            Err(_) => {
+                let refused = Reply::Outcome(Outcome::Refused(Refusal::Invalid));
+                let _ = out.write_all(&wire::reply(&refused));
+                break;
+            }
+        }
+    }
+    up.let_go();
+}
+
+/// The next frame of a connection: None where it closed, idled past
+/// [`IDLE`] or `stop` was set before its first byte.
+fn next(stream: &UnixStream, stop: &AtomicBool) -> Result<Option<Ask>, wire::Refused> {
+    let idle = Instant::now() + IDLE;
+    let mut first = [0u8; 1];
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        let left = idle.saturating_duration_since(Instant::now());
+        if left.is_zero() || stream.set_read_timeout(Some(left.min(LOOK))).is_err() {
+            return Ok(None);
+        }
+        match (&mut &*stream).read(&mut first) {
+            Ok(0) => return Ok(None),
+            Ok(_) => break,
+            Err(why)
+                if matches!(
+                    why.kind(),
+                    ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                ) => {}
+            Err(_) => return Ok(None),
+        }
+    }
+    // The first byte came: the rest of the frame within its own bound.
+    let timed = Timed {
+        stream,
+        by: Instant::now() + FRAME_WAIT,
+    };
+    let mut frame = (&first[..]).chain(timed);
+    wire::read_ask(&mut frame).map(Some)
+}
+
+/// A stream read by a time: each read waits no longer than what is left.
+struct Timed<'a> {
+    stream: &'a UnixStream,
+    by: Instant,
+}
+
+impl Read for Timed<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.by.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        let mut stream: &UnixStream = self.stream;
+        stream.read(buf)
+    }
+}
+
+/// A stream's bytes on their way to the container, each write one chunk
+/// frame.
+struct Chunks<'a> {
+    out: &'a mut dyn Write,
+}
+
+impl Write for Chunks<'_> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.out
+            .write_all(&wire::reply(&Reply::Chunk(data.to_vec())))?;
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
+}
+
+/// The supervisor's connection to the host for one container connection,
+/// and the handles it opened on it, by port.
+struct Upstream<'e> {
+    edge: &'e Edge,
+    conn: Option<Connection>,
+    handles: Vec<(Port, u64)>,
+    /// The id of the next token handle lent on this connection.
+    lent: Cell<u64>,
+}
+
+/// The unsent answer of a refusal or a host out of reach.
+fn unsent(why: Passing) -> Outcome {
+    Outcome::Unavailable {
+        why,
+        sent: Sent::No,
+    }
+}
+
+impl<'e> Upstream<'e> {
+    fn new(edge: &'e Edge) -> Upstream<'e> {
+        Upstream {
+            edge,
+            conn: None,
+            handles: Vec::new(),
+            lent: Cell::new(0),
+        }
+    }
+
+    /// One container ask, answered: the reply that ends it. A stream's
+    /// bytes went to `out` before it.
+    fn ask(&mut self, ask: &Ask, out: &mut dyn Write) -> Reply {
+        match self.answer(ask, out) {
+            Ok(End::Answer(item)) => Reply::Answer(item),
+            Ok(End::Outcome(outcome, _)) | Err(outcome) => Reply::Outcome(outcome),
+        }
+    }
+
+    fn answer(&mut self, ask: &Ask, out: &mut dyn Write) -> Result<End, Outcome> {
+        let lent = decide(&self.edge.who, ask.port, &ask.method).map_err(|_| Outcome::Forbidden)?;
+        let call = args::retyped(ask.port, &ask.method, &ask.args)
+            .map_err(|_| Outcome::Refused(Refusal::Invalid))?;
+        let handle = self.handle(ask.port, &lent)?;
+        let sent = match call {
+            Call::Args(item) => item,
+            Call::EditAt { no, title, body } => {
+                let read = args::revision_read(no).map_err(|_| invalid())?;
+                let since = match self.call(ask.port, "blueprint", handle, read, &lent, None)? {
+                    End::Answer(item) => args::revision_of(&item).ok_or(Outcome::NotFound)?,
+                    End::Outcome(outcome, _) => return Err(outcome),
+                };
+                args::edit_at(no, title.as_deref(), body.as_deref(), &since)
+                    .map_err(|_| invalid())?
+            }
+        };
+        if sent_len(&sent) > wire::FORGE_MAX {
+            return Err(Outcome::Unread(Unread::TooLarge));
+        }
+        let stream = crate::allow::streams(ask.port, &ask.method);
+        let mut chunks = Chunks { out };
+        let into: Option<&mut dyn Write> = if wire::passes(Kind::Chunk, stream) {
+            Some(&mut chunks)
+        } else {
+            None
+        };
+        let bound = StreamBound {
+            max_bytes: if into.is_some() { STREAM_MAX } else { 0 },
+            into,
+        };
+        self.call(ask.port, &ask.method, handle, sent, &lent, Some(bound))
+    }
+
+    /// The live connection, made anew where there is none or the last
+    /// broke; a new one holds no handle of the old.
+    fn conn(&mut self) -> Result<&mut Connection, Outcome> {
+        if self.conn.as_ref().is_some_and(Connection::is_broken) {
+            self.conn = None;
+        }
+        if self.conn.is_none() {
+            self.handles.clear();
+            let conn = Connection::connect(&self.edge.sock_dir, self.edge.socket)
+                .map_err(|_| unsent(Passing::Unreachable))?;
+            self.conn = Some(conn);
+        }
+        self.conn
+            .as_mut()
+            .ok_or_else(|| unsent(Passing::Unreachable))
+    }
+
+    /// The handle on `port` this connection opened, opened now where it
+    /// has none: as the lend's actor, with its token.
+    fn handle(&mut self, port: Port, lent: &Lent) -> Result<u64, Outcome> {
+        self.conn()?;
+        if let Some((_, n)) = self.handles.iter().find(|(p, _)| *p == port) {
+            return Ok(*n);
+        }
+        let by = encode(&lent.by).map_err(|_| invalid())?;
+        let mut args = vec![
+            ("by".to_string(), by),
+            (
+                "caller".to_string(),
+                Item::Text(self.edge.caller.as_str().to_string()),
+            ),
+        ];
+        if let Some(bot) = self.edge.bot.and_then(|b| i64::try_from(b.get()).ok()) {
+            args.push(("bot".to_string(), Item::Int(bot)));
+        }
+        match self.ride(port, "open", args, lent, None)? {
+            End::Answer(Item::Int(n)) if n >= 0 => {
+                let n = u64::try_from(n).map_err(|_| unread())?;
+                self.handles.push((port, n));
+                Ok(n)
+            }
+            End::Answer(_) => Err(unread()),
+            End::Outcome(outcome, _) => Err(outcome),
+        }
+    }
+
+    /// One call of `method` on the handle `handle`, its arguments `args`.
+    fn call(
+        &mut self,
+        port: Port,
+        method: &str,
+        handle: u64,
+        args: Item,
+        lent: &Lent,
+        bound: Option<StreamBound<'_>>,
+    ) -> Result<End, Outcome> {
+        let handle = i64::try_from(handle).map_err(|_| unread())?;
+        let members = vec![
+            ("args".to_string(), args),
+            ("handle".to_string(), Item::Int(handle)),
+        ];
+        self.ride(port, method, members, lent, bound)
+    }
+
+    /// One frame upstream: `members` and the supervisor's own (the
+    /// request id, the addresses, the scope, the token or the person's
+    /// credential, the deadline), the host's renewal answered from the
+    /// same source for the token of this call alone.
+    fn ride(
+        &mut self,
+        port: Port,
+        method: &str,
+        mut members: Vec<(String, Item)>,
+        lent: &Lent,
+        bound: Option<StreamBound<'_>>,
+    ) -> Result<End, Outcome> {
+        let lender = self.edge.lender.clone();
+        members.extend(stamp_args(lender.resolved()));
+        if let Some(word) = self.edge.who.scope().and_then(scope_word) {
+            members.push(("scope".to_string(), Item::Text(word.to_string())));
+        }
+        let from = lent.from;
+        let mut current = None;
+        if from == Source::Person {
+            let person = lender.person().ok_or(Outcome::SignedOut)?;
+            if person.token.secret.expose().len() > SECRET_MAX {
+                return Err(Outcome::SignedOut);
+            }
+            let id = self.next_id();
+            members.push((
+                "person".to_string(),
+                person_item(id, &person.token, &person.who),
+            ));
+        } else {
+            let token = lender.token(from).ok_or(Outcome::SignedOut)?;
+            if token.secret.expose().len() > SECRET_MAX {
+                return Err(Outcome::SignedOut);
+            }
+            let id = self.next_id();
+            current = Some(id);
+            members.push(("token".to_string(), handle_item(id, &token)));
+        }
+        let lent_ids = &self.lent;
+        let mut renew = |asked: u64| {
+            // A person's credential is lent for its call alone, and only
+            // this call's token is renewed.
+            if current != Some(asked) {
+                return None;
+            }
+            let token = lender.token(from)?;
+            if token.secret.expose().len() > SECRET_MAX {
+                return None;
+            }
+            let id = lent_ids.get();
+            lent_ids.set(id.wrapping_add(1));
+            current = Some(id);
+            Some(handle_item(id, &token))
+        };
+        let deadline = Some(At::new(now_secs().saturating_add(
+            i64::try_from(self.edge.bound.as_secs()).unwrap_or(i64::MAX),
+        )));
+        let bound = bound.or(Some(StreamBound {
+            max_bytes: 0,
+            into: None,
+        }));
+        let conn = self
+            .conn
+            .as_mut()
+            .ok_or_else(|| unsent(Passing::Unreachable))?;
+        conn.stream(port, method, members, (None, deadline), &mut renew, bound)
+            .map(|(end, _)| end)
+    }
+
+    fn next_id(&self) -> u64 {
+        let id = self.lent.get();
+        self.lent.set(id.wrapping_add(1));
+        id
+    }
+
+    /// Every handle of this connection let go, on the connection it was
+    /// opened on.
+    fn let_go(&mut self) {
+        if let Some(conn) = self.conn.as_mut() {
+            for (port, handle) in self.handles.drain(..) {
+                conn.let_go(port, handle);
+            }
+        }
+    }
+}
+
+/// The bytes of the arguments as the profile writes them.
+fn sent_len(args: &Item) -> usize {
+    tehas_adapter_api::frame::Body::item(args.clone())
+        .encoded()
+        .len()
+}
+
+fn invalid() -> Outcome {
+    Outcome::Refused(Refusal::Invalid)
+}
+
+fn unread() -> Outcome {
+    Outcome::Unread(Unread::Inconsistent)
+}
+
+fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+#[cfg(test)]
+mod tests;
