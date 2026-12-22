@@ -2108,6 +2108,32 @@ fn a_reading_method_with_a_write_refuses_the_table() {
     .is_ok());
 }
 
+/// The code host's diff and merge ways are reads of a reading port: a
+/// row of either that writes, or that names a write route, is refused at
+/// load (H14b), as every read of the code host is.
+#[test]
+fn a_diff_or_merge_ways_row_that_writes_refuses_the_table() {
+    let write = |method: &str, writes: u32| {
+        laws_doc("items_create")
+            .replace("{%METHOD%}", method)
+            .replace("{%WRITES%}", &writes.to_string())
+    };
+    for method in ["code-host.diff", "code-host.merge_ways"] {
+        let why = load(&write(method, 1), None, &corpus_reach(), Some(REPO))
+            .expect_err("a reading method writes");
+        assert!(
+            why.contains("a method of a reading port writes nothing"),
+            "{method}: {why}"
+        );
+        let why = load(&write(method, 0), None, &corpus_reach(), Some(REPO))
+            .expect_err("a reading method names a write route");
+        assert!(
+            why.contains("a method of a reading port names no write route"),
+            "{method}: {why}"
+        );
+    }
+}
+
 /// An origin of the table is the entry's own, id for id and host for
 /// host, and carries a credential only where the entry gives one (H12).
 #[test]

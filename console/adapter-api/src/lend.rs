@@ -323,11 +323,14 @@ pub(crate) fn person_of(item: &Item) -> Option<(u64, Token, tehas_ports::Account
 /// industry's workshop asks as a person: the person's own identity, the
 /// project's facts, one work item read, what a ticket is and who filed
 /// the recent ones, the ticket writes and change writes the press makes
-/// under the person's own name, and the three ticket writes a person
-/// asks of their own hand: a part added, a target set, a target edited.
+/// under the person's own name, the three ticket writes a person asks of
+/// their own hand: a part added, a target set, a target edited, and what
+/// a person's own session asks of a change as a cycle does: its diff, the
+/// ways the project lets it merge, a draft made or undone, and a merge
+/// that sets its subject or drops its head.
 /// Any other method of a person's handle is `Forbidden` before anything
 /// is sent; I-P14 checks this list.
-pub const PERSON_METHODS: [(&str, &str); 13] = [
+pub const PERSON_METHODS: [(&str, &str); 17] = [
     ("identity", "me"),
     ("code-host", "facts"),
     ("board", "work-item"),
@@ -341,15 +344,19 @@ pub const PERSON_METHODS: [(&str, &str); 13] = [
     ("ticket-writes", "edit-target"),
     ("code-host-writes", "propose"),
     ("code-host-writes", "merge"),
+    ("code-host", "diff"),
+    ("code-host", "merge-ways"),
+    ("code-host-writes", "set-draft"),
+    ("code-host-writes", "merge-as"),
 ];
 
 /// The one method that is no port method's own: a handle's open, which
-/// carries its handle's credential like the calls it makes. The thirteen
+/// carries its handle's credential like the calls it makes. The seventeen
 /// stand behind it: a person's handle opens on a port of the list
-/// alone, and then answers the thirteen and nothing else.
+/// alone, and then answers the seventeen and nothing else.
 pub const PERSON_OPEN: &str = "open";
 
-/// Whether `(port, method)` is one of the thirteen a person's token
+/// Whether `(port, method)` is one of the seventeen a person's token
 /// serves, or the open of a handle on a port of the list. A method word
 /// is read with its underscores as hyphens too, so the entry word a
 /// table names a route by and the method word a frame carries are one
@@ -1197,17 +1204,17 @@ mod tests {
         }
     }
 
-    /// The thirteen are served and nothing else is: a frame's method
+    /// The seventeen are served and nothing else is: a frame's method
     /// word and a table's entry word name the same method, and no other
     /// port and method pair passes.
     #[test]
-    fn thirteen_methods_are_the_only_ones_a_person_serves() {
+    fn seventeen_methods_are_the_only_ones_a_person_serves() {
         for (port, method) in PERSON_METHODS {
             assert!(serves_person(port, method), "{port}.{method}");
             let entry = method.replace('-', "_");
             assert!(serves_person(port, &entry), "{port}.{entry}");
         }
-        assert_eq!(PERSON_METHODS.len(), 13, "the thirteen, no more");
+        assert_eq!(PERSON_METHODS.len(), 17, "the seventeen, no more");
         for (port, method) in [
             ("tickets", "list"),
             ("tickets", "search"),
@@ -1236,7 +1243,7 @@ mod tests {
         ] {
             assert!(!serves_person(port, method), "{port}.{method}");
         }
-        // A handle's open stands where its port does: the thirteen
+        // A handle's open stands where its port does: the seventeen
         // behind it, and no port off the list opens at all.
         assert!(
             serves_person("tickets", PERSON_OPEN),

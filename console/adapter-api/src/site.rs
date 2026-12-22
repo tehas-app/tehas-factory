@@ -1808,6 +1808,12 @@ impl p::CodeHost for Remote {
         self.asked::<_, p::Got<p::GitRemote>>(push, "remote", &(access,))?
             .map(p::Remote::new)
     }
+    fn diff(&mut self, no: p::ChangeNo, limit: u64, into: &mut dyn std::io::Write) -> p::Did {
+        self.sink("diff", &(no, limit), limit, into)
+    }
+    fn merge_ways(&mut self) -> p::Got<p::MergeWays> {
+        self.got("merge-ways", &())
+    }
 }
 
 impl p::CodeHostWrites for Remote {
@@ -1862,6 +1868,19 @@ impl p::CodeHostWrites for Remote {
     }
     fn tag(&mut self, name: &p::TagName, at: &p::CommitId) -> p::Did {
         self.put("tag", &(name, at))
+    }
+    fn set_draft(&mut self, no: p::ChangeNo, draft: bool) -> p::Did {
+        self.put("set-draft", &(no, draft))
+    }
+    fn merge_as(
+        &mut self,
+        no: p::ChangeNo,
+        head: &p::CommitId,
+        how: p::MergeHow,
+        subject: Option<&str>,
+        drop_head: bool,
+    ) -> p::Did {
+        self.put("merge-as", &(no, head, how, subject, drop_head))
     }
 }
 

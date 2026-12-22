@@ -1084,4 +1084,13 @@ pub trait CodeHostWrites: CodeHost {
         let _ = (no, head, how, subject, drop_head);
         Err(Outcome::Refused(Refusal::Unsupported))
     }
+    /// Whether `merge_as` may be asked of this handle at all, told with
+    /// nothing sent: `refused` of `unsupported` where it cannot be, as of a
+    /// host built before `merge_as` was. Ok says no more than that it may
+    /// be asked: the merge still answers for itself. A guard that reads
+    /// before it lets a merge-as through asks this first, so such a host
+    /// is sent nothing. Added 2026-12-22.
+    fn merges_as(&mut self) -> Did {
+        Ok(())
+    }
 }

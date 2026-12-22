@@ -1144,6 +1144,10 @@ pub struct Data {
     /// The port call an entry begins the gate with where the table routes
     /// nothing of its method.
     call: Call,
+    /// The port method of the call in flight, as the entry named it: the
+    /// table's download rows of it alone wall a sink's stream
+    /// (`Table::download`). None where the entry named none.
+    entered: Option<String>,
     /// The factory's own account id the entry now entering brought, set
     /// by the shim's `Given::owner` and taken by `enter` for the gate:
     /// the comment-edit rule alone reads it, and no entry but the edit
@@ -1497,6 +1501,7 @@ impl Data {
             asked: false,
             hosts,
             call: no_routes(),
+            entered: None,
             owner: None,
             table,
             late: false,
@@ -1574,6 +1579,7 @@ impl Data {
     /// with no route, so every request of it is refused.
     fn enter(&mut self, method: Option<(&str, Values<'_>)>, end: At) {
         self.until = Some(end);
+        self.entered = method.map(|(m, _)| m.to_string());
         // What the last entry held, its token among it, goes.
         self.gate.end();
         // The comment-edit rule rides the entry alone: the bot it brought
@@ -1740,6 +1746,7 @@ impl Data {
     /// routed it: with no route, nothing of it begins.
     fn enter_credential(&mut self, name: &str, values: edge::Values, end: At) -> bool {
         self.until = Some(end);
+        self.entered = None;
         self.gate.end();
         // The plan is the vetted entry's, never the component's file:
         // the exact rows of the reach whose methods name the call, held
@@ -1861,11 +1868,7 @@ impl wh::Host for Data {
         // plans as bytes goes out on the streaming path alone, and a
         // parsed request that fits one is refused here, before its first
         // byte and before anything is asked of the wire or the keys.
-        if self
-            .table
-            .as_ref()
-            .is_some_and(|t| t.download(&req.origin, &req.method, &req.path).is_some())
-        {
+        if self.download(&req).is_some() {
             return Err(wh::Error::Refused(wh::Rule::Route));
         }
         let before = self.gate.records().len();
@@ -1980,11 +1983,7 @@ impl shim::Sinks for Data {
         // no file, and the row's own accept is the accept that goes out
         // (10.2, tehas-app/tehas-factory#5557). A request of no such row
         // is refused as one off the call's routes, before its first byte.
-        let Some((accept, size)) = self
-            .table
-            .as_ref()
-            .and_then(|t| t.download(&req.origin, &req.method, &req.path))
-        else {
+        let Some((accept, size)) = self.download(&req) else {
             return Err(wh::Error::Refused(wh::Rule::Route));
         };
         let limit = limit.min(size);
@@ -2008,6 +2007,15 @@ impl shim::Sinks for Data {
 }
 
 impl Data {
+    /// The download row of the call in flight the request fits: its
+    /// accept and expect size (`Table::download`).
+    fn download(&self, req: &wh::Outbound) -> Option<(String, u64)> {
+        let call = self.entered.as_deref()?;
+        self.table
+            .as_ref()?
+            .download(call, &req.origin, &req.method, &req.path)
+    }
+
     /// The operator's lines of the upstream path's causes among the
     /// gate's records from `from` on, one per change of cause, in the
     /// host's own words: the port method and the origin's id, never a
