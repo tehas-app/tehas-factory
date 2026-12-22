@@ -3216,10 +3216,11 @@ fn markers_laws() {
     score.law("a_cited_marker_is_no_marker", || {
         let mut h = open!("markers", s.blueprint_writes(&full(), C));
         let marker = Marker::HoldCleared;
-        // What a person types to make the marker, as the plugin writes it
-        // and cites it, not the ports' fake's own word for it.
-        let typed = "<!-- tehas:hold-cleared -->";
-        m::a_cited_marker_is_no_marker(h.as_mut(), bp(7), &marker, typed)
+        // What a person types to make the marker: the text the plugin
+        // itself writes for it, which its cite holds, not the ports'
+        // fake's own word for it.
+        let typed = s.marker_text(&marker);
+        m::a_cited_marker_is_no_marker(h.as_mut(), bp(7), &marker, &typed)
     });
     score.law("an_unreadable_marker_is_kept", || {
         let mut h = open!("markers", s.blueprint_writes(&full(), C));
