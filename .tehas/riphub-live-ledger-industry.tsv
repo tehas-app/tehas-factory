@@ -1,37 +1,37 @@
 method	first_served_day
-identity.me	
-identity.standing	
-identity.take-reports	
-tickets.take-reports	
-tickets.what-are	
-tickets.parts	
-tickets.search	
-tickets.find-marked	
-tickets.targets	
-ticket-writes.take-reports	
-ticket-writes.apply	
-ticket-writes.prepare-one	
-ticket-writes.close	
-ticket-writes.file	
-ticket-writes.set-kind	
-ticket-writes.new-target	
-ticket-writes.edit-target	
-ticket-writes.set-target	
-blueprints.take-reports	
-blueprint-writes.take-reports	
-code-host.take-reports	
-code-host.file	
-code-host.changed-files	
-code-host.checks	
-code-host.tags	
-code-host.recent-tags	
-code-host.resolve-tag	
-code-host.release	
-code-host-writes.take-reports	
-code-host-writes.close-change	
-code-host-writes.merge	
-code-host-writes.propose	
-code-host-writes.tag	
-board.take-reports	
-board.closed-work	
-board.target-work	
+identity.me	2026-12-21
+identity.standing	2026-12-22
+identity.take-reports	2026-12-21
+tickets.take-reports	2026-12-21
+tickets.what-are	2026-12-21
+tickets.parts	2026-12-21
+tickets.search	2026-12-21
+tickets.find-marked	2026-12-21
+tickets.targets	2026-12-21
+ticket-writes.take-reports	2026-12-21
+ticket-writes.apply	2026-12-22
+ticket-writes.prepare-one	2026-12-21
+ticket-writes.close	2026-12-21
+ticket-writes.file	2026-12-21
+ticket-writes.set-kind	2026-12-21
+ticket-writes.new-target	2026-12-21
+ticket-writes.edit-target	2026-12-21
+ticket-writes.set-target	2026-12-21
+blueprints.take-reports	2026-12-21
+blueprint-writes.take-reports	2026-12-21
+code-host.take-reports	2026-12-21
+code-host.file	2026-12-22
+code-host.changed-files	2026-12-21
+code-host.checks	2026-12-21
+code-host.tags	2026-12-21
+code-host.recent-tags	2026-12-21
+code-host.resolve-tag	2026-12-21
+code-host.release	2026-12-21
+code-host-writes.take-reports	2026-12-21
+code-host-writes.close-change	2026-12-22
+code-host-writes.merge	2026-12-22
+code-host-writes.propose	2026-12-22
+code-host-writes.tag	2026-12-22
+board.take-reports	2026-12-21
+board.closed-work	2026-12-21
+board.target-work	2026-12-21
