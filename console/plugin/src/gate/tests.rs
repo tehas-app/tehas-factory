@@ -285,6 +285,36 @@ fn the_whole_host_is_matched_against_the_settings_names() {
 }
 
 #[test]
+fn a_sign_in_for_a_plugin_not_served_here_says_so() {
+    let mut books = HashMap::new();
+    books.insert("floorplan".to_string(), facts(true));
+    // specs is pinned but not ready: the catalog has no facts of it.
+    let f = fixture_of(Level::Write, DOMAIN, false, TestDir::new("gate-s"), |_| {
+        Box::new(Books(books))
+    });
+    for name in ["specs", "other", ""] {
+        let mut r = f
+            .gate
+            .answer(&nav(S, &format!("/_auth/start?for={name}"), ""), T0);
+        assert_eq!(r.status, 404, "{name}");
+        assert_eq!(
+            r.header("Content-Type"),
+            Some("text/html; charset=utf-8"),
+            "{name}"
+        );
+        let text = String::from_utf8(r.bytes()).unwrap();
+        assert!(
+            text.contains("No plugin of that name is served here"),
+            "{name}: {text}"
+        );
+    }
+    let r = f
+        .gate
+        .answer(&nav(S, "/_auth/start?for=floorplan", ""), T0);
+    assert_eq!(r.status, 303);
+}
+
+#[test]
 fn one_level_names_join_the_label_with_a_dash() {
     let f = fixture_with(Level::Write, "demo.example.org", true);
     assert_eq!(

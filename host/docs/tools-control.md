@@ -617,6 +617,18 @@ The client comes from `tehas setup --new-app`, which keeps it beside the
 app's key, or, for an app made before, from `tehas setup --app-client-id <id>
 --app-secret-file <file>` ([A GitHub App](/adapter-app#the-client-for-the-plugins-sign-in)).
 
+The gate needs `TEHAS_DOMAIN`, `TEHAS_REPO` and `TEHAS_PLUGIN_ACCESS` to
+start at all, whether or not a plugin is granted `view`: with the feature on
+and one of them missing, its unit ends with 78. A sign-in starts at
+`https://plugins.<domain>/_auth/start?for=<name>`, the link of a plugin's
+view, and only for a plugin that is pinned, not turned off and ready. For any
+other name it answers 404 with a page that says no plugin of that name is
+served here; `plugin-<name>.<domain>` answers 404 for a plugin that is not
+ready. Only an account that can see the adapter's app can sign in: the app
+`tehas setup --new-app` makes is private, so a person outside the account
+that owns it, an outside collaborator among them, gets GitHub's 404 page.
+See [the view and the sign-in](/plugins#the-view-and-the-sign-in).
+
 `tehas update` lists each view in the plugins menu: a ready plugin granted
 `menu`, or the bare v1 word `view`, is listed, and a `view:<id>` enters
 the menu only when `menu` is granted. Granted without `menu` it is still
