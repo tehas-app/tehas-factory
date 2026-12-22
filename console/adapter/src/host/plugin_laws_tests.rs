@@ -3398,14 +3398,19 @@ fn pin_laws() {
         blueprint: bp(8),
         change: cn(20),
     };
+    // The project served with its site pinned to its own id, 7001, the
+    // id its code host gives.
+    let own = laws.serve_pinned(PROJECT, Some(ProjectId::new("7001")));
     score.law("its_own_project_is_written", || {
-        laws::pin::its_own_project_is_written(s, C, &aimed)
-    });
-    score.law("another_projects_id_writes_nothing", || {
-        laws::pin::another_projects_id_writes_nothing(s, C, &aimed)
+        laws::pin::its_own_project_is_written(own.site.as_ref(), C, &aimed)
     });
     // The same project served with its site pinned to 7002, an id its
-    // code host does not give: the recorded repository's id is 7001.
+    // code host does not give: the recorded repository's id is 7001. Each
+    // law has a site of its own, so no law reads another's meter.
+    let elsewhere = laws.serve_pinned(PROJECT, Some(ProjectId::new("7002")));
+    score.law("another_projects_id_writes_nothing", || {
+        laws::pin::another_projects_id_writes_nothing(elsewhere.site.as_ref(), C, &aimed)
+    });
     let another = laws.serve_pinned(PROJECT, Some(ProjectId::new("7002")));
     score.law("another_projects_id_gives_no_push_remote", || {
         laws::pin::another_projects_id_gives_no_push_remote(another.site.as_ref(), C)
