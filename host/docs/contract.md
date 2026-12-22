@@ -1950,8 +1950,10 @@ above.
   table of no `methods` holds as it did. A variable's `ty` is one of `number`,
   `bigid`, `sha`, `ref`, `tag`, `filename` (1 to 255 bytes of visible
   ASCII, no `/`, `?`, `#`, `%` or `\`, never the lone `.` or `..`, so a
-  name the site itself writes percent encoded is refused), `label`,
-  `login`, `datetime`, `cursor` (1 to 256 of `[A-Za-z0-9+/=_-]`),
+  name the site itself writes percent encoded is refused), `label` (1
+  to 50 bytes of letters, digits, `:`, `-`, `_`, `.`, `/` and the space;
+  in a path it fills one segment, the slash written `%2F` and the space
+  `%20`, and a part that is empty, `.` or `..` is refused), `login`, `datetime`, `cursor` (1 to 256 of `[A-Za-z0-9+/=_-]`),
   `text(max)`,
   `bool`, `word` (the word of a reach: a
   letter or underscore, then letters, digits, `_` and `-`, to sixty-four
