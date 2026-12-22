@@ -3016,6 +3016,8 @@ fn open_labels_child(
 /// mark of the table, the App's token lent with each call. The token is
 /// had before the child stands: the child that cannot be had, and the
 /// prepare that fails, each stop the run naming what there was to say.
+/// Once made, the granting labels are pinned as `tehas labels` pins them,
+/// from the marks read before and after the prepare.
 fn labels_on_child(
     vars: &Vars,
     look: &dyn Fn(&str) -> Option<String>,
@@ -3058,10 +3060,12 @@ fn labels_on_child(
             return Err(Stop(exit::SETTINGS));
         }
     };
+    let before = marks_of(&mut *writes)?;
     match writes.prepare() {
         Ok(()) => {
             tell("made the tehas labels");
-            Ok(())
+            let after = marks_of(&mut *writes)?;
+            pin_the_labels(Path::new(&vars.text("TEHAS_HOME")), &before, &after)
         }
         // A read-only instance makes none, and the setup goes on.
         Err(u) if u.why == tehas_ports::Outcome::Refused(tehas_ports::Refusal::ReadOnly) => Ok(()),
@@ -3077,6 +3081,46 @@ fn labels_on_child(
             say(&line);
             Err(Stop(exit::SETTINGS))
         }
+    }
+}
+
+/// The marks the site holds, read as `tehas labels` reads them; a read the
+/// site does not answer stops the run naming it, so no pins are taken from
+/// it.
+fn marks_of(tickets: &mut dyn tehas_ports::Tickets) -> Result<Vec<tehas_ports::MarkHeld>, Fail> {
+    tehas_core::label_pins::site::read(tickets).map_err(|why| {
+        say(&format!(
+            "the labels could not be pinned: the marks could not be read: {}",
+            why.line()
+        ));
+        Stop(exit::SETTINGS)
+    })
+}
+
+/// The granting labels the run made, pinned in the home's `state/labels`
+/// as `tehas labels` pins them: the dispatcher refuses every granting
+/// label with no pin. A label that cannot be pinned stops the run.
+fn pin_the_labels(
+    home: &Path,
+    before: &[tehas_ports::MarkHeld],
+    after: &[tehas_ports::MarkHeld],
+) -> Result<(), Fail> {
+    let (said, whole) =
+        tehas_core::label_pins::site::pin_reads(home, before, after).map_err(|u| {
+            say(&u.to_string());
+            Stop(exit::SETTINGS)
+        })?;
+    for l in &said {
+        if l.starts_with("pinned ") {
+            tell(l);
+        } else {
+            say(l);
+        }
+    }
+    if whole {
+        Ok(())
+    } else {
+        Err(Stop(exit::SETTINGS))
     }
 }
 
@@ -6735,6 +6779,72 @@ mod tests {
             "the make is said: {:?}",
             said_lines()
         );
+    }
+
+    /// A fresh setup on the child road pins the granting labels it made:
+    /// the dispatcher refuses every granting label with no pin, and the
+    /// setup is the only run of a fresh factory that makes them.
+    #[test]
+    fn a_fresh_setup_on_the_child_road_pins_the_labels_it_made() {
+        use tehas_core::label_pins::{load, GRANTING};
+        use tehas_ports::fake::{FakeSite, World};
+        use tehas_ports::{Actor, Caller, Mark, Scope, Site, ALL_MAX};
+        let d = scratch("labels-child-pins");
+        let (vars, adapter) = child_tree(&d);
+        let home = d.path().display().to_string();
+        let world = World::new();
+        said_reset();
+        let made = make_the_labels_over(false, &vars, &home, &adapter, &|_, _, _| {
+            FakeSite::new(&world)
+                .ticket_writes(&Actor::Ours(Scope::Full), Caller::new("test"))
+                .map_err(|why| why.line().to_string())
+        });
+        assert!(matches!(made, Ok(())), "{made:?}: {:?}", said_lines());
+        let ready = FakeSite::new(&world)
+            .tickets(&Actor::Ours(Scope::Full), Caller::new("test"))
+            .unwrap()
+            .marks(ALL_MAX)
+            .unwrap()
+            .into_items()
+            .into_iter()
+            .find(|h| h.mark == Mark::Act(tehas_ports::Act::Approve))
+            .expect("the prepare made the ready mark")
+            .id;
+        let pins = load(d.path()).expect("the pins read").pins();
+        assert_eq!(pins.get(GRANTING[0]), Some(&ready.as_str().to_string()));
+        assert_eq!(pins.len(), GRANTING.len(), "{pins:?}");
+    }
+
+    /// A marks read the site refuses stops the setup's labels step naming
+    /// the read: the run does not say it made the labels, and leaves no
+    /// pins file that would hold every label refused.
+    #[test]
+    fn a_refused_marks_read_stops_the_labels_step_and_names_it() {
+        use tehas_core::label_pins::FILE;
+        use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
+        use tehas_ports::{Actor, Caller, Scope, Site};
+        let d = scratch("labels-child-read");
+        let (vars, adapter) = child_tree(&d);
+        let home = d.path().display().to_string();
+        let world = World::new();
+        let site =
+            Faulty::new(FakeSite::new(&world)).on(Op::Tickets(TicketsOp::Marks), Fault::Forbidden);
+        said_reset();
+        let out = make_the_labels_over(false, &vars, &home, &adapter, &|_, _, _| {
+            site.ticket_writes(&Actor::Ours(Scope::Full), Caller::new("test"))
+                .map_err(|why| why.line().to_string())
+        });
+        assert!(matches!(out, Err(Stop(78))), "{out:?}");
+        let said = said_lines();
+        assert!(
+            said.iter().any(|l| l.contains("marks could not be read")),
+            "the refused read is named: {said:?}"
+        );
+        assert!(
+            !said.iter().any(|l| l.contains("made the tehas labels")),
+            "{said:?}"
+        );
+        assert!(!d.path().join(FILE).exists(), "no pins file is left");
     }
 
     /// A read-only instance's setup makes no label on the child host: it
