@@ -284,16 +284,23 @@ fn the_whole_host_is_matched_against_the_settings_names() {
     assert_eq!(f.gate.answer(&none, T0).status, 404);
 }
 
-/// Whether `/_auth/start?for=<name>` answers the page that says no plugin
-/// of that name is served here.
-fn refused_at_start(f: &Fix, name: &str) -> bool {
+/// `/_auth/start?for=<name>` answers the page that says no plugin of that
+/// name is served here.
+fn refused_at_start(f: &Fix, name: &str) {
     let mut r = f
         .gate
         .answer(&nav(S, &format!("/_auth/start?for={name}"), ""), T0);
+    assert_eq!(r.status, 404, "{name}");
+    assert_eq!(
+        r.header("Content-Type"),
+        Some("text/html; charset=utf-8"),
+        "{name}"
+    );
     let text = String::from_utf8(r.bytes()).unwrap();
-    r.status == 404
-        && r.header("Content-Type") == Some("text/html; charset=utf-8")
-        && text.contains("No plugin of that name is served here")
+    assert!(
+        text.contains("No plugin of that name is served here"),
+        "{name}: {text}"
+    );
 }
 
 #[test]
@@ -308,7 +315,7 @@ fn a_sign_in_for_a_plugin_not_served_here_says_so() {
         Box::new(Books(books))
     });
     for name in ["specs", "other", ""] {
-        assert!(refused_at_start(&f, name), "{name}");
+        refused_at_start(&f, name);
     }
     let r = f.gate.answer(&nav(S, "/_auth/start?for=floorplan", ""), T0);
     assert_eq!(r.status, 303);
@@ -334,7 +341,7 @@ fn a_sign_in_for_a_plugin_not_served_here_says_so() {
         },
     );
     for name in ["floorplan", "specs"] {
-        assert!(refused_at_start(&f, name), "{name}");
+        refused_at_start(&f, name);
     }
 }
 
