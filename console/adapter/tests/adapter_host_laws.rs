@@ -1184,7 +1184,9 @@ fn past_its_bound_the_host_closes_a_further_connection_unread() {
         move |_: &_| fake.clone() as Arc<dyn p::Site>
     };
     let _threads = host::bind_and_serve_with(&cfg, make).expect("the sockets bind");
-    let path = sock.join(tehas_adapter_api::sockets::NAMES[1]);
+    // The dispatcher's socket, which may take every place of the host:
+    // the cycle's holds a share of its own (agent_laws.rs).
+    let path = sock.join(tehas_adapter_api::sockets::NAMES[0]);
     let mut held = Vec::new();
     for _ in 0..MAX_LIVE {
         let stream = UnixStream::connect(&path).expect("a caller connects");

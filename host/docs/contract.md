@@ -2147,6 +2147,16 @@ and no `building` mark.
   top level `adapter`.
   What the adapter's parts promise beyond this is contract when a release
   names it.
+- The adapter host serves at most 8 connections at once, over all its
+  sockets. It keeps 3 of the 8 for the dispatcher's, the console's and
+  the MCP server's sockets, one for each: the cycles' socket, the
+  agent's and the plugin gate's hold at most the other 5 together. All
+  running cycles and their supervisors share the one cycles' socket,
+  which holds at most 4 of the 5; the agent's holds at most 3. A
+  connection past any of these bounds is closed before a frame of it
+  is read, and its caller reads that as a host that is not there, with
+  nothing sent. A place comes back when its connection ends, however it
+  ends. The numbers are the host's own, not contract.
 - `Identity`'s `public` fact, the code host's public view asked of
   identity, is host only for all of 2.x: the world holds no
   `public` export, the adapter host answers it, and no 2.x minor joins it

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use tehas_adapter_api::frame::{self, Body, Frame, Item, Kind, PROTOCOL_V};
 use tehas_adapter_api::serve::Served;
-use tehas_adapter_api::sockets::{Port, Serve, Socket};
+use tehas_adapter_api::sockets::{Port, Serve, Socket, MAX_CYCLE, MAX_LIVE};
 use tehas_adapter_api::typed::{decode, encode};
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{self as p, AccountId, At, PersonToken, Secret, Token};
@@ -573,8 +573,8 @@ fn through_the_host_an_edit_lands_and_the_hosts_own_merge_check_holds() {
 }
 
 /// The host's count of live instances across all its sockets
-/// (`MAX_LIVE` of the adapter host): what the model below holds to.
-const HOST_LIVE: usize = 8;
+/// ([`MAX_LIVE`] of the adapter host): what the model below holds to.
+const HOST_LIVE: usize = MAX_LIVE;
 
 /// The adapter host's count, modelled in front of a served socket: a
 /// `cycle.sock` of its own folder that passes each connection on to
@@ -654,6 +654,9 @@ fn is_unsent(end: &[Body]) -> bool {
 /// is answered beside them, on the served socket's own bound.
 #[test]
 fn container_connections_never_fill_the_hosts_socket() {
+    // On the host the cycles' socket holds MAX_CYCLE places: one
+    // supervisor's leave its cycle's own caller one.
+    const { assert!(MAX_UPSTREAM < MAX_CYCLE) };
     let world = site_world();
     let site: Arc<dyn p::Site> = Arc::new(FakeSite::new(&world));
     let served = Served::temp(site).expect("served");

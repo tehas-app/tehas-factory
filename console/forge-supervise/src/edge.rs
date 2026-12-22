@@ -31,7 +31,7 @@ use tehas_adapter_api::caller::{Connection, End, StreamBound, CALL_WAIT, QUIET};
 use tehas_adapter_api::frame::{Item, Kind};
 use tehas_adapter_api::lend::{handle_item, person_item};
 use tehas_adapter_api::site::stamp_args;
-use tehas_adapter_api::sockets::{Port, Serve};
+use tehas_adapter_api::sockets::{Port, Serve, MAX_CYCLE};
 use tehas_adapter_api::typed::encode;
 use tehas_adapter_api::words::scope_word;
 use tehas_ports::{At, Caller, Outcome, Passing, Refusal, Sent, Unread};
@@ -45,10 +45,13 @@ use crate::wire::{self, Ask, Reply};
 pub const MAX_CONNECTIONS: usize = 16;
 
 /// The live connections to the host the supervisor holds at once, for
-/// all its container connections together: well under the host's own
-/// count of live instances across its sockets, as the agent's socket
-/// is, so containers never take the places of the host's other callers.
+/// all its container connections together: under the host's bound of
+/// the cycles' socket ([`MAX_CYCLE`]), so one supervisor's containers
+/// leave its cycle's own caller a place there. The host keeps the
+/// places of its other callers from the cycles' socket itself.
 pub const MAX_UPSTREAM: usize = 3;
+
+const _: () = assert!(MAX_UPSTREAM < MAX_CYCLE);
 
 /// How long a host connection may stay quiet and still carry the next
 /// call: the site's own rule, the host's wait for a caller less one quiet

@@ -300,7 +300,48 @@ impl Serve {
             Serve::Agent => serves_agent(port),
         }
     }
+
+    /// Whether a connection here may take one of the [`KEPT`] places:
+    /// the dispatcher's, the console's and the MCP server's may. The
+    /// cycle's, the agent's and the plugin gate's may not, for the
+    /// cycles and their supervisors come many at once, and the gate
+    /// answers the web.
+    pub fn keeps(self) -> bool {
+        matches!(
+            self,
+            Serve::Caller(Socket::Dispatch | Socket::Console | Socket::Mcp)
+        )
+    }
 }
+
+/// The instances at once in the adapter host (10.9): past it a further
+/// connection is closed unread, so one caller cannot make instances of
+/// the adapter, and threads with them, without end (10.5, #4346).
+pub const MAX_LIVE: usize = 8;
+
+/// The places of [`MAX_LIVE`] that only a socket that [`Serve::keeps`]
+/// may take: one each for the dispatcher, the console and the MCP
+/// server, so each of them is served however many cycles, agents and
+/// gate callers ask at once.
+pub const KEPT: usize = 3;
+
+/// The places the sockets that do not keep hold together: the cycle's,
+/// the agent's and the plugin gate's. Every cycle and its supervisor
+/// share the one cycle socket.
+pub const MAX_SHARED: usize = MAX_LIVE - KEPT;
+
+/// The cycle socket holds at most this many places at once, for all the
+/// cycles and their supervisors together: one supervisor's three host
+/// connections and its cycle's own, and one fewer than [`MAX_SHARED`],
+/// so the agent or the gate finds a place while the cycles are full.
+pub const MAX_CYCLE: usize = 4;
+
+/// The agent holds at most this many places at once: its socket is one
+/// caller among the host's, and no single account may spend the whole
+/// host on it.
+pub const MAX_AGENT: usize = 3;
+
+const _: () = assert!(MAX_CYCLE < MAX_SHARED && MAX_AGENT < MAX_SHARED && KEPT < MAX_LIVE);
 
 /// The twelve port words the world's sockets serve, in the order the
 /// mains' laws of their sockets walk them when they open every port on
@@ -651,6 +692,22 @@ mod tests {
     use super::*;
     use std::os::unix::fs::FileTypeExt;
     use std::os::unix::net::UnixStream;
+
+    /// The kept places are the dispatcher's, the console's and the MCP
+    /// server's alone, one each; the cycle's, the agent's and the gate's
+    /// sockets share the rest.
+    #[test]
+    fn the_kept_places_are_the_three_callers_of_the_host_alone() {
+        let kept: Vec<&str> = NAMES
+            .iter()
+            .copied()
+            .filter(|name| Serve::Caller(Socket::parse(name).expect("a socket")).keeps())
+            .collect();
+        assert_eq!(kept, ["dispatch.sock", "console.sock", "mcp.sock"]);
+        assert!(!Serve::Agent.keeps());
+        assert_eq!(KEPT, kept.len());
+        assert_eq!(MAX_SHARED + KEPT, MAX_LIVE);
+    }
 
     /// A fresh instance directory of the host's own.
     fn temp_run(name: &str) -> PathBuf {
