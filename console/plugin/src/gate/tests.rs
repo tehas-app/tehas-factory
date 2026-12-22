@@ -308,9 +308,7 @@ fn a_sign_in_for_a_plugin_not_served_here_says_so() {
             "{name}: {text}"
         );
     }
-    let r = f
-        .gate
-        .answer(&nav(S, "/_auth/start?for=floorplan", ""), T0);
+    let r = f.gate.answer(&nav(S, "/_auth/start?for=floorplan", ""), T0);
     assert_eq!(r.status, 303);
 }
 
