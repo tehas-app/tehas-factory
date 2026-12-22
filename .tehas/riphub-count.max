@@ -4,7 +4,7 @@
   ".pi": 1,
   ".tehas": 70,
   "api": 169,
-  "console/adapter": 2500,
+  "console/adapter": 2497,
   "console/adapter-api": 220,
   "console/analytics": 18,
   "console/attach": 65,
@@ -46,11 +46,11 @@
   "api_path": 912,
   "gh_call": 1368,
   "gh_ident": 886,
-  "graphql": 3782,
+  "graphql": 3780,
   "host": 1963,
-  "name": 4784,
+  "name": 4783,
   "path": 6,
   "token": 924,
-  "total": 11592
+  "total": 11589
  }
 }
