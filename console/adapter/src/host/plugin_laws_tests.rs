@@ -1389,7 +1389,6 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("code_host", L("merge_at_the_proposed_head"), Why::LeftNotRun(STATIC_BOOK), &[]),
     ("code_host", L("a_closed_proposal_opens_anew"), Why::LeftNotRun(STATIC_BOOK), &[]),
     ("code_host", L("takeover_by_shape"), Why::LeftNotRun(STATIC_BOOK), &[]),
-    ("lists", L("past_the_bound_is_unread"), Why::NullArgument, &[]),
     ("blueprints", L("only_its_own_comment_is_edited"), Why::LeftNotRun(STATIC_BOOK), &[]),
     ("blueprints", L("an_edit_moves_the_revision"), Why::LeftNotRun(STATIC_BOOK), &[]),
     ("marks", L("prepare_one_makes_the_mark_held"), Why::LeftNotRun(STATIC_BOOK), &[]),
@@ -1398,8 +1397,6 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("markers", L("an_unreadable_marker_is_kept"), Why::LeftNotRun(UNREADABLE_EDIT), &[]),
     ("scopes", L("a_cycle_with_the_merge_grant_merges_its_own_change"), Why::LeftNotRun(STATIC_BOOK), &[]),
     ("pin", L("its_own_project_is_written"), Why::LeftNotRun(STATIC_BOOK), &[]),
-    ("tickets", L("recent_is_newest_updated_first"), Why::NullArgument, &[]),
-    ("tickets", L("count_is_the_lists_length"), Why::NullArgument, &[]),
     ("tickets", L("blocker_takes_the_tickets_it_blocks"), Why::LeftNotRun(HOST_GATE), &[]),
     ("tickets", L("part_takes_the_parts_of_it"), Why::LeftNotRun(HOST_GATE), &[]),
     ("tickets", L("mention_takes_the_tickets_that_mention_it"), Why::LeftNotRun(HOST_GATE), &[]),
@@ -1820,24 +1817,17 @@ fn the_not_run_table_names_the_ruled_reasons_alone() {
     let mut want = left.to_vec();
     want.sort_unstable();
     assert_eq!(listed, want);
-    // The laws that pass only on a host that leaves an argument with no
-    // value out, under the host's ticket until its cure is joined.
-    let mut null: Vec<(&str, &str)> = NOT_RUN
+    // The laws that passed only on a host that leaves an argument with no
+    // value out stood under the host's ticket until its cure was joined:
+    // the cure is joined, they run, and no row stands under the ticket.
+    let null: Vec<(&str, &str)> = NOT_RUN
         .iter()
         .filter_map(|(of, named, why, _)| match (named, why) {
             (Named::Law(l), Why::NullArgument) => Some((*of, *l)),
             _ => None,
         })
         .collect();
-    null.sort_unstable();
-    assert_eq!(
-        null,
-        [
-            ("lists", "past_the_bound_is_unread"),
-            ("tickets", "count_is_the_lists_length"),
-            ("tickets", "recent_is_newest_updated_first"),
-        ]
-    );
+    assert_eq!(null, Vec::<(&str, &str)>::new());
     assert!(Why::Last.line().ends_with(" tehas-app/tehas-factory#4540"));
     for (_, named, why, probes) in NOT_RUN {
         let issue = ruled.iter().find(|(w, _)| w == why).map(|(_, i)| i);
