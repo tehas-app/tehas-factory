@@ -799,8 +799,8 @@ fn a_value_the_route_grammar_does_not_take_holds_the_call_and_sends_nothing() {
 }
 
 /// A list of tickets, and the tickets closed since a time, that name no
-/// target send no milestone: GitHub reads a null milestone as "no
-/// milestone" and would leave out every ticket that has one
+/// target send no milestone: the code host reads a null milestone as
+/// "no milestone" and would leave out every ticket that has one
 /// (tehas-app/tehas-factory#5729). A list that names target 3 still
 /// sends its number.
 #[test]

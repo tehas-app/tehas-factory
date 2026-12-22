@@ -1234,7 +1234,7 @@ fn an_argument_not_of_its_type_is_refused_before_it_is_filled() {
 
 /// An optional argument the call gives no value is left out of the
 /// variables, never sent as null: a site may read null as a filter of its
-/// own, as GitHub reads a null milestone as "no milestone"
+/// own, as the code host reads a null milestone as "no milestone"
 /// (tehas-app/tehas-factory#5729). One the call gives goes out typed.
 #[test]
 fn an_optional_argument_with_no_value_is_left_out_of_the_variables() {
