@@ -330,6 +330,7 @@ pub(crate) fn verb(tickets: &dyn Fn() -> Option<Box<dyn Tickets>>) -> u8 {
         Ok(host) => host,
         Err(rc) => return rc,
     };
+    remove_old_token_dirs(&host.home);
     match run(&host.home, tickets()) {
         Ok(()) => 0,
         Err(e) => {
@@ -506,11 +507,52 @@ fn setting_line(text: &str, name: &str) -> Option<String> {
     found
 }
 
+const TOKEN_DIRS: [&str; 5] = [
+    "adapter-cycle",
+    "adapter-session",
+    "adapter-access",
+    "adapter-release",
+    "adapter-logins",
+];
+
+/// The five token dirs of 2.1 held a token each: the upgrade removes them
+/// with their contents, so no short lived secret stays behind (carry.rs).
+fn remove_old_token_dirs(home: &Path) {
+    let state = Home::new(home).state_dir();
+    for row in tehas_core::carry::rows() {
+        if !TOKEN_DIRS.contains(&row.new) {
+            continue;
+        }
+        let dir = state.join(row.old);
+        if let Err(e) = fs::remove_dir_all(&dir) {
+            if e.kind() != ErrorKind::NotFound {
+                tell(&format!("update carry: {} stayed: {e}", dir.display()));
+            }
+        }
+    }
+    // The folders the old `--access` and `--release` asks kept their
+    // tokens in: the gate's reads ask stands in a folder of its own
+    // since the words went out, and the release ask left the table, so
+    // these are no one's again and the tokens they kept would answer no
+    // ask anyway (tehas-app/tehas-factory#5226).
+    for gone in [state.join("adapter-access"), state.join("adapter-release")] {
+        if let Err(e) = fs::remove_dir_all(&gone) {
+            if e.kind() != ErrorKind::NotFound {
+                tell(&format!("update carry: {} stayed: {e}", gone.display()));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{judge, pause_door, setting_line};
+    use super::{judge, pause_door, remove_old_token_dirs, setting_line, TOKEN_DIRS};
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
+    use tehas_core::adapter_fails;
+    use tehas_core::carry;
+    use tehas_core::home::{Home, State};
+    use tehas_core::settings::load::{load, Host, Sourced, Vars};
 
     const NAME: &str = "TEHAS_CONTROL_ISSUE";
 
@@ -609,5 +651,141 @@ mod tests {
         assert_eq!(judge("0"), (String::from("?"), None));
         assert_eq!(judge("7x"), (String::from("?"), None));
         assert_eq!(judge(" "), (String::from("?"), None));
+    }
+
+    /// An update, of this version and of the ones before it, warns of a
+    /// setting that no file of these parts of the release names
+    /// (`unknown_keys` in release.rs). A name that is still read is named in
+    /// the manual, so it draws the load's own notice and not that warning.
+    #[test]
+    fn an_update_finds_every_old_setting_name_in_the_parts_it_searches() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for row in carry::rows().iter().filter(|r| r.kind == "setting") {
+            let found = std::process::Command::new("grep")
+                .args(["-rqsw", "--", row.old])
+                .args(["bin", "libexec", "lib", "host", "install.sh", "instances"])
+                .current_dir(&root)
+                .status()
+                .unwrap();
+            assert!(found.success(), "{} is named nowhere", row.old);
+        }
+    }
+
+    /// The law of the 2.1 home: the old words answer with the notice, the
+    /// new wins where both stand, writes go to the new alone, the upgrade
+    /// removes the old token dirs.
+    #[test]
+    fn a_home_as_2_1_laid_it_answers_under_the_old_words_until_the_upgrade_removes_them() {
+        let d = tehas_core::testdir::TestDir::new("carry-2-1-home");
+        let home = d.path();
+        let state = Home::new(home).state_dir();
+        std::fs::create_dir_all(&state).unwrap();
+        let at = 1_700_000_000_i64;
+        let line = "1700000000\tfail\n";
+        std::fs::write(state.join("github-failures"), line).unwrap();
+        let writes = Home::new(home).state(State::AdapterWrites);
+        std::fs::write(state.join("github-writes.log"), "one write\n").unwrap();
+        for row in carry::rows() {
+            if TOKEN_DIRS.contains(&row.new) {
+                let dir = state.join(row.old);
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join("token"), "ghs_a_token").unwrap();
+            }
+        }
+        // The folder of the old --access ask stands too: its Metadata-read
+        // token must never answer the reads ask of the new one, and the
+        // reads keep a folder of their own (#5226).
+        let old_access = state.join("adapter-access");
+        std::fs::create_dir_all(&old_access).unwrap();
+        std::fs::write(old_access.join("token"), "ghs_a_token").unwrap();
+        // The folder of the old --release ask stands too: the ask left the
+        // table, and its kept token is no one's again (#5226).
+        let old_release = state.join("adapter-release");
+        std::fs::create_dir_all(&old_release).unwrap();
+        std::fs::write(old_release.join("token"), "ghs_a_token").unwrap();
+        // The failures file answers old; a write goes only to the new file.
+        assert_eq!(adapter_fails::recent(home, at + 1).count, 1);
+        adapter_fails::note_label(home, at + 2, "fail");
+        assert!(state.join("adapter-failures").exists());
+        let old_fails = state.join("github-failures");
+        assert_eq!(std::fs::read_to_string(&old_fails).unwrap(), line);
+        let old_writes = state.join("github-writes.log");
+        assert_eq!(carry::readable(&writes), Some(old_writes));
+        let config = home.join(".config/tehas");
+        std::fs::create_dir_all(&config).unwrap();
+        let old_key = config.join("github-app.pem");
+        std::fs::write(&old_key, "-----BEGIN\n").unwrap();
+        let new_key = config.join("adapter-app.pem");
+        assert_eq!(carry::readable(&new_key), Some(old_key));
+        // All five old settings answer, each with its notice; the new wins.
+        let lines = [
+            "TEHAS_GITHUB_APP_ID=1",
+            "TEHAS_ADAPTER_APP_ID=42",
+            "TEHAS_REPO=acme/widget",
+            "TEHAS_ALLOWED_LABELERS=alice",
+            "PI_ENSEMBLE_SUBAGENT_MODEL=test-model",
+            "PI_ENSEMBLE_SUBAGENT_PROVIDER=test-provider",
+            "TEHAS_GITHUB_RENEW_EVERY=3600",
+            "TEHAS_GITHUB_APP_KEY=/h/tehas/app.pem",
+            "TEHAS_GITHUB_API=https://gitea.example/api/v1",
+            "TEHAS_GITHUB_WRITES_LOG=/h/tehas/writes.log",
+        ];
+        let mut host = Instance {
+            lines: lines.into_iter().map(String::from).collect(),
+            warned: Vec::new(),
+        };
+        let mut vars = Vars::new(
+            [("HOME", "/h"), ("TEHAS_INSTANCE_DIR", "/i")]
+                .map(|(k, v)| (k.as_bytes().to_vec(), v.as_bytes().to_vec())),
+        );
+        assert_eq!(load(&mut vars, &mut host, "1000"), Ok(()));
+        for row in carry::rows().iter().filter(|r| r.kind == "setting") {
+            let said = format!("{} is deprecated in tehas 2.2", row.old);
+            assert!(host.warned.iter().any(|w| w.starts_with(&said)), "{said}");
+            assert!(!vars.is_set(row.old), "{} stands on", row.old);
+        }
+        assert_eq!(vars.text("TEHAS_ADAPTER_APP_ID"), "42", "the new name wins");
+        assert_eq!(vars.text("TEHAS_ADAPTER_RENEW_EVERY"), "3600");
+        remove_old_token_dirs(home);
+        for row in carry::rows() {
+            if TOKEN_DIRS.contains(&row.new) {
+                assert!(!state.join(row.old).exists(), "{} stays behind", row.old);
+            }
+        }
+        assert!(
+            !old_access.exists(),
+            "the folder of the old --access ask stays behind with its token"
+        );
+        assert!(
+            !old_release.exists(),
+            "the folder of the old --release ask stays behind with its token"
+        );
+    }
+
+    struct Instance {
+        lines: Vec<String>,
+        warned: Vec<String>,
+    }
+
+    impl Host for Instance {
+        fn read(&self, path: &str) -> Option<Vec<u8>> {
+            path.ends_with("instance.env")
+                .then(|| self.lines.join("\n").into_bytes())
+        }
+        fn source(&mut self, _file: &str, env: &Vars) -> Sourced {
+            let mut vars: Vec<(Vec<u8>, Vec<u8>)> =
+                env.iter().map(|(k, v)| (k.to_vec(), v.to_vec())).collect();
+            for line in &self.lines {
+                let (k, v) = line.split_once('=').unwrap();
+                vars.push((k.as_bytes().to_vec(), v.as_bytes().to_vec()));
+            }
+            Sourced { vars, ok: true }
+        }
+        fn cpus(&mut self) -> i64 {
+            8
+        }
+        fn warn(&mut self, line: &str) {
+            self.warned.push(line.to_string());
+        }
     }
 }

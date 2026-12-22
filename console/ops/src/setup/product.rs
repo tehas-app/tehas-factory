@@ -6,9 +6,6 @@
 use super::{status_of, tool, Vars};
 use std::process::{Command, Stdio};
 
-/// Seconds for git fetch from origin, as `tehas update` gives its own.
-const FETCH_LIMIT: &str = "120";
-
 fn git(vars: &Vars, work: &str) -> Command {
     let mut cmd = tool(vars, "git");
     cmd.args(["-C", work]).env("GIT_TERMINAL_PROMPT", "0");
@@ -68,25 +65,22 @@ pub(super) fn fast_forward(vars: &Vars, work: &str) -> String {
     if !asked(vars, work, &["status", "--porcelain"]).is_empty() {
         return left(work, "it has local changes");
     }
-    let mut fetch = tool(vars, "timeout");
-    fetch
-        .args([
-            FETCH_LIMIT,
-            "git",
-            "-C",
-            work,
-            "fetch",
-            "--quiet",
-            "--prune",
-            "origin",
-        ])
-        .env("GIT_TERMINAL_PROMPT", "0");
-    match quiet(&mut fetch) {
+    // The fetch is a git call that needs the credential: it goes through
+    // the one host function, which asks the token road first and names
+    // the factory's helper and the vouched directory in the call itself.
+    let rc = match super::the_factory_git(vars, super::FactoryGit::Fetch { work }) {
+        Ok(ran) => ran.rc(),
+        Err(why) => return left(work, &why),
+    };
+    match rc {
         0 => {}
         124 => {
             return left(
                 work,
-                &format!("the fetch from origin gave no answer in {FETCH_LIMIT}s"),
+                &format!(
+                    "the fetch from origin gave no answer in {}s",
+                    super::FETCH_LIMIT
+                ),
             )
         }
         rc => return left(work, &format!("could not fetch from origin, git exit {rc}")),
@@ -133,9 +127,69 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    fn vars() -> Vars {
-        let path = std::env::var_os("PATH").unwrap().into_encoded_bytes();
-        Vars::new([(b"PATH".to_vec(), path)])
+    const GH: &str = "https://github.com/acme/widget.git";
+    const GUARD: &str =
+        "the origin of the checkout is /no/such/origin, not https://github.com/acme/widget";
+
+    /// The real git of the test host, kept out of the GIT_ stem so the
+    /// neutral call carries it.
+    fn real_git() -> String {
+        std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|dir| dir.join(tehas_core::testing::GIT_BIN))
+            .find(|p| p.is_file())
+            .and_then(|p| p.to_str().map(str::to_string))
+            .expect("the test runs where a real git does")
+    }
+
+    /// The settings of the run: the road reads its home and App's name
+    /// here. The road's git is a thin stub: the fetch answers with
+    /// nothing (the laws move the remote's head by hand, as a fetched
+    /// head would stand), and every other call rides the real git, so
+    /// the guard of the origin reads the real config of the checkout,
+    /// rewritten or not (tehas-app/tehas-factory#5560).
+    fn vars_at(home: &Path) -> Vars {
+        let bin = home.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        tehas_core::testing::write_exe(
+            bin.join(tehas_core::testing::GIT_BIN),
+            "#!/bin/sh\ncase \" $* \" in\n  *\" fetch \"*) exit 0;;\nesac\nexec \"$REAL_GIT\" \"$@\"\n",
+        )
+        .unwrap();
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let mut vars = Vars::new([(b"PATH".to_vec(), path.into_bytes())]);
+        vars.set("TEHAS_HOME", home.to_str().unwrap());
+        vars.set("TEHAS_REPO", "acme/widget");
+        vars.set("TEHAS_ADAPTER_APP_ID", "77");
+        vars.set("REAL_GIT", real_git());
+        vars
+    }
+
+    /// The App's folder as the token command keeps it, the command of the
+    /// home answering from what stands there, and the helper the road
+    /// asks for.
+    fn plant_read(home: &Path) {
+        let dir = tehas_core::home::Home::new(home.to_path_buf())
+            .token_dir(tehas_core::home::TokenDir::App);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("user"), "x-access-token\n").unwrap();
+        fs::write(dir.join("token"), "ghs_planted\n").unwrap();
+        fs::write(
+            dir.join("token.expires"),
+            format!("{}\n", tehas_core::time::now() + 3600),
+        )
+        .unwrap();
+        fs::create_dir_all(home.join("bin")).unwrap();
+        tehas_core::testing::write_exe(
+            home.join("bin/tehasbot"),
+            format!(
+                "#!/bin/sh\nd={}\nif [ \"$(cat \"$d/token.expires\")\" -le \"$(date +%s)\" ]; then echo 'the kept token has reached its time' >&2; exit 1; fi\ncat \"$d/token\"\n",
+                dir.display()
+            ),
+        )
+        .unwrap();
+        let helper = home.join("sandbox/tehas-git-credential");
+        fs::create_dir_all(helper.parent().unwrap()).unwrap();
+        tehas_core::testing::write_exe(helper, "#!/bin/sh\necho helper\n").unwrap();
     }
 
     fn run(dir: &Path, words: &[&str]) {
@@ -150,12 +204,15 @@ mod tests {
         assert!(done.status.success(), "{words:?}");
     }
 
-    fn head(work: &Path) -> String {
-        asked(&vars(), work.to_str().unwrap(), &["rev-parse", "HEAD"])
+    fn head(v: &Vars, work: &Path) -> String {
+        asked(v, work.to_str().unwrap(), &["rev-parse", "HEAD"])
     }
 
-    /// A clone at `<home>/repos/widget` of a bare origin one commit ahead, and
-    /// the tree that pushes to it.
+    /// A clone at `<home>/repos/widget` of a bare origin one ahead, and
+    /// the tree that pushes to it. The checkout keeps the honest github
+    /// address of its origin: the fetch is answered by the stub of
+    /// [`vars_at`], and the remote's head is moved here by hand, as the
+    /// fetched head would stand after a real fetch of the pushed two.
     fn behind(home: &Path) -> (PathBuf, PathBuf) {
         let src = home.join("src");
         let origin = home.join("origin/acme/widget.git");
@@ -166,13 +223,34 @@ mod tests {
         fs::write(src.join("a"), "a\n").unwrap();
         run(&src, &["add", "-A"]);
         run(&src, &["commit", "-qm", "one"]);
-        let (o, w) = (origin.to_str().unwrap(), work.to_str().unwrap());
+        let o = origin.to_str().unwrap();
         run(home, &["clone", "-q", "--bare", src.to_str().unwrap(), o]);
-        run(home, &["clone", "-q", o, w]);
+        run(home, &["clone", "-q", o, work.to_str().unwrap()]);
+        run(&work, &["remote", "set-url", "origin", GH]);
         fs::write(src.join("a"), "b\n").unwrap();
         run(&src, &["commit", "-qam", "two"]);
         run(&src, &["push", "-q", o, "main"]);
+        // The objects a real fetch would have brought, asked of the
+        // bare path by hand, and then the remote's head as the fetch
+        // would leave it standing.
+        run(&work, &["fetch", "-q", o, "main"]);
+        let two = out(&src, &["rev-parse", "HEAD"]);
+        run(&work, &["update-ref", "refs/remotes/origin/main", &two]);
         (work, src)
+    }
+
+    /// What a real git said on standard output, failing the law if it
+    /// said nothing.
+    fn out(dir: &Path, words: &[&str]) -> String {
+        let done = Command::new(tehas_core::testing::GIT_BIN)
+            .arg("-C")
+            .arg(dir)
+            .args(words)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{words:?}");
+        String::from_utf8_lossy(&done.stdout).trim().to_string()
     }
 
     fn scratch(name: &str) -> tehas_core::testdir::TestDir {
@@ -183,64 +261,105 @@ mod tests {
     fn a_checkout_behind_origin_moves_to_its_head_and_a_second_run_changes_nothing() {
         let d = scratch("behind");
         let (work, src) = behind(d.path());
+        plant_read(d.path());
+        let v = vars_at(d.path());
         let w = work.to_str().unwrap();
-        let (from, to) = (head(&work), head(&src));
+        let (from, to) = (head(&v, &work), head(&v, &src));
         assert_ne!(from, to);
         assert_eq!(
-            fast_forward(&vars(), w),
+            fast_forward(&v, w),
             format!(
                 "fast-forwarded the product checkout {w} {} -> {}",
                 &from[..12],
                 &to[..12]
             )
         );
-        assert_eq!(head(&work), to);
-        let count = asked(&vars(), w, &["rev-list", "--count", "--all"]);
+        assert_eq!(head(&v, &work), to);
+        let count = asked(&v, w, &["rev-list", "--count", "--all"]);
         assert_eq!(
-            fast_forward(&vars(), w),
+            fast_forward(&v, w),
             format!("the product checkout {w} is up to date at {}", &to[..12])
         );
-        assert_eq!(head(&work), to);
-        assert_eq!(asked(&vars(), w, &["rev-list", "--count", "--all"]), count);
+        assert_eq!(head(&v, &work), to);
+        assert_eq!(asked(&v, w, &["rev-list", "--count", "--all"]), count);
     }
 
     #[test]
     fn a_checkout_with_commits_of_its_own_is_left_and_named() {
         let d = scratch("own");
         let (work, _) = behind(d.path());
+        plant_read(d.path());
+        let v = vars_at(d.path());
         run(&work, &["commit", "-q", "--allow-empty", "-m", "local"]);
-        let before = head(&work);
+        let before = head(&v, &work);
         let w = work.to_str().unwrap();
-        let said = fast_forward(&vars(), w);
+        let said = fast_forward(&v, w);
         assert!(
             said.starts_with(&format!("no fast-forward of the product checkout {w} (it cannot fast-forward to origin/main at ")),
             "{said}"
         );
         assert!(said.ends_with("; the checkout was left as it is"), "{said}");
-        assert_eq!(head(&work), before);
+        assert_eq!(head(&v, &work), before);
     }
 
     #[test]
     fn local_changes_a_detached_head_and_a_fetch_that_fails_are_left() {
         let d = scratch("left");
         let (work, _) = behind(d.path());
+        plant_read(d.path());
+        let v = vars_at(d.path());
         let w = work.to_str().unwrap();
-        let before = head(&work);
+        let before = head(&v, &work);
         fs::write(work.join("a"), "edited\n").unwrap();
-        assert_eq!(fast_forward(&vars(), w), left(w, "it has local changes"));
+        assert_eq!(fast_forward(&v, w), left(w, "it has local changes"));
         run(&work, &["checkout", "-q", "--", "a"]);
         run(&work, &["checkout", "-q", "--detach"]);
-        assert_eq!(fast_forward(&vars(), w), left(w, "it is not on a branch"));
+        assert_eq!(fast_forward(&v, w), left(w, "it is not on a branch"));
         run(&work, &["checkout", "-q", "main"]);
         run(&work, &["remote", "set-url", "origin", "/no/such/origin"]);
-        assert!(fast_forward(&vars(), w).contains("(could not fetch from origin, git exit "));
-        assert_eq!(head(&work), before);
+        let said = fast_forward(&v, w);
+        assert!(
+            said.contains(GUARD),
+            "the refusal names both addresses: {said}"
+        );
+        run(&work, &["remote", "set-url", "origin", GH]);
+        // A rewrite of the origin is seen by the guard, not only by the
+        // transport that rides it: the read of the origin is the very
+        // address the fetch would take (tehas-app/tehas-factory#5560).
+        run(&work, &["config", "url./no/such/origin.insteadOf", GH]);
+        let said = fast_forward(&v, w);
+        assert!(said.contains(GUARD), "the guard sees the rewrite: {said}");
+        assert_eq!(head(&v, &work), before);
         let none = d.join("none");
         fs::create_dir_all(none.join(".git")).unwrap();
         let n = none.to_str().unwrap();
         assert_eq!(
-            fast_forward(&vars(), n),
+            fast_forward(&v, n),
             left(n, "git cannot read it as a checkout")
         );
+    }
+
+    /// The law of the road before the git: a kept token past its time
+    /// answers nothing to the token command, the fetch does not start,
+    /// and a checkout that the fetch would move stays where it is. The
+    /// fetch has no token of its own: the command's refusal is the road's.
+    #[test]
+    fn an_expired_token_leaves_the_checkout_as_it_is() {
+        let d = scratch("expired");
+        let (work, _) = behind(d.path());
+        plant_read(d.path());
+        let dir = tehas_core::home::Home::new(d.path().to_path_buf())
+            .token_dir(tehas_core::home::TokenDir::App);
+        fs::write(dir.join("token.expires"), "1\n").unwrap();
+        let v = vars_at(d.path());
+        let w = work.to_str().unwrap();
+        let before = head(&v, &work);
+        let said = fast_forward(&v, w);
+        assert!(
+            said.contains("gave the factory's git no token")
+                && said.contains("the kept token has reached its time"),
+            "the refusal of the road is said beside the left: {said}"
+        );
+        assert_eq!(head(&v, &work), before);
     }
 }

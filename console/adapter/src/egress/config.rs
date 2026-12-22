@@ -41,11 +41,13 @@ use tehas_core::file::read_regular;
 use x509_cert::der::{Decode, Encode};
 use x509_cert::Certificate;
 
+pub(crate) mod app;
 pub(crate) mod mint;
-mod send;
+pub(crate) mod send;
+pub(crate) mod signin;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// The upstream every request leaves through: `direct`, or empty, or
 /// unset, for none.
@@ -66,16 +68,18 @@ const CERT_MAX: u64 = 64 << 10;
 const KEY_MAX: u64 = 16 << 10;
 /// The port of an upstream whose setting names none.
 const HTTPS_PORT: u16 = 443;
-/// The one application protocol offered, and the one taken.
-const ALPN: &[u8] = b"http/1.1";
+/// The one application protocol offered, and the one taken. The direct
+/// wire offers the same one (`egress::direct`).
+pub(crate) const ALPN: &[u8] = b"http/1.1";
 /// The most bytes of an answer's head.
 const HEAD_MAX: usize = 64 << 10;
 /// The most headers of an answer.
 const HEADERS_MAX: usize = 100;
 /// The longest wait for one address to take the connection.
 const CONNECT_MAX: Duration = Duration::from_secs(5);
-/// The largest request body sent, the upstream's own cap.
-const REQUEST_MAX: usize = 4 << 20;
+/// The largest request body sent, the upstream's own cap. The direct
+/// wire holds the same one.
+pub(crate) const REQUEST_MAX: usize = 4 << 20;
 
 /// The upstream the host sends through, as its settings name it: the
 /// client built once, and shared by every pass. Its `Debug` names the
@@ -318,8 +322,9 @@ fn suites() -> Vec<SupportedCipherSuite> {
 }
 
 /// aws-lc's provider with the suites narrowed: the client's own, never
-/// installed as the process's default.
-fn provider() -> CryptoProvider {
+/// installed as the process's default. The direct wire builds its
+/// config over the same provider and suites (`egress::direct`).
+pub(crate) fn provider() -> CryptoProvider {
     CryptoProvider {
         cipher_suites: suites(),
         ..aws_lc_rs::default_provider()

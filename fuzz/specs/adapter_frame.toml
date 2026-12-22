@@ -1,0 +1,3 @@
+crate = "tehas_adapter_api"
+doc = ["The wire profile, version 1: `frame::decode`, a stream of frames", "through `Connection::take` and `Calls`, and a frame's body through the", "typed reader, the first byte choosing the mode (#3352)."]
+name = "adapter_frame"

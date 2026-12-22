@@ -237,7 +237,7 @@ no cycle, no planning turn, no answer to a planning question, no retry by an
 answer. A cycle already running finishes, and the poll still stops one whose issue
 is closed or whose pull request is merged or closed, and still clears an issue
 marked `tehas:running` with no cycle behind it. The flag is read without asking
-GitHub anything, so a host can be paused when GitHub cannot be reached. Pausing a
+the adapter anything, so a host can be paused when the adapter cannot be reached. Pausing a
 paused host succeeds and keeps the first flag, except over the update's hold of
 a failed carry read: there the pause writes a flag of the operator's own, which
 no later read lifts. The reason is the value of
@@ -265,7 +265,7 @@ through goes with it, so a leftover of an interrupted `tehas pause` cannot
 outlive the flag. A name of the flag is taken away only when it holds a regular
 file of this account, so a symlink left on one of them is reported and stays
 where it is rather than being followed.
-Removing it is the console's (`console flags pause clear`). It asks GitHub
+Removing it is the console's (`console flags pause clear`). It asks the adapter
 nothing.
 
 Exit 0 when the flag is gone, 64 on any argument, 78
@@ -331,20 +331,25 @@ Its last step is the issue's own. When it stopped or removed something on this
 host, and nothing of that failed, it reads issue 12 through the tickets port
 (`several`, see [the forge](forge.md)) and takes `tehas:running` off when it is
 there and no cycle of issue 12 holds its lock again (`unmark`), said as
-`removed tehas:running from #12`. Both go through the `gh` on `PATH`. It adds
-no other label and writes no comment.
-A run that found nothing to do here makes no GitHub call, and a stop whose host
+`removed tehas:running from #12`. When issue 12 is open, its park is on record
+and it lacks `needs-human-attention`, because the cycle's own label change was
+lost, that label goes on first (`mark`), said as `added needs-human-attention
+to #12`. All of it goes through the tickets port. It adds no other label and
+writes no comment.
+A run that found nothing to do here makes no adapter call, and a stop whose host
 part failed leaves the label where it is: while a container still works on with
 the bot's token, `tehas:running` is what the poll needs to park the issue. Each
 call gets 10 seconds, and one that has not ended 5 seconds after it is asked
 to stop is killed. A label it cannot read is said as `WARN: the labels of #12
 could not be read, so tehas:running stays on the issue`, one it cannot take off
-as `WARN: tehas:running could not be taken off #12`, and a cycle that took this
+as `WARN: tehas:running could not be taken off #12`, a `needs-human-attention`
+it cannot put on as `WARN: needs-human-attention could not be put on #12, so
+tehas:running stays on the issue`, and a cycle that took this
 issue's lock again while the host was cleared as `WARN: a cycle for #12 holds
-its lock again, so tehas:running stays on the issue`. For the first two the
+its lock again, so tehas:running stays on the issue`. For the first three the
 host is already cleared, and a second run finds nothing to clear here and asks
-GitHub for nothing: the label then goes by hand, or the poll parks the issue.
-For the third there is a cycle of issue 12 on this host, and that cycle owns
+the adapter for nothing: the label then goes by hand, or the poll parks the issue.
+For the last there is a cycle of issue 12 on this host, and that cycle owns
 `tehas:running`: it takes the label off when it ends, and taking it off by hand
 while it runs takes the label out from under it. Running this again ends that
 cycle too, as stopping any other cycle does. A number that is not an issue
@@ -354,7 +359,8 @@ taken off: no read failed, so no warning about the labels is said.
 
 Exit 0 when the leftovers are gone or there was nothing to do, 1 when the cycle
 still holds its lock after the stop, something could not be removed,
-`tehas:running` could not be read or taken off the issue, or a cycle of that
+`tehas:running` could not be read or taken off the issue,
+`needs-human-attention` could not be put on it, or a cycle of that
 issue took its lock again before the label was read, the number is not an
 issue, or the cycle's record could not be read or ended, 64 with no issue number, an issue that is not a
 positive number, or an argument it does not know, 78 when the instance
@@ -380,7 +386,7 @@ breaks a rule is refused and left off, and the update exits 1 at the end. A
 plugin taken out of `TEHAS_PLUGINS` loses its directory.
 
 After the plugins comes the adapter this release pins, in a row of its own
-of the kind `adapter`: the tag and commit of the github plugin's release,
+of the kind `adapter`: the tag and commit of the adapter plugin's release,
 and the sha256 of its release asset and of the component inside it, as
 `api/adapter/component.pin` of the release names them. `adapter` at the top
 level of `--json` names it. It is `ready` when `~/tehas/libexec` holds the
@@ -576,9 +582,10 @@ A plugin's view is served at `plugin-<name>.<domain>`, and the sign-in at
 unit, `tehas-plugin-gate.service`, runs `tehasbot plugin-gate` with the
 settings loaded. `install.sh` builds the program and installs the unit only
 while `TEHAS_PLUGIN` is on, and a first install enables it. It listens on
-`TEHAS_PLUGIN_GATE_ADDR`. It reads the GitHub App's client from
-`~/.config/tehas/github-app.client-id` and `github-app.client-secret`, which
-must be mode 600. Off, it says so and ends 0. A setting or a client file
+`TEHAS_PLUGIN_GATE_ADDR`. It reads the client of the adapter's app from
+`~/.config/tehas/adapter-app.client-id` and `adapter-app.client-secret`, which
+must be mode 600; with an upstream named it reads the client id alone, and the
+industry's gateway holds the secret. Off, it says so and ends 0. A setting or a client file
 missing or malformed ends it with 78, and systemd does not start it again;
 any other end is restarted after 5 seconds. A restart signs everyone out.
 The gate reads its settings once, when it starts, so `tehas update` restarts
@@ -608,7 +615,7 @@ the plugin at the pin.
 
 The client comes from `tehas setup --new-app`, which keeps it beside the
 app's key, or, for an app made before, from `tehas setup --app-client-id <id>
---app-secret-file <file>` ([A GitHub App](/github-app#the-client-for-the-plugins-sign-in)).
+--app-secret-file <file>` ([A GitHub App](/adapter-app#the-client-for-the-plugins-sign-in)).
 
 `tehas update` lists each view in the plugins menu: a ready plugin granted
 `menu`, or the bare v1 word `view`, is listed, and a `view:<id>` enters

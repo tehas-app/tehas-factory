@@ -18,7 +18,7 @@ use tehas_core::testdir::TestDir;
 use tehas_core::testing::{link_exe, write_exe};
 
 const MINIMAL: &[&str] = &[
-    "TEHAS_GITHUB_APP_ID=1",
+    "TEHAS_ADAPTER_APP_ID=1",
     "TEHAS_REPO=acme/widget",
     "TEHAS_ALLOWED_LABELERS=alice",
     "PI_ENSEMBLE_SUBAGENT_MODEL=test-model",
@@ -206,6 +206,7 @@ impl Host {
                 (TokenDir::Session, "session"),
             ] {
                 let d = home.token_dir(dir);
+                write(d.join("user"), "tehas-bot[bot]\n");
                 write(d.join("token"), &format!("ghs_{token}\n"));
                 write(d.join("token.expires"), &format!("{until}\n"));
             }
@@ -253,7 +254,6 @@ impl Host {
             .env("CARGO_TARGET_DIR", self.t.join("target"))
             .env("TEHAS_SETTINGS_CMD", env!("CARGO_BIN_EXE_console"))
             .env("TEHAS_TEST_STORE_ANSWERS", self.t.join("store-answers"))
-            .env("TEHAS_TEST_GH_STUB", "1")
             .env("TMPDIR", self.t.join("tmp"));
         if *self.instance_on.borrow() {
             c.env("TEHAS_INSTANCE_DIR", self.t.join("instance"));

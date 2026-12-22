@@ -18,8 +18,8 @@ with today's patterns are under "Fork values".
 
 | Knowledge | Check | Owner today | Known elsewhere (count) | Owner under v2 |
 | --- | --- | --- | --- | --- |
-| GitHub's REST paths, GraphQL, the API host | `github-rest` | the forge's GitHub adapter, for labels only (`console/github/`; its runner in `console/core/src/forge.rs` until T4.11) | 846, with GitHub's JSON fields and `--json`/`--jq`: the console 240, dispatch 225, ops 98; ops also writes GitHub's rate headers `x-ratelimit-remaining`, `x-ratelimit-reset` and `retry-after` (`console/ops/src/curl.rs`), which no check counts; cycle 93, the front pages 69, mcp 38, store 37, core 21, analytics 8, xtask 6 | the GitHub adapter of the three ports (T4) |
-| Running `gh` | `gh-argv` | the forge's `GhRunner` | 408: dispatch 207, cycle 67, the console 62, ops 34, core 13, store 11, mcp, xtask 4 each | the GitHub adapter; the security shims a written floor if they stay |
+| GitHub's REST paths, GraphQL, the API host | `github-rest` | the forge's GitHub adapter, for labels only (`console/github/`) | 846, with GitHub's JSON fields and `--json`/`--jq`: the console 240, dispatch 225, ops 98; ops also writes GitHub's rate headers `x-ratelimit-remaining`, `x-ratelimit-reset` and `retry-after` (`console/ops/src/curl.rs`), which no check counts; cycle 93, the front pages 69, mcp 38, store 37, core 21, analytics 8, xtask 6 | the GitHub adapter of the three ports (T4) |
+| Running `gh` | `gh-argv` | none: a host's program runs it through `tehas_core::call` | 408: dispatch 207, cycle 67, the console 62, ops 34, core 13, store 11, mcp, xtask 4 each | the GitHub adapter; the security shims a written floor if they stay |
 | State labels and markers (`tehas:...`) | `label-words` | none; `host/labels.tsv` is the list | 1878, with `needs-human-attention` and `epic`: dispatch 1010, cycle 228, core 189, the console 184, ops 137, store 70, the front pages 34, mcp 21 | one module in core, checked against `host/labels.tsv` (T2) |
 | The `$TEHAS_HOME` layout: `state/`, `live/`, `run/` | `home-layout` | none | 1356: dispatch 341, cycle 278, ops 238, store 145, the console 124, analytics 98, proxy 31, contractor, core 25 each, `install.sh` 21, mcp 16, the units 5 | `Home` (T5); the bash and the units at a written floor (T8) |
 | The store's verbs and answers | review | the store's grammar (`console/store/src/verbs.rs`); the calls made of it, `tehas_core::verb::Verb` (`console/core/src/verb.rs`), which the store's tests hold to that grammar (`console/store/src/verb_tests.rs`) | the closures of `tehas_core::journal` still call the store through its words, at `console/cycle/src/host.rs` `store_value()` and dispatch's `Calls::store_words()`; every caller reads `Value` | the journal's own seam typed (T5's last step); the answers typed in T7 |
@@ -46,8 +46,7 @@ The traits that stand between the code and an outside system today.
 
 | Trait | File | Abstracts | In our terms | Fake |
 | --- | --- | --- | --- | --- |
-| `Tickets`, `TicketWrites` | `console/ports/src/tickets.rs`, answered in part by the GitHub adapter in `console/github/` (T4.3) | a ticket's digest, its marks going on and off, the factory's labels made, a mark put on or taken off | yes | `tehas_ports::fake`; the adapter's own tests stub `GhRunner` |
-| `GhRunner` | `console/core/src/forge.rs` | running `gh` for the forge | no: argv | stubbed `gh` runner in tests |
+| `Tickets`, `TicketWrites` | `console/ports/src/tickets.rs`, answered by the adapter (T4.3) | a ticket's digest, its marks going on and off, the factory's labels made, a mark put on or taken off | yes | `tehas_ports::fake` |
 | `GitHub` | `console/core/src/access.rs` | a collaborator's permission | partly | in `access.rs` tests |
 | `Net` | `console/attach/src/take.rs` | fetching an issue's files | yes | in attach's tests |
 | `Hands` | `console/dispatch/src/finish.rs`, `auto_finish.rs` | the finish's effects | partly | in dispatch's tests |
@@ -55,7 +54,7 @@ The traits that stand between the code and an outside system today.
 | `Exec` | `console/ops/src/plugin/exec.rs` | the git commands of a plugin's fetch | partly | in the crate's tests |
 | `Outside`, `Shell` | `console/ops/src/rukas.rs`, `update/` | the update's outside world | partly | in the crate's tests |
 
-v2 adds three ports, with GitHub as their one adapter (T4): **tickets**
+v2 adds three ports, which the adapter answers (T4): **tickets**
 (the work level), **blueprints** (the issues a cycle works from) and the
 **code host** (changes, checks, merges, tags, releases). Each gets a fake.
 The tickets and blueprints ports carry the issue's text as read on `raw`,
@@ -119,19 +118,29 @@ anywhere else in `console/`, comments too. Code names `Name::CycleEnded`;
 a test that needs a name in JSON takes it from `Name::as_str`. A new name
 joins the pattern in the pull request that adds it.
 
-`adapter-wiring` (R8, T4.2) holds the GitHub adapter, `tehas-github`, to
+`adapter-wiring` (R8, T4.2) held the GitHub adapter, `tehas-github`, to
 the wiring of the programs: a line that names `tehas_github` counts
-anywhere in `console/` but the adapter and a program's `src/main.rs`. Its
-count was the callers of `GitHub::new` that had not moved behind the
-ports yet. T4.3 moved the last of them, so it is 0: the console's wiring
-is a module of `console/src/main.rs`, and its commands take their handles
-from there.
+anywhere in `console/` but the adapter and a program's `src/main.rs`. The
+built-in code host crate has left the workspace, no line names it, and
+the count reads 0; the row leaves with the check's own lane.
 
-`adapter-link-rule` (R1, T4.8) counts the adapter's `attach` line in
-`console/github/Cargo.toml`: the link rule of GitHub's store is written
-once, in `console/attach/src/link.rs`, and the adapter takes it from there
-for `Blueprints::attachments` and `attachments_in`. It is 1, a written
-floor (above): core, dispatch, items and cycle read the rule as well.
+`adapter-link-rule` (R1, T4.8) counts the `attach` line in
+`console/attach/Cargo.toml`: no crate borrows a link rule from the
+attachment library, and the site is the one that says which links a text
+holds, as `Blueprints::attachments` and `attachments_in`. The rule of
+GitHub's store left `console/attach` with tehas-app/tehas-factory#5578:
+every reader asks the site, and the dispatcher's text splitter
+(`console/dispatch/src/text.rs`) keeps its own copy of the shape for the
+start's record of its body and the plan's check that the brief approved
+every link it holds. Nothing fetches by the shape and no start is judged by
+it, yet two decisions still turn on it: the plan's check refuses a plan
+whose body links what the brief did not hold
+(`console/dispatch/src/apply/plan.rs`), and the links the start writes into
+its record are what the cycle's checker with a record may take: a record
+that names links starts no checker without the program
+(`console/cycle/src/gives.rs`). tehas-app/tehas-factory#5613 is filed to
+take those two onto the site's word too. The count
+is 0.
 
 `digest-labels` (R1, ports Decided 130) holds a ticket digest's label
 names, `TicketDigest.labels`, to display: a line that reads `digest.labels`
@@ -144,19 +153,19 @@ without, and finds the page `decide` reads the same.
 
 ## Write guards
 
-Each of these decides whether a GitHub call writes. They are kept
-separate on purpose; whether any merge is the owner's (T4). Where each
-sits against the ports is in `docs/specs/2026-11-22-ports.md`, "The write
-guards".
+Each of these decides whether a call to the adapter or the code host
+writes. They are kept separate on purpose; whether any merge is the
+owner's (T4). Where each sits against the ports is in
+`docs/specs/2026-11-22-ports.md`, "The write guards".
 
-- the dispatcher's read guard, `gh_reads` in
-  `console/dispatch/src/read/run.rs`, inside the poll;
+- the dispatcher's read, inside the poll, which holds no road to a write: its calls
+  (`Calls` in `console/dispatch/src/read/run.rs`) ask the state store
+  and the host's own tools alone, and its reads go through the ports;
 - the read-only host, `TEHAS_READ_ONLY` (`console/core/src/read_only.rs`),
-  asked by the console's shim and by git pushes;
-- the console's gh shim (`host/shim/gh`, with the adapter's
-  `console/github/src/gh_shim.rs` and `gh_writes.rs`), under every host
-  `gh` call;
-- the sandbox's gh shim (`host/sandbox/gh-shim`), in a cycle's container;
+  asked by git pushes, and in the place of every write handle that the
+  console and ops open on the operator's site;
+- the gh of the adapter plugin's kit, in a cycle's container: the image has
+  none of its own, and the plugin's tests hold its guard;
 - cycle's relay (`console/cycle/src/relay.rs`), between the container and
   the host.
 
@@ -172,37 +181,33 @@ of a manifest changes the table in the same commit.
 | tehas-describe | nothing of the workspace | |
 | tehas-ports | nothing of the workspace | |
 | tehas-wiki-render | nothing of the workspace | tehas-core |
-| tehas-adapter-api | tehas-ports | |
-| tehas-core | tehas-ports | attach |
+| tehas-adapter-api | tehas-ports | attach |
+| tehas-core | tehas-ports | |
 | tehas-wiki-collect | tehas-wiki-render | tehas-core |
 | attach | tehas-adapter-api, tehas-core, tehas-ports | tehas-core |
 | tehas-plugin-api | tehas-core, tehas-ports | tehas-core |
 | analytics | tehas-core | tehas-core, tehas-mcp |
 | store | tehas-core, tehas-ports | |
 | tehas-front | tehas-core | |
-| tehas-github | attach, tehas-core, tehas-ports | tehas-core |
 | tehas-host-feed | tehas-core | tehas-core |
-| tehas-items | attach, tehas-core | |
 | tehas-mesh-feed | tehas-core | |
 | tehas-operator | tehas-core, tehas-plugin-api | tehas-core, tehas-dispatch, tehas-plugin-api |
-| tehas-cycle | attach, tehas-adapter-api, tehas-core, tehas-github, tehas-ports | tehas-adapter-api, tehas-core |
-| tehas-dispatch | attach, tehas-adapter-api, tehas-core, tehas-github, tehas-ports | tehas-adapter-api, tehas-core |
-| tehas-mcp | tehas-adapter-api, tehas-core, tehas-github, tehas-ports | tehas-adapter-api, tehas-core |
+| tehas-cycle | attach, tehas-adapter-api, tehas-core, tehas-ports | tehas-adapter-api, tehas-core |
+| tehas-dispatch | tehas-adapter-api, tehas-core, tehas-ports | tehas-adapter-api, tehas-core |
+| tehas-mcp | tehas-adapter-api, tehas-core, tehas-ports | tehas-adapter-api, tehas-core |
 | tehas-ops | store, tehas-adapter-api, tehas-core, tehas-cycle, tehas-ports | tehas-adapter-api, tehas-core, tehas-dispatch |
 | tehas-plugin | tehas-core, tehas-ops, tehas-ports | tehas-adapter-api |
-| tehas-xtask | tehas-adapter-api, tehas-core, tehas-github, tehas-ops, tehas-ports | |
-| console | attach, store, tehas-core, tehas-cycle, tehas-github, tehas-ops, tehas-ports | tehas-core, tehas-dispatch, tehas-mcp, tehas-ops, tehas-ports |
-| tehas-plugin-gate | tehas-adapter-api, tehas-core, tehas-github, tehas-ops, tehas-plugin, tehas-ports | tehas-adapter-api |
-| tehas-adapter | tehas-adapter-api, tehas-core, tehas-ports | |
+| tehas-xtask | tehas-adapter-api, tehas-core, tehas-ops, tehas-ports | tehas-core |
+| console | attach, store, tehas-adapter-api, tehas-core, tehas-cycle, tehas-ops, tehas-ports | tehas-adapter-api, tehas-core, tehas-dispatch, tehas-mcp, tehas-ops, tehas-ports |
+| tehas-adapter | tehas-adapter-api, tehas-core, tehas-ports | attach, tehas-adapter-api |
+| tehas-plugin-gate | tehas-adapter-api, tehas-core, tehas-ops, tehas-plugin, tehas-ports | tehas-adapter-api, tehas-core |
 
 The same test checks the direction (R8). Each crate has a layer, inner
 to outer as the rows are grouped above, and a normal edge points to an
 earlier layer. A pure crate, today tehas-ports alone, takes outside
 crates only from serde, serde_json, regex and sha2; the `ports-deps`
 check holds tehas-ports to serde alone. Only a program, a crate with a bin target, depends on
-tehas-github, for its wiring. A dev edge is held to the table, not to
-the layers: core's tests read links by attach's rule, which the issue
-feed takes as a parameter.
+A dev edge is held to the table, not to the layers.
 
 core is not pure yet: it mixes the rules with effects (`sandbox.rs`,
 `access.rs`, `call.rs`, `retry.rs`) and uses libc. T6 splits it, and
@@ -219,18 +224,12 @@ leaves them alone.
 
 | Crate | Kept for |
 | --- | --- |
-| `console/items` | the lab plugin's issue feed and page writer |
 | `console/attach` | the `files:` grant and the plugin mode of attachments; 2.0's cycles use it too |
 | `console/describe` | the `given` plugin's image descriptions |
 | `console/wiki-collect` | the `history:` grant's raw sources |
 | `console/wiki-render` | the `wiki` plugin's check, render and keep rules |
 | `console/mesh-feed` | the host-made `feed:mesh` |
 | `console/host-feed` | the host-made `feed:host` |
-
-A kept read may also sit inside a live crate. `console/core/src/issue_feed.rs`
-holds `tickets`, `texts` and `WHO`: the reading of an issue the lab plugin's
-`issues:` grant needs (the plugin-lab spec, "Kept in T14"). Nothing in core
-calls them yet, and a dead-code pass of 2.0.x leaves them alone.
 
 `console/xtask/tests/kept_for_plugins.rs` fails when one of them leaves the
 workspace or loses its tests, and when this table does not name it. A crate
@@ -266,7 +265,7 @@ the old term and removed at T9, and agreed with the owner first.
 | Commands and flags | `api/commands.txt`, `surface-2.0.txt`; frozen since v1.0.0-beta.1 | `tehas github check` and `tehas github writes` name a supplier; to be named for the ports |
 | Exit statuses | contract, "Exit statuses"; since v1.0.0-beta.1 | no |
 | Settings | contract, "Settings and the knob rule"; `api/settings-rules.json`; since v1.0.0-beta.1 | settings that choose the adapters; the release repository at the rename (T10) |
-| Labels | `host/labels.tsv`; since v1.0.0-beta.1 | the contract names the act (approve, block, plan, refine); labels become the GitHub adapter's answer |
+| Labels | `host/labels.tsv`; since v1.0.0-beta.1 | the contract names the act (approve, block, plan, refine); labels become the adapter's answer |
 | The factory API | `api/api.schema.json`, `status.schema.json` and the other schemas; since v1.0.0-beta.1, each later name added in the release `tehas api` lists it under | fields that name GitHub's shapes, where the ports rename them |
 | The plugin API | `api/plugin-*.schema.json`, the grants; not frozen until the feature ships | written into the 2.0 contract as it stands; events (`hook:<when>:<event>`) added (T11) |
 | Events | none yet | new: the event names and schemas (T11) |
@@ -280,15 +279,13 @@ its reason, as a floor; a departure from a should rule (R5) likewise.
 | --- | --- | --- | --- |
 | gh-argv, tests-stub-gh | 1 each | `console/tests/top_snapshot.rs` | the short name "gh" of a process in a fixture of /proc (`"name":"gh"`, #2859), which tehas top shows. Nothing runs gh. A pattern that skipped it would be fragile and allowing the file would hide a later gh call there, so it stays counted as a floor |
 | gh-argv, tests-stub-gh | 3 and 2 | gh-argv: `console/ops/src/pins/tools.rs` 1 and `console/ops/src/pins/tests.rs` 2; tests-stub-gh: `console/ops/src/pins/tests.rs` 2 | the pinned tool named "gh" in the release's list of pinned tools (`host/versions.env`) and its tests (ports spec, Decided 71). Nothing runs gh there; the name is the tool's |
-| adapter-link-rule | 1 | `console/github/Cargo.toml`, its `attach` line | the link rule of GitHub's store stays in `console/attach/src/link.rs`, written once, and the adapter takes it from there for `Blueprints::attachments` and `attachments_in` (the tehas lead's ruling for the alpha, 2026-11-24; ports spec, T4.8). dispatch (`text.rs`), items (`store.rs`), cycle (`gives.rs`) and the console (`src/attach.rs`) read the rule as well and may not name the adapter; core reads it only in its tests, since `issue_feed::refs` takes the links as a parameter. Stands for 2.0, the owner's A3 answer to OD 17 (2026-11-25): the one match is the adapter's `attach` line, its only way to the rule written once, and it stays while those four read the rule from `attach`. The way to 0 is #3335 (2.1): the readers move behind the ports, then the GitHub part of `link.rs` moves into the adapter and the row goes |
 | home-layout | 16, in the bash and the units | `install.sh` 12, `host/systemd/` 4 | T8's freeze, below |
-| gh-argv | 3, in the bash | `lib/github-app.sh` 1, `host/sandbox/gh-shim` 1, `scripts/tag-release.sh` 1 | T8's freeze, below |
-| github-rest | 4, in the bash | `host/sandbox/gh-shim` 4 | T8's freeze, below |
-| tests-stub-gh | 71, in the shell tests that stay shell (83 at the freeze) | 17 files of `test/` | T8's freeze, below |
+| gh-argv | 1, in the bash | `scripts/tag-release.sh` 1 | T8's freeze, below |
+| tests-stub-gh | 68, in the shell tests that stay shell (83 at the freeze) | 16 files of `test/` | T8's freeze, below |
 | untyped-signatures, untyped-fields | 131 and 2 | four causes, file by file | T7's floors, below |
 | untyped-signatures, untyped-fields | 770 and 19, rc.1 floors (frozen, may only fall); 955 and 21 at alpha.1; planned for 2.1 (#3773) | the rest, per crate | T7's rc.1 floor, below |
 | github-rest, gh-argv | 406 and 119, rc.1 floors (frozen, may only fall); 713 and 193 at alpha.1; planned for 2.1 (#3774) | the rest, per area | T4's rc.1 floors, below |
-| T4.6 step 6 and D4 (no check counts it) | the poll's reads, and the resilience parts no program wires | `console/dispatch/src/read/github.rs`, `read/build.rs`'s `Sources`; the ports' `Watch`, `Ledger`, `Notices` | a written departure since alpha.1, planned for 2.1 (#3772), T4's rc.1 floors below |
+| T4.6 step 6 and D4 (no check counts it) | the poll's reads, and the resilience parts no program wires | `console/dispatch/src/read/queue_shapes.rs`, `read/build.rs`'s `Sources`; the ports' `Watch`, `Ledger`, `Notices` | a written departure since alpha.1, planned for 2.1 (#3772), T4's rc.1 floors below |
 | label-words, home-layout, raw-statuses, tests-stub-gh | 1093, 19, 179 and 73, rc.1 floors (frozen, may only fall); 1467, 20, 198 and 131 at alpha.1; planned for 2.1 (#3768 for label-words and home-layout, #3774 for raw-statuses and the Rust tests, #2597 for the 4 shell test lines outside T8's floor) | the rest, per area | rc.1 floors, below |
 | github-rest, gh-argv, label-words, untyped-signatures | 26, 2, 4 and 16 | `console/src/tickets.rs` 30 and `console/src/epics.rs` 18 | the reads of `tehas tickets` and `tehas epics`, which the two commands still build for themselves: the GraphQL pages, fields and cursors (19 and 7), the one `gh` run each (`tickets.rs` line 97, `epics.rs` line 92), the word `"epic"` (the `EPIC_LABEL` constant, `epics.rs` line 194, and three test nodes), and the readers and test builders that take `serde_json::Value` (8 each). Cause: reads the tickets port does not answer yet, it has no open-epics or changed-since read (the B52 plan's finding). A written floor for 2.0 (the trio PM's ruling, 2026-11-27); falls with #3440, the owner's line (open, milestone 2.1), which moves the two commands onto the ports' reads. Until then the tests of #3441, `the_files_keep_their_bytes` and `the_file_keeps_its_bytes`, pin the bytes of the two files, so the move changes none. A count here may only fall: a match added to these two files is a rise |
 | github-rest | 24, in the MCP answers | `console/mcp/src/tools.rs` 8, `console/mcp/src/tickets.rs` 4, `console/mcp/tests/tools.rs` 7, `console/mcp/tests/tickets.rs` 5 | tehas's own `createdAt` and `updatedAt` in the answers of `factory_issues`, `factory_endings`, `factory_console`, `factory_ticket` and `factory_tickets`, and in the ticket files those answers are read from. The MCP tools' answers are public (`host/docs/contract.md`, "Public", and `host/docs/mcp-server.md`), so the names are frozen for 2.0. All twenty appear in `api/surface-2.0.txt`: the table's fifteen and the five served separately in `console/mcp/src/rpc.rs`, whose entries the surface guard reads from `tickets::entries` and `git::entries_in`. The five carry no output schema, so their lines stop after the arguments: a written departure, until they get one. They copy GitHub's names, but no GitHub call is made there. Counted, not allowed, so a GitHub read added to these files is a rise. A count here may only fall |
@@ -296,7 +293,7 @@ its reason, as a floor; a departure from a should rule (R5) likewise.
 | github-rest | 7, in the front pages | `host/fun/factory/tehas-factory-issues.model.js` 5, `host/fun/factory/tehas-factory-console.model.js` 1, `host/fun/console-tabs.js` 1 | the pages read the `updatedAt` of `live/status.json` and `live/running.json`, and the `closedAt` of the completed list of `live/status.json`, the keys of the files of the row above. 7 is what `scripts/architecture.py` counts in `host/fun` on 2026-12-01; the row said 6, missing the issues model's `closedAt`. Counted, not allowed. A count here may only fall |
 | tests-stub-gh | 15, allowed by name | `console/store/tests/fixtures/store-v0.30.0.sql`, `store-v0.30.1.sql`, `store-v0.30.2.sql`, `store-v0.31.0.sql` and `store-v0.32.0.sql` 2 each; `console/core/tests/drafts/tehas-1015.drafted.md` and `tehas-1015.person.md` 2 each; `console/mcp/tests/fixtures/logs/dispatch.log` 1 | test data that keeps an old or a real shape because the test reads that shape: the `actions` rows (`{"gh":[...]}`) of a store made by tehas v0.30 to v0.32, which `console/store/src/schema_tests.rs` gives to the migrate to prove the refusal of a store that old (2.0 updates only from the v1.4 store); the drafts of tehas#1015 as the planner and a person posted them, which `console/core/tests/real_drafts.rs` reads; a gh error line in the sample log the MCP log tools read and mask. Nothing runs gh there. Allowed by name in `.tehas/architecture.toml`, each file with what it covers, so the count fell by 15 (184 to 169). A new fixture is not allowed by this row |
 | git-argv, docker-argv, systemd-calls | 230, 271 and 198 | the counted files, per area | measured floors, TF-B56b: nothing may add a direct git, docker or systemctl call; unit files and the one slice unit line that runs one command are not counted. The patterns were widened before landing (the PM's ruling of 2026-11-30) and are frozen from then on. The split by owner is 2.1 work (#3643). Below, "The commands that run outside the ports" |
-| Actor of the stop handle | a written departure, no check counts it | `console/ops/src/stop.rs`, the handle `stop::main` is given | T4.10 (#2987) made `tehas stop` read and take off the running mark through the tickets port. The handle is the gh on `PATH`, never the site's actor choice: `path_tickets` (`console/src/commands.rs` line 487) makes it through `wiring::tickets` (`console/src/main.rs` line 415). On a host that sourced `host/env.sh` that gh is the GitHub App shim, so the handle writes as the factory's App: it fails with no App, and under `TEHAS_READ_ONLY=1` it does nothing yet reports success (known issue #3653). A shell that never sourced `env.sh` uses the person's own gh. R2 would have it take `Actor::Operator` (`console/ports/src/account.rs` line 105) from the site's actors; this is a written departure from that; it ends when stop takes its handle from the site's actors (#3652, milestone 2.1) |
+| Actor of the stop handle | a written departure, no check counts it | `console/ops/src/stop.rs`, the handle `stop::main` is given | T4.10 (#2987) made `tehas stop` read and take off the running mark through the tickets port. The handle is no gh on `PATH` any more, as tehas puts no gh there: `stop_tickets` (`console/src/commands.rs` line 523) makes it through `wiring::tickets` (`console/src/main.rs` line 651), the ticket writes of the operator's site, asked as the factory's own account (`Actor::Ours`). Where no site stands there is no handle, and stop says why and exits 78. On a read-only instance the site's writes are held, as every write handle's are. R2 would have it take `Actor::Operator` (`console/ports/src/account.rs` line 110) from the site's actors; it takes the factory's account in its place, and this is a written departure from that; it ends when stop asks as the operator (#3652, milestone 2.1) |
 | std4 §7, decisions with weight in proved Rust (a should rule) | a written departure, no check counts it | `console/core/src/credit.rs`, `console/core/src/accounts.rs`, `console/plugin-api/src/grant.rs`, and the rest of the decisions not surveyed yet | where the decisions live holds: the pages decide nothing of weight, their models shape what a page shows, and the permissions, transitions and limits are decided in Rust. The proofs do not: Kani proofs stand in five modules only (`console/core/src/grant.rs`, `slice.rs` and `retry.rs`, `console/attach/src/unpack.rs` and `zip.rs`). Proved first: the credit of an approval (`credit.rs`, `judge`), the accounts that may authorise work (`accounts.rs`, `vouch`) and what a plugin's run may reach (`plugin-api/src/grant.rs`); then the store's transitions and the limits, each proved or written down with its reason. Met by #4359 (milestone 2.2) |
 | Value forms of the upstream settings, written three times | a written departure, no check counts it | `console/core/src/settings/rules.rs` (the `upstream`, `spki-pins` and `path` rules), `bootstrap.sh` (its plugin part) and `host/release/install` | the four settings of an upstream (`TEHAS_ADAPTER_UPSTREAM`, `_SPKI`, `_CERT`, `_CERT_KEY`) are held to their forms by the Rust settings rules when tehas loads, and again by `bootstrap.sh` and the release installer, which take the same values as options. The two scripts run as root before tehas is built or downloaded on the host, so they cannot ask the Rust rules, and a value they let through would be written into the adapter host's unit and then stop every load with 78. So the forms are written once in each, with the same reasons. install.sh compares the unit's four lines with the instance's settings as text and holds no forms. A shared table of good and bad values run against all three would hold them equal (2.1.1) |
 
@@ -319,9 +316,9 @@ What is still bash, and why it stays bash in 2.0:
 | `bootstrap.sh` | the tools of a fresh host at the versions of `host/versions.env` | a fresh host has no Rust toolchain and no program of ours until it has run |
 | the units, `host/systemd/` | when and as whom the programs run | systemd reads them; a unit is given a path, it cannot ask a program for one |
 | `lib/config.sh`, `lib/paths.sh`, `host/env.sh` | loading the instance's settings and the tool PATH into a login shell and a unit | a shell's environment is set by sourcing; the settings' names and rules are core's, which `lib/config.sh` asks through the console |
-| `lib/github-app.sh`, `host/shim/gh` | a login shell acting as the GitHub App | environment and PATH of the shell, and a `gh` on PATH; the token is made in Rust |
+| `lib/adapter-app.sh` | a login shell's git acting as the adapter's app | the environment of the shell, git's credential helper given as environment config; the token is made in Rust |
 | `bin/`, `libexec/` | finding the console and running it | 24 and 55 lines that exec the console; `libexec/setup` builds one where a new host has none |
-| `host/sandbox/gh-shim`, `host/sandbox/build.sh` | the `gh` of a cycle's container, the image build | the shim is the sandbox's security shim and runs in an image with no program of ours; one of the write guards above |
+| `host/sandbox/build.sh`, `host/sandbox/kit-install` | the image build, and the plugin's kit put into it | they run before the image stands, and the kit is checked inside the build |
 | `scripts/` | the gate and the release | they run in a checkout and in CI, before anything is built |
 
 The lines of `bin/`, `lib/` and `libexec/` have their own ceiling,
@@ -335,13 +332,11 @@ The checks that read bash, and what each still counts there:
 | --- | --- | --- | --- |
 | label-words | 0 | 1878 | none in bash or the units |
 | home-layout | 16 | 1356 | `install.sh` 12: ten paths under the home it writes once each (the state directory, `state/tehas.db`, `state/backup`, `state/dispatch.lock`, `state/update.lock`, `state/sandbox.Dockerfile.sha256`, `state/first-install`, `state/cycles` in a note, `state/index.json`, and `live` on the line that makes the home's directories) and two comments (lines 97 and 140). The units 4: `tehas-dispatch.path` and `tehas-dispatch.service` name `state/dispatch.again`, `tehas-mcp-fetch.socket` names `run/mcp-fetch/fetch.sock`, and `tehas-cycle@.service` line 9 is a comment |
-| gh-argv | 3 | 408 | `lib/github-app.sh` line 19, the credential helper string git is given, which names the console's shim. Two comments: `host/sandbox/gh-shim` line 33 and `scripts/tag-release.sh` line 68 |
-| github-rest | 4 | 857 | `host/sandbox/gh-shim`: lines 43, 50 and 57 read whether a `gh api graphql` call is a mutation, to refuse a write on a read-only host. Line 33 is a comment |
-| tests-stub-gh | 71 | 405 | the shell tests that ports spec T4.12 and the tests-stub-gh row of its Done keep as written floors: `github_app_test.sh` 21 (22 at the freeze, 1 fewer with #3580), `gh_fail_test.sh` 21 (the test of `t_gh_fail` in `test/lib.sh`), the six `shim_writes_*` files 16, `tag_release_test.sh` 2 (6 at the freeze), `install_first_test.sh` 4, and 1 each in `sandbox_argv_test.sh` (rule 4), `gh_shim_test.sh`, `bootstrap_lib.sh`, `bootstrap_test.sh`, `install_lib.sh`, `setup_test.sh` and `config_defaults_test.sh`. The spec names `install_fresh_test.sh` and `config_test.sh`; their cases are in `install_first_test.sh` and `config_defaults_test.sh` now, and `bootstrap_test.sh`'s 2 are split with `bootstrap_lib.sh`. `init_product_test.sh`'s 7 left with #3762, which made it a Rust test. 83 at the freeze, 79 at alpha.1, 71 now |
+| gh-argv | 1 | 408 | One comment: `scripts/tag-release.sh` line 68 |
+| tests-stub-gh | 68 | 405 | the shell tests that ports spec T4.12 and the tests-stub-gh row of its Done keep as written floors: `github_app_test.sh` 21 (22 at the freeze, 1 fewer with #3580), `gh_fail_test.sh` 21 (the test of `t_gh_fail` in `test/lib.sh`), the six `shim_writes_*` files 16, `tag_release_test.sh` 2 (6 at the freeze), `install_first_test.sh` 2, and 1 each in `sandbox_argv_test.sh` (rule 4), `bootstrap_lib.sh`, `bootstrap_test.sh`, `install_lib.sh`, `setup_test.sh` and `config_defaults_test.sh`. The spec names `install_fresh_test.sh` and `config_test.sh`; their cases are in `install_first_test.sh` and `config_defaults_test.sh` now, and `bootstrap_test.sh`'s 2 are split with `bootstrap_lib.sh`. `init_product_test.sh`'s 7 left with #3762, which made it a Rust test. 83 at the freeze, 79 at alpha.1, 68 now |
 
-Six of the 23 matches outside the tests are comments, on five lines
-(`host/sandbox/gh-shim` line 33 counts in two checks). They count
-because those checks skip lines that start `//`, the Rust comment, and
+Four of the 17 matches outside the tests are comments, on four lines.
+They count because those checks skip lines that start `//`, the Rust comment, and
 not `#`. They are left as they are: rewording a comment to miss a pattern
 fixes nothing.
 
@@ -350,11 +345,11 @@ the home, and could ask `Home` for these ten paths if a console verb
 printed them. None does. Adding one is new Rust and a new command in the
 contract (`api/commands.txt`), not a small change to the bash, and the
 owner's freeze leaves it out of 2.0. The units need real paths: systemd
-cannot ask. The credential helper is a string git reads from the environment of a
-login shell. The gh shim of the sandbox must read `gh`'s arguments to
-decide whether a call writes. The 71 matches in shell tests are those whose point
+cannot ask. The gh shim of the sandbox read `gh`'s arguments to decide
+whether a call writes; it has left the host and the image since, and
+tehas puts no gh on `PATH`. The 71 matches in shell tests were those whose point
 is the bash, as the ports spec keeps them: the shims, the container's
-argument lists (rule 4), the App's shell side, the harness's own gh
+argument lists (rule 4), the adapter's app's shell side, the harness's own gh
 failure, install, bootstrap and setup, the settings library
 and the release script.
 
@@ -565,7 +560,7 @@ The checks at 0 need none.
 
 `github-rest` and `gh-argv`, the counts of T4. T4's Done asks for
 `github-rest` at 0 and `gh-argv` at 0 or at its written floor. What is
-still written outside the GitHub adapter after T4's adapter pull
+still written outside the adapter after T4's adapter pull
 requests is written down here, per area, with its cause. End, for every
 row: T4's remaining lane, planned for 2.1 (#3774).
 
@@ -598,8 +593,8 @@ with the console's hourly read of every issue for the floor's words
 (`queue.rs`).
 
 The two parts add up to each check's count and its `max`: 713 and 4 is
-717, 193 and 7 is 200. The floors above are, for `github-rest`, the 4 of
-`host/sandbox/gh-shim` (T8); for `gh-argv`, the /proc fixture of
+717, 193 and 7 is 200. The floors were, for `github-rest`, the 4 of the
+sandbox image's own gh wrapper (T8), which has left the image since; for `gh-argv`, the /proc fixture of
 `console/tests/top_snapshot.rs` (1), the pinned tool "gh" in
 `console/ops/src/pins/` (3) and the bash of T8 (3).
 
@@ -630,10 +625,9 @@ The causes, per area:
   questions' test data (`questions.rs` 21), and its tests that stub gh,
   not yet on the ports' fakes (`apply_tests.rs` 10 and 38,
   `dispatch/tests/`).
-- **ops.** The App's installation token and the shipped search
+- **ops.** The adapter's app's installation token and the shipped search
   (`github.rs` 4, `shipped.rs` 0 since #3654), the pinned tools' release reads
-  (`pins/tools.rs` 2), setup, tidy and ids, and `forge.rs`' finding of
-  the gh program and its shim (0 in `gh-argv` since #3654). Two written floors,
+  (`pins/tools.rs` 2), setup, tidy and ids. Two written floors,
   counted inside github-rest as written floors, not `allowed` in
   `.tehas/architecture.toml` (the trio PM's ruling of 2026-11-30, on #3654): `health.rs`'s 24 are tehas's own
   cycle-state keys, all `updatedAt` (4 in the code, 20 in the test
@@ -666,14 +660,13 @@ The causes, per area:
 - **store.** tehas's own `--json` flag (22, most of them in tests), the
   `updatedAt` key of its live rows, and the poll's `gh` call count.
 - **core.** gh's error texts in the fault classifiers' tests
-  (`end_fault.rs`, `call.rs`), api.github.com in the egress list, the
-  issue feed and `issue_pull.rs`' `headRefName` (9, most in tests), and
-  in `gh-argv` the sandbox's credential helper and the token prefix
+  (`end_fault.rs`, `call.rs`), api.github.com in the egress list,
+  `issue_pull.rs`' `headRefName`, most of it in tests, and
+  in `gh-argv` the token prefix
   check. The journal's call of gh went in #3265.
 - **The rest.** analytics' 8 are tehas's own `--json`, most of them in
-  its tests; attach's issue link and issue read; items' `updatedAt` key;
-  front's tests' `--json`; xtask's release gate run list in `tag.rs`
-  (the floor T4.11 left with `scripts/tag-release.sh`) and the gh it
+  its tests; attach's issue link and issue read; front's tests' `--json`;
+  xtask's release gate run list in `tag.rs` (the floor T4.11 left with `scripts/tag-release.sh`) and the gh it
   hands the adapter as the operator's runner.
 
 At the rc, the `createdAt` and `updatedAt` that the mcp and front pages
@@ -685,7 +678,7 @@ renamed: they are a written floor for 2.0, 53 of `github-rest`'s count
 
 No check counts these; they are written here as a departure since alpha.1
 (the trio PM's ruling). T4.6 step 6 and D4 at alpha.1: the poll's reads
-still go through gh (`console/dispatch/src/read/github.rs`, which
+still go through gh (`console/dispatch/src/read/queue_shapes.rs`, which
 `read/build.rs` asks for the queue with the gh calls of `read/run.rs`'s
 `Calls`); `Sources` holds no port handles (its fields are the home, the
 calls, systemctl, the time, the models and the endpoint); nothing calls
@@ -700,7 +693,7 @@ alpha.1.
 
 #### label-words
 
-T2 gave the state words their owners: the GitHub adapter's table,
+T2 gave the state words their owners: the adapter's table,
 checked against `host/labels.tsv`, and the acts of the tickets port.
 What is left names a label or marker by its word outside them: 1467,
 most of them in tests. `tehas:ready` alone is about 430, then
@@ -802,10 +795,10 @@ security shim (`gh_shim.rs` 15, gone into the adapter with TF-B52's
 plan PR 14) and status (`status.rs` 8), cycle's
 failed end and supervise. The journal's 5 went in #3265. mesh-feed's 3
 are the factory's own viiwork mesh answering its `judge`, a contract
-tehas makes with itself and asked with no GitHub token: the file is
+tehas makes with itself and asked with no adapter token: the file is
 allowed by name. Whose fault a failed call was is now asked once, of
 `Outcome::sites_fault` on the ports: the end-fault record, the cycle's
-failed end and `retry::githubs_fault` ask it and read no status of
+failed end and `retry::sites_fault` ask it and read no status of
 their own. T4 turns the rest into the ports' named outcomes, read in
 the adapter. End: T4's remaining lane, planned for 2.1 (#3774).
 

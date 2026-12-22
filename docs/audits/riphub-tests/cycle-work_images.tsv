@@ -1,0 +1,7 @@
+# The test moves' ledger for console/cycle/tests/work_images.rs (RipHub 2.2, the F-T0 record of 2026-12-15).
+# Laws are seeded from the record's tables; the unit that moves the file
+# fills the after columns, sets state landed and clears this file of the gh word.
+# file console/cycle/tests/work_images.rs
+# state seeded
+law	before_test	kinds	after_test	how	note
+Images are not asked of the site	work_images.rs:367	5			

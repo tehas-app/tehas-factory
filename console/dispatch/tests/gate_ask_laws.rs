@@ -7,7 +7,6 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::fs;
-use std::io::Read;
 use std::net::Shutdown;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
@@ -135,12 +134,14 @@ struct Door {
     asks: Arc<Mutex<Vec<Ask>>>,
     /// The law's own test directory, held for the door's whole life: when
     /// the law ends it takes the sock directory away with it, so a passed
-    /// run leaves nothing under the cargo tmp.
+    /// run leaves nothing behind.
     _keep: TestDir,
 }
 
 fn a_door(name: &str, script: Script) -> Door {
-    let keep = TestDir::new(name);
+    // Under /tmp whatever TMPDIR names: a long one leaves no room for the
+    // path of the socket.
+    let keep = TestDir::new_under(Path::new("/tmp"), name);
     let dir = keep.path().join("socks");
     std::fs::create_dir_all(&dir).expect("the sock directory is there");
     let connects = Arc::new(AtomicUsize::new(0));
@@ -176,14 +177,12 @@ fn a_door(name: &str, script: Script) -> Door {
             }
             let Ok(a) = Ask::decode(&body) else { continue };
             thread_asks.lock().expect("the asks").push(a);
-            // The ask's channel rides the same stream behind the frame as
-            // an `SCM_RIGHTS` gift of one byte: the door waits for that
-            // byte before it answers. A door that answered first could
-            // end the connection while the asker's second write was still
-            // on its way, and that write meeting a closed door is the
-            // asker's crash, not the door's silence.
-            let mut gift = [0u8; 1];
-            let _ = stream.read(&mut gift);
+            // The run's channel follows the ask, and the real door takes it
+            // before it answers. A door that ends the connection with it
+            // unread breaks the asker's send, which reads as a crash.
+            if read_exact(&mut stream, &mut [0u8; 1]).is_err() {
+                continue;
+            }
             if silent {
                 // The door keeps the ask: no answer comes.
                 thread::sleep(Duration::from_secs(5));

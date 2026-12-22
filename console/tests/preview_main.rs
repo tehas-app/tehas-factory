@@ -1,7 +1,8 @@
 //! `tehasbot preview` and the preview of the default branch: its build, its
 //! names, its limits, GitHub not answering, and the sweep leaving it alone.
-//! Run as a host runs it, on the stubs of console/tests/preview/. Moved from
-//! test/preview_main_test.sh.
+//! The host answers the code-host reads over the operator's socket, from
+//! the ports' fake world. Run as a host runs it, on the stubs of
+//! console/tests/preview/. Moved from test/preview_main_test.sh.
 
 mod common;
 #[path = "preview/mod.rs"]
@@ -9,19 +10,14 @@ mod preview;
 
 use common::*;
 use preview::*;
+use tehas_ports::fake::{CodeHostOp, Fault, Op};
 
-/// GitHub names main as the default branch. Without it a run has nothing to
-/// say about the default branch.
-fn with_main(w: &World) {
-    put(w, "default-branch", "main\n");
-}
-
-/// The first case: the head of main gets a preview. Its commit.
+/// The first case: the head of main gets a preview. Its commit. The host
+/// names main as the default branch and answers its head as the real
+/// commit, so a law with no main preview answers no head for it.
 fn head(w: &World) -> String {
-    with_main(w);
-    let m = commit(w, "main");
-    pulls(w, &[]);
-    let r = preview(w, "");
+    let m = s_main(w);
+    let r = s_run(w, "");
     rc(&r, 0);
     assert_eq!(state_of(w, "main"), "serving");
     assert_eq!(jq_r(".sha", &pdir(w).join("main/state.json")), m);
@@ -45,9 +41,9 @@ fn head(w: &World) -> String {
 
 /// The second case: a pull request beside it.
 fn with_a_pull_request(w: &World) {
-    let a = commit(w, "feature");
-    pulls(w, &[&pull(w, 12, &a)]);
-    preview(w, "");
+    let a = s_commit(w, "feature");
+    s_pull(w, 12, &a);
+    s_run(w, "");
     assert_eq!(
         jq_r(
             r#".previews | map(.name // .number | tostring) | join(" ")"#,
@@ -71,7 +67,7 @@ fn with_a_pull_request(w: &World) {
 /// An unchanged head, after the cases before.
 fn unchanged_head(w: &World) {
     rm_calls(w, DOCKER_BIN);
-    preview(w, "");
+    s_run(w, "");
     assert_eq!(builds(w), 0);
     assert_eq!(runs(w), 0);
 }
@@ -79,8 +75,8 @@ fn unchanged_head(w: &World) {
 /// A new commit of main, after the cases before. Its commit.
 fn new_head(w: &World) -> String {
     let old = image_id(w, "main");
-    let m2 = commit(w, "main");
-    preview(w, "");
+    let m2 = s_main(w);
+    s_run(w, "");
     assert_eq!(container_of(w, "main"), m2);
     has(&docker(w), &format!("image rm {old}"));
     m2
@@ -88,20 +84,20 @@ fn new_head(w: &World) -> String {
 
 #[test]
 fn the_head_of_the_default_branch_gets_a_preview_run_with_the_limits_of_a_pull_request_s() {
-    let w = host("main-head");
+    let w = served("main-head");
     head(&w);
 }
 
 #[test]
 fn the_list_for_the_dashboard_has_it_first_with_its_address_before_the_pull_requests() {
-    let w = host("main-list");
+    let w = served("main-list");
     head(&w);
     with_a_pull_request(&w);
 }
 
 #[test]
 fn a_pull_request_s_state_is_unchanged_by_it_a_number_and_no_name() {
-    let w = host("main-number");
+    let w = served("main-number");
     head(&w);
     with_a_pull_request(&w);
     let state = pdir(&w).join("12/state.json");
@@ -111,7 +107,7 @@ fn a_pull_request_s_state_is_unchanged_by_it_a_number_and_no_name() {
 
 #[test]
 fn an_unchanged_head_builds_nothing() {
-    let w = host("main-unchanged");
+    let w = served("main-unchanged");
     head(&w);
     with_a_pull_request(&w);
     unchanged_head(&w);
@@ -119,7 +115,7 @@ fn an_unchanged_head_builds_nothing() {
 
 #[test]
 fn a_new_commit_is_built_and_the_old_container_and_image_go() {
-    let w = host("main-new");
+    let w = served("main-new");
     head(&w);
     with_a_pull_request(&w);
     unchanged_head(&w);
@@ -128,31 +124,30 @@ fn a_new_commit_is_built_and_the_old_container_and_image_go() {
 
 #[test]
 fn a_failed_build_keeps_the_old_preview_serving_and_is_not_tried_again_for_that_commit() {
-    let w = host("main-failed");
+    let w = served("main-failed");
     head(&w);
     with_a_pull_request(&w);
     unchanged_head(&w);
     let m2 = new_head(&w);
-    commit(&w, "main");
+    s_main(&w);
     touch(&w, "build-fails");
-    preview(&w, "");
+    s_run(&w, "");
     assert_eq!(state_of(&w, "main"), "build-failed");
     assert_eq!(container_of(&w, "main"), m2);
     rm_calls(&w, DOCKER_BIN);
-    preview(&w, "");
+    s_run(&w, "");
     assert_eq!(builds(&w), 0);
     unput(&w, "build-fails");
-    commit(&w, "main");
-    preview(&w, "");
+    s_main(&w);
+    s_run(&w, "");
     assert_eq!(state_of(&w, "main"), "serving");
 }
 
 #[test]
 fn a_head_without_the_recipe_has_no_main_preview_and_the_state_says_no_recipe() {
-    let w = host("main-no-recipe");
-    with_main(&w);
-    commit_as(&w, "main", "norecipe");
-    preview(&w, "");
+    let w = served("main-no-recipe");
+    s_commit_as(&w, "main", "norecipe");
+    s_run(&w, "");
     assert_eq!(state_of(&w, "main"), "no-recipe");
     assert_eq!(count(&docker_fx(&w), "*-main"), 0);
     assert_eq!(jq_r(".previews[0].address", &previews_json(&w)), "null");
@@ -160,83 +155,87 @@ fn a_head_without_the_recipe_has_no_main_preview_and_the_state_says_no_recipe() 
 
 #[test]
 fn a_head_that_loses_the_recipe_takes_the_running_preview_down() {
-    let w = host("main-loses");
-    with_main(&w);
-    commit(&w, "main");
-    preview(&w, "");
-    commit_as(&w, "main", "norecipe");
-    preview(&w, "");
+    let w = served("main-loses");
+    s_main(&w);
+    s_run(&w, "");
+    s_commit_as(&w, "main", "norecipe");
+    s_run(&w, "");
     assert_eq!(state_of(&w, "main"), "no-recipe");
     assert_eq!(count(&docker_fx(&w), "*-main"), 0);
 }
 
 #[test]
 fn it_does_not_count_against_the_limit_of_previews() {
-    let w = host("main-limit");
-    with_main(&w);
+    let w = served("main-limit");
     w.minimal(&[
         "TEHAS_PREVIEWS=1",
         "TEHAS_DOMAIN=example.org",
         "TEHAS_PREVIEW_MAX=1",
     ]);
-    commit(&w, "main");
-    let a = commit(&w, "one");
-    pulls(&w, &[&pull(&w, 21, &a)]);
-    preview(&w, "");
+    s_main(&w);
+    let a = s_commit(&w, "one");
+    s_pull(&w, 21, &a);
+    s_run(&w, "");
     assert_eq!(state_of(&w, "main"), "serving");
     assert_eq!(state_of(&w, "21"), "serving");
 }
 
 #[test]
 fn a_full_disk_builds_nothing_for_it_as_for_the_others() {
-    let w = host("main-disk");
-    with_main(&w);
-    commit(&w, "main");
+    let w = served("main-disk");
+    s_main(&w);
     put(&w, "free", "1000\n");
-    preview(&w, "");
+    s_run(&w, "");
     assert_eq!(state_of(&w, "main"), "no-space");
     assert_eq!(builds(&w), 0);
 }
 
 #[test]
 fn no_notice_is_written_for_it() {
-    let w = host("main-notice");
-    with_main(&w);
-    commit(&w, "main");
-    preview(&w, "");
-    assert_eq!(writes(&w), "");
+    let w = served("main-notice");
+    s_main(&w);
+    s_run(&w, "");
+    assert!(s_writes(&w).is_empty());
 }
 
+// The old fixtures failed the branch read, then the repository read. The
+// host's two reads answer as faults of their own.
 #[test]
 fn github_not_answering_leaves_a_running_main_preview_running() {
-    let w = host("main-github");
-    with_main(&w);
-    let m = commit(&w, "main");
-    preview(&w, "");
+    let w = served("main-github");
+    let m = s_main(&w);
+    s_run(&w, "");
     rm_calls(&w, DOCKER_BIN);
-    touch(&w, "branch-fails");
-    commit(&w, "main");
-    let r = preview(&w, "");
+    s_main(&w);
+    let r = s_run_with(&w, "", |f| {
+        f.on(Op::CodeHost(CodeHostOp::Branch), Fault::Unreachable)
+    });
     rc(&r, 0);
     assert_eq!(container_of(&w, "main"), m);
     assert_eq!(state_of(&w, "main"), "serving");
     assert_eq!(builds(&w), 0);
     has(
         &r.out,
-        "GitHub did not say what the default branch is at, left as it is",
+        "the adapter did not say what the default branch is at, left as it is",
     );
-    unput(&w, "branch-fails");
-    touch(&w, "repo-fails");
-    let r = preview(&w, "");
+    let r = s_run_with(&w, "", |f| {
+        f.on(Op::CodeHost(CodeHostOp::Facts), Fault::Unreachable)
+    });
     assert_eq!(container_of(&w, "main"), m);
     has(&r.out, "left as it is");
 }
 
+// The default branch name the old fixtures could hold as a word the git
+// would take for an option is a name the port may answer and the run must
+// not fetch.
 #[test]
 fn a_default_branch_name_that_git_would_take_for_an_option_is_not_fetched() {
-    let w = host("main-option");
-    put(&w, "default-branch", "--upload-pack=x\n");
-    let r = preview(&w, "");
+    let w = served("main-option");
+    s_world(&w)
+        .as_ref()
+        .clone()
+        .default_branch("--upload-pack=x");
+    let r = s_run(&w, "");
     rc(&r, 0);
     has(&r.out, "left as it is");
     assert_eq!(builds(&w), 0);
@@ -244,34 +243,37 @@ fn a_default_branch_name_that_git_would_take_for_an_option_is_not_fetched() {
 
 #[test]
 fn a_list_of_pull_requests_that_cannot_be_read_does_not_stop_the_main_preview() {
-    let w = host("main-no-list");
-    with_main(&w);
-    commit(&w, "main");
-    unput(&w, "pulls.json");
-    preview(&w, "");
+    let w = served("main-no-list");
+    s_main(&w);
+    let r = s_run_with(&w, "", |f| {
+        f.on(Op::CodeHost(CodeHostOp::Changes), Fault::Unreachable)
+    });
+    rc(&r, 0);
     assert_eq!(state_of(&w, "main"), "serving");
 }
 
+// The served world answers no head for the default branch until a law
+// gives one, which is what the repository answer without a default branch
+// came to in the fixtures.
 #[test]
 fn a_repository_answer_without_a_default_branch_leaves_it_alone() {
-    let w = host("main-none");
-    let a = commit(&w, "one");
-    pulls(&w, &[&pull(&w, 22, &a)]);
-    preview(&w, "");
+    let w = served("main-none");
+    let a = s_commit(&w, "one");
+    s_pull(&w, 22, &a);
+    s_run(&w, "");
     assert_eq!(state_of(&w, "22"), "serving");
     assert_eq!(count(&pdir(&w), "main"), 0);
 }
 
 #[test]
 fn sweep_the_container_image_ref_and_state_of_main_stay_and_it_is_not_counted() {
-    let w = host("main-sweep");
-    with_main(&w);
-    let m = commit(&w, "main");
-    let a = commit(&w, "one");
-    pulls(&w, &[&pull(&w, 31, &a)]);
-    preview(&w, "");
-    close(&w, 31);
-    let r = preview(&w, "--sweep");
+    let w = served("main-sweep");
+    let m = s_main(&w);
+    let a = s_commit(&w, "one");
+    s_pull(&w, 31, &a);
+    s_run(&w, "");
+    s_close(&w, 31);
+    let r = s_run(&w, "--sweep");
     rc(&r, 0);
     assert_eq!(container_of(&w, "main"), m);
     assert_eq!(count(&docker_fx(&w), "image-main"), 1);
@@ -291,26 +293,23 @@ fn sweep_the_container_image_ref_and_state_of_main_stay_and_it_is_not_counted() 
 
 #[test]
 fn sweep_it_keeps_main_when_github_does_not_answer_at_all() {
-    let w = host("main-sweep-down");
-    with_main(&w);
-    let m = commit(&w, "main");
-    pulls(&w, &[]);
-    preview(&w, "");
-    touch(&w, "gh-down");
-    touch(&w, "repo-fails");
-    preview(&w, "--sweep");
+    let w = served("main-sweep-down");
+    let m = s_main(&w);
+    s_run(&w, "");
+    s_run_with(&w, "--sweep", |f| {
+        f.on(Op::CodeHost(CodeHostOp::Facts), Fault::Unreachable)
+            .on(Op::CodeHost(CodeHostOp::Changes), Fault::Unreachable)
+    });
     assert_eq!(container_of(&w, "main"), m);
     assert_eq!(count(&docker_fx(&w), "image-main"), 1);
 }
 
 #[test]
 fn sweep_a_container_labelled_main_for_another_repository_is_still_swept() {
-    let w = host("main-sweep-other");
-    with_main(&w);
-    commit(&w, "main");
-    pulls(&w, &[]);
-    preview(&w, "");
+    let w = served("main-sweep-other");
+    s_main(&w);
+    s_run(&w, "");
     put(&w, "label-repo", "other/place\n");
-    preview(&w, "--sweep");
+    s_run(&w, "--sweep");
     assert_eq!(count(&docker_fx(&w), "container-main"), 0);
 }

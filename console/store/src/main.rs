@@ -155,8 +155,8 @@
 //!   store sweep-locks [--days N] [--max N] [--dry-run]
 //!   store locks-held
 //!   store upkeep [--dry-run]
-//!   store poll-record --started <unix[.frac]> --cpu-ms <n> --gh <n>
-//!                --writes-log <file> [--starts <n>]
+//!   store poll-record --started <unix[.frac]> --cpu-ms <n> --calls <n>
+//!                --adapter <n> [--writes <l>,<c>,<e>,<o>] [--starts <n>]
 //!   store poll-show | poll-show --api --now <unix>
 //!   store poll-idle --since <seconds> [--budget <spec>]
 //!                (what each poll cost, and the cost of the idle ones: src/poll.rs)

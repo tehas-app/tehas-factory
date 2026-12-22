@@ -52,8 +52,8 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
+use tehas_core::adapter_fails;
 use tehas_core::features::Tested;
-use tehas_core::github_fails;
 use tehas_core::grammar::an_end;
 use tehas_core::hold;
 use tehas_core::home::{Home, Live, State};
@@ -784,14 +784,16 @@ mod run_tests {
         let reason = tehas_core::features::ADAPTER_LEFT_OUT;
         assert_eq!(
             s.health()["checks"]["adapter"],
-            serde_json::json!({"on": true, "installed": false, "reason": reason})
+            serde_json::json!({"on": true, "installed": false, "reason": reason,
+                               "failed": 0, "windowSeconds": 600, "lastAt": null, "last": null})
         );
         fs::create_dir_all(s.home.join("libexec")).unwrap();
         fs::write(s.home.join("libexec/tehas-adapter"), "").unwrap();
         assert_eq!(s.run(), 0);
         assert_eq!(
             s.health()["checks"]["adapter"],
-            serde_json::json!({"on": true, "installed": true})
+            serde_json::json!({"on": true, "installed": true,
+                               "failed": 0, "windowSeconds": 600, "lastAt": null, "last": null})
         );
     }
 
@@ -1267,12 +1269,32 @@ fn adapter_installed(home: &Path, on: bool) -> Option<bool> {
     })
 }
 
-/// `checks.adapter`: `{on, installed}`, and why it is not installed.
-fn adapter_check(installed: bool) -> J {
+/// `checks.adapter`: `{on, installed}`, and why it is not installed, with the
+/// failed adapter calls of the last ten minutes: `{failed, windowSeconds,
+/// lastAt, last}` (2.2 merged the `checks.github` of 2.1 into this check).
+fn adapter_check(installed: bool, github: &adapter_fails::Recent) -> J {
     let mut fields = vec![("on", J::Bool(true)), ("installed", J::Bool(installed))];
     if !installed {
         fields.push(("reason", J::str(tehas_core::features::ADAPTER_LEFT_OUT)));
     }
+    fields.extend(vec![
+        ("failed", J::num(github.count as f64)),
+        ("windowSeconds", J::num(adapter_fails::WINDOW as f64)),
+        (
+            "lastAt",
+            github
+                .last
+                .as_ref()
+                .map_or(J::Null, |(at, _)| J::Str(time::iso(*at))),
+        ),
+        (
+            "last",
+            github
+                .last
+                .as_ref()
+                .map_or(J::Null, |(_, l)| J::str(l.clone())),
+        ),
+    ]);
     obj(fields)
 }
 
@@ -1976,7 +1998,7 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
     };
     let queue_age = (!queue.is_null())
         .then(|| now - queue_at.as_str().and_then(time::from_iso_jq).unwrap_or(0));
-    let github = github_fails::recent(home, now);
+    let github = adapter_fails::recent(home, now);
     let github_out = github.outage();
     let no_start = !slice.is_null()
         && in_list(
@@ -2041,7 +2063,7 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
         // A sandbox that cannot push is the host's own fault and the wider thing
         // wrong with it, so it is said before the limit, a hold or a stall; a
         // pause is the operator's deliberate word and stands above it.
-        format!("The sandbox cannot push: {line}. The App's install needs Contents write on the product repository.")
+        format!("The sandbox cannot push: {line}. The install of the adapter's app needs Contents write on the product repository.")
     } else if failed {
         format!(
             "The last cycle failed: #{} ended as {}.",
@@ -2057,13 +2079,13 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
             queue
                 .get("staleWhy")
                 .as_str()
-                .unwrap_or("GitHub did not answer the last polls")
+                .unwrap_or("the adapter did not answer the last polls")
         )
     } else if github_out {
         format!(
-            "GitHub failed {} calls in the last {} min, the last: {}",
+            "The adapter failed {} calls in the last {} min, the last: {}",
             github.count,
-            github_fails::WINDOW / 60,
+            adapter_fails::WINDOW / 60,
             github.last.as_ref().map_or("", |(_, l)| l.as_str())
         )
     } else if let Some(line) = message_line {
@@ -2208,24 +2230,6 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
         }
         obj(q)
     };
-    let github_check = obj(vec![
-        ("failed", J::num(github.count as f64)),
-        ("windowSeconds", J::num(github_fails::WINDOW as f64)),
-        (
-            "lastAt",
-            github
-                .last
-                .as_ref()
-                .map_or(J::Null, |(at, _)| J::Str(time::iso(*at))),
-        ),
-        (
-            "last",
-            github
-                .last
-                .as_ref()
-                .map_or(J::Null, |(_, l)| J::str(l.clone())),
-        ),
-    ]);
     let current = running.items().first().unwrap_or(&NULL).or(&last);
     let cycle = if current.is_null() {
         J::Null
@@ -2307,7 +2311,6 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
         ("poll_cost", poll_cost),
         ("epics", epics),
         ("mcp", mcp),
-        ("github", github_check),
         ("hostMessages", host_messages_check),
     ];
     // Only when the host has one, so a health file of any other host is as it was.
@@ -2324,7 +2327,7 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
     }
     // Only while the adapter is on, which is always on this release.
     if let Some(installed) = g.adapter {
-        checks.push(("adapter", adapter_check(installed)));
+        checks.push(("adapter", adapter_check(installed, &github)));
     }
     // TEHAS_READ_ONLY (#608): said only when on, so a health file of any
     // other instance is as it was.
@@ -2672,33 +2675,32 @@ mod tests {
             said(&r),
             (
                 "warn".into(),
-                "The queue snapshot is 20 min old: GitHub did not answer the last polls.".into()
+                "The queue snapshot is 20 min old: the adapter did not answer the last polls."
+                    .into()
             )
         );
     }
 
-    /// A read GitHub refused says so, with its reason, not that GitHub did
-    /// not answer.
+    /// A read the site refused says so, in the port's words, not that
+    /// the site did not answer.
     #[test]
-    fn an_old_queue_snapshot_github_refused_says_why() {
+    fn an_old_queue_snapshot_the_site_refused_says_why() {
         let h = home("refused");
         h.write(
             Live::Status,
-            r#"{"generatedAt":"2026-10-17T14:00:10Z","queueAt":"2026-10-17T13:40:20Z","stale":["queue"],"staleWhy":"GitHub refused the read as EXCESSIVE_PAGINATION, more than 100 asked in one page","queued":[],"running":[],"awaiting":[],"stopped":[]}"#,
+            r#"{"generatedAt":"2026-10-17T14:00:10Z","queueAt":"2026-10-17T13:40:20Z","stale":["queue"],"staleWhy":"refused: an input is not valid","queued":[],"running":[],"awaiting":[],"stopped":[]}"#,
         );
         let r = h.report(&Given::default());
         assert_eq!(
             said(&r),
             (
                 "warn".into(),
-                "The queue snapshot is 20 min old: GitHub refused the read as EXCESSIVE_PAGINATION, more than 100 asked in one page.".into()
+                "The queue snapshot is 20 min old: refused: an input is not valid.".into()
             )
         );
         assert_eq!(
             r.at(&["checks", "queue", "staleWhy"]).as_str(),
-            Some(
-                "GitHub refused the read as EXCESSIVE_PAGINATION, more than 100 asked in one page"
-            )
+            Some("refused: an input is not valid")
         );
     }
 
@@ -2714,7 +2716,8 @@ mod tests {
             said(&r),
             (
                 "warn".into(),
-                "The queue snapshot is 20 min old: GitHub did not answer the last polls.".into()
+                "The queue snapshot is 20 min old: the adapter did not answer the last polls."
+                    .into()
             )
         );
         assert_eq!(
@@ -2739,12 +2742,18 @@ mod tests {
     }
 
     #[test]
-    fn github_calls_failing_in_the_last_ten_minutes_warn_and_are_counted() {
+    fn adapter_calls_failing_in_the_last_ten_minutes_warn_and_are_counted() {
         let h = home("github-fails");
-        let r = h.report(&Given::default());
+        // The failed calls ride `checks.adapter` since 2.2 merged the
+        // separate `checks.github` into it.
+        let given = Given {
+            adapter: Some(true),
+            ..Given::default()
+        };
+        let r = h.report(&given);
         assert_eq!(
-            r.at(&["checks", "github"]).dump(),
-            r#"{"failed":0,"windowSeconds":600,"lastAt":null,"last":null}"#
+            r.at(&["checks", "adapter"]).dump(),
+            r#"{"on":true,"installed":true,"failed":0,"windowSeconds":600,"lastAt":null,"last":null}"#
         );
         // The kind comes from the answer, not from a logged line: the
         // record keeps the class the ports gave it.
@@ -2752,27 +2761,27 @@ mod tests {
             why: tehas_ports::Passing::Server,
             sent: tehas_ports::Sent::Maybe,
         };
-        github_fails::note_outcome(&h.0, NOW - 700, &server);
-        github_fails::note_outcome(&h.0, NOW - 300, &server);
-        github_fails::note_outcome(&h.0, NOW - 60, &server);
-        let r = h.report(&Given::default());
+        adapter_fails::note_outcome(&h.0, NOW - 700, &server);
+        adapter_fails::note_outcome(&h.0, NOW - 300, &server);
+        adapter_fails::note_outcome(&h.0, NOW - 60, &server);
+        let r = h.report(&given);
         assert_eq!(
             r.get("status").text(),
             "pass",
             "two are below the threshold"
         );
-        assert_eq!(r.at(&["checks", "github", "failed"]).dump(), "2");
-        github_fails::note_outcome(&h.0, NOW - 20, &server);
-        let r = h.report(&Given::default());
+        assert_eq!(r.at(&["checks", "adapter", "failed"]).dump(), "2");
+        adapter_fails::note_outcome(&h.0, NOW - 20, &server);
+        let r = h.report(&given);
         assert_eq!(
             said(&r),
             (
                 "warn".into(),
-                "GitHub failed 3 calls in the last 10 min, the last: GitHub failed with a server error".into()
+                "The adapter failed 3 calls in the last 10 min, the last: the adapter failed with a server error".into()
             )
         );
         assert_eq!(
-            r.at(&["checks", "github", "lastAt"]).as_str(),
+            r.at(&["checks", "adapter", "lastAt"]).as_str(),
             Some("2026-10-17T14:00:00Z")
         );
     }
@@ -2832,7 +2841,7 @@ mod tests {
         );
         assert_eq!(
             r.get("output").text(),
-            "The sandbox cannot push: remote: Permission to acme/widget denied to tehas-bot (tehas-bot). The App's install needs Contents write on the product repository."
+            "The sandbox cannot push: remote: Permission to acme/widget denied to tehas-bot (tehas-bot). The install of the adapter's app needs Contents write on the product repository."
         );
         // A fault that says nothing still fails, with a line of the host's own
         // and no login in brackets.
@@ -2841,7 +2850,7 @@ mod tests {
         assert_eq!(said(&r).0, "fail");
         assert_eq!(
             r.get("output").text(),
-            "The sandbox cannot push: the sandbox cannot push to origin. The App's install needs Contents write on the product repository."
+            "The sandbox cannot push: the sandbox cannot push to origin. The install of the adapter's app needs Contents write on the product repository."
         );
         // The fault off: the page passes again.
         fs::remove_file(h.at().state(State::PushFault)).unwrap();
@@ -2868,7 +2877,7 @@ mod tests {
         assert_eq!(said(&r).0, "fail");
         assert_eq!(
             r.get("output").text(),
-            "The sandbox cannot push: the sandbox cannot push to origin. The App's install needs Contents write on the product repository."
+            "The sandbox cannot push: the sandbox cannot push to origin. The install of the adapter's app needs Contents write on the product repository."
         );
         // A file over the bound is no fault the page can parse, and still a
         // fault the host has.
@@ -3472,6 +3481,9 @@ mod tests {
                     set: true,
                     features: vec!["work-orders"],
                 }),
+                // A lab host is built from a checkout, which carries no
+                // adapter component: the adapter is on, its host left out.
+                adapter: Some(false),
                 ..Given::default()
             },
             NOW - 40,

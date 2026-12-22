@@ -1,12 +1,12 @@
 ---
 title: The Lean Software Factory
 faq: Questions
-description: "Tehas is The Lean Software Factory: work is pulled from GitHub issues, one issue makes one reviewed pull request, the line stops on a defect, and it all runs on one host with self-hosted models."
+description: "Tehas is The Lean Software Factory: work is pulled from issues, one issue makes one reviewed pull request, the line stops on a defect, and it all runs on one host with self-hosted models."
 ---
 
 # Tehas, The Lean Software Factory
 
-Tehas is The Lean Software Factory. A GitHub issue goes in and a reviewed pull
+Tehas is The Lean Software Factory. An issue goes in and a reviewed pull
 request comes out, built by coding agents in a sandbox on self-hosted models. A
 person decides two things: what to build and what to merge. The factory does
 the rest, and it does it the way a lean factory runs a line.
@@ -34,7 +34,7 @@ with code.
 ## What tehas leaves out
 
 Lean is also what a factory does not do. Tehas never merges, deploys or
-touches production. It has no control plane of its own: GitHub issues and
+touches production. It has no control plane of its own: issues and
 labels are the queue, the state and the record. One instance serves one
 repository, so its settings are two small files.
 
@@ -58,7 +58,7 @@ work and people deciding what to build and what to merge.
 
 ### How is it different from running a coding agent by hand?
 
-Nobody sits in the session. Issues wait in GitHub and are picked up as slots
+Nobody sits in the session. Issues wait on the code host and are picked up as slots
 come free, the agent runs in a sandbox with limits and one narrow token, and the
 repository's gates decide when it is done. [Pi software
 factory](/pi-software-factory) has the full comparison.

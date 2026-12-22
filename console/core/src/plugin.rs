@@ -22,6 +22,8 @@ pub(crate) mod fixtures;
 pub mod gate;
 pub mod gitcall;
 pub mod grant;
+pub mod hosts;
+pub mod kit;
 pub mod manifest;
 pub mod modelcall;
 pub mod narrow;
@@ -37,9 +39,11 @@ mod schema;
 pub mod skill;
 pub mod state;
 pub mod supervise;
+pub mod unit;
 pub mod verdict;
 pub mod vetted;
 
+use std::sync::OnceLock;
 use tehas_ports::events::{Name, When};
 
 /// The most characters a text copied into a refusal prints as between its
@@ -263,8 +267,8 @@ pub const NAME_MAX: usize = 12;
 pub const ACTION_MAX: usize = 16;
 /// The files of the GitHub App's client beside its key in ~/.config/tehas,
 /// mode 600: `tehas setup` writes them, the gate's sign-in reads them.
-pub const CLIENT_ID_FILE: &str = "github-app.client-id";
-pub const CLIENT_SECRET_FILE: &str = "github-app.client-secret";
+pub const CLIENT_ID_FILE: &str = "adapter-app.client-id";
+pub const CLIENT_SECRET_FILE: &str = "adapter-app.client-secret";
 
 /// The words tehas-industry refuses as a part of a variable's name, since it
 /// takes such a variable for a secret when it pushes an instance. A plugin's
@@ -789,6 +793,57 @@ pub fn twice(names: &[String]) -> Option<&str> {
         .enumerate()
         .find(|(i, n)| names[..*i].contains(n))
         .map(|(_, n)| n.as_str())
+}
+
+/// The release's own default entries, `api/plugins-default`, compiled
+/// in: install.sh installs no api/, so a program has no copy of them
+/// to read.
+const DEFAULT_ENTRIES: &[u8] = include_bytes!("../../../api/plugins-default");
+
+/// The name of the release's adapter plugin as a person knows it: the
+/// `label` of the release's default entry, compiled in, so it answers
+/// before any host runs. The answer is the entry's own label under the
+/// reader's rule, held on first call: this file keeps no word of its
+/// own and asks no host and no socket, so it is there in setup, in a
+/// failure and on a page. It is a name, never a comparison: nothing
+/// branches on its value. An entry with no usable label answers
+/// nothing: the call is refused with the reader's reason words, since
+/// the host's take and the vetting tool refuse such an entry and no
+/// fallback word stands in.
+pub fn adapter_label() -> &'static str {
+    static LABEL: OnceLock<String> = OnceLock::new();
+    LABEL
+        .get_or_init(|| {
+            vetted::default_adapter_label(DEFAULT_ENTRIES).unwrap_or_else(|why| panic!("{why}"))
+        })
+        .as_str()
+}
+
+/// The shapes of the adapters' tokens in the release's default entries,
+/// held on first call. None where the entries cannot be read, which a
+/// reader takes as "any text may hold one", never as "no shapes". It does
+/// not panic as [`adapter_label`] does: the mask asks it, and a mask that
+/// panicked once would panic on every line after.
+pub(crate) fn token_shapes() -> Option<&'static [vetted::TokenShape]> {
+    static SHAPES: OnceLock<Option<Vec<vetted::TokenShape>>> = OnceLock::new();
+    SHAPES
+        .get_or_init(|| token_shapes_of(DEFAULT_ENTRIES))
+        .as_deref()
+}
+
+/// The token shapes of every adapter entry in `bytes`, whatever its state
+/// or its pin: a token outlives both. None when the entries do not parse,
+/// when none is an adapter's, or when an adapter's names no shapes.
+pub(crate) fn token_shapes_of(bytes: &[u8]) -> Option<Vec<vetted::TokenShape>> {
+    let shapes = vetted::parse_defaults(bytes)
+        .ok()?
+        .entries
+        .into_iter()
+        .filter(|d| vetted::policy_is_adapter(&d.entry.policy))
+        .map(|d| d.entry.token_shapes)
+        .collect::<Option<Vec<_>>>()?
+        .concat();
+    (!shapes.is_empty()).then_some(shapes)
 }
 
 #[cfg(test)]
@@ -1395,5 +1450,40 @@ mod tests {
         .map(|c| format!("{}", c.escape_unicode()))
         .collect();
         assert!(got.is_empty(), "raw: {got:?}");
+    }
+
+    /// The adapter's label for people's words is the compiled default
+    /// entry's own label and nothing else: the answer is read over the
+    /// compiled bytes, so it is the entry's label when the entry names
+    /// a usable one, and the reader's own refusal, naming the entry,
+    /// when it names none. There is no word of this file in the answer.
+    #[test]
+    fn the_label_is_the_shipped_entry_s() {
+        let read =
+            vetted::parse_defaults(DEFAULT_ENTRIES).expect("the shipped default entries read");
+        let entries: Vec<&vetted::DefaultEntry> = read
+            .entries
+            .iter()
+            .filter(|d| vetted::policy_is_adapter(&d.entry.policy))
+            .collect();
+        assert_eq!(
+            entries.len(),
+            1,
+            "the compiled file gives one adapter entry"
+        );
+        match vetted::default_adapter_label(DEFAULT_ENTRIES) {
+            Ok(label) => assert_eq!(
+                Some(label.as_str()),
+                entries[0].entry.label.as_deref(),
+                "the answer is the compiled entry's own label"
+            ),
+            Err(why) => {
+                assert!(
+                    entries[0].entry.label.is_none(),
+                    "only an entry with no label is refused: {why}"
+                );
+                assert!(why.contains("names no label"), "{why}");
+            }
+        }
     }
 }

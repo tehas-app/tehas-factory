@@ -27,7 +27,7 @@ pub fn path_ok(path: &str) -> bool {
 
 /// `p` percent-decoded, or None where a `%` is not followed by two hex
 /// digits or the bytes are not UTF-8.
-fn decode(p: &str) -> Option<String> {
+pub(crate) fn decode(p: &str) -> Option<String> {
     let b = p.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -118,6 +118,7 @@ pub fn fill(
 ) -> Result<String, Unfilled> {
     let mut used = vec![false; args.len()];
     let mut out = String::new();
+    let last = template.split('/').next_back();
     for segment in template.split('/').skip(1) {
         out.push('/');
         let Some(name) = variable(segment) else {
@@ -134,13 +135,47 @@ pub fn fill(
             (None, _) => return Err(Unfilled::Args),
             (Some(Var::Instance(_)), Some(_)) => return Err(Unfilled::Host),
             (Some(Var::Instance(v)), None) => v.as_str(),
-            (Some(Var::Intent(v)), Some(g)) if g != v => return Err(Unfilled::Host),
-            (Some(Var::Intent(v)), _) => v.as_str(),
+            (Some(Var::Intent(_, v)), Some(g)) if g != v => return Err(Unfilled::Host),
+            (Some(Var::Intent(_, v)), _) => v.as_str(),
             (Some(Var::Adapter(ty)), Some(g)) if typed(g, *ty) => g,
             (Some(Var::Adapter(_)), _) => return Err(Unfilled::Value),
+            (Some(Var::Adapters(..)), _) => return Err(Unfilled::Value),
             (Some(Var::Argument(..) | Var::Arguments(..)), _) => return Err(Unfilled::Host),
         };
-        out.push_str(&segment_of(value).ok_or(Unfilled::Value)?);
+        // The path of a file of a project lies in folders: the last
+        // segment, the adapter's text, is many segments. The whole was
+        // held to its type above; every part goes through segment_of as
+        // it stands, so an empty part, a dot part, two dots, a percent
+        // sign and a control character are refused, and the parts are
+        // joined with a slash.
+        let filled = if matches!(source, Some(Var::Adapter(Type::Text(_)))) && Some(segment) == last
+        {
+            value
+                .split('/')
+                .map(|part| segment_of(part).ok_or(Unfilled::Value))
+                .collect::<Result<Vec<String>, Unfilled>>()?
+                .join("/")
+        } else if matches!(source, Some(Var::Intent(Type::Ref, _))) && Some(segment) == last {
+            // The last segments of a write: the branch of the call goes
+            // out whole. The load admits a ref intent nowhere else, so
+            // here the whole stands held to the ref rules and every
+            // part through segment_of as it stands, joined with a slash.
+            if !typed(value, Type::Ref) {
+                return Err(Unfilled::Value);
+            }
+            value
+                .split('/')
+                .map(|part| segment_of(part).ok_or(Unfilled::Value))
+                .collect::<Result<Vec<String>, Unfilled>>()?
+                .join("/")
+        } else if matches!(source, Some(Var::Adapter(Type::Label))) {
+            // The mark of a proposal: its slash and space encoded inside
+            // one segment, the dot standing.
+            label_segment(value).ok_or(Unfilled::Value)?
+        } else {
+            segment_of(value).ok_or(Unfilled::Value)?
+        };
+        out.push_str(&filled);
     }
     let twice = args
         .iter()
@@ -160,20 +195,77 @@ pub fn fill(
 pub fn fits(template: &str, vars: &[(String, Var)], path: &str) -> bool {
     let t: Vec<&str> = template.split('/').collect();
     let p: Vec<&str> = path.split('/').collect();
-    t.len() == p.len()
-        && t.iter().zip(&p).all(|(x, y)| {
-            let Some(got) = decode(y) else {
-                return false;
-            };
-            let Some(name) = variable(x) else {
-                return decode(x).is_some_and(|want| want == got);
-            };
-            match vars.iter().find(|(k, _)| k == name).map(|(_, v)| v) {
-                Some(Var::Instance(v) | Var::Intent(v)) => got == *v,
-                Some(Var::Adapter(ty)) => typed(&got, *ty) && segment_of(&got).is_some(),
-                Some(Var::Argument(..) | Var::Arguments(..)) | None => false,
+    let one = |x: &str, y: &str| -> bool {
+        let Some(got) = decode(y) else {
+            return false;
+        };
+        let Some(name) = variable(x) else {
+            return decode(x).is_some_and(|want| want == got);
+        };
+        match vars.iter().find(|(k, _)| k == name).map(|(_, v)| v) {
+            Some(Var::Instance(v)) | Some(Var::Intent(_, v)) => got == *v,
+            Some(Var::Adapter(Type::Label)) => {
+                typed(&got, Type::Label) && label_segment(&got).is_some()
             }
+            Some(Var::Adapter(ty)) => typed(&got, *ty) && segment_of(&got).is_some(),
+            Some(Var::Adapters(..) | Var::Argument(..) | Var::Arguments(..)) | None => false,
+        }
+    };
+    // The tail of a file's path, and the last segments of a write: where
+    // the template's last segment is the adapter's text or the ref
+    // intent of the call, the rest of the path, one segment or more,
+    // holds the fill's rules: the whole is of its type and every part
+    // goes through segment_of as it stands. Everywhere else the number
+    // of segments stays equal.
+    enum Tail {
+        Text(Type),
+        Ref(String),
+    }
+    let tail = t
+        .last()
+        .and_then(|s| variable(s))
+        .and_then(|name| {
+            vars.iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v)
+                .and_then(|v| match v {
+                    Var::Adapter(ty @ Type::Text(_)) => Some(Tail::Text(*ty)),
+                    Var::Intent(Type::Ref, whole) => Some(Tail::Ref(whole.clone())),
+                    _ => None,
+                })
         })
+        .map(|ty| (t.len() - 1, ty));
+    match tail {
+        None => t.len() == p.len() && t.iter().zip(&p).all(|(x, y)| one(x, y)),
+        Some((k, Tail::Text(ty))) => {
+            p.len() > k
+                && t.iter().take(k).zip(&p).all(|(x, y)| one(x, y))
+                && p[k..]
+                    .iter()
+                    .map(|y| decode(y))
+                    .collect::<Option<Vec<String>>>()
+                    .is_some_and(|parts| {
+                        typed(&parts.join("/"), ty) && parts.iter().all(|s| segment_of(s).is_some())
+                    })
+        }
+        Some((k, Tail::Ref(whole))) => {
+            // The last segments of a write: the filled path is exactly
+            // the parts of the call's own branch, each in the form
+            // segment_of gives it, the whole held to the ref rules. No
+            // other word of a ref fits, so no other branch moves.
+            let want: Option<Vec<String>> = whole.split('/').map(segment_of).collect();
+            typed(&whole, Type::Ref)
+                && p.len() > k
+                && t.iter().take(k).zip(&p).all(|(x, y)| one(x, y))
+                && want.is_some_and(|want| {
+                    p.len() == k + want.len()
+                        && p[k..]
+                            .iter()
+                            .zip(&want)
+                            .all(|(y, w)| decode(y).is_some_and(|got| got == *w))
+                })
+        }
+    }
 }
 
 /// Whether `query`, a redirect's decoded query pairs, keeps the route's
@@ -182,6 +274,24 @@ pub fn query_ok(keys: &[(String, Type)], query: &[(String, String)]) -> bool {
     query.iter().enumerate().all(|(n, (k, v))| {
         let ty = keys.iter().find(|(q, _)| q == k).map(|(_, t)| *t);
         !query[..n].iter().any(|(j, _)| j == k) && ty.is_some_and(|t| typed(v, t))
+    })
+}
+
+/// Whether a hop's `query` keeps the route's listed `keys` of their
+/// types and lets every other key pass (tehas-app/tehas-factory#5526).
+pub fn query_listed(keys: &[(String, Type)], query: &[(String, String)]) -> bool {
+    query.iter().all(|(k, v)| {
+        keys.iter()
+            .find(|(q, _)| q == k)
+            .is_none_or(|(_, t)| typed(v, *t))
+    })
+}
+
+/// Whether a hop's carried pairs stand whole: each key once, no value
+/// with a control character (tehas-app/tehas-factory#5526).
+pub fn query_once(query: &[(String, String)]) -> bool {
+    query.iter().enumerate().all(|(n, (k, v))| {
+        !query[..n].iter().any(|(j, _)| j == k) && !v.chars().any(char::is_control)
     })
 }
 
@@ -208,90 +318,58 @@ pub fn segment_of(value: &str) -> Option<String> {
     Some(out)
 }
 
+/// `value` percent-encoded as one segment for the label kind: the slash
+/// of a mark's name speaks its percent form inside the one segment and
+/// the space its, the dot stands; every other byte as `segment_of`
+/// speaks it. A value with an empty part, or a part that is a dot or two
+/// dots (a leading or trailing slash is an empty part), is None.
+pub fn label_segment(value: &str) -> Option<String> {
+    Some(
+        value
+            .split('/')
+            .map(segment_of)
+            .collect::<Option<Vec<String>>>()?
+            .join("%2F"),
+    )
+}
+
 /// Whether a type may fill a path segment: text and a branch name may not
 /// (a `ref` holds `/`), so they travel as a query value or in a body.
 pub fn segment_type(ty: Type) -> bool {
-    !matches!(ty, Type::Text(_) | Type::Ref | Type::Bool)
+    !matches!(ty, Type::Text(_) | Type::Ref | Type::Bool | Type::Cursor)
 }
 
-/// Whether `value` is of the type `ty` (spec 10.1's typed values).
+/// Whether a type is one the adapter may give a persisted route: a page
+/// token's and the scalars a search's paging and marks are made of.
+pub fn adapter_scalar(ty: Type) -> bool {
+    matches!(
+        ty,
+        Type::Number | Type::BigId | Type::Bool | Type::Datetime | Type::Label | Type::Cursor
+    )
+}
+
+/// Whether `value` is of the type `ty` (spec 10.1's typed values). The
+/// one definition of each kind lives in `tehas-ports` beside the reach's
+/// own words, so the gate and the reach's fill take the same values for
+/// a kind: this matches the type onto those checks and adds nothing of
+/// its own. The law `the_gate_and_the_fill_take_the_same_values_by_kind`
+/// holds the pairing.
 pub fn typed(value: &str, ty: Type) -> bool {
-    let digits =
-        |max: usize| (1..=max).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit());
+    use tehas_ports::reach as kinds;
     match ty {
-        Type::Number => digits(10),
-        Type::BigId => digits(20),
-        Type::Sha => {
-            value.len() == 40
-                && value
-                    .bytes()
-                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        }
-        Type::Ref => git_ref(value),
-        Type::Tag => git_ref(value) && !value.contains('/'),
-        Type::Label => {
-            (1..=50).contains(&value.len())
-                && value
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b":-_".contains(&b))
-        }
-        Type::Login => login(value),
-        Type::Datetime => datetime(value),
-        Type::Text(max) => value.len() <= max as usize && !value.chars().any(char::is_control),
-        Type::Bool => value == "true" || value == "false",
+        Type::Number => kinds::number_ok(value),
+        Type::BigId => kinds::bigid_ok(value),
+        Type::Sha => kinds::sha_ok(value),
+        Type::Ref => kinds::git_ref_ok(value),
+        Type::Tag => kinds::tag_ok(value),
+        Type::Filename => kinds::filename_ok(value),
+        Type::Label => kinds::label_ok(value),
+        Type::Login => kinds::login_ok(value),
+        Type::Datetime => kinds::datetime_ok(value),
+        Type::Text(max) => kinds::text_ok(value, max),
+        Type::Bool => kinds::bool_ok(value),
+        Type::Cursor => kinds::cursor_ok(value),
     }
-}
-
-/// A branch or tag name under git's rules (`git check-ref-format`), at
-/// most 255 bytes.
-fn git_ref(v: &str) -> bool {
-    let bad_byte = |b: u8| b < 0x20 || b == 0x7f || b" ~^:?*[\\".contains(&b);
-    !v.is_empty()
-        && v.len() <= 255
-        && !v.bytes().any(bad_byte)
-        && !v.contains("..")
-        && !v.contains("@{")
-        && !v.contains("//")
-        && v != "@"
-        && !v.starts_with('/')
-        && !v.ends_with('/')
-        && !v.ends_with('.')
-        && v.split('/')
-            .all(|c| !c.starts_with('.') && !c.ends_with(".lock"))
-}
-
-/// A supplier account name: 1 to 39 letters, digits or single inner
-/// hyphens, with an optional `[bot]` suffix.
-fn login(v: &str) -> bool {
-    let name = v.strip_suffix("[bot]").unwrap_or(v);
-    (1..=39).contains(&name.len())
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        && !name.starts_with('-')
-        && !name.ends_with('-')
-        && !name.contains("--")
-}
-
-/// An RFC 3339 time in UTC with a `Z`, to the second.
-fn datetime(v: &str) -> bool {
-    let b = v.as_bytes();
-    let num = |r: std::ops::Range<usize>, lo: u32, hi: u32| {
-        b.get(r.clone())
-            .is_some_and(|d| d.iter().all(u8::is_ascii_digit))
-            && v[r].parse::<u32>().is_ok_and(|n| (lo..=hi).contains(&n))
-    };
-    b.len() == 20
-        && b[4] == b'-'
-        && b[7] == b'-'
-        && b[10] == b'T'
-        && b[13] == b':'
-        && b[16] == b':'
-        && b[19] == b'Z'
-        && num(0..4, 0, 9999)
-        && num(5..7, 1, 12)
-        && num(8..10, 1, 31)
-        && num(11..13, 0, 23)
-        && num(14..16, 0, 59)
-        && num(17..19, 0, 60)
 }
 
 /// The request headers any adapter may send, lower case.
@@ -323,8 +401,22 @@ const READ: [&str; 6] = [
     "retry-after",
 ];
 
-/// Answer headers that never reach an adapter, whatever a grant names.
-const NEVER_READ: [&str; 3] = ["set-cookie", "www-authenticate", "location"];
+/// Answer headers that never reach an adapter, whatever a grant names:
+/// session state; the origin's and a proxy's word on credentials; a pointer
+/// elsewhere, as the gate follows redirects itself; the host's and the
+/// upstream's own `tehas-` headers.
+const NEVER_READ: [&str; 10] = [
+    "set-cookie",
+    "set-cookie2",
+    "www-authenticate",
+    "proxy-authenticate",
+    "authentication-info",
+    "proxy-authentication-info",
+    "location",
+    "content-location",
+    "refresh",
+    "tehas-*",
+];
 
 fn listed(name: &str, list: &[&str]) -> bool {
     let name = name.to_ascii_lowercase();
@@ -448,7 +540,7 @@ mod tests {
 
     #[test]
     fn each_type_refuses_what_is_outside_it() {
-        let cases: [(Type, &[&str], &[&str]); 9] = [
+        let cases: [(Type, &[&str], &[&str]); 10] = [
             (
                 Type::Number,
                 &["7", "1234567890"],
@@ -472,13 +564,13 @@ mod tests {
             (Type::Tag, &["v1.0.0"], &["v1/0", "v1..0"]),
             (
                 Type::Label,
-                &["kind:bug", "a_b-c"],
-                &["a b", &"a".repeat(51), ""],
+                &["kind:bug", "a_b-c", "a b", "kind/bug", "a.b"],
+                &[&"a".repeat(51), ""],
             ),
             (
                 Type::Login,
-                &["octo-cat", "app[bot]"],
-                &["-a", "a-", "a--b", "", &"a".repeat(40)],
+                &["octo-cat", "app[bot]", "name_company", "name_company[bot]"],
+                &["-a", "a-", "a--b", "_a", "a_", "a__b", "", &"a".repeat(40)],
             ),
             (
                 Type::Datetime,
@@ -490,6 +582,11 @@ mod tests {
                 ],
             ),
             (Type::Text(4), &["abcd", "é"], &["abcde", "a\nb", "a\0"]),
+            (
+                Type::Cursor,
+                &["abc", "a1+/=_-", &"x".repeat(256)],
+                &["", &"x".repeat(257), "a b", "a:b"],
+            ),
         ];
         for (ty, good, bad) in cases {
             for v in good {
@@ -504,10 +601,98 @@ mod tests {
     }
 
     #[test]
+    fn the_gate_and_the_fill_take_the_same_values_by_kind() {
+        // One definition, two callers: the kind word a reach row wears
+        // and the type the gate names for the same kind must answer for
+        // the same values, because both call the ports' checks and
+        // nothing else. The pairing is the law: should either side grow
+        // a rule of its own, a value here shows the two apart. The
+        // reach's fill is seen calling `kind_ok` by the laws of the fill
+        // in `reach::edge`.
+        let cases: [(&str, Type, &[&str]); 12] = [
+            (
+                "number",
+                Type::Number,
+                &["7", "12345678901", "-1", "7a", ""],
+            ),
+            ("bigid", Type::BigId, &["42", "123456789012345678901", "x"]),
+            (
+                "sha",
+                Type::Sha,
+                &[
+                    &"a".repeat(40),
+                    &"A".repeat(40),
+                    &"a".repeat(39),
+                    &"a".repeat(64),
+                ],
+            ),
+            ("ref", Type::Ref, &["main", "feat/x", "a..b", "/a", "@", ""]),
+            ("tag", Type::Tag, &["v1.0.0", "v1/0", "v1..0", "v1 0"]),
+            (
+                "filename",
+                Type::Filename,
+                &[
+                    "Cargo.lock",
+                    "a/b",
+                    "a%2Bb",
+                    "a b",
+                    "",
+                    "..",
+                    &"a".repeat(256),
+                ],
+            ),
+            (
+                "label",
+                Type::Label,
+                &["kind:bug", "a b", "kind/bug", "a.b", &"a".repeat(51), ""],
+            ),
+            (
+                "login",
+                Type::Login,
+                &[
+                    "octo-cat",
+                    "app[bot]",
+                    "name_company",
+                    "_a",
+                    "a_",
+                    "a__b",
+                    "-a",
+                    "a--b",
+                    &"a".repeat(40),
+                ],
+            ),
+            (
+                "datetime",
+                Type::Datetime,
+                &["2026-12-07T08:00:00Z", "yesterday", "2026-13-07T08:00:00Z"],
+            ),
+            ("text(4)", Type::Text(4), &["abcd", "é", "abcde", "a\nb"]),
+            ("bool", Type::Bool, &["true", "false", "yes", "TRUE"]),
+            (
+                "cursor",
+                Type::Cursor,
+                &["abc", "a1+/=_-", "a b", &"x".repeat(257)],
+            ),
+        ];
+        for (word, ty, values) in cases {
+            for v in values {
+                assert_eq!(
+                    typed(v, ty),
+                    tehas_ports::reach::kind_ok(word, v),
+                    "the gate and the fill take different values for a {word} of {v:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_template_is_filled_by_the_host_and_the_adapter() {
         let vars = vec![
             ("space".to_string(), Var::Instance("acme".to_string())),
-            ("item".to_string(), Var::Intent("7".to_string())),
+            (
+                "item".to_string(),
+                Var::Intent(Type::Number, "7".to_string()),
+            ),
             ("mark".to_string(), Var::Adapter(Type::Label)),
         ];
         let t = "/r/{space}/items/{item}/marks/{mark}";
@@ -523,7 +708,6 @@ mod tests {
         let cases = [
             (vec![arg("mark", "x"), arg("space", "acme")], Unfilled::Host),
             (vec![arg("mark", "x"), arg("item", "8")], Unfilled::Host),
-            (vec![arg("mark", "a/b")], Unfilled::Value),
             (vec![arg("mark", "kind%3Abug")], Unfilled::Value),
             (vec![], Unfilled::Value),
             (vec![arg("mark", "x"), arg("other", "y")], Unfilled::Args),
@@ -536,10 +720,128 @@ mod tests {
     }
 
     #[test]
+    fn an_intent_ref_goes_out_as_the_last_segments_of_a_write() {
+        // The branch of the call moves its own ref: the load admits a
+        // ref intent as the last segments of a write alone, and here
+        // the whole stands held to the ref rules, each part encoded as
+        // it stands (tehas-app/tehas-factory#5609).
+        let vars = vec![
+            ("repo".to_string(), Var::Instance("acme".to_string())),
+            (
+                "ref".to_string(),
+                Var::Intent(Type::Ref, "heads/feat/x".to_string()),
+            ),
+        ];
+        let arg = |k: &str, v: &str| (k.to_string(), v.to_string());
+        let t = "/repos/{repo}/git/refs/{ref}";
+        assert_eq!(
+            fill(t, &vars, &[arg("ref", "heads/feat/x")]).as_deref(),
+            Ok("/repos/acme/git/refs/heads/feat/x")
+        );
+        assert_eq!(
+            fill(t, &vars, &[]).as_deref(),
+            Ok("/repos/acme/git/refs/heads/feat/x")
+        );
+        assert_eq!(fill(t, &vars, &[arg("ref", "main")]), Err(Unfilled::Host));
+        for whole in ["heads/ma..in", "/heads/x", "heads/x/", ""] {
+            let bad = vec![
+                ("repo".to_string(), Var::Instance("acme".to_string())),
+                ("ref".to_string(), Var::Intent(Type::Ref, whole.to_string())),
+            ];
+            assert_eq!(fill(t, &bad, &[]), Err(Unfilled::Value), "{whole:?}");
+        }
+        // The middle of a template is no place for the branch: one
+        // segment, and the slash falls.
+        let mid = "/repos/{repo}/git/{ref}/move";
+        assert_eq!(fill(mid, &vars, &[]), Err(Unfilled::Value));
+        assert!(fits(t, &vars, "/repos/acme/git/refs/heads/feat/x"));
+        assert!(!fits(t, &vars, "/repos/acme/git/heads/feat/x"));
+    }
+
+    fn branch_vars() -> Vec<(String, Var)> {
+        vec![
+            ("owner".to_string(), Var::Instance("acme".to_string())),
+            ("repo".to_string(), Var::Instance("widgets".to_string())),
+            (
+                "ref".to_string(),
+                Var::Intent(Type::Ref, "issue-5/a-b".to_string()),
+            ),
+        ]
+    }
+
+    #[test]
+    fn the_path_with_the_branch_of_the_call_fits() {
+        // Law 1: the filled path that is exactly the parts of the call's
+        // own branch fits (tehas-app/tehas-factory#5609).
+        let t = "/repos/{owner}/{repo}/git/refs/{ref}";
+        assert!(fits(
+            t,
+            &branch_vars(),
+            "/repos/acme/widgets/git/refs/issue-5/a-b"
+        ));
+    }
+
+    #[test]
+    fn no_other_word_fits_the_branch_of_the_call() {
+        // Law 2: every other word is refused by itself. The wall is the
+        // decoded equality alone (tehas-app/tehas-factory#5609).
+        let t = "/repos/{owner}/{repo}/git/refs/{ref}";
+        for other in [
+            "heads/main",     // heads/main in its place
+            "issue-9/z-y",    // another branch, same number of parts
+            "issue-5/x",      // the same first part, another second
+            "issue-5/a-b/c",  // a part too many at the end
+            "issue-5",        // a part too few
+            "issue%2F5/a-b",  // a part in percent signs that decodes to a slash
+            "issue-5/%2Ea-b", // a part in percent signs that decodes to a dot
+            "Issue-5/A-B",    // the same name in other letters, large for small
+        ] {
+            assert!(
+                !fits(
+                    t,
+                    &branch_vars(),
+                    &format!("/repos/acme/widgets/git/refs/{other}")
+                ),
+                "{other} must not fit"
+            );
+        }
+    }
+
+    #[test]
+    fn a_mark_goes_out_encoded_inside_one_segment() {
+        let vars = vec![("mark".to_string(), Var::Adapter(Type::Label))];
+        let arg = |v: &str| vec![("mark".to_string(), v.to_string())];
+        let t = "/r/marks/{mark}";
+        assert_eq!(
+            fill(t, &vars, &arg("kind/bug")).as_deref(),
+            Ok("/r/marks/kind%2Fbug")
+        );
+        assert_eq!(
+            fill(t, &vars, &arg("my mark")).as_deref(),
+            Ok("/r/marks/my%20mark")
+        );
+        // The ruling's words name the slash and the space alone; the
+        // colon keeps the percent form it has always kept on the road.
+        assert_eq!(
+            fill(t, &vars, &arg("a.b-c:d_e")).as_deref(),
+            Ok("/r/marks/a.b-c%3Ad_e")
+        );
+        for bad in ["/x", "x/", "a//b", "a/./b", "a/../b", ""] {
+            assert_eq!(fill(t, &vars, &arg(bad)), Err(Unfilled::Value), "{bad:?}");
+        }
+        assert_eq!(fill(t, &vars, &arg(&"l".repeat(51))), Err(Unfilled::Value));
+        assert!(fits(t, &vars, "/r/marks/kind%2Fbug"));
+        assert!(!fits(t, &vars, "/r/marks/a%2F..%2Fb"));
+    }
+
+    #[test]
     fn a_filled_path_fits_its_template_by_the_fill_rules() {
         let vars = vec![
             ("space".to_string(), Var::Instance("acme".to_string())),
-            ("item".to_string(), Var::Intent("7".to_string())),
+            (
+                "item".to_string(),
+                Var::Intent(Type::Number, "7".to_string()),
+            ),
             ("mark".to_string(), Var::Adapter(Type::Label)),
         ];
         let t = "/r/{space}/items/{item}/marks/{mark}";
@@ -549,7 +851,6 @@ mod tests {
         for p in [
             "/r/other/items/7/marks/x",
             "/r/acme/items/8/marks/x",
-            "/r/acme/items/7/marks/a%20b",
             "/r/acme/items/7/marks/",
             "/r/acme/items/7/marks/x/y",
             "/r/acme/things/7/marks/x",
@@ -570,6 +871,48 @@ mod tests {
         assert!(!query_ok(&keys, &q(&[("page", "x")])));
         assert!(!query_ok(&keys, &q(&[("sig", "abc")])));
         assert!(!query_ok(&keys, &q(&[("page", "1"), ("page", "2")])));
+        // The carried hop: listed keys of their types, others standing,
+        // no key twice and no control value (tehas-app/tehas-factory#5526).
+        assert!(query_listed(&keys, &q(&[("page", "2"), ("sig", "abc")])));
+        assert!(!query_listed(&keys, &q(&[("page", "x"), ("sig", "abc")])));
+        assert!(query_once(&q(&[("sp", "1"), ("sig", "a")])));
+        assert!(!query_once(&q(&[("sp", "1"), ("sp", "2")])));
+        assert!(!query_once(&q(&[("sig", "a\u{1}b")])));
+    }
+
+    #[test]
+    fn a_file_path_fills_and_fits_across_its_folders() {
+        // The path of a file of a project lies in folders: the last
+        // variable, the adapter's text, fills and fits one segment or
+        // more, and every part keeps the segment rules whole.
+        let vars = vec![
+            ("owner".to_string(), Var::Instance("acme".to_string())),
+            ("repo".to_string(), Var::Instance("kit".to_string())),
+            ("path".to_string(), Var::Adapter(Type::Text(1024))),
+        ];
+        let t = "/r/{owner}/{repo}/contents/{path}";
+        let arg = |k: &str, v: &str| (k.to_string(), v.to_string());
+        assert_eq!(
+            fill(t, &vars, &[arg("path", "a/b/c.txt")]).as_deref(),
+            Ok("/r/acme/kit/contents/a/b/c.txt")
+        );
+        assert!(fits(t, &vars, "/r/acme/kit/contents/a/b/c.txt"));
+        assert!(fits(t, &vars, "/r/acme/kit/contents/x"));
+        for v in ["../x", "a/../b", "a//b", "/a", "a/", "a%2Fb", "."] {
+            let got = fill(t, &vars, &[arg("path", v)]);
+            assert_eq!(got, Err(Unfilled::Value), "{v:?}");
+        }
+        for p in [
+            "/r/acme/kit/contents",
+            "/r/acme/kit/contents/",
+            "/r/acme/kit/contents/../x",
+            "/r/acme/kit/contents/a/../b",
+            "/r/acme/kit/contents/a//b",
+            "/r/acme/kit/contents/a%2Fb",
+            "/r/acme/kit/contents/.",
+        ] {
+            assert!(!fits(t, &vars, p), "{p}");
+        }
     }
 
     #[test]
@@ -642,5 +985,48 @@ mod tests {
             assert!(!extra_read_ok(name));
             assert!(!read(name, &[name.to_string()]));
         }
+    }
+
+    #[test]
+    fn kept_answer_headers_are_never_read() {
+        for name in [
+            "Set-Cookie2",
+            "Proxy-Authenticate",
+            "Authentication-Info",
+            "Proxy-Authentication-Info",
+            "Content-Location",
+            "Refresh",
+            "Tehas-Upstream-Error",
+        ] {
+            assert!(!extra_read_ok(name), "{name}");
+            assert!(!read(name, &[name.to_string()]), "{name}");
+        }
+    }
+
+    /// No shipped vetted entry names an answer header the host keeps.
+    /// `api/plugins-default` holds the entries; `api/plugins-blessed`
+    /// holds repository ids only.
+    #[test]
+    fn no_shipped_entry_names_a_kept_answer_header() {
+        let api = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../api");
+        let blessed = std::fs::read_to_string(api.join("plugins-blessed")).expect("blessed list");
+        assert!(blessed
+            .lines()
+            .all(|l| l.starts_with('#') || l.chars().all(|c| c.is_ascii_digit())));
+        let text = std::fs::read_to_string(api.join("plugins-default")).expect("shipped entries");
+        let all: serde_json::Value = serde_json::from_str(&text).expect("shipped entries read");
+        let entries = all["entries"].as_array().expect("a list of entries");
+        assert!(!entries.is_empty());
+        let mut checked = 0;
+        for entry in entries {
+            let headers = &entry["entry"]["reach"]["headers"];
+            let names = headers["read"].as_array().into_iter().flatten();
+            for name in names.chain(headers.get("request_id")) {
+                let name = name.as_str().expect("a header name");
+                assert!(extra_read_ok(name), "a shipped entry names {name}");
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "no shipped entry names a header");
     }
 }

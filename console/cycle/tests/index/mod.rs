@@ -23,7 +23,7 @@ use tehas_core::testing::{link_exe, write_exe, DOCKER_BIN, GIT_BIN};
 /// The settings of a minimal valid instance (T_MINIMAL).
 #[allow(dead_code)] // each test file uses a part of this module
 pub const MINIMAL: &[&str] = &[
-    "TEHAS_GITHUB_APP_ID=1",
+    "TEHAS_ADAPTER_APP_ID=1",
     "TEHAS_REPO=acme/widget",
     "TEHAS_ALLOWED_LABELERS=alice",
     "PI_ENSEMBLE_SUBAGENT_MODEL=test-model",
@@ -353,6 +353,7 @@ impl Host {
                 (TokenDir::Session, "session"),
             ] {
                 let d = self.home().token_dir(dir);
+                write(d.join("user"), "tehas-bot[bot]\n");
                 write(d.join("token"), &format!("ghs_{token}\n"));
                 write(d.join("token.expires"), &format!("{until}\n"));
             }
@@ -401,7 +402,11 @@ impl Host {
             .env("TEHAS_TEST_STORE_ANSWERS", self.t.join("store-answers"))
             .env("TMPDIR", self.t.join("tmp"))
             .env("TEHAS_CGROUP_ROOT", self.t.join("cgroup"))
-            .env("TEHAS_INDEX_LOCK_WAIT", "1");
+            .env("TEHAS_INDEX_LOCK_WAIT", "1")
+            // The slice check of every run waits long enough for a slow
+            // machine; the bound has its laws elsewhere, in the console's
+            // own slice tests and the dispatch_images poll.
+            .env("TEHAS_SLICE_WAIT", "120");
         if *self.instance_on.borrow() {
             c.env("TEHAS_INSTANCE_DIR", self.t.join("instance"));
         }

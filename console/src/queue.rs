@@ -8,9 +8,13 @@
 //!
 //! Every read of the run goes on the tickets port: the adapter answers
 //! GitHub, the port speaks tehas, and the list of issues and the count are
-//! the site's search. Each call runs bounded, and a read that failed on a
-//! bad minute is tried again in the runner (tehas_core::retry through
-//! `Retried`), from one budget, as the poll's reads are.
+//! the site's search. Each call runs bounded. The snapshot's own reads go
+//! through `attempt` below, which asks a read that failed on a passing
+//! outcome once more when the run has the time for it (tehas_core::retry):
+//! a second ask waits `READ_WAIT` again and is made only with room for it
+//! under the status's bound, and one counter shared by the snapshot reads
+//! of the run holds its retries. A read that failed otherwise, and every
+//! read once the budget is spent, is told as it came.
 //!
 //! The run also writes live/platform.json (src/platform.rs), live/rukas.json
 //! (ops/src/rukas.rs), live/epics.json
@@ -40,18 +44,22 @@
 //! merged and closed in the factory's analytics by comparing the snapshot with
 //! the one it replaces (`events` below).
 //!
-//! A read that failed on a bad minute is tried once more, as the poll's reads
-//! are (tehas_core::retry, in the runner the handle reads through). One that
+//! A read of the snapshot that failed on a bad minute is asked once more
+//! from the same call, when the run has the time for it
+//! (tehas_core::retry, in `attempt` below): the time since the start of the
+//! run plus READ_WAIT must stay under the status's bound with a ten second
+//! margin to write the file. A read that timed out took that time and is
+//! not asked again; one that failed at once is. One that
 //! still failed says so with the outcome's own words in
 //! a WARN line and goes on the host's record of failed GitHub calls
-//! (tehas_core::github_fails). The snapshot is written with what was read: when
+//! (tehas_core::adapter_fails). The snapshot is written with what was read: when
 //! the read of the watched issues or of the issues closed in the events'
 //! window failed or was cut, the lists of work (`queueAt`, `running`,
 //! `queued`, `awaiting`, `stopped`, `planned`, `planning`) are the file's
 //! before, and when the read of what closed them failed, `completedAt`,
 //! `completed` and `completedCount` are. `stale` names each part kept so:
-//! `queue` or `completed`. When GitHub refused a read whole,
-//! `staleWhy` says so in the adapter's words, naming GitHub's error type.
+//! `queue` or `completed`. When the site refused such a read, `staleWhy`
+//! says so in the port's own words for the refusal.
 //! A watched list cut at its bound is named and its part is stale: the
 //! lists never quietly hold a newest-first part of the queue. A closed
 //! window cut at its bound asks once more narrowed to the watched marks,
@@ -79,6 +87,7 @@ use crate::publish::{log, Analytics};
 use crate::rukas;
 use crate::shipped;
 use crate::status::oneline;
+use std::cell::Cell;
 use std::env;
 use std::fs;
 use std::num::NonZeroU32;
@@ -87,12 +96,13 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tehas_core::adapter_fails;
 use tehas_core::file::{write_atomic, Temp};
-use tehas_core::github_fails;
 use tehas_core::home::{Home, State as HomeState};
 use tehas_core::queue_lists::{
     listed, slim, AWAITING, CLOSED_AT, COMPLETED, PLANNED, QUEUED, RUNNING, STOPPED,
 };
+use tehas_core::retry::{passing, Budget};
 use tehas_core::time;
 use tehas_ports::{
     Act, At, Bound, ClosedTicket, Filter, Got, Mark, Outcome, State, TicketDigest, TicketKey,
@@ -143,19 +153,42 @@ const WATCHED: [Mark; 6] = [
 /// the slowest of them. The poll bounds the whole run as well.
 const READ_WAIT: Duration = SEARCH_WAIT;
 
-/// One read of the run on the tickets port: its answer, or None when it
+/// The bound the poll runs the status under (`Term::HOST` in the dispatch's
+/// `apply/start.rs`) and the time kept off it for the write of the file: a
+/// second ask is made only with room for [`READ_WAIT`] inside the margin.
+const STATUS_BOUND: Duration = Duration::from_secs(120);
+const WRITE_MARGIN: Duration = Duration::from_secs(10);
+
+/// One read of the run on the tickets port, asked once more on a passing
+/// failure (core's `passing`: a server error or a timeout, never a refusal
+/// and never a spent pool) when the run has the time for it and `budget`
+/// holds the retry. `start` is the start of the run: a second ask waits
+/// `READ_WAIT` again and is made only with room for it under the status's
+/// bound, so a read that timed out is asked once. Its answer, or None when it
 /// failed. A failure says itself with the outcome's own words and goes on
 /// the host's record of failed GitHub calls, as the read of what closed
 /// the issues does; `part` names the part of the snapshot the file before
 /// keeps for it, which the line then says.
 fn attempt<T>(
     home: &Path,
+    start: Instant,
     what: &str,
     part: Option<&str>,
     tickets: &mut dyn Tickets,
-    read: impl FnOnce(&mut dyn Tickets) -> Got<T>,
+    budget: &mut Budget,
+    read: impl Fn(&mut dyn Tickets) -> Got<T>,
 ) -> Option<T> {
-    match read(tickets) {
+    let mut got = read(&mut *tickets);
+    // The time is asked of before the budget: a timed-out read spends nothing.
+    if let Err(outcome) = &got {
+        if passing(outcome)
+            && start.elapsed() + READ_WAIT + WRITE_MARGIN <= STATUS_BOUND
+            && budget.spend()
+        {
+            got = read(&mut *tickets);
+        }
+    }
+    match got {
         Ok(got) => Some(got),
         Err(outcome) => {
             let mut line = format!("WARN status: {what} was not read: {}", outcome.line());
@@ -164,10 +197,42 @@ fn attempt<T>(
             }
             let line = tehas_core::text::trim(&line);
             log(&line);
-            github_fails::note_outcome(home, time::now(), &outcome);
+            adapter_fails::note_outcome(home, time::now(), &outcome);
             None
         }
     }
+}
+
+/// The open tickets that carry a mark of `marks`, each once, by number: one
+/// list a mark, so one request a mark where each list fits a page. The site
+/// narrows a list by one mark itself; a list of several it can only give by
+/// walking every open ticket, which a large project cuts. A ticket on two
+/// lists stands as the read that saw it last moved gave it. The bound is one
+/// list's and the joined one's: past it the read is cut, never a part.
+fn open_with_any(t: &mut dyn Tickets, marks: &[Mark], bound: Bound) -> Got<Vec<TicketDigest>> {
+    let mut all: Vec<TicketDigest> = Vec::new();
+    for mark in marks {
+        let one = Filter {
+            open: Some(true),
+            carrying: vec![mark.clone()],
+            ..Default::default()
+        };
+        for item in t.list(&one, bound)?.into_items() {
+            match all.iter_mut().find(|held| held.key == item.key) {
+                Some(held) if held.updated < item.updated => *held = item,
+                Some(_) => {}
+                None => all.push(item),
+            }
+        }
+    }
+    if all.len() > bound.get() as usize {
+        return Err(Outcome::Unread(tehas_ports::Unread::Cut));
+    }
+    all.sort_by_key(|item| match &item.key {
+        TicketKey::Number(n) => n.get(),
+        _ => u64::MAX,
+    });
+    Ok(all)
 }
 
 /// Puts the shipped mark on each ticket of `lacking`, in order, each asked
@@ -290,9 +355,9 @@ fn carried(snap: J, previous: &J, stale: &[&str]) -> J {
     J::Obj(out)
 }
 
-/// The snapshot with `staleWhy`, the words of a read GitHub refused, when a
-/// part of it is stale: the status then says why, not that GitHub did not
-/// answer.
+/// The snapshot with `staleWhy`, the port's words for a read the site
+/// refused, when a part of it is stale: the status then says why, not that
+/// the site did not answer.
 fn stale_why(snap: J, stale: &[&str], why: Option<&str>) -> J {
     match (snap, why) {
         (J::Obj(mut fields), Some(why)) if !stale.is_empty() => {
@@ -300,6 +365,15 @@ fn stale_why(snap: J, stale: &[&str], why: Option<&str>) -> J {
             J::Obj(fields)
         }
         (snap, _) => snap,
+    }
+}
+
+/// Keeps in `why` the words of `outcome` for [`stale_why`] when it is the
+/// run's first refusal: only a refusal, so a read that did not answer or
+/// spent its budget is still said as a site that did not answer.
+fn note(why: &Cell<Option<&'static str>>, outcome: &Outcome) {
+    if matches!(outcome, Outcome::Refused(_)) && why.get().is_none() {
+        why.set(Some(outcome.line()));
     }
 }
 
@@ -380,19 +454,6 @@ fn whole_count(n: u64) -> Option<J> {
     (n < 9_007_199_254_740_992).then(|| J::num(n as f64))
 }
 
-/// `@uri`
-fn uri(text: &str) -> String {
-    let mut out = String::new();
-    for b in text.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
 /// `{number, title, url, createdAt, updatedAt, closedAt}` of an open
 /// ticket: no close time, which `completed` items alone carry. None for
 /// a ticket no number names.
@@ -417,6 +478,15 @@ fn sorted(mut list: Vec<J>, key: &str) -> Vec<J> {
     list
 }
 
+/// The site's own answer for one list page: its whole link, or null where
+/// no site stands to answer it. A page the site has none of never ends
+/// the run; the reader shows no link for a null.
+fn page_link(pages: Option<&dyn tehas_ports::Site>, filter: Filter) -> J {
+    pages
+        .and_then(|s| s.page(&tehas_ports::SitePage::Tickets(filter)))
+        .map_or(J::Null, |l| J::str(l.as_str()))
+}
+
 /// What the snapshot is made of.
 struct Facts<'a> {
     repo: &'a str,
@@ -424,7 +494,9 @@ struct Facts<'a> {
     issues: &'a [TicketDigest],
     shipped: Vec<J>,
     count: Option<J>,
-    query: String,
+    /// The five links, as the site answered its pages: made by the caller,
+    /// which has the site. A page the site answers None stands as null.
+    links: J,
     flag: J,
     flag_paused: bool,
     no_resources: bool,
@@ -444,13 +516,6 @@ fn snapshot(f: &Facts) -> J {
             .collect()
     };
     let running = Mark::State(State::Running);
-    let list = |query: &str| {
-        J::str(format!(
-            "https://github.com/{}/issues?q={}",
-            f.repo,
-            uri(query)
-        ))
-    };
     let planned = sorted(
         with(&|h| h.contains(&Mark::Act(Act::Plan)) || h.contains(&Mark::State(State::Planning))),
         "number",
@@ -491,25 +556,7 @@ fn snapshot(f: &Facts) -> J {
     if let Some(n) = &f.count {
         fields.push(("completedCount", n.clone()));
     }
-    fields.push((
-        "links",
-        obj(vec![
-            (QUEUED, list("is:issue is:open label:tehas:ready")),
-            (
-                AWAITING,
-                list("is:issue is:open label:tehas:awaiting-merge"),
-            ),
-            (
-                STOPPED,
-                list("is:issue is:open label:needs-human-attention"),
-            ),
-            (COMPLETED, list(&f.query)),
-            (
-                "all",
-                J::str(format!("https://github.com/{}/issues", f.repo)),
-            ),
-        ]),
-    ));
+    fields.push(("links", f.links.clone()));
     obj(fields)
 }
 
@@ -772,6 +819,7 @@ fn closed_read(
     events_since: At,
     shipped_since: At,
     watched: &[Mark],
+    why: &Cell<Option<&'static str>>,
 ) -> (Option<Vec<ClosedTicket>>, Option<Got<Vec<ClosedTicket>>>) {
     let window = reads.closed_since(&Filter::default(), events_since, Bound::from(CLOSED_BOUND));
     match window {
@@ -813,7 +861,7 @@ fn closed_read(
                         outcome.line()
                     ));
                     if !matches!(outcome, Outcome::Unread(_)) {
-                        github_fails::note_outcome(home, time::now(), &outcome);
+                        adapter_fails::note_outcome(home, time::now(), &outcome);
                     }
                     (Some(Vec::new()), None)
                 }
@@ -828,6 +876,7 @@ fn closed_read(
             (Some(Vec::new()), None)
         }
         Err(outcome) => {
+            note(why, &outcome);
             let line = format!(
                 "WARN status: the issues closed since {} were not read: {}, its part of the snapshot is stale",
                 time::iso(events_since.secs()),
@@ -835,7 +884,7 @@ fn closed_read(
             );
             let line = tehas_core::text::trim(&line);
             log(&line);
-            github_fails::note_outcome(home, time::now(), &outcome);
+            adapter_fails::note_outcome(home, time::now(), &outcome);
             (None, None)
         }
     }
@@ -849,43 +898,76 @@ fn watched_kept(mut kept: Vec<ClosedTicket>, watched: &[Mark]) -> Vec<ClosedTick
     kept
 }
 
-/// Logs each line the reads met since the last take, a refused read's
-/// among them, and gives the first.
-fn refusals(lines: Vec<String>) -> Option<String> {
-    for line in &lines {
-        log(&format!("WARN status: {line}"));
-    }
-    lines.into_iter().next()
+/// The read handle of the snapshot's reads as one function a law can
+/// drive: `lookup`, `home` and `pin` come from the caller. The operator's
+/// site answers these reads where one stands, asked as the factory by
+/// `status`; a site that serves no tickets port is refused, and where none
+/// stands the port's own refusal answers.
+fn status_reads(
+    lookup: &dyn Fn(&str) -> Option<String>,
+    home: Option<&Path>,
+    pin: Result<Option<tehas_ports::ProjectId>, String>,
+) -> Result<Box<dyn Tickets>, String> {
+    crate::wiring::tickets_read(lookup, home, pin, "status")
 }
 
 fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
+    // The run's start, which `attempt` measures a second ask from. Taken
+    // first, before the handles open: the poll's bound counts from the start
+    // of the program, and opening a handle can wait on the adapter host.
+    let start = Instant::now();
     let stopped = || stop.load(Ordering::Relaxed);
     let repo = env::var("TEHAS_REPO").unwrap_or_default();
     let repo = repo.as_str();
     platform::write(home, live);
     rukas::write(home, live);
 
-    // The writes of the run stay on one plain handle: a write is never tried
+    // The writes of the run stay on one handle: a write is never tried
     // twice. The reads of the snapshot, the one read of the closed issues
-    // included, go on a handle whose runner asks a failed call once more on
-    // a bad minute, from the one budget, as the poll's reads are. A second
-    // read of the shipped issues, made only when that one did not serve
-    // them, takes the plain handle, as their only read did before. A
-    // refusal there is named as the others' are.
-    let mut handle = crate::wiring::tickets_adapter(repo, crate::wiring::host_gh(), READ_WAIT);
-    let mut reads = crate::wiring::tickets_retried(repo, crate::wiring::host_gh(), READ_WAIT);
+    // included, go on the operator's site where one stands; the retried
+    // direct builds left with the built-in code host crate, so where none
+    // stands these handles are refused and the pass says so. A second read
+    // of the shipped issues, made only when that one did not serve them,
+    // takes the write handle, as their only read did before.
+    let mut handle = match crate::wiring::tickets("status") {
+        Ok(handle) => handle,
+        // The operator's site refuses: this pass of the snapshot says so and
+        // asks GitHub no other way; the next pass asks the site again.
+        Err(why) => {
+            eprintln!("tehas status: {why}");
+            return;
+        }
+    };
+    let (read_home, pin) = crate::wiring::home_pin();
+    let reads = status_reads(&tehas_core::features::env_lookup, read_home.as_deref(), pin);
+    let mut reads = match reads {
+        Ok(handle) => handle,
+        // The operator's site refuses: say so, ask no other way, stop here.
+        Err(why) => {
+            eprintln!("tehas status: {why}");
+            return;
+        }
+    };
     let mut stale: Vec<&str> = Vec::new();
+    // The words of a read the site refused, for `staleWhy`.
+    let why: Cell<Option<&'static str>> = Cell::new(None);
+    let mut budget = Budget::new();
     let watched = WATCHED.to_vec();
-    let open = attempt(home, "the list of issues", Some("queue"), &mut reads, |t| {
-        t.list(
-            &Filter {
-                open: Some(true),
-                carrying_any: watched.clone(),
-                ..Default::default()
-            },
-            Bound::from(MOST),
-        )
-    });
+    let open = attempt(
+        home,
+        start,
+        "the list of issues",
+        Some("queue"),
+        &mut *reads,
+        &mut budget,
+        |t| {
+            let got = open_with_any(t, &watched, Bound::from(MOST));
+            if let Err(outcome) = &got {
+                note(&why, outcome);
+            }
+            got
+        },
+    );
     if stopped() {
         return;
     }
@@ -903,25 +985,26 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     let since = shipped_since(&previous, now);
     let (closed, slice) = closed_read(
         home,
-        &mut reads,
+        &mut *reads,
         At::new(now - EVENT_WINDOW),
         since,
         &watched,
+        &why,
     );
     if open.is_none() || closed.is_none() {
         stale.push("queue");
     }
-    let refused = refusals(reads.take_lines());
     if stopped() {
         return;
     }
     let read = match slice {
         Some(read) => read,
-        None => shipped::since(&mut handle, since, &[]),
+        None => shipped::since(&mut *handle, since, &[]),
     };
     let nodes: Option<Vec<J>> = match &read {
         Ok(shipped) => Some(completed_of(shipped, &previous)),
         Err(outcome) => {
+            note(&why, outcome);
             let line = format!(
                 "WARN status: the shipped issues closed since {} were not read: {}, its part of the snapshot is stale",
                 time::iso(since.secs()),
@@ -929,7 +1012,7 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
             );
             log(&line);
             if matches!(outcome, tehas_ports::Outcome::Unavailable { .. }) {
-                github_fails::note_outcome(home, time::now(), outcome);
+                adapter_fails::note_outcome(home, time::now(), outcome);
             }
             None
         }
@@ -937,16 +1020,16 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     if nodes.is_none() {
         stale.push("completed");
     }
-    let refused = refused.or(refusals(handle.take_lines()));
     if stopped() {
         return;
     }
-    let shipped_query = format!("is:issue is:closed label:{}", shipped::SHIPPED);
     let completed = attempt(
         home,
+        start,
         "the count of the shipped issues",
         None,
-        &mut reads,
+        &mut *reads,
+        &mut budget,
         |t| {
             t.count(&Filter {
                 open: Some(false),
@@ -956,11 +1039,55 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
         },
     )
     .and_then(whole_count);
-    refusals(reads.take_lines());
 
     if stopped() {
         return;
     }
+    // The five links are the site's own answers for its pages, asked as the
+    // same reads were: a page the site has none of stands as null, and the
+    // reader shows no link for it. The filters say the same narrowing as
+    // the four lists beside them.
+    let pages = crate::wiring::operator_site().ok();
+    if pages.is_none() {
+        log("WARN no site stands: the queue's pages stand as null");
+    }
+    let pages = pages.as_deref();
+    let page = |filter: Filter| page_link(pages, filter);
+    let links = obj(vec![
+        (
+            QUEUED,
+            page(Filter {
+                open: Some(true),
+                carrying: vec![Mark::Act(Act::Approve)],
+                ..Default::default()
+            }),
+        ),
+        (
+            AWAITING,
+            page(Filter {
+                open: Some(true),
+                carrying: vec![Mark::State(State::AwaitingMerge)],
+                ..Default::default()
+            }),
+        ),
+        (
+            STOPPED,
+            page(Filter {
+                open: Some(true),
+                carrying: vec![Mark::State(State::NeedsPerson)],
+                ..Default::default()
+            }),
+        ),
+        (
+            COMPLETED,
+            page(Filter {
+                open: Some(false),
+                carrying: vec![shipped::MARK],
+                ..Default::default()
+            }),
+        ),
+        ("all", page(Filter::default())),
+    ]);
     let (flag, flag_paused) = host_pause_flag(&Home::new(home).state(HomeState::Pause));
     let now = time::now();
     let on = env::var("TEHAS_ANALYTICS").as_deref() == Ok("on");
@@ -973,19 +1100,15 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     let snapshot = snapshot(&Facts {
         repo,
         now: at.clone(),
-        issues: open.as_ref().map(|t| t.items()).unwrap_or_default(),
+        issues: open.as_deref().unwrap_or_default(),
         shipped: nodes.clone().unwrap_or_default(),
         count: completed,
-        query: shipped_query,
+        links,
         flag,
         flag_paused,
         no_resources: no_resources(&live.join("dispatch.json"), now),
     });
-    let snapshot = stale_why(
-        carried(snapshot, &previous, &stale),
-        &stale,
-        refused.as_deref(),
-    );
+    let snapshot = stale_why(carried(snapshot, &previous, &stale), &stale, why.get());
     let starts = tehas_core::read_only::on().then(|| {
         let work = env::var("TEHAS_WORK_DIR").unwrap_or_default();
         read_only_starts(home, &work).unwrap_or_else(|line| {
@@ -1014,7 +1137,7 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     // and the read names its marks, so one that already holds it is not
     // asked for it: each mark is a request.
     if let Ok(shipped) = &read {
-        mark_shipped(&mut handle, &shipped::lacking_mark(shipped));
+        mark_shipped(&mut *handle, &shipped::lacking_mark(shipped));
     }
 
     if stopped() {
@@ -1053,6 +1176,7 @@ pub fn main() -> u8 {
     for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
         let _ = signal_hook::flag::register(signal, Arc::clone(&stop));
     }
+    tehas_adapter_api::caller::stop_on(Some(Arc::clone(&stop)));
     queue(&home, &live, &analytics, &stop);
     analytics.publish();
     if !from_poll {
@@ -1072,41 +1196,42 @@ mod tests {
     use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
     use tehas_ports::{Actor, At, Caller, ChangeState, CloseReason, Scope, Site, Write};
 
-    /// The snapshot's reads reach the host's gh with the question the
-    /// port gave, and the run keeps the name-based environment a call of gh is
-    /// owed: the stub is named gh, so TEHAS_GH_RETRY=0 goes with it. The
-    /// name is what `tehas_core::forge::is_gh` decides the retry by, so the
-    /// word of `tehas_github::host_gh` and that check are coupled by it.
-    #[test]
-    fn a_read_runs_the_host_s_gh_with_the_words_it_gave() {
-        let d = tehas_core::testdir::TestDir::new("queue-read-gh");
-        let gh = d.join(crate::wiring::host_gh());
-        tehas_core::testing::write_exe(
-            &gh,
-            format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" \"${{TEHAS_GH_RETRY-unset}}\" >'{}'\necho answered\n",
-                d.join("args").display()
-            ),
-        )
-        .unwrap();
-        let mut reads = crate::wiring::tickets_retried("o/r", gh.to_str().unwrap(), READ_WAIT);
-        let _ = Tickets::count(&mut reads, &Filter::default());
-        // The words the adapter gives for the same read, kept by a runner.
-        struct Kept(Arc<std::sync::Mutex<Vec<String>>>);
-        impl tehas_core::forge::GhRunner for Kept {
-            fn run(&mut self, args: &[&str]) -> Result<String, String> {
-                self.0.lock().unwrap().push(args.join("\n"));
-                Err(String::new())
-            }
+    /// A lookup over fixed pairs, as the host's units leave them.
+    fn fixed<'a>(pairs: &[(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        let owned = pairs.to_vec();
+        move |name| {
+            owned
+                .iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| v.to_string())
         }
-        let kept = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let mut over = crate::wiring::tickets_over("o/r", Box::new(Kept(kept.clone())));
-        let _ = over.count(&Filter::default());
-        let kept = kept.lock().unwrap();
-        assert_eq!(kept.len(), 1, "{kept:?}");
-        let args = std::fs::read_to_string(d.join("args")).unwrap();
-        assert_eq!(args, format!("{}\n0\n", kept[0]));
-        assert!(args.lines().any(|l| l == "q=repo:o/r is:issue"), "{args}");
+    }
+
+    /// The instance has a site standing: the served site answers the
+    /// retried reads, its own world answering the count.
+    #[test]
+    fn a_standing_site_answers_the_retried_reads() {
+        let world = World::new().ticket(12, |t| t.title("A title"));
+        let served = tehas_adapter_api::serve::Served::temp(Arc::new(FakeSite::new(&world)))
+            .expect("the sockets bind");
+        // A home with the adapter host's program, as every release install
+        // puts it: the road to the operator is taken only where it stands.
+        let home = temp("site-retried");
+        fs::create_dir_all(home.path().join("libexec")).expect("the directory is made");
+        fs::write(home.path().join("libexec/tehas-adapter"), "").expect("the program is put");
+        let dir = served.dir().to_str().expect("plain text");
+        let pairs = [
+            (tehas_core::features::TEST_VAR, "adapter"),
+            (tehas_adapter_api::operator::SOCK_DIR, dir),
+        ];
+        let answer = status_reads(&fixed(&pairs), Some(home.path()), Ok(None));
+        let mut reads = answer.expect("the standing site answers the retried reads");
+        assert_eq!(
+            reads.count(&Filter::default()).expect("the served count"),
+            1,
+            "the count is the served world's: the served site answered"
+        );
+        drop(served);
     }
 
     #[test]
@@ -1114,36 +1239,42 @@ mod tests {
         use tehas_ports::Pool;
         let d = temp("fails-kind");
         let h = d.path();
-        fs::create_dir_all(github_fails::path(h).parent().unwrap()).unwrap();
+        fs::create_dir_all(adapter_fails::path(h).parent().unwrap()).unwrap();
         let faults = [
             (
                 Fault::Spent {
                     pool: Pool::Calls,
                     until: At::new(NOW),
                 },
-                "GitHub's rate limit was reached",
+                "the adapter's rate limit was reached",
             ),
             (
                 Fault::Server { applied: false },
-                "GitHub failed with a server error",
+                "the adapter failed with a server error",
             ),
-            (Fault::Timeout, "GitHub did not answer in time"),
-            (Fault::Forbidden, "GitHub refused the call"),
-            (Fault::Malformed, "GitHub's answer could not be read"),
+            (Fault::Timeout, "the adapter did not answer in time"),
+            (Fault::Forbidden, "the adapter refused the call"),
+            (Fault::Malformed, "the adapter's answer could not be read"),
         ];
         for (fault, _) in &faults {
+            // The passing faults hold for every ask. The timed-out read is
+            // handed the time its wait took: the second ask does not fit it.
+            let (asks, ago) = match fault {
+                Fault::Server { .. } => (2, Duration::ZERO),
+                Fault::Timeout => (1, READ_WAIT),
+                _ => (1, Duration::ZERO),
+            };
             let site = Faulty::new(FakeSite::new(&World::new()))
                 .on(Op::Tickets(TicketsOp::Count), *fault)
-                .times(1);
+                .times(asks);
             let mut tickets = site
                 .tickets(&Actor::Operator, Caller::new("status"))
                 .unwrap();
-            let got: Option<u64> = attempt(h, "the queue", None, &mut *tickets, |t| {
-                t.count(&Filter::default())
-            });
+            let got = ask_count(h, &mut *tickets, &mut Budget::new(), ago);
             assert_eq!(got, None, "{fault:?} was read");
+            assert_eq!(site.requests(), asks, "{fault:?} asks");
         }
-        let text = fs::read_to_string(github_fails::path(h)).unwrap();
+        let text = fs::read_to_string(adapter_fails::path(h)).unwrap();
         let kept: Vec<&str> = text
             .lines()
             .map(|l| l.split_once('\t').unwrap().1)
@@ -1152,6 +1283,116 @@ mod tests {
             kept,
             faults.iter().map(|(_, want)| *want).collect::<Vec<_>>()
         );
+    }
+
+    /// Ask the count through `attempt`, of a run that started `ago`: the
+    /// laws hand the time in, so none of them waits.
+    fn ask_count(h: &Path, t: &mut dyn Tickets, budget: &mut Budget, ago: Duration) -> Option<u64> {
+        attempt(h, Instant::now() - ago, "the count", None, t, budget, |t| {
+            t.count(&Filter::default())
+        })
+    }
+
+    /// Ask the count on a served fake faulty with `fault`: the read must
+    /// fail, and the site must have been asked `want` times.
+    fn count_asks(fault: Fault, ago: Duration, want: u32) {
+        let d = temp("retry-law");
+        let h = d.path();
+        fs::create_dir_all(adapter_fails::path(h).parent().unwrap()).unwrap();
+        let site =
+            Faulty::new(FakeSite::new(&World::new())).on(Op::Tickets(TicketsOp::Count), fault);
+        let mut t = site
+            .tickets(&Actor::Operator, Caller::new("status"))
+            .unwrap();
+        let got = ask_count(h, &mut *t, &mut Budget::new(), ago);
+        assert_eq!(got, None, "{fault:?} was read");
+        assert_eq!(site.requests(), want, "{fault:?} asks");
+    }
+
+    #[test]
+    fn a_passing_failure_with_time_left_is_asked_twice() {
+        for fault in [Fault::Server { applied: false }, Fault::Timeout] {
+            count_asks(fault, Duration::ZERO, 2);
+        }
+    }
+
+    #[test]
+    fn a_passing_failure_without_time_left_is_asked_once() {
+        for fault in [Fault::Server { applied: false }, Fault::Timeout] {
+            count_asks(fault, STATUS_BOUND - WRITE_MARGIN, 1);
+        }
+    }
+
+    #[test]
+    fn a_refused_or_unread_read_is_asked_once() {
+        use tehas_ports::Pool;
+        let faults = [
+            Fault::Forbidden,
+            Fault::Malformed,
+            Fault::Unreachable,
+            Fault::Spent {
+                pool: Pool::Calls,
+                until: At::new(NOW),
+            },
+        ];
+        for fault in faults {
+            count_asks(fault, Duration::ZERO, 1);
+        }
+    }
+
+    /// A first read that timed out is not asked again: it leaves the later
+    /// reads their time, and the file is written with what was read.
+    #[test]
+    fn a_first_read_that_timed_out_leaves_the_later_reads_their_time() {
+        let site = Faulty::new(FakeSite::new(&issues(&[12])))
+            .on(Op::Tickets(TicketsOp::Count), Fault::Timeout)
+            .times(1);
+        let mut t = site
+            .tickets(&Actor::Operator, Caller::new("status"))
+            .unwrap();
+        let d = temp("timed-out");
+        let mut budget = Budget::new();
+        let first = ask_count(d.path(), &mut *t, &mut budget, READ_WAIT);
+        assert_eq!(first, None, "a read that timed out was asked again");
+        let later = ask_count(d.path(), &mut *t, &mut budget, READ_WAIT);
+        assert_eq!(later, Some(1), "the file was not written with what it read");
+        assert_eq!(site.requests(), 2, "the asks after a timed-out first read");
+    }
+
+    /// The budget of the run is one counter shared by all its snapshot
+    /// reads: the second ask spends it, and once it is spent each later
+    /// read asks once, as it did before the retry stood.
+    #[test]
+    fn once_the_budget_is_spent_each_later_read_asks_once() {
+        use tehas_core::retry::RETRIES_PER_CALLS;
+        let d = temp("retry-budget");
+        let h = d.path();
+        fs::create_dir_all(adapter_fails::path(h).parent().unwrap()).unwrap();
+        let site = Faulty::new(FakeSite::new(&World::new())).on(
+            Op::Tickets(TicketsOp::Count),
+            Fault::Server { applied: false },
+        );
+        let mut t = site
+            .tickets(&Actor::Operator, Caller::new("status"))
+            .unwrap();
+        let mut budget = Budget::new();
+        for paid in 1..=RETRIES_PER_CALLS {
+            assert_eq!(ask_count(h, &mut *t, &mut budget, Duration::ZERO), None);
+            assert_eq!(
+                site.requests(),
+                2 * paid,
+                "read {paid} owed a second ask while the budget held"
+            );
+        }
+        assert_eq!(budget.left(), 0);
+        for extra in 1..=2 {
+            assert_eq!(ask_count(h, &mut *t, &mut budget, Duration::ZERO), None);
+            assert_eq!(
+                site.requests(),
+                2 * RETRIES_PER_CALLS + extra,
+                "a read asked again after the budget was spent"
+            );
+        }
     }
 
     #[test]
@@ -1261,8 +1502,7 @@ mod tests {
             At::new(NOW - 86_400),
             At::new(NOW - 3_600),
             tehas_ports::Revision::new("r".to_string()),
-            tehas_ports::WebLink::new(format!("https://github.com/acme/widget/issues/{n}"))
-                .unwrap(),
+            tehas_ports::WebLink::new(format!("https://fake.test/acme/widget/t/{n}")).unwrap(),
         );
         d.title = "t".to_string();
         d.marks = marks.to_vec();
@@ -1284,7 +1524,7 @@ mod tests {
             issues,
             shipped,
             count: None,
-            query: "is:issue is:closed label:tehas:shipped".to_string(),
+            links: J::Null,
             flag: J::Null,
             flag_paused: false,
             no_resources: false,
@@ -1374,11 +1614,37 @@ mod tests {
         assert_eq!(whole_count(u64::MAX), None);
     }
 
+    /// The links are the site's page answers, kept whole; a page the site
+    /// answers None stands as null. (The answers of the served site are the
+    /// case of console/tests/status.rs.)
     #[test]
-    fn a_query_goes_in_a_link_as_uri_writes_it() {
+    fn the_links_stand_in_the_object_as_the_pages_answered_them() {
+        let mut f = facts(&[], Vec::new());
+        f.links = obj(vec![
+            ("all", J::str("https://fake.test/acme/widget/t")),
+            ("completed", J::Null),
+        ]);
+        let s = snapshot(&f);
         assert_eq!(
-            uri("is:issue label:tehas:ready"),
-            "is%3Aissue%20label%3Atehas%3Aready"
+            s.at(&["links", "all"]).as_str(),
+            Some("https://fake.test/acme/widget/t")
+        );
+        assert!(s.at(&["links", "completed"]).is_null());
+    }
+
+    /// (F-C5b b) Where no site stands to answer the pages, every link
+    /// stands as null: the answer is the site's, and its absence is no end
+    /// of the run. Where a site stands, its own whole link is kept.
+    #[test]
+    fn a_site_that_answers_no_page_leaves_its_link_null_and_the_run_goes_on() {
+        assert!(page_link(None, Filter::default()).is_null());
+        let world = tehas_ports::fake::World::new().named("acme/widget");
+        let site = tehas_ports::fake::FakeSite::new(&world);
+        let got = page_link(Some(&site), Filter::default());
+        assert!(
+            got.as_str()
+                .is_some_and(|l| l.starts_with("https://fake.test/acme/widget/t")),
+            "{got:?}"
         );
     }
 
@@ -1416,13 +1682,12 @@ mod tests {
         assert_eq!(carried(fresh.clone(), &before, &[]).dump(), fresh.dump());
     }
 
-    /// A stale part GitHub refused carries the adapter's words for why;
+    /// A stale part the site refused carries the port's words for why;
     /// with nothing stale, or no refusal, the snapshot is as it was.
     #[test]
     fn a_refused_read_says_why_its_part_is_stale() {
         let fresh = snapshot(&facts(&[], Vec::new()));
-        let why =
-            "GitHub refused the read as EXCESSIVE_PAGINATION, more than 100 asked in one page";
+        let why = Outcome::Refused(tehas_ports::Refusal::Invalid).line();
         let s = stale_why(
             carried(fresh.clone(), &J::Null, &["queue"]),
             &["queue"],
@@ -1441,64 +1706,99 @@ mod tests {
         );
     }
 
-    /// Any type GitHub refuses a whole read with reaches the status line by
-    /// its type, from the answer the list read met to `tehasbot status`.
+    /// Any refusal of the site reaches the status line in the port's words,
+    /// from the list read to `tehas status`; a read that did not answer or
+    /// spent its budget is still said as a site that did not answer.
     #[test]
-    fn a_read_github_refused_of_any_type_names_it_on_the_status_line() {
-        let recorded = r#"{"errors":[{"type":"EXCESSIVE_PAGINATION","path":["search"],"locations":[{"line":1,"column":60}],"message":"Requesting 200 records on the `search` connection exceeds the `first` limit of 100 records."}]}"#;
-        let d = temp("refused-any-type");
+    fn a_read_the_site_refused_names_it_on_the_status_line() {
+        use tehas_ports::{Pool, Refusal};
+        let d = temp("refused-any-kind");
         let h = d.path();
-        fs::create_dir_all(github_fails::path(h).parent().unwrap()).unwrap();
-        // A gh that prints the recorded answer, as GitHub's HTTP 200 gives it.
-        let gh = h.join(crate::wiring::host_gh());
-        let answer_file = h.join("answer.json");
-        let stub = format!("#!/bin/sh\ncat '{}'\n", answer_file.display());
-        tehas_core::testing::write_exe(&gh, stub).unwrap();
-        for (kind, why) in [
-            (
-                "\"RESOURCE_LIMITS_EXCEEDED\"",
-                "GitHub refused the read as RESOURCE_LIMITS_EXCEEDED",
-            ),
-            (
-                "\"UNKNOWN_KIND\"",
-                "GitHub refused the read as UNKNOWN_KIND",
-            ),
-            (
-                "\"no such repo acme/widget\"",
-                "GitHub refused the read, its error type not shown",
-            ),
-        ] {
-            fs::write(
-                &answer_file,
-                recorded.replace("\"EXCESSIVE_PAGINATION\"", kind),
-            )
-            .unwrap();
-            let mut reads = crate::wiring::tickets_retried("o/r", gh.to_str().unwrap(), READ_WAIT);
-            let open = attempt(h, "the list of issues", Some("queue"), &mut reads, |t| {
-                t.list(
-                    &Filter {
-                        open: Some(true),
-                        carrying_any: WATCHED.to_vec(),
-                        ..Default::default()
-                    },
-                    Bound::from(MOST),
-                )
-            });
-            assert!(open.is_none(), "{kind}");
-            let refused = refusals(reads.take_lines());
-            let snap = stale_why(
-                snapshot(&facts(&[], Vec::new())),
-                &["queue"],
-                refused.as_deref(),
+        fs::create_dir_all(adapter_fails::path(h).parent().unwrap()).unwrap();
+        let line = |fault: Fault| -> Option<String> {
+            let site =
+                Faulty::new(FakeSite::new(&closed_world())).on(Op::Tickets(TicketsOp::List), fault);
+            let mut t = site
+                .tickets(&Actor::Operator, Caller::new("status"))
+                .unwrap();
+            let why = Cell::new(None);
+            let open = attempt(
+                h,
+                Instant::now() - READ_WAIT,
+                "the list of issues",
+                Some("queue"),
+                &mut *t,
+                &mut Budget::new(),
+                |t| {
+                    let got = open_with_any(t, &WATCHED, Bound::from(MOST));
+                    if let Err(outcome) = &got {
+                        note(&why, outcome);
+                    }
+                    got
+                },
             );
+            assert!(open.is_none(), "{fault:?}");
+            let snap = stale_why(snapshot(&facts(&[], Vec::new())), &["queue"], why.get());
             let health = J::parse(&format!(
                 r#"{{"status":"warn","output":"x","time":"2026-10-17T14:00:00Z","checks":{{"queue":{{"time":"2026-10-17T13:40:20Z","inLine":0,"building":0,"review":0,"stopped":0,"stale":["queue"],"staleWhy":{}}}}}}}"#,
                 snap.get("staleWhy").dump()
             ))
             .unwrap();
-            let lines = crate::status::state_lines(&health, NOW, false, "");
-            let want = format!("queue     stale: queue kept from an earlier read, {why}");
-            assert!(lines.contains(&want), "{kind}: {lines:?}");
+            crate::status::state_lines(&health, NOW, false, "")
+                .into_iter()
+                .find(|l| l.starts_with("queue     stale:"))
+        };
+        for (refusal, words) in [
+            (Refusal::Invalid, "refused: an input is not valid"),
+            (Refusal::Unsupported, "refused: not supported here"),
+            (Refusal::Unknown, "refused"),
+        ] {
+            assert_eq!(
+                line(Fault::Refused(refusal)).as_deref(),
+                Some(format!("queue     stale: queue kept from an earlier read, {words}").as_str()),
+                "{refusal:?}"
+            );
+        }
+        for fault in [
+            Fault::Timeout,
+            Fault::Spent {
+                pool: Pool::Calls,
+                until: At::new(NOW),
+            },
+        ] {
+            let line = line(fault).expect("a stale line");
+            assert!(
+                line.starts_with("queue     stale: queue kept from an earlier read, "),
+                "{fault:?}: {line}"
+            );
+            assert!(!line.contains("refused"), "{fault:?}: {line}");
+        }
+    }
+
+    /// The closed read whose failure keeps a part stale notes a refusal
+    /// too, and only a refusal.
+    #[test]
+    fn a_refused_closed_read_is_noted_for_the_stale_line() {
+        use tehas_ports::Refusal;
+        let d = temp("refused-closed");
+        fs::create_dir_all(adapter_fails::path(d.path()).parent().unwrap()).unwrap();
+        for (fault, want) in [
+            (
+                Fault::Refused(Refusal::Invalid),
+                Some("refused: an input is not valid"),
+            ),
+            (Fault::Server { applied: false }, None),
+        ] {
+            let site = Faulty::new(FakeSite::new(&closed_world()))
+                .on(Op::Tickets(TicketsOp::ClosedSince), fault);
+            let mut t = site
+                .tickets(&Actor::Operator, Caller::new("status"))
+                .unwrap();
+            let why = Cell::new(None);
+            let (events, _) =
+                closed_read(d.path(), &mut *t, At::new(0), At::new(0), &WATCHED, &why);
+            assert!(events.is_none(), "{fault:?}");
+            assert_eq!(why.get(), want, "{fault:?}");
         }
     }
 
@@ -1531,13 +1831,17 @@ mod tests {
         );
         let mut f = facts(&[], Vec::new());
         f.count = Some(J::num(3.0));
+        f.links = obj(vec![(
+            "completed",
+            J::str("https://fake.test/acme/widget/t"),
+        )]);
         let s = snapshot(&f);
         let J::Obj(o) = &s else { panic!() };
         assert_eq!(o[14].0, "completedCount");
         assert_eq!(o[15].0, "links");
         assert_eq!(
             s.at(&["links", "completed"]).as_str().unwrap(),
-            "https://github.com/acme/widget/issues?q=is%3Aissue%20is%3Aclosed%20label%3Atehas%3Ashipped"
+            "https://fake.test/acme/widget/t"
         );
     }
 
@@ -1882,7 +2186,7 @@ mod tests {
         let mut t = site
             .tickets(&Actor::Operator, Caller::new("status"))
             .unwrap();
-        closed_read(home, &mut *t, events, shipped, &WATCHED)
+        closed_read(home, &mut *t, events, shipped, &WATCHED, &Cell::new(None))
     }
 
     /// The shipped tickets read on their own, as shipped.rs reads them.
@@ -1925,19 +2229,19 @@ mod tests {
         // is cut as well, so the no-events answer stands.
         assert_eq!(got, (Some(Vec::new()), None));
         assert_eq!(site.requests(), 2);
-        assert!(!github_fails::path(d.path()).exists());
+        assert!(!adapter_fails::path(d.path()).exists());
     }
 
     #[test]
     fn a_failed_closed_read_keeps_the_lists_and_leaves_the_shipped_to_their_own_read() {
         let d = temp("closed-failed");
         let h = d.path();
-        fs::create_dir_all(github_fails::path(h).parent().unwrap()).unwrap();
+        fs::create_dir_all(adapter_fails::path(h).parent().unwrap()).unwrap();
         let site = Faulty::new(FakeSite::new(&closed_world()))
             .on(Op::Tickets(TicketsOp::ClosedSince), Fault::Unreachable);
         assert_eq!(read_closed(&site, h, At::new(0), At::new(0)), (None, None));
         assert_eq!(site.requests(), 1);
-        let text = fs::read_to_string(github_fails::path(h)).unwrap();
+        let text = fs::read_to_string(adapter_fails::path(h)).unwrap();
         assert_eq!(text.lines().count(), 1, "{text}");
     }
 
@@ -1979,24 +2283,25 @@ mod tests {
             .unwrap();
         let d = temp("queue-most");
         let h = d.path();
-        fs::create_dir_all(github_fails::path(h).parent().unwrap()).unwrap();
-        let filter = Filter {
-            open: Some(true),
-            carrying_any: WATCHED.to_vec(),
-            ..Default::default()
-        };
-        let got = attempt(h, "the list of issues", Some("queue"), &mut *t, |t| {
-            t.list(&filter, Bound::from(MOST))
-        });
+        fs::create_dir_all(adapter_fails::path(h).parent().unwrap()).unwrap();
+        let got = attempt(
+            h,
+            Instant::now(),
+            "the list of issues",
+            Some("queue"),
+            &mut *t,
+            &mut Budget::new(),
+            |t| open_with_any(t, &WATCHED, Bound::from(MOST)),
+        );
         assert_eq!(got, None);
-        let text = fs::read_to_string(github_fails::path(h)).unwrap();
+        let text = fs::read_to_string(adapter_fails::path(h)).unwrap();
         assert_eq!(text.lines().count(), 1, "{text}");
     }
 
     /// A watched issue keeps its place in the lists though it is older
     /// than the newest `QUEUE_MOST` issues: the read is bounded by the
-    /// watched issues it names, not by the issues that moved last. The
-    /// watched set fits one page, so the poll asks once.
+    /// watched issues it names, not by the issues that moved last. Each
+    /// mark's list fits one page, so the poll asks once a mark.
     #[test]
     fn an_older_watched_ticket_is_listed_though_newer_issues_fill_the_window() {
         let running = Mark::State(State::Running);
@@ -2008,33 +2313,59 @@ mod tests {
             .tickets(&Actor::Operator, Caller::new("status"))
             .unwrap();
         let d = temp("older-watched");
-        let filter = Filter {
-            open: Some(true),
-            carrying_any: WATCHED.to_vec(),
-            ..Default::default()
-        };
         let took = attempt(
             d.path(),
+            Instant::now(),
             "the list of issues",
             Some("queue"),
             &mut *t,
-            |t| t.list(&filter, Bound::from(MOST)),
+            &mut Budget::new(),
+            |t| open_with_any(t, &WATCHED, Bound::from(MOST)),
         )
         .expect("the watched issues fit one page");
-        let s = snapshot(&facts(took.items(), Vec::new()));
+        let s = snapshot(&facts(&took, Vec::new()));
         let nums = numbers(&s, "running")
             .iter()
             .map(|n| n.dump())
             .collect::<Vec<_>>();
         assert_eq!(nums, ["2", "3", "4"]);
-        assert_eq!(site.requests(), 1);
+        assert_eq!(site.requests(), WATCHED.len() as u32);
     }
 
-    /// Parity with the reads before the bound: when the watched set fits
-    /// one page, the open read and the closed window together are the
-    /// same two requests they were.
+    /// The open tickets are asked one mark at a time, never as a list of
+    /// several marks, which a site may have to walk every open ticket for. A
+    /// ticket on two of the lists is there once, all of them by number, and
+    /// more than the bound on the lists together is a cut read.
     #[test]
-    fn the_open_list_and_the_closed_window_are_two_requests_when_the_set_fits() {
+    fn the_open_tickets_are_asked_by_one_mark_and_joined_by_number() {
+        let w = World::new()
+            .ticket(2, |t| t.mark(Mark::State(State::Planning)))
+            .ticket(3, |t| {
+                t.mark(Mark::State(State::Running))
+                    .mark(Mark::Act(Act::Approve))
+            })
+            .ticket(4, |t| t)
+            .ticket(5, |t| t.mark(Mark::Act(Act::Approve)));
+        let site = Faulty::new(FakeSite::new(&w));
+        let mut t = site
+            .tickets(&Actor::Operator, Caller::new("status"))
+            .unwrap();
+        let bound = |n| Bound::new(n).unwrap();
+        let got = open_with_any(&mut *t, &WATCHED, bound(3)).unwrap();
+        let keys: Vec<TicketKey> = got.into_iter().map(|d| d.key).collect();
+        assert_eq!(keys, [key(2), key(3), key(5)]);
+        assert_eq!(site.calls(Op::Tickets(TicketsOp::List)), 6);
+        // Two fit each list and three are on the lists together.
+        assert_eq!(
+            open_with_any(&mut *t, &WATCHED, bound(2)),
+            Err(Outcome::Unread(tehas_ports::Unread::Cut))
+        );
+    }
+
+    /// When each mark's list fits one page, the open read is one request a
+    /// mark and the closed window is one more.
+    #[test]
+    fn the_open_lists_and_the_closed_window_are_seven_requests_when_they_fit() {
         let running = Mark::State(State::Running);
         let w = (5..=7u64).fold(closed_world(), |w, n| {
             w.ticket(n, |t| t.mark(running.clone()))
@@ -2044,24 +2375,21 @@ mod tests {
         let mut t = site
             .tickets(&Actor::Operator, Caller::new("status"))
             .unwrap();
-        let filter = Filter {
-            open: Some(true),
-            carrying_any: WATCHED.to_vec(),
-            ..Default::default()
-        };
         let open = attempt(
             d.path(),
+            Instant::now(),
             "the list of issues",
             Some("queue"),
             &mut *t,
-            |t| t.list(&filter, Bound::from(MOST)),
+            &mut Budget::new(),
+            |t| open_with_any(t, &WATCHED, Bound::from(MOST)),
         )
         .expect("the watched issues fit one page");
-        assert_eq!(open.items().len(), 3);
+        assert_eq!(open.len(), 3);
         let (events, shipped) = read_closed(&site, d.path(), At::new(0), At::new(0));
         assert_eq!(keys_of(&events.unwrap()), [key(4), key(3)]);
         assert!(shipped.is_some());
-        assert_eq!(site.requests(), 2);
+        assert_eq!(site.requests(), 7);
     }
 
     /// A window read cut at `CLOSED_MOST` does not silence the closed

@@ -69,7 +69,7 @@ t_run "$install"
 t_eq "$t_rc" 78
 t_contains "$t_out" "$sandbox_file cannot be read (check its permissions)"
 t_contains "$t_out" "nothing was installed"
-t_eq "$(ls -A "$th/libexec" 2>/dev/null)" ""
+t_eq "$(find "$th/libexec" -mindepth 1 -maxdepth 1 ! -name tehas-adapter 2>/dev/null)" ""
 t_eq "$([ -e "$th/.tehas-home" ] && echo there)" ""
 # --check reports it and changes nothing.
 t_run "$install --check"

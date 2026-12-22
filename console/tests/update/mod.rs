@@ -8,17 +8,22 @@
 #![allow(dead_code)] // each test file uses a part of this module
 
 /// GitHub's words, so the stub gh answers the users-id question with the
-/// very word the tests read the calls against (tests/github_words).
-#[path = "../github_words/mod.rs"]
-pub mod github_words;
+/// very word the tests read the calls against (tests/adapter_words).
+#[path = "../adapter_words/mod.rs"]
+pub mod adapter_words;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Arc;
+use tehas_adapter_api::serve::Served;
 use tehas_core::home::{Home, State};
 use tehas_core::testdir::TestDir;
 use tehas_core::testing::{copy_exe, write_exe};
+use tehas_ports::fake::{FakeSite, Faulty, World as FakeWorld};
 
 /// Owned by `tehas_core::testing`; a case says `SYSTEMCTL_BIN`.
 pub use tehas_core::testing::SYSTEMCTL_BIN;
@@ -33,7 +38,7 @@ pub use tehas_core::testing::DOCKER_BIN;
 
 /// The instance a minimal valid host has (T_MINIMAL).
 pub const MINIMAL: &[&str] = &[
-    "TEHAS_GITHUB_APP_ID=1",
+    "TEHAS_ADAPTER_APP_ID=1",
     "TEHAS_REPO=acme/widget",
     "TEHAS_ALLOWED_LABELERS=alice",
     "PI_ENSEMBLE_SUBAGENT_MODEL=test-model",
@@ -93,10 +98,9 @@ if [ -n "$fails" ]; then
 fi
 "#;
 
-/// The gh stub's tail: the body's answer, or a user id, or a label's node id,
-/// or the repository's name, and an id for every login an answer names without
-/// one. The users-id case runs on `$t_users`, the question of github_words
-/// with a `*` for the login, which gh() writes ahead of this.
+/// The gh stub's tail: the body's answer, or else a user id. The users-id
+/// case runs on `$t_users`, the question of adapter_words with a `*` for the
+/// login, which gh() writes ahead of this.
 const GH_TAIL: &str = r#"}
 t_got=$T/gh-out.$$
 exec 3<&0
@@ -110,22 +114,10 @@ command -p cat "$t_got.e" >&2
 if [ "$t_rc" = 0 ] && [ ! -s "$t_got" ]; then
   case "$1 $2 $3 $4" in
     $t_users) jq -rn --arg l "${2#users/}" '$l | sub("\\[bot\\]$"; "") | explode | add' >"$t_got" ;;
-    "api repos/"*/labels/*" --jq .node_id") t_l=${2##*/}; echo "LA_${t_l#tehas:}" >"$t_got" ;;
-    "api "*) case "$*" in
-        *"nodes { name color description }"*) cat "$T_ROOT/test/fixtures/labels-none.json" >"$t_got" ;;
-        # The question of the repository's name, before a write.
-        *"{ databaseId nameWithOwner } }") echo '{"data":{"repository":{"databaseId":7001,"nameWithOwner":"acme/widget"}}}' >"$t_got" ;;
-      esac ;;
   esac
 fi
-if command -p grep -q '"login"' "$t_got" &&
-  jq -c 'walk(if type == "object" and has("login") and (has("id") or has("databaseId") | not)
-    then . + {id: (.login | tostring | sub("\\[bot\\]$"; "") | explode | add)} else . end)' "$t_got" >"$t_got.j" 2>/dev/null; then
-  command -p cat "$t_got.j"
-else
-  command -p cat "$t_got"
-fi
-command -p rm -f "$t_got" "$t_got.j" "$t_got.e"
+command -p cat "$t_got"
+command -p rm -f "$t_got" "$t_got.e"
 exit "$t_rc"
 "#;
 
@@ -259,10 +251,14 @@ pub struct Host {
     console: PathBuf,
     instance: Option<PathBuf>,
     env: Vec<(String, String)>,
+    /// The child host the record of ids starts from the home's adapter
+    /// program: the record asks no gh (tehas-app/tehas-factory#5522).
+    _ids: Option<ChildHost>,
 }
 
 impl Host {
-    /// A host with a gh that answers user ids, and nothing else stubbed.
+    /// A host whose adapter program answers the user ids as a child host,
+    /// and nothing else stubbed.
     pub fn new(name: &str) -> Host {
         let t = TestDir::new(&format!("update-{name}"));
         for d in ["bin", "calls", "home", "deny", "tmp"] {
@@ -282,7 +278,7 @@ impl Host {
         let console = t.join("console-bin");
         copy_exe(env!("CARGO_BIN_EXE_console"), &console).unwrap();
         let home = t.join("home/tehas");
-        let h = Host {
+        let mut h = Host {
             checkout: home.join("platform"),
             owed: Home::new(&home).state(State::UpdatePending),
             dev_etc: t.join("etc"),
@@ -292,9 +288,38 @@ impl Host {
             console,
             instance: None,
             env: vec![],
+            _ids: None,
         };
         h.gh("");
+        let faulty = Arc::new(Faulty::new(FakeSite::new(&site_world())));
+        let child = stand_child(faulty, h.join("child-refused"));
+        h.plant_child(&child);
+        h._ids = Some(child);
         h
+    }
+
+    /// The home's adapter program, as a release install puts it: a child
+    /// start that says ready with the directory of `child`.
+    fn plant_child(&self, child: &ChildHost) {
+        fs::create_dir_all(self.home.join("libexec")).unwrap();
+        write_exe(
+            self.home.join("libexec/tehas-adapter"),
+            format!(
+                "#!/bin/sh\nif [ \"$1\" != --child ]; then echo \"fake child: $*\" >&2; exit 64; fi\n\
+                 sock=\nforw=\nprev=\nfor a in \"$@\"; do\n\
+                 \x20 [ \"$prev\" != --socket ] || sock=$a\n\
+                 \x20 [ \"$prev\" != --for ] || forw=$a\n\
+                 \x20 prev=$a\ndone\n\
+                 case \"$sock\" in console.sock|mcp.sock) ;; *) echo \"fake child: no console socket asked ($sock)\" >&2; exit 64 ;; esac\n\
+                 owner=${{forw%%/*}}\nname=${{forw#*/}}\n\
+                 if [ -z \"$owner\" ] || [ -z \"$name\" ] || [ \"$owner\" = \"$forw\" ]; then\n\
+                 \x20 echo \"fake child: --for names no owner/name ($forw)\" >&2; exit 64; fi\n\
+                 mkdir -p \"{dir}/$owner/$name\" || {{ echo \"fake child: no directory\" >&2; exit 1; }}\n\
+                 echo \"ready {dir}\"\nexec cat >/dev/null 2>&1 || true\n",
+                dir = child.dir.display()
+            ),
+        )
+        .unwrap();
     }
 
     /// The scratch root, `$T`.
@@ -329,15 +354,54 @@ impl Host {
         .unwrap();
     }
 
-    /// The gh stub, with `body` answering first. A call it leaves unanswered
-    /// gets a user id or a label's node id, and a login without an id is given
-    /// `uid`'s.
+    /// The token command of the home, `bin/tehasbot`, answering
+    /// `adapter-token --release` as `answer` says; every ask stands in the
+    /// calls file `token`, and any other ask is refused with 64. The
+    /// sentinel is kept beside its end in the release folder, mode 600, as
+    /// the command keeps a token (#5622).
+    pub fn stand_token_command(&self, answer: ReleaseToken<'_>) {
+        let dir = Home::new(&self.home).token_dir(tehas_core::home::TokenDir::Release);
+        let dir = dir.display();
+        let answer = match answer {
+            ReleaseToken::Sentinel => format!(
+                "\
+mkdir -p '{dir}'
+printf '%s\\n' '{SENTINEL}' >'{dir}/token'
+printf '%s\\n' \"$(( $(date +%s) + 3600 ))\" >'{dir}/token.expires'
+chmod 600 '{dir}/token' '{dir}/token.expires'
+printf '%s\\n' '{SENTINEL}'
+"
+            ),
+            ReleaseToken::NotInstalled => format!(
+                "echo \"tehas: the adapter's app is not installed on the repository\" >&2\nexit {}\n",
+                tehas_core::token_ask::NOT_INSTALLED
+            ),
+            ReleaseToken::Fails(why) => format!("echo \"{why}\" >&2\nexit 1\n"),
+        };
+        fs::create_dir_all(self.home.join("bin")).unwrap();
+        write_exe(
+            self.home.join("bin/tehasbot"),
+            format!(
+                "#!/usr/bin/env bash\n\
+                 printf '%s\\n' \"$*\" >>\"$T/calls/token\"\n\
+                 if [ \"$1 $2\" != \"adapter-token --release\" ]; then\n\
+                 \x20 echo \"token stub: $*\" >&2; exit 64\nfi\n\
+                 {answer}"
+            ),
+        )
+        .unwrap();
+    }
+
+    /// The gh stub, with `body` answering first; a call it leaves unanswered
+    /// for a user id gets one. It stands only for the record of ids, which
+    /// asks gh where no adapter program stands, and leaves with
+    /// tehas-app/tehas-factory#5522.
     pub fn gh(&self, body: &str) {
         let body = if body.is_empty() { ":" } else { body };
-        // The users-id case matches github_words' question with a `*` for
+        // The users-id case matches adapter_words' question with a `*` for
         // the login. The case expands `$t_users`, so its `*` stays a match
-        // and the word is written once, in tests/github_words.
-        let users = github_words::user_id("*");
+        // and the word is written once, in tests/adapter_words.
+        let users = adapter_words::user_id("*");
         write_exe(
             self.t.join("bin/gh"),
             format!(
@@ -347,6 +411,19 @@ impl Host {
         .unwrap();
         let _ = fs::remove_file(self.t.join("gh-fails"));
         let _ = fs::remove_file(self.t.join("gh-n"));
+    }
+
+    /// The child host of the ids answers `login` with no account, as the
+    /// code host answers a login that no longer resolves.
+    pub fn child_gone(&self, login: &str) {
+        use std::io::Write;
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.t.join("child-gone"))
+            .unwrap()
+            .write_all(format!("{login}\n").as_bytes())
+            .unwrap();
     }
 
     /// The `n`th gh call of the case fails with `rc`, saying `msg`.
@@ -570,6 +647,9 @@ impl Host {
         }
         for d in ["sandbox", "edge"] {
             fs::create_dir_all(self.home.join(d)).unwrap();
+        }
+        if let Some(child) = &self._ids {
+            self.plant_child(child);
         }
         self.ids(&self.home);
         self.write_install(body, None);
@@ -880,6 +960,9 @@ exec '{}' "$@""#,
         self.stub_cargo();
         self.first_commit();
         self.push_one("change 1");
+        if let Some(child) = &self._ids {
+            self.plant_child(child);
+        }
     }
 
     /// What `sudo ./bootstrap.sh dev` leaves: the marker naming the tehas
@@ -958,6 +1041,421 @@ exec '{}' "$@""#,
     pub fn update_script(&self) -> String {
         s(&root().join("libexec/update"))
     }
+
+    /// Serve the operator's site to every later run: the sockets of the
+    /// fake answer the ports, the evidence of the installed adapter
+    /// stands, and the variable claiming the stub gh is cleared, so the
+    /// programs settle on the site. A second call stands over the first:
+    /// the later variable of the runs wins. The law keeps what comes back
+    /// alive for as long as its runs go on.
+    pub fn serve_site(&mut self, world: &FakeWorld) -> Serve {
+        self.serve_site_faulted(world, |f| f)
+    }
+
+    /// `serve_site`, with the site wrapped by `faults` first: the faults
+    /// of the fake armed on the way to the sockets.
+    pub fn serve_site_faulted(
+        &mut self,
+        world: &FakeWorld,
+        faults: impl FnOnce(Faulty<FakeSite>) -> Faulty<FakeSite>,
+    ) -> Serve {
+        // Each release read the site is handed notes the token its frame
+        // carried, read off the desk of the call in flight on the thread
+        // that serves it (#5622): the fake answers by actor, so this is
+        // how a law sees which credential rode which frame.
+        let carried: Carried = Arc::default();
+        let mut tapped = faults(Faulty::new(FakeSite::new(world)));
+        for op in RELEASE_READS {
+            for n in 1..=TAPPED_CALLS {
+                let carried = carried.clone();
+                tapped = tapped.when(op, n, move |_| {
+                    let token = SERVING
+                        .with(|desk| desk.borrow().clone())
+                        .and_then(|mut desk| {
+                            tehas_adapter_api::words::Keys::factory(
+                                &mut desk,
+                                "release",
+                                std::time::Instant::now() + std::time::Duration::from_secs(5),
+                            )
+                        });
+                    carried
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push((op, token.map(|t| t.secret.expose().to_string())));
+                });
+            }
+        }
+        let faulty = Arc::new(tapped);
+        let served = Arc::new(
+            Served::temp(faulty.clone() as Arc<dyn tehas_ports::Site>).expect("the sockets bind"),
+        );
+        let (name, dir) = served.env();
+        self.env(name, &dir.display().to_string());
+        self.env(tehas_core::features::GH_STUB_VAR, "");
+        let child = stand_child(faulty.clone(), self.join("child-refused"));
+        self.plant_child(&child);
+        Serve {
+            world: world.clone(),
+            faulty,
+            carried,
+            _served: served,
+            _child: child,
+        }
+    }
+}
+
+/// The release reads of the code host port whose frames a served case
+/// notes the token of.
+const RELEASE_READS: [tehas_ports::fake::Op; 5] = [
+    tehas_ports::fake::Op::CodeHost(tehas_ports::fake::CodeHostOp::Releases),
+    tehas_ports::fake::Op::CodeHost(tehas_ports::fake::CodeHostOp::RecentReleases),
+    tehas_ports::fake::Op::CodeHost(tehas_ports::fake::CodeHostOp::LatestRelease),
+    tehas_ports::fake::Op::CodeHost(tehas_ports::fake::CodeHostOp::Release),
+    tehas_ports::fake::Op::CodeHost(tehas_ports::fake::CodeHostOp::Download),
+];
+
+/// How many calls of each release read are noted: far more than a case
+/// makes.
+const TAPPED_CALLS: u32 = 64;
+
+/// Each release read the served site was handed, in order, with the
+/// token its frame carried.
+type Carried = Arc<std::sync::Mutex<Vec<(tehas_ports::fake::Op, Option<String>)>>>;
+
+std::thread_local! {
+    /// The desk of the connection this thread of the child's read door
+    /// serves: the token of the call in flight is read off it.
+    static SERVING: std::cell::RefCell<Option<tehas_adapter_api::lend::Desk>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The token the stand-in token command answers with: one line of
+/// printable ASCII, and the word that may stand in no file but the kept
+/// token of mode 600.
+pub const SENTINEL: &str = "ghs_release_sentinel_0123456789abcdef";
+
+/// What the stand-in token command answers `adapter-token --release`.
+pub enum ReleaseToken<'a> {
+    /// The sentinel, kept as the command keeps a token.
+    Sentinel,
+    /// The App is not installed on the release repository.
+    NotInstalled,
+    /// Another failure, with this line on standard error.
+    Fails(&'a str),
+}
+
+/// How many child hosts a test process has stood: the maker of their
+/// short directories under the temporary one, where a socket path has
+/// room to be a socket path.
+static CHILD_N: AtomicU32 = AtomicU32::new(0);
+
+/// The child host a served case stands: its ready directory, whose console
+/// socket the test process itself serves with the child's answers and whose
+/// mcp socket it serves with the site's own reads (the release reads of
+/// `tehas update`), and the word that ends the accepting threads when the
+/// case is over.
+struct ChildHost {
+    dir: PathBuf,
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for ChildHost {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        // The word alone does not wake a blocking accept: one visit on
+        // each socket lets the loop see it and end.
+        for sock in ["console.sock", "mcp.sock"] {
+            let _ =
+                std::os::unix::net::UnixStream::connect(self.dir.join("acme/widget").join(sock));
+        }
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Stand the fake child host over `world`: the console socket the runs'
+/// records and labels find when they start the adapter program of the
+/// fake home as a child. It answers the identity's login question with the
+/// ids the gh stub gives (the `uid` rule) and the labels' prepare as the
+/// site does, and refuses every other port aloud: the name of each refused
+/// ask lands in `refused`, and `Host::drop` reads it.
+fn stand_child(faulty: Arc<Faulty<FakeSite>>, refused: PathBuf) -> ChildHost {
+    let dir = std::env::temp_dir().join(format!(
+        "thc{}-{}",
+        std::process::id(),
+        CHILD_N.fetch_add(1, Ordering::Relaxed)
+    ));
+    let folder = dir.join("acme/widget");
+    fs::create_dir_all(&folder).unwrap();
+    let listener = UnixListener::bind(folder.join("console.sock")).expect("the child socket binds");
+    let mcp_listener = UnixListener::bind(folder.join("mcp.sock")).expect("the mcp socket binds");
+    let stop = Arc::new(AtomicBool::new(false));
+    let site: Arc<dyn tehas_ports::Site + Send + Sync> = Arc::new(ChildSite {
+        inner: faulty.clone(),
+        refused,
+    });
+    let accepted = stop.clone();
+    std::thread::spawn(move || {
+        let desk = tehas_adapter_api::lend::Desk::new(std::time::Duration::from_secs(60));
+        while !accepted.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    let site = site.clone();
+                    let desk = desk.clone();
+                    std::thread::spawn(move || {
+                        tehas_adapter_api::serve::answer(
+                            stream,
+                            tehas_adapter_api::sockets::Socket::Console,
+                            &*site,
+                            &desk,
+                        );
+                    });
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    // The read-only door the release reads ask for: the site's own answers,
+    // so a release list and its assets come back over the child socket.
+    let reads: Arc<dyn tehas_ports::Site + Send + Sync> = faulty;
+    let reading = stop.clone();
+    std::thread::spawn(move || {
+        let desk = tehas_adapter_api::lend::Desk::new(std::time::Duration::from_secs(60));
+        while !reading.load(Ordering::Relaxed) {
+            match mcp_listener.accept() {
+                Ok((stream, _)) => {
+                    let reads = reads.clone();
+                    let desk = desk.clone();
+                    std::thread::spawn(move || {
+                        SERVING.with(|serving| *serving.borrow_mut() = Some(desk.clone()));
+                        tehas_adapter_api::serve::answer(
+                            stream,
+                            tehas_adapter_api::sockets::Socket::Mcp,
+                            &*reads,
+                            &desk,
+                        );
+                    });
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    ChildHost { dir, stop }
+}
+
+/// The site the fake child serves: the answers the child's console
+/// socket owes the unit, and a spoken refusal for everything else.
+struct ChildSite {
+    inner: Arc<Faulty<FakeSite>>,
+    refused: PathBuf,
+}
+
+/// The ask the fake child refused: recorded for the case, said aloud,
+/// and answered as a site that does not serve this port does.
+fn child_refused(at: &Path, what: &str) -> tehas_ports::Outcome {
+    use std::io::Write;
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(at) {
+        let _ = f.write_all(format!("{what}\n").as_bytes());
+    }
+    eprintln!("fake child: refused {what}");
+    tehas_ports::Outcome::Refused(tehas_ports::Refusal::Unsupported)
+}
+
+impl ChildSite {
+    /// The ask the child refused.
+    fn refused(&self, what: &str) -> tehas_ports::Outcome {
+        child_refused(&self.refused, what)
+    }
+}
+
+impl tehas_ports::Site for ChildSite {
+    fn realms(&self) -> &[tehas_ports::Realm] {
+        self.inner.realms()
+    }
+    fn tickets(
+        &self,
+        _: &tehas_ports::Actor,
+        _: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::Tickets + Send>> {
+        Err(self.refused("tickets"))
+    }
+    fn ticket_writes(
+        &self,
+        by: &tehas_ports::Actor,
+        caller: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::TicketWrites + Send>> {
+        self.inner.ticket_writes(by, caller)
+    }
+    fn blueprints(
+        &self,
+        _: &tehas_ports::Actor,
+        _: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::Blueprints + Send>> {
+        Err(self.refused("blueprints"))
+    }
+    fn blueprint_writes(
+        &self,
+        _: &tehas_ports::Actor,
+        _: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::BlueprintWrites + Send>> {
+        Err(self.refused("blueprint_writes"))
+    }
+    fn code_host(
+        &self,
+        _: &tehas_ports::Actor,
+        _: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHost + Send>> {
+        Err(self.refused("code_host"))
+    }
+    fn code_host_writes(
+        &self,
+        _: &tehas_ports::Actor,
+        _: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::CodeHostWrites + Send>> {
+        Err(self.refused("code_host_writes"))
+    }
+    fn identity(
+        &self,
+        _: &tehas_ports::Actor,
+        _: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::Identity + Send>> {
+        Ok(Box::new(ChildIdentity {
+            refused: self.refused.clone(),
+        }))
+    }
+    fn board(
+        &self,
+        _: &tehas_ports::Actor,
+        _: tehas_ports::Caller,
+    ) -> tehas_ports::Got<Box<dyn tehas_ports::Board + Send>> {
+        Err(self.refused("board"))
+    }
+    fn meter(&self) -> Vec<tehas_ports::MeterRow> {
+        self.inner.meter()
+    }
+    fn mark_name(&self, mark: &tehas_ports::Mark) -> String {
+        self.inner.mark_name(mark)
+    }
+    fn read_names(&self, text: &str) -> tehas_ports::Got<Vec<tehas_ports::Named>> {
+        self.inner.read_names(text)
+    }
+    fn read_page(
+        &self,
+        page: &tehas_ports::SitePage,
+    ) -> tehas_ports::Got<Option<tehas_ports::WebLink>> {
+        self.inner.read_page(page)
+    }
+    fn until(&self, _: tehas_ports::At) -> Arc<dyn tehas_ports::Site> {
+        Arc::new(ChildSite {
+            inner: self.inner.clone(),
+            refused: self.refused.clone(),
+        })
+    }
+}
+
+/// The identity the fake child answers with: the login question of the
+/// ids record, answered as the gh stub answers it (the `uid` rule), and
+/// a spoken refusal for every other ask of the port.
+struct ChildIdentity {
+    refused: PathBuf,
+}
+
+impl ChildIdentity {
+    /// The ask this handle refused, spoken as the site's is.
+    fn refused(&self, what: &str) -> tehas_ports::Outcome {
+        child_refused(&self.refused, what)
+    }
+}
+
+impl tehas_ports::Identity for ChildIdentity {
+    fn me(&mut self) -> tehas_ports::Got<tehas_ports::Account> {
+        Err(self.refused("identity.me"))
+    }
+    fn standing(&mut self, _: &tehas_ports::AccountId) -> tehas_ports::Got<tehas_ports::Standing> {
+        Err(self.refused("identity.standing"))
+    }
+    fn account_by_login(
+        &mut self,
+        login: &tehas_ports::Login,
+    ) -> tehas_ports::Got<tehas_ports::Account> {
+        // A login `Host::child_gone` named resolves to no account.
+        let gone =
+            fs::read_to_string(self.refused.with_file_name("child-gone")).unwrap_or_default();
+        if gone.lines().any(|l| l == login.as_str()) {
+            return Err(tehas_ports::Outcome::NotFound);
+        }
+        let mut account = tehas_ports::Account::new(
+            tehas_ports::Realm::CodeHost,
+            login.clone(),
+            if login.as_str().ends_with("[bot]") {
+                tehas_ports::AccountKind::Bot
+            } else {
+                tehas_ports::AccountKind::Person
+            },
+        );
+        account.id = Some(tehas_ports::AccountId::new(uid(login.as_str()).to_string()));
+        Ok(account)
+    }
+    fn assignable(&mut self, _: &tehas_ports::AccountId) -> tehas_ports::Got<bool> {
+        Err(self.refused("identity.assignable"))
+    }
+    fn public(&mut self) -> tehas_ports::Got<bool> {
+        Err(self.refused("identity.public"))
+    }
+}
+
+impl tehas_ports::Reports for ChildIdentity {
+    fn take_reports(&mut self) -> tehas_ports::Got<Vec<tehas_ports::Report>> {
+        Ok(Vec::new())
+    }
+}
+
+/// The served site of a case: the wrapped fake, for the calls and the
+/// writes it took, and the sockets that answer for it.
+pub struct Serve {
+    world: FakeWorld,
+    faulty: Arc<Faulty<FakeSite>>,
+    carried: Carried,
+    _served: Arc<Served>,
+    _child: ChildHost,
+}
+
+impl Serve {
+    /// Each release read the site was handed, in order, with the token
+    /// its frame carried: none where it went out as nobody.
+    pub fn carried(&self) -> Vec<(tehas_ports::fake::Op, Option<String>)> {
+        self.carried
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// The child answers for `project` too, over the same world: its
+    /// folder is the served one's (the built-in repository's read).
+    pub fn answer_for(&self, project: &str) {
+        let at = self._child.dir.join(project);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(self._child.dir.join("acme/widget"), at).unwrap();
+    }
+
+    /// The times the site answered `op` across every run it served.
+    pub fn calls(&self, op: tehas_ports::fake::Op) -> u32 {
+        self.faulty.calls(op)
+    }
+
+    /// Every write the world took, oldest first.
+    pub fn wrote(&self) -> Vec<tehas_ports::Write> {
+        self.world.wrote().into_iter().map(|w| w.what).collect()
+    }
+}
+
+/// The world of a served case: the instance's repository, on the clock of
+/// now, the account of the factory among its accounts.
+pub fn site_world() -> FakeWorld {
+    FakeWorld::new()
+        .named("acme/widget")
+        .on_clock(tehas_ports::fake::Clock::new(tehas_ports::At::new(
+            tehas_core::time::now(),
+        )))
 }
 
 impl Drop for Host {
@@ -967,6 +1465,11 @@ impl Drop for Host {
         }
         let denied = fs::read_to_string(self.t.join("denied")).unwrap_or_default();
         assert!(denied.is_empty(), "no stub stands in for:\n{denied}");
+        let refused = fs::read_to_string(self.t.join("child-refused")).unwrap_or_default();
+        assert!(
+            refused.is_empty(),
+            "the fake child was asked beyond the ids and the labels:\n{refused}"
+        );
     }
 }
 
@@ -1058,7 +1561,7 @@ pub fn s(p: &Path) -> String {
     p.display().to_string()
 }
 
-fn cp(from: &[&Path], to: &Path) {
+pub fn cp(from: &[&Path], to: &Path) {
     let out = Command::new("cp")
         .arg("-R")
         .args(from)

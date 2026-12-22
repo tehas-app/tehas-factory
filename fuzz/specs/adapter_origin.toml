@@ -1,0 +1,3 @@
+crate = "tehas_adapter_api"
+doc = ["The grants' origin reader `Origin::new` and the host name check", "`dns_name`, over the same bytes (#3352)."]
+name = "adapter_origin"

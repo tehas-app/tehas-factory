@@ -4,8 +4,15 @@
 //!
 //! The checks run in the order the script has always made them, so a bad
 //! argument and a broken tree are named as before. Nothing is written until
-//! every check has passed, and the tarball and its .sha256 reach the out dir
-//! last, the .sha256 first.
+//! every check has passed, and the packages and their .sha256 reach the out
+//! dir last, the .sha256 first.
+//!
+//! A tag at or past [`release::FIRST_NEW`] is packed twice from the one staged tree:
+//! as `tehas-factory-<tag>/...`, whose name an outside reader of the release
+//! takes as its own, and under the older `tehas-<tag>/`, so that hosts of
+//! 2.0 and 2.1 keep finding the file they ask for. The two written files are
+//! read back and compared member by member before either leaves the stage,
+//! so a release never signs two packages that disagree.
 //!
 //! A relative --console, program or out dir is read from the working
 //! directory while the arguments are checked and from the tree after that, as
@@ -19,6 +26,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use tehas_core::features::AdapterPin;
+use tehas_core::release;
 
 /// A refusal: the exit status and what is said after "pack-release: ".
 #[derive(Debug, PartialEq)]
@@ -55,11 +63,23 @@ pub struct Args {
     pub programs: [String; 10],
     /// The adapter's component, empty when it was not given.
     pub component: String,
+    /// The adapter's route table, beside the component, empty when it was
+    /// not given.
+    pub routes: String,
+    /// The adapter's persisted operations, beside its table, empty when it
+    /// was not given.
+    pub operations: String,
+    /// The kit folder the entry names, empty when not given.
+    pub kit: String,
     /// The front, empty when it was not given.
     front: String,
     /// The plugin engine and its WIT listing, empty when not given.
     engine: String,
     engine_wit: String,
+    /// vipune and oo, built once for the sandbox image and the host (the
+    /// base.Dockerfile stage cargo-tools-out), empty when not given.
+    vipune: String,
+    oo: String,
     pub arch: String,
     pub commit: String,
     pub rukas_commit: String,
@@ -89,9 +109,14 @@ pub fn parse(args: &[String]) -> Result<Parsed, Fail> {
         match arg {
             "--console" => a.console = value("a path")?,
             "--component" => a.component = value("a path")?,
+            "--routes" => a.routes = value("a path")?,
+            "--operations" => a.operations = value("a path")?,
+            "--kit" => a.kit = value("a path")?,
             "--front" => a.front = value("a path")?,
             "--engine" => a.engine = value("a path")?,
             "--engine-wit" => a.engine_wit = value("a path")?,
+            "--vipune" => a.vipune = value("a path")?,
+            "--oo" => a.oo = value("a path")?,
             "--arch" => a.arch = value("x86_64 or aarch64")?,
             "--commit" => a.commit = value("a commit")?,
             "--rukas-commit" => a.rukas_commit = value("a commit")?,
@@ -200,9 +225,24 @@ pub fn pin_env(text: &str, key: &str, value: &str) -> Option<String> {
 const FRONT: &str = "front/tehas-front";
 const ENGINE: &str = "engine/engine.wasm";
 const ENGINE_WIT: &str = "engine/engine.wasm.wit";
+/// Where vipune and oo go, under libexec/: host/sandbox/build.sh and
+/// bootstrap.sh look for them there.
+const TOOLS_VIPUNE: &str = "tools/vipune";
+const TOOLS_OO: &str = "tools/oo";
+/// Where the kit goes beside its component; build.sh hands it to the image build.
+const ADAPTER_KIT: &str = "adapter/kit";
+
+/// The most bytes a kit member's path may take below the top folder: the room
+/// the 100 byte name field of a tar header leaves for the kit's own path
+/// under the higher of the two tops, which a strict reader reads alone.
+const KIT_PATH_MAX: usize = 69;
 
 /// The pin of the adapter's component, in the tree.
 const PIN: &str = "api/adapter/component.pin";
+
+/// The release's default entries, in the tree: its entry of the adapter's
+/// plugin names the route table the host reads beside the component.
+const DEFAULTS: &str = "api/plugins-default";
 
 /// The pin of the plugin engine, in the tree.
 const ENGINE_PIN: &str = "api/engine/pin";
@@ -385,6 +425,45 @@ fn chmod_755(p: &Path) -> bool {
     fs::set_permissions(p, fs::Permissions::from_mode(0o755)).is_ok()
 }
 
+/// Copy the kit folder into the stage: files and directories alone, so a link
+/// is refused by name and a member too deep for a tar header too. Files go in
+/// as 644: a release's kit is read, not run.
+fn cp_kit(from: &Path, to: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    fn walk(from: &Path, to: &Path, rel: &str) -> Result<(), String> {
+        for e in fs::read_dir(from).map_err(|e| format!("cannot read the kit folder: {e}"))? {
+            let e = e.map_err(|e| format!("cannot read the kit folder: {e}"))?;
+            let path = format!("{rel}{}", e.file_name().to_string_lossy());
+            if format!("libexec/{ADAPTER_KIT}/{path}").len() > KIT_PATH_MAX {
+                return Err(format!(
+                    "the kit holds {path}, over the {KIT_PATH_MAX} bytes a kit path may take below the top folder"
+                ));
+            }
+            let kind = e
+                .file_type()
+                .map_err(|e| format!("cannot read the kit folder: {e}"))?;
+            let dst = to.join(&path);
+            if kind.is_dir() {
+                fs::create_dir_all(&dst)
+                    .map_err(|e| format!("cannot make the kit folder {path}: {e}"))?;
+                walk(&e.path(), to, &format!("{path}/"))?;
+            } else if kind.is_file() {
+                fs::copy(e.path(), &dst)
+                    .map_err(|e| format!("cannot copy the kit file {path}: {e}"))?;
+                fs::set_permissions(&dst, fs::Permissions::from_mode(0o644))
+                    .map_err(|e| format!("cannot set the kit file {path}: {e}"))?;
+            } else {
+                return Err(format!(
+                    "the kit holds {path}, which is no file and no directory, which is all a release carries"
+                ));
+            }
+        }
+        Ok(())
+    }
+    fs::create_dir_all(to).map_err(|e| format!("cannot make the kit folder: {e}"))?;
+    walk(from, to, "")
+}
+
 /// mv: a rename, or a copy and a removal across file systems.
 fn mv(from: &Path, to: &Path) -> io::Result<()> {
     if fs::rename(from, to).is_ok() {
@@ -394,11 +473,197 @@ fn mv(from: &Path, to: &Path) -> io::Result<()> {
     fs::remove_file(from)
 }
 
-/// What a pack wrote: the tarball's path and the line of its .sha256.
+/// What a pack wrote: the tarball's path and the line of its .sha256. A pack
+/// of a tag at or past [`release::FIRST_NEW`] names the newer file, as it named the
+/// only file before.
 #[derive(Debug, PartialEq)]
 pub struct Packed {
     pub tarball: String,
     pub sha_line: String,
+}
+
+/// One member of a package, as a strict reader of the file takes it: its path
+/// below the top folder, whether it is a file or a directory, its mode and
+/// its size in bytes.
+#[derive(Debug, PartialEq)]
+struct Member {
+    path: String,
+    file: bool,
+    mode: u32,
+    bytes: u64,
+}
+
+/// An octal field of a tar header: digits, then spaces or zeros.
+fn octal(field: &[u8]) -> u64 {
+    let text = String::from_utf8_lossy(field);
+    u64::from_str_radix(text.trim_end_matches([' ', '\0']).trim(), 8).unwrap_or(0)
+}
+
+/// The member name of a tar header: the name field, with the ustar prefix
+/// glued back in front of it when the header split the two.
+fn name_field(h: &[u8; 512]) -> String {
+    let take = |r: std::ops::Range<usize>| {
+        let f = &h[r];
+        let end = f.iter().position(|b| *b == 0).unwrap_or(f.len());
+        String::from_utf8_lossy(&f[..end]).into_owned()
+    };
+    let name = take(0..100);
+    let prefix = take(345..500);
+    match (prefix.is_empty(), name.is_empty()) {
+        (true, _) => name,
+        (false, true) => prefix,
+        (false, false) => format!("{prefix}/{name}"),
+    }
+}
+
+/// The members of a package, read from the file's very bytes the way a strict
+/// reader outside this repository reads them. A member that is no regular
+/// file and no directory stops the read: a release carries those two alone.
+fn members_of(tarball: &Path, top: &str) -> Result<Vec<Member>, Fail> {
+    let out = Command::new("gzip")
+        .arg("-dc")
+        .arg(tarball)
+        .output()
+        .map_err(|e| Fail {
+            code: 1,
+            msg: format!("cannot read the package to compare it: {e}"),
+        })?;
+    if !out.status.success() {
+        return fail(
+            1,
+            format!(
+                "gzip refused the package: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+        );
+    }
+    let bytes = out.stdout;
+    let mut members = Vec::new();
+    let mut off = 0usize;
+    while off + 512 <= bytes.len() {
+        let h: &[u8; 512] = &bytes[off..off + 512].try_into().map_err(|_| Fail {
+            code: 1,
+            msg: "the package ends inside a header".into(),
+        })?;
+        if h.iter().all(|b| *b == 0) {
+            break;
+        }
+        let typeflag = h[156];
+        if !matches!(typeflag, b'0' | 0 | b'5') {
+            return fail(
+                1,
+                format!(
+                    "{}: a member is no regular file and no directory, which is all a release carries",
+                    tarball.display()
+                ),
+            );
+        }
+        let full = name_field(h);
+        let Some(path) = full.strip_prefix(top) else {
+            return fail(
+                1,
+                format!("{top} holds no member {full}: the package is not one top folder deep",),
+            );
+        };
+        let size = octal(&h[124..136]);
+        members.push(Member {
+            path: path.to_string(),
+            file: typeflag != b'5',
+            mode: octal(&h[100..108]) as u32,
+            bytes: size,
+        });
+        off += 512 + size.div_ceil(512) as usize * 512;
+    }
+    Ok(members)
+}
+
+/// Compare two packages entry by entry: the path below the top folder, the
+/// kind, the mode and the bytes of each member have to agree, in order, so a
+/// doubled entry shows. The count of members is the answer; a difference is
+/// the refusal.
+fn same_packages(old: &[Member], new: &[Member]) -> Result<usize, Fail> {
+    if old.len() != new.len() {
+        return fail(
+            1,
+            format!(
+                "the two packages are not the same release: one holds {} entries, the other {}",
+                old.len(),
+                new.len()
+            ),
+        );
+    }
+    for (a, b) in old.iter().zip(new) {
+        if a == b {
+            continue;
+        }
+        let why = if a.path != b.path {
+            format!("{:?} where the other holds {:?}", a.path, b.path)
+        } else if a.file != b.file {
+            format!(
+                "{:?} is a {} in one package and a {} in the other",
+                a.path,
+                if a.file { "file" } else { "directory" },
+                if b.file { "file" } else { "directory" }
+            )
+        } else if a.mode != b.mode {
+            format!(
+                "{:?} has mode {:o} in one package and {:o} in the other",
+                a.path, a.mode, b.mode
+            )
+        } else {
+            format!(
+                "{:?} holds {} bytes in one package and {} in the other",
+                a.path, a.bytes, b.bytes
+            )
+        };
+        return fail(
+            1,
+            format!("the two packages are not the same release: {why}"),
+        );
+    }
+    Ok(old.len())
+}
+
+/// Refuse a member of the staged tree whose name would not fit the 100 byte
+/// name field of a tar header under the new top folder: the strict reader
+/// outside this repository reads a name from that field alone.
+fn names_fit(stage_dir: &Path, top: &str) -> Result<(), Fail> {
+    fn walk(dir: &Path, rel: &str, top: &str) -> Result<(), Fail> {
+        for e in fs::read_dir(dir).map_err(|e| Fail {
+            code: 1,
+            msg: format!("cannot read the staged tree: {e}"),
+        })? {
+            let e = e.map_err(|e| Fail {
+                code: 1,
+                msg: format!("cannot read the staged tree: {e}"),
+            })?;
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            let path = format!("{rel}{name}");
+            let is_dir = e
+                .file_type()
+                .map_err(|e| Fail {
+                    code: 1,
+                    msg: format!("cannot read the staged tree: {e}"),
+                })?
+                .is_dir();
+            let full = format!("{top}/{path}{}", if is_dir { "/" } else { "" });
+            if full.len() > 100 {
+                return fail(
+                    1,
+                    format!(
+                        "{path} is too deep for {top}/: a name field of a tar header holds 100 bytes, and this member would need {}",
+                        full.len()
+                    ),
+                );
+            }
+            if is_dir {
+                walk(&e.path(), &format!("{path}/"), top)?;
+            }
+        }
+        Ok(())
+    }
+    walk(stage_dir, "", top)
 }
 
 /// Pack a release. `pack_root` is TEHAS_PACK_ROOT and `pwd` the working
@@ -438,7 +703,7 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
     for p in a
         .programs
         .iter()
-        .chain([&a.front])
+        .chain([&a.front, &a.vipune, &a.oo])
         .filter(|p| !p.is_empty())
     {
         if !is_file(&here(p)) || !is_exec(&here(p)) {
@@ -458,6 +723,33 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
     }
     if !a.component.is_empty() && !is_file(&here(&a.component)) {
         return fail(64, format!("no component at: {}", a.component));
+    }
+    // The host reads its route table and its persisted operations beside
+    // the component: a host given a component and no table serves without
+    // a wire and refuses every request as off its routes, so the three go
+    // together (#5102).
+    match (a.component.is_empty(), a.routes.is_empty()) {
+        (false, true) => return fail(64, "--component needs --routes"),
+        (true, false) => return fail(64, "--routes needs --component"),
+        _ => {}
+    }
+    match (a.component.is_empty(), a.operations.is_empty()) {
+        (false, true) => return fail(64, "--component needs --operations"),
+        (true, false) => return fail(64, "--operations needs --component"),
+        _ => {}
+    }
+    if !a.routes.is_empty() && !is_file(&here(&a.routes)) {
+        return fail(64, format!("no routes at: {}", a.routes));
+    }
+    if !a.operations.is_empty() && !is_file(&here(&a.operations)) {
+        return fail(64, format!("no operations at: {}", a.operations));
+    }
+    // The kit travels beside the component, never on its own.
+    if a.component.is_empty() && !a.kit.is_empty() {
+        return fail(64, "--kit needs --component");
+    }
+    if !a.kit.is_empty() && !(is_dir(&here(&a.kit)) && is_file(&here(&a.kit).join("kit.json"))) {
+        return fail(64, format!("no kit folder with a kit.json at: {}", a.kit));
     }
     // The engine is checked by both of its pin's sums: neither goes alone.
     match (a.engine.is_empty(), a.engine_wit.is_empty()) {
@@ -524,9 +816,17 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
     let dirs = release_list(&list, "dirs");
     let plain = release_list(&list, "plain");
     let extra = release_list(&list, "extra");
-    // Two empty lists would pass every check below without checking anything.
+    let without = release_list(&list, "without");
+    // Two empty lists would pass every check below without checking anything,
+    // and a missing [without] would silently pack what the list keeps out.
     if dirs.is_empty() || plain.is_empty() {
         return fail(1, format!("{rd}/lib/release.list names nothing to pack"));
+    }
+    if without.is_empty() {
+        return fail(
+            1,
+            format!("{rd}/lib/release.list has no [without] section to keep out"),
+        );
     }
     for (list, ok) in [
         (&dirs, is_dir as fn(&Path) -> bool),
@@ -561,6 +861,70 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
                 1,
                 format!("{} is not of the adapter's world: {why}", a.component),
             );
+        }
+        // The table the host reads beside the component is the one the
+        // release's default entry names for the pinned component, held to
+        // it as the host holds an installed one; the operations beside it
+        // are the ones the host reads with it, through its own reader.
+        let Ok(defaults) = fs::read_to_string(at(DEFAULTS)) else {
+            return fail(1, format!("{DEFAULTS} is missing from {rd}"));
+        };
+        let (want, _) =
+            tehas_core::features::release_routes_sha256(&text, defaults.as_bytes(), &hash)
+                .or_else(|why| fail(1, format!("{rd}/{DEFAULTS}: {why}")))?;
+        let Ok(routes) = fs::read(at(&a.routes)) else {
+            return fail(1, format!("cannot read {}", a.routes));
+        };
+        let given = tehas_core::sum::sha256_hex(&routes);
+        if given != want {
+            return fail(
+                1,
+                format!(
+                    "{}: sha256 {given} is not the route table {DEFAULTS} names for the pinned component, {want} of {}",
+                    a.routes, pin.tag
+                ),
+            );
+        }
+        let Ok(operations) = fs::read(at(&a.operations)) else {
+            return fail(1, format!("cannot read {}", a.operations));
+        };
+        if let Err(why) = tehas_core::plugin::dist::read_adapter(&routes, Some(&operations), None) {
+            return fail(1, format!("{} is refused: {why}", a.operations));
+        }
+        // The kit the entry names is held to the entry as the component is to
+        // the pin; an entry of no kit packs none, the entry being neutral.
+        let kit_want = tehas_core::features::release_entry(&text, defaults.as_bytes(), &hash)
+            .or_else(|why| fail(1, format!("{rd}/{DEFAULTS}: {why}")))?
+            .kit_sha256;
+        match (kit_want, a.kit.is_empty()) {
+            (Some(want), false) => {
+                let Ok(bytes) = fs::read(at(&a.kit).join("kit.json")) else {
+                    return fail(1, format!("cannot read {}", a.kit));
+                };
+                let kit_hash = tehas_core::sum::sha256_hex(&bytes);
+                if kit_hash != want {
+                    let why = format!(
+                        "{}: sha256 {kit_hash} is not the kit {DEFAULTS} names for the pinned component, {want} of {}",
+                        a.kit, pin.tag
+                    );
+                    return fail(1, why);
+                }
+            }
+            (Some(want), true) => {
+                let why = format!(
+                    "the entry names a kit, {want} of {}: --kit names its folder",
+                    pin.tag
+                );
+                return fail(64, why);
+            }
+            (None, false) => {
+                let why = format!("--kit names a kit and the entry of {} names none", pin.tag);
+                return fail(64, why);
+            }
+            (None, true) => eprintln!(
+                "{DEFAULTS}: the entry of {} names no kit: none packed",
+                pin.tag
+            ),
         }
     }
     // The engine and its listing are the ones the engine pin names.
@@ -604,10 +968,10 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
         );
     }
 
-    let name = format!("tehas-{}", a.tag);
-    let tarball = format!("{name}-linux-{}.tar.gz", a.arch);
+    let old = release::old_package(&a.tag, &a.arch);
+    let (name, tarball) = (old.top, old.file);
     // The architecture the tarball's name promises is read from the programs.
-    let given_programs: Vec<&String> = [&a.console, &a.front]
+    let given_programs: Vec<&String> = [&a.console, &a.front, &a.vipune, &a.oo]
         .into_iter()
         .chain(a.programs.iter())
         .filter(|p| !p.is_empty())
@@ -629,7 +993,13 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
     }
     // cp keeps a link and tar writes what it points at, so a link out of the
     // tree would put a file that is not in the tree inside a release.
-    let found: Vec<String> = links(&root, &[dirs.clone(), extra.clone()].concat());
+    let mut found: Vec<String> = links(&root, &[dirs.clone(), extra.clone()].concat());
+    // A link below a kept-out path travels in no package.
+    found.retain(|f| {
+        !without
+            .iter()
+            .any(|w| f == w || f.starts_with(&format!("{w}/")))
+    });
     if !found.is_empty() {
         let names: Vec<&str> = found.iter().take(10).map(String::as_str).collect();
         return fail(
@@ -641,15 +1011,23 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
         );
     }
     let out_dir = at(&a.out_dir);
-    let out_tarball = out_dir.join(&tarball);
-    let out_sha = out_dir.join(format!("{tarball}.sha256"));
-    if out_tarball.symlink_metadata().is_ok() || out_sha.symlink_metadata().is_ok() {
+    // Both names are checked before a byte is staged: a repack either takes
+    // the whole set or leaves the out dir as it found it.
+    let both = release::packs_both(&a.tag);
+    let new = release::new_package(&a.tag, &a.arch);
+    let (new_name, new_tarball) = (new.top, new.file);
+    let mut wanted = vec![tarball.clone(), format!("{tarball}.sha256")];
+    if both {
+        wanted.push(new_tarball.clone());
+        wanted.push(format!("{new_tarball}.sha256"));
+    }
+    if let Some(f) = wanted
+        .iter()
+        .find(|f| out_dir.join(f).symlink_metadata().is_ok())
+    {
         return fail(
             1,
-            format!(
-                "{}/{tarball} already exists; remove it to repack",
-                a.out_dir
-            ),
+            format!("{}/{} already exists; remove it to repack", a.out_dir, f),
         );
     }
 
@@ -682,6 +1060,22 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
             return fail(1, format!("cannot copy {}", extra.join(" ")));
         }
     }
+    // What the list keeps out goes out of the stage before the programs are
+    // laid in: both packages are written from what is left.
+    for entry in &without {
+        if entry.is_empty()
+            || entry.starts_with('/')
+            || entry
+                .split('/')
+                .any(|c| c.is_empty() || c == "." || c == "..")
+        {
+            return fail(
+                1,
+                format!("[without] names {entry}, which is not a path below the tree"),
+            );
+        }
+        let _ = fs::remove_dir_all(stage_dir.join(entry));
+    }
     let libexec = stage_dir.join("libexec");
     if fs::copy(at(&a.console), libexec.join("console")).is_err() {
         return fail(1, "cannot copy the console");
@@ -702,9 +1096,17 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
     // directories alone.
     for (from, to, mode) in [
         (&a.component, tehas_core::features::ADAPTER_COMPONENT, 0o644),
+        (&a.routes, tehas_core::features::ADAPTER_ROUTES, 0o644),
+        (
+            &a.operations,
+            tehas_core::features::ADAPTER_OPERATIONS,
+            0o644,
+        ),
         (&a.front, FRONT, 0o755),
         (&a.engine, ENGINE, 0o644),
         (&a.engine_wit, ENGINE_WIT, 0o644),
+        (&a.vipune, TOOLS_VIPUNE, 0o755),
+        (&a.oo, TOOLS_OO, 0o755),
     ] {
         use std::os::unix::fs::PermissionsExt;
         if from.is_empty() {
@@ -717,6 +1119,13 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
         if !copied {
             return fail(1, format!("cannot copy {from}"));
         }
+    }
+    // The kit beside its component: the folder whole, files and
+    // directories alone, no member whose path would not fit a tar
+    // header under the higher top.
+    if !a.kit.is_empty() {
+        cp_kit(&at(&a.kit), &libexec.join(ADAPTER_KIT))
+            .map_err(|why| Fail { code: 1, msg: why })?;
     }
 
     // The checkout's versions.env stays the record of every other version;
@@ -764,27 +1173,94 @@ pub fn pack(a: &Args, pack_root: Option<&str>, pwd: &Path) -> Result<Packed, Fai
     if !tarred {
         return fail(1, "tar failed");
     }
-    let Ok(bytes) = fs::read(&partial) else {
-        return fail(1, "cannot read the tarball to hash it");
+
+    // The second package is the one staged tree seen under the new top: tar
+    // rewrites the top of every header on its way in, so no file is staged
+    // or hashed twice.
+    let mut partial_new: Option<PathBuf> = None;
+    if both {
+        names_fit(&stage_dir, &new_name)?;
+        let p = stage.0.join(format!("{new_tarball}.partial"));
+        let top = format!("s,^{name},{new_name},");
+        let tarred = Command::new("tar")
+            .arg("-czf")
+            .arg(&p)
+            .arg("-C")
+            .arg(&stage.0)
+            .arg(format!("--transform={top}"))
+            .arg(&name)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !tarred {
+            return fail(1, "tar failed");
+        }
+        partial_new = Some(p);
+    }
+
+    // Read the two files themselves back, the way a strict reader outside
+    // this repository reads them, and compare them entry by entry before
+    // either reaches the out dir: a release never signs two packages that
+    // disagree, and a difference leaves neither.
+    let mut packages: Vec<(&Path, &str)> = vec![(&partial, tarball.as_str())];
+    if let Some(p) = &partial_new {
+        let old = members_of(&partial, &format!("{name}/"))?;
+        let new = members_of(p, &format!("{new_name}/"))?;
+        let count = same_packages(&old, &new)?;
+        eprintln!(
+            "{tarball} and {new_tarball} agree entry for entry: {count} members, kinds, modes and bytes alike"
+        );
+        packages.push((p.as_path(), new_tarball.as_str()));
+    }
+
+    // The .sha256 lines are staged beside the tarballs they name, the .sha256
+    // files move out first, and a move that fails takes back every file that
+    // did move.
+    let mut written: Vec<PathBuf> = Vec::new();
+    let unwind = |written: &mut Vec<PathBuf>| {
+        while let Some(p) = written.pop() {
+            let _ = fs::remove_file(&p);
+        }
     };
-    let hash = tehas_core::sum::sha256_hex(&bytes);
-    // sha256sum -c reads it from the out dir: the hash, two spaces, the name.
-    let sha_line = format!("{hash}  {tarball}");
-    let staged_sha = stage.0.join(format!("{tarball}.sha256"));
-    if fs::write(&staged_sha, format!("{sha_line}\n")).is_err() {
-        return fail(1, "cannot write the hash line");
+    let mut result: Option<Packed> = None;
+    for (partial, fname) in packages {
+        let Ok(bytes) = fs::read(partial) else {
+            unwind(&mut written);
+            return fail(1, "cannot read the tarball to hash it");
+        };
+        let hash = tehas_core::sum::sha256_hex(&bytes);
+        // sha256sum -c reads it from the out dir: the hash, two spaces, the name.
+        let sha_line = format!("{hash}  {fname}");
+        let staged_sha = stage.0.join(format!("{fname}.sha256"));
+        if fs::write(&staged_sha, format!("{sha_line}\n")).is_err() {
+            unwind(&mut written);
+            return fail(1, "cannot write the hash line");
+        }
+        let mut moved = false;
+        for (from, to) in [
+            (staged_sha.clone(), out_dir.join(format!("{fname}.sha256"))),
+            (partial.to_path_buf(), out_dir.join(fname)),
+        ] {
+            if mv(&from, &to).is_err() {
+                moved = true;
+                break;
+            }
+            written.push(to);
+        }
+        if moved {
+            unwind(&mut written);
+            return fail(1, format!("cannot put {} in {}", fname, a.out_dir));
+        }
+        // The last package written is the one the caller is told about: the
+        // new file when there are two, the old file when there is one.
+        result = Some(Packed {
+            tarball: format!("{}/{}", a.out_dir, fname),
+            sha_line,
+        });
     }
-    if mv(&staged_sha, &out_sha).is_err() {
-        return fail(1, format!("cannot put the .sha256 in {}", a.out_dir));
-    }
-    if mv(&partial, &out_tarball).is_err() {
-        let _ = fs::remove_file(&out_sha);
-        return fail(1, format!("cannot put the tarball in {}", a.out_dir));
-    }
-    Ok(Packed {
-        tarball: format!("{}/{tarball}", a.out_dir),
-        sha_line,
-    })
+    let Some(packed) = result else {
+        return fail(1, "the pack wrote no package");
+    };
+    Ok(packed)
 }
 
 #[cfg(test)]

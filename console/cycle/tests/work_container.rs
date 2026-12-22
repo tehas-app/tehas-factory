@@ -562,9 +562,10 @@ fn exactly_the_documented_paths_are_mounted() {
 #[test]
 fn with_files_given_exactly_the_documented_paths_and_the_issues_directory_are_mounted() {
     let w = World::new("mounts-files");
-    w.stub_github();
     w.images_on(&[]);
     w.issue_is("Words only.", "", "");
+    // The issue's links are read on the site, as on a served host.
+    w.writes_to_site();
     ok2(&w.work7());
     let mut want = lines(&w.mounts_off());
     want.push(format!(
@@ -1113,45 +1114,59 @@ fn no_token_to_be_had_starts_no_container() {
     let _ = fs::remove_dir_all(Home::new(&w.home).token_dir(TokenDir::App));
     let _ = fs::remove_dir_all(Home::new(&w.home).token_dir(TokenDir::Cycle));
     let key = w.path("no-such-key.pem").to_string_lossy().into_owned();
-    w.env("TEHAS_GITHUB_APP_KEY", &key);
+    w.env("TEHAS_ADAPTER_APP_KEY", &key);
     let r = w.work7();
     assert_eq!(r.rc, 1, "{}", r.out);
-    has(&r.out, "tehas work: no GitHub token for the app");
+    has(
+        &r.out,
+        "tehas work: no cycle token from the app, not starting a cycle",
+    );
     assert_eq!(docker_runs(&w), 0);
 }
 
 #[test]
-fn the_cycles_containers_are_given_the_cycle_token_and_the_hosts_token_is_nowhere_in_them() {
+fn the_cycles_containers_sign_from_the_cycle_credential_folder_and_the_hosts_token_is_nowhere_in_them(
+) {
     let w = World::new("cycle-token");
     w.clear_calls();
     w.work7();
-    assert_eq!(out(&w.calls("docker.token")), "ghs_cycle");
     has(&w.cycle_args().join("\n"), "pi-rukas-headless");
     let args = cat_calls(&w, "docker.args.");
     lacks(&args, "ghs_app");
     lacks(&args, "ghs_cycle");
-    has(&w.preflight_args().join("\n"), "GH_TOKEN");
+    // Neither the container's list nor the check's names the variable that
+    // once carried a token; both are given the cycle's credential folder,
+    // read-only, for their git to sign from.
+    let folder = Home::new(&w.home).token_dir(TokenDir::Cycle);
+    for args in [w.cycle_args(), w.preflight_args()] {
+        let line = args.join("\n");
+        lacks(&line, "GH_TOKEN");
+        has(
+            &line,
+            &format!("{}:/run/tehas/adapter:ro", folder.display()),
+        );
+    }
 }
 
 #[test]
-fn with_a_github_app_the_container_is_given_the_apps_narrowed_cycle_token_never_the_apps_own() {
+fn with_a_github_app_the_container_is_given_the_apps_narrowed_cycle_credentials_never_the_apps_own()
+{
     let w = World::new("app-token");
     w.clear_calls();
     w.work7();
-    assert_eq!(out(&w.calls("docker.token")), "ghs_cycle");
     let run_args = w.cycle_args().join("\n");
     has(&run_args, "pi-rukas-headless");
     has(
         &run_args,
         &format!(
-            "{}:/run/tehas/github:ro",
+            "{}:/run/tehas/adapter:ro",
             Home::new(&w.home).token_dir(TokenDir::Cycle).display()
         ),
     );
     lacks(&run_args, &format!("{}:", TokenDir::App.relative()));
     lacks(&run_args, "ghs_app");
     lacks(&run_args, "user-token");
-    lacks(&run_args, "github-app.pem");
+    lacks(&run_args, "adapter-app.pem");
     lacks(&cat_calls(&w, "docker."), "user-token");
 }
 
@@ -1165,9 +1180,9 @@ fn with_a_github_app_and_no_cycle_token_to_be_had_no_cycle_starts() {
             .token_dir(TokenDir::Cycle)
             .join("token.expires"),
     );
-    // No key to make one with: tehasbot github-token --cycle fails.
+    // No key to make one with: tehasbot adapter-token --cycle fails.
     let key = w.path("no-such-key.pem").to_string_lossy().into_owned();
-    w.env("TEHAS_GITHUB_APP_KEY", &key);
+    w.env("TEHAS_ADAPTER_APP_KEY", &key);
     let r = w.work7();
     assert_eq!(r.rc, 1, "{}", r.out);
     has(
@@ -1436,7 +1451,6 @@ fn lean_record(w: &World) {
 
 fn driver(name: &str) -> World {
     let w = World::new(name);
-    w.stub_github();
     lean_fresh(&w);
     w
 }
@@ -1490,50 +1504,6 @@ fn with_lean_off_driver_classic_and_a_record_with_no_driver_run_classic_work() {
 }
 
 #[test]
-fn a_record_with_no_driver_runs_classic_work() {
-    let w = lean_on("lean-none");
-    caps_lean(&w);
-    w.record_is("alice", "Words only.", &[]);
-    let r = w.work7();
-    ok2(&r);
-    assert_eq!(verb_line(&w), classic(&w, ""));
-}
-
-#[test]
-fn a_record_that_says_driver_lean_runs_work_lean_bounded_by_the_same_limit_and_deadline() {
-    let w = lean_on("lean-record");
-    caps_lean(&w);
-    lean_record(&w);
-    let r = w.work7();
-    ok2(&r);
-    assert_eq!(verb_line(&w), lean(&w));
-    let deadline: u64 = given_value(&w, "PI_ENSEMBLE_CYCLE_DEADLINE")
-        .parse()
-        .unwrap();
-    assert!(deadline > 0);
-    has(
-        &w.after("-e").join("\n"),
-        "PI_ENSEMBLE_HANDOFF_CHANNEL=host",
-    );
-    let exclude = fs::read_to_string(w.ws.join(".git/info/exclude")).unwrap();
-    assert_eq!(count_lines(&exclude, |l| l == "/.pi/lean-state/"), 1);
-    assert!(!cycle_exists(&w, "7.lean-refused"));
-}
-
-#[test]
-fn driver_lean_by_hand_runs_work_lean_and_driver_classic_runs_work() {
-    let w = lean_on("lean-hand");
-    caps_lean(&w);
-    let r = w.work(&["7", "--driver", "lean"]);
-    ok2(&r);
-    assert_eq!(verb_line(&w), lean(&w));
-    lean_fresh(&w);
-    lean_record(&w);
-    w.work(&["7", "--driver", "classic"]);
-    assert_eq!(verb_line(&w), classic(&w, ""));
-}
-
-#[test]
 fn driver_other_is_64_and_starts_nothing() {
     let w = lean_on("lean-other");
     let r = w.work(&["7", "--driver", "other"]);
@@ -1565,6 +1535,50 @@ fn a_lean_start_on_an_image_with_no_lean_is_78_starts_no_container_and_does_not_
     assert!(w.cycle_args().is_empty());
     assert!(w.preflight_args().is_empty());
     assert!(absent(&w.ws));
+}
+
+#[test]
+fn a_record_that_says_driver_lean_runs_work_lean_bounded_by_the_same_limit_and_deadline() {
+    let w = lean_on("lean-record");
+    caps_lean(&w);
+    lean_record(&w);
+    let r = w.work7();
+    ok2(&r);
+    assert_eq!(verb_line(&w), lean(&w));
+    let deadline: u64 = given_value(&w, "PI_ENSEMBLE_CYCLE_DEADLINE")
+        .parse()
+        .unwrap();
+    assert!(deadline > 0);
+    assert_eq!(given_value(&w, "PI_ENSEMBLE_HANDOFF_CHANNEL"), "host");
+    let exclude = fs::read_to_string(w.ws.join(".git/info/exclude")).unwrap();
+    assert_eq!(count_lines(&exclude, |l| l == "/.pi/lean-state/"), 1);
+    assert!(!cycle_exists(&w, "7.lean-refused"));
+}
+
+#[test]
+fn a_record_with_no_driver_runs_classic_work() {
+    let w = lean_on("lean-none");
+    caps_lean(&w);
+    w.record_is("alice", "Words only.", &[]);
+    let r = w.work7();
+    ok2(&r);
+    lacks(&r.out, "a run by hand");
+    assert_eq!(verb_line(&w), classic(&w, ""));
+}
+
+#[test]
+fn driver_lean_by_hand_runs_work_lean_and_driver_classic_runs_work() {
+    let w = lean_on("lean-hand");
+    caps_lean(&w);
+    let r = w.work(&["7", "--driver", "lean"]);
+    ok2(&r);
+    assert_eq!(verb_line(&w), lean(&w));
+    // The word of the hand stands over the driver the record names.
+    lean_fresh(&w);
+    lean_record(&w);
+    let r = w.work(&["7", "--driver", "classic"]);
+    ok2(&r);
+    assert_eq!(verb_line(&w), classic(&w, ""));
 }
 
 #[test]
@@ -1603,7 +1617,7 @@ fn the_cycle_starts_the_token_renewer_and_one_that_cannot_start_refuses_the_cycl
     has(
         &w.read("renew.calls"),
         &format!(
-            "renew --cmd {}/bin/tehasbot --arg github-token --arg --cycle --every 300 --retry 30",
+            "renew --cmd {}/bin/tehasbot --arg adapter-token --arg --cycle --every 300 --retry 30",
             w.home.display()
         ),
     );

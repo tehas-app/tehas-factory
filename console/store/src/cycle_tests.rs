@@ -453,7 +453,7 @@ fn cycle_image_refuses_each_of_the_secret_shapes() {
         "secret"
     );
     for near in [
-        format!("ghp_{}", "A".repeat(15)),
+        format!("ghp_{}", "A".repeat(11)),
         format!("xsk-{}", "a".repeat(20)),
         format!("AKIA{}", "abcdefgh12345678"),
         "-----BEGIN PUBLIC KEY-----".to_string(),

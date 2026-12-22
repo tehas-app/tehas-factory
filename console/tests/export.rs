@@ -2,9 +2,9 @@
 //! and the cursor a program keeps. Which files are copied, and under what
 //! names, is the question here; what the mask matches is the console's own
 //! tests in console/src/export.rs. Run as a host runs it: bin/tehas, this
-//! build's console, the real store. Export asks GitHub for nothing: gh is a
-//! stub that answers nothing, and git one that records the read of the email.
-//! Moved from test/export_test.sh.
+//! build's console, the real store. The host is served: export reaches the
+//! ports' fake over the real sockets and asks it for nothing; git is a stub
+//! that records the read of the email. Moved from test/export_test.sh.
 
 mod common;
 
@@ -20,11 +20,24 @@ const T0: i64 = 1760700000;
 const TOKEN: &str = "ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const MASKED: &str = "ghp_***";
 
-fn host(name: &str) -> World {
+fn host(name: &str) -> (World, Stand) {
     let w = World::new(&format!("export-{name}"));
-    w.gh_stub("");
+    let s = w.serve(served_world());
     w.stub(GIT_BIN, "");
-    w
+    (w, s)
+}
+
+/// A law of the served host: the export took nothing to the site, and no
+/// denied program ran. The harness's Drop checks the record of denied
+/// runs, so a case cannot forget that part.
+#[track_caller]
+fn wrote_nothing(s: &Stand) {
+    assert!(s.writes().is_empty(), "the export wrote: {:?}", s.writes());
+    assert!(
+        s.asked().iter().all(|c| !c.op.is_write()),
+        "the export asked a write: {:?}",
+        s.asked()
+    );
 }
 
 /// The directory the cases export into.
@@ -163,7 +176,7 @@ fn controls(nul: bool) -> Vec<u8> {
 
 #[test]
 fn one_cycle_its_directory_its_files_and_the_cursor_a_program_keeps() {
-    let w = host("one");
+    let (w, s) = host("one");
     cycle(&w, 12, T0, MERGED);
     let r = export_json(&w, &before(12));
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -188,11 +201,12 @@ logs/work-12-1760.jsonl.console
 logs/work-12-1760.jsonl.err
 logs/work-12-1760.jsonl.preflight"
     );
+    wrote_nothing(&s);
 }
 
 #[test]
 fn a_log_is_masked_whatever_bytes_it_holds_and_one_stray_nul_does_not_escape_the_mask() {
-    let w = host("bytes");
+    let (w, s) = host("bytes");
     cycle(&w, 12, T0, MERGED);
     let c = "1760700000-12-1";
     fs::write(
@@ -238,11 +252,12 @@ fn a_log_is_masked_whatever_bytes_it_holds_and_one_stray_nul_does_not_escape_the
         .into_owned();
     has(&text, &format!("and {MASKED}"));
     lacks(&text, TOKEN);
+    wrote_nothing(&s);
 }
 
 #[test]
 fn bytes_the_mask_makes_nothing_of_are_copied_as_they_came_and_an_empty_file_stays_empty() {
-    let w = host("asis");
+    let (w, s) = host("asis");
     cycle(&w, 12, T0, MERGED);
     fs::write(log(&w, "work-12-1760.jsonl"), controls(false)).unwrap();
     fs::write(log(&w, "work-12-1760.jsonl.err"), "").unwrap();
@@ -259,11 +274,12 @@ fn bytes_the_mask_makes_nothing_of_are_copied_as_they_came_and_an_empty_file_sta
             .len(),
         0
     );
+    wrote_nothing(&s);
 }
 
 #[test]
 fn the_cycle_s_own_line_of_history_is_what_tehas_history_says() {
-    let w = host("line");
+    let (w, s) = host("line");
     cycle(
         &w,
         12,
@@ -274,16 +290,17 @@ fn the_cycle_s_own_line_of_history_is_what_tehas_history_says() {
     assert_eq!(
         jq(".", &read(&got(&w, "1760700000-12-1", "history.json"))),
         format!(
-            r#"{{"cursor":"1760700000-12-1","kind":"work","issue":12,"cycle":"12-1","ended":"{}","started":"{}","status":10,"outcome":"handoff","end":"handoff","progress":{{"step":"review"}},"provider":false,"parked":true,"pr":"https://github.com/acme/widget/pull/9","change":9,"how":"hand"}}"#,
+            r#"{{"cursor":"1760700000-12-1","kind":"work","issue":12,"cycle":"12-1","ended":"{}","started":"{}","status":10,"outcome":"handoff","end":"handoff","progress":{{"step":"review"}},"provider":false,"parked":true,"pr":"https://fake.test/acme/widget/c/9","change":9,"how":"hand"}}"#,
             iso(T0),
             iso(T0 - 60)
         )
     );
+    wrote_nothing(&s);
 }
 
 #[test]
 fn a_planning_turn_brings_its_session_as_the_store_has_it_and_no_cycle_files() {
-    let w = host("plan");
+    let (w, s) = host("plan");
     w.plan_end(
         7,
         T0,
@@ -309,13 +326,14 @@ fn a_planning_turn_brings_its_session_as_the_store_has_it_and_no_cycle_files() {
         raw(".brief", &plan).trim_end_matches('\n'),
         "# Faster search"
     );
+    wrote_nothing(&s);
 }
 
 // A turn that made no session ends it, and the session stays on record until
 // the next plan label on the issue: the archive of that turn holds it.
 #[test]
 fn a_turn_that_left_no_session_brings_the_session_it_ended() {
-    let w = host("nosession");
+    let (w, s) = host("nosession");
     w.plan_end(
         7,
         T0,
@@ -332,6 +350,7 @@ fn a_turn_that_left_no_session_brings_the_session_it_ended() {
         ),
         r#"[null,1,false,"number"]"#
     );
+    wrote_nothing(&s);
 }
 
 fn brief_again(w: &World) -> String {
@@ -342,7 +361,7 @@ fn brief_again(w: &World) -> String {
 
 #[test]
 fn a_turn_whose_session_the_store_no_longer_has_has_no_plan_json_and_is_exported_all_the_same() {
-    let w = host("forgotten");
+    let (w, s) = host("forgotten");
     w.plan_end(7, T0, PLANNED);
     // The history of an issue outlives its sessions: a later plan label
     // replaced this one, and the store forgets the replaced one.
@@ -362,11 +381,12 @@ fn a_turn_whose_session_the_store_no_longer_has_has_no_plan_json_and_is_exported
     let r = export_json(&w, &before(7));
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(listing(&w, "1760700000-7-1"), "history.json");
+    wrote_nothing(&s);
 }
 
 #[test]
 fn a_turn_whose_session_a_later_plan_replaced_has_no_plan_json_the_new_session_is_not_its() {
-    let w = host("replaced");
+    let (w, s) = host("replaced");
     w.plan_end(
         7,
         T0,
@@ -391,11 +411,12 @@ fn a_turn_whose_session_a_later_plan_replaced_has_no_plan_json_the_new_session_i
     let r = export_json(&w, &before(7));
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(listing(&w, "1760700000-7-1"), "history.json");
+    wrote_nothing(&s);
 }
 
 #[test]
 fn a_planning_turn_whose_session_the_store_cannot_give_is_not_written_and_the_rest_are() {
-    let w = host("plan-busy");
+    let (w, s) = host("plan-busy");
     cycle(&w, 12, T0, MERGED);
     w.plan_end(7, T0 + 60, PLANNED);
     w.store_answers("plan-show", 1, "store: busy #7: the database is locked", 0);
@@ -407,6 +428,7 @@ fn a_planning_turn_whose_session_the_store_cannot_give_is_not_written_and_the_re
         Some("history.json")
     );
     assert!(!got(&w, "1760700060-7-2", "plan.json").exists());
+    wrote_nothing(&s);
 }
 
 fn transcript(w: &World) {
@@ -417,7 +439,7 @@ fn transcript(w: &World) {
 
 #[test]
 fn the_transcripts_of_the_cycle_are_carried() {
-    let w = host("transcripts");
+    let (w, s) = host("transcripts");
     cycle(&w, 12, T0, MERGED);
     transcript(&w);
     export_json(&w, &before(12));
@@ -427,20 +449,22 @@ fn the_transcripts_of_the_cycle_are_carried() {
         .filter(|l| l.starts_with("transcripts/"))
         .collect();
     assert_eq!(t, ["transcripts/abc.jsonl"]);
+    wrote_nothing(&s);
 }
 
 #[test]
 fn a_cycle_with_no_logs_and_no_transcripts_is_exported_all_the_same() {
-    let w = host("bare");
+    let (w, s) = host("bare");
     w.history_end(12, T0, r#"{"rc":0,"status":"merged"}"#);
     let r = export_json(&w, &before(12));
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(listing(&w, "1760700000-12-1"), "history.json");
+    wrote_nothing(&s);
 }
 
 #[test]
 fn nothing_to_copy_exit_0_the_object_and_no_directory_of_a_cycle() {
-    let w = host("nothing");
+    let (w, s) = host("nothing");
     let r = export_json(&w, &before(1));
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(
@@ -455,11 +479,12 @@ fn nothing_to_copy_exit_0_the_object_and_no_directory_of_a_cycle() {
         jq(".", &read(&out(&w).join("export.json"))),
         r#"{"version":1}"#
     );
+    wrote_nothing(&s);
 }
 
 #[test]
 fn without_json_one_line_for_each_cycle_and_one_for_the_directory() {
-    let w = host("text");
+    let (w, s) = host("text");
     cycle(&w, 12, T0, MERGED);
     w.plan_end(7, T0 + 60, PLANNED);
     let to = out(&w);
@@ -474,11 +499,12 @@ exported  2 cycles to {} (next: 1760700060-7-2)",
             to.display()
         )
     );
+    wrote_nothing(&s);
 }
 
 #[test]
 fn a_reader_that_goes_away_is_exit_141_with_nothing_on_standard_error_and_the_copy_is_made() {
-    let w = host("reader-gone");
+    let (w, s) = host("reader-gone");
     cycle(&w, 12, T0, MERGED);
     for flag in ["--json", ""] {
         let _ = fs::remove_dir_all(out(&w));
@@ -495,11 +521,12 @@ fn a_reader_that_goes_away_is_exit_141_with_nothing_on_standard_error_and_the_co
             r#"{"version":1}"#
         );
     }
+    wrote_nothing(&s);
 }
 
 #[test]
 fn an_old_copy_of_a_cycle_is_replaced_whole() {
-    let w = host("replace");
+    let (w, s) = host("replace");
     cycle(&w, 12, T0, MERGED);
     let line = || read(&got(&w, "1760700000-12-1", "history.json"));
     export_json(&w, &before(12));
@@ -509,11 +536,12 @@ fn an_old_copy_of_a_cycle_is_replaced_whole() {
     cycle(&w, 12, T0, r#"{"kind":"work","rc":10,"status":"handoff"}"#);
     export_json(&w, &before(12));
     assert_eq!(jq(".status", &line()), "10");
+    wrote_nothing(&s);
 }
 
 #[test]
 fn a_file_over_32_mib_is_left_out_so_an_export_is_for_reading() {
-    let w = host("big");
+    let (w, s) = host("big");
     cycle(&w, 12, T0, MERGED);
     let f = fs::File::create(log(&w, "work-12-1760.jsonl")).unwrap();
     f.set_len(33554433).unwrap();
@@ -527,11 +555,12 @@ fn a_file_over_32_mib_is_left_out_so_an_export_is_for_reading() {
         0
     );
     has(&listed, "logs/result.json");
+    wrote_nothing(&s);
 }
 
 #[test]
 fn a_file_that_cannot_be_read_fails_its_cycle_and_the_rest_of_it_and_the_other_cycles_are_copied() {
-    let w = host("unreadable");
+    let (w, s) = host("unreadable");
     cycle(&w, 12, T0, MERGED);
     cycle(&w, 13, T0 + 60, MERGED);
     let err = log(&w, "work-12-1760.jsonl.err");
@@ -555,11 +584,12 @@ fn a_file_that_cannot_be_read_fails_its_cycle_and_the_rest_of_it_and_the_other_c
         &listing(&w, "1760700060-13-2"),
         "logs/work-13-1760.jsonl.err",
     );
+    wrote_nothing(&s);
 }
 
 #[test]
 fn a_link_is_not_followed_and_only_this_issue_s_logs_are_taken() {
-    let w = host("links");
+    let (w, s) = host("links");
     cycle(&w, 12, T0, MERGED);
     let outside = w.t().join("outside.jsonl");
     fs::write(&outside, "secret elsewhere\n").unwrap();
@@ -573,11 +603,12 @@ fn a_link_is_not_followed_and_only_this_issue_s_logs_are_taken() {
         &read(&got(&w, "1760700000-12-1", "logs/work-12-1760.jsonl")),
         "secret elsewhere",
     );
+    wrote_nothing(&s);
 }
 
 #[test]
 fn the_directory_is_made_when_it_is_not_there_and_is_readable_whatever_the_umask() {
-    let w = host("umask");
+    let (w, s) = host("umask");
     cycle(&w, 12, T0, MERGED);
     let deeper = out(&w).join("nested/deeper");
     let r = w.sh(&format!(
@@ -602,11 +633,12 @@ fn the_directory_is_made_when_it_is_not_there_and_is_readable_whatever_the_umask
     }
     assert_eq!(mode(&c.join("history.json")), 0o644);
     assert_eq!(mode(&c.join("logs/result.json")), 0o644);
+    wrote_nothing(&s);
 }
 
 #[test]
 fn an_argument_it_does_not_know_is_exit_64_and_copies_nothing() {
-    let w = host("args");
+    let (w, s) = host("args");
     cycle(&w, 12, T0, MERGED);
     let (c, o, h) = (
         before(12),
@@ -635,20 +667,22 @@ fn an_argument_it_does_not_know_is_exit_64_and_copies_nothing() {
         assert_eq!(r.rc, 64, "{args}: {}", r.out);
     }
     assert_eq!(files_out(&w), 0);
+    wrote_nothing(&s);
 }
 
 #[test]
 fn without_settings_it_is_exit_78_and_copies_nothing() {
-    let w = host("nosettings");
+    let (w, s) = host("nosettings");
     cycle(&w, 12, T0, MERGED);
     w.no_instance();
     assert_eq!(export_json(&w, &before(12)).rc, 78);
     assert_eq!(files_out(&w), 0);
+    wrote_nothing(&s);
 }
 
 #[test]
 fn without_the_state_store_it_is_exit_78_and_copies_nothing() {
-    let w = host("nostore");
+    let (w, s) = host("nostore");
     cycle(&w, 12, T0, MERGED);
     fs::remove_file(w.home.join("libexec/store")).unwrap();
     let r = export_json(&w, &before(12));
@@ -658,20 +692,22 @@ fn without_the_state_store_it_is_exit_78_and_copies_nothing() {
         "tehas export: ERROR: the state store is not installed (run install.sh)",
     );
     assert_eq!(files_out(&w), 0);
+    wrote_nothing(&s);
 }
 
 #[test]
 fn a_busy_store_is_exit_1_and_copies_nothing() {
-    let w = host("busy");
+    let (w, s) = host("busy");
     cycle(&w, 12, T0, MERGED);
     w.store_answers("history-show", 1, "store: busy: the database is locked", 0);
     assert_eq!(export_json(&w, &before(12)).rc, 1);
     assert_eq!(files_out(&w), 0);
+    wrote_nothing(&s);
 }
 
 #[test]
 fn no_console_means_nothing_is_exported_because_nothing_could_be_masked() {
-    let w = host("noconsole");
+    let (w, s) = host("noconsole");
     cycle(&w, 12, T0, MERGED);
     let r = w.sh(&format!(
         r#"TEHAS_CONSOLE="$T/no-console" {} --json --after {} '{}'"#,
@@ -681,11 +717,12 @@ fn no_console_means_nothing_is_exported_because_nothing_could_be_masked() {
     ));
     assert_eq!(r.rc, 78, "{}", r.out);
     assert_eq!(files_out(&w), 0);
+    wrote_nothing(&s);
 }
 
 #[test]
 fn export_changes_nothing_in_the_factory() {
-    let w = host("readonly");
+    let (w, s) = host("readonly");
     cycle(&w, 12, T0, MERGED);
     w.plan_end(7, T0 + 60, PLANNED);
     transcript(&w);
@@ -703,11 +740,12 @@ fn export_changes_nothing_in_the_factory() {
     assert_eq!(jq(".runs | length", &r.out), "2", "{}", r.out);
     assert_eq!(files(), before_home);
     assert_eq!(walk(&pi, true), before_runs);
+    wrote_nothing(&s);
 }
 
 #[test]
 fn reading_takes_no_lock_a_running_cycle_holds() {
-    let w = host("lock");
+    let (w, s) = host("lock");
     cycle(&w, 12, T0, MERGED);
     let lock = w.at().cycle_note(12, "lock");
     fs::write(&lock, "").unwrap();
@@ -720,6 +758,7 @@ fn reading_takes_no_lock_a_running_cycle_holds() {
     ));
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(jq(".runs | length", &r.out), "1");
+    wrote_nothing(&s);
 }
 
 fn models(w: &World, text: &str) {
@@ -730,7 +769,7 @@ fn models(w: &World, text: &str) {
 
 #[test]
 fn every_file_is_masked_with_the_host_s_names_aliases_each_role_s_endpoints_the_email() {
-    let w = host("names");
+    let (w, s) = host("names");
     w.minimal(&[
         "PI_ENSEMBLE_HOST_ALIASES=gpu-one:192.0.2.5,solo-host:192.0.2.6",
         "PI_ENSEMBLE_SUBAGENT_PROVIDER=alpha",
@@ -762,11 +801,12 @@ fn every_file_is_masked_with_the_host_s_names_aliases_each_role_s_endpoints_the_
     fs::write(&file, "http://not-used.lan/v1\n").unwrap();
     export_json(&w, &before(12));
     has(&read(&copy), "not-used.lan");
+    wrote_nothing(&s);
 }
 
 #[test]
 fn the_setup_bot_email_of_the_git_identity_stops_nothing_and_masks_nothing_of_itself() {
-    let w = host("botemail");
+    let (w, s) = host("botemail");
     w.minimal(&[
         "PI_ENSEMBLE_HOST_ALIASES=gpu-one:192.0.2.5,solo-host:192.0.2.6",
         "PI_ENSEMBLE_SUBAGENT_PROVIDER=alpha",
@@ -795,11 +835,12 @@ fn the_setup_bot_email_of_the_git_identity_stops_nothing_and_masks_nothing_of_it
         "[private name] [private name] [private name] [private name] [private name] 42+dana[bot]@users.noreply.github.com\n"
     );
     has(&w.calls(GIT_BIN), "config --global user.email");
+    wrote_nothing(&s);
 }
 
 #[test]
 fn a_file_of_models_that_is_there_and_cannot_be_read_is_exit_78_and_makes_nothing() {
-    let w = host("badmodels");
+    let (w, s) = host("badmodels");
     cycle(&w, 12, T0, MERGED);
     models(
         &w,
@@ -809,30 +850,33 @@ fn a_file_of_models_that_is_there_and_cannot_be_read_is_exit_78_and_makes_nothin
     assert_eq!(r.rc, 78, "{}", r.out);
     has(&r.out, "models.json");
     assert!(!out(&w).exists());
+    wrote_nothing(&s);
 }
 
 #[test]
 fn a_host_with_no_file_of_models_still_exports() {
-    let w = host("nomodels");
+    let (w, s) = host("nomodels");
     cycle(&w, 12, T0, MERGED);
     let _ = fs::remove_file(w.t().join("home/.pi/agent/models.json"));
     assert_eq!(export_json(&w, &before(12)).rc, 0);
+    wrote_nothing(&s);
 }
 
 #[test]
 fn a_repository_that_is_not_valid_is_exit_78_and_makes_nothing() {
-    let w = host("badrepo");
+    let (w, s) = host("badrepo");
     cycle(&w, 12, T0, MERGED);
     w.minimal(&["TEHAS_REPO=not-a-repo"]);
     let r = export_json(&w, &before(12));
     assert_eq!(r.rc, 78, "{}", r.out);
     has(&r.out, "TEHAS_REPO is not valid");
     assert!(!out(&w).exists());
+    wrote_nothing(&s);
 }
 
 #[test]
 fn a_link_into_the_home_is_refused_and_makes_no_directory_there() {
-    let w = host("tohome");
+    let (w, s) = host("tohome");
     cycle(&w, 12, T0, MERGED);
     let link = w.t().join("to-home");
     std::os::unix::fs::symlink(&w.home, &link).unwrap();
@@ -850,11 +894,12 @@ fn a_link_into_the_home_is_refused_and_makes_no_directory_there() {
     );
     assert!(!w.home.join("backup").exists());
     assert!(!w.home.join("cycles").exists());
+    wrote_nothing(&s);
 }
 
 #[test]
 fn a_directory_named_in_bytes_that_are_not_text_is_a_bad_argument_and_a_wide_cursor_one_too() {
-    let w = host("nottext");
+    let (w, s) = host("nottext");
     cycle(&w, 12, T0, MERGED);
     let r = w.sh(&format!(
         r"{} --after 1-1 $'{}\xff'",
@@ -868,4 +913,5 @@ fn a_directory_named_in_bytes_that_are_not_text_is_a_bad_argument_and_a_wide_cur
     assert_eq!(r.rc, 64, "{}", r.out);
     has(&r.out, "usage: tehas export");
     assert!(!to.exists());
+    wrote_nothing(&s);
 }

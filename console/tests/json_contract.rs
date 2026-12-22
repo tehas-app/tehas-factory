@@ -22,6 +22,7 @@ use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::Once;
 use tehas_core::home::State;
+use tehas_core::plugin::hosts;
 
 /// A row that bends a sample: the jq that bends it, what the check must
 /// print, and the sample it bends when not the surface's own.
@@ -649,7 +650,7 @@ const SURFACES: &[Surface] = &[
 /// schema is left open; `own` an object whose own test walks its fields.
 const PINNED: &[(&str, &str, &str)] = &[
     ("status", "console/tests/status_contract.rs", "own"),
-    ("refresh", "test/refresh_test.sh", ""),
+    ("refresh", "console/dispatch/tests/dispatch_refresh.rs", ""),
     ("analytics-copy", "console/analytics/tests/command.rs", ""),
     ("state-copy", "console/tests/state.rs", ""),
     ("state-load", "console/tests/state.rs", ""),
@@ -675,7 +676,9 @@ const PINNED: &[(&str, &str, &str)] = &[
 /// and persisted operations and the events, console/core/src/plugin/schema.rs the messages of a
 /// plugin's view, and the last the work order id every surface names;
 /// console/tests/remote_contract.rs the runner commands' objects;
-/// console/core/src/plugin/vetted.rs the vetted list and its signers.
+/// console/core/src/plugin/vetted.rs the vetted list and its signers, and
+/// the law `the_named_hosts_file_fits_its_schema` of this file the hosts
+/// the release names for plugin distribution and their file.
 const ELSEWHERE: &[&str] = &[
     "api",
     "work-order",
@@ -707,6 +710,7 @@ const ELSEWHERE: &[&str] = &[
     "remote-token",
     "vetted-list",
     "plugins-signers",
+    "plugins-hosts",
 ];
 
 /// The keywords test/schema.jq knows.
@@ -1144,6 +1148,88 @@ fn the_samples_of_each_pinned_schema_fit_it() {
     }
 }
 
+/// The shipped file of the hosts the release names is held to the schema
+/// that describes it: the schema is no picture, it keeps that file beside
+/// the reader's own laws (tehas-app/tehas-factory#5087).
+#[test]
+fn the_named_hosts_file_fits_its_schema() {
+    assert_eq!(
+        schema_errors("plugins-hosts", &read(&api("plugins-hosts"))),
+        "",
+        "the shipped hosts file does not fit its schema"
+    );
+}
+
+/// The reader of the hosts file and the schema of that file hold one
+/// shape: a path part of any character the schema's path keeps (letters,
+/// digits, dot, dash, slash, underline, tilde and braces) parses and
+/// fits, a part of a character outside that set is refused by both, and
+/// the last label of a row host and of a file host begins with a letter
+/// in both, so an address of numbers names no host while 163.com stands
+/// (tehas-app/tehas-factory#5087).
+#[test]
+fn the_reader_and_the_schema_hold_the_named_hosts_to_one_shape() {
+    let row = |host: &str, file: &str| {
+        format!(r#"{{"api":1,"git":[{{"host":"{host}","file":"{file}"}}]}}"#)
+    };
+    let file_of = |authority: &str, part: &str| {
+        format!("https://{authority}/{part}/{{owner}}/{{repo}}/{{commit}}/{{file}}")
+    };
+    for c in ['.', '_', '~', '-', '/', 'a', '7'] {
+        let json = row("github.com", &file_of("raw.example", &format!("x{c}y")));
+        assert!(
+            hosts::parse(json.as_bytes()).is_ok(),
+            "the reader refused {c:?}"
+        );
+        assert_eq!(
+            schema_errors("plugins-hosts", &json),
+            "",
+            "the schema refused {c:?}"
+        );
+    }
+    for c in ['%', '@', ':', '!', '*', ' ', '?', '#', '+', '='] {
+        let json = row("github.com", &file_of("raw.example", &format!("x{c}y")));
+        assert!(
+            hosts::parse(json.as_bytes()).is_err(),
+            "the reader took {c:?}"
+        );
+        assert!(
+            !schema_errors("plugins-hosts", &json).is_empty(),
+            "the schema took {c:?}"
+        );
+    }
+    for bad_host in ["127.0.0.1", "0x7f.0.0.1", "github.0x7f"] {
+        let json = row(bad_host, &file_of("raw.example", "x"));
+        assert!(
+            hosts::parse(json.as_bytes()).is_err(),
+            "the reader took the host {bad_host}"
+        );
+        assert!(
+            !schema_errors("plugins-hosts", &json).is_empty(),
+            "the schema took the host {bad_host}"
+        );
+        let json = row("github.com", &file_of(bad_host, "x"));
+        assert!(
+            hosts::parse(json.as_bytes()).is_err(),
+            "the reader took the file host {bad_host}"
+        );
+        assert!(
+            !schema_errors("plugins-hosts", &json).is_empty(),
+            "the schema took the file host {bad_host}"
+        );
+    }
+    let json = row("163.com", &file_of("163.com", "x"));
+    assert!(
+        hosts::parse(json.as_bytes()).is_ok(),
+        "the reader refused 163.com"
+    );
+    assert_eq!(
+        schema_errors("plugins-hosts", &json),
+        "",
+        "the schema refused 163.com"
+    );
+}
+
 /// The conditional required of the preview schema: of the ok state the
 /// four keys of the list are required, and the check finds their lack.
 #[test]
@@ -1358,17 +1444,6 @@ const HISTORY_END: i64 = 1760700000;
 /// given in the export samples: the scratch tree of a run is named anew each
 /// run, so neither sample names it as this run does.
 const DISK_SCRATCH: &str = "/mnt/scratch";
-/// The issue `tehas start` approves in the start samples: the one the gh
-/// fake answers as the tickets port asks it, and the clock of the approval is
-/// the moment the limit is written at. The text and title are the ones the
-/// samples bind the approval's sums to.
-const ISSUE_12: &str = r#"{"number": 12, "state": "open", "title": "A title", "body": "Words.", "html_url": "https://github.com/acme/widget/issues/12", "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z", "labels": [], "assignees": [], "closed_at": null}"#;
-/// What the items' question answers for #12: an issue, so the start's read
-/// takes it as a ticket.
-const ITEMS_12: &str = r#"{"data":{"repository":{"s0":{"__typename":"Issue","number":12}}}}"#;
-/// What the first question of #12's ticket answers: it stands beside
-/// nothing, and its history page is empty.
-const TICKET_12: &str = r#"{"data":{"repository":{"databaseId":7001,"issue":{"number":12,"blockedBy":{"totalCount":0,"nodes":[]},"subIssues":{"totalCount":0,"pageInfo":{"hasNextPage":false,"endCursor":null,"hasPreviousPage":false,"startCursor":null},"nodes":[]},"mentions":{"pageInfo":{"hasNextPage":false,"endCursor":null,"hasPreviousPage":false,"startCursor":null},"nodes":[]},"events":{"pageInfo":{"hasNextPage":false,"endCursor":null,"hasPreviousPage":false,"startCursor":null},"nodes":[]},"milestone":null,"closes":{"nodes":[]},"parent":null}}}}"#;
 /// What the last poll decided of the two ordered issues, as
 /// console/dispatch writes it: the file of the `starts` sample. The blocked
 /// label of the hold's text is named as host/labels.tsv names it.
@@ -1418,26 +1493,15 @@ fn limit_now(name: &str) -> i64 {
     }
 }
 
-/// A host of this file: the gh fake answers the reads of the start samples,
-/// the open issue 12 asked as the tickets port asks it, and df and docker
-/// answer the disk worlds, as the shell file stubbed them for every one of
-/// its runs. The tree stands under /tmp whatever TMPDIR names: the disk
-/// samples hold the home and /tmp as one file system, and on another disk
-/// they are two.
+/// A host of this file: the ports' fake answers the reads of the start
+/// samples (the `start_run` law serves it issue 12), df and docker answer
+/// the disk worlds, as the shell file stubbed them for every one of its
+/// runs. No gh stands: the denied recorder of the PATH records any run of
+/// it. The tree stands under /tmp whatever TMPDIR names: the disk samples
+/// hold the home and /tmp as one file system, and on another disk they are
+/// two.
 fn host(name: &str) -> World {
     let w = World::new_tmp(&format!("contract-{name}"));
-    w.gh_stub(
-        r#"case "$1 $2" in
-  "api repos/acme/widget/issues/12") cat "$T/issue-12.json" ;;
-  "api graphql") case "$*" in
-    *"query Items("*) cat "$T/items-12.json" ;;
-    *"query IssueFirst"*) cat "$T/ticket-12.json" ;;
-  esac ;;
-esac"#,
-    );
-    w.fx("issue-12.json", &format!("{ISSUE_12}\n"));
-    w.fx("items-12.json", &format!("{ITEMS_12}\n"));
-    w.fx("ticket-12.json", &format!("{TICKET_12}\n"));
     w.stub("df", DF);
     w.stub("docker", DOCKER);
     w
@@ -1693,7 +1757,7 @@ fn history_world(w: &World, name: &str) {
         7,
         HISTORY_END + 300,
         &format!(
-            r#"{{"kind":"plan","started":1760700000,"rc":0,"status":"finished","turn":1,"by":"alice","label":"{refine}","filed":["https://github.com/acme/widget/issues/41"],"auto":true}}"#
+            r#"{{"kind":"plan","started":1760700000,"rc":0,"status":"finished","turn":1,"by":"alice","label":"{refine}","filed":["41=https://fake.test/acme/widget/t/41"],"auto":true}}"#
         ),
     );
 }
@@ -1703,6 +1767,10 @@ fn history_world(w: &World, name: &str) {
 /// whose name the load of the instance would drop.
 fn history_run(w: &World, name: &str) -> String {
     history_world(w, name);
+    // The command reads the line's addresses through the site: its reading
+    // of an address names a filed issue, and its cites give the pull
+    // request's own address. The world is named as the sample is.
+    w.serve_keeping_gh(tehas_ports::fake::World::new().named("acme/widget"));
     let r = w.tehas("history", &["--json"]);
     assert!(!r.out.trim().is_empty(), "history printed nothing");
     jq_checked(&["."], &r.out)
@@ -1757,9 +1825,11 @@ fn console_run(w: &World, name: &str) -> String {
 /// repository the links name is given.
 fn export_run(w: &World, name: &str) -> String {
     history_world(w, name);
+    // The export's runs are history's runs, read through the site.
+    w.serve_keeping_gh(tehas_ports::fake::World::new().named("acme/widget"));
     let dir = w.t().join("archive");
     let r = w.sh(&format!(
-        "TEHAS_REPO=acme/widget '{}' tehas export --json --after {}-1 '{}'",
+        "TEHAS_REPO=acme/widget TEHAS_ADAPTER_APP_ID=1 '{}' tehas export --json --after {}-1 '{}'",
         w.console().display(),
         HISTORY_END - 61,
         dir.display()
@@ -1854,6 +1924,11 @@ fn disk_run(w: &World, name: &str) -> String {
 /// instance drops the test clock, so the repository is named too.
 fn start_run(w: &World, name: &str) -> String {
     w.store_home();
+    // The drained approval reads the issue for its sums through the
+    // operator's site: the fake holds #12 as the sample names it.
+    w.serve_keeping_gh(
+        tehas_ports::fake::World::new().ticket(12, |t| t.title("A title").text("Words.")),
+    );
     let env = format!("TEHAS_REPO=acme/widget TEHAS_STORE_TEST_NOW={LIMIT_WRITTEN} ");
     if name == "cleared" {
         let r = w.sh(&format!(

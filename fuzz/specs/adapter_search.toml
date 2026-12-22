@@ -1,0 +1,3 @@
+crate = "tehas_adapter_api"
+doc = ["The search rule `one_repository`: a search string and a repository's", "name, split at NUL (#3352)."]
+name = "adapter_search"

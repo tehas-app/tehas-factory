@@ -9,8 +9,10 @@
 //!                                       a release's control run asks it by:
 //!                                       the pass runs once and the command
 //!                                       exits on its answer
-//!   tehas-dispatch refresh              one run of tehas refresh: it
-//!                                       writes the refresh requests
+//!   tehas-dispatch refresh              one run of tehas refresh: it reads
+//!                                       the pull request and its issue
+//!                                       through the site this wiring holds
+//!                                       and writes the refresh requests
 //!   tehas-dispatch -h|--help            print this text
 //!
 //! Reads the instance's settings from the environment, as lib/config.sh
@@ -22,13 +24,12 @@
 //! directory: the adapter is on and $TEHAS_HOME's libexec directory holds
 //! `tehas-adapter`, where install.sh puts it. The units give it where the
 //! plugin part is installed (`bootstrap.sh plugins <user>` writes the drop
-//! in); elsewhere they give none and the poll reads GitHub directly, as in
-//! 2.0. Where they do, the ports come over the dispatcher's own caller socket
+//! in). The ports come over the dispatcher's own caller socket
 //! (console/adapter-api, 10.5): the realm question is
 //! asked on the bare connection before the poll runs, and a host that is
-//! down, silent or unreadable stops the command there. Otherwise, and in a
-//! test or lab build that keeps the gh stub, the poll takes the direct path:
-//! the GitHub adapter site on the gh of its PATH. The mark word map stays
+//! down, silent or unreadable stops the command there. A poll whose
+//! preflight kept no site opens no handle, and its steps stop with the
+//! words they already have for it. The mark word map stays
 //! host side on both paths: the host builds it at the site open and the
 //! poll's answers flow over the seam unchanged (#3325).
 //!
@@ -94,7 +95,26 @@ fn main() {
             return;
         }
         Ask::Poll { dry } => dry,
-        Ask::Refresh => std::process::exit(tehas_dispatch::refresh::main(&a[1..])),
+        Ask::Refresh => {
+            // The command reads its own words first: `--help` and a refusal
+            // need no settings and no site. A pull request named by --pr is
+            // read through the site this wiring holds, so the preflight the
+            // poll runs runs here too, and the kept site goes to the command
+            // beside its arguments. A host that keeps none stops it with 78
+            // and its own line.
+            let rest: Vec<&str> = a[1..].to_vec();
+            let site = if tehas_dispatch::refresh::asked_pr(&rest).is_some() {
+                let home = std::env::var("TEHAS_HOME").unwrap_or_default();
+                if let Err(why) = preflight(&tehas_core::features::env_lookup, Path::new(&home)) {
+                    eprintln!("tehas-dispatch: refresh could not reach the adapter: {why}");
+                    std::process::exit(78);
+                }
+                poll_site().ok()
+            } else {
+                None
+            };
+            std::process::exit(tehas_dispatch::refresh::main(&rest, site));
+        }
         Ask::Misuse => {
             eprintln!(
                 "tehas-dispatch: unknown invocation: {}\n\n{}",
@@ -172,14 +192,28 @@ fn main() {
     // The poll's own libexec, which the refine brief's path is named by.
     env["libexec"] = json!(tehas_dispatch::poll::here(Path::new(&home)));
     let settings = Settings::parse(&env);
-    // The branch of the poll's ports is settled here, before the poll runs
-    // and before its wiring resolves the assignee: with the adapter host
-    // installed, the operator's realm question is asked on the bare
+    // The operator's site is settled here, before the poll runs and before
+    // its wiring resolves the assignee: with the adapter host installed, the
+    // operator's realm question is asked on the bare
     // connection now, so a host that is down, silent or unreadable stops the poll
-    // before its lock, before any write and before a gh runs, with no
+    // before its lock and before any write, with no
     // request of its own sent and no write handle asked anywhere.
     if let Err(why) = preflight(&tehas_core::features::env_lookup, Path::new(&home)) {
         eprintln!("tehas-dispatch: the adapter is not reachable: {why}");
+        std::process::exit(78);
+    }
+    // The poll has no gh side: with no site kept no port answers the
+    // ticket reads, so the poll stops here, as the console stops where no
+    // site serves the port, naming the cure. It takes no lock and runs
+    // nothing on this road.
+    if let Some(line) = poll_refusal(OPERATOR.lock().unwrap().is_some()) {
+        // An install without this release's store or records speaks first:
+        // those refusals belong to every road, not only the served one.
+        if let Some(why) = tehas_dispatch::poll::guard_words(Path::new(&home)) {
+            eprintln!("tehas-dispatch: {why}");
+            std::process::exit(78);
+        }
+        eprintln!("tehas-dispatch: {line}");
         std::process::exit(78);
     }
     std::process::exit(tehas_dispatch::poll::run_poll(
@@ -193,25 +227,40 @@ fn main() {
             mark_of,
             mark_name,
             marker_text,
-            assignee: assignee(&PathBuf::from(&home), &settings.repo),
-            gh_on_host: OPERATOR.get().is_none(),
+            named_link: named_link(),
+            assignee: assignee(),
         },
     ));
+}
+
+/// Why the poll stops when the preflight kept no site: with no site standing
+/// no port answers the ticket reads and the poll could decide from no queue.
+/// The line says what failed and what a person does next, as the console
+/// says it where no site serves the tickets port: the cure is to stand up
+/// the operator site of the adapter host.
+fn poll_refusal(site_kept: bool) -> Option<&'static str> {
+    (!site_kept).then_some({
+        "no site serves the ticket reads: stand up the operator site of the \
+         adapter host, the install of the plugin's host for this instance, \
+         and the poll reads and writes through it"
+    })
 }
 
 /// The site the operator's adapter gave at start-up, kept on the adapter
 /// branch. The poll's wiring is a set of plain functions, so this is where
 /// the answer of the one preflight is kept for the process: every handle of
-/// the poll opens on it, and the poll asks the operator no second realm
-/// question. It is set once in `main`, before the poll runs, as the taken
-/// lock and the token are.
-static OPERATOR: std::sync::OnceLock<std::sync::Arc<dyn tehas_ports::Site>> =
-    std::sync::OnceLock::new();
+/// the poll opens on it, and the refresh command's two reads open on it, and
+/// the poll asks the operator no second realm
+/// question. It is set in `main`'s preflight, as the taken lock and the
+/// token are; a run that kept none opens no handle, and `refresh` stops on
+/// that with 78.
+static OPERATOR: std::sync::Mutex<Option<std::sync::Arc<dyn tehas_ports::Site>>> =
+    std::sync::Mutex::new(None);
 
-/// Whether the poll takes the operator's adapter host: only where it is
-/// installed and the host's own units give the poll its socket directory, and
-/// otherwise it reads GitHub directly
-/// (`tehas_core::features::adapter_host_in`).
+/// Whether the poll can take the operator's adapter host: only where it is
+/// installed and the host's own units give the poll its socket directory;
+/// otherwise no site stands and `poll_refusal` stops the poll naming the
+/// cure (`tehas_core::features::adapter_host_in`).
 fn adapter_on(lookup: &dyn Fn(&str) -> Option<String>, home: &Path) -> bool {
     tehas_core::features::adapter_host_in(lookup, Some(home))
 }
@@ -223,8 +272,7 @@ fn adapter_on(lookup: &dyn Fn(&str) -> Option<String>, home: &Path) -> bool {
 /// silent or unreadable, and the command stops on it before the poll runs,
 /// with no request of its own sent and no write handle asked anywhere. On
 /// the direct path, nothing is asked and nothing is kept. Its writes are
-/// pinned by the id on record under `home`, as the direct site's are
-/// (#3437).
+/// pinned by the id on record under `home` (#3437).
 fn preflight(lookup: &dyn Fn(&str) -> Option<String>, home: &Path) -> Result<(), String> {
     if !adapter_on(lookup, home) {
         return Ok(());
@@ -232,7 +280,7 @@ fn preflight(lookup: &dyn Fn(&str) -> Option<String>, home: &Path) -> Result<(),
     let site = tehas_adapter_api::operator::connect_with(
         lookup,
         tehas_adapter_api::sockets::Socket::Dispatch,
-        tehas_github::project_pin(home),
+        tehas_core::call::project_pin(home),
         // The bot id on record, as the in tree site reads it: the host
         // reads the factory's own account by it.
         tehas_core::accounts::bot(home).1,
@@ -240,35 +288,56 @@ fn preflight(lookup: &dyn Fn(&str) -> Option<String>, home: &Path) -> Result<(),
     )
     .map(|site| std::sync::Arc::new(site) as std::sync::Arc<dyn tehas_ports::Site>)
     .map_err(|down| down.why)?;
-    let _ = OPERATOR.set(site);
+    *OPERATOR.lock().unwrap() = Some(site);
     Ok(())
 }
 
 /// The dispatcher's lender (10.4): on the upstream path the stamping
-/// lender, which stamps the Dispatch socket's bound and the addresses
-/// the factory resolved for the upstream's host, and lends no token; on
-/// the direct path it lends nothing: the dispatcher cannot reach the
-/// app's mint, which is ops'. The law in the tests below reads the
-/// bound this one function gives, so a wrong socket at the connect site
-/// goes red.
+/// lender, which stamps the Dispatch socket's scope word and the
+/// addresses the factory resolved for the upstream's host, and lends no
+/// token; on the direct path the entry's lender: the dispatcher cannot
+/// reach the app's mint, which is ops'. The law in the tests below
+/// reads the scope this one function gives, so a wrong socket at the
+/// connect site goes red.
 fn dispatch_lender(
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>> {
-    tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Dispatch, lookup)
+    tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Dispatch, lookup).or_else(
+        || {
+            tehas_adapter_api::direct::lender(
+                tehas_core::features::release_entry_hosts(),
+                dispatch_token(lookup),
+                &|why| eprintln!("tehas-dispatch: {why}, so the poll dials no host"),
+            )
+        },
+    )
 }
 
-/// The site the poll's handles open on: the operator's site the preflight
-/// kept on the adapter branch, and `built_in` on the direct path. On the
-/// adapter branch the direct maker never runs: no site of the repository and
-/// no runner of gh is made at all. The mark word map of `mark_of` flows over
-/// the seam unchanged either way: the host builds it at the site open and
-/// answers the words as it does today (#3325).
-fn poll_site(
-    built_in: impl FnOnce() -> tehas_github::GitHubSite,
-) -> std::sync::Arc<dyn tehas_ports::Site> {
-    match OPERATOR.get() {
-        Some(site) => std::sync::Arc::clone(site),
-        None => std::sync::Arc::new(built_in()),
+/// The poll's token half of the direct arm: the host's own row asked of
+/// the console of this host, through the one lender of the holder.
+fn dispatch_token(
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>> {
+    let program = tehas_core::token_ask::Program::of_this_host(lookup);
+    let row = tehas_core::token_ask::Row::Host;
+    let ask = tehas_core::token_ask::whole_token_ask(program, row, None, lookup);
+    Some(tehas_adapter_api::holder::lender(
+        Box::new(ask),
+        Box::new(|why| eprintln!("tehas-dispatch: {why}, so this call carries no token")),
+        Box::new(std::time::Instant::now),
+    ))
+}
+
+/// The operator's site the preflight kept, or the one refused outcome when
+/// none was kept: the program builds no site of its own and hands no
+/// runner, and its steps stop with the words they already have for a
+/// handle that cannot be made.
+fn poll_site() -> tehas_ports::Got<std::sync::Arc<dyn tehas_ports::Site>> {
+    match OPERATOR.lock().unwrap().clone() {
+        Some(site) => Ok(site),
+        None => Err(tehas_ports::Outcome::Refused(
+            tehas_ports::Refusal::Unsupported,
+        )),
     }
 }
 
@@ -281,70 +350,103 @@ fn poll_site(
 /// Temporary as `mark_name` is: the T4.6 pull request that types decide's
 /// actions onto `Mark` removes both.
 fn mark_of(
-    home: &Path,
-    repo: &str,
-    gh: &str,
-    token: Option<&str>,
-    bound: std::time::Duration,
-    calls: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    _home: &Path,
+    _repo: &str,
+    _calls: std::sync::Arc<std::sync::atomic::AtomicU64>,
 ) -> tehas_dispatch::apply::MarkOf {
-    marks_of(|| site(home, repo, gh, token, bound, calls))
+    marks_of()
 }
 
-/// The map of `mark_of` on the branch [`poll_site`] picks, for a test to
-/// name the maker the branch must not run.
-fn marks_of(built_in: impl FnOnce() -> tehas_github::GitHubSite) -> tehas_dispatch::apply::MarkOf {
-    let site = poll_site(built_in);
-    let marks = tehas_ports::Marks::open(&*site);
-    std::sync::Arc::new(move |word: &str| marks.word(word))
+/// The map of `mark_of` on the kept site. With none kept every word answers
+/// None, as a word no mark names already does, and the refusal at the send
+/// stands (#3325).
+fn marks_of() -> tehas_dispatch::apply::MarkOf {
+    let marks = poll_site()
+        .ok()
+        .map(|site| tehas_ports::Marks::open(&*site));
+    std::sync::Arc::new(move |word: &str| marks.as_ref().and_then(|m| m.word(word)))
 }
 
 /// A mark as the label word it is spelled by, for the queue's mapping of
-/// marks back to the words the snapshot names them by.
+/// marks back to the words the snapshot names them by. The kept site's
+/// word, as `marks_of` asks its inverse; with none kept the empty word,
+/// as a mark no label is answers already.
 fn mark_name(mark: &tehas_ports::Mark) -> String {
-    tehas_github::table::mark_name(mark)
+    poll_site()
+        .ok()
+        .map(|site| site.mark_name(mark))
+        .unwrap_or_default()
 }
 
 /// A marker as the site writes it, for the comment mapping: no text for a
-/// marker the site does not write.
+/// marker the site does not write, and none with no site kept.
 fn marker_text(marker: &tehas_ports::Marker) -> String {
-    tehas_github::table::marker_text(marker).unwrap_or_default()
+    poll_site()
+        .ok()
+        .map(|site| site.marker_text(marker))
+        .unwrap_or_default()
+}
+
+/// What a whole address names, for the plan's end: the kept site's own
+/// reading of it, and nothing with no site kept, as an address no site
+/// names already names nothing. A reading that named nothing of a text
+/// holding whole addresses may have failed, and answers `Unread`: it is
+/// never cached as no item, so the next ask in the poll asks again.
+fn named_link() -> tehas_dispatch::apply::NamedLink {
+    use tehas_dispatch::apply::LinkRead;
+    let site = poll_site().ok();
+    // What the site has already named this poll, by address: a list asked
+    // again answers from here, so the site is asked once for a link and
+    // once for a list, never once per ask. An `Unread` address stands
+    // outside the cache, so a reading that may have failed never holds the
+    // poll.
+    let read = std::sync::Mutex::new(std::collections::HashMap::<String, LinkRead>::new());
+    std::sync::Arc::new(move |urls: &[String]| {
+        let Some(site) = site.as_deref() else {
+            return urls.iter().map(|_| LinkRead::NoItem).collect();
+        };
+        let mut read = read.lock().unwrap_or_else(|p| p.into_inner());
+        let todo: Vec<String> = urls
+            .iter()
+            .filter(|u| !read.contains_key(*u))
+            .map(|u| (*u).clone())
+            .collect();
+        if !todo.is_empty() {
+            // One reading of the site for the whole list, judged as the
+            // library's reader judges it. An `Unread` address is left
+            // uncached, so the next ask in the poll asks again.
+            let parts = tehas_dispatch::apply::read_links(site, &todo);
+            for (u, r) in todo.iter().zip(parts) {
+                if r != LinkRead::Unread {
+                    read.insert(u.clone(), r);
+                }
+            }
+        }
+        urls.iter()
+            .map(|u| read.get(u).cloned().unwrap_or(LinkRead::Unread))
+            .collect()
+    })
 }
 
 /// `TEHAS_ASSIGNEE`'s account through the site's identity, once a poll:
 /// None with no such setting, Err with why when it cannot be resolved.
 /// The operator's site answers the identity of the realm when the preflight
-/// kept one; `built_in` otherwise, whose gh runs as the host's own under a
-/// bound of its own.
-fn assignee(home: &Path, repo: &str) -> Option<Result<tehas_ports::AccountId, String>> {
+/// kept one; a run that kept none answers the refusal's line, which the
+/// poll says and goes on without an assignee.
+fn assignee() -> Option<Result<tehas_ports::AccountId, String>> {
     let login = std::env::var("TEHAS_ASSIGNEE").unwrap_or_default();
     let login = login.trim();
     if login.is_empty() {
         return None;
     }
-    let (home, repo) = (home.to_path_buf(), repo.to_string());
-    assignee_of(login, move || {
-        let (bot, id) = tehas_core::accounts::bot(&home);
-        let make: tehas_github::MakeRunner = std::sync::Arc::new(move |_| {
-            Ok(Box::new(tehas_core::forge::Bounded::new(
-                tehas_github::host_gh(),
-                std::time::Duration::from_secs(30),
-            )) as Box<dyn tehas_core::forge::GhRunner>)
-        });
-        tehas_github::GitHubSite::new(&repo, &bot, id, make)
-            .with_pin(tehas_github::project_pin(&home))
-    })
+    assignee_of(login)
 }
 
-/// The account of `login` on the branch [`poll_site`] picks, for a test to
-/// name the maker the adapter branch must not run.
-fn assignee_of(
-    login: &str,
-    built_in: impl FnOnce() -> tehas_github::GitHubSite,
-) -> Option<Result<tehas_ports::AccountId, String>> {
+/// The account of `login` on the kept site.
+fn assignee_of(login: &str) -> Option<Result<tehas_ports::AccountId, String>> {
     use tehas_ports::{Actor, Caller, Login, Scope, Site};
-    let found = poll_site(built_in)
-        .identity(&Actor::Ours(Scope::Full), Caller::new("poll"))
+    let found = poll_site()
+        .and_then(|site| site.identity(&Actor::Ours(Scope::Full), Caller::new("poll")))
         .and_then(|mut i| i.account_by_login(&Login::new(login)));
     Some(match found {
         Ok(account) => account
@@ -354,86 +456,46 @@ fn assignee_of(
     })
 }
 
-/// The GitHub adapter's site acting as the factory's account. Its gh is the
-/// host's own, given the poll's token so the shim asks for none, under the
-/// poll's bound: the site is handed that runner and holds no token of its
-/// own. Each call is counted into `calls`. The built-in maker, which
-/// [`poll_site`] answers with unless the preflight kept an operator's site.
-fn site(
-    home: &Path,
-    repo: &str,
-    gh: &str,
-    token: Option<&str>,
-    bound: std::time::Duration,
-    calls: std::sync::Arc<std::sync::atomic::AtomicU64>,
-) -> tehas_github::GitHubSite {
-    use std::sync::Arc;
-    let (login, id) = tehas_core::accounts::bot(home);
-    let (gh, token) = (gh.to_string(), token.map(str::to_string));
-    let make: tehas_github::MakeRunner = Arc::new(move |_| {
-        let mut b = tehas_core::forge::Bounded::new(gh.clone(), bound);
-        b.token = token.clone();
-        let counted = tehas_core::forge::Counted {
-            inner: Box::new(b),
-            count: calls.clone(),
-        };
-        Ok(Box::new(counted) as Box<dyn tehas_core::forge::GhRunner>)
-    });
-    tehas_github::GitHubSite::new(repo, &login, id, make).with_pin(tehas_github::project_pin(home))
-}
-
 /// The board the poll reads the blockers' states through, from the site.
 fn board(
-    home: &Path,
-    repo: &str,
-    gh: &str,
-    token: Option<&str>,
-    bound: std::time::Duration,
+    _home: &Path,
+    _repo: &str,
     calls: std::sync::Arc<std::sync::atomic::AtomicU64>,
 ) -> tehas_ports::Got<Box<dyn tehas_ports::Board + Send>> {
-    let counted = OPERATOR.get().map(|_| calls.clone());
-    let made = board_of(|| site(home, repo, gh, token, bound, calls))?;
+    let counted = OPERATOR.lock().unwrap().is_some().then(|| calls.clone());
+    let made = board_of()?;
     Ok(match counted {
         Some(calls) => tehas_dispatch::counted::board(made, &calls),
         None => made,
     })
 }
 
-/// The board of `board` on the branch [`poll_site`] picks, for a test to
-/// name the maker the branch must not run.
-fn board_of(
-    built_in: impl FnOnce() -> tehas_github::GitHubSite,
-) -> tehas_ports::Got<Box<dyn tehas_ports::Board + Send>> {
+/// The board of `board` on the kept site.
+fn board_of() -> tehas_ports::Got<Box<dyn tehas_ports::Board + Send>> {
     use tehas_ports::{Actor, Caller, Scope, Site};
-    poll_site(built_in).board(&Actor::Ours(Scope::Full), Caller::new("poll"))
+    poll_site()?.board(&Actor::Ours(Scope::Full), Caller::new("poll"))
 }
 
 /// The handles a poll writes and settles through, from the site.
 fn handles(
-    home: &Path,
-    repo: &str,
-    gh: &str,
-    token: Option<&str>,
-    bound: std::time::Duration,
+    _home: &Path,
+    _repo: &str,
     calls: std::sync::Arc<std::sync::atomic::AtomicU64>,
 ) -> tehas_ports::Got<tehas_dispatch::apply::Handles> {
-    let counted = OPERATOR.get().map(|_| calls.clone());
-    let made = handles_of(|| site(home, repo, gh, token, bound, calls))?;
+    let counted = OPERATOR.lock().unwrap().is_some().then(|| calls.clone());
+    let made = handles_of()?;
     Ok(match counted {
         Some(calls) => tehas_dispatch::counted::handles(made, &calls),
         None => made,
     })
 }
 
-/// The handles of `handles` on the branch [`poll_site`] picks, for a test
-/// to name the maker the adapter branch must not run. The poll's caller is
+/// The handles of `handles` on the kept site. The poll's caller is
 /// held to the set its socket serves (10.5): the dispatcher's takes every
 /// handle the world exports, so the writes open as the reads do.
-fn handles_of(
-    built_in: impl FnOnce() -> tehas_github::GitHubSite,
-) -> tehas_ports::Got<tehas_dispatch::apply::Handles> {
+fn handles_of() -> tehas_ports::Got<tehas_dispatch::apply::Handles> {
     use tehas_ports::{Actor, Caller, Scope, Site};
-    let site = poll_site(built_in);
+    let site = poll_site()?;
     let (by, c) = (Actor::Ours(Scope::Full), Caller::new("poll"));
     let writes: Box<dyn tehas_ports::Writes> = if tehas_core::read_only::on() {
         Box::new(tehas_ports::ReadOnly)
@@ -456,8 +518,8 @@ fn handles_of(
 #[cfg(test)]
 mod tests {
     use super::{
-        adapter_on, ask, assignee_of, board_of, dispatch_lender, handles_of, marks_of, poll_site,
-        preflight, site, usage, Ask, OPERATOR,
+        adapter_on, ask, assignee_of, board, board_of, dispatch_lender, handles, handles_of,
+        marks_of, named_link, poll_refusal, poll_site, preflight, usage, Ask, OPERATOR,
     };
     use std::io::Read as _;
     use std::os::unix::net::UnixListener;
@@ -474,22 +536,170 @@ mod tests {
     const REPO: &str = "acme/widget";
 
     /// G1: the connect site's lender gives the Dispatch socket the
-    /// writer's bound on a real setting, and lends no token: a wrong
-    /// socket at the site reads a different bound here.
+    /// writer's scope on a real setting, and lends no token: a wrong
+    /// socket at the site reads a different scope here.
     #[test]
-    fn the_connect_site_lender_stamps_the_dispatch_bound() {
+    fn the_connect_site_lender_stamps_the_dispatch_scope() {
         let lookup = |name: &str| {
             (name == "TEHAS_ADAPTER_UPSTREAM").then(|| "https://adapter.example.org".to_string())
         };
         let keys = dispatch_lender(&lookup).expect("an upstream named makes the lender");
         assert!(keys.lend().is_none(), "the upstream path lends no token");
-        let bound = keys.bound().expect("the dispatcher stamps its bound");
-        assert!(
-            bound
-                .iter()
-                .any(|(name, level)| name == "issues" && level == "write"),
-            "the writer's bound, not the reader's: {bound:?}"
+        assert_eq!(
+            keys.scope(),
+            Some(Scope::Full),
+            "the writer's scope, not the reader's"
         );
+    }
+
+    /// The direct path's lender is the one of the checked entry (10.3):
+    /// it stands so the host dials by name, and it lends no token and
+    /// stamps no scope, as the poll lent nothing and stamped nothing
+    /// before the wrap.
+    #[test]
+    fn the_direct_lender_names_the_entrys_hosts() {
+        let keys = dispatch_lender(&lookup(&[])).expect("the direct path lends the entry's hosts");
+        assert!(keys.lend().is_none(), "the poll lends no token");
+        assert_eq!(keys.scope(), None, "and stamps no scope");
+    }
+
+    /// A token of the laws: about 520 characters of a real shape,
+    /// holding dots, as the longest answers of the host are.
+    fn law_token() -> String {
+        let head = "eyJhbGci0iJzdGEi0IJyczI10iIsInR5cCI6IkpXVCJ9";
+        let body = "eyJpYXQiOjE3NjAwMDAwMDAsImV4cCI6MTc2MDAwMzYwMH0";
+        format!(
+            "{head}.{body}.{}",
+            "Z".repeat(520 - head.len() - body.len() - 2)
+        )
+    }
+
+    /// The console of the laws: it records each ask and answers with a
+    /// token of the laws. It stands under `libexec`, as install.sh puts
+    /// it, so the home whose kept folder holds the pair is this directory.
+    fn law_console(dir: &std::path::Path, body: &str) -> PathBuf {
+        let bin = dir.join("libexec/console");
+        std::fs::create_dir_all(bin.parent().expect("the folder of the console"))
+            .expect("the libexec folder is made");
+        tehas_core::testing::write_exe(&bin, format!("#!/bin/sh\n{body}\n"))
+            .expect("the law's console stands");
+        bin
+    }
+
+    /// A console body that records each ask, keeps the token and its true
+    /// end in the row's folder as the host's console does, and answers
+    /// with a token.
+    fn answer(record: &std::path::Path, kept: &std::path::Path) -> String {
+        let until = tehas_core::time::now() + 86400;
+        format!(
+            "mkdir -p '{}'\necho \"$0 $*\" >> '{}'\nprintf '%s\\n' '{}' > '{}/token'\nprintf '%s\\n' '{}' > '{}/token.expires'\nprintf '%s\\n' '{}'",
+            kept.display(),
+            record.display(),
+            law_token(),
+            kept.display(),
+            until,
+            kept.display(),
+            law_token()
+        )
+    }
+
+    /// The direct arm lends the host's own row of the token command: the
+    /// record of the command shows the bare ask, adapter token with no
+    /// row word, and the entry's lender stands beside the token.
+    #[test]
+    fn the_direct_lender_lends_the_bare_row_of_the_token_command() {
+        let dir = tehas_core::testdir::TestDir::new("token-row");
+        let record = dir.join("asked");
+        let kept = tehas_core::home::Home::new(dir.path().to_path_buf())
+            .token_dir(tehas_core::token_ask::Row::Host.kept_dir());
+        let bin = law_console(&dir, &answer(&record, &kept));
+        let keys = dispatch_lender(&lookup(&[("TEHAS_CONSOLE_CMD", bin.to_str().unwrap())]))
+            .expect("the direct path lends the entry's hosts and the token");
+        let token = keys
+            .lend()
+            .expect("the token had under the host row is lent");
+        assert_eq!(
+            token.secret.expose(),
+            law_token(),
+            "the very token of the law"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&record)
+                .expect("the command said what it was asked")
+                .trim(),
+            format!("{} tehasbot adapter-token", bin.display()),
+            "the bare ask, no row word"
+        );
+        assert_eq!(
+            keys.scope(),
+            None,
+            "the entry's lender still stamps no scope"
+        );
+        assert_eq!(
+            keys.resolved(Some(std::time::Duration::ZERO)),
+            Vec::new(),
+            "and answers past its time"
+        );
+    }
+
+    /// A refused token stops no poll that needs none: with the command
+    /// refusing, the lender is simply none of token, the entry's lender
+    /// still composes, and the path that needs no credential stands
+    /// unheld.
+    #[test]
+    fn a_refused_token_stops_no_poll_that_needs_none() {
+        let dir = tehas_core::testdir::TestDir::new("token-refused");
+        let bin = law_console(&dir, "echo 'the key is gone' >&2\nexit 78");
+        let keys = dispatch_lender(&lookup(&[("TEHAS_CONSOLE_CMD", bin.to_str().unwrap())]))
+            .expect("a refused token still gives the entry's lender");
+        assert!(
+            keys.lend().is_none(),
+            "the host sends what needs no credential as it does today"
+        );
+        assert_eq!(
+            keys.scope(),
+            None,
+            "and the poll is not stopped at the open"
+        );
+    }
+
+    /// The whole law of the direct arm: a copy of this law binary beside
+    /// its own console, both test names unset, lends the token of that console.
+    #[test]
+    fn the_direct_lender_lends_the_console_beside_the_running_program() {
+        let dir = tehas_core::testdir::TestDir::new("token-beside");
+        let record = dir.join("asked");
+        let kept = tehas_core::home::Home::new(dir.path().to_path_buf())
+            .token_dir(tehas_core::token_ask::Row::Host.kept_dir());
+        let bin = law_console(&dir, &answer(&record, &kept));
+        let child = dir.join("libexec/law-child");
+        tehas_core::testing::copy_exe(std::env::current_exe().unwrap(), &child).expect("a copy");
+        let out = dir.join("found");
+        let ran = std::process::Command::new(&child)
+            .args(["--exact", "tests::the_child_lends_beside_it"])
+            .env("TEHAS_DISPATCH_LAW_CHILD", &out)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("the child runs");
+        assert!(ran.status.success(), "the child law ran to its end");
+        let spoke = std::fs::read_to_string(&out).expect("the child spoke");
+        let kept = std::fs::read_to_string(&record).expect("the ask was kept");
+        let tok = law_token();
+        let cmd = bin.display().to_string();
+        let want = format!("{tok}|{cmd} tehasbot adapter-token");
+        assert_eq!(format!("{}|{}", spoke.trim(), kept.trim()), want, "one ask");
+    }
+
+    /// The child's half, run by the law above: lends from the console beside it.
+    #[test]
+    fn the_child_lends_beside_it() {
+        let out = match std::env::var("TEHAS_DISPATCH_LAW_CHILD") {
+            Ok(o) if !o.is_empty() => o,
+            _ => return,
+        };
+        let keys = dispatch_lender(&lookup(&[])).expect("the direct path lends");
+        let token = keys.lend().expect("the console beside the program answers");
+        let _ = std::fs::write(&out, token.secret.expose());
     }
 
     /// The argv table of the command: `poll --once` is the one pass, the
@@ -557,7 +767,7 @@ mod tests {
             .split("fn main(")
             .nth(1)
             .expect("the command's main")
-            .split("/// The site the operator's adapter gave")
+            .split("/// Why the poll stops when the preflight kept no site")
             .next()
             .expect("its body");
         assert_eq!(body.matches("run_poll").count(), 1, "the poll runs once");
@@ -572,9 +782,6 @@ mod tests {
             "one stop, its words shared by every poll form"
         );
     }
-
-    /// The seconds the poll bounds one call by, as the wiring gives it.
-    const BOUND: std::time::Duration = std::time::Duration::from_secs(30);
 
     /// A lookup over fixed pairs: what tehas_load and the operator leave in
     /// the environment for a test.
@@ -621,8 +828,8 @@ mod tests {
         dir
     }
 
-    /// A fresh count of the poll's calls of gh: the adapter branch must
-    /// leave it at nothing, for no runner of the built-in site ever runs.
+    /// A fresh count of the poll's counted port calls: the seam answers in
+    /// the host alone and leaves it at nothing.
     fn calls() -> Arc<AtomicU64> {
         Arc::new(AtomicU64::new(0))
     }
@@ -634,10 +841,12 @@ mod tests {
         std::env::temp_dir().join(format!("ds-{}-nohome", std::process::id()))
     }
 
-    /// The maker the adapter branch must never run: a site of the
-    /// repository, its gh runner included, is the built-in branch's own.
-    fn no_site() -> tehas_github::GitHubSite {
-        unreachable!("the adapter branch makes no site of the repository, gh runner included")
+    /// The serial of the tests that keep a site for the process.
+    static ADAPTER_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Empty the kept site: the state of a run whose preflight kept none.
+    fn clear() {
+        *OPERATOR.lock().unwrap() = None;
     }
 
     /// A directory holding a `dispatch.sock` that takes the bytes sent and
@@ -813,25 +1022,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// With no site kept the poll stops before its lock: the line says what
+    /// failed and what a person does next, and it is the only refusal the
+    /// program has on that road. With a site kept nothing is refused.
+    #[test]
+    fn the_poll_without_a_site_stops_naming_the_operator_site() {
+        let line = poll_refusal(false).expect("a run with no site stops");
+        assert!(line.contains("no site serves the ticket reads"), "{line}");
+        assert!(line.contains("operator site"), "{line}");
+        assert!(line.contains("adapter host"), "{line}");
+        assert!(poll_refusal(true).is_none(), "a kept site is refused");
+    }
+
     /// The one test that takes the adapter branch: the operator's site it
     /// preflights is kept for the process, as it is by `main`, so every
     /// assertion of the seam runs on it in this one case.
     #[test]
     fn the_poll_takes_its_ports_from_the_served_operator() {
+        let _serial = ADAPTER_TEST.lock().unwrap();
+        clear();
         let world = Arc::new(world());
         let served = Served::temp(Arc::new(FakeSite::new(&world))).expect("the sockets bind");
         let (name, dir) = served.env();
         let found = lookup(&on(&[(name, dir.to_str().unwrap())]));
         let home = installed();
         preflight(&found, &home).expect("the operator answers");
-        assert!(OPERATOR.get().is_some(), "the preflight kept the site");
+        let kept = OPERATOR.lock().unwrap().is_some();
+        assert!(kept, "the preflight kept the site");
         // The realms came from the question on the bare connection.
-        assert!(!poll_site(no_site).realms().is_empty());
+        assert!(!poll_site().expect("the kept site").realms().is_empty());
         let counted = calls();
         // The poll's word to mark map is made over the seam: the host names
         // its marks and the words answer them, and a word no mark names
         // stays None for the refusal at the send (#3325).
-        let marks = marks_of(no_site);
+        let marks = marks_of();
         assert_eq!(marks("mark:epic"), Some(Mark::Epic));
         assert!(
             matches!(
@@ -843,8 +1067,8 @@ mod tests {
         assert_eq!(marks("no*word"), None, "a word no mark names stays None");
         // A read answers from the world the host is served from, over the
         // seam, and the poll's own count of calls of gh stayed at nothing:
-        // the built-in maker was never run.
-        let made = poll_site(no_site);
+        // no site of its own was made and no runner ran.
+        let made = poll_site().expect("the kept site");
         let mut tickets = made
             .tickets(&Actor::Ours(Scope::Full), Caller::new("poll"))
             .expect("the operator opens the tickets handle");
@@ -853,20 +1077,20 @@ mod tests {
             Ok(0),
             "the world answers the read over the socket"
         );
-        assert_eq!(counted.load(Ordering::Relaxed), 0, "no runner of gh ran");
+        assert_eq!(counted.load(Ordering::Relaxed), 0, "no runner ran");
         // The board of the blockers is the operator's too.
-        let mut board = board_of(no_site).expect("the operator opens the board");
-        assert!(board.take_reports().is_empty());
+        let mut board = board_of().expect("the operator opens the board");
+        assert!(board.take_reports().unwrap().is_empty());
         // And the handles a poll writes and settles through, reads and
         // writes alike, over the one caller socket of the dispatcher.
-        let mut handles = handles_of(no_site).expect("the operator opens the write handles too");
-        assert!(handles.board.take_reports().is_empty());
+        let mut handles = handles_of().expect("the operator opens the write handles too");
+        assert!(handles.board.take_reports().unwrap().is_empty());
         assert_eq!(counted.load(Ordering::Relaxed), 0);
         // `TEHAS_ASSIGNEE`'s account is the operator's identity's answer:
         // alice's id comes over the socket, and no site of the repository
         // was made to ask it.
         assert!(
-            matches!(assignee_of("alice", no_site), Some(Ok(_))),
+            matches!(assignee_of("alice"), Some(Ok(_))),
             "the operator names the assignee"
         );
         // Opening handles and reading wrote nothing: the world saw reads
@@ -1082,9 +1306,12 @@ mod tests {
             dispatch_lender(&lookup(&[up])).is_some(),
             "an upstream named makes the stamping lender"
         );
-        assert!(
-            dispatch_lender(&lookup(&[("TEHAS_ADAPTER_UPSTREAM", "")])).is_none(),
-            "no upstream named lends no stamp: that path is the direct one"
+        let direct = dispatch_lender(&lookup(&[("TEHAS_ADAPTER_UPSTREAM", "")]))
+            .expect("the direct path lends the entry's hosts");
+        assert_eq!(
+            direct.scope(),
+            None,
+            "no upstream named lends no stamp: that path is the direct one, and its lender stamps nothing"
         );
         let named = (tehas_core::features::TEST_VAR, "adapter");
         let home = installed();
@@ -1103,24 +1330,123 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// The built-in maker stays the built-in maker: it counts every call of
-    /// its gh into the poll's cost, which on the seam is the host's meter
-    /// alone. The counter of a made site is at nothing until a call runs.
+    /// The wiring builds no site of its own: with none kept every wiring
+    /// stops with the one refused outcome its steps already answer.
     #[test]
-    fn the_built_in_maker_counts_only_calls_that_run() {
-        let counted = calls();
-        let _made = site(
-            &no_home(),
-            REPO,
-            tehas_github::host_gh(),
-            None,
-            BOUND,
-            Arc::clone(&counted),
+    fn the_wiring_opens_no_handle_without_a_kept_site() {
+        let _serial = ADAPTER_TEST.lock().unwrap();
+        clear();
+        let refused = "refused: not supported here";
+        for got in [
+            handles(&no_home(), REPO, calls()).map(|_| ()),
+            board(&no_home(), REPO, calls()).map(|_| ()),
+        ] {
+            let Err(o) = got else {
+                panic!("a handle opened with no site kept");
+            };
+            assert_eq!(o.line(), refused, "{o:?}");
+        }
+        assert_eq!(
+            assignee_of("alice"),
+            Some(Err(refused.to_string())),
+            "the assignee resolves to the refusal's line, which the poll says"
+        );
+        let marks = marks_of();
+        assert_eq!(marks("mark:epic"), None);
+    }
+
+    /// The filed readings of the plan's end: one reading of the site for
+    /// the whole list, a closing slash no word of the address as the
+    /// cycle's report reads it, a list already read asked once, and a
+    /// text with no address in it judged without a request.
+    #[test]
+    fn the_filed_readings_ask_once_judge_no_failed_reading_and_trim_the_slash() {
+        let _serial = ADAPTER_TEST.lock().unwrap();
+        clear();
+        let world = Arc::new(World::new().named(REPO));
+        *OPERATOR.lock().unwrap() = Some(Arc::new(FakeSite::new(&world)));
+        let read = named_link();
+        let urls = [
+            "https://fake.test/acme/widget/c/9".to_string(),
+            "https://fake.test/acme/widget/c/9/".to_string(),
+            "https://fake.test/acme/widget/t/41".to_string(),
+            "not a link".to_string(),
+        ];
+        let got = read(&urls);
+        assert!(
+            matches!(got[0], tehas_dispatch::apply::LinkRead::Named(_)),
+            "the change is named"
+        );
+        assert!(
+            matches!(got[1], tehas_dispatch::apply::LinkRead::Named(_)),
+            "a closing slash is no word of the address"
+        );
+        assert!(
+            matches!(got[2], tehas_dispatch::apply::LinkRead::Named(_)),
+            "the ticket is named"
         );
         assert_eq!(
-            counted.load(Ordering::Relaxed),
-            0,
-            "making a site calls nothing"
+            got[3],
+            tehas_dispatch::apply::LinkRead::NoItem,
+            "no whole address names nothing without a request"
+        );
+        let asked = world.names_asks();
+        assert_eq!(asked, 1, "one reading for the whole list");
+        read(&urls);
+        assert_eq!(
+            world.names_asks(),
+            asked,
+            "the list already read is not asked again"
+        );
+        clear();
+    }
+
+    /// The truth of a filed reading: the site's answer of the empty is
+    /// its answer, a no item kept for the poll, while a reading that
+    /// failed is `Unread`, never kept as no item, so the next ask reads
+    /// again. With no site kept nothing names anything, and nothing is
+    /// asked.
+    #[test]
+    fn a_failed_reading_is_asked_again_and_the_sites_empty_answer_is_kept() {
+        let _serial = ADAPTER_TEST.lock().unwrap();
+        clear();
+        let world = Arc::new(World::new());
+        *OPERATOR.lock().unwrap() = Some(Arc::new(FakeSite::new(&world)));
+        let read = named_link();
+        // A whole address of a host the kept site never names: the site
+        // reads the text and names nothing, which is its answer. Any
+        // address of the kept host the fake always names, whole.
+        let urls = ["https://other.test/acme/widget/c/9".to_string()];
+        assert_eq!(
+            read(&urls),
+            vec![tehas_dispatch::apply::LinkRead::NoItem],
+            "the site's empty answer is the site's answer, not a failure"
+        );
+        let asked = world.names_asks();
+        read(&urls);
+        assert_eq!(world.names_asks(), asked, "the answer was kept");
+        clear();
+        *OPERATOR.lock().unwrap() = Some(Arc::new(
+            tehas_ports::fake::Faulty::new(FakeSite::new(&world))
+                .on_reads(tehas_ports::fake::Fault::Timeout),
+        ));
+        let read = named_link();
+        assert_eq!(
+            read(&urls),
+            vec![tehas_dispatch::apply::LinkRead::Unread],
+            "a reading that failed is no answer of a site"
+        );
+        assert_eq!(
+            read(&urls),
+            vec![tehas_dispatch::apply::LinkRead::Unread],
+            "the failure was not kept as a judgment: the next ask reads again"
+        );
+        clear();
+        let none = named_link();
+        assert_eq!(
+            none(&urls),
+            vec![tehas_dispatch::apply::LinkRead::NoItem],
+            "with no site kept an address names nothing"
         );
     }
 }

@@ -24,6 +24,12 @@ pub const GRANTING: [&str; 7] = [
     "tehas:classic",
 ];
 
+/// The label of the finisher, as the pinned [`GRANTING`] list spells it,
+/// its order held by the law that reads the list against the tables: the
+/// record's sentences name the mark through here, so the bare word stands
+/// only where the pins spell it.
+pub const FINISH: &str = GRANTING[3];
+
 /// The prefix of the labels of plugin phases. No core label takes it, and
 /// none of them grants: core neither pins nor acts on one.
 pub const PLUGIN_PHASE: &str = "tehas:p-";
@@ -62,8 +68,9 @@ impl std::fmt::Display for Unreadable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "the label pins in {FILE} cannot be read ({}): no granting label counts until they can. Make {FILE} a regular file, readable by tehas, of <name><tab><id> lines; or, after checking the tehas labels on GitHub, remove it and run tehas labels to pin them again",
-            self.0
+            "the label pins in {FILE} cannot be read ({}): no granting label counts until they can. Make {FILE} a regular file, readable by tehas, of <name><tab><id> lines; or, after checking the tehas labels on {}, remove it and run tehas labels to pin them again",
+            self.0,
+            crate::plugin::adapter_label(),
         )
     }
 }

@@ -52,7 +52,8 @@ passed=$(grep -oE -- '--build-arg=[A-Z0-9_]+=' "$T_ROOT/host/sandbox/build.sh" |
   grep -vx TEHAS_BASE | LC_ALL=C sort -u)
 t_eq "$passed" "$base_args"
 for arg in $base_args; do
-  [ "$arg" = TEHAS_UID ] || [ "$arg" = GITHUB_SHA ] || grep -q "^$arg=" "$T_ROOT/host/versions.env" ||
+  # TOOLS_FROM names a stage or the ready made tools, no version.
+  [ "$arg" = TEHAS_UID ] || [ "$arg" = GITHUB_SHA ] || [ "$arg" = TOOLS_FROM ] || grep -q "^$arg=" "$T_ROOT/host/versions.env" ||
     t_bad "$arg is not in versions.env"
 done
 # pi-rukas's own recipe is read for the floor of the pi version.
@@ -70,9 +71,13 @@ t_eq "$(grep -c 'rm -rf /var/lib/apt/lists/\*; sleep 30; ' "$recipe")" 3
 
 t_case "the base is built from pinned inputs: images by digest, downloads checked before they run"
 recipe=$T_ROOT/host/sandbox/base.Dockerfile
-froms=$(grep -E '^FROM ' "$recipe")
+# Two stages pull no image: the tools alone (from scratch), and the stage
+# that names where the tools come from, a stage above or the release's.
+froms=$(grep -E '^FROM ' "$recipe" | grep -vxF -e 'FROM scratch AS cargo-tools-out' -e 'FROM ${TOOLS_FROM} AS tools')
 t_eq "$(printf '%s\n' "$froms" | grep -cvE '^FROM [^ ]+@sha256:[0-9a-f]{64}( AS [a-z-]+)?$')" 0
 t_eq "$(printf '%s\n' "$froms" | wc -l)" 2
+t_eq "$(grep -cE '^FROM ' "$recipe")" 4
+t_contains "$(cat "$recipe")" "ARG TOOLS_FROM=cargo-tools-out"
 # No download goes straight into a shell, and no tool is taken at its newest.
 t_eq "$(grep -cE '\| *(ba)?sh\b|@latest|sh\.rustup\.rs|deb\.nodesource|bun\.sh/install' "$recipe")" 0
 # Every file it fetches is checked against a pinned sum.
@@ -85,6 +90,33 @@ reset
 t_run "$build"
 t_eq "$t_rc" 0
 t_contains "$(t_calls docker)" "--build-context=npm=$home/sandbox/../npm -"
+
+t_case "the base takes vipune and oo ready made when the release carries both, and compiles them otherwise"
+reset
+t_run "$build"
+t_lacks "$(t_calls docker)" "TOOLS_FROM"
+tool() { # <name> <what it answers>: a ready made tool as install.sh puts it
+  mkdir -p "$home/libexec/tools"
+  printf '#!/bin/sh\necho "%s"\n' "$2" >"$home/libexec/tools/$1"
+  chmod 755 "$home/libexec/tools/$1"
+}
+pinned_vipune=$(sed -n 's/^VIPUNE_VERSION=//p' "$T_ROOT/host/versions.env")
+pinned_oo=$(sed -n 's/^OO_VERSION=//p' "$T_ROOT/host/versions.env")
+tool vipune "vipune $pinned_vipune"
+reset
+t_run "$build"
+t_lacks "$(t_calls docker)" "TOOLS_FROM"
+tool oo "oo $pinned_oo"
+reset
+t_run "$build"
+t_eq "$t_rc" 0
+t_contains "$(t_calls docker)" "--build-arg=TOOLS_FROM=prebuilt-tools --build-context=prebuilt-tools=$home/sandbox/../lib/../libexec/tools --build-context=npm="
+# An older release's tools, left behind: the base compiles both.
+tool oo "oo 0.0.1"
+reset
+t_run "$build"
+t_lacks "$(t_calls docker)" "TOOLS_FROM"
+rm -rf "$home/libexec/tools"
 
 t_case "tehas's node has a prefix of its own, and pi and the npm tools run it whatever node is first on PATH (#2607)"
 recipe=$(cat "$T_ROOT/host/sandbox/base.Dockerfile")
@@ -347,13 +379,13 @@ t_eq "$t_rc" 0
 t_lacks "$(t_calls git)" "ls-remote"
 t_contains "$(t_calls docker)" "--build-arg PI_RUKAS_COMMIT=$commit40"
 
-t_case "an instance whose PI_RUKAS_FOLLOW is not valid builds nothing, with 78"
-for bad in main "commit:${commit40:0:39}" ""; do
+t_case "an instance whose PI_RUKAS_FOLLOW is not valid, or has no image here, builds nothing, with 78"
+for bad in main "commit:${commit40:0:39}" "" release release:2 release:0.16; do
   reset
   t_instance "${T_MINIMAL[@]}" "PI_RUKAS_FOLLOW=$bad"
   t_run "$build"
   t_eq "$t_rc" 78
-  t_contains "$t_out" "PI_RUKAS_FOLLOW is not valid"
+  case $bad in release*) t_contains "$t_out" "PI_RUKAS_FOLLOW=$bad follows" ;; *) t_contains "$t_out" "PI_RUKAS_FOLLOW is not valid" ;; esac
   t_eq "$(t_calls git)$(t_calls docker)" ""
 done
 
@@ -385,5 +417,36 @@ t_case "the Dockerfile takes its base from the build, not from a pin"
 t_contains "$(cat "$T_ROOT/host/sandbox/Dockerfile")" 'FROM ${PI_RUKAS_IMAGE}'
 t_lacks "$(cat "$T_ROOT/host/versions.env")" "PI_RUKAS_COMMIT"
 t_contains "$(cat "$T_ROOT/host/versions.env")" "PI_RUKAS_FOLLOW=release"
+
+# The kit of the pinned entry, answered by the rig's console so both laws
+# below stand on the entry naming a kit, whatever the shipped bytes say.
+kit_named=$(sed -n 's/^ *"kit_sha256": "\([0-9a-f]\{64\}\)".*/\1/p' "$T_ROOT/api/plugins-default" | head -1)
+kit_named_console() {
+  printf '#!/bin/sh\nif [ "$1" = sandbox ] && [ "$2" = kit-hash ]; then echo %s; exit 0; fi\nexec %s "$@"\n' \
+    "$kit_named" "$T_CONSOLE" >"$home/libexec/console"
+  chmod 755 "$home/libexec/console"
+}
+
+t_case "the component without its kit is refused though the entry names a kit"
+reset
+kit_named_console
+mkdir -p "$home/libexec/adapter"
+printf 'wasm\n' >"$home/libexec/adapter/adapter.wasm"
+t_run "$build"
+t_eq "$t_rc" 1
+t_contains "$t_out" "sandbox: the release names a kit and the folder holds none"
+t_eq "$(sandbox_builds)" ""
+
+t_case "neither the component nor its kit builds the image without a kit and says so"
+reset
+kit_named_console
+rm -f "$home/libexec/adapter/adapter.wasm"
+t_run "$build"
+t_eq "$t_rc" 0
+t_contains "$t_out" "no component stands under the home, so the image is built without a kit"
+t_contains "$t_out" "the image gets no kit, so it has no gh: a cycle in it cannot open a pull request"
+t_contains "$(sandbox_builds)" "KIT_SHA256= "
+t_lacks "$(sandbox_builds)" "KIT_SHA256=$kit_named"
+cp "$T_CONSOLE" "$home/libexec/console"
 
 t_done

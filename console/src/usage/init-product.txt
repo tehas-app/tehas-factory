@@ -19,9 +19,10 @@ tehas check-product still fails on it.
 
 The work happens in a fresh clone under $TEHAS_HOME/tmp, removed afterwards.
 The branch is tehas/init-product; it never commits to the default branch.
-The push uses gh's credentials.
+The push goes through the factory's own git and its credential helper, on a
+token the token road mints for the push's contents write alone.
 
-Exit: 0 the pull request is open, or nothing is missing; 1 git or gh failed,
+Exit: 0 the pull request is open, or nothing is missing; 1 git failed or the pull request could not be opened,
 or the branch is already on origin; 64 a wrong argument; 78 the instance
 settings are missing or malformed, or the checkout is not a clone of
 TEHAS_REPO.

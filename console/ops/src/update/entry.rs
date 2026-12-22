@@ -714,8 +714,8 @@ mod tests {
     }
 
     impl Reports for FixtureHost {
-        fn take_reports(&mut self) -> Vec<Report> {
-            Vec::new()
+        fn take_reports(&mut self) -> Got<Vec<Report>> {
+            Ok(Vec::new())
         }
     }
 
@@ -753,9 +753,6 @@ mod tests {
             Err(unsupported())
         }
         fn branch(&mut self, _: &Branch) -> Got<Option<CommitId>> {
-            Err(unsupported())
-        }
-        fn compare(&mut self, _: &CommitId, _: &CommitId) -> Got<Compared> {
             Err(unsupported())
         }
         fn file(&mut self, _: &RepoPath, _: &Rev, _: u64) -> Got<Vec<u8>> {
@@ -798,9 +795,6 @@ mod tests {
             Err(unsupported())
         }
         fn archive(&mut self, _: &CommitId, _: u64, _: &mut dyn std::io::Write) -> Did {
-            Err(unsupported())
-        }
-        fn changed(&mut self, _: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
             Err(unsupported())
         }
         fn delta(&mut self, _: Option<&Cursor>, _: Bound) -> Got<ChangeDelta> {

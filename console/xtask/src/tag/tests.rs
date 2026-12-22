@@ -12,7 +12,7 @@ use super::*;
 use std::fs;
 use tehas_core::testdir::TestDir;
 use tehas_ports::fake::{FakeSite, World};
-use tehas_ports::Write;
+use tehas_ports::{Actor, Caller, ChangeFilter, ChangeStates, Item, Site, Write};
 
 fn s(v: &[&str]) -> Vec<String> {
     v.iter().map(|a| a.to_string()).collect()
@@ -104,6 +104,93 @@ fn rukas_caps_needs_a_file_and_is_made_absolute() {
         assert_eq!(parsed(v), Err("--rukas-caps needs a file".into()), "{v}");
     }
     assert!(parse(&s(&["--rukas-caps"]), &d).is_err());
+}
+
+#[test]
+fn a_branch_is_named_for_an_alpha_or_a_beta_only() {
+    let a = args(&["--pre", "alpha", "--branch", "v22_riphub"]);
+    assert_eq!(a.branch.as_deref(), Some("v22_riphub"));
+    assert_eq!(
+        args(&["--pre", "beta", "--branch", "v22_riphub"])
+            .branch
+            .as_deref(),
+        Some("v22_riphub")
+    );
+    assert_eq!(args(&[]).branch, None);
+    let refused = Err("--branch is for an alpha or a beta: a release candidate and a final are tagged on the default branch".into());
+    assert_eq!(
+        parse(
+            &s(&["--pre", "rc", "--branch", "v22_riphub"]),
+            Path::new("/")
+        ),
+        refused
+    );
+    assert_eq!(
+        parse(&s(&["--branch", "v22_riphub"]), Path::new("/")),
+        refused
+    );
+    for bad in [
+        &["--branch"][..],
+        &["--pre", "alpha", "--branch", "--dry-run"][..],
+    ] {
+        assert_eq!(
+            parse(&s(bad), Path::new("/")),
+            Err("--branch needs a branch name".into())
+        );
+    }
+}
+
+#[test]
+fn a_prerelease_is_taken_from_the_branch_named_for_its_minor() {
+    assert_eq!(prerelease_branch("v2.2.0"), "v22_riphub");
+    assert_eq!(prerelease_branch("v2.3.0"), "v2.3");
+    assert_eq!(prerelease_branch("v2.20.0"), "v2.20");
+    assert_eq!(prerelease_branch("v10.0.3"), "v10.0");
+}
+
+/// Whether a tag pattern of the release workflow takes `tag`: the only
+/// special part the patterns use is `[0-9]+`, one digit or more.
+fn pattern_takes(pattern: &str, tag: &str) -> bool {
+    let mut rest = tag;
+    let mut parts = pattern.split("[0-9]+").peekable();
+    while let Some(text) = parts.next() {
+        let Some(after) = rest.strip_prefix(text) else {
+            return false;
+        };
+        rest = after.trim_start_matches(|c: char| c.is_ascii_digit());
+        if parts.peek().is_some() && rest.len() == after.len() {
+            return false;
+        }
+        if parts.peek().is_none() {
+            rest = after;
+        }
+    }
+    rest.is_empty()
+}
+
+#[test]
+fn a_pre_alpha_starts_no_release() {
+    let workflow = include_str!("../../../../.github/workflows/release.yml");
+    let patterns: Vec<&str> = workflow
+        .lines()
+        .filter_map(|l| l.strip_prefix("      - 'v")?.strip_suffix('\''))
+        .collect();
+    assert_eq!(patterns.len(), 4);
+    let starts = |tag: &str| patterns.iter().any(|p| pattern_takes(p, &tag[1..]));
+    for tag in ["v2.3.0", "v2.3.0-alpha.1", "v2.3.0-beta.12", "v2.3.0-rc.1"] {
+        assert!(starts(tag), "{tag}");
+    }
+    for tag in ["v2.3.0-alpha.0.1", "v2.3.0-alpha.0.12", "v2.3.0-alpha."] {
+        assert!(!starts(tag), "{tag}");
+    }
+}
+
+#[test]
+fn the_head_of_a_named_branch_is_its_own_line() {
+    let text = "aaa1\trefs/heads/v22_riphub\nbbb2\trefs/heads/v22_riphub-old\n";
+    assert_eq!(branch_head(text, "v22_riphub"), Some("aaa1".into()));
+    assert_eq!(branch_head(text, "v22"), None);
+    assert_eq!(branch_head("", "v22_riphub"), None);
 }
 
 #[test]
@@ -345,6 +432,99 @@ struct Remote {
     dir: TestDir,
     code: World,
     up_world: std::cell::RefCell<World>,
+    /// The world the pins move reads through: the pins module's own rig
+    /// when a law planted a moving head, a mute world otherwise.
+    pins: std::cell::RefCell<Option<crate::pins::tests::Fake>>,
+}
+
+/// The code host of a fixture: the ports' fake answering every question.
+/// It keeps the urls its repository view was asked for, so a law can say
+/// the tool never reached it; `view` is what the view names, and a `None`
+/// view names no project of the code host.
+struct Asks {
+    code: World,
+    up: World,
+    views: std::cell::RefCell<Vec<String>>,
+    view: Option<String>,
+}
+
+impl Asks {
+    /// The fake over the fixture's two worlds, its view naming `PROJECT`.
+    fn plain(code: World, up: World) -> Asks {
+        Asks {
+            code,
+            up,
+            views: std::cell::RefCell::new(Vec::new()),
+            view: Some(PROJECT.to_string()),
+        }
+    }
+
+    fn site(&self, project: &str) -> FakeSite {
+        FakeSite::new(if project == UP { &self.up } else { &self.code })
+    }
+}
+
+const BY: Actor = Actor::Operator;
+const CALLER: Caller = Caller::new("tag-release");
+
+impl CodeHost for Asks {
+    fn project_of(&self, url: &str) -> Option<String> {
+        self.views.borrow_mut().push(url.to_string());
+        self.view.clone()
+    }
+
+    fn open_pulls(&self, project: &str) -> Result<Vec<(Branch, WebLink)>, String> {
+        let filter = ChangeFilter {
+            states: ChangeStates::Open,
+            ..Default::default()
+        };
+        self.site(project)
+            .code_host(&BY, CALLER)
+            .and_then(|mut c| c.changes(&filter, ALL_MAX))
+            .map(|whole| {
+                whole
+                    .items()
+                    .iter()
+                    .map(|d| (d.head.clone(), d.link.clone()))
+                    .collect()
+            })
+            .map_err(|o| o.line().to_string())
+    }
+
+    fn pull_state(&self, project: &str, no: ChangeNo) -> Option<ChangeState> {
+        let filter = ChangeFilter {
+            states: ChangeStates::All,
+            numbers: vec![no],
+            ..Default::default()
+        };
+        let found = self
+            .site(project)
+            .code_host(&BY, CALLER)
+            .and_then(|mut c| c.changes(&filter, ALL_MAX))
+            .ok()?;
+        found
+            .items()
+            .iter()
+            .find(|d| d.no == no)
+            .map(|d| d.state.clone())
+    }
+
+    fn has_issue(&self, project: &str, number: NonZeroU64) -> bool {
+        matches!(
+            self.site(project)
+                .tickets(&BY, CALLER)
+                .and_then(|mut t| t.what_is(number)),
+            Ok(Item::Ticket(_))
+        )
+    }
+
+    fn open_pull(&self, project: &str, change: &NewChange) -> Result<WebLink, String> {
+        self.site(project)
+            .code_host_writes(&BY, CALLER)
+            .and_then(|mut w| w.open_change(change))
+            .map(|posted| posted.link)
+            .map_err(|o| o.line().to_string())
+    }
 }
 
 /// The project a fixture's remote names.
@@ -358,6 +538,7 @@ impl Remote {
             dir: TestDir::new("xtask-tag"),
             code: World::new().named(PROJECT),
             up_world: std::cell::RefCell::new(World::new().named(UP)),
+            pins: std::cell::RefCell::new(None),
         };
         r.git(&["init", "--quiet", "--bare", "-b", "main", "origin.git"]);
         r.git(&["init", "--quiet", "-b", "main", "up"]);
@@ -369,6 +550,19 @@ impl Remote {
             "up/api/plugins-blessed",
             "# one immutable repository id per line\n",
         );
+        // And the adapter pin the rc-or-final gate reads at the head, a
+        // release tag: a case that wants a refusal moves it to an alpha or
+        // takes it away.
+        r.write("up/api/adapter/component.pin", &pin_at("v1.0.0"));
+        // And the RipHub gate files the tag gate reads, complete: a case
+        // that wants a refusal takes one away or spoils one.
+        r.write("up/.tehas/riphub-neutral.proof", PROOF_OK);
+        r.write("up/.tehas/riphub-live-ledger.tsv", LEDGER_OK);
+        r.write("up/.tehas/riphub-live-ledger-industry.tsv", INDUSTRY_OK);
+        r.write("up/.tehas/riphub-count.max", "0\n");
+        r.write("up/.tehas/riphub-red.list", "# nothing red\n");
+        r.write("up/console/Cargo.toml", WORKSPACE_OK);
+        r.write("up/scripts/riphub-count.py", COUNTER_TEXT);
         r.commit("the plugin lists");
         r.changelog("## Unreleased\n\n### Adopter action\n\nNone.\n");
         r.git(&["-C", "up", "tag", "v0.1.0"]);
@@ -388,26 +582,23 @@ impl Remote {
         r.exe(
             "bin/gh",
             &format!(
-                "#!/usr/bin/env bash\necho \"$*\" >>\"{d}/calls/gh\"\ncase \"$1 $2\" in\n  \"run list\")\n    [ ! -f \"{d}/verify_hook\" ] || . \"{d}/verify_hook\"\n    printf '['\n    first=1\n    while read -r c; do\n      [ \"$first\" = 1 ] || printf ','\n      first=0\n      printf '{{\"databaseId\":1,\"displayTitle\":\"release-gate %s with proofs and property tests\",\"status\":\"completed\",\"conclusion\":\"success\",\"url\":\"https://github.com/acme/widget/actions/runs/1\"}}' \"$c\"\n    done < <(git -C \"{d}/origin.git\" rev-list --all)\n    printf ']\\n' ;;\nesac\n"
+                "#!/usr/bin/env bash\necho \"$*\" >>\"{d}/calls/gh\"\ncase \"$1 $2\" in\n  \"run list\")\n    [ ! -f \"{d}/verify_hook\" ] || . \"{d}/verify_hook\"\n    printf '['\n    first=1\n    while read -r c; do\n      [ \"$first\" = 1 ] || printf ','\n      first=0\n      printf '{{\"databaseId\":1,\"displayTitle\":\"release-gate %s with proofs and property tests\",\"status\":\"completed\",\"conclusion\":\"success\",\"url\":\"https://fake.test/acme/widget/actions/runs/1\"}}' \"$c\"\n    done < <(git -C \"{d}/origin.git\" rev-list --all)\n    printf ']\\n' ;;\nesac\n"
+            ),
+        );
+        // The python3 the counter of the head runs under: it keeps what it
+        // was given and holds the head, unless a case writes what it says
+        // and how it ends.
+        r.exe(
+            "bin/python3",
+            &format!(
+                "#!/usr/bin/env bash\necho \"$*\" >>\"{d}/calls/python3\"\ncat >\"{d}/count_stdin\"\n[ ! -f \"{d}/count_says\" ] || cat \"{d}/count_says\"\nexit \"$(cat \"{d}/count_rc\" 2>/dev/null || echo 0)\"\n"
             ),
         );
         r
     }
 
     fn git(&self, a: &[&str]) -> String {
-        let o = Command::new("git")
-            .current_dir(&*self.dir)
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
-            .args(a)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .output()
-            .unwrap();
-        assert!(
-            o.status.success(),
-            "git {a:?}: {}",
-            String::from_utf8_lossy(&o.stderr)
-        );
-        String::from_utf8_lossy(&o.stdout).trim().to_string()
+        git_in(&self.dir, a)
     }
 
     /// A new commit on the remote's main with this CHANGELOG.md.
@@ -422,15 +613,20 @@ impl Remote {
     /// in bin/ answers a green run with the proofs on the head, so a case
     /// reaches its decisions without naming the gate.
     fn run(&self, v: &[&str]) -> u8 {
-        let (code, up) = (self.code.clone(), self.up_world.borrow().clone());
-        let site = move |p: &str| -> Arc<dyn Site> {
-            Arc::new(FakeSite::new(if p == UP { &up } else { &code }))
-        };
-        let hosts = Hosts {
-            project_of: &|_| Some(PROJECT.to_string()),
-            site: &site,
-        };
-        run(&args(v), &self.dir.join("work"), &hosts, &self.programs())
+        let pins = self.pins.borrow();
+        let mute = crate::pins::tests::mute_rig();
+        let world: &dyn crate::pins::World = pins.as_ref().unwrap_or(&mute);
+        run(
+            &args(v),
+            &self.dir.join("work"),
+            &self.asks(),
+            &self.programs(),
+            world,
+        )
+    }
+
+    fn asks(&self) -> Asks {
+        Asks::plain(self.code.clone(), self.up_world.borrow().clone())
     }
 
     /// What the task runs, as the operator's environment would name it: no
@@ -549,6 +745,79 @@ fn a_head_without_either_plugin_list_is_not_tagged_even_dry() {
 }
 
 #[test]
+fn a_final_refuses_a_head_without_the_adapter_pin() {
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    r.drop_file("api/adapter/component.pin");
+    let (status, heard) = r.tag(&[]);
+    assert_eq!(status, 1, "{heard}");
+    says(
+        &heard,
+        "the head has no api/adapter/component.pin; nothing was tagged",
+    );
+    assert_eq!(r.tags(), "v0.1.0");
+}
+
+#[test]
+fn a_final_refuses_a_pin_naming_a_plugin_alpha_even_dry() {
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    r.write("up/api/adapter/component.pin", &pin_at("v2.0.0-alpha.4"));
+    r.commit("an alpha pin");
+    let (status, heard) = r.tag(&[]);
+    assert_eq!(status, 1, "{heard}");
+    says(
+        &heard,
+        "the head's adapter pin names the plugin alpha v2.0.0-alpha.4; nothing was tagged",
+    );
+    assert_eq!(r.tags(), "v0.1.0");
+    // A dry run refuses the same head.
+    let (status, heard) = r.tag(&["--dry-run"]);
+    assert_eq!(status, 1, "{heard}");
+    says(
+        &heard,
+        "the head's adapter pin names the plugin alpha v2.0.0-alpha.4; nothing was tagged",
+    );
+    assert_eq!(r.tags(), "v0.1.0");
+}
+
+#[test]
+fn a_final_refuses_a_default_entry_naming_a_plugin_alpha() {
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    r.write("up/api/plugins-default", &defaults_at("2.0.0-alpha.4"));
+    r.commit("an alpha entry");
+    let (status, heard) = r.tag(&[]);
+    assert_eq!(status, 1, "{heard}");
+    says(
+        &heard,
+        "the head's default entry of \"review\" names the plugin alpha 2.0.0-alpha.4; nothing was tagged",
+    );
+    assert_eq!(r.tags(), "v0.1.0");
+}
+
+#[test]
+fn a_final_tags_a_pin_and_entry_naming_a_plugin_beta() {
+    let r = Remote::new();
+    r.write("up/api/adapter/component.pin", &pin_at("v2.0.0-beta.3"));
+    r.write("up/api/plugins-default", &defaults_at("2.0.0-beta.3"));
+    r.commit("the plugin's beta");
+    r.changelog("## Unreleased\n\n## v0.2.0 (2026-11-19)\n\n### Changes\n\n- x\n\n### Adopter action\n\nSet X.\n");
+    assert_eq!(r.tag(&["--minor", "--message", "by hand"]).0, 0);
+    assert_eq!(r.tags(), "v0.1.0 v0.2.0");
+}
+
+#[test]
+fn a_core_alpha_tags_a_head_whose_pin_names_a_plugin_alpha() {
+    let r = Remote::new();
+    r.write("up/api/adapter/component.pin", &pin_at("v2.0.0-alpha.4"));
+    r.commit("an alpha pin");
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    assert_eq!(r.run(&["--major", "--pre", "alpha"]), 0);
+    assert_eq!(r.tags(), "v0.1.0 v1.0.0-alpha.1");
+}
+
+#[test]
 fn a_prerelease_is_tagged_on_the_next_version_and_counted_on() {
     let r = Remote::new();
     r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
@@ -575,6 +844,21 @@ fn a_prerelease_is_tagged_on_the_next_version_and_counted_on() {
         r.tags(),
         "v0.1.0 v1.0.0 v1.0.0-alpha.1 v1.0.0-alpha.2 v1.0.0-beta.1"
     );
+}
+
+#[test]
+fn a_prerelease_on_a_branch_is_tagged_on_its_own_minors_alone() {
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    for to in ["main:refs/heads/v0.2", "main:refs/heads/feature"] {
+        r.git(&["-C", "up", "push", "--quiet", "origin", to]);
+    }
+    let alpha = |v: &[&str]| r.run(&[&["--pre", "alpha"], v].concat());
+    assert_eq!(alpha(&["--minor", "--branch", "feature"]), 1);
+    assert_eq!(alpha(&["--major", "--branch", "v0.2"]), 1);
+    assert_eq!(r.tags(), "v0.1.0");
+    assert_eq!(alpha(&["--minor", "--branch", "v0.2"]), 0);
+    assert_eq!(r.tags(), "v0.1.0 v0.2.0-alpha.1");
 }
 
 #[test]
@@ -748,7 +1032,8 @@ fn the_dry_run_says_which_steps_it_left_unchecked() {
     let r = Remote::new();
     r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
     r.exe("up/scripts/polyfills.sh", "#!/usr/bin/env bash\nexit 0\n");
-    r.exe("up/scripts/pins.sh", "#!/usr/bin/env bash\nexit 0\n");
+    r.write("up/host/versions.env", "JQ_VERSION=1.8.1\n");
+    r.write("up/tools/vendor-solid/src/main.rs", "// the kit's pins\n");
     r.commit("the release scripts");
     let (status, heard) = r.tag(&["--dry-run"]);
     assert_eq!(status, 0, "{heard}");
@@ -759,7 +1044,8 @@ fn the_dry_run_says_which_steps_it_left_unchecked() {
     assert_eq!(status, 0, "{heard}");
     says(&heard, "the dry run does not check the polyfills");
     assert!(!heard.contains("pinned tools"), "{heard}");
-    // A head that carries neither script says nothing of them.
+    // A head that carries neither the script nor the pinned tools says
+    // nothing of them.
     let r = Remote::new();
     r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
     let (status, heard) = r.tag(&["--dry-run"]);
@@ -1061,7 +1347,7 @@ impl Remote {
         );
         self.write(
             "up/host/versions.env",
-            "PI_RUKAS_REPO=https://github.com/up-owner/pi-rukas.git\nPI_RUKAS_FOLLOW=release\n",
+            "PI_RUKAS_REPO=https://code.example.test/up-owner/pi-rukas.git\nPI_RUKAS_FOLLOW=release\n",
         );
         self.write(
             "up/lib/polyfill-someFeature.sh",
@@ -1081,7 +1367,7 @@ impl Remote {
         self.exe(
             "bin/console",
             &format!(
-                "#!/usr/bin/env bash\necho \"$*\" >>\"{d}/calls/console\"\ncase \"$1 $2 $3\" in\n  \"rukas target release\") cat \"{d}/rukas_target\" ;;\n  \"rukas image \"*) echo \"ghcr.io/up-owner/pi-rukas:sha-${{4:0:12}}\" ;;\n  *) exit 1 ;;\nesac\n"
+                "#!/usr/bin/env bash\necho \"$*\" >>\"{d}/calls/console\"\ncase \"$1 $2 $3\" in\n  \"rukas target release\") cat \"{d}/rukas_target\" ;;\n  \"rukas image \"*) echo \"registry.example.test/up-owner/pi-rukas:sha-${{4:0:12}}\" ;;\n  *) exit 1 ;;\nesac\n"
             ),
         );
         self.upstream(Some(ChangeState::Open));
@@ -1102,17 +1388,17 @@ impl Remote {
     /// stub in bin/ answers a green run with the proofs on the commit. The
     /// gate before a pull request the task opens runs here, as it did.
     fn tag(&self, v: &[&str]) -> (u8, String) {
-        let code = self.code.clone();
-        let up = self.up_world.borrow().clone();
-        let site = move |p: &str| -> Arc<dyn Site> {
-            Arc::new(FakeSite::new(if p == UP { &up } else { &code }))
-        };
-        let hosts = Hosts {
-            project_of: &|_| Some(PROJECT.to_string()),
-            site: &site,
-        };
         listen();
-        let status = run(&args(v), &self.dir.join("work"), &hosts, &self.programs());
+        let pins = self.pins.borrow();
+        let mute = crate::pins::tests::mute_rig();
+        let world: &dyn crate::pins::World = pins.as_ref().unwrap_or(&mute);
+        let status = run(
+            &args(v),
+            &self.dir.join("work"),
+            &self.asks(),
+            &self.programs(),
+            world,
+        );
         (status, heard())
     }
 
@@ -1163,6 +1449,33 @@ impl Remote {
 #[track_caller]
 fn says(heard: &str, want: &str) {
     assert!(heard.contains(want), "{want:?} not in:\n{heard}");
+}
+
+/// The commit and hashes a fixture pin carries: the shapes the pin reader
+/// takes, one writing for every case that moves the pin.
+const PIN_COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+const PIN_ASSET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const PIN_COMPONENT: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+/// The pin text a head carries under this tag, the other three lines the
+/// fixture's own shapes.
+fn pin_at(tag: &str) -> String {
+    format!(
+        "tag={tag}\ncommit={PIN_COMMIT}\nasset-sha256={PIN_ASSET}\ncomponent-sha256={PIN_COMPONENT}\n"
+    )
+}
+
+/// The release's default entries as one ordinary plugin entry at this
+/// version, built the way the vetted module's own fixtures build theirs.
+fn defaults_at(version: &str) -> String {
+    format!(
+        "{{\"api\":1,\"entries\":[{{\"plugin\":\"review\",\"list_serial\":1,\"entry\":{{\
+         \"repo\":\"tehas-app/tehas-plugin-review\",\"commit\":\"{PIN_COMMIT}\",\"version\":\"{version}\",\
+         \"dist_sha256\":\"{PIN_ASSET}\",\"manifest_sha256\":\"{PIN_ASSET}\",\
+         \"vendor\":{{}},\"wasm\":{{}},\"grants\":[],\"policy\":\"tehas:plugin@2.0.0\",\
+         \"tests\":\"passed\",\"blessed\":false,\"state\":\"vetted\",\
+         \"at\":\"2026-12-02T00:00:00Z\",\"by\":\"vet.yml\"}}}}]}}\n"
+    )
 }
 
 #[test]
@@ -1303,7 +1616,10 @@ fn pi_rukas_is_asked_through_the_image_of_the_commit_versions_env_follows() {
     );
     let (status, heard) = r.tag(&[]);
     assert_eq!(status, 0, "{heard}");
-    let image = format!("ghcr.io/up-owner/pi-rukas:sha-{}", &RUKAS[..12]);
+    let image = format!(
+        "registry.example.test/up-owner/pi-rukas:sha-{}",
+        &RUKAS[..12]
+    );
     assert_eq!(
         r.calls("docker"),
         format!(
@@ -1318,7 +1634,7 @@ fn a_pi_rukas_that_cannot_be_asked_tags_nothing() {
     r.polyfilled();
     r.write(
         "up/host/versions.env",
-        "PI_RUKAS_REPO=https://github.com/up-owner/pi-rukas.git\nPI_RUKAS_FOLLOW=nowhere\n",
+        "PI_RUKAS_REPO=https://code.example.test/up-owner/pi-rukas.git\nPI_RUKAS_FOLLOW=nowhere\n",
     );
     r.commit("follow nowhere");
     let (status, heard) = r.tag(&[]);
@@ -1349,7 +1665,7 @@ fn without_tehas_console_the_heads_own_console_is_run_with_cargo() {
     );
     assert!(
         cargo.contains(
-            "/console/Cargo.toml -p console -- rukas target release https://github.com/up-owner/pi-rukas.git"
+            "/console/Cargo.toml -p console -- rukas target release https://code.example.test/up-owner/pi-rukas.git"
         ),
         "{cargo}"
     );
@@ -1453,33 +1769,52 @@ fn a_gate_that_fails_with_the_polyfills_removed_pushes_nothing_and_keeps_a_branc
 // --- The pinned tools, on the ports' fake (from test/tag_release_test.sh) ----
 
 impl Remote {
-    /// The shell's `pinned`: a head with scripts/pins.sh, a stub that records
-    /// its arguments and does what `pins_mode` says: move (a line of
-    /// host/versions.env changes, and it says so), none, or fail.
+    /// A head that carries the pinned tools the pins module moves: its
+    /// `host/versions.env` and the kit's Solid pins file. The module runs in
+    /// the task's own process, so a pins file the module cannot read plays
+    /// the part the old scripts/pins.sh stub did: the move stops where the
+    /// test wants it, before any read.
     fn pinned(&self) {
         self.released();
-        let d = self.dir.display();
         self.write("up/host/versions.env", "JQ_VERSION=1.8.1\n");
-        self.exe(
-            "up/scripts/pins.sh",
-            &format!(
-                "#!/usr/bin/env bash\necho \"$*\" >>\"{d}/calls/pins\"\nroot=$(dirname \"$0\")/..\ncase \"$(cat \"{d}/pins_mode\")\" in\n  move) echo JQ_VERSION=1.8.2 >\"$root/host/versions.env\"; echo \"moved jq: 1.8.1 to 1.8.2\" ;;\n  fail) readlink /proc/self/fd/2 >\"{d}/pins_err_fd\"; echo \"pins: jq: cannot get\" >&2; exit 1 ;;\nesac\n"
-            ),
-        );
+        self.write("up/tools/vendor-solid/src/main.rs", "// the kit's pins\n");
         self.commit("carry pins");
-        self.write("pins_mode", "move");
+    }
+
+    /// A head whose pinned tools the module really moves in process: every
+    /// pin at the newest its source has and `jq` alone at `jq_from`, so
+    /// `jq` is the one tool the move takes, over the pins module's own
+    /// world answering every read. This is the seam the three laws of the
+    /// moved flow run on: no stub of pins stands on the road.
+    fn pinned_moving(&self, jq_from: &str) {
+        self.planted(crate::pins::tests::moving_rig(jq_from));
+    }
+
+    /// A head where every pinned tool stands at the newest its source has
+    /// and none is held back: the move reads every source, writes nothing,
+    /// and the head goes on to its tag.
+    fn pinned_newest(&self) {
+        self.planted(crate::pins::tests::newest_rig());
+    }
+
+    fn planted(&self, (rig, files): (crate::pins::tests::Fake, Vec<(&'static str, String)>)) {
+        self.released();
+        for (path, text) in files {
+            self.write(&format!("up/{path}"), &text);
+        }
+        self.commit("carry pins");
+        *self.pins.borrow_mut() = Some(rig);
     }
 }
 
 #[test]
 fn pinned_tools_that_move_go_to_a_pull_request_and_nothing_is_tagged() {
     let r = Remote::new();
-    r.pinned();
+    r.pinned_moving("1.8.1");
     // The branch the task pushes, as the code host then has it.
     r.code.push("pins-v0.1.1", "pushed", "t");
     let (status, heard) = r.tag(&[]);
     assert_eq!(status, 2, "{heard}");
-    assert_eq!(r.calls("pins"), "move --release v0.1.1\n");
     says(&heard, "tag-release: moved jq: 1.8.1 to 1.8.2");
     let link = &r.opened_links()[0];
     says(
@@ -1502,10 +1837,8 @@ fn pinned_tools_that_move_go_to_a_pull_request_and_nothing_is_tagged() {
         panic!("a body as text")
     };
     assert!(body.contains("- moved jq: 1.8.1 to 1.8.2"), "{body}");
-    assert_eq!(
-        r.origin(&["show", "pins-v0.1.1:host/versions.env"]),
-        "JQ_VERSION=1.8.2"
-    );
+    let env = r.origin(&["show", "pins-v0.1.1:host/versions.env"]);
+    assert!(env.contains("JQ_VERSION=1.8.2\n"), "{env}");
     assert_eq!(
         r.origin(&["rev-parse", "pins-v0.1.1^"]),
         r.origin(&["rev-parse", "main"])
@@ -1514,6 +1847,59 @@ fn pinned_tools_that_move_go_to_a_pull_request_and_nothing_is_tagged() {
         r.git(&["-C", "work", "worktree", "list"]).lines().count(),
         1
     );
+}
+
+#[test]
+fn pinned_tools_that_are_all_at_their_newest_let_the_head_be_tagged() {
+    let r = Remote::new();
+    r.pinned_newest();
+    let (status, heard) = r.tag(&[]);
+    assert_eq!(status, 0, "{heard}");
+    assert_eq!(r.tags(), "v0.1.0 v0.1.1");
+    assert!(r.opened().is_empty());
+}
+
+#[test]
+fn a_gate_that_fails_with_the_pinned_tools_moved_pushes_nothing() {
+    let r = Remote::new();
+    r.pinned_moving("1.8.1");
+    r.write("verify_rc", "1");
+    let (status, heard) = r.tag(&[]);
+    assert_eq!(status, 1, "{heard}");
+    says(&heard, "the gate failed with the pinned tools moved");
+    assert_eq!(r.origin(&["branch", "--list", "pins-*"]), "");
+    assert!(r.opened().is_empty());
+}
+
+#[test]
+fn a_run_that_asked_for_pins_says_so_when_the_head_carries_none() {
+    let r = Remote::new();
+    r.released();
+    let (status, heard) = r.tag(&[]);
+    // The step is there to be skipped, not to vanish: a head without the
+    // pinned tools is tagged, but the run names the skip in one line.
+    assert_eq!(status, 0, "{heard}");
+    says(&heard, "the pins step was skipped");
+    assert_eq!(r.tags(), "v0.1.0 v0.1.1");
+}
+
+#[test]
+fn a_pinned_tool_that_cannot_be_moved_stops_the_release() {
+    let r = Remote::new();
+    r.pinned();
+    let (status, heard) = r.tag(&[]);
+    // Had the step been silently skipped while the run asked for pins, the
+    // head would stand tagged here. The pins module says why it stopped,
+    // in the task's own words.
+    assert_eq!(status, 1, "{heard}");
+    says(&heard, "pins: tools/vendor-solid/src/main.rs names no PINS");
+    says(
+        &heard,
+        "a pinned tool could not be moved; nothing was tagged",
+    );
+    says(&heard, "--no-pins tags without moving them");
+    assert_eq!(r.tags(), "v0.1.0");
+    assert_eq!(r.calls("verify"), "");
 }
 
 #[test]
@@ -1527,58 +1913,8 @@ fn an_open_pull_request_that_moves_the_pinned_tools_holds_the_tag() {
         &heard,
         &format!("https://fake.test/{PROJECT}/c/12 moves the pinned tools; merge it, then tag"),
     );
-    assert_eq!(r.calls("pins"), "");
     assert!(r.opened().is_empty());
     assert_eq!(r.tags(), "v0.1.0");
-}
-
-#[test]
-fn pinned_tools_that_are_all_at_their_newest_let_the_head_be_tagged() {
-    let r = Remote::new();
-    r.pinned();
-    r.write("pins_mode", "none");
-    let (status, heard) = r.tag(&[]);
-    assert_eq!(status, 0, "{heard}");
-    assert_eq!(r.tags(), "v0.1.0 v0.1.1");
-    assert_eq!(r.calls("pins"), "move --release v0.1.1\n");
-    assert!(r.opened().is_empty());
-}
-
-#[test]
-fn a_pinned_tool_that_cannot_be_moved_stops_the_release() {
-    let r = Remote::new();
-    r.pinned();
-    r.write("pins_mode", "fail");
-    let (status, heard) = r.tag(&[]);
-    assert_eq!(status, 1, "{heard}");
-    // pins.sh's own "pins: jq: cannot get" goes to the task's stderr as it
-    // is: pins.sh holds the task's own standard error, so what it writes
-    // there reaches the operator as it wrote it (a task that swallowed it,
-    // or took it into a pipe it did not echo, would fail this either way).
-    let inherited = fs::read_to_string(r.at("pins_err_fd")).unwrap().trim()
-        == fs::read_link("/proc/self/fd/2").unwrap().to_string_lossy();
-    assert!(
-        inherited || heard.contains("pins: jq: cannot get"),
-        "{heard}"
-    );
-    says(
-        &heard,
-        "a pinned tool could not be moved; nothing was tagged",
-    );
-    assert_eq!(r.tags(), "v0.1.0");
-    assert_eq!(r.calls("verify"), "");
-}
-
-#[test]
-fn a_gate_that_fails_with_the_pinned_tools_moved_pushes_nothing() {
-    let r = Remote::new();
-    r.pinned();
-    r.write("verify_rc", "1");
-    let (status, heard) = r.tag(&[]);
-    assert_eq!(status, 1, "{heard}");
-    says(&heard, "the gate failed with the pinned tools moved");
-    assert_eq!(r.origin(&["branch", "--list", "pins-*"]), "");
-    assert!(r.opened().is_empty());
 }
 
 #[test]
@@ -1588,7 +1924,8 @@ fn no_pins_tags_without_moving_the_pinned_tools() {
     let (status, heard) = r.tag(&["--no-pins"]);
     assert_eq!(status, 0, "{heard}");
     assert_eq!(r.tags(), "v0.1.0 v0.1.1");
-    assert_eq!(r.calls("pins"), "");
+    assert!(!heard.contains("pinned tools"), "{heard}");
+    assert!(!heard.contains("pins step"), "{heard}");
 }
 
 // --- The changelog fragments and a release's section, on the ports' fake ----
@@ -1971,4 +2308,575 @@ fn a_prerelease_whose_tag_before_has_no_unreleased_section_is_not_tagged() {
         "the release notes of v0.1.1-beta.1 cannot be made: CHANGELOG.md at v0.1.0, the tag before it, has no Unreleased section",
     );
     assert_eq!(r.tags(), "v0.1.0");
+}
+
+/// git as the fixtures run it: in `dir`, with no global identity.
+fn git_in(dir: &Path, a: &[&str]) -> String {
+    let o = Command::new("git")
+        .current_dir(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(a)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "git {a:?}: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+/// A checkout of its own, its remote origin at `url`.
+fn checkout_with_remote(dir: &TestDir, url: &str) -> PathBuf {
+    let repo = dir.join("repo");
+    fs::create_dir(&repo).unwrap();
+    git_in(&repo, &["init", "--quiet"]);
+    git_in(&repo, &["remote", "add", "origin", url]);
+    repo
+}
+
+/// The release tool over the checkout at `root`, its code host `asks`.
+fn tool_over<'a>(
+    root: &'a Path,
+    asks: &'a Asks,
+    programs: &'a Programs,
+    pins_world: &'a dyn crate::pins::World,
+) -> Ctx<'a> {
+    Ctx {
+        root,
+        tree: root,
+        remote: "origin",
+        branch: "main",
+        verify: false,
+        code_host: asks,
+        programs,
+        pins_world,
+    }
+}
+
+#[test]
+fn a_plain_remote_line_names_the_project_with_no_call_to_the_code_host() {
+    for url in [
+        "https://github.com/acme/widget",
+        "https://github.com/acme/widget.git",
+        "https://github.com/acme/widget/",
+        "HTTPS://GitHub.com/acme/widget.git",
+        "git@github.com:acme/widget",
+        "git@github.com:acme/widget.git",
+        "github.com:acme/widget.git",
+    ] {
+        let d = TestDir::new("xtask-tag-line");
+        let repo = checkout_with_remote(&d, url);
+        // The view would answer even if reached: the empty `views` below is
+        // the proof that it was not.
+        let asks = Asks::plain(World::new().named(PROJECT), World::new().named(UP));
+        let programs = Programs::default();
+        assert_eq!(
+            tool_over(&repo, &asks, &programs, &crate::pins::tests::mute_rig()).project(),
+            Ok(PROJECT.to_string()),
+            "{url}"
+        );
+        assert!(
+            asks.views.borrow().is_empty(),
+            "{url} reached the code host"
+        );
+    }
+}
+
+#[test]
+fn a_line_the_parse_cannot_read_still_asks_the_code_host_view() {
+    for url in [
+        "ssh://git@github.com/acme/widget.git",
+        "file:///srv/acme/widget",
+        "plain-string",
+    ] {
+        let d = TestDir::new("xtask-tag-view");
+        let repo = checkout_with_remote(&d, url);
+        let asks = Asks::plain(World::new().named(PROJECT), World::new().named(UP));
+        let programs = Programs::default();
+        assert_eq!(
+            tool_over(&repo, &asks, &programs, &crate::pins::tests::mute_rig()).project(),
+            Ok(PROJECT.to_string()),
+            "{url}"
+        );
+        assert_eq!(*asks.views.borrow(), vec![url.to_string()], "{url}");
+    }
+}
+
+#[test]
+fn a_view_that_names_no_project_still_refuses_with_78() {
+    listen();
+    let d = TestDir::new("xtask-tag-refuse");
+    let repo = checkout_with_remote(&d, "ssh://git@github.com/acme/widget.git");
+    let asks = Asks {
+        view: None,
+        ..Asks::plain(World::new(), World::new())
+    };
+    let programs = Programs::default();
+    assert_eq!(
+        tool_over(&repo, &asks, &programs, &crate::pins::tests::mute_rig()).project(),
+        Err(78)
+    );
+    assert_eq!(
+        heard(),
+        "tag-release: the remote origin names no project of the code host; nothing was tagged\n"
+    );
+    assert_eq!(asks.views.borrow().len(), 1);
+}
+
+// --- The tag gate of the RipHub plan (measures 1 to 6) ----------------------
+
+use super::riphub::{
+    built_in_held, count_whys, ledger_gap, measure_whys, proof_fault, red_list_refusal,
+    workspace_members, COUNTER,
+};
+use tehas_core::call::Ran;
+
+/// A proof the gate holds: the digest is 64 lowercase hex characters and
+/// the day sits far in the past.
+const PROOF_OK: &str = "fixture=plain-component\ndigest=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\nhost=gate-host\nday=2026-01-01\n";
+const LEDGER_OK: &str = "method\tfirst_served_day\nsite.open\t2026-01-02\n";
+const INDUSTRY_OK: &str = "method\tfirst_served_day\nsite.configure-instance\t2026-01-02\n";
+const WORKSPACE_OK: &str = "[workspace]\nmembers = [\"core\", \"xtask\"]\n";
+/// The same workspace while measure 1 is unmet.
+const WORKSPACE_HELD: &str = "[workspace]\nmembers = [\"core\", \"github\", \"xtask\"]\n";
+/// The head's counter in a fixture: the stub python3 of `bin/` runs it.
+const COUNTER_TEXT: &str = "# the counter of the head\n";
+const GATE_FILES: [&str; 7] = [
+    ".tehas/riphub-neutral.proof",
+    ".tehas/riphub-live-ledger.tsv",
+    ".tehas/riphub-live-ledger-industry.tsv",
+    ".tehas/riphub-count.max",
+    ".tehas/riphub-red.list",
+    "console/Cargo.toml",
+    "scripts/riphub-count.py",
+];
+
+#[test]
+fn an_alpha_tags_with_no_riphub_gate_file_at_the_head() {
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    for f in GATE_FILES {
+        r.drop_file(f);
+    }
+    let (status, heard) = r.tag(&["--major", "--pre", "alpha"]);
+    assert_eq!(status, 0, "{heard}");
+    assert!(r.tags().contains("v1.0.0-alpha.1"), "{heard}");
+}
+
+#[test]
+fn a_beta_is_refused_without_the_fixture_proof_and_names_it() {
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    r.drop_file(".tehas/riphub-neutral.proof");
+    let (status, heard) = r.tag(&["--major", "--pre", "beta", "--dry-run"]);
+    assert_eq!(status, 1, "{heard}");
+    says(&heard, ".tehas/riphub-neutral.proof");
+    says(&heard, "nothing was tagged");
+    assert_eq!(r.tags(), "v0.1.0");
+}
+
+#[test]
+fn a_beta_is_refused_while_the_ledger_has_rows_naming_the_lacking_ones() {
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    r.write(
+        "up/.tehas/riphub-live-ledger.tsv",
+        "method\tfirst_served_day\nsite.open\t2026-01-02\ntickets.list\t\ntickets.note\t\n",
+    );
+    r.commit("the ledger waits for two days");
+    let (status, heard) = r.tag(&["--major", "--pre", "beta", "--dry-run"]);
+    assert_eq!(status, 1, "{heard}");
+    says(&heard, "2 rows without a first served day");
+    says(&heard, "tickets.list, tickets.note");
+    assert_eq!(r.tags(), "v0.1.0");
+}
+
+#[test]
+fn a_beta_is_tagged_with_the_proof_and_the_ledger_held() {
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    let (status, heard) = r.tag(&["--major", "--pre", "beta"]);
+    assert_eq!(status, 0, "{heard}");
+    assert!(r.tags().contains("v1.0.0-beta.1"), "{heard}");
+}
+
+#[test]
+fn a_beta_is_tagged_while_the_industry_rows_stand_undated() {
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    r.write(
+        "up/.tehas/riphub-live-ledger-industry.tsv",
+        "method\tfirst_served_day\nsite.configure-instance\t\nsite.realms\t\n",
+    );
+    r.commit("the industry rows wait for their beta");
+    let (status, heard) = r.tag(&["--major", "--pre", "beta"]);
+    assert_eq!(status, 0, "{heard}");
+    assert!(r.tags().contains("v1.0.0-beta.1"), "{heard}");
+}
+
+#[test]
+fn an_rc_is_refused_while_an_industry_row_lacks_its_day() {
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    r.write(
+        "up/.tehas/riphub-live-ledger-industry.tsv",
+        "method\tfirst_served_day\nsite.undated\t\n",
+    );
+    r.commit("one industry row waits");
+    let (status, heard) = r.tag(&["--pre", "rc", "--dry-run"]);
+    assert_eq!(status, 1, "{heard}");
+    says(&heard, ".tehas/riphub-live-ledger-industry.tsv");
+    says(&heard, "site.undated");
+    assert_eq!(r.tags(), "v0.1.0");
+}
+
+#[test]
+fn a_release_candidate_is_refused_while_the_crate_stands_in_the_workspace() {
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    r.write("up/console/Cargo.toml", WORKSPACE_HELD);
+    r.commit("the crate is still a member");
+    let (status, heard) = r.tag(&["--pre", "rc", "--dry-run"]);
+    assert_eq!(status, 1, "{heard}");
+    says(&heard, "measure 1 is unmet");
+    assert_eq!(r.tags(), "v0.1.0");
+}
+
+#[test]
+fn a_release_candidate_is_refused_while_the_red_list_holds_a_row() {
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    r.write(
+        "up/.tehas/riphub-red.list",
+        "# a comment is not a row\nconsole/dispatch dispatch_checkout\n",
+    );
+    r.commit("one red row");
+    let (status, heard) = r.tag(&["--pre", "rc", "--dry-run"]);
+    assert_eq!(status, 1, "{heard}");
+    says(&heard, "console/dispatch dispatch_checkout");
+    assert_eq!(r.tags(), "v0.1.0");
+}
+
+#[test]
+fn a_release_candidate_is_refused_with_each_line_of_the_heads_counter() {
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    r.write(
+        "count_says",
+        "package console/core counts 3 at the head and has no row\npackage docs counts 1 at the head and has no row\n",
+    );
+    r.write("count_rc", "1\n");
+    let (status, heard) = r.tag(&["--pre", "rc", "--dry-run"]);
+    assert_eq!(status, 1, "{heard}");
+    says(
+        &heard,
+        "    package console/core counts 3 at the head and has no row\n",
+    );
+    says(
+        &heard,
+        "    package docs counts 1 at the head and has no row\n",
+    );
+    let head = r.git(&["-C", "origin.git", "rev-parse", "main"]);
+    let work = r.at("work").display().to_string();
+    assert_eq!(
+        r.calls("python3"),
+        format!("-I - --repo {work} --commit {} --gate\n", head.trim())
+    );
+    assert_eq!(
+        fs::read_to_string(r.at("count_stdin")).unwrap(),
+        COUNTER_TEXT
+    );
+    assert_eq!(r.tags(), "v0.1.0");
+}
+
+#[test]
+fn a_release_candidate_is_refused_without_the_counter_at_the_head() {
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    r.drop_file("scripts/riphub-count.py");
+    let (status, heard) = r.tag(&["--pre", "rc", "--dry-run"]);
+    assert_eq!(status, 1, "{heard}");
+    says(&heard, "the head has no scripts/riphub-count.py");
+    assert_eq!(r.calls("python3"), "");
+}
+
+#[test]
+fn a_beta_does_not_run_the_heads_counter() {
+    let r = Remote::new();
+    r.changelog("## Unreleased\n\n### Changes\n\n- x\n\n### Adopter action\n\nNone.\n");
+    r.write("count_says", "a refusal a beta never hears\n");
+    r.write("count_rc", "1\n");
+    let (status, heard) = r.tag(&["--major", "--pre", "beta"]);
+    assert_eq!(status, 0, "{heard}");
+    assert_eq!(r.calls("python3"), "");
+}
+
+/// The blobs of a head that holds every measure, the counter's among them.
+fn head_held(path: &str) -> Option<Vec<u8>> {
+    let text = match path {
+        ".tehas/riphub-neutral.proof" => PROOF_OK,
+        ".tehas/riphub-live-ledger.tsv" => LEDGER_OK,
+        ".tehas/riphub-live-ledger-industry.tsv" => INDUSTRY_OK,
+        "console/Cargo.toml" => WORKSPACE_OK,
+        "scripts/riphub-count.py" => COUNTER_TEXT,
+        _ => return None,
+    };
+    Some(text.as_bytes().to_vec())
+}
+
+fn ran(status: Option<i32>, out: &str, err: &str) -> Ran {
+    Ran {
+        status,
+        out: out.to_string(),
+        err: err.to_string(),
+        truncated: false,
+        unread: false,
+    }
+}
+
+#[test]
+fn the_counters_refusals_reach_the_whys_of_an_rc_and_a_final_only() {
+    let said = "package console/core counts 3 at the head and has no row\n.tehas/riphub-count.max differs\n";
+    for pre in [Some(Pre::Rc), None] {
+        let given = std::cell::RefCell::new(None);
+        let whys = measure_whys(
+            head_held,
+            |script| {
+                *given.borrow_mut() = Some(script.to_string());
+                ran(Some(1), said, "")
+            },
+            "2026-12-21",
+            pre,
+        );
+        assert_eq!(
+            whys,
+            [
+                "package console/core counts 3 at the head and has no row",
+                ".tehas/riphub-count.max differs"
+            ],
+            "{pre:?}"
+        );
+        assert_eq!(given.into_inner().as_deref(), Some(COUNTER_TEXT));
+        let held = measure_whys(head_held, |_| ran(Some(0), "", ""), "2026-12-21", pre);
+        assert!(held.is_empty(), "{held:?}");
+    }
+    for pre in [Some(Pre::Alpha), Some(Pre::Beta)] {
+        let whys = measure_whys(
+            head_held,
+            |_| panic!("an alpha and a beta do not run the counter"),
+            "2026-12-21",
+            pre,
+        );
+        assert!(whys.is_empty(), "{pre:?}: {whys:?}");
+    }
+}
+
+#[test]
+fn a_counter_that_cannot_measure_is_one_refusal_that_says_so() {
+    let one = |r: Ran| count_whys(Some(COUNTER_TEXT.to_string()), move |_| r);
+    let whys = one(ran(None, "", "python3 could not be run"));
+    assert_eq!(whys.len(), 1);
+    says(
+        &whys[0],
+        "could not run scripts/riphub-count.py of the head under python3: python3 could not be run",
+    );
+    for (n, err) in [
+        (2, "riphub-count: no commit abc in /w\n"),
+        (64, "usage: x\nriphub-count: --gate takes no --json\n"),
+    ] {
+        let whys = one(ran(Some(n), "half a line\n", err));
+        assert_eq!(whys.len(), 1, "{whys:?}");
+        says(&whys[0], &format!("could not measure the head (exit {n})"));
+        says(&whys[0], err.lines().next().unwrap());
+    }
+    assert_eq!(
+        one(ran(Some(1), "\n", "")),
+        ["scripts/riphub-count.py of the head could not measure the head (exit 1): it said nothing"]
+    );
+    let cut = Ran {
+        unread: true,
+        ..ran(Some(0), "", "")
+    };
+    says(&one(cut)[0], "could not read the answer");
+    let whys = count_whys(None, |_| panic!("no counter, no run"));
+    assert_eq!(whys.len(), 1);
+    says(&whys[0], &format!("the head has no {COUNTER}"));
+}
+
+#[test]
+fn the_fixture_proof_is_refused_with_the_reason_of_its_shape() {
+    let digest = "a".repeat(64);
+    let good = |day: &str| format!("fixture=plain\ndigest={digest}\nhost=gate\nday={day}\n");
+    for day in ["2026-01-01", "2026-12-15", "2026-12-16"] {
+        assert_eq!(proof_fault(Some(good(day)), "2026-12-16"), None, "{day}");
+    }
+    says(
+        &proof_fault(None, "2026-12-16").unwrap(),
+        "riphub-neutral.proof",
+    );
+    says(
+        &proof_fault(Some(good("2026-01-01") + "extra=1\n"), "2026-12-16").unwrap(),
+        "unknown key extra",
+    );
+    says(
+        &proof_fault(
+            Some(good("2026-01-01").replacen("host=gate", "host=", 1)),
+            "2026-12-16",
+        )
+        .unwrap(),
+        "gives no value for host",
+    );
+    says(
+        &proof_fault(
+            Some(good("2026-01-01").replacen("host=gate\n", "", 1)),
+            "2026-12-16",
+        )
+        .unwrap(),
+        "no line for host",
+    );
+    says(
+        &proof_fault(
+            Some("fixture=plain\ndigest=DEADBEEF\nhost=gate\nday=2026-01-01\n".to_string()),
+            "2026-12-16",
+        )
+        .unwrap(),
+        "not 64 lowercase hex characters",
+    );
+    for day in ["2026-12-17", "2999-01-01", "2026-1-01", "20261216", "today"] {
+        says(
+            &proof_fault(Some(good(day)), "2026-12-16").unwrap(),
+            &format!(
+                "the day in the fixture proof at the head is not a UTC day up to today: {day}"
+            ),
+        );
+    }
+    says(
+        &proof_fault(Some(good("2026-01-01") + "fixture=plain\n"), "2026-12-16").unwrap(),
+        "names fixture on two lines",
+    );
+    says(
+        &proof_fault(Some("fixture=plain\nnonsense\n".to_string()), "2026-12-16").unwrap(),
+        "not key=value",
+    );
+}
+
+#[test]
+fn the_live_ledger_is_refused_while_a_row_lacks_its_day() {
+    let gap = |t: &str| ledger_gap(LEDGER_PATH, Some(t.to_string())).unwrap();
+    assert!(ledger_gap(LEDGER_PATH, Some(LEDGER_OK.to_string())).is_none());
+    says(
+        &ledger_gap(LEDGER_PATH, None).unwrap(),
+        "no .tehas/riphub-live-ledger.tsv",
+    );
+    says(
+        &gap("method\tfirst_served\n"),
+        "does not start with its header line",
+    );
+    says(
+        &gap("method\tfirst_served_day\na.one\t\n"),
+        "1 row without a first served day, starting with a.one",
+    );
+}
+
+const LEDGER_PATH: &str = ".tehas/riphub-live-ledger.tsv";
+const LEDGER_INDUSTRY_PATH: &str = ".tehas/riphub-live-ledger-industry.tsv";
+/// The 115 methods the live ledger holds today, sorted: the two ledger
+/// files together are exactly these, by name, none twice.
+const LEDGER_NAMES: &str = "blueprint-writes.comment blueprint-writes.edit blueprint-writes.edit-comment blueprint-writes.open blueprint-writes.open-blueprint blueprint-writes.take-reports blueprints.attachments blueprints.attachments-in blueprints.blueprint blueprints.body-edits-together blueprints.comments blueprints.delta blueprints.fetch blueprints.open blueprints.search blueprints.several blueprints.take-reports board.as-blockers board.closed-work board.open board.open-changes board.open-work board.take-reports board.target-work board.work-item code-host-writes.close-change code-host-writes.comment-change code-host-writes.edit-change code-host-writes.mark-change code-host-writes.merge code-host-writes.open code-host-writes.open-change code-host-writes.propose code-host-writes.tag code-host-writes.take-reports code-host-writes.unmark-change code-host.activity code-host.branch code-host.branch-checks code-host.change code-host.changed-files code-host.changes code-host.checks code-host.cite code-host.conversation code-host.delta code-host.download code-host.facts code-host.file code-host.latest-release code-host.link code-host.may-write code-host.open code-host.recent-releases code-host.recent-tags code-host.release code-host.releases code-host.remote code-host.resolve-tag code-host.review-comments code-host.reviews code-host.tags code-host.take-reports identity.account-by-login identity.assignable identity.me identity.open identity.standing identity.take-reports site.configure-instance site.mark-name site.names-in site.page site.realms ticket-writes.add-part ticket-writes.apply ticket-writes.assign ticket-writes.close ticket-writes.close-at ticket-writes.edit ticket-writes.edit-target ticket-writes.ensure-mark ticket-writes.file ticket-writes.mark ticket-writes.new-target ticket-writes.note ticket-writes.open ticket-writes.prepare ticket-writes.prepare-one ticket-writes.set-kind ticket-writes.set-target ticket-writes.take-reports ticket-writes.unmark tickets.closed-since tickets.count tickets.delta tickets.find-marked tickets.history tickets.kinds tickets.link tickets.list tickets.marks tickets.note-edits tickets.notes tickets.open tickets.parts tickets.recent tickets.search tickets.several tickets.several-with-closers tickets.take-reports tickets.targets tickets.ticket tickets.what-are tickets.what-is";
+
+/// The method names of one live ledger file of the repository, after its header.
+fn ledger_rows(path: &str) -> Vec<String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let text = fs::read_to_string(root.join(path)).unwrap();
+    text.lines()
+        .skip(1)
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.split('\t').next().unwrap_or(l).to_string())
+        .collect()
+}
+
+#[test]
+fn no_ledger_row_stands_in_both_ledger_files() {
+    let factory = ledger_rows(LEDGER_PATH);
+    let industry = ledger_rows(LEDGER_INDUSTRY_PATH);
+    assert_eq!((factory.len(), industry.len()), (79, 36));
+    assert!(factory.iter().all(|m| !industry.contains(m)));
+}
+
+#[test]
+fn the_two_ledger_files_together_hold_the_115_methods_of_today() {
+    let mut all = ledger_rows(LEDGER_PATH);
+    all.extend(ledger_rows(LEDGER_INDUSTRY_PATH));
+    all.sort();
+    assert_eq!(all.join(" "), LEDGER_NAMES);
+}
+
+#[test]
+fn the_red_list_holds_when_it_holds_nothing_and_names_its_rows() {
+    assert!(red_list_refusal(None).is_none());
+    assert!(red_list_refusal(Some("# one comment\n\n".to_string())).is_none());
+    says(
+        &red_list_refusal(Some("console cycle_front\n".to_string())).unwrap(),
+        "1 row, starting with console cycle_front",
+    );
+    says(
+        &red_list_refusal(Some(
+            "# c\nconsole/dispatch d\nconsole cycle_front\n".to_string(),
+        ))
+        .unwrap(),
+        "2 rows",
+    );
+}
+
+#[test]
+fn the_workspace_read_names_members_and_sees_the_crate_leave() {
+    assert_eq!(
+        workspace_members(WORKSPACE_HELD),
+        ["core", "github", "xtask"]
+    );
+    let gone = "[workspace]\nmembers = [\n  \"core\",\n  \"xtask\"\n]\ndefault-members = [\".\"]\n[dependencies]\ntehas-store = { path = \"store\" }\n";
+    assert!(
+        !workspace_members(gone).iter().any(|m| m == "github"),
+        "{gone}"
+    );
+    says(
+        &built_in_held(Some(WORKSPACE_HELD.to_string())).unwrap(),
+        "measure 1 is unmet",
+    );
+    assert!(built_in_held(Some(gone.to_string())).is_none());
+    says(
+        &built_in_held(None).unwrap(),
+        "the head has no console/Cargo.toml",
+    );
+}
+
+#[test]
+fn a_failed_call_of_gh_is_its_first_line_or_its_exit() {
+    let ran = |status, out: &str, err: &str| tehas_core::call::Ran {
+        status,
+        out: out.to_string(),
+        err: err.to_string(),
+        truncated: false,
+        unread: false,
+    };
+    assert_eq!(answer(ran(Some(0), "[]", "a note")), Ok("[]".to_string()));
+    for (status, err, why) in [
+        (
+            Some(1),
+            "\n  no pull request found \nmore\n",
+            "no pull request found",
+        ),
+        (Some(4), "", "gh exited 4"),
+        (Some(137), "", "gh gave no answer"),
+        (None, "", "gh gave no answer"),
+    ] {
+        assert_eq!(answer(ran(status, "half", err)), Err(why.to_string()));
+    }
+    let cut = tehas_core::call::Ran {
+        unread: true,
+        ..ran(Some(0), "half", "")
+    };
+    assert_eq!(answer(cut), Err("gh gave no answer".to_string()));
 }

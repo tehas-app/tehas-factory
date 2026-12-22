@@ -468,7 +468,14 @@ pub fn check(c: &Check) -> i32 {
         email: &email,
     };
     let kind = Kind::Cycle;
-    let mut vars = sandbox::env_options(kind, &who, &sandbox::ensemble(kind), &sandbox::tokens());
+    let mut vars =
+        match sandbox::env_options(kind, &who, &sandbox::ensemble(kind), &sandbox::tokens()) {
+            Ok(vars) => vars,
+            Err(why) => {
+                eprintln!("tehas work: {why}, not starting a cycle");
+                return 78;
+            }
+        };
     let hosts = match sandbox::network(&env("PI_ENSEMBLE_HOST_ALIASES")) {
         Ok(hosts) => hosts,
         Err(why) => {
@@ -969,15 +976,45 @@ fn record_fault(home: &Path, line: &str, at: i64) {
 /// in the container. None only when the check ran and passed; else the status
 /// to exit with. A check the host could not run is not a fault of the sandbox:
 /// it records none.
-fn push_check(t: &Tree, state: &Value, tree: &str, preflight: &Path) -> Option<i32> {
+fn push_check(t: &Tree, home: &Path, state: &Value, tree: &str, preflight: &Path) -> Option<i32> {
     let image = env("PI_ENSEMBLE_IMAGE");
+    // Before the check can take an older image's silence for a refused
+    // push: does the image carry the helper a container's git signs with?
+    // An image of alpha.11 or of 2.1 lacks the file, its git then prints
+    // not found and could not read Username, and a start that mistook
+    // that for a refusal would write a push fault that holds every later
+    // start off for its ten minutes and frees one to be tried again when
+    // it ages out, as
+    // [`tehas_core::sandbox::image_holds_helper`] tells
+    // (tehas-app/tehas-factory#5087). Without the file the start stops
+    // with 78, says the image is older than the host, names the command
+    // that builds the release's image and tells an image of the
+    // operator's own to carry the helper itself, and records no push
+    // fault; a docker that cannot ask is the check's own question to
+    // answer, as ever.
+    if tehas_core::sandbox::image_holds_helper(&image) == Ok(false) {
+        eprintln!(
+            "tehas work: the sandbox image {image} is older than this host: it carries no {}; build it with {} or, for an image of your own, put the helper into it, not starting a cycle",
+            tehas_core::sandbox::CREDENTIAL_HELPER,
+            home.join("sandbox/build.sh").display()
+        );
+        return Some(78);
+    }
+    let credentials = Home::new(home)
+        .token_dir(tehas_core::home::TokenDir::Cycle)
+        .to_string_lossy()
+        .into_owned();
+    let wd = env("TEHAS_WORK_DIR");
     let words = sandbox::push_check(
         &list(state, "security"),
         &sandbox::user(),
         &list(state, "env"),
         &list(state, "hosts"),
-        &env("TEHAS_WORK_DIR"),
-        tree,
+        &sandbox::CheckMounts {
+            tree: &wd,
+            host: tree,
+            credentials: &credentials,
+        },
         &image,
     );
     // A name that cannot be opened for append is the host's fault, and no check
@@ -1003,7 +1040,7 @@ fn push_check(t: &Tree, state: &Value, tree: &str, preflight: &Path) -> Option<i
         }
     };
     let rc = code(
-        sandbox::give_cycle_token(&mut bounded(10, t.push_wait, &words))
+        bounded(10, t.push_wait, &words)
             .stdout(log)
             .stderr(err)
             .status(),
@@ -1315,7 +1352,7 @@ pub fn tree(home: &Path, t: &Tree, set: &mut Aside) -> i32 {
         eprintln!("tehas work: could not list the files of {tree}, not starting a cycle");
         return 78;
     };
-    if let Some(rc) = push_check(t, &state, &tree, &preflight) {
+    if let Some(rc) = push_check(t, home, &state, &tree, &preflight) {
         // A check the sandbox refused is the host's fault, not the issue's. One
         // that could not be run at all is not: it wrote no words of its own, and
         // the filesystem fault that stopped it is no refusal of a push.
@@ -1647,7 +1684,9 @@ fn wipe_protocol(file: &dyn Fn(&str) -> PathBuf, issue: u64) -> Vec<String> {
 }
 
 /// The line on `docker rm -f` of the cycle's name: a container that outlived
-/// its cycle, or why it could not be removed. None when there was none.
+/// its cycle, or why it could not be removed. None when there was none: docker
+/// names on its output each container it removed, and may end with 0 for one
+/// that is not there.
 fn removed_said(name: &str, out: &std::io::Result<std::process::Output>) -> Option<String> {
     let out = match out {
         Ok(o) => o,
@@ -1659,9 +1698,11 @@ fn removed_said(name: &str, out: &std::io::Result<std::process::Output>) -> Opti
     };
     let err = String::from_utf8_lossy(&out.stderr);
     if out.status.success() {
-        return Some(format!(
+        return (!out.stdout.trim_ascii().is_empty()).then(|| {
+            format!(
             "tehas work: removed the container {name}, which outlived the cycle that started it"
-        ));
+        )
+        });
     }
     if err.contains("No such container") {
         return None;
@@ -1841,6 +1882,9 @@ pub(crate) mod tests {
             .unwrap()
             .contains("removed the container c"));
         let none = sh("echo 'Error response from daemon: No such container: c' >&2; exit 1");
+        assert_eq!(removed_said("c", &none), None);
+        // Docker 29 ends with 0 for a container that is not there.
+        let none = sh("echo 'Error response from daemon: No such container: c' >&2");
         assert_eq!(removed_said("c", &none), None);
         let refused = removed_said("c", &sh("echo 'daemon not running' >&2; exit 1")).unwrap();
         assert!(
@@ -2219,16 +2263,12 @@ pub(crate) mod tests {
     /// own test of a word it does not name. With no attempt of a dispatch, no
     /// record is ended: a run by hand owns none.
     /// A served start's push fault is said by a note through the port of
-    /// the start's handles, the host's gh never run.
+    /// the start's handles.
     #[test]
-    fn a_served_push_fault_is_a_note_through_the_port_and_runs_no_gh() {
+    fn a_served_push_fault_is_a_note_through_the_port() {
         let _env = fault_env();
         let d = tehas_core::testdir::TestDir::new("push-fault-served");
         fs::create_dir_all(Home::new(d.path()).state_dir()).unwrap();
-        let log = d.join("gh.log");
-        let gh =
-            tehas_core::testing::stub_gh(&d, format!("echo \"$*\" >>'{}'\nexit 1", log.display()))
-                .unwrap();
         let w = tehas_ports::fake::World::new().ticket(7, |t| t.title("T"));
         crate::apply::world::set(&w);
         let g = crate::work::Given {
@@ -2241,15 +2281,12 @@ pub(crate) mod tests {
             served: true,
         };
         std::env::remove_var("TEHAS_CYCLE_ATTEMPT");
-        std::env::set_var("TEHAS_GH_BIN", &gh);
         push_fault(d.path(), 7, "remote: Permission denied.", g.notes());
-        std::env::remove_var("TEHAS_GH_BIN");
         let notes = w
             .wrote()
             .into_iter()
             .filter(|x| matches!(x.what, tehas_ports::Write::TicketNote { .. }));
         assert_eq!(notes.count(), 1);
-        assert!(!log.exists(), "gh ran");
     }
 
     #[test]
@@ -2309,7 +2346,13 @@ pub(crate) mod tests {
         // words, with 78 like every other fault of the host: it is not told as a
         // sandbox that refused to push, and it records no push fault (#2227).
         assert_eq!(
-            push_check(&t, &json!({}), "/nonexistent", nowhere),
+            push_check(
+                &t,
+                Path::new("/nonexistent"),
+                &json!({}),
+                "/nonexistent",
+                nowhere
+            ),
             Some(78)
         );
         // The log of a check the host could not run wrote no words of its own,

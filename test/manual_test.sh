@@ -82,7 +82,7 @@ t_eq "$(t_slug "$(sed -n 's/^## \(Sandbox image\)$/\1/p' "$docs/host.md")")" \
 TOOLS_PAGES=("$docs"/tools.md "$docs"/tools-dispatch.md "$docs"/tools-work.md \
   "$docs"/tools-plan.md "$docs"/tools-dev.md "$docs"/tools-setup.md \
   "$docs"/tools-control.md "$docs"/tools-status.md "$docs"/tools-tehasbot.md \
-  "$docs"/tools-health.md "$docs"/tools-github.md \
+  "$docs"/tools-health.md "$docs"/tools-adapter.md \
   "$docs"/tools-clean.md "$docs"/tools-update.md "$docs"/tools-releases.md)
 for page in "${TOOLS_PAGES[@]}"; do
   [ -f "$page" ] || t_bad "not a page: $page"
@@ -165,7 +165,7 @@ done
 # hold the 45 `## ` sections tools.md held on the base commit, each once; the
 # split adds `## The pages`, the commands page's list of them. A section left in
 # two pages, or dropped with the page it was moved out of, shows here.
-# `## tehas github check` came after the split, when the token check got its own
+# `## tehas adapter check` came after the split, when the token check got its own
 # tehas name, `## Host settings` when the host's settings got rules beside the
 # instance's, `## tehas plugin` with plugins, `## The commands of other parts`
 # with the parts and `## tehas remote` with the runner commands.
@@ -240,7 +240,10 @@ t_case "the front's verbs and the lists of the pages are both read"
 t_front_verbs tehas "$T/verbs-tehas"
 t_front_verbs tehasbot "$T/verbs-tehasbot"
 t_eq "$(sort -u "$T/verbs-tehas" | grep -c . | tr -d ' ')" 42
-t_eq "$(sort -u "$T/verbs-tehasbot" | grep -c . | tr -d ' ')" 11
+# Fourteen with git-credential, the helper of the host's git. The front routes
+# the old writes word of each program so it can answer with the refusal, and
+# a word that answers is a word the front routes.
+t_eq "$(sort -u "$T/verbs-tehasbot" | grep -c . | tr -d ' ')" 14
 t_lists_of tehas "$T/list-tehas"
 t_lists_of tehasbot "$T/list-tehasbot"
 [ "$(grep -c . "$T/list-tehas" | tr -d ' ')" -ge 25 ] ||
@@ -311,7 +314,17 @@ for which in tehas tehasbot; do
     case "$which $word" in
     'tehas is' | "$which help") continue ;;
     esac
-    grep -qxF "$word" "$T/verbs-$which" || echo "$hit is no verb of $which"
+    # A word of a command row of the renames file answers through the window,
+    # with the notice or with the ruled refusal: the pages of the past name
+    # it as the line wrote it, and a law that called that a fault would
+    # forbid the truth about the old names.
+    if ! grep -qxF "$word" "$T/verbs-$which"; then
+      renamed=$(awk -F'\t' -v w="$which $word" \
+        '$1 == "command" && ($2 ~ "^"w"([ \t]|$)" || $3 ~ "^"w"([ \t]|$)")' \
+        "$T_ROOT/api/renames-1.0.tsv")
+      [ -n "$renamed" ] ||
+        echo "$hit is no verb of $which"
+    fi
   done
 done >"$T/tmp-named" 2>&1
 t_eq "$(cat "$T/tmp-named")" ""

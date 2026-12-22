@@ -3,7 +3,7 @@
 //! (docs/specs/2026-11-21-plugins-web.md, "Who gets in"). What is asked of
 //! the code host is behind [`GitHub`], which the tests stub and two
 //! callers answer: a call's `--login` through the adapter's access
-//! questions (`tehas_github::Access`), with the installation token, and the
+//! questions of the adapter host, with the installation token, and the
 //! plugins' gate through the ports' `Site` (`tehas_plugin::gate::ports`),
 //! as the factory's account. Both ask the person's permission on the
 //! repository, read as the identity port's [`Standing`], so a custom role
@@ -15,8 +15,8 @@
 //! gate keeps a session's last check in its memory, which a restart
 //! empties.
 
+#[cfg(feature = "mask")]
 use std::path::Path;
-use std::process::{Command, Stdio};
 pub use tehas_ports::AccountId;
 use tehas_ports::{Got, Outcome, Secret, Standing};
 
@@ -76,20 +76,18 @@ pub trait GitHub: Send + Sync {
     fn public(&self) -> Got<bool>;
 }
 
-/// The installation token, as `tehasbot github-token` of `console` prints
-/// it. `SignedOut` when there is none.
+#[cfg(feature = "mask")]
+/// The installation token, had from the command through the one asker of
+/// the token command: `console tehasbot adapter-token` asked bare, the
+/// host's own row, its standard input closed and the ask bounded.
+/// `SignedOut` when the command gives no line of a token.
 pub fn installation_token(console: &Path) -> Got<Secret> {
-    let out = Command::new(console)
-        .args(["tehasbot", "github-token"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|_| Outcome::SignedOut)?;
-    let token = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if !out.status.success() || token.is_empty() {
-        return Err(Outcome::SignedOut);
-    }
-    Ok(Secret::new(token))
+    crate::token_ask::token_of_the_command(
+        &crate::token_ask::Program::Console(console.to_path_buf()),
+        crate::token_ask::Row::Host,
+        None,
+    )
+    .map_err(|_| Outcome::SignedOut)
 }
 
 /// What [`check`] found: the account it lets in, if any, and a line for a

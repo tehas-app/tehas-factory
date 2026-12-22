@@ -20,8 +20,6 @@ pub mod csp;
 pub mod entries;
 pub mod frame;
 /// What the gate asks GitHub, and the access check it shares with a call.
-/// A person's sign-in is not among these questions: it goes through
-/// [`Identity`], and the adapter answers it as its own.
 pub use tehas_core::access as github;
 pub mod http;
 pub mod page;
@@ -36,7 +34,8 @@ use path::Route;
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
-use tehas_ports::{Account, Got, Identity, Outcome, SignInCode, SignInState, Unread};
+use tehas_core::plugin::adapter_label;
+use tehas_ports::{Account, Got, Identity, Outcome, SignInCode, Unread, WebLink};
 
 /// A press within this many seconds of the plugin's last is 429.
 pub const PRESS_GAP: u64 = 10 * 60;
@@ -117,23 +116,41 @@ pub struct Settings {
 }
 
 /// Makes the handle of the sign-in: the adapter's `Identity` of the
-/// factory's own account. The gate asks every request for its own handle
-/// and runs the adapter's calls with no lock held, so one slow or hostile
-/// flow cannot stall the other sign-ins. The production wiring hands the
-/// adapter's site; a test clones its fake.
+/// factory's own account. The wiring hands the adapter's site; a test
+/// clones its fake.
 pub trait Signins: Send + Sync {
     fn handle(&self) -> Got<Box<dyn Identity + Send>>;
+}
+
+/// The sign-in's exchange on the credential port: the one call the gate
+/// has on it, `signed_in`, on the gate's own socket, and the entry's own
+/// sign-in link that leads to it (10.1, 3.12). The gate opens no
+/// connection of its own to a provider and asks no other call of the
+/// port. The token the exchange hands back is dropped at the seam: the
+/// account alone crosses it, and a session keeps no token. The gate's
+/// program implements this over the adapter's caller; a test hands a
+/// fake.
+pub trait Exchange: Send + Sync {
+    /// The entry's sign-in page, rendered by core from the reach the
+    /// entry ships, for this flow's `state` and the caller's own
+    /// callback `back`: never a value taken from a request (3.13).
+    fn link(&self, state: &str, back: &str) -> Got<WebLink>;
+    /// The person behind a finished sign-in's code, as the credential
+    /// port's `signed_in` answers it with the caller's callback `back`.
+    fn person(&self, code: &SignInCode, back: &WebLink) -> Got<Account>;
 }
 
 pub struct Gate {
     settings: Settings,
     github: Box<dyn GitHub>,
-    /// The sign-in, the adapter's `Identity` of the factory's own account:
-    /// who the gate signs in is its answer, and the person's token is
-    /// dropped at the callback. Each request makes its own handle.
-    identity: Box<dyn Signins>,
     catalog: Box<dyn Catalog>,
     refresh: Box<dyn Refresh>,
+    /// The sign-in's exchange on the credential port. None: the entry
+    /// names no reach, so no exchange is wired and the sign-in steps
+    /// keep the answer of the cut: no one is signed in by a gate with no
+    /// exchange. The release's shipped entry names its reach, so a gate
+    /// of the release is wired.
+    exchange: Option<Box<dyn Exchange>>,
     memory: Mutex<Memory>,
 }
 
@@ -278,17 +295,33 @@ impl Gate {
     pub fn new(
         settings: Settings,
         github: Box<dyn GitHub>,
-        identity: Box<dyn Signins>,
         catalog: Box<dyn Catalog>,
         refresh: Box<dyn Refresh>,
     ) -> Gate {
         Gate {
             settings,
             github,
-            identity,
             catalog,
             refresh,
+            exchange: None,
             memory: Mutex::new(Memory::default()),
+        }
+    }
+
+    /// As [`Gate::new`], with the sign-in's exchange on the credential
+    /// port: the pass sends the browser to the entry's own sign-in page,
+    /// and the callback trades the person's code with the one
+    /// `signed_in` call on the gate's own socket.
+    pub fn wired(
+        settings: Settings,
+        github: Box<dyn GitHub>,
+        catalog: Box<dyn Catalog>,
+        refresh: Box<dyn Refresh>,
+        exchange: Box<dyn Exchange>,
+    ) -> Gate {
+        Gate {
+            exchange: Some(exchange),
+            ..Gate::new(settings, github, catalog, refresh)
         }
     }
 
@@ -355,9 +388,12 @@ impl Gate {
             && r.header("Content-Security-Policy").is_none()
         {
             // The gate's own page: its blocks are the gate's, known
-            // without a read.
+            // without a read. A cookie the route set rides the page.
+            let mut kept = std::mem::take(&mut r.headers);
+            kept.retain(|(k, _)| k.eq_ignore_ascii_case("Set-Cookie"));
             let bytes = r.bytes();
             r = document(r.status, bytes, &csp::policy(&page::blocks(), &dashboard));
+            r.headers.extend(kept);
         }
         base(&mut r, &dashboard);
         // What is not served is not shared: an error, an upgrade among them,
@@ -518,15 +554,24 @@ impl Gate {
         }
     }
 
-    fn github_refusal(&self) -> Response {
+    fn access_refusal(&self) -> Response {
+        let who = adapter_label();
         Response::with(
             503,
             "text/html; charset=utf-8",
             page::refusal(
-                "GitHub could not be asked",
-                "GitHub did not answer whether you have access, so you are not let in. Try again in a minute.",
+                &format!("{who} could not be asked"),
+                &format!("{who} did not answer whether you have access, so you are not let in. Try again in a minute."),
             ),
         )
+    }
+
+    /// The callback's 503, with the sign-in cookie cleared as the other
+    /// callback answers do: the flow is spent, so its cookie is detritus.
+    fn signin_refusal(&self) -> Response {
+        let mut r = self.access_refusal();
+        r.add("Set-Cookie", &auth::clear_cookie(auth::SIGNIN));
+        r
     }
 
     // --- plugins.<domain> -------------------------------------------------
@@ -563,7 +608,7 @@ impl Gate {
     }
 
     /// `/_auth/pass?state=<ask>&back=<path>`: with a session here, a code for
-    /// the ask; without, GitHub's web flow first.
+    /// the ask; without, the entry's sign-in page first.
     fn pass(&self, req: &Request, now: u64) -> Response {
         let state = path::query(&req.target, "state").unwrap_or_default();
         let back = path::query(&req.target, "back")
@@ -573,7 +618,7 @@ impl Gate {
             return self.stale();
         }
         match self.session(req, &Site::SignIn, false, now) {
-            Err(_) => return self.github_refusal(),
+            Err(_) => return self.access_refusal(),
             Ok(Some(s)) => return self.hand(&state, &back, &s, now),
             Ok(None) => {}
         }
@@ -581,13 +626,14 @@ impl Gate {
             Ok(made) => made,
             Err(why) => return self.busy(why),
         };
-        // The adapter owns the sign-in page: the gate sends the browser to
-        // the link its Identity answers, carrying the flow's state. The
-        // handle is this request's own.
-        let Some(handle) = self.identity.handle().ok() else {
+        // The sign-in page is the entry's, rendered by core from the
+        // reach the entry ships: the gate sends the browser to the link
+        // the exchange answers, carrying the flow's state and the gate's
+        // own callback, never a value taken from the request (3.13).
+        let Some(exchange) = self.exchange.as_ref() else {
             return Response::empty(500);
         };
-        let link = match handle.sign_in_link(&SignInState::new(&flow)) {
+        let link = match exchange.link(&flow, &self.back_link()) {
             Ok(link) => link,
             Err(_) => return Response::empty(500),
         };
@@ -597,6 +643,13 @@ impl Gate {
             &auth::set_cookie(auth::SIGNIN, &nonce, Some(auth::FLOW)),
         );
         r
+    }
+
+    /// The address the person comes back to: the gate's own callback,
+    /// the one `back` the sign-in link carries and the exchange names
+    /// (3.13). It is never read from a request.
+    fn back_link(&self) -> String {
+        signin_callback(&self.settings.domain, self.settings.one_level)
     }
 
     /// Sends the browser to the asking name with a code for the ask.
@@ -636,16 +689,26 @@ impl Gate {
         )
     }
 
-    /// GitHub's callback: the flow this browser started, the person behind
-    /// its code as the adapter's `Identity` answers it, and their access.
-    /// The handle is this request's own, and the credential `signed_in`
-    /// hands back is dropped at once: a session keeps no token.
+    /// The callback's stale 403, the spent flow's cookie cleared as on the
+    /// refusals.
+    fn signin_stale(&self) -> Response {
+        let mut r = self.stale();
+        r.add("Set-Cookie", &auth::clear_cookie(auth::SIGNIN));
+        r
+    }
+
+    /// The provider's callback: the flow this browser started, the person
+    /// behind its code as the credential port's one `signed_in` call
+    /// answers it, and their access. The call carries the gate's own
+    /// callback as `back`, never a value read from this request, and the
+    /// token the exchange hands back is dropped at the seam: a session
+    /// keeps no token. A refused exchange lets no one in.
     fn callback(&self, req: &Request, now: u64) -> Response {
         let state = path::query(&req.target, "state").unwrap_or_default();
         let code = path::query(&req.target, "code").unwrap_or_default();
         let nonce = auth::cookie(&req.headers, auth::SIGNIN);
         let Some(flow) = lock(&self.memory).finish(&state, nonce.as_deref(), now) else {
-            return self.stale();
+            return self.signin_stale();
         };
         let good = !code.is_empty()
             && code.len() <= 128
@@ -653,24 +716,29 @@ impl Gate {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
         if !good {
-            return self.stale();
+            return self.signin_stale();
         }
-        let Some(mut handle) = self.identity.handle().ok() else {
-            return self.github_refusal();
+        let Some(exchange) = self.exchange.as_ref() else {
+            return self.signin_refusal();
         };
-        let person = match handle.signed_in(&SignInCode::new(&code)) {
-            Ok((person, _)) => person,
-            Err(_) => return self.github_refusal(),
+        let back = match WebLink::new(self.back_link()) {
+            Ok(link) => link,
+            Err(_) => return self.signin_refusal(),
+        };
+        let person = match exchange.person(&SignInCode::new(&code), &back) {
+            Ok(person) => person,
+            Err(_) => return self.signin_refusal(),
         };
         let mut r = match self.access(&person) {
-            Err(_) => self.github_refusal(),
+            Err(_) => self.access_refusal(),
             Ok(false) => Response::with(
                 403,
                 "text/html; charset=utf-8",
                 page::refusal(
                     "No access",
                     &format!(
-                        "The GitHub account {} does not have the access to the factory's repository that this factory's plugins need.",
+                        "The {} account {} does not have the access to the factory's repository that this factory's plugins need.",
+                        adapter_label(),
                         person.login.as_str()
                     ),
                 ),
@@ -757,7 +825,7 @@ impl Gate {
         let session = match self.session(req, &site, false, now) {
             Err(_) => {
                 return if fetch.navigation() && get {
-                    self.github_refusal()
+                    self.access_refusal()
                 } else {
                     Response::empty(503)
                 }
@@ -1259,3 +1327,456 @@ pub fn now() -> u64 {
 
 #[cfg(test)]
 mod tests;
+
+/// The sign-in's rules, one case each, back with the exchange: the pass
+/// sends the browser to the entry's own sign-in page, the callback trades
+/// the code with the credential port's one call on the gate's socket, and
+/// a refusal lets no one in. The exchange is a fake of the seam and
+/// GitHub a stub; the other routes of the gate are the sibling module's.
+#[cfg(test)]
+mod signin {
+    use super::auth;
+    use super::catalog::Facts;
+    use super::github::Permission;
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    use tehas_core::testdir::TestDir;
+    use tehas_ports::{AccountId, AccountKind, Login, Realm, Refusal, Standing};
+
+    const DOMAIN: &str = "example.org";
+    const S: &str = "plugins.example.org";
+    const P: &str = "plugin-floorplan.example.org";
+    const T0: u64 = 1_000_000;
+    const CALLBACK: &str = "https://plugins.example.org/_auth/callback";
+
+    /// GitHub's two answers: the permission of alice as the person with
+    /// the id `id`, or none, or not being able to say.
+    struct Stub {
+        id: &'static str,
+        down: bool,
+    }
+
+    impl Default for Stub {
+        fn default() -> Self {
+            Stub {
+                id: "7",
+                down: false,
+            }
+        }
+    }
+
+    impl GitHub for Stub {
+        fn permission(&self, login: &str) -> Got<Permission> {
+            if self.down {
+                return Err(Outcome::Unavailable {
+                    why: tehas_ports::Passing::Unreachable,
+                    sent: tehas_ports::Sent::Maybe,
+                });
+            }
+            if login != "alice" {
+                return Ok(Permission::None);
+            }
+            Ok(Permission::Of(
+                AccountId::new(self.id),
+                Standing::Write,
+                "write".to_string(),
+            ))
+        }
+        fn public(&self) -> Got<bool> {
+            Ok(false)
+        }
+    }
+
+    /// The seam's fake: the link answers as the live sign-in page was
+    /// always worded, and the code trades `good` for alice and no one
+    /// for any other. What it was asked is kept for the laws to read.
+    #[derive(Clone, Default)]
+    struct Trader(Arc<Mutex<Trade>>);
+
+    #[derive(Default)]
+    struct Trade {
+        link_state: Option<String>,
+        link_back: Option<String>,
+        codes: Vec<String>,
+        call_back: Option<String>,
+        refuse: bool,
+        id: Option<&'static str>,
+    }
+
+    impl Trader {
+        fn new(id: Option<&'static str>, refuse: bool) -> Trader {
+            let t = Trader::default();
+            {
+                let mut t = lock(&t.0);
+                t.id = id;
+                t.refuse = refuse;
+            }
+            t
+        }
+        fn asked(&self) -> (Vec<String>, Option<String>, Option<String>, Option<String>) {
+            let t = lock(&self.0);
+            (
+                t.codes.clone(),
+                t.call_back.clone(),
+                t.link_state.clone(),
+                t.link_back.clone(),
+            )
+        }
+    }
+
+    impl Exchange for Trader {
+        fn link(&self, state: &str, back: &str) -> Got<WebLink> {
+            lock(&self.0).link_state = Some(state.to_string());
+            lock(&self.0).link_back = Some(back.to_string());
+            WebLink::new(format!(
+                "https://depot.test/login/oauth/authorize?client_id=Iv1.client\
+                 &redirect_uri=https%3A%2F%2Fplugins.example.org%2F_auth%2Fcallback&state={state}"
+            ))
+            .map_err(|_| Outcome::Refused(Refusal::Invalid))
+        }
+        fn person(&self, code: &SignInCode, back: &WebLink) -> Got<Account> {
+            let mut t = lock(&self.0);
+            t.codes.push(code.as_str().to_string());
+            t.call_back = Some(back.as_str().to_string());
+            if t.refuse || code.as_str() != "good" {
+                return Err(Outcome::Forbidden);
+            }
+            let mut who = Account::new(Realm::CodeHost, Login::new("alice"), AccountKind::Person);
+            who.id = Some(AccountId::new(t.id.unwrap_or("7")));
+            Ok(who)
+        }
+    }
+
+    struct Books(HashMap<String, Facts>);
+
+    impl Catalog for Books {
+        fn facts(&self, name: &str) -> Option<Facts> {
+            self.0.get(name).cloned()
+        }
+    }
+
+    struct Runner;
+
+    impl Refresh for Runner {
+        fn ask(&self, _: &str, _: &str, _: &str) -> Press {
+            Press::Asked
+        }
+    }
+
+    struct Fix {
+        gate: Gate,
+        trader: Trader,
+        _dir: TestDir,
+    }
+
+    fn fixture_of(stub: Stub, trader: Trader) -> Fix {
+        let dir = TestDir::new("gate-signin");
+        let mut books = HashMap::new();
+        books.insert(
+            "floorplan".to_string(),
+            Facts {
+                view: true,
+                kit: false,
+                actions: vec![],
+                paths: vec![("/".to_string(), true)],
+                keep: false,
+                version: None,
+            },
+        );
+        let gate = Gate::wired(
+            Settings {
+                domain: DOMAIN.to_string(),
+                one_level: false,
+                plugins: vec!["floorplan".into()],
+                access: Level::Write,
+                home: dir.to_path_buf(),
+            },
+            Box::new(stub),
+            Box::new(Books(books)),
+            Box::new(Runner),
+            Box::new(trader.clone()),
+        );
+        Fix {
+            gate,
+            trader,
+            _dir: dir,
+        }
+    }
+
+    fn fixture() -> Fix {
+        fixture_of(Stub::default(), Trader::default())
+    }
+
+    fn nav(host: &str, target: &str, cookies: &str) -> Request {
+        let mut h = vec![
+            ("Host", host),
+            ("Sec-Fetch-Mode", "navigate"),
+            ("Sec-Fetch-Site", "cross-site"),
+        ];
+        if !cookies.is_empty() {
+            h.push(("Cookie", cookies));
+        }
+        Request::new("GET", target, &h)
+    }
+
+    fn set(r: &Response, name: &str) -> Option<String> {
+        r.headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case("Set-Cookie"))
+            .map(|(_, v)| v)
+            .find(|v| v.starts_with(&format!("{name}=")))
+            .and_then(|v| {
+                v.split(';')
+                    .next()
+                    .unwrap_or("")
+                    .split_once('=')
+                    .map(|(_, x)| x.to_string())
+            })
+    }
+
+    fn location(r: &Response) -> String {
+        r.header("Location").unwrap_or("").to_string()
+    }
+
+    fn q(url: &str, name: &str) -> String {
+        path::query(url, name).unwrap_or_default()
+    }
+
+    fn target(url: &str) -> String {
+        let rest = url.strip_prefix("https://").unwrap();
+        format!("/{}", rest.split_once('/').unwrap().1)
+    }
+
+    /// The ask and the pass: the link of the entry's page, this browser's
+    /// sign-in cookie, and the ask's nonce.
+    fn begin(f: &Fix, host: &str, now: u64) -> (String, String, String) {
+        let ask = f.gate.answer(&nav(host, "/_auth/ask?back=/sub/", ""), now);
+        assert_eq!(ask.status, 303);
+        let nonce = set(&ask, auth::ASK).expect("the ask's nonce");
+        let pass = f.gate.answer(&nav(S, &target(&location(&ask)), ""), now);
+        assert_eq!(pass.status, 303, "{}", location(&pass));
+        let signin = set(&pass, auth::SIGNIN).expect("the sign-in cookie");
+        (location(&pass), signin, nonce)
+    }
+
+    #[test]
+    fn a_person_signs_in_on_the_credential_port() {
+        let f = fixture();
+        let (github, signin, nonce) = begin(&f, P, T0);
+        assert!(
+            github.starts_with(
+                "https://depot.test/login/oauth/authorize?client_id=Iv1.client&redirect_uri=https%3A%2F%2Fplugins.example.org%2F_auth%2Fcallback&state="
+            ),
+            "{github}"
+        );
+        let state = q(&github, "state");
+        assert!(auth::is_id(&state), "{github}");
+        // The link carries this flow's state, and the gate's own back.
+        let (codes, call_back, link_state, link_back) = f.trader.asked();
+        assert_eq!(link_state.as_deref(), Some(state.as_str()));
+        assert_eq!(link_back.as_deref(), Some(CALLBACK));
+        assert_eq!(codes, Vec::<String>::new(), "the pass trades no code");
+        assert!(call_back.is_none());
+        // The page sent the browser back with the code: the callback
+        // trades it with the one call, naming the gate's own back.
+        let back = format!("/_auth/callback?code=good&state={state}");
+        let cb = f
+            .gate
+            .answer(&nav(S, &back, &format!("{}={signin}", auth::SIGNIN)), T0);
+        assert_eq!(cb.status, 303);
+        let (codes, call_back, _, _) = f.trader.asked();
+        assert_eq!(codes, vec!["good".to_string()], "the code is traded once");
+        assert_eq!(call_back.as_deref(), Some(CALLBACK));
+        let take = location(&cb);
+        assert!(
+            take.starts_with(&format!("https://{P}/_auth/take?code=")),
+            "{take}"
+        );
+        let s_session = set(&cb, auth::SESSION).expect("the sign-in's session");
+        assert!(
+            set(&cb, auth::SIGNIN).is_none_or(|v| v.is_empty()),
+            "the sign-in cookie is cleared with the flow"
+        );
+        let took = f.gate.answer(
+            &nav(P, &target(&take), &format!("{}={nonce}", auth::ASK)),
+            T0,
+        );
+        assert_eq!(took.status, 303);
+        assert_eq!(location(&took), format!("https://{P}/sub/"));
+        // The session rides on, checked as any other.
+        let session = format!("{}={s_session}", auth::SESSION);
+        assert_eq!(
+            f.gate.answer(&nav(S, "/_session", &session), T0).status,
+            200
+        );
+    }
+
+    #[test]
+    fn a_refused_exchange_lets_no_one_in() {
+        let f = fixture_of(Stub::default(), Trader::new(None, true));
+        let (github, signin, _) = begin(&f, P, T0);
+        let back = format!("/_auth/callback?code=good&state={}", q(&github, "state"));
+        let cb = f
+            .gate
+            .answer(&nav(S, &back, &format!("{}={signin}", auth::SIGNIN)), T0);
+        assert_eq!(cb.status, 503, "a refused call answers the refusal");
+        assert!(set(&cb, auth::SESSION).is_none(), "no one is signed in");
+        assert_eq!(set(&cb, auth::SIGNIN), Some(String::new()));
+        let (codes, _, _, _) = f.trader.asked();
+        assert_eq!(codes, vec!["good".to_string()], "asked once");
+    }
+
+    #[test]
+    fn the_gate_names_the_account_without_access() {
+        // The person the exchange answers is not the account GitHub
+        // names for the name: no access, and no session.
+        let f = fixture_of(Stub::default(), Trader::new(Some("8"), false));
+        let (github, signin, _) = begin(&f, P, T0);
+        let back = format!("/_auth/callback?code=good&state={}", q(&github, "state"));
+        let mut cb = f
+            .gate
+            .answer(&nav(S, &back, &format!("{}={signin}", auth::SIGNIN)), T0);
+        assert_eq!(cb.status, 403);
+        let page = String::from_utf8(cb.bytes()).unwrap();
+        assert!(
+            page.contains(&format!(
+                "The {} account alice does not have the access to the factory&#39;s repository that this factory&#39;s plugins need.",
+                adapter_label()
+            )),
+            "{page}"
+        );
+        assert!(set(&cb, auth::SESSION).is_none());
+    }
+
+    #[test]
+    fn github_not_able_to_say_is_no_sign_in() {
+        let f = fixture_of(
+            Stub {
+                id: "7",
+                down: true,
+            },
+            Trader::default(),
+        );
+        let (github, signin, _) = begin(&f, P, T0);
+        let back = format!("/_auth/callback?code=good&state={}", q(&github, "state"));
+        let cb = f
+            .gate
+            .answer(&nav(S, &back, &format!("{}={signin}", auth::SIGNIN)), T0);
+        assert_eq!(cb.status, 503);
+        assert!(set(&cb, auth::SESSION).is_none());
+    }
+
+    #[test]
+    fn a_flow_is_traded_once_and_a_code_of_the_wrong_shape_is_stale() {
+        let f = fixture();
+        let (github, signin, _) = begin(&f, P, T0);
+        let state = q(&github, "state");
+        let back = format!("/_auth/callback?code=good&state={state}");
+        let cb = f
+            .gate
+            .answer(&nav(S, &back, &format!("{}={signin}", auth::SIGNIN)), T0);
+        assert_eq!(cb.status, 303);
+        // The same flow answered once: the second callback is stale, and
+        // the exchange is not asked again.
+        let mut again = f
+            .gate
+            .answer(&nav(S, &back, &format!("{}={signin}", auth::SIGNIN)), T0);
+        assert_eq!(again.status, 403);
+        let body = String::from_utf8(again.bytes()).unwrap();
+        assert!(body.contains("This sign-in is used or too old"), "{body}");
+        let (codes, _, _, _) = f.trader.asked();
+        assert_eq!(codes, vec!["good".to_string()], "the flow traded once");
+        // A malformed code is stale at the shape gate itself: bytes no
+        // provider hands reach no exchange.
+        let (github, signin, _) = begin(&f, P, T0);
+        let state = q(&github, "state");
+        let back = format!("/_auth/callback?code=bad code!&state={state}");
+        let mut cb = f
+            .gate
+            .answer(&nav(S, &back, &format!("{}={signin}", auth::SIGNIN)), T0);
+        assert_eq!(cb.status, 403);
+        let body = String::from_utf8(cb.bytes()).unwrap();
+        assert!(body.contains("This sign-in is used or too old"), "{body}");
+        let (codes, _, _, _) = f.trader.asked();
+        assert_eq!(codes, vec!["good".to_string()], "bad code, no exchange");
+    }
+
+    #[test]
+    fn a_stale_flow_page_clears_the_sign_in_cookie() {
+        // The answered once flow is spent: its stale page clears the cookie.
+        let f = fixture();
+        let (github, signin, _) = begin(&f, P, T0);
+        let back = format!("/_auth/callback?code=good&state={}", q(&github, "state"));
+        let cb = f
+            .gate
+            .answer(&nav(S, &back, &format!("{}={signin}", auth::SIGNIN)), T0);
+        assert_eq!(cb.status, 303, "the flow traded the first time");
+        let again = f
+            .gate
+            .answer(&nav(S, &back, &format!("{}={signin}", auth::SIGNIN)), T0);
+        assert_eq!(again.status, 403, "the spent flow answers stale");
+        assert_eq!(set(&again, auth::SIGNIN), Some(String::new()));
+    }
+
+    #[test]
+    fn a_wrong_shaped_code_stale_page_clears_the_sign_in_cookie() {
+        // A code of no provider's shape is stale: its flow is spent, cleared.
+        let f = fixture();
+        let (github, signin, _) = begin(&f, P, T0);
+        let state = q(&github, "state");
+        let back = format!("/_auth/callback?code=bad code!&state={state}");
+        let cb = f
+            .gate
+            .answer(&nav(S, &back, &format!("{}={signin}", auth::SIGNIN)), T0);
+        assert_eq!(cb.status, 403, "bytes no provider hands are stale");
+        assert_eq!(set(&cb, auth::SIGNIN), Some(String::new()));
+    }
+
+    #[test]
+    fn an_unwired_gate_keeps_the_answer_of_the_cut() {
+        // A release whose entry names no reach wires no exchange (the
+        // shipped entry names its reach): the pass answers as it did
+        // with the exchange cut, sets no sign-in cookie, and a code lets
+        // no one in.
+        let dir = TestDir::new("gate-cut");
+        let mut books = HashMap::new();
+        books.insert(
+            "floorplan".to_string(),
+            Facts {
+                view: true,
+                kit: false,
+                actions: vec![],
+                paths: vec![("/".to_string(), true)],
+                keep: false,
+                version: None,
+            },
+        );
+        let gate = Gate::new(
+            Settings {
+                domain: DOMAIN.to_string(),
+                one_level: false,
+                plugins: vec!["floorplan".into()],
+                access: Level::Write,
+                home: dir.to_path_buf(),
+            },
+            Box::new(Stub::default()),
+            Box::new(Books(books)),
+            Box::new(Runner),
+        );
+        let ask = gate.answer(&nav(P, "/_auth/ask?back=/sub/", ""), T0);
+        assert_eq!(ask.status, 303);
+        let pass = gate.answer(&nav(S, &target(&location(&ask)), ""), T0);
+        assert_eq!(pass.status, 500);
+        assert!(set(&pass, auth::SIGNIN).is_none(), "no sign-in cookie");
+        let cb = gate.answer(
+            &nav(
+                S,
+                "/_auth/callback?code=good&state=x",
+                &format!("{}=n", auth::SIGNIN),
+            ),
+            T0,
+        );
+        assert_eq!(cb.status, 403, "a code no one can trade is stale");
+    }
+}

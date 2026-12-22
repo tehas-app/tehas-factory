@@ -2,7 +2,7 @@ One screen that shows what the factory is doing, and redraws it.
 
 It reads what the factory already writes under $TEHAS_HOME/live/ - the health
 file, the queue snapshot, the cycles and the console of a cycle - and asks
-systemctl --user about its units. It writes nothing, calls no GitHub, no model
+systemctl --user about its units. It writes nothing, calls no adapter, no model
 and no Docker, and loads no instance settings. What it
 shows is as old as those files, and every section that has an age prints it.
 

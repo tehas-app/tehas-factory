@@ -1,0 +1,3 @@
+crate = "tehas_operator"
+doc = ["The model request of a model.chat call and the answer it is given: no shape past the caps reads, and no answer past the cap comes back whole (tehas-app/tehas-factory#3298)."]
+name = "model_chat"

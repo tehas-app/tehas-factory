@@ -59,9 +59,10 @@
 # documentation tests, which nextest does not run, in a step of their own.
 # With another nextest or none, cargo test runs them, one program after the
 # other, and a "note" line says so; in CI that fails. RUST_TEST_THREADS bounds
-# the pool as it bounds cargo test. In a run that stops, the tests that
-# failed in the last run on this build directory run first. The five slowest
-# are named.
+# the pool as it bounds cargo test. nextest ends a test that hangs
+# (console/.config/nextest.toml), later by TEHAS_TEST_SPEED when it is above
+# 1. In a run that stops, the tests that failed in the last run on this build
+# directory run first. The five slowest are named.
 # The shell tests keep their scratch in memory where /dev/shm has the room.
 # Prints one line per step. The workspace's tests get an empty TMPDIR
 # of their own, and anything they leave in it fails the gate: a test makes
@@ -74,7 +75,11 @@
 # ${TMPDIR:-/tmp}/tehas-verify; the newest 20 are kept), and a run that failed
 # names it on its last line, "log: <path>": a failure's lines show the tail of
 # a step, and a failing run of the workspace's tests its per-test blocks and
-# failures list as well, capped at 200 lines.
+# failures list as well, capped at 200 lines. A run ended by INT, TERM or HUP
+# keeps its log too, with what the steps still running wrote so far.
+#
+# It needs bash 5.1 or newer: the side by side steps are waited for with
+# wait -n -p. The runners and the hosts have 5.2 or 5.3.
 #
 # Exit: 0 everything passed, 1 a step failed.
 set -uo pipefail
@@ -100,14 +105,19 @@ tmp=$(mktemp -d) || exit 1
 # another (a tmpfs runner), so the tests link the built programs and never
 # copy them: under $HOME, or beside the build, whichever is on its file
 # system with a path short enough for the 108 bytes of a socket's path.
+# The whole candidate must fit, not the base alone: the shell tests append
+# their tail, the socks join and the door socket, so a candidate over 48
+# gives its room back and the next base is tried. When none fits, the
+# scratch stays the short temporary directory one.
 work=$tmp
 built=${CARGO_TARGET_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/console/target}
 if mkdir -p "$built" 2>/dev/null && [ "$(stat -c %d "$tmp")" != "$(stat -c %d "$built")" ]; then
   for base in "${HOME:-}" "$(dirname "$built")"; do
     [ -n "$base" ] && [ "${#base}" -le 40 ] && [ -w "$base" ] &&
       [ "$(stat -c %d "$base")" = "$(stat -c %d "$built")" ] || continue
-    work=$(mktemp -d "$base/.tv.XXXXXX") || work=$tmp
-    break
+    cand=$(mktemp -d "$base/.tv.XXXXXX") || break
+    if [ "${#cand}" -le 48 ]; then work=$cand; break; fi
+    rmdir "$cand"
   done
 fi
 # The two long steps run side by side, each in a process group of its own, so
@@ -152,7 +162,7 @@ end_groups() {
     fi
     sleep 0.2
   done
-  trap 'end_groups; wait; exit 130' INT TERM HUP
+  trap 'signalled=1 keep_log; end_groups; wait; signalled=1 keep_log; exit 130' INT TERM HUP
 }
 # A job waited for: its id may be another process's from here on, so the walk
 # no longer starts from it, and its group goes once nothing is left in it (an
@@ -166,9 +176,26 @@ reaped() {
   for x in "${groups[@]}"; do [ "$x" = "$1" ] || keep+=("$x"); done
   groups=("${keep[@]}")
 }
-memory=
+# The log of the run, kept before the exit removes $tmp. On a signal, what
+# the steps still running wrote so far goes after it, named so; it is kept
+# before they are ended too, since that can take longer than a cancelled CI
+# job waits before it kills.
+keep_log() {
+  local f again=${log:+1}
+  logs=${TEHAS_VERIFY_LOGS:-${TMPDIR:-/tmp}/tehas-verify}
+  log=${log:-$logs/${mode:-plain}-$(date -u +%Y%m%dT%H%M%SZ)-$$.log}
+  mkdir -p "$logs" && {
+    cat "$tmp/log" 2>/dev/null
+    [ -z "${signalled:-}" ] || for f in shell cargo doc; do
+      [ ! -e "$tmp/$f" ] || { echo "== $f: so far, ended by a signal" && cat "$tmp/$f"; }
+    done
+  } >"$log" || return
+  find "$logs" -maxdepth 1 -name '*.log' -printf '%T@ %p\n' | sort -rn | tail -n +21 | cut -d' ' -f2- | xargs -r rm -f
+  [ -n "$again" ] || [ "$failed${signalled:-}" = 0 ] || echo "log: $log"
+}
+memory='' log=''
 trap 'rm -rf "$tmp" ${memory:+"$memory"}; [ "$work" = "$tmp" ] || rm -rf "$work"' EXIT
-trap 'end_groups; wait; exit 130' INT TERM HUP
+trap 'signalled=1 keep_log; end_groups; wait; signalled=1 keep_log; exit 130' INT TERM HUP
 mode=${1:-}
 mode=${mode#--}
 mode=${mode:-plain}
@@ -407,6 +434,7 @@ else
 fi
 if has cargo; then
   step "the build of tehas-core without the mask" cargo check --locked --quiet -p tehas-core --no-default-features --manifest-path console/Cargo.toml
+  step "the build of the adapter's caller half alone" cargo check --locked --quiet -p tehas-adapter-api --no-default-features --lib --manifest-path console/Cargo.toml
 elif [ "$strict" = 1 ]; then
   echo "FAIL  the build of tehas-core without the mask (cargo is not installed)"
   failed=1
@@ -415,13 +443,15 @@ else
 fi
 # The pinned nextest, or cargo test. Only CI refuses the second: a host's
 # product check runs this gate too, and no host installs nextest.
-nextest=0 pinned=$(sed -n 's/^NEXTEST_VERSION=//p' host/versions.env 2>/dev/null)
+nextest=0 no_runner=0 pinned=$(sed -n 's/^NEXTEST_VERSION=//p' host/versions.env 2>/dev/null)
 if [ -n "$pinned" ] && [ "$cargo_wanted" = 1 ] && has cargo; then
   if [ "$(cargo nextest --version 2>/dev/null | awk 'NR == 1 {print $2}')" = "$pinned" ]; then
     nextest=1
   elif [ -n "${CI:-}" ]; then
+    # Red already: the fallback's whole run would only make it red later.
     echo "FAIL  the test runner (cargo-nextest $pinned is not installed)"
     failed=1
+    no_runner=1
   else
     echo "note  cargo-nextest $pinned is not installed: cargo test runs the test programs one after the other"
   fi
@@ -437,6 +467,14 @@ nextest_run() {
   local run=(cargo nextest run --locked --cargo-quiet "${tested[@]}" --no-tests pass
     --show-progress none --status-level pass --final-status-level fail --failure-output final)
   [ -z "${RUST_TEST_THREADS:-}" ] || export NEXTEST_TEST_THREADS=${NEXTEST_TEST_THREADS:-$RUST_TEST_THREADS}
+  # A slower machine (TEHAS_TEST_SPEED, scripts/test.sh) gives a test as many
+  # times the period of console/.config/nextest.toml before it is ended.
+  local period
+  period=$(awk -v s="${TEHAS_TEST_SPEED:-}" 'BEGIN {if (s ~ /^[0-9]+(\.[0-9]+)?$/ && s > 1) printf "%d", 60 * s + 0.999}')
+  if [ -n "$period" ]; then
+    sed "s/period = \"60s\"/period = \"${period}s\"/" console/.config/nextest.toml >"$tmp/nextest.toml"
+    run+=(--config-file "$tmp/nextest.toml")
+  fi
   again=$(grep -E '^[A-Za-z0-9_:]+$' "$last" 2>/dev/null | head -n 50 | sed 's/.*/test(=&)/' | paste -sd '+' -)
   if [ -n "$again" ] && [ "$stop" = 1 ]; then
     "${run[@]}" "${keep_on[@]}" -E "$again" >"$tmp/cargo" 2>&1
@@ -483,6 +521,10 @@ tests_job() {
 # TEHAS_VERIFY_MEMORY names another mount, or none when it is empty.
 memory_scratch() {
   local dir=${TEHAS_VERIFY_MEMORY-/dev/shm} need=${TEHAS_VERIFY_MEMORY_GB:-24} max group
+  [[ $need =~ ^[0-9]+$ ]] || {
+    echo "note  TEHAS_VERIFY_MEMORY_GB is not a number ($need): the shell tests keep their scratch on disk" >&2
+    return 1
+  }
   [ -n "$dir" ] && [ -w "$dir" ] && [ "$(stat -f -c %T "$dir" 2>/dev/null)" = tmpfs ] || return 1
   # What a run killed outright left there holds memory until it is removed.
   find "$dir" -maxdepth 1 -name '.tv.*' -user "$(id -un)" -mmin +180 -exec rm -rf {} + 2>/dev/null
@@ -554,7 +596,7 @@ watch_gate() { # a job's first step
 cargo_pid="" shell_pid="" cargo_tmp=$work/cargo-tmp
 # A process group for each job: bash's job control gives it one.
 set -m
-if has cargo && [ "$cargo_wanted" = 1 ] && runs "$cargo_step"; then
+if has cargo && [ "$cargo_wanted" = 1 ] && [ "$no_runner" = 0 ] && runs "$cargo_step"; then
   mkdir -p "$cargo_tmp"
   tests_job </dev/null &
   cargo_pid=$!
@@ -606,6 +648,8 @@ elif [ "$changed" = 1 ] && [ "${#tests[@]}" = 0 ] && [ "${#paths[@]}" = 0 ]; the
 fi
 if [ "$cargo_wanted" = 0 ]; then
   echo "skip  the workspace's tests (the change touches nothing under console/)"
+elif [ "$no_runner" = 1 ]; then
+  echo "skip  $cargo_step (no pinned test runner, failed above)"
 elif [ -n "$cargo_pid" ]; then
   ended=0
   wait "$cargo_pid" || ended=$?
@@ -718,19 +762,22 @@ else
   echo "skip  a plugin's view in a browser (node is not installed)"
 fi
 if [ "${#left[@]}" -gt 0 ]; then
+  # The documentation tests run after the Rust tests, in the same job: left
+  # out with them, they did not run either.
+  if [ "$nextest" = 1 ] && grep -qxF -- "$cargo_step" <(printf '%s\n' "${left[@]}") &&
+    ! grep -qxF "the documentation tests" <(printf '%s\n' "${left[@]}"); then
+    left+=("the documentation tests")
+  fi
   # Nothing is left out but after a failure. Without one, a step was ended
   # from outside, and what did not run never reads as a pass.
+  stopped="stopped at the first failure"
   if [ "$failed" = 0 ]; then
     echo "FAIL  a step was ended from outside before it was done"
     failed=1
+    stopped="ended from outside"
   fi
   printf -v why '%s; ' "${left[@]}"
-  echo "note  stopped at the first failure, not run: ${why%; }"
+  echo "note  $stopped, not run: ${why%; }"
 fi
-logs=${TEHAS_VERIFY_LOGS:-${TMPDIR:-/tmp}/tehas-verify}
-log=$logs/$mode-$(date -u +%Y%m%dT%H%M%SZ)-$$.log
-if mkdir -p "$logs" && cp "$tmp/log" "$log" 2>/dev/null; then
-  find "$logs" -maxdepth 1 -name '*.log' -printf '%T@ %p\n' | sort -rn | tail -n +21 | cut -d' ' -f2- | xargs -r rm -f
-  [ "$failed" = 0 ] || echo "log: $log"
-fi
+keep_log
 exit "$failed"

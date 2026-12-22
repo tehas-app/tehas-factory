@@ -102,7 +102,7 @@
 # Something for a person to do later that is no step is printed as "later:".
 #
 # It does not install the slice the sandbox containers are to run in: that is
-# one system unit, and root's (sudo ./bootstrap.sh slice). It compares the
+# one system unit, and root's (the slice part of bootstrap.sh). It compares the
 # file in this checkout, host/slice/tehas.slice, with the one under /etc and
 # says what it found: a "Slice:" line in --check, a "note:" in a real run when
 # the file is missing or differs. Every container runs in the slice, so a
@@ -149,8 +149,10 @@
 # then) or another update is running, 78 the instance settings are invalid,
 # the instance's sandbox.Dockerfile cannot be read, TEHAS_HOME is not
 # provably tehas's, --lab-build was given a release tree or the adapter
-# host's unit and instance.env differ on the upstream (nothing was
-# changed), 69 the pause of the old control issue could not be carried to
+# host's unit and instance.env differ on the upstream, or a release
+# lacks its adapter's component, route table or operations, or carries a
+# component, table or kit that its pin and vetted entry do not name, all
+# before the first write (nothing was changed), 69 the pause of the old control issue could not be carried to
 # the host flag: a failed read wrote the host pause flag (fail closed), or
 # the flag or its marker could not be written (nothing was installed, no
 # unit was started, and the next run reads again),
@@ -569,21 +571,21 @@ plugin_rid() {
     [ "$path" != "${instance%/}" ] || rid=${rec##*/}
   done
 }
-# The upstream options of bootstrap.sh with the instance's values, or nothing
-# when it names no upstream. The settings load held each to its form.
-upstream_opts() {
-  case ${TEHAS_ADAPTER_UPSTREAM:-direct} in
-    direct) ;;
-    *) printf ' --upstream %s --upstream-spki "%s" --upstream-cert %s --upstream-cert-key %s' "$TEHAS_ADAPTER_UPSTREAM" \
-      "${TEHAS_ADAPTER_UPSTREAM_SPKI:-}" "${TEHAS_ADAPTER_UPSTREAM_CERT:-}" "${TEHAS_ADAPTER_UPSTREAM_CERT_KEY:-}" ;;
-  esac
+# Whether instance.env names an upstream: `direct` names none.
+names_upstream() { [ "${TEHAS_ADAPTER_UPSTREAM:-direct}" != direct ]; }
+# The plugins part as the commands root types, worded by the console alone
+# (console/ops/src/update/root.rs), from this tree and the settings. A console
+# older than the tree, which only --check can meet, has no words for it.
+root_step() {
+  (export "${!TEHAS_@}"; exec "${built_console:-$(_tehas_settings_console)}" update root-step "$root") ||
+    echo "  \"Root runs its own copy\" in host/docs/bootstrap.md says how"
 }
 # The adapter host's unit, which root writes with bootstrap.sh, must carry the
 # upstream instance.env names, or none for none (`direct`), before anything is
 # changed: the four lines as bootstrap.sh writes them, compared as text. The
 # credential files are not read. No record or no unit: no check.
 upstream_check() {
-  local rid="" unit text line n mine fix
+  local rid="" unit text line n mine
   local -A have=()
   plugin_rid
   unit=${BOOTSTRAP_ETC:-/etc}/systemd/system/tehas-ad-$rid.service
@@ -597,12 +599,12 @@ upstream_check() {
       LoadCredential=upstream-key:*) have[TEHAS_ADAPTER_UPSTREAM_CERT_KEY]=${line#*:} ;;
     esac
   done <<<"$text"
-  fix=$(upstream_opts)
   for n in TEHAS_ADAPTER_UPSTREAM TEHAS_ADAPTER_UPSTREAM_SPKI TEHAS_ADAPTER_UPSTREAM_CERT TEHAS_ADAPTER_UPSTREAM_CERT_KEY; do
     mine=""
-    [ -z "$fix" ] || mine=${!n:-}
+    ! names_upstream || mine=${!n:-}
     [ "${have[$n]:-}" != "$mine" ] || continue
-    echo "tehas: $n is ${have[$n]:-none} on $unit and ${mine:-none} in instance.env: run sudo <root-owned copy>/bootstrap.sh plugins $(id -un)${fix:- --upstream direct}; nothing was installed" >&2
+    echo "tehas: $n is ${have[$n]:-none} on $unit and ${mine:-none} in instance.env; nothing was installed. Root's step, and then this again:" >&2
+    TEHAS_ADAPTER_UPSTREAM=${TEHAS_ADAPTER_UPSTREAM:-direct} root_step >&2
     exit 78
   done
 }
@@ -705,13 +707,11 @@ retired=$("$loaded_console" update retired) ||
 
 files=(
   "env.sh|$TEHAS_HOME/env.sh|644"
-  # gh as the GitHub App, first on PATH when the instance names one (env.sh).
-  "shim/gh|$TEHAS_HOME/shim/gh|755"
   "lib/config.sh|$TEHAS_HOME/lib/config.sh|644"
   "lib/paths.sh|$TEHAS_HOME/lib/paths.sh|644"
   "lib/refine-brief.md|$TEHAS_HOME/lib/refine-brief.md|644"
   "lib/issue-brief.md|$TEHAS_HOME/lib/issue-brief.md|644"
-  "lib/github-app.sh|$TEHAS_HOME/lib/github-app.sh|644"
+  "lib/adapter-app.sh|$TEHAS_HOME/lib/adapter-app.sh|644"
   # The key a release signature is checked with. It is here so the copy an
   # adopter verifies against is the one the repository holds and not one that
   # came inside the download it is checking.
@@ -722,7 +722,10 @@ files=(
   "sandbox/Dockerfile|$TEHAS_HOME/sandbox/Dockerfile|644"
   "sandbox/base.Dockerfile|$TEHAS_HOME/sandbox/base.Dockerfile|644"
   "sandbox/build.sh|$TEHAS_HOME/sandbox/build.sh|755"
-  "sandbox/gh-shim|$TEHAS_HOME/sandbox/gh-shim|755"
+  # The kit installer the image build runs, and the ask client beside it.
+  "sandbox/kit-install|$TEHAS_HOME/sandbox/kit-install|755"
+  "sandbox/tehas-ask|$TEHAS_HOME/sandbox/tehas-ask|755"
+  "sandbox/tehas-git-credential|$TEHAS_HOME/sandbox/tehas-git-credential|755"
   "sandbox/npm/playwright/package.json|$TEHAS_HOME/sandbox/npm/playwright/package.json|644"
   "sandbox/npm/playwright/package-lock.json|$TEHAS_HOME/sandbox/npm/playwright/package-lock.json|644"
   # The npm trees the sandbox base installs pi, ctx7 and parallel-cli from.
@@ -785,27 +788,62 @@ shopt -u nullglob
 featured=$(export "${!TEHAS_@}"; "$loaded_console" update featured "$root") ||
   { echo "tehas: the console at $loaded_console could not name what the features that are on install; nothing was installed" >&2; exit 1; }
 featured_programs=()
+# The kit folder to sweep, named by the featured report when the vetted entry
+# of the pinned component judges the release's kit (law of the install: the
+# modes of the table below are its own, and no mode is taken from the release).
+kit_sweep=
 while read -r kind name rest; do
   case $kind in
     program) featured_programs+=("$name") ;;
     # A release carries the adapter's component; a checkout builds none.
     file) [ ! -f "$root/$name" ] || files+=("$name|$TEHAS_HOME/$name|644") ;;
     unit) files+=("systemd/$name|$units/$name|644") ;;
-    refused) echo "tehas: $rest" >&2 ;;
+    kitdir) kit_sweep=$name ;;
+    kitfile) files+=("$name|$TEHAS_HOME/$name|644") ;;
+    kitprogram) files+=("$name|$TEHAS_HOME/$name|755") ;;
+    refused)
+      case $name in
+        # A kit the entry refuses stops the whole run before its first write,
+        # as the unreadable sandbox file below does; in a check it is drift.
+        kit | tree)
+          echo "tehas: $rest" >&2
+          if [ "$check" = 1 ]; then
+            exit 1
+          fi
+          echo "tehas: nothing was installed" >&2
+          exit 78
+          ;;
+        *) echo "tehas: $rest" >&2 ;;
+      esac
+      ;;
   esac
 done <<<"$featured"
+# The one carry of the sweep to the two copy_files calls below: the folder
+# goes only with the runs that read the table, never with the program copies,
+# which hold no kit sources and would sweep what the table has just installed.
+kit_args=()
+[ -z "$kit_sweep" ] || kit_args=(--kit "$kit_sweep")
+
+# vipune and oo, when the release carries them ready made (libexec/tools,
+# built once by release.yml): sandbox/build.sh gives them to the base, which
+# then compiles neither. A release or a checkout without them leaves none of an
+# older install behind.
+for f in vipune oo; do
+  [ ! -x "$root/libexec/tools/$f" ] || files+=("libexec/tools/$f|$TEHAS_HOME/libexec/tools/$f|755")
+done
 
 # Whether this run owes the sandbox build, asked once before any copy is made
-# (console/ops/src/update/sandbox.rs): the pins of versions.env the image reads, by
-# the host's copy against this checkout's, and the instance's own sandbox file
-# against what the last install saw. Asked before the record of follow-ups
+# (console/ops/src/update/sandbox.rs): the pins of versions.env the image reads,
+# the kit it fetches, and the instance's own sandbox file, each on the host
+# against what this checkout offers. Asked before the record of follow-ups
 # below, so a host that changed either is not called current. A sandbox file
 # that cannot be read stops the run: recording it as seen would owe the build
 # once and then never again for a file nobody has read.
 sandbox_drift=0
 sandbox_at_file=$TEHAS_HOME/state/sandbox.Dockerfile.sha256
 owed=$("$loaded_console" update sandbox "$TEHAS_HOME/versions.env" "$host/versions.env" \
-  "$instance/sandbox.Dockerfile" "$sandbox_at_file") ||
+  "$instance/sandbox.Dockerfile" "$sandbox_at_file" \
+  "$TEHAS_HOME/libexec/adapter/kit/kit.json" "$root/libexec/adapter/kit/kit.json") ||
   { echo "tehas: the console at $loaded_console could not tell whether the sandbox build is owed; nothing was installed" >&2; exit 1; }
 read -r versions_owed sandbox_changed sandbox_unread <<<"$owed"
 if [ "$sandbox_unread" = 1 ] && [ "$check" != 1 ]; then
@@ -882,7 +920,7 @@ record_step() { # one source path from the file table
 # checkout's copy where bootstrap.sh dev left its marker, and names the command
 # that fixes a difference (console/ops/src/update/host.rs). Nothing writes to either.
 login_bin=${BOOTSTRAP_BIN:-/usr/local/bin}/tehas
-login_fix=$("$loaded_console" update login "$root" "$login_bin" "${BOOTSTRAP_ETC:-/etc}/tehas/manager") || exit 1
+login_fix=$(TEHAS_RELEASE_REPO=${TEHAS_RELEASE_REPO:-} "$loaded_console" update login "$root" "$login_bin" "${BOOTSTRAP_ETC:-/etc}/tehas/manager") || exit 1
 
 # --- 3. Install ---------------------------------------------------------------
 # The programs are built first and copied only once the dispatcher's lock is
@@ -1001,7 +1039,7 @@ if [ "$check" != 1 ]; then
   ids_rc=0
   "$steps_console" ids record || ids_rc=$?
   if [ "$ids_rc" != 0 ]; then
-    if [ "$ids_rc" = 75 ] && [ "$first_run" = 1 ] && [ -n "$(upstream_opts)" ]; then
+    if [ "$ids_rc" = 75 ] && [ "$first_run" = 1 ] && names_upstream; then
       echo "tehas: the ids of the accounts come with the first update, which records them"
     else
       echo "tehas: nothing was installed" >&2
@@ -1021,6 +1059,28 @@ fi
 # then removes them. A store it would not migrate, a backup directory it
 # refuses or copies it cannot write stop the run with exit 78.
 dispatch_held=0
+# The update from 2.1, and it alone: that home has the gh shim 2.2 retires and
+# not yet the library that 2.2 puts beside it. Read here, before step 5 removes
+# the retired files. A cycle or a planning turn started there asks
+# for its token in folders the carry below removes, so while one holds its lock
+# nothing is carried and nothing is copied. A lock file nobody holds is stale; one
+# that cannot be opened counts as held, as in console/core/src/lock.rs. A drain
+# waits for the cycles and not for a planning turn, so each has its own words.
+running_refusal() {
+  local lock issue
+  [ -e "$TEHAS_HOME/shim/gh" ] && [ ! -e "$TEHAS_HOME/lib/adapter-app.sh" ] || return 0
+  for lock in "$state_dir"/cycles/*.lock "$state_dir"/plan-*.json.lock; do
+    [ -e "$lock" ] || continue
+    if { flock -n 8; } 8<"$lock"; then continue; fi
+    issue=${lock##*/}
+    issue=${issue%%.*}
+    case $issue in
+      plan-*) echo "tehas: the planning of #${issue#plan-} still runs: tehas drain, then tehas update once it ends; nothing was installed" >&2 ;;
+      *) echo "tehas: #$issue still runs: tehas drain --wait 3600, then tehas update; nothing was installed" >&2 ;;
+    esac
+    exit 78
+  done
+}
 dispatch_hold() {
   exec 9>>"$dispatch_lock"
   if ! flock -w "$dispatch_wait" 9; then
@@ -1028,6 +1088,7 @@ dispatch_hold() {
     exit 1
   fi
   dispatch_held=1
+  running_refusal
   if [ ! -e "$TEHAS_HOME/$home_marker" ] && [ ! -L "$TEHAS_HOME/$home_marker" ]; then
     printf 'tehas\n' | "$steps_console" update files write "$TEHAS_HOME/$home_marker" || exit 1
   fi
@@ -1050,10 +1111,10 @@ dispatch_release() {
   dispatch_held=0
 }
 if [ "$check" != 1 ]; then
-  # A link or a name of the other kind under docs/ or fun/ stops the syncs
-  # below. It is looked for here, before the programs, so it stops a run that
-  # has installed nothing.
-  copy_files --preflight --sync docs --sync fun </dev/null
+  # A link or a name of the other kind under docs/, fun/ or either side of the
+  # kit folder stops the syncs and the kit sweep below. It is looked for here,
+  # before the programs, so it stops a run that has installed nothing.
+  copy_files --preflight --sync docs --sync fun ${kit_args[@]+"${kit_args[@]}"} </dev/null
   dispatch_hold
   # The one carry of a live pause left on the old control issue: the
   # console of the tree being installed reads it under the dispatcher's
@@ -1157,7 +1218,16 @@ if ! "$loaded_console" update assets "$host" "$stage"; then
   stage=""
   note "note: $loaded_console could not stage the dashboard's pages from $host"
 fi
-copy_files --sync docs --sync fun <<<"$(printf '%s\n' "${files[@]}")"
+copy_files --sync docs --sync fun ${kit_args[@]+"${kit_args[@]}"} <<<"$(printf '%s\n' "${files[@]}")"
+# The ready made tools of an older install go once a release or a checkout
+# that does not carry the full pair is installed (see the files table above),
+# after the copies, so a run that stops earlier leaves them. The pair is one:
+# the sandbox build takes the ready made tools only when both are there and
+# compiles both otherwise (sandbox/build.sh), so half a pair is worth nothing.
+if [ "$check" != 1 ] &&
+  { [ ! -x "$root/libexec/tools/vipune" ] || [ ! -x "$root/libexec/tools/oo" ]; }; then
+  rm -rf "$TEHAS_HOME/libexec/tools"
+fi
 
 # The version in the footer of every page (1c), in a file beside the pages,
 # which read it. It is no part of --check: a host is as current as its files are.
@@ -1245,7 +1315,7 @@ if [ "$check" = 1 ]; then
   [ "$tests" = 0 ] || asked+=(--tests "$suite")
   bashrc_ok || asked+=(--shell-missing "$bashrc")
   rc=0
-  printf '%s\n' "${report[@]}" | "$loaded_console" update report "$root" "$instance" "${slice[@]}" "${images[@]}" \
+  printf '%s\n' "${report[@]}" | TEHAS_RELEASE_REPO=${TEHAS_RELEASE_REPO:-} "$loaded_console" update report "$root" "$instance" "${slice[@]}" "${images[@]}" \
     "${asked[@]}" --drift "$((${#changed[@]} + sandbox_drift + ${#old_units[@]}))" --store "$store_refusal" \
     --login "$login_bin" "$login_fix" --steps "$steps_console" || rc=$?
   case $rc in
@@ -1304,7 +1374,7 @@ if command -v docker >/dev/null 2>&1; then
     note "The network tehas-previews was not made or checked: the console did not answer."
 fi
 
-"$loaded_console" update notes "$root" "${slice[@]}" "${images[@]}" ||
+TEHAS_RELEASE_REPO=${TEHAS_RELEASE_REPO:-} "$loaded_console" update notes "$root" "${slice[@]}" "${images[@]}" ||
   echo "note: the console at $loaded_console did not compare the slice file or read the sandbox image"
 
 # The one place the default branch is looked up over the network. With an
@@ -1321,7 +1391,7 @@ fi
 if [ -z "${TEHAS_BRANCH:-}" ] && [ -d "$TEHAS_WORK_REPO/.git" ]; then
   warn="WARN: could not read the default branch of $TEHAS_WORK_REPO from its remote; set TEHAS_BRANCH if the commands ask for it"
   own_home=()
-  if [ -n "$(upstream_opts)" ]; then
+  if names_upstream; then
     own="$state_dir/git-home"
     if [ -d "$own" ] && [ ! -L "$own" ]; then
       # The unset options stand before the assignments: an env that
@@ -1340,13 +1410,13 @@ if [ -z "${TEHAS_BRANCH:-}" ] && [ -d "$TEHAS_WORK_REPO/.git" ]; then
         done
       fi
       # The sweep takes the factory's pairs with the person's, and those
-      # are how lib/github-app.sh gives git the factory's credential
+      # are how lib/adapter-app.sh gives git the factory's credential
       # helper (host/env.sh sources it): this ask reaches github.com, so
       # the helper must stand. The pairs are asked of the same function
       # the login shell calls, in a shell of its own so none of its
       # exports reaches this script, and they go after the sweep.
       factory=()
-      if [ -r "$root/lib/github-app.sh" ]; then
+      if [ -r "$root/lib/adapter-app.sh" ]; then
         while IFS= read -r -d '' kv; do
           case $kv in GIT_CONFIG_*) factory+=("$kv") ;; esac
         done < <(
@@ -1355,7 +1425,7 @@ if [ -z "${TEHAS_BRANCH:-}" ] && [ -d "$TEHAS_WORK_REPO/.git" ]; then
           # shellcheck disable=SC2016 # the inner shell reads $1 itself
           env -i PATH="$PATH" TEHAS_HOME="$TEHAS_HOME" "${BASH:-bash}" \
             -c '. "$1" >/dev/null 2>&1 && tehas_github_app_env && env -0' \
-            bash "$root/lib/github-app.sh" 2>/dev/null
+            bash "$root/lib/adapter-app.sh" 2>/dev/null
         )
       fi
       own_home=(
@@ -1404,7 +1474,7 @@ first_install() {
   else
     # The upstream skip stands on its own: the labels are skipped when it
     # is set, and the units are enabled on both paths.
-    [ -z "$(upstream_opts)" ] || no_labels=1
+    ! names_upstream || no_labels=1
     if ! systemctl --user daemon-reload || ! systemctl --user enable --now "${units[@]}"; then
       why="systemctl --user enable failed"
     fi
@@ -1447,24 +1517,39 @@ reset_failed_units() {
 }
 
 # The one file of the host this run cannot bring current, because it belongs to
-# root: said as a later line, naming the command that does it. Not a step - no
+# root: said as a later line, naming the commands that do it. Not a step - no
 # command runs sudo - so it is never printed as "next:".
 report_login() {
   if [ -n "$login_fix" ]; then
-    echo "later: $login_fix   ($login_bin is not this checkout's host/login/tehas; only root installs it)"
+    echo "later: $login_bin is not this checkout's host/login/tehas; only root installs it. Root's step:"
+    echo "$login_fix"
   fi
 }
 
 # The plugin units of this instance, which root installs with bootstrap.sh
 # (plugin spec 10.5): once a program they run is installed, each is restarted
 # through the instance's sudo rule, never enabled as a user unit. An instance
-# without them goes on: nothing uses them while the built-in adapter is the one
-# in use (plugin_rid finds its id). Its hint carries the instance's upstream;
-# upstream_check compared the adapter host's unit with it before any change.
+# without them goes on, but nothing of it reaches GitHub until root runs the
+# plugins part: since 2.2 the adapter host carries every call and there is no
+# other road (plugin_rid finds its id). upstream_check compared the adapter
+# host's unit with the instance's upstream before any change.
 # The units run the programs in ~/tehas/libexec, the one place root binds into
 # them; a TEHAS_HOME elsewhere is named in a later line, and nothing restarts.
+# Runs while the dispatcher's lock is held, and waits for the adapter host to
+# answer after its restart: the first poll after the lock goes back meets the
+# new host, not the old one and no silent socket. A run with nothing to change
+# does it too, since the run before it may have been killed at the copies.
+# The wait ends 78 where no socket is named to this account: a plugins run of
+# 2.1 for an instance without an upstream wrote the unit and not the drop ins.
+# No restart changes that, so root's step is what is owed, as with no unit; so
+# it is where one of the account's five files is missing. It ends 77 where this
+# session is older than its group, and says the cure itself. After a restart that
+# failed it asks once, so what else is missing is said too. Where sudo refused the
+# restart, the rule is what is missing, and root's step writes it.
+# A unit that is not the one this version's root step writes is owed that step
+# too, and nothing waits for it: the console compares the two (root-unit).
 plugin_units() {
-  local etc=${BOOTSTRAP_ETC:-/etc} rid="" unit prog repo w lib=$HOME/tehas/libexec
+  local etc=${BOOTSTRAP_ETC:-/etc} rid="" unit prog why rc bound said failed words="" owed=0 note="" refused="" stale="" lib=$HOME/tehas/libexec
   plugin_rid
   for unit in ad:tehas-adapter op:tehas-operator; do
     prog=${unit#*:}
@@ -1476,18 +1561,36 @@ plugin_units() {
       return 0
     fi
     if [ -z "$rid" ] || [ ! -f "$etc/systemd/system/$unit" ]; then
-      # The adapter host's unit carries the instance's repository, held to
-      # owner/name as bootstrap.sh's repo_shaped holds it; one of another
-      # shape is left for the user to fill.
-      w='[0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_.-]+'
-      repo='<owner/name>'
-      if [[ ${TEHAS_REPO:-} =~ ^$w/$w$ ]]; then repo=$TEHAS_REPO; fi
-      echo "later: sudo <root-owned copy>/bootstrap.sh plugins $(id -un) --repo $repo$(upstream_opts)   (this instance has no plugin units yet; the built-in adapter needs none)"
-      return 0
+      owed=1
+      break
     fi
-    sudo -n /usr/bin/systemctl restart "$unit" >/dev/null 2>&1 ||
-      echo "later: restart $unit through the instance's sudo rule   (the restart failed)"
+    bound=30 failed=""
+    if ! said=$(LC_ALL=C sudo -n /usr/bin/systemctl restart "$unit" 2>&1 >/dev/null); then
+      bound=0
+      # The words of the restart itself: the rule let it run.
+      case $said in
+        *[Jj]"ob for "* | *"Failed to "*) failed=": $(grep -m 1 -e 'ob for ' -e 'Failed to ' <<<"$said")" ;;
+        *"Sorry, user "* | *sudo*) refused+=" $unit" words=${said##*$'\n'} ;;
+      esac
+      [[ $refused == *" $unit" ]] || echo "later: restart $unit through the instance's sudo rule   (the restart failed$failed)"
+    fi
+    [ "$prog" = tehas-adapter ] || continue
+    rc=0
+    why=$( (export "${!TEHAS_@}"; exec "$loaded_console" update adapter wait "$TEHAS_HOME" "$bound") 2>&1 >/dev/null) || rc=$?
+    case $rc in
+      0) ;;
+      77) echo "later: $why" ;;
+      78) owed=1 note=" ($why)" ;;
+      *) [ "$bound" = 0 ] || echo "later: restart $unit through the instance's sudo rule   (${why:-the adapter host was not asked})" ;;
+    esac
+    stale=$( (export "${!TEHAS_@}"; exec "$loaded_console" update root-unit "$root" "$etc/systemd/system/$unit" "$rid" "${instance%/}") 2>/dev/null) || stale=""
   done
+  [ "$owed$refused$stale" != 0 ] || return 0
+  why="until that run goes, no call of the factory reaches the adapter and the factory starts nothing$note"
+  [ "$owed" = 1 ] || why=$stale
+  [ -z "$refused" ] || why+="${why:+; }sudo did not let this account restart$refused ($words): the rule for it comes with that run; run ./install.sh again after it, for the restart"
+  echo "later: the adapter host's unit, the callers' drop ins and the person's socket file are what a plugins run writes for this account; $why. Root's step:"
+  root_step
 }
 
 # A trigger is stopped before its files go, so systemd holds no timer or path
@@ -1524,6 +1627,7 @@ fi
 
 if [ "${#changed[@]}" = 0 ] && [ "$sandbox_changed" != 1 ]; then
   echo "tehas is up to date"
+  plugin_units
   dispatch_release
   reset_failed_units
   first_install
@@ -1575,7 +1679,8 @@ fi
 # and only silence next to exit 0 says it did. Otherwise the files are left and
 # a later run of this script removes them: they are still there to be found, so
 # nothing is recorded. A file that cannot be removed fails the install. The
-# dispatcher's lock is given back here, before the first index below takes it.
+# dispatcher's lock is given back here, after the plugin units restart under
+# it; the first index below takes it again.
 retire_later=""
 if [ "${#old[@]}" -gt 0 ]; then
   if ! out=$(systemctl --user daemon-reload 2>&1) || [ -n "$out" ]; then
@@ -1592,11 +1697,11 @@ if [ "${#old[@]}" -gt 0 ]; then
     done
   fi
 fi
+plugin_units
 dispatch_release
 [ -z "$retire_later" ] || echo "later: ./install.sh again $retire_later"
 reset_failed_units
 first_install
-plugin_units
 report_login
 first_index
 exit 0

@@ -10,8 +10,8 @@ pub mod settle;
 use crate::read_only;
 use serde_json::{json, Value};
 use tehas_ports::{
-    At, Blobs, Blueprints, Board, CodeHost, Got, Outcome, Passing, Receipt, Refusal, Sent, Sha256,
-    Tickets, Write, Writes,
+    At, Blobs, Blueprints, Board, CodeHost, Got, Outcome, Passing, Receipt, Sent, Sha256, Tickets,
+    Write, Writes,
 };
 
 /// How a poll's journaled write ended, as its caller logs it.
@@ -147,8 +147,8 @@ impl Journal<'_> {
         files: &dyn Blobs,
     ) -> Journaled {
         if writes.read_only() {
-            read_only::tell(&format!("send {:?}", write.kind()));
-            return Journaled::Answered(Err(Outcome::Refused(Refusal::ReadOnly)));
+            let held = read_only::would(read_only::home().as_deref(), write.kind());
+            return Journaled::Answered(Err(held));
         }
         let row = match kept(write) {
             Ok(row) => row,
@@ -278,7 +278,7 @@ fn sha256(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tehas_ports::{Body, NoBlobs, Passing, Sent, Sha256, Sum, TicketKey, Unread};
+    use tehas_ports::{Body, NoBlobs, Passing, Refusal, Sent, Sha256, Sum, TicketKey, Unread};
 
     fn journal<'a>(
         poll_at: &'a mut i64,
@@ -522,6 +522,28 @@ mod tests {
             Found::Landed,
         );
         assert!(!refused);
+    }
+
+    /// A write the site answered and the store's settle did not reach it:
+    /// `send` gives the caller the answer as `AnsweredUnrecorded`, with the
+    /// receipt and no row id, so the row stays open for the settle's read
+    /// and nothing settles it from here.
+    #[test]
+    fn an_answer_the_store_did_not_take_is_answered_unrecorded() {
+        let (mut at, mut no_row, mut asked) = (9, false, vec![]);
+        let mut j = journal(&mut at, &mut no_row, None);
+        let mut w = script(vec![Ok(Receipt::Done)]);
+        let mut store = |a: &[&str]| -> Result<Value, Value> {
+            if a[0] == "journal-settle" {
+                asked.push(a.iter().map(|s| s.to_string()).collect());
+                return Err(json!({"failed": true}));
+            }
+            taken(&mut asked, a)
+        };
+        let got = j.send(&mut store, &note(), &mut w, &NoBlobs);
+        assert_eq!(got, Journaled::AnsweredUnrecorded(Receipt::Done));
+        let settles: Vec<_> = asked.iter().filter(|a| a[0] == "journal-settle").collect();
+        assert_eq!(settles.len(), 1, "the settle was asked once and failed");
     }
 
     #[test]

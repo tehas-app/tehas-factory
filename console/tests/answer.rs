@@ -23,6 +23,16 @@ use std::fs;
 /// 2026-10-17T14:00:20Z, the clock of the samples.
 const NOW: &str = "1792245620";
 
+/// The host of a case, served: its programs reach the ports' fake over the
+/// real sockets and the gh of the PATH is the denied one. The answer and
+/// the question read nothing of the site and write nothing to it: nothing
+/// of this file's laws needs the world, so it stands as the served default.
+fn host(name: &str) -> World {
+    let w = World::new(name);
+    w.serve(served_world());
+    w
+}
+
 fn sha(text: &str) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(text.as_bytes())
@@ -179,7 +189,7 @@ fn sample(name: &str, printed: &str) {
 
 #[test]
 fn a_retry_of_a_stop_is_recorded_for_the_account_and_nothing_starts() {
-    let w = World::new("answer-retry");
+    let w = host("answer-retry");
     stopped(&w);
     let r = answer(&w, "12 retry --by alice");
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -197,7 +207,7 @@ fn a_retry_of_a_stop_is_recorded_for_the_account_and_nothing_starts() {
 
 #[test]
 fn the_samples_are_what_the_command_prints() {
-    let w = World::new("answer-samples");
+    let w = host("answer-samples");
     stopped(&w);
     let r = at_now(&w, "12 retry --by alice --json");
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -212,7 +222,7 @@ fn the_samples_are_what_the_command_prints() {
 
 #[test]
 fn a_planning_question_takes_an_option_update_end_or_words() {
-    let w = World::new("answer-plan");
+    let w = host("answer-plan");
     planning(&w);
     let r = answer(&w, "12 option:1 --by alice");
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -232,7 +242,7 @@ fn a_planning_question_takes_an_option_update_end_or_words() {
 
 #[test]
 fn a_reply_in_words_can_come_on_standard_input_and_leaves_no_file() {
-    let w = World::new("answer-stdin");
+    let w = host("answer-stdin");
     planning(&w);
     let r = w.sh(
         "printf 'Split it in two.\\n' | \"$T_ROOT/bin/tehas\" answer 12 --text - --by alice 2>&1",
@@ -261,7 +271,7 @@ fn a_reply_in_words_can_come_on_standard_input_and_leaves_no_file() {
 
 #[test]
 fn an_account_that_may_not_authorise_work_is_refused_with_78() {
-    let w = World::new("answer-stranger");
+    let w = host("answer-stranger");
     stopped(&w);
     let r = answer(&w, "12 retry --by mallory");
     assert_eq!(r.rc, 78, "{}", r.out);
@@ -276,7 +286,7 @@ fn an_account_that_may_not_authorise_work_is_refused_with_78() {
 
 #[test]
 fn no_question_of_that_kind_or_a_choice_not_offered_is_3() {
-    let w = World::new("answer-unasked");
+    let w = host("answer-unasked");
     let r = answer(&w, "12 retry --by alice");
     assert_eq!(r.rc, 3, "{}", r.out);
     assert!(r.out.contains("no stop waits for an answer"), "{}", r.out);
@@ -299,7 +309,7 @@ fn no_question_of_that_kind_or_a_choice_not_offered_is_3() {
 
 #[test]
 fn a_bad_argument_writes_nothing_and_exits_64() {
-    let w = World::new("answer-usage");
+    let w = host("answer-usage");
     stopped(&w);
     for words in [
         "",
@@ -319,7 +329,7 @@ fn a_bad_argument_writes_nothing_and_exits_64() {
 
 #[test]
 fn the_question_samples_are_what_the_command_prints() {
-    let w = World::new("question-samples");
+    let w = host("question-samples");
     stopped(&w);
     // The stop of a cycle whose image gives the comments offers all three.
     w.store_ok(&["question-answered", "12", "--id", "4001", "--withdraw"]);
@@ -367,7 +377,7 @@ fn numbers(printed: &str) -> Vec<u64> {
 /// them, in number order (docs/specs/2026-11-22-events.md, T11.6).
 #[test]
 fn the_questions_samples_are_the_waiting_ones_and_every_one_after_a_number() {
-    let w = World::new("questions-samples");
+    let w = host("questions-samples");
     let r = questions_at_now(&w, "");
     assert_eq!((r.rc, r.out.trim()), (0, r#"{"api":1,"questions":[]}"#));
     // 1: a stop of #12, withdrawn. It is listed only after a number.
@@ -442,7 +452,7 @@ fn the_questions_samples_are_the_waiting_ones_and_every_one_after_a_number() {
 
 #[test]
 fn the_choices_listed_are_those_offered_and_each_is_an_answer() {
-    let w = World::new("question-choices");
+    let w = host("question-choices");
     stopped(&w);
     w.store_ok(&["question-answered", "12", "--id", "4001", "--withdraw"]);
     w.store_ok(&[
@@ -492,7 +502,7 @@ fn the_choices_listed_are_those_offered_and_each_is_an_answer() {
 // (tests/fixtures/park.json of the dispatcher).
 #[test]
 fn an_answer_on_record_leaves_the_question_waiting_until_the_poll_acts() {
-    let w = World::new("question-answered-not-acted");
+    let w = host("question-answered-not-acted");
     stopped(&w);
     let r = at_now(&w, "12 retry --by alice");
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -509,7 +519,7 @@ fn an_answer_on_record_leaves_the_question_waiting_until_the_poll_acts() {
 
 #[test]
 fn no_question_waiting_is_3_and_a_bad_argument_64() {
-    let w = World::new("question-none");
+    let w = host("question-none");
     let r = w.sh("\"$T_ROOT/bin/tehas\" question 12 2>&1");
     assert_eq!(r.rc, 3, "{}", r.out);
     assert!(r.out.contains("no question waits on #12"), "{}", r.out);

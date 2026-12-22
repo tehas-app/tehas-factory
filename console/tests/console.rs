@@ -383,6 +383,51 @@ fn the_mask_alone_is_standard_input_to_standard_output() {
     );
 }
 
+// The mask alone holds a piece of its input at a time, however long the
+// input is: the most it takes is read from the kernel while the console
+// waits for the end of what it was given, all of it read but the last piece.
+#[test]
+fn the_mask_alone_holds_a_bounded_memory_however_long_its_input() {
+    use std::io::{BufRead, BufReader, Write};
+    let token = format!("ghp_{}", "A1b2".repeat(9));
+    let lines = format!("12:00:00 agent the cycle reads a file\npush with {token} failed\n");
+    let times = (32 << 20) / lines.len();
+    let mut console = Command::new(CONSOLE)
+        .arg("--mask")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = console.stdin.take().unwrap();
+    let output = console.stdout.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        let want = [
+            "12:00:00 agent the cycle reads a file",
+            "push with ghp_*** failed",
+        ];
+        let read = BufReader::new(output).lines().map(Result::unwrap);
+        let (mut n, mut other) = (0, 0);
+        for line in read {
+            other += usize::from(line != want[n % 2]);
+            n += 1;
+        }
+        (n, other)
+    });
+    for _ in 0..times {
+        input.write_all(lines.as_bytes()).unwrap();
+    }
+    let status = fs::read_to_string(format!("/proc/{}/status", console.id())).unwrap();
+    let most: u64 = status
+        .lines()
+        .find_map(|line| line.strip_prefix("VmHWM:"))
+        .and_then(|kb| kb.trim().trim_end_matches(" kB").trim().parse().ok())
+        .unwrap();
+    drop(input);
+    assert_eq!(console.wait().unwrap().code(), Some(0));
+    assert_eq!(reader.join().unwrap(), (2 * times, 0));
+    assert!(most < 36 << 10, "the mask took {most} kB for 32 MiB");
+}
+
 // tehas-cycle work is tested with a stub for the console, and the console with
 // arguments written here: this holds the two to each other.
 #[test]
@@ -516,6 +561,9 @@ fn every_host_command_uses_token_env() {
             // Asks the person's own gh, never the shim, who is signed in, to
             // refuse the app's login before it files anything.
             || rel == "src/prototype.rs"
+            // The carry module of the 2.2 rename holds the map's words as
+            // its table, which is its whole rule.
+            || rel == "core/src/carry.rs"
     };
     let mut found = Vec::new();
     for path in all {
@@ -528,7 +576,7 @@ fn every_host_command_uses_token_env() {
             continue;
         }
         let text = without_tests(&fs::read_to_string(&path).unwrap());
-        for needle in ["TEHAS_GITHUB_APP_ID", "\"api\", \"user\"", "api user"] {
+        for needle in ["TEHAS_ADAPTER_APP_ID", "\"api\", \"user\"", "api user"] {
             if text.contains(needle) {
                 found.push(format!("{rel} names {needle}"));
             }

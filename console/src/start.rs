@@ -18,10 +18,10 @@
 //! The clock is the host's. A debug build takes `TEHAS_STORE_TEST_NOW` when it
 //! is set, the store's own test clock; a release build never reads it.
 //!
-//! Exit: 0 approved, withdrawn, or nothing to withdraw; 1 GitHub did not
+//! Exit: 0 approved, withdrawn, or nothing to withdraw; 1 the adapter did not
 //! answer, no site served the read, or the store refused or could not be
-//! read; 3 GitHub has no open issue of that number; 64 a bad argument, or a
-//! test clock that is not a Unix time, which writes nothing.
+//! read; 3 the code host has no open issue of that number; 64 a bad argument,
+//! or a test clock that is not a Unix time, which writes nothing.
 
 use crate::store;
 use serde_json::{json, Value};
@@ -189,12 +189,12 @@ fn not_read(repo: &str, n: u64, why: &Outcome) -> (u8, String) {
             };
             (
                 exit::FAILED,
-                format!("GitHub did not answer for #{n}: {said}"),
+                format!("the adapter did not answer for #{n}: {said}"),
             )
         }
         why => (
             exit::FAILED,
-            format!("GitHub did not answer for #{n}: {}", why.line()),
+            format!("the adapter did not answer for #{n}: {}", why.line()),
         ),
     }
 }
@@ -348,7 +348,7 @@ pub fn main(
     if asked.clear {
         return clear(&here, &asked);
     }
-    let (repo, mut tickets) = match read_site(tehas_ops::forge::repo(), open) {
+    let (repo, mut tickets) = match read_site(tehas_core::settings::repo(), open) {
         Ok(site) => site,
         Err((rc, why)) => {
             eprintln!("tehas start: {why}; nothing was recorded");
@@ -456,12 +456,6 @@ mod tests {
         ) -> tehas_ports::Got<tehas_ports::Took<tehas_ports::TicketDigest>> {
             panic!("the approval read takes no recent page")
         }
-        fn recently_closed(
-            &mut self,
-            _first: std::num::NonZeroU32,
-        ) -> tehas_ports::Got<tehas_ports::Took<tehas_ports::ClosedTicket>> {
-            panic!("the approval read takes no closed page")
-        }
         fn count(&mut self, _filter: &tehas_ports::Filter) -> tehas_ports::Got<u64> {
             panic!("the approval read counts nothing")
         }
@@ -566,19 +560,6 @@ mod tests {
         ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::Target>> {
             panic!("the approval read asks no targets")
         }
-        fn members(
-            &mut self,
-            _target: &tehas_ports::TargetId,
-            _bound: tehas_ports::Bound,
-        ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::TicketDigest>> {
-            panic!("the approval read asks no target")
-        }
-        fn changed(
-            &mut self,
-            _since: Option<&tehas_ports::ChangeToken>,
-        ) -> tehas_ports::Got<(bool, tehas_ports::ChangeToken)> {
-            panic!("the approval read does not ask what changed")
-        }
         fn delta(
             &mut self,
             _from: Option<&tehas_ports::Cursor>,
@@ -592,7 +573,7 @@ mod tests {
     }
 
     impl tehas_ports::Reports for NoRaw {
-        fn take_reports(&mut self) -> Vec<tehas_ports::Report> {
+        fn take_reports(&mut self) -> tehas_ports::Got<Vec<tehas_ports::Report>> {
             panic!("the approval read reports nothing")
         }
     }
@@ -622,7 +603,7 @@ mod tests {
         assert_eq!(rc, exit::FAILED);
         assert_eq!(
             line,
-            "GitHub did not answer for #12: the answer does not read"
+            "the adapter did not answer for #12: the answer does not read"
         );
     }
 
@@ -702,7 +683,7 @@ mod tests {
             },
         );
         assert_eq!(rc, exit::FAILED);
-        assert_eq!(line, "GitHub did not answer for #12: the site failed");
+        assert_eq!(line, "the adapter did not answer for #12: the site failed");
         let (rc, line) = not_read(
             "acme/widget",
             12,
@@ -714,7 +695,7 @@ mod tests {
         assert_eq!(rc, exit::FAILED);
         assert_eq!(
             line,
-            "GitHub did not answer for #12: the site could not be reached"
+            "the adapter did not answer for #12: the site could not be reached"
         );
         for why in [
             Outcome::Unread(Unread::Malformed),
@@ -724,7 +705,7 @@ mod tests {
             let (rc, line) = not_read("acme/widget", 12, &why);
             assert_eq!(rc, exit::FAILED, "{why:?}");
             assert!(
-                line.starts_with("GitHub did not answer for #12: "),
+                line.starts_with("the adapter did not answer for #12: "),
                 "{line}"
             );
         }
@@ -747,7 +728,7 @@ mod tests {
             },
         );
         assert_eq!(rc, exit::FAILED);
-        assert_eq!(line, "GitHub did not answer for #12: timed out");
+        assert_eq!(line, "the adapter did not answer for #12: timed out");
         let (rc, line) = not_read(
             "acme/widget",
             12,
@@ -759,7 +740,7 @@ mod tests {
         assert_eq!(rc, exit::FAILED);
         assert_eq!(
             line,
-            "GitHub did not answer for #12: timed out before sending"
+            "the adapter did not answer for #12: timed out before sending"
         );
     }
 
@@ -907,7 +888,7 @@ mod tests {
         let (rc, line) = issue_of(tickets.as_mut(), REPO, 12).unwrap_err();
         assert_eq!(rc, exit::FAILED);
         assert_eq!(
-            line, "GitHub did not answer for #12: the site failed",
+            line, "the adapter did not answer for #12: the site failed",
             "the read's failure is not sent: the plain site failure"
         );
 
@@ -917,7 +898,7 @@ mod tests {
         assert_eq!(rc, exit::FAILED);
         assert_eq!(
             line,
-            "GitHub did not answer for #12: the answer does not read"
+            "the adapter did not answer for #12: the answer does not read"
         );
     }
 

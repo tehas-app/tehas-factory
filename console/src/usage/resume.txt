@@ -1,7 +1,7 @@
 tehas resume: lift this host's pause flag.
 
 It removes $TEHAS_HOME/state/pause.json, the switch tehas pause sets. It
-asks GitHub nothing.
+asks the adapter nothing.
 
 Usage: tehas resume
        tehas resume -h|--help   print this text and exit 0

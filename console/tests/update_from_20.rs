@@ -43,6 +43,13 @@ fn home_20(h: &Host) {
     symlink("versions/v2.0.1", th.join("current")).unwrap();
 }
 
+/// Where current points.
+fn current(h: &Host) -> String {
+    fs::read_link(h.home.join("current"))
+        .map(|p| s(&p))
+        .unwrap_or_default()
+}
+
 fn cross(h: &Host) -> common::Run {
     h.sh(&format!("bash -c {} _ v2.1.0", shell_word(GUARDLESS)))
 }
@@ -85,7 +92,8 @@ fn a_2_0_console_that_crosses_with_a_follow_line_too_low_is_stopped_by_this_rele
 #[test]
 fn lines_whose_newest_release_this_release_cannot_judge_still_cross_from_a_2_0_console() {
     let mut h = Host::new("from20");
-    for follow in ["release", "release:0", "release:1.0", "branch:main"] {
+    let commit = format!("commit:{}", "a".repeat(40));
+    for follow in ["release:0", "release:1.0", "branch:main", commit.as_str()] {
         home_20(&h);
         instance_20(&mut h, follow);
         let r = cross(&h);

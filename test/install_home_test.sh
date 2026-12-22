@@ -81,12 +81,28 @@ t_case "a home with the marker is installed into though it is not empty"
 mkdir -p "$other/docs"
 echo "a page this checkout does not have" >"$other/docs/gone.md"
 : >"$other/$install_marker"
+th=$other plant_home_child "$T/ids-world.json"
 t_run "TEHAS_HOME='$other' '$install'"
 t_eq "$t_rc" 0
 t_eq "$([ -f "$other/libexec/setup" ] && echo there)" "there"
 # The page of the home that this checkout does not have is the stale file it
 # removes: with the mark there, this is a home it was asked to install under.
 t_contains "$t_out" "removed: $other/docs/gone.md"
+
+t_case "the ready made tools are installed as a pair, and a run without the pair takes them back"
+# The pair is one: the sandbox build takes the ready made tools or compiles both.
+for pair in vipune+oo vipune oo none; do
+  rm -rf "$fixture/libexec/tools" "$other/libexec/tools"
+  mkdir -p "$fixture/libexec/tools"
+  for f in vipune oo; do
+    case $pair in *"$f"*) printf '#!/bin/sh\n' >"$fixture/libexec/tools/$f" && chmod 755 "$fixture/libexec/tools/$f" ;; esac
+  done
+  th=$other plant_home_child "$T/ids-world.json"
+  t_run "TEHAS_HOME='$other' '$install'"
+  t_eq "$t_rc" 0
+  installed=$([ -x "$other/libexec/tools/vipune" ] && [ -x "$other/libexec/tools/oo" ] && echo there)
+  t_eq "$installed$([ -e "$other/libexec/tools" ] && [ "$installed" != there ] && echo stale)" "$([ "$pair" = vipune+oo ] && echo there)"
+done
 
 t_case "a home with a docs/ of its own and no marker is refused"
 # The case the guard is for: a directory that is not tehas's, whose pages this
@@ -133,6 +149,7 @@ booted=$T/booted-home
 rm -rf "$booted"
 mkdir -p "$booted/bin" "$booted/tools/node/bin" "$booted/tools/npm/pi" "$booted/repos" "$booted/tmp/dl"
 echo "#!/bin/sh" >"$booted/tools/node/bin/node"
+th=$booted plant_home_child "$T/ids-world.json"
 t_run "TEHAS_HOME='$booted' '$install'"
 t_eq "$t_rc" 0
 t_eq "$([ -f "$booted/$install_marker" ] && echo there)" "there"
@@ -147,6 +164,7 @@ rm -rf "$snapped"
 mkdir -p "$snapped/logs" "$snapped/mcp"
 echo '{"api":1}' >"$snapped/mcp/sessions.jsonl"
 echo '{"api":1,"by":"week"}' >"$snapped/mcp/outcomes.jsonl"
+th=$snapped plant_home_child "$T/ids-world.json"
 t_run "TEHAS_HOME='$snapped' '$install'"
 t_eq "$t_rc" 0
 t_eq "$([ -f "$snapped/$install_marker" ] && echo there)" "there"

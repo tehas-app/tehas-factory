@@ -1,8 +1,13 @@
-//! `cargo xtask adapter-component --root <dir> --component <file>`: holds
-//! a built component to the adapter's world without running it
+//! `cargo xtask adapter-component --root <dir> --component <file>
+//! [--routes <file> --operations <file>]`: holds a built component to the
+//! adapter's world without running it
 //! (docs/specs/2026-11-25-plugins-2.0.0-operator.md, 10.1's check of the
 //! built component and 10.2's "Imports, what the host provides, and
-//! nothing else").
+//! nothing else"). With the table and its operations, it holds them too:
+//! the table to the routes hash the default entry of `--root` names for
+//! the pinned component, and the pair through the host's own reader
+//! (`tehas_core::plugin::dist::read_adapter`), as the pack holds what it
+//! packs (console/xtask/src/pack.rs, #5102).
 //!
 //! The world first: `world adapter` as api/adapter under `<dir>` resolves
 //! it, its http from http.wit. Its imports must be the ones the host's
@@ -83,10 +88,16 @@ impl Refusal {
     }
 }
 
-/// The root and the component, or None for any argument it does not know.
-fn parse(args: &[String]) -> Option<(PathBuf, PathBuf)> {
+/// The root, the component, and the route table and its operations beside
+/// it in the plugin package when they are given, or None for any argument
+/// it does not know. The table and its operations come together: the host
+/// reads both beside the component, and a check of one without the other
+/// reads less than the host reads.
+fn parse(args: &[String]) -> Option<(PathBuf, PathBuf, Option<PathBuf>, Option<PathBuf>)> {
     let mut root = None;
     let mut component = None;
+    let mut routes = None;
+    let mut operations = None;
     let mut rest = args;
     while let Some((first, tail)) = rest.split_first() {
         match (first.as_str(), tail) {
@@ -98,21 +109,40 @@ fn parse(args: &[String]) -> Option<(PathBuf, PathBuf)> {
                 component = Some(PathBuf::from(file));
                 rest = tail;
             }
+            ("--routes", [file, tail @ ..]) if routes.is_none() && !file.is_empty() => {
+                routes = Some(PathBuf::from(file));
+                rest = tail;
+            }
+            ("--operations", [file, tail @ ..]) if operations.is_none() && !file.is_empty() => {
+                operations = Some(PathBuf::from(file));
+                rest = tail;
+            }
             _ => return None,
         }
     }
-    Some((root?, component?))
+    if routes.is_some() != operations.is_some() {
+        return None;
+    }
+    Some((root?, component?, routes, operations))
 }
 
 /// The task: `args` after its name.
 pub fn run(args: &[String]) -> ExitCode {
-    let Some((root, file)) = parse(args) else {
-        eprintln!("xtask: usage: xtask adapter-component --root <dir> --component <file>");
+    let Some((root, file, routes, operations)) = parse(args) else {
+        eprintln!(
+            "xtask: usage: xtask adapter-component --root <dir> --component <file> \
+             [--routes <file> --operations <file>]"
+        );
         return ExitCode::from(64);
     };
     let held = std::fs::read(&file)
         .map_err(|e| Refusal::Unread(format!("{}: {e}", file.display())))
-        .and_then(|bytes| check(&root, &bytes))
+        .and_then(|bytes| {
+            check(&root, &bytes).and_then(|()| match (&routes, &operations) {
+                (Some(r), Some(o)) => table(&root, &bytes, r, o),
+                _ => Ok(()),
+            })
+        })
         .and_then(|()| packages(&root, &file));
     match held {
         Ok(()) => ExitCode::SUCCESS,
@@ -125,6 +155,39 @@ pub fn run(args: &[String]) -> ExitCode {
             ExitCode::from(why.code())
         }
     }
+}
+
+/// Why the route table `routes` and the operations `operations` are not the
+/// pair the host reads beside this component: the table is not the one the
+/// release's default entry names for the component its pin pins, or the two
+/// do not read together as the host reads them. The same checks the pack
+/// makes (console/xtask/src/pack.rs) and the host makes at its start,
+/// through core's one reader (#5102).
+fn table(root: &Path, component: &[u8], routes: &Path, operations: &Path) -> Result<(), Refusal> {
+    let read = |p: &Path| -> Result<Vec<u8>, Refusal> {
+        std::fs::read(p).map_err(|e| Refusal::Unread(format!("{}: {e}", p.display())))
+    };
+    let pin_path = root.join("api/adapter/component.pin");
+    let pin = std::fs::read_to_string(&pin_path)
+        .map_err(|e| Refusal::Unread(format!("{}: {e}", pin_path.display())))?;
+    let defaults = read(&root.join("api/plugins-default"))?;
+    let (want, _) = tehas_core::features::release_routes_sha256(
+        &pin,
+        &defaults,
+        &tehas_core::sum::sha256_hex(component),
+    )
+    .map_err(Refusal::Refused)?;
+    let routes = read(routes)?;
+    let given = tehas_core::sum::sha256_hex(&routes);
+    if given != want {
+        return Err(Refusal::Refused(format!(
+            "the route table is sha256 {given}, and the release's default entry names {want} for the pinned component"
+        )));
+    }
+    let operations = read(operations)?;
+    tehas_core::plugin::dist::read_adapter(&routes, Some(&operations), None)
+        .map_err(Refusal::Refused)?;
+    Ok(())
 }
 
 /// Holds each package beside the component `file` to its entry among the
@@ -518,6 +581,7 @@ fn sides(resolve: &Resolve, world: WorldId) -> (Vec<String>, Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
 
     fn root() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -579,15 +643,47 @@ mod tests {
         }
     }
 
+    /// The check refuses `text` with exit 2 for its one defect: it names
+    /// each of `named` and names none of `cleared`, so a fixture stands
+    /// refused for what its header names and for nothing else.
+    fn refused_for_its_own(text: &str, named: &[&str], cleared: &[&str]) {
+        let why = checked(text).expect_err("the check refuses it");
+        assert_eq!(why.code(), 2, "{why:?}");
+        for name in named {
+            assert!(why.text().contains(name), "{why:?} does not name {name}");
+        }
+        for name in cleared {
+            assert!(!why.text().contains(name), "{why:?} names {name}");
+        }
+    }
+
     #[test]
-    fn the_arguments_are_a_root_and_a_component() {
+    fn the_arguments_are_a_root_a_component_and_maybe_a_table() {
         assert_eq!(
             parse(&words(&["--root", ".", "--component", "a.wasm"])),
-            Some((".".into(), "a.wasm".into()))
+            Some((".".into(), "a.wasm".into(), None, None))
         );
         assert_eq!(
             parse(&words(&["--component", "a.wasm", "--root", "."])),
-            Some((".".into(), "a.wasm".into()))
+            Some((".".into(), "a.wasm".into(), None, None))
+        );
+        assert_eq!(
+            parse(&words(&[
+                "--root",
+                ".",
+                "--component",
+                "a.wasm",
+                "--routes",
+                "r.json",
+                "--operations",
+                "o.json",
+            ])),
+            Some((
+                ".".into(),
+                "a.wasm".into(),
+                Some("r.json".into()),
+                Some("o.json".into())
+            ))
         );
         for bad in [
             &[][..],
@@ -598,9 +694,129 @@ mod tests {
             &["--root", "", "--component", "a.wasm"],
             &["--root", ".", "--root", ".", "--component", "a.wasm"],
             &["--root", ".", "--component", "a.wasm", "more"],
+            // The table and its operations come together: the host reads
+            // both beside the component.
+            &["--root", ".", "--component", "a.wasm", "--routes", "r.json"],
+            &[
+                "--root",
+                ".",
+                "--component",
+                "a.wasm",
+                "--operations",
+                "o.json",
+            ],
         ] {
             assert_eq!(parse(&words(bad)), None, "{bad:?}");
         }
+    }
+
+    /// The route table and the persisted operations as the github plugin's
+    /// release carries them: the same fixture files the packer's laws read.
+    const TABLE: &str =
+        include_str!("../../adapter/tests/fixtures/recorded/github-replay/routes.json");
+    const OPS: &str =
+        include_str!("../../adapter/tests/fixtures/recorded/github-replay/operations.json");
+
+    /// The commit of the plugin's release this root names.
+    const RELEASED: &str = "692efffd6569326a15f4e35f997bc8b429f9b562";
+
+    fn sha(bytes: &[u8]) -> String {
+        Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    /// A root with the world, a pin and a default entry naming the
+    /// component of the world and the table of the fixtures, and the table
+    /// and its operations beside them: the shape the release gate hands the
+    /// task after it unpacked the checked package.
+    fn table_root() -> tehas_core::testdir::TestDir {
+        let d = tehas_core::testdir::TestDir::new("adapter-component-table");
+        std::fs::create_dir_all(d.join(WIT)).unwrap();
+        for e in std::fs::read_dir(root().join(WIT)).unwrap() {
+            let p = e.unwrap().path();
+            if p.extension().is_some_and(|x| x == "wit") {
+                std::fs::copy(&p, d.join(WIT).join(p.file_name().unwrap())).unwrap();
+            }
+        }
+        std::fs::create_dir_all(d.join("api/adapter")).unwrap();
+        let component = sha(&wat::parse_str(OF_THE_WORLD).unwrap());
+        let mut all: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(root().join("api/plugins-default")).unwrap(),
+        )
+        .unwrap();
+        let entry = all["entries"][0]["entry"].as_object_mut().unwrap();
+        entry["version"] = serde_json::json!("1.0.0-rc.2");
+        entry["commit"] = serde_json::json!(RELEASED);
+        entry["routes_sha256"] = serde_json::json!(sha(TABLE.as_bytes()));
+        entry["wasm"]["dist/wasm/adapter.wasm"]["sha256"] = serde_json::json!(component);
+        std::fs::write(d.join("api/plugins-default"), all.to_string()).unwrap();
+        std::fs::write(
+            d.join("api/adapter/component.pin"),
+            format!(
+                "tag=v1.0.0-rc.2\ncommit={RELEASED}\nasset-sha256={}\ncomponent-sha256={component}\n",
+                "a".repeat(64)
+            ),
+        )
+        .unwrap();
+        std::fs::write(d.join("routes.json"), TABLE).unwrap();
+        std::fs::write(d.join("operations.json"), OPS).unwrap();
+        d
+    }
+
+    /// The task's table check over the root, on the component of the world.
+    fn table_checked(d: &tehas_core::testdir::TestDir) -> Result<(), Refusal> {
+        let bytes = wat::parse_str(OF_THE_WORLD).unwrap();
+        table(
+            &d.join("."),
+            &bytes,
+            &d.join("routes.json"),
+            &d.join("operations.json"),
+        )
+    }
+
+    #[test]
+    fn a_table_and_operations_the_release_names_read_beside_the_component() {
+        let d = table_root();
+        table_checked(&d).expect("the pair the release's entry names");
+    }
+
+    #[test]
+    fn a_table_the_default_entry_does_not_name_is_refused() {
+        let d = table_root();
+        std::fs::write(
+            d.join("routes.json"),
+            TABLE.replace("api.github.com", "api.github.comm"),
+        )
+        .unwrap();
+        let why = table_checked(&d).expect_err("a table of another release");
+        assert_eq!(why.code(), 2, "{why:?}");
+        assert!(
+            why.text().contains("the release's default entry names"),
+            "{why:?}"
+        );
+    }
+
+    #[test]
+    fn operations_the_host_would_refuse_are_refused() {
+        let d = table_root();
+        std::fs::write(
+            d.join("operations.json"),
+            OPS.replace("\"corpus\": 2", "\"corpus\": 1"),
+        )
+        .unwrap();
+        let why = table_checked(&d).expect_err("a list the host would refuse");
+        assert_eq!(why.code(), 2, "{why:?}");
+        assert!(why.text().contains("corpus is 2"), "{why:?}");
+    }
+
+    #[test]
+    fn a_table_file_that_does_not_read_is_said_as_one() {
+        let d = table_root();
+        std::fs::remove_file(d.join("routes.json")).unwrap();
+        let why = table_checked(&d).expect_err("no table to read");
+        assert_eq!(why.code(), 1, "{why:?}");
     }
 
     #[test]
@@ -610,28 +826,46 @@ mod tests {
 
     #[test]
     fn a_component_missing_http_is_refused() {
-        refused_naming(MISSING_HTTP, &["imports no", &imports::import_of("http")]);
+        refused_for_its_own(
+            MISSING_HTTP,
+            &["imports no", &imports::import_of("http")],
+            &["credential"],
+        );
     }
 
     #[test]
     fn a_component_with_an_extra_import_is_refused() {
-        refused_naming(EXTRA_IMPORT, &[&imports::import_of("ledger")]);
+        refused_for_its_own(
+            EXTRA_IMPORT,
+            &[&imports::import_of("ledger")],
+            &["credential"],
+        );
     }
 
     #[test]
     fn a_component_with_an_extra_export_is_refused() {
-        refused_naming(
+        refused_for_its_own(
             EXTRA_EXPORT,
             &[
                 "which the world does not name",
                 &imports::import_of("back-door"),
             ],
+            &["credential"],
         );
     }
 
     #[test]
     fn a_component_with_no_site_is_refused() {
-        refused_naming(NO_EXPORT, &["exports no", &imports::import_of("site")]);
+        // The world asks both exports, so its sentence names both.
+        refused_for_its_own(
+            NO_EXPORT,
+            &[
+                "exports no",
+                &imports::import_of("credential"),
+                &imports::import_of("site"),
+            ],
+            &[],
+        );
     }
 
     #[test]
@@ -653,9 +887,12 @@ mod tests {
 
     #[test]
     fn a_component_whose_site_export_is_empty_is_refused() {
-        refused_naming(
+        // The credential export stands whole, so the emptiness of the site
+        // is the one thing the refusal names.
+        refused_for_its_own(
             SITE_EXPORT_EMPTY,
             &["exports", &imports::import_of("site"), "without", "realms"],
+            &["credential"],
         );
     }
 
@@ -671,7 +908,7 @@ mod tests {
         let mut allowed = imports::WORLD.to_vec();
         allowed.sort_unstable();
         assert_eq!(imported, allowed);
-        assert_eq!(exported, ["site"]);
+        assert_eq!(exported, ["credential", "site"]);
     }
 
     /// The adapter's WIT under a root of its own, with `from` written as
@@ -698,7 +935,7 @@ mod tests {
         // A world with no http: the site goes too, since the site's sinks
         // name http's request and the world would import it again.
         let d = bent(
-            "world adapter {\n  import outcome;\n  import http;\n  import log;\n  import blobs;\n  export site;\n}",
+            "world adapter {\n  import outcome;\n  import http;\n  import log;\n  import blobs;\n  export site;\n  export credential;\n}",
             "world adapter {\n  import outcome;\n  import log;\n}",
         );
         let (imported, _) = world_of(&d.join(WIT)).unwrap();
@@ -829,8 +1066,8 @@ mod tests {
                 std::fs::read_to_string(root().join(".github/workflows").join(workflow)).unwrap();
             for line in [
                 "tgz=$dir/github-$tag.plugin.tgz\n",
-                "tar -xzf \"$tgz\" -C \"$dir\" --no-same-owner dist/wasm/adapter.wasm\n",
-                "adapter-component --root . --component \"$dir/dist/wasm/adapter.wasm\"\n",
+                "tar -xzf \"$tgz\" -C \"$dir\" --no-same-owner dist/wasm/adapter.wasm dist/routes.json dist/operations.json\n",
+                "adapter-component --root . --component \"$dir/dist/wasm/adapter.wasm\" \\\n            --routes \"$dir/dist/routes.json\" --operations \"$dir/dist/operations.json\"\n",
             ] {
                 assert!(text.contains(line), "{workflow}: {line}");
             }

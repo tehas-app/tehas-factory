@@ -217,7 +217,10 @@ CREATE TABLE planning (
   turn_rc       INTEGER,
   opened_at     INTEGER NOT NULL,
   ended_at      INTEGER,
-  auto          INTEGER NOT NULL DEFAULT 0
+  auto          INTEGER NOT NULL DEFAULT 0,
+  -- waits (v37) counts the polls a waiting turn has waited on a reading
+  -- of the site; the plan ends the turn once the count reaches its own N.
+  waits         INTEGER NOT NULL DEFAULT 0
 );
 -- text (v2) is the reply the turn answers, as the person wrote it.
 -- millwright (v4) was named fixer; RENAME COLUMN keeps its rows and place.
@@ -395,13 +398,14 @@ CREATE TABLE polls (
 );
 CREATE INDEX polls_recent ON polls (at DESC);
 -- What each poll that held the lock cost, written as it ends (poll-record).
--- writes and its four kinds are NULL when there was no write log to count.
+-- writes and its four kinds are NULL when the poll gave no count of them.
 CREATE TABLE poll_cost (
   id INTEGER PRIMARY KEY,
   at INTEGER NOT NULL,
   wall_ms INTEGER NOT NULL, cpu_ms INTEGER NOT NULL, gh INTEGER NOT NULL,
   writes INTEGER, label INTEGER, comment INTEGER, edit INTEGER, other INTEGER,
-  starts INTEGER
+  starts INTEGER,
+  adapter INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX poll_cost_at ON poll_cost (at);
 

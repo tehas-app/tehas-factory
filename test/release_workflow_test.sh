@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for .github/workflows/release.yml: its first step, that the tagged
-# commit is on main and the account that pushed the tag is an admin of the
+# commit is on main, or an alpha's or a beta's on its minor's branch, and the account that pushed the tag is an admin of the
 # repository, and the clean hosted runner it runs on, which gets every tool
 # from the job's own steps, the pi-rukas pin its pack step takes from the tag, and the
 # notes its publish step takes. The steps' own scripts run here against
@@ -9,7 +9,7 @@
 . "$(dirname "$0")/lib.sh" || exit 1
 
 workflow=$T_ROOT/.github/workflows/release.yml
-name='the tag is a commit on main, pushed by an admin of the repository'
+name="the tag is a commit on main, or an alpha or a beta on its minor's branch, pushed by an admin of the repository"
 
 t_case "the check is the first step after the checkout, which fetches all of history"
 steps=$(grep -E '^      - (name|uses):' "$workflow")
@@ -31,17 +31,21 @@ g "$T/origin" commit -q --allow-empty -m one
 g "$T/origin" commit -q --allow-empty -m two
 g "$T/origin" switch -q -c side
 g "$T/origin" commit -q --allow-empty -m three
+g "$T/origin" switch -q -c v22_riphub main
+g "$T/origin" commit -q --allow-empty -m four
+g "$T/origin" branch v2.3 "$(g "$T/origin" commit-tree -p main -m five 'main^{tree}')"
 g "$T/origin" switch -q main
 git clone -q "$T/origin" "$T/checkout"
 main=$(git -C "$T/origin" rev-parse main)
 side=$(git -C "$T/origin" rev-parse side)
+v22=$(git -C "$T/origin" rev-parse v22_riphub)
 
-# guard SHA ACTOR: the step on the checkout at SHA, as ACTOR pushed it, with
+# guard SHA ACTOR [TAG]: the step on the checkout at SHA, as ACTOR pushed it, with
 # the shell options of the workflow's bash. The calls of curl are the run's own.
 guard() {
   rm -f "$T/calls/curl"
   git -C "$T/checkout" checkout -q "$1"
-  t_run "cd '$T/checkout' && TAG=v1.2.3 ACTOR='$2' GH_TOKEN=x REPO=acme/widget bash -eo pipefail '$T/guard.sh'"
+  t_run "cd '$T/checkout' && TAG=${3:-v1.2.3} ACTOR='$2' GH_TOKEN=x REPO=acme/widget bash -eo pipefail '$T/guard.sh'"
 }
 
 t_case "a commit on main pushed by an admin passes"
@@ -59,8 +63,19 @@ t_case "a commit that is not on main stops the release before the API is asked"
 t_stub curl 'echo "{\"permission\":\"admin\"}"'
 guard "$side" alice
 t_eq "$t_rc" 1
-t_contains "$t_out" "v1.2.3 is not on main: $side"
+t_contains "$t_out" "v1.2.3 is not on main, nor an alpha or a beta on v1.2: $side"
 t_eq "$(t_calls curl)" ""
+
+t_case "an alpha or a beta passes on its minor's branch; a final, an rc, a pre-alpha or another branch does not"
+t_stub curl 'echo "{\"permission\":\"admin\"}"'
+for c in "0 origin/v2.3 v2.3.0-alpha.1" "0 origin/v2.3 v2.3.0-beta.12" "1 origin/v2.3 v2.3.0-alpha.0.1" "1 origin/v2.3 v2.3.0" \
+  "1 origin/v2.3 v2.2.0-alpha.1" "1 origin/v2.3 v2.4.0-alpha.1" "1 $v22 v2.3.0-alpha.1" "1 $side v2.2.0-alpha.1" \
+  "0 $v22 v2.2.0-alpha.1" "0 $v22 v2.2.0-beta.3" "1 $v22 v2.2.0" "1 $v22 v2.2.0-alpha.1x" "1 $v22 v2.2.0-rc.1"; do
+  read -r want sha tag <<<"$c"
+  guard "$sha" alice "$tag"
+  t_eq "$tag at $sha: $t_rc" "$tag at $sha: $want"
+done
+t_contains "$t_out" "v2.2.0-rc.1 is not on main, nor an alpha or a beta on v22_riphub: $v22"
 
 t_case "a tag pushed by a bot stops the release"
 t_stub curl 'echo "{\"permission\":\"admin\"}"'

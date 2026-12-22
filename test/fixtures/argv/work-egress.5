@@ -51,11 +51,9 @@ no-new-privileges:true
 -v
 @T@/home/.pi/agent/settings.json:/home/vscode/.pi/agent/settings.json:ro
 -v
-@T@/home/tehas/state/github-cycle:/run/tehas/github:ro
+@T@/home/tehas/state/adapter-cycle:/run/tehas/adapter:ro
 -v
 @T@/home/tehas/work/widget-7.state/relay:/run/tehas/relay
--e
-GH_TOKEN
 -e
 PI_ENSEMBLE_SANDBOX_MODE=1
 -e
@@ -71,7 +69,7 @@ GIT_CONFIG_VALUE_0=
 -e
 GIT_CONFIG_KEY_1=credential.https://github.com.helper
 -e
-GIT_CONFIG_VALUE_1=!gh auth git-credential
+GIT_CONFIG_VALUE_1=/usr/local/bin/tehas-git-credential https://github.com
 -e
 GIT_CONFIG_KEY_2=user.name
 -e

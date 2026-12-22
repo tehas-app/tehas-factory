@@ -139,15 +139,19 @@ version left.
 
 ## What was kept, and under which names
 
-The plumbing for storing and serving files stays, under neutral names, for
-the lab plugin to use:
+2.0 kept the plumbing for storing and serving files, under neutral names,
+for the lab plugin to use. The edge's serving and `console/attach` are still
+there. 2.2 took out the store, the page writer, the issue feed and the zip by
+address (tehas-app/tehas-factory#5635): nothing called them, and the lab
+plugin is not built. They are in the history. The last release tag that has
+them is `v2.2.0-beta.1`; read a piece with `git show v2.2.0-beta.1:<path>`.
 
 | Kept | Was | Now |
 | --- | --- | --- |
-| The safe store of an item's files, and the page writer with its escaping | `console/src/protolab/build.rs`, `console/src/protolab.rs` | the `items` crate: `console/items/src/store.rs`, `console/items/src/page.rs` |
-| Which open issues carry a mark from an allowed account, the applier check, the title hold, which texts give files | inside the pass | the issue feed, `console/core/src/issue_feed.rs` |
+| The safe store of an item's files, and the page writer with its escaping | `console/src/protolab/build.rs`, `console/src/protolab.rs` | at `v2.2.0-beta.1`: `console/items/src/store.rs`, `console/items/src/page.rs` |
+| Which open issues carry a mark from an allowed account, the applier check, the title hold, which texts give files | inside the pass | at `v2.2.0-beta.1`: the issue feed, `console/core/src/issue_feed.rs` |
 | The edge's static serving: a directory per item, sandboxed HTML, the no-script policy on the generated page, the per-item host name | `lab-<n>.`, `/srv/protolab`, `~/tehas/protolab` | `item-<n>.` in `host/edge/router.Caddyfile`, `/srv/items`, `$TEHAS_HOME/items` |
-| Zip by address: the host allowlist, the redirect walk, the sha256 pin | in the pass | `console/attach/src/link.rs` (`is_external`), used by the item store |
+| Zip by address: the host allowlist, the redirect walk, the sha256 pin | in the pass | at `v2.2.0-beta.1`: `console/items/src/ziproad.rs` (`is_external`) |
 | Fetch, limits, sniff, zip unpack and manifest | `console/attach` | `console/attach`, unchanged |
 
 ## Removed after
@@ -162,4 +166,4 @@ and is dropped.
 
 `docs/specs/2026-11-22-plugin-lab.md` is the plan: the lab plugin, with the
 platform's additions (plugin labels, an issue feed, attachments, pages
-behind the gate, a list) built over what is kept above.
+behind the gate, a list) built over what is listed above.

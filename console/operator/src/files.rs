@@ -2091,17 +2091,22 @@ mod tests {
         fs::create_dir_all(&chain).expect("the deep chain");
         fs::write(chain.join("bottom"), b"deep").expect("a file at the bottom");
         let mut files = port(Roots::new(out));
-        let base = open_descriptors(&root);
+        // The count is the listing's own: only descriptors whose target
+        // stands under this run's folder are counted, so the files of the
+        // tests beside it, which share the process under `cargo test`,
+        // count no more. A listing that kept one folder open per level
+        // would still peak at 1500 of its own.
+        let mine = keep.path().canonicalize().expect("the run's own folder");
+        let base = held_descriptors(&mine);
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let peak = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let (s, p, r) = (
-            std::sync::Arc::clone(&stop),
-            std::sync::Arc::clone(&peak),
-            root.clone(),
-        );
+        let (s, p) = (std::sync::Arc::clone(&stop), std::sync::Arc::clone(&peak));
         let poller = std::thread::spawn(move || {
             while !s.load(std::sync::atomic::Ordering::Relaxed) {
-                p.fetch_max(open_descriptors(&r), std::sync::atomic::Ordering::Relaxed);
+                p.fetch_max(
+                    held_descriptors(&mine),
+                    std::sync::atomic::Ordering::Relaxed,
+                );
                 std::thread::sleep(std::time::Duration::from_micros(50));
             }
         });
@@ -2114,19 +2119,24 @@ mod tests {
         let held = peak
             .load(std::sync::atomic::Ordering::Relaxed)
             .saturating_sub(base);
-        assert!(held <= 64, "the listing held {held} descriptors at once");
+        assert!(
+            held <= 64,
+            "the listing held {held} descriptors of its own folder at once"
+        );
     }
 
-    // Descriptors pointing into `root`, the test's own tree. A listing
-    // that leaked one per level would still be counted here, so the law
-    // stays real; a sibling test's descriptor is not.
-    fn open_descriptors(root: &Path) -> usize {
-        fs::read_dir("/proc/self/fd")
-            .expect("the process says how many descriptors stand open")
-            .flatten()
-            .filter(|entry| match fs::read_link(entry.path()) {
-                Ok(target) => target.starts_with(root),
-                Err(_) => false,
+    /// Descriptors of this process whose target lies under `under`: the
+    /// folders a listing of that tree itself holds open. A descriptor
+    /// whose target is gone between the read and the answer belongs to no
+    /// listing and passes uncounted.
+    fn held_descriptors(under: &std::path::Path) -> usize {
+        let read = match fs::read_dir("/proc/self/fd") {
+            Ok(read) => read,
+            Err(why) => panic!("the process says nothing of its descriptors: {why}"),
+        };
+        read.flatten()
+            .filter(|entry| {
+                fs::read_link(entry.path()).is_ok_and(|target| target.starts_with(under))
             })
             .count()
     }

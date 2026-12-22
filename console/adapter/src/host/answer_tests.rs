@@ -20,7 +20,10 @@
 //! and a name, or a null, and no byte of its content; the rest of the
 //! answer is the bytes the origin answered. Anything the cut cannot
 //! prove, at the closer or anywhere else, still refuses the whole
-//! answer. A rest answer is no persisted read: it passes unwalked, as
+//! answer. The same holds under `closers`, the second name of that
+//! position. A foreign node at another reference position, an issue's part
+//! for one, is cut the same way where it is a reference and no more.
+//! A rest answer is no persisted read: it passes unwalked, as
 //! it did before the check existed.
 
 use std::sync::{Arc, Mutex};
@@ -33,12 +36,22 @@ use tehas_adapter_api::http::wire::{Decision, Fault, Incoming, Outgoing, Wire};
 use tehas_adapter_api::lend::Desk;
 use tehas_ports::At;
 
-use super::table_tests::{given, loaded, port, rest, rest_table, COMMENTS, ENDPOINT, REPO};
+use super::table_tests::{
+    comments, corpus_reach, given, load, loaded, port, rest, rest_table, ENDPOINT, REPO,
+};
 use super::{
     checked_persisted_answer, cut_line, limits, now_secs, read_spans, refused_persisted_answer,
-    Checked, Data, Spanned, Table,
+    Checked, Data, Spanned,
 };
 use crate::egress::config::mint::{read, Word};
+
+/// The reach's words each law reads an answer with: the very set the
+/// host hands the walk, taken from it so the two can never drift. The
+/// walk holds no words of its own, so a law that wants a word the reach
+/// does not name takes the set and leaves it out.
+pub(super) fn answers() -> tehas_ports::Answers {
+    super::shipped_answers()
+}
 
 /// A request's URL and body, as the wire was handed them.
 type Handed = (String, Vec<u8>);
@@ -220,7 +233,8 @@ fn a_user_root_is_refused_whatever_its_login() {
 #[test]
 fn the_owners_account_node_is_refused() {
     let body = r#"{"data":{"owner":{"id":"U_1","login":"acme"}}}"#;
-    let why = refused_persisted_answer(body.as_bytes(), Some(REPO)).expect("refused");
+    let why =
+        refused_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers())).expect("refused");
     assert!(why.contains("held"), "{why}");
     let (seen, mut d) = answered(body.as_bytes());
     enter(&mut d);
@@ -253,7 +267,8 @@ fn an_answer_that_is_no_json_is_refused() {
 #[test]
 fn the_refusal_names_the_count_and_nothing_of_the_answer() {
     let body = r#"{"data":{"repository":{"id":"R_1","nameWithOwner":"acme/widgets"},"other":{"id":"R_foreign_9","nameWithOwner":"other/things"}}}"#;
-    let why = refused_persisted_answer(body.as_bytes(), Some(REPO)).expect("refused");
+    let why =
+        refused_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers())).expect("refused");
     assert!(why.contains("held"), "{why}");
     assert!(why.contains("node"), "{why}");
     for word in ["other/things", "R_foreign_9", "R_1", "acme", "widgets"] {
@@ -265,7 +280,7 @@ fn the_refusal_names_the_count_and_nothing_of_the_answer() {
 #[test]
 fn an_own_answer_gives_no_reason() {
     assert_eq!(
-        refused_persisted_answer(own_answer().as_bytes(), Some(REPO)),
+        refused_persisted_answer(own_answer().as_bytes(), Some(REPO), Some(&answers())),
         None
     );
 }
@@ -274,17 +289,95 @@ fn an_own_answer_gives_no_reason() {
 /// answer is held: the check fails closed.
 #[test]
 fn an_answer_with_no_instance_repository_is_held() {
-    let why = refused_persisted_answer(own_answer().as_bytes(), None).expect("held");
+    let why =
+        refused_persisted_answer(own_answer().as_bytes(), None, Some(&answers())).expect("held");
     assert!(why.contains("no repository"), "{why}");
+}
+
+/// A persisted read whose reach gives no answers is held whole: without
+/// the reach's words no node can be proved, and the cut is closed too.
+#[test]
+fn a_persisted_answer_of_a_reach_without_answers_is_held() {
+    let why = refused_persisted_answer(own_answer().as_bytes(), Some(REPO), None).expect("held");
+    assert!(why.contains("held"), "{why}");
+    let closer = closer_body(&foreign_closer()).into_bytes();
+    assert!(
+        matches!(
+            checked_persisted_answer(&closer, Some(REPO), None),
+            Checked::Refused { .. }
+        ),
+        "an answer of a reach without answers was cut or passed"
+    );
+}
+
+/// A root the reach does not name anchors nothing: the instance's own
+/// rooted answer is held when its root carries no class in the reach.
+#[test]
+fn a_root_the_reach_does_not_name_is_held() {
+    let mut a = answers();
+    a.roots.remove("repository");
+    let why = refused_persisted_answer(own_answer().as_bytes(), Some(REPO), Some(&a))
+        .expect("a root of no class passed");
+    assert!(why.contains("node"), "{why}");
+}
+
+/// A reference position the reach does not name gets no stub treatment:
+/// the foreign node under it is content, and the answer is refused.
+#[test]
+fn a_reference_the_reach_does_not_name_walks_as_content() {
+    let stub = anchored("parent", &reference_value(&foreign_stub(), false));
+    assert_eq!(
+        refused_persisted_answer(stub.as_bytes(), Some(REPO), Some(&answers())),
+        None,
+        "the named stub was held"
+    );
+    let mut a = answers();
+    a.references.retain(|k| k != "parent");
+    let why = refused_persisted_answer(stub.as_bytes(), Some(REPO), Some(&a))
+        .expect("an unnamed reference passed as a stub");
+    assert!(why.contains("cannot be proved"), "{why}");
+}
+
+/// A connection carrying its count, its page window and its nodes walks
+/// as a connection: the walk reads the window as a key of the
+/// connection and nothing else, as the eight list reads of the corpus's
+/// subissues answer them. A reach that does not name the window holds
+/// the whole read instead. The answer is built from the words of the
+/// set the host hands, the window named by the middle word of its
+/// connection list, so no provider word is written twice.
+#[test]
+fn a_connection_of_subissues_with_its_page_window_walks() {
+    let a = answers();
+    let (count, window, items) = (
+        a.connection[0].clone(),
+        a.connection[1].clone(),
+        a.connection[2].clone(),
+    );
+    let node = r#"{"number":3,"repository":{"databaseId":7001,"nameWithOwner":"acme/widgets"}}"#;
+    let under =
+        format!(r#"{{"{count}":1,"{window}":{{"seen":true,"cursor":"abc"}},"{items}":[{node}]}}"#);
+    let answer = anchored("subIssues", &under);
+    match checked_persisted_answer(answer.as_bytes(), Some(REPO), Some(&a)) {
+        Checked::Pass => {}
+        other => panic!(
+            "the page window held a list read of the corpus: {}",
+            checked_kind(&other)
+        ),
+    }
+    let mut b = answers();
+    b.connection.retain(|k| *k != window);
+    let why = refused_persisted_answer(answer.as_bytes(), Some(REPO), Some(&b))
+        .expect("a window the reach does not name passed as a key");
+    assert!(why.contains("cannot be proved"), "{why}");
 }
 
 /// A rest answer is no persisted read: the same foreign node under a
 /// rest route answers as it did before the check, untouched.
 #[test]
 fn a_rest_answer_is_not_walked() {
-    let route = rest("comments.list", "GET", COMMENTS, &[]);
+    let route = rest("comments.list", "GET", comments(), &[]);
     let table = rest_table(&[route]);
-    let t = Table::load(table.as_bytes(), None, None, Some(REPO)).expect("the table loads");
+    let t = load(&table, None, &corpus_reach(), Some(REPO)).expect("the table loads");
     let foreign = br#"{"user":{"login":"mallory"},"repository":{"nameWithOwner":"other/things"}}"#;
     let seen = Seen::default();
     let mut d = Data::with_wire(
@@ -305,7 +398,7 @@ fn a_rest_answer_is_not_walked() {
         wh::Outbound {
             origin: "api".to_string(),
             method: "GET".to_string(),
-            path: COMMENTS.to_string(),
+            path: comments().to_string(),
             args: Vec::new(),
             query: Vec::new(),
             headers: Vec::new(),
@@ -317,6 +410,104 @@ fn a_rest_answer_is_not_walked() {
         Err(why) => panic!("a rest answer was walked: {why:?}"),
     }
     assert_eq!(seen.all().len(), 1);
+}
+
+/// The headers of an answer that reach the adapter: the port's own list
+/// and those the vetted entry names to be read, in any case. One that
+/// the entry does not name stays with the host, the one it names for the
+/// request's id alone among them, and so does one the port never lets
+/// through, also where an entry names it. An entry that names none adds
+/// none.
+#[test]
+fn an_answer_gives_the_adapter_the_headers_its_entry_names_and_no_other() {
+    let sent = [
+        ("ETag", "e"),
+        ("X-Budget-Left", "0"),
+        ("x-budget-back", "1796083200"),
+        ("x-budget-pool", "core"),
+        ("x-trace", "t"),
+        ("set-cookie", "c"),
+    ]
+    .map(|(k, v)| (k.to_string(), v.to_string()));
+    let read = |named: Option<&[&str]>| {
+        let mut reach = corpus_reach();
+        reach.headers.read = named.map(|l| l.iter().map(|w| w.to_string()).collect());
+        reach.headers.request_id = Some("x-trace".to_string());
+        let table = rest_table(&[rest("comments.list", "GET", comments(), &[])]);
+        let t = load(&table, None, &reach, Some(REPO)).expect("the table loads");
+        let mut d = Data::with_wire(
+            "p",
+            "i",
+            Vec::new(),
+            Some(Arc::new(t)),
+            Box::new(Fixed(Seen::default(), b"[]".to_vec(), sent.to_vec())),
+            &[],
+            Desk::new(limits().renew),
+        )
+        .expect("the data starts");
+        d.enter(Some((&port("comments.list"), &|_: &str| None)), soon());
+        let ask = wh::Outbound {
+            method: "GET".to_string(),
+            path: comments().to_string(),
+            body: None,
+            ..ask_graphql()
+        };
+        let answer = wh::Host::request(&mut d, ask).expect("an answer");
+        let names = answer.headers.into_iter().map(|(k, _)| k);
+        names.collect::<Vec<String>>()
+    };
+    assert_eq!(read(None), ["ETag"]);
+    assert_eq!(
+        read(Some(&["x-budget-left", "x-budget-back", "set-cookie"])),
+        ["ETag", "X-Budget-Left", "x-budget-back"]
+    );
+}
+
+/// An entry that names a header the host keeps loads, and the adapter does
+/// not get that header: only the port's own and the allowed extra.
+#[test]
+fn an_entry_naming_a_kept_header_does_not_get_it() {
+    let sent = [
+        ("ETag", "e"),
+        ("X-Budget-Left", "0"),
+        ("Proxy-Authenticate", "Basic"),
+        ("Content-Location", "/elsewhere"),
+        ("Tehas-Upstream-Error", "x"),
+    ]
+    .map(|(k, v)| (k.to_string(), v.to_string()));
+    let mut reach = corpus_reach();
+    reach.headers.read = Some(
+        [
+            "x-budget-left",
+            "proxy-authenticate",
+            "content-location",
+            "tehas-upstream-error",
+        ]
+        .map(String::from)
+        .to_vec(),
+    );
+    let table = rest_table(&[rest("comments.list", "GET", comments(), &[])]);
+    let t = load(&table, None, &reach, Some(REPO)).expect("the table loads");
+    let mut d = Data::with_wire(
+        "p",
+        "i",
+        Vec::new(),
+        Some(Arc::new(t)),
+        Box::new(Fixed(Seen::default(), b"[]".to_vec(), sent.to_vec())),
+        &[],
+        Desk::new(limits().renew),
+    )
+    .expect("the data starts");
+    d.enter(Some((&port("comments.list"), &|_: &str| None)), soon());
+    let ask = wh::Outbound {
+        method: "GET".to_string(),
+        path: comments().to_string(),
+        body: None,
+        ..ask_graphql()
+    };
+    let answer = wh::Host::request(&mut d, ask).expect("an answer");
+    let names: Vec<String> = answer.headers.into_iter().map(|(k, _)| k).collect();
+    assert_eq!(names, ["ETag", "X-Budget-Left"]);
 }
 
 // ---------------------------------------------------- the foreign
@@ -394,7 +585,7 @@ fn a_foreign_stub_passes_at_every_reference_position() {
     for (key, connection) in REFERENCE_POSITIONS {
         let body = anchored(key, &reference_value(&foreign_stub(), connection));
         assert_eq!(
-            refused_persisted_answer(body.as_bytes(), Some(REPO)),
+            refused_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers())),
             None,
             "{key}: the foreign stub was held"
         );
@@ -404,23 +595,24 @@ fn a_foreign_stub_passes_at_every_reference_position() {
 /// A foreign node with content is refused by the check at every
 /// content position: a node of another repository that arrives with
 /// content counts as unproven wherever the request reaches it. At the
-/// closers position the host then cuts what it can, which the laws
-/// below pin; at every other position the whole answer still goes.
+/// closing positions the host then cuts what it can, which the laws
+/// below pin; a foreign node that carries objects or lists of its own at
+/// another position still holds the whole answer.
 #[test]
 fn a_foreign_node_at_a_content_position_is_refused() {
     for key in CONTENT_POSITIONS {
         let body = anchored(key, &reference_value(&foreign_content(), true));
-        let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+        let why = refused_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers()))
             .unwrap_or_else(|| panic!("{key}: the foreign content passed"));
         assert!(why.contains("1 node"), "{why}");
     }
-    let body = anchored("closers", &reference_value(&foreign_content(), true));
+    let body = anchored("blockedBy", &reference_value(&foreign_content(), true));
     assert!(
         matches!(
-            checked_persisted_answer(body.as_bytes(), Some(REPO)),
+            checked_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers())),
             Checked::Refused { .. }
         ),
-        "content under a position the host does not cut was passed"
+        "content under a plain reference was passed"
     );
 }
 
@@ -436,7 +628,7 @@ fn a_foreign_stub_carrying_a_title_is_refused() {
             foreign_identity()
         );
         let body = anchored(key, &reference_value(&node, connection));
-        let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+        let why = refused_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers()))
             .unwrap_or_else(|| panic!("{key}: the titled stub passed"));
         assert!(why.contains("cannot be proved"), "{key}: {why}");
     }
@@ -445,7 +637,7 @@ fn a_foreign_stub_carrying_a_title_is_refused() {
         foreign_identity()
     );
     let body = anchored("parent", &node);
-    let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers()))
         .unwrap_or_else(|| panic!("a coordinate of an object passed"));
     assert!(why.contains("cannot be proved"), "{why}");
     let node = format!(
@@ -453,17 +645,17 @@ fn a_foreign_stub_carrying_a_title_is_refused() {
         foreign_identity()
     );
     let body = anchored("parent", &node);
-    let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers()))
         .unwrap_or_else(|| panic!("content under a second identity key passed"));
     assert!(why.contains("cannot be proved"), "{why}");
     let node = format!(r#"{{"number":5,"url":["x"],{}}}"#, foreign_identity());
     let body = anchored("parent", &node);
-    let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers()))
         .unwrap_or_else(|| panic!("a coordinate of an array passed"));
     assert!(why.contains("cannot be proved"), "{why}");
     let node = r#"{"__typename":"Issue","number":5,"state":{"nameWithOwner":"other/things"}}"#;
     let body = anchored("parent", node);
-    let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers()))
         .unwrap_or_else(|| panic!("a stub coordinate of no identity carrying an object passed"));
     assert!(why.contains("cannot be proved"), "{why}");
 }
@@ -478,7 +670,7 @@ fn an_own_database_id_with_another_name_passes() {
         let node = format!(r#"{{"number":5,"title":"a title",{identity}}}"#);
         let body = anchored(key, &reference_value(&node, connection));
         assert_eq!(
-            refused_persisted_answer(body.as_bytes(), Some(REPO)),
+            refused_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers())),
             None,
             "{key}: the own number was held: {body}"
         );
@@ -495,7 +687,7 @@ fn a_foreign_database_id_with_the_own_name_is_refused() {
         let node = format!(r#"{{"number":5,"title":"a title",{identity}}}"#);
         let body = anchored(key, &reference_value(&node, connection));
         assert!(
-            refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
+            refused_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers())).is_some(),
             "{key}: the other number passed"
         );
     }
@@ -510,12 +702,12 @@ fn a_foreign_identity_injected_at_an_own_position_is_refused() {
         r#"{{"data":{{"repository":{{"databaseId":7001,"issue":{{"number":7,{FOREIGN_ID}}}}}}}}}"#
     );
     assert!(
-        refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
+        refused_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers())).is_some(),
         "repository"
     );
     let body = r#"{"data":{"repository":{"databaseId":7001,"issue":{"number":7,"nameWithOwner":"other/things"}}}}"#;
     assert!(
-        refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
+        refused_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers())).is_some(),
         "nameWithOwner"
     );
 }
@@ -528,7 +720,7 @@ fn a_foreign_identity_injected_at_an_own_position_is_refused() {
 fn a_root_of_no_anchor_is_refused() {
     for key in ["user", "organization", "owner", "node", "repositoryOwner"] {
         let body = format!(r#"{{"data":{{{ROOT},"{key}":{{"id":"U_1","login":"acme"}}}}}}"#);
-        let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+        let why = refused_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers()))
             .unwrap_or_else(|| panic!("root {key} passed"));
         assert!(why.contains("1 node"), "{key}: {why}");
     }
@@ -542,17 +734,18 @@ fn a_root_of_no_anchor_is_refused() {
 #[test]
 fn an_item_of_nodes_is_refused_and_null_passes() {
     let body = r#"{"data":{"repository":{"databaseId":7001},"nodes":[{"__typename":"IssueComment","id":"IC_1","body":"mine"}]}}"#;
-    let why = refused_persisted_answer(body.as_bytes(), Some(REPO)).expect("refused");
+    let why =
+        refused_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers())).expect("refused");
     assert!(why.contains("1 node"), "{why}");
     let body = r#"{"data":{"nodes":[{"__typename":"Repository"}]}}"#;
     assert!(
-        refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
+        refused_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers())).is_some(),
         "a typename of nothing else passes"
     );
     let body =
         r#"{"data":{"nodes":[null,null]},"errors":[{"message":"Could not resolve to a node"}]}"#;
     assert_eq!(
-        refused_persisted_answer(body.as_bytes(), Some(REPO)),
+        refused_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers())),
         None,
         "none resolved passes"
     );
@@ -565,18 +758,18 @@ fn an_item_of_nodes_is_refused_and_null_passes() {
 fn the_viewer_passes_alone_and_is_refused_with_more() {
     let body = r#"{"data":{"repository":{"databaseId":7001},"viewer":{"__typename":"Bot","login":"tehas-bot[bot]","databaseId":900}}}"#;
     assert_eq!(
-        refused_persisted_answer(body.as_bytes(), Some(REPO)),
+        refused_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers())),
         None,
         "the viewer was held"
     );
     let body = r#"{"data":{"viewer":{"login":"tehas-bot","repositories":{"nodes":[{"nameWithOwner":"other/things"}]}}}}"#;
     assert!(
-        refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
+        refused_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers())).is_some(),
         "the viewer of repositories passed"
     );
     let body = r#"{"data":{"viewer":{"id":"U_1","login":"tehas-bot","databaseId":900}}}"#;
     assert!(
-        refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
+        refused_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers())).is_some(),
         "the viewer of an id passed"
     );
 }
@@ -588,19 +781,19 @@ fn the_viewer_passes_alone_and_is_refused_with_more() {
 #[test]
 fn an_account_of_more_than_its_login_is_refused() {
     let body = r#"{"data":{"repository":{"databaseId":7001,"issue":{"number":7,"author":{"__typename":"User","login":"someone","databaseId":901,"id":"U_9"}}}}}"#;
-    let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers()))
         .unwrap_or_else(|| panic!("an account of an id passed"));
     assert!(why.contains("cannot be proved"), "{why}");
     let body = r#"{"data":{"repository":{"databaseId":7001,"issue":{"number":7,"editor":{"login":"someone","editors":{"nodes":[{"login":"other"}]}}}}}}"#;
-    let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers()))
         .unwrap_or_else(|| panic!("an account of a nested object passed"));
     assert!(why.contains("cannot be proved"), "{why}");
     let body = r#"{"data":{"repository":{"databaseId":7001,"pullRequest":{"author":{"login":{"nameWithOwner":"other/private","body":"x"}}}}}}"#;
-    let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers()))
         .unwrap_or_else(|| panic!("an account whose login is an object passed"));
     assert!(why.contains("cannot be proved"), "{why}");
     let body = r#"{"data":{"repository":{"databaseId":7001,"issue":{"number":7,"mergedBy":{"login":"someone","date":[{"id":"R_9","nameWithOwner":"other/secret"}]}}}}}"#;
-    let why = refused_persisted_answer(body.as_bytes(), Some(REPO))
+    let why = refused_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers()))
         .unwrap_or_else(|| panic!("an account whose date is an array passed"));
     assert!(why.contains("cannot be proved"), "{why}");
 }
@@ -614,12 +807,12 @@ fn an_account_of_more_than_its_login_is_refused() {
 fn the_owners_own_names_prove_no_root() {
     let body = r#"{"data":{"user":{"login":"acme","repositories":{"nodes":[{"id":"R_9","nameWithOwner":"other/things"}]}}}}"#;
     assert!(
-        refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
+        refused_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers())).is_some(),
         "the owner's login proved a root it cannot reach"
     );
     let body = r#"{"data":{"node":{"id":"R_9","name":"widgets","owner":{"login":"acme"}}}}"#;
     assert!(
-        refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
+        refused_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers())).is_some(),
         "a login beside a name proved a root it cannot reach"
     );
 }
@@ -629,7 +822,8 @@ fn the_owners_own_names_prove_no_root() {
 #[test]
 fn a_mutation_shape_is_refused() {
     let body = r#"{"data":{"addComment":{"clientMutationId":"1","issue":{"number":7}}}}"#;
-    let why = refused_persisted_answer(body.as_bytes(), Some(REPO)).expect("refused");
+    let why =
+        refused_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers())).expect("refused");
     assert!(why.contains("1 node"), "{why}");
 }
 
@@ -639,7 +833,8 @@ fn a_mutation_shape_is_refused() {
 #[test]
 fn the_reason_names_the_count_only() {
     let body = r#"{"data":{"user":{"id":"U_secretive","login":"mallory"},"organization":{"databaseId":42,"nameWithOwner":"other/things"}}}"#;
-    let why = refused_persisted_answer(body.as_bytes(), Some(REPO)).expect("refused");
+    let why =
+        refused_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers())).expect("refused");
     assert!(why.contains("2 nodes"), "{why}");
     for word in ["U_secretive", "mallory", "other/things", "42"] {
         assert!(!why.contains(word), "the reason names {word}: {why}");
@@ -653,13 +848,13 @@ fn the_reason_names_the_count_only() {
 fn search_references_compare_by_name_apart_from_case() {
     let body = r#"{"data":{"search":{"nodes":[{"number":7,"parent":{"number":3,"repository":{"nameWithOwner":"ACME/WIDGETS"}}}]}}}"#;
     assert_eq!(
-        refused_persisted_answer(body.as_bytes(), Some(REPO)),
+        refused_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers())),
         None,
         "the own name in another case was held"
     );
     let body = r#"{"data":{"search":{"nodes":[{"number":7,"parent":{"number":3,"title":"a foreign one","repository":{"nameWithOwner":"other/things"}}}]}}}"#;
     assert!(
-        refused_persisted_answer(body.as_bytes(), Some(REPO)).is_some(),
+        refused_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers())).is_some(),
         "the foreign search reference passed"
     );
 }
@@ -754,7 +949,7 @@ fn an_own_closer_with_content_passes_whole() {
     let node = r#"{"__typename":"PullRequest","number":5,"state":"OPEN","title":"an own title","author":{"__typename":"User","login":"someone","databaseId":901},"labels":{"totalCount":1,"nodes":[{"name":"bug"}]},"repository":{"databaseId":7001,"nameWithOwner":"acme/widgets"}}"#;
     let body = closer_body(node).into_bytes();
     assert_eq!(
-        refused_persisted_answer(&body, Some(REPO)),
+        refused_persisted_answer(&body, Some(REPO), Some(&answers())),
         None,
         "the own closer was held"
     );
@@ -773,10 +968,10 @@ fn an_own_closer_with_content_passes_whole() {
 fn a_foreign_closer_with_content_is_cut_to_its_coordinates() {
     let original = closer_body(&foreign_closer()).into_bytes();
     assert!(
-        refused_persisted_answer(&original, Some(REPO)).is_some(),
+        refused_persisted_answer(&original, Some(REPO), Some(&answers())).is_some(),
         "the closer no longer refuses the check"
     );
-    match checked_persisted_answer(&original, Some(REPO)) {
+    match checked_persisted_answer(&original, Some(REPO), Some(&answers())) {
         Checked::Cut { body, cut } => {
             assert_eq!(cut, 1, "one closer was looked for");
             assert_ne!(body, original, "the answer passed uncut");
@@ -811,10 +1006,10 @@ fn a_closer_of_no_known_repository_is_cut_and_keeps_its_null() {
     let node = r#"{"__typename":"PullRequest","number":6,"state":"MERGED","merged":true,"url":"https://github.com/gone/things/pull/6","baseRepository":null,"title":"a foreign title","author":{"__typename":"User","login":"mallory","databaseId":12},"labels":{"totalCount":1,"nodes":[{"name":"secret-label"}]}}"#;
     let original = closer_body(node).into_bytes();
     assert!(
-        refused_persisted_answer(&original, Some(REPO)).is_some(),
+        refused_persisted_answer(&original, Some(REPO), Some(&answers())).is_some(),
         "the null-base closer no longer refuses the check"
     );
-    match checked_persisted_answer(&original, Some(REPO)) {
+    match checked_persisted_answer(&original, Some(REPO), Some(&answers())) {
         Checked::Cut { body, cut } => {
             assert_eq!(cut, 1);
             for dropped in CLOSER_CONTENT {
@@ -828,7 +1023,10 @@ fn a_closer_of_no_known_repository_is_cut_and_keeps_its_null() {
                 "the cut lost the null identity: {}",
                 String::from_utf8_lossy(&body)
             );
-            assert_eq!(refused_persisted_answer(&body, Some(REPO)), None);
+            assert_eq!(
+                refused_persisted_answer(&body, Some(REPO), Some(&answers())),
+                None
+            );
             serde_json::from_slice::<Value>(&body).expect("the cut body is no JSON");
         }
         other => panic!("the null-base closer was not cut: {}", checked_kind(&other)),
@@ -841,7 +1039,7 @@ fn a_closer_of_no_known_repository_is_cut_and_keeps_its_null() {
 fn a_cut_closer_identity_keeps_only_its_number_and_name() {
     let node = r#"{"number":5,"state":"OPEN","url":"https://github.com/other/things/pull/5","repository":{"databaseId":999,"nameWithOwner":"other/things","description":"a foreign description","watchers":{"totalCount":2}},"title":"a foreign title"}"#;
     let original = closer_body(node).into_bytes();
-    match checked_persisted_answer(&original, Some(REPO)) {
+    match checked_persisted_answer(&original, Some(REPO), Some(&answers())) {
         Checked::Cut { body, cut } => {
             assert_eq!(cut, 1);
             assert!(
@@ -871,12 +1069,12 @@ fn a_closer_stub_key_carrying_an_object_is_refused_whole() {
         );
         let body = closer_body(&node).into_bytes();
         assert!(
-            refused_persisted_answer(&body, Some(REPO)).is_some(),
+            refused_persisted_answer(&body, Some(REPO), Some(&answers())).is_some(),
             "a stub key of no scalar no longer refuses the check"
         );
         assert!(
             matches!(
-                checked_persisted_answer(&body, Some(REPO)),
+                checked_persisted_answer(&body, Some(REPO), Some(&answers())),
                 Checked::Refused { .. }
             ),
             "the cut passed a closer of a stub key carrying {value}"
@@ -890,36 +1088,98 @@ fn a_closer_stub_key_carrying_an_object_is_refused_whole() {
 fn a_closer_with_two_identities_is_refused_whole() {
     let node = r#"{"number":5,"state":"OPEN","title":"a foreign title","repository":{"databaseId":999,"nameWithOwner":"other/things"},"baseRepository":{"databaseId":998,"nameWithOwner":"other/thing"}}"#;
     let body = closer_body(node).into_bytes();
-    assert!(refused_persisted_answer(&body, Some(REPO)).is_some());
+    assert!(refused_persisted_answer(&body, Some(REPO), Some(&answers())).is_some());
     assert!(
         matches!(
-            checked_persisted_answer(&body, Some(REPO)),
+            checked_persisted_answer(&body, Some(REPO), Some(&answers())),
             Checked::Refused { .. }
         ),
         "the cut passed a closer of two identities"
     );
 }
 
-/// The board's pull closers case stays held: an own pull request's
-/// `closers` that lists another repository's issue carrying
-/// `closedByPullRequestsReferences` is refused whole. Only the closer
-/// nodes of the closers position are cut, and an issue of another
-/// repository is none of them.
+/// An own pull request's `closers` may list another repository's issue
+/// with the pull requests that close it: the issue is cut to its
+/// coordinates, and what it listed goes with it.
 #[test]
-fn an_issue_of_another_repository_under_closers_still_holds_the_page() {
+fn an_issue_of_another_repository_under_closers_is_cut_to_its_coordinates() {
     let issue = r#"{"number":3,"repository":{"databaseId":999,"nameWithOwner":"other/things"},"closedByPullRequestsReferences":{"totalCount":1,"nodes":[{"number":9,"title":"a foreign title","baseRepository":{"databaseId":999,"nameWithOwner":"other/things"}}]}}"#;
     let body = anchored("closers", &reference_value(issue, true)).into_bytes();
-    assert!(
-        refused_persisted_answer(&body, Some(REPO)).is_some(),
-        "the foreign issue under closers no longer refuses the check"
+    let stub = format!(r#"{{"number":3,{FOREIGN_ID}}}"#);
+    assert_eq!(
+        cut_once(&body),
+        anchored("closers", &reference_value(&stub, true))
     );
-    assert!(
-        matches!(
-            checked_persisted_answer(&body, Some(REPO)),
-            Checked::Refused { .. }
-        ),
-        "the cut widened to an issue of another repository under closers"
-    );
+}
+
+/// The body the host hands on where it cuts one node of `body`.
+fn cut_once(body: &[u8]) -> String {
+    match checked_persisted_answer(body, Some(REPO), Some(&answers())) {
+        Checked::Cut { body, cut: 1 } => String::from_utf8(body).expect("the cut body is text"),
+        other => panic!("not one cut: {}", checked_kind(&other)),
+    }
+}
+
+/// A pull request of another repository that closed an issue of ours is
+/// cut under `closers` as it is at the closing position, also where its
+/// repository is null: every byte but its content stays, our own closer
+/// beside it whole.
+#[test]
+fn a_foreign_closer_under_closers_is_cut_and_our_own_stays_whole() {
+    let ours = r#"{"number":6,"title":"ours","author":{"login":"someone"},"baseRepository":{"databaseId":7001,"nameWithOwner":"acme/widgets"}}"#;
+    let content = r#","title":"a foreign title","author":{"login":"mallory"},"labels":{"nodes":[{"name":"secret-label"}]}"#;
+    for id in [
+        "null",
+        r#"{"databaseId":999,"nameWithOwner":"other/things"}"#,
+    ] {
+        let under = |content: &str| {
+            let theirs = format!(r#"{{"baseRepository":{id},"number":5{content}}}"#);
+            anchored(
+                "closers",
+                &format!(r#"{{"totalCount":2,"nodes":[{theirs},{ours}]}}"#),
+            )
+        };
+        let original = under(content).into_bytes();
+        assert_eq!(cut_once(&original), under(""), "{id}");
+        let (_seen, mut d) = answered(&original);
+        enter(&mut d);
+        match wh::Host::request(&mut d, ask_graphql()) {
+            Ok(a) => assert_eq!(String::from_utf8_lossy(&a.body), under(""), "{id}"),
+            Err(why) => panic!("{id}: the answer was held: {why:?}"),
+        }
+    }
+}
+
+/// A node that claims two owners holds the whole answer at every
+/// reference position, with content and without: our identity beside
+/// another in either order, two other repositories, a number or a name
+/// given twice, and our name under another number.
+#[test]
+fn a_node_that_claims_two_owners_is_held_at_every_position() {
+    let own = r#"{"databaseId":7001,"nameWithOwner":"acme/widgets"}"#;
+    const THIRD: &str = r#"{"databaseId":998,"nameWithOwner":"else/where"}"#;
+    for claim in [
+        format!(r#"{FOREIGN_ID},"baseRepository":{own}"#),
+        format!(r#""baseRepository":{own},{FOREIGN_ID}"#),
+        format!(r#"{FOREIGN_ID},"repository":{own}"#),
+        format!(r#"{FOREIGN_ID},"baseRepository":{THIRD}"#),
+        format!(r#""baseRepository":null,"repository":{own}"#),
+        r#""repository":{"databaseId":999,"databaseId":7001,"nameWithOwner":"other/things"}"#
+            .to_string(),
+        r#""repository":{"databaseId":7001,"databaseId":999,"nameWithOwner":"acme/widgets"}"#
+            .to_string(),
+        r#""repository":{"databaseId":999,"nameWithOwner":"other/things","nameWithOwner":"acme/widgets"}"#
+            .to_string(),
+        r#""repository":{"databaseId":999,"nameWithOwner":"Acme/Widgets"}"#.to_string(),
+    ] {
+        for (key, connection) in REFERENCE_POSITIONS {
+            for content in ["", r#","title":"a title""#] {
+                let node = format!(r#"{{"number":5,{claim}{content}}}"#);
+                let body = anchored(key, &reference_value(&node, connection));
+                assert!(held_whole(body.as_bytes()), "{key}: {node}");
+            }
+        }
+    }
 }
 
 /// The self check: where the cut leaves a node the check cannot prove,
@@ -935,9 +1195,9 @@ fn a_cut_answer_that_still_holds_an_unproven_node_is_refused() {
     );
     let body = format!(r#"{{"data":{{"repository":{{"databaseId":7001,"issue":{under}}}}}}}"#)
         .into_bytes();
-    let why = refused_persisted_answer(&body, Some(REPO)).expect("refused");
+    let why = refused_persisted_answer(&body, Some(REPO), Some(&answers())).expect("refused");
     assert!(why.contains("2 nodes"), "{why}");
-    match checked_persisted_answer(&body, Some(REPO)) {
+    match checked_persisted_answer(&body, Some(REPO), Some(&answers())) {
         Checked::Refused { why } => assert!(why.contains("2 nodes"), "{why}"),
         other => panic!(
             "an answer that still held an unproven node was passed: {}",
@@ -959,9 +1219,9 @@ fn a_clean_foreign_stub_beside_a_cut_closer_passes_byte_equal() {
         stub
     );
     let original = anchored("closedByPullRequestsReferences", &under).into_bytes();
-    let why = refused_persisted_answer(&original, Some(REPO))
+    let why = refused_persisted_answer(&original, Some(REPO), Some(&answers()))
         .expect("the closer with content refuses the check");
-    match checked_persisted_answer(&original, Some(REPO)) {
+    match checked_persisted_answer(&original, Some(REPO), Some(&answers())) {
         Checked::Cut { body, cut } => {
             assert_eq!(cut, 1, "only the closer with content was cut");
             assert_eq!(
@@ -995,9 +1255,9 @@ fn a_pretty_printed_clean_stub_of_a_null_repository_keeps_its_bytes() {
         stub
     );
     let original = anchored("closedByPullRequestsReferences", &under).into_bytes();
-    let why = refused_persisted_answer(&original, Some(REPO))
+    let why = refused_persisted_answer(&original, Some(REPO), Some(&answers()))
         .expect("the closer with content refuses the check");
-    match checked_persisted_answer(&original, Some(REPO)) {
+    match checked_persisted_answer(&original, Some(REPO), Some(&answers())) {
         Checked::Cut { body, cut } => {
             assert_eq!(cut, 1, "only the closer with content was cut");
             assert_eq!(
@@ -1029,7 +1289,7 @@ fn a_closer_of_fifty_thousand_keys_is_settled_within_two_seconds() {
     let node = format!(r#"{{"number":5,{keys}"title":"a foreign title",{FOREIGN_ID}}}"#);
     let body = closer_body(&node).into_bytes();
     let at = std::time::Instant::now();
-    let checked = checked_persisted_answer(&body, Some(REPO));
+    let checked = checked_persisted_answer(&body, Some(REPO), Some(&answers()));
     let took = at.elapsed();
     assert!(
         matches!(checked, Checked::Cut { .. } | Checked::Refused { .. }),
@@ -1049,7 +1309,7 @@ fn a_closer_of_fifty_thousand_keys_is_settled_within_two_seconds() {
 #[test]
 fn the_cut_answer_names_the_length_of_the_body_it_hands_on() {
     let original = closer_body(&foreign_closer()).into_bytes();
-    let cut_body = match checked_persisted_answer(&original, Some(REPO)) {
+    let cut_body = match checked_persisted_answer(&original, Some(REPO), Some(&answers())) {
         Checked::Cut { body, .. } => body,
         other => panic!("the closer was not cut: {}", checked_kind(&other)),
     };
@@ -1100,6 +1360,132 @@ fn the_cut_answer_names_the_length_of_the_body_it_hands_on() {
     }
 }
 
+/// The queue as GitHub answers it: three issues of the instance, the
+/// second with a part of its own and a part of another repository, each
+/// with its title.
+pub(super) const QUEUE: &str = include_str!("../../tests/fixtures/queue/foreign-part.json");
+
+/// The foreign part's identity as the queue holds it.
+const PART_IDENTITY: &str = r#"{"databaseId":999,"nameWithOwner":"other/things"}"#;
+
+/// The queue with `from` of its foreign part standing as `to`.
+fn queue_with(from: &str, to: &str) -> Vec<u8> {
+    assert_eq!(QUEUE.matches(from).count(), 1, "{from} is of one place");
+    QUEUE.replacen(from, to, 1).into_bytes()
+}
+
+/// Whether the host holds the whole answer back.
+fn held_whole(body: &[u8]) -> bool {
+    matches!(
+        checked_persisted_answer(body, Some(REPO), Some(&answers())),
+        Checked::Refused { .. }
+    )
+}
+
+/// An open issue with a part in another repository holds no queue: the
+/// component gets every byte of the answer but the foreign part's title.
+#[test]
+fn a_queue_with_a_part_of_another_repository_passes_without_its_title() {
+    let want = queue_with(r#""title":"a foreign title","#, "");
+    let (_seen, mut d) = answered(QUEUE.as_bytes());
+    enter(&mut d);
+    match wh::Host::request(&mut d, ask_graphql()) {
+        Ok(a) => assert_eq!(
+            String::from_utf8_lossy(&a.body),
+            String::from_utf8_lossy(&want)
+        ),
+        Err(why) => panic!("the queue was held: {why:?}"),
+    }
+}
+
+/// A titled reference to another repository is cut at every reference
+/// position, and what is kept is what the answer gave.
+#[test]
+fn a_titled_foreign_reference_is_cut_at_every_position() {
+    for (key, connection) in REFERENCE_POSITIONS {
+        let node =
+            format!(r#"{{"number":5,"title":"a foreign title","state":"OPEN",{FOREIGN_ID}}}"#);
+        let kept = format!(r#"{{"number":5,"state":"OPEN",{FOREIGN_ID}}}"#);
+        let body = anchored(key, &reference_value(&node, connection));
+        match checked_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers())) {
+            Checked::Cut { body, cut } => {
+                assert_eq!(cut, 1, "{key}");
+                let want = anchored(key, &reference_value(&kept, connection));
+                assert_eq!(String::from_utf8_lossy(&body), want, "{key}");
+            }
+            other => panic!("{key}: not cut: {}", checked_kind(&other)),
+        }
+    }
+}
+
+/// A part with no identity, or with one that is no plain number and
+/// name, is not known to be another repository's, and holds the queue.
+#[test]
+fn a_part_with_no_plain_identity_holds_the_queue() {
+    let whole = format!(r#","repository":{PART_IDENTITY}"#);
+    assert!(held_whole(&queue_with(&whole, "")), "no identity");
+    for identity in [
+        "null",
+        "999",
+        "{}",
+        r#"{"databaseId":999}"#,
+        r#"{"nameWithOwner":"other/things"}"#,
+        r#"{"databaseId":null,"nameWithOwner":"other/things"}"#,
+        r#"{"databaseId":"999","nameWithOwner":"other/things"}"#,
+        r#"{"databaseId":-999,"nameWithOwner":"other/things"}"#,
+        r#"{"databaseId":{"x":999},"nameWithOwner":"other/things"}"#,
+        r#"{"databaseId":999,"nameWithOwner":null}"#,
+        r#"{"databaseId":999,"nameWithOwner":["other/things"]}"#,
+        r#"{"databaseId":999,"nameWithOwner":"other/things","description":"SECRET"}"#,
+        r#"{"databaseId":999,"databaseId":998,"nameWithOwner":"other/things"}"#,
+    ] {
+        assert!(
+            held_whole(&queue_with(PART_IDENTITY, identity)),
+            "{identity}"
+        );
+    }
+}
+
+/// A part that names the instance's repository under another number is
+/// neither ours nor plainly another's, and holds the queue.
+#[test]
+fn a_part_of_our_name_and_another_number_holds_the_queue() {
+    for name in [REPO.to_string(), REPO.to_ascii_uppercase()] {
+        let claim = format!(r#"{{"databaseId":999,"nameWithOwner":"{name}"}}"#);
+        assert!(held_whole(&queue_with(PART_IDENTITY, &claim)), "{name}");
+    }
+}
+
+/// A part that carries an object or a list, under a coordinate's key or
+/// under its own, or a key twice, or two identities, holds the queue.
+#[test]
+fn a_part_that_hides_content_holds_the_queue() {
+    let title = r#""title":"a foreign title""#;
+    for hidden in [
+        r#""__typename":{"x":"SECRET"}"#,
+        r#""merged":["SECRET"]"#,
+        r#""title":{"x":"SECRET"}"#,
+        r#""labels":{"nodes":[{"name":"SECRET"}]}"#,
+        r#""title":"SECRET","title":"SECRET""#,
+        r#""title":"SECRET","baseRepository":{"databaseId":998,"nameWithOwner":"other/thing"}"#,
+    ] {
+        assert!(held_whole(&queue_with(title, hidden)), "{hidden}");
+    }
+}
+
+/// A foreign node where no reference stands, and one the ids root
+/// resolved, hold the whole answer, whatever was cut beside them.
+#[test]
+fn a_foreign_node_where_no_reference_stands_holds_the_queue() {
+    let node = format!(r#"{{"number":5,"title":"a foreign title",{FOREIGN_ID}}}"#);
+    assert!(held_whole(anchored("milestone", &node).as_bytes()));
+    let beside = format!(r#"{{"data":{{"nodes":[{node}],"repository":"#);
+    assert!(held_whole(&queue_with(
+        r#"{"data":{"repository":"#,
+        &beside
+    )));
+}
+
 /// The host's line for a cut names the count and nothing else: the
 /// noun and the pronoun both agree with the count, and no other
 /// figure, no name and no content of the answer stands in it.
@@ -1107,11 +1493,11 @@ fn the_cut_answer_names_the_length_of_the_body_it_hands_on() {
 fn the_cut_line_names_only_the_count() {
     assert_eq!(
         cut_line(1),
-        "1 closing pull request of another repository cut to its coordinates"
+        "1 reference to another repository cut to its coordinates"
     );
     assert_eq!(
         cut_line(2),
-        "2 closing pull requests of another repository cut to their coordinates"
+        "2 references to another repository cut to their coordinates"
     );
     for count in [1usize, 2, 12] {
         let digits: String = cut_line(count)

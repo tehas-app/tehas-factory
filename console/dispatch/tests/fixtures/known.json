@@ -130,17 +130,25 @@
       }
     },
     {
-      "case": "an unread issue counts as awaiting merge",
+      "case": "an unread issue the host knows a cycle or a pull request of counts as awaiting merge",
       "settings": {
         "TEHAS_MAX_AWAITING": 1
       },
       "snapshot": {
         "unread": {
-          "12": "the site failed; it may have been sent"
-        }
+          "12": "the site failed; it may have been sent",
+          "13": "the site failed; it may have been sent",
+          "14": "the site failed; it may have been sent"
+        },
+        "unread_ours": [
+          13
+        ]
       },
       "expect": {
         "picked": [],
+        "log": [
+          "holding: 1 issues await merge (limit 1)"
+        ],
         "log_lacks": [
           "start #7"
         ],
@@ -148,6 +156,94 @@
           {
             "start": 7
           }
+        ]
+      }
+    },
+    {
+      "case": "an unread issue with a start or a pull request in the poll's own reads counts as awaiting merge",
+      "settings": {
+        "TEHAS_MAX_AWAITING": 2
+      },
+      "snapshot": {
+        "issues": {
+          "12": {
+            "approval": {
+              "at": "2026-10-30T00:00:00Z",
+              "by": "alice",
+              "how": "label",
+              "used_by": 1
+            }
+          },
+          "14": {
+            "approval": {
+              "at": "2026-10-30T00:00:00Z",
+              "by": "alice",
+              "how": "label"
+            }
+          }
+        },
+        "pulls_name": {
+          "13": [
+            90
+          ]
+        },
+        "unread": {
+          "12": "the site failed; it may have been sent",
+          "13": "the site failed; it may have been sent",
+          "14": "the site failed; it may have been sent"
+        }
+      },
+      "expect": {
+        "picked": [],
+        "log": [
+          "holding: 2 issues await merge (limit 2)"
+        ]
+      }
+    },
+    {
+      "case": "unread issues the host knows nothing of leave the free place",
+      "settings": {
+        "TEHAS_MAX_AWAITING": 1
+      },
+      "snapshot": {
+        "unread": {
+          "12": "the site failed; it may have been sent",
+          "13": "the site failed; it may have been sent",
+          "14": "the site failed; it may have been sent"
+        }
+      },
+      "expect": {
+        "exit": 0,
+        "picked": [
+          7
+        ],
+        "log_lacks": [
+          "await merge"
+        ]
+      }
+    },
+    {
+      "case": "of several unread issues only the known one counts as awaiting merge",
+      "settings": {
+        "TEHAS_MAX_AWAITING": 2
+      },
+      "snapshot": {
+        "unread": {
+          "12": "the site failed; it may have been sent",
+          "13": "the site failed; it may have been sent",
+          "14": "the site failed; it may have been sent"
+        },
+        "unread_ours": [
+          13
+        ]
+      },
+      "expect": {
+        "exit": 0,
+        "picked": [
+          7
+        ],
+        "log_lacks": [
+          "await merge"
         ]
       }
     },

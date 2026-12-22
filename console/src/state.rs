@@ -16,10 +16,10 @@
 //! then state/, repos/, live/ and mcp/ of the home where they exist. The
 //! store is not copied as a file: state/tehas.db is a copy the store made of
 //! itself (store copy), so what is still in its WAL is in it, and neither
-//! tehas.db-wal nor tehas.db-shm is packed. state/github, state/github-cycle and
-//! state/github-session, the live tokens, are
+//! tehas.db-wal nor tehas.db-shm is packed. state/github, state/adapter-cycle and
+//! state/adapter-session, the live tokens, are
 //! not packed either: the target mints its own, and unpack keeps the target's.
-//! Nor is state/github-logins, the tokens callers give their sessions.
+//! Nor is state/adapter-logins, the tokens callers give their sessions.
 //! Nor are state/outsource and state/memory/cycles, which only outsource
 //! wrote before 2.0 dropped it and the update removes.
 //!
@@ -321,7 +321,7 @@ fn person(v: &Value) -> Vec<String> {
 /// The seconds one `systemctl --user` of pack is given. A bus that does not
 /// answer is refused, so a hung bus fails the no-active-unit check closed
 /// rather than packing over a running factory.
-const SYSTEMCTL_SECS: u64 = 5;
+const SYSTEMCTL_SECS: u64 = 20;
 /// The seconds a `tar` of pack or unpack is given. Generous: an archive of the
 /// whole state is large, but a tar that never ends is still stopped.
 const TAR_SECS: u64 = 600;
@@ -540,9 +540,9 @@ fn pack(home: &Path, rehearse: bool) -> Result<(), Fail> {
             "--exclude=state/tehas.db-wal",
             "--exclude=state/tehas.db-shm",
             "--exclude=state/github",
-            "--exclude=state/github-cycle",
-            "--exclude=state/github-session",
-            "--exclude=state/github-logins",
+            "--exclude=state/adapter-cycle",
+            "--exclude=state/adapter-session",
+            "--exclude=state/adapter-logins",
             "--exclude=state/outsource",
             "--exclude=state/memory/cycles",
         ])
@@ -1150,7 +1150,7 @@ mod tests {
             u.why,
             (
                 1,
-                "could not keep this host's token: Permission denied; could not put back state/github state/github-cycle, they are left in /home/tehas/tehas-incoming-7".to_string()
+                "could not keep this host's token: Permission denied; could not put back state/github state/adapter-cycle, they are left in /home/tehas/tehas-incoming-7".to_string()
             )
         );
     }

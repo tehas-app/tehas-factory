@@ -9,18 +9,20 @@
 //! verb of this program: in this process, under the settings through `console
 //! run` (src/run.rs) where it needs them. Nothing here loads the settings.
 //!
-//! `tehasbot github-token` is what host/shim/gh and the poll run for the app's
-//! token, and `console tehas dev-login` is what the sudo rule of `bootstrap.sh
-//! dev` names: neither has a script of its own.
+//! `tehasbot adapter-token` is what the poll and the factory's git run for the app's
+//! token, `tehasbot git-credential` is what the host's git asks for it
+//! (lib/adapter-app.sh), and `console tehas dev-login` is what the sudo rule of `bootstrap.sh
+//! dev` names: none has a script of its own.
 //!
 //! A word that is no command of `tehas` is a part's when the program
 //! `tehas-<word>` is on `PATH`: it is run by exec with the remaining words,
 //! and `tehas help <word>` runs it with `--help` (tehas_core::parts).
 //! `tehasbot` runs no part.
 //!
-//! `tehas refresh`, `tehas github check` and `tehas github writes` are the
-//! public names of `tehasbot refresh`, `tehasbot github-token --check` and
-//! `tehasbot github-writes`, which stay as aliases through 1.x.
+//! `tehas refresh` and `tehas adapter check` are the public names of
+//! `tehasbot refresh` and `tehasbot adapter-token --check`, which stay as
+//! aliases through 1.x. The writes verb died with the built in code host and
+//! keeps no new name: the old words answer its refusal (api/frozen-2.x.txt).
 //!
 //! Exit: the command's, a part's its own; 64 a command this does not know
 //! and no part has; 1 a part that could not be run.
@@ -98,7 +100,7 @@ const VERBS: [&str; 40] = [
     "mcp",
     "init-product",
     "refresh",
-    "github",
+    "adapter",
     "plugin",
     "remote",
     "wake",
@@ -118,7 +120,8 @@ fn tehas(words: &[String]) -> Go {
                 Some(c) => Go::Text(c.to_string()),
             }
         }
-        Some(c) if !VERBS.contains(&c) && script("tehas", c).is_none() => {
+        // `github` is 2.1's name of the adapter group: its arms follow below.
+        Some(c) if c != "github" && !VERBS.contains(&c) && script("tehas", c).is_none() => {
             return Go::Unknown(c.to_string())
         }
         _ => {}
@@ -132,8 +135,17 @@ fn tehas(words: &[String]) -> Go {
         // The person's lift of a gate hold: one file of the home, no
         // settings and no call to the door (src/phase.rs).
         "phase" => Go::Verb,
-        "github" if words[1..] == ["check"] => Go::Run,
-        "github" => Go::Verb,
+        // 2.2 renamed tehas github to tehas adapter: the old group answers as the new, on stderr.
+        "adapter" if words[1..] == ["check"] => Go::Run,
+        "adapter" => Go::Verb,
+        "github" if words[1..] == ["check"] => {
+            announce("tehas github");
+            Go::Run
+        }
+        "github" => {
+            announce("tehas github");
+            Go::Verb
+        }
         "mcp" if word(1) != Some("serve") => Go::Verb,
         // A plugin author's folder, on any machine: no instance settings.
         "plugin" if matches!(word(1), Some("check" | "test")) => Go::Verb,
@@ -145,11 +157,18 @@ fn tehasbot(words: &[String]) -> Go {
     match words.first().map(String::as_str) {
         None | Some("help" | "-h" | "--help") => Go::Usage,
         Some(
-            "health" | "status" | "refresh" | "clean" | "preview" | "dispatch" | "github-token"
-            | "cycle" | "plugin-gate",
+            "health" | "status" | "refresh" | "clean" | "preview" | "dispatch" | "adapter-token"
+            | "git-credential" | "cycle" | "plugin-gate",
         ) => Go::Run,
         Some("mcp") if words.get(1).map(String::as_str) == Some("serve") => Go::Run,
-        Some("mcp" | "github-writes") => Go::Verb,
+        // The 2.1 verb words answer as the new verbs do, on stderr (carry.rs).
+        Some("github-token") => {
+            announce("github-token");
+            Go::Run
+        }
+        // The dead writes verb: the old word goes to the refusal and the new
+        // word to the usage line, each with its own answer (commands.rs).
+        Some("mcp" | "adapter-writes" | "github-writes") => Go::Verb,
         Some(c) => script("tehasbot", c).map_or_else(|| Go::Unknown(c.to_string()), Go::Script),
     }
 }
@@ -177,8 +196,17 @@ fn unknown(which: &str, command: &str, usage: &str) -> u8 {
     64
 }
 
+/// Say the carry notice of an old word on stderr: units read stdout.
+fn announce(old: &str) {
+    if let Some(row) = tehas_core::carry::carried(old) {
+        tehas_core::carry::announce(&row);
+    }
+}
+
 fn text(libexec: &str, command: &str) -> u8 {
-    if !VERBS.contains(&command) && script("tehas", command).is_none() {
+    // `github` is the table's own help alias: the word has no verb to list.
+    let listed = VERBS.contains(&command) || command == "github";
+    if !listed && script("tehas", command).is_none() {
         return part(libexec, command, &[OsStr::new("--help")])
             .unwrap_or_else(|| unknown("tehas", command, TEHAS));
     }
@@ -230,14 +258,16 @@ fn usage_with_parts(libexec: &str) -> String {
 }
 
 /// The words `console run` is given. `tehas dispatch` is the poll the units
-/// run as `tehasbot dispatch`, and `tehas refresh` and `tehas github check`
-/// are `tehasbot refresh` and `tehasbot github-token --check`: one command
+/// run as `tehasbot dispatch`, and `tehas refresh` and `tehas adapter check`
+/// are `tehasbot refresh` and `tehasbot adapter-token --check`: one command
 /// under two names.
 fn as_run(mut lossy: Vec<String>) -> Vec<String> {
     let words: Vec<&str> = lossy.iter().skip(3).take(3).map(String::as_str).collect();
     let (to, upto) = match words[..] {
         ["tehas", "dispatch" | "refresh", ..] => (&["tehasbot"][..], 4),
-        ["tehas", "github", "check"] => (&["tehasbot", "github-token", "--check"][..], 6),
+        ["tehas", "adapter" | "github", "check"] => {
+            (&["tehasbot", "adapter-token", "--check"][..], 6)
+        }
         _ => return lossy,
     };
     lossy.splice(3..upto, to.iter().map(|w| w.to_string()));
@@ -325,13 +355,13 @@ mod tests {
         assert_eq!(t(&["plugin", "test", "."]), Go::Verb);
         assert_eq!(t(&["plugin", "review", "floorplan"]), Go::Run);
         assert_eq!(t(&["plugin"]), Go::Run);
-        for c in ["dispatch", "github-token"] {
+        for c in ["dispatch", "adapter-token"] {
             assert_eq!(b(&[c]), Go::Run, "{c}");
         }
         for c in [
             "dev-login",
-            "github-token",
-            "github-writes",
+            "adapter-token",
+            "adapter-writes",
             "review",
             "improve",
         ] {
@@ -436,7 +466,8 @@ mod tests {
             "clean",
             "preview",
             "dispatch",
-            "github-token",
+            "adapter-token",
+            "git-credential",
             "cycle",
         ] {
             assert_eq!(b(&[c]), Go::Run, "{c}");
@@ -463,7 +494,7 @@ mod tests {
             Go::Unknown("outsource-proxy".into())
         );
         assert_eq!(b(&["mcp", "key"]), Go::Verb);
-        assert_eq!(b(&["github-writes"]), Go::Verb);
+        assert_eq!(b(&["adapter-writes"]), Go::Verb);
         // Energy use left core in 2.0, and so did its sampler.
         assert_eq!(b(&["energy", "--every"]), Go::Unknown("energy".into()));
         // Panels left core in 2.0, and so did their command.
@@ -515,13 +546,13 @@ mod tests {
             words(&["/l", "1", "/bin/bash", "tehasbot", "refresh", "--pr", "7"])
         );
         assert_eq!(
-            run(&["/l", "1", "/bin/bash", "tehas", "github", "check"]),
+            run(&["/l", "1", "/bin/bash", "tehas", "adapter", "check"]),
             words(&[
                 "/l",
                 "1",
                 "/bin/bash",
                 "tehasbot",
-                "github-token",
+                "adapter-token",
                 "--check"
             ])
         );
@@ -530,7 +561,7 @@ mod tests {
             "1",
             "/bin/bash",
             "tehasbot",
-            "github-token",
+            "adapter-token",
             "--check",
         ];
         assert_eq!(run(&mint), words(&mint));
@@ -538,24 +569,45 @@ mod tests {
 
     #[test]
     fn tehas_github_check_runs_under_the_settings_and_the_rest_is_a_verb() {
+        assert_eq!(t(&["adapter", "check"]), Go::Run);
+        for w in [
+            &["adapter", "writes"][..],
+            &["adapter"],
+            &["adapter", "check", "--cycle"],
+            &["adapter", "bogus"],
+        ] {
+            assert_eq!(t(w), Go::Verb, "{w:?}");
+        }
+        assert_eq!(t(&["adapter", "--help"]), Go::Text("adapter".into()));
+        assert_eq!(t(&["refresh", "--help"]), Go::Text("refresh".into()));
+    }
+
+    #[test]
+    fn the_old_github_words_answer_as_the_adapter_names() {
         assert_eq!(t(&["github", "check"]), Go::Run);
         for w in [
-            &["github", "writes"][..],
-            &["github"],
+            &["github"][..],
+            &["github", "writes"],
             &["github", "check", "--cycle"],
-            &["github", "bogus"],
         ] {
             assert_eq!(t(w), Go::Verb, "{w:?}");
         }
         assert_eq!(t(&["github", "--help"]), Go::Text("github".into()));
-        assert_eq!(t(&["refresh", "--help"]), Go::Text("refresh".into()));
+        assert!(commands::text("github").is_some(), "the help alias lives");
+        assert_eq!(b(&["github-token", "--check"]), Go::Run);
+        assert_eq!(b(&["github-writes"]), Go::Verb);
+        let run = |w: &[&str]| as_run(words(w));
+        assert_eq!(
+            run(&["/l", "1", "/bin/bash", "tehas", "github", "check"]),
+            run(&["/l", "1", "/bin/bash", "tehas", "adapter", "check"])
+        );
     }
 
     #[test]
     fn the_tehasbot_names_stay_as_aliases() {
         assert_eq!(b(&["refresh", "--pr", "7"]), Go::Run);
-        assert_eq!(b(&["github-token", "--check"]), Go::Run);
-        assert_eq!(b(&["github-writes"]), Go::Verb);
+        assert_eq!(b(&["adapter-token", "--check"]), Go::Run);
+        assert_eq!(b(&["adapter-writes"]), Go::Verb);
     }
 
     #[test]
@@ -921,7 +973,8 @@ mod tests {
         // its ctx and its view's messages,
         // and an adapter's route table and persisted operations; the work order id that the outputs
         // above name by its pattern; those of the runner commands, still
-        // being built; and the vetted list and its signers.
+        // being built; the vetted list, its signers and the hosts the
+        // release names for plugin distribution.
         named.extend([
             "work-order",
             "adapter-operations",
@@ -950,6 +1003,7 @@ mod tests {
             "remote-token",
             "vetted-list",
             "plugins-signers",
+            "plugins-hosts",
         ]);
         let mut found = Vec::new();
         for e in fs::read_dir(api).unwrap() {

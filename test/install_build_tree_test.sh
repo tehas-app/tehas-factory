@@ -21,7 +21,7 @@ t_run "$install"
 t_eq "$t_rc" 1
 t_contains "$t_out" "$home/.cargo/bin is writable by everyone (chmod o-w)"
 t_contains "$t_out" "nothing was installed"
-t_eq "$(find "$th" -type f ! -path "$th/state/*" 2>/dev/null | wc -l)" 0
+t_eq "$(find "$th" -type f ! -path "$th/state/*" ! -path "$th/libexec/tehas-adapter" 2>/dev/null | wc -l)" 0
 chmod 755 "$home/.cargo/bin"
 t_run "$install"
 t_eq "$t_rc" 0

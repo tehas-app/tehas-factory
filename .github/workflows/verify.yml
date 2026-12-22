@@ -1,15 +1,16 @@
 # The gate, run on every pull request into main, a release/ branch,
-# refactor/coding-standard-v2, v2.1 or v22_riphub and on every push to them: the lint, shellcheck,
+# refactor/coding-standard-v2, a branch named for a minor (v2.1, v2.3) or v22_riphub and on every push to them: the lint, shellcheck,
 # the shell tests and the console's tests. A release/vX.Y.Z branch is where the
 # next minor release is made while main takes patch releases
 # (host/docs/tools-releases.md, Branches), so it is gated as main is.
 # An ordinary pull request into a gated branch runs scripts/verify.sh --changed
 # against its base, and a pull request whose head branch starts with a release
 # batch prefix, choo-choore- or epic-express-, runs the full gate, as every
-# push does.
+# push does, unless the push is the squash of such a batch whose pull request
+# passed it on the same tree (the seen job below).
 # refactor/coding-standard-v2 is where 2.0 is made
-# (docs/plans/2026-11-21-coding-standard-v2.md), gated the same way, and v2.1
-# is where 2.1 is made beside the 2.0 line, as v22_riphub is for 2.2. A pull request onto any other branch, such as a release
+# (docs/plans/2026-11-21-coding-standard-v2.md), gated the same way, and a
+# branch vX.Y is where that minor is made beside the one before it, as v22_riphub is for 2.2. A pull request onto any other branch, such as a release
 # train, runs none of it: its author quotes scripts/verify.sh --changed, and the
 # train's own pull request is the gate for the whole batch. It makes scripts/verify.sh something a
 # ruleset can require, and the check of the repository's lockfiles against
@@ -24,9 +25,9 @@
 name: verify
 on:
   pull_request:
-    branches: [main, 'release/**', refactor/coding-standard-v2, v2.1, v22_riphub]
+    branches: [main, 'release/**', refactor/coding-standard-v2, 'v[0-9]+.[0-9]+', v22_riphub]
   push:
-    branches: [main, 'release/**', refactor/coding-standard-v2, v2.1, v22_riphub]
+    branches: [main, 'release/**', refactor/coding-standard-v2, 'v[0-9]+.[0-9]+', v22_riphub]
 permissions:
   contents: read
 # A new push to a pull request cancels the run it supersedes. Runs on main are
@@ -35,7 +36,47 @@ concurrency:
   group: verify-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  # A push that is the squash of a release batch whose own pull request passed
+  # the whole gate on the same tree does not run the gate a second time
+  # (scripts/seen-tree.sh says when). It only reads the API, on a hosted
+  # runner, and anything it cannot show leaves the verify job to run.
+  seen:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # A seen that fails, even to start, leaves the workflow run's result to
+    # the gate: its no answer runs the gate. Its own check still shows the
+    # failure.
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      passed: ${{ steps.seen.outputs.passed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: a tree that passed the whole gate already
+        id: seen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          # Only a yes from a script that ended well skips the gate; anything
+          # else is a no, and the step itself never fails.
+          set -eo pipefail
+          passed=false
+          if scripts/seen-tree.sh "$REPO" "$SHA" "$BRANCH" | tee "$RUNNER_TEMP/seen" &&
+            grep -qx 'passed=true' "$RUNNER_TEMP/seen"; then
+            passed=true
+          fi
+          echo "passed=$passed" >>"$GITHUB_OUTPUT"
   verify:
+    needs: seen
     # tehas-runner, the organization's own runner: it holds cargo (the
     # RUST_VERSION of host/versions.env), bash, git, jq and Docker, and gives
     # the job no sudo. A passing run took 7 to 15 minutes on a hosted runner.
@@ -45,9 +86,12 @@ jobs:
     # choo-choore- or epic-express-, runs on the release gate's reserved fast
     # runners [self-hosted, speedlane] (host/docs/operating.md). The branch,
     # not the title and not a label: the batches' pull requests carry neither.
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    # It runs after seen, which a pull request skips, unless seen showed the
+    # tree passed already.
+    if: ${{ !cancelled() && needs.seen.outputs.passed != 'true' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ${{ (startsWith(github.head_ref, 'choo-choore-') || startsWith(github.head_ref, 'epic-express-')) && fromJSON('["self-hosted", "speedlane"]') || fromJSON('["self-hosted", "tehas"]') }}
-    timeout-minutes: 45
+    # A train runs every test past a red, and the slow runner needs more than an hour for them.
+    timeout-minutes: 120
     # The runners keep their checkout between jobs, and a pull request's code
     # runs on them: a pass kept there by one run is not trusted by another.
     env:
@@ -67,7 +111,7 @@ jobs:
           # carried on purpose is named in osv-scanner.toml with its reason and
           # the date to look again.
           . host/versions.env
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/osv-scanner" \
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/osv-scanner" --proto '=https' --tlsv1.2 \
             "https://github.com/google/osv-scanner/releases/download/v$OSV_SCANNER_VERSION/osv-scanner_linux_amd64"
           echo "$OSV_SCANNER_SHA256  $RUNNER_TEMP/osv-scanner" | sha256sum -c -
           chmod 755 "$RUNNER_TEMP/osv-scanner"
@@ -87,7 +131,7 @@ jobs:
       - name: shellcheck at the pinned version
         run: |
           . host/versions.env
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/shellcheck.tar.xz" \
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/shellcheck.tar.xz" --proto '=https' --tlsv1.2 \
             "https://github.com/koalaman/shellcheck/releases/download/v$SHELLCHECK_VERSION/shellcheck-v$SHELLCHECK_VERSION.linux.x86_64.tar.xz"
           echo "$SHELLCHECK_SHA256  $RUNNER_TEMP/shellcheck.tar.xz" | sha256sum -c -
           tar -xJf "$RUNNER_TEMP/shellcheck.tar.xz" -C "$RUNNER_TEMP"
@@ -100,7 +144,7 @@ jobs:
           # program parses only in a newer jq fails here too.
           . host/versions.env
           mkdir -p "$RUNNER_TEMP/jq"
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/jq/jq" \
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/jq/jq" --proto '=https' --tlsv1.2 \
             "https://github.com/jqlang/jq/releases/download/jq-$JQ_VERSION/jq-linux-amd64"
           echo "$JQ_SHA256  $RUNNER_TEMP/jq/jq" | sha256sum -c -
           chmod 755 "$RUNNER_TEMP/jq/jq"
@@ -113,7 +157,7 @@ jobs:
           . host/versions.env
           rm -rf "$RUNNER_TEMP/node"
           mkdir -p "$RUNNER_TEMP/node"
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/node.tar.xz" \
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/node.tar.xz" --proto '=https' --tlsv1.2 \
             "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-x64.tar.xz"
           echo "$NODE_SHA256  $RUNNER_TEMP/node.tar.xz" | sha256sum -c -
           tar -xJf "$RUNNER_TEMP/node.tar.xz" -C "$RUNNER_TEMP/node" --strip-components=1
@@ -216,6 +260,10 @@ jobs:
                 choo-choore-* | epic-express-*)
                   scripts/verify.sh
                   ;;
+                train/*)
+                  # A train holds many heads: one early red must not hide the rest.
+                  TEHAS_VERIFY_STOP=0 scripts/verify.sh --changed
+                  ;;
                 *)
                   scripts/verify.sh --changed
                   ;;
@@ -233,12 +281,16 @@ jobs:
           # The same comparison the release gate step makes, and the one
           # scripts/pack-release.sh makes through its pack: the asset is the
           # one the pin names, the component inside it is the one the pin
-          # names, and xtask adapter-component holds that component to the
-          # world in api/adapter. Before a merge is its only chance: a
+          # names, the route table and the operations beside it in the
+          # package are the ones the default entry of the pinned component
+          # names and read as the host reads them, and xtask
+          # adapter-component holds that component to the world in
+          # api/adapter. Before a merge is its only chance: a
           # request that moves the world without a fitting component in the
           # pin must go red here and never land. It runs only for requests
           # whose changes touch the world files, an interface declaration of
-          # the console's adapter package, or the pin line itself; every
+          # the console's adapter package, the release's default entries, the
+          # reach's code, or the pin line itself; every
           # other request asks nothing and fetches nothing, and on a push the
           # gate at the cut keeps the authority.
           if [ "$EVENT" != pull_request ]; then
@@ -246,8 +298,8 @@ jobs:
             exit 0
           fi
           changed=$(git diff --name-only "origin/${BASE_REF}...HEAD")
-          if ! grep -qE '^api/adapter/|^console/adapter-api/.*\.wit$' <<<"$changed"; then
-            echo "no world file, interface declaration or pin line in the change: the hold stands down"
+          if ! grep -qE '^api/adapter/|^api/plugins-default$|^console/adapter-api/.*\.wit$|^console/adapter-api/|^console/adapter/|^console/ports/src/reach' <<<"$changed"; then
+            echo "no world file, interface declaration, default entry, adapter host or reach code, or pin line in the change: the hold stands down"
             exit 0
           fi
           pin=api/adapter/component.pin
@@ -259,22 +311,48 @@ jobs:
           dir=$RUNNER_TEMP/adapter-check
           mkdir -p "$dir"
           tgz=$dir/github-$tag.plugin.tgz
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$tgz" \
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$tgz" --proto '=https' --tlsv1.2 \
             "https://github.com/tehas-app/tehas-plugin-github/releases/download/$tag/github-$tag.plugin.tgz"
           echo "$asset  $tgz" | sha256sum -c -
-          tar -xzf "$tgz" -C "$dir" --no-same-owner dist/wasm/adapter.wasm
+          tar -xzf "$tgz" -C "$dir" --no-same-owner dist/wasm/adapter.wasm dist/routes.json dist/operations.json
           echo "$component  $dir/dist/wasm/adapter.wasm" | sha256sum -c -
           cargo run --quiet --locked --manifest-path console/Cargo.toml -p tehas-xtask -- \
-            adapter-component --root . --component "$dir/dist/wasm/adapter.wasm"
+            adapter-component --root . --component "$dir/dist/wasm/adapter.wasm" \
+            --routes "$dir/dist/routes.json" --operations "$dir/dist/operations.json"
+          # The very package, vetted whole: xtask adapter-vet recomputes the
+          # default entry from it, refuses an entry the asset does not give,
+          # a reach, table, row or document that breaks a law, and ends in
+          # same or wider against the base. Wider is not red here: it stands
+          # for an ask of its own with a security read, the same as on a
+          # run before a release.
+          cargo run --quiet --locked --manifest-path console/Cargo.toml -p tehas-xtask -- \
+            adapter-vet --package "$tgz" --root . --base "origin/${BASE_REF}"
+          # The laws of the rig ride the fetched package, beside the hold:
+          # with the staged release the component starts the host for real
+          # and every law ends at a final answer, the credential calls of
+          # the port among them. The component stands at the stage root
+          # with the route table and the operations in the dist beside it,
+          # as the release carries them; the entry is the vetted one that
+          # stands beside the checkout, the same bytes the vetting tool
+          # just read. One script runs them for both gates and names the
+          # five laws of the credential calls, so a law absent from the
+          # run is a fault, not a pass
+          # (tehas-app/tehas-factory#5533).
+          stage=$dir/host-start
+          mkdir -p "$stage/dist"
+          cp "$dir/dist/wasm/adapter.wasm" "$stage/adapter.wasm"
+          cp "$dir/dist/routes.json" "$dir/dist/operations.json" "$stage/dist/"
+          bash scripts/pinworld-laws.sh "$stage"
       - name: the full log of a red gate, kept as an artifact
         # A red check prints only the tail of each task; the script keeps the
         # whole lines of every task in one log and names its file on its last
         # line, and that file dies with the runner when the job ends. On a
-        # failed run only, the log comes with the run, so the reader of a red
-        # finds the per-file refusals the console never showed. A run that
-        # passes uploads nothing, and a failure before the gate wrote any log
+        # failed or cancelled run only, the log comes with the run, so the
+        # reader of a red, or of a job that ran out of its time, finds the
+        # per-file refusals the console never showed. A run that passes
+        # uploads nothing, and a failure before the gate wrote any log
         # uploads nothing either.
-        if: failure()
+        if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: verify-log

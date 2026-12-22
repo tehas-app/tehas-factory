@@ -9,6 +9,8 @@
 //!   xtask tag-release --script <path> <argument>...
 //!   xtask tag-deploy --script <path> <argument>...
 //!   xtask polyfills --script <path> <argument>...
+//!   xtask pins check --root <dir>
+//!   xtask pins move --root <dir> [--release vX.Y.Z[-beta.N]]
 //!   xtask test --root <dir> [path...]
 //!   xtask kani-shard <kani-list.json> <index> <count>
 //!   xtask lean-test --root <dir> <file>
@@ -18,8 +20,9 @@
 //!   xtask adapter-shapes --root <dir>
 //!   xtask adapter-wit [--check] --root <dir>
 //!   xtask adapter-component --root <dir> --component <file>
+//!   xtask adapter-fetch [--root <dir>]
+//!   xtask adapter-vet --package <tgz> [--write] [--base <ref>] [--root <dir>]
 //!   xtask gen-text-fixtures --out <fixtures dir>
-//!   xtask query-corpus [--check] --out <file>
 //!   xtask engine-check --wit <dir> --listing <file> --engine <file>
 //!
 //! select-tests is scripts/select-tests.sh: src/select.rs says what it prints.
@@ -31,22 +34,30 @@
 //! src/changelog.rs; its default changelog is the CHANGELOG.md two levels
 //! above the --script. polyfills is scripts/polyfills.sh, the same way:
 //! src/polyfills.rs; its default tree is the checkout two levels above the
-//! --script. test
+//! --script. pins is the release's move of the pinned tools to the newest
+//! release of the major each has: src/pins/; its anonymous code host reads
+//! are plain anonymous `curl` calls of src/pins/curl.rs, one page each,
+//! the person's curl file never read and no credential carried, the budget
+//! of one releases read and one tags read per named project kept in the
+//! run. test
 //! is scripts/test.sh: src/run.rs. Each check of its pool runs as
 //! `xtask test-task`, a process of this program's own. kani-shard is the
 //! release gate's proofs job: src/kani.rs. lean-test and lean-roster are the
 //! test commands of .pi/work.json: src/lean.rs. plugin-types writes
 //! api/tehas.d.ts from api/wit: src/plugin_types.rs. plugin-shapes writes
 //! api/wit/shapes-2.0.0.txt from api/wit, and adapter-shapes writes
-//! api/adapter/shapes-2.0.0.txt from api/adapter: src/shapes.rs. adapter-wit
+//! api/adapter/shapes-3.0.0.txt from api/adapter: src/shapes.rs. adapter-wit
 //! writes api/adapter/adapter.wit from console/ports, or with --check holds
 //! the file against it: src/adapter_wit.rs. adapter-component holds a built
 //! component to the adapter's world: src/adapter_component.rs.
+//! adapter-fetch brings the pinned adapter's files into a checkout:
+//! src/adapter_fetch.rs; the release workflow's fetch step calls it.
+//! adapter-vet recomputes the adapter's vetted entry from the released
+//! asset and answers `same` or `wider`: src/adapter_vet.rs; the verify
+//! workflow's pin job calls it.
 //! gen-text-fixtures renders
 //! the dispatcher's text fixtures from tests/fixtures/text-spec.json:
-//! src/gen.rs. query-corpus writes the corpus of the GraphQL documents
-//! the GitHub adapter sends, or with --check holds the file against it:
-//! src/query_corpus.rs. engine-check is the check
+//! src/gen.rs. engine-check is the check
 //! .github/workflows/engine.yml runs on the plugin engine it built:
 //! src/engine.rs.
 //!
@@ -57,6 +68,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 mod adapter_component;
+mod adapter_fetch;
+mod adapter_vet;
 mod adapter_wit;
 mod changelog;
 mod deploy;
@@ -66,9 +79,9 @@ mod kani;
 mod lean;
 mod notes;
 mod pack;
+mod pins;
 mod plugin_types;
 mod polyfills;
-mod query_corpus;
 mod run;
 mod select;
 mod shapes;
@@ -89,6 +102,7 @@ fn main() -> ExitCode {
         Some("collect-changelog") => collect_changelog(&args[1..]),
         Some("release-notes") => release_notes(&args[1..]),
         Some("polyfills") => polyfills(&args[1..]),
+        Some("pins") => pins_task(&args[1..]),
         Some("test") => test(&args[1..]),
         Some("kani-shard") => kani_shard(&args[1..]),
         Some("lean-test") => lean_test(&args[1..]),
@@ -99,8 +113,9 @@ fn main() -> ExitCode {
         Some("adapter-shapes") => shapes_task("adapter-shapes", &shapes::ADAPTER, &args[1..]),
         Some("adapter-wit") => adapter_wit(&args[1..]),
         Some("adapter-component") => adapter_component::run(&args[1..]),
+        Some("adapter-fetch") => adapter_fetch::run(&args[1..]),
+        Some("adapter-vet") => adapter_vet::run(&args[1..]),
         Some("gen-text-fixtures") => gen::run(&args[1..]),
-        Some("query-corpus") => query_corpus(&args[1..]),
         Some("engine-check") => engine_check(&args[1..]),
         _ => {
             eprintln!("xtask: usage: xtask select-tests --root <dir> <path>...");
@@ -110,6 +125,8 @@ fn main() -> ExitCode {
             eprintln!("       xtask collect-changelog --script <path> <argument>...");
             eprintln!("       xtask release-notes --script <path> <argument>...");
             eprintln!("       xtask polyfills --script <path> <argument>...");
+            eprintln!("       xtask pins check --root <dir>");
+            eprintln!("       xtask pins move --root <dir> [--release vX.Y.Z[-beta.N]]");
             eprintln!("       xtask test --root <dir> [path...]");
             eprintln!("       xtask kani-shard <kani-list.json> <index> <count>");
             eprintln!("       xtask lean-test --root <dir> <file>");
@@ -120,21 +137,12 @@ fn main() -> ExitCode {
             eprintln!("       xtask adapter-shapes --root <dir>");
             eprintln!("       xtask adapter-wit [--check] --root <dir>");
             eprintln!("       xtask adapter-component --root <dir> --component <file>");
+            eprintln!("       xtask adapter-fetch [--root <dir>]");
+            eprintln!(
+                "       xtask adapter-vet --package <tgz> [--write] [--base <ref>] [--root <dir>]"
+            );
             eprintln!("       xtask gen-text-fixtures --out <fixtures dir>");
-            eprintln!("       xtask query-corpus [--check] --out <file>");
             eprintln!("       xtask engine-check --wit <dir> --listing <file> --engine <file>");
-            ExitCode::from(64)
-        }
-    }
-}
-
-/// `query-corpus [--check] --out <file>`: the GitHub adapter's corpus of
-/// GraphQL documents (src/query_corpus.rs).
-fn query_corpus(args: &[String]) -> ExitCode {
-    match query_corpus::parse(args) {
-        Some(a) => ExitCode::from(query_corpus::run(&a, tehas_github::corpus::render())),
-        None => {
-            eprintln!("xtask: usage: xtask query-corpus [--check] --out <file>");
             ExitCode::from(64)
         }
     }
@@ -229,7 +237,7 @@ fn plugin_types(args: &[String]) -> ExitCode {
 }
 
 /// `plugin-shapes --root <dir>`: api/wit/shapes-2.0.0.txt from api/wit;
-/// `adapter-shapes --root <dir>`: api/adapter/shapes-2.0.0.txt from
+/// `adapter-shapes --root <dir>`: api/adapter/shapes-3.0.0.txt from
 /// api/adapter; each under `<dir>`.
 fn shapes_task(task: &str, package: &shapes::Package, args: &[String]) -> ExitCode {
     let [flag, root] = args else {
@@ -393,28 +401,15 @@ fn tag_release(args: &[String]) -> ExitCode {
         }
     };
     let root = pack::logical(&pwd(), &script.join("../.."));
-    let hosts = tag::Hosts {
-        project_of: &tehas_github::project_of,
-        site: &github,
-    };
+    let hosts = tag::Operator;
     let programs = tag::Programs {
         console: std::env::var_os("TEHAS_CONSOLE"),
         path: None,
     };
-    ExitCode::from(tag::run(&a, &root, &hosts, &programs))
-}
-
-/// GitHub as the code host of `project`, asked as the operator through the
-/// gh of the operator's shell, each call in the forge's bound. tag-release
-/// acts for no factory, so the site knows no factory's account.
-fn github(project: &str) -> std::sync::Arc<dyn tehas_ports::Site> {
-    let make: tehas_github::MakeRunner = std::sync::Arc::new(|_| {
-        Ok(Box::new(tehas_core::forge::Bounded::new(
-            "gh".to_string(),
-            tehas_ops::forge::CALL_BOUND,
-        )) as Box<dyn tehas_core::forge::GhRunner>)
-    });
-    std::sync::Arc::new(tehas_github::GitHubSite::new(project, "", None, make))
+    let curl = pins::AnonCurl::on_path();
+    let pages = curl.pages();
+    let pins_world = pins::real_world(&pages);
+    ExitCode::from(tag::run(&a, &root, &hosts, &programs, &pins_world))
 }
 
 fn tag_deploy(args: &[String]) -> ExitCode {
@@ -519,6 +514,18 @@ fn polyfills(args: &[String]) -> ExitCode {
         None => pack::logical(&pwd(), &script.join("../..")),
     };
     ExitCode::from(polyfills::run(&a, &root))
+}
+
+/// `pins check|move --root <dir> [--release <tag>]`: src/pins/. Its
+/// anonymous code host reads are plain anonymous `curl` calls of this
+/// program's own (src/pins/curl.rs), one page each run with no
+/// credential, the pins taking each page with its full flag, with the
+/// run's budget of one releases read and one tags read per named
+/// project.
+fn pins_task(args: &[String]) -> ExitCode {
+    let curl = pins::AnonCurl::on_path();
+    let pages = curl.pages();
+    ExitCode::from(pins::main(args, &pages))
 }
 
 fn test(args: &[String]) -> ExitCode {

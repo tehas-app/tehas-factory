@@ -6,7 +6,7 @@
 import type { Step } from "../../src/lean/state.ts";
 import { fakeRun, verbRun } from "./work-lean-verb-fixture.ts";
 
-const PR = "https://github.com/acme/widget/pull/41";
+const PR = "https://fake.test/acme/widget/c/41";
 const HEAD = "b".repeat(39) + "2";
 let t = 1_793_525_000_000;
 function s(state: Step["state"], outcome: Step["outcome"]): Step {

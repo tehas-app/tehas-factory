@@ -5,102 +5,524 @@
       "case": "the search page of the changes delta, ordered oldest first",
       "group": "search",
       "port": "code-host.delta",
-      "route": {"operation": "DeltaChangesSearch", "kind": "rest", "origin": "api", "method": "GET", "path": "/search/issues", "keys": [["q", "text(256)"], ["sort", "text(8)"], ["order", "text(4)"], ["per_page", "number"], ["page", "number"]], "pools": ["calls"], "credential": "none", "variables": []}
+      "route": {
+        "operation": "DeltaChangesSearch",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/search/issues",
+        "keys": [
+          [
+            "q",
+            "text(256)"
+          ],
+          [
+            "sort",
+            "text(8)"
+          ],
+          [
+            "order",
+            "text(4)"
+          ],
+          [
+            "per_page",
+            "number"
+          ],
+          [
+            "page",
+            "number"
+          ]
+        ],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": []
+      }
     },
     {
       "case": "the search page of the changes delta, with the page keys alone beside its words",
       "group": "search",
       "port": "code-host.delta",
-      "route": {"operation": "DeltaChangesSearchPlain", "kind": "rest", "origin": "api", "method": "GET", "path": "/search/issues", "keys": [["q", "text(256)"], ["per_page", "number"], ["page", "number"]], "pools": ["calls"], "credential": "none", "variables": []}
+      "route": {
+        "operation": "DeltaChangesSearchPlain",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/search/issues",
+        "keys": [
+          [
+            "q",
+            "text(256)"
+          ],
+          [
+            "per_page",
+            "number"
+          ],
+          [
+            "page",
+            "number"
+          ]
+        ],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": []
+      }
     },
     {
       "case": "the comments page of the changes delta, after the time the cursor names",
       "group": "comments",
       "port": "code-host.delta",
-      "route": {"operation": "DeltaCommentsSince", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/{owner}/{repo}/issues/comments", "keys": [["since", "datetime"], ["per_page", "number"], ["page", "number"]], "pools": ["calls"], "credential": "none", "variables": [{"name": "owner", "ty": "text(100)", "source": "instance"}, {"name": "repo", "ty": "text(100)", "source": "instance"}]}
+      "route": {
+        "operation": "DeltaCommentsSince",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/repos/{owner}/{repo}/issues/comments",
+        "keys": [
+          [
+            "since",
+            "datetime"
+          ],
+          [
+            "per_page",
+            "number"
+          ],
+          [
+            "page",
+            "number"
+          ]
+        ],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": [
+          {
+            "name": "owner",
+            "ty": "text(100)",
+            "source": "instance"
+          },
+          {
+            "name": "repo",
+            "ty": "text(100)",
+            "source": "instance"
+          }
+        ]
+      }
     },
     {
       "case": "the changes list asked by position, the pages the delta answers under",
       "group": "position",
       "port": "code-host.changes",
-      "route": {"operation": "PullsPages", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/{owner}/{repo}/pulls", "keys": [["state", "text(6)"], ["sort", "text(8)"], ["direction", "text(7)"], ["per_page", "number"], ["page", "number"]], "pools": ["calls"], "credential": "none", "variables": [{"name": "owner", "ty": "text(100)", "source": "instance"}, {"name": "repo", "ty": "text(100)", "source": "instance"}]}
+      "route": {
+        "operation": "PullsPages",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/repos/{owner}/{repo}/pulls",
+        "keys": [
+          [
+            "state",
+            "text(6)"
+          ],
+          [
+            "sort",
+            "text(8)"
+          ],
+          [
+            "direction",
+            "text(7)"
+          ],
+          [
+            "per_page",
+            "number"
+          ],
+          [
+            "page",
+            "number"
+          ]
+        ],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": [
+          {
+            "name": "owner",
+            "ty": "text(100)",
+            "source": "instance"
+          },
+          {
+            "name": "repo",
+            "ty": "text(100)",
+            "source": "instance"
+          }
+        ]
+      }
     }
   ],
   "refused": [
     {
       "case": "a write to the search path of issues",
-      "message": "a rest path is under /repos/ of the instance's repository alone, each place its own word",
-      "route": {"operation": "DeltaChangesWrite", "kind": "rest", "origin": "api", "method": "POST", "path": "/search/issues", "keys": [["q", "text(256)"]], "pools": ["calls"], "credential": "none", "variables": []}
+      "message": "a route of no place",
+      "route": {
+        "operation": "DeltaChangesWrite",
+        "kind": "rest",
+        "origin": "api",
+        "method": "POST",
+        "path": "/search/issues",
+        "keys": [
+          [
+            "q",
+            "text(256)"
+          ]
+        ],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": []
+      }
     },
     {
       "case": "the search path of issues with a deeper place",
-      "message": "a rest path is under /repos/ of the instance's repository alone, each place its own word",
-      "route": {"operation": "DeltaSearchDeep", "kind": "rest", "origin": "api", "method": "GET", "path": "/search/issues/comments", "keys": [["q", "text(256)"]], "pools": ["calls"], "credential": "none", "variables": []}
+      "message": "a route of no place",
+      "route": {
+        "operation": "DeltaSearchDeep",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/search/issues/comments",
+        "keys": [
+          [
+            "q",
+            "text(256)"
+          ]
+        ],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": []
+      }
     },
     {
       "case": "a search of commits",
-      "message": "a rest path is under /repos/ of the instance's repository alone, each place its own word",
-      "route": {"operation": "DeltaSearchCommits", "kind": "rest", "origin": "api", "method": "GET", "path": "/search/commits", "keys": [["q", "text(256)"]], "pools": ["calls"], "credential": "none", "variables": []}
+      "message": "a route of no place",
+      "route": {
+        "operation": "DeltaSearchCommits",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/search/commits",
+        "keys": [
+          [
+            "q",
+            "text(256)"
+          ]
+        ],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": []
+      }
     },
     {
       "case": "the search path of issues spelled in capitals",
-      "message": "a rest path is under /repos/ of the instance's repository alone, each place its own word",
-      "route": {"operation": "DeltaSearchCaps", "kind": "rest", "origin": "api", "method": "GET", "path": "/search/Issues", "keys": [["q", "text(256)"]], "pools": ["calls"], "credential": "none", "variables": []}
+      "message": "a route of no place",
+      "route": {
+        "operation": "DeltaSearchCaps",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/search/Issues",
+        "keys": [
+          [
+            "q",
+            "text(256)"
+          ]
+        ],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": []
+      }
     },
     {
       "case": "the search path of issues percent escaped",
-      "message": "a path's first segment is a plain literal, so the instance's repository is all it can name",
-      "route": {"operation": "DeltaSearchEscape", "kind": "rest", "origin": "api", "method": "GET", "path": "/%73earch/issues", "keys": [["q", "text(256)"]], "pools": ["calls"], "credential": "none", "variables": []}
+      "message": "a route of no place",
+      "route": {
+        "operation": "DeltaSearchEscape",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/%73earch/issues",
+        "keys": [
+          [
+            "q",
+            "text(256)"
+          ]
+        ],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": []
+      }
     },
     {
       "case": "the search word alone, with no second place",
-      "message": "a rest path is under /repos/ of the instance's repository alone, each place its own word",
-      "route": {"operation": "DeltaSearchBare", "kind": "rest", "origin": "api", "method": "GET", "path": "/search", "keys": [["q", "text(256)"]], "pools": ["calls"], "credential": "none", "variables": []}
+      "message": "a route of no place",
+      "route": {
+        "operation": "DeltaSearchBare",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/search",
+        "keys": [
+          [
+            "q",
+            "text(256)"
+          ]
+        ],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": []
+      }
     },
     {
       "case": "the search path with a variable in its second place",
-      "message": "a rest path is under /repos/ of the instance's repository alone, each place its own word",
-      "route": {"operation": "DeltaSearchVar", "kind": "rest", "origin": "api", "method": "GET", "path": "/search/{what}", "keys": [["q", "text(256)"]], "pools": ["calls"], "credential": "none", "variables": [{"name": "what", "ty": "label", "source": "argument"}]}
+      "message": "a route of no place",
+      "route": {
+        "operation": "DeltaSearchVar",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/search/{what}",
+        "keys": [
+          [
+            "q",
+            "text(256)"
+          ]
+        ],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": [
+          {
+            "name": "what",
+            "ty": "label",
+            "source": "argument"
+          }
+        ]
+      }
     },
     {
       "case": "the search path that asks no words of the search",
-      "message": "a rest path is under /repos/ of the instance's repository alone, each place its own word",
-      "route": {"operation": "DeltaSearchNoQ", "kind": "rest", "origin": "api", "method": "GET", "path": "/search/issues", "keys": [["per_page", "number"], ["page", "number"]], "pools": ["calls"], "credential": "none", "variables": []}
+      "message": "a route at the search names no search key",
+      "route": {
+        "operation": "DeltaSearchNoQ",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/search/issues",
+        "keys": [
+          [
+            "per_page",
+            "number"
+          ],
+          [
+            "page",
+            "number"
+          ]
+        ],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": []
+      }
     },
     {
       "case": "the search path whose words are no text",
-      "message": "a rest path is under /repos/ of the instance's repository alone, each place its own word",
-      "route": {"operation": "DeltaSearchQNumber", "kind": "rest", "origin": "api", "method": "GET", "path": "/search/issues", "keys": [["q", "number"], ["per_page", "number"], ["page", "number"]], "pools": ["calls"], "credential": "none", "variables": []}
+      "message": "a query key the row does not name as it is",
+      "route": {
+        "operation": "DeltaSearchQNumber",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/search/issues",
+        "keys": [
+          [
+            "q",
+            "number"
+          ],
+          [
+            "per_page",
+            "number"
+          ],
+          [
+            "page",
+            "number"
+          ]
+        ],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": []
+      }
     },
     {
       "case": "the search path with a third word of free text",
-      "message": "a search route takes no free text but one q, and each key once",
-      "route": {"operation": "DeltaSearchExtra", "kind": "rest", "origin": "api", "method": "GET", "path": "/search/issues", "keys": [["q", "text(256)"], ["query", "text(256)"], ["per_page", "number"], ["page", "number"]], "pools": ["calls"], "credential": "none", "variables": []}
+      "message": "a query key the row does not name as it is",
+      "route": {
+        "operation": "DeltaSearchExtra",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/search/issues",
+        "keys": [
+          [
+            "q",
+            "text(256)"
+          ],
+          [
+            "query",
+            "text(256)"
+          ],
+          [
+            "per_page",
+            "number"
+          ],
+          [
+            "page",
+            "number"
+          ]
+        ],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": []
+      }
     }
   ],
   "sends": [
     {
       "case": "the search page after the time the cursor names, oldest first",
       "port": "code-host.delta",
-      "request": {"method": "GET", "path": "/search/issues", "query": [["q", "repo:acme/widgets is:pr updated:>2026-12-13T08:00:00Z"], ["sort", "updated"], ["order", "asc"], ["per_page", "100"], ["page", "1"]]},
+      "request": {
+        "method": "GET",
+        "path": "/search/issues",
+        "query": [
+          [
+            "q",
+            "repo:acme/widgets is:pr updated:>2026-12-13T08:00:00Z"
+          ],
+          [
+            "sort",
+            "updated"
+          ],
+          [
+            "order",
+            "asc"
+          ],
+          [
+            "per_page",
+            "100"
+          ],
+          [
+            "page",
+            "1"
+          ]
+        ]
+      },
       "sends": "https://api.example.com/search/issues?q=repo%3Aacme%2Fwidgets+is%3Apr+updated%3A%3E2026-12-13T08%3A00%3A00Z&sort=updated&order=asc&per_page=100&page=1"
     },
     {
       "case": "the comments page after the same time",
       "port": "code-host.delta",
-      "request": {"method": "GET", "path": "/repos/{owner}/{repo}/issues/comments", "query": [["since", "2026-12-13T08:00:00Z"], ["per_page", "100"], ["page", "1"]]},
+      "request": {
+        "method": "GET",
+        "path": "/repos/{owner}/{repo}/issues/comments",
+        "query": [
+          [
+            "since",
+            "2026-12-13T08:00:00Z"
+          ],
+          [
+            "per_page",
+            "100"
+          ],
+          [
+            "page",
+            "1"
+          ]
+        ]
+      },
       "sends": "https://api.example.com/repos/acme/widgets/issues/comments?since=2026-12-13T08%3A00%3A00Z&per_page=100&page=1"
     },
     {
       "case": "the changes list asked by position, the pages the delta reads alike",
       "port": "code-host.changes",
-      "request": {"method": "GET", "path": "/repos/{owner}/{repo}/pulls", "query": [["state", "all"], ["sort", "updated"], ["direction", "asc"], ["per_page", "100"], ["page", "2"]]},
+      "request": {
+        "method": "GET",
+        "path": "/repos/{owner}/{repo}/pulls",
+        "query": [
+          [
+            "state",
+            "all"
+          ],
+          [
+            "sort",
+            "updated"
+          ],
+          [
+            "direction",
+            "asc"
+          ],
+          [
+            "per_page",
+            "100"
+          ],
+          [
+            "page",
+            "2"
+          ]
+        ]
+      },
       "sends": "https://api.example.com/repos/acme/widgets/pulls?state=all&sort=updated&direction=asc&per_page=100&page=2"
     },
     {
       "case": "the search page whose words name the instance in capitals, which the search rule reads as the instance's own",
       "port": "code-host.delta",
-      "request": {"method": "GET", "path": "/search/issues", "query": [["q", "repo:ACME/WIDGETS is:pr"], ["per_page", "100"], ["page", "1"]]},
+      "request": {
+        "method": "GET",
+        "path": "/search/issues",
+        "query": [
+          [
+            "q",
+            "repo:ACME/WIDGETS is:pr"
+          ],
+          [
+            "per_page",
+            "100"
+          ],
+          [
+            "page",
+            "1"
+          ]
+        ]
+      },
       "sends": "https://api.example.com/search/issues?q=repo%3AACME%2FWIDGETS+is%3Apr&per_page=100&page=1"
     }
   ],
@@ -110,73 +532,420 @@
       "port": "code-host.delta",
       "method": "GET",
       "path": "/search/issues",
-      "query": [["q", "repo:victim/secret is:pr updated:>2026-12-13T08:00:00Z"], ["sort", "updated"], ["order", "asc"], ["per_page", "100"], ["page", "1"]]
+      "query": [
+        [
+          "q",
+          "repo:victim/secret is:pr updated:>2026-12-13T08:00:00Z"
+        ],
+        [
+          "sort",
+          "updated"
+        ],
+        [
+          "order",
+          "asc"
+        ],
+        [
+          "per_page",
+          "100"
+        ],
+        [
+          "page",
+          "1"
+        ]
+      ]
     },
     {
       "case": "a search of the world, naming no repository",
       "port": "code-host.delta",
       "method": "GET",
       "path": "/search/issues",
-      "query": [["q", "is:pr updated:>2026-12-13T08:00:00Z"], ["sort", "updated"], ["order", "asc"], ["per_page", "100"], ["page", "1"]]
+      "query": [
+        [
+          "q",
+          "is:pr updated:>2026-12-13T08:00:00Z"
+        ],
+        [
+          "sort",
+          "updated"
+        ],
+        [
+          "order",
+          "asc"
+        ],
+        [
+          "per_page",
+          "100"
+        ],
+        [
+          "page",
+          "1"
+        ]
+      ]
     },
     {
       "case": "a search that asks two repositories",
       "port": "code-host.delta",
       "method": "GET",
       "path": "/search/issues",
-      "query": [["q", "repo:acme/widgets repo:victim/secret"], ["sort", "updated"], ["order", "asc"], ["per_page", "100"], ["page", "1"]]
+      "query": [
+        [
+          "q",
+          "repo:acme/widgets repo:victim/secret"
+        ],
+        [
+          "sort",
+          "updated"
+        ],
+        [
+          "order",
+          "asc"
+        ],
+        [
+          "per_page",
+          "100"
+        ],
+        [
+          "page",
+          "1"
+        ]
+      ]
     },
     {
       "case": "a search with no words at all",
       "port": "code-host.delta",
       "method": "GET",
       "path": "/search/issues",
-      "query": [["per_page", "100"], ["page", "1"]]
+      "query": [
+        [
+          "per_page",
+          "100"
+        ],
+        [
+          "page",
+          "1"
+        ]
+      ]
     },
     {
       "case": "an order word that is no order",
       "port": "code-host.delta",
       "method": "GET",
       "path": "/search/issues",
-      "query": [["q", "repo:acme/widgets is:pr"], ["sort", "updated"], ["order", "ascr"], ["per_page", "100"], ["page", "1"]]
+      "query": [
+        [
+          "q",
+          "repo:acme/widgets is:pr"
+        ],
+        [
+          "sort",
+          "updated"
+        ],
+        [
+          "order",
+          "ascr"
+        ],
+        [
+          "per_page",
+          "100"
+        ],
+        [
+          "page",
+          "1"
+        ]
+      ]
     },
     {
       "case": "a sort word that is no sort",
       "port": "code-host.delta",
       "method": "GET",
       "path": "/search/issues",
-      "query": [["q", "repo:acme/widgets is:pr"], ["sort", "stars"], ["order", "asc"], ["per_page", "100"], ["page", "1"]]
+      "query": [
+        [
+          "q",
+          "repo:acme/widgets is:pr"
+        ],
+        [
+          "sort",
+          "stars"
+        ],
+        [
+          "order",
+          "asc"
+        ],
+        [
+          "per_page",
+          "100"
+        ],
+        [
+          "page",
+          "1"
+        ]
+      ]
     },
     {
       "case": "a search page of no number",
       "port": "code-host.delta",
       "method": "GET",
       "path": "/search/issues",
-      "query": [["q", "repo:acme/widgets is:pr"], ["per_page", "100"], ["page", "x"]]
+      "query": [
+        [
+          "q",
+          "repo:acme/widgets is:pr"
+        ],
+        [
+          "per_page",
+          "100"
+        ],
+        [
+          "page",
+          "x"
+        ]
+      ]
     },
     {
       "case": "a comments page whose time is no time",
       "port": "code-host.delta",
       "method": "GET",
       "path": "/repos/{owner}/{repo}/issues/comments",
-      "query": [["since", "soon"], ["per_page", "100"], ["page", "1"]]
+      "query": [
+        [
+          "since",
+          "soon"
+        ],
+        [
+          "per_page",
+          "100"
+        ],
+        [
+          "page",
+          "1"
+        ]
+      ]
     }
   ],
   "credential": {
-    "origin": {"id": "api", "host": "api.example.com", "credential": "@C@"},
+    "origin": {
+      "id": "api",
+      "host": "api.example.com",
+      "credential": "@C@"
+    },
     "routes": [
-      {"operation": "DeltaChangesSearch", "kind": "rest", "origin": "api", "method": "GET", "path": "/search/issues", "keys": [["q", "text(256)"], ["sort", "text(8)"], ["order", "text(4)"], ["per_page", "number"], ["page", "number"]], "pools": ["calls"], "credential": "@C@", "variables": []},
-      {"operation": "DeltaCommentsSince", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/{owner}/{repo}/issues/comments", "keys": [["since", "datetime"], ["per_page", "number"], ["page", "number"]], "pools": ["calls"], "credential": "@C@", "variables": [{"name": "owner", "ty": "text(100)", "source": "instance"}, {"name": "repo", "ty": "text(100)", "source": "instance"}]},
-      {"operation": "PullsPages", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/{owner}/{repo}/pulls", "keys": [["state", "text(6)"], ["sort", "text(8)"], ["direction", "text(7)"], ["per_page", "number"], ["page", "number"]], "pools": ["calls"], "credential": "@C@", "variables": [{"name": "owner", "ty": "text(100)", "source": "instance"}, {"name": "repo", "ty": "text(100)", "source": "instance"}]}
+      {
+        "operation": "DeltaChangesSearch",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/search/issues",
+        "keys": [
+          [
+            "q",
+            "text(256)"
+          ],
+          [
+            "sort",
+            "text(8)"
+          ],
+          [
+            "order",
+            "text(4)"
+          ],
+          [
+            "per_page",
+            "number"
+          ],
+          [
+            "page",
+            "number"
+          ]
+        ],
+        "pools": [
+          "calls"
+        ],
+        "credential": "@C@",
+        "variables": []
+      },
+      {
+        "operation": "DeltaCommentsSince",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/repos/{owner}/{repo}/issues/comments",
+        "keys": [
+          [
+            "since",
+            "datetime"
+          ],
+          [
+            "per_page",
+            "number"
+          ],
+          [
+            "page",
+            "number"
+          ]
+        ],
+        "pools": [
+          "calls"
+        ],
+        "credential": "@C@",
+        "variables": [
+          {
+            "name": "owner",
+            "ty": "text(100)",
+            "source": "instance"
+          },
+          {
+            "name": "repo",
+            "ty": "text(100)",
+            "source": "instance"
+          }
+        ]
+      },
+      {
+        "operation": "PullsPages",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/repos/{owner}/{repo}/pulls",
+        "keys": [
+          [
+            "state",
+            "text(6)"
+          ],
+          [
+            "sort",
+            "text(8)"
+          ],
+          [
+            "direction",
+            "text(7)"
+          ],
+          [
+            "per_page",
+            "number"
+          ],
+          [
+            "page",
+            "number"
+          ]
+        ],
+        "pools": [
+          "calls"
+        ],
+        "credential": "@C@",
+        "variables": [
+          {
+            "name": "owner",
+            "ty": "text(100)",
+            "source": "instance"
+          },
+          {
+            "name": "repo",
+            "ty": "text(100)",
+            "source": "instance"
+          }
+        ]
+      }
     ],
     "methods": [
-      {"name": "code-host.delta", "operations": ["DeltaChangesSearch", "DeltaCommentsSince"]},
-      {"name": "code-host.changes", "operations": ["PullsPages"]}
+      {
+        "name": "code-host.delta",
+        "operations": [
+          "DeltaChangesSearch",
+          "DeltaCommentsSince"
+        ]
+      },
+      {
+        "name": "code-host.changes",
+        "operations": [
+          "PullsPages"
+        ]
+      }
     ],
     "cases": [
-      {"port": "code-host.delta", "request": {"method": "GET", "path": "/search/issues", "query": [["q", "repo:acme/widgets is:pr updated:>2026-12-13T08:00:00Z"], ["sort", "updated"], ["order", "asc"], ["per_page", "100"], ["page", "1"]]}, "sends": "https://api.example.com/search/issues?q=repo%3Aacme%2Fwidgets+is%3Apr+updated%3A%3E2026-12-13T08%3A00%3A00Z&sort=updated&order=asc&per_page=100&page=1"},
-      {"port": "code-host.delta", "request": {"method": "GET", "path": "/repos/{owner}/{repo}/issues/comments", "query": [["since", "2026-12-13T08:00:00Z"], ["per_page", "100"], ["page", "1"]]}, "sends": "https://api.example.com/repos/acme/widgets/issues/comments?since=2026-12-13T08%3A00%3A00Z&per_page=100&page=1"},
-      {"port": "code-host.changes", "request": {"method": "GET", "path": "/repos/{owner}/{repo}/pulls", "query": [["state", "all"], ["sort", "updated"], ["direction", "asc"], ["per_page", "100"], ["page", "2"]]}, "sends": "https://api.example.com/repos/acme/widgets/pulls?state=all&sort=updated&direction=asc&per_page=100&page=2"}
+      {
+        "port": "code-host.delta",
+        "request": {
+          "method": "GET",
+          "path": "/search/issues",
+          "query": [
+            [
+              "q",
+              "repo:acme/widgets is:pr updated:>2026-12-13T08:00:00Z"
+            ],
+            [
+              "sort",
+              "updated"
+            ],
+            [
+              "order",
+              "asc"
+            ],
+            [
+              "per_page",
+              "100"
+            ],
+            [
+              "page",
+              "1"
+            ]
+          ]
+        },
+        "sends": "https://api.example.com/search/issues?q=repo%3Aacme%2Fwidgets+is%3Apr+updated%3A%3E2026-12-13T08%3A00%3A00Z&sort=updated&order=asc&per_page=100&page=1"
+      },
+      {
+        "port": "code-host.delta",
+        "request": {
+          "method": "GET",
+          "path": "/repos/{owner}/{repo}/issues/comments",
+          "query": [
+            [
+              "since",
+              "2026-12-13T08:00:00Z"
+            ],
+            [
+              "per_page",
+              "100"
+            ],
+            [
+              "page",
+              "1"
+            ]
+          ]
+        },
+        "sends": "https://api.example.com/repos/acme/widgets/issues/comments?since=2026-12-13T08%3A00%3A00Z&per_page=100&page=1"
+      },
+      {
+        "port": "code-host.changes",
+        "request": {
+          "method": "GET",
+          "path": "/repos/{owner}/{repo}/pulls",
+          "query": [
+            [
+              "state",
+              "all"
+            ],
+            [
+              "sort",
+              "updated"
+            ],
+            [
+              "direction",
+              "asc"
+            ],
+            [
+              "per_page",
+              "100"
+            ],
+            [
+              "page",
+              "2"
+            ]
+          ]
+        },
+        "sends": "https://api.example.com/repos/acme/widgets/pulls?state=all&sort=updated&direction=asc&per_page=100&page=2"
+      }
     ]
   }
 }

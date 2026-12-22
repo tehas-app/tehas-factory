@@ -136,11 +136,11 @@ fn links_props() -> Vec<(&'static str, Value)> {
     vec![
         (
             "issueUrl",
-            text("The issue on GitHub. Left out without a valid repo."),
+            text("The issue. Left out without a valid repo."),
         ),
         (
             "prUrl",
-            text("The pull request on GitHub. Left out without a pull request or a valid repo."),
+            text("The pull request. Left out without a pull request or a valid repo."),
         ),
     ]
 }

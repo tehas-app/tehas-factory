@@ -39,6 +39,7 @@ macro_rules! words {
 
 // Reachable from the fuzz surface (`crate::fuzz`), which reads a file as
 // vetting does (#3352).
+pub mod documents;
 pub(crate) mod js;
 pub mod kit;
 pub mod operations;
@@ -113,11 +114,6 @@ fn world() -> &'static str {
 /// import map the gate writes (floating 6).
 const VIEW_PACKAGES: [&str; 2] = ["solid-js", "@solidjs/web"];
 
-/// The hosts a vendor library's git upstream may stand on, part 3 :490:
-/// the release names them, and the fetch builds its URL only from the
-/// parsed form of the upstream. Today, one.
-const GIT_HOSTS: [&str; 1] = ["github.com"];
-
 /// Where the gate serves the kit on a plugin's origin (floating 6.3).
 const KIT: &str = "dist/view/_kit/";
 const KIT_FILES: [&str; 2] = ["dist/view/_kit/island.js", "dist/view/_kit/kit.css"];
@@ -153,12 +149,18 @@ impl Adapter {
 }
 
 /// An adapter's `dist/routes.json` and its `dist/operations.json`, if its
-/// release carries one, each held to what vetting holds it to and then to
-/// each other, or the first refusal vetting gives the two, `<path>: <why>`.
-/// The host reads an adapter's routes and operations through this alone.
-/// An operation's sha256 here is the plugin's: the host takes it from its
-/// own corpus, never from this field.
-pub fn read_adapter(routes: &[u8], operations: Option<&[u8]>) -> Result<Adapter, String> {
+/// release carries one, each held to what vetting holds it to, then to
+/// each other, and then, where the caller gives the entry's `reach`, fit
+/// inside it: the host and the vetting tool read and fit a table one way,
+/// or the first refusal, `<path>: <why>`. The host reads an adapter's
+/// routes and operations through this alone. An operation's sha256 here
+/// is the plugin's: the host takes the held one from the vetted entry,
+/// never from this field.
+pub fn read_adapter(
+    routes: &[u8],
+    operations: Option<&[u8]>,
+    reach: Option<&tehas_ports::Reach>,
+) -> Result<Adapter, String> {
     let operations = operations
         .map(operations::read)
         .transpose()
@@ -167,7 +169,649 @@ pub fn read_adapter(routes: &[u8], operations: Option<&[u8]>) -> Result<Adapter,
     if let Some(why) = paired(&routes, operations.as_ref()) {
         return Err(format!("{}: {why}", routes::ROUTES));
     }
+    if let Some(why) = reach.and_then(|reach| fit_table(&routes, reach)) {
+        return Err(format!("{}: {why}", routes::ROUTES));
+    }
     Ok(Adapter { routes, operations })
+}
+
+/// Whether the route takes its path from the reach's `chosen`: the
+/// literals of the paths equal, their braces standing for one another, as
+/// the gate reads one path of two routes.
+fn chosen_names(reach: &tehas_ports::Reach, method: &str, path: &str) -> bool {
+    let segs: Vec<&str> = path.split('/').skip(1).collect();
+    reach.chosen.iter().any(|c| {
+        c.method == method && {
+            let cs: Vec<&str> = c.path.split('/').skip(1).collect();
+            cs.len() == segs.len() && cs.iter().zip(&segs).all(|(x, y)| seg_fits(x, y))
+        }
+    })
+}
+
+/// Whether the path segment `s` is a whole-segment variable: one name in
+/// braces. A segment holding a brace or an escape anywhere else is none:
+/// it matches no row and no root, and the route that carries one is of
+/// no place.
+fn is_brace(s: &str) -> bool {
+    let Some(inner) = s.strip_prefix('{').and_then(|s| s.strip_suffix('}')) else {
+        return false;
+    };
+    !inner.is_empty()
+        && inner
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+/// Whether the segment `s` can stand at all: a word, none of whose bytes
+/// opens or closes a variable or begins an escape. The empty segment is
+/// no word: a trailing slash stands at no row.
+fn plain(s: &str) -> bool {
+    !s.is_empty() && !s.contains(['{', '}', '%'])
+}
+
+/// Whether route segment `y` stands at row or root segment `x`: a brace
+/// of the entry takes any whole segment the route gives, a literal of it
+/// only its own word. A route brace stands only at a brace.
+fn seg_fits(x: &str, y: &str) -> bool {
+    if is_brace(x) {
+        plain(y) || is_brace(y)
+    } else {
+        !is_brace(y) && x == y
+    }
+}
+
+/// The name the segment `s` binds, as a path variable.
+fn bound(s: &str) -> Option<&str> {
+    s.strip_prefix('{')?.strip_suffix('}')
+}
+
+/// Whether the literal segment `s` is a word of the kind the row names
+/// its variable of: digits for a big id or a number, a word of the login
+/// alphabet for a login, any plain word for the kinds whose words a row
+/// cannot tell apart. A literal standing at a row's place of another kind
+/// stands at no row.
+fn literal_of(ty: &str, s: &str) -> bool {
+    match ty {
+        "bigid" | "number" => !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()),
+        "login" => {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        }
+        // A tag is one whole word: no path crossing, no space, no byte no
+        // word holds, no two dots, and no longer than the route's own cap.
+        "tag" => {
+            plain(s)
+                && s.len() <= 255
+                && !s.contains(['/', ' '])
+                && !s.contains("..")
+                && s.bytes().all(|b| !b.is_ascii_control())
+        }
+        _ => plain(s),
+    }
+}
+
+/// The HTTP method word of a table method.
+fn method_word(m: Option<routes::Method>) -> Option<&'static str> {
+    Some(match m? {
+        routes::Method::Get => "GET",
+        routes::Method::Post => "POST",
+        routes::Method::Patch => "PATCH",
+        routes::Method::Put => "PUT",
+        routes::Method::Delete => "DELETE",
+    })
+}
+
+/// Why the table `t` does not fit inside the reach `reach`, or None when
+/// every route of it fits. This is the fit the host and the vetting tool
+/// share; the words it reads are the reach's alone, and it names none of
+/// any provider's own:
+/// - every route is the entry's persisted document, an exact row, or
+///   under one root on its own origin, and a route that has a row is the
+///   row even under a root (H3);
+/// - an exact route equals its row: variables with kind and source at
+///   their positions, keys, credential, and every port method that names
+///   the route stands in the row's list (H4);
+/// - past a root no segment is the root's first literal, one of its
+///   barred words, or an escape, and each place the root binds the
+///   instance fills with its own word (H1, H2, H8);
+/// - only a route of a persisted operation ends on the persisted path's
+///   last word, in any case or escape (H7), and the route of the
+///   persisted document ends on it plain: the last segment carries no
+///   percent escape, no trailing slash and no dot word, so the fit's
+///   decoded reading and the load's raw reading of one request cannot
+///   be told apart;
+/// - on a write under a root every variable the path binds is the
+///   instance's or the call's intent, and the component gives none unless
+///   the reach's `chosen` names the route (H14a);
+/// - a sink is under a root, is a row, or stands on an origin the table
+///   gives no credential.
+fn fit_table(t: &RouteTable, reach: &tehas_ports::Reach) -> Option<String> {
+    let at = |r: &routes::Route| format!("{} {}", r.operation, r.path.as_deref().unwrap_or(""));
+    // The port methods that name each operation, for H4's method rule.
+    let named_by = |operation: &str| -> Vec<&str> {
+        t.methods
+            .iter()
+            .flatten()
+            .filter(|(_, m)| m.operations.iter().any(|o| o == operation))
+            .map(|(name, _)| name.as_str())
+            .collect()
+    };
+    let credentialless = |id: &str| {
+        t.origins
+            .iter()
+            .any(|o| o.id == id && o.credential == routes::Credential::None)
+    };
+    for r in &t.routes {
+        let decoded = r.path.as_deref().and_then(routes::plain_segments);
+        // The path's raw segments: rows and roots are read whole, so an
+        // escape matches no literal and no place of one.
+        let raw: Vec<&str> = r
+            .path
+            .as_deref()
+            .map(|p| p.split('/').skip(1).collect())
+            .unwrap_or_default();
+        if r.kind == RouteKind::Graphql {
+            let Some(p) = &reach.persisted else {
+                return Some(format!(
+                    "{}: the table persists a document and the reach names none",
+                    at(r)
+                ));
+            };
+            if r.origin != p.origin || method_word(r.method) != Some("POST") {
+                return Some(format!(
+                    "{}: a persisted route asks the entry's document origin by POST alone",
+                    at(r)
+                ));
+            }
+            let last = p.path.rsplit('/').next().unwrap_or_default();
+            if !decoded
+                .as_deref()
+                .and_then(|d| d.last())
+                .is_some_and(|g| routes::names(g, last))
+            {
+                return Some(format!(
+                    "{}: a persisted route ends on the entry's document word, in any case or escape",
+                    at(r)
+                ));
+            }
+            // The word above is read decoded; the load answers persistence
+            // and the gate binds requests by the path's RAW spelling, so a
+            // last segment that reads one way decoded and another raw
+            // would fit the table under one answer and take the wire under
+            // the other, and the identity walk of a persisted answer naming
+            // another repository would find no persisted request at all.
+            // Hold the last segment plain: the raw segment must be the
+            // decoded word itself, no percent escape, no trailing empty,
+            // no dot word.
+            let raw_last = r.path.as_deref().and_then(|p| p.rsplit('/').next());
+            if raw_last
+                != decoded
+                    .as_deref()
+                    .and_then(|d| d.last())
+                    .map(String::as_str)
+            {
+                return Some(format!(
+                    "{}: a persisted route ends on the document word plain, with no escape, trailing slash, empty or dot segment",
+                    at(r)
+                ));
+            }
+            continue;
+        }
+        // A route of no persisted operation never names the document word.
+        if let (Some(p), Some(segs)) = (&reach.persisted, &decoded) {
+            let last = p.path.rsplit('/').next().unwrap_or_default();
+            if segs.last().is_some_and(|s| routes::names(s, last)) {
+                return Some(format!(
+                    "{}: only a route of a persisted operation ends on the document word",
+                    at(r)
+                ));
+            }
+        }
+        // A route that stands at the reach's search must name the search's
+        // key: a page that cannot take the words can search nothing, and
+        // a route written to look like the search's page while asking no
+        // words of it is a lie about the reach, not a page.
+        if let (Some(s), Some(segs)) = (reach.search.as_ref(), &decoded) {
+            let at_word = s
+                .field
+                .as_ref()
+                .is_some_and(|f| segs.iter().any(|g| routes::names(g, f)));
+            if let (Some(_), true) = (s.field.as_ref(), at_word) {
+                let takes = s
+                    .key
+                    .as_ref()
+                    .is_some_and(|k| r.keys.iter().any(|(j, _)| j == k));
+                if !takes {
+                    return Some(format!(
+                        "{}: a route at the search names no search key",
+                        at(r)
+                    ));
+                }
+            }
+        }
+        let method = method_word(r.method);
+        let segs: Vec<&str> = raw.clone();
+        // An exact row, first: a route of a row is that row whole. And
+        // the row of a route is the row of its origin, its method, its
+        // path AND its credential: a row of another credential standing
+        // at the place is no row of the route, and never reaches its
+        // holds. Where rows of the route's own credential stand at its
+        // place, one of them must equal the route whole — `row_equal` is
+        // what stands between them — and where such rows stand yet none
+        // equals the route the table is refused with the reason of the
+        // nearest, so no route slips past a row that shares its place by
+        // taking the root law instead. A route of the factory's
+        // credential or the person's or none goes on to the root law
+        // where no row of its word stands at its place, as any route
+        // under a root. A route of the App's credential or of the taken
+        // one has no row of its own and is refused outright, under a
+        // root as elsewhere: those two words are the credential ports'
+        // own. Save one kind of that refusal's company: a route that
+        // binds a taken or holder value is never planned, and where a
+        // method of the component still names it, as `identity.standing`
+        // names the route that binds the caller's standing, the fit
+        // passes that name over for this kind of route alone and asks
+        // instead that the row name at least one credentials method —
+        // the read the route rests on, which is all a route of this kind
+        // may call.
+        if let Some(method) = method {
+            let at_place = |row: &&tehas_ports::Exact| {
+                row.origin == r.origin && row.method == method && {
+                    let rs: Vec<&str> = row.path.split('/').skip(1).collect();
+                    rs.len() == segs.len()
+                        && rs.iter().zip(&segs).all(|(x, y)| {
+                            seg_fits(x, y)
+                                && match (bound(x), bound(y)) {
+                                    // A literal standing at the row's
+                                    // place is of the kind the row
+                                    // names its variable: `repos` is
+                                    // no id.
+                                    (Some(word), None) => {
+                                        row.vars.get(word).is_some_and(|v| literal_of(&v.ty, y))
+                                    }
+                                    _ => true,
+                                }
+                        })
+                }
+            };
+            // A row of a route is a row that could stand for it in a
+            // plan: a route that binds a taken or holder value is never
+            // planned, and is claimed only by a row binding such a value
+            // itself. The standing row of the pair, which binds the
+            // caller's taken login, thus claims the frozen collaborator
+            // read at its place no more than that read claims the
+            // standing row; the frozen read goes on under the root law
+            // as it always did (tehas-app/tehas-factory#5243).
+            let planned = !routes::is_ports_row(r);
+            let own: Vec<&tehas_ports::Exact> = reach
+                .exact
+                .iter()
+                .filter(|row| {
+                    at_place(row)
+                        && credential_of(row.credential) == r.credential
+                        && planned
+                            == !row.vars.values().any(|v| {
+                                matches!(
+                                    v.source,
+                                    tehas_ports::Source::Taken | tehas_ports::Source::Holder
+                                )
+                            })
+                })
+                .collect();
+            if !own.is_empty() {
+                // The rows of the route are all the rows of its origin,
+                // method, path and credential whose variables and keys
+                // equal it, the methods left aside. Where such rows
+                // stand and none equals the route whole, the table is
+                // refused with the reason of the nearest.
+                let held: Vec<&tehas_ports::Exact> = own
+                    .iter()
+                    .filter(|row| row_equal(r, row, &segs).is_none())
+                    .copied()
+                    .collect();
+                if held.is_empty() {
+                    let why = own
+                        .iter()
+                        .find_map(|row| row_equal(r, row, &segs))
+                        .expect("a row that is not the route says why");
+                    return Some(format!("{}: {why}", at(r)));
+                }
+                // Every port method that names the route must stand in
+                // one of these rows, the methods of the component read
+                // together across the rows of one place: the standing
+                // method may ride its own row alone, beside the row that
+                // holds the assignable. Save the name of a route that
+                // binds a taken or holder value, which is passed over
+                // for this kind of route alone — and then the rows must
+                // name at least one credentials method between them, the
+                // read the route rests on.
+                let naming = named_by(&r.operation);
+                // The question is of the route's variables, never of its
+                // credential word: a route whose every place stands on
+                // the instance's own words is planned and sent, whoever
+                // names it, and only a route that binds a taken or
+                // holder value is the credential ports' own.
+                let binds = routes::is_ports_row(r) && !naming.is_empty();
+                if !binds {
+                    if let Some(m) = naming
+                        .iter()
+                        .find(|m| !held.iter().any(|row| row.methods.iter().any(|x| x == *m)))
+                    {
+                        return Some(format!(
+                            "the table is refused: {} {} {} gives no row to {m}",
+                            r.origin,
+                            method,
+                            r.path.as_deref().unwrap_or("")
+                        ));
+                    }
+                } else if !held.iter().any(|row| {
+                    row.methods
+                        .iter()
+                        .any(|m| m.split('.').next() == Some("credentials"))
+                        || stands_under_the_standing_read(row)
+                }) {
+                    return Some(format!(
+                        "{}: a route that binds a taken or holder value rests on rows naming no credentials method",
+                        at(r)
+                    ));
+                }
+                continue;
+            }
+            match r.credential {
+                routes::Credential::App => {
+                    return Some(format!(
+                        "{}: a route of the app credential has no row of its own, under a root as elsewhere",
+                        at(r)
+                    ));
+                }
+                routes::Credential::Taken => {
+                    return Some(format!(
+                        "{}: a route of the taken credential has no row of its own, under a root as elsewhere",
+                        at(r)
+                    ));
+                }
+                // A route of the factory's credential on an origin the
+                // table gives no credential stands on an exact row of
+                // its own word alone: the token rides that row and
+                // nothing else (tehas-app/tehas-factory#5515). Left to
+                // the root law it would look loadable and send bare, so
+                // the load refuses it here.
+                routes::Credential::Factory if credentialless(&r.origin) => {
+                    return Some(format!(
+                        "{}: a route of the factory credential on an origin the table gives no credential has no exact row of its own",
+                        at(r)
+                    ));
+                }
+                routes::Credential::Factory
+                | routes::Credential::Person
+                | routes::Credential::None => {}
+            }
+        }
+        // A root on the route's origin.
+        if let Some(root) = reach.roots.iter().find(|root| {
+            root.origin == r.origin && {
+                let rs: Vec<&str> = root.path.split('/').skip(1).collect();
+                rs.len() <= segs.len() && rs.iter().zip(&segs).all(|(x, y)| seg_fits(x, y))
+            }
+        }) {
+            if let Some(why) = under_root(r, root, &segs, decoded.as_deref(), reach) {
+                return Some(format!("{}: {why}", at(r)));
+            }
+            continue;
+        }
+        // A sink may stand on an origin the table gives no credential.
+        if r.kind == RouteKind::Sink && credentialless(&r.origin) {
+            continue;
+        }
+        return Some(format!(
+            "{}: a route of no place: neither the entry's document, a row, nor a root names it",
+            at(r)
+        ));
+    }
+    // The one way the token rides an origin the table gives no
+    // credential (tehas-app/tehas-factory#5515): its row of the
+    // factory word is a plain GET of no key and no body, and it begins
+    // with a fixed part, or with the project's owner and name filled by
+    // the host, both, in that order. A row that opens with a value of
+    // the plugin, or with the host-filled owner alone, is refused.
+    for row in &reach.exact {
+        if row.credential != tehas_ports::Class::Factory || !credentialless(&row.origin) {
+            continue;
+        }
+        let row_at = format!("{} {} {}", row.origin, row.method, row.path);
+        if row.method != "GET" {
+            return Some(format!(
+                "{row_at}: a row of the factory credential on an origin the table gives no credential is a GET alone"
+            ));
+        }
+        if !row.keys.is_empty() || row.body.is_some() {
+            return Some(format!(
+                "{row_at}: a row of the factory credential on an origin the table gives no credential takes no query key and carries no body"
+            ));
+        }
+        let segs: Vec<&str> = row.path.split('/').skip(1).collect();
+        let host_word = |i: usize, word: &str| {
+            segs.get(i).copied().and_then(bound) == Some(word)
+                && row
+                    .vars
+                    .get(word)
+                    .is_some_and(|v| v.source == tehas_ports::Source::Instance)
+        };
+        let begins = segs.first().is_some_and(|s| bound(s).is_none())
+            || (host_word(0, "owner") && (host_word(1, "name") || host_word(1, "repo")));
+        if !begins {
+            return Some(format!(
+                "{row_at}: a row of the factory credential on an origin the table gives no credential begins with a fixed part, or with the project's owner and name filled by the host"
+            ));
+        }
+    }
+    None
+}
+
+/// Whether `row` is the standing read's row a taken route may rest on:
+/// of the factory credential, of the standing port method alone, whose
+/// only taken value is the login `account-login`. The host reads such a
+/// row's answer itself, beside the credential rows (DS7 3.4,
+/// tehas-app/tehas-factory#5243), so a route that binds the taken login
+/// may rest on it where any other route would need a credentials method
+/// under it. Every other taken value on every other route rests on a
+/// credentials method as before.
+fn stands_under_the_standing_read(row: &tehas_ports::Exact) -> bool {
+    row.credential == tehas_ports::Class::Factory
+        && row.is_standing()
+        && row
+            .vars
+            .iter()
+            .any(|(name, v)| name == "account-login" && v.source == tehas_ports::Source::Taken)
+        && row
+            .vars
+            .values()
+            .filter(|v| {
+                matches!(
+                    v.source,
+                    tehas_ports::Source::Taken | tehas_ports::Source::Holder
+                )
+            })
+            .count()
+            == 1
+}
+
+/// Why route `r` of an exact row is not that row: path braces that do not
+/// stand at the row's positions with the kind and source the row gives
+/// them, a key the row does not name as it is, another credential, or an
+/// exact write that takes a value from the component (H4, H5). The
+/// naming methods are held by the walk that brings the row here
+/// (tehas-app/tehas-factory#5243).
+fn row_equal(r: &routes::Route, row: &tehas_ports::Exact, segs: &[&str]) -> Option<String> {
+    let rs: Vec<&str> = row.path.split('/').skip(1).collect();
+    for (x, y) in rs.iter().zip(segs) {
+        let (Some(row_var), Some(route_var)) = (bound(x), bound(y)) else {
+            continue;
+        };
+        let Some(v) = r.variables.iter().find(|v| v.name == route_var) else {
+            return Some(format!(
+                "{}: the path binds it with no variable for it",
+                route_var
+            ));
+        };
+        let Some(held) = row.vars.get(row_var) else {
+            return Some(format!("the row binds {row_var} with no variable for it"));
+        };
+        if v.ty != held.ty || v.source.word() != source_word(held.source) {
+            return Some(format!(
+                "{route_var}: the route and the row are apart on its kind and source"
+            ));
+        }
+    }
+    // The route may take fewer keys than the row names: the row holds
+    // what a request may ask, and a route that asks less asks nothing
+    // the row does not name. More than the row, or another type for it,
+    // is the refusal.
+    for (k, ty) in &r.keys {
+        match row.keys.get(k) {
+            Some(want) if want == ty => {}
+            _ => return Some(format!("{k}: a query key the row does not name as it is")),
+        }
+    }
+    if r.credential != credential_of(row.credential) {
+        return Some("the route and the row are apart on the credential".to_string());
+    }
+    // H5: an exact write takes no byte and no value from the component:
+    // the host renders the row's body and fills the rest from the
+    // instance, the call and DS1's two sources. A row of a write method
+    // that lets the component give a value refuses the table.
+    if routes::writes(r)
+        && row
+            .vars
+            .values()
+            .any(|v| v.source == tehas_ports::Source::Adapter)
+    {
+        return Some("an exact write takes no value from the component".to_string());
+    }
+    None
+}
+
+/// The table's word for the reach's source. The two credential sources
+/// of the credential ports, `holder` and `taken`, name no table word: a
+/// row variable the component may never hold keeps no word here, so the
+/// law below finds the route and the row apart and refuses the table.
+fn source_word(s: tehas_ports::Source) -> &'static str {
+    match s {
+        tehas_ports::Source::Instance => "instance",
+        tehas_ports::Source::Argument => "argument",
+        tehas_ports::Source::Intent => "intent",
+        tehas_ports::Source::Adapter => "adapter",
+        tehas_ports::Source::Holder => "holder",
+        tehas_ports::Source::Taken => "taken",
+    }
+}
+
+/// The table's credential of the reach's class. The two credential ports
+/// keep their own rows: the loader holds a method that asks one outside
+/// the table, so these arms name the words and the load path answers them
+/// there, never on a route.
+fn credential_of(c: tehas_ports::Class) -> routes::Credential {
+    match c {
+        tehas_ports::Class::Factory => routes::Credential::Factory,
+        tehas_ports::Class::Person => routes::Credential::Person,
+        tehas_ports::Class::None => routes::Credential::None,
+        tehas_ports::Class::App => routes::Credential::App,
+        tehas_ports::Class::Taken => routes::Credential::Taken,
+    }
+}
+
+/// The reach's class of the table's credential word: [`credential_of`]
+/// read the other way, one definition two callers. The vet tool asks
+/// the reach by the credential of the route it reads, never by the
+/// first row of the place (tehas-app/tehas-plugin-github#296).
+pub fn class_of(c: routes::Credential) -> tehas_ports::Class {
+    match c {
+        routes::Credential::Factory => tehas_ports::Class::Factory,
+        routes::Credential::Person => tehas_ports::Class::Person,
+        routes::Credential::None => tehas_ports::Class::None,
+        routes::Credential::App => tehas_ports::Class::App,
+        routes::Credential::Taken => tehas_ports::Class::Taken,
+    }
+}
+
+/// Why route `r` is not under the root `root` of `reach` as its laws have
+/// it: the instance's places must be variables the instance fills, each
+/// by its own word; past the root no segment is the root's first literal,
+/// a barred word or an escape (H1, H2); and on a write every variable the
+/// path binds past the root is the call's intent, the component's word
+/// only where the reach's `chosen` names the route (H14a). `segs` are the
+/// path's raw segments and `dec` its decoded ones, where they exist.
+fn under_root(
+    r: &routes::Route,
+    root: &tehas_ports::Root,
+    segs: &[&str],
+    dec: Option<&[String]>,
+    reach: &tehas_ports::Reach,
+) -> Option<String> {
+    let rs: Vec<&str> = root.path.split('/').skip(1).collect();
+    let first = rs.first().copied().unwrap_or_default();
+    let instance_at = |name: &str| {
+        r.variables
+            .iter()
+            .any(|v| v.name == name && v.source == routes::Source::Instance)
+    };
+    // A persisted route answers by its document and reaches no root; a
+    // route writes as its method says.
+    let write = routes::writes(r);
+    let method = method_word(r.method).unwrap_or("POST");
+    for (x, y) in rs.iter().zip(segs) {
+        if let Some(word) = bound(x) {
+            // The instance's place: a variable the instance fills, by
+            // the root's own word, in the root's own position.
+            if bound(y) != Some(word) || !instance_at(word) {
+                return Some(format!(
+                    "{}: the instance fills the root's place alone, by its own word",
+                    root.path
+                ));
+            }
+            continue;
+        }
+        if x != y {
+            return Some("the route leaves the root's path".to_string());
+        }
+    }
+    for (n, s) in segs.iter().enumerate().skip(rs.len()) {
+        let whole = dec.and_then(|d| d.get(n)).map(String::as_str).unwrap_or(s);
+        if s.contains('%')
+            || whole.eq_ignore_ascii_case(first)
+            || root.barred.iter().any(|w| w.eq_ignore_ascii_case(whole))
+        {
+            return Some(format!(
+                "{s}: past a root no segment is the root's first literal, a barred word or an escape"
+            ));
+        }
+        if write {
+            if let Some(name) = bound(s) {
+                let source = r
+                    .variables
+                    .iter()
+                    .find(|v| v.name == name)
+                    .map(|v| v.source);
+                match source {
+                    Some(routes::Source::Instance) | Some(routes::Source::Intent) => {}
+                    // The component's word stands under a root where the
+                    // chosen list names the route; the carried figure
+                    // stands there alone where the same row names it as
+                    // its carrier, which the host's load law holds whole
+                    // (`Table::load`).
+                    Some(routes::Source::Adapter) | Some(routes::Source::Carried)
+                        if chosen_names(reach, method, r.path.as_deref().unwrap_or_default()) => {}
+                    _ => {
+                        return Some(format!(
+                            "{name}: a write under a root takes the call's intent, and the component's word only where the chosen list names the route"
+                        ))
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Why a route table and the operations beside it do not hold to each
@@ -328,15 +972,21 @@ enum Side {
 }
 
 /// Vet `files`, each a file of `dist/` by its path in the repository, for
-/// the plugin `m`.
-pub fn vet(m: &Manifest, files: &[(String, Vec<u8>)]) -> Vetted {
+/// the plugin `m`. `hosts` names the git hosts a vendor library's upstream
+/// may stand on (the readers module of the release's own file).
+pub fn vet(m: &Manifest, files: &[(String, Vec<u8>)], hosts: &super::hosts::Hosts) -> Vetted {
     let reviewed: Vec<&str> = REVIEWED.iter().map(|(sha, _)| *sha).collect();
-    vet_with(m, files, &reviewed)
+    vet_with(m, files, &reviewed, hosts)
 }
 
 /// [`vet`], with the libraries of the sha256s `reviewed` let through with
 /// `Function` and `constructor`.
-fn vet_with(m: &Manifest, files: &[(String, Vec<u8>)], reviewed: &[&str]) -> Vetted {
+fn vet_with(
+    m: &Manifest,
+    files: &[(String, Vec<u8>)],
+    reviewed: &[&str],
+    hosts: &super::hosts::Hosts,
+) -> Vetted {
     let mut out = Vec::new();
     let paths: BTreeSet<&str> = files
         .iter()
@@ -499,13 +1149,13 @@ fn vet_with(m: &Manifest, files: &[(String, Vec<u8>)], reviewed: &[&str]) -> Vet
     // not name would take it where no rule of the request gate reaches.
     for v in &m.vendor {
         if let Some(Upstream::Git { host, .. }) = manifest::upstream(&v.upstream) {
-            if !GIT_HOSTS.contains(&host.as_str()) {
+            if !hosts.names(&host) {
                 out.push(format!(
                     "{}: upstream {} names the host {}, and the release names none but {}",
                     super::shown(&format!("{VENDOR}{}", v.name), true),
                     super::shown(&v.upstream, true),
                     super::shown(&host, true),
-                    GIT_HOSTS.join(" ")
+                    hosts.listed().join(" ")
                 ));
             }
         }
@@ -1030,7 +1680,7 @@ mod tests {
         "import { fs } from \"tehas\";\nexport function run(ctx) { fs.write(\"/out/a\", ctx); }\n";
 
     fn refused(m: &Manifest, got: &[(String, Vec<u8>)]) -> Vec<String> {
-        vet(m, got).refusals
+        vet(m, got, crate::plugin::hosts::shipped()).refusals
     }
 
     /// A wasm module's bytes: a core module's header, padded.
@@ -1068,7 +1718,7 @@ mod tests {
             ),
             ("dist/view/lib/render.js", "export const render = (a) => a / 2;\n"),
         ]);
-        let v = vet(&m, &got);
+        let v = vet(&m, &got, crate::plugin::hosts::shipped());
         assert!(v.refusals.is_empty(), "{:?}", v.refusals);
         assert_eq!(v.sha256, sha256(&got));
     }
@@ -1162,7 +1812,7 @@ mod tests {
         .unwrap();
         let mut got = files(&[("dist/wasm/relay.wasm", ""), ("dist/routes.json", routes)]);
         got.extend(ops.map(|o| ("dist/operations.json".to_string(), o.as_bytes().to_vec())));
-        vet(&m, &got)
+        vet(&m, &got, crate::plugin::hosts::shipped())
             .refusals
             .into_iter()
             .filter(|w| {
@@ -1186,7 +1836,7 @@ mod tests {
     /// The pair read gives the table and the operations back whole.
     #[test]
     fn the_pair_read_gives_back_both_files() {
-        let a = read_adapter(SAMPLE_ROUTES.as_bytes(), Some(SAMPLE_OPS.as_bytes())).unwrap();
+        let a = read_adapter(SAMPLE_ROUTES.as_bytes(), Some(SAMPLE_OPS.as_bytes()), None).unwrap();
         assert_eq!(a.routes, routes::read(SAMPLE_ROUTES.as_bytes()).unwrap());
         assert_eq!(
             a.operations,
@@ -1201,7 +1851,7 @@ mod tests {
     fn a_graphql_route_names_an_operation_of_the_list() {
         let missing = graphql_route("operation", "TicketNotes");
         let refused =
-            |r: &str, o: Option<&str>| read_adapter(r.as_bytes(), o.map(str::as_bytes)).err();
+            |r: &str, o: Option<&str>| read_adapter(r.as_bytes(), o.map(str::as_bytes), None).err();
         assert_eq!(
             refused(&missing, Some(SAMPLE_OPS)).as_deref(),
             Some(UNNAMED)
@@ -1238,7 +1888,7 @@ mod tests {
                 let mut l = sample.clone();
                 l["operations"] = json!(pair);
                 let l = l.to_string();
-                let read = read_adapter(routes.as_bytes(), Some(l.as_bytes())).err();
+                let read = read_adapter(routes.as_bytes(), Some(l.as_bytes()), None).err();
                 assert_eq!(read.as_deref(), Some(TWICE), "{typed} {l}");
                 assert_eq!(vetted_pair(&routes, Some(&l)), [TWICE], "{typed} {l}");
             }
@@ -1270,7 +1920,7 @@ mod tests {
             (&bad_routes, Some(&bad_ops), Some("dist/operations.json: corpus is 2, as api/adapter-operations.schema.json has it")),
         ];
         for (n, (r, o, want)) in cases.into_iter().enumerate() {
-            let read = read_adapter(r.as_bytes(), o.map(str::as_bytes)).err();
+            let read = read_adapter(r.as_bytes(), o.map(str::as_bytes), None).err();
             let vetted = vetted_pair(r, o);
             assert_eq!(read.as_deref(), want, "case {n}: the pair read");
             assert_eq!(
@@ -1533,7 +2183,12 @@ mod tests {
             ("dist/vendor/lib/o.js", &other),
         ]);
         let reviewed = crate::sum::sha256_hex(lib.as_bytes());
-        let v = vet_with(&m, &got, &[reviewed.as_str()]);
+        let v = vet_with(
+            &m,
+            &got,
+            &[reviewed.as_str()],
+            crate::plugin::hosts::shipped(),
+        );
         let of = |file: &str| -> Vec<&String> {
             v.refusals
                 .iter()
@@ -1947,6 +2602,47 @@ mod tests {
             [format!(
                 "dist/vendor/lib: upstream \"git:git.example/o/r@{}…\" names the host git.example, and the release names none but github.com",
                 &commit[..27]
+            )]
+        );
+    }
+
+    /// The vetting asks the list it is given, never one it keeps. The
+    /// other laws hand in the shipped list, so a host written back into
+    /// the code would stay unseen there. Here the list is made up: its
+    /// second host stands, and github.com is refused while the list does
+    /// not name it (tehas-app/tehas-factory#5087).
+    #[test]
+    fn the_vetting_asks_the_list_it_is_given_and_not_one_it_keeps() {
+        let small = "export const x = 1;\n";
+        let commit = "a".repeat(40);
+        let at = |host: &str| {
+            manifest(json!({"vendor": {"lib": {
+                "version": "1.0.0",
+                "upstream": format!("git:{host}/o/r@{commit}"),
+                "files": {"x.js": crate::sum::sha256_hex(small.as_bytes())}
+            }}}))
+        };
+        let got = files(&[
+            ("dist/driver/main.js", MAIN),
+            ("dist/vendor/lib/x.js", small),
+        ]);
+        let two = crate::plugin::hosts::parse(
+            br#"{"api":1,"git":[
+                {"host":"example.org","file":"https://raw.example.org/{owner}/{repo}/{commit}/{file}"},
+                {"host":"example.net","file":"https://raw.example.net/{owner}/{repo}/{commit}/{file}"}
+            ]}"#,
+        )
+        .expect("the made up list of two hosts parses");
+        assert!(
+            vet(&at("example.net"), &got, &two).refusals.is_empty(),
+            "{:?}",
+            vet(&at("example.net"), &got, &two).refusals
+        );
+        assert_eq!(
+            vet(&at("github.com"), &got, &two).refusals,
+            [format!(
+                "dist/vendor/lib: upstream \"git:github.com/o/r@{}…\" names the host github.com, and the release names none but example.org example.net",
+                &commit[..28]
             )]
         );
     }

@@ -20,6 +20,10 @@ use super::{is_action_id, is_ask_shape, is_key, is_name, json_shown, params, sho
 use serde_json::{Map, Value};
 use tehas_ports::Realm;
 
+// The shapes of an adapter's declared fields, owned by the vetted
+// entry's reader so the manifest and the entry hold them once.
+use super::vetted::{git_host, is_container_host, is_docs, is_git_root, is_token_prefix};
+
 /// The largest manifest read.
 pub const BYTES_MAX: usize = 65536;
 pub const LABEL_MAX: usize = 24;
@@ -321,6 +325,24 @@ pub struct Adapter {
     pub ports: Vec<String>,
     /// The kind of credential the adapter needs. Never a credential.
     pub credential: String,
+    /// The provider knowledge, said once: the host refuses the whole
+    /// reach when one law breaks. The vetted entry holds the same bytes.
+    pub reach: Option<tehas_ports::Reach>,
+    /// The address of the adapter's own manual page.
+    pub docs: Option<String>,
+    /// The one address git may reach. Its host is one of the manifest's
+    /// origins.
+    pub git_root: Option<String>,
+    /// The hosts a container may reach, each a lowercase domain.
+    pub container_hosts: Option<Vec<String>>,
+    /// The kit file's hash and the kit's names: together or not at all,
+    /// held to the shapes the kit reader holds and the vetted entry
+    /// carries, one rule on all three sides.
+    pub kit_sha256: Option<String>,
+    /// The names of the kit's programs and tools, no more and no fewer.
+    pub kit_names: Option<Vec<String>>,
+    /// The shapes of the adapter's tokens.
+    pub token_shapes: Option<Vec<crate::plugin::vetted::TokenShape>>,
 }
 
 /// A tool: a run of the plugin's image the chats it names may call. 1.x
@@ -784,11 +806,16 @@ pub fn upstream(s: &str) -> Option<Upstream> {
             && p.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
     };
+    // A lone dot and a double dot are no owner and no name: refused at
+    // the reading, before any address is filled with them
+    // (tehas-app/tehas-factory#5087).
+    let dots = |p: &str| !matches!(p, "." | "..");
     let commit_holds = commit.len() == 40
         && commit
             .bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
-    if !commit_holds || !holds(host) || !holds(owner) || !holds(repo) {
+    if !commit_holds || !holds(host) || !holds(owner) || !holds(repo) || !dots(owner) || !dots(repo)
+    {
         return None;
     }
     Some(Upstream::Git {
@@ -805,12 +832,17 @@ fn is_upstream(s: &str) -> bool {
 }
 
 /// The address one file of an upstream is read at, built only from the
-/// parsed form: the public npm registry for a tarball, and the commit of
-/// the named git host for a commit. Part 3: the host builds the fetch URL
-/// from the form, never from text in the manifest. `file` is the file's
-/// name as the manifest's vendor lists it. Err: the file's name is not a
-/// plain path, which vetting of `dist/` refuses too.
-pub fn upstream_url(u: &Upstream, file: &str) -> Result<String, String> {
+/// parsed form: the public npm registry for a tarball, and the named git
+/// host's own file line, of the file `hosts` reads, for a commit. Part 3:
+/// the host builds the fetch URL from the form, never from text in the
+/// manifest. `file` is the file's name as the manifest's vendor lists it.
+/// Err: the file's name is not a plain path, which vetting of `dist/`
+/// refuses too, or the host names no address to build.
+pub fn upstream_url(
+    u: &Upstream,
+    file: &str,
+    hosts: &super::hosts::Hosts,
+) -> Result<String, String> {
     let plain = !file.is_empty()
         && !file.starts_with('/')
         && file
@@ -820,11 +852,13 @@ pub fn upstream_url(u: &Upstream, file: &str) -> Result<String, String> {
     if !plain {
         return Err(format!("not a file name: {}", shown(file, false)));
     }
-    Ok(match u {
+    match u {
         Upstream::Npm { name, version } => {
             let bare = name.strip_prefix('@').unwrap_or(name);
             let base = bare.rsplit('/').next().unwrap_or(bare);
-            format!("https://registry.npmjs.org/{name}/-/{base}-{version}.tgz#{file}")
+            Ok(format!(
+                "https://registry.npmjs.org/{name}/-/{base}-{version}.tgz#{file}"
+            ))
         }
         Upstream::Git {
             host,
@@ -832,19 +866,15 @@ pub fn upstream_url(u: &Upstream, file: &str) -> Result<String, String> {
             repo,
             commit,
         } => {
-            // The release names github.com today: this is the address that
-            // host reads one file of one commit at, built only from the
-            // parsed parts. Another host has no address to build, and
-            // vetting of `dist/` refuses the library before anything asks.
-            if host != "github.com" {
-                return Err(format!(
-                    "no address to build for the host {}",
-                    shown(host, true)
-                ));
-            }
-            format!("https://raw.githubusercontent.com/{owner}/{repo}/{commit}/{file}")
+            // The address is the named host's own file line, filled from
+            // the parsed parts alone. A host the file does not name has
+            // no address to build, and vetting of `dist/` refuses the
+            // library before anything asks.
+            hosts
+                .file_url(host, owner, repo, commit, file)
+                .ok_or_else(|| format!("no address to build for the host {}", shown(host, true)))
         }
-    })
+    }
 }
 
 /// The world id of the adapter, 10.1 :1339: a scheme, a local name and a
@@ -1381,6 +1411,56 @@ fn read_at(
             }
             if asks.iter().any(|a| a == "http") {
                 out.say("asks: http: only an adapter reaches the network");
+            }
+        }
+    }
+    // The git root reaches one of the origins the manifest already
+    // names: no new door through a word in a block. The pages of the
+    // reach are held to the same rule: a page is the entry's, so its
+    // host is one of the manifest's own (H21), and a build cannot
+    // carry a person, with their consent, to another site.
+    if let Some(a) = &adapter {
+        if let Some(g) = &a.git_root {
+            let host = git_host(g).expect("the git root of a host");
+            if !origins.iter().any(|o| {
+                o.url
+                    .strip_prefix("https://")
+                    .is_some_and(|u| u.split('/').next().unwrap_or(u).eq_ignore_ascii_case(host))
+            }) {
+                out.say("adapter.git_root: its host names no origin of the manifest");
+            }
+        }
+        if let Some(r) = &a.reach {
+            for row in &r.exact {
+                let Some(p) = &row.pages else {
+                    continue;
+                };
+                for page in [
+                    p.sign_in.as_ref(),
+                    p.new_app.as_ref(),
+                    p.new_app_group.as_ref(),
+                    p.install.as_ref(),
+                    p.app.as_ref(),
+                    p.app_group.as_ref(),
+                    p.home.as_ref(),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    if !origins.iter().any(|o| {
+                        o.url.strip_prefix("https://").is_some_and(|u| {
+                            u.split('/')
+                                .next()
+                                .unwrap_or(u)
+                                .eq_ignore_ascii_case(&page.origin)
+                        })
+                    }) {
+                        out.say(format!(
+                            "adapter.reach: the page of {} names no origin of the manifest",
+                            page.origin
+                        ));
+                    }
+                }
             }
         }
     }
@@ -2036,7 +2116,20 @@ fn adapter(v: &Value, out: &mut Refusals) -> Option<Adapter> {
     };
     closed(
         o,
-        &["world", "component", "realms", "ports", "credential"],
+        &[
+            "world",
+            "component",
+            "realms",
+            "ports",
+            "credential",
+            "reach",
+            "docs",
+            "git_root",
+            "container_hosts",
+            "kit_sha256",
+            "kit_names",
+            "token_shapes",
+        ],
         "adapter.",
         out,
     );
@@ -2071,12 +2164,176 @@ fn adapter(v: &Value, out: &mut Refusals) -> Option<Adapter> {
         }
         other => other,
     };
+    // The declared fields, each optional here: the vetting tool copies
+    // them to the entry, where the host requires what it runs by.
+    let reach = match o.get("reach") {
+        None => None,
+        Some(v) => match serde_json::from_value::<tehas_ports::Reach>(v.clone()) {
+            Err(e) => {
+                out.say(format!(
+                    "adapter.reach: it does not read: {}",
+                    shown(&e.to_string(), false)
+                ));
+                None
+            }
+            Ok(r) => {
+                if let Err(why) = r.check() {
+                    out.say(format!("adapter.reach: {why}"));
+                }
+                Some(r)
+            }
+        },
+    };
+    let docs = match o.get("docs") {
+        None => None,
+        Some(v) => line(v, "adapter.docs", 256, out).filter(|s| {
+            let ok = is_docs(s);
+            if !ok {
+                out.say(
+                    "adapter.docs: expected an https address with no query, fragment or user info",
+                );
+            }
+            ok
+        }),
+    };
+    let git_root = match o.get("git_root") {
+        None => None,
+        Some(v) => line(v, "adapter.git_root", 128, out).filter(|s| {
+            let ok = is_git_root(s);
+            if !ok {
+                out.say("adapter.git_root: expected an https host of a name and a trailing /");
+            }
+            ok
+        }),
+    };
+    let container_hosts = match o.get("container_hosts") {
+        None => None,
+        Some(Value::Array(list)) => {
+            let mut got: Vec<String> = Vec::new();
+            let mut whole = true;
+            if list.is_empty() {
+                out.say("adapter.container_hosts: names at least one host");
+                whole = false;
+            }
+            if list.len() > 8 {
+                out.say("adapter.container_hosts: at most 8");
+                whole = false;
+            }
+            for v in list {
+                match v.as_str() {
+                    Some(s) if is_container_host(s) => got.push(s.to_string()),
+                    _ => {
+                        out.say("adapter.container_hosts: expected a lower-case domain");
+                        whole = false;
+                    }
+                }
+            }
+            if whole {
+                Some(got)
+            } else {
+                None
+            }
+        }
+        Some(_) => {
+            out.say("adapter.container_hosts: expected a list of hosts");
+            None
+        }
+    };
+    let kit_sha256 = match o.get("kit_sha256") {
+        None => None,
+        Some(v) => line(v, "adapter.kit_sha256", 64, out).filter(|s| {
+            let ok = is_sha256(s);
+            if !ok {
+                out.say("adapter.kit_sha256: expected the kit file's hash, 64 hex digits");
+            }
+            ok
+        }),
+    };
+    let kit_names = match o.get("kit_names") {
+        None => None,
+        Some(Value::Array(list)) => {
+            let mut got: Vec<String> = Vec::new();
+            let mut whole = true;
+            if list.is_empty() {
+                out.say("adapter.kit_names: names at least one");
+                whole = false;
+            }
+            if list.len() > 8 {
+                out.say("adapter.kit_names: at most 8");
+                whole = false;
+            }
+            for v in list {
+                match v.as_str() {
+                    Some(s) if crate::plugin::vetted::is_kit_name(s) => got.push(s.to_string()),
+                    _ => {
+                        out.say("adapter.kit_names: expected a kit name");
+                        whole = false;
+                    }
+                }
+            }
+            for (i, n) in got.iter().enumerate() {
+                if got[i + 1..].contains(n) {
+                    out.say(format!(
+                        "adapter.kit_names: {} is named twice",
+                        shown(n, true)
+                    ));
+                    whole = false;
+                }
+            }
+            if whole {
+                Some(got)
+            } else {
+                None
+            }
+        }
+        Some(_) => {
+            out.say("adapter.kit_names: expected a list of names");
+            None
+        }
+    };
+    // The pair stands together or not at all: a manifest that ships one
+    // half of the kit declaration says something it cannot mean.
+    if kit_sha256.is_some() != kit_names.is_some() {
+        out.say("adapter: kit_sha256 and kit_names stand together or neither stands");
+    }
+    let token_shapes = match o.get("token_shapes") {
+        None => None,
+        Some(v) => {
+            match serde_json::from_value::<Vec<crate::plugin::vetted::TokenShape>>(v.clone()) {
+                Err(e) => {
+                    out.say(format!(
+                        "adapter.token_shapes: they do not read: {}",
+                        shown(&e.to_string(), false)
+                    ));
+                    None
+                }
+                Ok(shapes) => {
+                    let ok = !shapes.is_empty()
+                        && shapes.len() <= 16
+                        && shapes
+                            .iter()
+                            .all(|s| is_token_prefix(&s.prefix) && (10..=64).contains(&s.least));
+                    if !ok {
+                        out.say("adapter.token_shapes: a shape is out of its bounds");
+                    }
+                    ok.then_some(shapes)
+                }
+            }
+        }
+    };
     Some(Adapter {
         world: world?,
         component: component?,
         realms: realms?,
         ports: ports?,
         credential: credential?,
+        reach,
+        docs,
+        git_root,
+        container_hosts,
+        kit_sha256,
+        kit_names,
+        token_shapes,
     })
 }
 
@@ -2176,13 +2433,19 @@ mod tests {
             })
         );
         assert_eq!(
-            super::upstream_url(&super::upstream("npm:pad@1.0.0").unwrap(), "lib/pad.js").unwrap(),
+            super::upstream_url(
+                &super::upstream("npm:pad@1.0.0").unwrap(),
+                "lib/pad.js",
+                crate::plugin::hosts::shipped()
+            )
+            .unwrap(),
             "https://registry.npmjs.org/pad/-/pad-1.0.0.tgz#lib/pad.js"
         );
         assert_eq!(
             super::upstream_url(
                 &super::upstream(&format!("git:github.com/o/r@{commit}")).unwrap(),
-                "x.js"
+                "x.js",
+                crate::plugin::hosts::shipped()
             )
             .unwrap(),
             format!("https://raw.githubusercontent.com/o/r/{commit}/x.js")
@@ -2204,18 +2467,75 @@ mod tests {
         }
         // A file that is not a plain path, and a host the release does
         // not name, build no address.
-        assert!(
-            super::upstream_url(&super::upstream("npm:pad@1.0.0").unwrap(), "../x.js").is_err()
-        );
-        assert!(super::upstream_url(&super::upstream("npm:pad@1.0.0").unwrap(), "").is_err());
+        assert!(super::upstream_url(
+            &super::upstream("npm:pad@1.0.0").unwrap(),
+            "../x.js",
+            crate::plugin::hosts::shipped()
+        )
+        .is_err());
+        assert!(super::upstream_url(
+            &super::upstream("npm:pad@1.0.0").unwrap(),
+            "",
+            crate::plugin::hosts::shipped()
+        )
+        .is_err());
         assert_eq!(
             super::upstream_url(
                 &super::upstream(&format!("git:git.example/o/r@{commit}")).unwrap(),
-                "x.js"
+                "x.js",
+                crate::plugin::hosts::shipped()
             )
             .unwrap_err(),
             "no address to build for the host git.example"
         );
+    }
+
+    /// The fetch builds its address from the list it is given, never one
+    /// it keeps: with a made up list of two hosts the second stands and
+    /// github.com finds no address while the list does not name it
+    /// (tehas-app/tehas-factory#5087).
+    #[test]
+    fn the_fetch_builds_from_the_list_it_is_given_and_not_one_it_keeps() {
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let two = crate::plugin::hosts::parse(
+            br#"{"api":1,"git":[
+                {"host":"example.org","file":"https://raw.example.org/{owner}/{repo}/{commit}/{file}"},
+                {"host":"example.net","file":"https://raw.example.net/{owner}/{repo}/{commit}/{file}"}
+            ]}"#,
+        )
+        .expect("the made up list of two hosts parses");
+        assert_eq!(
+            super::upstream_url(
+                &super::upstream(&format!("git:example.net/o/r@{commit}")).unwrap(),
+                "x.js",
+                &two
+            )
+            .unwrap(),
+            format!("https://raw.example.net/o/r/{commit}/x.js")
+        );
+        assert_eq!(
+            super::upstream_url(
+                &super::upstream(&format!("git:github.com/o/r@{commit}")).unwrap(),
+                "x.js",
+                &two
+            )
+            .unwrap_err(),
+            "no address to build for the host github.com"
+        );
+    }
+
+    #[test]
+    fn an_upstream_whose_owner_or_name_is_a_dot_or_a_double_dot_is_no_upstream() {
+        let commit = "a".repeat(40);
+        for bad in [
+            &format!("git:github.com/./r@{commit}"),
+            &format!("git:github.com/../r@{commit}"),
+            &format!("git:github.com/o/.@{commit}"),
+            &format!("git:github.com/o/..@{commit}"),
+        ] {
+            assert_eq!(super::upstream(bad), None, "{bad}");
+            assert!(!super::is_upstream(bad), "{bad}");
+        }
     }
 
     /// The manifest is read, or the test panics with every reason.
@@ -2300,6 +2620,71 @@ mod tests {
             "adapter": serde_json::from_str::<Value>(&adapter_block()).unwrap()
         }))
         .to_string()
+    }
+
+    /// The adapter manifest with the kit fields stood as the pair asks:
+    /// hash and names together, or one of them alone.
+    fn kit(had_hash: bool, had_names: bool) -> String {
+        let mut m: Map<String, Value> = serde_json::from_str(&adapter()).unwrap();
+        if had_hash {
+            m["adapter"]["kit_sha256"] = json!(sha());
+        }
+        if had_names {
+            m["adapter"]["kit_names"] = json!(["build", "lint"]);
+        }
+        Value::Object(m).to_string()
+    }
+
+    /// The kit pair with the hash text given as stated.
+    fn kit_hash(bad: &str) -> String {
+        let mut m: Map<String, Value> = serde_json::from_str(&kit(true, true)).unwrap();
+        m["adapter"]["kit_sha256"] = json!(bad);
+        Value::Object(m).to_string()
+    }
+
+    /// The kit pair with the names list given as stated.
+    fn kit_names(names: &[&str]) -> String {
+        let mut m: Map<String, Value> = serde_json::from_str(&kit(true, true)).unwrap();
+        m["adapter"]["kit_names"] = json!(names);
+        Value::Object(m).to_string()
+    }
+
+    /// The manifest with one kit half stood as a bare null beside the
+    /// other half whole.
+    fn kit_null_one(field: &str) -> String {
+        let mut m: Map<String, Value> = serde_json::from_str(&kit(true, true)).unwrap();
+        m["adapter"][field] = Value::Null;
+        Value::Object(m).to_string()
+    }
+
+    /// The kit pair with both halves stood as bare nulls.
+    fn kit_null_both() -> String {
+        let mut m: Map<String, Value> = serde_json::from_str(&kit(true, true)).unwrap();
+        m["adapter"]["kit_sha256"] = Value::Null;
+        m["adapter"]["kit_names"] = Value::Null;
+        Value::Object(m).to_string()
+    }
+
+    /// The kit half stood as a bare null with the other absent.
+    fn kit_null_alone(field: &str) -> String {
+        let mut m: Map<String, Value> = serde_json::from_str(&adapter()).unwrap();
+        m["adapter"][field] = Value::Null;
+        Value::Object(m).to_string()
+    }
+
+    /// The adapter block with one optional field stood as a bare null.
+    fn adapter_field_null(field: &str) -> String {
+        let mut m: Map<String, Value> = serde_json::from_str(&adapter()).unwrap();
+        m["adapter"][field] = Value::Null;
+        Value::Object(m).to_string()
+    }
+
+    /// The kit pair with nine names, one past the kit list's bound.
+    fn kit_names_nine() -> String {
+        let names: Vec<String> = (0..9).map(|i| format!("n{i}")).collect();
+        let mut m: Map<String, Value> = serde_json::from_str(&kit(true, true)).unwrap();
+        m["adapter"]["kit_names"] = json!(names);
+        Value::Object(m).to_string()
     }
 
     /// The sixteen names the standard's §5 gives plain, filled to a count
@@ -3316,6 +3701,63 @@ mod tests {
                 ),
                 true,
             ),
+            (
+                "an adapter with its kit stood together",
+                kit(true, true),
+                true,
+            ),
+            ("a kit hash with no names", kit(true, false), false),
+            ("kit names with no hash", kit(false, true), false),
+            ("a kit hash of capitals", kit_hash(&"A".repeat(64)), false),
+            (
+                "a kit hash short of its length",
+                kit_hash(&"a".repeat(63)),
+                false,
+            ),
+            ("no kit names", kit_names(&[]), false),
+            ("a ninth kit name", kit_names_nine(), false),
+            ("a kit name of capitals", kit_names(&["Build"]), false),
+            (
+                "a kit name named twice",
+                kit_names(&["build", "build"]),
+                false,
+            ),
+            (
+                "a kit hash with its names stood null",
+                kit_null_one("kit_names"),
+                false,
+            ),
+            (
+                "kit names with their hash stood null",
+                kit_null_one("kit_sha256"),
+                false,
+            ),
+            ("a kit pair both stood null", kit_null_both(), false),
+            (
+                "a kit hash stood null alone",
+                kit_null_alone("kit_sha256"),
+                false,
+            ),
+            (
+                "an adapter docs stood null",
+                adapter_field_null("docs"),
+                false,
+            ),
+            (
+                "an adapter git root stood null",
+                adapter_field_null("git_root"),
+                false,
+            ),
+            (
+                "adapter container hosts stood null",
+                adapter_field_null("container_hosts"),
+                false,
+            ),
+            (
+                "adapter token shapes stood null",
+                adapter_field_null("token_shapes"),
+                false,
+            ),
         ];
         for (what, m, accepts) in cases {
             let m: Value = serde_json::from_str(&m).unwrap();
@@ -3921,7 +4363,278 @@ mod tests {
                 realms: [Realm::Issues].to_vec(),
                 ports: ["p".into()].to_vec(),
                 credential: "github".into(),
+                reach: None,
+                docs: None,
+                git_root: None,
+                container_hosts: None,
+                kit_sha256: None,
+                kit_names: None,
+                token_shapes: None,
             })
+        );
+    }
+
+    /// The kit fields as the reader holds them: together or not at all,
+    /// the hash sixty-four hex digits, one to eight names of the kit
+    /// shape, no name named twice. The schema agrees case for case in
+    /// the agree law above.
+    #[test]
+    fn an_adapters_kit_fields_stand_together_in_their_shapes() {
+        let a = reads(&kit(true, true)).adapter.expect("the kit pair");
+        assert_eq!(a.kit_sha256.as_deref(), Some(sha().as_str()));
+        assert_eq!(a.kit_names.as_deref().expect("names"), ["build", "lint"]);
+        refuses(&kit(true, false), "kit_sha256 and kit_names stand together");
+        refuses(&kit(false, true), "kit_sha256 and kit_names stand together");
+        refuses(&kit_hash(&"a".repeat(63)), "adapter.kit_sha256: expected");
+        refuses(&kit_names(&[]), "adapter.kit_names: names at least one");
+        refuses(&kit_names_nine(), "adapter.kit_names: at most 8");
+        refuses(
+            &kit_names(&["Build"]),
+            "adapter.kit_names: expected a kit name",
+        );
+        refuses(
+            &kit_names(&["build", "build"]),
+            "adapter.kit_names: build is named twice",
+        );
+    }
+
+    /// The reach, one shape for the manifest and the entry, in the
+    /// words of a fixture depot of yards and sheds.
+    const ADAPTER_REACH: &str = r#"{"roots":[{"origin":"depot","path":"/v9/yards/{owner}/sheds/{name}","barred":["yards"]}],"exact":[{"origin":"depot","method":"GET","path":"/v9/seek","vars":{},"keys":{"q":"text(2000)"},"body":null,"credential":"person","search":true,"methods":["depot.seek"]}],"persisted":{"origin":"depot","path":"/v9/ask"},"search":{"scope":"shed","plain":["is"],"dated":["closed"],"refused":["org"],"key":"q"},"answers":{"data":"note","roots":{"note":"own"},"identity":{"at":["at"],"number":"no","name":"who"},"references":[],"accounts":[],"account_keys":[],"self_keys":[],"stub_keys":[],"bare_keys":[],"connection":[],"items":"nodes","linked":[]}}"#;
+
+    /// An adapter's block that declares every field it may declare, as
+    /// its own JSON text.
+    fn declared_block() -> String {
+        let mut b: Map<String, Value> = serde_json::from_str(&adapter_block()).unwrap();
+        b.insert("reach".into(), serde_json::from_str(ADAPTER_REACH).unwrap());
+        b.insert("docs".into(), json!("https://docs.example/adapter"));
+        b.insert("git_root".into(), json!("https://api.example.com/"));
+        b.insert("container_hosts".into(), json!(["depot.example"]));
+        b.insert(
+            "token_shapes".into(),
+            json!([{"prefix": "fix_", "rest": "base64url", "least": 20}]),
+        );
+        Value::Object(b).to_string()
+    }
+
+    fn declared() -> String {
+        set(&adapter(), "adapter", declared_block())
+    }
+
+    /// The declared fields read, and read as none when the block names
+    /// none.
+    #[test]
+    fn the_adapter_declares_its_reach_and_its_words() {
+        let m = reads(&declared());
+        let a = m.adapter.expect("the block");
+        let reach = a.reach.expect("the reach");
+        assert_eq!(reach.roots[0].path, "/v9/yards/{owner}/sheds/{name}");
+        assert_eq!(a.docs.as_deref(), Some("https://docs.example/adapter"));
+        assert_eq!(a.git_root.as_deref(), Some("https://api.example.com/"));
+        assert_eq!(a.container_hosts, Some(vec!["depot.example".to_string()]));
+        assert_eq!(
+            a.token_shapes,
+            Some(vec![crate::plugin::vetted::TokenShape {
+                prefix: "fix_".to_string(),
+                rest: crate::plugin::vetted::TokenRest::Base64Url,
+                least: 20,
+                person: false,
+            }])
+        );
+        let plain = reads(&adapter());
+        assert_eq!(plain.adapter.expect("the block").reach, None);
+    }
+
+    /// An exact row's variable may carry an identity value type: the
+    /// shipped schema admits `bigid`, `login` and `tag` beside the old
+    /// words, and now the git objects `sha` and `ref` beside them, the
+    /// reader reads such a row whole, and the pattern still refuses what
+    /// only looks like the words.
+    #[test]
+    fn an_exact_line_admits_the_identity_value_types() {
+        let s = api("plugin-manifest.schema.json");
+        let with_ty = |ty: &str| {
+            let mut r: Value = serde_json::from_str(ADAPTER_REACH).unwrap();
+            r["exact"].as_array_mut().unwrap().push(json!({
+                "origin": "depot", "method": "GET", "path": "/v9/cards/{id}",
+                "vars": {"id": {"ty": ty, "source": "argument"}},
+                "keys": {}, "body": null, "credential": "person",
+                "methods": ["depot.read"]
+            }));
+            let mut b: Map<String, Value> = serde_json::from_str(&adapter_block()).unwrap();
+            b.insert("reach".into(), r);
+            set(&adapter(), "adapter", Value::Object(b))
+        };
+        for word in ["bigid", "login", "tag", "sha", "ref"] {
+            let m = with_ty(word);
+            let v: Value = serde_json::from_str(&m).unwrap();
+            assert!(fits(&v, &s), "{word}: the shipped schema admits the kind");
+            let reach = reads(&m)
+                .adapter
+                .expect("the block")
+                .reach
+                .expect("the reach");
+            assert_eq!(
+                reach.exact[1].vars["id"].ty, word,
+                "{word}: the reader answers the kind"
+            );
+        }
+        for bad in ["nonsense", "Text", "bigidx", "logins", ""] {
+            let v: Value = serde_json::from_str(&with_ty(bad)).unwrap();
+            assert!(!fits(&v, &s), "{bad}: not a kind the pattern admits");
+        }
+    }
+
+    /// A row of a `tag` reads, vets and loads whole: the manifest schema
+    /// admits the kind, the vetted list admits it for its rows as the
+    /// manifest does, and the reader keeps the row whole. `ref` and `sha`
+    /// name the git objects and stand beside the tag.
+    #[test]
+    fn a_tag_row_reads_vets_and_loads_whole() {
+        let mut r: Value = serde_json::from_str(ADAPTER_REACH).unwrap();
+        r["exact"].as_array_mut().unwrap().push(json!({
+            "origin": "depot", "method": "GET", "path": "/v9/yards/{mark}",
+            "vars": {"mark": {"ty": "tag", "source": "argument"}},
+            "keys": {}, "body": null, "credential": "person",
+            "methods": ["depot.mark"]
+        }));
+        let mut b: Map<String, Value> = serde_json::from_str(&adapter_block()).unwrap();
+        b.insert("reach".into(), r);
+        let m = set(&adapter(), "adapter", Value::Object(b));
+        let v: Value = serde_json::from_str(&m).unwrap();
+        assert!(
+            fits(&v, &api("plugin-manifest.schema.json")),
+            "the manifest admits a row of a tag"
+        );
+        let list = api("vetted-list.schema.json");
+        let ty_at_list = &list["properties"]["plugins"]["items"]["properties"]["vetted"]
+            ["properties"]["reach"]["properties"]["exact"]["items"]["properties"]["vars"]
+            ["additionalProperties"]["properties"]["ty"];
+        assert!(
+            fits(&json!("tag"), ty_at_list),
+            "the vetted list admits a row of a tag"
+        );
+        assert!(
+            fits(&json!("ref"), ty_at_list),
+            "the vetted list leaves out a row naming a ref"
+        );
+        assert!(
+            fits(&json!("sha"), ty_at_list),
+            "the vetted list leaves out a row naming a sha"
+        );
+        let reach = reads(&m)
+            .adapter
+            .expect("the block")
+            .reach
+            .expect("the reach");
+        let row = &reach.exact[1];
+        assert_eq!(row.path, "/v9/yards/{mark}");
+        assert_eq!(row.vars["mark"].ty, "tag");
+        assert_eq!(row.vars["mark"].source, tehas_ports::Source::Argument);
+    }
+
+    /// The pages of the reach are held to the manifest's origins, as
+    /// the git root is (H21): a page is the entry's, so a build cannot
+    /// carry a person, with their consent, to another site.
+    #[test]
+    fn a_page_is_the_entrys_own_host() {
+        let with = |host: &str| {
+            let mut b: Map<String, Value> = serde_json::from_str(&declared_block()).unwrap();
+            let mut r: Value = serde_json::from_str(ADAPTER_REACH).unwrap();
+            r["exact"][0]["pages"] = json!({"sign-in": {
+                "origin": host,
+                "path": "/login",
+                "query": {"state": "{state}"}
+            }});
+            b.insert("reach".into(), r);
+            set(&adapter(), "adapter", Value::Object(b))
+        };
+        let m = reads(&with("api.example.com"));
+        assert!(
+            m.adapter
+                .expect("the block")
+                .reach
+                .expect("the reach")
+                .exact[0]
+                .pages
+                .is_some(),
+            "the entry's own host is held"
+        );
+        let why = refuses(&with("other.example"), "names no origin");
+        assert!(
+            why.iter().any(|w| w.starts_with("adapter.reach:")),
+            "{why:?}"
+        );
+    }
+
+    /// Each declared field is refused by its own name when it breaks
+    /// its own bounds, and a reach that breaks a law is refused whole.
+    #[test]
+    fn a_broken_declaration_is_refused() {
+        let with = |key: &str, v: Value| {
+            let mut b: Map<String, Value> = serde_json::from_str(&declared_block()).unwrap();
+            b.insert(key.into(), v);
+            set(&adapter(), "adapter", Value::Object(b))
+        };
+        refuses(&with("reach", json!({"roots": []})), "adapter.reach");
+        refuses(
+            &with(
+                "reach",
+                json!({"roots": [{"origin": "depot", "path": "/v9/yards/{owner}", "barred": []}]}),
+            ),
+            "adapter.reach",
+        );
+        refuses(
+            &with(
+                "reach",
+                json!({"roots": [{"origin": "depot", "path": "/v9/yards/{owner}/sheds/{name}", "barred": []}], "extra": 1}),
+            ),
+            "adapter.reach",
+        );
+        refuses(&with("docs", json!("http://docs.example/")), "adapter.docs");
+        refuses(
+            &with("docs", json!("https://docs.example/?q=1")),
+            "adapter.docs",
+        );
+        for bad in [
+            "https://api.example.com/; rm -rf /tmp",
+            "https://api.example.com",
+            "https://api.example.com/$(id)",
+        ] {
+            refuses(&with("git_root", json!(bad)), "adapter.git_root");
+        }
+        refuses(
+            &with("git_root", json!("https://evil.example/")),
+            "adapter.git_root",
+        );
+        refuses(
+            &with("container_hosts", json!(["localhost"])),
+            "adapter.container_hosts",
+        );
+        refuses(
+            &with("container_hosts", json!(["Depot.example"])),
+            "adapter.container_hosts",
+        );
+        refuses(
+            &with(
+                "token_shapes",
+                json!([{"prefix": "fi", "rest": "base64url", "least": 20}]),
+            ),
+            "adapter.token_shapes",
+        );
+        refuses(
+            &with(
+                "token_shapes",
+                json!([{"prefix": "fix_", "rest": "hex", "least": 20}]),
+            ),
+            "adapter.token_shapes",
+        );
+        refuses(
+            &with(
+                "token_shapes",
+                json!([{"prefix": "fix_", "rest": "base64url", "least": 9}]),
+            ),
+            "adapter.token_shapes",
         );
     }
 
@@ -4582,7 +5295,7 @@ mod tests {
         refuses_under(&set(&bare(), "requires", json!({"tehas": "2.1"})), why);
     }
 
-    /// std4 §11, msg 5351: the claim is one key, the annex's own name, to
+    /// std4 §11: the claim is one key, the annex's own name, to
     /// that release version. Every other shape is refused, each with its
     /// own reason, and a name off the grammar is refused as surely as a
     /// name of another annex.
@@ -5606,7 +6319,12 @@ mod tests {
                 true,
                 Box::new(|t| {
                     let npm = super::upstream("npm:pad@1.0.0").unwrap();
-                    vec![super::upstream_url(&npm, &format!("{t}/..")).unwrap_err()]
+                    vec![super::upstream_url(
+                        &npm,
+                        &format!("{t}/.."),
+                        crate::plugin::hosts::shipped(),
+                    )
+                    .unwrap_err()]
                 }),
             ),
             (
@@ -5614,7 +6332,10 @@ mod tests {
                 false,
                 Box::new(move |t| {
                     let git = super::upstream(&format!("git:{t}/o/r@{commit}")).unwrap();
-                    vec![super::upstream_url(&git, "x.js").unwrap_err()]
+                    vec![
+                        super::upstream_url(&git, "x.js", crate::plugin::hosts::shipped())
+                            .unwrap_err(),
+                    ]
                 }),
             ),
         ];

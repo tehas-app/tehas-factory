@@ -19,10 +19,8 @@ const LAYERS: &[&[&str]] = &[
     &["tehas-core", "tehas-wiki-collect", "tehas-adapter-api"],
     &["attach", "tehas-plugin-api"],
     &[
-        "tehas-github",
         "store",
         "analytics",
-        "tehas-items",
         "tehas-host-feed",
         "tehas-mesh-feed",
         "tehas-front",
@@ -40,9 +38,6 @@ const LAYERS: &[&[&str]] = &[
 const PURE: &[&str] = &["tehas-ports"];
 const PURE_MAY_USE: &[&str] = &["serde", "serde_json", "regex", "sha2"];
 
-/// The adapter a library may not depend on: only a program's wiring does.
-const ADAPTER: &str = "tehas-github";
-
 const HEADER: &str = "| Crate | Depends on | Its tests also use |\n| --- | --- | --- |";
 const NOTHING: &str = "nothing of the workspace";
 
@@ -55,7 +50,6 @@ struct Edges {
 struct Crate {
     edges: Edges,
     outside: BTreeSet<String>,
-    has_bin: bool,
 }
 
 fn console() -> PathBuf {
@@ -104,13 +98,6 @@ fn metadata() -> BTreeMap<String, Crate> {
         let mut krate = Crate {
             edges: Edges::default(),
             outside: BTreeSet::new(),
-            has_bin: p["targets"].as_array().into_iter().flatten().any(|t| {
-                t["kind"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|k| k == "bin")
-            }),
         };
         for d in p["dependencies"].as_array().into_iter().flatten() {
             let name = d["name"].as_str().expect("a dependency has a name");
@@ -250,19 +237,6 @@ fn a_pure_crate_uses_only_the_allowed_outside_crates() {
             assert!(
                 PURE_MAY_USE.contains(&dep.as_str()),
                 "{name} is pure and uses {dep}, not one of {PURE_MAY_USE:?} (R3, R8)"
-            );
-        }
-    }
-}
-
-#[test]
-fn only_a_program_depends_on_the_adapter() {
-    for (name, krate) in workspace() {
-        if krate.edges.normal.contains(ADAPTER) {
-            assert!(
-                krate.has_bin,
-                "{name} is a library with no program and depends on {ADAPTER}: \
-                 only a program's wiring may (R2, R8)"
             );
         }
     }

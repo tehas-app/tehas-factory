@@ -58,7 +58,7 @@ each given to it read only:
 - `~/tehas/mcp/`, the two files `tehasbot status` asks `analytics` to write on
   each poll: the sessions snapshot `sessions.jsonl` and the outcomes counts
   `outcomes.jsonl`, each with a `.stamp` line beside it, and the
-  [tickets](#tickets) the status run reads from GitHub. All are private to the
+  [tickets](#tickets) the status run reads from the adapter. All are private to the
   tehas user and never published;
 - `~/tehas/logs/`, where each cycle and planning turn leaves its logs, and
   where the dispatcher and refresh write `dispatch.log` and `refresh.log`.
@@ -66,7 +66,7 @@ each given to it read only:
 With `TEHAS_MCP_CHECKOUT` set, it reads a fourth: the
 [shared checkout](#the-shared-checkout), read only.
 
-It reads nothing else on the host and calls nothing: not GitHub, not Docker,
+It reads nothing else on the host and calls nothing: not the adapter, not Docker,
 not a model, and no `git` program. It reads the checkout itself. Each tool copies only the keys it names from those
 files. A key the files gain later is not served until a release names it.
 
@@ -180,7 +180,16 @@ without it), and nothing else: no Docker socket, no SSH key, no token, nothing f
 `~/.config/tehas` but the keys. With `TEHAS_MCP_CHECKOUT` set, it is also
 given that directory at `/checkout` and `~/tehas/run/mcp-fetch` at
 `/run/tehas/fetch`, both read only, and `--checkout /checkout
---checkout-fetch /run/tehas/fetch/fetch.sock`.
+--checkout-fetch /run/tehas/fetch/fetch.sock`. When the instance's adapter
+host stands installed, the folder of the server's own adapter socket,
+`/var/lib/tehas/<id>/mcp` (made by `bootstrap.sh plugins`, mode 2711,
+holding that one socket), is given too at `/run/tehas/adapter` read only,
+with `--adapter-dir /run/tehas/adapter`: the links are read at the one
+socket inside the folder, and nothing of the folder of the five caller
+sockets enters the container. Where the host stands installed and cannot
+be answered, the server says so once in its log and leaves the links out;
+a server started before the adapter host has ever started is given no
+mount, and the command that starts it says so.
 It is on a network of its own, `tehas-mcp`,
 made without masquerade, so it cannot reach the internet; the host itself is
 still one hop away. The command makes the network, and refuses to start on a
@@ -259,15 +268,18 @@ history through these tools. Give one only to someone who may read it.
 While the server is on, each run of `tehasbot status` also reads the
 repository's issues and pull requests changed since its last read, and writes
 one file for each under `~/tehas/mcp/tickets/`: its title, state, author,
-labels, body and comments (the first 50), the epic it is part of and its
-sub-issues, and for a pull request the commit it merged as and the issues it
-closes. It reads with GitHub's search, oldest change first, at most four pages
-of 50 a poll, so the first read of a long history is spread over polls, and
-`.cursor.json` in the same directory says how far it has come. A read that
-fails keeps what it wrote. With the server off it reads nothing.
+labels, body and comments, the epic it is part of and its sub-issues, and for
+a pull request the commit it merged as and the issues it closes. It reads
+through the factory's ports: three reads a poll, the issues, the plans and
+the pull requests, oldest change first, at most two hundred items each, so
+the rest of a long history waits for the next poll. `.cursor.json` in the same
+directory holds each read's own cursor, the time the reads have reached
+together, which the ticket tools answer as `readUpTo`, and the time of the
+last whole run. A read that fails keeps what it wrote. With the server off it
+reads nothing.
 
 A full key is served `factory_ticket` and `factory_tickets` from those files.
-The server asks GitHub nothing, and the directory is part of `~/tehas/mcp`, so
+The server asks the adapter nothing, and the directory is part of `~/tehas/mcp`, so
 the container is given nothing new. Bodies, comments and titles are masked as
 a log is, and a search matches the masked text, so a secret the mask hides is
 not found by its value either. A dashboard key is served neither.
@@ -385,7 +397,7 @@ says, is served as `unknown`. The schemas list the same words.
 them: `time` is when the health file was written, `queue.time` when the queue
 snapshot it counted `queue` from was written, and `generatedAt` when the
 snapshot served beside it was. The dispatcher writes them each poll, every two
-minutes, but a poll that cannot read GitHub still writes the health file, so a
+minutes, but a poll that cannot read the adapter still writes the health file, so a
 fresh `time` can sit beside counts from an older snapshot. `stale` is true when
 any of the three is more than ten minutes ago, and left out when none can be
 read. `cycles` comes from the health file and `queue.building` from the
@@ -436,7 +448,7 @@ the one pattern of a work run's result of that issue. A result over 1 MiB, a
 link, or one that is not JSON is not read, and the answer says `unreadable`.
 `sig` is the hash the cycle signs its park with, of the step, cap, park reason,
 failure kind and cause the run recorded, so it matches the marker on the
-issue's park comment without a call to GitHub. The check lines are the
+issue's park comment without a call to the adapter. The check lines are the
 runner's own extract of the evidence, then the lines of its evidence that say
 `FAIL`, `FAILED`, `not ok` or `failed checks`. A line held in another, as
 the runner cuts or quotes one, is given once, the longer kept. When the

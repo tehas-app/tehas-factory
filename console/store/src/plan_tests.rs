@@ -246,7 +246,7 @@ fn plan_begin_replaces_an_ended_session_and_its_children() {
             "--session",
             "s1",
             "--filed",
-            "https://github.com/o/r/issues/5",
+            "5=https://example.test/o/r/issues/5",
         ],
     )
     .unwrap();
@@ -599,7 +599,7 @@ fn a_finished_turn_records_its_session_options_filed_and_outcome_file() {
             "--option",
             "No",
             "--filed",
-            "https://github.com/o/r/issues/7",
+            "7=https://example.test/o/r/issues/7",
             "--out",
             out.to_str().unwrap(),
         ],
@@ -617,7 +617,7 @@ fn a_finished_turn_records_its_session_options_filed_and_outcome_file() {
     assert_eq!(p["running"], false);
     assert_eq!(p["failed"], false);
     assert_eq!(p["turn_rc"], 0);
-    assert_eq!(p["filed"], json!(["https://github.com/o/r/issues/7"]));
+    assert_eq!(p["filed"], json!(["https://example.test/o/r/issues/7"]));
     let h: (i64, i64, String, String, i64, i64, String, String, String) = conn(&home)
         .query_row(
             "SELECT id, turn, outcome, session, started_at, rc, by_account, label, filed_json FROM plan_history",
@@ -645,7 +645,7 @@ fn a_finished_turn_records_its_session_options_filed_and_outcome_file() {
             0,
             "alice",
             plan_label().as_str(),
-            r#"["https://github.com/o/r/issues/7"]"#
+            r#"["https://example.test/o/r/issues/7"]"#
         )
     );
     // Posted: the outcome file is no longer pending.
@@ -678,24 +678,158 @@ fn filed_keeps_the_url_of_another_repository() {
             "--session",
             "s",
             "--filed",
-            "https://github.com/a/b/issues/3",
+            "3=https://example.test/a/b/issues/3",
             "--filed",
-            "https://github.com/c/d/issues/3",
+            "3=https://example.test/c/d/issues/3",
             "--filed",
-            "https://github.com/a/b/issues/3",
+            "3=https://example.test/a/b/issues/3",
         ],
     )
     .unwrap();
     assert_eq!(
         show(&home, 24)["filed"],
         json!([
-            "https://github.com/a/b/issues/3",
-            "https://github.com/c/d/issues/3"
+            "https://example.test/a/b/issues/3",
+            "https://example.test/c/d/issues/3"
         ])
     );
     assert_eq!(
         one::<i64>(&home, "SELECT min(filed_issue) FROM planning_filed"),
         3
+    );
+}
+
+/// (F-C5b bound end) A caller whose reading of the site never answered
+/// gives the whole address alone: the record keeps it, and the next turn
+/// reads it as filed. A later marker of the same address fills in the
+/// number that reading gave, and loses nothing of the address.
+#[test]
+fn a_filed_address_without_a_number_is_kept_until_a_reading_gives_one() {
+    let home = home("plan-bare-filed");
+    begin(&home, 31);
+    turn_end(
+        &home,
+        31,
+        1,
+        &[
+            "--outcome",
+            "finished",
+            "--rc",
+            "0",
+            "--session",
+            "s",
+            "--filed",
+            "https://example.test/a/b/t/9",
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        show(&home, 31)["filed"],
+        json!(["https://example.test/a/b/t/9"]),
+        "the address stands for itself until a reading names it"
+    );
+    assert_eq!(
+        one::<i64>(
+            &home,
+            "SELECT filed_issue FROM planning_filed WHERE issue = 31"
+        ),
+        0,
+        "no number is claimed for it"
+    );
+    answer(&home, 31, 2, "alice").unwrap();
+    turn_end(
+        &home,
+        31,
+        2,
+        &[
+            "--outcome",
+            "finished",
+            "--rc",
+            "0",
+            "--session",
+            "s",
+            "--filed",
+            "9=https://example.test/a/b/t/9",
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        show(&home, 31)["filed"],
+        json!(["https://example.test/a/b/t/9"]),
+        "the filling lost nothing of the address"
+    );
+    assert_eq!(
+        one::<i64>(
+            &home,
+            "SELECT filed_issue FROM planning_filed WHERE issue = 31"
+        ),
+        9,
+        "the reading's number fills the number-free form"
+    );
+}
+
+/// The whole-address form is read FIRST: an equals sign may live inside
+/// an address, for a query names a page, and a text split at the first
+/// one is no marker, which would refuse the whole end. No numbered form
+/// begins like an address, so the two forms never trade a reading, and
+/// a text that reads as neither is none for the caller to clean.
+#[test]
+fn an_address_holding_an_equals_sign_is_read_whole_and_a_text_that_is_none_is_cleaned() {
+    assert_eq!(
+        crate::plan::filed_marker("https://x.test/a?b=1"),
+        Some(("https://x.test/a?b=1".to_string(), 0)),
+        "an address with a query is a whole address, not half a marker"
+    );
+    assert_eq!(
+        crate::plan::filed_marker("9=https://x.test/a?b=1"),
+        Some(("https://x.test/a?b=1".to_string(), 9)),
+        "the numbered form keeps its number across a query"
+    );
+    assert_eq!(
+        crate::plan::filed_marker("no address at all"),
+        None,
+        "a text that is neither form is none"
+    );
+}
+
+/// (F-C5b c) A row an earlier release wrote: that release derived the
+/// number from the github address itself, and an address of no such shape
+/// never reached the table. The read is the url column alone, so the row
+/// of the earlier release reads as before and stands beside what a caller
+/// now files with its own number beside the address.
+#[test]
+fn a_row_an_earlier_release_wrote_is_read_as_before() {
+    let home = home("plan-old-row");
+    begin(&home, 27);
+    let c = conn(&home);
+    c.execute(
+        "INSERT INTO planning_filed (issue, url, filed_issue, at) VALUES (27, ?1, 12, '2026-11-01T00:00:00Z')",
+        ["https://github.com/acme/widget/issues/12"],
+    )
+    .unwrap();
+    drop(c);
+    turn_end(
+        &home,
+        27,
+        1,
+        &[
+            "--outcome",
+            "finished",
+            "--rc",
+            "0",
+            "--session",
+            "s",
+            "--filed",
+            "5=https://fake.test/acme/widget/t/5",
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        show(&home, 27)["filed"],
+        json!([
+            "https://fake.test/acme/widget/t/5",
+            "https://github.com/acme/widget/issues/12"
+        ])
     );
 }
 
@@ -715,7 +849,7 @@ fn plan_session_brief_and_filed_survive_a_failed_turn() {
             "--session",
             "s",
             "--filed",
-            "https://github.com/o/r/issues/9",
+            "9=https://example.test/o/r/issues/9",
         ],
     )
     .unwrap();
@@ -730,7 +864,7 @@ fn plan_session_brief_and_filed_survive_a_failed_turn() {
     let p = &v["planning"];
     assert_eq!(p["session"], "s");
     assert_eq!(p["brief"], "the brief");
-    assert_eq!(p["filed"], json!(["https://github.com/o/r/issues/9"]));
+    assert_eq!(p["filed"], json!(["https://example.test/o/r/issues/9"]));
     assert_eq!(p["failed"], true);
     assert_eq!(p["pending"], true);
     assert_eq!(p["options"], json!([]));
@@ -860,7 +994,10 @@ fn cleaned_options_never_fail_a_turn() {
         args.push("--option".into());
         args.push(format!("o{i}"));
     }
-    args.extend(["--filed".into(), "http://github.com/o/r/issues/1".into()]);
+    args.extend([
+        "--filed".into(),
+        "1=http://example.test/o/r/issues/1".into(),
+    ]);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let v = turn_end(&home, 31, 1, &refs).unwrap();
     assert_eq!(v["cleaned"], json!(["--option", "--filed"]));
@@ -1504,4 +1641,38 @@ fn a_view_names_one_issue() {
     let home = home("plan-view-args");
     let (rc, _) = call(&home, &["plan-view", "--open"]).unwrap_err();
     assert_eq!(rc, 64);
+}
+
+/// `plan-wait <issue>`: one poll of a waiting turn, answered with the
+/// count after the bump. With no open session there is nothing to wait,
+/// and the answer says so.
+#[test]
+fn the_wait_bumps_the_count_and_no_open_row_answers_nothing() {
+    let home = home("plan-wait");
+    begin(&home, 40);
+    assert_eq!(ok(&home, &["plan-wait", "40"])["waits"], json!(1));
+    assert_eq!(ok(&home, &["plan-wait", "40"])["waits"], json!(2));
+    finished(&home, 40, 1);
+    ok(&home, &["plan-end", "40", "--close"]);
+    assert_eq!(ok(&home, &["plan-wait", "40"])["waits"], Value::Null);
+}
+
+/// The answer takes the wait count back: the polls a turn waited on a
+/// reading of the site are no debt of the turn the answer starts.
+#[test]
+fn the_answer_takes_the_wait_count_back_to_nothing() {
+    let home = home("plan-wait-answer");
+    begin(&home, 41);
+    finished(&home, 41, 1);
+    ok(&home, &["plan-wait", "41"]);
+    ok(&home, &["plan-wait", "41"]);
+    assert_eq!(
+        one::<i64>(&home, "SELECT waits FROM planning WHERE issue = 41"),
+        2
+    );
+    answer(&home, 41, 2, "bob").unwrap();
+    assert_eq!(
+        one::<i64>(&home, "SELECT waits FROM planning WHERE issue = 41"),
+        0
+    );
 }

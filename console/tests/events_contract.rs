@@ -867,7 +867,7 @@ mod raised {
     macro_rules! console {
         ($w:expr, $words:expr) => {{
             let r = $w.sh(&format!(
-                "TEHAS_REPO=acme/widget '{}' tehas {}",
+                "TEHAS_REPO=acme/widget TEHAS_ADAPTER_APP_ID=1 '{}' tehas {}",
                 $w.console().display(),
                 $words
             ));
@@ -893,6 +893,9 @@ mod raised {
     #[test]
     fn the_envelopes_a_cycle_raises_fit_the_schema_and_their_witness() {
         let w = World::new("events-raised");
+        // The history's lines read their addresses back through the site,
+        // so the witness runs on a served one.
+        let _st = w.serve_keeping_gh(tehas_ports::fake::World::new().named("acme/widget"));
         let park = [
             "--status",
             "failed",
@@ -1360,6 +1363,9 @@ mod raised {
     #[test]
     fn every_start_ends_once_whoever_wrote_its_line() {
         let w = World::new("events-raised-ends");
+        // The history's lines read their addresses back through the site,
+        // so the witness runs on a served one.
+        let _st = w.serve_keeping_gh(tehas_ports::fake::World::new().named("acme/widget"));
         let mut all = Vec::new();
         let mut starts = Vec::new();
         let raise = |all: &mut Vec<Envelope>, e: Ended| all.extend(e.envelopes());

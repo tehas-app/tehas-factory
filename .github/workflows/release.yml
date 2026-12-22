@@ -1,6 +1,7 @@
-# The release of a tag: check the tag is a commit on main pushed by an admin,
-# build the programs, pack the tarball, sign it, check the signature, and
-# publish it as the tag's GitHub Release.
+# The release of a tag: check the tag is a commit on main, or an alpha's or a
+# beta's on the branch its minor is made on, pushed by an admin,
+# build the programs, pack the two tarballs, sign each, check each signature,
+# and publish them as the tag's GitHub Release.
 # Written by a person, not a work cycle: CI files are protected. This file is
 # a gate file (GATE_PATHS in scripts/check-repo-settings.py names it). The
 # interface it calls is scripts/pack-release.sh and scripts/release-notes.sh,
@@ -12,27 +13,41 @@
 # published the same way, marked as a GitHub prerelease and never as the
 # latest release: tehas update installs one only when it is named.
 #
-# Assets of a release vX.Y.Z, three for each architecture it is built for
-# (x86_64 today), and nothing else:
-#   tehas-vX.Y.Z-linux-<arch>.tar.gz           the tarball
-#   tehas-vX.Y.Z-linux-<arch>.tar.gz.sha256    its hash, for sha256sum -c
-#   tehas-vX.Y.Z-linux-<arch>.tar.gz.minisig   its signature
+# Assets of a release vX.Y.Z, and nothing else, for each architecture it is
+# built for (x86_64 today). Through 2.2 a release carries six files: the one
+# packed tree under two top folders, so that hosts of 2.0 and 2.1 keep
+# finding the file they ask for while readers of the new name take theirs.
+# From 2.3 a release carries the tehas-factory three alone:
+#   tehas-factory-vX.Y.Z-linux-<arch>.tar.gz           the tarball, under tehas-factory-vX.Y.Z/
+#   tehas-factory-vX.Y.Z-linux-<arch>.tar.gz.sha256    its hash, for sha256sum -c
+#   tehas-factory-vX.Y.Z-linux-<arch>.tar.gz.minisig   its signature
+#   tehas-vX.Y.Z-linux-<arch>.tar.gz                   the same tarball, under tehas-vX.Y.Z/
+#   tehas-vX.Y.Z-linux-<arch>.tar.gz.sha256            its hash, for sha256sum -c
+#   tehas-vX.Y.Z-linux-<arch>.tar.gz.minisig           its signature
+# Each signature covers the files of one package, and its comment names the
+# package it signs.
 #
-# Beside the programs, the tarball carries under tehas-vX.Y.Z/ the installer
+# Beside the programs, each tarball carries under its top folder the installer
 # (host/release/install), the front of a machine with no factory
 # (libexec/front/tehas-front), the default vetted entries and the blessed
 # list (api/plugins-default, api/plugins-blessed), the plugin engine
 # api/engine/pin names with its WIT listing (libexec/engine/engine.wasm and
-# engine.wasm.wit) and the adapter's component (libexec/adapter/adapter.wasm).
-# The one signature covers them all. Everything is fetched, checked and
-# packed before the release is published, and nothing is added after.
+# engine.wasm.wit), and the adapter's component with the route table and the
+# persisted operations the host reads beside it
+# (libexec/adapter/adapter.wasm and libexec/adapter/dist/routes.json and
+# operations.json, all three from the one checked plugin package). The two
+# packages hold the same files, and the pack says so entry for entry before
+# either is signed. Everything is fetched, checked and packed before the
+# release is published, and nothing is added after.
 #
-# The adapter's component is read by a job of its own: the job that downloads
-# the plugin's released asset, checks its hash and unpacks it holds only read
+# The adapter's component is read by a job of its own, running the fetch a
+# checkout shares as cargo xtask adapter-fetch: the job that downloads the
+# plugin's released asset, checks its hash and unpacks it holds only read
 # access to this repository and waits in no approval queue. It hands the
-# component to the release job as an artifact kept for a week; the release job
-# checks that file against the pin's component hash before the pack, and the
-# pack checks it again.
+# component and its table to the release job as an artifact kept for a week;
+# the release job checks that component against the pin's component hash
+# before the pack, and the pack checks it again and holds the table to the
+# routes hash the default entry of the pinned component names.
 #
 # Secrets, in the environment `release` and nowhere else: MINISIGN_SECRET_KEY,
 # the whole secret key file; MINISIGN_PASSWORD, its password, only when the key
@@ -76,16 +91,27 @@ jobs:
           # next step, and the tag before a prerelease for its notes.
           fetch-depth: 0
       # First, before any step runs code of the tagged tree.
-      - name: the tag is a commit on main, pushed by an admin of the repository
+      - name: the tag is a commit on main, or an alpha or a beta on its minor's branch, pushed by an admin of the repository
         env:
           ACTOR: ${{ github.actor }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          git merge-base --is-ancestor HEAD refs/remotes/origin/main || {
-            echo "$TAG is not on main: $(git rev-parse HEAD)" >&2
-            exit 1
-          }
+          # An rc and a final stand on main. An alpha or a beta may stand on
+          # the branch where its minor is made, named vX.Y after it; 2.2 alone
+          # is made on a branch of another name, v22_riphub. A branch that is
+          # not there refuses the tag (prerelease_branch in
+          # console/xtask/src/tag.rs names the same one).
+          line=${TAG%%-*}
+          line=${line%.*}
+          [ "$line" != v2.2 ] || line=v22_riphub
+          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta)\.[0-9]+$ ]] &&
+              git merge-base --is-ancestor HEAD "refs/remotes/origin/$line" || {
+              echo "$TAG is not on main, nor an alpha or a beta on $line: $(git rev-parse HEAD)" >&2
+              exit 1
+            }
+          fi
           case $ACTOR in '' | *'[bot]') echo "$TAG was pushed by '$ACTOR', not by a person" >&2; exit 1 ;; esac
           role=$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
             "https://api.github.com/repos/$REPO/collaborators/$ACTOR/permission" | jq -r .permission) || role=
@@ -99,7 +125,7 @@ jobs:
       - name: minisign at a pinned version
         run: |
           # 0.12, checked against its author's signature when it was pinned.
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/minisign.tar.gz" \
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/minisign.tar.gz" --proto '=https' --tlsv1.2 \
             https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-linux.tar.gz
           echo "9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73  $RUNNER_TEMP/minisign.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/minisign.tar.gz" -C "$RUNNER_TEMP" minisign-linux/x86_64/minisign 2>/dev/null
@@ -108,7 +134,7 @@ jobs:
         run: |
           . host/versions.env
           mkdir -p "$RUNNER_TEMP/jq"
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/jq/jq" \
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/jq/jq" --proto '=https' --tlsv1.2 \
             "https://github.com/jqlang/jq/releases/download/jq-$JQ_VERSION/jq-linux-amd64"
           echo "$JQ_SHA256  $RUNNER_TEMP/jq/jq" | sha256sum -c -
           chmod 755 "$RUNNER_TEMP/jq/jq"
@@ -120,7 +146,7 @@ jobs:
           # so the image's toolchain is not the one that builds.
           . host/versions.env
           export RUSTUP_HOME=$RUNNER_TEMP/rustup CARGO_HOME=$RUNNER_TEMP/cargo
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/rustup-init" \
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/rustup-init" --proto '=https' --tlsv1.2 \
             "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/x86_64-unknown-linux-gnu/rustup-init"
           echo "$RUSTUP_SHA256  $RUNNER_TEMP/rustup-init" | sha256sum -c -
           chmod 755 "$RUNNER_TEMP/rustup-init"
@@ -152,7 +178,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: adapter-component
-          path: ${{ runner.temp }}/component/dist/wasm
+          path: ${{ runner.temp }}/component/libexec/adapter
       - name: the component is the one the pin names
         run: |
           # The component job checked the asset's hash before it unpacked;
@@ -161,7 +187,7 @@ jobs:
           want=$(sed -n 's/^component-sha256=//p' api/adapter/component.pin)
           [[ $want =~ ^[0-9a-f]{64}$ ]] ||
             { echo "api/adapter/component.pin names no component hash" >&2; exit 1; }
-          echo "$want  $RUNNER_TEMP/component/dist/wasm/adapter.wasm" | sha256sum -c -
+          echo "$want  $RUNNER_TEMP/component/libexec/adapter/adapter.wasm" | sha256sum -c -
       - name: the plugin engine, as the release the pin names carries it
         run: |
           # The engine is built once and carried, never rebuilt: the release
@@ -180,14 +206,28 @@ jobs:
             { echo "$pin names $TAG, the release being made, which cannot carry from itself; nothing was published" >&2; exit 1; }
           dl=$RUNNER_TEMP/engine-download
           mkdir -p "$dl"
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$dl/engine.wasm" \
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$dl/engine.wasm" --proto '=https' --tlsv1.2 \
             "https://github.com/tehas-app/tehas-factory/releases/download/$tag/tehas-engine-$sha.wasm"
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$dl/engine.wasm.wit" \
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$dl/engine.wasm.wit" --proto '=https' --tlsv1.2 \
             "https://github.com/tehas-app/tehas-factory/releases/download/$tag/tehas-engine-$sha.wit"
           echo "$sha  $dl/engine.wasm" | sha256sum -c -
           echo "$wit  $dl/engine.wasm.wit" | sha256sum -c -
           install -D -m 0644 "$dl/engine.wasm" "$RUNNER_TEMP/engine/engine.wasm"
           install -D -m 0644 "$dl/engine.wasm.wit" "$RUNNER_TEMP/engine/engine.wasm.wit"
+      - name: vipune and oo, built once for the sandbox and the hosts
+        run: |
+          # The sandbox base's own stage cargo-tools-out, at the versions of
+          # host/versions.env, so they link the glibc of the image they run in.
+          # The release carries them in the tarball, under the one signature,
+          # and the base and bootstrap.sh take them from there instead of
+          # compiling them on every host (tehas-app/tehas-factory#5152).
+          . host/versions.env
+          docker buildx build -f host/sandbox/base.Dockerfile --target cargo-tools-out \
+            --build-arg "VIPUNE_VERSION=$VIPUNE_VERSION" --build-arg "OO_VERSION=$OO_VERSION" \
+            --build-arg "RUST_VERSION=$RUST_VERSION" --build-arg "RUSTUP_VERSION=$RUSTUP_VERSION" \
+            --build-arg "RUSTUP_SHA256=$RUSTUP_SHA256" \
+            --output "type=local,dest=$RUNNER_TEMP/tools" host/sandbox
+          chmod 755 "$RUNNER_TEMP/tools/vipune" "$RUNNER_TEMP/tools/oo"
       - name: pack
         run: |
           # A release pins the pi-rukas commit its tag names: the one the
@@ -203,10 +243,20 @@ jobs:
             exit 1
           }
           echo "pi-rukas pinned at ${rukas%% *}, ${rukas#* }"
+          # When the fetched package carries a kit beside the component, the
+          # pack lays it at libexec/adapter/kit, held to the kit the default
+          # entry of the pinned component names.
+          kit=()
+          if [ -d "$RUNNER_TEMP/component/libexec/adapter/kit" ]; then
+            kit=(--kit "$RUNNER_TEMP/component/libexec/adapter/kit")
+          fi
           TEHAS_PACK_ROOT=$PWD scripts/pack-release.sh "$TAG" "$DIST" --console "$p/console" \
             --analytics "$p/analytics" --mcp "$p/tehas-mcp" --store "$p/store" --attach "$p/attach" --dispatch "$p/tehas-dispatch" --cycle "$p/tehas-cycle" \
-            --plugin-gate "$p/tehas-plugin-gate" --adapter "$p/tehas-adapter" --component "$RUNNER_TEMP/component/dist/wasm/adapter.wasm" \
+            --plugin-gate "$p/tehas-plugin-gate" --adapter "$p/tehas-adapter" --component "$RUNNER_TEMP/component/libexec/adapter/adapter.wasm" \
+            --routes "$RUNNER_TEMP/component/libexec/adapter/dist/routes.json" --operations "$RUNNER_TEMP/component/libexec/adapter/dist/operations.json" \
+            ${kit[@]+"${kit[@]}"} \
             --front "$RUNNER_TEMP/programs/tehas-front" --engine "$RUNNER_TEMP/engine/engine.wasm" --engine-wit "$RUNNER_TEMP/engine/engine.wasm.wit" \
+            --vipune "$RUNNER_TEMP/tools/vipune" --oo "$RUNNER_TEMP/tools/oo" \
             --commit "$(git rev-parse HEAD)" --rukas-commit "${rukas%% *}"
           (cd "$DIST" && sha256sum -c "tehas-$TAG-linux-x86_64.tar.gz.sha256")
       - name: sign, and check the signature with the key in the tree
@@ -214,29 +264,62 @@ jobs:
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
           MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
         run: |
-          # The release publishes the tarball, its .sha256 and the signature
-          # made here, and nothing else: every file it carries is inside the
-          # tarball, under the one signature.
+          # The release publishes both packages with their .sha256 and the
+          # signatures made here, and nothing else: every file it carries is
+          # inside a package, under its signature. The pack wrote the new
+          # file for a tag at or past the first that carries it; a half set
+          # is an error, never a reason to take the other name.
           tarball=tehas-$TAG-linux-x86_64.tar.gz
-          for f in "$tarball" "$tarball.sha256"; do
-            [ -f "$DIST/$f" ] || { echo "the release has no $f; nothing was published" >&2; exit 1; }
+          new=tehas-factory-$TAG-linux-x86_64.tar.gz
+          packages=("$tarball")
+          if [ -e "$DIST/$new" ]; then
+            packages+=("$new")
+          elif [ -e "$DIST/$new.sha256" ]; then
+            echo "the release has $new.sha256 without $new; nothing was published" >&2
+            exit 1
+          fi
+          files=()
+          sums=()
+          for f in "${packages[@]}"; do
+            for e in "$f" "$f.sha256"; do
+              [ -f "$DIST/$e" ] || { echo "the release has no $e; nothing was published" >&2; exit 1; }
+            done
+            files+=("$f" "$f.sha256")
+            sums+=("$f.sha256")
           done
           for f in "$DIST"/*; do
-            case ${f##*/} in
-              "$tarball" | "$tarball.sha256") ;;
-              *) echo "the release would publish ${f##*/} beside its tarball; nothing was published" >&2; exit 1 ;;
+            case " ${files[*]} " in
+              *" ${f##*/} "*) ;;
+              *)
+                echo "the release would publish ${f##*/} beside its packages; nothing was published" >&2
+                exit 1
+                ;;
             esac
           done
+          # Every sum right before the key touches a file: a package whose
+          # bytes are not the ones the pack hashed is not signed.
+          (cd "$DIST" && sha256sum -c "${sums[@]}")
           [ -n "$MINISIGN_SECRET_KEY" ] || { echo "the secret MINISIGN_SECRET_KEY is not set" >&2; exit 1; }
           umask 077
           key=$(mktemp "$RUNNER_TEMP/key.XXXXXX")
           trap 'rm -f "$key"' EXIT
           printf '%s\n' "$MINISIGN_SECRET_KEY" >"$key"
           # A key with a password reads it from standard input; one without
-          # reads nothing.
-          printf '%s\n' "$MINISIGN_PASSWORD" |
-            minisign -S -s "$key" -m "$DIST/$tarball" -t "tehas $TAG $tarball" >/dev/null
-          minisign -V -q -p host/release/minisign.pub -m "$DIST/$tarball"
+          # reads nothing. Each file is signed by its exact name, the comment
+          # naming the name a reader of the release takes it under, and the
+          # signature is checked with the key kept in the tree.
+          for f in "${packages[@]}"; do
+            case $f in
+              tehas-factory-*) word=tehas-factory ;;
+              *) word=tehas ;;
+            esac
+            comment="$word $TAG $f"
+            printf '%s\n' "$MINISIGN_PASSWORD" |
+              minisign -S -s "$key" -m "$DIST/$f" -t "$comment" >/dev/null
+            minisign -V -q -p host/release/minisign.pub -m "$DIST/$f"
+            [ "$(grep '^trusted comment:' "$DIST/$f.minisig")" = "trusted comment: $comment" ] ||
+              { echo "the signature of $f does not say the comment it signs by; nothing was published" >&2; exit 1; }
+          done
       - name: publish the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -276,37 +359,58 @@ jobs:
     # The asset is public, so nothing here needs a credential. The release
     # job waits for this one and takes the component from its artifact.
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # The fetch is a program of this workspace: the job builds its own tree
+    # from nothing first, which a cold runner does in more than ten minutes.
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: rust at a pinned version, so the fetch command builds
+        run: |
+          # The fetch is cargo xtask adapter-fetch, a program of this
+          # workspace: the job installs the pinned toolchain it builds and
+          # runs on, in homes of its own, so the image's toolchain is not
+          # the one that runs it. The tool is checked against its pinned
+          # sum before it runs, as the release job's own install does.
+          . host/versions.env
+          export RUSTUP_HOME=$RUNNER_TEMP/rustup CARGO_HOME=$RUNNER_TEMP/cargo
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/rustup-init" --proto '=https' --tlsv1.2 \
+            "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/x86_64-unknown-linux-gnu/rustup-init"
+          echo "$RUSTUP_SHA256  $RUNNER_TEMP/rustup-init" | sha256sum -c -
+          chmod 755 "$RUNNER_TEMP/rustup-init"
+          "$RUNNER_TEMP/rustup-init" -y --no-modify-path --profile minimal \
+            --default-toolchain "$RUST_VERSION"
+          { echo "RUSTUP_HOME=$RUSTUP_HOME"; echo "CARGO_HOME=$CARGO_HOME"; } >> "$GITHUB_ENV"
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+          version=$("$CARGO_HOME/bin/cargo" --version)
+          [[ $version == "cargo $RUST_VERSION "* ]] || { echo "not cargo $RUST_VERSION: $version" >&2; exit 1; }
       - name: the adapter's component, as the github plugin released it
         run: |
           # The factory never builds the component: it ships the one the
-          # plugin released, pinned in api/adapter/component.pin. The asset is
-          # public, so the download carries no credentials, and its hash is
-          # checked before it is unpacked. Only the component is taken out;
-          # the release job and pack-release each check its hash against the
-          # pin, and pack-release holds it to the adapter's world.
-          pin=api/adapter/component.pin
-          tag=$(sed -n 's/^tag=//p' "$pin")
-          asset=$(sed -n 's/^asset-sha256=//p' "$pin")
-          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ && $asset =~ ^[0-9a-f]{64}$ ]] ||
-            { echo "$pin names no plugin tag and asset hash; nothing was published" >&2; exit 1; }
-          dir=$RUNNER_TEMP/component
-          mkdir -p "$dir"
-          tgz=$dir/github-$tag.plugin.tgz
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$tgz" \
-            "https://github.com/tehas-app/tehas-plugin-github/releases/download/$tag/github-$tag.plugin.tgz"
-          echo "$asset  $tgz" | sha256sum -c -
-          tar -xzf "$tgz" -C "$dir" --no-same-owner dist/wasm/adapter.wasm
+          # plugin released, pinned in api/adapter/component.pin. The fetch
+          # is written once as the checkout's own command, cargo xtask
+          # adapter-fetch: it reads that pin, takes that tag's package from
+          # the plugin's releases by its release download URL with no
+          # credential of any kind, checks the asset's hash before it
+          # unpacks, and lands the component with the route table, the
+          # operations and the kit when it carries one under
+          # libexec/adapter, where the next step takes the three. The
+          # release job and pack-release each check the component against
+          # the pin, pack-release holds the table to the routes hash the
+          # default entry of the pinned component names, and pack-release
+          # holds the component to the adapter's world.
+          cargo xtask adapter-fetch
       - name: the component goes to the release job as an artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: adapter-component
-          path: ${{ runner.temp }}/component/dist/wasm/adapter.wasm
+          path: |
+            libexec/adapter/adapter.wasm
+            libexec/adapter/dist/routes.json
+            libexec/adapter/dist/operations.json
+            libexec/adapter/kit
           retention-days: 7
           if-no-files-found: error

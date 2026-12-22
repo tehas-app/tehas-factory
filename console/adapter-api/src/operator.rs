@@ -35,13 +35,13 @@ pub fn sock_dir(lookup: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, Down
     match lookup(SOCK_DIR) {
         Some(dir) if dir.contains('\u{FFFD}') => Err(Down {
             why: format!(
-                "{SOCK_DIR} is not readable as text: name the adapter host's socket directory in plain text, or unset it to read GitHub directly"
+                "{SOCK_DIR} is not readable as text: name the adapter host's socket directory in plain text"
             ),
         }),
         Some(dir) if !dir.trim().is_empty() => Ok(PathBuf::from(dir)),
         Some(_) => Err(Down {
             why: format!(
-                "{SOCK_DIR} is set but empty: name the adapter host's socket directory, or unset it to read GitHub directly"
+                "{SOCK_DIR} is set but empty: name the adapter host's socket directory"
             ),
         }),
         None => Err(Down {
@@ -190,6 +190,15 @@ impl p::Site for Unreached {
     }
     fn mark_name(&self, _: &p::Mark) -> String {
         String::new()
+    }
+    /// The site reached nothing: it names no answer of its own, and both
+    /// readings fail as a host that cannot be reached does, so a caller
+    /// waits instead of ending its turn on a nothing it was never given.
+    fn read_names(&self, _: &str) -> p::Got<Vec<p::Named>> {
+        unreached()
+    }
+    fn read_page(&self, _: &p::SitePage) -> p::Got<Option<p::WebLink>> {
+        unreached()
     }
     fn until(&self, _: p::At) -> Arc<dyn p::Site> {
         Arc::new(self.clone())

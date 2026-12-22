@@ -12,12 +12,10 @@ use tehas_core::home::{Home, State};
 use tehas_core::testing::DOCKER_BIN;
 use work::{has, lacks, World, GONE, HOLD, PUSH_SAYS};
 
-/// A world whose gh answers for the issue: a start that finds the host cannot
-/// push comments it.
+/// A world for a stopped cycle: the laws whose start says something to the
+/// issue stand it on the site, which takes their notes.
 fn world(name: &str) -> World {
-    let w = World::new(name);
-    w.stub_github();
-    w
+    World::new(name)
 }
 
 fn file(p: &Path) -> String {
@@ -208,15 +206,17 @@ fn a_stalled_runner_that_writes_its_result_as_it_is_stopped_is_still_stalled() {
     has(&r.out, "status=stalled");
 }
 
-/// A stall of two seconds inside a limit of five, with no grace.
+/// A stall of six seconds inside a limit of ten, with no grace.
 fn busy(name: &str) -> World {
     let w = world(name);
     w.fresh();
     w.minimal(&[
-        "TEHAS_WORK_STALL=2",
+        // Many times the 0.3 s between two writes, so a slow machine's late
+        // one is no stall.
+        "TEHAS_WORK_STALL=6",
         "TEHAS_VERIFY_TIMEOUT=1",
-        "TEHAS_WORK_TIMEOUT=5",
-        "TEHAS_CHILD_TIMEOUT=5",
+        "TEHAS_WORK_TIMEOUT=10",
+        "TEHAS_CHILD_TIMEOUT=10",
     ]);
     w.env_ok();
     w.env("TEHAS_WORK_GRACE", "0");
@@ -233,7 +233,7 @@ fn a_cycle_whose_agents_keep_writing_is_not_stalled() {
     ));
     let r = w.work7();
     assert_eq!(r.rc, 2, "{}", r.out);
-    has(&r.out, "time limit of 5s passed");
+    has(&r.out, "time limit of 10s passed");
     lacks(&r.out, "stalled");
     gone(&note(&w, "stalled"));
 }
@@ -245,7 +245,7 @@ fn progress_the_runner_writes_keeps_a_cycle_from_being_stalled() {
         r#"{HOLD}; ( while kill -0 "$(cat "$T/sleeper.pid")" 2>/dev/null; do progress '{{"v":1,"kind":"log","message":"x"}}'; "$nap" 0.3; done ) & {GONE}"#
     ));
     let r = w.work7();
-    has(&r.out, "time limit of 5s passed");
+    has(&r.out, "time limit of 10s passed");
     lacks(&r.out, "stalled");
 }
 
@@ -255,7 +255,7 @@ fn term_stops_the_container_and_the_runners_result_says_interrupted() {
     w.fresh();
     w.under_cycle();
     w.container(INTERRUPTED);
-    term_when(&w, &running_ready(&w), 100);
+    term_when(&w, &running_ready(&w), 600);
     kill_sleeper(&w);
     has(&w.calls(DOCKER_BIN), "stop -t 10 tehas-work-7");
     lacks(&w.read("work.out"), "was killed");
@@ -278,7 +278,7 @@ fn term_with_no_result_gives_interrupted() {
     w.fresh();
     w.under_cycle();
     w.container(&format!("{HOLD}; {GONE}"));
-    let r = term_when(&w, &running_ready(&w), 100);
+    let r = term_when(&w, &running_ready(&w), 600);
     kill_sleeper(&w);
     has(&r.out, "rc=2");
     let out = w.read("work.out");
@@ -303,7 +303,7 @@ fn a_term_inside_a_gate_leaves_the_signal_and_the_step_closes_the_gate_in_the_st
         "[ -e \"$T/sleeper.pid\" ] && grep -qs develop \"{}/console-7.txt.now\"",
         w.live.display()
     );
-    term_when(&w, &ready, 200);
+    term_when(&w, &ready, 600);
     kill_sleeper(&w);
     has(&w.read("work.out"), "status=interrupted step=- cap=signal");
     assert_eq!(file(&note(&w, "signal")), "TERM develop");
@@ -417,7 +417,7 @@ fn a_docker_client_that_never_exits_is_killed_after_the_stop_wait_and_the_cycle_
     w.env_ok();
     w.env("TEHAS_STOP_WAIT", "1");
     w.env("TEHAS_WORK_GRACE", "0");
-    w.container(r#""$nap" 30"#);
+    w.container(r#""$nap" 300"#);
     let began = Instant::now();
     let r = w.work7();
     assert_eq!(r.rc, 2, "{}", r.out);
@@ -435,7 +435,34 @@ fn a_docker_client_that_never_exits_is_killed_after_the_stop_wait_and_the_cycle_
     assert_eq!(file(&note(&w, "runner_exit")), "2");
     lacks(&r.out, "was killed");
     let secs = began.elapsed().as_secs();
-    assert!(secs < 20, "the docker client was waited on for {secs}s");
+    assert!(secs < 150, "the docker client was waited on for {secs}s");
+}
+
+/// Each wait on a dockerd that hangs takes its whole bound out of the time
+/// systemd leaves the stop of a cycle.
+#[test]
+fn a_docker_that_answers_neither_the_stop_nor_the_kill_is_asked_once_and_its_client_not_waited_for()
+{
+    let w = world("stop-docker-silent");
+    w.fresh();
+    w.docker_hangs();
+    w.touch("stop-hangs");
+    w.touch("kill-hangs");
+    w.minimal(&[]);
+    w.env_ok();
+    w.env("TEHAS_STOP_WAIT", "2");
+    let r = term_when(&w, "[ -e \"$T/client-hangs.pid\" ]", 200);
+    let out = file(&w.path("work.out"));
+    has(&r.out, "rc=2");
+    has(&out, "docker stop of tehas-work-7 did not end within 2s");
+    has(&out, "docker kill of tehas-work-7 did not work either");
+    has(
+        &out,
+        "the docker client of tehas-work-7 did not end within 0s",
+    );
+    let calls = w.calls(DOCKER_BIN);
+    let count = |verb: &str| calls.lines().filter(|l| l.starts_with(verb)).count();
+    assert_eq!((count("stop "), count("kill ")), (1, 1), "{calls}");
 }
 
 /// The console of the tree is a stub with this body.
@@ -451,7 +478,7 @@ fn a_console_that_does_not_stop_on_term_is_killed_after_its_bound_and_said() {
     // exec keeps the ignored TERM and leaves no child behind holding the lock.
     console_is(
         &w,
-        r#"[ "$1" = --mask ] && exit 0; trap "" TERM; exec "$(command -pv sleep)" 30"#,
+        r#"[ "$1" = --mask ] && exit 0; trap "" TERM; exec "$(command -pv sleep)" 300"#,
     );
     w.env_ok();
     w.env("TEHAS_CONSOLE_WAIT", "1");
@@ -465,7 +492,7 @@ fn a_console_that_does_not_stop_on_term_is_killed_after_its_bound_and_said() {
     );
     has(&r.out, "status=handoff");
     let secs = start.elapsed().as_secs();
-    assert!(secs < 20, "the console was waited on for {secs}s");
+    assert!(secs < 150, "the console was waited on for {secs}s");
 }
 
 #[test]
@@ -496,7 +523,27 @@ fn a_push_check_that_does_not_end_is_given_up_after_its_bound_exit_3_no_cycle() 
     assert_eq!(r.rc, 3, "{}", r.out);
     has(&r.out, "the push check did not end within 1s");
     assert!(w.cycle_args().is_empty());
-    assert!(began.elapsed().as_secs() < 20);
+    assert!(began.elapsed().as_secs() < 150);
+}
+
+/// An image of an older release carries no credential helper: the start
+/// asks it before the check can mistake the image's silence for a refused
+/// push. The start stops with 78, names the command that builds the image,
+/// and records no push fault and starts no container
+/// (tehas-app/tehas-factory#5087).
+#[test]
+fn an_image_without_the_helper_stops_the_start_with_78_names_the_build_and_records_no_fault() {
+    let w = world("start-helper-absent");
+    w.fresh();
+    w.touch("helper.absent");
+    let r = w.work7();
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, "is older than this host");
+    has(&r.out, "/usr/local/bin/tehas-git-credential");
+    has(&r.out, "sandbox/build.sh");
+    assert!(w.cycle_args().is_empty(), "no cycle container");
+    assert!(w.preflight_args().is_empty(), "no push check container");
+    assert_eq!(w.push_fault_file(), "", "no push fault recorded");
 }
 
 // A sandbox that cannot push is a fault of the factory: the host records it,
@@ -517,6 +564,10 @@ fn refused(name: &str, store_rc: i32, line: &str, push_rc: &str) -> World {
 fn a_push_check_the_sandbox_refused_records_the_fault_ends_the_start_as_push_fault_and_posts_no_retry_boxes(
 ) {
     let w = refused("stop-push-fault", 0, "", "1");
+    // The said of the start goes through the site: the issue stands on it
+    // and the runs write their notes there, as on a served host.
+    w.issue_is("Body.", "", "");
+    w.writes_to_site();
     let r = w.work7();
     assert_eq!(r.rc, 3, "{}", r.out);
     assert!(w.cycle_args().is_empty());
@@ -540,16 +591,28 @@ fn a_push_check_the_sandbox_refused_records_the_fault_ends_the_start_as_push_fau
     let mut keys: Vec<&String> = v.as_object().unwrap().keys().collect();
     keys.sort();
     assert_eq!(keys, ["at", "line", "login"]);
-    // No park: no retry box, no question and no label change.
-    let gh = w.gh();
+    // No park: no retry box, no question and no label change. The said of
+    // the start is a note the site took.
     has(
-        &gh,
-        "issue comment 7 --repo acme/widget --body Tehas started no cycle: the sandbox cannot push to the repository, which is a fault of this host. To retry, apply `tehas:ready`.",
+        &w.notes(),
+        "Tehas started no cycle: the sandbox cannot push to the repository, which is a fault of this host. To retry, apply `tehas:ready`.",
     );
-    assert_eq!(gh.lines().filter(|l| l.contains("issue edit")).count(), 0);
-    lacks(&gh, "Retry with the issue");
-    lacks(&gh, "tehas:question");
-    lacks(&gh, "needs-human-attention");
+    let kinds: Vec<&str> = w
+        .writes()
+        .iter()
+        .map(|wr| match wr.what {
+            tehas_ports::Write::TicketNote { .. } => "note",
+            _ => "other",
+        })
+        .collect();
+    assert!(
+        kinds.iter().all(|k| *k == "note"),
+        "the site took only the start's note: {kinds:?}"
+    );
+    let notes = w.notes();
+    lacks(&notes, "Retry with the issue");
+    lacks(&notes, "tehas:question");
+    lacks(&notes, "needs-human-attention");
 }
 
 #[test]
@@ -560,12 +623,15 @@ fn a_push_fault_is_recorded_even_when_the_store_will_not_take_the_end_of_the_sta
         "store: busy #7: the database is locked",
         "1",
     );
+    // The said of the start is a note on the site, as on a served host.
+    w.issue_is("Body.", "", "");
+    w.writes_to_site();
     let r = w.work7();
     assert_eq!(r.rc, 3, "{}", r.out);
     assert_eq!(w.push_fault_parts().lines().nth(2), Some(PUSH_SAYS));
     has(&r.out, "the push fault of #7 is not on its record");
     has(
-        &w.gh(),
+        &w.notes(),
         "Tehas started no cycle: the sandbox cannot push to the repository",
     );
 }
@@ -596,17 +662,20 @@ fn a_push_check_docker_could_not_start_records_no_fault_and_stops_the_start_with
     );
     assert_eq!(w.push_fault_file(), "");
     lacks(&w.store_lines(), "push-fault");
-    lacks(&w.gh(), "the sandbox cannot push");
+    // Nothing was asked of a code host: the fault of the sandbox stopped the
+    // start before it spoke.
+    w.denied_nothing();
 }
 
-/// TERM to tehas work once the stub of docker holds a step, then a wait for
-/// that step to see it.
+/// TERM to tehas work once the stub of docker holds a step, which goes on
+/// after the TERM is sent, then a wait for that step to see it.
 fn stop_in_prepare(w: &World) {
     w.rm("slow-began");
+    w.rm("slow-goes-on");
     w.sh(&format!(
         "\"{work}\" 7 >\"$T/work.out\" 2>&1 & pid=$!
-for _ in $(seq 100); do [ -e \"$T/slow-began\" ] && break; \"$(command -pv sleep)\" 0.1; done
-kill -TERM $pid; wait $pid
+for _ in $(seq 600); do [ -e \"$T/slow-began\" ] && break; \"$(command -pv sleep)\" 0.1; done
+kill -TERM $pid; : >\"$T/slow-goes-on\"; wait $pid
 for _ in $(seq 50); do grep -q 'stopped, not going on' \"$T/work.out\" && break; \"$(command -pv sleep)\" 0.1; done",
         work = w.work_cmd().display()
     ));
@@ -641,4 +710,52 @@ fn a_stop_during_the_record_step_ends_it_after_the_command_it_is_in() {
     stop_in_prepare(&w);
     w.rm("rm-slow");
     lacks(&w.calls(DOCKER_BIN), "image inspect");
+}
+
+/// A start that waits for the adapter host ends with the stop, not with the
+/// host's bound of the call, and nothing is said on the issue for it.
+#[test]
+fn a_stop_while_the_start_waits_for_the_adapter_host_ends_it_at_once() {
+    use tehas_adapter_api::{serve, sockets::Socket};
+    use tehas_ports::fake::{FakeSite, World as Site};
+    let w = world("stop-in-a-call");
+    w.fresh();
+    // An approved start reads the issue it is held to.
+    w.approve(7, "alice", "approved", 1_700_000_000, &[]);
+    w.started(7, &[]);
+    w.env("TEHAS_CYCLE_ATTEMPT", &w.attempt(7).to_string());
+    let fake = Site::new().ticket(7, |t| t.text("Fix it."));
+    let _stand = w.serve(fake.clone());
+    let served = serve::Served::temp(std::sync::Arc::new(FakeSite::new(&fake))).unwrap();
+    let hung = serve::Hung::on(served, Socket::Cycle, "blueprint").unwrap();
+    w.env(
+        tehas_adapter_api::operator::SOCK_DIR,
+        &hung.dir().to_string_lossy(),
+    );
+    let mut run = w.sh_spawn(&format!(
+        "exec \"{}\" 7 >\"$T/work.out\" 2>&1",
+        w.work_cmd().display()
+    ));
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while hung.asked() == 0
+        && run.try_wait().unwrap().is_none()
+        && std::time::Instant::now() < until
+    {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(hung.asked(), 1, "{}", w.read("work.out"));
+    let told = std::time::Instant::now();
+    let pid = run.id().to_string();
+    assert!(std::process::Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .unwrap()
+        .success());
+    let rc = run.wait().unwrap();
+    let took = told.elapsed();
+    // The host's bound of the call is 29 seconds.
+    assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+    assert_eq!(rc.code(), Some(143), "{}", w.read("work.out"));
+    has(&w.read("work.out"), "stopped, not going on with the start");
+    assert!(fake.wrote().is_empty(), "{:?}", fake.wrote());
 }

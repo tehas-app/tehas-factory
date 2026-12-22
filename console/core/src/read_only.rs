@@ -2,7 +2,9 @@
 //! writes nothing to it. Every write the host would make asks [`refuse`]
 //! first: the gh shim's `console gh` for each gh call, and the host's own git
 //! pushes. Under the setting the answer is yes, the write is not made, and one
-//! line says what it would have been. Nothing else decides it.
+//! line says what it would have been. Nothing else decides it. A write through
+//! the ports is held by its handle: [`held_site`] gives every handle of a
+//! read-only instance, and [`would`] is its answer, as it is the journal's.
 //!
 //! The labels that hold the queue on GitHub are never written, so a start
 //! leaves a record of its own here, `state/read-only/<issue>.json`, and the
@@ -12,13 +14,22 @@ use crate::home::{Home, State};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use tehas_ports::{Outcome, Refusal, WriteKind};
+
+mod site;
+pub use site::{held_site, held_ticket_writes};
 
 pub const NAME: &str = "TEHAS_READ_ONLY";
 
 /// The setting as the environment holds it: on only at exactly 1, as the load
 /// leaves a switch.
 pub fn on() -> bool {
-    std::env::var(NAME).is_ok_and(|v| v == "1")
+    on_in(&|name| std::env::var(name).ok())
+}
+
+/// [`on`], of the settings `lookup` answers.
+pub fn on_in(lookup: &dyn Fn(&str) -> Option<String>) -> bool {
+    lookup(NAME).is_some_and(|v| v == "1")
 }
 
 /// The words a refused write leaves, on standard error and in the log.
@@ -44,7 +55,7 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-fn home() -> Option<PathBuf> {
+pub(crate) fn home() -> Option<PathBuf> {
     #[cfg(test)]
     if let Some(h) = TEST_HOME.with(|h| h.borrow().clone()) {
         return Some(h);
@@ -70,12 +81,29 @@ pub fn refuse(what: &str) -> bool {
 /// of $TEHAS_HOME: what [`refuse`] does under the setting, for a writer
 /// that is read-only by its own answer.
 pub fn tell(what: &str) {
+    tell_in(home().as_deref(), what);
+}
+
+/// A write of the ports that a read-only host does not send: said, kept in
+/// the log of `home`, and its answer.
+pub fn would(home: Option<&Path>, kind: WriteKind) -> Outcome {
+    tell_in(home, &format!("send {kind:?}"));
+    Outcome::Refused(Refusal::ReadOnly)
+}
+
+/// Whether `answer` is a write that a read-only host did not send, which is
+/// no failure: its line is said already.
+pub fn was_held<T>(answer: &Result<T, Outcome>) -> bool {
+    matches!(answer, Err(Outcome::Refused(Refusal::ReadOnly)))
+}
+
+fn tell_in(home: Option<&Path>, what: &str) {
     let l = line(what);
     let mut err = io::stderr();
     let _ = writeln!(err, "{l}");
-    if let Some(h) = home() {
+    if let Some(h) = home {
         if append(
-            &log_path(&h),
+            &log_path(h),
             &format!("{}\t{l}\n", crate::time::iso(crate::time::now())),
         )
         .is_err()
@@ -83,7 +111,7 @@ pub fn tell(what: &str) {
             let _ = writeln!(
                 err,
                 "read-only: the log {} could not be written",
-                log_path(&h).display()
+                log_path(h).display()
             );
         }
     }
@@ -145,8 +173,8 @@ pub fn read_records(home: &Path) -> io::Result<Vec<serde_json::Value>> {
         .collect())
 }
 
-/// The file the image's gh leaves in a workspace's git directory for the pull
-/// request a read-only cycle would have opened (host/sandbox/gh-shim).
+/// The file the gh of the plugin's kit leaves in a workspace's git directory
+/// for the pull request a read-only cycle would have opened.
 pub const PR_FILE: &str = "tehas-read-only-pr.md";
 
 /// The most of a pull request's body the status carries.
