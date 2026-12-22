@@ -1221,7 +1221,9 @@ const NO_READER: &str = "tehas-app/tehas-plugin-github#57";
 /// gate refuses before any request, a public repository, the cite the
 /// plugin does not render, a text edit of a body with an unreadable
 /// marker, the change readers' relation of an author, the order of the
-/// recent tags, and history reads captured at two moments.
+/// recent tags, and the recordings to take again at the next token: the
+/// history reads and change comments captured at two moments, a login no
+/// account holds, and the two spellings of one account.
 const STATIC_BOOK: &str = "tehas-app/tehas-plugin-github#340";
 const TWO_APPS: &str = "tehas-app/tehas-plugin-github#341";
 const HOST_GATE: &str = "tehas-app/tehas-plugin-github#342";
@@ -1230,7 +1232,7 @@ const CITED_MARKER: &str = "tehas-app/tehas-plugin-github#339";
 const UNREADABLE_EDIT: &str = "tehas-app/tehas-plugin-github#344";
 const CHANGE_RELATION: &str = "tehas-app/tehas-plugin-github#345";
 const TAG_ORDER: &str = "tehas-app/tehas-plugin-github#346";
-const TWO_MOMENTS: &str = "tehas-app/tehas-plugin-github#347";
+const NEXT_CAPTURE: &str = "tehas-app/tehas-plugin-github#347";
 
 impl Why {
     /// The reason and its issue, as the score line gives them.
@@ -1270,10 +1272,6 @@ impl Why {
 /// nothing sent.
 #[derive(Clone, Copy, Debug)]
 enum Probe {
-    /// Whether alice may write.
-    MayWrite,
-    /// The account of the login `Bob`.
-    Account,
     /// Every change, with its body.
     ChangesWithBodies,
     /// A remote to fetch, at read scope.
@@ -1305,14 +1303,6 @@ impl Probe {
             ..Default::default()
         };
         match self {
-            Probe::MayWrite => s
-                .code_host(&full(), C)
-                .and_then(|mut h| h.may_write(&Login::new("alice")))
-                .map(drop),
-            Probe::Account => s
-                .identity(&full(), C)
-                .and_then(|mut h| h.account_by_login(&Login::new("Bob")))
-                .map(drop),
             Probe::ChangesWithBodies => {
                 let bodies = ChangeFilter {
                     bodies: true,
@@ -1394,7 +1384,7 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("tickets", L("a_renamed_mark_keeps_its_id"), Why::LeftNotRun(STATIC_BOOK), &[]),
     ("code_host", L("the_sites_way_merges_and_an_unknown_one_is_refused"), Why::LeftNotRun(STATIC_BOOK), &[]),
     ("code_host", L("two_apps_runs_of_one_name_are_both_held"), Why::LeftNotRun(TWO_APPS), &[]),
-    ("code_host", L("may_write_never_guesses_a_name_it_does_not_know"), Why::MayWrite, &[P::MayWrite]),
+    ("code_host", L("may_write_never_guesses_a_name_it_does_not_know"), Why::LeftNotRun(NEXT_CAPTURE), &[]),
     ("code_host", L("merge_at_a_moved_head_is_a_conflict"), Why::LeftNotRun(STATIC_BOOK), &[]),
     ("code_host", L("merge_at_the_proposed_head"), Why::LeftNotRun(STATIC_BOOK), &[]),
     ("code_host", L("a_closed_proposal_opens_anew"), Why::LeftNotRun(STATIC_BOOK), &[]),
@@ -1416,11 +1406,12 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("tickets", L("every_digest_answers_parent_or_refuses"), Why::Unrecorded, &[P::ClosedSince]),
     ("blueprints", L("several_edits_are_each_ones"), Why::LeftNotRun(HOST_GATE), &[]),
     ("code_host", L("carrying_takes_changes_with_every_mark"), Why::LeftNotRun(HOST_GATE), &[]),
-    ("identity", L("an_accounts_spellings_fold_to_one_login"), Why::NotServed(NO_READER), &[P::Account]),
+    ("identity", L("an_accounts_spellings_fold_to_one_login"), Why::LeftNotRun(NEXT_CAPTURE), &[]),
     ("anonymous", L("reads_public_releases_and_writes_nothing"), Why::LeftNotRun(PUBLIC_REPO), &[]),
     ("blueprints", L("an_authors_relation_is_given"), Why::LeftNotRun(CHANGE_RELATION), &[]),
     ("code_host", L("recent_tags_and_releases_are_newest_first"), Why::LeftNotRun(TAG_ORDER), &[]),
-    ("history", L("oldest_first"), Why::LeftNotRun(TWO_MOMENTS), &[]),
+    ("history", L("oldest_first"), Why::LeftNotRun(NEXT_CAPTURE), &[]),
+    ("delta", L("changes_page_on"), Why::LeftNotRun(NEXT_CAPTURE), &[]),
     ("tickets", L("several_lists_merged_as_closed_since"), Why::Unrecorded, &[P::ClosedSince]),
     ("samples/code-host-facts", Named::Every, Why::Facts, &[]),
     ("samples/code-host-checks", Named::Every, Why::Checks, &[]),
@@ -1721,7 +1712,7 @@ fn the_not_run_table_names_the_ruled_reasons_alone() {
         (Why::LeftNotRun(UNREADABLE_EDIT), plugin(344)),
         (Why::LeftNotRun(CHANGE_RELATION), plugin(345)),
         (Why::LeftNotRun(TAG_ORDER), plugin(346)),
-        (Why::LeftNotRun(TWO_MOMENTS), plugin(347)),
+        (Why::LeftNotRun(NEXT_CAPTURE), plugin(347)),
         (
             Why::NullArgument,
             "tehas-app/tehas-factory#5729".to_string(),
@@ -1806,7 +1797,18 @@ fn the_not_run_table_names_the_ruled_reasons_alone() {
             "recent_tags_and_releases_are_newest_first",
             TAG_ORDER,
         ),
-        ("history", "oldest_first", TWO_MOMENTS),
+        ("history", "oldest_first", NEXT_CAPTURE),
+        ("delta", "changes_page_on", NEXT_CAPTURE),
+        (
+            "code_host",
+            "may_write_never_guesses_a_name_it_does_not_know",
+            NEXT_CAPTURE,
+        ),
+        (
+            "identity",
+            "an_accounts_spellings_fold_to_one_login",
+            NEXT_CAPTURE,
+        ),
     ];
     let mut listed = Vec::new();
     for (of, named, why, _) in NOT_RUN {
@@ -1898,7 +1900,9 @@ fn a_line_not_run_for_the_host_or_the_plugin_stands_only_over_a_refusal() {
     let rows = NOT_RUN
         .iter()
         .filter(|(.., why, _)| *why == Why::NotServed(NO_READER));
-    assert!(rows.count() > 0, "{NO_READER} names no row");
+    // The two laws of reads not served are left not run under the
+    // plugin's ticket of the next capture now: no row is under this one.
+    assert_eq!(rows.count(), 0, "{NO_READER} names a row");
     assert!(Why::NotServed(NO_READER)
         .line()
         .starts_with("a read the plugin does not serve at rc.5 "));
