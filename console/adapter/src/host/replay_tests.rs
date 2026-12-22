@@ -1273,6 +1273,49 @@ fn the_work_item_ask_of_changes_leaves_the_one_ticket_as_the_giver_gives_it() {
 }
 
 #[test]
+fn the_proposal_moves_the_branch_its_call_named_and_no_other() {
+    // The call that opens a change gives the host its branch, and the
+    // book's own row of the ref update takes it as the call's intent, the
+    // slash of the name kept: the host fills the path itself, so the
+    // component cannot name another branch, and a call that names none
+    // leaves the row out (tehas-app/tehas-factory#5609). The replay text
+    // keeps the standing method alone, so this law puts the book's own
+    // entry of the method beside it.
+    use tehas_adapter_api::http::grant::{Type, Var};
+    let book = json(&fix_component_words(ROUTES), tehas_core::call::store_failed);
+    let entry = book["methods"]["code-host-writes.propose"].clone();
+    let mut routes = json(&replay_routes_text(), tehas_core::call::store_failed);
+    routes["methods"]["code-host-writes.propose"] = entry;
+    let t = load_table(&routes.to_string(), "acme/widgets");
+    let update = |words: &[(&str, &[&str])]| {
+        t.call(
+            "code-host-writes.propose",
+            &super::table_tests::given(words),
+        )
+        .expect("the proposal is routed")
+        .routes
+        .into_iter()
+        .find(|r| r.method == "PATCH" && r.path.ends_with("/git/refs/{ref}"))
+    };
+    let moved = update(&[("ref", &["heads/tehas/7-fix-labels"][..])])
+        .expect("the ref update stands in the call");
+    assert!(moved.write, "the ref update is a write");
+    let word = moved.vars.iter().find(|(k, _)| k == "ref").map(|(_, v)| v);
+    assert_eq!(
+        word,
+        Some(&Var::Intent(
+            Type::Ref,
+            "heads/tehas/7-fix-labels".to_string()
+        )),
+        "the branch is the call's, never the component's"
+    );
+    assert!(
+        update(&[("files-bytes", &["1024"][..])]).is_none(),
+        "a call that names no branch moves none"
+    );
+}
+
+#[test]
 fn the_propose_call_carries_the_bound_of_its_files() {
     // The host sets the bound of the proposal call from the files it
     // was given: every write row of the call that carries a body rises
