@@ -2883,10 +2883,11 @@ fn blueprints_laws() {
             bp(7),
             c.as_mut(),
             cn(21),
-            // Blueprint 7 and change 21 were written by an account of the
-            // project's organization, as every account with access to the
-            // recorded project is: a member.
-            Relation::Member,
+            // The site answers CONTRIBUTOR for the author of blueprint 7
+            // and of change 21: the organization's membership is private,
+            // so it does not say member. The plugin reads CONTRIBUTOR as
+            // none of the relations the ports name: outside.
+            Relation::Outside,
         )
     });
     score.law("a_changes_number_is_no_blueprint", || {
