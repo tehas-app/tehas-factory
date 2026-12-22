@@ -2702,9 +2702,10 @@ fn code_host_laws() {
         laws::code_host::may_write_never_guesses_a_name_it_does_not_know(
             h.as_mut(),
             &Login::new("alice"),
-            // The login nobody-here, which no recording holds: absent on
-            // purpose, the law asks for what is not there.
-            &Login::new("nobody-here"),
+            // The made-up login outsider-kq4w9, which no account on the
+            // site holds, tests/recorded/rec-widget/
+            // collaborators-outsider-kq4w9-permission.json.
+            &Login::new("outsider-kq4w9"),
         )
     });
     score.law("carrying_takes_changes_with_every_mark", || {
