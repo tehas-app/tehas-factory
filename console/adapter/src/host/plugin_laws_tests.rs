@@ -901,8 +901,16 @@ impl Laws {
     }
 
     /// The host serving the component for `repository`, `owner/name`: one
-    /// table, one gate per pass sending through the recordings.
+    /// table, one gate per pass sending through the recordings. Its site
+    /// pins no project id.
     fn serve(&self, repository: &str) -> Served {
+        self.serve_pinned(repository, None)
+    }
+
+    /// As [`Laws::serve`], its site pinned to the project id `pin`, as
+    /// core connects with the id on record: every write and push remote
+    /// is held to a project of that id.
+    fn serve_pinned(&self, repository: &str, pin: Option<ProjectId>) -> Served {
         let (engine, component, linker) = compiled(&self.wasm).clone();
         let table = if self.staged {
             instance_table(&self.dist, repository)
@@ -988,7 +996,7 @@ impl Laws {
         .expect("the sockets bind");
         let lent = Arc::new(Lent::default());
         let site: Arc<dyn Site> =
-            match AdapterSite::connect_lending(&dir.0, Socket::Console, Ok(None), lent) {
+            match AdapterSite::connect_lending(&dir.0, Socket::Console, Ok(pin), lent) {
                 Ok(site) => Arc::new(site),
                 Err(down) => Arc::new(Unreached { why: down.why }),
             };
@@ -3356,8 +3364,11 @@ fn pin_laws() {
     score.law("another_projects_id_writes_nothing", || {
         laws::pin::another_projects_id_writes_nothing(s, C, &aimed)
     });
+    // The same project served with its site pinned to 7002, an id its
+    // code host does not give: the recorded repository's id is 7001.
+    let another = laws.serve_pinned(PROJECT, Some(ProjectId::new("7002")));
     score.law("another_projects_id_gives_no_push_remote", || {
-        laws::pin::another_projects_id_gives_no_push_remote(s, C)
+        laws::pin::another_projects_id_gives_no_push_remote(another.site.as_ref(), C)
     });
     score.end();
 }
