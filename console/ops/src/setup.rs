@@ -42,7 +42,7 @@ use serde_json::{json, Value};
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, BufRead, IsTerminal, Write};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -2112,14 +2112,6 @@ fn asked(command: &mut Command) -> String {
         .to_string()
 }
 
-fn git_global(vars: &Vars, key: &str) -> String {
-    asked(
-        tool(vars, "git")
-            .args(["config", "--global", key])
-            .stderr(Stdio::inherit()),
-    )
-}
-
 /// lib/adapter-app.sh, tehas_github_app_env, run by bash on `vars`: the
 /// person's GH_TOKEN goes, and git acts as the app through `tehasbot
 /// git-credential`. Only what it changes comes back.
@@ -2152,24 +2144,81 @@ fn act_as_the_app(vars: &mut Vars, bash: &str, lib: &Path) -> Result<(), Fail> {
     Ok(())
 }
 
-fn give_git_an_identity(vars: &Vars, login: &str, id: &str) -> Result<(), Fail> {
-    let name = git_global(vars, "user.name");
-    let email = git_global(vars, "user.email");
+/// git's global identity of the bot account `login` with the user `id`,
+/// through the git `git` makes: an identity that stands is kept. The one
+/// owner of the bot's commit identity, for setup and the ids record.
+pub(crate) fn give_git_an_identity(
+    git: &dyn Fn() -> Command,
+    login: &str,
+    id: &str,
+) -> Result<(), String> {
+    let global = |key: &str| {
+        asked(
+            git()
+                .args(["config", "--global", key])
+                .stderr(Stdio::inherit()),
+        )
+    };
+    let (name, email) = (global("user.name"), global("user.email"));
     if !name.is_empty() || !email.is_empty() {
         tell(&format!("git's identity is kept: {name} <{email}>"));
         return Ok(());
     }
-    let noreply = format!("{id}+{login}@users.noreply.github.com");
+    let noreply = noreply(id, login);
     for (key, value) in [("user.name", login), ("user.email", &noreply)] {
-        let set = tool(vars, "git")
-            .args(["config", "--global", key, value])
-            .status();
+        let set = git().args(["config", "--global", key, value]).status();
         if status_of(set) != 0 {
-            return Err(Die("could not set git's identity".into()));
+            return Err("could not set git's identity".into());
         }
     }
     tell(&format!("git commits as {login} <{noreply}>"));
     Ok(())
+}
+
+/// The commit address of the account `login` with the user `id`.
+pub(crate) fn noreply(id: &str, login: &str) -> String {
+    format!("{id}+{login}@users.noreply.github.com")
+}
+
+/// git as a child of this process, with its environment and so the
+/// person's HOME, as [`the_person_s_git`] makes it.
+pub(crate) fn git_here() -> Command {
+    let here = std::env::vars_os().map(|(k, v)| (k.into_vec(), v.into_vec()));
+    the_person_s_git(&Vars::new(here))
+}
+
+/// git under `vars` for the bot's identity: `--global` there means the
+/// person's own global file under their HOME, the one the cycle's check
+/// reads. The upstream run's hygiene names /dev/null as git's global
+/// file and gives git the factory's helper pairs, and install.sh's ids
+/// record runs under it: for this git every config the environment
+/// names goes, so it neither writes to /dev/null nor reads a pair.
+pub(crate) fn the_person_s_git(vars: &Vars) -> Command {
+    let mut git = program(vars, GIT);
+    for name in [
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_SYSTEM",
+        "GIT_CONFIG_NOSYSTEM",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+    ] {
+        git.env_remove(name);
+    }
+    for (name, _) in vars.iter().filter(|(name, _)| git_config_pair(name)) {
+        git.env_remove(OsStr::from_bytes(name));
+    }
+    git
+}
+
+/// Whether `name` is one of git's environment config pairs,
+/// `GIT_CONFIG_KEY_<n>` or `GIT_CONFIG_VALUE_<n>`.
+fn git_config_pair(name: &[u8]) -> bool {
+    ["GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"].iter().any(|head| {
+        let head = head.as_bytes();
+        name.len() > head.len()
+            && name.starts_with(head)
+            && name[head.len()..].iter().all(u8::is_ascii_digit)
+    })
 }
 
 /// tehas_require_instance_settings, on what the load left: the line for
@@ -2760,6 +2809,13 @@ fn the_sandbox(vars: &Vars, libexec: &Path, home: &str) -> Result<(), Fail> {
     Ok(())
 }
 
+/// The upstream run's hygiene on `vars`, for the ids record's laws: the
+/// environment setup gives install.sh. Whether it held.
+#[cfg(test)]
+pub(crate) fn the_upstream_run_s_hygiene(vars: &mut Vars) -> bool {
+    take_the_person_s_credentials_from_the_run(vars).is_ok()
+}
+
 /// The credential sources of the person that must not reach a child of
 /// an upstream run: git reads these before it asks the factory's
 /// helper, and an askpass program, an environment-level helper, a file of
@@ -2797,14 +2853,7 @@ fn take_the_person_s_credentials_from_the_run(vars: &mut Vars) -> Result<(), Fai
     }
     let pairs: Vec<Vec<u8>> = vars
         .iter()
-        .filter(|(name, _)| {
-            ["GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"].iter().any(|head| {
-                let head = head.as_bytes();
-                name.len() > head.len()
-                    && name.starts_with(head)
-                    && name[head.len()..].iter().all(u8::is_ascii_digit)
-            })
-        })
+        .filter(|(name, _)| git_config_pair(name))
         .map(|(name, _)| name.to_vec())
         .collect();
     for name in pairs {
@@ -3311,17 +3360,17 @@ fn the_install(vars: &Vars, install: Option<&Path>, done: &mut Written) -> Resul
 /// call the run makes, and a run with no bot looked up fails it. With no
 /// bot looked up nothing is written: an identity of an empty login would
 /// leave the host unable to commit. The upstream path looks up no bot, so
-/// it always ends on the empty-login word here; its commit identity is
-/// the cycle's own, which the container's setup gives it.
+/// it always ends on the empty-login word here: the ids record gives the
+/// identity once the bot's id is on record (`crate::ids`).
 fn give_the_bot_an_identity(vars: &mut Vars, bot: &(String, String)) -> Result<(), Fail> {
     let (login, id) = bot;
     if login.is_empty() {
         tell(
-            "git keeps its identity: the bot's login is the TEHAS_BOT_LOGIN line the factory's manager writes, and no identity is written from an empty login",
+            "git's identity comes with the ids record of the install: the TEHAS_BOT_LOGIN line the factory's manager writes, and the id recorded for it",
         );
         return Ok(());
     }
-    give_git_an_identity(vars, login, id)
+    give_git_an_identity(&|| tool(vars, GIT), login, id).map_err(Die)
 }
 
 /// The App's token check, run as every later command on the host will see
