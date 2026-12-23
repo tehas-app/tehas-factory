@@ -141,7 +141,10 @@ fn programs_that_open_the_database_at_once_all_write_their_event() {
 /// be in the file.
 #[test]
 fn programs_writing_behind_a_holder_that_keeps_the_file_moving_all_write_their_event() {
-    const BUSY_TIMEOUT_SECS: u64 = 5; // db::BUSY_TIMEOUT, the open's busy timeout
+    // db::BUSY_TIMEOUT, the wait of one statement inside the program. It is
+    // not the bound of an event's write: that waits WRITE_WAIT, and its wait
+    // starts again whenever the file moves. The holder runs past twice it.
+    const BUSY_TIMEOUT_SECS: u64 = 5;
     let holder_on = std::time::Duration::from_secs(2 * BUSY_TIMEOUT_SECS + 1);
     let home = scratch("events-behind-holder");
     let h = home.to_str().unwrap();
@@ -150,7 +153,21 @@ fn programs_writing_behind_a_holder_that_keeps_the_file_moving_all_write_their_e
         status(Some(h), &["event", "1", "ready"]),
         (0, String::new())
     );
-    let holder = rusqlite::Connection::open(&db_file).unwrap();
+    let mut holder = rusqlite::Connection::open(&db_file).unwrap();
+    // The holder must win the write lock back from eight writers on every
+    // pass. With the default busy wait of 5 s, which near its end asks only
+    // every 100 ms, a slow disk's fsyncs and the writers' quicker asking can
+    // starve it until it gives up with the locked error. It asks every
+    // millisecond, as the program does, and waits for one lock up to about
+    // two minutes, far past the program's own write wait, so it neither
+    // starves nor runs out during the test, and a lock never let go still
+    // fails the test instead of hanging it.
+    holder
+        .busy_handler(Some(|tries: i32| {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            tries < 120_000
+        }))
+        .unwrap();
     // The progress laws' holder trick: no sync, so a commit moves the file
     // when it writes, not when the machine's disk confirms it.
     holder
