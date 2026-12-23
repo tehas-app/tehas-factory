@@ -24,7 +24,7 @@ use std::sync::{Arc, Once};
 use tehas_adapter_api::serve::Served;
 use tehas_core::home::{Home, State, TokenDir};
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::{copy_exe, link_exe, write_exe, DOCKER_BIN, GIT_BIN};
+use tehas_core::testing::{copy_exe, link_exe, write_exe, DOCKER_BIN, EMAIL, GIT_BIN, RESOLVER};
 use tehas_ports::fake::{
     Call as PortCall, FakeSite, Fault, Faulty, Gate, Op as PortOp, TicketsOp, World as FakeWorld,
     Wrote as PortWrote,
@@ -727,6 +727,7 @@ impl World {
             .args(["clone", "-q"])
             .arg(&w.upstream)
             .arg(&w.checkout)
+            .env("EMAIL", EMAIL)
             .output()
             .unwrap();
         assert!(out.status.success(), "git clone: {out:?}");
@@ -1161,9 +1162,10 @@ impl World {
             .env("TEHAS_SETTINGS_CMD", &self.console)
             .env("TEHAS_TEST_STORE_ANSWERS", self.t.join("store-answers"))
             .env("TMPDIR", self.t.join("tmp"))
-            // Every name of the direct path answers one address at once, so
-            // no test waits for the machine's resolver.
-            .env(tehas_adapter_api::names::TEST_RESOLVER, "192.0.2.1")
+            // No run asks the machine's resolver: every name of the direct
+            // path answers one address at once, and git has a mail address.
+            .env(tehas_adapter_api::names::TEST_RESOLVER, RESOLVER)
+            .env("EMAIL", EMAIL)
             // The slice check of every run waits long enough for a slow
             // machine; the bound has its laws elsewhere.
             .env("TEHAS_SLICE_WAIT", "120");
@@ -2226,6 +2228,7 @@ fn git(args: &[&str], dir: &Path) {
     let out = Command::new(GIT_BIN)
         .args(args)
         .current_dir(dir)
+        .env("EMAIL", EMAIL)
         .output()
         .unwrap();
     assert!(out.status.success(), "git {args:?}: {out:?}");
@@ -2238,6 +2241,7 @@ pub fn git_out(dir: &Path, args: &[&str]) -> String {
         .arg("-C")
         .arg(dir)
         .args(args)
+        .env("EMAIL", EMAIL)
         .output()
         .unwrap();
     assert!(out.status.success(), "git {args:?}: {out:?}");

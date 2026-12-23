@@ -192,6 +192,9 @@ mod tests {
     }
 
     fn tree_of(dir: &Path, depth: u32) -> String {
+        // The product's git runs in this process: it takes git's mail
+        // address from here and never asks the machine for the host's name.
+        std::env::set_var("EMAIL", crate::testing::EMAIL);
         let src = dir.join("src").display().to_string();
         let tree = dir.join("tree").display().to_string();
         assert!(crate::sandbox::clone(&src, &tree, "main", depth));

@@ -28,7 +28,7 @@ use std::sync::{Arc, Once};
 use tehas_adapter_api::serve::Served;
 use tehas_core::home::{Home, State, TokenDir};
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::{copy_exe, write_exe, GIT_BIN};
+use tehas_core::testing::{copy_exe, write_exe, EMAIL, GIT_BIN, RESOLVER};
 use tehas_ports::fake::{FakeSite, Faulty, World as FakeWorld};
 use tehas_ports::{
     AccountKind, Actor, At, BlueprintNo, Body, Caller, ChangeNo, Depth, Mark, Relation, Scope,
@@ -477,7 +477,11 @@ impl World {
             .env("CARGO_TARGET_DIR", self.t.join("target"))
             .env("TEHAS_SETTINGS_CMD", &self.console)
             .env("TEHAS_TEST_STORE_ANSWERS", self.t.join("store-answers"))
-            .env("TMPDIR", self.t.join("tmp"));
+            .env("TMPDIR", self.t.join("tmp"))
+            // No run asks the machine's resolver: not for a name of the
+            // direct path, and not git for the host's own name.
+            .env(tehas_adapter_api::names::TEST_RESOLVER, RESOLVER)
+            .env("EMAIL", EMAIL);
         if *self.instance.borrow() {
             c.env("TEHAS_INSTANCE_DIR", self.t.join("instance"));
         }
@@ -1990,6 +1994,7 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
         .args(args)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("EMAIL", EMAIL)
         .output()
         .unwrap();
     assert!(out.status.success(), "git {args:?}: {out:?}");

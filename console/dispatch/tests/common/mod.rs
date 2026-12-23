@@ -24,7 +24,7 @@ use std::process::{Command, Stdio};
 use std::sync::Once;
 use tehas_core::home::{Home, Live, State, TokenDir};
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::{copy_exe, link_exe, write_exe};
+use tehas_core::testing::{copy_exe, link_exe, write_exe, EMAIL, RESOLVER};
 
 /// The other stubs, by name: what each does after it records its call.
 /// @TIMEOUT@ is the real timeout.
@@ -675,10 +675,13 @@ impl World {
             ],
             &upstream,
         );
+        // The checkout's origin is a site's address in many laws, and git
+        // refuses to fetch over it rather than ask the machine's resolver.
         let out = Command::new("git")
-            .args(["clone", "-q"])
+            .args(["clone", "-q", "-c", "protocol.https.allow=never"])
             .arg(&upstream)
             .arg(w.checkout())
+            .env("EMAIL", EMAIL)
             .output()
             .unwrap();
         assert!(out.status.success(), "git clone: {out:?}");
@@ -1032,6 +1035,10 @@ impl World {
             .env("TEHAS_TEST_STORE_ANSWERS", self.t.join("store-answers"))
             .env("TMPDIR", self.t.join("tmp"))
             .env("TEHAS_INSTANCE_DIR", self.t.join("instance"))
+            // No run asks the machine's resolver: not for a name of the
+            // direct path, and not git for the host's own name.
+            .env(tehas_adapter_api::names::TEST_RESOLVER, RESOLVER)
+            .env("EMAIL", EMAIL)
             // The slice check of every run waits long enough for a slow
             // machine; the bound's own laws name short waits of their own.
             .env("TEHAS_SLICE_WAIT", "120")
@@ -2324,6 +2331,7 @@ fn git(args: &[&str], dir: &Path) {
     let out = Command::new("git")
         .args(args)
         .current_dir(dir)
+        .env("EMAIL", EMAIL)
         .output()
         .unwrap();
     assert!(out.status.success(), "git {args:?}: {out:?}");
