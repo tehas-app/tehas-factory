@@ -3422,7 +3422,10 @@ fn an_app_token_sessions_write_is_held_to_the_project_pin() {
     fs::create_dir_all(d.t().join("fx")).unwrap();
     on_record(&d, "elsewhere");
     let sock = d.dev_behind(&[]);
-    assert_eq!(comment_8(&sock), Err("unread".to_string()));
+    assert_eq!(
+        comment_8(&sock),
+        Err("Outcome(Unread(Inconsistent), None)".to_string())
+    );
     write(d.t().join("fx/letgo"), "go\n");
     assert_eq!(d.dev_ended(), "0", "{}", read(d.t().join("calls/dev.out")));
     assert!(world.wrote().is_empty(), "{:?}", world.wrote());
