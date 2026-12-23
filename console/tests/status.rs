@@ -233,7 +233,8 @@ fn merged_node(n: u64, label: &str) -> String {
     closed(n, "2099-01-02T00:00:00Z", r#"{"merged":true}"#, label)
 }
 
-/// A field of live/status.json set to the time `ago` seconds back.
+/// A field of live/status.json set to the time `ago` seconds back on the
+/// real clock, which `tehasbot` reads it on.
 fn status_aged(w: &World, fields: &[&str], ago: i64) {
     let mut v = w.live_json("status.json");
     for f in fields {
@@ -268,8 +269,9 @@ fn hold(p: &Path) -> File {
 }
 
 /// A cycle of issue `n` that ended as `status`, started and ended so many
-/// seconds ago.
+/// seconds ago on the real clock, which `tehasbot` reads them on.
 fn ended(w: &World, n: u64, status: &str, started: i64, updated: i64) {
+    w.set_now(now());
     w.one(n, false, status, "develop", Some(started), Some(updated));
 }
 
@@ -1444,7 +1446,7 @@ fn with_github_down_for_three_hours_health_warns_and_the_queue_line_says_how_old
     let w = World::new("gh-down-hours");
     let _st = w.serve_keeping_gh(open_site());
     w.status();
-    status_aged(&w, &["generatedAt", "queueAt"], 3 * 3600 + 300);
+    status_aged(&w, &["generatedAt", "queueAt"], 3 * 3600 + 1800);
     // The site answers nothing, so the aged snapshot is all the polls left.
     let _st2 = serve_faults(&w, open_site(), |f| {
         let down = Fault::Server { applied: false };
@@ -1477,11 +1479,18 @@ fn a_snapshot_of_nine_minutes_passes_and_a_failed_cycle_is_still_said_first() {
     status_aged(&w, &["generatedAt"], 9 * 60);
     w.health();
     assert_eq!(hr(&w, ".status"), "pass");
+    let start = std::time::Instant::now();
     status_aged(&w, &["generatedAt"], 11 * 60);
     w.health();
-    assert_eq!(
-        hr(&w, ".output"),
-        "The queue snapshot is 11 min old: the adapter did not answer the last polls."
+    // tehasbot health is on the real clock: the figure may grow by the time spent.
+    let said = hr(&w, ".output");
+    let most = (11 * 60 + start.elapsed().as_secs() + 1) / 60;
+    assert!(
+        (11..=most).any(|m| said
+            == format!(
+                "The queue snapshot is {m} min old: the adapter did not answer the last polls."
+            )),
+        "{said}"
     );
     w.cycle(false, "aborted", "develop");
     w.health();
@@ -1526,7 +1535,9 @@ fn summary_the_poll_line_under_the_factory_line_from_the_last_poll_on_record() {
     let w = World::new("poll-line");
     let _st = w.serve_keeping_gh(open_site());
     lacks(&status_and_summary(&w).out, "poll      ");
-    let at = now();
+    // The poll ends on the real clock, so the instant moves to it.
+    w.set_now(now());
+    let at = w.now();
     let r = w.store_at(
         at,
         &[
@@ -1558,7 +1569,7 @@ fn summary_the_last_tehas_check_product_when_one_ran() {
     let w = World::new("check-product");
     let _st = w.serve_keeping_gh(open_site());
     lacks(&status_and_summary(&w).out, "product");
-    let at = iso(now() - 300);
+    let at = iso(w.now() - 300);
     w.home_file(
         w.at().state(State::CheckProduct),
         &format!(r#"{{"v":1,"at":"{at}","ok":true,"failures":[],"sandbox":null}}"#),
@@ -1597,6 +1608,20 @@ fn summary_a_running_cycle() {
 #[test]
 fn summary_a_parked_cycle_is_not_a_failure() {
     let w = World::new("parked");
+    w.cycle(false, "handoff", "review");
+    let _st = w.serve_keeping_gh(open_site());
+    let r = status_and_summary(&w);
+    ok(&r);
+    has(&r.out, "cycle     #12 handoff at step review, 3 min ago");
+}
+
+/// The ages count from the instant of the case, however long after it the
+/// command runs. A release build has only the host's clock.
+#[cfg(debug_assertions)]
+#[test]
+fn summary_two_minutes_after_the_instant_of_the_case_says_the_same_age() {
+    let w = World::new("parked-late");
+    w.set_now(w.now() - 120);
     w.cycle(false, "handoff", "review");
     let _st = w.serve_keeping_gh(open_site());
     let r = status_and_summary(&w);

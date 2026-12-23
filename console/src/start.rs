@@ -83,29 +83,6 @@ pub fn words(given: &[String]) -> Result<Asked, u8> {
     Ok(Asked { issue, clear, json })
 }
 
-/// The host's clock. A debug build -- the tests' -- takes the store's test
-/// clock when it is set, read as the store reads it; a release build never
-/// reads the variable. A value that is not a Unix time is the line that says
-/// so, and the command stops with 64 rather than fall back to the real clock.
-fn now() -> Result<i64, String> {
-    #[cfg(debug_assertions)]
-    let given = env::var_os(::store::TEST_NOW);
-    #[cfg(not(debug_assertions))]
-    let given: Option<std::ffi::OsString> = None;
-    clock(given.as_deref())
-}
-
-/// The time `given` names, or the host's when it names none.
-fn clock(given: Option<&std::ffi::OsStr>) -> Result<i64, String> {
-    #[cfg(debug_assertions)]
-    if let Some(t) = ::store::test_clock(given)? {
-        return Ok(t);
-    }
-    #[cfg(not(debug_assertions))]
-    let _ = given;
-    Ok(time::now())
-}
-
 fn home() -> Option<PathBuf> {
     let from = |name: &str| match env::var_os(name) {
         Some(v) if !v.is_empty() => Some(PathBuf::from(v)),
@@ -247,7 +224,7 @@ fn record_of(n: u64, at: &str, body_sha: String, title_sha: Option<String>) -> V
 
 fn approve(here: &Path, tickets: &mut dyn Tickets, repo: &str, a: &Asked) -> u8 {
     let n = a.issue;
-    let at = match now() {
+    let at = match ::store::now() {
         Ok(t) => t.to_string(),
         Err(why) => {
             eprintln!("tehas start: {why}; nothing was recorded");
@@ -1015,17 +992,5 @@ mod tests {
             "gh was run: {}",
             fs::read_to_string(&log).unwrap_or_default()
         );
-    }
-
-    /// A test clock that is not a Unix time is a line to say, never a panic,
-    /// and with none set the clock is the host's. A release build reads none.
-    #[cfg(debug_assertions)]
-    #[test]
-    fn a_bad_test_clock_is_a_line_and_not_a_panic() {
-        use std::ffi::OsStr;
-        assert_eq!(clock(Some(OsStr::new("1793404800"))), Ok(1_793_404_800));
-        assert!(clock(None).is_ok_and(|t| t > 1_793_404_800));
-        let why = clock(Some(OsStr::new("soon"))).unwrap_err();
-        assert!(why.contains("TEHAS_STORE_TEST_NOW"), "{why}");
     }
 }

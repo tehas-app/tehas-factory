@@ -221,13 +221,14 @@ fn a_snapshot_fed_to_the_renderer_gives_the_same_frame_as_once() {
     let r = top(&w, "--json");
     assert_eq!(r.rc, 0, "{}", r.out);
     let r = w.sh(&format!(
-        r#"{} | "$TEHAS_CONSOLE" top frame 80 24 >"$T/by-snapshot"; {} >"$T/by-files""#,
+        r#"{at} {} | "$TEHAS_CONSOLE" top frame 80 24 >"$T/by-snapshot"; {at} {} >"$T/by-files""#,
         top_cmd("--json"),
-        top_cmd("--once")
+        top_cmd("--once"),
+        at = w.clock()
     ));
     assert_eq!(r.rc, 0, "{}", r.out);
     // The first line names the moment the snapshot was taken, which is later
-    // for one of the two runs. The frame below it is the same.
+    // for one of the two runs in a release build. The frame below it is the same.
     let below = |f: &str| {
         let text = fs::read_to_string(w.t().join(f)).unwrap();
         text.lines().skip(1).collect::<Vec<_>>().join("\n")
