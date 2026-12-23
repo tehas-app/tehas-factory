@@ -200,6 +200,8 @@ pub struct World {
     instance: RefCell<bool>,
     env: RefCell<Vec<(String, String)>>,
     always: RefCell<Vec<(String, String)>>,
+    /// The one instant of the case: see `now`.
+    now: Cell<i64>,
     site: Site,
     /// The sockets of the served site, once `serve` has given one: the
     /// variable `Served::env` names and the directory it points at. Every
@@ -257,6 +259,7 @@ impl World {
             instance: RefCell::new(false),
             env: RefCell::new(vec![]),
             always: RefCell::new(vec![]),
+            now: Cell::new(0),
             site: Site::new(),
             serving: RefCell::new(None),
             end_guards: RefCell::new(Vec::new()),
@@ -317,6 +320,7 @@ impl World {
         ];
         self.fx("issues-page.json", &search_page(&issues));
         self.fx("closed-marks.json", &search_page(&[]));
+        self.now.set(tehas_core::time::now());
     }
 
     /// The real store in the home, a fresh database and the account ids
@@ -402,7 +406,29 @@ impl World {
 
     /// `tehas status` as a shell snippet: bin/tehas of the checkout.
     pub fn summary_cmd(&self) -> String {
-        root().join("bin/tehas status").display().to_string()
+        self.clocked("bin/tehas status")
+    }
+
+    /// The one instant of the case, read at the end of its reset. Every time
+    /// a case plants counts back from it, and it is the clock of `tehas
+    /// status` and `tehas top`, so the ages they print do not depend on how
+    /// long a command took. `tehasbot` and the poll keep the real clock.
+    pub fn now(&self) -> i64 {
+        self.now.get()
+    }
+
+    /// Another instant for the case, before it plants anything.
+    pub fn set_now(&self, at: i64) {
+        self.now.set(at);
+    }
+
+    /// A command of the checkout on the clock of the case, as a snippet.
+    pub fn clocked(&self, cmd: &str) -> String {
+        format!(
+            "TEHAS_STORE_TEST_NOW={} {}",
+            self.now(),
+            root().join(cmd).display()
+        )
     }
 
     /// tehasbot status, which writes the queue snapshot and the health file.
@@ -421,7 +447,11 @@ impl World {
 
     /// tehas status with these words.
     pub fn summary(&self, words: &[&str]) -> Run {
-        self.tehas("status", words)
+        let mut c = self.command(&root().join("bin/tehas").to_string_lossy());
+        c.arg("status")
+            .args(words)
+            .env("TEHAS_STORE_TEST_NOW", self.now().to_string());
+        run(c)
     }
 
     /// bin/tehas of the checkout: `verb` with these words.
@@ -1007,7 +1037,7 @@ impl World {
         started: Option<i64>,
         updated: Option<i64>,
     ) {
-        let now = tehas_core::time::now();
+        let now = self.now();
         let ago = updated.unwrap_or(if running { 5 } else { 180 });
         let n_s = n.to_string();
         let lock = format!("{n}.lock");
@@ -1059,7 +1089,7 @@ impl World {
     pub fn held(&self, why: &str, hold: &str, free: Value, await_room: Value) {
         fs::create_dir_all(&self.live).unwrap();
         let v = json!({
-            "time": tehas_core::time::iso(tehas_core::time::now() - 30),
+            "time": tehas_core::time::iso(self.now() - 30),
             "why": why, "hold": hold, "count": 1, "room": 3,
             "committed": 2147483648u64, "max": 21474836480u64, "reserve": "2g",
             "free": free, "awaitRoom": await_room,
@@ -1132,7 +1162,7 @@ impl World {
         }
         if before > 0 {
             w.store_must(&["plan-end", &n_s, "--posted"], None, None);
-            answer(before + 1, Some(tehas_core::time::now() - ago));
+            answer(before + 1, Some(w.now() - ago));
         }
         let p = w.at().plan_file(n, ".lock");
         fs::create_dir_all(p.parent().unwrap()).unwrap();

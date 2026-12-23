@@ -104,7 +104,7 @@ fn set_push_fault(w: &World, text: &str) {
 /// live/previews.json with its disk figures, written `age` seconds ago.
 fn disk(w: &World, low: bool, age: i64) {
     let v = json!({
-        "generatedAt": tehas_core::time::iso(tehas_core::time::now() - age),
+        "generatedAt": tehas_core::time::iso(w.now() - age),
         "disk": {"freeBytes": 1073741824u64, "minFreeBytes": 5368709120u64, "low": low},
         "previews": [],
     });
@@ -115,7 +115,7 @@ fn disk(w: &World, low: bool, age: i64) {
 /// 4 GiB of 20 GiB are promised.
 fn poll(w: &World, why: &str, hold: &str, age: i64) {
     let v = json!({
-        "time": tehas_core::time::iso(tehas_core::time::now() - age),
+        "time": tehas_core::time::iso(w.now() - age),
         "why": why, "hold": hold, "count": 1, "room": 8,
         "committed": 4294967296u64, "max": 21474836480u64, "reserve": "2g",
     });
@@ -877,7 +877,7 @@ fn an_image_built_from_a_release_newer_than_the_target_cached_is_current_and_one
     w.home_file(w.at().state(State::RukasTarget),
         &format!(
             "{{\"at\":{},\"follow\":\"release:0\",\"repo\":\"https://github.com/up/pi-rukas.git\",\"commit\":\"{b}\",\"what\":\"release v0.14.54\"}}\n",
-            tehas_core::time::now() - 60
+            w.now() - 60
         ),
     );
     w.stub(
@@ -951,7 +951,7 @@ fn health_warns_when_the_state_store_has_no_backup_or_only_one_more_than_two_day
     );
     assert!(health_file(&w)["checks"]["backup"].is_null());
     w.store_ok(&["backup"]);
-    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(72 * 3600);
+    let then = std::time::UNIX_EPOCH + std::time::Duration::from_secs(w.now() as u64 - 72 * 3600);
     for e in fs::read_dir(&backup).unwrap().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         if name.starts_with("tehas-") && name.ends_with(".db") {

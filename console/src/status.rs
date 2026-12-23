@@ -23,12 +23,14 @@
 //! previews.json, which the factory writes only with previews on, as
 //! `previews`.
 //!
-//! <now> is epoch seconds. A health file older than ten minutes is not
-//! believed: its first line says stale.
+//! <now> is epoch seconds; the command a person types reads the clock of
+//! `store::now`. A health file older than ten minutes is not believed: its
+//! first line says stale.
 //!
 //! Exit: 0 the factory is taking work or is paused (pass, warn); 3 it is not
 //! (fail), the file is stale, or there is no health file with a status in it;
-//! 2 usage; 64 an argument of `tehas status` other than --json.
+//! 2 usage; 64 an argument of `tehas status` other than --json, or a test clock
+//! that is not a Unix time.
 
 use crate::jq::{first, obj, J};
 use crate::store;
@@ -92,7 +94,13 @@ pub fn print(given: &[String]) -> u8 {
         return 1;
     };
     let file = Home::new(&home).live(Live::Health).display().to_string();
-    let now = tehas_core::time::now();
+    let now = match ::store::now() {
+        Ok(t) => t,
+        Err(why) => {
+            eprintln!("tehas status: {why}");
+            return 64;
+        }
+    };
     if json {
         return answer(&file, now, None, &[]);
     }

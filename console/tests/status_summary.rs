@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use tehas_core::home::State;
-use tehas_core::time::{iso, now};
+use tehas_core::time::iso;
 use tehas_ports::{Act, Mark, State as SiteState};
 
 /// The drained status asks the operator's site for every read: a served
@@ -60,9 +60,9 @@ fn health_time(w: &World, time: Value) {
 /// accepted `oldest` seconds ago, and the file written `age` seconds ago.
 fn demand(w: &World, waiting: u64, oldest: i64, age: i64) {
     fs::create_dir_all(&w.live).unwrap();
-    let mut v = json!({"time": iso(now() - age), "waiting": waiting});
+    let mut v = json!({"time": iso(w.now() - age), "waiting": waiting});
     if waiting > 0 {
-        v["oldest"] = json!(iso(now() - oldest));
+        v["oldest"] = json!(iso(w.now() - oldest));
     }
     fs::write(w.live_file("demand.json"), v.to_string()).unwrap();
 }
@@ -149,7 +149,7 @@ fn summary_a_health_file_older_than_ten_minutes_is_not_believed_exit_3() {
     let w = World::new("summary-old");
     arm_site(&w);
     w.status();
-    health_time(&w, json!(iso(now() - 3 * 3600)));
+    health_time(&w, json!(iso(w.now() - 3 * 3600)));
     let r = w.summary(&[]);
     assert_eq!(r.rc, 3, "{}", r.out);
     has(
@@ -165,10 +165,43 @@ fn summary_nine_minutes_old_is_still_believed() {
     let w = World::new("summary-nine");
     arm_site(&w);
     w.status();
-    health_time(&w, json!(iso(now() - 9 * 60)));
+    health_time(&w, json!(iso(w.now() - 9 * 60)));
     let r = w.summary(&[]);
     assert_eq!(r.rc, 0, "{}", r.out);
     has(&r.out, "factory   pass: Idle, taking work. (9 min ago)");
+}
+
+/// A debug build refuses a test clock that is no Unix time; a release build
+/// never reads the variable.
+#[test]
+fn a_test_clock_that_is_no_unix_time_stops_a_debug_build_and_a_release_build_ignores_it() {
+    let w = World::new("bad-clock");
+    arm_site(&w);
+    w.status();
+    for cmd in [
+        "tehas status",
+        "tehas status --json",
+        "tehas top --once",
+        "tehas top --json",
+    ] {
+        let r = w.sh(&format!(
+            "TEHAS_STORE_TEST_NOW=soon {}",
+            root().join("bin").join(cmd).display()
+        ));
+        if cfg!(debug_assertions) {
+            assert_eq!(r.rc, 64, "{cmd}: {}", r.out);
+            let name: Vec<&str> = cmd.split(' ').take(2).collect();
+            has(
+                &r.out,
+                &format!(
+                    "{}: TEHAS_STORE_TEST_NOW is not a Unix time",
+                    name.join(" ")
+                ),
+            );
+        } else {
+            assert_eq!(r.rc, 0, "{cmd}: {}", r.out);
+        }
+    }
 }
 
 #[test]
@@ -509,7 +542,7 @@ fn status_json_a_stale_health_file_is_exit_3_and_says_so() {
     let w = World::new("json-stale");
     arm_site(&w);
     w.status();
-    health_time(&w, json!(iso(now() - 3 * 3600)));
+    health_time(&w, json!(iso(w.now() - 3 * 3600)));
     let r = w.summary(&["--json"]);
     assert_eq!(r.rc, 3, "{}", r.out);
     let v = json_of(&r);

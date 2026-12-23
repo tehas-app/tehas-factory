@@ -10,7 +10,7 @@ use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tehas_core::home::Live;
-use tehas_core::time::{iso, now};
+use tehas_core::time::iso;
 
 /// A systemctl that answers: two units, one timer that fires later.
 const UNITS: &str = r#"case " $* " in
@@ -115,10 +115,10 @@ pub fn proc_files(dir: &Path, clock: u64, cpu: &str, rows: &[impl AsRef<str>]) {
     }
 }
 
-/// The files a working factory leaves behind. Times are seconds before now,
-/// so the words about age stay in one bucket while a case runs.
+/// The files a working factory leaves behind. Times are seconds before
+/// the instant of the case, which is the clock `top` runs on.
 pub fn files(w: &World, title: &str) {
-    let t = now();
+    let t = w.now();
     let at = w.at();
     let item = |n: u64, title: &str| json!({"number": n, "title": title, "url": "u", "updatedAt": "x", "closedAt": null});
     let status = json!({
@@ -150,14 +150,15 @@ pub fn files0(w: &World) {
     files(w, "Two cycles side by side");
 }
 
-/// `tehas top` with these words, as a shell snippet.
+/// `tehas top` with these words on the real clock, as a shell snippet.
+#[allow(dead_code)] // each test file uses a part of this module
 pub fn top_cmd(words: &str) -> String {
     format!("{} top {words}", root().join("bin/tehas").display())
 }
 
-/// `tehas top` with these words.
+/// `tehas top` with these words, on the clock of the case.
 pub fn top(w: &World, words: &str) -> Run {
-    w.sh(&top_cmd(words))
+    w.sh(&w.clocked(&format!("bin/tehas top {words}")))
 }
 
 /// Bytes that are not printing characters, tab and newline excepted.
