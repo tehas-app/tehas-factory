@@ -3151,189 +3151,11 @@ impl<'a> Poll<'a> {
                 .find(|i| i.number == Some(n))
                 .map(|i| i.labels.clone())
                 .unwrap_or_default();
-            if self.plan_open(n) || has(&labels, "tehas:planning") {
-                self.log(format!(
-                    "skip #{n}: a planning session is open on it; end it first"
-                ));
-                continue;
+            if let Some(st) = self.start_of(n, &labels)? {
+                self.d.picked.push(n);
+                ready_picked += 1;
+                self.starts.push((n, st));
             }
-            if self.running(n) {
-                self.log(format!("wait #{n}: its cycle is still running"));
-                continue;
-            }
-            if self.read_only_ran(n) {
-                continue;
-            }
-            let (ask, host) = match self.ask(n, &labels) {
-                Ask::Unknown => {
-                    self.log(format!(
-                        "skip #{n}: its labels were not read whole, so neither tehas:ready nor tehas:blocked starts it this poll"
-                    ));
-                    continue;
-                }
-                Ask::Host(h) => (HOST, Some(h)),
-                Ask::Label(l) => (l, None),
-            };
-            let mut epic: Option<EpicGrant> = None;
-            let mut planned = false;
-            let mut comment_id: Option<String> = None;
-            let (who, at) = if let Some(h) = &host {
-                match self.host_ok(n, h) {
-                    Some(at) => (HOST.to_string(), at),
-                    None => continue,
-                }
-            } else {
-                match self.plan_start(n, ask)? {
-                    Planned::Refused => continue,
-                    Planned::Go(who, at) => {
-                        planned = true;
-                        (who, at)
-                    }
-                    Planned::No => match self.comment_start(n) {
-                        CommentStart::Go(who, at, id) => {
-                            comment_id = Some(id);
-                            (who, at)
-                        }
-                        CommentStart::Wait => continue,
-                        CommentStart::No => match self.approval(n, ask)? {
-                            Ok(a) => a,
-                            Err(Some(refused))
-                                if ask == "tehas:ready"
-                                    && !refused.is_empty()
-                                    && self.millwright_applied(n, ask) =>
-                            {
-                                self.events(n)?;
-                                let at = self.applied_at(n, READY);
-                                match self.epic_ready(n, &refused, &at)? {
-                                    Some(Some(g)) => {
-                                        let by = g.by.clone();
-                                        epic = Some(g);
-                                        (by, at)
-                                    }
-                                    Some(None) => continue,
-                                    None => {
-                                        self.deny("skip", n, "tehas:ready", &refused);
-                                        self.clear_unauthorised(n, "tehas:ready", &refused);
-                                        continue;
-                                    }
-                                }
-                            }
-                            Err(Some(refused)) => {
-                                if ask == "tehas:ready" {
-                                    self.clear_unauthorised(n, "tehas:ready", or_unknown(&refused));
-                                }
-                                continue;
-                            }
-                            Err(None) => continue,
-                        },
-                    },
-                }
-            };
-            if !self.links_ok(n) {
-                continue;
-            }
-            if has(&labels, "tehas:blocked") && !self.blocked_ok(n)? {
-                continue;
-            }
-            if !self.work_ok(n)? {
-                continue;
-            }
-            if !self.epic_ok(n, ask, &labels) {
-                continue;
-            }
-            if !self.size_ok(n, ask, &labels)? {
-                continue;
-            }
-            if let Some(url) = self.open_pr(n)? {
-                self.holds_on_pr(n, ask, &url);
-                continue;
-            }
-            // A pull request stacked on another branch names its issue in its
-            // body alone, and GitHub records no closing reference for it: the
-            // page's read of the bodies is what holds this issue.
-            if let Some(url) = self.named_pr(n) {
-                self.holds_on_pr(n, ask, &url);
-                continue;
-            }
-            if !self.image_ok(n)? || !self.image_missing_ok(n) || self.park_holds(n)? {
-                continue;
-            }
-            let driver = match self.driver(n, &labels, false)? {
-                Choice::Wait => continue,
-                Choice::Stranger(s) => {
-                    self.lean_refused(n, ask, &labels, &s);
-                    continue;
-                }
-                Choice::Run(Driver::Lean) if !self.spec_ok(n, ask, &labels)? => {
-                    continue;
-                }
-                d => d,
-            };
-            if !self.raw_ok(n) {
-                continue;
-            }
-            self.d.picked.push(n);
-            ready_picked += 1;
-            // A host start takes off a `tehas:ready` that is on the issue too,
-            // so the label does not start the issue again after this cycle.
-            let mut remove = match ask {
-                HOST if has(&labels, "tehas:ready") => vec!["tehas:ready".to_string()],
-                HOST => Vec::new(),
-                _ => vec![ask.to_string()],
-            };
-            if ask != "tehas:blocked" && has(&labels, "tehas:blocked") {
-                remove.push("tehas:blocked".into());
-            }
-            for l in [
-                "tehas:awaiting-merge",
-                "tehas:question",
-                "tehas:millwright-escalated",
-            ] {
-                if has(&labels, l) {
-                    remove.push(l.into());
-                }
-            }
-            let mut st = Start {
-                starter: who,
-                verb: "labelled".into(),
-                how: format!("`{ask}` label"),
-                given_at: at,
-                given_how: "approved".into(),
-                remove,
-                extra: StartExtra::default(),
-            };
-            if ask == HOST {
-                st.verb = "started from the host".into();
-                st.how = "`tehas start`".into();
-                st.given_how = HOST.into();
-            }
-            // The start is recorded as the person's label: their tehas:ready
-            // on the epic approved this issue, and a retry of the millwright's
-            // rests on it as on any person's approval.
-            if let Some(g) = &epic {
-                st.verb = format!("approved on epic #{}, labelled by the millwright,", g.epic);
-                st.how = format!(
-                    "`tehas:ready` label on epic #{} at {}, which the millwright carried to this sub-issue",
-                    g.epic, g.at
-                );
-            }
-            if planned {
-                st.verb = "planned".into();
-                st.how = "`tehas:plan` label, on a plan with no open points".into();
-                st.extra.approved_label = Some("tehas:plan".into());
-            }
-            if comment_id.is_some() {
-                st.verb = "approved by comment".into();
-                st.how = format!("approval comment at {}", st.given_at);
-            }
-            if ask != HOST {
-                st.extra.credit = self.credit_ref(n, planned, epic.as_ref().map(|g| g.epic));
-            }
-            // A hold this decision saw on a list read whole is one the
-            // person's approval answers: the cycle may take it off (N4).
-            st.extra.attention = has(&labels, ATTENTION) && self.credits.labels_whole(n);
-            driver.bind(&mut st.extra, &mut st.remove, &labels);
-            self.starts.push((n, st));
         }
         let count = self.live().count();
         if self.dry {
@@ -3360,6 +3182,194 @@ impl<'a> Poll<'a> {
             }
         }
         Ok(())
+    }
+
+    /// The start of `n`, which carries `labels`, or None with the line of the
+    /// first check that refuses it: every check of rules 6 and 7 but the
+    /// room. `candidates` starts issues on it, and `with_room` asks it of an
+    /// issue a poll with no room did not come to.
+    fn start_of(&mut self, n: u64, labels: &[String]) -> Step<Option<Start>> {
+        if self.plan_open(n) || has(labels, "tehas:planning") {
+            self.log(format!(
+                "skip #{n}: a planning session is open on it; end it first"
+            ));
+            return Ok(None);
+        }
+        if self.running(n) {
+            self.log(format!("wait #{n}: its cycle is still running"));
+            return Ok(None);
+        }
+        if self.read_only_ran(n) {
+            return Ok(None);
+        }
+        let (ask, host) = match self.ask(n, labels) {
+            Ask::Unknown => {
+                self.log(format!(
+                    "skip #{n}: its labels were not read whole, so neither tehas:ready nor tehas:blocked starts it this poll"
+                ));
+                return Ok(None);
+            }
+            Ask::Host(h) => (HOST, Some(h)),
+            Ask::Label(l) => (l, None),
+        };
+        let mut epic: Option<EpicGrant> = None;
+        let mut planned = false;
+        let mut comment_id: Option<String> = None;
+        let (who, at) = if let Some(h) = &host {
+            match self.host_ok(n, h) {
+                Some(at) => (HOST.to_string(), at),
+                None => return Ok(None),
+            }
+        } else {
+            match self.plan_start(n, ask)? {
+                Planned::Refused => return Ok(None),
+                Planned::Go(who, at) => {
+                    planned = true;
+                    (who, at)
+                }
+                Planned::No => match self.comment_start(n) {
+                    CommentStart::Go(who, at, id) => {
+                        comment_id = Some(id);
+                        (who, at)
+                    }
+                    CommentStart::Wait => return Ok(None),
+                    CommentStart::No => match self.approval(n, ask)? {
+                        Ok(a) => a,
+                        Err(Some(refused))
+                            if ask == "tehas:ready"
+                                && !refused.is_empty()
+                                && self.millwright_applied(n, ask) =>
+                        {
+                            self.events(n)?;
+                            let at = self.applied_at(n, READY);
+                            match self.epic_ready(n, &refused, &at)? {
+                                Some(Some(g)) => {
+                                    let by = g.by.clone();
+                                    epic = Some(g);
+                                    (by, at)
+                                }
+                                Some(None) => return Ok(None),
+                                None => {
+                                    self.deny("skip", n, "tehas:ready", &refused);
+                                    self.clear_unauthorised(n, "tehas:ready", &refused);
+                                    return Ok(None);
+                                }
+                            }
+                        }
+                        Err(Some(refused)) => {
+                            if ask == "tehas:ready" {
+                                self.clear_unauthorised(n, "tehas:ready", or_unknown(&refused));
+                            }
+                            return Ok(None);
+                        }
+                        Err(None) => return Ok(None),
+                    },
+                },
+            }
+        };
+        if !self.links_ok(n) {
+            return Ok(None);
+        }
+        if has(labels, "tehas:blocked") && !self.blocked_ok(n)? {
+            return Ok(None);
+        }
+        if !self.work_ok(n)? {
+            return Ok(None);
+        }
+        if !self.epic_ok(n, ask, labels) {
+            return Ok(None);
+        }
+        if !self.size_ok(n, ask, labels)? {
+            return Ok(None);
+        }
+        if let Some(url) = self.open_pr(n)? {
+            self.holds_on_pr(n, ask, &url);
+            return Ok(None);
+        }
+        // A pull request stacked on another branch names its issue in its
+        // body alone, and GitHub records no closing reference for it: the
+        // page's read of the bodies is what holds this issue.
+        if let Some(url) = self.named_pr(n) {
+            self.holds_on_pr(n, ask, &url);
+            return Ok(None);
+        }
+        if !self.image_ok(n)? || !self.image_missing_ok(n) || self.park_holds(n)? {
+            return Ok(None);
+        }
+        let driver = match self.driver(n, labels, false)? {
+            Choice::Wait => return Ok(None),
+            Choice::Stranger(s) => {
+                self.lean_refused(n, ask, labels, &s);
+                return Ok(None);
+            }
+            Choice::Run(Driver::Lean) if !self.spec_ok(n, ask, labels)? => {
+                return Ok(None);
+            }
+            d => d,
+        };
+        if !self.raw_ok(n) {
+            return Ok(None);
+        }
+        // A host start takes off a `tehas:ready` that is on the issue too,
+        // so the label does not start the issue again after this cycle.
+        let mut remove = match ask {
+            HOST if has(labels, "tehas:ready") => vec!["tehas:ready".to_string()],
+            HOST => Vec::new(),
+            _ => vec![ask.to_string()],
+        };
+        if ask != "tehas:blocked" && has(labels, "tehas:blocked") {
+            remove.push("tehas:blocked".into());
+        }
+        for l in [
+            "tehas:awaiting-merge",
+            "tehas:question",
+            "tehas:millwright-escalated",
+        ] {
+            if has(labels, l) {
+                remove.push(l.into());
+            }
+        }
+        let mut st = Start {
+            starter: who,
+            verb: "labelled".into(),
+            how: format!("`{ask}` label"),
+            given_at: at,
+            given_how: "approved".into(),
+            remove,
+            extra: StartExtra::default(),
+        };
+        if ask == HOST {
+            st.verb = "started from the host".into();
+            st.how = "`tehas start`".into();
+            st.given_how = HOST.into();
+        }
+        // The start is recorded as the person's label: their tehas:ready
+        // on the epic approved this issue, and a retry of the millwright's
+        // rests on it as on any person's approval.
+        if let Some(g) = &epic {
+            st.verb = format!("approved on epic #{}, labelled by the millwright,", g.epic);
+            st.how = format!(
+                "`tehas:ready` label on epic #{} at {}, which the millwright carried to this sub-issue",
+                g.epic, g.at
+            );
+        }
+        if planned {
+            st.verb = "planned".into();
+            st.how = "`tehas:plan` label, on a plan with no open points".into();
+            st.extra.approved_label = Some("tehas:plan".into());
+        }
+        if comment_id.is_some() {
+            st.verb = "approved by comment".into();
+            st.how = format!("approval comment at {}", st.given_at);
+        }
+        if ask != HOST {
+            st.extra.credit = self.credit_ref(n, planned, epic.as_ref().map(|g| g.epic));
+        }
+        // A hold this decision saw on a list read whole is one the
+        // person's approval answers: the cycle may take it off (N4).
+        st.extra.attention = has(labels, ATTENTION) && self.credits.labels_whole(n);
+        driver.bind(&mut st.extra, &mut st.remove, labels);
+        Ok(Some(st))
     }
 
     /// The credit a person's label start rests on, as the claim finds it
