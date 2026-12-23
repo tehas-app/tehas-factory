@@ -96,8 +96,10 @@ each setting.
    prints each ask with the line of [the capability
    table](#what-each-capability-gives), whether the model runs on this host
    or another, the hash of `dist/` with what its rules refuse, what changed
-   since the pin and the grants line to write. It writes nothing but the
-   fetched objects.
+   since the pin and the grants line to write. An ask this release cannot
+   grant reads `not grantable in this release`: the line leaves it out and a
+   warning names it. `tehas update` refuses such a plugin. The review writes
+   nothing but the fetched objects.
 3. **Grant it.** Write `TEHAS_PLUGIN_GRANTS_<NAME>`, the name in upper case:
    the commit, then the grants. A grant the manifest does not ask for gives
    nothing. An ask that is not granted refuses the plugin.
@@ -646,12 +648,11 @@ reads the set and the folders each time it runs.
 [tehas-app/tehas-plugin-floorplan](https://github.com/tehas-app/tehas-plugin-floorplan)
 is a private repository: outside the tehas-app organisation it cannot be
 pinned or cloned. To try a view and its sign-in, pin a public plugin with a
-view, such as
-[tehas-app/tehas-plugin-hoststats](https://github.com/tehas-app/tehas-plugin-hoststats),
-whose view `view:host` shows the host the factory runs on. Its manifest asks
-for `view:host`, `feed:host`, `action:refresh` and `every:1m`; `tehas plugin
-review hoststats` prints the grants line to write. It has not been run as a
-plugin on a host of this release.
+view whose asks this release can grant.
+[tehas-app/tehas-plugin-hoststats](https://github.com/tehas-app/tehas-plugin-hoststats)
+has the view `view:host`, which shows the host the factory runs on, but it
+cannot be tried here: it also asks for `feed:host` and `every:1m`, which this
+release cannot grant, so `tehas update` refuses it.
 
 Floorplan draws a [Floorplan](https://github.com/haydenschmitty/floorplan) map of the
 product. A refresh makes or refreshes the map with the model and shows it in
