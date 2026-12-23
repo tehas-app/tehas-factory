@@ -945,7 +945,7 @@ fn run_suite(name: &str) {
                 .as_array()
                 .unwrap()
                 .iter()
-                .find(|v| v["issue"].to_string() == *n)
+                .find(|v| v["issue"].as_u64() == n.parse().ok())
                 .map(|v| &v["reason"]["text"]);
             if got != Some(x) {
                 bad.push(format!("the reason of #{n} is {got:?}, not {x}"));

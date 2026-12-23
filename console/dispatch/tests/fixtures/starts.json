@@ -70,6 +70,10 @@
      "queue": [7],
      "work": {"7": {"body": "![shot](https://github.com/user-attachments/assets/0f3e-41)"}},
      "snapshot": {"limit": {"state": "ok", "cycles": 0, "plan": true}, "order": {"state": "ok", "issues": [7], "only": false}},
-     "expect": {"exit": 0, "picked": [], "needs": [], "starts": ["7 held"]}}
+     "expect": {"exit": 0, "picked": [], "needs": [], "starts": ["7 held"]}},
+    {"case": "with no room, tehas:running left on a ready issue with no cycle behind it is no reason of its own: with room the poll starts it",
+     "queue": ["7 tehas:running"],
+     "snapshot": {"limit": {"state": "ok", "cycles": 0, "plan": true}, "order": {"state": "ok", "issues": [7], "only": false}},
+     "expect": {"exit": 0, "picked": [], "starts": ["7 held"]}}
   ]
 }
