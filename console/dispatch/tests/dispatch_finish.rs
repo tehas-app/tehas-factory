@@ -147,7 +147,7 @@ fn a_cycle_of_an_issue_past_the_history_read_is_stopped_for_its_merged_pull_requ
     drop(served);
     has(
         &r.out,
-        "the label history of #9 is past what the read holds",
+        "the label history of #9 is past what the board's read holds",
     );
     lacks(&r.out, "skip #9");
     has(&r.out, "stop #9: its pull request");

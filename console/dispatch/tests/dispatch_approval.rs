@@ -360,7 +360,7 @@ fn a_ready_issue_past_the_history_read_starts_nothing_and_is_not_held() {
     assert_eq!(r.rc, 0, "{}", r.out);
     has(
         &r.out,
-        "the label history of #7 is past what the read holds",
+        "the label history of #7 is past what the board's read holds",
     );
     has(&r.out, "#7 waits: its label history could not be read");
     lacks(&r.out, "skip #7: it could not be read");

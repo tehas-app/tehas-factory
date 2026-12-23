@@ -296,11 +296,12 @@ const LABEL_READS_MAX: usize = credit::OWN_READS_MAX;
 /// The open work, each issue the board cut read again from its labels: the
 /// board cuts an issue whose history of marks is past what it reads whole,
 /// and the second read asks no history at all. That history stands as cut,
-/// so nothing is credited on it and no work starts on it, while what ends a
-/// cycle or a planning session reads the issue as any other. Up to
+/// so the credit reads the issue's own history: where that is cut too,
+/// nothing is credited on it and no work starts on it. What ends a cycle or
+/// a planning session reads the issue as any other. Up to
 /// [`LABEL_READS_MAX`] a poll; past it, or where the second read fails too,
 /// the issue stays the board's cut item and is unread (#5657).
-fn from_labels(
+pub(super) fn from_labels(
     board: &mut dyn Board,
     mut work: tehas_ports::OpenWork,
     changes: Option<(tehas_ports::ChangeStates, tehas_ports::Window)>,
@@ -328,7 +329,7 @@ fn from_labels(
                 history.more = true;
                 labels.ticket.history = history;
                 said.push(format!(
-                    "the label history of #{n} is past what the read holds: it is read from its labels, and none of them is credited"
+                    "the label history of #{n} is past what the board's read holds: it is read from its labels, and none of them is credited unless its own history reads whole"
                 ));
                 items.push((key, Ok(labels)));
             }
@@ -1661,7 +1662,7 @@ mod tests {
         assert_eq!(said.len(), max as usize - 1, "{said:?}");
         assert_eq!(
             said[0],
-            "the label history of #1 is past what the read holds: it is read from its labels, and none of them is credited"
+            "the label history of #1 is past what the board's read holds: it is read from its labels, and none of them is credited unless its own history reads whole"
         );
     }
 

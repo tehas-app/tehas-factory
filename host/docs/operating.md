@@ -1755,9 +1755,10 @@ exits 78.
   stopped and its running mark cleared as any other's. When the mark went on
   is past what the poll reads, so the end on record is not told as that
   mark's own: such an issue is handed to a person with the note of a cycle
-  that ended without changing the label, or never started. No label of it is
-  credited, so no work starts on it, and the log says
-  `WARN: the label history of #N is past what the read holds: it is read from its labels, and none of them is credited`. An issue it cannot read counts
+  that ended without changing the label, or never started. Its labels
+  are credited only when its own history, read apart, comes whole; otherwise
+  no work starts on it. The log says
+  `WARN: the label history of #N is past what the board's read holds: it is read from its labels, and none of them is credited unless its own history reads whole`. An issue it cannot read counts
   toward `TEHAS_MAX_AWAITING` only when this host knows a cycle or a pull
   request of it. When the decision itself ends in
   an error, the poll applies only what ends work for a reason it read that

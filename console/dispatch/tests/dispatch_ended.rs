@@ -105,7 +105,7 @@ fn a_parked_end_of_an_issue_past_the_history_read_is_handed_to_a_person() {
     assert_eq!(r.rc, 0, "{}", r.out);
     has(
         &r.out,
-        "the label history of #8 is past what the read holds",
+        "the label history of #8 is past what the board's read holds",
     );
     has(&r.out, "park #8: it is marked");
     lacks(&r.out, "skip #8");
