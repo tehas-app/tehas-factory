@@ -36,6 +36,7 @@ pub mod state;
 pub mod supervise;
 pub mod unit;
 pub mod verdict;
+pub mod version_pin;
 pub mod vetted;
 
 use std::sync::OnceLock;
