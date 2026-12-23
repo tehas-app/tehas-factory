@@ -194,7 +194,10 @@ pub enum Type {
     /// A file's name: 1 to 255 bytes of visible ASCII, no `/`, `?`, `#`,
     /// `%` or `\`, and never the lone `.` or `..`.
     Filename,
-    /// At most 50 bytes of letters, digits, `:`, `-` and `_`.
+    /// At most 50 bytes of letters, digits, `:`, `-`, `_`, `.`, `/` and
+    /// the space. As a path segment it is one segment: the slash written
+    /// `%2F`, the space `%20`, the dot plain, and a part that is empty,
+    /// `.` or `..` refused (`rules::label_segment`).
     Label,
     /// A supplier account name.
     Login,
@@ -229,7 +232,8 @@ pub enum Var {
     Adapters(Type),
     /// The port call in flight: its argument of the variable's name, a
     /// value of this type as the host read it from the call's typed
-    /// arguments, or None for a null. A persisted operation's variable
+    /// arguments, or None where the call gives none, which the host
+    /// leaves out of the variables. A persisted operation's variable
     /// alone; the adapter never gives it.
     Argument(Type, Option<String>),
     /// As `Argument`, a list of values of this type.

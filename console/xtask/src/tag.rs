@@ -1396,7 +1396,15 @@ impl Ctx<'_> {
         if !proofs {
             say("an alpha or a beta: the release gate runs without the Kani proofs and the property tests at their larger number");
         }
-        match lane::gate(commit, proofs, list, start, wait, say) {
+        // A run counts when it was started from the branch tagged, as the
+        // run started here is, or when TEHAS_GATE_RUN names it by id.
+        let from = lane::Dispatch {
+            branch: self.branch,
+            named: std::env::var("TEHAS_GATE_RUN")
+                .ok()
+                .and_then(|id| id.parse().ok()),
+        };
+        match lane::gate(commit, proofs, from, list, start, wait, say) {
             lane::Outcome::Green(url) => {
                 say!("tag-release: the release gate passed on {c}, {url}; no local gate");
                 true

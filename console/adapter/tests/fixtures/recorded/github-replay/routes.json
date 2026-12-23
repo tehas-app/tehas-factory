@@ -4636,7 +4636,7 @@
         "calls"
       ],
       "credential": "factory",
-      "accept": "application/octet-stream",
+      "accept": "application/vnd.github+json",
       "expect_size": "1073741824",
       "limit": "1073741824",
       "variables": [

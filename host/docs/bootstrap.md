@@ -188,7 +188,10 @@ From then on the record counts, not the hash. For each instance it makes:
   (each 15 minutes), and `tehas-op-<id>.service` (the operator), from
   `host/plugins`, in `/etc/systemd/system`. They run the programs in
   `~/tehas/libexec`, and are skipped until `install.sh` puts a program
-  there. Each sees an empty home but for the programs, read-only, with
+  there. No release carries the operator's program, `tehas-operator`, and
+  no install puts it there, so the operator's unit stays skipped: it is not
+  started with no socket to listen on, and `systemctl --failed` does not
+  list it. Each sees an empty home but for the programs, read-only, with
   `~/.config/tehas`, `~/tehas/state` and the instance directory hidden.
   The adapter host is ordered before `user@<uid>.service`, the user manager
   of `<user>`, so at a shutdown it stops after that manager and the cycles

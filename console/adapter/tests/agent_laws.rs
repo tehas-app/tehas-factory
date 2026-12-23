@@ -207,6 +207,43 @@ fn the_agent_holds_three_of_the_hosts_places_at_most() {
     open(&mut next);
 }
 
+/// A cycle that starts during a status poll: the dispatcher, the MCP
+/// server, the plugins' gate and the cycle each hold a connection, the
+/// cycle's agent holds its own three, and the poll holds its own read.
+/// The read of the epics the poll starts beside it is still served, not
+/// closed unread (tehas-app/tehas-factory#5719).
+#[test]
+fn a_status_poll_is_served_while_a_cycle_starts_beside_the_long_lived_callers() {
+    let run = temp();
+    let sock = run.join("sock");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&sock)
+        .expect("the socket folder");
+    let agent = run.join("agent");
+    let _threads = serve(&sock, Some(agent.clone()));
+    let mut paths: Vec<std::path::PathBuf> = [
+        Socket::Dispatch,
+        Socket::Mcp,
+        Socket::PluginGate,
+        Socket::Cycle,
+        Socket::Console,
+    ]
+    .iter()
+    .map(|s| sock.join(s.name()))
+    .collect();
+    paths.extend((0..MAX_AGENT).map(|_| agent.join(sockets::AGENT_NAME)));
+    let mut held = Vec::new();
+    for path in &paths {
+        let mut stream = UnixStream::connect(path).expect("a caller connects");
+        open(&mut stream);
+        held.push(stream);
+    }
+    let mut epics =
+        UnixStream::connect(sock.join(Socket::Console.name())).expect("the poll's child connects");
+    open(&mut epics);
+}
+
 /// The agent's uid may equal the login user's, as it does here: the host
 /// starts, a caller of that uid that does not hold the instance's group
 /// gets no answer on any of the five sockets, and the agent's answers it.

@@ -105,7 +105,7 @@ pub const MEMORY: usize = 64 << 20;
 /// component model builds beside it, no more. The count is a bound of its
 /// own; the bytes of all the memories together are held to [`MEMORY`] by
 /// the store's limiter, so several memories cannot reach past it between
-/// them. The unit's `MemoryMax` is the hard ceiling over all eight live
+/// them. The unit's `MemoryMax` is the hard ceiling over all the live
 /// instances; a wider count would only let a component make memories to
 /// reach that ceiling through several small ones. (Measured on the host's
 /// own fixture component; raise it only with the count of memories a real
@@ -126,8 +126,10 @@ const INSTANCES: usize = 64;
 
 /// The instances at once in the adapter host (10.9): past it a further
 /// connection is closed unread, so one caller cannot make instances of
-/// the adapter, and threads with them, without end (10.5, #4346).
-pub const MAX_LIVE: usize = 8;
+/// the adapter, and threads with them, without end (10.5, #4346). Every
+/// socket shares it: a cycle that starts during a status poll holds
+/// several beside the long-lived callers (tehas-app/tehas-factory#5719).
+pub const MAX_LIVE: usize = 16;
 
 /// The agent holds at most this many of the [`MAX_LIVE`] places at
 /// once: its socket is one caller among the host's, and no single
