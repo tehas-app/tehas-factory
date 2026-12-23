@@ -1873,10 +1873,7 @@ fn answered_by(act: Act, answer: u32, wait: Duration) -> (Result<Incoming, Fault
 fn processor_time() -> Duration {
     let stat = std::fs::read_to_string("/proc/thread-self/schedstat").expect("the thread's time");
     let nanos = stat.split(' ').next().and_then(|n| n.parse().ok());
-    let nanos = nanos.expect("a count of nanoseconds");
-    // A kernel that keeps no such count says 0, and a law would hold nothing.
-    assert!(nanos > 0, "this kernel counts no processor time");
-    Duration::from_nanos(nanos)
+    Duration::from_nanos(nanos.expect("a count of nanoseconds"))
 }
 
 /// The fake upstream that will answer by `act`, and the upstream on it,
@@ -2235,6 +2232,9 @@ fn a_gzip_bomb_is_cut_at_the_cap() {
     let (got, _) = answered_by(act, 2 << 20, Duration::from_secs(10));
     let used = processor_time() - began;
     assert_eq!(got.map(|_| ()), Err(Fault::TooLarge));
+    // A kernel that keeps no such count says 0, and the bound would hold
+    // nothing.
+    assert!(used > Duration::ZERO, "this kernel counts no processor time");
     assert!(used < Duration::from_secs(1), "{used:?}");
 }
 
