@@ -1365,6 +1365,29 @@ pub fn ask_receipt_at(
     ask_report_at(stream, a, channel, limit, component_max, None).0
 }
 
+/// The refusal a door left on a connection it closed before the ask was
+/// whole, `e` being the error the asker's send met. Only the two answers a
+/// door gives an ask it never read are taken, at key 0 and id 0: no answer
+/// of a run can belong to an ask that was not sent. A door that is not
+/// gone is not read, so a stalled send ends at its own bound; one that is
+/// gone has left all it wrote, so the read does not wait.
+fn refusal_left(stream: &mut UnixStream, e: &io::Error, deadline: Instant) -> Option<Stopped> {
+    if !matches!(
+        e.kind(),
+        io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+    ) {
+        return None;
+    }
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
+        return None;
+    }
+    match read_answer(stream) {
+        Ok((0, 0, answer @ (Answer::Peer(_) | Answer::Refused(_)))) => mapped(answer).err(),
+        _ => None,
+    }
+}
+
 /// [`ask_receipt_at`] with the compile given its own bound: a
 /// component ask of an asker that takes reports is answered with the
 /// door's [`Answer::Started`] once the component is ready — a cold
@@ -1401,14 +1424,17 @@ pub fn ask_report_at(
     // The ask and its channel go out whole, and within the ask's own
     // bound: a door that accepts and never reads its backlog holds the
     // write, and that is the door's silence, not the asker's endless wait.
-    // A write or a send that fails or stalls ends the ask at once, with
-    // the ending a failed read of the same stream answers: nothing went
-    // out, so nothing waits.
-    if stream.set_write_timeout(Some(limit)).is_err()
-        || write_ask_at(stream, a, component_max).is_err()
-        || send_channel(stream, channel).is_err()
-    {
-        return (Err(Stopped::Crashed), None);
+    // A write or a send that fails or stalls ends the ask at once: with
+    // the refusal of a door that answered and closed before the ask was
+    // whole, or else with the ending a failed read of the same stream
+    // answers.
+    let sent = stream
+        .set_write_timeout(Some(limit))
+        .and_then(|()| write_ask_at(stream, a, component_max))
+        .and_then(|()| send_channel(stream, channel));
+    if let Err(e) = sent {
+        let stopped = refusal_left(stream, &e, deadline).unwrap_or(Stopped::Crashed);
+        return (Err(stopped), None);
     }
     // Every entry the door reports is bound to this ask before core
     // keeps it: the name's hash part must be the sha256 of the very
@@ -1975,6 +2001,52 @@ mod tests {
                 (Answer::Peer(want), Stopped::Peer(got)) => assert_eq!(got, want),
                 (Answer::Refused(want), Stopped::Refused(got)) => assert_eq!(got, want),
                 (a, s) => panic!("the door's refusal read as {s:?} from {a:?}"),
+            }
+        }
+    }
+
+    /// A door that refuses and closes before the ask is whole has still
+    /// said why: the asker's send fails, and the refusal left on the
+    /// connection is the ending. Nothing else left there is: an answer of
+    /// a run, a refusal under a key and a door that left nothing all end
+    /// `Crashed`, at once.
+    #[test]
+    fn a_refusal_left_by_a_closed_door_ends_the_ask_and_no_other_answer_does() {
+        let refusals = [
+            (0, 0, Some(Answer::Peer(REFUSALS[1]))),
+            (0, 0, Some(Answer::Refused(DOOR_REFUSALS[0]))),
+        ];
+        let others = [
+            (0, 0, Some(Answer::Returned(b"{}".to_vec()))),
+            (42, 1, Some(Answer::Returned(b"{}".to_vec()))),
+            (0, 0, Some(Answer::Full)),
+            (42, 1, Some(Answer::Refused(DOOR_REFUSALS[0]))),
+            (0, 0, None),
+        ];
+        for (key, id, left) in refusals.into_iter().chain(others) {
+            let (mut asker, mut door_end) = UnixStream::pair().expect("a connection");
+            if let Some(answer) = &left {
+                let frame = answer.encode(key, id).expect("a frame");
+                door_end.write_all(&frame).expect("the answer goes out");
+            }
+            drop(door_end);
+            let (ours, _theirs) = UnixStream::pair().expect("the run's channel");
+            let at = Instant::now();
+            let stopped = ask(&mut asker, &law_ask(42), &ours, Duration::from_secs(30))
+                .expect_err("an ask that never went out has no answer");
+            assert!(
+                at.elapsed() < Duration::from_secs(10),
+                "the ask waited {:?} on a door that is gone",
+                at.elapsed()
+            );
+            match (key, &left, &stopped) {
+                (0, Some(Answer::Peer(want)), Stopped::Peer(got)) => assert_eq!(got, want),
+                (0, Some(Answer::Refused(want)), Stopped::Refused(got)) => assert_eq!(got, want),
+                (0, Some(Answer::Peer(_) | Answer::Refused(_)), s) => {
+                    panic!("the refusal {left:?} read as {s:?}")
+                }
+                (_, _, Stopped::Crashed) => {}
+                (_, _, s) => panic!("{left:?} at key {key} read as {s:?}"),
             }
         }
     }
