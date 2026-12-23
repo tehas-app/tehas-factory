@@ -2115,6 +2115,16 @@ mod tests {
             .expect("the deep tree lists");
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         poller.join().expect("the poller ends");
+        // Taken down from the bottom, one level at a time: `TempDir` holds
+        // a descriptor per level, and under a limit of 1024 it stops part
+        // way and says nothing.
+        fs::remove_file(chain.join("bottom"))
+            .unwrap_or_else(|why| panic!("the file at the bottom of the chain stays: {why}"));
+        for level in (1..=1500).rev() {
+            fs::remove_dir(&chain)
+                .unwrap_or_else(|why| panic!("level {level} of the deep chain stays: {why}"));
+            chain.pop();
+        }
         assert_eq!(entries.len(), 1501, "the deep tree did not list whole");
         let held = peak
             .load(std::sync::atomic::Ordering::Relaxed)
