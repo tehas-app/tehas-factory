@@ -1,0 +1,26 @@
+# tehas-forge, the program a container asks forge.sock with: a port, a
+# method and its arguments go out, and each outcome comes back as an exit
+# status and one line. It holds no token. A member of the workspace in
+# ../Cargo.toml; no host installs it and no image has it yet
+# (tehas-app/tehas-factory#5666).
+[package]
+name = "tehas-forge"
+version = "0.1.0"
+edition = "2021"
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "tehas-forge"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"
+# The words of the wire. Without the component half, so no wasmtime
+# reaches a container's program.
+tehas-adapter-api = { path = "../adapter-api", default-features = false }
+# Where the socket is in a container, and a time as text.
+tehas-core = { path = "../core" }
+# The closed list of methods, and which of them write.
+tehas-forge-supervise = { path = "../forge-supervise" }
+tehas-ports = { path = "../ports" }
