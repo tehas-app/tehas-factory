@@ -6,7 +6,7 @@
 . "$(dirname "$0")/lib.sh" || exit 1
 
 t_stub curl "$(cat <<'EOF'
-url=${!#}; p=${url#*/repos/o/r/}; f="$T/api/$(printf %s "$p" | tr "/?&=." "_____")"; [ -e "$f" ] || exit 22; cat "$f"
+cat >/dev/null; url=${!#}; p=${url#*/repos/o/r/}; f="$T/api/$(printf %s "$p" | tr "/?&=." "_____")"; [ -e "$f" ] || exit 22; cat "$f"
 EOF
 )"
 answer() { mkdir -p "$T/api" && printf '%s\n' "$2" >"$T/api/$1"; }
