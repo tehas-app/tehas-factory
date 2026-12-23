@@ -19,6 +19,10 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
+## v2.2.1 (2026-12-23)
+
+The first patch of tehas 2.2. It brings the GitHub plugin v2.0.2, fetches the packages of the sandbox over https, and lets the adapter host serve 16 callers at once in place of 8. A factory behind an industry pairs with industry v2.2.1.
+
 ### Changes
 
 - The release brings the GitHub plugin v2.0.2 in place of v2.0.0. A project whose name begins with a dot, as `.github`, or ends in `.lock` gets a token again, so a host that serves one, which the notes of v2.2.0 told not to update, may now update; and a file attached in its own folder is fetched: the plugin's entry names such a project as a file name where it named it as a tag (tehas-app/tehas-plugin-github#310, tehas-app/tehas-plugin-github#351). The text of a blueprint, a ticket or a comment can be edited where its own markers, or a marker that cannot be read, stand alone on their lines, amid the text too, and each marker is kept (tehas-app/tehas-plugin-github#353); a new text of a blueprint or a ticket may end in a line end where the body holds only its own markers (tehas-app/tehas-plugin-github#328); a marker that stood alone between two paragraphs can be dropped by an edit, and the two keep one blank line between them (tehas-app/tehas-plugin-github#332); an issue that waits on more than 30 others can be given a wait or have one taken away (tehas-app/tehas-plugin-github#314); a comment may quote a marker in code; an author GitHub calls a contributor is read as an outside author on every read; and a check suite whose App is gone no longer makes a branch's checks unreadable. The plugin's known issues of v2.0.2 hold for this release; among them, an edit that also sets again a marker that stands amid the item's text is still refused (tehas-app/tehas-plugin-github#360).
@@ -61,7 +65,7 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ### Known issues
 
-- The known issues of the GitHub plugin v2.0.2 hold for this release too, but for the one on a list of issues that names no milestone, which tehas cured in v2.2.0.
+- The known issues of the GitHub plugin v2.0.2 hold for this release too, but for two: the one on a list of issues that names no milestone, which tehas cured in v2.2.0, and the one that an issue with a history too long to read is left out of the poll. This release reads such an issue from its labels (tehas-app/tehas-factory#5657).
 - If GitHub's answer to an issue an agent opened was lost, a later cycle can open the same issue again. Look for the title before you start the issue again (tehas-app/tehas-factory#5656).
 - When no cycle may start, `starts.json` and `tehas status` can say an issue is held by the limit although it would not start with room either, for example because its label does not count. There is nothing to do (tehas-app/tehas-factory#5714).
 - On a very slow disk an analytics event can be lost; the log has a WARN line. There is nothing to do (tehas-app/tehas-factory#5573).
@@ -70,11 +74,11 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 - A long hash glued to a word ending in `sk-`, such as `disk-`, is hidden in logs as a key would be. There is nothing to do (tehas-app/tehas-factory#5690).
 - For a few seconds after the adapter host starts, a command may say the adapter is not reachable; run it again (tehas-app/tehas-factory#5734).
 - An issue is held when GitHub's edit history of one of its comments does not match the comment's text. Where a start is approved by a comment, an issue with more than 1000 comments is held too. The poll names such issues, and stops early when more than five are held (tehas-app/tehas-factory#5100).
-- No work starts on an open issue whose own history of label and title changes cannot be read whole; the poll says why. Close that issue, and open a new one for its work (tehas-app/tehas-factory#5657).
+- No work starts on an open issue whose own history of label and title changes cannot be read whole; the poll says why. This is on purpose, since nothing shows who set its labels. Close that issue, and open a new one for its work.
 - Pictures and attached files of an issue in a private repository do not arrive. With `TEHAS_WORK_IMAGES=on` they are left out, and the issue says so. Those of a public repository arrive (tehas-app/tehas-plugin-github#331).
-- In a repository with no CI, the ci step of the cycle's agent may read the empty list of checks as a failure and end the cycle at the ci retry cap, whose handoff says `CI failed 2 times in a row`, though nothing failed. This stays while the factory follows pi-rukas 1.0. The pull request can be merged by a person, or a reply to the park comment with one of the retries it offers starts the issue again. The manual's page on a new project gives a line for `AGENTS.md` that helps (tehas-app/tehas-factory#5698).
+- In a repository with no CI, the ci step of the cycle's agent may read the empty list of checks as a failure and end the cycle at the ci retry cap, whose handoff says `CI failed 2 times in a row`, though nothing failed. This stays while the factory follows pi-rukas 1.0. The pull request can be merged by a person, or a reply to the park comment with one of the retries it offers starts the issue again. The manual's page on a new project gives a line for `AGENTS.md` that helps.
 - At a shutdown of the computer a cycle that is not done within the few seconds the system gives it does not finish its work. `tehas drain --wait 3600` before a shutdown avoids it; no work starts after a drain until you run `tehas limit clear` (tehas-app/tehas-factory#5688).
-- Signing in on a plugin's view works only for people who can see the GitHub App, which is private when `tehas setup --new-app` made it: a person outside the account that owns it, an outside collaborator among them, gets GitHub's 404 page (tehas-app/tehas-factory#5708).
+- Signing in on a plugin's view works only for people who can see the GitHub App, which is private when `tehas setup --new-app` made it: a person outside the account that owns it, an outside collaborator among them, gets GitHub's 404 page. This is GitHub's rule for a private App.
 - A host that reaches GitHub through a proxy alone cannot take tehas 2.2. The adapter host speaks to GitHub directly and reads no proxy setting, where 2.1 asked `gh`, which does. The update from 2.1 stops before it changes anything (tehas-app/tehas-factory#5659).
 - On a host that runs v2.2.0-alpha.13 to alpha.16, `tehas update` cannot list the releases, with `--to` too (tehas-app/tehas-plugin-github#301). Set such a host up anew with this version.
 - Where a read of the queue fails in any way but a refusal of its input, such as an answer cut at its bound, a rate limit, or a token that is signed out or may not read, `tehas status` and the health line say that the adapter did not answer, and `checks.queue.staleWhy` is left out (tehas-app/tehas-factory#5664).
@@ -87,10 +91,13 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 - The record of which calls of the GitHub plugin work against GitHub is made anew from a run with the plugin v2.0.2, which this release pins, in a later release (tehas-app/tehas-factory#5686). Until then the record is the one of 2026-12-20, made with an earlier version of the plugin: of the 79 calls a factory makes, 72 were seen to work in a recorded run. Seven rest on reading the code alone: `site.configure-instance`, `identity.assignable`, `ticket-writes.prepare`, `tickets.link`, `code-host.cite`, `code-host.link` and `code-host.recent-releases`. Five were served only with a stand-in for the planner or with a section of a plan written by hand.
 - The plugin laws run green on the packaged GitHub plugin v2.0.2, but not every law runs: those whose requests are not recorded are listed as not run, each with its ticket (tehas-app/tehas-plugin-github#340, tehas-app/tehas-plugin-github#341, tehas-app/tehas-plugin-github#342, tehas-app/tehas-plugin-github#343, tehas-app/tehas-plugin-github#346, tehas-app/tehas-plugin-github#347, tehas-app/tehas-factory#4606).
 - The check that GitHub runs on a change to tehas can end red on a slow runner by time alone, with no test failed (tehas-app/tehas-factory#5580). A release is held to the whole check on a faster machine of the project and to the release gate.
+- On a host with industry, `sudo industry factory upgrade <project>` stops with "permission denied", before it changes anything, for a factory behind the gateway whose client certificate and key only root can read. Step 3 of the Adopter action of tehas-app/tehas-industry v2.2.1 gives the two commands that cure it (tehas-app/tehas-industry#3256).
 
 ### Adopter action
 
-Update a test host only: this is a candidate, and `latest` never points at one, so name the version.
+On a factory that an industry runs, do none of these steps by hand, but for the one on a half-set git identity: upgrade the industry to v2.2.1 first, and follow its notes, where `sudo industry factory upgrade <project>` does the rest.
+
+From v2.2.1-rc.1: the program is the same, so `tehas update` alone is enough.
 
 From v2.2.0, before the update, as the tehas user:
 
@@ -110,7 +117,7 @@ The update, as the tehas user:
 - Then update:
 
   ```
-  tehas update --to v2.2.1-rc.1
+  tehas update --to v2.2.1
   ```
 
   The sandbox image is built once more, its base and the layer on top. If the update says that the sandbox step is not done, run `tehas update --pending` before `tehas limit clear`.
@@ -118,7 +125,7 @@ The update, as the tehas user:
 
   ```
   sudo git -C /opt/tehas fetch --tags origin
-  sudo git -C /opt/tehas checkout --detach v2.2.1-rc.1 && sudo /opt/tehas/bootstrap.sh plugins <user> --repo <owner/name>
+  sudo git -C /opt/tehas checkout --detach v2.2.1 && sudo /opt/tehas/bootstrap.sh plugins <user> --repo <owner/name>
   ```
 
   A line under it speaks of a reboot or `loginctl terminate-user`. A host that comes from v2.2.0 needs neither, since its user has the group already.
@@ -135,6 +142,7 @@ The way back to v2.2.0, as the tehas user, on the same data. Do not go back on a
 
 - End your development sessions first, and any `tehas plan` you started by hand, then run `tehas drain --wait 3600`.
 - If you took a `:80` off in `TEHAS_EGRESS_HOSTS`, put it back now, before the update: the containers of v2.2.0 fetch the packages of Ubuntu over http. The build of the image does not go through that list.
+- If you changed your `sandbox.Dockerfile` for https, put its old lines back too: the image of v2.2.0 names Ubuntu's sources over http.
 - Then run:
 
   ```
@@ -145,7 +153,7 @@ The way back to v2.2.0, as the tehas user, on the same data. Do not go back on a
 
   To stay on v2.2.0, make the file `~/tehas/state/update-hold`; without it the next `tehas update` moves the host up again. Root's newer unit of the adapter host may stay.
 
-From 2.1: follow the Adopter action of v2.2.0 in this changelog, with `v2.2.1-rc.1` in place of `v2.2.0` in its commands, and leave out its line on projects whose name begins with a dot or ends in `.lock`. The lines above on https, on `TEHAS_EGRESS_HOSTS` and on the old image hold too.
+From 2.1: follow the Adopter action of v2.2.0 in this changelog, with `v2.2.1` in place of `v2.2.0` in its commands, and leave out what it says on projects whose name begins with a dot or ends in `.lock`. The lines above on https, on `TEHAS_EGRESS_HOSTS` and on the old image hold too.
 
 ## v2.2.0 (2026-12-23)
 
