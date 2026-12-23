@@ -3424,7 +3424,12 @@ impl IdsRun {
         // The law's child site of the record's own laws: alice and bob
         // answer with their ids, and no other port is served.
         use crate::ids::tests::{Answered, ChildOf, Says};
-        let who = Answered::of(&[("alice", Says::Has(1001)), ("bob", Says::Has(1002))]);
+        let bot = bot();
+        let who = Answered::of(&[
+            ("alice", Says::Has(1001)),
+            ("bob", Says::Has(1002)),
+            (bot.as_str(), Says::Has(2001)),
+        ]);
         let served =
             serve::Served::start(&project, ChildOf::of(&who)).expect("the child's sockets bind");
         tehas_core::testing::write_exe(
@@ -3522,6 +3527,42 @@ impl IdsRun {
         )
     }
 
+    /// The gate of `tehas update --pending` in a child, with the bot's
+    /// login set and git's global files under the law's own HOME.
+    fn pending(&self) -> (i32, String) {
+        self.pending_raw(Vec::new())
+    }
+
+    /// The gate of `--pending` in a child whose environment holds
+    /// `extra` over what [`IdsRun::pending`] stands.
+    fn pending_raw(&self, extra: Vec<(&str, String)>) -> (i32, String) {
+        let mut all = vec![
+            ("TEHAS_UPDATE_GATE_PENDING", "1".to_string()),
+            ("TEHAS_BOT_LOGIN", bot()),
+            (
+                "XDG_CONFIG_HOME",
+                self.d.join(".config").display().to_string(),
+            ),
+        ];
+        all.extend(extra);
+        self.gate_raw(all.into_iter().map(|(k, v)| (k.into(), v.into())).collect())
+    }
+
+    /// git's global file of the law's HOME, or None when none was written.
+    fn gitconfig(&self) -> Option<String> {
+        fs::read_to_string(self.d.join(".gitconfig")).ok()
+    }
+
+    fn accounts(&self) -> String {
+        fs::read_to_string(self.home.join(tehas_core::accounts::FILE)).unwrap_or_default()
+    }
+
+    fn pin(&self) -> Option<String> {
+        crate::store::call(&self.home, &tehas_core::verb::Verb::ProjectPinShow)
+            .ok()
+            .and_then(|v| v["id"].as_str().map(str::to_string))
+    }
+
     /// The update's ending in a child, followed by the child's own
     /// environment after it: the law of the names the record must leave
     /// the process as it found them.
@@ -3603,7 +3644,8 @@ fn the_ids_record_child() {
 }
 
 /// One update ending in a child of this test binary: the ids and the
-/// pin, over the environment the law plants. The marker holds it on;
+/// pin, or with `TEHAS_UPDATE_GATE_PENDING` set the whole gate of
+/// `--pending`, over the environment the law plants. The marker holds it on;
 /// without it the child test is nothing.
 #[test]
 fn the_update_gate_child() {
@@ -3611,8 +3653,130 @@ fn the_update_gate_child() {
         return;
     }
     set_law_resolver(|_| vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))]);
-    let rc = crate::update::the_ids_and_the_pin(&[]);
+    let rc = if std::env::var("TEHAS_UPDATE_GATE_PENDING").is_ok() {
+        crate::update::testing::pending_gate()
+    } else {
+        crate::update::the_ids_and_the_pin(&[])
+    };
     std::process::exit(rc as i32);
+}
+
+/// The factory's bot of the ids laws, as an upstream setup names it.
+fn bot() -> String {
+    tehas_core::accounts::bot_key("widget-bot")
+}
+
+/// `tehas update --pending` on the upstream road where the setup's ids
+/// record ended 75: the ids are owed, so the gate mints once, records the
+/// pin the setup left owed and the ids, and gives git the bot's identity.
+#[test]
+fn the_pending_gate_records_the_owed_ids_the_pin_and_the_identity() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    let run = IdsRun::new("pending-owed");
+    let mark = Home::new(run.home.clone()).state(tehas_core::home::State::PinOwed);
+    fs::write(&mark, "").unwrap();
+    let (rc, said) = run.pending();
+    assert_eq!(rc, 0, "the owed ids were recorded: {said}");
+    assert_eq!(
+        run.rig.ask().len(),
+        1,
+        "one mint served the ids and the pin"
+    );
+    let accounts = run.accounts();
+    assert!(
+        accounts.contains("alice 1001") && accounts.contains(&format!("{} 2001", bot())),
+        "the ids were recorded: {accounts}"
+    );
+    assert_eq!(run.pin().as_deref(), Some("123456"), "the pin was recorded");
+    assert!(!mark.exists(), "the owed pin's mark is spent");
+    let git = run.gitconfig().unwrap_or_default();
+    assert!(
+        git.contains(&bot()) && git.contains(&crate::setup::noreply("2001", &bot())),
+        "git commits as the bot: {git}"
+    );
+}
+
+/// With the ids on record `--pending` asks no mint and leaves git's
+/// identity alone: the run is as offline as it was.
+#[test]
+fn the_pending_gate_asks_no_mint_with_the_ids_on_record() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    let run = IdsRun::new("pending-recorded");
+    let had = format!("alice 1001\nbob 1002\n{} 2001\n", bot());
+    fs::write(run.home.join(tehas_core::accounts::FILE), &had).unwrap();
+    let (rc, said) = run.pending();
+    assert_eq!(rc, 0, "{said}");
+    assert!(run.rig.ask().is_empty(), "no mint was asked: {said}");
+    assert_eq!(run.accounts(), had, "the file stays as it was");
+    assert_eq!(run.gitconfig(), None, "git's identity was not touched");
+    assert_eq!(run.pin(), None, "no pin was asked for");
+}
+
+/// A mint that does not answer yet: `--pending` ends 75 with one line
+/// saying the ids are still owed and how to finish them, and writes
+/// nothing: neither ids, nor pin, nor identity.
+#[test]
+fn the_pending_gate_ends_75_writing_nothing_when_no_token_comes() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    for (name, no_host) in [("pending-refused", false), ("pending-no-host", true)] {
+        let run = IdsRun::refusing(name);
+        if no_host {
+            fs::remove_file(run.d.join(".config/tehas/adapter-sock.env")).unwrap();
+        }
+        let (rc, said) = run.pending();
+        assert_eq!(rc, 75, "{name}: the owed ids wait for the host: {said}");
+        let lines: Vec<&str> = said
+            .lines()
+            .filter(|l| l.starts_with("tehas update:"))
+            .collect();
+        assert_eq!(lines.len(), 1, "{name}: one line: {said}");
+        assert!(
+            lines[0].contains("the ids of the accounts are still owed")
+                && lines[0].contains("run tehas update --pending again"),
+            "{name}: the line says what is owed and how to finish it: {said}"
+        );
+        assert_eq!(
+            run.accounts(),
+            "someone 7\n",
+            "{name}: no ids were recorded"
+        );
+        assert_eq!(run.pin(), None, "{name}: no pin was recorded");
+        assert_eq!(run.gitconfig(), None, "{name}: no identity was written");
+    }
+}
+
+/// An identity git already has is kept when `--pending` records the owed
+/// ids: one owner, keep-first.
+#[test]
+fn the_pending_gate_keeps_a_standing_identity() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    let run = IdsRun::new("pending-identity-kept");
+    let standing = "[user]\n\tname = Person\n\temail = person@example.com\n";
+    fs::write(run.d.join(".gitconfig"), standing).unwrap();
+    let (rc, said) = run.pending();
+    assert_eq!(rc, 0, "{said}");
+    assert!(
+        run.accounts().contains(&format!("{} 2001", bot())),
+        "{said}"
+    );
+    assert_eq!(
+        run.gitconfig().as_deref(),
+        Some(standing),
+        "the identity is kept"
+    );
+}
+
+/// On the direct road `--pending` is what it was: no mint, no record,
+/// no identity at the gate.
+#[test]
+fn the_pending_gate_on_the_direct_road_is_unchanged() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    let run = IdsRun::new("pending-direct");
+    let (rc, said) = run.pending_raw(vec![("TEHAS_ADAPTER_UPSTREAM", String::new())]);
+    assert_eq!(rc, 0, "{said}");
+    assert!(run.rig.ask().is_empty(), "no mint was asked: {said}");
+    assert_eq!(run.accounts(), "someone 7\n", "no ids were recorded");
+    assert_eq!(run.gitconfig(), None, "git's identity was not touched");
 }
 
 /// One update ending in a child, then the child's own environment
