@@ -1284,6 +1284,12 @@ mod tests {
         std::env::set_var("TEHAS_ADAPTER_SOCK_DIR", served.dir());
         std::env::set_var("TEHAS_CONSOLE_CMD", &bin);
         std::env::set_var("TEHAS_ADAPTER_UPSTREAM", "https://industry.example");
+        // The upstream's name is asked in this process: the tests' resolver
+        // answers it, never the machine's.
+        std::env::set_var(
+            tehas_adapter_api::names::TEST_RESOLVER,
+            tehas_core::testing::RESOLVER,
+        );
         let whose = crate::wiring::token_login("acme/widget").expect("the repo names one project");
         let answer = whose("alice", "ghu_own_token_letters0")
             .unwrap_or_else(|down| panic!("the served host answers whose the token is: {down:?}"));

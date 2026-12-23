@@ -27,7 +27,9 @@ fn a_bot_email_and_marker_pieces_of_names_stop_no_server_start() {
         "--logs",
         &dirs[2],
         "--listen",
-        "256.256.256.256:1",
+        // An address of the documentation range no host holds: the bind
+        // fails, and no name is asked of the machine's resolver.
+        "192.0.2.1:1",
         "--server-version",
         "v1",
         "--private",

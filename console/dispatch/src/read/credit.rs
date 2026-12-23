@@ -525,6 +525,48 @@ mod tests {
         );
     }
 
+    /// An issue the board cut and the poll read again from its labels is
+    /// credited on its own history where that reads whole: ann's ready
+    /// starts it, and the line the poll says of the board's cut leaves room
+    /// for that (tehas-app/tehas-factory#5657).
+    #[test]
+    fn an_issue_the_board_cut_is_credited_on_its_own_whole_history() {
+        use tehas_ports::{Actor, Caller, Scope, Site};
+        let w = world(1);
+        let key = TicketKey::Number(NonZeroU64::new(1).unwrap());
+        let mut cut = OpenWork::default();
+        cut.items = Whole::new(vec![(key, Err(Outcome::Unread(Unread::Cut)))]);
+        let mut board = tehas_ports::fake::FakeSite::new(&w)
+            .board(&Actor::Ours(Scope::Full), Caller::new("test"))
+            .unwrap();
+        let mut said = Vec::new();
+        let open = crate::read::build::from_labels(board.as_mut(), cut, None, &mut said);
+        let mut stub = Stub {
+            world: w,
+            marks: vec![held(READY_ID)],
+            calls: Vec::new(),
+        };
+        let j = judge(
+            &mut stub,
+            &open,
+            &BTreeSet::new(),
+            &Default::default(),
+            &held(READY_ID),
+            &pins(),
+            &approvers(),
+            &label,
+            Some(&BTreeMap::new()),
+            None,
+        );
+        assert_eq!(stub.calls, ["history 1", "marks"]);
+        assert_eq!(why(j.credits.start_credit(1)), None, "it can start");
+        assert!(j.lines.is_empty(), "nothing waits: {:?}", j.lines);
+        assert!(
+            said.len() == 1 && said[0].ends_with("unless its own history reads whole"),
+            "{said:?}"
+        );
+    }
+
     /// The answers are judged by the same rules as an own read: who
     /// applied and what the newest event is decide the same way through
     /// the answers, so a sequence of two accounts is not judged more

@@ -22,7 +22,7 @@ use std::sync::Arc;
 use tehas_adapter_api::serve::Served;
 use tehas_core::home::{Home, State};
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::{copy_exe, write_exe};
+use tehas_core::testing::{copy_exe, write_exe, EMAIL, RESOLVER};
 use tehas_ports::fake::{FakeSite, Faulty, World as FakeWorld};
 
 /// Owned by `tehas_core::testing`; a case says `SYSTEMCTL_BIN`.
@@ -63,6 +63,10 @@ pub const LOGINS: &[&str] = &[
 
 /// The commit a scratch tree names in COMMIT (T_COMMIT).
 pub const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// The commit of the one pi-rukas release the test's upstream lists
+/// (`Host::rukas_tree`).
+const RUKAS_RELEASE: &str = "1111111111111111111111111111111111111111";
 
 /// The gh stub's head: the call's number under a lock, and the call recorded
 /// with a body from standard input written as an argument.
@@ -872,7 +876,10 @@ esac; fi"#
     }
 
     /// git as the host has it, but the pi-rukas clone holds every commit and
-    /// archives an empty tree.
+    /// archives an empty tree, and a remote named by its URL is the test's
+    /// own: its tags are one release of the line host/versions.env follows,
+    /// at [`RUKAS_RELEASE`], and it answers nothing else. No run asks the
+    /// machine's resolver for the remote's name.
     pub fn rukas_tree(&self) {
         self.stub(
             GIT_BIN,
@@ -880,6 +887,14 @@ esac; fi"#
                 r#"case "$1 $3" in
   "-C cat-file" | "-C archive") case $2 in */repos/pi-rukas) exit 0 ;; esac ;;
 esac
+if [ "$1" = ls-remote ]; then
+  for a in "$@"; do
+    case $a in *://*)
+      [ "$2" = --tags ] && {{ printf '%s\trefs/tags/v1.0.0\n' {RUKAS_RELEASE}; exit 0; }}
+      echo "fatal: unable to access '$a': Could not resolve host" >&2; exit 128 ;;
+    esac
+  done
+fi
 exec '{}' "$@""#,
                 which(GIT_BIN)
             ),
@@ -1012,7 +1027,11 @@ exec '{}' "$@""#,
             .env("TMPDIR", self.t.join("tmp"))
             .env("BOOTSTRAP_ETC", &self.dev_etc)
             .env("BOOTSTRAP_BIN", &self.dev_bin)
-            .env("T_IN_TEST", "1");
+            .env("T_IN_TEST", "1")
+            // No run asks the machine's resolver: not for a name of the
+            // direct path, and not git for the host's own name.
+            .env(tehas_adapter_api::names::TEST_RESOLVER, RESOLVER)
+            .env("EMAIL", EMAIL);
         if let Some(dir) = &self.instance {
             c.env("TEHAS_INSTANCE_DIR", dir);
         }
@@ -1509,7 +1528,12 @@ pub fn git_try(dir: Option<&Path>, args: &[&str]) -> Option<String> {
     if let Some(d) = dir {
         c.arg("-C").arg(d);
     }
-    let out = c.args(args).stdin(Stdio::null()).output().unwrap();
+    let out = c
+        .args(args)
+        .env("EMAIL", EMAIL)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).trim_end().to_string())

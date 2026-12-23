@@ -273,6 +273,19 @@ fn ended(w: &World, n: u64, status: &str, started: i64, updated: i64) {
     w.one(n, false, status, "develop", Some(started), Some(updated));
 }
 
+/// Every program a world starts is given the tests' resolver, an address
+/// that reads, and git a mail address, so none asks the machine's resolver
+/// or reaches the network (tehas-app/tehas-factory#5771).
+#[test]
+fn every_run_of_a_world_names_the_tests_resolver_and_a_mail_address() {
+    let w = World::new("status-resolver");
+    let r = w.sh(&tehas_core::testing::given(
+        tehas_adapter_api::names::TEST_RESOLVER,
+    ));
+    assert_eq!(r.rc, 0, "{}", r.out);
+    tehas_core::testing::asks_nothing(&r.out);
+}
+
 #[test]
 fn status_writes_the_snapshot_and_the_health_file_without_a_command_on_path() {
     let w = World::new("snapshot");

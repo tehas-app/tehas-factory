@@ -602,6 +602,19 @@ that counts as speed 1, from 1 to 4 and rounded up to a tenth. The run prints
 gives the speed to its tasks in `TEHAS_TEST_SPEED`, so a run inside one does
 not measure again. Above speed 1 the count line ends `, speed 2.6` and a file
 that runs out of time is named `timed out after 780s (300 s at speed 2.6)`.
+
+Four files have a limit of their own, twice that of the others:
+`test/bootstrap_plugins_test.sh`, `test/install_first_test.sh`,
+`test/install_release_test.sh` and `test/setup_test.sh`. They are heavy: the
+two install tests run whole installs, and the bootstrap and setup tests run
+their many cases over a scratch host and a scratch platform. In a full gate
+the workspace's cargo build and tests run beside the shell tests and start
+after the speed was measured, so on a loaded machine 300 seconds at that speed
+can run out with nothing hanging. One of the four that does hang is stopped at
+its own limit, and the line says so:
+`timed out after 600s (twice 300 s, a limit of its own)`. A set `TEHAS_TEST_FILE_TIMEOUT` holds for every file as it is,
+these four included. The list is `LONGER` in `console/xtask/src/run.rs`.
+
 `scripts/verify.sh` stretches the hang limit of the workspace's tests by the
 same `TEHAS_TEST_SPEED` when it is set (see `console/.config/nextest.toml`).
 

@@ -41,6 +41,9 @@ const WHO: [&str; 6] = [
 ];
 
 fn git(args: &[&str]) -> String {
+    // The product's git runs in this process: it takes git's mail
+    // address from here and never asks the machine for the host's name.
+    std::env::set_var("EMAIL", tehas_core::testing::EMAIL);
     let out = Command::new("git")
         .args(WHO)
         .args(args)

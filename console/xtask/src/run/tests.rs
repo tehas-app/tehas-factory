@@ -135,10 +135,10 @@ fn the_pool_is_the_cpus_the_quota_and_the_memory_allow() {
     assert_eq!(jobs(Some("0"), || 8), 1);
     assert_eq!(jobs(None, || 0), 1);
 
-    assert_eq!(limit(None, Speed(10)).secs, 300);
-    assert_eq!(limit(None, Speed(26)).secs, 780);
-    assert_eq!(limit(Some("1"), Speed(26)).secs, 1);
-    assert_eq!(limit(Some("soon"), Speed(10)).secs, 300);
+    assert_eq!(limit(None, 300, Speed(10)).secs(), 300);
+    assert_eq!(limit(None, 300, Speed(26)).secs(), 780);
+    assert_eq!(limit(Some("1"), 300, Speed(26)).secs(), 1);
+    assert_eq!(limit(Some("soon"), 300, Speed(10)).secs(), 300);
 }
 
 #[test]
@@ -171,7 +171,7 @@ fn a_huge_speed_is_1000_and_its_limit_does_not_overflow() {
     for huge in ["1e37", "1e300", "5000"] {
         let (s, probed) = speed(Some(huge), || panic!("a speed that is set runs no probe"));
         assert_eq!((s, probed), (Speed(10_000), None));
-        assert_eq!(limit(None, s).secs, 300_000);
+        assert_eq!(limit(None, 300, s).secs(), 300_000);
     }
 }
 
@@ -307,7 +307,7 @@ fn a_count_too_big_for_usize_names_every_file() {
 #[test]
 fn a_record_is_judged_by_its_status_its_log_and_the_timeout() {
     let rc = |v: &str| Some(Some(v.to_string()));
-    let at = |secs| Limit { secs, scaled: None };
+    let at = Limit::Set;
     assert_eq!(judge(true, true, rc("0"), &at(300)), None);
     assert_eq!(judge(true, true, rc("1"), &at(300)), Some(String::new()));
     assert_eq!(
@@ -344,15 +344,15 @@ fn a_record_is_judged_by_its_status_its_log_and_the_timeout() {
     assert_eq!(judge(true, false, rc("1"), &at(300)), Some(String::new()));
     // A limit the speed made says so; at speed 1 and when set it reads as ever.
     assert_eq!(
-        judge(true, true, rc("124"), &limit(None, Speed(26))),
+        judge(true, true, rc("124"), &limit(None, 300, Speed(26))),
         Some("timed out after 780s (300 s at speed 2.6)".into())
     );
     assert_eq!(
-        judge(true, true, rc("124"), &limit(None, Speed(10))),
+        judge(true, true, rc("124"), &limit(None, 300, Speed(10))),
         Some("timed out after 300s".into())
     );
     assert_eq!(
-        judge(true, true, rc("137"), &limit(Some("1"), Speed(26))),
+        judge(true, true, rc("137"), &limit(Some("1"), 300, Speed(26))),
         Some("timed out after 1s".into())
     );
 }
@@ -463,6 +463,61 @@ fn a_task_records_its_output_status_and_time_when_it_ends() {
     );
 
     assert_eq!(task(&[]), 64);
+}
+
+#[test]
+fn a_file_with_a_limit_of_its_own_has_twice_the_base_and_a_set_limit_holds_for_all() {
+    let base = limit(None, 300, Speed(10));
+    assert_eq!(base.of("test/a_test.sh"), base);
+    for f in LONGER {
+        assert_eq!(base.of(f).secs(), 600, "{f}");
+        assert_eq!(limit(None, 300, Speed(26)).of(f).secs(), 1560, "{f}");
+        // What a person sets is what every file gets.
+        assert_eq!(limit(Some("7"), 300, Speed(26)).of(f), Limit::Set(7));
+    }
+    // The name is the path in the checkout, not an end or a start of it.
+    assert_eq!(base.of("setup_test.sh"), base);
+    assert_eq!(base.of("test/setup_test.sh.bak"), base);
+}
+
+#[test]
+fn every_file_with_a_limit_of_its_own_is_in_the_checkout_and_in_the_manual() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let manual = fs::read_to_string(root.join("host/docs/tools.md")).unwrap();
+    for f in LONGER {
+        assert!(root.join(f).is_file(), "no {f}");
+        assert!(manual.contains(&format!("`{f}`")), "{f} is not in tools.md");
+    }
+}
+
+#[test]
+fn a_file_that_hangs_past_a_limit_of_its_own_is_stopped_there_and_named_with_it() {
+    let d = TestDir::new("run-own-limit");
+    // A base of 1 second, so its own limit is 2.
+    for (file, secs, why) in [
+        ("test/a_test.sh", 1, "timed out after 1s"),
+        (
+            "test/setup_test.sh",
+            2,
+            "timed out after 2s (twice 1 s, a limit of its own)",
+        ),
+    ] {
+        let limit = limit(None, 1, Speed(10)).of(file);
+        let key = d.join(file);
+        fs::create_dir_all(key.parent().unwrap()).unwrap();
+        let args = [
+            key.as_os_str().to_owned(),
+            limit.secs().to_string().into(),
+            "sleep".into(),
+            "60".into(),
+        ];
+        assert_eq!(task(&args), 0);
+        let ms = value(&with_suffix(&key, ".ms")).and_then(|v| digits(&v));
+        let ms = ms.expect("a time");
+        assert!((secs * 1000..60_000).contains(&ms), "{file}: {ms} ms");
+        let rc = Some(value(&with_suffix(&key, ".rc")));
+        assert_eq!(judge(true, false, rc, &limit), Some(why.into()));
+    }
 }
 
 #[test]
@@ -592,14 +647,18 @@ fn a_task_that_cannot_start_stops_the_run_even_over_a_clean_record() {
         recorder: &recorder,
         root: d.path(),
         jobs: 1,
-        limit: "300".into(),
         cores: true,
         host_cpus: 1,
         loadavg: d.join("loadavg"),
         running: Vec::new(),
     };
     let err = pool
-        .run(&key, &out, &["bash".as_ref(), "test/a_test.sh".as_ref()])
+        .run(
+            &key,
+            &out,
+            &Limit::Set(300),
+            &["bash".as_ref(), "test/a_test.sh".as_ref()],
+        )
         .unwrap_err();
     assert!(
         err.starts_with("test.sh: cannot start test/a_test.sh: "),

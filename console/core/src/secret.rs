@@ -1189,43 +1189,98 @@ mod tests {
         assert_eq!(hide(&text), "log ghp_***. end");
     }
 
+    /// The processor time the thread at `task`, a /proc/<pid>/task/<tid>,
+    /// has used: the first field of its schedstat. The time it waited for a
+    /// processor is the second, so a loaded machine does not add to it. None
+    /// once the thread has ended.
+    fn processor_time(task: &std::path::Path) -> Option<std::time::Duration> {
+        let stat = std::fs::read_to_string(task.join("schedstat")).ok()?;
+        let nanos = stat.split_whitespace().next()?.parse().ok()?;
+        Some(std::time::Duration::from_nanos(nanos))
+    }
+
+    /// What `work` answers, done on a thread of its own. It fails once the
+    /// thread has used `bound` of processor time: the waits of a loaded
+    /// machine are not in it, and a thread that never ends uses it up. One
+    /// that waits for ever uses none, so the wait for it ends too, far past
+    /// what a loaded machine adds.
+    fn within_processor_time<T: Send + 'static>(
+        bound: std::time::Duration,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> T {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (at, task) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let me = std::fs::canonicalize("/proc/thread-self").expect("a thread is in /proc");
+            at.send(me.clone()).ok();
+            let done = work();
+            tx.send((done, processor_time(&me))).ok();
+        });
+        let task = task.recv().expect("the scan's thread names itself");
+        let began = std::time::Instant::now();
+        let within = |used: Option<std::time::Duration>| {
+            let used = used.expect("the scan's processor time is read");
+            assert!(used < bound, "the scan took {used:?} of processor time");
+        };
+        loop {
+            match rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                Ok((done, used)) => {
+                    within(used);
+                    return done;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    // A thread that has just ended sent its answer first.
+                    if let Some(used) = processor_time(&task) {
+                        within(Some(used));
+                    }
+                    assert!(began.elapsed() < WAIT_MOST, "the scan did not end");
+                }
+                Err(e) => panic!("the scan ended without an answer: {e}"),
+            }
+        }
+    }
+
+    /// The longest wait for a thread that uses no processor time.
+    const WAIT_MOST: std::time::Duration = std::time::Duration::from_secs(300);
+
+    /// The processor time one text of a chain may take. In a debug build a
+    /// linear scan takes at most a tenth of a second for each, and one that
+    /// reads a place again for each token around it takes 11 seconds for the
+    /// text it is done with first.
+    const CHAIN_BOUND: std::time::Duration = std::time::Duration::from_secs(2);
+
     #[test]
     fn a_chain_of_prefixes_is_read_in_time() {
         // Each prefix of the chain stands in the run of the one before it.
         let text = format!("log {} end", "github_pat_".repeat(64));
-        assert_eq!(hide(&text), "log github_pat_*** end");
+        let read = hidden_in_time(text);
+        assert_eq!(read, ("log github_pat_*** end".to_string(), true));
     }
 
-    /// `text` hidden and asked whether it holds a secret, within `bound`: a
-    /// scan that reads a place again for each token around it does not end
-    /// in time on a long chain.
-    fn hidden_in_time(text: String, bound: std::time::Duration) -> (String, bool) {
-        let (send, read) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = send.send((hide(&text), secret(text.as_bytes())));
-        });
-        read.recv_timeout(bound)
-            .expect("the scan ends within its bound")
+    /// `text` hidden and asked whether it holds a secret, within a bound of
+    /// processor time: a scan that reads a place again for each token around
+    /// it does not end in time on a long chain.
+    fn hidden_in_time(text: String) -> (String, bool) {
+        within_processor_time(CHAIN_BOUND, move || (hide(&text), secret(text.as_bytes())))
     }
 
     #[test]
     fn a_long_chain_of_prefixes_is_read_in_time() {
-        let bound = std::time::Duration::from_secs(2);
         // Each github_pat_ stands in the run of the one before it.
         let text = format!("log {} end", "github_pat_".repeat(30_000));
-        let read = hidden_in_time(text, bound);
+        let read = hidden_in_time(text);
         assert_eq!(read, ("log github_pat_*** end".to_string(), true));
         // The Slack token starts in the run of the ghp_ token and reads the
         // prefix of each Slack token after it.
         let text = format!("log ghp_{} end", "xoxb-".repeat(60_000));
-        let read = hidden_in_time(text, bound);
+        let read = hidden_in_time(text);
         assert_eq!(read, ("log ghp_*** end".to_string(), true));
         // The same chains within the tables' bound.
         let text = format!("log {} end", "github_pat_".repeat(WORD_MOST / 11));
-        let read = hidden_in_time(text, bound);
+        let read = hidden_in_time(text);
         assert_eq!(read, ("log github_pat_*** end".to_string(), true));
         let text = format!("log ghp_{} end", "xoxb-".repeat(WORD_MOST / 5 - 1));
-        let read = hidden_in_time(text, bound);
+        let read = hidden_in_time(text);
         assert_eq!(read, ("log ghp_*** end".to_string(), true));
     }
 
@@ -1233,7 +1288,6 @@ mod tests {
     fn a_long_chain_of_glued_sk_is_read_in_time() {
         // Each glued sk- has a body that runs to the end of the word: of a
         // word, and of a key.
-        let bound = std::time::Duration::from_secs(2);
         let words = [
             (60_000, WORD_MOST / 5 - 1, ["ta", "sk-"].concat()),
             (50_000, WORD_MOST / 6 - 1, ["a", "sk-", "Q7"].concat()),
@@ -1241,14 +1295,14 @@ mod tests {
         for (many, most, part) in words {
             for n in [many, most] {
                 let text = format!("log {} end", part.repeat(n));
-                let read = hidden_in_time(text.clone(), bound);
+                let read = hidden_in_time(text.clone());
                 assert_eq!(read, (text, false));
             }
         }
         let keys = [
             (
                 25_000,
-                WORD_MOST / 12 - 1,
+                WORD_MOST / 13 - 1,
                 ["a", "sk-", "Q7rT5vW9x"].concat(),
             ),
             (
@@ -1260,20 +1314,10 @@ mod tests {
         for (many, most, part) in keys {
             for n in [many, most] {
                 let text = format!("log {} end", part.repeat(n));
-                let read = hidden_in_time(text, bound);
+                let read = hidden_in_time(text);
                 assert_eq!(read, ("log ask-*** end".to_string(), true));
             }
         }
-    }
-
-    /// The processor time the thread at `task`, a /proc/<pid>/task/<tid>,
-    /// has used: the first field of its schedstat. The time it waited for a
-    /// processor is the second, so a loaded machine does not add to it. None
-    /// once the thread has ended.
-    fn processor_time(task: &std::path::Path) -> Option<std::time::Duration> {
-        let stat = std::fs::read_to_string(task.join("schedstat")).ok()?;
-        let nanos = stat.split_whitespace().next()?.parse().ok()?;
-        Some(std::time::Duration::from_nanos(nanos))
     }
 
     #[test]
@@ -1291,43 +1335,15 @@ mod tests {
             format!("{}Zq9xLm2Pw8R", "ask-".repeat(n)),
         ];
         let words = [texts[7].clone(), texts[8].clone()];
-        let (tx, rx) = std::sync::mpsc::channel();
-        let (at, task) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let me = std::fs::canonicalize("/proc/thread-self").expect("a thread is in /proc");
-            at.send(me.clone()).ok();
-            let read: Vec<(String, bool)> = texts
-                .iter()
-                .map(|t| (hide(t), secret(t.as_bytes())))
-                .collect();
-            tx.send((read, processor_time(&me))).ok();
-        });
-        let task = task.recv().expect("the scan's thread names itself");
         // A linear scan of these texts takes about half a second of processor
         // time in a debug build. A scan that reads the run again for each
         // token start takes many minutes of it. The bound stands far above the
-        // one and far below the other, and the waits of a loaded machine are
-        // not in it.
+        // one and far below the other.
         let bound = std::time::Duration::from_secs(10);
-        let within = |used: Option<std::time::Duration>| {
-            let used = used.expect("the scan's processor time is read");
-            assert!(used < bound, "the scan took {used:?} of processor time");
-        };
-        let read = loop {
-            match rx.recv_timeout(std::time::Duration::from_millis(100)) {
-                Ok((read, used)) => {
-                    within(used);
-                    break read;
-                }
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    // A thread that has just ended sent its answer first.
-                    if let Some(used) = processor_time(&task) {
-                        within(Some(used));
-                    }
-                }
-                Err(e) => panic!("the scan ended without an answer: {e}"),
-            }
-        };
+        let read = within_processor_time(bound, move || {
+            let hidden = texts.iter().map(|t| (hide(t), secret(t.as_bytes())));
+            hidden.collect::<Vec<(String, bool)>>()
+        });
         let hidden: Vec<&str> = read.iter().map(|(h, _)| h.as_str()).collect();
         assert_eq!(
             hidden,
