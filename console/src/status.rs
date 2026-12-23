@@ -316,9 +316,11 @@ fn mark_limit(health: &mut J, file: &Path, now: i64) {
 }
 
 /// `outdated` when the limit `there` is not the one `shown`, and `changedAt`
-/// when it was set. `Limit::same` says which limits are one, so one renewed
-/// or run out since is no change, and no clock is asked. A cleared limit, one
-/// that cannot be read and a file that keeps no `set` give no time.
+/// when it was set. `Limit::same` says which limits are one, so a renewed one
+/// is no change, save one shown as expired that is in force again: what the
+/// line says of it is untrue. One that ran out since keeps a true line, which
+/// names its end. A cleared limit, one that cannot be read, a file that keeps
+/// no `set` and a limit in force again, whose `set` is of before, give no time.
 fn limit_marks(shown: &J, there: &Limit) -> Vec<(String, J)> {
     if !shown.truthy() {
         return Vec::new();
@@ -331,11 +333,12 @@ fn limit_marks(shown: &J, there: &Limit) -> Vec<(String, J)> {
         ),
         state => state == Some(there.state),
     };
-    if same {
+    let again = shown.get("state").as_str() == Some("expired") && there.state == "ok";
+    if same && !again {
         return Vec::new();
     }
     let mut marks = vec![("outdated".to_string(), J::Bool(true))];
-    if let Some(set) = &there.set {
+    if let Some(set) = there.set.as_ref().filter(|_| !same) {
         marks.push(("changedAt".to_string(), J::Str(set.clone())));
     }
     marks
@@ -2280,13 +2283,21 @@ mod tests {
             (shown, one.clone(), "{}"),
             (shown, file(1, false, later, night), "{}"),
             (shown, file(1, false, "null", night), "{}"),
-            (expired, file(1, false, later, night), "{}"),
             (
                 shown,
                 file(1, false, r#""2026-10-17T13:00:00Z""#, night),
                 "{}",
             ),
             (bare_of_reason, file(1, false, end, "null"), "{}"),
+            // Read as expired: still so, and in force again by a renewal.
+            (
+                expired,
+                file(1, false, r#""2026-10-17T13:00:00Z""#, night),
+                "{}",
+            ),
+            (expired, file(1, false, later, night), bare),
+            (expired, file(1, false, "null", night), bare),
+            (expired, file(2, false, later, night), marked),
             // Another limit, by each of its parts.
             (shown, file(2, false, end, night), marked),
             (shown, file(1, true, end, night), marked),

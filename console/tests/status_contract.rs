@@ -443,7 +443,8 @@ fn limit_changed_after_the_health_file_is_marked_until_the_next_poll() {
 }
 
 /// An industry sets the same limit each minute with a later end, and a poll
-/// runs every other: nobody changed the limit, so nothing says it.
+/// runs every other: nobody changed the limit, so nothing says it, save when
+/// the poll read it as expired and it is in force again.
 #[test]
 fn a_limit_renewed_between_two_polls_is_not_marked() {
     let w = World::new("status-limit-renewed");
@@ -467,6 +468,50 @@ fn a_limit_renewed_between_two_polls_is_not_marked() {
         assert_eq!(line(), shown);
         assert_eq!(json_of(&w.summary(&["--json"]))["limit"], object);
     }
+
+    // Past its end with nobody setting it, the limit is the one shown, and
+    // its line names the end: no change is told.
+    assert_eq!(w.status().rc, 0);
+    let shown = line();
+    let file = w.at().state(State::Limit);
+    let out = Command::new(env!("CARGO_BIN_EXE_console"))
+        .args(["status", "show"])
+        .arg(w.live_file("health.json"))
+        .arg((tehas_core::time::now() + 550).to_string())
+        .arg("--limit")
+        .arg(&file)
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&out.stdout).to_string();
+    assert_eq!(out.lines().find(|l| l.starts_with("limit ")), Some(&*shown));
+
+    // The industry was away, and a poll read the limit as expired. Its next
+    // renewal puts the limit in force again: the line is untrue by then, and
+    // the time the limit was set is not that of the renewal.
+    fs::write(
+        &file,
+        r#"{"v":1,"cycles":2,"plan":true,"until":"2026-10-17T14:00:00Z","reason":"shared","set":"2026-10-17T13:00:00Z"}"#,
+    )
+    .unwrap();
+    w.status();
+    let expired =
+        "expired at 2026-10-17T14:00:00Z: nothing starts until it is set again or cleared";
+    assert_eq!(line(), format!("limit     {expired}"));
+    renew("300");
+    assert_eq!(
+        line(),
+        format!("limit     read before the last change of the limit: {expired}")
+    );
+    let object = json_of(&w.summary(&["--json"]))["limit"].clone();
+    assert_eq!(object["state"], "expired");
+    assert_eq!(object["outdated"], true);
+    assert_eq!(object.get("changedAt"), None);
+    assert_eq!(w.status().rc, 0);
+    assert!(
+        line().starts_with("limit     2 cycles at once"),
+        "{}",
+        line()
+    );
 }
 
 #[test]

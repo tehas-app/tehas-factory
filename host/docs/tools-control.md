@@ -50,10 +50,16 @@ says.
 
 The time is when the limit in force was set, the `set` of `tehas limit --json`.
 There is none for a limit that was cleared, for a file that cannot be read, and
-for one written by hand or by a tehas that kept no `set`. The same limit set
-again is no change, also with another end: a program that renews its limit
-every minute marks nothing. `tehas status --json` has `outdated` and
-`changedAt` in `limit` for it ([the factory API](/api#tehas-status---json)).
+for one written by hand or by a tehas that kept no `set`.
+
+The same limit set again is no change, also with another end: a program that
+renews its limit every minute marks nothing. One case is marked, with no time:
+the last poll read the limit as expired, and it is in force again. A limit that
+ran out after the last poll is not marked. Its line names the end, and the next
+poll says that it expired.
+
+`tehas status --json` has `outdated` and `changedAt` in `limit` for all this
+([the factory API](/api#tehas-status---json)).
 
 ## tehas config
 
