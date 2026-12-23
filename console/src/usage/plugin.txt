@@ -7,7 +7,7 @@ need the feature exit 78, and check works. With TEHAS_PLUGIN=on the
 verbs run their real work and the list shows what tehas update left.
 
 Usage: tehas plugin [--json]
-       tehas plugin review <name> [<commit>] [--json]
+       tehas plugin review <name> [<commit>|<version>] [--json]
        tehas plugin skills [--chat <chat>] [--json]
        tehas plugin check <dir> [--json]
        tehas plugin test <dir> [--filter <text>] [--json]
@@ -16,12 +16,18 @@ Usage: tehas plugin [--json]
 A plugin is a program from a git repository, pinned by commit. Each one is a
 line of TEHAS_PLUGINS, <name>=<url>@<commit>, and its grants are the line
 TEHAS_PLUGIN_GRANTS_<NAME>: the same commit, then what it may have. Grants
-for another commit grant nothing.
+for another commit grant nothing. A version's tag, v1.2.0, can stand in
+TEHAS_PLUGINS in place of the commit: what runs is the commit of the grants
+line, and tehas update refuses the plugin when the tag is not at it.
 
 For each plugin it prints its name, its pin, its state, what is granted,
 its last run and the model tokens its runs used today:
 
   floorplan  https://github.com/tehas-app/tehas-plugin-floorplan@0123...  ready  grants: view product  last run: refresh timer, done  tokens today: 0
+
+For a version the pin reads v1.2.0 (0123...), the tag and the commit that
+runs. When its tag was not checked, or no longer stands at that commit, the
+state says so.
 
   unbuilt   set, and not yet fetched at its pin
   ready     fetched and checked
@@ -44,9 +50,10 @@ else, and false is not the same as rebuilt: a plugin no accepted entry
 covers is false too (api/plugin.schema.json).
 
 It reads the settings, what tehas update left in
-~/tehas/plugins/<name>/state.json and the runs in the state store: no
-network, no git, no write. With the feature off it reads neither and runs
-no plugin: each plugin is off, and the line says to set TEHAS_PLUGIN=on.
+~/tehas/plugins/<name>/state.json, what the tags answered in versions.json
+beside it and the runs in the state store: no network, no git, no write.
+With the feature off it reads none of them and runs no plugin: each plugin
+is off, and the line says to set TEHAS_PLUGIN=on.
 
 After the plugins comes the adapter this release pins, in a row of the kind
 adapter: the tag and commit of the plugin release it comes from, and the
@@ -60,11 +67,13 @@ installed:
 
   github  adapter v1.0.0-rc.6@29b733db63b9f045289d848c4bab24de42298f01  ready
 
-review fetches a commit of the plugin, its pin by default, into
+review fetches a commit of the plugin, its pin by default or the one a
+version's tag is at now, into
 ~/tehas/plugins/<name>/repo.git and prints what it asks for, what each ask
 lets it do and whether it is granted at that commit, whether the model runs
 on this host, what changed since the pin, and the lines to write to grant
-it. It writes nothing else.
+it. Of a tag it keeps the answer in versions.json beside it. It writes
+nothing else.
 
 skills lists, for the chat hosts, the granted skills of every ready plugin,
 or of those for one chat with --chat. A chat is the assistant, the plugin

@@ -41,7 +41,6 @@ pub mod vetted;
 
 use std::sync::OnceLock;
 pub use tehas_plugin_manifest::caps::*;
-use tehas_plugin_manifest::face::version_fits;
 use tehas_plugin_manifest::shown::{is_key, printed, quoted, shown, Keep};
 #[cfg(test)]
 use tehas_plugin_manifest::shown::{unruly, SHOWN_MAX};
@@ -134,50 +133,51 @@ fn is_url(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._~/-".contains(&b))
 }
 
-/// TEHAS_PLUGINS: `<name>=<url>@<commit>` entries one space apart, at most
-/// [`MAX_DEFAULT`] of them, which is what [`pins_of`] holds the bound to when
-/// no setting gives one. The empty value is no plugin. Err is why, as the
-/// load says it.
-pub fn pins(value: &str) -> Result<Vec<Pin>, String> {
-    pins_of(value, MAX_DEFAULT)
+/// An entry with what runs of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pinned {
+    pub entry: Entry,
+    /// None: a version that no grants line names a commit for.
+    pub pin: Option<Pin>,
 }
 
-/// [`pins`] with the bound the instance names on TEHAS_PLUGINS_MAX. The two
-/// bounds hold: at the bound the value loads, one over it refuses with the
-/// bound in the reason.
-pub fn pins_of(value: &str, max: usize) -> Result<Vec<Pin>, String> {
-    let commit = |at: &str| {
-        crate::grammar::commit_id(at)
-            .then(|| At::Commit(at.to_string()))
-            .ok_or("expected the whole commit, 40 lower-case hex digits")
-    };
-    let entries = read_entries(value, max, commit)?;
-    Ok(entries.iter().filter_map(|e| e.pin(None)).collect())
-}
-
-/// TEHAS_PLUGINS with a version's tag taken beside the commit:
-/// `<name>=<url>@v<major>.<minor>.<patch>`, with an optional pre-release
-/// part (tehas-app/tehas-factory#5803). The settings do not take it yet:
-/// they are read by [`pins_of`].
-pub fn entries_of(value: &str, max: usize) -> Result<Vec<Entry>, String> {
-    read_entries(value, max, |at| {
-        if crate::grammar::commit_id(at) {
-            Ok(At::Commit(at.to_string()))
-        } else if version_fits(at, None).is_ok() {
-            Ok(At::Version(at.to_string()))
-        } else {
-            Err("expected the whole commit, 40 lower-case hex digits, or a version's tag, v<major>.<minor>.<patch>")
+impl Pinned {
+    /// The tag the entry is pinned at. None: it is pinned at a commit.
+    pub fn version(&self) -> Option<&str> {
+        match &self.entry.at {
+            At::Version(tag) => Some(tag),
+            At::Commit(_) => None,
         }
-    })
+    }
+
+    /// Why nothing of it runs while no grants line names a commit.
+    pub fn not_granted(&self) -> String {
+        format!(
+            "{} is not granted yet: run tehas plugin review {}",
+            self.version().unwrap_or("its pin"),
+            self.entry.name
+        )
+    }
 }
 
-/// The entries of TEHAS_PLUGINS, with `at` the reader of what follows the
-/// address.
-fn read_entries(
-    value: &str,
-    max: usize,
-    at: impl Fn(&str) -> Result<At, &'static str>,
-) -> Result<Vec<Entry>, String> {
+/// The plugins of the settings `get` gives, each with what runs of it: the
+/// one place where an entry and its grants line become a pin.
+pub fn pinned_of(get: &dyn Fn(&str) -> String, max: usize) -> Result<Vec<Pinned>, String> {
+    let with_pin = |entry: Entry| {
+        let granted = grants(&get(&grants_setting(&entry.name))).ok();
+        let pin = entry.pin(granted.as_ref().map(|g| g.commit.as_str()));
+        Pinned { entry, pin }
+    };
+    let entries = entries_of(&get("TEHAS_PLUGINS"), max)?;
+    Ok(entries.into_iter().map(with_pin).collect())
+}
+
+/// TEHAS_PLUGINS: `<name>=<url>@<commit>` entries one space apart, or with a
+/// version's tag in place of the commit, `v<major>.<minor>.<patch>` and an
+/// optional pre-release part (tehas-app/tehas-factory#5803). At `max` of
+/// them the value reads, one over it is refused with the bound in the
+/// reason. The empty value is no plugin. Err is why, as the load says it.
+pub fn entries_of(value: &str, max: usize) -> Result<Vec<Entry>, String> {
     if value.is_empty() {
         return Ok(Vec::new());
     }
@@ -207,7 +207,15 @@ fn read_entries(
                 "{name}: expected an https:// address with no user, password, query or fragment"
             ));
         }
-        let at = at(pinned).map_err(|why| format!("{name}: {why}"))?;
+        let at = if crate::grammar::commit_id(pinned) {
+            At::Commit(pinned.to_string())
+        } else if version_pin::is_tag(pinned) {
+            At::Version(pinned.to_string())
+        } else {
+            return Err(format!(
+                "{name}: expected the whole commit, 40 lower-case hex digits, or a version's tag, v<major>.<minor>.<patch>"
+            ));
+        };
         if entries.iter().any(|e| e.name == name) {
             return Err(format!("{name} is named twice"));
         }
@@ -224,7 +232,7 @@ fn read_entries(
 }
 
 /// TEHAS_PLUGINS_OFF: the plugins the host keeps, names one space apart,
-/// held to the same name grammar as [`pins`]. A disabled plugin is listed
+/// held to the same name grammar as [`entries_of`]. A disabled plugin is listed
 /// and not served; the state of it is [`state`](state) and
 /// [`enablement`](enablement). The empty value disables nothing, and no name
 /// may stand twice.
@@ -249,8 +257,8 @@ pub fn off_list(value: &str) -> Result<Vec<String>, String> {
 
 /// The names of the edge the plugins of `pins` take under `domain`: each
 /// view's, then the sign-in's. `one_level` is TEHAS_EDGE_ONE_LEVEL.
-pub fn edge_names(pins: &[Pin], domain: &str, one_level: bool) -> Vec<String> {
-    let mut names: Vec<String> = pins
+pub fn edge_names(entries: &[Entry], domain: &str, one_level: bool) -> Vec<String> {
+    let mut names: Vec<String> = entries
         .iter()
         .map(|p| crate::settings::edge_name(&format!("plugin-{}", p.name), domain, one_level))
         .collect();
@@ -350,6 +358,16 @@ mod tests {
 
     fn floorplan() -> String {
         format!("floorplan=https://github.com/tehas-app/tehas-plugin-floorplan@{C}")
+    }
+
+    /// The commit pins of `value`, at most `max` of them.
+    fn pins_of(value: &str, max: usize) -> Result<Vec<Pin>, String> {
+        let entries = entries_of(value, max)?;
+        Ok(entries.iter().filter_map(|e| e.pin(None)).collect())
+    }
+
+    fn pins(value: &str) -> Result<Vec<Pin>, String> {
+        pins_of(value, MAX_DEFAULT)
     }
 
     #[test]
@@ -453,13 +471,33 @@ mod tests {
         assert_eq!(pin.commit, D);
     }
 
-    /// The settings open to a version last, with all that holds it.
     #[test]
-    fn the_settings_take_no_version_yet() {
-        assert_eq!(
-            pins("a=https://h.example/x@v1.2.0").unwrap_err(),
-            "a: expected the whole commit, 40 lower-case hex digits"
-        );
+    fn the_settings_give_each_entry_what_runs_of_it() {
+        let of = |b_line: String| {
+            let get = move |name: &str| match name {
+                "TEHAS_PLUGINS" => {
+                    format!("a=https://h.example/x@{C} b=https://h.example/y@v1.2.0")
+                }
+                // For another commit than the pin's: the readers refuse it,
+                // and the pin stays what the setting says.
+                "TEHAS_PLUGIN_GRANTS_A" => format!("{D} product"),
+                "TEHAS_PLUGIN_GRANTS_B" => b_line.clone(),
+                _ => String::new(),
+            };
+            pinned_of(&get, 2).unwrap()
+        };
+        let got = of(format!("{D} product"));
+        assert_eq!((got[0].version(), got[1].version()), (None, Some("v1.2.0")));
+        assert_eq!(got[0].pin.as_ref().unwrap().commit, C);
+        assert_eq!(got[1].pin.as_ref().unwrap().commit, D);
+        // No grants line, or one that does not read, names no commit.
+        for line in [
+            String::new(),
+            "v1.2.0 product".to_string(),
+            D[..39].to_string(),
+        ] {
+            assert_eq!(of(line.clone())[1].pin, None, "{line}");
+        }
     }
 
     #[test]
@@ -494,7 +532,7 @@ mod tests {
         ] {
             assert_eq!(pins(&format!("a={u}@{C}")).unwrap_err(), url, "{u}");
         }
-        let commit = "a: expected the whole commit, 40 lower-case hex digits";
+        let commit = "a: expected the whole commit, 40 lower-case hex digits, or a version's tag, v<major>.<minor>.<patch>";
         for c in ["0123456", &C.to_uppercase(), &format!("{C}0"), "main"] {
             assert_eq!(
                 pins(&format!("a=https://h.example/x@{c}")).unwrap_err(),
@@ -541,7 +579,7 @@ mod tests {
 
     #[test]
     fn the_edge_names_are_one_each_and_the_sign_ins() {
-        let p = pins(&floorplan()).unwrap();
+        let p = entries_of(&floorplan(), 1).unwrap();
         assert_eq!(
             edge_names(&p, "example.org", false),
             ["plugin-floorplan.example.org", "plugins.example.org"]

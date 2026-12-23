@@ -8,6 +8,7 @@
 use crate::grammar::commit_id;
 use crate::time::iso;
 use serde::{Deserialize, Serialize};
+use tehas_plugin_manifest::face::{version_fits, Fit};
 use tehas_plugin_manifest::shown::{quoted, Keep};
 
 /// What the tag of a version is, as its repository answered.
@@ -187,6 +188,33 @@ pub fn decide(
     }
 }
 
+/// Whether `at` is a version's tag: `v`, three numbers and an optional
+/// pre-release part. A branch, a short version or another shape is none.
+pub fn is_tag(at: &str) -> bool {
+    version_fits(at, None).is_ok()
+}
+
+/// Whether the `version` the manifest at `commit` names fits the tag the
+/// plugin is pinned at. Ok has what a person is told. Err names both, the
+/// rule and the ways out: a new release, or the commit in place of the tag.
+pub fn fits(
+    (name, url, version): (&str, &str, &str),
+    commit: &str,
+    manifest: Option<&str>,
+) -> Result<Option<String>, String> {
+    let fitted = version_fits(version, manifest)?;
+    match fitted.fit {
+        Fit::Same | Fit::Numbers | Fit::Unnamed => Ok(fitted.says),
+        // A finding this copy does not know is no fit either.
+        _ => Err(format!(
+            "{}; to run this commit all the same, pin it by the commit: {name}={url}@{commit}",
+            fitted
+                .says
+                .unwrap_or_else(|| format!("the manifest does not fit the tag {version}"))
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -287,6 +315,26 @@ mod tests {
         assert_eq!(r.stands(URL, V, A), Ok(None), "the first is not forgotten");
         assert!(r.stands("https://h.example/other", V, A).is_err());
         assert_eq!(Record::read(&r.json()), r);
+    }
+
+    #[test]
+    fn a_manifest_of_another_version_is_refused_with_both_named_and_the_way_out() {
+        assert_eq!(fits(PIN, A, Some("1.2.0")), Ok(None));
+        let why = fits(PIN, A, Some("1.3.0")).unwrap_err();
+        for part in [
+            "v1.2.0",
+            "1.3.0",
+            "has to tag a new release",
+            &format!("demo={URL}@{A}"),
+        ] {
+            assert!(why.contains(part), "{part}: {why}");
+        }
+        let said = fits(PIN, A, None).unwrap().unwrap();
+        assert!(said.contains("names no version"), "{said}");
+        let rc = ("demo", URL, "v1.2.0-rc.1");
+        let said = fits(rc, A, Some("1.2.0")).unwrap().unwrap();
+        assert!(said.contains("only the numbers were compared"), "{said}");
+        assert!(fits(rc, A, Some("1.2.1")).is_err());
     }
 
     #[test]

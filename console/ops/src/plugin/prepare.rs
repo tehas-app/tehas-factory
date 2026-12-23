@@ -5,6 +5,7 @@
 //! reads; `update` keeps what it came to in `state.json`.
 
 use super::exec::{Cmd, Exec, Git};
+use super::versions::Settled;
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,7 +14,7 @@ use tehas_core::plugin::enablement::Enablement;
 use tehas_core::plugin::fetch::{self, MANIFEST};
 use tehas_core::plugin::manifest::{self, Manifest};
 use tehas_core::plugin::state::{State, Word};
-use tehas_core::plugin::{compare, dist, hosts, requires, skill, Grants, Pin};
+use tehas_core::plugin::{compare, dist, hosts, requires, skill, version_pin, Grants, Pin};
 
 pub(super) use tehas_core::sum::sha256_hex as sha256;
 
@@ -341,11 +342,9 @@ pub fn reading(file: &mut File, name: &str, whole: &str, place: &str) -> Result<
 /// [`prepare_view`]; this is the tests' way in.
 #[cfg(test)]
 pub fn prepare(x: &mut dyn Exec, home: &Path, pin: &Pin, grants: Option<&Grants>) -> State {
-    prepare_view(x, home, pin, grants).0
+    prepare_view(x, home, pin, grants, None).state
 }
 
-/// [`prepare`], with the label of the manifest's view at the pin when the
-/// plugin is ready and its manifest has one.
 /// What the dashboard may show of a ready plugin: its label, v1's view's
 /// label when the manifest has `view`, and the views of `views`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -355,20 +354,37 @@ pub struct Shown {
     pub views: Vec<tehas_core::plugin::manifest::View>,
 }
 
+/// What an update made of a plugin.
+pub struct Prepared {
+    pub state: State,
+    /// What the dashboard may show of it, when it is ready.
+    pub view: Option<Shown>,
+    /// What a person is told of its version's tag, refused or not.
+    pub says: Vec<String>,
+}
+
+/// The pin fetched, read and held to its grants and, of a version, to what
+/// its tag and its manifest say.
 pub fn prepare_view(
     x: &mut dyn Exec,
     home: &Path,
     pin: &Pin,
     grants: Option<&Grants>,
-) -> (State, Option<Shown>) {
+    version: Option<&Settled>,
+) -> Prepared {
     let mut view = None;
-    let s = prepared(x, home, pin, grants, &mut view);
-    if let Err(e) = write_state(home, &pin.name, &s) {
+    let mut says = Vec::new();
+    let state = prepared(x, home, pin, grants, version, &mut view, &mut says);
+    if let Err(e) = write_state(home, &pin.name, &state) {
         let why = format!("state.json could not be written: {e}");
-        return (State::refused(&pin.commit, why), None);
+        return Prepared {
+            state: State::refused(&pin.commit, why),
+            view: None,
+            says,
+        };
     }
-    let view = view.filter(|_| s.state == Word::Ready);
-    (s, view)
+    let view = view.filter(|_| state.state == Word::Ready);
+    Prepared { state, view, says }
 }
 
 fn prepared(
@@ -376,9 +392,17 @@ fn prepared(
     home: &Path,
     pin: &Pin,
     grants: Option<&Grants>,
+    version: Option<&Settled>,
     view: &mut Option<Shown>,
+    says: &mut Vec<String>,
 ) -> State {
     let c = &pin.commit;
+    // Before the fetch: nothing of a version its tag refuses is brought.
+    match version.map(|v| &v.tag) {
+        Some(Err(why)) => return State::refused(c, why.clone()),
+        Some(Ok(note)) => says.extend(note.clone()),
+        None => {}
+    }
     if let Err(why) = fetched(x, home, pin, c) {
         return State::refused(c, why);
     }
@@ -391,6 +415,13 @@ fn prepared(
         return refused(c, &r, refusals);
     };
     refusals.extend(tehas_unmet(home, m));
+    if let Some(v) = version {
+        let named = m.version.as_ref().map(ToString::to_string);
+        match version_pin::fits((&pin.name, &pin.url, &v.version), c, named.as_deref()) {
+            Ok(note) => says.extend(note),
+            Err(why) => refusals.push(why),
+        }
+    }
     let compared = compare(&m.asks, grants, c);
     if !compared.granted() {
         refusals.extend(compared.refusals());

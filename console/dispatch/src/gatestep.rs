@@ -74,7 +74,7 @@ use tehas_core::plugin::manifest::{self, Manifest};
 use tehas_core::plugin::state::{State, Word};
 use tehas_core::plugin::supervise;
 use tehas_core::plugin::{
-    enablement, grants, grants_setting, off_list, pins_of, Grants, Pin, MAX_DEFAULT,
+    enablement, grants, grants_setting, off_list, pinned_of, Grants, Pin, MAX_DEFAULT,
 };
 
 use crate::decide::Decision;
@@ -256,6 +256,16 @@ fn honour_lifts(home: &Path, entries: &[gate::HeldEntry], wanted: &[u64]) -> Vec
     }
 }
 
+/// Whether a commit of the plugin was brought here before: its repository
+/// and the record of an update both stand. What cannot be looked at counts
+/// as there.
+fn was_here(home: &Path, name: &str) -> bool {
+    let at = home.join("plugins").join(name);
+    ["repo.git", "state.json"].iter().all(|f| {
+        !matches!(at.join(f).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    })
+}
+
 /// The window or the hold, for a pin whose manifest or readiness the poll
 /// cannot read: the one exception is the pin this host has not fetched,
 /// and [`commit_fetched`] opens it only when the fetch's own record and
@@ -365,8 +375,8 @@ pub fn poll_the_gate_with(
     // that nothing stands gated, so every start the poll would apply
     // stands held until the pins can be read again.
     let max = get("TEHAS_PLUGINS_MAX").parse().unwrap_or(MAX_DEFAULT);
-    let pins = match pins_of(&get(PLUGINS_VAR), max) {
-        Ok(pins) => pins,
+    let pinned = match pinned_of(get, max) {
+        Ok(pinned) => pinned,
         Err(why) => {
             return held_all(
                 &starts,
@@ -415,7 +425,7 @@ pub fn poll_the_gate_with(
     };
     let mut gated: Vec<(Pin, Manifest, Grants)> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
-    for pin in pins {
+    for p in pinned {
         // The tick's bound covers the reading of the pins too: past it
         // the poll reads no further and holds every start of the tick,
         // never letting one pass whose pins it did not finish reading.
@@ -430,21 +440,43 @@ pub fn poll_the_gate_with(
                 &entries,
             );
         }
-        if off.iter().any(|name| name == &pin.name) {
-            skipped.push(format!("{}: kept off on {PLUGINS_OFF_VAR}", pin.name));
+        let name = &p.entry.name;
+        if off.iter().any(|n| n == name) {
+            skipped.push(format!("{name}: kept off on {PLUGINS_OFF_VAR}"));
             continue;
         }
         // Only a plugin the instance serves stands gated: no enablement
         // record, none readable, and a record of off each serve nothing,
         // so their hook code runs nowhere and the gate holds no start for
         // the want of an answer it would never ask.
-        let record = read_bounded(&home.join("plugins").join(&pin.name).join("enablement.json"))
+        let record = read_bounded(&home.join("plugins").join(name).join("enablement.json"))
             .ok()
             .flatten();
         if !enablement::serves(record) {
-            skipped.push(format!("{}: the instance serves it not", pin.name));
+            skipped.push(format!("{name}: the instance serves it not"));
             continue;
         }
+        // A version's tag can refuse it before anything of its commit is
+        // fetched, for as long as nobody acts, so an unfetched commit is no
+        // passing window there: a version whose plugin was here before may
+        // have had a gate, and holds. One that never was is passed over.
+        let shut = p.version().is_some() && was_here(home, name);
+        let why = p.not_granted();
+        let Some(pin) = p.pin else {
+            if !shut {
+                skipped.push(format!("{name}: {why}"));
+                continue;
+            }
+            return held_all(
+                &starts,
+                &format!("plugin {name}"),
+                name,
+                &why,
+                skipped,
+                home,
+                &entries,
+            );
+        };
         // The manifest is read first, from the plugin's own `repo.git`
         // at its pinned commit: a plugin the poll can read and whose own
         // words name no hook at the point gates nothing, and its
@@ -453,6 +485,19 @@ pub fn poll_the_gate_with(
         let m = match pinned_manifest(home, x, &pin) {
             Ok(m) => m,
             Err(why) => {
+                if shut {
+                    // The refusal says more than the read that failed.
+                    let why = ready_at_pin(home, get, &pin).err().unwrap_or(why);
+                    return held_all(
+                        &starts,
+                        &format!("plugin {}", pin.name),
+                        &pin.name,
+                        &why,
+                        skipped,
+                        home,
+                        &entries,
+                    );
+                }
                 if let Some(step) =
                     window_or_hold(home, x, &starts, &pin, why, &mut skipped, &entries)
                 {

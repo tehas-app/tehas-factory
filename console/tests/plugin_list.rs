@@ -234,6 +234,43 @@ fn the_switch_on_loads_and_lists_the_pinned_plugin() {
     assert_eq!(floorplan["grants"], serde_json::json!(["view"]), "{out}");
 }
 
+/// A plugin pinned at a version, with the feature on and off, granted and
+/// not: the list answers, its JSON fits the schema and a row with no commit
+/// is one nobody granted. A branch stops the command as a broken setting.
+#[test]
+fn a_version_is_listed_and_a_branch_stops_the_command() {
+    let schema = fs::read_to_string(root().join("api/plugin.schema.json")).unwrap();
+    let schema: serde_json::Value = serde_json::from_str(&schema).unwrap();
+    let at = |tag: &str| format!("TEHAS_PLUGINS=floorplan=https://github.com/acme/floorplan@{tag}");
+    let grants = format!("TEHAS_PLUGIN_GRANTS_FLOORPLAN={PIN}");
+    let version = at("v1.2.0");
+    for (name, on, granted, state) in [
+        ("version-off", false, true, "off"),
+        ("version-off-new", false, false, "off"),
+        ("version-new", true, false, "refused"),
+        ("version-granted", true, true, "unbuilt"),
+    ] {
+        let mut lines = vec![version.as_str()];
+        lines.extend(on.then_some("TEHAS_PLUGIN=on"));
+        lines.extend(granted.then_some(grants.as_str()));
+        let (rc, out, err) = Fresh::new(name, &lines).tehas(&["plugin", JSON]);
+        assert_eq!(rc, 0, "{name}: {out}{err}");
+        let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert!(fits::fits(&j, &schema), "{name}: {out}");
+        let p = &j["plugins"][0];
+        assert_eq!(
+            (&p["version"], &p["state"]),
+            (&"v1.2.0".into(), &state.into())
+        );
+        let commit = granted.then_some(PIN);
+        assert_eq!(p["commit"], serde_json::json!(commit), "{name}");
+    }
+    let main = at("main");
+    let (rc, out, err) = Fresh::new("version-branch", &[&main]).tehas(&["plugin"]);
+    assert_eq!(rc, 78, "{out}{err}");
+    assert!(err.contains("or a version's tag"), "{err}");
+}
+
 /// The accepted list's external entry speaks in both answers: the row
 /// `--json` prints says `external` true beside `vetted_serial`, the
 /// listing says it beside the name, and every other row says false. The

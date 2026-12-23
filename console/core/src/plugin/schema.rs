@@ -76,6 +76,40 @@ fn the_samples_of_tehas_plugin_fit_its_schema() {
     assert!(!fits(&word, &s), "a serial that is text");
 }
 
+/// A plugin pinned at a version: the tag and its note, and a commit unless
+/// the row is refused or off, as one that nobody granted yet has none.
+#[test]
+fn a_version_row_fits_the_schema_and_only_an_ungranted_one_has_no_commit() {
+    let s = api("plugin.schema.json");
+    let row = |f: &dyn Fn(&mut Value)| {
+        let mut d = api("plugin.ready.json");
+        d["plugins"][0]["version"] = json!("v1.2.0");
+        d["plugins"][0]["version_note"] = Value::Null;
+        f(&mut d["plugins"][0]);
+        fits(&d, &s)
+    };
+    assert!(row(&|_| {}));
+    assert!(row(&|p| p["version_note"] = json!("not checked since")));
+    assert!(row(&|p| p["version"] = json!("v1.2.0-rc.1")));
+    assert!(!row(&|p| p["version"] = json!("main")), "no version");
+    assert!(!row(&|p| p["commit"] = Value::Null), "ready at no commit");
+    assert!(row(&|p| {
+        p["commit"] = Value::Null;
+        p["state"] = json!("refused");
+        p["refusal"] = json!("not granted yet");
+    }));
+    let without = |field: &'static str| {
+        row(&|p| {
+            p.as_object_mut().unwrap().remove(field);
+        })
+    };
+    assert!(!without("version"), "a note of no version");
+    assert!(!without("version_note"));
+    let mut plain = api("plugin.refused.json");
+    plain["plugins"][0]["commit"] = Value::Null;
+    assert!(!fits(&plain, &s), "a commit pin always has its commit");
+}
+
 /// `external`, beside `vetted_serial` in every row: a required boolean.
 /// The schema refuses a row without it and a row where it is no boolean.
 /// The schema as it stood, this one with the field taken out of a copy,
@@ -290,6 +324,11 @@ fn the_samples_of_tehas_plugin_review_fit_its_schema() {
             "{name}"
         );
     }
+    let mut tag = api("plugin-review.sample.json");
+    tag["version"] = json!("v1.2.0");
+    assert!(fits(&tag, &s));
+    tag["version"] = json!("main");
+    assert!(!fits(&tag, &s), "a branch is no version");
     let mut more = api("plugin-review.sample.json");
     more["asks"][0]["value"] = json!("x");
     assert!(!fits(&more, &s));
