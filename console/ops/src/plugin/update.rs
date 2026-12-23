@@ -1127,7 +1127,7 @@ mod tests {
         let ready = "plugin floorplan: ready".to_string();
         assert_eq!(
             version_step(&mut x, &home, tag_at(C)).lines,
-            [ready.clone()]
+            std::slice::from_ref(&ready)
         );
         let said = version_step(&mut x, &home, fails("could not resolve host"));
         assert!(!said.refused, "{:?}", said.lines);
