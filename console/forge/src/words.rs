@@ -10,7 +10,7 @@
 
 use tehas_adapter_api::caller::HOST_NOT_MERGEABLE;
 use tehas_adapter_api::sockets::Port;
-use tehas_core::textcheck::invisible;
+use tehas_core::text::hidden;
 use tehas_core::time::iso;
 use tehas_ports::{Lost, Outcome, Passing, Pool, Refusal, Sent, Unread};
 
@@ -408,9 +408,10 @@ pub fn words(call: &Call, end: &End) -> String {
 
 /// Whether `c` may stand in no line of ours as it is: a control character, a
 /// separator of lines or paragraphs, or a format character, which is not seen
-/// and may turn the order of a line.
+/// and may turn the order of a line. [`hidden`] keeps the zero width space and
+/// the joiners, which a text may need and a line of ours does not.
 pub fn unseen(c: char) -> bool {
-    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') || invisible(c)
+    c.is_control() || hidden(c) || matches!(c, '\u{200b}'..='\u{200d}')
 }
 
 /// What a caller typed, fit for one line of ours: what is [`unseen`]

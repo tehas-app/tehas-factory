@@ -415,9 +415,10 @@ it: `forge`, the version of the answers, `port` and `method`, the call that
 was made, `ok`, and `data`, what the port answered. (`site version` prints
 plain lines without `--json`.) A control character of an answer, a line
 separator and an invisible format character, such as one that turns the order
-of a line, stand there as JSON escapes: the value is the same. A call that fails prints nothing there. The program uses
-one connection for a run and waits at most 120 seconds for it, and 120 for
-each answer. It reads no variable of the environment.
+of a line, stand there as JSON escapes: the value is the same. A call that
+fails prints nothing there. The program uses one connection for a run and
+waits at most 120 seconds for it, and 120 for each answer. It reads no
+variable of the environment.
 
 A call may post any file its container can read, a token's file too. The
 program holds none back, and what a cycle posts is masked by its supervisor;
