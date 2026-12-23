@@ -555,9 +555,11 @@ fn write_kept(home: &Home, login: &str, token: &str, until: i64) -> io::Result<O
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustix::fs::inotify::{self, ReadFlags, WatchFlags};
+    use rustix::io::Errno;
     use std::cell::Cell;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::sync::Arc;
+    use std::mem::MaybeUninit;
+    use std::os::fd::OwnedFd;
     use tehas_core::plugin::vetted::TokenRest;
     use tehas_core::testdir::TestDir;
     use tehas_ports::{Passing, Sent};
@@ -578,6 +580,43 @@ mod tests {
                 person: true,
             }],
         }
+    }
+
+    /// A watch on `dirs` for [`seen`].
+    fn watched(dirs: &[PathBuf]) -> OwnedFd {
+        let fd = inotify::init(inotify::CreateFlags::NONBLOCK).unwrap();
+        let of = WatchFlags::OPEN | WatchFlags::CLOSE_WRITE;
+        for dir in dirs {
+            inotify::add_watch(&fd, dir, of | WatchFlags::DELETE | WatchFlags::MOVED_TO).unwrap();
+        }
+        fd
+    }
+
+    /// What was done to the locks, the token and the one place since the
+    /// last ask, in the order the kernel saw it.
+    fn seen(fd: &OwnedFd) -> Vec<String> {
+        let mut buf = [MaybeUninit::uninit(); 4096];
+        let mut events = inotify::Reader::new(fd, &mut buf);
+        let mut all = Vec::new();
+        while let Some(e) = match events.next() {
+            Err(Errno::AGAIN) => None,
+            read => Some(read.expect("the file events are read")),
+        } {
+            let lost = e.events().contains(ReadFlags::QUEUE_OVERFLOW);
+            assert!(!lost, "the kernel's queue of file events ran over");
+            let name = e.file_name().map_or("", |n| n.to_str().unwrap());
+            let did = match e.events() {
+                f if f.contains(ReadFlags::DELETE) => "gone",
+                f if f.contains(ReadFlags::MOVED_TO) => "in place",
+                f if !name.ends_with(".lock") || f.contains(ReadFlags::ISDIR) => continue,
+                f if f.contains(ReadFlags::OPEN) => "open",
+                _ => "closed",
+            };
+            if name.ends_with(".lock") || ["alice", "token"].contains(&name) {
+                all.push(format!("{did} {name}"));
+            }
+        }
+        all
     }
 
     fn one(text: &[u8]) -> Result<String, String> {
@@ -904,11 +943,19 @@ mod tests {
         // The session runs, and its end has begun: it holds the writes'
         // lock while it removes.
         let ending = clean::login_write_lock(&home, "alice").unwrap();
+        // It shuts everyone else out: not even a shared lock is given.
+        let writes = home.token_dir(TokenDir::Logins).join("alice.write.lock");
+        let second = fs::File::open(writes).unwrap().try_lock_shared();
+        assert!(matches!(second, Err(fs::TryLockError::WouldBlock)));
+        let events = watched(&[home.token_dir(TokenDir::Logins)]);
         let writer = std::thread::spawn({
             let home = home.clone();
             move || write_kept(&home, "alice", "ghu_two000000000000", 4102444800)
         });
-        std::thread::sleep(Duration::from_millis(300));
+        // The write has come to the writes' lock.
+        while seen(&events).is_empty() && !writer.is_finished() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         drop(session); // the session ends while the write waits for the lock
         drop(ending);
         // The keep asks again under the lock of the writes: none runs, so
@@ -949,6 +996,9 @@ mod tests {
         assert_eq!(fs::read_to_string(&elsewhere).unwrap(), "left\n");
     }
 
+    /// A wait that what the test does at the wait's turns ends, not the clock.
+    const NEVER_REACHED: Duration = Duration::from_secs(86400);
+
     fn whose_is(login: &'static str) -> impl Fn(&str, &str) -> Got<String> {
         move |_: &str, _: &str| Ok(login.to_string())
     }
@@ -961,29 +1011,26 @@ mod tests {
         // A session killed before its end left bob's in the one place;
         // nobody holds his lock.
         keep(&home, "bob", "ghu_bob0000000000000", 4102444800).unwrap();
-        let writer = {
-            let home = home.clone();
-            std::thread::spawn(move || {
-                for _ in 0..500 {
-                    if running(&home, "alice") {
-                        return write_kept(&home, "alice", "ghu_one0000000000000", 4102444800)
-                            .is_ok_and(|f| f.is_some());
-                    }
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                false
-            })
+        // The first token comes at the wait's second turn.
+        let turns = Cell::new(0);
+        let gives = || {
+            turns.set(turns.get() + 1);
+            if turns.get() == 2 {
+                let gave = write_kept(&home, "alice", "ghu_one0000000000000", 4102444800);
+                assert!(gave.unwrap().is_some());
+            }
+            false
         };
         let s = start(
             &home,
             "alice",
-            Duration::from_secs(10),
+            NEVER_REACHED,
             &whose_is("Alice"),
             &kind(),
-            &|| false,
+            &gives,
         )
         .unwrap();
-        assert!(writer.join().unwrap());
+        assert_eq!(turns.get(), 2);
         // The killed session's one place went with the start's sweep.
         assert!(!home.login_token_dir("bob").exists());
         // The session and its container read the same two files.
@@ -1031,27 +1078,18 @@ mod tests {
         assert!(!home.login_token_dir("alice").exists());
         assert!(!running(&home, "alice"));
         // A token planted at its name, as no write of the command could.
-        let planted = std::thread::spawn({
-            let home = home.clone();
-            move || {
-                for _ in 0..500 {
-                    if home.login_token_dir("alice").is_dir() {
-                        return keep(&home, "alice", "ghu_bob0000000000000", 4102444800).is_ok();
-                    }
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                false
-            }
-        });
+        let plants = || {
+            keep(&home, "alice", "ghu_bob0000000000000", 4102444800).unwrap();
+            false
+        };
         let bobs = start(
             &home,
             "alice",
-            Duration::from_secs(10),
+            NEVER_REACHED,
             &whose_is("bob"),
             &kind(),
-            &|| false,
+            &plants,
         );
-        assert!(planted.join().unwrap());
         assert_eq!(bobs.unwrap_err(), 64);
         assert!(!home.login_token_dir("alice").exists());
         assert!(!running(&home, "alice"));
@@ -1059,33 +1097,28 @@ mod tests {
 
     /// The wait for the first token asks its stop question at each of
     /// its turns: a start whose stop is asked during the wait ends
-    /// soon, through the session's one end, and answers 130. The one
-    /// place it made is gone and its session lock is given back.
+    /// at that turn, through the session's one end, and answers 130. The
+    /// one place it made is gone and its session lock is given back.
     #[test]
     fn a_start_asked_to_stop_during_the_wait_answers_130_with_nothing_left() {
         let d = TestDir::new("login-token-stop");
         let home = Home::new(d.path());
-        let asks = Arc::new(AtomicUsize::new(0));
-        let counted = Arc::clone(&asks);
-        let stopped = move || counted.fetch_add(1, Ordering::SeqCst) >= 3;
-        let began = Instant::now();
+        let asks = Cell::new(0);
+        let stopped = || asks.replace(asks.get() + 1) >= 3;
         let rc = start(
             &home,
             "alice",
-            Duration::from_secs(30),
+            NEVER_REACHED,
             &whose_is("alice"),
             &kind(),
             &stopped,
         )
         .unwrap_err();
         assert_eq!(rc, 130, "a stop asked during the wait answers 130");
-        assert!(
-            began.elapsed() < Duration::from_secs(10),
-            "the asked stop ends the wait soon"
-        );
-        assert!(
-            asks.load(Ordering::SeqCst) >= 3,
-            "the wait asked on its turns, not only at the end"
+        assert_eq!(
+            asks.get(),
+            4,
+            "the wait asks at each turn, and the first yes ends it"
         );
         assert!(
             !home.login_token_dir("alice").exists(),
@@ -1152,79 +1185,56 @@ mod tests {
         assert_eq!((answer.as_slice(), rc), (&[][..], 0));
     }
 
-    /// The end holds the lock of the writes until the session lock is
-    /// gone: givers that give without pause while the end runs, as the
-    /// gives of the command's caller do around a real end, put nothing
-    /// back. Many rounds, and each round looks for what stands after
-    /// its end. Over the old order, which removed the one place under a
-    /// writes lock it gave back before the session lock went, a round
-    /// is red: a give that had asked running() while the session still
-    /// stood writes on after the removal, beside a lock already given
-    /// back.
+    /// A write asks and lands under the lock of the writes, and the end
+    /// gives that lock back after the session lock: a write lands before the
+    /// removal or finds no session. Read from the kernel's events, so nobody
+    /// has to win a race. A child another test forks could hold a lock's
+    /// file open past its close: the law runs in a process of its own.
     #[test]
     fn nothing_the_caller_gives_returns_after_the_session_end() {
+        const ALONE: &str = "LOGIN_TOKEN_END_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            let law = "login_token::tests::nothing_the_caller_gives_returns_after_the_session_end";
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", law, "--nocapture"])
+                .env(ALONE, "1")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            let why = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                out.status.success() && said.contains("1 passed"),
+                "{said}{why}"
+            );
+            return;
+        }
         let d = TestDir::new("login-token-end-again");
         let home = Home::new(d.path());
-        for round in 0..200u32 {
-            let held = lock(&home, "alice")
-                .unwrap()
-                .expect("the session lock stands free between rounds");
-            keep(&home, "alice", "ghu_one0000000000000", 4102444800).unwrap();
-            let s = Session {
-                home: home.clone(),
-                login: "alice".to_string(),
-                lock: Some(held),
-            };
-            // Each giver gives without pause while the end runs, as the
-            // gives of the command's caller do around a real end. The
-            // round waits until every giver has had one give answered,
-            // so the end runs while gives are truly on their way: one
-            // holds the lock of the writes, the rest wait behind it.
-            let giving = Arc::new(AtomicBool::new(true));
-            let givers: Vec<_> = (0..3u64)
-                .map(|g| {
-                    let home = home.clone();
-                    let giving = Arc::clone(&giving);
-                    let gave = Arc::new(AtomicBool::new(false));
-                    let seen = Arc::clone(&gave);
-                    let giver = std::thread::spawn(move || {
-                        let mut n = 0u64;
-                        while giving.load(Ordering::SeqCst) {
-                            let token = format!("ghu_{round:03}{g}{n:012}");
-                            if write_kept(&home, "alice", &token, 4102444800)
-                                .is_ok_and(|found| found.is_some())
-                            {
-                                seen.store(true, Ordering::SeqCst);
-                            }
-                            n += 1;
-                        }
-                    });
-                    (giver, gave)
-                })
-                .collect();
-            let began = Instant::now();
-            while givers.iter().any(|(_, gave)| !gave.load(Ordering::SeqCst))
-                && began.elapsed() < Duration::from_secs(10)
-            {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            for (i, (_, gave)) in givers.iter().enumerate() {
-                assert!(
-                    gave.load(Ordering::SeqCst),
-                    "round {round}: giver {i} never gave"
-                );
-            }
-            assert!(s.end(), "round {round}: the end left something standing");
-            giving.store(false, Ordering::SeqCst);
-            for (giver, _) in givers.into_iter() {
-                giver.join().unwrap();
-            }
-            assert!(
-                !home.login_token_dir("alice").exists(),
-                "round {round}: a give came back after the end"
-            );
-            assert_eq!(kept(&home, "alice", &kind()), None, "round {round}");
-        }
+        let s = Session {
+            home: home.clone(),
+            login: "alice".to_string(),
+            lock: lock(&home, "alice").unwrap(),
+        };
+        open(&home, "alice").unwrap();
+        let place = home.login_token_dir("alice");
+        let events = watched(&[home.token_dir(TokenDir::Logins), place.clone()]);
+        let give = || write_kept(&home, "alice", "ghu_one0000000000000", 4102444800).unwrap();
+        let (taken, asked, given_back) = (
+            "open alice.write.lock",
+            "open alice.lock",
+            "closed alice.write.lock",
+        );
+        assert!(give().is_some());
+        assert_eq!(seen(&events), [taken, asked, "in place token", given_back]);
+        assert!(s.end());
+        let gone = ["gone token", "gone alice", "closed alice.lock"];
+        assert_eq!(
+            seen(&events),
+            [taken, gone[0], gone[1], gone[2], given_back]
+        );
+        assert_eq!(give(), None);
+        assert_eq!(seen(&events), [taken, asked, given_back]);
+        assert!(!place.exists());
     }
 
     /// The end goes first and the token itself last: a keep that cannot
