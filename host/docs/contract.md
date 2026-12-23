@@ -2565,6 +2565,8 @@ off, so that the unit that runs it stays stopped rather than failed. Each comman
 which of these it uses and when. The constants are in
 `console/core/src/exit.rs`. Every command exits 141, with nothing on standard
 error, when its reader goes away, as in `tehas status | head -1`.
+tehas-forge, a container's program that is not public yet, has [statuses of
+its own](/tools-adapter#tehas-forge).
 
 ### tehas status
 

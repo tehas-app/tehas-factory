@@ -4313,6 +4313,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tehas-forge"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tehas-adapter-api",
+ "tehas-core",
+ "tehas-forge-supervise",
+ "tehas-ports",
+]
+
+[[package]]
 name = "tehas-forge-supervise"
 version = "0.1.0"
 dependencies = [
