@@ -80,8 +80,6 @@ fn run_once(keys: Option<&str>, args: &[&str]) -> (i32, String) {
     run_once_with(keys, None, args)
 }
 
-/// Outsource was dropped in 2.0: the server has no `--outsource` to start
-/// with, and says so by name.
 /// Every server a provider starts is given the tests' resolver, an address
 /// that reads, and git a mail address, so none asks the machine's resolver
 /// or reaches the network (tehas-app/tehas-factory#5771).
@@ -99,6 +97,8 @@ fn every_server_a_provider_starts_names_the_tests_resolver_and_a_mail_address() 
     tehas_core::testing::asks_nothing(&String::from_utf8_lossy(&out.stdout));
 }
 
+/// Outsource was dropped in 2.0: the server has no `--outsource` to start
+/// with, and says so by name.
 #[test]
 fn the_outsource_flag_is_an_unknown_argument() {
     let (rc, err) = run_once(

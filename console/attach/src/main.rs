@@ -420,6 +420,21 @@ mod tests {
     use tehas_ports::fake::{FakeSite, World};
     use tehas_ports::{Actor, Caller, Item, Scope};
 
+    /// The closed environment the checker is started with passes the tests'
+    /// resolver, so a checker a test's program starts asks the machine's
+    /// resolver nothing (tehas-app/tehas-factory#5771).
+    #[test]
+    fn the_checkers_closed_environment_passes_the_tests_resolver() {
+        let name = tehas_adapter_api::names::TEST_RESOLVER;
+        std::env::set_var(name, tehas_core::testing::RESOLVER);
+        let out = tehas_core::attach_env::start("printenv")
+            .arg(name)
+            .output()
+            .expect("printenv runs");
+        let given = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(given.trim_end(), tehas_core::testing::RESOLVER);
+    }
+
     /// The checker of a factory that stands alone is answered by its
     /// healthy host and not with unavailable: the connect carries the
     /// entry's hosts, and the token command of this host is asked once for

@@ -4731,14 +4731,14 @@ mod tests {
         PathBuf::from("/nonexistent/home")
     }
 
-    /// The run of `files_in` every law drives: the law's own home, and
-    /// `is_tty` false, so no law reaches `ask` and none reads the process's
-    /// environment.
     /// A model endpoint that answers nothing: no host holds the port, so
     /// the list of models is refused at once and no name is asked of the
     /// machine's resolver.
     const SILENT: &str = "http://127.0.0.1:1/v1";
 
+    /// The run of `files_in` every law drives: the law's own home, and
+    /// `is_tty` false, so no law reaches `ask` and none reads the process's
+    /// environment.
     fn files_law(dir: &Path, args: &[String], home: &Path) -> Result<Written, Fail> {
         said_reset();
         files_in(
@@ -5488,14 +5488,7 @@ mod tests {
     fn an_upstream_named_run_skips_the_app_step_and_direct_keeps_it() {
         let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let pins = format!("{PIN_A} {PIN_B}");
-        let base = [
-            "--repo",
-            "a/b",
-            "--labelers",
-            "alice",
-            "--endpoint",
-            SILENT,
-        ];
+        let base = ["--repo", "a/b", "--labelers", "alice", "--endpoint", SILENT];
         // The four upstream options with no app of the factory's: the run
         // goes past the App step, to the endpoint that answers nothing.
         let d = scratch("up-past-app");
