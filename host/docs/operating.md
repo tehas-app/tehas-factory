@@ -1306,7 +1306,11 @@ remove the factory's labels from the issue, `needs-human-attention` included,
 and say so in one comment. To plan again, apply `tehas:plan` again. A session
 ends on a lost label only when the issue's own history says `tehas:question`
 came off, and the poll's log says so:
-`planning #N ended: its question label was taken off by hand`. A session whose issue never carried `tehas:question` is not ended by
+`planning #N ended: its question label was taken off by hand`. Where that
+history is longer than the adapter reads, the poll goes by the issue's labels:
+the session ends once `tehas:question` is off them, and the log says so first:
+`WARN: the history of marks of #N is past what the read holds, so its planning session ends on its labels, which carry no question mark`.
+A session whose issue never carried `tehas:question` is not ended by
 tehas: a person ends it by closing the issue. One whose issue the poll could
 not read stays open until a later poll reads it.
 
@@ -1747,7 +1751,16 @@ exits 78.
   held: nothing of it is started, stopped, removed, finished or written to,
   the log says `skip #N: it could not be read this poll (...)` once, and the
   poll decides the rest. So a cycle is never given up on a guess and holds its
-  slot until a later poll can read its issue. An issue it cannot read counts
+  slot until a later poll can read its issue. An issue whose history of label
+  changes is longer than the adapter reads is not held: the poll reads it
+  again from its labels, up to 20 such issues a poll, and its cycle is
+  stopped and its running mark cleared as any other's. When the mark went on
+  is past what the poll reads, so the end on record is not told as that
+  mark's own: such an issue is handed to a person with the note of a cycle
+  that ended without changing the label, or never started. Its labels
+  are credited only when its own history, read apart, comes whole; otherwise
+  no work starts on it. The log says
+  `WARN: the label history of #N is past what the board's read holds: it is read from its labels, and none of them is credited unless its own history reads whole`. An issue it cannot read counts
   toward `TEHAS_MAX_AWAITING` only when this host knows a cycle or a pull
   request of it. When the decision itself ends in
   an error, the poll applies only what ends work for a reason it read that

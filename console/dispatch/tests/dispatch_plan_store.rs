@@ -890,6 +890,45 @@ fn a13_open_sessions_that_cannot_be_read_hold_every_start_busy_is_exit_1_a_store
     }
 }
 
+/// A session whose issue's history of marks is past what the read holds
+/// whole ends on the issue's labels, which carry no question mark: the read
+/// that would say when the mark came off is cut (#5657).
+#[test]
+fn a_session_ends_on_the_labels_of_an_issue_past_the_history_read() {
+    let now = tehas_core::time::now();
+    let past = 2 * (tehas_ports::ALL_MAX.get() + 1);
+    let world = tehas_ports::fake::World::new()
+        .named("acme/widget")
+        .ticket(7, |t| {
+            let mut off = tehas_ports::TicketEvent::new(tehas_ports::Happened::Unmarked(
+                Mark::State(State::Question),
+            ));
+            off.at = Some(tehas_ports::At::new(now - 60));
+            t.title("Seven")
+                .text("Words.")
+                .events(past, tehas_ports::At::new(now - 100_000))
+                .seeded(off)
+        });
+    let (w, served) = wire("plan-store-long", &world);
+    w.t_plan(7, planning_record());
+    let r = w.poll();
+    drop(served);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(
+        &r.out,
+        "the label history of #7 is past what the board's read holds",
+    );
+    has(
+        &r.out,
+        "the history of marks of #7 is past what the read holds, so its planning session ends on its labels",
+    );
+    assert!(
+        w.row(&["plan-show", "7"])["planning"]["ended_at"].is_number(),
+        "{}",
+        r.out
+    );
+}
+
 #[test]
 fn a13_when_the_open_sessions_cannot_be_read_again_after_a_planning_write_no_issue_starts() {
     let site = tehas_ports::fake::World::new().named("acme/widget");
