@@ -5354,8 +5354,10 @@ fn a_large_list_merges_and_checks_in_n_log_n() {
     eprintln!(
         "{ROWS} rows parsed and merged twice in {merge:?}; {GRANTS} grants checked in {grants:?}"
     );
-    assert!(merge.as_secs() < 20, "{ROWS} rows took {merge:?}");
-    assert!(grants.as_secs() < 5, "{GRANTS} grants took {grants:?}");
+    // About thirty times what each takes in the dev profile, which has
+    // tehas-core optimised; ten and more with it unoptimised.
+    assert!(merge.as_secs() < 10, "{ROWS} rows took {merge:?}");
+    assert!(grants.as_millis() < 1500, "{GRANTS} grants took {grants:?}");
 }
 
 // ---- the model law: R1 to R7 as plain data, against the code ----
