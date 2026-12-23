@@ -646,7 +646,7 @@ fn is_spec(s: &str) -> bool {
 /// `count` whole numbers joined by dots, each of 1 to [`DIGITS_MAX`] digits
 /// with no leading zero: a version (#4145) is written one way only, so a
 /// tag and the manifest compare as text.
-fn numbers(s: &str, count: usize) -> Option<Vec<u32>> {
+pub(crate) fn numbers(s: &str, count: usize) -> Option<Vec<u32>> {
     let parts: Vec<&str> = s.split('.').collect();
     if parts.len() != count {
         return None;

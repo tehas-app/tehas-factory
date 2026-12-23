@@ -2,9 +2,10 @@
 //! says of it. tehas-core re-exports each module at the path it had there.
 //! A tool outside this repository builds the crate from a release's source,
 //! so it depends on no other crate of the workspace but `tehas-ports`, and
-//! it opens no file and no network.
+//! it opens no file and no network. Such a tool calls [`face`].
 
 pub mod caps;
+pub mod face;
 pub mod grant;
 pub mod hosts;
 pub mod manifest;
