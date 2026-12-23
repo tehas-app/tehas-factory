@@ -1964,6 +1964,7 @@ dependencies = [
  "tehas-core",
  "tehas-cycle",
  "tehas-ports",
+ "zlib-rs",
 ]
 
 [[package]]
