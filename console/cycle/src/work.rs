@@ -191,7 +191,9 @@
 //! image's own label answers: only when it says its pi-rukas reads the manifest
 //! does tehas say a cycle was given images. An image that could not be fetched
 //! stops the start: a cycle that works without a picture the issue relies on
-//! builds the wrong thing.
+//! builds the wrong thing. In a private repository, which the code host's
+//! facts name, the code host gives the factory no file of an issue, so there
+//! such a link is left out with that reason and the cycle starts.
 //!
 //! Every manifest entry has the source "body": an issue's images come from its
 //! text alone. By hand there is no record, and the body is read the same way.

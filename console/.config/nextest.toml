@@ -7,3 +7,20 @@
 # TEHAS_TEST_SPEED when it is above 1, at most 80 minutes at speed 4.
 [profile.default]
 slow-timeout = { period = "60s", terminate-after = 20 }
+
+# The laws that time their own work run one at a time among themselves, beside
+# the rest of the run. What cures a loaded machine is how each one measures:
+# processor time, or a large case against a small one timed in turn.
+[test-groups]
+timed-laws = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = """
+(package(tehas-core) & test(=secret::tests::a_long_run_of_token_starts_is_read_in_time))
+| (package(tehas-adapter-api) & (
+    test(=lend::tests::a_full_watch_reads_a_large_answer_in_one_pass)
+    | test(=a_text_of_many_nested_searches_is_made_and_held_in_bounded_time)
+    | test(=a_text_of_many_searches_of_distinct_variables_is_made_in_bounded_time)
+))
+"""
+test-group = "timed-laws"
