@@ -324,7 +324,7 @@ impl CodeHostWrites for Reads<dyn CodeHost + Send> {
         fn merge(ChangeNo, &CommitId, MergeHow) -> Did = Merge;
         fn tag(&TagName, &CommitId) -> Did = Tag;
         fn set_draft(ChangeNo, bool) -> Did = SetDraft;
-        fn merge_as(ChangeNo, &CommitId, MergeHow, Option<&str>, bool) -> Got<Option<Branch>> = MergeAs;
+        fn merge_as(ChangeNo, &CommitId, &Branch, MergeHow, Option<&str>, bool) -> Got<Option<Branch>> = MergeAs;
     }
 }
 
@@ -353,7 +353,14 @@ mod tests {
         let held = Err(Outcome::Refused(Refusal::ReadOnly));
         assert_eq!(h.set_draft(no, true), held);
         assert_eq!(
-            h.merge_as(no, &head, MergeHow::Squash, Some("subject"), true),
+            h.merge_as(
+                no,
+                &head,
+                &Branch::new("main").unwrap(),
+                MergeHow::Squash,
+                Some("subject"),
+                true
+            ),
             Err(Outcome::Refused(Refusal::ReadOnly))
         );
         assert_eq!(w.sent(), sent);

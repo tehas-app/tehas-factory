@@ -835,6 +835,12 @@ JSON answer:
   --dry-run`, so such a host stops with exit 78 before any file is copied and
   keeps the release it runs. Install any v1.4 release on the host first, then
   this one.
+- A store that 2.3.0-alpha.2 made or migrated is refused too, with
+  exit 78 and `store: unreadable the database: its schema is the one
+  2.3.0-alpha.2 made ...`, and nothing recorded in it changes: that alpha gave
+  the number 36 to a schema no other release has. Every command that opens the store says so, and `store load`
+  refuses a copy of one. The steps back are under
+  [A host that ran 2.3.0-alpha.2](/operating#a-host-that-ran-230-alpha2).
 - The same dry run, given `--backup ~/tehas/state/backup`, writes the copies
   the migration writes and removes them again. A `state/backup` that is a link
   out of the home, or a disk with no room for the copies, stops the install

@@ -749,6 +749,25 @@ impl World {
         });
     }
 
+    /// Give change `no` another base as a person does on the site, between
+    /// two reads: its head stays, and it merges into `base` from now on. It
+    /// writes nothing to the record of writes. No such change, or one not
+    /// open: nothing changes.
+    pub fn move_base(&self, no: u64, base: &str) {
+        let no = ChangeNo::from(nz(no));
+        let base = Branch::new(base).expect("a branch");
+        let mut s = self.lock();
+        let Some(at) = s.change_at(no) else {
+            return;
+        };
+        if s.changes[at].state != ChangeState::Open {
+            return;
+        }
+        let seq = s.bump();
+        s.changes[at].base = base;
+        s.changes[at].seq = seq;
+    }
+
     /// Merge change `no` as a person does on the site, between two reads:
     /// its base branch gains a merge commit of its head made by `by`, and
     /// the change becomes merged. It closes nothing it closes and writes

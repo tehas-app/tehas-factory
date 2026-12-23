@@ -1422,7 +1422,7 @@ interface site, closed
   site.code-host-writes.propose: method(self: borrow<site.code-host-writes>, p: site.proposal) -> result<site.proposed, site.applied-proposal-part>
   site.code-host-writes.tag: method(self: borrow<site.code-host-writes>, name: site.tag-name, at: site.commit-id) -> result<_, site.outcome>
   site.code-host-writes.set-draft: method(self: borrow<site.code-host-writes>, no: site.change-no, draft: bool) -> result<_, site.outcome>
-  site.code-host-writes.merge-as: method(self: borrow<site.code-host-writes>, no: site.change-no, head: site.commit-id, how: site.merge-how, subject: option<string>, drop-head: bool) -> result<option<site.branch>, site.outcome>
+  site.code-host-writes.merge-as: method(self: borrow<site.code-host-writes>, no: site.change-no, head: site.commit-id, base: site.branch, how: site.merge-how, subject: option<string>, drop-head: bool) -> result<option<site.branch>, site.outcome>
   site.board.open: static(by: site.actor, caller: site.caller) -> result<own<site.board>, site.outcome>
   site.board.take-reports: method(self: borrow<site.board>) -> list<site.report>
   site.board.open-work: method(self: borrow<site.board>, ask: site.board-ask, bound: site.bound) -> result<site.open-work, site.outcome>

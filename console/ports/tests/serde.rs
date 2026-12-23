@@ -1571,6 +1571,7 @@ fn every_write() -> Vec<Write> {
         Write::MergeAs {
             no: change,
             head: commit(),
+            base: Branch::new("main").unwrap(),
             how: MergeHow::Merge,
             subject: Some("Merge the change".into()),
             drop_head: true,

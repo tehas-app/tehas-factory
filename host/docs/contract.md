@@ -194,10 +194,7 @@ Known limits of forge.sock in 2.3:
   built. A merge, or an edit of a pull request that no longer names an issue
   it closes, can end what held a start the person had approved. So can
   `tehas:refine`: where its plan is filed as a new issue and the old one is
-  closed, an approved issue that waited for the old one starts. And with
-  `TEHAS_MILLWRIGHT_EPICS=on` and a millwright app of its own, a part of an
-  epic the person approved can start with the text a refine wrote, once the
-  millwright sets `tehas:ready` on it.
+  closed, an approved issue that waited for the old one starts.
 - A call of a person's session holds one place of the console's socket while
   it runs, the kept one where that is free. A person's command that asks in
   that moment takes a shared place, and is refused where all 13 are taken.
@@ -281,6 +278,14 @@ starts only an epic's sub-issues under `TEHAS_MILLWRIGHT_EPICS=on`, and only
 when the millwright is a second app (`TEHAS_MILLWRIGHT_APP`): a `tehas:ready`
 the factory's own bot applies is never the millwright's. On any other issue
 the poll takes it off, as it does an outsider's.
+
+A person's approval of an epic covers the sub-issues that were open at that
+moment, with the titles and texts they had. One written, changed or opened
+again after it does not get its first start from it. A known limit in 2.3:
+tehas does not see when an issue was linked to an epic. An issue written
+before the approval, and open and unchanged since, that is linked to the epic
+after it starts once the millwright sets `tehas:ready` on it. Such an issue
+may be one an agent filed as tehas and no person has read.
 
 ## What is frozen and how
 
@@ -2280,9 +2285,14 @@ and no `building` mark.
   that serves their port: `diff` streams as `download` does, and
   `merge-ways` is a read. `set-draft` is a write of a cycle, a session and
   an agent. `merge-as` needs the merge grant, as `merge` does, and merges
-  the cycle's own change alone; asked to drop the head, the host reads the
-  change first and deletes only its own branch, never a branch of another
-  project or the default branch; the answer names a branch that was kept.
+  the cycle's own change alone; it names the base branch the caller
+  checked, and a change that merges into another one is a `conflict` with
+  nothing merged; asked to drop the head, the host reads the change first
+  and deletes only its own branch, never a branch of another project or
+  the default branch; the answer names a branch that was kept. On a site
+  that cannot hold a merge to a base, the base can change in the moment
+  between the adapter's read of the change and its merge, and the merge
+  then goes through.
   A person's own token is served both
   reads and both writes. For the forge.sock of a session on a person's token
   it is served twenty methods more: an issue read, its comments and the

@@ -327,7 +327,7 @@ fn a_persons_own_write_is_never_marked_as_the_factorys() {
     assert!(made.is_ok(), "{made:?}");
     // A subject is one line: the marker's.
     let subject = text.lines().last();
-    let args = encode(&(change, &feat, p::MergeHow::Squash, subject, false));
+    let args = encode(&(change, &feat, "main", p::MergeHow::Squash, subject, false));
     let () = got(c, port, "merge-as", args);
 
     // Read back as the factory reads.

@@ -946,6 +946,75 @@ fn merge_as_drops_the_head_only_after_the_merge_through_the_component() {
     }
 }
 
+/// A world with a change open from `work`, and a branch `next` it does not
+/// merge into.
+fn with_next(w: World) -> (World, u64) {
+    let no = first_change(&w);
+    let w = w.change(no, "work", |c| c.title("work"));
+    w.push("next", "the next minor", OPERATOR);
+    (w, no)
+}
+
+#[test]
+fn merge_as_is_held_to_its_base_through_the_component() {
+    use laws::code_host as l;
+    let next = Branch::new("next").unwrap();
+    for w in both() {
+        let (w, no) = with_next(w);
+        let (_a, mut h) = writes_through(&w);
+        ok(l::merge_as_into_another_base_is_a_conflict(
+            h.as_mut(),
+            cn(no),
+            &next,
+        ));
+        let wrote = w.wrote();
+        let merges = wrote.iter().filter(|r| r.what.kind() == WriteKind::MergeAs);
+        assert_eq!(merges.count(), 1, "the lost merges were not made");
+    }
+    for w in both() {
+        let (w, no) = with_next(w);
+        let (_a, mut h) = writes_through(&w);
+        ok(l::merge_as_after_the_base_changed_is_a_conflict(
+            h.as_mut(),
+            cn(no),
+            &mut |no| w.move_base(no.get(), "next"),
+        ));
+    }
+    for w in both() {
+        let (w, no) = with_next(w);
+        let (_a, mut h) = writes_through(&w);
+        ok(l::merge_as_of_one_merged_into_another_base_is_a_conflict(
+            h.as_mut(),
+            cn(no),
+            &next,
+        ));
+    }
+    for w in both() {
+        let (w, no) = with_next(w);
+        let (_a, mut h) = writes_through(&w);
+        ok(l::merge_as_compares_the_head_before_the_base(
+            h.as_mut(),
+            cn(no),
+            &next,
+            &mut |b: &Branch| {
+                w.push(b.as_str(), "more work", OPERATOR);
+            },
+        ));
+    }
+}
+
+#[test]
+fn merge_again_is_done_and_merges_nothing_through_the_component() {
+    for w in both() {
+        let (w, no) = with_next(w);
+        let (_a, mut h) = writes_through(&w);
+        ok(laws::code_host::merge_again_is_done_and_merges_nothing(
+            h.as_mut(),
+            cn(no),
+        ));
+    }
+}
+
 #[test]
 fn merge_as_names_a_branch_that_moved_through_the_component() {
     for w in both() {
@@ -1015,7 +1084,14 @@ fn a_wrong_name_of_a_merge_as_is_unread_and_the_host_is_told_which() {
         let mut h = adapter.code_host_writes(&full(), C).unwrap();
         let head = w.head("work").unwrap();
         assert_eq!(
-            h.merge_as(cn(50), &head, MergeHow::Squash, None, drop_head),
+            h.merge_as(
+                cn(50),
+                &head,
+                &Branch::new("main").unwrap(),
+                MergeHow::Squash,
+                None,
+                drop_head
+            ),
             want,
             "{named:?} with drop_head {drop_head}"
         );
@@ -1072,7 +1148,14 @@ fn a_merge_as_of_another_project_is_unread_and_told_of_no_name() {
     let head = w.head("work").unwrap();
     let wrote = w.wrote().len();
     assert_eq!(
-        h.merge_as(cn(50), &head, MergeHow::Squash, None, true),
+        h.merge_as(
+            cn(50),
+            &head,
+            &Branch::new("main").unwrap(),
+            MergeHow::Squash,
+            None,
+            true
+        ),
         Err(Outcome::Unread(Unread::Inconsistent))
     );
     assert_eq!(*heard.lock().unwrap(), Vec::new());

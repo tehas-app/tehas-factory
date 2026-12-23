@@ -142,9 +142,14 @@ pub fn retyped(port: Port, method: &str, args: &Item) -> Result<Call, Unsent> {
         ),
         (Port::CodeHostWrites, "set-draft") => again::<(p::ChangeNo, bool)>(args),
         (Port::CodeHostWrites, "merge") => again::<(p::ChangeNo, p::CommitId, p::MergeHow)>(args),
-        (Port::CodeHostWrites, "merge-as") => {
-            again::<(p::ChangeNo, p::CommitId, p::MergeHow, Option<String>, bool)>(args)
-        }
+        (Port::CodeHostWrites, "merge-as") => again::<(
+            p::ChangeNo,
+            p::CommitId,
+            p::Branch,
+            p::MergeHow,
+            Option<String>,
+            bool,
+        )>(args),
         (Port::Runs, "list-runs") => again::<(p::RunFilter, NonZeroU32)>(args),
         (Port::Runs, "run") => again::<(p::RunId,)>(args),
         _ => Err(Unsent::Unlisted),

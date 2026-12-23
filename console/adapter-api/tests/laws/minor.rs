@@ -64,6 +64,11 @@ fn pinned(w: &World, kind: Kind) -> Adapter<probe::Host> {
     .expect("the component instantiates under this host")
 }
 
+/// The branch each change here merges into.
+fn main() -> Branch {
+    Branch::new("main").unwrap()
+}
+
 /// The adapter answers what 3.0.0 had.
 fn serves_the_old(adapter: &Adapter<probe::Host>) {
     assert!(!adapter.realms().is_empty(), "the site answers its realms");
@@ -90,7 +95,7 @@ fn code_host_writes_refuse(adapter: &Adapter<probe::Host>, no: ChangeNo) {
     let head = CommitId::new("a".repeat(40)).unwrap();
     for (subject, drop_head) in [(Some("subject"), true), (None, true), (None, false)] {
         assert_eq!(
-            writes.merge_as(no, &head, MergeHow::Squash, subject, drop_head),
+            writes.merge_as(no, &head, &main(), MergeHow::Squash, subject, drop_head),
             unsupported(),
             "merge-as with subject {subject:?} and drop_head {drop_head}"
         );
@@ -123,7 +128,14 @@ fn code_host_writes_answer(adapter: &Adapter<probe::Host>, w: &World, no: Change
     writes.set_draft(no, false).expect("and undone");
     let head = w.head("work").expect("the change's head");
     assert_eq!(
-        writes.merge_as(no, &head, MergeHow::Squash, Some("Land the work"), true),
+        writes.merge_as(
+            no,
+            &head,
+            &main(),
+            MergeHow::Squash,
+            Some("Land the work"),
+            true
+        ),
         Ok(None)
     );
     assert_eq!(w.head("work"), None, "its head was dropped");
@@ -416,7 +428,7 @@ fn a_merge_as_under_the_merge_grant_sends_a_component_of_3_0_0_nothing() {
         for (subject, drop_head) in [(Some("subject"), true), (None, true), (None, false)] {
             let (sent, meter, wrote) = (w.sent(), metered(&made), w.wrote());
             assert_eq!(
-                writes.merge_as(no, &head, MergeHow::Squash, subject, drop_head),
+                writes.merge_as(no, &head, &main(), MergeHow::Squash, subject, drop_head),
                 unsupported(),
                 "merge-as of {n} with subject {subject:?} and drop_head {drop_head}"
             );
@@ -494,6 +506,7 @@ fn the_changes_branch_the_component_names_reaches_the_receipt_through_the_served
         let write = Write::MergeAs {
             no: ChangeNo::new(50).unwrap(),
             head: w.head("work").unwrap(),
+            base: main(),
             how: MergeHow::Squash,
             subject: None,
             drop_head: true,
