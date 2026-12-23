@@ -308,6 +308,7 @@ pub fn rows(
                 (g.commit != pin.commit).then(|| other.to_string())
             });
             let (last, tokens_today) = runs(&pin.name);
+            let off = is_off(&pin.name).then(|| off_reason(enablement(&pin.name)));
             // No source yet for the package digest and the accepted vetted
             // serial of these rows: the fetch is by git and no release
             // package is read. Where a vetted serial is shown, the
@@ -322,7 +323,7 @@ pub fn rows(
                 ),
             };
             Row {
-                off: is_off(&pin.name).then(|| off_reason(enablement(&pin.name))),
+                off,
                 state,
                 pin,
                 grants,
