@@ -77,6 +77,8 @@ use std::path::{Path, PathBuf};
 #[cfg(any(test, feature = "testing"))]
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(any(test, feature = "testing"))]
+use std::sync::{Arc, Condvar};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -222,6 +224,53 @@ struct CacheLawCounters {
     compiled: AtomicUsize,
     tried: AtomicUsize,
     delay: AtomicU64,
+    hold: Arc<Hold>,
+}
+
+/// The longest a compile waits under a hold, so that a law that hangs
+/// leaves no thread waiting for ever.
+#[cfg(any(test, feature = "testing"))]
+const HOLD_MAX: Duration = Duration::from_secs(30);
+
+/// Whether the fresh compiles of one cache are held (the first), and
+/// whether one waited [`HOLD_MAX`] out and went on (the second).
+#[cfg(any(test, feature = "testing"))]
+#[derive(Default)]
+struct Hold {
+    state: Mutex<(bool, bool)>,
+    changed: Condvar,
+}
+
+/// The law's hold on every fresh compile of one door's cache: they wait
+/// until it is dropped. No door of an instance has one.
+#[cfg(any(test, feature = "testing"))]
+pub struct CompileHold(Arc<Hold>);
+
+#[cfg(any(test, feature = "testing"))]
+impl CompileHold {
+    /// Whether no compile has gone on under this hold. A law asserts it
+    /// after what it read, or it may have read a door whose compile had
+    /// ended.
+    pub fn stands(&self) -> bool {
+        !self
+            .0
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .1
+    }
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl Drop for CompileHold {
+    fn drop(&mut self) {
+        self.0
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .0 = false;
+        self.0.changed.notify_all();
+    }
 }
 
 impl Cache {
@@ -270,6 +319,18 @@ impl Cache {
             .store(at.as_nanos() as u64, Ordering::Relaxed);
     }
 
+    /// Holds every fresh compile of this cache until the answer is
+    /// dropped. One hold stands at a time.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn hold(&self) -> CompileHold {
+        let hold = self.laws.hold.clone();
+        let mut state = hold.state.lock().unwrap_or_else(PoisonError::into_inner);
+        assert!(!state.0, "a second hold on the compiles of one door");
+        *state = (true, false);
+        drop(state);
+        CompileHold(hold)
+    }
+
     /// A fresh compile of these bytes has run well: the count a law
     /// reads to see whether an ask deserialized or compiled.
     fn note_compiled(&self) {
@@ -293,6 +354,15 @@ impl Cache {
             let wait = self.laws.delay.load(Ordering::Relaxed);
             if wait > 0 {
                 std::thread::sleep(Duration::from_nanos(wait));
+            }
+            let hold = &self.laws.hold;
+            let state = hold.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let (mut state, waited) = hold
+                .changed
+                .wait_timeout_while(state, HOLD_MAX, |s| s.0)
+                .unwrap_or_else(PoisonError::into_inner);
+            if waited.timed_out() {
+                state.1 = true;
             }
         }
     }
