@@ -673,18 +673,37 @@ mod wiring {
     /// however many handles it takes. Dropped, the link goes with it. Each
     /// ask keeps its own words for a host where no site stands, as the
     /// makers above say them.
-    #[derive(Default)]
     pub(crate) struct OneSite {
+        ask: Settle,
         settled: std::cell::OnceCell<Settled>,
     }
 
+    impl Default for OneSite {
+        fn default() -> OneSite {
+            OneSite::asking(tehas_ops::operator::operator_site_in)
+        }
+    }
+
     impl OneSite {
+        /// The run's site, settled by `ask`.
+        pub(crate) fn asking(ask: Settle) -> OneSite {
+            OneSite {
+                ask,
+                settled: std::cell::OnceCell::new(),
+            }
+        }
+
         /// The run's one site, settled at the first ask; `direct` is the
         /// refusal where none stands.
         fn site(&self, direct: &str) -> Result<&dyn tehas_ports::Site, String> {
             let settled = self.settled.get_or_init(|| {
                 let (home, pin) = home_pin();
-                operator_settle(home.as_deref(), pin)
+                settle(
+                    &tehas_core::features::env_lookup,
+                    home.as_deref(),
+                    pin,
+                    self.ask,
+                )
             });
             match settled {
                 Settled::Site(site) => Ok(site.as_ref()),
@@ -802,7 +821,7 @@ mod wiring {
 
     /// The read handle of the snapshot's reads from the operator's site
     /// alone, asked as the factory by `caller`, over the `lookup`, `home`
-    /// and `pin` the caller read: the retried build of the direct path left
+    /// and `pin` the caller read, settled by `ask`: the retried build of the direct path left
     /// with the built-in code host crate, so where no site stands the port's
     /// own refusal answers and GitHub is asked no other way.
     pub(crate) fn tickets_read(
@@ -810,9 +829,10 @@ mod wiring {
         home: Option<&std::path::Path>,
         pin: Result<Option<tehas_ports::ProjectId>, String>,
         caller: &'static str,
+        ask: Settle,
     ) -> Result<Box<dyn tehas_ports::Tickets>, String> {
         use tehas_ports::{Actor, Caller, Scope};
-        match settle(lookup, home, pin, tehas_ops::operator::operator_site_in) {
+        match settle(lookup, home, pin, ask) {
             Settled::Site(site) => site
                 .tickets(&Actor::Ours(Scope::Full), Caller::new(caller))
                 .map(|h| h as Box<dyn tehas_ports::Tickets>)

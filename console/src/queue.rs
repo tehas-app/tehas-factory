@@ -108,6 +108,7 @@ use tehas_core::queue_lists::{
 };
 use tehas_core::retry::{passing, Budget};
 use tehas_core::time;
+use tehas_ops::operator::operator_site_once;
 use tehas_ports::{
     Act, At, Bound, ClosedTicket, Filter, Got, Mark, Outcome, State, TicketDigest, TicketKey,
     TicketState, TicketWrites, Tickets,
@@ -947,7 +948,7 @@ fn status_reads(
     home: Option<&Path>,
     pin: Result<Option<tehas_ports::ProjectId>, String>,
 ) -> Result<Box<dyn Tickets>, String> {
-    crate::wiring::tickets_read(lookup, home, pin, "status")
+    crate::wiring::tickets_read(lookup, home, pin, "status", operator_site_once)
 }
 
 fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
@@ -973,9 +974,10 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     // of them holds one of its own.
     // A host that refused the run's first connection, closed unread with
     // nothing sent (past a bound, or a caller it does not admit), is
-    // asked once more after its own quiet limit (`once_more`).
+    // asked once more after its own quiet limit (`once_more`), the run's
+    // one retry: the settle asks once.
     let opened = once_more(REFUSED_WAIT, &stopped, || {
-        let site = crate::wiring::OneSite::default();
+        let site = crate::wiring::OneSite::asking(operator_site_once);
         site.ticket_writes("status").map(|handle| (site, handle))
     });
     let (site, mut handle) = match opened {
@@ -1191,7 +1193,7 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     if let Ok(shipped) = &read {
         let lacking = shipped::lacking_mark(shipped);
         if !lacking.is_empty() {
-            let site = crate::wiring::OneSite::default();
+            let site = crate::wiring::OneSite::asking(operator_site_once);
             if let Ok(mut handle) = site.ticket_writes("status") {
                 mark_shipped(&mut *handle, &lacking);
             }

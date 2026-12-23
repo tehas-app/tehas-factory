@@ -2013,8 +2013,10 @@ above.
   table of no `methods` holds as it did. A variable's `ty` is one of `number`,
   `bigid`, `sha`, `ref`, `tag`, `filename` (1 to 255 bytes of visible
   ASCII, no `/`, `?`, `#`, `%` or `\`, never the lone `.` or `..`, so a
-  name the site itself writes percent encoded is refused), `label`,
-  `login`, `datetime`, `cursor` (1 to 256 of `[A-Za-z0-9+/=_-]`),
+  name the site itself writes percent encoded is refused), `label` (1
+  to 50 bytes of letters, digits, `:`, `-`, `_`, `.`, `/` and the space;
+  in a path it fills one segment, the slash written `%2F` and the space
+  `%20`, and a part that is empty, `.` or `..` is refused), `login`, `datetime`, `cursor` (1 to 256 of `[A-Za-z0-9+/=_-]`),
   `text(max)`,
   `bool`, `word` (the word of a reach: a
   letter or underscore, then letters, digits, `_` and `-`, to sixty-four
@@ -2210,17 +2212,18 @@ and no `building` mark.
   top level `adapter`.
   What the adapter's parts promise beyond this is contract when a release
   names it.
-- The adapter host serves at most 8 connections at once, over all its
-  sockets. Of the 8 it keeps one place each for the dispatcher's, the
+- The adapter host serves at most 16 connections at once, over all its
+  sockets. Of the 16 it keeps one place each for the dispatcher's, the
   console's and the MCP server's sockets, which no other socket can
-  take. The other 5 are shared: every socket may take them, and the
+  take. The other 13 are shared: every socket may take them, and the
   dispatcher's, the console's and MCP's take them only once their own
   place is held. So whatever every other socket asks, one connection
   each of the dispatcher, the console and MCP is served. A second
   connection of any of the three past its own place takes a shared
   place if one is free, and is otherwise refused at once: it is closed
-  unread and nothing is sent, and the client does not retry, but for
-  the one retry of a status run below.
+  unread and nothing is sent. A command of the console asks once more
+  after 2 seconds, a status run by its own rule below, and no other
+  client retries.
 - All running cycles share the one cycles' socket, which holds at most
   4 of the shared places (`MAX_CYCLE`), and the agent's holds at most
   3. Every connection a cycle makes to the host counts against the 4:
@@ -2247,7 +2250,7 @@ and no `building` mark.
   its web caller as it does when the host is away: 503 with its page
   saying the host could not be asked, or a bare 503 to a call of the
   view, and 403 to a press, whose access check failed. So however much
-  the web asks, the gate leaves 3 shared places, and a cycle and the
+  the web asks, the gate leaves 11 shared places, and a cycle and the
   agent are each served beside it. The gate's one held connection and
   one sign-in fit in the 2; a second sign-in at the same moment gets
   the 503 page and is tried again by the person.
@@ -2931,7 +2934,8 @@ folder, the command exits 3 and prints no answer, even with `--json`.
 | 3 | `--check` found something to update and nothing an update does not fix: a checkout behind, a release to switch to, files that differ, steps left over, or a pi-rukas commit the image is not on |
 | 64 | A bad argument or a combination it refuses |
 | 69 | install.sh stopped on the carry of the old control issue's pause: a read that failed wrote the host pause flag (fail closed) before any program was copied, or the flag or its marker could not be written (nothing was installed, no unit was started or restarted, and the next run reads again); an issue that is not there, and a setting that names no issue, are marked and passed over; `tehas update --pending` stops with it too until the carry has had its one |
-| 78 | The settings are missing or malformed (a setting 2.0 refuses among them), a login cannot be resolved or its id changed, or there is no console or no platform to update from |
+| 75 | `--pending`, behind an adapter upstream, when the ids of the accounts are still owed and no adapter host answered to mint a token through the upstream: nothing was recorded and no follow-up ran; run it again once the adapter host answers |
+| 78 | The settings are missing or malformed (a setting 2.0 refuses among them), a login cannot be resolved or its id changed, the adapter host refused the mint through the upstream, git's identity of the bot could not be written or is half set, or there is no console or no platform to update from. When an upstream is named and the ids of the accounts are owed, `--pending` first records them and the pin through the upstream's mint and gives git the bot's identity, keeping one that stands; it can then end 78 as `tehas update` does, a refused mint among them |
 
 The update's plugins step asks each signing repository the release names for the signed vetted list and its signature. Nothing of it changes these statuses: a list that does not arrive is said nothing of, one that arrives and fails a check is discarded and said with its reason, and the update exits as above.
 
@@ -2940,7 +2944,7 @@ The update's plugins step asks each signing repository the release names for the
 | Status | When |
 | --- | --- |
 | 0 | Every label is there and every granting label is pinned |
-| 1 | A label could not be made, a granting label could not be pinned or is not the pinned one, or the adapter cannot run now |
+| 1 | A label could not be made or, with an upstream named, is missing from the repository; the labels could not be read; a granting label could not be pinned or is not the pinned one; or the adapter cannot run now |
 | 64 | Any argument |
 | 78 | The settings are missing or malformed |
 

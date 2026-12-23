@@ -105,7 +105,7 @@ pub const MEMORY: usize = 64 << 20;
 /// component model builds beside it, no more. The count is a bound of its
 /// own; the bytes of all the memories together are held to [`MEMORY`] by
 /// the store's limiter, so several memories cannot reach past it between
-/// them. The unit's `MemoryMax` is the hard ceiling over all eight live
+/// them. The unit's `MemoryMax` is the hard ceiling over all the live
 /// instances; a wider count would only let a component make memories to
 /// reach that ceiling through several small ones. (Measured on the host's
 /// own fixture component; raise it only with the count of memories a real

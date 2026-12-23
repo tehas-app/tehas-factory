@@ -73,7 +73,7 @@ t_contains "$step_block" "HEAD_REF: \${{ github.head_ref }}"
 t_contains "$step_block" "TEHAS_VERIFY_BASE: origin/\${{ github.base_ref }}"
 
 t_case "the route is the head branch, never the pull request title"
-t_eq "$runs_line" "    runs-on: \${{ (startsWith(github.head_ref, 'choo-choore-') || startsWith(github.head_ref, 'epic-express-')) && fromJSON('[\"self-hosted\", \"speedlane\"]') || fromJSON('[\"self-hosted\", \"tehas\"]') }}"
+t_eq "$runs_line" "    runs-on: \${{ (startsWith(github.head_ref, 'choo-choore-') || startsWith(github.head_ref, 'epic-express-')) && fromJSON('[\"self-hosted\", \"speedlane\"]') || fromJSON('[\"self-hosted\", \"forge\"]') }}"
 t_lacks "$verify_job" 'pull_request.title'
 
 t_case "an ordinary pull request gets the changed run on the tehas runners"

@@ -229,14 +229,20 @@ named stops every command with exit 78; take them out too.
   the first no adapter host takes the call: no socket directory is set,
   the release's list of hosts cannot be read, or nothing listens on the
   cycle's socket. In the second the host answers that it does not serve
-  the credential port at all, as a host older than the port does. A host
-  updated from 2.1 before its adapter host is set up takes this road, and
-  in 2.2 such a host keeps it. Either way one line on standard error says
-  why, and for what the app mints in this process: over every repository
-  it is installed on, with every permission it holds, for the host's own
-  token, and for the one repository asked for every other token. While a
-  host token minted that way is kept, each command that is handed it says
-  so on standard error, until a new token replaces it. A socket that
+  the credential port at all, as a host older than the port does. Two
+  roads lead here: a host updated from 2.1 before its adapter host is set
+  up, which in 2.2 keeps it, and a first `tehas setup`, which always runs
+  before root's `bootstrap.sh plugins` step. Either way one line on
+  standard error says why, and for what the app mints in this process:
+  over every repository it is installed on, with every permission it
+  holds, for the host's own token, and for the one repository asked for
+  every other token. While a host token minted that way is kept, each
+  command that is handed it asks the adapter host once first, where a
+  socket directory is set: when the host answers, its token replaces the
+  kept one and nothing more is said of it. Where no host takes the call,
+  the kept token is handed out and the command says so on standard
+  error, until a new token replaces it. A host that takes the call and
+  fails ends the command as below, and the kept token stays. A socket that
   stands but does not take the call, such as one this user may not open,
   ends the command with exit 1 and the socket's own words. A host that
   took the call and failed ends the command with exit 1 and the host's
@@ -362,7 +368,9 @@ and refuses it. The token command then stops with exit 1 and keeps
 nothing, and the app does not mint in this process instead.
 
 When no adapter host takes the call, as
-[What tehas does with it](#what-tehas-does-with-it) says, the app mints
+[What tehas does with it](#what-tehas-does-with-it) says, on a host
+updated from 2.1 before its adapter host is set up or at a first
+`tehas setup` before root's `bootstrap.sh plugins` step, the app mints
 the token in this process, as in 2.1, and the host's own token asks
 nothing at the mint: its body is empty and the code host gives it the
 permissions the installation holds, over every repository the app is
@@ -422,6 +430,13 @@ events read from the adapter carry the id of their label:
   label <name> as <id> in state/labels: it was made with the pinned labels`).
   A renamed label keeps its creation time, so this does not take one. This is
   how `tehas:blocked`, pinned from 1.0, gets its pin on a host from before.
+- With an upstream named the industry runs `tehas labels` again after each
+  step that makes a label, so a label it makes later, one that was missing
+  when the pins were made, gets its pin there: a granting label with no pin
+  that the adapter says was created within a minute of the run is pinned as
+  one the run made (`pinned the label <name> as <id> in state/labels`). A
+  label made earlier with no pin is still named and refused, and a person
+  adds its line by hand.
 - The poll never pins and never writes the file. A host with no file, a
   fresh one or one from before the pins, has no granting label that counts,
   and each poll logs `WARN: no label pins in state/labels: run tehas labels`,
@@ -468,7 +483,11 @@ the old label.
 
 To delete and recreate a `tehas:` label, remove its line from
 `~/tehas/state/labels` and delete the label, then run `tehas labels`: it makes
-the label and pins it. To pin a label that is there and has no pin, after
+the label and pins it. With an upstream named `tehas labels` makes no label:
+have the industry make it again, and the `tehas labels` its step runs after it
+pins the label, as one made within a minute of the run. Run later than that,
+`tehas labels` names the label as there before with no pin and exits 1; add
+its line by hand as below. To pin a label that is there and has no pin, after
 checking on the code host that it is the label it should be, add its line
 (`<name><tab><id>`, the id `tehas labels` printed) to the file by hand.
 `tehas labels` never changes a pin that is there. Until a label is pinned its

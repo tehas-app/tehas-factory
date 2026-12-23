@@ -9,10 +9,12 @@
 
 use super::{operator_site_in, operator_tickets};
 use std::num::NonZeroU64;
+use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
-use tehas_adapter_api::serve::Served;
+use tehas_adapter_api::lend::Desk;
+use tehas_adapter_api::serve::{self, Served};
 use tehas_adapter_api::sockets::{Socket, CYCLE_MARK};
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{Actor, Caller, Item, Realm, Scope, Site, Tickets};
@@ -521,6 +523,56 @@ fn a_command_a_cycle_runs_rides_the_cycles_socket_and_no_other_does() {
     }
     drop(served);
     let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A host that holds all its places closes a fresh connection unread, as
+/// when a cycle starts during a status poll: the console asks it once
+/// more after a pause, and the place that came free serves the read
+/// (tehas-app/tehas-factory#5719).
+#[test]
+fn a_connection_the_host_turned_away_is_asked_once_more() {
+    let dir = temp("full");
+    let listener = UnixListener::bind(dir.join(Socket::Console.name())).expect("the socket binds");
+    let asked = Arc::new(AtomicU32::new(0));
+    let count = Arc::clone(&asked);
+    let site = Arc::new(FakeSite::new(&world()));
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { return };
+            // The first comes while every place is held.
+            if count.fetch_add(1, Ordering::Relaxed) == 0 {
+                drop(stream);
+                continue;
+            }
+            let site = Arc::clone(&site);
+            std::thread::spawn(move || {
+                let desk = Desk::new(std::time::Duration::from_secs(60));
+                serve::answer(stream, Socket::Console, site.as_ref(), &desk);
+            });
+        }
+    });
+    let home = installed();
+    let pairs = adapter(dir.to_str().unwrap());
+    let site = operator_site_in(&lookup(&pairs), Some(&home), Ok(None))
+        .expect("the host answers the second ask")
+        .expect("the operator's site stands");
+    let mut handle = site
+        .tickets(&Actor::Ours(Scope::Full), Caller::new("epics"))
+        .expect("the operator serves the tickets port");
+    assert!(
+        matches!(
+            handle.what_is(NonZeroU64::new(12).unwrap()),
+            Ok(Item::Ticket(_))
+        ),
+        "the read is answered"
+    );
+    assert_eq!(
+        asked.load(Ordering::Relaxed),
+        2,
+        "one ask more and no other"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The adapter branch on a host that serves no tickets port: the reason

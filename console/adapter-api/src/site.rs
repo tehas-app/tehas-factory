@@ -767,16 +767,19 @@ impl AdapterSite {
                 for item in items {
                     let word = item.text().ok_or_else(|| Down {
                         why: "the adapter host's realm answer does not read".to_string(),
+                        turned_away: false,
                     })?;
                     realms.push(realm_word(word).ok_or_else(|| Down {
                         why: format!(
                             "the adapter host named the realm {word:?}, which is no realm"
                         ),
+                        turned_away: false,
                     })?);
                 }
                 if realms.is_empty() {
                     return Err(Down {
                         why: "the adapter host serves no realm".to_string(),
+                        turned_away: false,
                     });
                 }
                 realms
@@ -784,6 +787,7 @@ impl AdapterSite {
             Ok(End::Answer(_)) => {
                 return Err(Down {
                     why: "the adapter host's realm answer does not read".to_string(),
+                    turned_away: false,
                 })
             }
             // The host took the connection and closed it before a byte
@@ -800,6 +804,7 @@ impl AdapterSite {
                         crate::caller::CLOSED_UNREAD,
                         socket.name()
                     ),
+                    turned_away: true,
                 })
             }
             Ok(End::Outcome(outcome, _)) | Err(outcome) => {
@@ -808,6 +813,7 @@ impl AdapterSite {
                         "the adapter host refused the realm question: {}",
                         outcome.line()
                     ),
+                    turned_away: false,
                 })
             }
         };

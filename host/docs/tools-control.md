@@ -22,9 +22,10 @@ dispatcher reads it on every poll: room for new cycles is the smaller of
 `--cycles` and `TEHAS_MAX_CYCLES`, less the cycles running, and its
 hold is `limit`. With `--plan off` no new planning session starts; an answer to a planning
 question still runs. One that expired or cannot be read holds every start, answers and
-answered retries included, while the poll goes on cleaning up. A `set` or `clear`
-that lets more cycles run while the last poll's demand has an issue waiting
-asks for a poll, as `tehas wake` does. See
+answered retries included, while the poll goes on cleaning up. A `set` that
+lets more cycles run while the last poll's demand has an issue waiting asks
+for a poll, as `tehas wake` does, and so does every `clear` that took a limit
+off, so `tehas status` shows the factory without it at once. See
 [Limit and drain](/operating#limit-and-drain) and
 [the factory API](/api#tehas-limit) for the JSON. The reading, the checks of an
 argument that reaches it, the write and the words of the answer are the
@@ -131,7 +132,9 @@ Sets the limit `--cycles 0 --plan off --reason draining`, which does not
 expire, then with `--wait` waits up to that long for the running cycles to
 end. Exit 0 when none is running, 3 when some still are or a poll held its
 lock for the whole wait (`not drained:`, `drained: false` with `--json`). Each
-exit 0 or 3 prints the answer. `tehas limit clear` ends it.
+exit 0 or 3 prints the answer. A drain that wrote its limit, not one over a
+drain, then asks for a poll as `tehas wake` does, so `tehas status` says the
+drain at once. `tehas limit clear` ends it.
 
 While the factory stands drained the dispatcher's hold line names the way out:
 it ends `; tehas limit clear starts the factory`, after the words a limit of no
@@ -620,6 +623,19 @@ the plugin at the pin.
 The client comes from `tehas setup --new-app`, which keeps it beside the
 app's key, or, for an app made before, from `tehas setup --app-client-id <id>
 --app-secret-file <file>` ([A GitHub App](/adapter-app#the-client-for-the-plugins-sign-in)).
+
+The gate needs `TEHAS_DOMAIN`, `TEHAS_REPO` and `TEHAS_PLUGIN_ACCESS` to
+start at all, whether or not a plugin is granted `view`: with the feature on
+and one of them missing, its unit ends with 78. A sign-in starts at
+`https://plugins.<domain>/_auth/start?for=<name>`, the link of a plugin's
+view, and only for a plugin that is pinned, not turned off, ready and
+granted a view. For any other name it answers 404 with a page that says no
+plugin of that name is served here; a pinned plugin that is not ready still
+shows the sign-in page at `plugin-<name>.<domain>`, and its link answers that
+page. Only an account that can see the adapter's app can sign in: the app
+`tehas setup --new-app` makes is private, so a person outside the account
+that owns it, an outside collaborator among them, gets GitHub's 404 page.
+See [the view and the sign-in](/plugins#the-view-and-the-sign-in).
 
 `tehas update` lists each view in the plugins menu: a ready plugin granted
 `menu`, or the bare v1 word `view`, is listed, and a `view:<id>` enters

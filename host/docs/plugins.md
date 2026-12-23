@@ -103,7 +103,10 @@ each setting.
    nothing. An ask that is not granted refuses the plugin.
 4. **Say who sees the view.** `view` and `action:` need `TEHAS_DOMAIN` and
    `TEHAS_PLUGIN_ACCESS`, the least permission on `TEHAS_REPO` that lets a
-   person in: `read`, `triage`, `write`, `maintain` or `admin`. The gate
+   person in: `read`, `triage`, `write`, `maintain` or `admin`. The gate needs
+   both whatever is granted: `install.sh` installs and enables it whenever
+   `TEHAS_PLUGIN` is on, and without them it ends with 78 and its unit stays
+   failed. The gate
    reads the person's standing as the code host port's `Identity::standing`
    gives it. A custom role counts as `read` at most, never above, whatever
    it allows, as it does for the dispatcher. On a public repository every account on github.com has `read`, so
@@ -269,7 +272,23 @@ permission again every 10 minutes and on every press, by user id, and keeps
 no adapter token. A session ends after 2 hours unused or 12 hours after the
 GitHub sign-in. Signing in on a second plugin name from the same sign-in
 does not start the 12 hours again, and a sign-in code taken after them opens
-nothing. A restart of the gate signs everyone out. The gate reads its
+nothing. A restart of the gate signs everyone out.
+
+A sign-in starts from a plugin's view, and only for a plugin that is pinned
+in `TEHAS_PLUGINS`, not named in `TEHAS_PLUGINS_OFF`, ready (`tehas plugin`
+says `ready`) and granted a view. For any other name
+`https://plugins.<domain>/_auth/start` answers 404 with a page that says no
+plugin of that name is served here. `plugin-<name>.<domain>` answers 404 for
+a name that is not pinned or is named in `TEHAS_PLUGINS_OFF` when the gate
+starts. A pinned plugin that is not ready still shows the sign-in page at its
+address, and its link answers that 404 page.
+
+Only an account that can see the adapter's app can sign in. The app that
+`tehas setup --new-app` makes is private: it can be installed only on the
+account that owns it, and GitHub shows its sign-in only to that account's
+members. A person outside it, an outside collaborator with access to
+`TEHAS_REPO` among them, gets GitHub's 404 page at the sign-in, whatever
+their permission on the repository. The gate reads its
 settings when it starts, so `tehas update` restarts a running gate: a
 changed `TEHAS_PLUGIN_ACCESS`, pin or grant applies, and everyone signed in
 signs in again.
@@ -625,7 +644,16 @@ reads the set and the folders each time it runs.
 ## The reference plugin: Floorplan
 
 [tehas-app/tehas-plugin-floorplan](https://github.com/tehas-app/tehas-plugin-floorplan)
-draws a [Floorplan](https://github.com/haydenschmitty/floorplan) map of the
+is a private repository: outside the tehas-app organisation it cannot be
+pinned or cloned. To try a view and its sign-in, pin a public plugin with a
+view, such as
+[tehas-app/tehas-plugin-hoststats](https://github.com/tehas-app/tehas-plugin-hoststats),
+whose view `view:host` shows the host the factory runs on. Its manifest asks
+for `view:host`, `feed:host`, `action:refresh` and `every:1m`; `tehas plugin
+review hoststats` prints the grants line to write. It has not been run as a
+plugin on a host of this release.
+
+Floorplan draws a [Floorplan](https://github.com/haydenschmitty/floorplan) map of the
 product. A refresh makes or refreshes the map with the model and shows it in
 the view, with a Refresh button. A hook rebuilds the map from a pull
 request's head with no model call and reports what the change added to

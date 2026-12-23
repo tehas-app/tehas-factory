@@ -123,6 +123,7 @@ fn take<'a>(net: &'a Fake, dir: &'a str, wants: Wants) -> Take<'a> {
         files: Vec::new(),
         left: Vec::new(),
         names: HashMap::new(),
+        private: false,
     }
 }
 
@@ -592,6 +593,37 @@ fn a_fetch_that_fails_stops_the_start_and_says_which_link() {
     );
 }
 
+/// In a private repository the code host gives the factory no file: a fetch
+/// that fails leaves its link out with that reason, of every kind, with the
+/// host's words where it has any, and the start goes on with what came.
+#[test]
+fn in_a_private_repository_a_fetch_that_fails_is_left_out_and_said() {
+    let (_scratch, dir) = scratch();
+    let (md, png, zip, given) = (
+        file(1, "a.md"),
+        file(2, "b.png"),
+        file(3, "c.zip"),
+        file(4, "d.png"),
+    );
+    let mut net = Fake::default();
+    for l in [&md, &png, &zip] {
+        net.rc.insert(l.clone(), 22);
+    }
+    let mut t = take(&net, &dir, ALL);
+    t.private = true;
+    t.all(&[body(&md), body(&png), body(&zip), body(&given)])
+        .unwrap();
+    let why = "Not fetched: the repository is private, and the code host does not give its files to the factory.";
+    assert_eq!(reasons(&t), [why; 3]);
+    assert_eq!(names(&t.images), ["image-1.png"]);
+    // A public one still stops the start on the first.
+    let mut t = take(&net, &dir, ALL);
+    assert_eq!(
+        t.all(&[body(&md)]),
+        Err(format!("{md} could not be fetched"))
+    );
+}
+
 /// A fetch that ends before the file is whole leaves nothing of it behind,
 /// whether it was cut at the limit or failed on its way.
 #[test]
@@ -830,6 +862,7 @@ fn a_path_out_of_a_child_is_held_to_the_shape_of_a_cleaned_name() {
         files: Vec::new(),
         left: Vec::new(),
         names: HashMap::new(),
+        private: false,
     };
     t.all(&[body(&file(1, "a.zip"))]).unwrap();
     assert!(t.files.is_empty());
@@ -1502,8 +1535,11 @@ fn an_answer_reads_each_field_as_the_shell_did() {
 
 // --- The served issue read: the tickets port answers, the tool starts no process ---
 
-use tehas_ports::fake::{BlueprintsOp, FakeSite, Fault, Faulty, Op, TicketsOp, World};
-use tehas_ports::{Actor, Caller, Realm, Relation, Scope, Site};
+use tehas_ports::fake::{BlueprintsOp, CodeHostOp, FakeSite, Fault, Faulty, Op, TicketsOp, World};
+use tehas_ports::{
+    Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites, Got, Identity,
+    Mark, MeterRow, Named, Realm, Refusal, Relation, Scope, Site, SitePage, TicketWrites, WebLink,
+};
 
 /// The served site of a case: #7 on the ports' fake, `body` its text as the
 /// site holds it, filed by `login`, which stands to the project as
@@ -1575,7 +1611,14 @@ fn a_served_checker_answers_through_the_port_and_starts_no_process() {
     let mut tickets = served_handle(&faulty);
     let mut files = Some(served_files(&faulty));
     let net = Fake::default();
-    issue_served(&run_of(&dir, "", ""), &net, tickets.as_mut(), &mut files).unwrap();
+    issue_served(
+        &run_of(&dir, "", ""),
+        &net,
+        tickets.as_mut(),
+        &mut files,
+        false,
+    )
+    .unwrap();
     let m: Value =
         serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap()).unwrap();
     took_the_named_file(&net, m["images"][0]["link"].as_str().unwrap());
@@ -1599,7 +1642,14 @@ fn served_shape_read(site: &dyn Site, base: &str, files: Option<Handle>) -> Stri
     let net = Listed(&fake);
     let mut tickets = served_handle(site);
     let mut blues = files;
-    issue_served(&run_of(&dir, "", ""), &net, tickets.as_mut(), &mut blues).unwrap();
+    issue_served(
+        &run_of(&dir, "", ""),
+        &net,
+        tickets.as_mut(),
+        &mut blues,
+        false,
+    )
+    .unwrap();
     assert!(
         fake.fetched.borrow().is_empty(),
         "a link the site does not list is never fetched, though its bytes stand ready"
@@ -1671,7 +1721,13 @@ fn a_served_files_question_that_faults_holds_the_start_and_never_says_no_files()
     let mut tickets = served_handle(&faulty);
     let mut blues = Some(served_files(&faulty));
     assert_eq!(
-        issue_served(&run_of(&dir, "", ""), &net, tickets.as_mut(), &mut blues),
+        issue_served(
+            &run_of(&dir, "", ""),
+            &net,
+            tickets.as_mut(),
+            &mut blues,
+            false
+        ),
         Err("the issue could not be read for its images".to_string()),
         "the faulted files question holds the start with the reason the read gives"
     );
@@ -1700,7 +1756,7 @@ fn where_no_site_stands_the_answer_names_the_host_silent_and_nothing_is_fetched(
     let net = Children::new("attach-under-law");
     let body = format!("See {} and {}", file(1, "a.png"), file(2, "c.txt"));
     let data = json!({"body": body, "author_association": "member"}).to_string();
-    issue_read(&run_of(&dir, &data, ""), &net, None, &mut None).unwrap();
+    issue_read(&run_of(&dir, &data, ""), &net, None, &mut None, false).unwrap();
     let m: Value =
         serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap()).unwrap();
     assert_eq!(m["images"], json!([]), "no host, so no bytes");
@@ -1750,7 +1806,7 @@ fn a_childs_files_ask_that_fails_says_the_files_could_not_be_asked_for() {
     net.open(served_files(&faulty));
     let data = json!({"body": body, "author_association": "member"}).to_string();
     let mut blues = Some(served_files(&faulty));
-    issue_read(&run_of(&dir, &data, ""), &net, None, &mut blues).unwrap();
+    issue_read(&run_of(&dir, &data, ""), &net, None, &mut blues, false).unwrap();
     let m: Value =
         serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap()).unwrap();
     assert_eq!(m["images"], json!([]), "a failed ask fetches nothing");
@@ -1992,7 +2048,14 @@ fn what_the_site_does_not_list_is_never_fetched() {
     let net = Fake::default();
     let mut tickets = served_handle(&faulty);
     let mut files = Some(served_files(&faulty));
-    issue_served(&run_of(&dir, "", ""), &net, tickets.as_mut(), &mut files).unwrap();
+    issue_served(
+        &run_of(&dir, "", ""),
+        &net,
+        tickets.as_mut(),
+        &mut files,
+        false,
+    )
+    .unwrap();
     let m: Value =
         serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap()).unwrap();
     took_the_named_file(&net, m["images"][0]["link"].as_str().unwrap());
@@ -2047,6 +2110,7 @@ fn with_an_approval_record_the_left_out_link_keeps_its_place_in_the_record() {
         &net,
         tickets.as_mut(),
         &mut files,
+        false,
     )
     .unwrap();
     let m: Value =
@@ -2121,6 +2185,160 @@ fn the_entry_asks_as_its_own_caller_with_read_scope_alone() {
     assert_eq!(faulty.calls(Op::Blueprints(BlueprintsOp::Attachments)), 1);
 }
 
+/// The net of a code host that gives no file: every fetch fails.
+#[derive(Default)]
+struct NoFiles(Fake);
+
+impl Net for NoFiles {
+    fn fetch(&self, link: &str, _file: &str, most: i64) -> i32 {
+        self.0.fetched.borrow_mut().push((link.to_string(), most));
+        22
+    }
+
+    fn sniff(&self, file: &str) -> Result<Sniffed, Failure> {
+        self.0.sniff(file)
+    }
+
+    fn unpack(&self, args: &[String]) -> Result<Vec<Unzipped>, Failure> {
+        self.0.unpack(args)
+    }
+
+    fn listed(&self, text: &str) -> Vec<String> {
+        self.0.listed(text)
+    }
+}
+
+/// A site that serves every port but the code host, whose handle it
+/// refuses: what the code host says of the repository cannot be read.
+#[derive(Clone)]
+struct NoCodeHost(Faulty<FakeSite>);
+
+impl Site for NoCodeHost {
+    fn realms(&self) -> &[Realm] {
+        self.0.realms()
+    }
+    fn tickets(&self, by: &Actor, c: Caller) -> Got<Box<dyn tehas_ports::Tickets + Send>> {
+        self.0.tickets(by, c)
+    }
+    fn ticket_writes(&self, by: &Actor, c: Caller) -> Got<Box<dyn TicketWrites + Send>> {
+        self.0.ticket_writes(by, c)
+    }
+    fn blueprints(&self, by: &Actor, c: Caller) -> Got<Box<dyn Blueprints + Send>> {
+        self.0.blueprints(by, c)
+    }
+    fn blueprint_writes(&self, by: &Actor, c: Caller) -> Got<Box<dyn BlueprintWrites + Send>> {
+        self.0.blueprint_writes(by, c)
+    }
+    fn code_host(&self, _: &Actor, _: Caller) -> Got<Box<dyn CodeHost + Send>> {
+        Err(Outcome::Refused(Refusal::Unsupported))
+    }
+    fn code_host_writes(&self, _: &Actor, _: Caller) -> Got<Box<dyn CodeHostWrites + Send>> {
+        Err(Outcome::Refused(Refusal::Unsupported))
+    }
+    fn identity(&self, by: &Actor, c: Caller) -> Got<Box<dyn Identity + Send>> {
+        self.0.identity(by, c)
+    }
+    fn board(&self, by: &Actor, c: Caller) -> Got<Box<dyn Board + Send>> {
+        self.0.board(by, c)
+    }
+    fn meter(&self) -> Vec<MeterRow> {
+        self.0.meter()
+    }
+    fn mark_name(&self, mark: &Mark) -> String {
+        self.0.mark_name(mark)
+    }
+    fn read_names(&self, text: &str) -> Got<Vec<Named>> {
+        self.0.read_names(text)
+    }
+    fn read_page(&self, page: &SitePage) -> Got<Option<WebLink>> {
+        self.0.read_page(page)
+    }
+    fn until(&self, until: At) -> std::sync::Arc<dyn Site> {
+        self.0.until(until)
+    }
+}
+
+/// The entry's read, over `site`, of #7, which holds one file that cannot
+/// be fetched: what the start says, the link it asked, and the reason its
+/// manifest gives the first link left out, where it wrote one.
+fn entry_of_an_unfetched_file<S: Site + Clone + 'static>(
+    site: S,
+) -> (Result<(), String>, String, Option<String>) {
+    let (d, base) = scratch();
+    let home = adapter_home(&d, "unfetched-home");
+    let person = d.join("person-unfetched");
+    fs::create_dir_all(&person).unwrap();
+    let dir = format!("{base}/images");
+    let net = NoFiles::default();
+    let mut run = run_of(&dir, "", "");
+    run.approved = "host";
+    let pairs = vec![
+        pair(tehas_core::features::TEST_VAR, "adapter"),
+        pair(tehas_core::features::ADAPTER_SOCK_VAR, "/run/under-law"),
+        pair("HOME", person.to_str().unwrap()),
+    ];
+    let got = issue_entry(
+        &run,
+        &net,
+        None,
+        &fixed(&pairs),
+        Some(&home),
+        &move |_l, _h, _d| Ok(Box::new(site.clone()) as Box<dyn Site>),
+    );
+    let fetched = net.0.fetched.borrow();
+    assert_eq!(fetched.len(), 1, "the one file was asked: {got:?}");
+    let reason = fs::read_to_string(format!("{dir}/manifest.json"))
+        .ok()
+        .map(|m| {
+            let m: Value = serde_json::from_str(&m).unwrap();
+            m["leftOut"][0]["reason"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        });
+    (got, fetched[0].0.clone(), reason)
+}
+
+/// Whether the repository is private is what the code host's facts say. A
+/// read of them that fails, the code host's handle refused or its facts
+/// call failing, says nothing: the repository counts as not private, and
+/// a link whose fetch failed stops the start as it always did, here in a
+/// repository that is private (tehas-app/tehas-factory#5775).
+#[test]
+fn a_facts_read_that_fails_counts_as_not_private_and_an_unfetched_link_stops_the_start() {
+    let w = served_site(
+        &format!("See {}", file(1, "a.png")),
+        "alice",
+        Relation::Member,
+    )
+    .private();
+
+    let (got, _, reason) = entry_of_an_unfetched_file(Faulty::new(FakeSite::new(&w)));
+    assert_eq!(got, Ok(()), "facts that say private let the start go on");
+    assert_eq!(
+        reason.as_deref(),
+        Some("Not fetched: the repository is private, and the code host does not give its files to the factory."),
+        "the start that goes on names the link left out in its manifest"
+    );
+
+    let facts_fail =
+        Faulty::new(FakeSite::new(&w)).on(Op::CodeHost(CodeHostOp::Facts), Fault::Unreachable);
+    let (got, link, _) = entry_of_an_unfetched_file(facts_fail);
+    assert_eq!(
+        got,
+        Err(format!("{link} could not be fetched")),
+        "a facts call that fails is no word that the repository is private"
+    );
+
+    let refused = NoCodeHost(Faulty::new(FakeSite::new(&w)));
+    let (got, link, _) = entry_of_an_unfetched_file(refused);
+    assert_eq!(
+        got,
+        Err(format!("{link} could not be fetched")),
+        "a code host handle refused is no word that the repository is private"
+    );
+}
+
 #[test]
 fn a_served_read_of_a_missing_issue_refuses_as_the_direct_read_does() {
     let (d, base) = scratch();
@@ -2131,7 +2349,7 @@ fn a_served_read_of_a_missing_issue_refuses_as_the_direct_read_does() {
     let mut tickets = served_handle(&faulty);
     let run = run_of(&dir, "", "");
     assert_eq!(
-        issue_served(&run, &Fake::default(), tickets.as_mut(), &mut None),
+        issue_served(&run, &Fake::default(), tickets.as_mut(), &mut None, false),
         Err("the issue could not be read for its images".to_string()),
         "an issue the site says is not there is refused with the words the failed read always gave"
     );
@@ -2152,7 +2370,7 @@ fn a_served_site_fault_reads_as_a_fault_and_is_tried_three_times() {
     let mut tickets = served_handle(&faulty);
     let run = run_of(&dir, "", "");
     assert_eq!(
-        issue_served(&run, &Fake::default(), tickets.as_mut(), &mut None),
+        issue_served(&run, &Fake::default(), tickets.as_mut(), &mut None, false),
         Err("the issue could not be read for its images".to_string()),
         "a site that never answers leaves the empty directory, as a failed read always did"
     );
@@ -2184,7 +2402,7 @@ fn a_served_refresh_note_takes_the_link_the_site_gives() {
     let w = served_site("Words only.", "alice", Relation::Member);
     let faulty = Faulty::new(FakeSite::new(&w));
     let mut tickets = served_handle(&faulty);
-    issue_served(&run, &net, tickets.as_mut(), &mut None).unwrap();
+    issue_served(&run, &net, tickets.as_mut(), &mut None, false).unwrap();
     let blob: Value =
         serde_json::from_str(&fs::read_to_string(format!("{dir}/comments.json")).unwrap()).unwrap();
     assert_eq!(
@@ -2208,7 +2426,7 @@ fn a_served_read_leaves_an_outsiders_links_and_takes_a_members() {
         let net = Fake::default();
         let mut run = run_of(&dir, "", "");
         run.approved = "host";
-        issue_served(&run, &net, tickets.as_mut(), &mut files).unwrap();
+        issue_served(&run, &net, tickets.as_mut(), &mut files, false).unwrap();
         let m: Value =
             serde_json::from_str(&fs::read_to_string(format!("{dir}/manifest.json")).unwrap())
                 .unwrap();

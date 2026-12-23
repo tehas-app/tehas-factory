@@ -93,6 +93,22 @@ any file at those paths for a gate, so a stub `package.json` or a one-line
 `.pi/verify-cmd` clears it while the cycle still verifies nothing. It is a guard
 on the cost of a start, not proof that a real gate exists at merge time.
 
+A repository with no CI says so in its `AGENTS.md`. In its ci step the cycle's
+agent reads the checks of its pull request, and the pi-rukas 1.0 the factory
+follows has no rule for a pull request with no checks: it may take the empty
+list for a failure, and after two such rounds the cycle parks with `CI failed
+2 times in a row` though nothing failed. Put this sentence in `AGENTS.md`,
+which the agent reads in that step:
+
+```
+This repository has no CI: a pull request with no checks has passed its checks.
+```
+
+It is a hint to the agent, not a rule pi-rukas keeps. A cycle that parked this
+way leaves its pull request as it is: merge it, or reply to the park comment
+with one of the retries it offers to start the issue again ([when a cycle
+stops](/operating#5-when-a-cycle-stops)).
+
 Work lands on the repository's default branch: pi-rukas branches from it and
 the pull request targets it. tehas reads the default branch from the checkout.
 Set `TEHAS_BRANCH` only to use another one.
@@ -292,8 +308,9 @@ differs is not replaced without `--force`. See [tehas setup](/tools-setup#tehas-
 
 A program that brings a host current without a terminal runs `install.sh` and
 then `tehas update --pending`: the copies, then the follow-ups `install.sh`
-recorded in `~/tehas/state/update-pending`. `--pending` runs no git command and
-no `install.sh`, so it finishes an install on a host whose checkout is at a
+recorded in `~/tehas/state/update-pending`. `--pending` runs no `install.sh`,
+and no git command but the `git config` of the bot's identity when the ids of
+the accounts are owed, so it finishes an install on a host whose checkout is at a
 release tag or whose remote is not reachable, where `tehas update` stops. See
 [tehas update](/tools-update#tehas-update).
 
@@ -480,7 +497,7 @@ After a change to the instance, run `~/tehas/current/install.sh --check`, then
 `tehas update`, which runs `install.sh` and the follow-ups it asks for. Where the
 checkout cannot be moved - it is at a release tag, or its remote does not answer -
 `tehas update --pending` runs the follow-ups `install.sh` recorded and no git
-command; see [tehas update](/tools-update#tehas-update).
+command but the `git config` of the bot's identity when the ids are owed; see [tehas update](/tools-update#tehas-update).
 
 ## Aside: the tehas-tehas instance
 
