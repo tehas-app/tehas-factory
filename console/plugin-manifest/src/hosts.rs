@@ -191,7 +191,7 @@ static SHIPPED: std::sync::OnceLock<Hosts> = std::sync::OnceLock::new();
 /// names no host (tehas-app/tehas-factory#5087).
 pub fn shipped() -> &'static Hosts {
     SHIPPED.get_or_init(|| {
-        const FILE: &[u8] = include_bytes!("../../../../api/plugins-hosts");
+        const FILE: &[u8] = include_bytes!("../../../api/plugins-hosts");
         parse(FILE).unwrap_or(Hosts { git: Vec::new() })
     })
 }
@@ -234,7 +234,7 @@ impl Hosts {
         // lets them through (tehas-app/tehas-factory#5087).
         let parts_ok = !matches!(owner, "." | "..")
             && !matches!(repo, "." | "..")
-            && crate::settings::rules::is_repo(&format!("{owner}/{repo}"))
+            && crate::shapes::is_repo(&format!("{owner}/{repo}"))
             && commit.len() == 40
             && commit
                 .bytes()
@@ -268,7 +268,7 @@ impl Hosts {
         }
         let path = path.trim_matches('/');
         let path = path.strip_suffix(".git").unwrap_or(path);
-        crate::settings::rules::is_repo(path).then(|| path.to_string())
+        crate::shapes::is_repo(path).then(|| path.to_string())
     }
 
     /// The address a project is cloned from, the other way of

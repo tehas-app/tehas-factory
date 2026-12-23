@@ -189,7 +189,7 @@ pub fn viewer_run_words(words: &[String]) -> Vec<String> {
 
 /// Whether `word` is a token budget, `model:<tokens>`: the ask the 1h floor
 /// of `every:` follows.
-pub(super) fn is_model_budget(word: &str) -> bool {
+pub fn is_model_budget(word: &str) -> bool {
     word.strip_prefix("model:").is_some_and(is_number)
 }
 
