@@ -116,16 +116,34 @@ fn operator_site(
             lookup(name)
         }
     };
-    tehas_adapter_api::operator::connect_with(
-        &ask,
-        tehas_adapter_api::sockets::Socket::Console,
-        pin,
-        bot.flatten(),
-        operator_lender(lookup)?,
-    )
-    .map(|site| Box::new(site) as Box<dyn tehas_ports::Site>)
-    .map_err(|down| down.why)
+    let keys = operator_lender(lookup)?;
+    let connect = || {
+        tehas_adapter_api::operator::connect_with(
+            &ask,
+            tehas_adapter_api::sockets::Socket::Console,
+            pin.clone(),
+            bot.flatten(),
+            keys.clone(),
+        )
+    };
+    // The host's places are shared by all its callers, and a cycle that
+    // starts takes several at once: a fresh connection it closed unread is
+    // asked once more, after a pause in which a place may come free
+    // (tehas-app/tehas-factory#5719).
+    let site = match connect() {
+        Err(down) if down.turned_away => {
+            std::thread::sleep(TURNED_AWAY_PAUSE);
+            connect()
+        }
+        got => got,
+    };
+    site.map(|site| Box::new(site) as Box<dyn tehas_ports::Site>)
+        .map_err(|down| down.why)
 }
+
+/// The pause before the one more ask of a host that turned a connection
+/// away.
+const TURNED_AWAY_PAUSE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The one lender of the operator's connect, as the dispatcher's arm
 /// shapes it: the stamp's where the environment names an upstream, and
