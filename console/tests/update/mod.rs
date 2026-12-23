@@ -1198,7 +1198,7 @@ impl Drop for ChildHost {
 /// site does, and refuses every other port aloud: the name of each refused
 /// ask lands in `refused`, and `Host::drop` reads it.
 fn stand_child(faulty: Arc<Faulty<FakeSite>>, refused: PathBuf) -> ChildHost {
-    let dir = std::env::temp_dir().join(format!(
+    let dir = tehas_core::testdir::base().join(format!(
         "thc{}-{}",
         std::process::id(),
         CHILD_N.fetch_add(1, Ordering::Relaxed)

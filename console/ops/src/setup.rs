@@ -2144,23 +2144,56 @@ fn act_as_the_app(vars: &mut Vars, bash: &str, lib: &Path) -> Result<(), Fail> {
     Ok(())
 }
 
-/// Whether git's global identity stands, read through the git `git`
-/// makes: a user.name or a user.email set. One that stands is kept and
-/// said so. The one owner of the kept rule, for setup and the ids record.
-pub(crate) fn git_keeps_its_identity(git: &dyn Fn() -> Command) -> bool {
-    let global = |key: &str| {
-        asked(
-            git()
-                .args(["config", "--global", key])
-                .stderr(Stdio::inherit()),
-        )
-    };
-    let (name, email) = (global("user.name"), global("user.email"));
-    if name.is_empty() && email.is_empty() {
-        return false;
+/// git's global identity, the two keys the cycle's check reads.
+pub(crate) struct GitIdentity {
+    name: String,
+    email: String,
+}
+
+impl GitIdentity {
+    /// The two keys as the git `git` makes reads them.
+    pub(crate) fn read(git: &dyn Fn() -> Command) -> GitIdentity {
+        let global = |key: &str| {
+            asked(
+                git()
+                    .args(["config", "--global", key])
+                    .stderr(Stdio::inherit()),
+            )
+        };
+        GitIdentity {
+            name: global("user.name"),
+            email: global("user.email"),
+        }
     }
-    tell(&format!("git's identity is kept: {name} <{email}>"));
-    true
+
+    /// The key a half-set identity lacks, when only one of the two is set.
+    pub(crate) fn missing_half(&self) -> Option<&'static str> {
+        match (self.name.is_empty(), self.email.is_empty()) {
+            (false, true) => Some("user.email"),
+            (true, false) => Some("user.name"),
+            _ => None,
+        }
+    }
+
+    /// Whether it stands: a user.name or a user.email set. One that
+    /// stands is kept and said so. The one owner of the kept rule, for
+    /// setup and the ids record.
+    pub(crate) fn kept(&self) -> bool {
+        if self.name.is_empty() && self.email.is_empty() {
+            return false;
+        }
+        tell(&format!(
+            "git's identity is kept: {} <{}>",
+            self.name, self.email
+        ));
+        true
+    }
+}
+
+/// Whether git's global identity stands, read through the git `git`
+/// makes, as [`GitIdentity::kept`] says it.
+pub(crate) fn git_keeps_its_identity(git: &dyn Fn() -> Command) -> bool {
+    GitIdentity::read(git).kept()
 }
 
 /// git's global identity of the bot account `login` with the user `id`,

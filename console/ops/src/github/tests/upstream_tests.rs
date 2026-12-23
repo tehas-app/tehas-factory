@@ -20,9 +20,9 @@
 //! must be nothing.
 
 use super::super::{
-    clear_law_resolver, credential, env_lookup, give_gh_the_app, host_whole_token, kept_direct,
-    law_resolve, main, no_route, refused_line, set_law_resolver, time, token, token_env, Narrowing,
-    UpstreamMint, FAILED_FILE, LEFT, READ_ONLY_MARK, UPSTREAM_MARK,
+    clear_law_resolver, credential, env_lookup, host_whole_token, kept_direct, law_resolve, main,
+    no_route, refused_line, set_law_resolver, time, token, token_env, Narrowing, UpstreamMint,
+    FAILED_FILE, LEFT, READ_ONLY_MARK, UPSTREAM_MARK,
 };
 use super::{app_of, fake, Fake, API, INSTALLED, MINTED_WITH_ID, SLUG};
 use serde_json::Value;
@@ -855,31 +855,62 @@ fn token_env_answers_the_cycle_mint_with_an_upstream_named() {
     );
 }
 
-/// `give_gh_the_app` hands the cycle's mint to the gh of this process
-/// under both names it reads, mints once and asks the App nothing.
+/// Neither name gh reads stands in the process's environment.
+fn no_gh_name_in_the_process() -> bool {
+    ["GH_TOKEN", "TEHAS_GH_TOKEN"]
+        .iter()
+        .all(|n| std::env::var_os(n).is_none())
+}
+
+/// The record of the ids lends its token to its child alone
+/// (tehas-app/tehas-factory#5700): on either road, after the record's
+/// token is had, the process's environment holds neither GH_TOKEN nor
+/// TEHAS_GH_TOKEN where it held none before, so no later child of the
+/// update or of install.sh inherits a token of the app. The upstream
+/// road mints once through the port and asks the App nothing; the
+/// direct road with no adapter host mints the App's in this process; a
+/// token of the person's own is lent as it stands and nothing is asked.
 #[test]
-fn give_gh_the_app_lends_the_cycle_mint_to_the_host_gh() {
-    let d = law_dir("lib-give-gh");
+fn the_records_token_leaves_no_name_in_the_process_environment() {
+    let d = law_dir("record-env-direct");
+    let app = app_of(&d);
+    law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
+        let _env = Env::direct(&d);
+        std::env::set_var("TEHAS_ADAPTER_APP_KEY", &app.key);
+        assert!(no_gh_name_in_the_process(), "the law starts bare");
+        let got = crate::ids::the_records_token(false);
+        assert_eq!(got.ok().as_deref(), Some("ghs_new"), "the App's mint");
+        assert_eq!(f.count(MINTED_WITH_ID.0), 1);
+        assert!(
+            no_gh_name_in_the_process(),
+            "the direct record left a token in the process's environment"
+        );
+    });
+    let d = law_dir("record-env-upstream");
     let (rig, sock) = rig_with(vec![yes()]);
     law(&[SLUG, INSTALLED, MINTED_WITH_ID], |f| {
         let _env = Env::upstream(&d, &sock_of(&sock));
-        assert_eq!(give_gh_the_app(), Ok(()));
-        assert_eq!(std::env::var("GH_TOKEN").ok().as_deref(), Some(PLANTED));
-        assert_eq!(
-            std::env::var("TEHAS_GH_TOKEN").ok().as_deref(),
-            Some(PLANTED)
-        );
+        assert!(no_gh_name_in_the_process(), "the law starts bare");
+        let got = crate::ids::the_records_token(true);
+        assert_eq!(got.ok().as_deref(), Some(PLANTED), "the port's mint");
         assert_eq!(rig.ask().len(), 1);
         assert_eq!(f.count(MINTED_WITH_ID.0), 0);
         assert!(f.hits.lock().unwrap().is_empty());
-        // A token of the person's own stands untouched: nothing is asked.
+        assert!(
+            no_gh_name_in_the_process(),
+            "the upstream record left a token in the process's environment"
+        );
+        // A token of the person's own is lent as it stands: nothing is
+        // asked and no second name is set beside it.
         std::env::set_var("GH_TOKEN", "ghs_of_the_person");
-        assert_eq!(give_gh_the_app(), Ok(()));
+        let got = crate::ids::the_records_token(false);
+        assert_eq!(got.ok().as_deref(), Some("ghs_of_the_person"));
+        assert_eq!(rig.ask().len(), 1, "a mint was asked over a held token");
         assert_eq!(
             std::env::var("GH_TOKEN").ok().as_deref(),
             Some("ghs_of_the_person")
         );
-        assert_eq!(rig.ask().len(), 1, "a mint was asked over a held token");
+        assert!(std::env::var_os("TEHAS_GH_TOKEN").is_none());
     });
 }
 
@@ -3692,37 +3723,124 @@ fn the_pending_gate_asks_no_mint_with_the_ids_on_record() {
     assert_eq!(run.pin(), None, "no pin was asked for");
 }
 
-/// A mint that does not answer yet: `--pending` ends 75 with one line
-/// saying the ids are still owed and how to finish them, and writes
-/// nothing: neither ids, nor pin, nor identity.
+/// With no bot login set the bot owes no id: with the set logins' ids on
+/// record `--pending` asks no mint, writes nothing and gives git no
+/// identity (tehas-app/tehas-factory#5764).
 #[test]
-fn the_pending_gate_ends_75_writing_nothing_when_no_token_comes() {
+fn the_pending_gate_with_no_bot_login_owes_the_bot_no_id() {
     let _held = API.lock().unwrap_or_else(|e| e.into_inner());
-    for (name, no_host) in [("pending-refused", false), ("pending-no-host", true)] {
-        let run = IdsRun::refusing(name);
-        if no_host {
-            fs::remove_file(run.d.join(".config/tehas/adapter-sock.env")).unwrap();
-        }
-        let (rc, said) = run.pending();
-        assert_eq!(rc, 75, "{name}: the owed ids wait for the host: {said}");
-        let lines: Vec<&str> = said
-            .lines()
-            .filter(|l| l.starts_with("tehas update:"))
-            .collect();
-        assert_eq!(lines.len(), 1, "{name}: one line: {said}");
-        assert!(
-            lines[0].contains("the ids of the accounts are still owed")
-                && lines[0].contains("run tehas update --pending again"),
-            "{name}: the line says what is owed and how to finish it: {said}"
-        );
-        assert_eq!(
-            run.accounts(),
-            "someone 7\n",
-            "{name}: no ids were recorded"
-        );
-        assert_eq!(run.pin(), None, "{name}: no pin was recorded");
-        assert_eq!(run.gitconfig(), None, "{name}: no identity was written");
-    }
+    let run = IdsRun::new("pending-no-bot");
+    let had = "alice 1001\nbob 1002\n";
+    fs::write(run.home.join(tehas_core::accounts::FILE), had).unwrap();
+    let (rc, said) = run.pending_raw(vec![("TEHAS_BOT_LOGIN", String::new())]);
+    assert_eq!(rc, 0, "{said}");
+    assert!(run.rig.ask().is_empty(), "no mint was asked: {said}");
+    assert_eq!(run.accounts(), had, "the file stays as it was");
+    assert_eq!(run.gitconfig(), None, "git's identity was not touched");
+}
+
+/// With no bot login set `--pending` asks only about the logins that are
+/// set: it records theirs and, with no bot to name, writes git no identity
+/// and does not refuse for the login it lacks.
+#[test]
+fn the_pending_gate_with_no_bot_login_records_only_the_set_logins() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    let run = IdsRun::new("pending-no-bot-owed");
+    let (rc, said) = run.pending_raw(vec![("TEHAS_BOT_LOGIN", String::new())]);
+    assert_eq!(rc, 0, "{said}");
+    assert_eq!(run.rig.ask().len(), 1, "one mint served the ids: {said}");
+    let accounts = run.accounts();
+    assert!(
+        accounts.contains("alice 1001") && accounts.contains("bob 1002"),
+        "the set logins' ids were recorded: {accounts}"
+    );
+    assert!(
+        !accounts.contains(&bot()),
+        "no bot was recorded: {accounts}"
+    );
+    assert_eq!(run.gitconfig(), None, "no identity was written");
+}
+
+/// A bot login set whose id alone is not on record is still owed: the
+/// other logins' pairs do not let `--pending` skip it, and it records the
+/// bot's id and gives git the bot's identity.
+#[test]
+fn the_pending_gate_with_a_bot_login_and_no_id_for_it_still_records_it() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    let run = IdsRun::new("pending-bot-owed");
+    fs::write(
+        run.home.join(tehas_core::accounts::FILE),
+        "alice 1001\nbob 1002\n",
+    )
+    .unwrap();
+    let (rc, said) = run.pending();
+    assert_eq!(rc, 0, "{said}");
+    assert_eq!(
+        run.rig.ask().len(),
+        1,
+        "one mint served the bot's id: {said}"
+    );
+    let accounts = run.accounts();
+    assert!(
+        accounts.contains(&format!("{} 2001", bot())),
+        "the bot's id was recorded: {accounts}"
+    );
+    let git = run.gitconfig().unwrap_or_default();
+    assert!(
+        git.contains(&bot()) && git.contains(&crate::setup::noreply("2001", &bot())),
+        "git commits as the bot: {git}"
+    );
+}
+
+/// No adapter host answers yet: `--pending` ends 75 with one line saying
+/// the ids are still owed and how to finish them, and writes nothing:
+/// neither ids, nor pin, nor identity.
+#[test]
+fn the_pending_gate_ends_75_writing_nothing_when_no_host_answers() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    let run = IdsRun::refusing("pending-no-host");
+    fs::remove_file(run.d.join(".config/tehas/adapter-sock.env")).unwrap();
+    let (rc, said) = run.pending();
+    assert_eq!(rc, 75, "the owed ids wait for the host: {said}");
+    let lines: Vec<&str> = said
+        .lines()
+        .filter(|l| l.starts_with("tehas update:"))
+        .collect();
+    assert_eq!(lines.len(), 1, "one line: {said}");
+    assert!(
+        lines[0].contains("the ids of the accounts are still owed")
+            && lines[0].contains("run tehas update --pending again"),
+        "the line says what is owed and how to finish it: {said}"
+    );
+    assert_eq!(run.accounts(), "someone 7\n", "no ids were recorded");
+    assert_eq!(run.pin(), None, "no pin was recorded");
+    assert_eq!(run.gitconfig(), None, "no identity was written");
+}
+
+/// A mint the adapter host refused is no host that is not up yet:
+/// `--pending` ends 78 and names the refusal, as `tehas update` does
+/// (tehas-app/tehas-factory#5725), and writes nothing.
+#[test]
+fn the_pending_gate_stops_at_78_naming_the_refusal_when_the_mint_is_refused() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    let run = IdsRun::refusing("pending-refused");
+    let (rc, said) = run.pending();
+    assert_eq!(rc, 78, "a refused mint ends as the update's does: {said}");
+    let lines: Vec<&str> = said
+        .lines()
+        .filter(|l| l.starts_with("tehas update:"))
+        .collect();
+    assert_eq!(lines.len(), 1, "one line: {said}");
+    assert!(
+        lines[0].starts_with(
+            "tehas update: no token was minted through the upstream: the mint was refused"
+        ) && lines[0].contains("fix what the refusal above names")
+            && lines[0].contains("run tehas update --pending again"),
+        "the line names the refusal and the command to run again: {said}"
+    );
+    assert_eq!(run.accounts(), "someone 7\n", "no ids were recorded");
+    assert_eq!(run.pin(), None, "no pin was recorded");
+    assert_eq!(run.gitconfig(), None, "no identity was written");
 }
 
 /// An identity git already has is kept when `--pending` records the owed
