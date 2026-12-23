@@ -634,7 +634,10 @@ fn no_byte_of_an_overlapping_chain_of_held_values_prints_on_a_sums_path() {
 fn processor_time() -> std::time::Duration {
     let stat = std::fs::read_to_string("/proc/thread-self/schedstat").expect("the thread's time");
     let nanos = stat.split(' ').next().and_then(|n| n.parse().ok());
-    std::time::Duration::from_nanos(nanos.expect("a count of nanoseconds"))
+    let nanos = nanos.expect("a count of nanoseconds");
+    // A kernel that keeps no such count says 0, and a law would hold nothing.
+    assert!(nanos > 0, "this kernel counts no processor time");
+    std::time::Duration::from_nanos(nanos)
 }
 
 /// Times `run` on an entry of `n` lines and one of `4 * n`, `n` doubling
