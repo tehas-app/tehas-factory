@@ -4,6 +4,7 @@
 //! reset() makes, and a few shorthands stand for its helpers.
 
 use serde_json::{json, Map, Value};
+use std::collections::BTreeSet;
 use std::fs;
 use tehas_core::credit::Credits;
 use tehas_core::question::box_line;
@@ -629,6 +630,89 @@ fn credits(case: &str, snap: &str, settings: &Settings) -> Credits {
     )
 }
 
+/// The settings and the snapshot of case `c` of `suite`.
+fn world_of(suite: &Value, c: &Value) -> (Value, Value) {
+    let (mut settings, mut snap) = base();
+    // A suite's own settings, under each case's.
+    if let Some(s) = suite.get("settings") {
+        merge(&mut settings, s);
+    }
+    if let Some(s) = c.get("settings") {
+        merge(&mut settings, s);
+    }
+    if let Some(s) = c.get("snapshot") {
+        merge(&mut snap, s);
+    }
+    expand(c, &mut snap);
+    if let Some(s) = c.get("after") {
+        merge(&mut snap, s);
+    }
+    // `rawBody` is the issue's text as GitHub gives it. A record that a
+    // case gives none has its body as it is, or the empty text.
+    let issues = snap["issues"].as_object_mut().into_iter().flatten();
+    for (_, i) in issues {
+        for k in ["edit", "work", "view"] {
+            let Some(r) = i.get_mut(k).and_then(Value::as_object_mut) else {
+                continue;
+            };
+            if r.is_empty() || r.get("failed") == Some(&json!(true)) {
+                continue;
+            }
+            let body = r.get("body").filter(|b| !b.is_null());
+            let body = body.cloned().unwrap_or_else(|| json!(""));
+            r.entry("rawBody").or_insert(body);
+            // The site's word on the files of the text, as the queue
+            // read stamps it: the fixture world lists what its text
+            // links. A case may stamp its own, null included.
+            if k == "work" && !r.contains_key("attachments") {
+                let raw = r.get("rawBody").and_then(Value::as_str).unwrap_or("");
+                r.insert(
+                    "attachments".into(),
+                    json!(tehas_dispatch::text::link_list(raw)),
+                );
+            }
+        }
+    }
+    // drop: facts the snapshot lacks, as dotted paths.
+    for path in c
+        .get("drop")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let keys: Vec<&str> = path.as_str().unwrap().split('.').collect();
+        let (last, up) = keys.split_last().unwrap();
+        let mut at = &mut snap;
+        for k in up {
+            at = &mut at[*k];
+        }
+        at.as_object_mut().unwrap().remove(*last);
+    }
+    // A row an issue carries as its approval is a row the claim put
+    // into the store: it holds the proof of the event that credited its
+    // account, and a row of the host holds the host's proof. A case that
+    // means a row of no proof says so with `"proof": null`. Rows the
+    // `approved` shorthand writes already carry their proof. The root a
+    // derived row rests on reads with its own proof.
+    if let Some(issues) = snap.get_mut("issues").and_then(Value::as_object_mut) {
+        for (_, i) in issues.iter_mut() {
+            if let Some(a) = i.get_mut("approval").and_then(Value::as_object_mut) {
+                if !a.contains_key("proof") {
+                    let host = a.get("how").and_then(Value::as_str) == Some("host");
+                    a.insert("proof".into(), json!(if host { "host" } else { "event" }));
+                }
+                if let Some(r) = a.get_mut("rests_on").and_then(Value::as_object_mut) {
+                    if !r.contains_key("proof") {
+                        let host = r.get("how").and_then(Value::as_str) == Some("host");
+                        r.insert("proof".into(), json!(if host { "host" } else { "event" }));
+                    }
+                }
+            }
+        }
+    }
+    (settings, snap)
+}
+
 fn run_suite(name: &str) {
     let path = format!("{}/tests/fixtures/{name}.json", env!("CARGO_MANIFEST_DIR"));
     let suite: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap())
@@ -636,84 +720,7 @@ fn run_suite(name: &str) {
     let mut failures = Vec::new();
     for c in suite["cases"].as_array().unwrap() {
         let name = c["case"].as_str().unwrap();
-        let (mut settings, mut snap) = base();
-        // A suite's own settings, under each case's.
-        if let Some(s) = suite.get("settings") {
-            merge(&mut settings, s);
-        }
-        if let Some(s) = c.get("settings") {
-            merge(&mut settings, s);
-        }
-        if let Some(s) = c.get("snapshot") {
-            merge(&mut snap, s);
-        }
-        expand(c, &mut snap);
-        if let Some(s) = c.get("after") {
-            merge(&mut snap, s);
-        }
-        // `rawBody` is the issue's text as GitHub gives it. A record that a
-        // case gives none has its body as it is, or the empty text.
-        let issues = snap["issues"].as_object_mut().into_iter().flatten();
-        for (_, i) in issues {
-            for k in ["edit", "work", "view"] {
-                let Some(r) = i.get_mut(k).and_then(Value::as_object_mut) else {
-                    continue;
-                };
-                if r.is_empty() || r.get("failed") == Some(&json!(true)) {
-                    continue;
-                }
-                let body = r.get("body").filter(|b| !b.is_null());
-                let body = body.cloned().unwrap_or_else(|| json!(""));
-                r.entry("rawBody").or_insert(body);
-                // The site's word on the files of the text, as the queue
-                // read stamps it: the fixture world lists what its text
-                // links. A case may stamp its own, null included.
-                if k == "work" && !r.contains_key("attachments") {
-                    let raw = r.get("rawBody").and_then(Value::as_str).unwrap_or("");
-                    r.insert(
-                        "attachments".into(),
-                        json!(tehas_dispatch::text::link_list(raw)),
-                    );
-                }
-            }
-        }
-        // drop: facts the snapshot lacks, as dotted paths.
-        for path in c
-            .get("drop")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            let keys: Vec<&str> = path.as_str().unwrap().split('.').collect();
-            let (last, up) = keys.split_last().unwrap();
-            let mut at = &mut snap;
-            for k in up {
-                at = &mut at[*k];
-            }
-            at.as_object_mut().unwrap().remove(*last);
-        }
-        // A row an issue carries as its approval is a row the claim put
-        // into the store: it holds the proof of the event that credited its
-        // account, and a row of the host holds the host's proof. A case that
-        // means a row of no proof says so with `"proof": null`. Rows the
-        // `approved` shorthand writes already carry their proof. The root a
-        // derived row rests on reads with its own proof.
-        if let Some(issues) = snap.get_mut("issues").and_then(Value::as_object_mut) {
-            for (_, i) in issues.iter_mut() {
-                if let Some(a) = i.get_mut("approval").and_then(Value::as_object_mut) {
-                    if !a.contains_key("proof") {
-                        let host = a.get("how").and_then(Value::as_str) == Some("host");
-                        a.insert("proof".into(), json!(if host { "host" } else { "event" }));
-                    }
-                    if let Some(r) = a.get_mut("rests_on").and_then(Value::as_object_mut) {
-                        if !r.contains_key("proof") {
-                            let host = r.get("how").and_then(Value::as_str) == Some("host");
-                            r.insert("proof".into(), json!(if host { "host" } else { "event" }));
-                        }
-                    }
-                }
-            }
-        }
+        let (settings, snap) = world_of(&suite, c);
         let dry = c.get("dry") == Some(&json!(true));
         let settings = Settings::parse(&settings);
         let credited = credits(&c.to_string(), &snap.to_string(), &settings);
@@ -927,6 +934,23 @@ fn run_suite(name: &str) {
                 .collect::<Vec<_>>())
         };
         let code = |v: &Value| v["reason"]["code"].as_str().unwrap_or("start").to_string();
+        // texts: the issue's reason, word for word.
+        for (n, x) in e
+            .get("texts")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+        {
+            let got = record["issues"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|v| v["issue"].to_string() == *n)
+                .map(|v| &v["reason"]["text"]);
+            if got != Some(x) {
+                bad.push(format!("the reason of #{n} is {got:?}, not {x}"));
+            }
+        }
         let got = [
             (
                 "starts",
@@ -1256,6 +1280,110 @@ fn text_first() {
 #[test]
 fn text_kept() {
     run_suite("text_kept");
+}
+
+/// The one hold a poll with no room must not read: the answer of the image
+/// and the model costs a call, so the poll asks it only for a start.
+const ASKED_FOR_A_START: &str = "its text links an attachment and TEHAS_WORK_IMAGES is 1";
+
+/// The words for a hold whose line the start path left out, as one a poll
+/// said already.
+const NOT_LOGGED: &str = "the poll held it; the dispatch log says why";
+
+/// The law of #5714 over every case of every suite: what a poll with no room
+/// for a cycle says of an issue in the order is what the same poll with room
+/// for all of them says, word for word, and `held` stands only on an issue
+/// that poll starts. It acts on nothing and asks for no read of its own.
+#[test]
+fn a_poll_with_no_room_gives_each_issue_the_reason_a_poll_with_room_gives() {
+    let dir = format!("{}/tests/fixtures", env!("CARGO_MANIFEST_DIR"));
+    let (mut judged, mut wrong) = (BTreeSet::new(), Vec::new());
+    for e in fs::read_dir(&dir).unwrap().flatten() {
+        if e.path().extension().and_then(|x| x.to_str()) != Some("json") {
+            continue;
+        }
+        let suite: Value = serde_json::from_str(&fs::read_to_string(e.path()).unwrap()).unwrap();
+        for c in suite["cases"].as_array().into_iter().flatten() {
+            let (mut settings, mut snap) = world_of(&suite, c);
+            settings["TEHAS_MAX_CYCLES"] = json!(50);
+            settings["TEHAS_MAX_AWAITING"] = json!(500);
+            let mut issues: Vec<u64> = ["ready", "blocked", "host_starts"]
+                .iter()
+                .flat_map(|k| snap[*k].as_array().cloned().unwrap_or_default())
+                .filter_map(|i| i.get("number").or(i.get("issue")).cloned())
+                .filter_map(|n| n.as_u64().or_else(|| n.as_str()?.parse().ok()))
+                .collect();
+            issues.sort_unstable();
+            issues.dedup();
+            snap["order"] = json!({"state": "ok", "issues": issues, "only": false});
+            let settings = Settings::parse(&settings);
+            let credited = credits(&c.to_string(), &snap.to_string(), &settings);
+            let mut poll = |limit: Value| {
+                snap["limit"] = limit;
+                decide(&Snapshot::parse(&snap), &settings, &credited, false)
+            };
+            let open = poll(json!({"state": "none"}));
+            let shut = poll(json!({"state": "ok", "cycles": 0, "plan": true}));
+            // A poll that ended early, waits for a read or is paused judged
+            // nothing, and one short of room for another reason not all.
+            let whole = |d: &tehas_dispatch::Decision| {
+                d.exit == 0 && d.needs.is_empty() && !d.paused && d.unread.is_empty()
+            };
+            if !whole(&open) || !whole(&shut) {
+                continue;
+            }
+            let hold = shut
+                .report
+                .as_ref()
+                .map(|r| r.hold.clone())
+                .unwrap_or_default();
+            for (n, with) in &open.starts.issues {
+                let Some(without) = shut.starts.verdict(*n) else {
+                    wrong.push(format!("{}: #{n} is not judged", c["case"]));
+                    continue;
+                };
+                let want = match with {
+                    Some(r) if ["held", "no-room"].contains(&r.code.as_str()) => continue,
+                    Some(r) if r.text.starts_with(ASKED_FOR_A_START) => continue,
+                    // A hold the poll did not log again: with no room it is named.
+                    Some(r) if r.text == NOT_LOGGED => continue,
+                    Some(r) => (r.code.clone(), r.text.clone()),
+                    None => ("held".to_string(), hold.clone()),
+                };
+                judged.insert(want.0.clone());
+                let got = without.map(|r| (r.code.clone(), r.text.clone()));
+                if got.as_ref() != Some(&want) {
+                    wrong.push(format!("{}: #{n} is {got:?}, not {want:?}", c["case"]));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    // The law is only as good as the checks the cases reach.
+    for code in [
+        "held",
+        "planning",
+        "blocked",
+        "blocked-link",
+        "open-pr",
+        "epic",
+        "too-large",
+        "parked",
+        "text-changed",
+        "not-allowed",
+        "label-off",
+        "millwright",
+        "driver",
+        "attachment",
+        "no-approval",
+    ] {
+        assert!(judged.contains(code), "no case reaches {code}: {judged:?}");
+    }
 }
 
 /// Every hold a fixture expects the poll to log has a code of its own, so a

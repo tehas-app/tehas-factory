@@ -525,28 +525,7 @@ struct Poll<'a> {
 
 /// The decisions of one poll, a dry run when `dry`.
 pub fn decide(s: &Snapshot, c: &Settings, credits: &Credits, dry: bool) -> Decision {
-    let mut p = Poll {
-        s,
-        c,
-        credits,
-        dry,
-        d: Decision::default(),
-        work_refused: Vec::new(),
-        starts: Vec::new(),
-        image_hold: None,
-        stopped: Vec::new(),
-        bot: String::new(),
-        refresh_said: false,
-        push_hold: String::new(),
-        park_ticked: Vec::new(),
-        plan_busy: None,
-        plan_closed: Vec::new(),
-        cand_from: None,
-        cand_order: Vec::new(),
-        cand_seen: Vec::new(),
-        room_hold: String::new(),
-        text_unread: Vec::new(),
-    };
+    let mut p = Poll::new(s, c, credits, dry);
     p.d.exit = match p.run() {
         Ok(()) => 0,
         Err(End(rc)) => rc,
@@ -578,6 +557,48 @@ fn or_unknown(who: &str) -> &str {
 }
 
 impl<'a> Poll<'a> {
+    fn new(s: &'a Snapshot, c: &'a Settings, credits: &'a Credits, dry: bool) -> Poll<'a> {
+        Poll {
+            s,
+            c,
+            credits,
+            dry,
+            d: Decision::default(),
+            work_refused: Vec::new(),
+            starts: Vec::new(),
+            image_hold: None,
+            stopped: Vec::new(),
+            bot: String::new(),
+            refresh_said: false,
+            push_hold: String::new(),
+            park_ticked: Vec::new(),
+            plan_busy: None,
+            plan_closed: Vec::new(),
+            cand_from: None,
+            cand_order: Vec::new(),
+            cand_seen: Vec::new(),
+            room_hold: String::new(),
+            text_unread: Vec::new(),
+        }
+    }
+
+    /// A poll of its own on the same reads, for a question about an issue this
+    /// one does not come to: what it logs, does or needs is dropped with it.
+    /// It asks nothing: with the image and the model not asked yet, no
+    /// attachment holds an issue here.
+    fn aside(&self) -> Poll<'a> {
+        let mut p = Poll::new(self.s, self.c, self.credits, true);
+        p.d.bot = self.d.bot.clone();
+        p.bot = self.bot.clone();
+        p.stopped = self.stopped.clone();
+        p.plan_closed = self.plan_closed.clone();
+        p.image_hold = self.image_hold.clone();
+        if self.s.images.is_none() {
+            p.image_hold.get_or_insert_default();
+        }
+        p
+    }
+
     fn log(&mut self, line: impl Into<String>) {
         self.d.plan.push(PlanStep::Say(self.d.log.len()));
         self.d.log.push(line.into());
@@ -3186,8 +3207,8 @@ impl<'a> Poll<'a> {
 
     /// The start of `n`, which carries `labels`, or None with the line of the
     /// first check that refuses it: every check of rules 6 and 7 but the
-    /// room. `candidates` starts issues on it, and `with_room` asks it of an
-    /// issue a poll with no room did not come to.
+    /// room. `candidates` starts issues on it, and `judged` asks it of an issue
+    /// a poll with no room did not come to.
     fn start_of(&mut self, n: u64, labels: &[String]) -> Step<Option<Start>> {
         if self.plan_open(n) || has(labels, "tehas:planning") {
             self.log(format!(

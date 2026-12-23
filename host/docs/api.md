@@ -526,9 +526,12 @@ and, if not, why not. `set` and `clear` print no `starts`.
 
 The reasons are the poll's own: every real poll writes what it decided of
 each issue of the order and each ready issue to `state/starts.json`, from the
-lines it logged as it held them, and `tehas order` reads that file. Nothing
-about which issues start changes. `starts` is left out when no poll has
-written the file, or it cannot be read, or the order is not `ok`.
+lines it logged as it held them, and `tehas order` reads that file. A poll
+with no room for a new cycle asks the same rules of each issue of the order,
+with nothing done and nothing more read from the code host, and writes the
+first reason that would refuse it. Nothing about which issues start changes.
+`starts` is left out when no poll has written the file, or it cannot be read,
+or the order is not `ok`.
 
 | Field | Meaning |
 | --- | --- |
@@ -546,10 +549,10 @@ logged that no code names, with its line in `text`.
 
 | Code | The issue |
 | --- | --- |
-| `not-ready` | Is not a ready issue: no `tehas:ready` or `tehas:blocked` of an allowed account and no [`tehas start`](#tehas-start) |
+| `not-ready` | Is not a ready issue, and has no cycle running and no planning session open: no `tehas:ready` or `tehas:blocked` of an allowed account and no [`tehas start`](#tehas-start) |
 | `not-in-order` | Is ready, outside an order with `only` |
 | `no-room` | Is ready, but the poll had no room left when it came to it, so its own holds were not read |
-| `held` | Was not looked at: the factory held every start, as `hold` of [`tehas status --json`](#tehas-status---json) says |
+| `held` | Would start if there were room: the factory held every start, as `hold` of [`tehas status --json`](#tehas-status---json) says. With `TEHAS_WORK_IMAGES` on, such a poll does not ask whether the sandbox and the model read an attachment, so an issue only that would hold is `held` too |
 | `paused` | Was not looked at: the factory is paused |
 | `unseen` | Was ranked after the last poll |
 | `running` | Has a cycle running |
