@@ -233,7 +233,7 @@ fn logins() -> Vec<String> {
 
 /// A token the record could not give its child.
 #[derive(Debug, PartialEq)]
-struct Missed {
+pub(crate) struct Missed {
     code: u8,
     /// False only when no adapter host was there to ask.
     reached: bool,
@@ -380,15 +380,16 @@ impl Lender for ChildToken {
 /// The token the child host acts with: with an upstream named the mint
 /// port of the host's service answers through `token_env`, in this
 /// process, and the App is never entered; on the direct path a token the
-/// person left stands and the App's is made when they left none, given to
-/// the environment as `give_gh_the_app` gives it. A GH_TOKEN line of
-/// instance.env never gets this far: the load refuses it
-/// (tehas-app/tehas-factory#5568). The error is the ending the refusal
-/// deserves.
+/// person left stands and the App's is made when they left none. The
+/// token goes to the child alone: no name of this process's environment
+/// is set, so no later child of the update inherits it
+/// (tehas-app/tehas-factory#5700). A GH_TOKEN line of instance.env never
+/// gets this far: the load refuses it (tehas-app/tehas-factory#5568). The
+/// error is the ending the refusal deserves.
 fn give_the_child_the_token(
     upstream: bool,
     mint: &mut dyn FnMut() -> Result<String, u8>,
-    app: &mut dyn FnMut() -> Result<(), u8>,
+    app: &mut dyn FnMut() -> Result<String, u8>,
     look: &dyn Fn(&str) -> Option<String>,
 ) -> Result<String, Missed> {
     let missed = |code, reached, why: &str| Missed {
@@ -419,20 +420,24 @@ fn give_the_child_the_token(
     if let Some(token) = look("GH_TOKEN").filter(|t| !t.is_empty()) {
         return Ok(token);
     }
-    app().map_err(|_| {
-        missed(
-            tehas_core::exit::SETTINGS,
-            true,
-            "no adapter token for the app, so no user id was recorded",
-        )
-    })?;
-    look("GH_TOKEN").filter(|t| !t.is_empty()).ok_or_else(|| {
+    app().ok().filter(|t| !t.is_empty()).ok_or_else(|| {
         missed(
             tehas_core::exit::SETTINGS,
             true,
             "no adapter token for the app, so no user id was recorded",
         )
     })
+}
+
+/// The token of the record on the host's road: [`give_the_child_the_token`]
+/// over the real mint, the App's token and the process's environment.
+pub(crate) fn the_records_token(upstream: bool) -> Result<String, Missed> {
+    give_the_child_the_token(
+        upstream,
+        &mut crate::github::token_of_the_record,
+        &mut crate::github::token_env,
+        &tehas_core::features::env_lookup,
+    )
 }
 
 /// What the child host's identity port said of a login, shaped as the
@@ -705,14 +710,7 @@ pub(crate) fn record_then(accept: &[String], first: &mut dyn FnMut() -> u8) -> E
             open: &open_child,
         },
         first,
-        &mut |up| {
-            give_the_child_the_token(
-                up,
-                &mut crate::github::token_of_the_record,
-                &mut crate::github::give_gh_the_app,
-                &tehas_core::features::env_lookup,
-            )
-        },
+        &mut the_records_token,
     )
 }
 
@@ -1893,7 +1891,7 @@ pub(crate) mod tests {
             },
             &mut || {
                 app_asks += 1;
-                Ok(())
+                Ok("ghs_app".to_string())
             },
             &|_| None,
         );
@@ -1935,15 +1933,15 @@ pub(crate) mod tests {
             "a refused mint is 75 reached"
         );
         // Direct: a token the person left stands and asks the App
-        // nothing; a bare road asks the App once and keeps what it put
-        // into the environment.
+        // nothing; a bare road asks the App once and holds the token it
+        // answered.
         let mut app_asks = 0;
         let got = give_the_child_the_token(
             false,
             &mut || panic!("the direct road mints nothing of the upstream's"),
             &mut || {
                 app_asks += 1;
-                Ok(())
+                Ok("ghs_app".to_string())
             },
             &|n| (n == "GH_TOKEN").then(|| "ghs_person".to_string()),
         );
@@ -1956,20 +1954,11 @@ pub(crate) mod tests {
             app_asks, 0,
             "the App was not entered for a token that is there"
         );
-        let given = Arc::new(Mutex::new(Option::<String>::None));
-        let held = given.clone();
         let got = give_the_child_the_token(
             false,
             &mut || panic!("the direct road mints nothing of the upstream's"),
-            &mut || {
-                held.lock().unwrap().replace("ghs_app".to_string());
-                Ok(())
-            },
-            &|n| {
-                (n == "GH_TOKEN")
-                    .then(|| given.lock().unwrap().clone())
-                    .flatten()
-            },
+            &mut || Ok("ghs_app".to_string()),
+            &|_| None,
         );
         assert_eq!(
             got.as_deref(),
