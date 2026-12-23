@@ -229,6 +229,7 @@ fn main() {
             marker_text,
             named_link: named_link(),
             assignee: assignee(),
+            let_go: std::sync::Arc::new(let_go),
         },
     ));
 }
@@ -256,6 +257,23 @@ fn poll_refusal(site_kept: bool) -> Option<&'static str> {
 /// that with 78.
 static OPERATOR: std::sync::Mutex<Option<std::sync::Arc<dyn tehas_ports::Site>>> =
     std::sync::Mutex::new(None);
+
+/// The same site as [`OPERATOR`], kept as the adapter's own so its one
+/// host link can be let go of ([`let_go`]); set by the preflight with it.
+static LINK: std::sync::Mutex<Option<std::sync::Arc<tehas_adapter_api::site::AdapterSite>>> =
+    std::sync::Mutex::new(None);
+
+/// Let go of the host link of the kept site, where one is kept: the poll
+/// does so before each run of its own it starts (`tehasbot status`,
+/// `console tidy run`, health), which rides the dispatcher's socket on a
+/// link of its own, so the dispatcher holds none while the run goes. The
+/// site's next call connects anew, and its handles open again on that
+/// link.
+fn let_go() {
+    if let Some(site) = LINK.lock().unwrap().as_ref() {
+        site.let_go_of_link();
+    }
+}
 
 /// Whether the poll can take the operator's adapter host: only where it is
 /// installed and the host's own units give the poll its socket directory;
@@ -286,8 +304,9 @@ fn preflight(lookup: &dyn Fn(&str) -> Option<String>, home: &Path) -> Result<(),
         tehas_core::accounts::bot(home).1,
         dispatch_lender(lookup),
     )
-    .map(|site| std::sync::Arc::new(site) as std::sync::Arc<dyn tehas_ports::Site>)
+    .map(std::sync::Arc::new)
     .map_err(|down| down.why)?;
+    *LINK.lock().unwrap() = Some(site.clone());
     *OPERATOR.lock().unwrap() = Some(site);
     Ok(())
 }
@@ -519,7 +538,8 @@ fn handles_of() -> tehas_ports::Got<tehas_dispatch::apply::Handles> {
 mod tests {
     use super::{
         adapter_on, ask, assignee_of, board, board_of, dispatch_lender, handles, handles_of,
-        marks_of, named_link, poll_refusal, poll_site, preflight, usage, Ask, OPERATOR,
+        let_go, marks_of, named_link, poll_refusal, poll_site, preflight, usage, Ask, LINK,
+        OPERATOR,
     };
     use std::io::Read as _;
     use std::os::unix::net::UnixListener;
@@ -847,6 +867,7 @@ mod tests {
     /// Empty the kept site: the state of a run whose preflight kept none.
     fn clear() {
         *OPERATOR.lock().unwrap() = None;
+        *LINK.lock().unwrap() = None;
     }
 
     /// A directory holding a `dispatch.sock` that takes the bytes sent and
@@ -1096,6 +1117,40 @@ mod tests {
         // Opening handles and reading wrote nothing: the world saw reads
         // alone, for the poll asked no write of its own.
         assert!(world.wrote().is_empty(), "{:?}", world.wrote());
+        drop(served);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The poll lets go of its kept site's link before each run of its own
+    /// ([`let_go`]): the preflight keeps the adapter's own site for it, and
+    /// a handle opened before answers again after, on a new link.
+    #[test]
+    fn the_kept_site_lets_go_of_its_link_and_answers_again_on_a_new_one() {
+        let _serial = ADAPTER_TEST.lock().unwrap();
+        clear();
+        let world = Arc::new(world());
+        let served = Served::temp(Arc::new(FakeSite::new(&world))).expect("the sockets bind");
+        let (name, dir) = served.env();
+        let found = lookup(&on(&[(name, dir.to_str().unwrap())]));
+        let home = installed();
+        preflight(&found, &home).expect("the operator answers");
+        assert!(
+            LINK.lock().unwrap().is_some(),
+            "the preflight kept the adapter's own site"
+        );
+        let mut tickets = poll_site()
+            .expect("the kept site")
+            .tickets(&Actor::Ours(Scope::Full), Caller::new("poll"))
+            .expect("the operator opens the tickets handle");
+        assert_eq!(tickets.count(&Filter::default()), Ok(0));
+        let_go();
+        assert_eq!(
+            tickets.count(&Filter::default()),
+            Ok(0),
+            "the handle answers on a new link"
+        );
+        drop(tickets);
+        clear();
         drop(served);
         let _ = std::fs::remove_dir_all(&home);
     }

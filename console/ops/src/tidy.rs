@@ -130,18 +130,27 @@ Usage:
 
 /// Makes the poll's tickets read handle: the console's main gives it, the
 /// one place that names the adapter.
-pub type MakeTickets = dyn Fn() -> Result<Box<dyn Tickets>, String>;
+pub type MakeTickets<'a> = dyn Fn() -> Result<Box<dyn Tickets>, String> + 'a;
+
+/// Makes the poll's write handle: the marks go on and off through the
+/// operator's site, asked as the factory by `tidy` and pinned by the id on
+/// record, as the console's own makers ask it. The console's main gives
+/// it over the same site as the reads and the words, so the run holds one
+/// host link. No site standing is a refusal of the write: GitHub is asked
+/// no other way.
+pub type MakeWrites<'a> = dyn Fn() -> Result<Box<dyn TicketWrites>, String> + 'a;
 
 /// A mark's label as the site spells it: the console's main gives the
 /// adapter's. A refusal of the operator's site is a refusal of the run: the
 /// reason is said and no read and no write follow.
 pub fn main(
     given: &[String],
-    tickets: &MakeTickets,
+    tickets: &MakeTickets<'_>,
+    writes: &MakeWrites<'_>,
     name: &dyn Fn(&Mark) -> Result<String, String>,
 ) -> u8 {
     match given.split_first() {
-        Some((verb, rest)) if verb == "run" => run(rest, tickets, name),
+        Some((verb, rest)) if verb == "run" => run(rest, tickets, writes, name),
         _ => {
             eprintln!("console tidy: usage: run [--dry-run]");
             2
@@ -151,7 +160,8 @@ pub fn main(
 
 fn run(
     given: &[String],
-    tickets: &MakeTickets,
+    tickets: &MakeTickets<'_>,
+    writes: &MakeWrites<'_>,
     name: &dyn Fn(&Mark) -> Result<String, String>,
 ) -> u8 {
     let labels = match Labels::of(name) {
@@ -193,7 +203,7 @@ fn run(
             return 78;
         }
     };
-    let mut writes = match writes_handle(&settings.home) {
+    let mut writes = match writes() {
         Ok(writes) => writes,
         Err(why) => {
             eprintln!("console tidy: {why}");
@@ -229,26 +239,6 @@ fn run(
             let _ = writeln!(std::io::stdout(), "{} {line}", time::iso(time::now()));
         },
     )
-}
-
-/// The poll's write handle: the marks go on and off through the operator's
-/// site, asked as the factory by `tidy` and pinned by the id on record, as
-/// the console's own makers ask it. No site standing is a refusal of the
-/// write: GitHub is asked no other way, as the maker's refusal of the reads
-/// is none.
-fn writes_handle(home: &str) -> Result<Box<dyn TicketWrites>, String> {
-    use tehas_ports::{Actor, Caller, Scope};
-    let at = Path::new(home);
-    let pin = crate::operator::project_pin(at);
-    match crate::operator::operator_site_in(&|name: &str| env::var(name).ok(), Some(at), pin)? {
-        Some(site) => site
-            .ticket_writes(&Actor::Ours(Scope::Full), Caller::new("tidy"))
-            .map(|h| h as Box<dyn TicketWrites>)
-            .map_err(|_| "no site serves the ticket writes port".to_string()),
-        // No adapter host stands for this instance: no site serves the port,
-        // and the host's own command is no other way to GitHub.
-        None => Err("no site serves the ticket writes port".to_string()),
-    }
 }
 
 /// `--dry-run` or not, None for help, and the first word `run` does not know.
@@ -1036,15 +1026,18 @@ mod tests {
         assert_eq!(arguments(&given(&["--dryrun"])), Err("--dryrun"));
         assert_eq!(arguments(&given(&["--dry-run", "--help"])), Err("--help"));
         assert_eq!(arguments(&given(&["--help", "x"])), Err("x"));
-        assert_eq!(run(&given(&["--dryrun"]), &no_tickets, &label), 64);
+        assert_eq!(
+            run(&given(&["--dryrun"]), &no_tickets, &no_writes, &label),
+            64
+        );
     }
 
     #[test]
     fn a_verb_that_is_not_run_is_usage() {
-        assert_eq!(main(&given(&[]), &no_tickets, &label), 2);
+        assert_eq!(main(&given(&[]), &no_tickets, &no_writes, &label), 2);
         // The verbs of the bash that made these calls itself are gone.
         for verb in ["states", "plan", "issues"] {
-            assert_eq!(main(&given(&[verb]), &no_tickets, &label), 2);
+            assert_eq!(main(&given(&[verb]), &no_tickets, &no_writes, &label), 2);
         }
     }
 
@@ -1094,6 +1087,11 @@ mod tests {
     /// A maker of tickets handles for a case that never reaches one.
     fn no_tickets() -> Result<Box<dyn Tickets>, String> {
         unreachable!("the case stops before any read")
+    }
+
+    /// A maker of write handles for a case that never reaches one.
+    fn no_writes() -> Result<Box<dyn TicketWrites>, String> {
+        unreachable!("the case stops before any write")
     }
 
     /// The writes a poll made about one ticket, in the order of the calls:

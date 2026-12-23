@@ -1184,17 +1184,31 @@ fn past_its_bound_the_host_closes_a_further_connection_unread() {
         move |_: &_| fake.clone() as Arc<dyn p::Site>
     };
     let _threads = host::bind_and_serve_with(&cfg, make).expect("the sockets bind");
-    let path = sock.join(tehas_adapter_api::sockets::NAMES[1]);
+    // The dispatcher's socket takes its kept place and every shared one,
+    // the console's and MCP's their kept places: the whole host. Each
+    // socket keeps its own share (agent_laws.rs).
+    use tehas_adapter_api::sockets::{Socket, KEPT_EACH, MAX_SHARED};
+    let path = sock.join(Socket::Dispatch.name());
     let mut held = Vec::new();
-    for _ in 0..MAX_LIVE {
-        let stream = UnixStream::connect(&path).expect("a caller connects");
-        held.push(stream);
-        // The accept loop registers a connection before the next connect
-        // arrives: the delay is the loop's own work, generously timed.
-        std::thread::sleep(Duration::from_millis(50));
+    let fill = [
+        (Socket::Dispatch, KEPT_EACH + MAX_SHARED),
+        (Socket::Console, KEPT_EACH),
+        (Socket::Mcp, KEPT_EACH),
+    ];
+    for (socket, n) in fill {
+        for _ in 0..n {
+            let stream = UnixStream::connect(sock.join(socket.name())).expect("a caller connects");
+            held.push(stream);
+            // The accept loop registers a connection before the next connect
+            // arrives: the delay is the loop's own work, generously timed.
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
-    let extra = UnixStream::connect(&path).expect("the file admits the connect");
-    closed(&extra);
+    assert_eq!(held.len(), MAX_LIVE);
+    for name in tehas_adapter_api::sockets::NAMES {
+        let extra = UnixStream::connect(sock.join(name)).expect("the file admits the connect");
+        closed(&extra);
+    }
     // Freeing a place lets the next caller through.
     drop(held);
     std::thread::sleep(Duration::from_millis(200));

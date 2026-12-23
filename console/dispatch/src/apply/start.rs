@@ -488,6 +488,13 @@ impl Writer {
     /// status_of under the bound and the TERM-to-KILL grace of `term`: the
     /// pair a `timeout -k` of those two durations would give, plus the `extra`
     /// names the caller gives with the command.
+    ///
+    /// Every run of these is the dispatcher's own work: it carries the
+    /// dispatcher's mark (`tehas_adapter_api::sockets::DISPATCH_MARK`), so
+    /// the operator's site it opens rides the dispatcher's socket and takes
+    /// the dispatcher's kept place, never the console's. The poll lets go
+    /// of its own site's link first ([`Writer::let_go`]), so that place is
+    /// the run's while it goes; the poll's next call takes a new link.
     fn status_of_grace(
         &mut self,
         cmd: &str,
@@ -497,6 +504,14 @@ impl Writer {
         term: &Term,
         extra: &[(&str, &str)],
     ) -> Option<i32> {
+        use tehas_adapter_api::sockets::{Socket, DISPATCH_MARK};
+        let marked: Vec<(&str, &str)> = extra
+            .iter()
+            .copied()
+            .chain([(DISPATCH_MARK, Socket::Dispatch.name())])
+            .collect();
+        let extra = marked.as_slice();
+        (self.let_go)();
         // Its output through a file: a pipe would wait for whatever it left
         // running. With no file to write it still runs, and the line says so:
         // the caller cannot tell a command that printed nothing from one whose

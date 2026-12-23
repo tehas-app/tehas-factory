@@ -36,7 +36,7 @@ use tehas_adapter_api::caller::{Connection, End, StreamBound, CALL_WAIT, QUIET};
 use tehas_adapter_api::frame::{Item, Kind};
 use tehas_adapter_api::lend::{handle_item, person_item};
 use tehas_adapter_api::site::stamp_args;
-use tehas_adapter_api::sockets::{Port, Serve};
+use tehas_adapter_api::sockets::{Port, Serve, Socket, MAX_CYCLE};
 use tehas_adapter_api::typed::encode;
 use tehas_adapter_api::words::scope_word;
 use tehas_ports::{At, Caller, Outcome, Passing, Refusal, Sent, Unread};
@@ -51,12 +51,28 @@ use crate::wire::{self, Ask, Reply};
 pub const MAX_CONNECTIONS: usize = 16;
 
 /// The live connections to the host the supervisor holds at once, for
-/// all its container connections together: well under the host's own
-/// count of live instances across its sockets, as the agent's socket
-/// is. Two, so that two busy supervisors and a cycle's own call fit
-/// together in what the host lets the cycles hold; the host's own bound
-/// on the cycles, not this one, keeps the host's other callers served.
+/// all its container connections together: under the host's bound of
+/// the cycles' socket ([`MAX_CYCLE`]), the one socket it rides
+/// ([`RIDES`]). One supervisor's bound is under [`MAX_CYCLE`] (checked
+/// below, as the build is made), so a busy supervisor leaves its cycle a
+/// place for the cycle's own calls: its status pass and its checker,
+/// marked onto the cycles' socket. Two busy supervisors fill the cycles'
+/// bound between them, and a further call of a cycle is refused unsent
+/// until a place frees, never left to hang. The host keeps the places of
+/// its other callers, the dispatcher's, the console's and MCP's, itself:
+/// no number of busy supervisors takes those. Two, as small as lets a
+/// container stream an answer while it asks another, and so one busy
+/// supervisor and its cycle's own calls fit in the cycles' bound.
 pub const MAX_UPSTREAM: usize = 2;
+
+const _: () = assert!(MAX_UPSTREAM < MAX_CYCLE);
+
+/// The one socket of the host the supervisor rides: the cycles', which
+/// holds no kept place and counts under the cycles' bound. An edge set
+/// on any other, the console's and the others that keep a place of the
+/// host among them, asks the host nothing: its accept loop refuses to
+/// start, and a container's ask is answered unsent.
+pub const RIDES: Serve = Serve::Caller(Socket::Cycle);
 
 /// How long a host connection may stay quiet and still carry the next
 /// call: the site's own rule, the host's wait for a caller less one quiet
@@ -88,7 +104,8 @@ const LOOK: Duration = Duration::from_millis(100);
 pub struct Edge {
     /// The adapter host's socket folder.
     pub sock_dir: PathBuf,
-    /// The host's socket the calls ride: the cycle's, or the console's.
+    /// The host's socket the calls ride: [`RIDES`], and an edge set on
+    /// any other asks the host nothing.
     pub socket: Serve,
     pub who: Who,
     pub lender: Arc<dyn Lender>,
@@ -137,8 +154,19 @@ impl Drop for Place<'_> {
 }
 
 /// Serve `listener` until `stop` is set: each container connection on a
-/// thread of its own, at most [`MAX_CONNECTIONS`] at once.
+/// thread of its own, at most [`MAX_CONNECTIONS`] at once. An edge set
+/// on any socket but [`RIDES`] is refused before a connection is taken.
 pub fn serve(listener: &UnixListener, edge: &Arc<Edge>, stop: &Arc<AtomicBool>) -> io::Result<()> {
+    if edge.socket != RIDES {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            format!(
+                "the supervisor rides {} alone, not {}",
+                RIDES.name(),
+                edge.socket.name()
+            ),
+        ));
+    }
     listener.set_nonblocking(true)?;
     let live = Arc::new(AtomicUsize::new(0));
     while !stop.load(Ordering::SeqCst) {
@@ -410,6 +438,9 @@ impl<'e> Upstream<'e> {
         }
         if self.conn.is_none() {
             self.handles.clear();
+            if self.edge.socket != RIDES {
+                return Err(unsent(Passing::Unreachable));
+            }
             let place = self
                 .edge
                 .held

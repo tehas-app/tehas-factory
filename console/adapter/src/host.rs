@@ -124,17 +124,10 @@ const TABLE_ELEMENTS: usize = 1 << 16;
 /// make instances to multiply every bound above.
 const INSTANCES: usize = 64;
 
-/// The instances at once in the adapter host (10.9): past it a further
-/// connection is closed unread, so one caller cannot make instances of
-/// the adapter, and threads with them, without end (10.5, #4346).
-pub const MAX_LIVE: usize = 8;
-
-/// The agent holds at most this many of the [`MAX_LIVE`] places at
-/// once: its socket is one caller among the host's, and no single
-/// account may spend the whole host on it. Past this the agent's next
-/// connection is closed unread, while the other sockets keep their
-/// places.
-pub const MAX_AGENT: usize = 3;
+// The host's places, owned by the socket table: the whole, the place
+// kept for each of the dispatcher, the console and MCP, the shared
+// places, and the bounds of the cycle's socket and the agent's.
+pub use tehas_adapter_api::sockets::{KEPT, KEPT_EACH, MAX_AGENT, MAX_CYCLE, MAX_LIVE, MAX_SHARED};
 
 /// What one pass's log may hold before the rest of it is dropped (the
 /// caps of part 1.4, kept small until the settings name it).
@@ -2823,9 +2816,113 @@ struct HostAnswers {
     cred: Option<Arc<dyn CredentialHost>>,
 }
 
-/// One place of the host's count ([`MAX_LIVE`]), or of the agent's own
-/// ([`MAX_AGENT`]), freed when the connection's thread ends.
+/// One place of a count a connection holds, freed when the connection's
+/// thread ends, however it ends.
 struct Slot(Arc<AtomicUsize>);
+
+/// One count a connection takes a place of: the host's whole
+/// ([`MAX_LIVE`]), the shared places ([`MAX_SHARED`]), a kept socket's
+/// own place ([`KEPT_EACH`]), or a socket's own bound ([`MAX_CYCLE`],
+/// [`MAX_AGENT`]). `what` names it in the line of a refusal.
+#[derive(Clone)]
+struct Count {
+    held: Arc<AtomicUsize>,
+    most: usize,
+    what: &'static str,
+}
+
+/// The counts of the host, one of each for all its listeners: a socket
+/// bound twice, as the MCP server's is, holds its places once.
+struct Counts {
+    live: Count,
+    shared: Count,
+    /// The kept place of each socket of [`sockets::KEEPERS`], in its order.
+    kept: [Count; 3],
+    cycle: Count,
+    agent: Count,
+}
+
+/// What a connection on one socket takes a place of: its socket's own
+/// kept place and the whole where it keeps one and that place is free,
+/// else every count of `past`, its own bound first and the whole last.
+struct Places {
+    kept: Option<[Count; 2]>,
+    past: Vec<Count>,
+}
+
+impl Counts {
+    fn new() -> Counts {
+        let count = |most, what| Count {
+            held: Arc::new(AtomicUsize::new(0)),
+            most,
+            what,
+        };
+        let kept = |what| count(KEPT_EACH, what);
+        Counts {
+            live: count(MAX_LIVE, "instances of the host"),
+            shared: count(MAX_SHARED, "shared places"),
+            kept: [
+                kept("kept place of the dispatcher"),
+                kept("kept place of the console"),
+                kept("kept place of MCP"),
+            ],
+            cycle: count(MAX_CYCLE, "connections of the cycles"),
+            agent: count(MAX_AGENT, "connections of the agent"),
+        }
+    }
+
+    /// The places a connection on `socket` takes: a socket that keeps a
+    /// place takes its own first, and past it a shared one, as every
+    /// other socket does beside its own bound. No socket takes the kept
+    /// place of another.
+    fn of(&self, socket: sockets::Serve) -> Places {
+        let kept = match socket {
+            sockets::Serve::Caller(caller) => sockets::KEEPERS
+                .iter()
+                .position(|keeper| *keeper == caller)
+                .map(|at| [self.kept[at].clone(), self.live.clone()]),
+            sockets::Serve::Agent => None,
+        };
+        let mut past = Vec::with_capacity(3);
+        match socket {
+            sockets::Serve::Agent => past.push(self.agent.clone()),
+            sockets::Serve::Caller(sockets::Socket::Cycle) => past.push(self.cycle.clone()),
+            sockets::Serve::Caller(_) => {}
+        }
+        past.push(self.shared.clone());
+        past.push(self.live.clone());
+        Places { kept, past }
+    }
+}
+
+// One kept count for each keeper, in the socket table's order.
+const _: () = assert!(sockets::KEEPERS.len() == 3);
+
+/// Take the places of `places`: the socket's own kept place where it
+/// has one free, else one place of each of its other counts, or none:
+/// past the first count that is full the places taken are given back
+/// and that count is named.
+fn take(places: &Places) -> Result<Vec<Slot>, &Count> {
+    if let Some(kept) = &places.kept {
+        if let Ok(slots) = take_each(kept) {
+            return Ok(slots);
+        }
+    }
+    take_each(&places.past)
+}
+
+/// One place of each of `counts`, or none.
+fn take_each(counts: &[Count]) -> Result<Vec<Slot>, &Count> {
+    let mut slots = Vec::with_capacity(counts.len());
+    for count in counts {
+        if count.held.fetch_add(1, Ordering::Relaxed) >= count.most {
+            count.held.fetch_sub(1, Ordering::Relaxed);
+            return Err(count);
+        }
+        slots.push(Slot(count.held.clone()));
+    }
+    Ok(slots)
+}
 
 impl Drop for Slot {
     fn drop(&mut self) {
@@ -2872,8 +2969,11 @@ pub fn bind_and_serve_credentialled(
     let make = Arc::new(make);
     let answers = Arc::new(HostAnswers { mint, cred });
     // One count for the host, not one per socket: the cap of 10.9 is
-    // what the host holds at once, whatever socket they came from.
-    let live = Arc::new(AtomicUsize::new(0));
+    // what the host holds at once, whatever socket they came from. The
+    // dispatcher's, the console's and MCP's sockets hold a place of it
+    // each that no other takes; every socket shares the rest, the
+    // cycle's and the agent's under a bound of their own beside.
+    let counts = Counts::new();
     let mut threads = Vec::new();
     for (socket, listener) in sockets::bind(&cfg.sock_dir)?.into_bound() {
         let want = cfg.peer.clone();
@@ -2881,8 +2981,7 @@ pub fn bind_and_serve_credentialled(
         let ctx = Accept {
             make: make.clone(),
             answers: answers.clone(),
-            live: live.clone(),
-            agent: None,
+            counts: counts.of(sockets::Serve::Caller(socket)),
         };
         threads.push(std::thread::spawn(move || {
             for stream in listener.incoming() {
@@ -2906,8 +3005,7 @@ pub fn bind_and_serve_credentialled(
         let ctx = Accept {
             make: make.clone(),
             answers: answers.clone(),
-            live: live.clone(),
-            agent: Some(Arc::new(AtomicUsize::new(0))),
+            counts: counts.of(sockets::Serve::Agent),
         };
         threads.push(std::thread::spawn(move || {
             for stream in listener.incoming() {
@@ -2924,13 +3022,11 @@ pub fn bind_and_serve_credentialled(
 
 /// What every listener hands each connection it accepts: the maker of
 /// the site, the host's answers, and the counts the connection holds a
-/// place on. `agent` is the agent's own count, carried by the agent's
-/// listener alone.
+/// place of ([`Counts::of`] its socket).
 struct Accept<F> {
     make: Arc<F>,
     answers: Arc<HostAnswers>,
-    live: Arc<AtomicUsize>,
-    agent: Option<Arc<AtomicUsize>>,
+    counts: Places,
 }
 
 /// Bind and serve over the runtime's component: one instance of the
@@ -2999,8 +3095,9 @@ pub fn bind_and_serve(cfg: &Config, rt: Arc<Runtime>) -> std::io::Result<Vec<Joi
 /// One connection, seen from the listener: refused on sight if its peer
 /// is not the account its socket admits (the login user holding the
 /// instance's group, or the agent's uid and root alone on the agent's
-/// socket), or if the host already holds its instances, or if the agent
-/// already holds its own places; answered on a thread of its own else.
+/// socket), or if it finds no place: its socket's own kept place is
+/// taken and the shared places, its socket's own bound or the host's
+/// whole are full. Answered on a thread of its own else.
 fn accept<F>(
     stream: UnixStream,
     socket: sockets::Serve,
@@ -3013,43 +3110,28 @@ fn accept<F>(
     let Accept {
         make,
         answers,
-        live,
-        agent,
+        counts,
     } = ctx;
     if let Err(why) = peer::check(&stream, want, group) {
         eprintln!("adapter: {} closed a connection: {why}", socket.name());
         return;
     }
-    if let Some(held) = agent {
-        if held.fetch_add(1, Ordering::Relaxed) >= MAX_AGENT {
-            held.fetch_sub(1, Ordering::Relaxed);
+    let slots = match take(counts) {
+        Ok(slots) => slots,
+        Err(full) => {
             eprintln!(
-                "adapter: {} holds its {} connections; a connection was closed unread",
-                socket.name(),
-                MAX_AGENT
+                "adapter: the host holds its {} {}; a connection of {} was closed unread",
+                full.most,
+                full.what,
+                socket.name()
             );
             return;
         }
-    }
-    if live.fetch_add(1, Ordering::Relaxed) >= MAX_LIVE {
-        live.fetch_sub(1, Ordering::Relaxed);
-        if let Some(held) = agent {
-            held.fetch_sub(1, Ordering::Relaxed);
-        }
-        eprintln!(
-            "adapter: {} holds its {} instances; a connection was closed unread",
-            socket.name(),
-            MAX_LIVE
-        );
-        return;
-    }
+    };
     let make = make.clone();
-    let live = live.clone();
     let answers = answers.clone();
-    let agent = agent.as_ref().map(Arc::clone);
     std::thread::spawn(move || {
-        let _slot = Slot(live);
-        let _agent_slot = agent.map(Slot);
+        let _slots = slots;
         let desk = Desk::new(limits().renew);
         let site = make(&desk);
         match socket {

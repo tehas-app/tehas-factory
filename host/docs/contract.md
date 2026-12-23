@@ -2147,6 +2147,56 @@ and no `building` mark.
   top level `adapter`.
   What the adapter's parts promise beyond this is contract when a release
   names it.
+- The adapter host serves at most 8 connections at once, over all its
+  sockets. Of the 8 it keeps one place each for the dispatcher's, the
+  console's and the MCP server's sockets, which no other socket can
+  take. The other 5 are shared: every socket may take them, and the
+  dispatcher's, the console's and MCP's take them only once their own
+  place is held. So whatever every other socket asks, one connection
+  each of the dispatcher, the console and MCP is served. A second
+  connection of any of the three past its own place takes a shared
+  place if one is free, and is otherwise refused at once: it is closed
+  unread and nothing is sent, and the client does not retry.
+- All running cycles share the one cycles' socket, which holds at most
+  4 of the shared places (`MAX_CYCLE`), and the agent's holds at most
+  3. Every connection a cycle makes to the host counts against the 4:
+  its supervisor's, its attachment checker's and its status pass's.
+  tehas-cycle sets the cycle's mark, `TEHAS_CYCLE_MARK`, in the
+  environment of every program it starts, and a command that would ride
+  the console's socket rides the cycles' under it, a socket that serves
+  no port the console's does not. The mark passes on to what those
+  programs start in turn; the closed start of an attachment checker
+  drops it, and a cycle sets it again on the checker it starts. A forge
+  supervisor rides the cycles' socket alone. So no more than 4 cycles'
+  host connections, checkers and status passes included, run at once
+  together, below the 7 cycles an instance runs at once by default
+  (`TEHAS_MAX_CYCLES`); a cycle's call past them is refused unsent until
+  a place frees.
+- The dispatcher's poll holds the dispatcher's place with its own
+  connection, and lets go of it before each run of its own it starts:
+  `tehasbot status`, `console tidy run` and health. It sets the
+  dispatcher's mark, `TEHAS_DISPATCH_MARK`, on those runs alone, and a
+  command that would ride the console's socket rides the dispatcher's
+  under it, a socket that serves no port the console's does not and no
+  person's call; the cycle's mark wins where both are set, so a status
+  pass a cycle starts counts against the cycles' 4. The closed start of
+  an attachment checker drops the dispatcher's mark. Each run holds one
+  host connection at a time: the status run's writes, reads and pages
+  share one, which it closes before it starts its children (the epics'
+  read and the MCP server's tickets), each holding one of its own, and
+  it opens one again after them only to mark the issues found shipped;
+  the tidy's words, reads and writes share one. The poll's next call
+  after a run connects again. So with the cycles at their 4 and every
+  other shared place taken, the poll's status run and its tidy are
+  served, and so is one connection of a person's console command beside
+  them, and one of an MCP read. One connection of a run may stand beside
+  its own: on the direct path, the renewal of the host's token, where a
+  call of the run finds the kept token at its end, asks the host's
+  credential port on the cycles' socket, counted with the cycles.
+- A connection past any of these bounds is closed before a frame of it
+  is read, and its caller reads that as a host that is not there, with
+  nothing sent. A place comes back when its connection ends, however it
+  ends.
 - `Identity`'s `public` fact, the code host's public view asked of
   identity, is host only for all of 2.x: the world holds no
   `public` export, the adapter host answers it, and no 2.x minor joins it

@@ -902,7 +902,9 @@ fn watched_kept(mut kept: Vec<ClosedTicket>, watched: &[Mark]) -> Vec<ClosedTick
 /// drive: `lookup`, `home` and `pin` come from the caller. The operator's
 /// site answers these reads where one stands, asked as the factory by
 /// `status`; a site that serves no tickets port is refused, and where none
-/// stands the port's own refusal answers.
+/// stands the port's own refusal answers. The run itself takes its reads
+/// from its one site ([`crate::wiring::OneSite`]), settled the same way.
+#[cfg(test)]
 fn status_reads(
     lookup: &dyn Fn(&str) -> Option<String>,
     home: Option<&Path>,
@@ -928,8 +930,12 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     // direct builds left with the built-in code host crate, so where none
     // stands these handles are refused and the pass says so. A second read
     // of the shipped issues, made only when that one did not serve them,
-    // takes the write handle, as their only read did before.
-    let mut handle = match crate::wiring::tickets("status") {
+    // takes the write handle, as their only read did before. The write
+    // handle, the reads and the pages are of one site, so the run holds
+    // one host link; it lets go of it before its children start, and each
+    // of them holds one of its own.
+    let site = crate::wiring::OneSite::default();
+    let mut handle = match site.ticket_writes("status") {
         Ok(handle) => handle,
         // The operator's site refuses: this pass of the snapshot says so and
         // asks GitHub no other way; the next pass asks the site again.
@@ -938,9 +944,7 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
             return;
         }
     };
-    let (read_home, pin) = crate::wiring::home_pin();
-    let reads = status_reads(&tehas_core::features::env_lookup, read_home.as_deref(), pin);
-    let mut reads = match reads {
+    let mut reads = match site.tickets("status") {
         Ok(handle) => handle,
         // The operator's site refuses: say so, ask no other way, stop here.
         Err(why) => {
@@ -1047,11 +1051,10 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     // same reads were: a page the site has none of stands as null, and the
     // reader shows no link for it. The filters say the same narrowing as
     // the four lists beside them.
-    let pages = crate::wiring::operator_site().ok();
+    let pages = site.pages().ok();
     if pages.is_none() {
         log("WARN no site stands: the queue's pages stand as null");
     }
-    let pages = pages.as_deref();
     let page = |filter: Filter| page_link(pages, filter);
     let links = obj(vec![
         (
@@ -1124,6 +1127,9 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     if stopped() {
         return;
     }
+    // The run's link goes before its children start: each child holds one
+    // of its own, so the run never holds two at once.
+    drop((reads, handle, site));
     epics(repo, live);
     if stopped() {
         return;
@@ -1135,9 +1141,18 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
 
     // A ticket this read finds shipped carries the mark whatever the reason,
     // and the read names its marks, so one that already holds it is not
-    // asked for it: each mark is a request.
+    // asked for it: each mark is a request. The marks go on a site of
+    // their own, its one link taken only where a mark is lacking; a site
+    // that refuses now leaves them for the next run, as a mark that
+    // could not be put on is.
     if let Ok(shipped) = &read {
-        mark_shipped(&mut *handle, &shipped::lacking_mark(shipped));
+        let lacking = shipped::lacking_mark(shipped);
+        if !lacking.is_empty() {
+            let site = crate::wiring::OneSite::default();
+            if let Ok(mut handle) = site.ticket_writes("status") {
+                mark_shipped(&mut *handle, &lacking);
+            }
+        }
     }
 
     if stopped() {
@@ -1230,6 +1245,44 @@ mod tests {
             reads.count(&Filter::default()).expect("the served count"),
             1,
             "the count is the served world's: the served site answered"
+        );
+        drop(served);
+    }
+
+    /// The status pass a cycle runs at its end carries the cycle's mark,
+    /// and its reads ride the cycles' socket: they count with the cycles'
+    /// and take no place the host keeps for a person's console command.
+    /// Here the console's socket is gone and the cycles' stands, so the
+    /// marked pass is answered and the pass no cycle ran is not.
+    #[test]
+    fn the_status_pass_a_cycle_runs_rides_the_cycles_socket() {
+        use tehas_adapter_api::sockets::{Socket, CYCLE_MARK};
+        let world = World::new().ticket(12, |t| t.title("A title"));
+        let served = tehas_adapter_api::serve::Served::temp(Arc::new(FakeSite::new(&world)))
+            .expect("the sockets bind");
+        fs::remove_file(served.dir().join(Socket::Console.name()))
+            .expect("the console's socket taken away");
+        let home = temp("status-cycle");
+        fs::create_dir_all(home.path().join("libexec")).expect("the directory is made");
+        fs::write(home.path().join("libexec/tehas-adapter"), "").expect("the program is put");
+        let dir = served.dir().to_str().expect("plain text");
+        let cycle = Socket::Cycle.name();
+        let marked = [
+            (tehas_core::features::TEST_VAR, "adapter"),
+            (tehas_adapter_api::operator::SOCK_DIR, dir),
+            (CYCLE_MARK, cycle),
+        ];
+        let mut reads = status_reads(&fixed(&marked), Some(home.path()), Ok(None))
+            .expect("the cycles' socket answers the status pass");
+        assert_eq!(
+            reads.count(&Filter::default()).expect("the served count"),
+            1,
+            "the status pass a cycle ran was answered on the cycles' socket"
+        );
+        let unmarked = &marked[..2];
+        assert!(
+            status_reads(&fixed(unmarked), Some(home.path()), Ok(None)).is_err(),
+            "a status pass no cycle ran rides the console's socket"
         );
         drop(served);
     }
