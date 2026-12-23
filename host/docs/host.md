@@ -286,7 +286,7 @@ host:
 tehas update --check     # report what would change; changes no file of the
                          # checkout or of the host (origin/ refs do move)
 tehas update             # pull, install, run the follow-ups that apply
-tehas update --pending   # run only the follow-ups the record lists: no git
+tehas update --pending   # run only the follow-ups the record lists: no pull
 ```
 
 You do not have to remember to look. `tehas status` has a `platform` line
@@ -315,7 +315,8 @@ until it has run, so the next update finishes it instead of calling the host
 current.
 
 The third form is for the host that cannot do the first two: `--pending` runs the
-steps `update-pending` lists and calls no git command and no `install.sh`. A
+steps `update-pending` lists and calls no `install.sh`, and no git command but
+the `git config` of the bot's identity when the ids of the accounts are owed. A
 checkout at a release tag, or a remote that is a local path which stopped
 answering, stops a plain update at its first step and leaves the follow-ups of
 the install it did run owed; `--pending` finishes them. `install.sh` and then
@@ -430,8 +431,8 @@ The record is also the way to finish an install on a host that cannot run an
 update. A checkout at a release tag has no branch to fast-forward, and a remote
 that is a local path can stop answering, while the copies `install.sh` made are
 already in place. `tehas update --pending` reads that record, runs the steps it
-lists in the order they run, and calls no git command and
-no `install.sh`, so it needs no checkout and no remote and no hold to be removed.
+lists in the order they run, and calls no `install.sh`, and no git command
+but the `git config` of the bot's identity when the ids are owed, so it needs no checkout and no remote and no hold to be removed.
 A program finishes an install with `install.sh` and then that command; see
 [tehas update](/tools-update#tehas-update).
 
@@ -1881,12 +1882,16 @@ npm trees in `npm/` beside `versions.env`, as `bootstrap.sh` installs them on
 the host: `build.sh` hands that directory to the build as a context named `npm`,
 and the build stops when a lockfile is not the one whose `_LOCK_SHA256` is
 recorded. pi is `PI_VERSION`, and the build stops when that is older than the
-version pi-rukas's own recipe pins. To move the ubuntu digest, take the index
+version pi-rukas's own recipe pins. The base sets `PI_ENSEMBLE_PI_BIN` to that
+pi, `/usr/local/bin/pi`, so pi-rukas runs it by name: without the setting it
+takes pi from `PATH` and writes a `pi-binary-resolve: WARNING` that it did so
+in every cycle's log. To move the ubuntu digest, take the index
 digest from `docker buildx imagetools inspect ubuntu:24.04` and change both
 `FROM` lines. Each apt step, of the base and of the sandbox layer, has apt
 retry its fetches and, when the step still fails, runs it once more after 30
 seconds: a mirror caught mid-sync answers with a hash mismatch that a quick
-retry does not fix. The
+retry does not fix. Playwright's install of its browsers' system packages
+runs apt too, and is tried once more after 30 seconds the same way. The
 user `vscode` is made at the tehas user's uid in the first layer, so the remap
 of the sandbox layer finds nothing to copy: it used to store every file twice.
 Playwright brings only its headless shell, since a container has no display.

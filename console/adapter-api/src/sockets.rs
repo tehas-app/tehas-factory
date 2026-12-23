@@ -362,8 +362,10 @@ pub fn console_cycle_or_dispatch(lookup: &dyn Fn(&str) -> Option<String>) -> Soc
 
 /// The instances at once in the adapter host (10.9): past it a further
 /// connection is closed unread, so one caller cannot make instances of
-/// the adapter, and threads with them, without end (10.5, #4346).
-pub const MAX_LIVE: usize = 8;
+/// the adapter, and threads with them, without end (10.5, #4346). A cycle
+/// that starts during a status poll holds several beside the long-lived
+/// callers (tehas-app/tehas-factory#5719).
+pub const MAX_LIVE: usize = 16;
 
 /// The sockets that hold a place of [`MAX_LIVE`] of their own, one
 /// each, that no other socket may take: the dispatcher's, the console's
@@ -406,7 +408,7 @@ pub const MAX_SHARED: usize = MAX_LIVE - KEPT;
 /// cycles, every forge supervisor, a cycle's, a planning turn's or a dev
 /// session's, and every program a cycle starts (its checker, its status
 /// pass), which carry the cycle's mark ([`CYCLE_MARK`]) and ride this
-/// socket: one fewer than [`MAX_SHARED`],
+/// socket: fewer than [`MAX_SHARED`],
 /// so the cycles never take every shared place. It is below the cycles
 /// an instance runs at once by default (`TEHAS_MAX_CYCLES`, 7): past it a
 /// cycle's call is refused unsent until a place frees.

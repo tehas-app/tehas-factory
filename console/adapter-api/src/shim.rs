@@ -1623,9 +1623,10 @@ fn en_closed_work(ask: &BoardAsk, since: At, bound: Bound) -> Entry {
 
 /// The work under a target: its milestone word when the target names a
 /// milestone number. A target that names none holds the call whole: an
-/// entry without the milestone would send the filter's milestone as
-/// null, the plugin would ignore the target, and every ticket of the
-/// repository would come back as the work of that target.
+/// entry without the milestone would leave the filter's milestone out,
+/// which narrows nothing, and every ticket of the repository would come
+/// back as the work of that target. A null would not do either: the code
+/// host reads it as the tickets with no milestone.
 fn en_target_work(target: &TargetId, bound: Bound) -> Entry {
     let mut values = vec![
         ("target", as_text(target.as_str())),
@@ -5734,7 +5735,7 @@ impl<T: Given + Send + 'static> Board for BoardHandle<T> {
 #[cfg(test)]
 mod laws {
     use super::{
-        bound_data, cap, en_merge_as, own_comment, project_holds, proposal_files_bytes,
+        bound_data, cap, en_merge_as, en_propose, own_comment, project_holds, proposal_files_bytes,
         refuse_remote, remote_authority, remote_holds, secs, Entry, Outcome, Refusal, DIFF,
         MERGE_AS, MERGE_WAYS, REMOTE_PORT, SERVED_CALL_CAP, SET_DRAFT,
     };
@@ -6289,6 +6290,24 @@ mod laws {
             ],
             "a stranger's held call is bare, whatever the method named"
         );
+    }
+
+    #[test]
+    fn the_proposal_gives_the_host_the_branch_of_its_call() {
+        // The call that opens a change names its branch to the host, in
+        // the form the ref update's path takes it, the slash of the name
+        // kept: the host fills the path from it and the component names
+        // no branch of its own (tehas-app/tehas-factory#5609).
+        let branch = p::Branch::new("tehas/7-fix-labels").unwrap();
+        let entry = en_propose(&branch, &[]);
+        assert_eq!(entry.method, "code-host-writes.propose");
+        let refs: Vec<&[String]> = entry
+            .values
+            .iter()
+            .filter(|(k, _)| *k == "ref")
+            .map(|(_, v)| v.as_slice())
+            .collect();
+        assert_eq!(refs, [["heads/tehas/7-fix-labels".to_string()].as_slice()]);
     }
 
     #[test]

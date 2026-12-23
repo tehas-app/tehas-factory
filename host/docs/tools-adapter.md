@@ -125,13 +125,18 @@ command then names the write the app lacks. Where no adapter host takes the
 call (no socket directory set, the release's list of hosts unreadable, or
 nothing listening on the cycle's socket), or the host answers that it does not
 serve the credential port at all, the app mints the token in this process, as
-in 2.1, with the project's id held, as the rest of this section says. This is
-the road of a host updated from 2.1 before its adapter host is set up, and in
-2.2 such a host keeps it. One line on standard error says why, and for what the
+in 2.1, with the project's id held, as the rest of this section says. Two
+roads lead here: a host updated from 2.1 before its adapter host is set up,
+which in 2.2 keeps it, and a first `tehas setup`, which always runs before
+root's `bootstrap.sh plugins` step. One line on standard error says why, and for what the
 app mints: over every repository it is installed on, with every permission it
 holds, for the host's own token, and for `TEHAS_REPO` alone for every other
 token. While a host token minted that way is kept, each command that is handed
-it says so on standard error, until a new token replaces it. A cycle's socket
+it asks the adapter host once first, where a socket directory is set. When the
+host answers, its token replaces the kept one and nothing more is said of it.
+Where no host takes the call, the kept token is handed out and the command says
+so on standard error, until a new token replaces it; a host that takes the call
+and fails ends the command as below, and the kept token stays. A cycle's socket
 that stands but does not take the call, such as one this user may not open or
 a host that takes no more connections, ends the command with exit 1 and the
 socket's own words, and the app mints nothing in this process. A host that

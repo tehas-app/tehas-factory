@@ -73,7 +73,10 @@ Environment=TEHAS_REPO=@REPO@
 # A token in its memory never reaches a core file or swap (spec 10.10).
 LimitCORE=0
 MemorySwapMax=0
-MemoryMax=1G
+# The host serves 16 connections at once, each with an instance of the
+# adapter that may use 64 MiB of wasm memory: 1 GiB for them, and as much
+# again for the host's own work beside them.
+MemoryMax=2G
 CPUQuota=100%
 UnsetEnvironment=HTTP_PROXY HTTPS_PROXY NO_PROXY ALL_PROXY http_proxy https_proxy no_proxy all_proxy
 

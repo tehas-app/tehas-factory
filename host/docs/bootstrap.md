@@ -193,7 +193,10 @@ From then on the record counts, not the hash. For each instance it makes:
   ask, from
   `host/plugins`, in `/etc/systemd/system`. They run the programs in
   `~/tehas/libexec`, and are skipped until `install.sh` puts a program
-  there. Each sees an empty home but for the programs, read-only, with
+  there. No release carries the operator's program, `tehas-operator`, and
+  no install puts it there, so the operator's unit stays skipped: it is not
+  started with no socket to listen on, and `systemctl --failed` does not
+  list it. Each sees an empty home but for the programs, read-only, with
   `~/.config/tehas`, `~/tehas/state` and the instance directory hidden.
   The adapter host is ordered before `user@<uid>.service`, the user manager
   of `<user>`, so at a shutdown it stops after that manager and the cycles
@@ -681,8 +684,13 @@ global copy. `check` reports such a tool as `DIFFERS`, with "not the pinned
 tree" after the version it finds on the `PATH`, since `user` would replace it.
 
 The last step runs pi-rukas's own installer, which links its
-extension and skills into `~/.pi/agent/` and pulls its own `latest` image. It is
-run without `PI_ENSEMBLE_IMAGE`, so it never touches the tehas sandbox image.
+extension and skills into `~/.pi/agent/`. It is run without
+`PI_ENSEMBLE_IMAGE`, so it never touches the tehas sandbox image, and with
+`DOCKER_HOST` naming no daemon, so it skips its own image step: it neither
+pulls upstream's `ghcr.io/trail-openers/pi-rukas:latest`, which tehas never
+runs, nor builds it when the pull fails. Its log says Docker's daemon is not
+running; that line is about this step only. An image of that name an earlier
+bootstrap left stays until it is removed by hand.
 
 The commit it installs is named by the console, the one reading of
 `PI_RUKAS_FOLLOW` the sandbox build uses too. A release carries its console in
@@ -740,6 +748,29 @@ The last three lines are the slice and the two files that keep its limit honest:
 comparing what is under `/etc` with the file in the checkout. They do not change
 the exit status, and they compare files: a limit that did not move is on
 `systemctl show tehas.slice -p MemoryMax`.
+
+## A download that breaks
+
+A download that fails is tried once more, after 30 seconds, as the sandbox
+build tries its apt steps: a connection cut short or a mirror caught mid-sync
+then costs half a minute rather than the run. That covers `apt-get update` and
+`apt-get install` of `root` and of `clock`, and the release archives and files
+`user` fetches by checksum: Node, jq, tsc, Bun, `rustup-init` and the
+codebase-memory installer. The same holds for `npm ci` of each pinned npm
+tree, `cargo install` of `vipune` and `oo`, the codebase-memory installer's
+own download of its archive, for which the checked installer is run again, and
+the fetches of the pi-rukas clone: its tags, and the commit it is moved to when
+the clone does not hold it yet. The retry is said on a line of its own, naming the file's address
+or what the step fetches:
+
+```
+bootstrap: the download of the package lists failed, trying once more in 30 seconds
+```
+
+A second failure stops the step as before. A download cut short leaves nothing
+behind that a later run could take for a kept one. A file that arrives whole
+but does not match its SHA-256 in `versions.env` is never tried again: `user`
+stops with `checksum mismatch`.
 
 ## Running it again
 

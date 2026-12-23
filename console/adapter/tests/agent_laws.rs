@@ -211,6 +211,43 @@ fn the_agent_holds_three_of_the_hosts_places_at_most() {
     open(&mut next);
 }
 
+/// A cycle that starts during a status poll: the dispatcher, the MCP
+/// server, the plugins' gate and the cycle each hold a connection, the
+/// cycle's agent holds its own three, and the poll holds its own read.
+/// The read of the epics the poll starts beside it is still served, not
+/// closed unread (tehas-app/tehas-factory#5719).
+#[test]
+fn a_status_poll_is_served_while_a_cycle_starts_beside_the_long_lived_callers() {
+    let run = temp();
+    let sock = run.join("sock");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&sock)
+        .expect("the socket folder");
+    let agent = run.join("agent");
+    let _threads = serve(&sock, Some(agent.clone()));
+    let mut paths: Vec<std::path::PathBuf> = [
+        Socket::Dispatch,
+        Socket::Mcp,
+        Socket::PluginGate,
+        Socket::Cycle,
+        Socket::Console,
+    ]
+    .iter()
+    .map(|s| sock.join(s.name()))
+    .collect();
+    paths.extend((0..MAX_AGENT).map(|_| agent.join(sockets::AGENT_NAME)));
+    let mut held = Vec::new();
+    for path in &paths {
+        let mut stream = UnixStream::connect(path).expect("a caller connects");
+        open(&mut stream);
+        held.push(stream);
+    }
+    let mut epics =
+        UnixStream::connect(sock.join(Socket::Console.name())).expect("the poll's child connects");
+    open(&mut epics);
+}
+
 /// The agent's uid may equal the login user's, as it does here: the host
 /// starts, a caller of that uid that does not hold the instance's group
 /// gets no answer on any of the five sockets, and the agent's answers it.
@@ -238,14 +275,23 @@ fn an_agent_of_the_login_users_uid_is_kept_off_the_five_sockets_by_its_group() {
     }
 }
 
-/// A served host with the agent's socket beside the five: the run that
-/// holds them, the socket folder, and the agent's folder.
-fn host_with_agent() -> (
-    Temp,
-    std::path::PathBuf,
-    std::path::PathBuf,
-    Vec<std::thread::JoinHandle<()>>,
-) {
+/// The shared places [`host_with_agent`] leaves free: what the cycles'
+/// bound takes and one more, so the cycles, the agent and the gate, whose
+/// bounds together are fewer than [`MAX_SHARED`], contend for them.
+const FREE: usize = MAX_CYCLE + 1;
+
+/// What [`host_with_agent`] keeps up beside its folders: the host's
+/// threads, and the connections that hold every shared place but
+/// [`FREE`].
+struct Crowded {
+    _threads: Vec<std::thread::JoinHandle<()>>,
+    crowd: Vec<UnixStream>,
+}
+
+/// A served host with the agent's socket beside the five, every shared
+/// place but [`FREE`] held: the run that holds them, the socket folder,
+/// the agent's folder, and what keeps it up.
+fn host_with_agent() -> (Temp, std::path::PathBuf, std::path::PathBuf, Crowded) {
     let run = temp();
     let sock = run.join("sock");
     fs::DirBuilder::new()
@@ -254,7 +300,20 @@ fn host_with_agent() -> (
         .expect("the socket folder");
     let agent = run.join("agent");
     let threads = serve(&sock, Some(agent.clone()));
-    (run, sock, agent, threads)
+    // The console's first connection takes its kept place and the rest the
+    // shared ones; the kept place is then given back.
+    let mut crowd = connect(
+        &sock.join(Socket::Console.name()),
+        KEPT_EACH + MAX_SHARED - FREE,
+    );
+    assert_eq!(held(&mut crowd), KEPT_EACH + MAX_SHARED - FREE);
+    drop(crowd.drain(..KEPT_EACH));
+    std::thread::sleep(Duration::from_millis(200));
+    let crowded = Crowded {
+        _threads: threads,
+        crowd,
+    };
+    (run, sock, agent, crowded)
 }
 
 /// `n` connections to `path`, each registered by the host before the
@@ -299,7 +358,7 @@ fn past_every_cycle_the_dispatcher_the_console_and_mcp_are_each_served() {
     let mut agents = connect(&agent.join(sockets::AGENT_NAME), MAX_AGENT + 1);
     let mut gate = connect(&sock.join(Socket::PluginGate.name()), MAX_LIVE);
     let others = held(&mut cycles) + held(&mut agents) + held(&mut gate);
-    assert_eq!(others, MAX_SHARED, "the three sockets hold their share");
+    assert_eq!(others, FREE, "the three sockets hold their share");
     let mut kept: Vec<UnixStream> = [Socket::Dispatch, Socket::Console, Socket::Mcp]
         .iter()
         .flat_map(|s| connect(&sock.join(s.name()), 1))
@@ -341,7 +400,7 @@ fn the_cycles_together_hold_their_bound_and_no_more() {
     let mut cycles = connect(&sock.join(Socket::Cycle.name()), 2 * MAX_LIVE);
     assert_eq!(held(&mut cycles), MAX_CYCLE);
     let mut agents = connect(&agent.join(sockets::AGENT_NAME), MAX_AGENT);
-    assert_eq!(held(&mut agents), MAX_SHARED - MAX_CYCLE);
+    assert_eq!(held(&mut agents), FREE - MAX_CYCLE);
     let mut gate = connect(&sock.join(Socket::PluginGate.name()), 2);
     assert_eq!(held(&mut gate), 0, "the shared places are full");
     let mut kept = 0;
@@ -361,7 +420,7 @@ fn the_cycles_together_hold_their_bound_and_no_more() {
 /// refuses the next of each kept socket.
 #[test]
 fn the_agents_bound_composes_with_the_cycles_and_the_whole() {
-    let (_run, sock, agent, _threads) = host_with_agent();
+    let (_run, sock, agent, crowded) = host_with_agent();
     let mut agents = connect(&agent.join(sockets::AGENT_NAME), MAX_AGENT + 2);
     let mut cycles = connect(&sock.join(Socket::Cycle.name()), 2 * MAX_LIVE);
     let mut gate = connect(&sock.join(Socket::PluginGate.name()), MAX_LIVE);
@@ -372,7 +431,7 @@ fn the_agents_bound_composes_with_the_cycles_and_the_whole() {
     let agent_held = held(&mut agents);
     let cycle_held = held(&mut cycles);
     assert_eq!(agent_held, MAX_AGENT);
-    assert_eq!(cycle_held, MAX_SHARED - MAX_AGENT);
+    assert_eq!(cycle_held, FREE - MAX_AGENT);
     assert_eq!(held(&mut gate), 0);
     assert_eq!(held(&mut kept), KEPT);
     for socket in KEEPERS {
@@ -383,7 +442,10 @@ fn the_agents_bound_composes_with_the_cycles_and_the_whole() {
             socket.name()
         );
     }
-    assert_eq!(agent_held + cycle_held + KEPT, MAX_LIVE);
+    assert_eq!(
+        agent_held + cycle_held + KEPT + crowded.crowd.len(),
+        MAX_LIVE
+    );
 }
 
 /// A place comes back when its connection ends, also one that dies in
@@ -413,7 +475,7 @@ fn a_place_comes_back_when_its_connection_dies_mid_call() {
     let mut agents = connect(&agent.join(sockets::AGENT_NAME), MAX_AGENT);
     assert_eq!(
         held(&mut agents),
-        MAX_SHARED - MAX_CYCLE,
+        FREE - MAX_CYCLE,
         "the shared places came back"
     );
     let mut kept: Vec<UnixStream> = KEEPERS
@@ -558,7 +620,7 @@ fn one_kept_socket_cannot_take_anothers_kept_place() {
         assert_eq!(gate_held, MAX_GATE, "the gate holds its own bound");
         assert_eq!(
             gate_held + held(&mut cycles),
-            MAX_SHARED,
+            FREE,
             "the shared places are full"
         );
         let mut many = connect(&sock.join(greedy.name()), MAX_LIVE);
@@ -582,7 +644,7 @@ fn one_kept_socket_cannot_take_anothers_kept_place() {
 #[test]
 fn each_kept_socket_is_served_while_every_other_socket_is_full() {
     for kept in KEEPERS {
-        let (_run, sock, agent, _threads) = host_with_agent();
+        let (_run, sock, agent, crowded) = host_with_agent();
         let mut others = connect(&sock.join(Socket::Cycle.name()), 2 * MAX_LIVE);
         others.extend(connect(&agent.join(sockets::AGENT_NAME), MAX_AGENT + 1));
         others.extend(connect(&sock.join(Socket::PluginGate.name()), MAX_LIVE));
@@ -590,7 +652,7 @@ fn each_kept_socket_is_served_while_every_other_socket_is_full() {
             others.extend(connect(&sock.join(socket.name()), MAX_LIVE));
         }
         assert_eq!(
-            held(&mut others),
+            held(&mut others) + crowded.crowd.len(),
             MAX_LIVE - 1,
             "{} alone is left",
             kept.name()
@@ -663,7 +725,7 @@ fn however_many_gate_connections_arrive_a_cycle_the_agent_and_the_kept_sockets_a
 /// ends, and the gate takes its bound again and no more.
 #[test]
 fn the_gates_bound_composes_with_the_cycles_the_agents_and_the_whole() {
-    let (_run, sock, agent, _threads) = host_with_agent();
+    let (_run, sock, agent, crowded) = host_with_agent();
     let gate_path = sock.join(Socket::PluginGate.name());
     let mut gate = connect(&gate_path, MAX_LIVE);
     let mut cycles = connect(&sock.join(Socket::Cycle.name()), 2 * MAX_LIVE);
@@ -676,10 +738,13 @@ fn the_gates_bound_composes_with_the_cycles_the_agents_and_the_whole() {
     let cycle_held = held(&mut cycles);
     let agent_held = held(&mut agents);
     assert_eq!(gate_held, MAX_GATE);
-    assert_eq!(cycle_held, MAX_CYCLE.min(MAX_SHARED - MAX_GATE));
-    assert_eq!(agent_held, MAX_SHARED - MAX_GATE - cycle_held);
+    assert_eq!(cycle_held, MAX_CYCLE.min(FREE - MAX_GATE));
+    assert_eq!(agent_held, FREE - MAX_GATE - cycle_held);
     assert_eq!(held(&mut kept), KEPT);
-    assert_eq!(gate_held + cycle_held + agent_held + KEPT, MAX_LIVE);
+    assert_eq!(
+        gate_held + cycle_held + agent_held + KEPT + crowded.crowd.len(),
+        MAX_LIVE
+    );
     drop(gate);
     std::thread::sleep(Duration::from_millis(300));
     let mut again = connect(&gate_path, MAX_LIVE);

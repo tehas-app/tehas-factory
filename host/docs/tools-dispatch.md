@@ -35,6 +35,12 @@ It asks nothing more of the dispatcher than a plain poll does, and answers
 the same statuses, 78 included when the adapter host is given and does not
 answer, before the poll writes anything.
 
+One poll runs at a time: each takes `~/tehas/state/dispatch.lock`. A poll
+that finds it held does nothing, says `another poll holds the dispatcher's
+lock` and exits 0; the poll that holds it does the work. A dry run says it on
+standard output, any other poll on standard error, so a person who types the
+poll sees it and the timer's poll writes it to `~/tehas/logs/dispatch.log`.
+
 `--help` (or `-h`) prints the header comment of the command and exits 0; it
 works even on a host with no instance settings yet. Any other argument, or more
 than one, is refused: exit 64 with `tehas dispatch: unknown argument: <argument>`

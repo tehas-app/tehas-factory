@@ -798,6 +798,52 @@ fn a_value_the_route_grammar_does_not_take_holds_the_call_and_sends_nothing() {
     );
 }
 
+/// A list of tickets, and the tickets closed since a time, that name no
+/// target send no milestone: the code host reads a null milestone as
+/// "no milestone" and would leave out every ticket that has one
+/// (tehas-app/tehas-factory#5729). A list that names target 3 still
+/// sends its number.
+#[test]
+fn a_list_that_names_no_target_sends_no_milestone() {
+    let variables = |op: &'static str, port: Port| {
+        let got = sent("acme/widget", op, port);
+        assert_eq!(got.len(), 1, "{op} is sent: {got:?}");
+        let text = String::from_utf8(got[0].1.clone()).expect("the body is text");
+        let body = json(&text, tehas_core::call::store_failed);
+        body["variables"].clone()
+    };
+    for (op, port) in [
+        ("IssueList", Port::Tickets(|t| open(t, Some(true)))),
+        (
+            "ClosedSince",
+            Port::Tickets(|t| {
+                let _ = t.closed_since(&Filter::default(), At::new(JAN_3), bound(50));
+            }),
+        ),
+    ] {
+        let vars = variables(op, port);
+        assert!(
+            vars.get("milestone").is_none(),
+            "{op} with no target sends no milestone: {vars}"
+        );
+    }
+    let vars = variables(
+        "IssueList",
+        Port::Tickets(|t| {
+            let f = Filter {
+                target: Some(tehas_ports::TargetId::new("3")),
+                ..Filter::default()
+            };
+            let _ = t.list(&f, bound(50));
+        }),
+    );
+    assert_eq!(
+        vars["milestone"].to_string(),
+        "\"3\"",
+        "a list of target 3 sends its number"
+    );
+}
+
 /// The reason the gate names for each hold: a value its route's type does
 /// not take is the body's (`rule body`), and a call held whole sends on
 /// no route (`rule route`); nothing reaches the wire.
@@ -1269,6 +1315,54 @@ fn the_work_item_ask_of_changes_leaves_the_one_ticket_as_the_giver_gives_it() {
     assert!(
         held.is_empty(),
         "a key of no number gives no word of the group: held, nothing leaves: {held:?}"
+    );
+}
+
+#[test]
+fn the_proposal_moves_the_branch_its_call_named_and_no_other() {
+    // The call that opens a change gives the host its branch, and the
+    // book's own row of the ref update takes it as the call's intent, the
+    // slash of the name kept: the host fills the path itself, so the
+    // component cannot name another branch, and a call that names none
+    // leaves the row out (tehas-app/tehas-factory#5609). The replay text
+    // keeps the standing method alone, so this law puts the book's own
+    // entry of the method beside it.
+    use tehas_adapter_api::http::grant::{Type, Var};
+    let book = json(&fix_component_words(ROUTES), tehas_core::call::store_failed);
+    let entry = book["methods"]["code-host-writes.propose"].clone();
+    let mut routes = json(&replay_routes_text(), tehas_core::call::store_failed);
+    routes["methods"]["code-host-writes.propose"] = entry;
+    let t = load_table(&routes.to_string(), "acme/widgets");
+    // The method's one PATCH is its ref update.
+    let update = |words: &[(&str, &[&str])]| {
+        let mut patches: Vec<_> = t
+            .call(
+                "code-host-writes.propose",
+                &super::table_tests::given(words),
+            )
+            .expect("the proposal is routed")
+            .routes
+            .into_iter()
+            .filter(|r| r.method == "PATCH")
+            .collect();
+        assert!(patches.len() <= 1, "one ref update: {patches:?}");
+        patches.pop()
+    };
+    let moved = update(&[("ref", &["heads/tehas/7-fix-labels"][..])])
+        .expect("the ref update stands in the call");
+    assert!(moved.write, "the ref update is a write");
+    let word = moved.vars.iter().find(|(k, _)| k == "ref").map(|(_, v)| v);
+    assert_eq!(
+        word,
+        Some(&Var::Intent(
+            Type::Ref,
+            "heads/tehas/7-fix-labels".to_string()
+        )),
+        "the branch is the call's, never the component's"
+    );
+    assert!(
+        update(&[("files-bytes", &["1024"][..])]).is_none(),
+        "a call that names no branch moves none"
     );
 }
 

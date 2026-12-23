@@ -311,13 +311,8 @@ fn a_label_that_cannot_be_made_is_named_and_the_rest_are_still_made() {
     w.no_gh_ran();
 }
 
-/// With an upstream named the industry makes the labels and then runs
-/// `tehas labels` on the host: the command makes none, names each row the
-/// site is without, and pins every granting label the site holds, read
-/// through the operator's site.
-#[test]
-fn with_an_upstream_named_it_makes_no_label_and_pins_the_ones_there() {
-    let (w, world) = host("upstream");
+/// The instance names an upstream: the industry makes the labels.
+fn upstream(w: &World) {
     w.instance(&[
         "TEHAS_ADAPTER_APP_ID=1",
         "TEHAS_REPO=acme/widget",
@@ -326,6 +321,16 @@ fn with_an_upstream_named_it_makes_no_label_and_pins_the_ones_there() {
         "TEHAS_ADAPTER_UPSTREAM_CERT=/home/u/tehas/adapter.crt",
         "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/home/u/tehas/adapter.key",
     ]);
+}
+
+/// With an upstream named the industry makes the labels and then runs
+/// `tehas labels` on the host: the command makes none, names each row the
+/// site is without, and pins every granting label the site holds, read
+/// through the operator's site.
+#[test]
+fn with_an_upstream_named_it_makes_no_label_and_pins_the_ones_there() {
+    let (w, world) = host("upstream");
+    upstream(&w);
     // The industry made every row but the running one.
     let table = fs::read_to_string(root().join("host/labels.tsv")).unwrap();
     let words: Vec<&str> = table
@@ -353,6 +358,120 @@ fn with_an_upstream_named_it_makes_no_label_and_pins_the_ones_there() {
         has(&pinned, &format!("{name}\t{}", site_id(word)));
     }
     assert_eq!(pinned.lines().count(), 7);
+}
+
+/// The pins were made while the blocked label was missing. The industry
+/// makes it later and runs `tehas labels` again: made in the minute before
+/// the run, it is pinned and the command passes; made long before, it may
+/// be another label renamed to the name and stays refused
+/// (tehas-app/tehas-factory#5724).
+#[test]
+fn with_an_upstream_named_a_label_the_industry_made_just_before_is_pinned() {
+    let now = tehas_core::time::now();
+    for (name, blocked_made, rc) in [
+        ("upstream-late", now - 5, 0),
+        ("upstream-old", now - 86_400, 1),
+    ] {
+        let (w, world) = host(name);
+        upstream(&w);
+        blocked_unpinned(
+            &w,
+            &world,
+            &tehas_core::time::iso(now - 30 * 86_400),
+            &tehas_core::time::iso(blocked_made),
+        );
+        let table = fs::read_to_string(root().join("host/labels.tsv")).unwrap();
+        let rest: Vec<&str> = table
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .filter_map(|l| l.split('\t').nth(3))
+            .filter(|word| !GRANTING.contains(word))
+            .collect();
+        seed(&world, &rest, None);
+        let r = labels(&w, &[]);
+        assert_eq!(r.rc, rc, "{name}: {}", r.out);
+        let blocked = label_of("Act::Block");
+        if rc == 0 {
+            has(
+                &r.out,
+                &format!(
+                    "pinned the label {blocked} as {} in state/labels",
+                    site_id("Act::Block")
+                ),
+            );
+            assert_eq!(pins_text(&w).lines().count(), 7);
+        } else {
+            has(
+                &r.out,
+                &format!(
+                    "not pinned: the label {blocked} ({}) was there before with no pin",
+                    site_id("Act::Block")
+                ),
+            );
+            lacks(&pins_text(&w), &blocked);
+        }
+    }
+}
+
+/// With an upstream named and the pins there, a granting label with no pin
+/// that the site held long before the run may be another label renamed to
+/// the name: it is named and not pinned, a label that is not the pinned one
+/// is named, no label is made and the file is left as it was
+/// (tehas-app/tehas-factory#5724).
+#[test]
+fn with_an_upstream_named_and_the_pins_there_an_older_label_is_named_and_not_pinned() {
+    let (w, world) = host("upstream-pinned");
+    upstream(&w);
+    let table = fs::read_to_string(root().join("host/labels.tsv")).unwrap();
+    let words: Vec<&str> = table
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| l.split('\t').nth(3))
+        .collect();
+    seed(&world, &words, Some(tehas_core::time::now() - 30 * 86_400));
+    let ready = label_of("Act::Approve");
+    let kept = format!("{ready}\tLA_old\n");
+    fs::create_dir_all(pins(&w).parent().unwrap()).unwrap();
+    fs::write(pins(&w), &kept).unwrap();
+    let from = world.wrote().len();
+    let r = labels(&w, &[]);
+    assert_eq!(r.rc, 1, "{}", r.out);
+    assert_eq!(world.wrote().len(), from, "no label was made");
+    lacks(&r.out, "is not in the repository");
+    has(
+        &r.out,
+        &format!(
+            "not pinned: the label {ready} is {}, and state/labels pins LA_old",
+            site_id("Act::Approve")
+        ),
+    );
+    for word in GRANTING.iter().filter(|word| **word != "Act::Approve") {
+        has(
+            &r.out,
+            &format!(
+                "not pinned: the label {} ({}) was there before with no pin",
+                label_of(word),
+                site_id(word)
+            ),
+        );
+    }
+    assert_eq!(pins_text(&w), kept);
+}
+
+/// A marks read the site refuses on the direct road: the command names
+/// the read and fails, makes no label, and writes no pins file
+/// (tehas-app/tehas-factory#5724).
+#[test]
+fn a_marks_read_the_site_refuses_makes_and_pins_nothing() {
+    let w = labels_base("unread");
+    w.site_faults(|f| f.on(Op::Tickets(TicketsOp::Marks), Fault::Forbidden));
+    let r = labels(&w, &[]);
+    assert_eq!(r.rc, 1, "{}", r.out);
+    has(&r.out, "tehas labels: the marks could not be read: ");
+    lacks(&r.out, "made the tehas labels");
+    assert!(w.site_world().wrote().is_empty(), "no label was made");
+    assert!(!pins(&w).exists(), "no pins file");
+    w.no_gh_ran();
 }
 
 #[test]
