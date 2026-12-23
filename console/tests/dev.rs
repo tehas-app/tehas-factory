@@ -3280,7 +3280,7 @@ impl Dev {
 fn an_app_token_session_is_answered_on_forge_sock_as_the_session() {
     let d = Dev::short();
     let stand = d.w.serve(forge::world());
-    let secret = forge::rows_answered(&d.w);
+    let secrets = forge::rows_answered(&d.w);
     d.w.stub(DOCKER_BIN, &forge_docker(&d));
     fs::create_dir_all(d.t().join("fx")).unwrap();
     let sock = d.dev_behind(&[]);
@@ -3295,15 +3295,18 @@ fn an_app_token_session_is_answered_on_forge_sock_as_the_session() {
     assert_eq!(read(d.t().join("calls/forge.seen")), "served\n");
     assert_eq!(read(d.t().join("calls/marks.seen")), "", "no mark is set");
     forge::all_as_the_session(&forge::forge_calls(&stand.site));
-    // The read above was lent the session's token (a call lent none is
-    // answered signed-out, and none was): it is in no argument of docker,
-    // no file of the session's state and no line of the run.
+    // The read above was lent the lend's token (a call lent none is
+    // answered signed-out, and none was): it, and the
+    // session's, are in no argument of docker, no file of the session's
+    // state and no line of the run.
     for (what, text) in [
         ("the recorded calls", forge::all_files(&d.t().join("calls"))),
         ("state", forge::all_files(&d.state)),
         ("output", read(d.t().join("calls/dev.out"))),
     ] {
-        assert!(!text.contains(&secret), "the token in {what}");
+        for secret in &secrets {
+            assert!(!text.contains(secret), "the token in {what}");
+        }
     }
 }
 
@@ -3442,4 +3445,118 @@ fn an_app_token_sessions_write_is_held_to_the_project_pin() {
     let calls = forge::forge_calls(&stand.site);
     assert!(calls.iter().any(|c| c.write.is_some()), "{calls:?}");
     forge::all_as_the_session(&calls);
+}
+
+const COMMENT_8: &str = "change comment 8 --body-file -";
+
+/// Runs `with` on a socket that passes one call on to `sock` as it is, and
+/// gives what it gave beside the bytes of the supervisor's reply. A client
+/// reads an end it cannot make out as the supervisor's own `unread`, so only
+/// the bytes tell the two apart.
+fn overheard<T>(sock: &Path, with: impl FnOnce(&Path) -> T) -> (T, Vec<u8>) {
+    use std::io::{Read, Write};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use tehas_forge_supervise::wire;
+    let dir = tehas_core::testdir::TestDir::short();
+    let tap = dir.join("tap.sock");
+    let listener = UnixListener::bind(&tap).expect("binds");
+    let on = sock.to_path_buf();
+    let passed = std::thread::spawn(move || {
+        let (mut client, _) = listener.accept().expect("a client");
+        let ask = wire::read_ask(&mut client).expect("a frame");
+        let mut up = UnixStream::connect(on).expect("forge.sock answers");
+        up.write_all(&wire::encode(&ask)).expect("written");
+        let mut head = [0; 4];
+        up.read_exact(&mut head).expect("a head");
+        let len = usize::try_from(u32::from_be_bytes(head)).expect("fits");
+        let mut reply = [&head[..], &vec![0; len]].concat();
+        up.read_exact(&mut reply[4..]).expect("a body");
+        client.write_all(&reply).expect("written");
+        reply
+    });
+    let got = with(&tap);
+    (got, passed.join().expect("one call passed"))
+}
+
+/// tehas-forge in an App-token session's container: a comment on a change is
+/// held to the project's id on record, and the pin's refusal, which comes as
+/// a bare outcome, ends 5 with nothing written. Under the site's own id it is
+/// written, as the session.
+#[test]
+fn an_app_token_sessions_container_comments_on_a_change_with_tehas_forge() {
+    let d = Dev::short();
+    let world = forge::world().change(8, "feat", |c| c);
+    let stand = d.w.serve(world.clone());
+    forge::rows_answered(&d.w);
+    d.w.stub(DOCKER_BIN, &forge_docker(&d));
+    fs::create_dir_all(d.t().join("fx")).unwrap();
+    on_record(&d, "elsewhere");
+    let sock = d.dev_behind(&[]);
+    let ((status, out, err), reply) =
+        overheard(&sock, |tap| forge::forge(tap, COMMENT_8, &[], "Done."));
+    // The supervisor's own word, and not an end the client could not read.
+    use tehas_forge_supervise::wire;
+    let pin = wire::Reply::Outcome(tehas_adapter_api::PIN_REFUSED, None);
+    assert_eq!(reply, wire::reply(&pin));
+    assert_eq!((status, out.as_str()), (5, ""));
+    assert_eq!(
+        err,
+        "tehas-forge: change comment: unread inconsistent: may have been written, and its end is not known: the answer does not agree with itself. Read before you ask again\n"
+    );
+    write(d.t().join("fx/letgo"), "go\n");
+    assert_eq!(d.dev_ended(), "0", "{}", read(d.t().join("calls/dev.out")));
+    assert!(world.wrote().is_empty(), "{:?}", world.wrote());
+
+    for f in ["fx/letgo", "calls/dev.rc", "calls/dev.out"] {
+        let _ = fs::remove_file(d.t().join(f));
+    }
+    on_record(&d, world.project_id().as_str());
+    let sock = d.dev_behind(&[]);
+    let posted: tehas_ports::Posted<tehas_ports::CommentId> =
+        forge::data(forge::forge(&sock, COMMENT_8, &[], "Done."));
+    assert!(!posted.id.as_str().is_empty());
+    write(d.t().join("fx/letgo"), "go\n");
+    assert_eq!(d.dev_ended(), "0", "{}", read(d.t().join("calls/dev.out")));
+    assert_eq!(world.wrote().len(), 1, "{:?}", world.wrote());
+    forge::all_as_the_session(&forge::forge_calls(&stand.site));
+}
+
+/// On a read-only instance a session's write is asked of the site all the
+/// same: no part of the host refuses it, and what refuses it is the session's
+/// token, which may not write there. So the refusal comes typed in an answer
+/// of the site: `forbidden` for the token, and `read-only` for a project that
+/// is archived.
+#[test]
+fn a_read_only_instances_session_write_is_refused_by_the_sites_answer() {
+    use tehas_ports::fake::{CodeHostOp, Fault, Op};
+    let d = Dev::short();
+    d.w.minimal(&[ALIAS, "TEHAS_READ_ONLY=on"]);
+    let world = forge::world().change(8, "feat", |c| c).archived();
+    let op = Op::CodeHost(CodeHostOp::CommentChange);
+    let stand =
+        d.w.serve_with(world.clone(), |f| f.on(op, Fault::Forbidden).times(1));
+    forge::rows_answered(&d.w);
+    d.w.stub(DOCKER_BIN, &forge_docker(&d));
+    fs::create_dir_all(d.t().join("fx")).unwrap();
+    // The mark of a token made on a read-only instance, which may write
+    // nothing: beside the session's and beside the one the supervisor lends,
+    // for the token command hands on neither without it.
+    for dir in [TokenDir::Session, TokenDir::Lend] {
+        write(d.w.at().token_dir(dir).join("token.read-only"), "");
+    }
+    let sock = d.dev_behind(&[]);
+    for line in [
+        "forbidden: this actor may not do this",
+        "refused read-only: read-only: nothing was written",
+    ] {
+        let (status, out, err) = forge::forge(&sock, COMMENT_8, &[], "Done.");
+        assert_eq!((status, out.as_str()), (9, ""));
+        assert_eq!(err, format!("tehas-forge: change comment: {line}\n"));
+    }
+    write(d.t().join("fx/letgo"), "go\n");
+    assert_eq!(d.dev_ended(), "0", "{}", read(d.t().join("calls/dev.out")));
+    let calls = forge::forge_calls(&stand.site);
+    let asked = calls.iter().filter(|c| c.op == op).count();
+    assert_eq!(asked, 2, "{calls:?}");
+    assert!(world.wrote().is_empty(), "{:?}", world.wrote());
 }

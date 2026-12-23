@@ -53,7 +53,7 @@ const CYCLE: &[(&str, &str)] = &[
 ];
 /// The supervisor's lend: the cycle's writes, and the reads of checks,
 /// statuses and actions that a cycle's CI lines need. Only the host's
-/// supervisor asks it, through [`lent`]: no container is mounted a token
+/// supervisor asks it, by [`lent`]: no container is mounted a token
 /// of it, and no scope a frame can name is answered with it but the
 /// merge grant's, which is this table by its own arm.
 const CYCLE_LEND: &[(&str, &str)] = &[
@@ -129,8 +129,9 @@ pub fn permissions(scope: p::Scope, read_only: bool) -> &'static [(&'static str,
 /// The permissions of the token the host's supervisor lends to the
 /// calls it sends on for a cycle, a planning turn or a dev session: the
 /// cycle's table and the reads of checks, statuses and actions, or the
-/// cycle's read-only table where `read_only` is set. Its one caller is
-/// the host's lend mint; the token it binds stays on the host.
+/// cycle's read-only table where `read_only` is set. Its callers are the
+/// host's lend mint and the token command's `--lend`; the token it binds
+/// stays on the host.
 pub fn lent(read_only: bool) -> &'static [(&'static str, &'static str)] {
     if read_only {
         CYCLE_READ_ONLY

@@ -1098,6 +1098,7 @@ impl World {
             (TokenDir::App, "app"),
             (TokenDir::Cycle, "cycle"),
             (TokenDir::Session, "session"),
+            (TokenDir::Lend, "lend"),
         ] {
             let dir = home.token_dir(dir);
             self.home_file(dir.join("user"), "tehas-bot[bot]\n");

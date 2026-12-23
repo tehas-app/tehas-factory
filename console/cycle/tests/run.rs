@@ -142,6 +142,7 @@ fn the_row_the_supervisor_asks_holds_each_write_of_its_cycle() {
         let scope = match ask.rsplit(' ').next() {
             Some("adapter-token") => Scope::Full,
             Some("--cycle") => Scope::Session,
+            Some("--lend") => Scope::CycleMerge,
             _ => panic!("a row of no supervisor: {ask}"),
         };
         let may = tehas_adapter_api::stamp::permissions(scope, false);

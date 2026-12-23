@@ -3,6 +3,7 @@
 //! what changed between two manifests, whether the model's endpoint is on
 //! this host, and the grants line to write.
 
+use super::manifest::BYTES_MAX;
 use super::{ask_v2, grants_setting, Cap, Grants};
 use serde_json::Value;
 
@@ -125,47 +126,98 @@ pub fn grants_line(name: &str, commit: &str, asks: &[String], current: Option<&G
     format!("{}=\"{}\"", grants_setting(name), words.join(" "))
 }
 
-fn asks_of(m: &Value) -> Vec<String> {
-    m.get("asks")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
+/// A manifest as its JSON says it, held to no rule yet: its asks, and its
+/// fields to compare with another's.
+#[derive(Default)]
+pub(crate) struct Said {
+    asks: Vec<String>,
+    fields: serde_json::Map<String, Value>,
+}
+
+/// What one manifest asks and says that another did not.
+pub(crate) struct Changed {
+    pub added: Vec<String>,
+    pub dropped: Vec<String>,
+    /// Each field but the asks, a line each.
+    pub other: Vec<String>,
+}
+
+impl Said {
+    /// The manifest of `bytes`. Err: over the size of one, or no JSON
+    /// object, as words that follow "the manifest".
+    pub(crate) fn read(bytes: &[u8]) -> Result<Said, String> {
+        if bytes.len() > BYTES_MAX {
+            return Err(format!("is over {BYTES_MAX} bytes"));
+        }
+        match serde_json::from_slice(bytes) {
+            Ok(Value::Object(fields)) => Ok(Said::of(&fields)),
+            Ok(_) => Err("is not a JSON object".to_string()),
+            Err(e) => Err(format!("is not JSON: {e}")),
+        }
+    }
+
+    fn of(fields: &serde_json::Map<String, Value>) -> Said {
+        let asks = fields.get("asks").and_then(|a| a.as_array());
+        Said {
+            asks: asks
+                .into_iter()
+                .flatten()
                 .filter_map(|w| w.as_str().map(str::to_string))
+                .collect(),
+            fields: fields.clone(),
+        }
+    }
+
+    /// The text of the field `key`, when it is one.
+    pub(crate) fn text(&self, key: &str) -> Option<&str> {
+        self.fields.get(key)?.as_str()
+    }
+
+    /// What changed from `self` to `new`: the asks as they stand there, the
+    /// fields' lines safe to print.
+    pub(crate) fn changed(&self, new: &Said) -> Changed {
+        let but = |a: &Said, b: &Said| -> Vec<String> {
+            a.asks
+                .iter()
+                .filter(|w| !b.asks.contains(w))
+                .cloned()
                 .collect()
-        })
-        .unwrap_or_default()
+        };
+        let (o, n) = (&self.fields, &new.fields);
+        let mut keys: Vec<&String> = o.keys().chain(n.keys()).filter(|k| *k != "asks").collect();
+        keys.sort();
+        keys.dedup();
+        let mut other = Vec::new();
+        for k in keys {
+            let key = super::shown(k, super::is_key(k));
+            match (o.get(k), n.get(k)) {
+                (Some(a), Some(b)) if a != b => other.push(format!("{key} changed")),
+                (Some(_), None) => other.push(format!("{key} is gone")),
+                (None, Some(_)) => other.push(format!("{key} is new")),
+                _ => {}
+            }
+        }
+        Changed {
+            added: but(new, self),
+            dropped: but(self, new),
+            other,
+        }
+    }
 }
 
 /// What changed from the manifest `old` to `new`, both as JSON: the asks
 /// added and dropped, then each other field that changed, by name.
 pub fn changes(old: &Value, new: &Value) -> Vec<String> {
-    let mut out = Vec::new();
-    let (was, now) = (asks_of(old), asks_of(new));
+    let said = |m: &Value| m.as_object().map(Said::of).unwrap_or_default();
+    let c = said(old).changed(&said(new));
     let ask = |a: &str| super::shown(a, super::is_ask_shape(a));
-    for a in now.iter().filter(|a| !was.contains(a)) {
-        out.push(format!("asks for {}, which the pin does not", ask(a)));
-    }
-    for a in was.iter().filter(|a| !now.contains(a)) {
-        out.push(format!("no longer asks for {}", ask(a)));
-    }
-    let empty = serde_json::Map::new();
-    let (o, n) = (
-        old.as_object().unwrap_or(&empty),
-        new.as_object().unwrap_or(&empty),
-    );
-    let mut keys: Vec<&String> = o.keys().chain(n.keys()).filter(|k| *k != "asks").collect();
-    keys.sort();
-    keys.dedup();
-    for k in keys {
-        let key = super::shown(k, super::is_key(k));
-        match (o.get(k), n.get(k)) {
-            (Some(a), Some(b)) if a != b => out.push(format!("{key} changed")),
-            (Some(_), None) => out.push(format!("{key} is gone")),
-            (None, Some(_)) => out.push(format!("{key} is new")),
-            _ => {}
-        }
-    }
-    out
+    let added = c.added.iter();
+    let dropped = c.dropped.iter();
+    added
+        .map(|a| format!("asks for {}, which the pin does not", ask(a)))
+        .chain(dropped.map(|a| format!("no longer asks for {}", ask(a))))
+        .chain(c.other)
+        .collect()
 }
 
 #[cfg(test)]
@@ -210,7 +262,7 @@ mod tests {
 
     #[test]
     fn the_manual_holds_the_table_as_review_prints_it() {
-        let page = include_str!("../../../../host/docs/plugins.md");
+        let page = include_str!("../../../host/docs/plugins.md");
         assert!(
             page.contains(&markdown()),
             "host/docs/plugins.md: replace its capability table with\n{}",
@@ -295,10 +347,7 @@ mod tests {
         let old = json!({"asks": [long.clone()], long.clone(): 1});
         let new = json!({"asks": [format!("view{long}")], format!("k{long}"): 1});
         let said = changes(&old, &new);
-        let mut bad: Vec<String> = said
-            .iter()
-            .filter_map(|w| crate::plugin::unruly(w))
-            .collect();
+        let mut bad: Vec<String> = said.iter().filter_map(|w| crate::unruly(w)).collect();
         if said.len() != 4 {
             bad.push(format!("{said:?}"));
         }

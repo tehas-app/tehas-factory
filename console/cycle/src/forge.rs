@@ -15,9 +15,12 @@
 //! Its calls ride the cycles' socket as the cycle, `Ours(Cycle)`, by the
 //! caller name `forge`. Its tokens are held in this process's memory for
 //! the cycle's life and lent to each call alone: the App's own for a
-//! blueprint or a ticket write, the row of the container's own mounted
-//! token for every other port, so no call is given more than the container
-//! already holds or the relay writes with. Its writes are held to the
+//! blueprint or a ticket write, and for every other port the lend's row:
+//! what the container's own mounted token may do, with the reads of
+//! actions, checks and statuses beside it. That token is in no reply and
+//! no folder of a container, and the merges are refused by who asks
+//! before anything is sent. Where the installation does not grant those
+//! reads the row of the mounted token is lent, and a line says so. Its writes are held to the
 //! cycle's one state of the relay's rules, shared with the relay, and to
 //! the project pin as the relay's are: the project's id on record under
 //! the home (#3437), confirmed on the host before the first write of each
@@ -55,7 +58,27 @@ pub fn held_by(
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Arc<dyn site::Lender> {
     let program = Program::of_this_host(lookup);
-    let ask = token_ask::whole_token_ask(program, row, None, lookup);
+    holder(by, token_ask::whole_token_ask(program, row, None, lookup))
+}
+
+/// The holder of the token a supervisor of the program `by` lends its own
+/// calls for a container: the lend's row, or the container's row `own`
+/// where the installation does not grant the lend's, said in one line.
+pub fn held_lend(
+    by: &'static str,
+    own: Row,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Arc<dyn site::Lender> {
+    let program = Program::of_this_host(lookup);
+    let say = Box::new(move |line: &str| eprintln!("{by}: {line}"));
+    holder(by, token_ask::lent_token_ask(program, own, lookup, say))
+}
+
+/// The holder of what `ask` answers, a failed ask said as the program `by`.
+fn holder(
+    by: &'static str,
+    ask: impl Fn() -> Result<Token, String> + Send + Sync + 'static,
+) -> Arc<dyn site::Lender> {
     tehas_adapter_api::holder::lender(
         Box::new(ask),
         Box::new(move |why| eprintln!("{by}: {why}, so this call carries no token")),
@@ -76,7 +99,7 @@ pub fn names(by: &'static str) -> Option<Arc<dyn site::Lender>> {
 pub struct CycleLender {
     /// The App's own row, as the relay writes with.
     pub app: Arc<dyn site::Lender>,
-    /// The cycle's row, the token mounted in its container.
+    /// The lend's row for a cycle, mounted in no container.
     pub cycle: Arc<dyn site::Lender>,
     /// The entry's hosts, resolved for each call; none where the entry
     /// cannot be read, and then the host holds the call.
@@ -104,7 +127,7 @@ impl Lender for CycleLender {
 pub fn lender(lookup: &dyn Fn(&str) -> Option<String>) -> CycleLender {
     CycleLender {
         app: held(Row::Host, lookup),
-        cycle: held(Row::Cycle, lookup),
+        cycle: held_lend("tehas-cycle", Row::Cycle, lookup),
         names: names("tehas-cycle"),
     }
 }
@@ -236,16 +259,82 @@ mod tests {
         t.map(|t| t.secret.expose().to_string())
     }
 
-    /// The App's row for a blueprint or ticket write, the mounted token's
-    /// row for every other port, and nothing for a turn's or a person's.
+    /// The App's row for a blueprint or ticket write, the lend's row for
+    /// every other port, and nothing for a turn's or a person's.
     #[test]
-    fn the_cycles_lender_lends_the_apps_row_and_the_cycles_row_alone() {
+    fn the_cycles_lender_lends_the_apps_row_and_the_lends_row_alone() {
         let l = lender();
         assert_eq!(secret(l.token(Source::App)).as_deref(), Some("app"));
         assert_eq!(secret(l.token(Source::Lender)).as_deref(), Some("cycle"));
         assert_eq!(secret(l.token(Source::Turn)), None);
         assert_eq!(secret(l.token(Source::Person)), None);
         assert!(l.resolved().is_empty());
+    }
+
+    /// A home whose console answers each row of the token command with its
+    /// kept token, the lend's with `lend`, a piece of shell: the lookup of
+    /// a host that finds it, and the asks it got.
+    fn home(d: &std::path::Path, lend: &str) -> (impl Fn(&str) -> Option<String>, PathBuf) {
+        let rows = [Row::Host, Row::Cycle, Row::Session, Row::Lend];
+        for (row, token) in rows.iter().zip(["host", "cycle", "session", "lend"]) {
+            let dir = tehas_core::home::Home::new(d).token_dir(row.kept_dir());
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("token"), format!("{token}\n")).unwrap();
+            let until = tehas_core::time::now() + 3600;
+            std::fs::write(dir.join("token.expires"), format!("{until}\n")).unwrap();
+        }
+        let (console, asked) = (d.join("console"), d.join("asked"));
+        let body = format!(
+            "#!/bin/sh\necho \"$*\" >>'{}'\ncase \"$*\" in\n*--lend) {lend} ;;\n\
+             *--cycle) echo cycle ;;\n*--session) echo session ;;\n*) echo host ;;\nesac\n",
+            asked.display()
+        );
+        tehas_core::testing::write_exe(&console, body).unwrap();
+        let home = d.to_string_lossy().into_owned();
+        let console = console.to_string_lossy().into_owned();
+        let lookup = move |name: &str| match name {
+            "TEHAS_CONSOLE_CMD" => Some(console.clone()),
+            "TEHAS_HOME" => Some(home.clone()),
+            _ => None,
+        };
+        (lookup, asked)
+    }
+
+    /// From this host's settings: a cycle's own calls carry the lend's
+    /// token, its issue writes the App's, and the row of the mounted token
+    /// is not asked.
+    #[test]
+    fn a_cycles_supervisor_asks_the_lends_row() {
+        let d = tehas_core::testdir::TestDir::new("forge-lend");
+        let (lookup, asked) = home(d.path(), "echo lend");
+        let l = super::lender(&lookup);
+        assert_eq!(secret(l.token(Source::Lender)).as_deref(), Some("lend"));
+        assert_eq!(secret(l.token(Source::App)).as_deref(), Some("host"));
+        assert_eq!(
+            std::fs::read_to_string(asked).unwrap(),
+            "tehasbot adapter-token --lend\ntehasbot adapter-token\n"
+        );
+    }
+
+    /// Where the installation does not grant the lend's permissions the
+    /// container's own row is lent, a cycle's and a session's alike; after
+    /// any other failure no row is asked and nothing is lent.
+    #[test]
+    fn a_lend_not_granted_lends_the_containers_row_and_no_other_failure_does() {
+        for (own, want) in [(Row::Cycle, "cycle"), (Row::Session, "session")] {
+            let d = tehas_core::testdir::TestDir::new("forge-lend-back");
+            let (lookup, _) = home(d.path(), "exit 4");
+            let held = held_lend("tehas-cycle", own, &lookup);
+            assert_eq!(secret(held.lend()).as_deref(), Some(want));
+        }
+        let d = tehas_core::testdir::TestDir::new("forge-lend-fails");
+        let (lookup, asked) = home(d.path(), "exit 1");
+        let held = held_lend("tehas-cycle", Row::Cycle, &lookup);
+        assert_eq!(secret(held.lend()), None);
+        assert_eq!(
+            std::fs::read_to_string(asked).unwrap(),
+            "tehasbot adapter-token --lend\n"
+        );
     }
 
     fn state(name: &str) -> (tehas_core::testdir::TestDir, std::path::PathBuf) {

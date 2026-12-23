@@ -4,16 +4,17 @@
 # analytics program in analytics/, the store in store/, the MCP server in
 # mcp/, the attachment checker in attach/, the library they share in core/,
 # the dispatcher's decisions in dispatch/, the supervisor's side of
-# forge.sock in forge-supervise/,
+# forge.sock in forge-supervise/, its client in a container in forge/,
 # a cycle's report in cycle/, the operations modules in ops/, the cut of
 # the 2.1 `feed:host` in host-feed/, the mesh read of the 2.1 `feed:mesh`
 # in mesh-feed/, the plugins' program in plugin/, the plugins' world in plugin-api/, the adapter host in adapter/,
 # the adapters' world in adapter-api/, the plugins' operator in
-# operator/, the plugins' gate in plugin-gate/, the ports' types in ports/,
+# operator/, the plugins' gate in plugin-gate/,
+# the manifest's reader in plugin-manifest/, the ports' types in ports/,
 # and the development tasks behind scripts/ in xtask/ as well.
 [workspace]
-members = ["adapter", "adapter-api", "analytics", "attach", "core", "cycle", "dispatch", "forge-supervise", "front", "host-feed", "mcp", "mesh-feed", "operator", "ops", "plugin", "plugin-api", "plugin-gate", "ports", "store", "xtask"]
-default-members = [".", "adapter", "adapter-api", "analytics", "attach", "core", "cycle", "dispatch", "forge-supervise", "front", "host-feed", "mcp", "mesh-feed", "operator", "ops", "plugin", "plugin-api", "plugin-gate", "ports", "store", "xtask"]
+members = ["adapter", "adapter-api", "analytics", "attach", "core", "cycle", "dispatch", "forge", "forge-supervise", "front", "host-feed", "mcp", "mesh-feed", "operator", "ops", "plugin", "plugin-api", "plugin-gate", "plugin-manifest", "ports", "store", "xtask"]
+default-members = [".", "adapter", "adapter-api", "analytics", "attach", "core", "cycle", "dispatch", "forge", "forge-supervise", "front", "host-feed", "mcp", "mesh-feed", "operator", "ops", "plugin", "plugin-api", "plugin-gate", "plugin-manifest", "ports", "store", "xtask"]
 
 [workspace.package]
 # The toolchain floor for the workspace: the version host/versions.env
@@ -70,6 +71,7 @@ rustix = { version = "1", default-features = false, features = ["fs"] }
 tehas-ops = { path = "ops", features = ["testing"] }
 # The dispatcher's read of a refresh request, which a test holds to the console's.
 tehas-dispatch = { path = "dispatch" }
+tehas-forge = { path = "forge" }
 # The events' names, payloads and samples, which the files of api/ are
 # written from (tests/events_contract.rs).
 tehas-ports = { path = "ports" }

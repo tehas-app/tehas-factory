@@ -6,6 +6,8 @@
 //! to one is a change to behaviour.
 
 use crate::grammar::all_digits;
+use tehas_plugin_manifest::shapes::{all, class};
+pub use tehas_plugin_manifest::shapes::{is_count, is_repo};
 
 /// The ceiling of a planning turn. The unit of a turn gets RuntimeMaxSec = the
 /// limit + 900 (dispatch/src/apply/turn.rs), so 7200 is 2h15, inside the unit's
@@ -784,14 +786,6 @@ pub const POLL_SECS_MIN: u64 = 30;
 pub const POLL_SECS_MAX: u64 = 3600;
 const POLL_SECS_WHY: &str = "expected a whole number of seconds from 30 to 3600";
 
-fn all(s: &str, ok: impl Fn(char) -> bool) -> bool {
-    !s.is_empty() && s.chars().all(ok)
-}
-/// A letter or digit of ASCII, or one of `more`.
-fn class(more: &'static str) -> impl Fn(char) -> bool + Copy {
-    move |c| c.is_ascii_alphanumeric() || more.contains(c)
-}
-
 /// The ports of the dashboard (host/edge/docs.compose.yaml) and the router
 /// (host/edge/router.compose.yaml).
 pub const EDGE_PORTS: [u16; 2] = [8080, 8081];
@@ -859,12 +853,6 @@ fn is_space(b: u8) -> bool {
 pub fn is_login(s: &str) -> bool {
     all(s, class("-")) && !s.starts_with('-')
 }
-/// A repository as `owner/name`: one `/`, each half ASCII letters, digits and
-/// `_.-`. The one rule of the workspace for that shape; a caller with a
-/// length bound of its own adds it.
-pub fn is_repo(s: &str) -> bool {
-    matches!(s.split_once('/'), Some((o, n)) if all(o, class("_.-")) && all(n, class("_.-")))
-}
 /// A host name or address, then `:<port>` if there is one.
 fn is_host(s: &str) -> bool {
     let (name, port) = match s.split_once(':') {
@@ -906,12 +894,6 @@ fn is_container_size(v: &str) -> bool {
         Some(_) => leading(n, 9),
     };
     shape && mem_mb(v).is_some_and(|mb| mb.parse::<i64>().is_ok_and(|mb| mb >= 6))
-}
-
-/// A count of the store's own grammar (verbs::count): at most nine digits, and
-/// the only one beginning with 0 is 0 itself.
-pub fn is_count(s: &str) -> bool {
-    all_digits(s) && s.len() <= 9 && (s == "0" || !s.starts_with('0'))
 }
 
 fn count(v: &str) -> Result<(), String> {

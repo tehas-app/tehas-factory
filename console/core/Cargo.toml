@@ -103,6 +103,9 @@ sha1dc = { version = "0.1", default-features = false }
 # The envelope of the event that asks a plugin's hook (src/plugin/hook.rs,
 # src/plugin/run.rs): the ports are inward of everything in core.
 tehas-ports = { path = "../ports" }
+# The manifest's reader, the capabilities and the review's words, which
+# src/plugin.rs re-exports.
+tehas-plugin-manifest = { path = "../plugin-manifest" }
 # The Sigstore verification family of the Sigstore organization
 # (sigstore/sigstore-rust), which reads the signed vetted list and its
 # bundle (src/plugin/vetted.rs, plugin spec 2.0.0 part 4;
@@ -122,6 +125,8 @@ sigstore-merkle = { version = "=0.18.0", default-features = false, optional = tr
 sigstore-crypto = { version = "=0.18.0", default-features = false, features = ["aws-lc-rs"], optional = true }
 
 [dev-dependencies]
+# The rule of a copied text, which each reader's tests hold it to.
+tehas-plugin-manifest = { path = "../plugin-manifest", features = ["testing"] }
 # The patterns of api/plugin-manifest.schema.json, which the manifest's tests
 # hold the reader to.
 regex = "1"

@@ -5,6 +5,7 @@
 //! name `forge`, and the cycle's tokens reach no argument, variable, file
 //! or log.
 
+mod forge_client;
 mod work;
 
 use std::io::Write;
@@ -13,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::time::{Duration, Instant};
 
+use forge_client::{data, forge};
 use tehas_adapter_api::frame::Item;
 use tehas_adapter_api::sockets::Port;
 use tehas_adapter_api::typed::{decode, encode};
@@ -235,10 +237,10 @@ fn a_cycle_opens_edits_and_comments_through_forge_sock_and_its_tokens_stay_in_me
         assert_eq!(call.by, Actor::Ours(Scope::Cycle), "{call:?}");
     }
     // The writes above were lent the App's token (a call lent none is
-    // answered signed-out, and none was): it, and the cycle's, are in no
+    // answered signed-out, and none was): it, the cycle's and the lend's are in no
     // argument of docker, no file of the cycle's state and no log.
     let home = Home::new(&w.home);
-    for dir in [TokenDir::App, TokenDir::Cycle] {
+    for dir in [TokenDir::App, TokenDir::Cycle, TokenDir::Lend] {
         let secret = std::fs::read_to_string(home.token_dir(dir).join("token")).expect("kept");
         let secret = secret.trim();
         assert!(secret.len() > 4, "{dir:?}");
@@ -250,6 +252,76 @@ fn a_cycle_opens_edits_and_comments_through_forge_sock_and_its_tokens_stay_in_me
         ] {
             assert!(!text.contains(secret), "{dir:?} in {what}");
         }
+    }
+}
+
+/// The same through tehas-forge, the client the container runs: a blueprint
+/// opened, edited, commented on and read, each as the cycle; and an edit of
+/// the cycle's own issue refused by its scope.
+#[test]
+fn a_cycles_container_asks_with_tehas_forge() {
+    let (w, stand, run, sock) = running();
+    let seen: p::Blueprint = data(forge(&sock, "blueprint view 7", &[], ""));
+    assert_eq!(seen.body.trim_end(), TEXT);
+
+    let body = w.path("body.md");
+    std::fs::write(&body, "The body.").expect("written");
+    let body = body.to_str().expect("UTF-8");
+    let title = ["A follow-up"];
+    let made: p::Posted<p::BlueprintNo> = data(forge(
+        &sock,
+        &format!("blueprint create --body-file {body} --title"),
+        &title,
+        "",
+    ));
+    let n = made.id.get();
+    let edit = format!("blueprint edit {n} --body-file -");
+    let link: p::WebLink = data(forge(&sock, &edit, &[], "The new body."));
+    assert_eq!(link, made.link);
+    let comment = format!("blueprint comment {n} --body-file -");
+    let posted: p::Posted<p::CommentId> = data(forge(&sock, &comment, &[], "Done."));
+
+    let seen: p::Blueprint = data(forge(&sock, &format!("blueprint view {n}"), &[], ""));
+    assert_eq!(seen.title, "A follow-up");
+    assert_eq!(seen.body, "The new body.");
+    let found: p::Took<p::BlueprintHit> = data(forge(&sock, "blueprint search", &title, ""));
+    assert_eq!(found.items[0].no, made.id);
+    let mine = format!("blueprint comments {n} --mine");
+    let mine: Vec<p::Comment> = data(forge(&sock, &mine, &[], ""));
+    assert_eq!(mine.len(), 1, "{mine:?}");
+    assert_eq!(mine[0].id, posted.id);
+
+    // The cycle's own issue, which it did not create, it may not edit.
+    let (status, out, err) = forge(&sock, "blueprint edit 7 --body-file -", &[], "x");
+    assert_eq!((status, out.as_str()), (9, ""));
+    assert_eq!(
+        err,
+        "tehas-forge: blueprint edit: forbidden edit-scope: edits only issues this cycle created, never its own or another\n"
+    );
+    finish(&w, run);
+    assert_eq!(forge(&sock, "blueprint view 7", &[], "").0, 11, "no forge");
+
+    let wrote: Vec<String> = stand
+        .world
+        .wrote()
+        .into_iter()
+        .filter_map(|w| match w.what {
+            p::Write::OpenBlueprint(_) => Some("open".to_string()),
+            p::Write::EditBlueprint { no, .. } => Some(format!("edit {}", no.get())),
+            p::Write::Comment { on, .. } if on.get() == n => Some(format!("comment {n}")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        wrote,
+        [
+            "open".to_string(),
+            format!("edit {n}"),
+            format!("comment {n}")
+        ]
+    );
+    for call in &forge_calls(&stand) {
+        assert_eq!(call.by, Actor::Ours(Scope::Cycle), "{call:?}");
     }
 }
 
