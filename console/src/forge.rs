@@ -7,9 +7,12 @@
 //! caller name `forge`, every write held to the project's id on record
 //! under the home.
 //!
-//! Both are served as `Ours(Session)` (`Who::Turn`), lent the session's
-//! own row, the token the container's git already holds, so no call is
-//! given more than the container has. No write rule holds them: the
+//! Both are served as `Ours(Session)` (`Who::Turn`), lent the lend's row:
+//! what the token the container's git holds may do, with the reads of
+//! actions, checks and statuses beside it. That token is in no reply and
+//! no folder of a container, and the merges are refused by who asks
+//! before anything is sent. Where the installation does not grant those
+//! reads the session's own row is lent, and a line says so. No write rule holds them: the
 //! relay's rules bind a cycle's writes alone.
 //!
 //! It is served on the direct path alone: where the host names an
@@ -41,7 +44,7 @@ const END_WAIT: Duration = Duration::from_secs(5);
 
 /// The lender of a turn's or a session's supervisor on the direct path.
 pub struct SessionLender {
-    /// The session's row, the token mounted in its container.
+    /// The lend's row for a session, mounted in no container.
     pub session: Arc<dyn site::Lender>,
     /// The entry's hosts, resolved for each call; none where the entry
     /// cannot be read, and then the host holds the call.
@@ -52,7 +55,7 @@ impl Lender for SessionLender {
     fn token(&self, from: Source) -> Option<Token> {
         match from {
             Source::Turn => self.session.lend(),
-            // A turn's and a session's calls are lent their own row alone.
+            // A turn's and a session's calls are lent the lend's row alone.
             Source::App | Source::Lender | Source::Person => None,
         }
     }
@@ -68,7 +71,7 @@ impl Lender for SessionLender {
 /// settings.
 pub fn lender(by: &'static str, lookup: &dyn Fn(&str) -> Option<String>) -> SessionLender {
     SessionLender {
-        session: forge::held_by(by, Row::Session, lookup),
+        session: forge::held_lend(by, Row::Session, lookup),
         names: forge::names(by),
     }
 }

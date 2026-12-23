@@ -16,8 +16,8 @@
 //! then state/, repos/, live/ and mcp/ of the home where they exist. The
 //! store is not copied as a file: state/tehas.db is a copy the store made of
 //! itself (store copy), so what is still in its WAL is in it, and neither
-//! tehas.db-wal nor tehas.db-shm is packed. state/github, state/adapter-cycle and
-//! state/adapter-session, the live tokens, are
+//! tehas.db-wal nor tehas.db-shm is packed. state/github, state/adapter-cycle,
+//! state/adapter-session and state/adapter-lend, the live tokens, are
 //! not packed either: the target mints its own, and unpack keeps the target's.
 //! Nor is state/adapter-logins, the tokens callers give their sessions.
 //! Nor are state/outsource and state/memory/cycles, which only outsource
@@ -542,6 +542,7 @@ fn pack(home: &Path, rehearse: bool) -> Result<(), Fail> {
             "--exclude=state/github",
             "--exclude=state/adapter-cycle",
             "--exclude=state/adapter-session",
+            "--exclude=state/adapter-lend",
             "--exclude=state/adapter-logins",
             "--exclude=state/outsource",
             "--exclude=state/memory/cycles",

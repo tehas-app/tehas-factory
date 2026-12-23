@@ -1,7 +1,7 @@
 //! The factory's GitHub App: an installation token, made from the app's key
 //! and kept fresh in one file (docs/specs/2026-10-24-github-app.md).
 //!
-//!   console tehasbot adapter-token [--cycle | --session | --read] [--check]
+//!   console tehasbot adapter-token [--cycle | --session | --lend | --read] [--check]
 //!   console tehasbot git-credential get|store|erase
 //!
 //! Prints a token with at least 10 minutes left, making one when the kept one
@@ -14,6 +14,12 @@
 //! minted through the port instead. --cycle is the cycle's token
 //! (#1814): made from the same app, narrowed to TEHAS_REPO alone with
 //! Contents and Pull requests write and Issues read, kept in state/adapter-cycle.
+//! --lend is the token the host's supervisor lends its own calls for a
+//! container: the cycle's with Actions, Checks and Statuses read beside
+//! it, on a read-only instance the cycle's read-only one. It is kept in
+//! state/adapter-lend, mode 700 and mounted in no container, and no other
+//! ask is answered from there. Where the code host refuses it and the
+//! app's installation lacks one of its permissions, the ask ends 4.
 //! --read is the plugin gate's, for its reads alone (spec 10.5):
 //! TEHAS_REPO with Contents, Issues and Pull requests read, kept in
 //! state/adapter-read, a folder of its own so a kept token of the old
@@ -43,7 +49,7 @@
 //! through the same port: the host gh and git's credential helper
 //! get the cycle's token, never more than its table.
 //! This path reads no App key and asks no App endpoint; the asks the
-//! App mints alone (--read and --check) have no
+//! App mints alone (--lend, --read and --check) have no
 //! route through an upstream and refuse with 78. Kept tokens of the two
 //! paths are marked apart, so neither hands out the other's; a token of
 //! this path stays in place until a good mint replaces it; and a
@@ -90,15 +96,16 @@
 //!
 //! Exit: 0 a token, a check that passed, or a question of git's that is not
 //! this helper's to answer; 1 no token could be had, or the
-//! token does not reach TEHAS_REPO; 64 an argument it does not know; 78 the
-//! settings name no GitHub App, or an App-only ask with an upstream named.
+//! token does not reach TEHAS_REPO; 4 the app's installation lacks a
+//! permission of --lend and its mint was refused; 64 an argument it does
+//! not know; 78 the settings name no GitHub App, or an App-only ask with an upstream named.
 
 use serde_json::Value;
 use std::env;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::net::IpAddr;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread::sleep;
@@ -117,7 +124,7 @@ use tehas_cycle::renew;
 use tehas_ports::{Outcome, Passing, Sent, Unread};
 
 const USAGE: &str =
-    "usage: tehasbot adapter-token [--cycle | --session | --read | --release] [--check]";
+    "usage: tehasbot adapter-token [--cycle | --session | --lend | --read | --release] [--check]";
 const CREDENTIAL_USAGE: &str = "usage: tehasbot git-credential get|store|erase";
 const ACCEPT: &str = "Accept: application/vnd.github+json";
 const LEFT: i64 = renew::LEFT as i64;
@@ -312,7 +319,12 @@ impl App {
     /// narrowing asks nothing, and GitHub then gives it what the
     /// installation holds.
     pub fn mint(&self, installation: &str, narrowing: &Narrowing) -> Option<Vec<u8>> {
-        let jwt = self.jwt()?;
+        self.mint_why(installation, narrowing).ok()
+    }
+
+    /// [`App::mint`], with what stopped it.
+    fn mint_why(&self, installation: &str, narrowing: &Narrowing) -> Result<Vec<u8>, Outcome> {
+        let jwt = self.jwt().ok_or(Outcome::SignedOut)?;
         let url = format!("{}/app/installations/{installation}/access_tokens", api());
         let body = narrowing.body();
         let flags = [
@@ -323,8 +335,8 @@ impl App {
             "--data",
             &body,
         ];
-        let answer = curl(&jwt, &flags, &url);
-        if answer.is_none() {
+        let answer = curl_why(&jwt, &flags, &url);
+        if answer.is_err() {
             eprintln!("{}", mint_refused(installation, narrowing));
         }
         answer
@@ -923,6 +935,10 @@ fn wait_for(mut lock: File, wait: Duration) -> Option<Held> {
 enum Narrow {
     /// The App mint of a scope of the credential port.
     Scope(tehas_ports::Scope),
+    /// The token the host's supervisor lends its own calls for a
+    /// container: `stamp::lent`'s table, made by [`Narrowing::lend`]
+    /// alone.
+    Lend,
     /// The factory's own push (tehas-app/tehas-factory#5560): the
     /// repository's contents written, nothing else. The factory's git
     /// asks the token command for its row now, so only the laws mint
@@ -936,9 +952,9 @@ enum Narrow {
 const PUSH_WRITE: &[(&str, &str)] = &[("contents", "write")];
 
 /// What a token is minted with: exactly one repository, `<owner>/<name>`,
-/// and the permissions of one ask. Made only by `Narrowing::of` and
-/// `Narrowing::push`, and `App::mint` takes nothing else: no ask but
-/// the host's own can ask for more than one repository or a permission of
+/// and the permissions of one ask. Made only by `Narrowing::of`,
+/// `Narrowing::lend` and `Narrowing::push`, and `App::mint` takes nothing
+/// else: no ask but the host's own can ask for more than one repository or a permission of
 /// another ask. The host's own ask is empty and GitHub then gives what
 /// the installation holds, which the app's manifest and its acceptance
 /// bound (#5118).
@@ -954,6 +970,12 @@ impl Narrowing {
     /// not `<owner>/<name>` of letters, digits, `-`, `_` and `.`.
     pub fn of(repo: &str, scope: tehas_ports::Scope, read_only: bool) -> Option<Narrowing> {
         narrowing(repo, Narrow::Scope(scope), read_only)
+    }
+
+    /// The lend's narrowing on `repo`, with the same rule for the name as
+    /// [`Narrowing::of`]: no scope word of a caller makes it.
+    fn lend(repo: &str, read_only: bool) -> Option<Narrowing> {
+        narrowing(repo, Narrow::Lend, read_only)
     }
 
     /// The push ask's narrowing on `repo`: contents write, nothing
@@ -987,6 +1009,7 @@ impl Narrowing {
         }
         let pairs: &[(&str, &str)] = match self.ask {
             Narrow::Scope(scope) => tehas_adapter_api::stamp::permissions(scope, self.read_only),
+            Narrow::Lend => tehas_adapter_api::stamp::lent(self.read_only),
             #[cfg(test)]
             Narrow::Push => PUSH_WRITE,
         };
@@ -1004,12 +1027,12 @@ impl Narrowing {
     }
 
     /// The instance's read-only setting for a token that follows it (the
-    /// cycle's and the session's), kept as a mark beside it; None for one
-    /// that does not.
+    /// cycle's, the session's and the lend's), kept as a mark beside it;
+    /// None for one that does not.
     fn mark(&self) -> Option<bool> {
         matches!(
             self.ask,
-            Narrow::Scope(tehas_ports::Scope::Session | tehas_ports::Scope::Read)
+            Narrow::Lend | Narrow::Scope(tehas_ports::Scope::Session | tehas_ports::Scope::Read)
         )
         .then_some(self.read_only)
     }
@@ -1147,6 +1170,10 @@ enum PortMinted {
     Token(String, i64),
     /// Refused or dropped: the exit status, its reason said.
     Failed(u8),
+    /// The lend's mint refused in a way that can mean the installation
+    /// lacks a permission of it: nothing said yet, for
+    /// [`lend_refused`] to ask the installation what it holds.
+    LendRefused(Outcome),
 }
 
 /// The words of a mint with the token left out.
@@ -1156,6 +1183,7 @@ impl std::fmt::Debug for PortMinted {
             PortMinted::Unreached(_) => f.write_str("Unreached"),
             PortMinted::Token(_, until) => f.debug_tuple("Token").field(until).finish(),
             PortMinted::Failed(rc) => f.debug_tuple("Failed").field(rc).finish(),
+            PortMinted::LendRefused(why) => write!(f, "LendRefused({why:?})"),
         }
     }
 }
@@ -1208,12 +1236,16 @@ fn tell_in_process(why: &str, narrowing: &Narrowing) {
 
 /// The scope the port is asked for `narrowing`: its own, save that a
 /// read-only instance's session token is the read scope, as its table is.
+/// The lend is asked by the scope the host mints it for, and on a
+/// read-only instance by the read scope too, never by the lend's.
 fn port_scope(narrowing: &Narrowing) -> Option<tehas_ports::Scope> {
     match narrowing.ask {
         Narrow::Scope(tehas_ports::Scope::Session) if narrowing.read_only => {
             Some(tehas_ports::Scope::Read)
         }
         Narrow::Scope(scope) => Some(scope),
+        Narrow::Lend if narrowing.read_only => Some(tehas_ports::Scope::Read),
+        Narrow::Lend => Some(tehas_ports::Scope::CycleMerge),
         #[cfg(test)]
         Narrow::Push => None,
     }
@@ -1230,6 +1262,78 @@ fn may_lack_writes(why: &Outcome) -> bool {
         why,
         Outcome::Refused(_) | Outcome::Forbidden | Outcome::Unread(_)
     )
+}
+
+/// The status of a lend's mint that ended with `why`, its reason said:
+/// [`NOT_GRANTED`] only where the code host refused it and the App's
+/// installation, read with the App's own credential, lacks a permission of
+/// the lend; 1 for all else. The adapter host answers a rate limit as it
+/// answers a refusal, so the refusal alone proves nothing: an installation
+/// that holds all, or that cannot be read, ends 1, and no narrower token
+/// is lent in its place.
+///
+/// [`NOT_GRANTED`]: tehas_core::token_ask::NOT_GRANTED
+fn lend_refused(app: &App, narrowing: &Narrowing, why: &Outcome) -> u8 {
+    let repo = narrowing.repo();
+    let table = tehas_adapter_api::stamp::lent(narrowing.read_only);
+    let answer = may_lack_writes(why)
+        .then(|| app.jwt())
+        .flatten()
+        .and_then(|jwt| installation_answer(&jwt, repo))
+        .filter(|answer| answer.permissions.is_some());
+    let lacking = answer
+        .as_ref()
+        .map_or_else(Vec::new, |answer| lacking(answer, table));
+    if lacking.is_empty() {
+        tell(&format!(
+            "tehas: no token to lend on {repo}: {}",
+            why.line()
+        ));
+        return 1;
+    }
+    let names: Vec<String> = lacking
+        .iter()
+        .map(|(what, level, _)| format!("{what} {level}"))
+        .collect();
+    tell(&format!(
+        "tehas: the installation of the adapter's app on {repo} lacks {}, so no token with it is lent",
+        names.join(", ")
+    ));
+    tehas_core::token_ask::NOT_GRANTED
+}
+
+/// The App's installation on a repository, as the code host answers it.
+#[derive(serde::Deserialize)]
+struct Installation {
+    id: Option<u64>,
+    /// The level held of each permission, by its name.
+    permissions: Option<std::collections::BTreeMap<String, String>>,
+}
+
+/// The code host's answer for the App's installation on `repo`, read with
+/// the App's own credential; None where it could not be had.
+fn installation_answer(jwt: &str, repo: &str) -> Option<Installation> {
+    let answer = curl(jwt, &[], &installation_place(repo))?;
+    serde_json::from_slice(&answer).ok()
+}
+
+/// The permissions of `table` the `installation` holds less of:
+/// each by its name, the level asked and the level held.
+fn lacking<'a>(
+    installation: &'a Installation,
+    table: &[(&'static str, &'static str)],
+) -> Vec<(&'static str, &'static str, &'a str)> {
+    let held = installation.permissions.as_ref();
+    table
+        .iter()
+        .map(|&(what, level)| {
+            let have = held
+                .and_then(|p| p.get(what))
+                .map_or("none", String::as_str);
+            (what, level, have)
+        })
+        .filter(|(_, level, have)| level_rank(have) < level_rank(level))
+        .collect()
 }
 
 /// The host's writes the App lacks, by the permissions the host's `app`
@@ -1289,6 +1393,9 @@ fn held_mint(
             if let Some(down) = creds.unconnected() {
                 tell(&format!("tehas: {down}: no token on {repo}"));
                 return PortMinted::Failed(1);
+            }
+            if narrowing.ask == Narrow::Lend && may_lack_writes(&why) {
+                return PortMinted::LendRefused(why);
             }
             if scope == tehas_ports::Scope::Full && may_lack_writes(&why) {
                 if let Some(missing) = missing_writes(creds) {
@@ -1482,7 +1589,7 @@ fn token_held(
     {
         return Err(1);
     }
-    let lock = fs::create_dir_all(dir).and_then(|()| {
+    let lock = token_folder(dir, narrowing).and_then(|()| {
         OpenOptions::new()
             .append(true)
             .create(true)
@@ -1514,6 +1621,7 @@ fn token_held(
             match port_mint(app, narrowing, pin_home) {
                 PortMinted::Token(token, until) => replaced = Some((token, until)),
                 PortMinted::Failed(rc) => return Err(rc),
+                PortMinted::LendRefused(why) => return Err(lend_refused(app, narrowing, &why)),
                 PortMinted::Unreached(_) => {}
             }
         }
@@ -1563,6 +1671,7 @@ fn token_held(
         (None, HeldTo::Project(pin_home)) => match port_mint(app, narrowing, pin_home) {
             PortMinted::Token(token, until) => ((token, until), false),
             PortMinted::Failed(rc) => return Err(rc),
+            PortMinted::LendRefused(why) => return Err(lend_refused(app, narrowing, &why)),
             PortMinted::Unreached(why) => {
                 if let Some(why) = why {
                     tell_in_process(&why, narrowing);
@@ -1656,6 +1765,23 @@ fn token_held(
     Ok(token)
 }
 
+/// The folder a token of `narrowing` is kept in, made where it is not
+/// there. The lend's is its owner's alone, at each mint: no container is
+/// given it, and no other account of the host may list it.
+fn token_folder(dir: &Path, narrowing: &Narrowing) -> io::Result<()> {
+    if narrowing.ask != Narrow::Lend {
+        return fs::create_dir_all(dir);
+    }
+    if let Some(above) = dir.parent() {
+        fs::create_dir_all(above)?;
+    }
+    match fs::DirBuilder::new().mode(0o700).create(dir) {
+        Err(why) if why.kind() != io::ErrorKind::AlreadyExists => return Err(why),
+        _ => {}
+    }
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+}
+
 /// The App's own mint in this process, for a direct road whose adapter
 /// host takes no credential call: the installation looked up and kept in
 /// `lookup`, the token minted, and the mint held to `held` before
@@ -1670,15 +1796,19 @@ fn app_mint(
     let repo = narrowing.repo();
     let had_one = lookup.join("installation").exists();
     let installation = app.installation_of(repo, lookup).map_err(Lookup::status)?;
-    let answer = match app.mint(&installation, narrowing) {
-        Some(answer) => answer,
-        None if had_one => {
+    let refused = |why: Outcome| match narrowing.ask {
+        Narrow::Lend => lend_refused(app, narrowing, &why),
+        _ => 1,
+    };
+    let answer = match app.mint_why(&installation, narrowing) {
+        Ok(answer) => answer,
+        Err(_) if had_one => {
             // The kept installation may be an old one: look it up once more.
             let _ = fs::remove_file(lookup.join("installation"));
             let installation = app.installation_of(repo, lookup).map_err(Lookup::status)?;
-            app.mint(&installation, narrowing).ok_or(1)?
+            app.mint_why(&installation, narrowing).map_err(refused)?
         }
-        None => return Err(1),
+        Err(why) => return Err(refused(why)),
     };
     let Some((token, until)) = exchanged(&answer, time::now()) else {
         eprintln!("tehas: the code host's answer for the app's token held no token and expiry");
@@ -2506,7 +2636,13 @@ fn level_rank(level: &str) -> u8 {
 /// is missing, and a check that passed then ends 78: the step of root is
 /// owed, as it is for `tehas setup` (#5605).
 fn check(app: &App, lookup: &Path, repo: &str) -> u8 {
-    let status = installation_check(app, lookup, repo);
+    let table = tehas_adapter_api::stamp::permissions(tehas_ports::Scope::Session, read_only::on());
+    check_of(app, lookup, repo, table)
+}
+
+/// [`check`], the installation compared against `table`.
+fn check_of(app: &App, lookup: &Path, repo: &str, table: &[(&'static str, &'static str)]) -> u8 {
+    let status = installation_check(app, lookup, repo, table);
     match owed_adapter_unit() {
         Some(lines) => {
             for line in lines {
@@ -2583,7 +2719,12 @@ fn owed_adapter_unit() -> Option<Vec<String>> {
 }
 
 /// The answers of GitHub to `--check`, beside the unit line of `check`.
-fn installation_check(app: &App, lookup: &Path, repo: &str) -> u8 {
+fn installation_check(
+    app: &App,
+    lookup: &Path,
+    repo: &str,
+    table: &[(&'static str, &'static str)],
+) -> u8 {
     let login = app.login(lookup).unwrap_or_default();
     let installation = text(&lookup.join("installation"))
         .and_then(|t| t.split_once(' ').map(|(_, id)| id.to_string()))
@@ -2604,34 +2745,24 @@ fn installation_check(app: &App, lookup: &Path, repo: &str) -> u8 {
     let Some(jwt) = app.jwt() else {
         return 1;
     };
-    let answer = curl(&jwt, &[], &installation_place(repo));
-    let Some(answer) = answer.and_then(|a| serde_json::from_slice::<Value>(&a).ok()) else {
+    let Some(answer) = installation_answer(&jwt, repo) else {
         eprintln!("tehas adapter-token: the app's installation could not be looked up on {repo}");
         return 1;
     };
-    if !answer["id"].is_number() {
+    if answer.id.is_none() {
         eprintln!(
             "tehas adapter-token: the app is not installed here on {repo}; install the app on it"
         );
         return 1;
     }
     say(&format!("installed here on {repo}"));
-    let mut lacking = 0;
-    for (what, level) in
-        tehas_adapter_api::stamp::permissions(tehas_ports::Scope::Session, read_only::on())
-    {
-        let have = answer["permissions"][what].as_str().unwrap_or("none");
-        if level_rank(have) < level_rank(level) {
-            say(&format!(
-                "lacking {what} {level}: the installation holds {have}"
-            ));
-            lacking += 1;
-        }
+    let lacking = lacking(&answer, table);
+    for (what, level, have) in &lacking {
+        say(&format!(
+            "lacking {what} {level}: the installation holds {have}"
+        ));
     }
-    if lacking > 0 {
-        return 1;
-    }
-    0
+    u8::from(!lacking.is_empty())
 }
 
 /// What the arguments ask for. Said before the settings are loaded.
@@ -2640,6 +2771,9 @@ pub struct Ask {
     pub check: bool,
     pub cycle: bool,
     pub session: bool,
+    /// The token the host's supervisor lends its own calls for a
+    /// container: asked by the supervisors alone.
+    pub lend: bool,
     pub read: bool,
     /// The release row: the update's read of the instance's release
     /// repository, narrowed to that repository alone
@@ -2650,7 +2784,7 @@ pub struct Ask {
 impl Ask {
     /// How many of the flags that name a token were given: at most one.
     fn tokens(&self) -> usize {
-        [self.cycle, self.session, self.read, self.release]
+        [self.cycle, self.session, self.lend, self.read, self.release]
             .iter()
             .filter(|on| **on)
             .count()
@@ -2684,6 +2818,7 @@ pub fn words(given: &[String]) -> Result<Ask, u8> {
             "--check" => std::mem::replace(&mut ask.check, true),
             "--cycle" => std::mem::replace(&mut ask.cycle, true) || ask.tokens() > 1,
             "--session" => std::mem::replace(&mut ask.session, true) || ask.tokens() > 1,
+            "--lend" => std::mem::replace(&mut ask.lend, true) || ask.tokens() > 1,
             "--read" => std::mem::replace(&mut ask.read, true) || ask.tokens() > 1,
             "--release" => std::mem::replace(&mut ask.release, true) || ask.tokens() > 1,
             _ => true,
@@ -2795,9 +2930,9 @@ fn kept_in(cycle: bool) -> PathBuf {
 /// one its installation and login are looked up in. The table of the asks,
 /// one law holds it (`one_table_laws_each_ask_its_scope_body_and_folder`):
 /// `--cycle` mints with the session scope, and the cycle of a read-only
-/// instance with the read scope; `--session` with session, `--read` with
-/// read, `--release` with files on `release` (TEHAS_RELEASE_REPO), and the
-/// bare ask with full. `repo` is
+/// instance with the read scope; `--session` with session, `--lend` with
+/// the lend's own narrowing, `--read` with read, `--release` with files on
+/// `release` (TEHAS_RELEASE_REPO), and the bare ask with full. `repo` is
 /// TEHAS_REPO. Pure: the caller reads the settings. Err is the line to say
 /// when a repository is not `<owner>/<name>`.
 fn chosen(
@@ -2833,6 +2968,8 @@ fn chosen(
             TokenDir::Session,
             Narrowing::of(repo, tehas_ports::Scope::Session, read_only),
         )
+    } else if ask.lend {
+        (TokenDir::Lend, Narrowing::lend(repo, read_only))
     } else if ask.cycle {
         (
             TokenDir::Cycle,
@@ -3242,7 +3379,12 @@ impl ReleaseLender {
             .take();
         match refused {
             Some(tehas_core::token_ask::Refused::NotInstalled(_)) => Ok(None),
-            Some(tehas_core::token_ask::Refused::Failed(why)) => Err(failed(why)),
+            // The release row's command never says a permission of the
+            // lend is lacking: here it is a failure like another.
+            Some(
+                tehas_core::token_ask::Refused::NotGranted(why)
+                | tehas_core::token_ask::Refused::Failed(why),
+            ) => Err(failed(why)),
             None => Err(failed("the token command gave no token".to_string())),
         }
     }
@@ -3295,6 +3437,8 @@ pub fn main(given: &[String]) -> u8 {
         // (tehas-app/tehas-factory#5622).
         let what = if ask.check {
             "--check"
+        } else if ask.lend {
+            "--lend"
         } else if ask.read {
             "--read"
         } else if ask.release {
@@ -3343,6 +3487,10 @@ pub fn main(given: &[String]) -> u8 {
     let app = App::loaded();
     if ask.check {
         // The check asks the installation, not a token: it mints nothing.
+        if ask.lend {
+            let table = tehas_adapter_api::stamp::lent(read_only::on());
+            return check_of(&app, &lookup, narrowing.repo(), table);
+        }
         return check(&app, &lookup, narrowing.repo());
     }
     let home = PathBuf::from(env::var_os("TEHAS_HOME").unwrap_or_default());
@@ -3484,6 +3632,8 @@ mod tests {
 
     #[cfg(test)]
     mod upstream_tests;
+
+    mod lend_row;
 
     /// The socket file is read by bootstrap's rules: a link at the name
     /// is refused, never followed (bootstrap refuses to write over one),

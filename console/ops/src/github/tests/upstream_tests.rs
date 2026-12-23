@@ -569,6 +569,7 @@ fn the_frame_scope_names_the_body_table_and_the_read_only_ask_alone_decides_it()
 fn the_app_only_asks_have_no_route_and_ask_nothing() {
     for given in [
         &["--read"][..],
+        &["--lend"][..],
         &["--check"][..],
         &["--release"][..],
         &["--cycle", "--check"][..],

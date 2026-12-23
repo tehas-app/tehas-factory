@@ -72,7 +72,7 @@ at `/run/tehas/forge`: `<name>-plan-<issue>.state/forge` for a turn and
 `~/tehas/dev/<name>.state/forge` for a session. `tehas plan` and `tehas dev`
 bind its socket themselves just before the container starts, serve it while
 the container runs, as the session (`Ours(Session)`), lending each call the
-session's own token, and end it and remove the socket when the container
+token below, and end it and remove the socket when the container
 ends, or when the command stops before. They set no mark of their own: the
 supervisor rides the cycles' socket, and the command's own calls keep the
 console's.
@@ -92,9 +92,12 @@ Known limits of forge.sock in 2.3:
   no adapter host.
 - The supervisor keeps the App's token in its memory for the cycle's life,
   renewed as it ages, where the relay asks for it at each write.
-- A cycle's reads of checks and runs through it are lent the cycle's own
-  token, which holds no Actions, Checks or Statuses read: the code host
-  refuses them until a later release lends a token that holds those reads.
+- Its calls but a cycle's issue writes are lent the token of
+  `tehasbot adapter-token --lend`: the container's own permissions with
+  Actions, Checks and Statuses read, kept in `state/adapter-lend` (mode 700)
+  and given to no container. Where the installation lacks one of those reads
+  the container's own token is lent, a line says so, and the code host
+  refuses the reads of checks and runs.
 - A supervisor holds at most 2 of the cycles' socket's 4 places, and a
   planning turn's and a dev session's ride the same socket as a cycle's.
   Any two busy supervisors, of cycles, turns or sessions, fill the 4, and a

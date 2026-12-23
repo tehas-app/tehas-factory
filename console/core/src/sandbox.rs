@@ -2234,6 +2234,7 @@ mod tests {
         assert_eq!(Kind::Session.app_dir(), Some(TokenDir::Session.relative()));
         for kind in [Kind::Cycle, Kind::Turn, Kind::Session] {
             assert_ne!(kind.app_dir(), Some(TokenDir::App.relative()), "{kind:?}");
+            assert_ne!(kind.app_dir(), Some(TokenDir::Lend.relative()), "{kind:?}");
         }
     }
 

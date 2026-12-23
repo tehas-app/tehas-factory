@@ -581,8 +581,8 @@ t_eq "$([ -e "$T/home/tehas/shim" ] && echo shim)" ""
 t_case "another app key is refused with 78 until --force, which replaces the key and drops the old token"
 printf 'another key\n' >"$T/app2.pem"
 stub_all
-mkdir -p "$T/home/tehas/state/github" "$T/home/tehas/state/adapter-read" "$T/home/tehas/state/adapter-release"
-echo ghs_old | tee "$T/home/tehas/state/adapter-read/token" "$T/home/tehas/state/adapter-release/token" >"$T/home/tehas/state/github/token"
+mkdir -p "$T/home/tehas/state/github" "$T/home/tehas/state/adapter-read" "$T/home/tehas/state/adapter-lend" "$T/home/tehas/state/adapter-release"
+echo ghs_old | tee "$T/home/tehas/state/adapter-lend/token" "$T/home/tehas/state/adapter-read/token" "$T/home/tehas/state/adapter-release/token" >"$T/home/tehas/state/github/token"
 run_setup "${app_args[@]}" --app-key-file "$T/app2.pem" --no-build
 t_eq "$t_rc" 78
 t_contains "$t_out" "adapter-app.pem"
@@ -592,7 +592,7 @@ run_setup "${app_args[@]}" --app-key-file "$T/app2.pem" --no-build --force
 t_eq "$t_rc" 0
 t_eq "$(cat "$cfg/adapter-app.pem")" "another key"
 t_eq "$(stat -c %a "$cfg/adapter-app.pem")" 600
-t_eq "$(ls "$T"/home/tehas/state/github/token "$T"/home/tehas/state/adapter-read/token "$T"/home/tehas/state/adapter-release/token 2>/dev/null)" ""
+t_eq "$(ls "$T"/home/tehas/state/github/token "$T"/home/tehas/state/adapter-lend/token "$T"/home/tehas/state/adapter-read/token "$T"/home/tehas/state/adapter-release/token 2>/dev/null)" ""
 
 t_case "another app ID is refused with 78 until --force, which forgets what was kept for the old app"
 stub_all
