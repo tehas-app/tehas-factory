@@ -23,10 +23,18 @@ const REQUIRED: &str = "TEHAS_USER_UNITS_REQUIRED";
 /// place stood there would test the hiding, not the units.
 const HIDDEN: [&str; 5] = ["/tmp", "/var/tmp", "/home", "/root", "/run/user"];
 
+/// What a law needs of this user's service manager. One that starts no
+/// service needs no sandbox: it must run where only the sandbox is missing.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Needs {
+    Manager,
+    Sandbox,
+}
+
 /// Whether `law` can stand the operator's units with its files at `place`.
 /// When it cannot, the reason is said, or fails the law where it must run.
-pub(crate) fn can_run(law: &str, place: &Path) -> bool {
-    let why = why_not(place);
+pub(crate) fn can_run(law: &str, needs: Needs, place: &Path) -> bool {
+    let why = why_not(needs, place);
     if why.is_empty() {
         return true;
     }
@@ -48,7 +56,7 @@ fn not_run(law: &str, why: &str, required: bool) -> String {
     format!("SKIPPED {law}: {why}")
 }
 
-fn why_not(place: &Path) -> Vec<String> {
+fn why_not(needs: Needs, place: &Path) -> Vec<String> {
     if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
         return vec!["this session has no XDG_RUNTIME_DIR".to_string()];
     }
@@ -57,11 +65,17 @@ fn why_not(place: &Path) -> Vec<String> {
     }
     // Asked once for the test program.
     static SANDBOX: OnceLock<Option<String>> = OnceLock::new();
-    let mut why: Vec<String> = SANDBOX
-        .get_or_init(|| no_sandbox(&seen_under))
-        .iter()
-        .cloned()
-        .collect();
+    lacking(needs, place, &|| {
+        SANDBOX.get_or_init(|| no_sandbox(&seen_under)).clone()
+    })
+}
+
+/// What a manager that answers does not give the law.
+fn lacking(needs: Needs, place: &Path, no_sandbox: &dyn Fn() -> Option<String>) -> Vec<String> {
+    let mut why = Vec::new();
+    if needs == Needs::Sandbox {
+        why.extend(no_sandbox());
+    }
     if HIDDEN.iter().any(|m| place.starts_with(m)) {
         why.push("the units' sandbox hides TMPDIR, set it elsewhere".to_string());
     }
@@ -96,7 +110,17 @@ fn seen_under(setting: &str) -> Result<String, String> {
     if done.status.success() {
         Ok(String::from_utf8_lossy(&done.stdout).into_owned())
     } else {
-        Err(done.status.to_string())
+        Err(ended(&done.status.to_string(), &done.stderr))
+    }
+}
+
+/// How a unit ended, with the last words of systemd-run: a manager that is
+/// busy reads differently from one that cannot build the sandbox.
+fn ended(status: &str, err: &[u8]) -> String {
+    let err = String::from_utf8_lossy(err);
+    match err.lines().map(str::trim).rfind(|l| !l.is_empty()) {
+        Some(last) => format!("{status}: {last}"),
+        None => status.to_string(),
     }
 }
 
@@ -116,6 +140,50 @@ fn a_manager_that_hides_no_home_or_starts_no_private_devices_builds_no_sandbox()
         why.contains("PrivateDevices") && why.contains("218"),
         "{why}"
     );
+}
+
+#[test]
+fn only_a_law_that_starts_the_service_needs_the_sandbox() {
+    let none = || Some("no sandbox".to_string());
+    let place = Path::new("/srv/place");
+    assert!(lacking(Needs::Manager, place, &none).is_empty());
+    assert_eq!(lacking(Needs::Sandbox, place, &none), ["no sandbox"]);
+    assert_eq!(lacking(Needs::Manager, Path::new("/tmp/x"), &none).len(), 1);
+}
+
+#[test]
+fn the_last_words_of_systemd_run_are_in_the_reason() {
+    assert_eq!(ended("exit status: 218", b"\n"), "exit status: 218");
+    assert_eq!(
+        ended("exit status: 1", b"first\nthe manager is busy\n\n"),
+        "exit status: 1: the manager is busy"
+    );
+}
+
+/// The setting as the environment gives it, read by a law that cannot run on
+/// any host: its place is under /tmp.
+#[test]
+fn the_setting_decides_whether_a_law_that_cannot_run_fails() {
+    let passes = |value: Option<&str>| {
+        let mut law = Command::new(std::env::current_exe().expect("this test program"));
+        law.args(["--exact", "with_no_program_installed_nothing_listens"])
+            .env("TMPDIR", "/tmp")
+            .env_remove(REQUIRED);
+        if let Some(value) = value {
+            law.env(REQUIRED, value);
+        }
+        let done = law.output().expect("the law ends");
+        let said = String::from_utf8_lossy(&done.stderr).into_owned()
+            + &String::from_utf8_lossy(&done.stdout);
+        assert!(
+            said.contains("SKIPPED with_no")
+                || said.contains("with_no_program_installed_nothing_listens cannot run here"),
+            "{said}"
+        );
+        done.status.success()
+    };
+    assert!(passes(None) && passes(Some("0")));
+    assert!(!passes(Some("1")) && !passes(Some("")));
 }
 
 #[test]

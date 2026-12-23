@@ -261,7 +261,7 @@ tree_key() {
     # The list itself, which git add -A cannot see, and CI, which is no file.
     # A file and its contents cannot print the same line: a list whose first
     # line is '42' hashes to an object id, which is no 'names 42'.
-    echo "names ${CI-} ${TEHAS_USER_UNITS_REQUIRED-}"
+    echo "names ${CI-} ${TEHAS_USER_UNITS_REQUIRED+=$TEHAS_USER_UNITS_REQUIRED}"
     [ -f scripts/check-generic.names ] && git hash-object scripts/check-generic.names
     for t in bash jq shellcheck cargo rustc node "${TEHAS_TSC:-tsc}"; do
       ! command -v "$t" >/dev/null || "$t" --version 2>&1 | head -n 1

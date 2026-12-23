@@ -386,16 +386,18 @@ beside the build elsewhere. `TEHAS_VERIFY_MEMORY` names another mount, or none
 when it is empty.
 
 Four laws in `console/operator/tests/gate_real_laws.rs` stand the operator's
-units under your user's own service manager. The manager must be able to hide
-the homes from a unit and to give it private devices: a host that keeps user
-namespaces from ordinary programs cannot, and that protection stays on. The
-units' sandbox also hides `/tmp`, `/var/tmp` and the homes, so `TMPDIR` must be
-elsewhere. A law that cannot run has a line of its own after the step of the
-workspace's tests, `skip  <law> (<reason>)`. The step's count of passed tests
-still holds it, so a pass of the gate with such a line says nothing about that
-law. Run the laws once at the same commit on a host that can, from `console/`,
-with a short `TMPDIR` outside those places. `TEHAS_USER_UNITS_REQUIRED=1` makes
-a law that cannot run fail with its reason:
+units under your user's own service manager. The three that start the
+operator's service need a manager that can hide the homes from a unit and give
+it private devices: a host that keeps user namespaces from ordinary programs
+cannot, and that protection stays on. The fourth starts the socket alone and
+runs there too. All four need a manager that answers, and a `TMPDIR` outside
+`/tmp`, `/var/tmp` and the homes, which the units' sandbox hides. A law that
+cannot run has a line of its own after the step of the workspace's tests,
+`skip  <law> (<reason>)`. The step's count of passed tests still holds it, so a
+pass of the gate with such a line says nothing about that law. Run the laws
+once at the same commit on a host that can, from `console/`, with a short
+`TMPDIR` outside those places. `TEHAS_USER_UNITS_REQUIRED=1` makes
+a law that cannot run fail with its reason, as any value but 0 does:
 
 ```
 TMPDIR=<dir> TEHAS_USER_UNITS_REQUIRED=1 cargo nextest run --locked -p tehas-operator --test gate_real_laws
