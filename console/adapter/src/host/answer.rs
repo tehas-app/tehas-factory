@@ -519,7 +519,7 @@ const BRANCH_SHOWN: usize = 100;
 /// the line, without the characters a reader does not see, its other
 /// control characters replaced as in any line from outside
 /// (`tehas_core::text::trim`), and cut at [`BRANCH_SHOWN`].
-fn misnamed_line(no: ChangeNo, why: &Misnamed) -> String {
+fn misnamed_line(no: p::ChangeNo, why: &Misnamed) -> String {
     let (what, named) = match why {
         Misnamed::NoBranch => ("a name git refuses", None),
         Misnamed::Another(b) => ("another branch than the change's own", Some(b)),

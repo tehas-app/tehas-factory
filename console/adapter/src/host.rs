@@ -2081,7 +2081,7 @@ impl Given for Data {
 
     /// A merge-as that named what is not the branch it was to delete is a
     /// line of the log: the caller hears only that the answer is unread.
-    fn misnamed(&mut self, no: ChangeNo, why: &Misnamed) {
+    fn misnamed(&mut self, no: p::ChangeNo, why: &Misnamed) {
         eprintln!("adapter[{}]: {}", self.instance, misnamed_line(no, why));
     }
 
