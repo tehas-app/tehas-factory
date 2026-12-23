@@ -734,7 +734,7 @@ fn a_connect_that_waits_ends_6_and_sends_nothing() {
 #[test]
 fn no_control_character_of_an_answer_is_printed() {
     let mut b = blueprint();
-    let hidden = "\u{ad}\u{61c}\u{180e}\u{200b}\u{200d}\u{200f}\u{2028}\u{2029}\u{202e}\u{2060}\u{2066}\u{2069}\u{3164}\u{fe0f}\u{feff}\u{fff9}\u{13430}\u{1d173}\u{e0001}\u{e0041}";
+    let hidden = "\u{ad}\u{61c}\u{180e}\u{200b}\u{200d}\u{200f}\u{2028}\u{2029}\u{202e}\u{2060}\u{2066}\u{2069}\u{feff}\u{fff9}\u{13430}\u{1d173}\u{e0001}\u{e0041}";
     b.body = format!("a\u{1b}[31m\u{9b}31m\u{7f}\r\nb{hidden}é\u{1f600}\u{645}");
     let at = listen(vec![Then::Say(good(b.clone()))]);
     let (_, out, _) = run_at(&at.sock, WAIT, "", &["blueprint", "view", "7"]);

@@ -413,9 +413,9 @@ are others.
 An answer is one line of JSON on standard output, with `--json` or without
 it: `forge`, the version of the answers, `port` and `method`, the call that
 was made, `ok`, and `data`, what the port answered. (`site version` prints
-plain lines without `--json`.) A control character of an answer, and one that
-is not seen or turns the order of a line, stands there as a JSON escape: the
-value is the same. A call that fails prints nothing there. The program uses
+plain lines without `--json`.) A control character of an answer, a line
+separator and an invisible format character, such as one that turns the order
+of a line, stand there as JSON escapes: the value is the same. A call that fails prints nothing there. The program uses
 one connection for a run and waits at most 120 seconds for it, and 120 for
 each answer. It reads no variable of the environment.
 

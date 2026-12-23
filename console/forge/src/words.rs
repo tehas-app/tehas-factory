@@ -10,6 +10,7 @@
 
 use tehas_adapter_api::caller::HOST_NOT_MERGEABLE;
 use tehas_adapter_api::sockets::Port;
+use tehas_core::textcheck::invisible;
 use tehas_core::time::iso;
 use tehas_ports::{Lost, Outcome, Passing, Pool, Refusal, Sent, Unread};
 
@@ -405,33 +406,11 @@ pub fn words(call: &Call, end: &End) -> String {
         .replace("{path}", &path)
 }
 
-/// Whether `c` may stand in no line of ours as it is: a control character,
-/// one that turns the order of a line, or one that is not seen. The last are
-/// Unicode's Default_Ignorable_Code_Point, the separators of lines and
-/// paragraphs, and the controls of notes between lines and of hieroglyphs.
+/// Whether `c` may stand in no line of ours as it is: a control character, a
+/// separator of lines or paragraphs, or a format character, which is not seen
+/// and may turn the order of a line.
 pub fn unseen(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{ad}'
-                | '\u{34f}'
-                | '\u{61c}'
-                | '\u{115f}'..='\u{1160}'
-                | '\u{17b4}'..='\u{17b5}'
-                | '\u{180b}'..='\u{180f}'
-                | '\u{200b}'..='\u{200f}'
-                | '\u{2028}'..='\u{202e}'
-                | '\u{2060}'..='\u{206f}'
-                | '\u{3164}'
-                | '\u{fe00}'..='\u{fe0f}'
-                | '\u{feff}'
-                | '\u{ffa0}'
-                | '\u{fff0}'..='\u{fffb}'
-                | '\u{13430}'..='\u{1343f}'
-                | '\u{1bca0}'..='\u{1bca3}'
-                | '\u{1d173}'..='\u{1d17a}'
-                | '\u{e0000}'..='\u{e0fff}'
-        )
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') || invisible(c)
 }
 
 /// What a caller typed, fit for one line of ours: what is [`unseen`]
