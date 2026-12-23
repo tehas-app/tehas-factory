@@ -89,6 +89,16 @@ fn lock_held(w: &World, ago: u64) -> File {
     f
 }
 
+/// The poll said that the lock is held, and nothing else.
+#[track_caller]
+fn held_alone(out: &str) {
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(
+        matches!(lines.as_slice(), [l] if l.ends_with(" another poll holds the dispatcher's lock")),
+        "{out}"
+    );
+}
+
 #[test]
 fn a_poll_that_finds_the_lock_held_for_longer_than_a_turn_may_take_says_so_once_and_exits_0() {
     let w = World::new("st-stuck");
@@ -116,16 +126,16 @@ fn a_poll_that_finds_the_lock_held_for_longer_than_a_turn_may_take_says_so_once_
     let r = w.poll();
     drop(s);
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(r.out, "");
+    held_alone(&r.out);
 }
 
 #[test]
-fn a_poll_that_finds_the_lock_held_for_a_short_while_says_nothing() {
+fn a_poll_that_finds_the_lock_held_for_a_short_while_says_only_that_it_is_held() {
     let (w, served) = served_world(&tehas_ports::fake::World::new(), "st-held-short", 1);
     let _lock = lock_held(&w, 60);
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(r.out, "");
+    held_alone(&r.out);
     let r = w.dispatch(&["--dry-run"]);
     drop(served);
     has(&r.out, "another poll holds the dispatcher's lock");

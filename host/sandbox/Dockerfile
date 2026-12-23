@@ -252,6 +252,8 @@ USER root
 # the install; the browsers are fetched by the command below, not by a package's
 # postinstall hook. Only the headless shell: a container has no display, so a
 # cycle's browser runs headless, and the full Chromium beside it was 594M.
+# --with-deps installs the browsers' system packages with apt, so a mirror
+# mid-sync fails it as it fails an apt step: it is tried once more after a pause.
 COPY npm/playwright/package.json npm/playwright/package-lock.json /opt/pin/playwright/
 # Browsers live outside any home directory so every user can read them.
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
@@ -263,7 +265,13 @@ RUN export npm_config_cache=/tmp/npm-cache \
  && echo "${PLAYWRIGHT_LOCK_SHA256}  package-lock.json" | sha256sum -c - \
  && node -e 'const v=process.argv[1], p=require("./package.json"), l=require("./package-lock.json"); if (p.dependencies.playwright !== v || l.packages[""].dependencies.playwright !== v || l.packages["node_modules/playwright"].version !== v) { console.error("sandbox: the Playwright pin is not " + v); process.exit(1) }' "$PLAYWRIGHT_VERSION" \
  && npm ci --ignore-scripts --no-fund --no-audit \
- && ./node_modules/.bin/playwright install --with-deps --only-shell chromium \
+ && for try in 1 2; do \
+      ./node_modules/.bin/playwright install --with-deps --only-shell chromium \
+      && break; \
+      [ "$try" = 1 ] || exit 1; \
+      echo "sandbox: the browser dependencies failed, trying once more in 30 seconds" >&2; \
+      rm -rf /var/lib/apt/lists/*; sleep 30; \
+    done \
  && chmod -R a+rX /opt/ms-playwright \
  && rm -rf /var/lib/apt/lists/* /tmp/npm-cache /opt/pin \
  && if [ -e /home/vscode/.npm ] && [ -n "$(find /home/vscode/.npm -user root -print -quit)" ]; then echo "sandbox: /home/vscode/.npm holds files of root" >&2; exit 1; fi

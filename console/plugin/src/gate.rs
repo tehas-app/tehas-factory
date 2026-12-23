@@ -230,6 +230,20 @@ fn refused(why: &str) -> Response {
     )
 }
 
+/// The sign-in's answer to a name that is not pinned, is turned off or is
+/// not ready: the names are public in `live/plugins.json`, so the cause is
+/// said.
+fn not_served() -> Response {
+    Response::with(
+        404,
+        "text/html; charset=utf-8",
+        page::refusal(
+            "No such plugin",
+            "No plugin of that name is served here. A sign-in starts from the view of a plugin that is pinned, turned on and ready on this host.",
+        ),
+    )
+}
+
 /// A page with the policy `policy`.
 fn document(status: u16, bytes: Vec<u8>, policy: &str) -> Response {
     let mut r = Response::with(status, "text/html; charset=utf-8", bytes);
@@ -591,11 +605,18 @@ impl Gate {
     }
 
     /// `/_auth/start?for=<name>&back=<path>`: the dock's link. The name is
-    /// one of the settings', and the browser goes on to that name's ask.
+    /// one of the settings' that the catalog holds a view of to serve:
+    /// pinned, ready at its pin, granted a view and turned on. The browser
+    /// goes on to that name's ask.
     fn start(&self, req: &Request) -> Response {
         let asked = path::query(&req.target, "for").unwrap_or_default();
-        let Some(name) = self.settings.plugins.iter().find(|p| **p == asked) else {
-            return Response::empty(404);
+        let Some(name) = self
+            .settings
+            .plugins
+            .iter()
+            .find(|p| **p == asked && self.catalog.facts(p).is_some_and(|f| f.view))
+        else {
+            return not_served();
         };
         let back = path::query(&req.target, "back")
             .and_then(|b| path::back(&b))

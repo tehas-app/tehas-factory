@@ -1917,7 +1917,9 @@ install_rukas() {
     die "git checkout of $rukas_want failed in the pi-rukas clone in $dir: ${why:-git gave no reason}"
   # A login shell exports PI_ENSEMBLE_IMAGE as the tehas sandbox image. The
   # installer would pull that name, fail, and build upstream's image over it.
-  (cd "$dir" && env -u PI_ENSEMBLE_IMAGE ./install.sh >"$TEHAS_HOME/tmp/pi-rukas-install.log" 2>&1) ||
+  # Its image step runs only when Docker's daemon answers: with none at
+  # DOCKER_HOST it pulls no floating :latest of its own, which tehas never runs.
+  (cd "$dir" && env -u PI_ENSEMBLE_IMAGE DOCKER_HOST=unix:///dev/null ./install.sh >"$TEHAS_HOME/tmp/pi-rukas-install.log" 2>&1) ||
     die "pi-rukas's installer failed, see $TEHAS_HOME/tmp/pi-rukas-install.log"
 }
 

@@ -107,19 +107,33 @@ tmp=$(mktemp -d) || exit 1
 # system with a path short enough for the 108 bytes of a socket's path.
 # The whole candidate must fit, not the base alone: the shell tests append
 # their tail, the socks join and the door socket, so a candidate over 48
-# gives its room back and the next base is tried. When none fits, the
-# scratch stays the short temporary directory one.
+# gives its room back and the next base is tried. The bound holds on every
+# road: a temporary directory over it, a long TMPDIR on the build's file
+# system among them, is left for /tmp, then $HOME, then beside the build,
+# on any file system, and when none of them fits the gate stops here and
+# names the length rather than let the socket laws fail one by one.
 work=$tmp
 built=${CARGO_TARGET_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/console/target}
-if mkdir -p "$built" 2>/dev/null && [ "$(stat -c %d "$tmp")" != "$(stat -c %d "$built")" ]; then
-  for base in "${HOME:-}" "$(dirname "$built")"; do
-    [ -n "$base" ] && [ "${#base}" -le 40 ] && [ -w "$base" ] &&
-      [ "$(stat -c %d "$base")" = "$(stat -c %d "$built")" ] || continue
-    cand=$(mktemp -d "$base/.tv.XXXXXX") || break
-    if [ "${#cand}" -le 48 ]; then work=$cand; break; fi
+pick() { # same-file-system-only base...: work is the first candidate that fits
+  local same=$1 base cand
+  shift
+  for base; do
+    [ -n "$base" ] && [ "${#base}" -le 40 ] && [ -w "$base" ] || continue
+    [ "$same" = 0 ] || [ "$(stat -c %d "$base")" = "$(stat -c %d "$built")" ] || continue
+    cand=$(mktemp -d "$base/.tv.XXXXXX") || continue
+    if [ "${#cand}" -le 48 ]; then work=$cand; return 0; fi
     rmdir "$cand"
   done
+  return 1
+}
+if mkdir -p "$built" 2>/dev/null && [ "$(stat -c %d "$tmp")" != "$(stat -c %d "$built")" ]; then
+  pick 1 "${HOME:-}" "$(dirname "$built")"
 fi
+[ "${#work}" -le 48 ] || pick 0 /tmp "${HOME:-}" "$(dirname "$built")" || {
+  echo "verify.sh: the tests' scratch $tmp is ${#tmp} characters, over the 48 a socket's path leaves it, and neither /tmp, HOME nor the build's directory gives a shorter one: set a shorter TMPDIR" >&2
+  rm -rf "$tmp"
+  exit 1
+}
 # The two long steps run side by side, each in a process group of its own, so
 # that one that failed can end the other, and an interrupt ends both.
 # The jobs not yet waited for are the roots of the walk below; a job's group

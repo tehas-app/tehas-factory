@@ -23,7 +23,10 @@
 //!
 //! With an upstream named the industry makes the labels: the command makes
 //! none, names each row the site does not hold, and pins the granting
-//! labels the site holds, read through the operator's site as above.
+//! labels the site holds, read through the operator's site as above. The
+//! industry runs it after each step that makes a label, so once the file
+//! exists a label the site says was made in the minute before the run is
+//! pinned as one made by this run.
 
 use std::env;
 use std::path::Path;
@@ -153,7 +156,8 @@ fn pin_only(home: &Path) -> u8 {
             missing = 1;
         }
     }
-    missing.max(told(site::pin_reads(home, &held, &held)))
+    let now = tehas_core::time::now();
+    missing.max(told(site::pin_after_maker(home, &held, now)))
 }
 
 pub fn main(given: &[String]) -> u8 {
