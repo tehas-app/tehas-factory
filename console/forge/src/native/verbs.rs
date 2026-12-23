@@ -287,7 +287,7 @@ fn limit(given: &Given<'_>) -> Result<NonZeroU32, Stop> {
 /// The text of the body file, `-` for standard input, read to its end but
 /// no further than one byte past what a frame can hold, and within the time
 /// a run waits.
-fn body(given: &Given<'_>, io: &mut Io<'_>) -> Result<Answer, Stop> {
+fn body(given: &Given<'_>, io: &mut Io<'_>) -> Result<String, Stop> {
     let path = given.value(BODY).unwrap_or_default();
     let most = u64::try_from(FORGE_MAX).unwrap_or(u64::MAX);
     let stdin = (path == "-").then(|| std::mem::replace(&mut io.stdin, Box::new(io::empty())));
