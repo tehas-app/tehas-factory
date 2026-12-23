@@ -4,12 +4,11 @@
 //! make, which are its own. The one module that writes that command's words.
 
 use std::ffi::OsStr;
-use std::io;
 use std::path::Path;
 
 use crate::exit::{self, End};
 use crate::words::{echoed, name, words, Call};
-use crate::{Io, FORGE};
+use crate::{print, Io, FORGE};
 
 /// The name this face is run as.
 pub const NAME: &str = "gh";
@@ -28,15 +27,18 @@ pub fn is_face(argv0: &OsStr) -> bool {
 }
 
 /// Runs a line of this face, its words without the program's own name.
-pub(crate) fn run(args: &[String], io: &mut Io<'_>) -> io::Result<u8> {
+pub(crate) fn run(args: &[String], io: &mut Io<'_>) -> u8 {
     if let [only] = args {
         if only == "--version" {
-            writeln!(io.stdout, "gh version {AS} (tehas-forge {FORGE})")?;
-            return Ok(exit::OK);
+            return print(
+                io,
+                &format!("gh version {AS} (tehas-forge {FORGE})\n"),
+                None,
+            );
         }
     }
     let _ = io.stderr.write_all(outside(&args.join(" ")).as_bytes());
-    Ok(exit::OUTSIDE)
+    exit::OUTSIDE
 }
 
 /// The line for the words `said` that this face does not serve.

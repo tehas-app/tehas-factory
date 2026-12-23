@@ -3146,11 +3146,13 @@ fn a_second_give_while_the_stub_container_runs_keeps_the_new_token_in_the_login_
         quote(T_FIRST),
         console.display()
     );
+    d.w.ends_job("dev");
     let r = d.w.sh(&format!(
         "rm -f \"$T/calls/give.rc\"\n\
-         ( i=0; while [ $i -lt 7500 ]; do \
+         set -m\n\
+         ( i=0; while [ $i -lt 7500 ] && [ -d \"$T/calls\" ]; do \
            if [ -d {dir} ] && [ ! -e {dir}/token ]; then \
-             k=0; while [ $k -lt 200 ]; do {giving}; \
+             k=0; while [ $k -lt 200 ] && [ -d \"$T/calls\" ]; do {giving}; \
                [ \"$(cat \"$T/calls/give.rc\")\" = 0 ] && break; sleep 0.05; k=$((k+1)); done; \
              break; \
            fi; sleep 0.02; i=$((i+1)); \
@@ -3159,6 +3161,7 @@ fn a_second_give_while_the_stub_container_runs_keeps_the_new_token_in_the_login_
             echo $? >\"$T/calls/dev.rc.w\"; \
             mv \"$T/calls/dev.rc.w\" \"$T/calls/dev.rc\"; }} \
             </dev/null >\"$T/calls/dev.out\" 2>&1 &\n\
+         echo $! >\"$T/calls/dev.pid\"\n\
          n=0; while [ $n -lt 7500 ]; do \
            grep -qs -- '/run/tehas/adapter' \"$T\"/calls/docker.args.* && \
              [ \"$(cat \"$T/calls/give.rc\" 2>/dev/null)\" = 0 ] && break; \
@@ -3238,6 +3241,7 @@ impl Dev {
     fn dev_behind(&self, words: &[&str]) -> PathBuf {
         let words: Vec<String> = words.iter().map(|w| quote(w)).collect();
         let cmd = self.t().join("tree/bin/tehas");
+        self.w.ends_job("dev");
         let r = self.w.sh(&format!(
             "set -m\n\
              {{ '{}' dev {}; echo $? >\"$T/calls/dev.rc.w\"; \
@@ -3310,6 +3314,26 @@ fn an_app_token_session_is_answered_on_forge_sock_as_the_session() {
     }
 }
 
+/// A case that fails before it lets its session go leaves no job behind.
+#[test]
+fn a_case_that_fails_leaves_no_session_behind() {
+    let mut pid = String::new();
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let d = Dev::short();
+        let _stand = d.w.serve(forge::world());
+        forge::rows_answered(&d.w);
+        d.w.stub(DOCKER_BIN, &forge_docker(&d));
+        fs::create_dir_all(d.t().join("fx")).unwrap();
+        d.dev_behind(&[]);
+        // The container stands, and nothing but the case ends it.
+        assert!(forge::stands_within(&d.t().join("calls/forge.seen"), 120));
+        pid = read(d.t().join("calls/dev.pid"));
+        panic!("the case fails here, as this law wants it to");
+    }));
+    assert!(failed.is_err() && !pid.is_empty());
+    assert!(!forge::left_behind(&pid, 5), "job {pid} was left");
+}
+
 /// Ctrl-C while the container runs ends the session's supervisor with
 /// it: the socket is gone once the command has ended.
 #[test]
@@ -3378,19 +3402,6 @@ fn a_session_with_no_adapter_host_is_served_no_forge_sock() {
     assert_eq!(fs::read_dir(d.state.join("forge")).unwrap().count(), 0);
 }
 
-/// The home's state store answers `id` as the project's id on record.
-fn on_record(d: &Dev, id: &str) {
-    let store = d.w.home.join("libexec/store");
-    fs::create_dir_all(store.parent().unwrap()).unwrap();
-    tehas_core::testing::write_exe(
-        &store,
-        format!(
-            "#!/bin/sh\necho '{{\"api\":1,\"ok\":true,\"verb\":\"project-pin\",\"id\":\"{id}\"}}'\n"
-        ),
-    )
-    .unwrap();
-}
-
 /// A comment on change #8 through forge.sock: Ok, or the end in words.
 fn comment_8(sock: &Path) -> Result<(), String> {
     use tehas_adapter_api::typed::{decode, encode};
@@ -3423,7 +3434,7 @@ fn an_app_token_sessions_write_is_held_to_the_project_pin() {
     forge::rows_answered(&d.w);
     d.w.stub(DOCKER_BIN, &forge_docker(&d));
     fs::create_dir_all(d.t().join("fx")).unwrap();
-    on_record(&d, "elsewhere");
+    forge::on_record(&d.w, "elsewhere");
     let sock = d.dev_behind(&[]);
     assert_eq!(
         comment_8(&sock),
@@ -3436,7 +3447,7 @@ fn an_app_token_sessions_write_is_held_to_the_project_pin() {
     for f in ["fx/letgo", "calls/dev.rc", "calls/dev.out"] {
         let _ = fs::remove_file(d.t().join(f));
     }
-    on_record(&d, world.project_id().as_str());
+    forge::on_record(&d.w, world.project_id().as_str());
     let sock = d.dev_behind(&[]);
     assert_eq!(comment_8(&sock), Ok(()));
     write(d.t().join("fx/letgo"), "go\n");
@@ -3490,7 +3501,7 @@ fn an_app_token_sessions_container_comments_on_a_change_with_tehas_forge() {
     forge::rows_answered(&d.w);
     d.w.stub(DOCKER_BIN, &forge_docker(&d));
     fs::create_dir_all(d.t().join("fx")).unwrap();
-    on_record(&d, "elsewhere");
+    forge::on_record(&d.w, "elsewhere");
     let sock = d.dev_behind(&[]);
     let ((status, out, err), reply) =
         overheard(&sock, |tap| forge::forge(tap, COMMENT_8, &[], "Done."));
@@ -3510,7 +3521,7 @@ fn an_app_token_sessions_container_comments_on_a_change_with_tehas_forge() {
     for f in ["fx/letgo", "calls/dev.rc", "calls/dev.out"] {
         let _ = fs::remove_file(d.t().join(f));
     }
-    on_record(&d, world.project_id().as_str());
+    forge::on_record(&d.w, world.project_id().as_str());
     let sock = d.dev_behind(&[]);
     let posted: tehas_ports::Posted<tehas_ports::CommentId> =
         forge::data(forge::forge(&sock, COMMENT_8, &[], "Done."));

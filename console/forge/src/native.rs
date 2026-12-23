@@ -1,11 +1,11 @@
 //! The native face: `tehas-forge <noun> <verb>`, one table of its verbs.
 //! Flags stand in the table without their dashes; the parser adds them.
 
-use std::io;
+use std::io::Error;
 
-use crate::exit::{self, End};
+use crate::exit::{self, End, Kind};
 use crate::words::{echoed, name, words, Call};
-use crate::{gh, Io};
+use crate::{gh, print, Io};
 
 mod verbs;
 
@@ -24,8 +24,16 @@ pub struct Verb {
     run: Run,
 }
 
-/// Runs a command, and gives its text for standard output.
-type Run = fn(&Given<'_>, &mut Io<'_>) -> Result<String, Stop>;
+/// Runs a command, and gives its answer.
+type Run = fn(&Given<'_>, &mut Io<'_>) -> Result<Answer, Stop>;
+
+/// What a command answers.
+struct Answer {
+    /// Its text for standard output.
+    text: String,
+    /// The call it answers, where it made one.
+    call: Option<Call>,
+}
 
 /// A flag of a command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,7 +103,11 @@ impl<'a> Given<'a> {
         let mut flags: Vec<(&'static str, &'a str)> = Vec::new();
         let mut rest = rest.iter();
         while let Some(&word) = rest.next() {
-            let flag = word
+            let (name, joined) = match word.split_once('=') {
+                Some((name, value)) => (name, Some(value)),
+                None => (word, None),
+            };
+            let flag = name
                 .strip_prefix("--")
                 .and_then(|w| verb.flags.iter().find(|f| f.name == w));
             let Some(flag) = flag else {
@@ -106,13 +118,22 @@ impl<'a> Given<'a> {
                 continue;
             };
             if flags.iter().any(|(name, _)| *name == flag.name) {
-                return Err(format!("{word} is given twice"));
+                return Err(format!("{name} is given twice"));
             }
-            let value = match flag.value {
-                None => "",
-                Some(what) => rest
-                    .next()
-                    .ok_or_else(|| format!("{word} needs its {what}"))?,
+            let value = match (flag.value, joined) {
+                (None, None) => "",
+                (None, Some(_)) => return Err(format!("{name} takes no value")),
+                (Some(_), Some(value)) => value,
+                (Some(what), None) => match rest.next() {
+                    Some(&next) if next == "-" || !next.starts_with('-') => next,
+                    // A flag, or a value that looks like one: not guessed.
+                    Some(_) => {
+                        return Err(format!(
+                            "{name} needs its {what}; one that begins with a dash is given as {name}={what}"
+                        ))
+                    }
+                    None => return Err(format!("{name} needs its {what}")),
+                },
             };
             flags.push((flag.name, value));
         }
@@ -170,47 +191,49 @@ pub(crate) fn no_text(io: &mut Io<'_>) -> u8 {
 }
 
 /// Runs a line of this face, its words without the program's own name.
-pub(crate) fn run(args: &[String], io: &mut Io<'_>) -> io::Result<u8> {
+pub(crate) fn run(args: &[String], io: &mut Io<'_>) -> u8 {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words[..] {
-        ["--help" | "-h" | "help"] => print(io, &help()),
-        ["help", face] if face == gh::NAME => print(io, &gh::help()),
-        ["--version"] => print(io, &format!("tehas-forge {}\n", env!("CARGO_PKG_VERSION"))),
-        [] => Ok(wrong(io, "no command", USAGE)),
+        ["--help" | "-h" | "help"] => print(io, &help(), None),
+        ["help", face] if face == gh::NAME => print(io, &gh::help(), None),
+        ["--version"] => print(
+            io,
+            &format!("tehas-forge {}\n", env!("CARGO_PKG_VERSION")),
+            None,
+        ),
+        [] => wrong(io, "no command", USAGE),
         [noun, verb, ref rest @ ..] => {
             match VERBS.iter().find(|v| v.noun == noun && v.verb == verb) {
                 Some(found) => one(found, rest, io),
-                None => Ok(unknown(io, &format!("{noun} {verb}"))),
+                None => unknown(io, &format!("{noun} {verb}")),
             }
         }
-        [word] => Ok(unknown(io, word)),
+        [word] => unknown(io, word),
     }
 }
 
-fn one(verb: &Verb, rest: &[&str], io: &mut Io<'_>) -> io::Result<u8> {
+fn one(verb: &Verb, rest: &[&str], io: &mut Io<'_>) -> u8 {
     if let ["--help" | "-h"] = rest {
-        return print(io, &format!("{}\n\n{}\n", verb.usage(), verb.does));
+        return print(io, &format!("{}\n\n{}\n", verb.usage(), verb.does), None);
     }
     let said = format!("{} {}", verb.noun, verb.verb);
     let stop = match Given::read(verb, rest) {
         Ok(given) => match (verb.run)(&given, io) {
-            Ok(text) => return print(io, &text),
+            Ok(Answer { text, call }) => {
+                let made = call.as_ref().filter(|c| c.kind() != Kind::Read);
+                return print(io, &text, made.map(|call| (&*said, call)));
+            }
             Err(stop) => stop,
         },
         Err(what) => Stop::Usage(what),
     };
-    Ok(match stop {
+    match stop {
         Stop::Usage(what) => wrong(io, &format!("{said}: {what}"), &verb.usage()),
         Stop::Ended(call, end) => {
             let _ = io.stderr.write_all(line(&said, &call, &end).as_bytes());
             exit::native(&end, call.kind())
         }
-    })
-}
-
-fn print(io: &mut Io<'_>, text: &str) -> io::Result<u8> {
-    io.stdout.write_all(text.as_bytes())?;
-    Ok(exit::OK)
+    }
 }
 
 fn unknown(io: &mut Io<'_>, said: &str) -> u8 {
@@ -234,6 +257,13 @@ pub fn line(said: &str, call: &Call, end: &End) -> String {
     )
 }
 
+/// The line on standard error for a write that is made, `call`, which the
+/// command `said` asked, and whose answer was not printed.
+pub(crate) fn unprinted(said: &str, call: &Call, why: &Error) -> String {
+    let it = call.no.map(|n| format!(" #{n}")).unwrap_or_default();
+    format!("tehas-forge: {said}: answered, and the write is made, but its answer could not be printed: {why}. Read{it} before you ask again\n")
+}
+
 /// What `tehas-forge help` prints.
 pub fn help() -> String {
     let mut out = format!("{USAGE}\n\nCommands:\n");
@@ -241,7 +271,7 @@ pub fn help() -> String {
         out += &format!("  {}\n      {}\n", verb.line(), verb.does);
     }
     out += &format!(
-        "\n  help, --help, -h   this text\n  help {}            the face of that name\n  --version          the version of this program\n\nExit statuses:\n{}",
+        "\nA value that begins with a dash is given with an equals sign: --title=--x\n\n  help, --help, -h   this text\n  help {}            the face of that name\n  --version          the version of this program\n\nExit statuses:\n{}",
         gh::NAME,
         statuses(exit::NATIVE)
     );

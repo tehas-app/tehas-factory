@@ -383,6 +383,33 @@ impl World {
         self.end_guards.borrow_mut().push(Box::new(f));
     }
 
+    /// The job `name` of a case, started in the background and standing until
+    /// `fx/letgo`, ends with the world: its status is `calls/<name>.rc` and
+    /// its process group, where it is a job of its own, `calls/<name>.pid`.
+    /// A case that passed has waited for the status, and nothing is done. The
+    /// folder goes with the world, so the job is let go before.
+    pub fn ends_job(&self, name: &'static str) {
+        let t = self.t.path().to_path_buf();
+        self.on_end(move || {
+            let rc = t.join(format!("calls/{name}.rc"));
+            let ended = || {
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                while !rc.is_file() && std::time::Instant::now() < until {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                rc.is_file()
+            };
+            if rc.is_file() || fs::write(t.join("fx/letgo"), "go\n").is_ok() && ended() {
+                return;
+            }
+            if let Ok(pid) = fs::read_to_string(t.join(format!("calls/{name}.pid"))) {
+                let _ = Command::new("kill")
+                    .args(["-KILL", "--", &format!("-{}", pid.trim())])
+                    .status();
+            }
+        });
+    }
+
     /// The console of this build, which every run is given as TEHAS_CONSOLE.
     pub fn console(&self) -> &Path {
         &self.console
