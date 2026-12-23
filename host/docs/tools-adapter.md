@@ -307,7 +307,7 @@ socket of the cycle's supervisor, in `/run/tehas/forge`, mounted read-only.
 A client in the container writes one frame per call of a closed list of port
 methods, and `tehas work` asks the adapter host for it as the cycle, lending
 each call a token it keeps in its own memory: the app's for an issue write,
-the cycle's own for every other call. No token is in the folder. Its issue
+the `--lend` token above for every other call. No token is in the folder. Its issue
 writes are held to the relay's rules, and the two roads keep one state: the
 50 count every write of the cycle on both, a pull request's writes through
 forge.sock among them; an issue one road opened may be edited through the
@@ -318,7 +318,7 @@ neither. A write the rules forbid says which rule in one word (`spent`,
 `comment-scope` or `edit-scope`). forge.sock is served on the direct path
 alone ([its known limits](/contract#amended-for-23)). A planning turn's and
 a dev session's containers have one of their own, served by `tehas plan` and
-`tehas dev` as the session, with the session's own token: the writes of
+`tehas dev` as the session, with the `--lend` token too: the writes of
 changes its scope allows, held to the project's id on record and to no rule
 of the relay's. A session on a person's token is served none.
 
