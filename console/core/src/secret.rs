@@ -1266,6 +1266,16 @@ mod tests {
         }
     }
 
+    /// The processor time the thread at `task`, a /proc/<pid>/task/<tid>,
+    /// has used: the first field of its schedstat. The time it waited for a
+    /// processor is the second, so a loaded machine does not add to it. None
+    /// once the thread has ended.
+    fn processor_time(task: &std::path::Path) -> Option<std::time::Duration> {
+        let stat = std::fs::read_to_string(task.join("schedstat")).ok()?;
+        let nanos = stat.split_whitespace().next()?.parse().ok()?;
+        Some(std::time::Duration::from_nanos(nanos))
+    }
+
     #[test]
     fn a_long_run_of_token_starts_is_read_in_time() {
         let n = 100_000;
@@ -1282,16 +1292,42 @@ mod tests {
         ];
         let words = [texts[7].clone(), texts[8].clone()];
         let (tx, rx) = std::sync::mpsc::channel();
+        let (at, task) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
+            let me = std::fs::canonicalize("/proc/thread-self").expect("a thread is in /proc");
+            at.send(me.clone()).ok();
             let read: Vec<(String, bool)> = texts
                 .iter()
                 .map(|t| (hide(t), secret(t.as_bytes())))
                 .collect();
-            tx.send(read).ok();
+            tx.send((read, processor_time(&me))).ok();
         });
-        let read = rx
-            .recv_timeout(std::time::Duration::from_secs(2))
-            .expect("the scan ends within its bound");
+        let task = task.recv().expect("the scan's thread names itself");
+        // A linear scan of these texts takes about half a second of processor
+        // time in a debug build. A scan that reads the run again for each
+        // token start takes many minutes of it. The bound stands far above the
+        // one and far below the other, and the waits of a loaded machine are
+        // not in it.
+        let bound = std::time::Duration::from_secs(10);
+        let within = |used: Option<std::time::Duration>| {
+            let used = used.expect("the scan's processor time is read");
+            assert!(used < bound, "the scan took {used:?} of processor time");
+        };
+        let read = loop {
+            match rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                Ok((read, used)) => {
+                    within(used);
+                    break read;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    // A thread that has just ended sent its answer first.
+                    if let Some(used) = processor_time(&task) {
+                        within(Some(used));
+                    }
+                }
+                Err(e) => panic!("the scan ended without an answer: {e}"),
+            }
+        };
         let hidden: Vec<&str> = read.iter().map(|(h, _)| h.as_str()).collect();
         assert_eq!(
             hidden,
