@@ -848,6 +848,32 @@ const NOT_INSTALLED: &[(&str, &str)] = &[
     ),
 ];
 
+/// The operator's unit, which root's step enables and starts, waits on its
+/// program, and no install puts that program in place: the unit is skipped,
+/// never started with no socket to listen on, so `systemctl --failed` does
+/// not list it (tehas-app/tehas-factory#5689).
+#[test]
+fn the_operators_unit_waits_on_a_program_no_install_puts_in_place() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let unit = fs::read_to_string(repo.join("host/plugins/tehas-op.service"))
+        .expect("host/plugins/tehas-op.service");
+    let program = "tehas-operator";
+    assert!(
+        unit.lines()
+            .any(|l| l == format!("ConditionFileIsExecutable=@HOME@/tehas/libexec/{program}")),
+        "the unit is skipped until its program is in libexec"
+    );
+    assert!(
+        unit.lines()
+            .any(|l| l == format!("ExecStart=@HOME@/tehas/libexec/{program} service")),
+        "the unit runs that program"
+    );
+    assert!(
+        NOT_INSTALLED.iter().any(|(name, _)| *name == program),
+        "{program} is installed on a host"
+    );
+}
+
 /// Programs a release builds and packs, each under libexec/ by a flag of its
 /// own, which install.sh does not install.
 const PACKED_NOT_INSTALLED: &[(&str, &str, &str)] = &[(
