@@ -2,14 +2,15 @@
 # Tests for bootstrap.sh's downloads in the user part: one that breaks is tried
 # once more after a pause and said, a second break stops the step as before,
 # and a download that does not match its sum is never tried again.
-# shellcheck disable=SC2016  # stub bodies are expanded when the stub runs
 # shellcheck source=test/lib.sh
 . "$(dirname "$0")/lib.sh" || exit 1
 # shellcheck source=test/bootstrap_lib.sh
 . "$(dirname "$0")/bootstrap_lib.sh" || exit 1
 
 dl=$T/home/tehas/tmp/dl
-jq_url=https://github.com/jqlang/jq/releases/download/jq-$JQ_VERSION/jq-linux-amd64
+# The address bootstrap.sh fetches jq from.
+jq_url=$(grep -o '"https://[^"]*/jq-linux-amd64"' "$bootstrap" | tr -d '"')
+jq_url=${jq_url//\$JQ_VERSION/$JQ_VERSION}
 # A jq at the pin, and a checkout whose versions.env has its sum.
 printf '#!/bin/sh\necho jq-%s\n' "$JQ_VERSION" >"$T/jq-pinned"
 jq_checkout=$(pin_checkout)
@@ -26,13 +27,13 @@ while [ \$# -gt 0 ]; do [ \"\$1\" = -o ] && { cp '$2' \"\$2\"; exit 0; }; shift;
 
 t_case "a download that breaks once is tried once more after 30 seconds, and kept"
 jq_fetch 1 "$T/jq-pinned"
-said_again 1 "$jq_url" "$(t_calls curl | grep -c "$jq_url")"
+said_again 1 "$jq_url" "$(t_calls curl | grep -c "$jq_url")" "$t_rc" "$t_out"
 t_eq "$(cat "$T/home/tehas/bin/jq")" "$(cat "$T/jq-pinned")"
 t_eq "$(ls "$dl")" jq
 
 t_case "a download that breaks twice stops user and leaves no part of it"
 jq_fetch 2 "$T/jq-pinned"
-said_again 2 "$jq_url" "$(t_calls curl | grep -c "$jq_url")"
+said_again 2 "$jq_url" "$(t_calls curl | grep -c "$jq_url")" "$t_rc" "$t_out"
 t_contains "$t_out" "bootstrap: could not download $jq_url"
 t_eq "$(ls "$dl")$([ -e "$T/home/tehas/bin/jq" ] && echo installed)" ""
 
@@ -55,7 +56,7 @@ for n in 1 2; do
   t_stub npm "$(cut_short npm)
 exec '$T/bin/npm-whole' \"\$@\""
   t_run "$bootstrap user"
-  said_again "$n" "the npm tree pi" "$(t_calls npm | grep -c '^ci ')"
+  said_again "$n" "the npm tree pi" "$(t_calls npm | grep -c '^ci ')" "$t_rc" "$t_out"
   [ "$n" = 1 ] || t_contains "$t_out" "bootstrap: npm ci installed nothing for @earendil-works/pi-coding-agent"
 done
 
@@ -71,16 +72,20 @@ for tool in "vipune|vipune|vipune $VIPUNE_VERSION" "oo|double-o|oo $OO_VERSION";
     t_stub cargo "$(cut_short cargo)
 printf '#!/bin/sh\necho %s\n' '$tool_says' >'$T/home/.cargo/bin/$tool_cmd'; chmod 755 '$T/home/.cargo/bin/$tool_cmd'"
     t_run "$bootstrap user"
-    said_again "$n" "$tool_crate $(cut -d ' ' -f 2 <<<"$tool_says")" "$(t_calls cargo | grep -c "^install $tool_crate ")"
+    said_again "$n" "$tool_crate $(cut -d ' ' -f 2 <<<"$tool_says")" "$(t_calls cargo | grep -c "^install $tool_crate ")" "$t_rc" "$t_out"
   done
 done
 
 # The codebase-memory installer is fetched and checked by its sum, and then
 # downloads the archive itself: a break there runs the checked script again.
 mkdir -p "$T/cbm"
-printf '#!/bin/bash\necho "$*" >>"$T/calls/cbm-install"\n%s\n' "$(cut_short cbm)" >"$T/cbm/install.sh"
-printf 'printf "#!/bin/sh\\necho codebase-memory-mcp %s\\n" >"$HOME/.local/bin/codebase-memory-mcp"\n' "$CBM_VERSION" >>"$T/cbm/install.sh"
-printf 'chmod 755 "$HOME/.local/bin/codebase-memory-mcp"\n' >>"$T/cbm/install.sh"
+cat >"$T/cbm/install.sh" <<SH
+#!/bin/bash
+echo "\$*" >>"$T/calls/cbm-install"
+$(cut_short cbm)
+printf '#!/bin/sh\necho codebase-memory-mcp $CBM_VERSION\n' >"\$HOME/.local/bin/codebase-memory-mcp"
+chmod 755 "\$HOME/.local/bin/codebase-memory-mcp"
+SH
 cbm_checkout=$(pin_checkout)
 mv "$cbm_checkout" "$T/cbm/checkout"
 sed -i "s/^CBM_INSTALLER_SHA256=.*/CBM_INSTALLER_SHA256=$(sha256sum "$T/cbm/install.sh" | cut -d ' ' -f 1)/" "$T/cbm/checkout/host/versions.env"
@@ -92,7 +97,7 @@ for n in 1 2; do
   echo "$n" >"$T/left-cbm"
   t_stub curl "while [ \$# -gt 0 ]; do [ \"\$1\" = -o ] && { cp '$T/cbm/install.sh' \"\$2\"; exit 0; }; shift; done"
   t_run "$T/cbm/checkout/bootstrap.sh user"
-  said_again "$n" "codebase-memory-mcp $CBM_VERSION" "$(t_calls cbm-install | grep -c -- --skip-config)"
+  said_again "$n" "codebase-memory-mcp $CBM_VERSION" "$(t_calls cbm-install | grep -c -- --skip-config)" "$t_rc" "$t_out"
 done
 
 # A pi-rukas clone behind the newest release. Its fetch of the tags breaks as
@@ -120,14 +125,14 @@ esac"
 for n in 1 2; do
   t_case "the pi-rukas fetch of the tags that breaks $n times is tried once more after 30 seconds"
   rukas_breaks "$n" 0 yes
-  said_again "$n" "the pi-rukas tags" "$(t_calls git | grep -c 'fetch --tags --force origin$')"
+  said_again "$n" "the pi-rukas tags" "$(t_calls git | grep -c 'fetch --tags --force origin$')" "$t_rc" "$t_out"
   [ "$n" = 1 ] || t_contains "$t_out" "git fetch --tags --force failed for the pi-rukas clone in $T/home/tehas/repos/pi-rukas: fatal: the connection broke"
 done
 
 for n in 1 2; do
   t_case "the console's fetch of the pinned commit that breaks $n times is tried once more after 30 seconds"
   rukas_breaks 0 "$n" no
-  said_again "$n" "pi-rukas $rukas_head" "$(t_calls git | grep -c "fetch -q origin $rukas_head")"
+  said_again "$n" "pi-rukas $rukas_head" "$(t_calls git | grep -c "fetch -q origin $rukas_head")" "$t_rc" "$t_out"
   # The reason given is the last try's alone.
   [ "$n" = 1 ] || t_eq "$(grep -c "does not hold $rukas_head, and a fetch of its tags and of the commit by id did not bring it: fatal: the connection broke$" <<<"$t_out")" 1
 done

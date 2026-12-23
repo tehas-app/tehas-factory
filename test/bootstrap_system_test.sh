@@ -526,7 +526,7 @@ for apt_step in "update|the package lists|apt-get update failed; nothing was ins
     clock_stubs 0 kvm
     apt_breaks "$apt_verb" "$n"
     t_run "$bootstrap clock"
-    said_again "$n" "$apt_what" "$(t_calls apt-get | grep -c "^$apt_verb ")"
+    said_again "$n" "$apt_what" "$(t_calls apt-get | grep -c "^$apt_verb ")" "$t_rc" "$t_out"
     [ "$n" = 1 ] || t_contains "$t_out" "bootstrap: $apt_stop"
   done
 done
@@ -718,7 +718,7 @@ for apt_step in "update|the package lists" "install|the system packages"; do
     root_stubs
     apt_breaks "$apt_verb" "$n"
     t_run "$bootstrap root boss --root-only"
-    said_again "$n" "$apt_what" "$(t_calls apt-get | grep -c "^$apt_verb ")"
+    said_again "$n" "$apt_what" "$(t_calls apt-get | grep -c "^$apt_verb ")" "$t_rc" "$t_out"
   done
 done
 
