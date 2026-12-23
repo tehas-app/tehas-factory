@@ -165,14 +165,15 @@ at most, before it fetches anything:
 A plugin that is refused is off, and no older version runs in its place. The
 other plugins and the rest of the update go on.
 
-A version that nobody granted, or that was refused before its commit was
-fetched, also holds every cycle start when the plugin was on this host
-before: its commit is not here to say whether it has a start hook. `tehas
+A version that nobody granted, or whose commit is not fetched yet, also holds
+every cycle start when the plugin was on this host before: its commit is not
+here to say whether it has a start hook. `tehas
 status` names the held issues, with why. Grant the version or put it right
 and run `tehas update`, name the plugin on `TEHAS_PLUGINS_OFF`, or lift one
-start with `tehas phase lift <issue>`. To move to a new version without a
-hold, read it first with `tehas plugin review <name> <version>` and write
-both lines at once.
+start with `tehas phase lift <issue>`. To keep the hold short, read the new
+version first with `tehas plugin review <name> <version>`, write both lines
+at once and run `tehas update`. A plugin without a start hook then holds
+nothing.
 
 The manifest's `version` has to be the tag's. If they differ, the plugin is
 refused: the author has to tag a new release. Of a pre-release tag only the
