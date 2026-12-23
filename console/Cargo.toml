@@ -85,5 +85,25 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 debug = false
 incremental = false
 
+# The compiler of wasmtime, which the tests of the adapter host run on the
+# whole plugin each time they start a host: 80 seconds a time unoptimised, 7
+# with these. A clean build takes a few seconds more.
+[profile.dev.package.cranelift-codegen]
+opt-level = 2
+[profile.dev.package.cranelift-entity]
+opt-level = 2
+[profile.dev.package.cranelift-frontend]
+opt-level = 2
+[profile.dev.package.regalloc2]
+opt-level = 2
+[profile.dev.package.wasmtime-internal-cranelift]
+opt-level = 2
+
+# Some of tehas-core's tests check millions of cases on many cores. Optimised,
+# the longest takes about one minute in place of eight, and a full build a few
+# seconds more. The cases, the overflow checks and the debug assertions stay.
+[profile.dev.package.tehas-core]
+opt-level = 2
+
 [profile.release]
 strip = true

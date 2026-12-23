@@ -157,7 +157,7 @@ running() { pgrep -f "^sleep 60$" -u "$(id -u)" -a | while read -r p _; do readl
 mkdir -p "$T/tmp"
 env -i PATH="$T/bin:$T/deny:$PATH" HOME="$T/home" T="$T" TMPDIR="$T/tmp" TEHAS_VERIFY_MEMORY= setsid bash -c "$gate" >"$T/killed.out" 2>&1 &
 gpid=$!
-for _ in $(seq 150); do [ "$(running)" = 2 ] && break; sleep 0.1; done
+for _ in $(seq 600); do [ "$(running)" = 2 ] && break; sleep 0.1; done
 t_eq "$(running)" 2
 exec 3>&2 2>/dev/null # bash's notice of the killed job
 kill -KILL -- "-$gpid"
@@ -170,7 +170,7 @@ t_case "a gate ended by TERM keeps its log, with what the tests still running wr
 fresh && touch "$T/on.slow" && rm -rf "$T/logs" "$T/tmp" && mkdir -p "$T/tmp"
 t_stub cat "case \$1 in */cargo) mkdir '$T/cat1' || exit 1 ;; esac; exec /usr/bin/cat \"\$@\"" # the second time as on a full disk
 env -i PATH="$T/bin:$T/deny:$PATH" HOME="$T/home" T="$T" TMPDIR="$T/tmp" setsid bash -c "$gate" >/dev/null 2>&1 &
-for _ in $(seq 150); do grep -rqs "tests::hung" "$T/tmp" && break; sleep 0.1; done
+for _ in $(seq 600); do grep -rqs "tests::hung" "$T/tmp" && break; sleep 0.1; done; grep -rqs "tests::hung" "$T/tmp" || t_bad "the gate wrote no line of its tests within 60 s"
 kill -TERM -- "-$!"
 for _ in $(seq 300); do grep -qs "tests::hung" "$T"/logs/*.log && break; sleep 0.1; done
 wait "$!"
