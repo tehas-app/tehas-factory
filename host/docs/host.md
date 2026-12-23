@@ -1882,12 +1882,16 @@ npm trees in `npm/` beside `versions.env`, as `bootstrap.sh` installs them on
 the host: `build.sh` hands that directory to the build as a context named `npm`,
 and the build stops when a lockfile is not the one whose `_LOCK_SHA256` is
 recorded. pi is `PI_VERSION`, and the build stops when that is older than the
-version pi-rukas's own recipe pins. To move the ubuntu digest, take the index
+version pi-rukas's own recipe pins. The base sets `PI_ENSEMBLE_PI_BIN` to that
+pi, `/usr/local/bin/pi`, so pi-rukas runs it by name: without the setting it
+takes pi from `PATH` and writes a `pi-binary-resolve: WARNING` that it did so
+in every cycle's log. To move the ubuntu digest, take the index
 digest from `docker buildx imagetools inspect ubuntu:24.04` and change both
 `FROM` lines. Each apt step, of the base and of the sandbox layer, has apt
 retry its fetches and, when the step still fails, runs it once more after 30
 seconds: a mirror caught mid-sync answers with a hash mismatch that a quick
-retry does not fix. The
+retry does not fix. Playwright's install of its browsers' system packages
+runs apt too, and is tried once more after 30 seconds the same way. The
 user `vscode` is made at the tehas user's uid in the first layer, so the remap
 of the sandbox layer finds nothing to copy: it used to store every file twice.
 Playwright brings only its headless shell, since a container has no display.
