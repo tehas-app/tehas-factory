@@ -54,9 +54,11 @@
 //! With an upstream named, a record that ends 0 then gives git the bot
 //! account's identity, as the direct road's setup does: the login of
 //! TEHAS_BOT_LOGIN, the id just recorded for it, and an identity that
-//! stands is kept. A login or an id that is not there is named, nothing
-//! is written, and the record ends 78. `tehas update` gives it the same
-//! way after its record. The cycle refuses to start without one.
+//! stands is kept. One with only user.name or only user.email set is
+//! named with the half it lacks, nothing is written, and the record ends
+//! 78: the cycle needs both. A login or an id that is not there is named,
+//! nothing is written, and the record ends 78. `tehas update` gives it
+//! the same way after its record. The cycle refuses to start without one.
 //!
 //! Exit: 0 recorded, 64 bad words or an --accept-id of no listed login, 75
 //! when no token could be minted through the upstream, 78 as above or
@@ -765,8 +767,10 @@ fn record_in(
 /// over `var`, written through the git `git` makes. 0 on the direct road,
 /// where setup gives it. An identity git already has is kept, and the
 /// status is 0, before the login and id are looked at: a factory whose
-/// person set it by hand needs neither. Otherwise a missing login or id
-/// is named, nothing is written, and the status is 78.
+/// person set it by hand needs neither. A half-set one is named with the
+/// half it lacks, since a cycle needs both, and the status is 78.
+/// Otherwise a missing login or id is named, nothing is written, and the
+/// status is 78.
 pub(crate) fn give_the_bot_its_identity(
     home: &Path,
     var: &dyn Fn(&str) -> String,
@@ -779,7 +783,18 @@ pub(crate) fn give_the_bot_its_identity(
         eprintln!("tehas: git's identity: {why}, so no identity was written");
         tehas_core::exit::SETTINGS
     };
-    if crate::setup::git_keeps_its_identity(git) {
+    let held = crate::setup::GitIdentity::read(git);
+    if let Some(missing) = held.missing_half() {
+        let set = if missing == "user.name" {
+            "user.email"
+        } else {
+            "user.name"
+        };
+        return refused(format!(
+            "{set} is set and {missing} is not, and a cycle needs both: set {missing} in git's global settings, or unset {set} to have the bot's identity written"
+        ));
+    }
+    if held.kept() {
         return 0;
     }
     let (login, id) = accounts::bot_with(home, var);
@@ -799,16 +814,18 @@ pub(crate) fn give_the_bot_its_identity(
 }
 
 /// Whether the upstream road still owes `home` its ids, over the
-/// settings `var` reads: an upstream is named, and the bot's id is not on
-/// record, or a login the record lists has no pair (an absent file has
-/// none). A file that cannot be read owes them too, and the record names
-/// its fault. False on the direct road, where the update records the ids
-/// in its own run.
+/// settings `var` reads: an upstream is named, and a bot login is set
+/// whose id is not on record, or a login the record lists has no pair (an
+/// absent file has none). With no bot login set the bot owes no id, and
+/// only the logins that are set are asked about. A file that cannot be
+/// read owes them too, and the record names its fault. False on the
+/// direct road, where the update records the ids in its own run.
 pub(crate) fn owed(home: &Path, var: &dyn Fn(&str) -> String) -> bool {
     if !tehas_core::settings::load::names_upstream(&var("TEHAS_ADAPTER_UPSTREAM")) {
         return false;
     }
-    if accounts::bot_with(home, var).1.is_none() {
+    let (bot, id) = accounts::bot_with(home, var);
+    if !account(&bot).is_empty() && id.is_none() {
         return true;
     }
     let Ok(had) = accounts::load(home) else {
@@ -823,6 +840,15 @@ pub(crate) fn owed(home: &Path, var: &dyn Fn(&str) -> String) -> bool {
 pub(crate) fn owed_here() -> bool {
     let home = env::var("TEHAS_HOME").unwrap_or_default();
     owed(Path::new(&home), &|name| env::var(name).unwrap_or_default())
+}
+
+/// Whether this process's settings set the bot's login, as
+/// [`give_the_bot_its_identity`] reads it: with none set the bot owes
+/// git no identity either.
+pub(crate) fn names_a_bot_here() -> bool {
+    let home = env::var("TEHAS_HOME").unwrap_or_default();
+    let (bot, _) = accounts::bot_with(Path::new(&home), &|name| env::var(name).unwrap_or_default());
+    !account(&bot).is_empty()
 }
 
 /// [`give_the_bot_its_identity`] for this process: its home, its
@@ -2176,6 +2202,29 @@ pub(crate) mod tests {
         assert_eq!(run.give(), 0);
         assert_eq!(run.global("user.name"), "someone");
         assert_eq!(run.global("user.email"), "someone@example.com");
+    }
+
+    /// A half-set identity is none a cycle starts with, as it reads
+    /// both: the record names the half that is missing and ends 78, and
+    /// the person's file stays as it was (tehas-app/tehas-factory#5725).
+    #[test]
+    fn the_upstream_record_refuses_a_half_set_identity_and_names_the_missing_half() {
+        let (login, ids) = bot();
+        for (missing, file) in [
+            ("user.email", "[user]\n\tname = someone\n"),
+            ("user.name", "[user]\n\temail = someone@example.com\n"),
+        ] {
+            let run = GitRun::new("identity-half", &login, &ids);
+            fs::write(run.d.join("person/.gitconfig"), file).unwrap();
+            let held = crate::setup::GitIdentity::read(&|| run.git());
+            assert_eq!(held.missing_half(), Some(missing), "{file:?}");
+            assert_eq!(run.give(), 78, "{file:?}");
+            assert_eq!(
+                fs::read_to_string(run.d.join("person/.gitconfig")).unwrap(),
+                file,
+                "nothing is written over the half that stands"
+            );
+        }
     }
 
     /// tehas-app/tehas-factory rc.1 join: an upstream factory whose

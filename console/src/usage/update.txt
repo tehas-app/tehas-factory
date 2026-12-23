@@ -199,13 +199,14 @@ Exit: 0 updated, or already up to date,
         or --pending, or with a login of neither setting, or an argument this
         command does not know
       75 --pending, behind an adapter upstream, when the ids of the accounts
-        are still owed and no token could be minted through the upstream (no
-        adapter host answered, or it refused the mint): nothing was recorded
-        and no follow-up ran; run it again once the adapter host mints one
+        are still owed and no adapter host answered to mint a token through
+        the upstream: nothing was recorded and no follow-up ran; run it again
+        once the adapter host answers
       78 a login of TEHAS_ALLOWED_LABELERS or the millwright's does not
         resolve, the adapter could not be asked for its user id, or its id is not
-        the recorded one (nothing is changed), git's identity of the bot
-        could not be written,
+        the recorded one (nothing is changed), the adapter host refused the
+        mint through the upstream (--pending too, when the ids are owed),
+        git's identity of the bot could not be written or is half set,
         TEHAS_UPDATE_LOCK_WAIT is not a whole number from 0 to 300,
         the instance settings are missing or malformed (a setting tehas 1.0
         renamed or removed among them: install.sh lists every such line and
