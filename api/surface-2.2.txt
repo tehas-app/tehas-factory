@@ -267,8 +267,3 @@ field api.project.recorded
 field api.project
 field plugin-manifest.adapter.token_shapes[].person
 field vetted-list.plugins[].vetted.token_shapes[].person
-setting TEHAS_PLUGIN_COMPONENT_MAX
-field vetted-list.plugins[].vetted.external
-field vetted-list.plugins[].vetted.external.source
-field vetted-list.plugins[].vetted.external.wasm
-field plugin.plugins[].external
