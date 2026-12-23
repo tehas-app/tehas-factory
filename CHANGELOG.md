@@ -65,7 +65,7 @@ The first patch of tehas 2.2. It brings the GitHub plugin v2.0.2, fetches the pa
 
 ### Known issues
 
-- The known issues of the GitHub plugin v2.0.2 hold for this release too, but for the one on a list of issues that names no milestone, which tehas cured in v2.2.0.
+- The known issues of the GitHub plugin v2.0.2 hold for this release too, but for two: the one on a list of issues that names no milestone, which tehas cured in v2.2.0, and the one that an issue with a history too long to read is left out of the poll. This release reads such an issue from its labels (tehas-app/tehas-factory#5657).
 - If GitHub's answer to an issue an agent opened was lost, a later cycle can open the same issue again. Look for the title before you start the issue again (tehas-app/tehas-factory#5656).
 - When no cycle may start, `starts.json` and `tehas status` can say an issue is held by the limit although it would not start with room either, for example because its label does not count. There is nothing to do (tehas-app/tehas-factory#5714).
 - On a very slow disk an analytics event can be lost; the log has a WARN line. There is nothing to do (tehas-app/tehas-factory#5573).
@@ -91,9 +91,11 @@ The first patch of tehas 2.2. It brings the GitHub plugin v2.0.2, fetches the pa
 - The record of which calls of the GitHub plugin work against GitHub is made anew from a run with the plugin v2.0.2, which this release pins, in a later release (tehas-app/tehas-factory#5686). Until then the record is the one of 2026-12-20, made with an earlier version of the plugin: of the 79 calls a factory makes, 72 were seen to work in a recorded run. Seven rest on reading the code alone: `site.configure-instance`, `identity.assignable`, `ticket-writes.prepare`, `tickets.link`, `code-host.cite`, `code-host.link` and `code-host.recent-releases`. Five were served only with a stand-in for the planner or with a section of a plan written by hand.
 - The plugin laws run green on the packaged GitHub plugin v2.0.2, but not every law runs: those whose requests are not recorded are listed as not run, each with its ticket (tehas-app/tehas-plugin-github#340, tehas-app/tehas-plugin-github#341, tehas-app/tehas-plugin-github#342, tehas-app/tehas-plugin-github#343, tehas-app/tehas-plugin-github#346, tehas-app/tehas-plugin-github#347, tehas-app/tehas-factory#4606).
 - The check that GitHub runs on a change to tehas can end red on a slow runner by time alone, with no test failed (tehas-app/tehas-factory#5580). A release is held to the whole check on a faster machine of the project and to the release gate.
-- On a host with industry, `sudo industry factory upgrade <project>` stops with "permission denied", before it changes anything, for a factory behind the gateway whose client certificate and key only root can read. Step 3 of the Adopter action of tehas-app/tehas-industry v2.2.1 gives the two commands that cure it (tehas-app/tehas-industry#3256)
+- On a host with industry, `sudo industry factory upgrade <project>` stops with "permission denied", before it changes anything, for a factory behind the gateway whose client certificate and key only root can read. Step 3 of the Adopter action of tehas-app/tehas-industry v2.2.1 gives the two commands that cure it (tehas-app/tehas-industry#3256).
 
 ### Adopter action
+
+On a factory that an industry runs, do none of these steps by hand, but for the one on a half-set git identity: upgrade the industry to v2.2.1 first, and follow its notes, where `sudo industry factory upgrade <project>` does the rest.
 
 From v2.2.1-rc.1: the program is the same, so `tehas update` alone is enough.
 
@@ -140,6 +142,7 @@ The way back to v2.2.0, as the tehas user, on the same data. Do not go back on a
 
 - End your development sessions first, and any `tehas plan` you started by hand, then run `tehas drain --wait 3600`.
 - If you took a `:80` off in `TEHAS_EGRESS_HOSTS`, put it back now, before the update: the containers of v2.2.0 fetch the packages of Ubuntu over http. The build of the image does not go through that list.
+- If you changed your `sandbox.Dockerfile` for https, put its old lines back too: the image of v2.2.0 names Ubuntu's sources over http.
 - Then run:
 
   ```
@@ -150,7 +153,7 @@ The way back to v2.2.0, as the tehas user, on the same data. Do not go back on a
 
   To stay on v2.2.0, make the file `~/tehas/state/update-hold`; without it the next `tehas update` moves the host up again. Root's newer unit of the adapter host may stay.
 
-From 2.1: follow the Adopter action of v2.2.0 in this changelog, with `v2.2.1` in place of `v2.2.0` in its commands, and leave out its line on projects whose name begins with a dot or ends in `.lock`. The lines above on https, on `TEHAS_EGRESS_HOSTS` and on the old image hold too.
+From 2.1: follow the Adopter action of v2.2.0 in this changelog, with `v2.2.1` in place of `v2.2.0` in its commands, and leave out what it says on projects whose name begins with a dot or ends in `.lock`. The lines above on https, on `TEHAS_EGRESS_HOSTS` and on the old image hold too.
 
 ## v2.2.0 (2026-12-23)
 
