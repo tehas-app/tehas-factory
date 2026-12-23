@@ -178,8 +178,13 @@ pub fn decide(
     record.keep(url, version, tag, now);
     match tag {
         Tag::At(at) if at == commit => Ok(None),
-        Tag::At(at) => Err(moved(version, commit, at)),
-        Tag::Gone => Err(format!("its repository has no tag {version}")),
+        Tag::At(at) => Err(format!(
+            "{}; run tehas plugin review {name}",
+            moved(version, commit, at)
+        )),
+        Tag::Gone => Err(format!(
+            "its repository has no tag {version}: pin a version it has, or the commit"
+        )),
         Tag::Silent(why) => record.stands(url, version, commit).map_err(|not| {
             format!(
                 "{not}, and its repository does not answer now: {why}; run tehas plugin review {name} once it does"
@@ -271,6 +276,7 @@ mod tests {
         let mut r = Record::default();
         decide(&mut r, PIN, A, &at(A), 10).unwrap();
         let why = decide(&mut r, PIN, A, &at(B), 20).unwrap_err();
+        assert!(why.ends_with("; run tehas plugin review demo"), "{why}");
         assert!(why.contains(A) && why.contains(B), "{why}");
         // A silence after it does not bring the old commit back.
         assert!(decide(&mut r, PIN, A, &silent(), 30).is_err());
@@ -284,7 +290,10 @@ mod tests {
         let mut r = Record::default();
         decide(&mut r, PIN, A, &at(A), 10).unwrap();
         let why = decide(&mut r, PIN, A, &Tag::Gone, 20).unwrap_err();
-        assert!(why.contains("has no tag v1.2.0"), "{why}");
+        assert!(
+            why.contains("has no tag v1.2.0: pin a version it has"),
+            "{why}"
+        );
         // It was seen there once, so the reason does not say never.
         let why = decide(&mut r, PIN, A, &silent(), 30).unwrap_err();
         assert!(why.contains("is not known on this host"), "{why}");

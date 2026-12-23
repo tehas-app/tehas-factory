@@ -49,7 +49,8 @@ page's held book and the crash loop alert read, and a person's lift,
 `tehas phase lift <issue>`, always works, with the operator down or not:
 it touches only that book and the start goes by with the door never
 asked. The lift carries one start; after that a later no-answer can hold
-the issue again. Nothing turns the gate on by itself.
+the issue again. Nothing turns the gate on by itself. A plugin pinned at a
+version can hold every start [without a start hook](#pin-a-version).
 No release carries the operator's program yet, so on a host every such
 start is held until a person lifts it.
 
@@ -163,6 +164,15 @@ at most, before it fetches anything:
 
 A plugin that is refused is off, and no older version runs in its place. The
 other plugins and the rest of the update go on.
+
+A version that nobody granted, or that was refused before its commit was
+fetched, also holds every cycle start when the plugin was on this host
+before: its commit is not here to say whether it has a start hook. `tehas
+status` names the held issues, with why. Grant the version or put it right
+and run `tehas update`, name the plugin on `TEHAS_PLUGINS_OFF`, or lift one
+start with `tehas phase lift <issue>`. To move to a new version without a
+hold, read it first with `tehas plugin review <name> <version>` and write
+both lines at once.
 
 The manifest's `version` has to be the tag's. If they differ, the plugin is
 refused: the author has to tag a new release. Of a pre-release tag only the

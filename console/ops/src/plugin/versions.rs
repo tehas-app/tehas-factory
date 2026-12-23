@@ -33,15 +33,25 @@ pub fn write(home: &Path, name: &str, record: &Record) -> std::io::Result<()> {
     write_atomic(&d.join(VERSIONS), text.as_bytes(), 0o644, &Temp::Unique)
 }
 
-/// The record kept, when it says something new. One that cannot be written
-/// is taken away: it would still confirm, at a later silence, what the new
-/// answer said no to.
-fn keep(home: &Path, name: &str, was: &Record, record: &Record) -> Result<(), String> {
+/// The record kept, when it says something new. When the new one of an
+/// answer cannot be written, the old one is taken away: at a later silence
+/// it would still confirm what the answer said no to. A silence says no to
+/// nothing.
+fn keep(
+    home: &Path,
+    name: &str,
+    was: &Record,
+    record: &Record,
+    answered: bool,
+) -> Result<(), String> {
     if record == was {
         return Ok(());
     }
     write(home, name, record).map_err(|e| {
         let why = format!("versions.json could not be written: {e}");
+        if !answered {
+            return why;
+        }
         match fs::remove_file(dir(home, name).join(VERSIONS)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 format!("{why}, and the old one stays: {e}")
@@ -99,10 +109,13 @@ pub fn settle<'a>(
             let was = read(home, &pin.name);
             let mut record = was.clone();
             let of = (pin.name.as_str(), pin.url.as_str(), *version);
-            let mut tag = decide(&mut record, of, &pin.commit, &tag, now);
-            if let Err(why) = keep(home, &pin.name, &was, &record) {
-                tag = Err(why);
-            }
+            let answered = !matches!(tag, Tag::Silent(_));
+            let tag = decide(&mut record, of, &pin.commit, &tag, now);
+            let tag = match keep(home, &pin.name, &was, &record, answered) {
+                Ok(()) => tag,
+                Err(why) if answered => Err(why),
+                Err(why) => tag.map(|note| Some(format!("{}; {why}", note.unwrap_or_default()))),
+            };
             Settled {
                 name: pin.name.clone(),
                 version: version.to_string(),
@@ -126,7 +139,8 @@ pub fn named(
     let was = read(home, name);
     let mut record = was.clone();
     record.keep(url, version, &tag, now);
-    keep(home, name, &was, &record).map_err(|why| format!("{name}: {why}"))?;
+    let answered = !matches!(tag, Tag::Silent(_));
+    keep(home, name, &was, &record, answered).map_err(|why| format!("{name}: {why}"))?;
     match tag {
         Tag::At(commit) => Ok(commit),
         Tag::Gone => Err(format!("{name}: {url} has no tag {version}")),
@@ -153,6 +167,28 @@ mod tests {
 
     const A: &str = "0123456789abcdef0123456789abcdef01234567";
     const URL: &str = "https://h.example/";
+
+    #[test]
+    fn an_answer_that_cannot_be_kept_refuses_the_version() {
+        let get = |k: &str| match k {
+            "TEHAS_PLUGINS" => format!("demo={URL}x@v1.2.0"),
+            "TEHAS_PLUGIN_GRANTS_DEMO" => A.to_string(),
+            _ => String::new(),
+        };
+        let pinned = tehas_core::plugin::pinned_of(&get, 1).unwrap();
+        let line = format!("{A}\tHEAD\n{A}\trefs/tags/v1.2.0\n");
+        let mut x = Fake::default();
+        x.on("ls-remote", exited(0, &line, ""));
+        let home = TestDir::new("versions-kept");
+        let got = settle(&mut x, &home, pinned.iter(), 7);
+        assert_eq!((got.len(), &got[0].tag), (1, &Ok(None)));
+        // A folder stands where the record goes.
+        let shut = TestDir::new("versions-shut");
+        fs::create_dir_all(dir(&shut, "demo").join(VERSIONS)).unwrap();
+        let got = settle(&mut x, &shut, pinned.iter(), 7);
+        let why = got[0].tag.as_ref().unwrap_err();
+        assert!(why.contains("versions.json could not be written"), "{why}");
+    }
 
     #[test]
     fn each_tag_is_asked_and_answered_in_its_place() {

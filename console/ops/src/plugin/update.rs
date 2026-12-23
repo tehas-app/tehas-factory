@@ -1107,7 +1107,7 @@ mod tests {
         let text = manifest("").replace("\"asks\"", &format!("{version}\"asks\""));
         let (home, mut x) = good(name, &[("tehas-plugin.json", &text)]);
         for what in [
-            "systemctl",
+            SYSTEMCTL_BIN,
             "for-each-ref",
             "update-ref -d",
             "gc --prune=now",
@@ -1197,7 +1197,7 @@ mod tests {
             let text = r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan", "asks": []}"#;
             let (home, mut x) = good(&name, &[("tehas-plugin.json", text)]);
             for what in [
-                "systemctl",
+                SYSTEMCTL_BIN,
                 "for-each-ref",
                 "update-ref -d",
                 "gc --prune=now",

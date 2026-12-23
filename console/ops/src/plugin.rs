@@ -2591,12 +2591,8 @@ mod tests {
         }
     }
 
-    /// The one plugin's line and JSON when it is pinned at v1.2.0.
-    fn version_row(
-        line: &str,
-        state: &dyn Fn(&str) -> Option<State>,
-        kept: &Record,
-    ) -> (String, serde_json::Value) {
+    /// The one plugin's row when it is pinned at v1.2.0.
+    fn version_rows(line: &str, state: &dyn Fn(&str) -> Option<State>, kept: &Record) -> Vec<Row> {
         let at = format!("floorplan={URL}@v1.2.0");
         let get = vars(&[
             ("TEHAS_PLUGINS", &at),
@@ -2604,59 +2600,54 @@ mod tests {
         ]);
         let mut rows = rows(&get, state, &never, &no_record);
         mark_versions(&mut rows, &|_| kept.clone());
-        let line = text(&rows).remove(0);
-        let all: serde_json::Value = serde_json::from_str(&json(&rows).dump()).unwrap();
-        (line, all["plugins"][0].clone())
+        rows
     }
 
     #[test]
     fn a_version_is_shown_beside_its_commit_with_what_is_known_of_its_tag() {
         use tehas_core::plugin::version_pin::Tag;
         let ready = |_: &str| Some(State::new(Word::Ready, PIN));
+        let shown = |kept: &Record| {
+            let rows = version_rows(PIN, &ready, kept);
+            (text(&rows).remove(0), json(&rows).dump())
+        };
         let mut kept = Record::default();
-        let (line, row) = version_row(PIN, &ready, &kept);
-        assert!(
-            line.starts_with(&format!("floorplan\t{URL}@v1.2.0 ({PIN})\tready; ")),
-            "{line}"
-        );
+        let (line, all) = shown(&kept);
+        let start = format!("floorplan\t{URL}@v1.2.0 ({PIN})\tready; ");
+        assert!(line.starts_with(&start), "{line}");
         assert!(
             line.contains(&format!("at the granted commit {PIN}; run tehas update")),
             "{line}"
         );
-        assert_eq!(
-            (&row["version"], &row["commit"]),
-            (&"v1.2.0".into(), &PIN.into())
-        );
+        assert!(all.contains(r#""version":"v1.2.0""#), "{all}");
+        assert!(all.contains(&format!(r#""commit":"{PIN}""#)), "{all}");
         kept.keep(URL, "v1.2.0", &Tag::At(PIN.to_string()), 0);
-        let (line, row) = version_row(PIN, &ready, &kept);
+        let (line, all) = shown(&kept);
         assert!(
             line.contains(&format!("({PIN})\tready\tgrants: ")),
             "{line}"
         );
-        assert_eq!(row["version_note"], serde_json::Value::Null);
+        assert!(all.contains(r#""version_note":null"#), "{all}");
         let mut moved = kept.clone();
         moved.keep(URL, "v1.2.0", &Tag::At("f".repeat(40)), 7);
-        let (line, _) = version_row(PIN, &ready, &moved);
+        let (line, _) = shown(&moved);
         assert!(line.contains("is at the commit ffff"), "{line}");
         kept.keep(URL, "v1.2.0", &Tag::Silent("no route".to_string()), 86_400);
-        let (line, row) = version_row(PIN, &ready, &kept);
-        assert!(
-            line.contains("has not been checked since 1970-01-02"),
-            "{line}"
-        );
-        assert!(row["version_note"].as_str().unwrap().contains("since"));
+        let (line, all) = shown(&kept);
+        let since = "has not been checked since 1970-01-02";
+        assert!(line.contains(since) && all.contains(since), "{line} {all}");
     }
 
     #[test]
     fn a_version_nobody_granted_is_listed_with_no_commit_and_its_cure() {
-        let (line, row) = version_row("", &none, &Record::default());
-        assert!(
-            line.starts_with(&format!("floorplan\t{URL}@v1.2.0\trefused: ")),
-            "{line}"
-        );
+        let rows = version_rows("", &none, &Record::default());
+        let line = text(&rows).remove(0);
+        let start = format!("floorplan\t{URL}@v1.2.0\trefused: ");
+        assert!(line.starts_with(&start), "{line}");
         assert!(line.contains("run tehas plugin review floorplan"), "{line}");
-        assert_eq!(row["commit"], serde_json::Value::Null);
-        assert_eq!(row["state"], "refused");
+        let all = json(&rows).dump();
+        assert!(all.contains(r#""commit":null"#), "{all}");
+        assert!(all.contains(r#""state":"refused""#), "{all}");
     }
 
     #[test]
