@@ -68,9 +68,10 @@
 # of their own, and anything they leave in it fails the gate: a test makes
 # its directories with tehas_core::testdir::TestDir, which removes them.
 # Their line counts the tests that passed, and a run of them that ran no test
-# fails. A law that says SKIPPED <law>: <reason>, since this host cannot run
-# it, has a "skip" line of its own after it. TEHAS_USER_UNITS_REQUIRED=1 makes
-# the laws that need this user's service manager fail there instead.
+# fails. A law this host cannot run, which says SKIPPED <law>: <reason> and
+# whose words console/.config/nextest.toml lets through, has a "skip" line of
+# its own after it. TEHAS_USER_UNITS_REQUIRED=1 makes the laws that need this
+# user's service manager fail there instead.
 #
 # Every run keeps the whole output of its steps in a log of its own,
 # $TEHAS_VERIFY_LOGS/<mode>-<UTC time>-<pid>.log (default
