@@ -63,18 +63,20 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 - The known issues of the GitHub plugin v2.0.2 hold for this release too, but for the one on a list of issues that names no milestone, which tehas cured in v2.2.0.
 - If GitHub's answer to an issue an agent opened was lost, a later cycle can open the same issue again. Look for the title before you start the issue again (tehas-app/tehas-factory#5656).
-- When no cycle may start, `starts.json` and `tehas status` can say an issue is held by the limit although it would not start with room either, for example because its label does not count (tehas-app/tehas-factory#5714).
-- On a very slow disk an analytics event can be lost; the log has a WARN line (tehas-app/tehas-factory#5573).
-- A closed issue may keep its state label for one poll longer (tehas-app/tehas-factory#5674).
+- When no cycle may start, `starts.json` and `tehas status` can say an issue is held by the limit although it would not start with room either, for example because its label does not count. There is nothing to do (tehas-app/tehas-factory#5714).
+- On a very slow disk an analytics event can be lost; the log has a WARN line. There is nothing to do (tehas-app/tehas-factory#5573).
+- A closed issue may keep its state label for one poll longer. There is nothing to do (tehas-app/tehas-factory#5674).
 - When GitHub refuses a read for a reason of its own, the status may say `an input is not valid`; nothing is wrong with your settings (tehas-app/tehas-factory#5669).
-- A long hash glued to a word ending in `sk-`, such as `disk-`, is hidden in logs as a key would be (tehas-app/tehas-factory#5690).
+- A long hash glued to a word ending in `sk-`, such as `disk-`, is hidden in logs as a key would be. There is nothing to do (tehas-app/tehas-factory#5690).
 - For a few seconds after the adapter host starts, a command may say the adapter is not reachable; run it again (tehas-app/tehas-factory#5734).
 - An issue is held when GitHub's edit history of one of its comments does not match the comment's text. Where a start is approved by a comment, an issue with more than 1000 comments is held too. The poll names such issues, and stops early when more than five are held (tehas-app/tehas-factory#5100).
+- No work starts on an open issue whose own history of label and title changes cannot be read whole; the poll says why. Close that issue, and open a new one for its work (tehas-app/tehas-factory#5657).
 - Pictures and attached files of an issue in a private repository do not arrive. With `TEHAS_WORK_IMAGES=on` they are left out, and the issue says so. Those of a public repository arrive (tehas-app/tehas-plugin-github#331).
 - In a repository with no CI, the ci step of the cycle's agent may read the empty list of checks as a failure and end the cycle at the ci retry cap, whose handoff says `CI failed 2 times in a row`, though nothing failed. This stays while the factory follows pi-rukas 1.0. The pull request can be merged by a person, or a reply to the park comment with one of the retries it offers starts the issue again. The manual's page on a new project gives a line for `AGENTS.md` that helps (tehas-app/tehas-factory#5698).
 - At a shutdown of the computer a cycle that is not done within the few seconds the system gives it does not finish its work. `tehas drain --wait 3600` before a shutdown avoids it; no work starts after a drain until you run `tehas limit clear` (tehas-app/tehas-factory#5688).
 - Signing in on a plugin's view works only for people who can see the GitHub App, which is private when `tehas setup --new-app` made it: a person outside the account that owns it, an outside collaborator among them, gets GitHub's 404 page (tehas-app/tehas-factory#5708).
 - A host that reaches GitHub through a proxy alone cannot take tehas 2.2. The adapter host speaks to GitHub directly and reads no proxy setting, where 2.1 asked `gh`, which does. The update from 2.1 stops before it changes anything (tehas-app/tehas-factory#5659).
+- On a host that runs v2.2.0-alpha.13 to alpha.16, `tehas update` cannot list the releases, with `--to` too (tehas-app/tehas-plugin-github#301). Set such a host up anew with this version.
 - Where a read of the queue fails in any way but a refusal of its input, such as an answer cut at its bound, a rate limit, or a token that is signed out or may not read, `tehas status` and the health line say that the adapter did not answer, and `checks.queue.staleWhy` is left out (tehas-app/tehas-factory#5664).
 - A few messages still say GitHub where the adapter answered or failed to answer, such as the dispatcher's `ERROR: GitHub did not answer for pull request #<pr> of <repo>` (tehas-app/tehas-factory#5671).
 - These still ask GitHub directly and not through the adapter host:
@@ -92,16 +94,22 @@ Update a test host only: this is a candidate, and `latest` never points at one, 
 
 From v2.2.0, before the update, as the tehas user:
 
-- If a sandbox layer of your own (`sandbox.Dockerfile`) names an apt source or an http mirror or proxy, change it to https. The packages of Ubuntu now come from `https://archive.ubuntu.com` and `https://security.ubuntu.com` (tehas-app/tehas-factory#5763).
-- If `TEHAS_EGRESS_HOSTS` in `instance.env` names `archive.ubuntu.com:80` or `security.ubuntu.com:80`, take the `:80` off: a name with no port is allowed on port 443. A firewall of your own must allow both names on port 443 too; the first step of a sandbox build still needs port 80 (tehas-app/tehas-factory#5763).
+- If your `sandbox.Dockerfile` rewrites Ubuntu's sources, for example with a `sed` on `http://archive.ubuntu.com`, match `https://` now. A proxy it sets for apt must let https through to `archive.ubuntu.com` and `security.ubuntu.com` (tehas-app/tehas-factory#5763).
+- If a firewall of your own limits what the host reaches, allow both names on port 443. Port 80 to them stays needed for the first step of a sandbox build (tehas-app/tehas-factory#5763).
 - A host that serves a project whose name begins with a dot, such as `.github`, or ends in `.lock` may update now. The notes of v2.2.0 told it to wait (tehas-app/tehas-plugin-github#310).
 
 The update, as the tehas user:
 
-- End your development sessions first, and any `tehas plan` you started by hand, then run:
+- End your development sessions first, and any `tehas plan` you started by hand, then drain:
 
   ```
   tehas drain --wait 3600
+  ```
+
+- If `TEHAS_EGRESS_HOSTS` in `instance.env` names `archive.ubuntu.com:80` or `security.ubuntu.com:80`, take the `:80` off now, while nothing runs: a name with no port is allowed on port 443, and a changed list restarts the proxy, which cuts the connections through it. The setting is for the containers of the cycles and sessions; the build of the image does not go through it (tehas-app/tehas-factory#5763).
+- Then update:
+
+  ```
   tehas update --to v2.2.1-rc.1
   ```
 
@@ -113,6 +121,8 @@ The update, as the tehas user:
   sudo git -C /opt/tehas checkout --detach v2.2.1-rc.1 && sudo /opt/tehas/bootstrap.sh plugins <user> --repo <owner/name>
   ```
 
+  A line under it speaks of a reboot or `loginctl terminate-user`. A host that comes from v2.2.0 needs neither, since its user has the group already.
+
   To see that it worked, run `systemctl show tehas-ad-<id>.service -p MemoryMax`, with the instance's id, the name of its file in `/etc/tehas/instances`: it says `MemoryMax=2147483648`. Until the step is run, the host serves its 16 connections under the 1 GiB of the old unit (tehas-app/tehas-factory#5719).
 - Then run `tehas adapter check`, which ends 0, and `tehas limit clear` to let work start again after the drain.
 - On a factory behind an industry, if install.sh or `tehas update` stops and names a half-set git identity, set the missing half with `git config --global`, or unset the half that is set, as the tehas user, and run the command again (tehas-app/tehas-factory#5725).
@@ -121,7 +131,21 @@ After the update:
 
 - A host set up before keeps an image it never uses. Once no container uses it, remove it with `docker image rm ghcr.io/trail-openers/pi-rukas:latest`, unless `PI_ENSEMBLE_IMAGE` names it (tehas-app/tehas-factory#5712).
 
-From 2.1: follow the Adopter action of v2.2.0 in this changelog, with `v2.2.1-rc.1` in place of `v2.2.0` in its commands, and leave out its line on projects whose name begins with a dot or ends in `.lock`. The lines above on https and on the old image hold too.
+The way back to v2.2.0, as the tehas user, on the same data. Do not go back on a host that serves a project whose name begins with a dot or ends in `.lock`: v2.2.0 cannot give it a token (tehas-app/tehas-plugin-github#310).
+
+- End your development sessions first, and any `tehas plan` you started by hand, then run `tehas drain --wait 3600`.
+- If you took a `:80` off in `TEHAS_EGRESS_HOSTS`, put it back now, before the update: the containers of v2.2.0 fetch the packages of Ubuntu over http. The build of the image does not go through that list.
+- Then run:
+
+  ```
+  tehas update --to v2.2.0
+  tehas adapter check
+  tehas limit clear
+  ```
+
+  To stay on v2.2.0, make the file `~/tehas/state/update-hold`; without it the next `tehas update` moves the host up again. Root's newer unit of the adapter host may stay.
+
+From 2.1: follow the Adopter action of v2.2.0 in this changelog, with `v2.2.1-rc.1` in place of `v2.2.0` in its commands, and leave out its line on projects whose name begins with a dot or ends in `.lock`. The lines above on https, on `TEHAS_EGRESS_HOSTS` and on the old image hold too.
 
 ## v2.2.0 (2026-12-23)
 
