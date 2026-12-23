@@ -11,6 +11,7 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use tehas_core::home::{Home, State};
 use tehas_core::testdir::TestDir;
 
 /// The flag that asks the list for one JSON object.
@@ -47,6 +48,11 @@ impl Fresh {
     /// bin/tehas of the checkout with these words: its exit status, standard
     /// output and standard error.
     fn tehas(&self, words: &[&str]) -> (i32, String, String) {
+        self.tehas_given(words, Stdio::null())
+    }
+
+    /// [`Fresh::tehas`] with this standard input.
+    fn tehas_given(&self, words: &[&str], stdin: Stdio) -> (i32, String, String) {
         let out = Command::new(root().join("bin/tehas"))
             .args(words)
             .env_clear()
@@ -57,7 +63,7 @@ impl Fresh {
             .env("TEHAS_CONSOLE", env!("CARGO_BIN_EXE_console"))
             .env("TEHAS_SETTINGS_CMD", env!("CARGO_BIN_EXE_console"))
             .env("TMPDIR", self.t.join("tmp"))
-            .stdin(Stdio::null())
+            .stdin(stdin)
             .output()
             .unwrap();
         (
@@ -176,7 +182,7 @@ fn the_list_with_the_feature_off_fits_its_schema_with_many_plugins() {
     }
 }
 
-/// The three verbs that need the feature still stop: 78 while it is off.
+/// The four verbs that need the feature still stop: 78 while it is off.
 #[test]
 fn every_other_verb_stops_while_the_feature_is_off() {
     let h = Fresh::new(
@@ -193,6 +199,7 @@ fn every_other_verb_stops_while_the_feature_is_off() {
         &["plugin", "review", "floorplan", JSON],
         &["plugin", "skills"],
         &["plugin", "skills", JSON],
+        &["plugin", "take", "floorplan", PIN],
         &["plugin", "test", folder],
     ] {
         let (rc, out, err) = h.tehas(words);
@@ -418,4 +425,59 @@ fn the_list_with_the_feature_off_leaves_a_home_with_a_store_unchanged() {
     let new: Vec<&PathBuf> = after.keys().filter(|p| !before.contains_key(*p)).collect();
     assert!(new.is_empty(), "{new:?}");
     assert_eq!(after, before);
+}
+
+/// A commit of one file with no parent, and it packed.
+const TAKEN: &str = "2d0832153f90aaf5dccaa88b23e86cbf331048e6";
+const PACK: &[&str] = &[
+    "5041434b00000002000000039808789c8dca410e82301005d07d4f317b83a164646c620c57f96da7",
+    "b109158323e1f87004dffad9aa4a4029c2e1ce29a5ec6f23780c28901c107daf2c2251e3c00e3f7b",
+    "2d2b997ead337ad8a43bda67d66b7d6f986b7e92a74b7f726969ad9ae95fd9edee00a8ee2af2ad01",
+    "789c333430303331514864a89821a99468adf53b419545ffdbdef6ae8333fd5a017c690a6632789c",
+    "4be4020000ce006cd51031fd651f82e1b85c9b1dd81c5aaa1bfbf554",
+];
+
+/// Each status of `tehas plugin take` that needs no failing host, one line
+/// that names the plugin with each but 0, and nothing on standard output.
+#[test]
+fn take_answers_with_its_status_alone() {
+    let h = Fresh::new(
+        "take",
+        &[
+            "TEHAS_PLUGIN=on",
+            &format!("TEHAS_PLUGINS=floorplan=https://github.com/acme/floorplan@{TAKEN}"),
+        ],
+    );
+    let hex = PACK.concat();
+    let pack: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect();
+    let file = h.t.join("pack");
+    fs::write(&file, pack).unwrap();
+    let take = |name: &str, commit: &str, given: bool, want: i32, says: &str| {
+        let stdin = if given {
+            fs::File::open(&file).unwrap().into()
+        } else {
+            Stdio::null()
+        };
+        let (rc, out, err) = h.tehas_given(&["plugin", "take", name, commit], stdin);
+        assert_eq!((rc, out.as_str()), (want, ""), "{says}: {err}");
+        assert!(err.contains(says), "{err}");
+        assert_eq!(err.lines().count(), usize::from(want != 0), "{err}");
+        assert!(want == 0 || err.contains(name), "{err}");
+    };
+    take("floorplan", PIN, true, 78, "the settings run it at");
+    take("guard", TAKEN, true, 78, "names no such plugin");
+    take("floorplan", TAKEN, false, 3, "the pack ends before");
+    let home = h.home();
+    let home = Home::new(&home);
+    fs::create_dir_all(home.state_dir()).unwrap();
+    let lock = fs::File::create(home.state(State::UpdateLock)).unwrap();
+    lock.lock().unwrap();
+    take("floorplan", TAKEN, true, 75, "another take is running");
+    lock.unlock().unwrap();
+    take("floorplan", TAKEN, true, 0, "");
+    // It is there now, so nothing has to be given.
+    take("floorplan", TAKEN, false, 0, "");
 }

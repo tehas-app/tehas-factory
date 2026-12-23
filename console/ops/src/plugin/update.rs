@@ -21,7 +21,7 @@
 
 use super::exec::{Cmd, Exec};
 use super::prepare::{self, prepare_view, Shown};
-use super::{runs, versions};
+use super::{runs, take, versions};
 use std::fs;
 use std::path::Path;
 use tehas_core::file::{write_atomic, Temp};
@@ -399,6 +399,12 @@ fn plugins(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String, said: &m
             continue;
         };
         if is_off(&pin.name) {
+            if let Err(e) = take::clear(home, &pin.name) {
+                said.lines.push(format!(
+                    "plugin {}: what a take left could not be removed: {e}",
+                    pin.name
+                ));
+            }
             continue;
         }
         let grants = plugin::grants(&get(&plugin::grants_setting(&pin.name))).ok();

@@ -4394,6 +4394,7 @@ dependencies = [
 name = "tehas-ops"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "libc",
  "rustix",
  "serde",
@@ -4405,6 +4406,7 @@ dependencies = [
  "tehas-cycle",
  "tehas-dispatch",
  "tehas-ports",
+ "zlib-rs",
 ]
 
 [[package]]

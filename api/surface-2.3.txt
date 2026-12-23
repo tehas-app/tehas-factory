@@ -29,3 +29,4 @@ field plugin.plugins[].external
 field plugin-review.version
 field plugin.plugins[].version
 field plugin.plugins[].version_note
+command plugin take

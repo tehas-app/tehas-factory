@@ -2298,6 +2298,7 @@ fn a_gate_component_past_a_module_s_cap_is_asked_without_the_entry_in_its_module
         Done {
             ok: true,
             exit: Some(0),
+            signal: None,
             out: big.clone(),
             err: String::new(),
         },

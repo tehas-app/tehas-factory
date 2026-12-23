@@ -19,11 +19,13 @@ mod check;
 /// a run's channel that run git through it.
 pub use tehas_core::plugin::exec;
 pub mod narrow;
+mod pack;
 pub mod prepare;
 mod ready;
 mod review;
 pub mod runs;
 mod skills;
+mod take;
 mod test;
 pub mod versions;
 mod vet;
@@ -44,7 +46,7 @@ use tehas_core::plugin::{self, Pin};
 use tehas_core::verb::Verb;
 use tehas_core::{exit, features, outln};
 
-const USAGE: &str = "usage: tehas plugin [--json] | tehas plugin review <name> [<commit>|<version>] [--json] | tehas plugin skills [--chat <chat>] [--json] | tehas plugin check <dir> [--json] | tehas plugin test <dir> [--filter <text>] [--json]";
+const USAGE: &str = "usage: tehas plugin [--json] | tehas plugin review <name> [<commit>|<version>] [--json] | tehas plugin skills [--chat <chat>] [--json] | tehas plugin check <dir> [--json] | tehas plugin take <name> <commit> | tehas plugin test <dir> [--filter <text>] [--json]";
 
 /// The flag that asks for one JSON object.
 const JSON: &str = "--json";
@@ -67,6 +69,10 @@ pub enum Words {
     Check {
         dir: String,
         json: bool,
+    },
+    Take {
+        name: String,
+        commit: String,
     },
     Test {
         dir: String,
@@ -127,6 +133,17 @@ pub fn words(given: &[String]) -> Result<Words, u8> {
             dir: dir.to_string(),
             json,
         }),
+        [verb, name, commit]
+            if *verb == "take"
+                && !json
+                && plugin::is_name(name)
+                && tehas_core::grammar::commit_id(commit) =>
+        {
+            Ok(Words::Take {
+                name: name.to_string(),
+                commit: commit.to_string(),
+            })
+        }
         [verb, dir] if *verb == "test" && !dir.is_empty() => Ok(Words::Test {
             dir: dir.to_string(),
             filter: None,
@@ -1131,6 +1148,7 @@ pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
         Words::List { .. } => "tehas plugin",
         Words::Review { .. } => "tehas plugin review",
         Words::Skills { .. } => "tehas plugin skills",
+        Words::Take { .. } => "tehas plugin take",
         Words::Check { .. } | Words::Test { .. } => return exit::USAGE,
     };
     // The list reads and answers while the feature is off; every other
@@ -1182,6 +1200,7 @@ pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
         Words::Review { name, commit, json } => {
             review_main(&home, &get, &name, commit.as_deref(), json, operator)
         }
+        Words::Take { name, commit } => take::main(&home, &get, &name, &commit),
         // Answered above, before the settings.
         Words::Check { dir, json } => check_main(&dir, json, operator),
         Words::Test { dir, filter, json } => {
@@ -1236,7 +1255,12 @@ const SHOWN_MAX: usize = 48;
 /// `hidden` lets through among them, and cut so that at most
 /// [`SHOWN_MAX`] characters print, the last of them `…` when it is cut.
 fn quoted(text: &str) -> String {
-    let (pieces, over) = fit(text.chars(), SHOWN_MAX);
+    quoted_to(text, SHOWN_MAX)
+}
+
+/// [`quoted`] with room for `max` characters.
+fn quoted_to(text: &str, max: usize) -> String {
+    let (pieces, over) = fit(text.chars(), max);
     format!("\"{}{}\"", pieces.concat(), if over { "…" } else { "" })
 }
 
@@ -1346,6 +1370,28 @@ mod tests {
     use std::collections::BTreeMap;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use tehas_core::testdir::TestDir;
+
+    #[test]
+    fn take_is_given_a_name_and_a_whole_commit_and_nothing_else() {
+        let given = |w: &[&str]| words(&w.iter().map(|w| w.to_string()).collect::<Vec<_>>());
+        let c = "a".repeat(40);
+        let take = Words::Take {
+            name: "floorplan".into(),
+            commit: c.clone(),
+        };
+        assert_eq!(given(&["take", "floorplan", &c]), Ok(take));
+        for bad in [
+            &["take"][..],
+            &["take", "floorplan"],
+            &["take", "floorplan", &c[1..]],
+            &["take", "floorplan", "v1.2.0"],
+            &["take", "Floor-plan", &c],
+            &["take", "floorplan", &c, "x"],
+            &["take", "floorplan", &c, JSON],
+        ] {
+            assert_eq!(given(bad), Err(exit::USAGE), "{bad:?}");
+        }
+    }
 
     /// The plugins the annex folders deliver are listed after those of
     /// TEHAS_PLUGINS, each with its annex and no URL of its own: embedded

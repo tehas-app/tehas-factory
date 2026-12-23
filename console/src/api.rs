@@ -134,10 +134,12 @@ fn project_of(answer: Option<&J>) -> J {
 fn features() -> Vec<&'static str> {
     let mut words = FEATURES.to_vec();
     words.extend(tehas_core::features::shipped());
-    // A word only, last: no flag names it and no setting turns it on. With
+    // Words only: no flag names it and no setting turns it on. With
     // an upstream named the load needs no GitHub App and reads the
     // TEHAS_BOT_LOGIN line the factory's manager writes.
     words.push("adapter-upstream-login");
+    // tehas plugin take, by which industry knows it can hand a plugin over.
+    words.push("plugin-take");
     words
 }
 
@@ -304,7 +306,7 @@ mod tests {
             r#"{"api":1,"tehas":"v1.2.3","commit":null,"repo":"acme/widget","features":["status","#
         ));
         assert!(printed.ends_with(
-            r#""disk","state-check","finish","status-versions","state-copy","state-load","freeze","host-bridge","cycle-writes","settings-rules","start-order","host-message","refresh-pr","host-start","flags","status-previews","wake","start-reasons","blockers","answer","question","cycle-ids","questions","events","config-set","plugins","adapter","adapter-upstream","adapter-upstream-login"],"flags":{"plugins":false,"other":true},"millwright":"mill","poll":{"z":1,"a":2},"store":"0123456789abcdef0123456789abcdef","project":{"recorded":true}}"#
+            r#""disk","state-check","finish","status-versions","state-copy","state-load","freeze","host-bridge","cycle-writes","settings-rules","start-order","host-message","refresh-pr","host-start","flags","status-previews","wake","start-reasons","blockers","answer","question","cycle-ids","questions","events","config-set","plugins","adapter","adapter-upstream","adapter-upstream-login","plugin-take"],"flags":{"plugins":false,"other":true},"millwright":"mill","poll":{"z":1,"a":2},"store":"0123456789abcdef0123456789abcdef","project":{"recorded":true}}"#
         ));
     }
 
