@@ -147,13 +147,19 @@ fn std_paths(text: &str) -> BTreeSet<String> {
 }
 
 /// What is done with the type `name` where the code says it: the function
-/// called of it, `=` where it is given another name, else nothing.
+/// called of it, `<>::` before one called of it in angle brackets, `=` or `as`
+/// where it is given another name, else nothing.
 fn uses(text: &str, name: &str) -> Vec<String> {
     let all = tokens(text);
     let named = (0..all.len()).filter(|at| all[*at] == name);
     named
         .filter_map(|at| match (all.get(at + 1)?.as_str(), at.checked_sub(1)) {
             ("::", _) => all.get(at + 2).cloned(),
+            // `<Name>::called`, and `Name as` another name or a trait.
+            (">", _) if all.get(at + 2).is_some_and(|t| t == "::") => {
+                Some(format!("<>::{}", all.get(at + 3)?))
+            }
+            ("as", _) => Some("as".to_string()),
             (_, Some(before)) if all[before] == "=" => Some("=".to_string()),
             _ => None,
         })
