@@ -66,6 +66,27 @@ supervisor keeps its tokens in its own memory and lends each call its own.
 No variable is added, and no other mount changes. The relay's mount stays
 until the relay goes; its removal joins this entry then.
 
+Known limits of forge.sock in 2.3:
+
+- It is served on the direct path alone. Where the host names an upstream
+  (`TEHAS_ADAPTER_UPSTREAM`), `tehas work` starts no supervisor and says so
+  in one line, and the relay serves the cycle's issue writes.
+- The supervisor keeps the App's token in its memory for the cycle's life,
+  renewed as it ages, where the relay asks for it at each write.
+- A cycle's reads of checks and runs through it are lent the cycle's own
+  token, which holds no Actions, Checks or Statuses read: the code host
+  refuses them until a later release lends a token that holds those reads.
+- A supervisor holds at most 2 of the cycles' socket's 4 places. Two busy
+  supervisors fill them, and a further call of any cycle, its status pass
+  and its attachment checker included, is refused unsent until a place
+  frees ([the cycles' socket](#adapter)).
+- A socket path past 107 bytes, which a long `TEHAS_WORK_DIR` or a long
+  project name makes, cannot be bound: the cycle runs without it and says
+  so in one line, and the relay serves.
+- The socket is the host user's, mode 0600, and the container runs as that
+  user. A container run as another user, as a rootless or remapped Docker
+  makes it, cannot connect.
+
 ## Public and internal
 
 Public:
@@ -2180,7 +2201,9 @@ and no `building` mark.
   no port the console's does not. The mark passes on to what those
   programs start in turn; the closed start of an attachment checker
   drops it, and a cycle sets it again on the checker it starts. A forge
-  supervisor rides the cycles' socket alone. So no more than 4 cycles'
+  supervisor rides the cycles' socket alone, as its cycle, and holds at
+  most 2 of the 4 places: two busy supervisors fill them, and a further
+  call of a cycle is refused unsent until a place frees. So no more than 4 cycles'
   host connections, checkers and status passes included, run at once
   together, below the 7 cycles an instance runs at once by default
   (`TEHAS_MAX_CYCLES`); a cycle's call past them is refused unsent until

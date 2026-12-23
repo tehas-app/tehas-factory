@@ -20,6 +20,7 @@
 //! `supervise` starts a cycle, runs tehas work and sees to its report, and
 //! `events` raises what it recorded: `hook`, the plugins' bridge, asks for
 //! the plugins' hooks on the change it offered.
+//! `forge` serves a cycle's container its forge.sock beside the relay.
 //! `lock` takes the locks of a cycle, tehas work and the index, and hands them
 //! down to what they start.
 
@@ -32,6 +33,7 @@ pub mod end_failed;
 pub mod events;
 pub mod facts;
 pub mod finish;
+pub mod forge;
 pub mod freeze;
 pub mod gives;
 pub mod host;

@@ -168,7 +168,10 @@ owner's (T4). Where each sits against the ports is in
 - the gh of the adapter plugin's kit, in a cycle's container: the image has
   none of its own, and the plugin's tests hold its guard;
 - cycle's relay (`console/cycle/src/relay.rs`), between the container and
-  the host.
+  the host;
+- the cycle's forge supervisor (`console/forge-supervise`, started by
+  `console/cycle/src/forge.rs`), between the container and the host on
+  forge.sock, on the same one state of the relay's rules.
 
 ## Crate graph
 
@@ -191,7 +194,7 @@ of a manifest changes the table in the same commit.
 | tehas-host-feed | tehas-core | tehas-core |
 | tehas-mesh-feed | tehas-core | |
 | tehas-operator | tehas-core, tehas-plugin-api | tehas-core, tehas-dispatch, tehas-operator, tehas-plugin-api |
-| tehas-cycle | attach, tehas-adapter-api, tehas-core, tehas-ports | tehas-adapter-api, tehas-core, tehas-forge-supervise |
+| tehas-cycle | attach, tehas-adapter-api, tehas-core, tehas-forge-supervise, tehas-ports | tehas-adapter-api, tehas-core |
 | tehas-dispatch | tehas-adapter-api, tehas-core, tehas-ports | tehas-adapter-api, tehas-core |
 | tehas-mcp | tehas-adapter-api, tehas-core, tehas-ports | tehas-adapter-api, tehas-core |
 | tehas-ops | store, tehas-adapter-api, tehas-core, tehas-cycle, tehas-ports | tehas-adapter-api, tehas-core, tehas-dispatch |

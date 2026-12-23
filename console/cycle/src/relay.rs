@@ -52,13 +52,22 @@
 //! by a zero-width space.
 //!
 //! Which issues: a comment goes only on the cycle's own issue or on one the
-//! cycle created through the relay, and an edit only on one it created. An
-//! edit made with the app's token counts as the bot's, which the dispatcher
-//! trusts, so a cycle may not rewrite an approved text. An issue counts as
+//! cycle created, through the relay or forge.sock, and an edit only on one it
+//! created. An edit made with the app's token counts as the bot's, which the
+//! dispatcher trusts, so a cycle may not rewrite an approved text. An issue counts as
 //! created when the port answers the open with its number.
 //! A second open of a title is refused while the first one's end is not
 //! known, and goes through once that open is found or known not made.
 //! A cycle has at most 50 writes made.
+//!
+//! The scope, the count, the opens whose end is not known and the issues
+//! created are the cycle's one state, shared with its forge.sock
+//! (`tehas_forge_supervise::rules::Rules`): the relay holds it from a
+//! write's permit through its make, so the two roads keep one count and
+//! one dedupe, and an issue one road opened may be edited through the
+//! other. The 50 count every write of the cycle on both roads, a change's
+//! writes through forge.sock among them. Its own [`Scope`] stands as the
+//! parity reference of the shared rules (tests/forge_rules.rs).
 //!
 //! An edit is conditional, as the port's edit at a revision is: the issue is
 //! read, then edited at that revision, and the edit is not made when another
@@ -79,6 +88,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tehas_core::approval::used_mark_of;
 use tehas_core::text::has_marker;
+use tehas_forge_supervise::rules::{self, Rules, State, Why};
 use tehas_ports::{
     AccountKind, At, BlueprintNo, BlueprintWrites, Body, Depth, Got, Lost, MarkerEdit,
     NewBlueprint, Outcome, Sent, WebLink, Within,
@@ -108,6 +118,15 @@ const LEAST: Duration = Duration::from_secs(60);
 /// How old an open whose end is not known is before a search that does not
 /// find it reads as not made: the index lags a fresh write.
 const SETTLED_AFTER: Duration = Duration::from_secs(60);
+
+// The relay's bounds are the shared rules' own: one count and one time on
+// both roads.
+const _: () = assert!(
+    MAX_WRITES == rules::MAX_WRITES
+        && LEAST.as_secs() == rules::LEAST as u64
+        && ANSWER_BY.as_secs() == rules::ANSWER_BY as u64
+        && SETTLED_AFTER.as_secs() == rules::SETTLED_AFTER as u64
+);
 
 /// How often the directory is read.
 const POLL: Duration = Duration::from_millis(500);
@@ -294,23 +313,59 @@ impl Scope {
     /// Whether `ask` may be made now, or why not.
     fn permits(&self, ask: &Ask) -> Result<(), String> {
         if self.run >= MAX_WRITES {
-            return Err(no(&format!(
-                "has run {MAX_WRITES} issue writes for this cycle, its limit"
-            )));
+            return Err(spent());
         }
         let ours = |n: &BlueprintNo| self.created.contains(&n.get());
         match ask {
             Ask::Open { .. } => Ok(()),
             Ask::Comment { no: n, .. } if n.get() == self.own || ours(n) => Ok(()),
-            Ask::Comment { .. } => Err(no(&format!(
-                "comments only on this cycle's issue #{} and on issues it created",
-                self.own
-            ))),
+            Ask::Comment { .. } => Err(comment_scope(self.own)),
             Ask::Edit { no: n, .. } if ours(n) => Ok(()),
-            Ask::Edit { .. } => Err(no(
-                "edits only issues this cycle created, never its own or another",
-            )),
+            Ask::Edit { .. } => Err(edit_scope()),
         }
+    }
+}
+
+fn spent() -> String {
+    no(&format!(
+        "has run {MAX_WRITES} issue writes for this cycle, its limit"
+    ))
+}
+
+fn comment_scope(own: u64) -> String {
+    no(&format!(
+        "comments only on this cycle's issue #{own} and on issues it created"
+    ))
+}
+
+fn edit_scope() -> String {
+    no("edits only issues this cycle created, never its own or another")
+}
+
+/// Its late line: the time of a request went while it waited.
+fn late() -> String {
+    no("did not run this: its time went while it waited. Nothing was written; ask again")
+}
+
+/// The op of `ask` as the shared rules read it.
+fn op_of(ask: &Ask) -> rules::Op {
+    match ask {
+        Ask::Open { .. } => rules::Op::Open,
+        Ask::Edit { no, .. } => rules::Op::Edit(no.get()),
+        Ask::Comment { no, .. } => rules::Op::Comment(no.get()),
+    }
+}
+
+/// The relay's own line for a refusal of the shared rules between the plan
+/// and the make. The read-only answer is not a refusal, and never comes
+/// here.
+fn rule_line(why: Why, own: u64) -> String {
+    match why {
+        Why::Spent => spent(),
+        Why::CommentScope => comment_scope(own),
+        Why::EditScope => edit_scope(),
+        Why::Late => late(),
+        _ => no("could not run this: its scope refused it"),
     }
 }
 
@@ -330,34 +385,31 @@ pub fn writes_of(home: &Path, repo: &str, of: WritesOf) -> Writes {
     Box::new(move |until| of(&home, &repo, until))
 }
 
-/// What the relay runs: the handle its writes go through. The relay has no
-/// other side: it asks no token of the host and runs no gh.
+/// What the relay runs: the handle its writes go through, and the cycle's
+/// one state of its rules. The relay has no other side: it asks no token of
+/// the host and runs no gh.
 pub struct Via {
     pub writes: Writes,
-    /// Whether the run writes nothing to the forge: the answer to the
-    /// setting, taken once when the wiring stands up, so no case has to
-    /// move the one name of the process the whole test process shares.
-    pub read_only: bool,
+    /// The cycle's rules, shared with its forge.sock. Whether the run writes
+    /// nothing to the forge is theirs: the answer to the setting, taken once
+    /// when the wiring stands up, so no case has to move the one name of the
+    /// process the whole test process shares.
+    pub rules: std::sync::Arc<Rules>,
 }
 
 impl Via {
-    /// The Via of a run, over the program's wiring of the write handles.
-    /// The run's read-only answer is the setting as the process holds it
-    /// when the wiring stands.
-    pub fn new(writes: Writes) -> Via {
-        Via {
-            writes,
-            read_only: tehas_core::read_only::on(),
-        }
+    /// The Via of a run, over the program's wiring of the write handles and
+    /// the cycle's rules.
+    pub fn new(writes: Writes, rules: std::sync::Arc<Rules>) -> Via {
+        Via { writes, rules }
     }
 }
 
-/// Serves the relay directory `dir` of the cycle of issue `issue` for `repo`
-/// until `stop` is set, then answers what is left with 1.
-pub fn serve_via(dir: &Path, repo: &str, issue: u64, stop: &AtomicBool, via: &Via) {
-    let mut scope = Scope::new(issue);
+/// Serves the relay directory `dir` of the cycle for `repo` until `stop` is
+/// set, then answers what is left with 1. The cycle's issue is its rules'.
+pub fn serve_via(dir: &Path, repo: &str, stop: &AtomicBool, via: &Via) {
     while !stop.load(Ordering::SeqCst) {
-        pass(dir, repo, via, &mut scope, stop);
+        pass(dir, repo, via, stop);
         let until = Instant::now() + POLL;
         while Instant::now() < until && !stop.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(50));
@@ -389,7 +441,7 @@ fn requests(dir: &Path) -> Vec<String> {
 /// One reading of the directory: every complete request answered, and
 /// answers no one read removed. Once `stop` is set no further request is
 /// run: the end answers what is left.
-fn pass(dir: &Path, repo: &str, via: &Via, scope: &mut Scope, stop: &AtomicBool) {
+fn pass(dir: &Path, repo: &str, via: &Via, stop: &AtomicBool) {
     let Some(top) = open_dir(dir) else {
         return;
     };
@@ -398,7 +450,7 @@ fn pass(dir: &Path, repo: &str, via: &Via, scope: &mut Scope, stop: &AtomicBool)
             return;
         }
         if let Some(taken) = take(dir, &top, &pid) {
-            write_request(dir, &top, &pid, taken, repo, via, scope);
+            write_request(dir, &top, &pid, taken, repo, via);
         }
     }
     remove_stale(dir, &top, STALE);
@@ -564,9 +616,8 @@ fn write_request(
     (taken, until): (Result<Fields, String>, At),
     repo: &str,
     via: &Via,
-    scope: &mut Scope,
 ) {
-    let ran = taken.and_then(|f| answer_request(&f, until, repo, via, scope));
+    let ran = taken.and_then(|f| answer_request(&f, until, repo, via));
     match ran {
         Ok((out, err, rc)) => answer(dir, top, pid, &out, &err, rc),
         Err(why) => {
@@ -577,32 +628,34 @@ fn write_request(
 }
 
 /// One request of a cycle, planned, held to its scope and made: the output,
-/// error stream and status gh's would have, or why it is refused.
+/// error stream and status gh's would have, or why it is refused. The
+/// cycle's state is held from the permit through the make.
 fn answer_request(
     fields: &Fields,
     until: At,
     project: &str,
     via: &Via,
-    scope: &mut Scope,
 ) -> Result<(String, String, i32), String> {
     let ask = plan(fields, project)?;
-    scope.permits(&ask)?;
-    // On a read-only run nothing is written to the forge: the run's own
-    // answer says it, and the ask is answered as the container's gh
-    // answers a write it refused.
-    if via.read_only {
-        tehas_core::read_only::tell(&format!("{} a blueprint of {project}", ask.verb()));
-        return Ok((String::new(), no("read-only: nothing was written"), 0));
+    let mut state = via
+        .rules
+        .hold()
+        .map_err(|_| no("did not run this: the cycle's count of writes is not known"))?;
+    // The scope, the read-only run, the time, then the write counted, in
+    // the relay's order. On a read-only run nothing is written to the
+    // forge: the run's own answer says it, and the ask is answered as the
+    // container's gh answers a write it refused.
+    let now = tehas_core::time::now();
+    match state.admit(op_of(&ask), via.rules.read_only(), until.secs(), now) {
+        Ok(()) => {}
+        Err(Why::ReadOnly) => {
+            tehas_core::read_only::tell(&format!("{} a blueprint of {project}", ask.verb()));
+            return Ok((String::new(), no("read-only: nothing was written"), 0));
+        }
+        Err(why) => return Err(rule_line(why, state.own)),
     }
-    let left = until.secs().saturating_sub(tehas_core::time::now());
-    if left < LEAST.as_secs() as i64 {
-        return Err(no(
-            "did not run this: its time went while it waited. Nothing was written; ask again",
-        ));
-    }
-    scope.run += 1;
     let (out, err, rc) = match (via.writes)(until) {
-        Ok(mut writes) => make(&mut *writes, &ask, scope),
+        Ok(mut writes) => make(&mut *writes, &ask, &mut state),
         Err(e) => failed(&format!("could not {}: {}", ask.verb(), e.line())),
     };
     eprintln!(
@@ -615,14 +668,15 @@ fn answer_request(
 
 /// `ask` made through `writes`: a link on standard output and status 0, as gh
 /// prints one, or one line in our words and status 1. A new issue joins the
-/// scope's.
-fn make(writes: &mut dyn BlueprintWrites, ask: &Ask, scope: &mut Scope) -> (String, String, i32) {
+/// cycle's state, which both roads read.
+fn make(writes: &mut dyn BlueprintWrites, ask: &Ask, scope: &mut State) -> (String, String, i32) {
     let made = match ask {
         Ask::Open { title, body } => {
             if let Some(first) = scope.unknown.get(title).cloned() {
-                let old = tehas_core::time::now().saturating_sub(first.since.secs())
+                let since = At::new(first.since);
+                let old = tehas_core::time::now().saturating_sub(first.since)
                     >= SETTLED_AFTER.as_secs() as i64;
-                match opened(writes, title, &first.body, first.since, old, scope) {
+                match opened(writes, title, &first.body, since, old, scope) {
                     Some(Some((n, link))) => {
                         scope.created.insert(n);
                         scope.unknown.remove(title);
@@ -661,9 +715,9 @@ fn make(writes: &mut dyn BlueprintWrites, ask: &Ask, scope: &mut Scope) -> (Stri
                         Some(None) | None => {
                             scope.unknown.insert(
                                 title.clone(),
-                                Unknown {
+                                rules::Unknown {
                                     body: body.clone(),
-                                    since,
+                                    since: since.secs(),
                                 },
                             );
                             return failed(&format!(
@@ -759,7 +813,7 @@ fn opened(
     body: &str,
     since: At,
     empty_settles: bool,
-    scope: &Scope,
+    scope: &State,
 ) -> Option<Option<(u64, WebLink)>> {
     let first = std::num::NonZeroU32::new(20).expect("20 is no zero");
     let hits = writes
@@ -1143,6 +1197,81 @@ mod tests {
         assert!(why.contains("50"), "{why}");
     }
 
+    /// Each refusal of the cycle's rules as each road says it: forge.sock's
+    /// outcome and its rule word, and the relay's own line, which a client
+    /// of forge.sock renders from the two. The scope's lines are the relay's
+    /// own [`Scope`]'s, word for word.
+    #[test]
+    fn each_refusal_of_the_rules_has_its_outcome_its_word_and_the_relays_line() {
+        use tehas_ports::{Passing, Refusal};
+        let mut scope = Scope::new(3);
+        scope.run = MAX_WRITES;
+        let comment = planned(&fields("comment", Some("3"), None, Some("x")));
+        assert_eq!(scope.permits(&comment), Err(rule_line(Why::Spent, 3)));
+        scope.run = 0;
+        let elsewhere = planned(&fields("comment", Some("4"), None, Some("x")));
+        assert_eq!(
+            scope.permits(&elsewhere),
+            Err(rule_line(Why::CommentScope, 3))
+        );
+        let edit = planned(&fields("edit", Some("4"), Some("x"), None));
+        assert_eq!(scope.permits(&edit), Err(rule_line(Why::EditScope, 3)));
+        let forbidden = Outcome::Forbidden;
+        let table: [(Why, Outcome, Option<&str>, &str); 5] = [
+            (
+                Why::Spent,
+                forbidden.clone(),
+                Some("spent"),
+                "tehas: the relay has run 50 issue writes for this cycle, its limit",
+            ),
+            (
+                Why::CommentScope,
+                forbidden.clone(),
+                Some("comment-scope"),
+                "tehas: the relay comments only on this cycle's issue #3 and on issues it created",
+            ),
+            (
+                Why::EditScope,
+                forbidden,
+                Some("edit-scope"),
+                "tehas: the relay edits only issues this cycle created, never its own or another",
+            ),
+            (
+                Why::Late,
+                Outcome::Unavailable {
+                    why: Passing::Timeout,
+                    sent: Sent::No,
+                },
+                None,
+                "tehas: the relay did not run this: its time went while it waited. Nothing was written; ask again",
+            ),
+            (
+                Why::Held,
+                Outcome::Refused(Refusal::Exists),
+                None,
+                HELD.trim_end(),
+            ),
+        ];
+        for (why, outcome, word, line) in table {
+            assert_eq!(why.outcome(), outcome, "{why:?}");
+            assert_eq!(why.cause().map(|c| c.word()), word, "{why:?}");
+            if why != Why::Held {
+                assert_eq!(rule_line(why, 3), line, "{why:?}");
+            }
+        }
+        // The plan's refusals are the relay's own lines, and forge.sock's
+        // `refused/invalid` with no rule word.
+        for why in [Why::Marker, Why::UsedMark, Why::NoText, Why::Unread] {
+            assert_eq!(why.outcome(), Outcome::Refused(Refusal::Invalid), "{why:?}");
+            assert_eq!(why.cause(), None, "{why:?}");
+        }
+        assert_eq!(Why::ReadOnly.outcome(), Outcome::Refused(Refusal::ReadOnly));
+        assert_eq!(
+            MARKER,
+            "tehas: the relay refuses text with a tehas marker (<!-- tehas:)"
+        );
+    }
+
     #[test]
     fn only_three_ops_are_relayed() {
         for op in [
@@ -1316,7 +1445,7 @@ mod tests {
 
     fn via(d: &TestDir, writes: Writes) -> Via {
         let _ = d;
-        Via::new(writes)
+        Via::new(writes, Arc::new(Rules::new(3, false)))
     }
 
     /// A request directory of the named files, with `ready` made last.
@@ -1354,7 +1483,7 @@ mod tests {
         let via = via(d, writes_on(world));
         let stop = Arc::new(AtomicBool::new(false));
         let (r, s) = (relay.clone(), stop.clone());
-        let t = std::thread::spawn(move || serve_via(&r, REPO, 3, &s, &via));
+        let t = std::thread::spawn(move || serve_via(&r, REPO, &s, &via));
         (relay, stop, t)
     }
 
@@ -1715,7 +1844,7 @@ mod tests {
     #[test]
     fn an_edit_of_an_issue_another_account_changed_after_the_read_is_not_made() {
         let w = world();
-        let mut scope = Scope::new(3);
+        let mut scope = State::new(3);
         let mut writes = cycle_handle(&w);
         let open = Ask::Open {
             title: "t".to_string(),
@@ -1754,7 +1883,7 @@ mod tests {
     fn an_edit_whose_read_fails_is_not_made() {
         use tehas_ports::fake::{BlueprintsOp, Fault, Faulty, Op};
         let w = world();
-        let mut scope = Scope::new(3);
+        let mut scope = State::new(3);
         scope.created.insert(99);
         let site = Faulty::new(FakeSite::new(&w))
             .on(Op::Blueprints(BlueprintsOp::Blueprint), Fault::Unreachable);
@@ -1808,7 +1937,7 @@ mod tests {
         use tehas_ports::fake::{BlueprintsOp, Clock, Fault, Op};
         // The site's clock reads the host's: the issue is made after the ask.
         let w = world().on_clock(Clock::following(|| At::new(tehas_core::time::now())));
-        let mut scope = Scope::new(3);
+        let mut scope = State::new(3);
         let mut writes = faulty_handle(
             &w,
             Op::Blueprints(BlueprintsOp::Open),
@@ -1835,7 +1964,7 @@ mod tests {
         // The fake's clock is long before the host's: what it makes is older
         // than the ask, as an issue another cycle made would be.
         let w = world().blueprint(50, |b| b.title("A new issue").body("Its text."));
-        let mut scope = Scope::new(3);
+        let mut scope = State::new(3);
         let mut writes = faulty_handle(
             &w,
             Op::Blueprints(BlueprintsOp::Open),
@@ -1859,7 +1988,7 @@ mod tests {
                 .body("Another text.")
                 .author("alice")
         });
-        let mut scope = Scope::new(3);
+        let mut scope = State::new(3);
         let mut writes = faulty_handle(
             &w,
             Op::Blueprints(BlueprintsOp::Open),
@@ -1882,7 +2011,7 @@ mod tests {
         use tehas_ports::fake::{BlueprintsOp, Fault, Op};
         use tehas_ports::Refusal;
         let w = world();
-        let mut scope = Scope::new(3);
+        let mut scope = State::new(3);
         let mut writes = faulty_handle(
             &w,
             Op::Blueprints(BlueprintsOp::Open),
@@ -1904,7 +2033,7 @@ mod tests {
         // with nothing in it cannot tell an open that landed from one that
         // did not, as a failed read cannot.
         let w = world();
-        let mut scope = Scope::new(3);
+        let mut scope = State::new(3);
         let mut writes = faulty_handle(
             &w,
             Op::Blueprints(BlueprintsOp::Open),
@@ -1936,7 +2065,7 @@ mod tests {
             .blueprint(60, |b| {
                 b.title("A new issue").body("Its text.").author("other-bot")
             });
-        let mut scope = Scope::new(3);
+        let mut scope = State::new(3);
         let mut writes = faulty_handle(
             &w,
             Op::Blueprints(BlueprintsOp::Open),
@@ -1956,7 +2085,7 @@ mod tests {
     fn an_open_no_read_can_settle_says_to_look_before_trying_again() {
         use tehas_ports::fake::{BlueprintsOp, Fault, Faulty, Op};
         let w = world();
-        let mut scope = Scope::new(3);
+        let mut scope = State::new(3);
         let mut writes = Faulty::new(FakeSite::new(&w))
             .on(
                 Op::Blueprints(BlueprintsOp::Open),
@@ -1989,14 +2118,14 @@ mod tests {
     }
 
     /// The scope's unknown open of `open_ask`, made `secs` older.
-    fn age(scope: &mut Scope, secs: i64) {
+    fn age(scope: &mut State, secs: i64) {
         let u = scope.unknown.get_mut("A new issue").expect("held");
-        u.since = At::new(u.since.secs() - secs);
+        u.since -= secs;
     }
 
     /// A first open that timed out unapplied, once, and whose search finds
     /// none of ours: its title held in `scope`.
-    fn held_open(w: &World, scope: &mut Scope) -> Box<dyn BlueprintWrites> {
+    fn held_open(w: &World, scope: &mut State) -> Box<dyn BlueprintWrites> {
         use tehas_ports::fake::{BlueprintsOp, Fault, Faulty, Op};
         let mut writes = Faulty::new(FakeSite::new(w))
             .on(
@@ -2019,7 +2148,7 @@ mod tests {
     #[test]
     fn a_second_open_of_a_title_whose_end_is_not_known_is_refused() {
         let w = world();
-        let mut scope = Scope::new(3);
+        let mut scope = State::new(3);
         let mut writes = held_open(&w, &mut scope);
         let (out, err, rc) = make(&mut *writes, &open_ask(), &mut scope);
         assert_eq!((out.as_str(), err.as_str(), rc), ("", HELD, 1));
@@ -2032,7 +2161,7 @@ mod tests {
     fn a_second_open_finds_the_first_made_and_answers_its_link() {
         use tehas_ports::fake::{BlueprintsOp, Clock, Fault, Faulty, Op};
         let w = world().on_clock(Clock::following(|| At::new(tehas_core::time::now())));
-        let mut scope = Scope::new(3);
+        let mut scope = State::new(3);
         let mut writes = Faulty::new(FakeSite::new(&w))
             .on(
                 Op::Blueprints(BlueprintsOp::Open),
@@ -2066,7 +2195,7 @@ mod tests {
     #[test]
     fn a_second_open_goes_through_once_the_first_is_known_not_made() {
         let w = world();
-        let mut scope = Scope::new(3);
+        let mut scope = State::new(3);
         let mut writes = held_open(&w, &mut scope);
         // Under a minute an empty list is the index lagging.
         age(&mut scope, 30);
@@ -2090,7 +2219,7 @@ mod tests {
                 .body("Another text.")
                 .author("alice")
         });
-        let mut scope = Scope::new(3);
+        let mut scope = State::new(3);
         let mut writes = held_open(&w, &mut scope);
         let (_, err, rc) = make(&mut *writes, &open_ask(), &mut scope);
         assert_eq!((err.as_str(), rc), (HELD, 1));
@@ -2106,7 +2235,7 @@ mod tests {
     #[test]
     fn an_open_of_another_title_goes_through_while_one_is_unknown() {
         let w = world();
-        let mut scope = Scope::new(3);
+        let mut scope = State::new(3);
         let mut writes = held_open(&w, &mut scope);
         let other = Ask::Open {
             title: "Another issue".to_string(),
@@ -2129,7 +2258,7 @@ mod tests {
                 .body("b")
                 .marker(tehas_ports::Marker::HoldCleared)
         });
-        let mut scope = Scope::new(3);
+        let mut scope = State::new(3);
         scope.created.insert(99);
         let mut writes = faulty_handle(
             &w,
@@ -2154,7 +2283,7 @@ mod tests {
     #[test]
     fn a_write_the_site_refuses_is_answered_in_our_words() {
         let w = world();
-        let mut scope = Scope::new(3);
+        let mut scope = State::new(3);
         let ask = Ask::Comment {
             no: no(404),
             body: "x".to_string(),
@@ -2173,7 +2302,7 @@ mod tests {
     #[test]
     fn an_issue_opened_joins_the_cycles_scope_by_the_number_the_site_answers() {
         let w = world();
-        let mut scope = Scope::new(3);
+        let mut scope = State::new(3);
         let open = Ask::Open {
             title: "t".to_string(),
             body: "b".to_string(),
@@ -2195,7 +2324,6 @@ mod tests {
         serve_via(
             &relay,
             REPO,
-            3,
             &AtomicBool::new(true),
             &via(&d, writes_on(&w)),
         );
@@ -2209,20 +2337,18 @@ mod tests {
         let d = TestDir::new("relay-refused-runs-nothing");
         let w = world();
         let via = via(&d, writes_on(&w));
-        let mut scope = Scope::new(3);
         let why = answer_request(
             &fields("comment", Some("4"), None, Some("x")),
             in_time(),
             REPO,
             &via,
-            &mut scope,
         )
         .unwrap_err();
         assert!(
             why.contains("comments only on this cycle's issue #3"),
             "{why}"
         );
-        assert_eq!(scope.run, 0);
+        assert_eq!(via.rules.hold().unwrap().run, 0);
         assert_eq!(wrote(&w), vec![]);
     }
 
@@ -2233,17 +2359,18 @@ mod tests {
         let d = TestDir::new("relay-served");
         let w = world();
         let site = FakeSite::new(&w);
-        let via = Via::new(Box::new(move |_| {
-            site.blueprint_writes(&Actor::Ours(tehas_ports::Scope::Full), Caller::new("relay"))
-                .map(|w| w as Box<dyn BlueprintWrites>)
-        }));
-        let mut scope = Scope::new(3);
+        let via = Via::new(
+            Box::new(move |_| {
+                site.blueprint_writes(&Actor::Ours(tehas_ports::Scope::Full), Caller::new("relay"))
+                    .map(|w| w as Box<dyn BlueprintWrites>)
+            }),
+            Arc::new(Rules::new(3, false)),
+        );
         let (out, err, rc) = answer_request(
             &fields("comment", Some("3"), None, Some("x")),
             in_time(),
             REPO,
             &via,
-            &mut scope,
         )
         .unwrap();
         assert_eq!(rc, 0, "{err}");
@@ -2284,7 +2411,7 @@ mod tests {
             ready.set_modified(at).unwrap();
         }
         let stop = AtomicBool::new(false);
-        pass(&relay, REPO, &via, &mut Scope::new(3), &stop);
+        pass(&relay, REPO, &via, &stop);
         let left: Vec<i64> = asked.lock().unwrap().iter().map(|t| t - now).collect();
         let near = |got: i64, want: i64| (want..want + 10).contains(&got);
         assert_eq!(left.len(), 3, "the late one asks for no handle: {left:?}");
@@ -2309,7 +2436,7 @@ mod tests {
         let maybe = Fault::TimeoutMaybe { applied: false };
         for (fault, unknown) in [(maybe, true), (Fault::Timeout, false)] {
             let mut h = faulty_handle(&w, Op::Blueprints(BlueprintsOp::Comment), fault);
-            let (out, err, rc) = make(&mut *h, &ask, &mut Scope::new(3));
+            let (out, err, rc) = make(&mut *h, &ask, &mut State::new(3));
             assert_eq!((out.as_str(), rc), ("", 1));
             assert_eq!(
                 err.contains("its end is not known") && err.contains("Read #3 before"),
@@ -2329,19 +2456,21 @@ mod tests {
         let d = TestDir::new("relay-read-only");
         let w = world();
         let mut via = via(&d, writes_on(&w));
-        via.read_only = true;
-        let mut scope = Scope::new(3);
+        via.rules = Arc::new(Rules::new(3, true));
         let (out, err, rc) = answer_request(
             &fields("comment", Some("3"), None, Some("x")),
             in_time(),
             REPO,
             &via,
-            &mut scope,
         )
         .unwrap();
         assert_eq!((out.as_str(), rc), ("", 0));
         assert!(err.contains("read-only: nothing was written"), "{err}");
-        assert_eq!(scope.run, 0, "the write was not counted");
+        assert_eq!(
+            via.rules.hold().unwrap().run,
+            0,
+            "the write was not counted"
+        );
         assert_eq!(wrote(&w), vec![], "nothing was written");
     }
 
