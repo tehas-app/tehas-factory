@@ -34,6 +34,11 @@ fn ok(law: laws::Law) {
     }
 }
 
+/// The branch each change of `World::change` merges into.
+fn main() -> Branch {
+    Branch::new("main").unwrap()
+}
+
 fn writes(w: &World, actor: &Actor) -> Box<dyn CodeHostWrites + Send> {
     FakeSite::new(w).code_host_writes(actor, C).unwrap()
 }
@@ -50,6 +55,117 @@ fn merge_as_at_a_moved_head_is_a_conflict() {
             &mut |b: &Branch| {
                 pusher.push(b.as_str(), "more work", OPERATOR);
             },
+        ));
+    }
+}
+
+/// A world with change `no` open from `work`, and a branch `next` it does
+/// not merge into.
+fn with_next(w: &World) -> (World, u64) {
+    let no = first_change(w);
+    let w = w.clone().change(no, "work", |c| c.title("work"));
+    w.push("next", "the next minor", OPERATOR);
+    (w, no)
+}
+
+fn next() -> Branch {
+    Branch::new("next").unwrap()
+}
+
+/// How many writes the site has on record of a kind.
+fn writes_of(w: &World, kind: WriteKind) -> usize {
+    w.wrote().iter().filter(|r| r.what.kind() == kind).count()
+}
+
+#[test]
+fn merge_as_into_another_base_is_a_conflict() {
+    for w in both() {
+        let (w, no) = with_next(&w);
+        ok(laws::code_host::merge_as_into_another_base_is_a_conflict(
+            writes(&w, &full()).as_mut(),
+            cn(no),
+            &next(),
+        ));
+        let merges = writes_of(&w, WriteKind::MergeAs);
+        assert_eq!(merges, 1, "the lost merges are not written");
+    }
+}
+
+/// The base is compared before anything is written, and before what the
+/// site says of the merge itself: a draft that merges into another branch
+/// is a conflict too, where into its own base it is refused.
+#[test]
+fn a_merge_as_into_another_base_writes_nothing_and_says_so_first() {
+    let (w, no) = with_next(&World::new());
+    let head = w.head("work").unwrap();
+    let mut h = writes(&w, &full());
+    h.set_draft(cn(no), true).unwrap();
+    let wrote = w.wrote().len();
+    let mut ask = |base: &Branch| h.merge_as(cn(no), &head, base, MergeHow::Squash, None, true);
+    assert_eq!(ask(&next()), Err(Outcome::Conflict(Lost::Changed)));
+    assert_eq!(
+        ask(&main()),
+        Err(Outcome::Refused(Refusal::NotMergeable)),
+        "a draft into its own base"
+    );
+    assert_eq!(w.wrote().len(), wrote);
+    assert_eq!(w.head("work"), Some(head));
+}
+
+#[test]
+fn merge_as_after_the_base_changed_is_a_conflict() {
+    for w in both() {
+        let (w, no) = with_next(&w);
+        let person = w.clone();
+        ok(
+            laws::code_host::merge_as_after_the_base_changed_is_a_conflict(
+                writes(&w, &full()).as_mut(),
+                cn(no),
+                &mut |no| person.move_base(no.get(), "next"),
+            ),
+        );
+        assert_eq!(writes_of(&w, WriteKind::MergeAs), 1);
+    }
+}
+
+#[test]
+fn merge_as_of_one_merged_into_another_base_is_a_conflict() {
+    for w in both() {
+        let (w, no) = with_next(&w);
+        ok(
+            laws::code_host::merge_as_of_one_merged_into_another_base_is_a_conflict(
+                writes(&w, &full()).as_mut(),
+                cn(no),
+                &next(),
+            ),
+        );
+        assert!(w.head("work").is_some(), "its branch stays");
+    }
+}
+
+#[test]
+fn merge_as_compares_the_head_before_the_base() {
+    for w in both() {
+        let (w, no) = with_next(&w);
+        let pusher = w.clone();
+        ok(laws::code_host::merge_as_compares_the_head_before_the_base(
+            writes(&w, &full()).as_mut(),
+            cn(no),
+            &next(),
+            &mut |b: &Branch| {
+                pusher.push(b.as_str(), "more work", OPERATOR);
+            },
+        ));
+    }
+}
+
+#[test]
+fn merge_again_is_done_and_merges_nothing() {
+    for w in both() {
+        let (w, no) = with_next(&w);
+        ok(laws::code_host::merge_again_is_done_and_merges_nothing(
+            writes(&w, &full()).as_mut(),
+            cn(no),
         ));
     }
 }
@@ -89,7 +205,7 @@ fn merge_as_drops_no_branch_of_another_project() {
         ok(laws::code_host::merge_as_drops_no_branch_of_another_project(h.as_mut(), cn(no)));
         // Asked to keep the branch, the merge goes on.
         let head = w.head("theirs").unwrap();
-        let left = h.merge_as(cn(no), &head, MergeHow::Squash, None, false);
+        let left = h.merge_as(cn(no), &head, &main(), MergeHow::Squash, None, false);
         assert_eq!(left, Ok(None));
         assert_eq!(w.head("theirs"), Some(head));
     }
@@ -181,16 +297,16 @@ fn a_merge_as_again_at_another_head_or_without_the_grant_is_refused() {
     let (work, theirs) = (w.head("work").unwrap(), w.head("theirs").unwrap());
     let mut h = writes(&w, &full());
     for (no, head) in [(50, &work), (51, &theirs)] {
-        let left = h.merge_as(cn(no), head, MergeHow::Squash, None, false);
+        let left = h.merge_as(cn(no), head, &main(), MergeHow::Squash, None, false);
         assert_eq!(left, Ok(None));
     }
     assert_eq!(
-        h.merge_as(cn(50), &theirs, MergeHow::Squash, None, true),
+        h.merge_as(cn(50), &theirs, &main(), MergeHow::Squash, None, true),
         Err(Outcome::Refused(Refusal::NotMergeable))
     );
     let mut h = writes(&w, &Actor::Ours(Scope::CycleMerge));
     assert_eq!(
-        h.merge_as(cn(51), &theirs, MergeHow::Squash, None, true),
+        h.merge_as(cn(51), &theirs, &main(), MergeHow::Squash, None, true),
         Err(Outcome::Forbidden)
     );
     assert_eq!(
@@ -225,7 +341,7 @@ fn the_fake_names_a_branch_it_keeps_and_none_that_is_gone() {
     let head = w.head("work").unwrap();
     let mut h = writes(&w, &full());
     for _ in 0..2 {
-        let left = h.merge_as(cn(50), &head, MergeHow::Squash, None, true);
+        let left = h.merge_as(cn(50), &head, &main(), MergeHow::Squash, None, true);
         assert_eq!(left, Ok(work.clone()));
         assert_eq!(w.head("work"), Some(head.clone()));
     }
@@ -233,7 +349,7 @@ fn the_fake_names_a_branch_it_keeps_and_none_that_is_gone() {
     let head = w.head("work").unwrap();
     w.forget_branch("work");
     assert_eq!(
-        writes(&w, &full()).merge_as(cn(50), &head, MergeHow::Squash, None, true),
+        writes(&w, &full()).merge_as(cn(50), &head, &main(), MergeHow::Squash, None, true),
         Ok(None)
     );
 }
@@ -253,6 +369,7 @@ fn a_merge_as_sent_as_a_write_keeps_the_branch_in_its_receipt() {
         let write = Write::MergeAs {
             no: cn(50),
             head: w.head("work").unwrap(),
+            base: main(),
             how: MergeHow::Squash,
             subject: None,
             drop_head,
@@ -277,7 +394,14 @@ fn merge_as_sets_a_subject_or_refuses_it() {
         let head = w.head("work").unwrap();
         // A subject of two lines is no subject.
         assert_eq!(
-            h.merge_as(cn(no), &head, MergeHow::Merge, Some("one\ntwo"), false),
+            h.merge_as(
+                cn(no),
+                &head,
+                &main(),
+                MergeHow::Merge,
+                Some("one\ntwo"),
+                false
+            ),
             Err(Outcome::Refused(Refusal::Invalid))
         );
         ok(laws::code_host::merge_as_sets_a_subject_or_refuses_it(
@@ -291,6 +415,7 @@ fn merge_as_sets_a_subject_or_refuses_it() {
             Write::MergeAs {
                 no: cn(no),
                 head,
+                base: main(),
                 how: MergeHow::Squash,
                 subject: Some("Land the work".into()),
                 drop_head: false,
@@ -448,7 +573,7 @@ fn faulty_answers_its_fault_for_the_new_methods_and_writes_nothing() {
     let wrote = w.wrote().len();
     assert_eq!(h.set_draft(cn(50), true), Err(Outcome::Forbidden));
     assert_eq!(
-        h.merge_as(cn(50), &head, MergeHow::Squash, None, true),
+        h.merge_as(cn(50), &head, &main(), MergeHow::Squash, None, true),
         Err(Outcome::Forbidden)
     );
     assert_eq!(w.wrote().len(), wrote);
@@ -472,7 +597,7 @@ fn faulty_answers_its_fault_for_the_new_methods_and_writes_nothing() {
         .code_host_writes(&full(), C)
         .unwrap();
     assert_eq!(
-        h.merge_as(cn(50), &head, MergeHow::Squash, None, true),
+        h.merge_as(cn(50), &head, &main(), MergeHow::Squash, None, true),
         Ok(Some(Branch::new("work").unwrap()))
     );
     // Untold, each passes to the site.
@@ -494,6 +619,11 @@ forwarding!([$ty] [fn change(&mut self, no: ChangeNo, bound: Bound) -> Got<Chang
 }] { $($extra)* });
     };
     ([$ty:ty] [$change:item] { $($extra:item)* }) => {
+forwarding!([$ty] [$change] [fn merge(&mut self, no: ChangeNo, head: &CommitId, how: MergeHow) -> Did {
+    self.0.merge(no, head, how)
+}] { $($extra)* });
+    };
+    ([$ty:ty] [$change:item] [$merge:item] { $($extra:item)* }) => {
 impl Reports for $ty {
     fn take_reports(&mut self) -> Got<Vec<Report>> {
         self.0.take_reports()
@@ -603,9 +733,7 @@ impl CodeHostWrites for $ty {
     fn close_change(&mut self, no: ChangeNo) -> Did {
         self.0.close_change(no)
     }
-    fn merge(&mut self, no: ChangeNo, head: &CommitId, how: MergeHow) -> Did {
-        self.0.merge(no, head, how)
-    }
+    $merge
     fn propose(
         &mut self,
         p: &Proposal,
@@ -634,6 +762,7 @@ forwarding!(DropsFirst {
         &mut self,
         no: ChangeNo,
         head: &CommitId,
+        base: &Branch,
         how: MergeHow,
         subject: Option<&str>,
         drop_head: bool,
@@ -642,9 +771,165 @@ forwarding!(DropsFirst {
             let branch = self.0.change(no, ALL_MAX)?.digest.head;
             self.1.forget_branch(branch.as_str());
         }
-        self.0.merge_as(no, head, how, subject, false)
+        self.0.merge_as(no, head, base, how, subject, false)
     }
 });
+
+/// What a host does wrong of the base it is given.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Baseless {
+    /// Merges into whatever base the change has.
+    Ignores,
+    /// Merges, and compares after.
+    MergesFirst,
+    /// Deletes the branch, and compares after.
+    DropsFirst,
+    /// Compares only while the change is open.
+    OpenOnly,
+    /// Calls the change one that cannot merge.
+    Refuses,
+    /// Compares the base before the head.
+    BaseFirst,
+}
+
+/// A broken host of the base a merge is held to.
+struct OfBase(Box<dyn CodeHostWrites + Send>, World, Baseless);
+
+forwarding!(OfBase {
+    fn merge_as(
+        &mut self,
+        no: ChangeNo,
+        head: &CommitId,
+        base: &Branch,
+        how: MergeHow,
+        subject: Option<&str>,
+        drop_head: bool,
+    ) -> Got<Option<Branch>> {
+        let c = self.0.change(no, ALL_MAX)?.digest;
+        let changed = Err(Outcome::Conflict(Lost::Changed));
+        let other = c.base != *base;
+        match self.2 {
+            Baseless::MergesFirst if other => {
+                self.0.merge_as(no, head, &c.base, how, subject, drop_head)?;
+                return changed;
+            }
+            Baseless::DropsFirst if other && drop_head => {
+                self.1.forget_branch(c.head.as_str());
+                return changed;
+            }
+            Baseless::OpenOnly if other && c.state == ChangeState::Open => return changed,
+            Baseless::Refuses if other => return Err(Outcome::Refused(Refusal::NotMergeable)),
+            Baseless::BaseFirst if other => return changed,
+            Baseless::MergesFirst | Baseless::DropsFirst if other => return changed,
+            _ => {}
+        }
+        self.0.merge_as(no, head, &c.base, how, subject, drop_head)
+    }
+});
+
+/// Each way to be wrong of the base breaks a law: the ones that merge or
+/// delete, or say the wrong thing of it, those of another base; the one
+/// that looks at open changes alone, that of a merged one; the one that
+/// looks at the base first, that of the head.
+#[test]
+fn a_host_wrong_of_the_base_breaks_the_laws() {
+    use laws::code_host as l;
+    use Baseless::*;
+    let into = |fault| {
+        let (w, no) = with_next(&World::new());
+        let mut h = OfBase(writes(&w, &full()), w.clone(), fault);
+        l::merge_as_into_another_base_is_a_conflict(&mut h, cn(no), &next())
+    };
+    let moved = |fault| {
+        let (w, no) = with_next(&World::new());
+        let mut h = OfBase(writes(&w, &full()), w.clone(), fault);
+        l::merge_as_after_the_base_changed_is_a_conflict(&mut h, cn(no), &mut |no| {
+            w.move_base(no.get(), "next")
+        })
+    };
+    let ended = |fault| {
+        let (w, no) = with_next(&World::new());
+        let mut h = OfBase(writes(&w, &full()), w.clone(), fault);
+        l::merge_as_of_one_merged_into_another_base_is_a_conflict(&mut h, cn(no), &next())
+    };
+    let first = |fault| {
+        let (w, no) = with_next(&World::new());
+        let mut h = OfBase(writes(&w, &full()), w.clone(), fault);
+        l::merge_as_compares_the_head_before_the_base(&mut h, cn(no), &next(), &mut |b| {
+            w.push(b.as_str(), "more work", OPERATOR);
+        })
+    };
+    for (fault, what) in [
+        (Ignores, "drop-head false answered Ok(None)"),
+        (MergesFirst, "the change was Open and is Merged"),
+        (DropsFirst, "and is at None"),
+        (Refuses, "answered Err(Refused(NotMergeable))"),
+    ] {
+        for (law, broken) in [("into", into(fault)), ("moved", moved(fault))] {
+            let e = broken.expect_err(law);
+            assert!(e.what.contains(what), "{fault:?}, {law}: {}", e.what);
+        }
+    }
+    for (fault, what) in [
+        (Ignores, "drop-head false answered Ok(None)"),
+        (OpenOnly, "drop-head false answered Ok(None)"),
+        (DropsFirst, "and is at None"),
+        (Refuses, "answered Err(Refused(NotMergeable))"),
+    ] {
+        let e = ended(fault).unwrap_err();
+        assert!(e.what.contains(what), "{fault:?}: {}", e.what);
+    }
+    ok(into(OpenOnly));
+    ok(into(BaseFirst));
+    let e = first(BaseFirst).unwrap_err();
+    assert!(e.what.contains("Conflict(Changed)"), "{}", e.what);
+}
+
+/// What a host does wrong of a plain merge asked again.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Again {
+    /// Refuses it.
+    Refused,
+    /// Merges once more: the base moves on.
+    Merged,
+    /// Is done, whatever the head.
+    AnyHead,
+}
+
+/// A broken host of a plain merge asked again.
+struct OfAgain(Box<dyn CodeHostWrites + Send>, World, Again);
+
+forwarding!([OfAgain] [fn change(&mut self, no: ChangeNo, bound: Bound) -> Got<Change> {
+    self.0.change(no, bound)
+}] [fn merge(&mut self, no: ChangeNo, head: &CommitId, how: MergeHow) -> Did {
+    let c = self.0.change(no, ALL_MAX)?.digest;
+    if c.state == ChangeState::Open {
+        return self.0.merge(no, head, how);
+    }
+    match self.2 {
+        Again::Refused => Err(Outcome::Refused(Refusal::NotMergeable)),
+        Again::Merged => {
+            self.1.push(c.base.as_str(), "merged again", OPERATOR);
+            self.0.merge(no, head, how)
+        }
+        Again::AnyHead => Ok(()),
+    }
+}] {});
+
+#[test]
+fn a_host_wrong_of_a_merge_asked_again_breaks_the_law() {
+    for (fault, what) in [
+        (Again::Refused, "the merge asked again: "),
+        (Again::Merged, "and asked again is at"),
+        (Again::AnyHead, "a head that was not merged is done"),
+    ] {
+        let (w, no) = with_next(&World::new());
+        let mut h = OfAgain(writes(&w, &full()), w.clone(), fault);
+        let e = laws::code_host::merge_again_is_done_and_merges_nothing(&mut h, cn(no));
+        let e = e.expect_err("the law breaks");
+        assert!(e.what.contains(what), "{fault:?}: {}", e.what);
+    }
+}
 
 /// A broken host that says no word of a branch it keeps.
 struct Silent(Box<dyn CodeHostWrites + Send>);
@@ -654,11 +939,12 @@ forwarding!(Silent {
         &mut self,
         no: ChangeNo,
         head: &CommitId,
+        base: &Branch,
         how: MergeHow,
         subject: Option<&str>,
         drop_head: bool,
     ) -> Got<Option<Branch>> {
-        self.0.merge_as(no, head, how, subject, drop_head).map(|_| None)
+        self.0.merge_as(no, head, base, how, subject, drop_head).map(|_| None)
     }
 });
 
@@ -671,6 +957,7 @@ forwarding!(Once {
         &mut self,
         no: ChangeNo,
         head: &CommitId,
+        base: &Branch,
         how: MergeHow,
         subject: Option<&str>,
         drop_head: bool,
@@ -679,7 +966,7 @@ forwarding!(Once {
         if c.state != ChangeState::Open {
             return Err(Outcome::Refused(Refusal::NotMergeable));
         }
-        let left = self.0.merge_as(no, head, how, subject, drop_head)?;
+        let left = self.0.merge_as(no, head, base, how, subject, drop_head)?;
         Ok(if drop_head { left } else { Some(c.head) })
     }
 });
@@ -693,11 +980,12 @@ forwarding!(Misnames {
         &mut self,
         no: ChangeNo,
         head: &CommitId,
+        base: &Branch,
         how: MergeHow,
         subject: Option<&str>,
         drop_head: bool,
     ) -> Got<Option<Branch>> {
-        let left = self.0.merge_as(no, head, how, subject, drop_head)?;
+        let left = self.0.merge_as(no, head, base, how, subject, drop_head)?;
         self.1 = self.1.saturating_sub(1);
         Ok(if drop_head && self.1 == 0 { Branch::new("main").ok() } else { left })
     }
@@ -718,12 +1006,13 @@ forwarding!([Remerges] [fn change(&mut self, no: ChangeNo, bound: Bound) -> Got<
         &mut self,
         no: ChangeNo,
         head: &CommitId,
+        base: &Branch,
         how: MergeHow,
         subject: Option<&str>,
         drop_head: bool,
     ) -> Got<Option<Branch>> {
         self.1 += 1;
-        self.0.merge_as(no, head, how, subject, drop_head)
+        self.0.merge_as(no, head, base, how, subject, drop_head)
     }
 });
 
@@ -736,13 +1025,14 @@ forwarding!(Careless {
         &mut self,
         no: ChangeNo,
         head: &CommitId,
+        base: &Branch,
         how: MergeHow,
         subject: Option<&str>,
         drop_head: bool,
     ) -> Got<Option<Branch>> {
         let c = self.0.change(no, ALL_MAX)?.digest;
         if c.state == ChangeState::Open {
-            return self.0.merge_as(no, head, how, subject, drop_head);
+            return self.0.merge_as(no, head, base, how, subject, drop_head);
         }
         if drop_head {
             self.1.forget_branch(c.head.as_str());
@@ -882,7 +1172,7 @@ fn a_host_without_the_new_methods_refuses_them_unsupported_and_sends_nothing() {
     let unsupported = Err(Outcome::Refused(Refusal::Unsupported));
     assert_eq!(h.set_draft(cn(50), true), unsupported);
     assert_eq!(
-        h.merge_as(cn(50), &head, MergeHow::Squash, Some("s"), true),
+        h.merge_as(cn(50), &head, &main(), MergeHow::Squash, Some("s"), true),
         Err(Outcome::Refused(Refusal::Unsupported))
     );
     let mut into = Vec::new();

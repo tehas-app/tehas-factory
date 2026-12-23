@@ -7,6 +7,7 @@
 mod common;
 
 use common::*;
+use tehas_core::home::{Home, State};
 use tehas_ports::{Act, At, Mark};
 
 /// The settings that change what a label or a comment may start.
@@ -192,5 +193,151 @@ fn a_text_a_refine_rewrote_after_the_approval_starts_nothing_under_any_setting()
             assert_eq!(started, "", "{settings:?} blocked={blocked}: {out}");
             has(&out, "its text was changed by 'tehas-bot");
         }
+    }
+}
+
+/// What happened to part 7 of epic 5 after alice approved the epic.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Since {
+    Nothing,
+    /// A refine of the part was answered: the bot wrote its text.
+    Rewritten,
+    /// A refine of the epic filed the part.
+    Filed,
+    /// Her own account, as a session's is, changed the title.
+    Renamed,
+    /// It was closed before the approval, and the millwright opened it again.
+    Reopened,
+}
+
+const EPICS: &[&str] = &[
+    "TEHAS_MILLWRIGHT_APP=mill[bot]",
+    "TEHAS_MILLWRIGHT_EPICS=on",
+];
+
+/// Two polls over epic 5, that alice approved, and its part 7, that carries
+/// the millwright's `ready`. `again` is whether she approved the epic once
+/// more after the change. What started, what the first poll said, and the
+/// notes on the part after both.
+fn epic_part(since: Since, again: bool) -> (String, String, Vec<String>) {
+    let now = tehas_core::time::now();
+    let clock = tehas_ports::fake::Clock::new(At::new(now - 1000));
+    let site = default_world().on_clock(clock.clone());
+    let ready = Mark::Act(Act::Approve);
+    site.board_id(&ready, READY_PIN);
+    let on = |who: &str, at: i64| credited_mark(&site, ready.clone(), who, at, READY_PIN);
+    let mut off = on("tehas-bot[bot]", now - 590);
+    off.what = tehas_ports::Happened::Unmarked(ready.clone());
+    let mut renamed = on("alice", now - 400);
+    renamed.what = tehas_ports::Happened::Retitled {
+        from: "Six".into(),
+        to: "Seven".into(),
+    };
+    renamed.mark_id = None;
+    let mut closed = on("alice", now - 700);
+    closed.what = tehas_ports::Happened::Closed {
+        reason: tehas_ports::CloseReason::Done,
+        closer: None,
+    };
+    closed.mark_id = None;
+    let mut reopened = on("mill[bot]", now - 400);
+    reopened.what = tehas_ports::Happened::Reopened;
+    reopened.mark_id = None;
+    let approved = on("alice", now - 600);
+    let anew = on("alice", now - 200);
+    let carried = on("mill[bot]", now - 100);
+    let filed = since == Since::Filed;
+    if filed {
+        clock.set(At::new(now - 400));
+    }
+    let world = site.ticket(7, |t| {
+        let t = t.title("Seven").text("Words.").mark(ready.clone());
+        let t = t.author(if filed { "tehas-bot" } else { "alice" });
+        let t = if since == Since::Renamed {
+            t.seeded(renamed)
+        } else {
+            t
+        };
+        let t = if since == Since::Reopened {
+            t.seeded(closed).seeded(reopened)
+        } else {
+            t
+        };
+        t.seeded(carried)
+    });
+    let part = world.key(7);
+    let world = world.ticket(5, |t| {
+        let t = t.title("Five").text("The epic.").part(part.clone());
+        let t = t.seeded(approved).seeded(off);
+        if again {
+            t.seeded(anew)
+        } else {
+            t
+        }
+    });
+    if since == Since::Rewritten {
+        clock.set(At::new(now - 400));
+        world.edit_elsewhere(&part, "The plan, as the text.", "tehas-bot");
+    }
+    clock.set(At::new(now));
+    let (w, _served) = served_world(&world, "person-epic", 1);
+    let repo = format!("TEHAS_REPO={}", world.project().as_str());
+    let tree = format!("TEHAS_WORK_REPO={}", w.checkout().display());
+    let mut lines = vec![repo.as_str(), tree.as_str()];
+    lines.extend_from_slice(EPICS);
+    w.slots(1, &lines);
+    pins_saved(&w, &[(word(Act::Approve), READY_PIN)]);
+    let ids = Home::new(&w.home).state(State::AccountIds);
+    let mut kept = std::fs::read_to_string(&ids).unwrap();
+    kept.push_str(&format!("mill[bot] {}\n", uid("mill[bot]")));
+    std::fs::write(&ids, kept).unwrap();
+    let r = w.poll();
+    w.poll();
+    (w.started(), r.out, said_of(&world, 7))
+}
+
+/// The approval of an epic covers its parts as they stood then: the same
+/// part unchanged starts on the millwright's label.
+#[test]
+fn a_part_of_an_approved_epic_that_nobody_changed_since_starts() {
+    let (started, out, _) = epic_part(Since::Nothing, false);
+    assert_eq!(started, "7 ", "{out}");
+}
+
+/// A text a refine wrote, a part a refine filed and a title her own account
+/// changed after the approval are not what the person approved, and neither
+/// is a part that was closed then: nothing starts, and the part says once why
+/// and which label goes on.
+#[test]
+fn a_part_changed_after_the_epic_s_approval_starts_nothing_and_says_so_once() {
+    for (since, why) in [
+        (Since::Rewritten, "its text was changed by tehas-bot"),
+        (Since::Filed, "it was written after that approval"),
+        (Since::Renamed, "its title was changed by alice"),
+        (Since::Reopened, "it was opened again after that approval"),
+    ] {
+        let (started, out, said) = epic_part(since, false);
+        assert_eq!(started, "", "{since:?}: {out}");
+        has(&out, "its epic #5 is approved, but ");
+        has(&out, why);
+        assert_eq!(said.len(), 1, "{since:?}: {said:?}");
+        has(&said[0], why);
+        let ready = word(Act::Approve);
+        has(&said[0], &format!("applies `{ready}` to start a cycle"));
+    }
+}
+
+/// The way on without a label on each part: her newer approval of the epic
+/// covers the text as it stood then.
+#[test]
+fn an_epic_approved_again_after_the_change_starts_its_part() {
+    for since in [
+        Since::Rewritten,
+        Since::Filed,
+        Since::Renamed,
+        Since::Reopened,
+    ] {
+        let (started, out, _) = epic_part(since, true);
+        assert_eq!(started, "7 ", "{since:?}: {out}");
     }
 }

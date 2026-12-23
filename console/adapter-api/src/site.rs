@@ -1908,11 +1908,12 @@ impl p::CodeHostWrites for Remote {
         &mut self,
         no: p::ChangeNo,
         head: &p::CommitId,
+        base: &p::Branch,
         how: p::MergeHow,
         subject: Option<&str>,
         drop_head: bool,
     ) -> p::Got<Option<p::Branch>> {
-        self.put("merge-as", &(no, head, how, subject, drop_head))
+        self.put("merge-as", &(no, head, base, how, subject, drop_head))
     }
 }
 

@@ -181,10 +181,25 @@ mod tests {
         assert_eq!(decode::<p::Got<p::MergeWays>>(&item), Ok(got));
         let no = p::ChangeNo::new(50).expect("a number");
         let head = p::CommitId::new("a".repeat(40)).expect("a commit");
+        let base = p::Branch::new("main").expect("a branch");
         for subject in [Some("Land the work".to_string()), None] {
-            let args = (no, head.clone(), p::MergeHow::Squash, subject, true);
+            let args = (
+                no,
+                head.clone(),
+                base.clone(),
+                p::MergeHow::Squash,
+                subject,
+                true,
+            );
             let item = encode(&args).expect("merge-as's arguments are in the subset");
-            type MergeAs = (p::ChangeNo, p::CommitId, p::MergeHow, Option<String>, bool);
+            type MergeAs = (
+                p::ChangeNo,
+                p::CommitId,
+                p::Branch,
+                p::MergeHow,
+                Option<String>,
+                bool,
+            );
             assert_eq!(decode::<MergeAs>(&item), Ok(args));
         }
         type Left = p::Got<Option<p::Branch>>;

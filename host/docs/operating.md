@@ -315,7 +315,7 @@ Blocked by #12 and #34.
 
 Up to 20 numbers, separated by commas and no spaces. The newest such comment among the last 100 counts; one by anyone else is ignored. Only comments are read: a marker in the issue's body names nothing. When the label counts and no such comment is there, the issue is held by the label alone: it names no blockers and never starts until an allowed labeller or the millwright comments a marker, or a person takes `tehas:blocked` off. The log says so at every poll, and [tehas status](/tools-status#tehas-status) lists such issues on a `blocked` line and in `demand.labelAlone`. The issue also waits, and the log says why, when the newest one does not hold a marker that reads, when it was last edited by another account, or when the adapter does not give the state of a number it names. Once every blocker is closed the issue starts, and the start takes `tehas:blocked` off with `tehas:ready`. The label stays on until that start, so an issue whose blockers have closed while it waits for a slot or another hold still carries `tehas:blocked`: the hold is over, and the label is what asks for the start. When an allowed labeller's `tehas:blocked` clears and the issue does not start in that poll, the dispatcher says so once in a comment that holds `<!-- tehas:hold-cleared -->`. Only the bot's own such comment counts as said. A newer marker comment is a new hold, and its clearing is said again. A blocker that is closed already holds nothing: name one that is still open, or reopen it. To start a blocked issue anyway, swap `tehas:blocked` for `tehas:ready`. To stop it starting, take the label off.
 
-An epic is never started: an issue with open sub-issues is a plan broken into issues, not a change one cycle can make, and a cycle on it spends a slot and its tokens before it parks as too large. When `tehas:ready` is applied to such an issue, the dispatcher takes the label off, says so in one comment and starts nothing; a retry answered on one starts nothing and the log says why. The count comes from the issue the adapter already answers for, so a code host without sub-issues is unaffected. Read the plan and apply `tehas:ready` to one of its sub-issues instead; a sub-issue with no open sub-issues of its own is started as any other issue. A `tehas:plan` session on an epic is allowed: planning an epic is what it is for. With `TEHAS_MILLWRIGHT_EPICS=on` and a second app as the millwright (`TEHAS_MILLWRIGHT_APP`), your `tehas:ready` on an epic is not lost: it approves the epic's open sub-issues for [the millwright](#the-millwright), which plans each one that needs it and applies `tehas:ready` to it, and the comment says so. Close the epic, or put `needs-human-attention` on it, to take that back. Tehas's own removal of the label keeps the approval; a removal by anyone else ends it.
+An epic is never started: an issue with open sub-issues is a plan broken into issues, not a change one cycle can make, and a cycle on it spends a slot and its tokens before it parks as too large. When `tehas:ready` is applied to such an issue, the dispatcher takes the label off, says so in one comment and starts nothing; a retry answered on one starts nothing and the log says why. The count comes from the issue the adapter already answers for, so a code host without sub-issues is unaffected. Read the plan and apply `tehas:ready` to one of its sub-issues instead; a sub-issue with no open sub-issues of its own is started as any other issue. A `tehas:plan` session on an epic is allowed: planning an epic is what it is for. With `TEHAS_MILLWRIGHT_EPICS=on` and a second app as the millwright (`TEHAS_MILLWRIGHT_APP`), your `tehas:ready` on an epic is not lost: it approves the epic's open sub-issues for [the millwright](#the-millwright), with the titles and texts they have at that moment. The millwright applies `tehas:ready` to each one that is ready to build, and the comment says so. It may plan the others, but a sub-issue written, changed or opened again after your approval, a new plan included, waits for a person: apply `tehas:ready` to it, or to the epic again. Close the epic, or put `needs-human-attention` on it, to take that back. Tehas's own removal of the label keeps the approval; a removal by anyone else ends it.
 
 An open issue whose title starts with an epic marker gets the `epic` label at the next poll, so the board says what it is. The marker is the word `epic` in any case at the very start of the title, or after one opening bracket, followed by `:`, a closing bracket or a space: `EPIC: Billing rework`, `Epic: ...`, `(Epic) ...` and `[EPIC] ...` match; `feat: WS-A child of epic 412: ...`, `Epicenter map` and `epics view polish` do not, so a part that names its epic is never labelled as one. tehas only adds the label. Take it off an issue and tehas leaves it off: the poll reads the issue's label events, and a removal by any account but the bot's is final. A paused poll labels nothing. The label is for people: what makes an epic for the dispatcher and the epics panel is still the code host's sub-issue links, so a labelled issue with no sub-issues is started as any other issue and is not on the panel. `tehasbot health` warns about such an issue, the common miss when a plan's parts were filed and never linked: open the epic and add its parts as sub-issues. Run `tehas labels` once after an update so the label exists.
 
@@ -2111,6 +2111,75 @@ start the units. [Root runs its own copy](/bootstrap#root-runs-its-own-copy)
 says what `/opt/tehas` is. Going up to 2.2 again asks for root's step of 2.2
 again.
 
+### A host that ran 2.3.0-alpha.2
+
+2.3.0-alpha.2 made a state store that no other release makes: it lacks a column,
+also after the host went on to a 2.2 release. The 2.2 releases take such a store
+and say nothing. This release refuses it, and `tehas update` to it stops with 78
+and installs nothing. A host that has put its store back since then, as below,
+needs none of this.
+
+Every such host goes by v2.2.2, whatever it runs now. The alpha's own update may
+not take the copy these steps put back, and v2.2.2 takes the alpha's store as it
+is.
+
+First run `tehas update --to v2.2.2`, unless the host is on v2.2.2 already. A
+host that updates from its checkout ends that with 64: move it to releases, see
+[Move a checkout host to releases](/host#move-a-checkout-host-to-releases). Then
+put back the copy from before the update to the alpha. What was recorded since
+then is lost.
+
+1. In `~/tehas/state/backup`, find the `tehas-35-<time>.db` that has a
+   `tehas-36-<time>.db` with the same `<time>`. With more than one such pair, ask
+   before you go on. Do not use a daily copy, a `tehas-36-` or a `tehas-37-`
+   file: each can hold the alpha's store.
+2. Follow [Backups and restore](#backups-and-restore) as far as `tehas state
+   check`, with that file in the `cp` line. The check must say `schema      35`
+   and `integrity   ok`.
+3. Run `tehas update --to v2.2.2`, also though the host is on v2.2.2 already.
+   `tehas state check` must now say `schema      37`.
+4. Run the last three lines of the same block: the two that start the units, and
+   `tehas limit clear`.
+
+The host may now update to this release.
+
+When step 3 stops with `the store is at schema 35` and `nothing moved`, the copy
+is from before the project's id was recorded. Bring the store forward by hand,
+with the four values as under the next heading, and run step 3 again:
+
+```
+TEHAS_HOME=~/tehas ~/tehas/libexec/store migrate --backup ~/tehas/state/backup \
+  --version "$(cat ~/tehas/current/VERSION)" --commit "$(cat ~/tehas/current/COMMIT)" \
+  --instance <instance> --repo <owner/name>
+```
+
+#### A host first installed at 2.3.0-alpha.2
+
+It has no such copy, and nothing brings its store forward. It starts again with
+an empty store, so tehas forgets every cycle, plan, question, approval and park.
+Nothing on the code host is changed. The settings, the tokens and the recorded
+user ids of the accounts are not in the store and stay.
+
+Go to v2.2.2 first, as above. Then follow
+[Backups and restore](#backups-and-restore) as far as the `mv` line, and in place
+of the `cp` line make a new store. `<instance>` is the name of the instance
+directory and `<owner/name>` is `TEHAS_REPO`:
+
+```
+TEHAS_HOME=~/tehas ~/tehas/libexec/store init \
+  --version "$(cat ~/tehas/current/VERSION)" --commit "$(cat ~/tehas/current/COMMIT)" \
+  --instance <instance> --repo <owner/name>
+```
+
+`tehas state check` must say `schema      37`. Do not leave the store out: with
+no `tehas.db` there, `tehas update` can get no new token and stops. Run
+`tehas update --to v2.2.2` once more, which records the project's id in the new
+store. Look through the open issues that carry a label of tehas before the units
+start: with `TEHAS_COMMENT_APPROVAL=on`, an approval comment that was used before
+counts as unused in the new store, so take `tehas:ready` and `tehas:blocked` off
+an issue that must not start. Then run the last three lines of the block, and
+apply `tehas:ready` again to each issue to be worked.
+
 ## The millwright
 
 Optional. The millwright is an account that works beside the factory from
@@ -2187,8 +2256,31 @@ api`](/api#tehas-api) names it `millwright`.
   `tehas:improvement`, `needs-human-attention` and
   `tehas:millwright-escalated`. Otherwise the label comes off and the issue
   says why. An issue whose edit record could not be read is refused the
-  same way: it is not taken as never edited. The start is recorded as the person's label on the epic, `how:
-  "label"` by that person, and the session as theirs, so the millwright
+  same way: it is not taken as never edited.
+
+  A start asks for more: the person's approval covers the sub-issues that
+  were open when the label went on the epic, with the titles and texts they
+  had. A sub-issue written after that, one whose title or text anyone changed
+  after that, and one anyone opened again after that start nothing on the
+  millwright's `tehas:ready`. The person's own changes count
+  too, since a session may write as that account, and so does a change in the
+  same second. One whose times could not be read is refused as well. So the
+  millwright may plan a sub-issue of an approved epic, but the new plan waits
+  for a person. The label comes off, and the log and one comment on the issue
+  say why. To go on, an allowed labeller reads the issue and applies
+  `tehas:ready` to it. `tehas:ready` on the epic again covers all its
+  sub-issues as they stand then, and the millwright may start them. Only the
+  newest application on the epic counts.
+
+  tehas does not see when an issue became a part of the epic. An issue
+  written before the approval, and open and unchanged since, counts as covered
+  though it is linked to the epic after it. It may be one an agent filed as
+  tehas and no person has read. So look at the epic's list of parts from time
+  to time while the approval stands, and close the epic or put
+  `needs-human-attention` on it to stop its parts.
+
+  The start is recorded as the person's label on the epic, `how:
+  "approved"` by that person, and the session as theirs, so the millwright
   answers its questions as in any session a person started. The other checks
   of any start still apply.
 - **It may answer a planning question**, by a marked reply, only when

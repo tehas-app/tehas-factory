@@ -1974,6 +1974,7 @@ esac
             let merge = Write::MergeAs {
                 no: ChangeNo::new(9).unwrap(),
                 head: w.head("feature/issue-7-a").unwrap(),
+                base: tehas_ports::Branch::new("main").unwrap(),
                 how: tehas_ports::MergeHow::Squash,
                 subject: None,
                 drop_head: true,

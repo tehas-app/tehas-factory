@@ -58,7 +58,8 @@ fn no_merge_of_a_container_is_sent() {
     let commit = p::CommitId::new("0123456789abcdef0123456789abcdef01234567").expect("a commit");
     let how = p::MergeHow::Squash;
     let merge = encode(&(ch(4), &commit, how)).expect("encodes");
-    let merge_as = encode(&(ch(4), &commit, how, Some("a subject"), true)).expect("encodes");
+    let merge_as =
+        encode(&(ch(4), &commit, "main", how, Some("a subject"), true)).expect("encodes");
     let mut asked = 0;
     for who in CONTAINERS {
         for (method, args) in [("merge", &merge), ("merge-as", &merge_as)] {

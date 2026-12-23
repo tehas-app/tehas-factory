@@ -5426,9 +5426,10 @@ impl<T: Http + Sinks + Given + Send + 'static> CodeHostWrites for CodeHostWrites
         self.writes.exports(MERGE_AS)
     }
 
-    /// `merge`'s head pin, with the subject and the drop of the head. The
-    /// export is looked for first: a component of the older minor is
-    /// asked nothing, not even the change. A merge that drops the head
+    /// `merge`'s head pin, with the base, the subject and the drop of the
+    /// head. The export is looked for first: a component of the older minor
+    /// is asked nothing, not even the change. The base is the adapter's to
+    /// compare. A merge that drops the head
     /// reads the change before it writes: the branch the write deletes is
     /// the change's own head, never one the adapter names, and a head in
     /// another project, or the project's default branch, refuses the merge
@@ -5439,6 +5440,7 @@ impl<T: Http + Sinks + Given + Send + 'static> CodeHostWrites for CodeHostWrites
         &mut self,
         no: ChangeNo,
         head: &CommitId,
+        base: &Branch,
         how: MergeHow,
         subject: Option<&str>,
         drop_head: bool,
@@ -5458,6 +5460,7 @@ impl<T: Http + Sinks + Given + Send + 'static> CodeHostWrites for CodeHostWrites
         let change = no;
         let no = no.get().to_string();
         let head = head.as_str().to_string();
+        let base = base.as_str().to_string();
         let how = to::merge_how(how);
         let subject = subject.map(str::to_string);
         let left = self.writes.ask_export(
@@ -5473,6 +5476,7 @@ impl<T: Http + Sinks + Given + Send + 'static> CodeHostWrites for CodeHostWrites
                         h,
                         no.as_str(),
                         head.as_str(),
+                        base.as_str(),
                         how,
                         subject.as_deref(),
                         drop_head,

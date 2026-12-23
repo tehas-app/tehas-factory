@@ -24,13 +24,13 @@ pub const OWN_READS_MAX: usize = 20;
 
 /// The reads the credit takes beyond the board's answer.
 pub trait Reads {
-    /// An issue's history of marks and retitles, whole.
+    /// An issue's history of marks, retitles and reopenings, whole.
     fn history(&mut self, n: NonZeroU64) -> Got<Took<TicketEvent>>;
     /// The repository's marks.
     fn marks(&mut self) -> Got<Whole<MarkHeld>>;
 }
 
-/// An issue's history of marks and retitles, read whole: the kinds and the
+/// An issue's history of marks, retitles and reopenings, read whole: the kinds and the
 /// bound the credit reads histories with, spelled once here. The page's read
 /// of an issue it does not trust whole asks this, so the judge's read and
 /// the page's answer are the one read of the port.
@@ -41,6 +41,7 @@ pub(super) fn whole_history(t: &mut dyn Tickets, n: NonZeroU64) -> Got<Took<Tick
         HappenedKind::Marked,
         HappenedKind::Unmarked,
         HappenedKind::Retitled,
+        HappenedKind::Reopened,
     ];
     Tickets::history(
         t,

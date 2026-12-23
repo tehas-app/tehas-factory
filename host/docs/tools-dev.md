@@ -260,9 +260,10 @@ holds your token, and with it an agent can still do all of the above in your
 name, approving included. And where you set `tehas:plan` yourself, a comment
 of the session steers that plan: one without open points is then built.
 A `tehas:refine` that closes an issue lets an approved one that waited for
-it start, and what a refine writes on a part of an epic you approved can be
-built once the millwright sets `tehas:ready` there
-([the known limits](/contract#amended-for-23)).
+it start ([the known limits](/contract#amended-for-23)). An older issue that
+an agent links to an epic you approved, with `gh`, can start once the
+millwright sets `tehas:ready` on it
+([starting work](/contract#starting-work-for-a-person)).
 
 Each write it sent is one line in `~/tehas/state/person-writes.log` on the
 host, which the container cannot read or change: when, who, what, on which

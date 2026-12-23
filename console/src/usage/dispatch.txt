@@ -193,7 +193,8 @@ Rules, in order:
      allowed. The millwright, the app's login or the app
      TEHAS_MILLWRIGHT_APP names, is no allowed account: its tehas:ready is
      taken off the same way, except on a sub-issue of an epic a person made
-     ready, with TEHAS_MILLWRIGHT_EPICS on. A start takes
+     ready, with TEHAS_MILLWRIGHT_EPICS on, that was open then and
+     that nobody changed since. A start takes
      tehas:millwright-escalated off, whoever made it.
      An issue that carries tehas:blocked waits while any issue it names is
      open, named by the newest comment with the marker

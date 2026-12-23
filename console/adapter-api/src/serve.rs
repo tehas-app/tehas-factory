@@ -236,7 +236,7 @@ fn held_to(by: &p::Actor, on: &mut Open, method: &str, a: &Item) -> Result<(), p
             its_own(on, no)?
         }
         (Port::CodeHostWrites, "merge-as") if scopes::merges_its_own_alone(by) => {
-            let (no, _, _, _, _): MergeAs = arg(a)?;
+            let (no, ..): MergeAs = arg(a)?;
             its_own_as(on, no)?
         }
         _ if !scopes::text_alone(by) => true,
@@ -285,9 +285,16 @@ fn held_to(by: &p::Actor, on: &mut Open, method: &str, a: &Item) -> Result<(), p
     }
 }
 
-/// The arguments of `merge-as`: the change, the head pin, the way, the
-/// subject where one is given, and whether the head is dropped.
-type MergeAs = (p::ChangeNo, p::CommitId, p::MergeHow, Option<String>, bool);
+/// The arguments of `merge-as`: the change, the head pin, the base
+/// it was checked against, the way, the subject where one is given, and whether the head is dropped.
+type MergeAs = (
+    p::ChangeNo,
+    p::CommitId,
+    p::Branch,
+    p::MergeHow,
+    Option<String>,
+    bool,
+);
 
 /// Whether a merge of change `no` is of a change the factory's own account
 /// opened: the change is read first, and one whose reading fails is not
@@ -1003,8 +1010,8 @@ fn code_host_writes(
             out(&h.set_draft(no, draft))
         }
         "merge-as" => {
-            let (no, head, how, subject, drop_head): MergeAs = arg(a)?;
-            out(&h.merge_as(no, &head, how, subject.as_deref(), drop_head))
+            let (no, head, base, how, subject, drop_head): MergeAs = arg(a)?;
+            out(&h.merge_as(no, &head, &base, how, subject.as_deref(), drop_head))
         }
         _ => code_host(h, method, a, stream),
     }
@@ -2686,7 +2693,7 @@ mod tests {
         };
         let no = p::ChangeNo::new(51).expect("a number");
         let head = world.head("theirs").expect("a head");
-        let theirs = encode(&(no, &head, p::MergeHow::Squash, None::<String>, true))
+        let theirs = encode(&(no, &head, "main", p::MergeHow::Squash, None::<String>, true))
             .expect("the arguments cross");
         let (wrote, sent) = (world.wrote().len(), world.sent());
         assert_eq!(
@@ -2697,12 +2704,16 @@ mod tests {
         assert_eq!(world.wrote().len(), wrote, "nothing was written");
         assert_eq!(world.head("theirs"), Some(head.clone()), "its branch stays");
         let three = encode(&(no, &head, p::MergeHow::Squash)).expect("the arguments cross");
+        let baseless = encode(&(no, &head, p::MergeHow::Squash, None::<String>, true))
+            .expect("the arguments cross");
         let sent_before = world.sent();
-        assert_eq!(
-            peer.answer(&call(three), 2).map(|(item, _)| item),
-            Err(p::Outcome::Refused(p::Refusal::Invalid)),
-            "three arguments are no merge-as"
-        );
+        for (args, what) in [(three, "three arguments"), (baseless, "one with no base")] {
+            assert_eq!(
+                peer.answer(&call(args), 2).map(|(item, _)| item),
+                Err(p::Outcome::Refused(p::Refusal::Invalid)),
+                "{what} is no merge-as"
+            );
+        }
         assert_eq!(world.sent(), sent_before, "nothing was read");
         assert!(sent_before > sent, "the change was read to judge it");
     }
@@ -2721,8 +2732,15 @@ mod tests {
         let no = p::ChangeNo::new(50).expect("a number");
         let head = world.head("work").expect("a head");
         let mut asked = |drop_head: bool| {
-            let args = encode(&(no, &head, p::MergeHow::Squash, None::<String>, drop_head))
-                .expect("the arguments cross");
+            let args = encode(&(
+                no,
+                &head,
+                "main",
+                p::MergeHow::Squash,
+                None::<String>,
+                drop_head,
+            ))
+            .expect("the arguments cross");
             let (item, bytes) =
                 code_host_writes(h.as_mut(), "merge-as", &args, None, None).expect("an answer");
             assert!(bytes.is_empty(), "the answer carries no bytes of its own");

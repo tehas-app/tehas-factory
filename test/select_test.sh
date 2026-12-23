@@ -41,8 +41,9 @@ fake() { # name text
 
 # A cargo over a workspace of the real shape, as cargo metadata --no-deps gives
 # it. report depends on the store for its tests, summary on report to build.
-# `cargo test` writes down its arguments.
-workspace() {
+# `cargo test` writes down its arguments. The file named is the change.
+workspace() { # path
+  mkdir -p "$repo/$(dirname "$1")" && echo "// x" >"$repo/$1"
   cat >"$T/metadata.json" <<'EOF'
 {"workspace_root": "/w", "packages": [
   {"name": "console", "manifest_path": "/w/Cargo.toml", "dependencies": [
@@ -73,25 +74,38 @@ EOF
 esac'
 }
 
-# The real workspace, read by the real cargo.
-real_pick() {
-  bash "$T_ROOT/scripts/select-tests.sh" "$@" 2>&1 | grep -E '^(cargo|crate )'
+# The real workspace, read by the real cargo: the selection's lines that match,
+# in $picked. A selector that fails or picks none is the case's failure, with
+# its exit code and last words. Call it in no subshell, which loses both.
+real_pick() { # pattern path...
+  local out rc=0
+  out=$(bash "$T_ROOT/scripts/select-tests.sh" "${@:2}" 2>&1) || rc=$?
+  picked=$(grep -E "$1" <<<"$out") && [ "$rc" = 0 ] && return
+  t_bad "no selection for ${*:2}: exit $rc, last words: $(tail -n 5 <<<"$out")"
+  return 1
 }
 real_crates() {
   cargo metadata --offline --no-deps --format-version 1 --manifest-path "$T_ROOT/console/Cargo.toml"
 }
 
+t_case "a selector that fails or picks nothing is named with its exit code and its last words"
+mkdir -p "$T/sel/scripts"
+printf 'echo "crate console"\necho "no space left" >&2\nexit "$1"\n' >"$T/sel/scripts/select-tests.sh"
+out=$(T_ROOT=$T/sel real_pick '^crate ' 7 2>&1) && t_bad "a failed selector passed"
+t_contains "$out" "no selection for 7: exit 7, last words: crate console"$'\n'"no space left"
+t_contains "$(T_ROOT=$T/sel real_pick '^node ' 0 2>&1)" "no selection for 0: exit 0, last words: crate console"
+
 t_case "the real workspace: an MCP change selects the crates that read its tools"
 # analytics/tests/sessions_contract.rs reads the snapshot with the MCP
 # server's tools and the console's surface test reads the tool table, so an
 # MCP change selects the server, the console package and their dependents.
-t_eq "$(real_pick console/mcp/src/tools.rs)" "$(printf 'crate %s\n' analytics console store tehas-cycle tehas-dispatch tehas-mcp tehas-operator tehas-ops tehas-plugin tehas-plugin-gate tehas-xtask)"
+real_pick '^(cargo|crate )' console/mcp/src/tools.rs && t_eq "$picked" "$(printf 'crate %s\n' analytics console store tehas-cycle tehas-dispatch tehas-mcp tehas-operator tehas-ops tehas-plugin tehas-plugin-gate tehas-xtask)"
 
 t_case "the real workspace: a store change selects the crates that run the store"
-t_eq "$(real_pick console/store/src/db.rs)" "$(printf 'crate %s\n' console store tehas-cycle tehas-dispatch tehas-operator tehas-ops tehas-plugin tehas-plugin-gate tehas-xtask)"
+real_pick '^(cargo|crate )' console/store/src/db.rs && t_eq "$picked" "$(printf 'crate %s\n' console store tehas-cycle tehas-dispatch tehas-operator tehas-ops tehas-plugin tehas-plugin-gate tehas-xtask)"
 
 t_case "the real workspace: a core change selects the whole workspace"
-t_eq "$(real_pick console/core/src/lib.rs)" "cargo"
+real_pick '^(cargo|crate )' console/core/src/lib.rs && t_eq "$picked" "cargo"
 
 # A cargo whose offline build fails until the locked crates are fetched, as on
 # a fresh runner (#5791). Its run prints one selection line.
@@ -113,18 +127,16 @@ rm -rf "$T/sel" "$T/selbin"
 # console/ needs them. A helper of test/lib.sh that copies a program in
 # (t_cycle) is enough to be one, as in sandbox_argv_test.sh.
 t_case "the real workspace: a cycle change selects the shell tests that run a built program"
-picked=$(bash "$T_ROOT/scripts/select-tests.sh" console/cycle/src/main.rs 2>&1 | grep '^test ')
-t_contains "$picked" "test test/sandbox_argv_test.sh"
+real_pick '^test ' console/cycle/src/main.rs &&
+  t_contains "$picked" "test test/sandbox_argv_test.sh"
 
 # Every shell test loads the settings through the console beside it, so a path
 # under core/ is a change to all of them, and one that names no program of the
 # workspace runs too. The heavy files are named too, as omit lines: they reach
 # core through the settings, and stay left to the full gate.
 t_case "the real workspace: a core change selects every shell test"
-picked=$(bash "$T_ROOT/scripts/select-tests.sh" console/core/src/settings/load.rs 2>&1)
-for f in refresh_test.sh login_test.sh \
-  config_test.sh sandbox_argv_test.sh \
-  adapter_app_test.sh; do
+real_pick '^(test|omit) ' console/core/src/settings/load.rs
+for f in refresh_test.sh login_test.sh config_test.sh sandbox_argv_test.sh adapter_app_test.sh; do
   t_contains "$picked" "est test/$f"
 done
 [ "$(grep -cE '^(test|omit) test/' <<<"$picked")" = "$(find "$T_ROOT/test" -maxdepth 1 -name '*_test.sh' | wc -l)" ] ||
@@ -137,7 +149,7 @@ while IFS=$'\t' read -r name dir; do
     tehas-core | tehas-xtask) continue ;;
     *) path=$dir/src/x.rs ;;
   esac
-  t_contains "$(real_pick "$path")" "crate $name"
+  real_pick '^(cargo|crate )' "$path" && t_contains "$picked" "crate $name"
 done < <(real_crates | jq -r '.workspace_root as $r | .packages[] |
   [.name, "console" + (.manifest_path | ltrimstr($r) | rtrimstr("/Cargo.toml"))] | @tsv')
 
@@ -222,12 +234,12 @@ t_case "the real workspace: a change to the selector asks for the full gate"
 t_eq "$(bash "$T_ROOT/scripts/select-tests.sh" console/xtask/src/select.rs)" "full console/xtask/src/select.rs is part of the gate itself"
 
 t_case "the real checkout: a model of the plain dashboard selects the node tests that run it"
-picked=$(bash "$T_ROOT/scripts/select-tests.sh" host/fun/factory/tehas-factory-state.model.js 2>&1 | grep '^node ')
+real_pick '^node ' host/fun/factory/tehas-factory-state.model.js
 t_contains "$picked" "node test/dashboard_view_test.mjs"
 t_contains "$picked" "node test/dashboard_host_test.mjs"
 
 t_case "the real checkout: a changelog fragment selects the tests that name changelog.d"
-picked=$(bash "$T_ROOT/scripts/select-tests.sh" changelog.d/1606.md changelog.d/my-branch.md 2>&1)
+real_pick . changelog.d/1606.md changelog.d/my-branch.md
 t_contains "$picked" "test test/changelog_test.sh"
 t_lacks "$picked" "full "
 
@@ -322,9 +334,7 @@ t_contains "$t_out" "note  left to the full gate: update_test.sh"
 
 t_case "verify.sh --changed tests only the crates of the change, on one line"
 gitrepo
-workspace
-mkdir -p "$repo/console/mcp/src"
-echo "// x" >"$repo/console/mcp/src/tools.rs"
+workspace console/mcp/src/tools.rs
 t_run "cd '$repo' && bash scripts/verify.sh --changed"
 t_eq "$t_rc" 0
 t_contains "$t_out" "front page files, the crates tehas-mcp"
@@ -335,9 +345,7 @@ t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --manifest-path console/Car
 
 t_case "verify.sh --changed gives cargo every crate of the change"
 gitrepo
-workspace
-mkdir -p "$repo/console/dispatch/src"
-echo "// x" >"$repo/console/dispatch/src/poll.rs"
+workspace console/dispatch/src/poll.rs
 t_run "cd '$repo' && bash scripts/verify.sh --changed"
 t_eq "$t_rc" 0
 t_contains "$t_out" "ok    the tests of console store tehas-dispatch"
@@ -345,19 +353,15 @@ t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --manifest-path console/Car
 
 t_case "verify.sh --changed fails when a crate's tests fail"
 gitrepo
-workspace
+workspace console/mcp/src/tools.rs
 touch "$T/cargo-fails"
-mkdir -p "$repo/console/mcp/src"
-echo "// x" >"$repo/console/mcp/src/tools.rs"
 t_run "cd '$repo' && bash scripts/verify.sh --changed"
 t_eq "$t_rc" 1
 t_contains "$t_out" "FAIL  the tests of tehas-mcp"
 
 t_case "verify.sh --changed tests the whole workspace for a change to the lock"
 gitrepo
-workspace
-mkdir -p "$repo/console"
-echo "# x" >"$repo/console/Cargo.lock"
+workspace console/Cargo.lock
 t_run "cd '$repo' && bash scripts/verify.sh --changed"
 t_eq "$t_rc" 0
 t_contains "$t_out" "front page files, the workspace"
@@ -366,10 +370,8 @@ t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --manifest-path console/Car
 
 t_case "verify.sh --changed tests the whole workspace when metadata cannot be read"
 gitrepo
-workspace
+workspace console/mcp/src/tools.rs
 echo "not json" >"$T/metadata.json"
-mkdir -p "$repo/console/mcp/src"
-echo "// x" >"$repo/console/mcp/src/tools.rs"
 t_run "cd '$repo' && bash scripts/verify.sh --changed"
 t_eq "$t_rc" 0
 t_contains "$t_out" "ok    the workspace's tests"
@@ -378,9 +380,7 @@ t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --manifest-path console/Car
 t_case "the plain and the full gate test the whole workspace, whatever the change"
 for mode in "" --full; do
   gitrepo
-  workspace
-  mkdir -p "$repo/console/mcp/src"
-  echo "// x" >"$repo/console/mcp/src/tools.rs"
+  workspace console/mcp/src/tools.rs
   t_run "cd '$repo' && bash scripts/verify.sh $mode"
   t_contains "$t_out" "ok    the workspace's tests"
   t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --no-fail-fast --manifest-path console/Cargo.toml --workspace"
