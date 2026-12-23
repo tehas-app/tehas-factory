@@ -5,6 +5,9 @@
 use std::ffi::OsString;
 use std::path::Path;
 
+use serde::de::DeserializeOwned;
+use serde::Deserialize;
+
 /// A run of `tehas-forge <line>`, its last word `last` as it stands and
 /// `stdin` on its standard input: its status, standard output and standard
 /// error.
@@ -28,12 +31,19 @@ pub fn forge(sock: &Path, line: &str, last: &[&str], stdin: &str) -> (u8, String
     (status, text(out), text(err))
 }
 
-/// The `data` of a run that ended 0 and printed its one line.
+#[derive(Deserialize)]
+struct Answer<T> {
+    forge: String,
+    ok: bool,
+    data: T,
+}
+
+/// The `data` of a run that ended 0 and printed its one line, as the
+/// port's own type.
 #[track_caller]
-pub fn data((status, out, err): (u8, String, String)) -> serde_json::Value {
+pub fn data<T: DeserializeOwned>((status, out, err): (u8, String, String)) -> T {
     assert_eq!((status, err.as_str()), (0, ""), "{out}");
-    let mut answer: serde_json::Value = serde_json::from_str(&out).expect("JSON");
-    assert_eq!(answer["forge"], "0.1");
-    assert_eq!(answer["ok"], true);
-    answer["data"].take()
+    let answer: Answer<T> = serde_json::from_str(&out).expect("the port's type");
+    assert_eq!((answer.forge.as_str(), answer.ok), ("0.1", true));
+    answer.data
 }

@@ -3509,8 +3509,9 @@ fn an_app_token_sessions_container_comments_on_a_change_with_tehas_forge() {
     }
     on_record(&d, world.project_id().as_str());
     let sock = d.dev_behind(&[]);
-    let posted = forge::data(forge::forge(&sock, COMMENT_8, &[], "Done."));
-    assert!(posted["id"].is_string(), "{posted}");
+    let posted: tehas_ports::Posted<tehas_ports::CommentId> =
+        forge::data(forge::forge(&sock, COMMENT_8, &[], "Done."));
+    assert!(!posted.id.as_str().is_empty());
     write(d.t().join("fx/letgo"), "go\n");
     assert_eq!(d.dev_ended(), "0", "{}", read(d.t().join("calls/dev.out")));
     assert_eq!(world.wrote().len(), 1, "{:?}", world.wrote());

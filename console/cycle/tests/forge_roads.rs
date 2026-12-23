@@ -529,8 +529,8 @@ fn tehas_forge_says_an_unknown_comment_and_the_scope_in_the_relays_words() {
         (BlueprintsOp::Edit, "edit"),
     ] {
         let roads = Roads::on(maybe(&w, op), maybe(&w, op));
-        let made = data(forge(&roads.sock, OPEN, &[], "b"));
-        let n = made["id"].as_u64().expect("its number").to_string();
+        let made: p::Posted<p::BlueprintNo> = data(forge(&roads.sock, OPEN, &[], "b"));
+        let n = made.id.get().to_string();
         let line = format!("blueprint {verb} {n} --body-file -");
         let (status, out, err) = forge(&roads.sock, &line, &[], "x");
         assert_eq!((status, out.as_str()), (7, ""), "{err}");

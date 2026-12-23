@@ -1763,8 +1763,9 @@ fn a_planning_turns_container_reads_with_tehas_forge_and_writes_no_blueprint() {
     let p = Plan::short();
     let (stand, _) = p.served_turn_behind();
     let sock = p.forge_sock();
-    let seen = forge::data(forge::forge(&sock, "blueprint view 7", &[], ""));
-    assert_eq!(seen["body"].as_str().map(str::trim_end), Some(forge::TEXT));
+    let seen: tehas_ports::Blueprint =
+        forge::data(forge::forge(&sock, "blueprint view 7", &[], ""));
+    assert_eq!(seen.body.trim_end(), forge::TEXT);
     for line in [
         "blueprint create --title x --body-file -",
         "blueprint edit 7 --body-file -",

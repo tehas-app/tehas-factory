@@ -7,7 +7,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use tehas_adapter_api::frame::{Item, MAX_FRAME};
 use tehas_adapter_api::sockets::Port;
 use tehas_adapter_api::typed::encode;
@@ -19,9 +20,9 @@ use tehas_forge_supervise::allow::row_of;
 use tehas_forge_supervise::args::{retyped, Call as Sent};
 use tehas_forge_supervise::wire::{self, Ask, Reply, FORGE_MAX};
 use tehas_ports::{
-    self as p, Account, AccountId, AccountKind, At, BlueprintNo, ChangeNo, Comment, CommentId,
-    Depth, Got, Login, Marker, Outcome, Passing, Posted, Realm, Refusal, Revision, Took, Unread,
-    WebLink, Whole, Within,
+    self as p, Account, AccountId, AccountKind, At, Blueprint, BlueprintNo, ChangeNo, Comment,
+    CommentId, Depth, Got, Login, Marker, Outcome, Passing, Posted, Realm, Refusal, Revision, Took,
+    Unread, WebLink, Whole, Within,
 };
 
 use crate::common::{answered, run_at};
@@ -62,14 +63,20 @@ fn good<T: Serialize>(answer: T) -> Vec<u8> {
     wire::reply(&Reply::Answer(encode(&Got::Ok(answer)).unwrap()))
 }
 
-fn json(text: &str) -> serde_json::Value {
+/// What the one line of standard output says.
+fn json<T: DeserializeOwned>(text: &str) -> T {
     assert!(text.ends_with('\n') && text.lines().count() == 1, "{text}");
     serde_json::from_str(text).unwrap()
 }
 
+#[derive(Deserialize)]
+struct Said<T> {
+    data: T,
+}
+
 /// A run of the program on a listener that gives `answers`: its frames read
 /// as the supervisor reads them, and what it printed.
-fn asked(args: &[&str], stdin: &str, answers: Vec<Vec<u8>>) -> (Vec<Ask>, serde_json::Value) {
+fn asked(args: &[&str], stdin: &str, answers: Vec<Vec<u8>>) -> (Vec<Ask>, String) {
     let at = listen(answers.into_iter().map(Then::Say).collect());
     let (status, out, err) = run_at(&at.sock, WAIT, stdin, args);
     assert_eq!((status, err.as_str()), (0, ""), "{args:?}");
@@ -81,7 +88,7 @@ fn asked(args: &[&str], stdin: &str, answers: Vec<Vec<u8>>) -> (Vec<Ask>, serde_
         assert!(row_of(ask.port, &ask.method).is_some(), "{ask:?}");
         ask
     });
-    (asks.collect(), json(&out))
+    (asks.collect(), out)
 }
 
 /// One call with exactly these arguments, which the supervisor sends on as
@@ -104,7 +111,7 @@ fn one<A: Serialize, T: Serialize + Clone>(
     );
     assert_eq!(retyped(port, method, &sent), Ok(Sent::Args(sent)));
     assert_eq!(
-        printed,
+        json::<serde_json::Value>(&printed),
         serde_json::json!({"forge": "0.1", "port": port.name(), "method": method, "ok": true,
             "data": serde_json::to_value(answer).unwrap()})
     );
@@ -205,7 +212,7 @@ fn each_write_sends_its_one_frame_and_prints_its_answer() {
                 body: Some(text.to_string())
             })
         );
-        assert_eq!(printed["data"], serde_json::json!(web()));
+        assert_eq!(json::<Said<WebLink>>(&printed).data, web());
     }
 }
 
@@ -231,12 +238,8 @@ fn mine_asks_who_the_container_is_and_keeps_its_own_comments() {
         [(Port::Identity, "me"), (Port::Blueprints, "comments")]
     );
     assert_eq!(asks[0].args, encode(&()).unwrap());
-    let ids: Vec<&str> = printed["data"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|c| c["id"].as_str().unwrap())
-        .collect();
+    let printed: Said<Vec<Comment>> = json(&printed);
+    let ids: Vec<&str> = printed.data.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(ids, ["a", "d"]);
 
     // Who it is does not come: the comments are not asked for.
@@ -594,7 +597,7 @@ fn no_control_character_of_an_answer_is_printed() {
     let (_, out, _) = run_at(&at.sock, WAIT, "", &["blueprint", "view", "7"]);
     let line = out.strip_suffix('\n').unwrap();
     assert!(!line.contains(|c: char| c.is_control()), "{line:?}");
-    assert_eq!(json(&out)["data"]["body"], serde_json::json!(b.body));
+    assert_eq!(json::<Said<Blueprint>>(&out).data, b);
 }
 
 #[test]

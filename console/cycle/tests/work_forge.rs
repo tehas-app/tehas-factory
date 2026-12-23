@@ -261,35 +261,35 @@ fn a_cycle_opens_edits_and_comments_through_forge_sock_and_its_tokens_stay_in_me
 #[test]
 fn a_cycles_container_asks_with_tehas_forge() {
     let (w, stand, run, sock) = running();
-    let seen = data(forge(&sock, "blueprint view 7", &[], ""));
-    assert_eq!(seen["body"].as_str().map(str::trim_end), Some(TEXT));
+    let seen: p::Blueprint = data(forge(&sock, "blueprint view 7", &[], ""));
+    assert_eq!(seen.body.trim_end(), TEXT);
 
     let body = w.path("body.md");
     std::fs::write(&body, "The body.").expect("written");
     let body = body.to_str().expect("UTF-8");
     let title = ["A follow-up"];
-    let made = data(forge(
+    let made: p::Posted<p::BlueprintNo> = data(forge(
         &sock,
         &format!("blueprint create --body-file {body} --title"),
         &title,
         "",
     ));
-    let n = made["id"].as_u64().expect("its number");
+    let n = made.id.get();
     let edit = format!("blueprint edit {n} --body-file -");
-    let link = data(forge(&sock, &edit, &[], "The new body."));
-    assert_eq!(link, made["link"]);
+    let link: p::WebLink = data(forge(&sock, &edit, &[], "The new body."));
+    assert_eq!(link, made.link);
     let comment = format!("blueprint comment {n} --body-file -");
-    let posted = data(forge(&sock, &comment, &[], "Done."));
+    let posted: p::Posted<p::CommentId> = data(forge(&sock, &comment, &[], "Done."));
 
-    let seen = data(forge(&sock, &format!("blueprint view {n}"), &[], ""));
-    assert_eq!(seen["title"], "A follow-up");
-    assert_eq!(seen["body"], "The new body.");
-    let found = data(forge(&sock, "blueprint search", &title, ""));
-    assert_eq!(found["items"][0]["no"], n);
+    let seen: p::Blueprint = data(forge(&sock, &format!("blueprint view {n}"), &[], ""));
+    assert_eq!(seen.title, "A follow-up");
+    assert_eq!(seen.body, "The new body.");
+    let found: p::Took<p::BlueprintHit> = data(forge(&sock, "blueprint search", &title, ""));
+    assert_eq!(found.items[0].no, made.id);
     let mine = format!("blueprint comments {n} --mine");
-    let mine = data(forge(&sock, &mine, &[], ""));
-    assert_eq!(mine.as_array().map(Vec::len), Some(1), "{mine}");
-    assert_eq!(mine[0]["id"], posted["id"]);
+    let mine: Vec<p::Comment> = data(forge(&sock, &mine, &[], ""));
+    assert_eq!(mine.len(), 1, "{mine:?}");
+    assert_eq!(mine[0].id, posted.id);
 
     // The cycle's own issue, which it did not create, it may not edit.
     let (status, out, err) = forge(&sock, "blueprint edit 7 --body-file -", &[], "x");
