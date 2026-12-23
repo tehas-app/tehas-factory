@@ -82,11 +82,12 @@ const ADAPTER_READ: &[(&str, &str)] = &[
 ];
 /// The agent's scope, the writer's with contents read alone: its work on
 /// issues and on the talk of pull requests, and no code. It keeps pull
-/// requests write because the agent's socket serves `open-change`
-/// (`AGENT_CHANGE_WRITES`), which needs it. A gateway that mints the agent
-/// pull requests read alone, as an industry's workshop does, has the open
-/// refused, while the edit and the close of a change go by the issues
-/// route since the GitHub plugin v2.0.1 (tehas-app/tehas-factory#5661).
+/// requests write because the agent's socket serves `open-change` and
+/// `set-draft` (`AGENT_CHANGE_WRITES`), which need it. A gateway that mints
+/// the agent pull requests read alone, as an industry's workshop does, has
+/// those two refused, while the edit and the close of a change go by the
+/// issues route since the GitHub plugin v2.0.1
+/// (tehas-app/tehas-factory#5661).
 const AGENT: &[(&str, &str)] = &[
     ("contents", "read"),
     ("issues", "write"),
