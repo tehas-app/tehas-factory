@@ -607,7 +607,10 @@ fn the_cycles_transcripts_directory_is_its_own_and_is_made_for_it() {
 #[test]
 fn the_cycles_own_state_is_made_beside_its_workspace_and_no_shared_directory_is_mounted() {
     let (w, _) = ran("state");
-    assert_eq!(entries(&w.state, true), "cache memory relay sessions ");
+    assert_eq!(
+        entries(&w.state, true),
+        "cache forge memory relay sessions "
+    );
     let args = cat_calls(&w, "docker.args.");
     lacks(&args, "pi-ensemble");
     lacks(&args, &w.path("home/.pi/agent/sessions").to_string_lossy());
@@ -685,6 +688,26 @@ fn what_one_cycle_wrote_in_its_own_state_is_not_what_the_next_cycle_of_the_issue
 fn exactly_the_documented_variables_are_passed_in() {
     let (w, _) = ran("variables");
     assert_eq!(env_names(&w), want_and(&[]));
+}
+
+/// The marks and the folder by which a program of the host finds the
+/// adapter host's sockets reach no container, and no socket of the host is
+/// named on its command line: only the folder of forge.sock is mounted.
+#[test]
+fn no_mark_and_no_socket_of_the_host_reaches_the_container() {
+    let (w, _) = ran("no-marks");
+    let args = cat_calls(&w, "docker.args.");
+    for word in [
+        "TEHAS_CYCLE_MARK",
+        "TEHAS_DISPATCH_MARK",
+        "TEHAS_ADAPTER_SOCK_DIR",
+        "cycle.sock",
+        "console.sock",
+        "forge.sock",
+    ] {
+        lacks(&args, word);
+    }
+    has(&args, "/run/tehas/forge:ro");
 }
 
 #[test]

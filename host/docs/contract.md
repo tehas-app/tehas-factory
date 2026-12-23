@@ -1,6 +1,6 @@
 ---
 title: The contract
-description: "What of tehas is public and how it stays compatible in 2.x, as amended for 2.1, what is internal and may change, how a program starts work for a person, what changed in 2.0 and for whom, and the exit statuses of every public command."
+description: "What of tehas is public and how it stays compatible in 2.x, as amended for 2.1 and 2.3, what is internal and may change, how a program starts work for a person, what changed in 2.0 and for whom, and the exit statuses of every public command."
 ---
 
 # The contract
@@ -54,6 +54,17 @@ After the 2.1.0 final, for each of the three promises:
   says.
 - **The freeze of `tehas-ports`.** It binds again within 2.1.x, as Decided
   81 of the ports spec states it, from the shape the 2.1.0 final ships.
+
+## Amended for 2.3
+
+Amended 2026-12-23. [Cycle inputs](#cycle-inputs) freezes what is mounted in
+a cycle's container. For 2.3 it is given one mount more: the folder of its
+supervisor's socket, `<workspace>.state/forge`, at `/run/tehas/forge`,
+read-only. The folder holds one socket, `forge.sock`, bound by `tehas work`
+on the host with mode 0600 in a folder of mode 0700, and no token: the
+supervisor keeps its tokens in its own memory and lends each call its own.
+No variable is added, and no other mount changes. The relay's mount stays
+until the relay goes; its removal joins this entry then.
 
 ## Public and internal
 
@@ -527,9 +538,10 @@ What a cycle's container is given, as `tehas work` gives it:
 - **Capabilities.** An input the image does not list in its `--capabilities`
   answer refuses the cycle with exit 78 and says why in
   `state/cycles/<issue>.refused`.
-- **Mounts.** Exactly these ten, and the eleventh of the table only when the
-  cycle is given files. No Docker socket, no SSH key and nothing of
-  `~/.config/tehas`:
+- **Mounts.** Exactly these eleven, the folder of forge.sock among them as
+  [Amended for 2.3](#amended-for-23) adds it, and the twelfth of the table
+  only when the cycle is given files. No Docker socket, no SSH key and
+  nothing of `~/.config/tehas`:
 
 | Host | In the container |
 | --- | --- |
@@ -542,6 +554,7 @@ What a cycle's container is given, as `tehas work` gives it:
 | `<workspace>.state/models.json` | `/home/vscode/.pi/agent/models.json`, read-only |
 | `~/.pi/agent/settings.json` | `/home/vscode/.pi/agent/settings.json`, read-only |
 | `~/tehas/state/adapter-cycle` | `/run/tehas/adapter`, read-only |
+| `<workspace>.state/forge`, the folder of the supervisor's socket `forge.sock`, with no token in it | `/run/tehas/forge`, read-only |
 | `<workspace>.state/relay` | `/run/tehas/relay` |
 | `<workspace>.images`, only when the cycle is given files: with `TEHAS_WORK_IMAGES=1` always, holding the issue's images, a retry's comments and the files a plugin filed for the issue, and with `TEHAS_WORK_IMAGES=0` only for a retry's comments. Each time with its `manifest.json` | The workspace's path inside with `.images` added, read-only, named in `PI_ENSEMBLE_EXTRA_IMAGE_DIRS` |
 
@@ -549,7 +562,7 @@ The `PI_ENSEMBLE_*` names, and what each means, follow pi-rukas while pi-rukas
 is 0.x: a name pi-rukas renames is taken under the new name in the release
 that follows it, the old name stays accepted through 2.x, and the release
 notes say so. The rule itself, which names pass and what
-is mounted, is frozen. `console/cycle/tests/work_container.rs` pins the mounts and the variables,
+is mounted, is frozen, save what [Amended for 2.3](#amended-for-23) adds. `console/cycle/tests/work_container.rs` pins the mounts and the variables,
 and a change to them is a security change.
 
 ## analytics.db

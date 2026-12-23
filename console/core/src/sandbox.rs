@@ -10,7 +10,9 @@
 //! files of the adapter directory ([`ADAPTER_DIR`]), and a container is given
 //! only the model endpoints' tokens that models.json names, by name, never by
 //! value. A container that pushes, or asks whether it can, is given a fresh
-//! copy of the checkout ([`clone`]) that carries only the remote.
+//! copy of the checkout ([`clone`]) that carries only the remote. A cycle's
+//! container is given the folder of its supervisor's socket read-only
+//! ([`FORGE_DIR`]), with no token in it.
 //!
 //! Every list here is docker options, one word each.
 
@@ -140,6 +142,16 @@ fn token_source(kind: Kind, home: &str, token: Token) -> Result<Option<String>, 
 /// Where a cycle's container has its issue relay, read and written by both
 /// sides: host/sandbox/tehas-ask asks there and the host answers.
 pub const RELAY_DIR: &str = "/run/tehas/relay";
+
+/// Where a cycle's container has the folder of forge.sock, read-only: the
+/// cycle's supervisor binds the socket there on the host, and the container
+/// asks port methods through it. No token is mounted with it: the supervisor
+/// keeps its tokens in its own memory and lends each call its own.
+pub const FORGE_DIR: &str = "/run/tehas/forge";
+
+/// The name of the supervisor's socket in [`FORGE_DIR`] and in its folder on
+/// the host, `<state>/forge`.
+pub const FORGE_SOCKET: &str = "forge.sock";
 
 /// Where a container has the two files of its origin's credential, the
 /// secret and the name git sends with it, kept fresh by the host and read
@@ -1008,9 +1020,11 @@ pub fn mount_options(kind: Kind, p: &Paths, agent: &str, app: Option<&str>) -> V
         mounts.push(format!("{app}:{ADAPTER_DIR}:ro"));
     }
     // A cycle's token reads issues only; its issue writes go to the host
-    // through this directory (console/cycle/src/relay.rs). Its own, in its
-    // state, so no cycle sees another's requests.
+    // through the forge supervisor's socket folder, read-only, and through
+    // the relay's directory (console/cycle/src/relay.rs). Each its own, in
+    // its state, so no cycle sees another's.
     if kind == Kind::Cycle {
+        mounts.push(format!("{state}/forge:{FORGE_DIR}:ro"));
         mounts.push(format!("{state}/relay:{RELAY_DIR}"));
     }
     // After the shared list, so this is the one build output the session has.
@@ -1066,6 +1080,7 @@ pub fn prepared_mounts_with(kind: Kind, p: &Paths, token: Token) -> Result<Vec<S
     ];
     if kind == Kind::Cycle {
         dirs.push(format!("{}/relay", p.state));
+        forge_dir(&format!("{}/forge", p.state))?;
     }
     let app = token_source(kind, &env::var("TEHAS_HOME").unwrap_or_default(), token)?;
     match (&app, token) {
@@ -1081,6 +1096,25 @@ pub fn prepared_mounts_with(kind: Kind, p: &Paths, token: Token) -> Result<Vec<S
         fs::create_dir_all(&dir).map_err(|e| format!("tehas: cannot make {dir}: {e}"))?;
     }
     Ok(mount_options(kind, p, &agent_dir(), app.as_deref()))
+}
+
+/// The folder of forge.sock on the host, made 0700, or made so again where it
+/// stands as a folder: the socket in it is the supervisor's alone. A link or
+/// a file in its place is refused, never followed.
+fn forge_dir(dir: &str) -> Result<(), String> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let cannot = |e: std::io::Error| format!("tehas: cannot make {dir}: {e}");
+    match fs::symlink_metadata(dir) {
+        Ok(m) if m.is_dir() => {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(cannot)
+        }
+        Ok(_) => Err(format!("tehas: {dir} is not a folder")),
+        Err(_) => fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .map_err(cannot),
+    }
 }
 
 /// The account a container runs as, `<uid>:<gid>`, as `id` says it.
@@ -2078,11 +2112,15 @@ mod tests {
         assert_eq!(mount_options(Kind::Turn, &PATHS, "/a", None), words(EIGHT));
     }
 
+    /// A cycle's two mounts of its own, the forge folder read-only and then
+    /// the relay, as they follow the shared list and the token folder.
+    const CYCLE_OWN: &str = "-v /s/forge:/run/tehas/forge:ro -v /s/relay:/run/tehas/relay";
+
     #[test]
     fn only_a_cycle_has_the_relay_and_it_is_its_own_state() {
         assert_eq!(
             mount_options(Kind::Cycle, &PATHS, "/a", None),
-            words(&format!("{EIGHT} -v /s/relay:/run/tehas/relay"))
+            words(&format!("{EIGHT} {CYCLE_OWN}"))
         );
         for kind in [Kind::Turn, Kind::Session] {
             let all = mount_options(kind, &PATHS, "/a", Some("/g")).join(" ");
@@ -2099,8 +2137,68 @@ mod tests {
         );
         assert_eq!(
             mount_options(Kind::Cycle, &PATHS, "/a", Some("/g")),
-            words(&format!("{want} -v /s/relay:/run/tehas/relay"))
+            words(&format!("{want} {CYCLE_OWN}"))
         );
+    }
+
+    /// A cycle's container is given the folder of forge.sock once, from its
+    /// own state, read-only, after the token folder and before the relay.
+    /// A turn and a session are given none until their supervisors stand.
+    #[test]
+    fn a_cycle_has_its_forge_folder_once_read_only_before_the_relay() {
+        for app in [None, Some("/g")] {
+            let all = mount_options(Kind::Cycle, &PATHS, "/a", app);
+            let at: Vec<usize> = (0..all.len())
+                .filter(|&i| all[i].ends_with(":/run/tehas/forge:ro"))
+                .collect();
+            assert_eq!(at.len(), 1, "{all:?}");
+            let i = at[0];
+            assert_eq!(all[i], "/s/forge:/run/tehas/forge:ro");
+            assert_eq!(all[i - 1], "-v");
+            let relay = all.iter().position(|w| w.ends_with(":/run/tehas/relay"));
+            assert_eq!(relay, Some(i + 2), "{all:?}");
+            if let Some(token) = all
+                .iter()
+                .position(|w| w.ends_with(":/run/tehas/adapter:ro"))
+            {
+                assert!(token < i, "{all:?}");
+            }
+            assert_eq!(
+                &all[i..],
+                &words("/s/forge:/run/tehas/forge:ro -v /s/relay:/run/tehas/relay")[..]
+            );
+        }
+        for kind in [Kind::Turn, Kind::Session] {
+            let all = mount_options(kind, &PATHS, "/a", Some("/g")).join(" ");
+            assert!(!all.contains("/run/tehas/forge"), "{kind:?}");
+        }
+        assert_eq!(FORGE_DIR, "/run/tehas/forge");
+        assert_eq!(FORGE_SOCKET, "forge.sock");
+    }
+
+    /// The forge folder is made 0700 by a cycle's prepared mounts, and made
+    /// so again where it stands wider; a link in its place is refused.
+    #[test]
+    fn a_cycles_prepared_mounts_make_the_forge_folder_0700() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = crate::testdir::TestDir::new("sandbox-forge-dir");
+        let dir = d.join("forge");
+        let dir = dir.to_string_lossy().into_owned();
+        forge_dir(&dir).expect("made");
+        let mode = |p: &str| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir), 0o700);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        forge_dir(&dir).expect("made again");
+        assert_eq!(mode(&dir), 0o700);
+        let link = d.join("link");
+        std::os::unix::fs::symlink(d.join("elsewhere"), &link).unwrap();
+        let link = link.to_string_lossy().into_owned();
+        assert!(forge_dir(&link).is_err());
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(!d.join("elsewhere").exists());
     }
 
     /// The folder of a token is mounted once, at the place the helper and the
@@ -2141,6 +2239,20 @@ mod tests {
             all.extend(mount_options(kind, &PATHS, "/a", Some("/g")));
             let all = all.join(" ");
             for word in ["docker.sock", ".ssh", ".config/tehas", "--privileged"] {
+                assert!(!all.contains(word), "{kind:?} has {word}");
+            }
+            // Only the folder of the supervisor's socket is named, never a
+            // socket of the host, nor the marks and the folder by which a
+            // program of the host finds the adapter host's sockets.
+            for word in [
+                FORGE_SOCKET,
+                "cycle.sock",
+                "console.sock",
+                "TEHAS_CYCLE_MARK",
+                "TEHAS_DISPATCH_MARK",
+                "TEHAS_ADAPTER_SOCK_DIR",
+                "TOKEN",
+            ] {
                 assert!(!all.contains(word), "{kind:?} has {word}");
             }
         }

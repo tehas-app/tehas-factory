@@ -244,7 +244,8 @@ fn env_names_sorted(lines: &[String]) -> Vec<String> {
 }
 
 /// The words of a cycle's own container that a turn has not: its five
-/// inputs and its issue relay, each with the `-e` or `-v` that names it.
+/// inputs, its issue relay and the folder of its forge.sock, each with the
+/// `-e` or `-v` that names it.
 fn without_cycle_only(lines: &[String]) -> Vec<String> {
     let mut out = vec![];
     let mut held = "";
@@ -260,7 +261,8 @@ fn without_cycle_only(lines: &[String]) -> Vec<String> {
                 ]
                 .iter()
                 .any(|w| l.starts_with(&format!("PI_ENSEMBLE_{w}="))))
-                || (held == "-v" && l.ends_with(":/run/tehas/relay"));
+                || (held == "-v"
+                    && (l.ends_with(":/run/tehas/relay") || l.ends_with(":/run/tehas/forge:ro")));
             if own {
                 held = "";
                 continue;
