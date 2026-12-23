@@ -101,6 +101,11 @@ pub use shim::Adapter;
 
 use tehas_ports::{Facts, Got, Named, Outcome, ProjectId, Unread};
 
+/// The version of the adapter's world, `tehas:adapter`, which every import
+/// of its package carries. It stands outside the component half: the
+/// client of a container says it too.
+pub const VERSION: &str = "3.1.0";
+
 /// The refusal of a write whose project's id is not the one on record
 /// (#3437), as the ports' `laws::pin` name it: a record that could not be
 /// read refuses so too.
