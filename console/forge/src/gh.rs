@@ -1,7 +1,7 @@
 //! The compatible face: tehas-forge run as `gh`, for the lines of
 //! api/forge/subset.toml. It answers as gh 2.107.0 does, but for 64 on a
-//! line it does not serve, which is its own. The one module that writes
-//! that command's words.
+//! line it does not serve and 0 on a write that a read-only host did not
+//! make, which are its own. The one module that writes that command's words.
 
 use std::ffi::OsStr;
 use std::io;
@@ -16,6 +16,10 @@ pub const NAME: &str = "gh";
 
 /// The version of gh this face answers as.
 pub const AS: &str = "2.107.0";
+
+/// The two halves of an error of a gh too old for the drivers: pi-rukas
+/// probes the program that prints them in a row, so no line of ours does.
+pub const OLD: (&str, &str) = ("unknown flag:", "--json");
 
 /// Whether a program run as `argv0` has this face: its file name is exactly
 /// [`NAME`].

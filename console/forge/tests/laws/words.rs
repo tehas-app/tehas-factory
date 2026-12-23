@@ -100,7 +100,7 @@ fn a_cycles_rules_have_their_own_words() {
         said(Why::Late),
         "did not run this: its time went while it waited. Nothing was written; ask again"
     );
-    assert!(said(Why::Marker).contains("a used approval mark"));
+    assert!(said(Why::Marker).contains("for example a tehas marker, a used approval mark"));
 }
 
 #[test]
@@ -128,7 +128,7 @@ fn the_supervisors_own_refusals_claim_no_answer_of_the_host() {
         (
             write,
             Outcome::Unread(Unread::Inconsistent),
-            "nothing is known to be written",
+            "may have been written, and its end is not known",
         ),
     ] {
         let said = words(&call, &end(outcome, Form::Frame));
@@ -161,6 +161,59 @@ fn a_write_that_may_be_made_says_so() {
         let write = call.kind() == Kind::Write;
         assert_eq!(said.starts_with("may have been written"), write, "{said}");
     }
+}
+
+/// A cycle's blueprint write answers in an `ok` also where the connection to
+/// the adapter host failed, so `broken` has the same words in both forms.
+#[test]
+fn a_writes_broken_connection_is_not_the_sites_error() {
+    for call in calls().into_iter().filter(|c| c.kind() == Kind::Write) {
+        for form in [Form::Frame, Form::Typed] {
+            for (sent, part) in [
+                (Sent::No, "not sent: the connection to the adapter host"),
+                (
+                    Sent::Maybe,
+                    "not known: the connection to the adapter host broke",
+                ),
+            ] {
+                let why = Passing::Broken;
+                let said = words(&call, &end(Outcome::Unavailable { why, sent }, form));
+                assert!(said.contains(part), "{said}");
+                assert!(!said.contains("ended in error"), "{said}");
+            }
+        }
+    }
+}
+
+/// An `unread` in a frame is the project pin's, with nothing written, or a
+/// maybe-sent end its reader did not know; and a reply that is missing, cut or
+/// late says nothing of the write. The words of each say the end is not known.
+#[test]
+fn a_write_with_no_known_end_is_never_said_to_be_unwritten() {
+    let mut seen = 0;
+    for call in calls().into_iter().filter(|c| c.kind() == Kind::Write) {
+        for end in failures() {
+            let open = match &end {
+                End::Outcome { outcome, .. } => matches!(
+                    outcome,
+                    Outcome::Unread(_)
+                        | Outcome::Unavailable {
+                            sent: Sent::Maybe,
+                            ..
+                        }
+                ),
+                other => *other == End::NoReply,
+            };
+            if !open {
+                continue;
+            }
+            seen += 1;
+            let said = words(&call, &end);
+            assert!(said.contains("its end is not known"), "{said}");
+            assert!(!said.to_lowercase().contains("nothing"), "{said}");
+        }
+    }
+    assert!(seen > 50, "{seen}");
 }
 
 /// pi-rukas holds a merge by the first words, and takes the others for an

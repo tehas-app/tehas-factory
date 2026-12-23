@@ -16,15 +16,18 @@ use tehas_ports::{Outcome, Refusal, Sent};
 pub enum Kind {
     Read,
     Write,
+    /// No row names the method. It may write, so its end is told as a
+    /// write's, and nothing of it is a success.
+    Unlisted,
 }
 
 impl Kind {
-    /// The kind of `method` on `port`, by its row of the closed list. One
-    /// that has no row counts as a write, whose end claims less.
+    /// The kind of `method` on `port`, by its row of the closed list.
     pub fn of(port: Port, method: &str) -> Kind {
         match row_of(port, method) {
             Some(row) if !writes_on(row.port) => Kind::Read,
-            _ => Kind::Write,
+            Some(_) => Kind::Write,
+            None => Kind::Unlisted,
         }
     }
 }
@@ -98,11 +101,14 @@ pub const NATIVE: &[(u8, &str)] = &[
         FAILED,
         "the host said no: not found, a conflict, or a refusal; or standard output could not be written",
     ),
-    (USAGE, "wrong usage"),
+    (
+        USAGE,
+        "wrong usage, or an input that cannot be read or is too large; nothing was sent",
+    ),
     (SIGNED_OUT, "the credential is no longer good"),
     (
         UNREAD,
-        "the answer could not be read whole; never read it as empty",
+        "the answer could not be read whole: never read it as empty, and after a write read before you ask again, for it may have been made",
     ),
     (NOT_SENT, "unavailable, and not sent: ask again later"),
     (
@@ -138,7 +144,7 @@ pub fn native(end: &End, kind: Kind) -> u8 {
         End::NoReply => {
             return match kind {
                 Kind::Read => UNREAD,
-                Kind::Write => MAYBE_SENT,
+                Kind::Write | Kind::Unlisted => MAYBE_SENT,
             }
         }
         End::NoForge { .. } => return NO_FORGE,

@@ -9,7 +9,7 @@ use tehas_ports::{Outcome, Refusal, Sent};
 
 use crate::common::{answered, failures};
 
-const KINDS: [Kind; 2] = [Kind::Read, Kind::Write];
+const KINDS: [Kind; 3] = [Kind::Read, Kind::Write, Kind::Unlisted];
 
 #[test]
 fn only_an_answer_ends_0_but_for_the_compatible_faces_read_only_write() {
@@ -53,6 +53,7 @@ fn the_native_statuses_are_the_ruled_ones() {
     }
     assert_eq!(native(&End::NoReply, Kind::Read), 5);
     assert_eq!(native(&End::NoReply, Kind::Write), 7);
+    assert_eq!(native(&End::NoReply, Kind::Unlisted), 7);
 }
 
 #[test]
@@ -112,7 +113,7 @@ fn a_call_writes_where_its_row_is_on_a_write_port() {
         writes.into_iter().collect::<Vec<_>>(),
         ["blueprint-writes", "code-host-writes", "ticket-writes"]
     );
-    // A read asked on a write port reads, and a method of no row may write.
+    // A read asked on a write port reads, and a method of no row is neither.
     assert_eq!(Kind::of(Port::BlueprintWrites, "blueprint"), Kind::Read);
-    assert_eq!(Kind::of(Port::Blueprints, "no-such"), Kind::Write);
+    assert_eq!(Kind::of(Port::Blueprints, "no-such"), Kind::Unlisted);
 }

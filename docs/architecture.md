@@ -176,9 +176,9 @@ owner's (T4). Where each sits against the ports is in
   `console/src/forge.rs` from the cycle's pieces, held to the session's
   scope and the project pin, and to no rule of the relay's.
 
-tehas-forge (`console/forge`) is to be the container's client of forge.sock.
-It guards nothing: what it checks, a container could skip. It asks no socket
-yet, and no image and no host has it.
+tehas-forge (`console/forge`) is the container's client of forge.sock. It
+guards nothing: what it checks, a container could skip. No image and no host
+has it yet.
 
 ## Crate graph
 
@@ -191,7 +191,8 @@ of a manifest changes the table in the same commit.
 | --- | --- | --- |
 | tehas-ports | nothing of the workspace | |
 | tehas-adapter-api | tehas-ports | attach |
-| tehas-core | tehas-ports | |
+| tehas-plugin-manifest | tehas-ports | |
+| tehas-core | tehas-plugin-manifest, tehas-ports | tehas-plugin-manifest |
 | attach | tehas-adapter-api, tehas-core, tehas-ports | tehas-core |
 | tehas-forge-supervise | tehas-adapter-api, tehas-core, tehas-ports | |
 | tehas-plugin-api | tehas-core, tehas-ports | tehas-core |
@@ -202,19 +203,20 @@ of a manifest changes the table in the same commit.
 | tehas-mesh-feed | tehas-core | |
 | tehas-operator | tehas-core, tehas-plugin-api | tehas-core, tehas-dispatch, tehas-operator, tehas-plugin-api |
 | tehas-forge | tehas-adapter-api, tehas-core, tehas-forge-supervise, tehas-ports | |
-| tehas-cycle | attach, tehas-adapter-api, tehas-core, tehas-forge-supervise, tehas-ports | tehas-adapter-api, tehas-core |
+| tehas-cycle | attach, tehas-adapter-api, tehas-core, tehas-forge-supervise, tehas-ports | tehas-adapter-api, tehas-core, tehas-forge |
 | tehas-dispatch | tehas-adapter-api, tehas-core, tehas-ports | tehas-adapter-api, tehas-core |
 | tehas-mcp | tehas-adapter-api, tehas-core, tehas-ports | tehas-adapter-api, tehas-core |
 | tehas-ops | store, tehas-adapter-api, tehas-core, tehas-cycle, tehas-ports | tehas-adapter-api, tehas-core, tehas-dispatch |
 | tehas-plugin | tehas-core, tehas-ops, tehas-ports | tehas-adapter-api |
 | tehas-xtask | tehas-adapter-api, tehas-core, tehas-ops, tehas-ports | tehas-core |
-| console | attach, store, tehas-adapter-api, tehas-core, tehas-cycle, tehas-forge-supervise, tehas-ops, tehas-ports | tehas-adapter-api, tehas-core, tehas-dispatch, tehas-mcp, tehas-ops, tehas-ports |
+| console | attach, store, tehas-adapter-api, tehas-core, tehas-cycle, tehas-forge-supervise, tehas-ops, tehas-ports | tehas-adapter-api, tehas-core, tehas-dispatch, tehas-forge, tehas-mcp, tehas-ops, tehas-ports |
 | tehas-adapter | tehas-adapter-api, tehas-core, tehas-ports | attach, tehas-adapter-api |
 | tehas-plugin-gate | tehas-adapter-api, tehas-core, tehas-ops, tehas-plugin, tehas-ports | tehas-adapter-api, tehas-core |
 
 The same test checks the direction (R8). Each crate has a layer, inner
 to outer as the rows are grouped above, and a normal edge points to an
-earlier layer. A pure crate, today tehas-ports alone, takes outside
+earlier layer. A pure crate, today tehas-ports and
+tehas-plugin-manifest, takes outside
 crates only from serde, serde_json, regex and sha2; the `ports-deps`
 check holds tehas-ports to serde alone. Only a program, a crate with a bin target, depends on
 A dev edge is held to the table, not to the layers.
@@ -303,8 +305,8 @@ its reason, as a floor; a departure from a should rule (R5) likewise.
 | Actor of the stop handle | a written departure, no check counts it | `console/ops/src/stop.rs`, the handle `stop::main` is given | T4.10 (#2987) made `tehas stop` read and take off the running mark through the tickets port. The handle is no gh on `PATH` any more, as tehas puts no gh there: `stop_tickets` (`console/src/commands.rs` line 523) makes it through `wiring::tickets` (`console/src/main.rs` line 651), the ticket writes of the operator's site, asked as the factory's own account (`Actor::Ours`). Where no site stands there is no handle, and stop says why and exits 78. On a read-only instance the site's writes are held, as every write handle's are. R2 would have it take `Actor::Operator` (`console/ports/src/account.rs` line 110) from the site's actors; it takes the factory's account in its place, and this is a written departure from that; it ends when stop asks as the operator (#3652, milestone 2.1) |
 | std4 §7, decisions with weight in proved Rust (a should rule) | a written departure, no check counts it | `console/core/src/credit.rs`, `console/core/src/accounts.rs`, `console/plugin-api/src/grant.rs`, and the rest of the decisions not surveyed yet | where the decisions live holds: the pages decide nothing of weight, their models shape what a page shows, and the permissions, transitions and limits are decided in Rust. The proofs do not: Kani proofs stand in five modules only (`console/core/src/grant.rs`, `slice.rs` and `retry.rs`, `console/attach/src/unpack.rs` and `zip.rs`). Proved first: the credit of an approval (`credit.rs`, `judge`), the accounts that may authorise work (`accounts.rs`, `vouch`) and what a plugin's run may reach (`plugin-api/src/grant.rs`); then the store's transitions and the limits, each proved or written down with its reason. Met by #4359 (milestone 2.2) |
 | Value forms of the upstream settings, written three times | a written departure, no check counts it | `console/core/src/settings/rules.rs` (the `upstream`, `spki-pins` and `path` rules), `bootstrap.sh` (its plugin part) and `host/release/install` | the four settings of an upstream (`TEHAS_ADAPTER_UPSTREAM`, `_SPKI`, `_CERT`, `_CERT_KEY`) are held to their forms by the Rust settings rules when tehas loads, and again by `bootstrap.sh` and the release installer, which take the same values as options. The two scripts run as root before tehas is built or downloaded on the host, so they cannot ask the Rust rules, and a value they let through would be written into the adapter host's unit and then stop every load with 78. So the forms are written once in each, with the same reasons. install.sh compares the unit's four lines with the instance's settings as text and holds no forms. A shared table of good and bad values run against all three would hold them equal (2.1.1) |
-| C10, the `gh` face of tehas-forge | a written departure, no check counts it | `console/forge/src/gh.rs`, `console/forge/src/exit.rs` | run as `gh`, tehas-forge stands in for gh 2.107.0 on the lines of `api/forge/subset.toml`, so that pi-rukas v1.0.0 runs unchanged: statuses 0, 1, 4 and 8 as gh's, and no help or usage of C10's form. Two things are not gh's: 64 for a line outside the subset, where gh says 1 for a flag it does not know and 0 for its help, and a `--version` of one line, where gh prints two. The program's own face keeps C10, with 2 for wrong usage where tehas's older commands have 64. It ends when pi-rukas asks the program's own face (tehas-app/tehas-factory#5666) |
-| R1, a second module with the words of `gh` | allowed by name in github-rest, gh-argv and tests-stub-gh | `console/forge/src/gh.rs`, `console/forge/src/gh/`, `console/forge/tests/` | the lines, flags and field names of the face above, in one owner module beside the adapter's. What it asks names ports and methods only, and nothing runs gh |
+| C10, the `gh` face of tehas-forge | a written departure, no check counts it | `console/forge/src/gh.rs`, `console/forge/src/exit.rs` | run as `gh`, tehas-forge is to stand in for gh 2.107.0 on the lines of `api/forge/subset.toml`, so that pi-rukas v1.0.0 runs unchanged: statuses 0, 1, 4 and 8 as gh's, and no help or usage of C10's form. Today it serves `--version` alone and refuses every other line with 64. Three things are not gh's: 64 for a line it does not serve, where gh says 1 for a flag it does not know and 0 for its help; a `--version` of one line, where gh prints two; and 0 for a write that a read-only host did not make, with one line on standard error that says so. The program's own face keeps C10, with 2 for wrong usage where tehas's older commands have 64. It ends when pi-rukas asks the program's own face (tehas-app/tehas-factory#5666) |
+| R1, a second module with the words of `gh` | allowed by name in github-rest, gh-argv and tests-stub-gh | `console/forge/src/gh.rs`, `console/forge/src/gh/`, `console/forge/tests/` | the lines, flags and field names of the face above are written in one owner module beside the adapter's; today that is the name, the version and one error of an old gh. What it is to ask names ports and methods only, and nothing runs gh. Allowed for tehas-app/tehas-factory#5666; it ends with the face, when pi-rukas asks the program's own face |
 
 ### The bash that stays (T8)
 
@@ -428,7 +430,7 @@ which cause it is of, or types it. Measured on bc3bf1fe3 by
 
 | Cause | untyped-signatures | untyped-fields | Where |
 | --- | --- | --- | --- |
-| A JSON Schema is a JSON document, and a check of any JSON against one walks the JSON | 81 | 1 | the MCP tools' input and output schemas: `console/mcp/src/tools.rs` 23 (`prop` to `stats_schema`, `build_entries`, `list_scoped`, `entries`, `spec_of`, `spec_of_keys`), `sessions.rs` 16 (the schema builders, `tools`, `spec`, `spec_of`, `issue_spec`), `outcomes_schema.rs` 9, `logs.rs` 4 (`described`, `tool`, `arr`, `search_tool`), `disk.rs` 2 (`tool`, `spec`), `decisions.rs`, `events.rs`, `park.rs` 1 each (`tool`); the checkers: `console/mcp/src/conform.rs` 5, `console/core/src/plugin/params.rs` 8 (a tool's parameters against its schema, and its tests' samples: checking any JSON against a schema walks the JSON, and `params::rules` walks the schema at read while `params::check` holds each tool call to it; the MCP server no longer serves it, as its plugin calls went with #3312), `schema.rs` 3 (the api/ schemas the tests hold the files to); the eight test helpers of `console/core/src/plugin/manifest.rs` (TF-B06, 2026-11-26), which build the manifest documents a plugin's author writes and hand them to `read` as bytes: the wire itself is typed by the serde structs of that file, one per closed object as the schema's field table holds them, and the rules take their `Field`s, so the reader of a manifest says no `Value` in any signature; what stays untyped in the manifest is a tool's own schema, `Tool::params`; the figures and the named functions are those of bc3bf1fe3, the commit the sentence above the table names as the measurement |
+| A JSON Schema is a JSON document, and a check of any JSON against one walks the JSON | 81 | 1 | the MCP tools' input and output schemas: `console/mcp/src/tools.rs` 23 (`prop` to `stats_schema`, `build_entries`, `list_scoped`, `entries`, `spec_of`, `spec_of_keys`), `sessions.rs` 16 (the schema builders, `tools`, `spec`, `spec_of`, `issue_spec`), `outcomes_schema.rs` 9, `logs.rs` 4 (`described`, `tool`, `arr`, `search_tool`), `disk.rs` 2 (`tool`, `spec`), `decisions.rs`, `events.rs`, `park.rs` 1 each (`tool`); the checkers: `console/mcp/src/conform.rs` 5, `console/plugin-manifest/src/params.rs` 8 (a tool's parameters against its schema, and its tests' samples: checking any JSON against a schema walks the JSON, and `params::rules` walks the schema at read while `params::check` holds each tool call to it; the MCP server no longer serves it, as its plugin calls went with #3312), `schema.rs` 3 (the api/ schemas the tests hold the files to); the eight test helpers of `console/plugin-manifest/src/manifest.rs` (TF-B06, 2026-11-26), which build the manifest documents a plugin's author writes and hand them to `read` as bytes: the wire itself is typed by the serde structs of that file, one per closed object as the schema's field table holds them, and the rules take their `Field`s, so the reader of a manifest says no `Value` in any signature; what stays untyped in the manifest is a tool's own schema, `Tool::params`; the figures and the named functions are those of bc3bf1fe3, the commit the sentence above the table names as the measurement |
 | A body passed through whole, checked against its shape, not read | 0 | 0 | none left since #3312: the model endpoint of a plugin run (`console/plugin/src/model.rs` 12 and its tests 11) went with the 1.x run path, and the arguments and the answer of a plugin's tool (`console/mcp/src/plugins.rs` 3, `call`, `answered`, `exchange`) with the MCP server's plugin calls |
 | pi's `models.json`, which tehas edits in place and must keep every key it does not own | 16 | 1 | `console/core/src/models.rs` 4 and `ModelFile::json`, `console/ops/src/update/pi.rs` 6, `console/ops/src/setup.rs` 3, `console/ops/src/update/findings.rs` 1, `console/src/product.rs` 2 |
 | A contract test that walks any answer against its schema or lists its keys | 14 | 0 | `console/mcp/tests/tools.rs` 6 (`paths`, `key_paths`, `schema_paths`, `spec_paths`, `schema_of`, `described`), `sessions.rs` 5, `park.rs` 1 (`schema_paths`), `common.rs` 1 (`conforms`), `console/analytics/tests/sessions_contract.rs` 1 (`json_type`) |
@@ -439,7 +441,7 @@ behind them, item by item. The trio PM, 2026-11-30: sixteen accepted by
 name as written floors (order typed instead). By nature: no end; a
 count here may only fall.
 
-- `console/core/src/plugin/params.rs` 8: `rules` and `check` are the two
+- `console/plugin-manifest/src/params.rs` 8: `rules` and `check` are the two
   entries. `rules` judges the schema a manifest brings: a plugin's
   author's JSON, whole and not yet known good. `check` holds a call's
   arguments to that schema: the caller's JSON, shaped by it. `walk` and
@@ -449,7 +451,7 @@ count here may only fall.
   seven types of JSON for a value. `find_doc` and `every_keyword` are
   the tests' own sample documents: the spec's tool, and every keyword at
   once.
-- `console/core/src/plugin/manifest.rs` 8: `full` and `schema` read the
+- `console/plugin-manifest/src/manifest.rs` 8: `full` and `schema` read the
   samples under `api/`, `with`, `text_only` and `tooled` edit a sample
   into the document of a case, and `refusals`, `refusals_of_specs` and
   `refusals_of_docs` hand the document back to `read` as bytes and

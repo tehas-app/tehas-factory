@@ -2,4 +2,11 @@
 # and its flags. They are not public yet and may change: no host and no image
 # has the program. console/forge/tests/laws/commands.rs holds the rows to the
 # program's own table, so a command is here when it exists and not before.
+blueprint comment --body-file --json
+blueprint comments --json --limit --mine
+blueprint create --body-file --json --title
+blueprint edit --body-file --json
+blueprint search --json --limit --state
+blueprint view --json
+change comment --body-file --json
 site version --json

@@ -85,8 +85,8 @@ fn wrong_usage_ends_2_and_says_what_first() {
         (&[][..], "no command"),
         (&["blueprint"], "unknown command 'blueprint'"),
         (
-            &["blueprint", "view", "7"],
-            "unknown command 'blueprint view'",
+            &["blueprint", "close", "7"],
+            "unknown command 'blueprint close'",
         ),
         (
             &["a\u{1b}[31m", "b\nc"],
@@ -101,6 +101,10 @@ fn wrong_usage_ends_2_and_says_what_first() {
             &["site", "version", "json"],
             "site version: unknown argument 'json'",
         ),
+        (
+            &["blueprint", "edit", "7"],
+            "blueprint edit: no --body-file",
+        ),
     ] {
         let out = built(args);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
@@ -111,6 +115,35 @@ fn wrong_usage_ends_2_and_says_what_first() {
         assert!(lines.next().unwrap().starts_with("usage: tehas-forge "));
         assert_eq!(lines.next(), None);
     }
+}
+
+/// A word that is no text is refused and not mended: the mended one would
+/// name another file or post another title.
+#[test]
+fn a_word_that_is_no_text_ends_2() {
+    use std::os::unix::ffi::OsStrExt;
+    let out = Command::new(PROGRAM)
+        .args(["blueprint", "search"])
+        .arg(std::ffi::OsStr::from_bytes(b"a\xff"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(text(&out.stderr).starts_with("tehas-forge: an argument is not UTF-8 text\n"));
+}
+
+/// The built program asks the container's own socket. Where this test runs
+/// there is none, or there is one and nothing is asked of it.
+#[test]
+fn the_built_program_names_the_containers_socket() {
+    if std::path::Path::new("/run/tehas/forge/forge.sock").exists() {
+        return;
+    }
+    let out = built(&["blueprint", "view", "7"]);
+    assert_eq!(out.status.code(), Some(11));
+    assert_eq!(
+        text(&out.stderr),
+        "tehas-forge: blueprint view: no-forge missing: no socket at /run/tehas/forge/forge.sock\n"
+    );
 }
 
 #[test]

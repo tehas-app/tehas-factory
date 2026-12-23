@@ -18,6 +18,11 @@ use tehas_ports::{self as p, Actor, Scope};
 
 use crate::common::World;
 
+#[path = "../../cycle/tests/forge_client/mod.rs"]
+mod forge_client;
+
+pub use forge_client::{data, forge};
+
 /// The text of #7 in the world the laws serve.
 pub const TEXT: &str = "Fix it.";
 
@@ -30,26 +35,39 @@ pub fn world() -> FakeWorld {
 
 /// The token command of the home answers each row with the token its kept
 /// folder holds, as the real one keeps it: a session's road reads its
-/// whole token back from there. Its secret is returned.
-pub fn rows_answered(w: &World) -> String {
+/// whole token back from there. The secrets of the lend's and of the
+/// session's token are returned: the supervisor's calls carry the first,
+/// and the container holds the second.
+pub fn rows_answered(w: &World) -> [String; 2] {
     let dir = |d: TokenDir| w.at().token_dir(d).join("token");
+    // The lend's token stands kept as the session's does, under its own
+    // secret.
+    let (session, lend) = (dir(TokenDir::Session), dir(TokenDir::Lend));
+    std::fs::create_dir_all(lend.parent().expect("a folder")).expect("made");
+    for name in ["user", "token.expires"] {
+        std::fs::copy(session.with_file_name(name), lend.with_file_name(name)).expect("kept");
+    }
+    std::fs::write(&lend, "ghs_lend\n").expect("kept");
     let program = w.home.join("bin/tehasbot");
     std::fs::write(
         &program,
         format!(
             "#!/bin/sh\nprintf '%s\\n' \"$*\" >>\"$T/calls/tehasbot\"\n\
-             case \" $* \" in *\" --session \"*) cat '{}' ;; *) cat '{}' ;; esac\n",
+             case \" $* \" in *\" --session \"*) cat '{}' ;; *\" --lend \"*) cat '{}' ;; *) cat '{}' ;; esac\n",
             dir(TokenDir::Session).display(),
+            dir(TokenDir::Lend).display(),
             dir(TokenDir::App).display()
         ),
     )
     .expect("written");
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("mode");
-    let secret = std::fs::read_to_string(dir(TokenDir::Session)).expect("kept");
-    let secret = secret.trim().to_string();
-    assert!(secret.len() > 4, "a secret to look for");
-    secret
+    [TokenDir::Lend, TokenDir::Session].map(|row| {
+        let secret = std::fs::read_to_string(dir(row)).expect("kept");
+        let secret = secret.trim().to_string();
+        assert!(secret.len() > 4, "a secret to look for");
+        secret
+    })
 }
 
 /// The stand-in of the container's client.

@@ -1667,10 +1667,11 @@ impl Plan {
     /// marks its environment carries; started in the background, in a job
     /// of its own, and the case back once forge.sock answers. What it
     /// printed is `calls/plan.out`, its status `calls/plan.rc`, its job
-    /// `calls/plan.pid`. The secret of the session's token is returned.
-    fn served_turn_behind(&self) -> (common::Stand, String) {
+    /// `calls/plan.pid`. The secrets [`forge::rows_answered`] gives are
+    /// returned.
+    fn served_turn_behind(&self) -> (common::Stand, [String; 2]) {
         let stand = self.w.serve(forge::world());
-        let secret = forge::rows_answered(&self.w);
+        let secrets = forge::rows_answered(&self.w);
         self.w.fx(
             "fx/live",
             &format!(
@@ -1698,7 +1699,7 @@ impl Plan {
             self.forge_sock().display(),
             read(self.t().join("calls/plan.out"))
         );
-        (stand, secret)
+        (stand, secrets)
     }
 
     /// The turn started by `served_turn_behind` waited for: its status.
@@ -1727,7 +1728,7 @@ fn mode_of(p: &Path) -> u32 {
 #[test]
 fn a_planning_turn_is_answered_on_forge_sock_as_the_session() {
     let p = Plan::short();
-    let (stand, secret) = p.served_turn_behind();
+    let (stand, secrets) = p.served_turn_behind();
     let sock = p.forge_sock();
     eq("socket", &format!("{:o}", mode_of(&sock)), "600");
     eq(
@@ -1752,8 +1753,36 @@ fn a_planning_turn_is_answered_on_forge_sock_as_the_session() {
         ),
         ("output", read(p.t().join("calls/plan.out"))),
     ] {
-        assert!(!text.contains(&secret), "the token in {what}");
+        for secret in &secrets {
+            assert!(!text.contains(secret), "the token in {what}");
+        }
     }
+}
+
+/// tehas-forge in a turn's container reads as the session. A session writes
+/// no blueprint: its scope refuses that before the site is asked.
+#[test]
+fn a_planning_turns_container_reads_with_tehas_forge_and_writes_no_blueprint() {
+    let p = Plan::short();
+    let (stand, _) = p.served_turn_behind();
+    let sock = p.forge_sock();
+    let seen: tehas_ports::Blueprint =
+        forge::data(forge::forge(&sock, "blueprint view 7", &[], ""));
+    assert_eq!(seen.body.trim_end(), forge::TEXT);
+    for line in [
+        "blueprint create --title x --body-file -",
+        "blueprint edit 7 --body-file -",
+        "blueprint comment 7 --body-file -",
+    ] {
+        let (status, out, err) = forge::forge(&sock, line, &[], "x");
+        assert_eq!((status, out.as_str()), (9, ""), "{line}");
+        has("line", &err, ": forbidden: this container may not ask this");
+    }
+    write(p.t().join("fx/letgo"), "go\n");
+    p.turn_ended();
+    let calls = forge::forge_calls(&stand.site);
+    forge::all_as_the_session(&calls);
+    assert!(calls.iter().all(|c| c.write.is_none()), "{calls:?}");
 }
 
 /// Ctrl-C while the turn's container runs ends its supervisor with it:

@@ -212,6 +212,8 @@ pub enum Reply {
     /// A piece of the call's stream.
     Chunk(Vec<u8>),
     /// The method's typed answer, as the host gave it.
+    /// It is not yet a success: the item is the port's `Got<T>` and may
+    /// hold an outcome, so it is decoded before anything counts it as one.
     Answer(Item),
     /// One of the ports' outcomes: the host's, or the supervisor's own
     /// refusal, with the supervisor's own [`Cause`] where a rule of the

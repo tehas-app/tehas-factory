@@ -3,42 +3,170 @@
 
 use std::io;
 
-use tehas_adapter_api::VERSION as ADAPTER;
-
 use crate::exit::{self, End};
 use crate::words::{echoed, name, words, Call};
-use crate::{gh, Io, FORGE};
+use crate::{gh, Io};
+
+mod verbs;
+
+pub use verbs::VERBS;
 
 /// One command.
 pub struct Verb {
     pub noun: &'static str,
     pub verb: &'static str,
-    /// Its flags, in order, without their dashes.
-    pub flags: &'static [&'static str],
+    /// The one word it takes beside its flags, as the usage names it.
+    pub about: Option<&'static str>,
+    /// Its flags, in order.
+    pub flags: &'static [Flag],
     /// What it does, in a few words.
     pub does: &'static str,
-    /// Runs it with the flags that were given.
-    run: fn(&[&'static str], &mut Io<'_>) -> io::Result<u8>,
+    run: Run,
 }
 
-const JSON: &str = "json";
+/// Runs a command, and gives its text for standard output.
+type Run = fn(&Given<'_>, &mut Io<'_>) -> Result<String, Stop>;
 
-/// Every command there is, in the order of api/forge/commands.txt.
-pub const VERBS: &[Verb] = &[Verb {
-    noun: "site",
-    verb: "version",
-    flags: &[JSON],
-    does: "the versions of this program, of its answers and of the adapter's world",
-    run: site_version,
-}];
+/// A flag of a command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Flag {
+    /// Its name, without the dashes.
+    pub name: &'static str,
+    /// Its value, as the usage names it. None for a flag that takes none.
+    pub value: Option<&'static str>,
+    /// Whether the command asks for it.
+    pub must: bool,
+}
+
+impl Flag {
+    const fn bare(name: &'static str) -> Flag {
+        Flag {
+            name,
+            value: None,
+            must: false,
+        }
+    }
+
+    const fn with(name: &'static str, value: &'static str) -> Flag {
+        Flag {
+            name,
+            value: Some(value),
+            must: false,
+        }
+    }
+
+    const fn must(name: &'static str, value: &'static str) -> Flag {
+        Flag {
+            name,
+            value: Some(value),
+            must: true,
+        }
+    }
+
+    fn usage(&self) -> String {
+        let value = self.value.map(|v| format!(" {v}")).unwrap_or_default();
+        if self.must {
+            format!(" --{}{value}", self.name)
+        } else {
+            format!(" [--{}{value}]", self.name)
+        }
+    }
+}
+
+/// Why a command printed no answer.
+enum Stop {
+    /// The line, or an input it names, is wrong. Nothing was sent.
+    Usage(String),
+    /// The call that ended it, and how.
+    Ended(Call, End),
+}
+
+/// The words given to a command.
+struct Given<'a> {
+    /// The word of [`Verb::about`], empty where it has none.
+    about: &'a str,
+    flags: Vec<(&'static str, &'a str)>,
+}
+
+impl<'a> Given<'a> {
+    /// The words `rest` of `verb`, or what is wrong with them.
+    fn read(verb: &Verb, rest: &[&'a str]) -> Result<Given<'a>, String> {
+        let mut about = None;
+        let mut flags: Vec<(&'static str, &'a str)> = Vec::new();
+        let mut rest = rest.iter();
+        while let Some(&word) = rest.next() {
+            let flag = word
+                .strip_prefix("--")
+                .and_then(|w| verb.flags.iter().find(|f| f.name == w));
+            let Some(flag) = flag else {
+                if word.starts_with('-') || verb.about.is_none() || about.is_some() {
+                    return Err(format!("unknown argument '{word}'"));
+                }
+                about = Some(word);
+                continue;
+            };
+            if flags.iter().any(|(name, _)| *name == flag.name) {
+                return Err(format!("{word} is given twice"));
+            }
+            let value = match flag.value {
+                None => "",
+                Some(what) => rest
+                    .next()
+                    .ok_or_else(|| format!("{word} needs its {what}"))?,
+            };
+            flags.push((flag.name, value));
+        }
+        if let (Some(what), None) = (verb.about, about) {
+            return Err(format!("no {what}"));
+        }
+        let given = Given {
+            about: about.unwrap_or_default(),
+            flags,
+        };
+        match verb.flags.iter().find(|f| f.must && !given.has(**f)) {
+            Some(flag) => Err(format!("no --{}", flag.name)),
+            None => Ok(given),
+        }
+    }
+
+    fn has(&self, flag: Flag) -> bool {
+        self.value(flag).is_some()
+    }
+
+    fn value(&self, flag: Flag) -> Option<&'a str> {
+        let mut flags = self.flags.iter();
+        flags.find(|(name, _)| *name == flag.name).map(|(_, v)| *v)
+    }
+}
 
 const USAGE: &str = "usage: tehas-forge <noun> <verb> [flags]";
 
 impl Verb {
-    fn usage(&self) -> String {
-        let flags: String = self.flags.iter().map(|f| format!(" [--{f}]")).collect();
-        format!("usage: tehas-forge {} {}{flags}", self.noun, self.verb)
+    /// Its line, without the program's name: what it needs, then the rest.
+    fn line(&self) -> String {
+        let about = self.about.map(|a| format!(" {a}")).unwrap_or_default();
+        let of = |must| -> String {
+            let flags = self.flags.iter().filter(|f| f.must == must);
+            flags.map(Flag::usage).collect()
+        };
+        format!(
+            "{} {}{about}{}{}",
+            self.noun,
+            self.verb,
+            of(true),
+            of(false)
+        )
     }
+
+    fn usage(&self) -> String {
+        format!("usage: tehas-forge {}", self.line())
+    }
+}
+
+/// The answer to a line with a word that is no text: to run it with another
+/// in its place would ask for something else.
+pub(crate) fn no_text(io: &mut Io<'_>) -> u8 {
+    wrong(io, "an argument is not UTF-8 text", USAGE)
 }
 
 /// Runs a line of this face, its words without the program's own name.
@@ -63,20 +191,21 @@ fn one(verb: &Verb, rest: &[&str], io: &mut Io<'_>) -> io::Result<u8> {
     if let ["--help" | "-h"] = rest {
         return print(io, &format!("{}\n\n{}\n", verb.usage(), verb.does));
     }
-    let mut given = Vec::new();
-    for word in rest {
-        let flag = word
-            .strip_prefix("--")
-            .and_then(|w| verb.flags.iter().find(|f| **f == w));
-        match flag {
-            Some(flag) => given.push(*flag),
-            None => {
-                let what = format!("{} {}: unknown argument '{word}'", verb.noun, verb.verb);
-                return Ok(wrong(io, &what, &verb.usage()));
-            }
+    let said = format!("{} {}", verb.noun, verb.verb);
+    let stop = match Given::read(verb, rest) {
+        Ok(given) => match (verb.run)(&given, io) {
+            Ok(text) => return print(io, &text),
+            Err(stop) => stop,
+        },
+        Err(what) => Stop::Usage(what),
+    };
+    Ok(match stop {
+        Stop::Usage(what) => wrong(io, &format!("{said}: {what}"), &verb.usage()),
+        Stop::Ended(call, end) => {
+            let _ = io.stderr.write_all(line(&said, &call, &end).as_bytes());
+            exit::native(&end, call.kind())
         }
-    }
-    (verb.run)(&given, io)
+    })
 }
 
 fn print(io: &mut Io<'_>, text: &str) -> io::Result<u8> {
@@ -109,11 +238,7 @@ pub fn line(said: &str, call: &Call, end: &End) -> String {
 pub fn help() -> String {
     let mut out = format!("{USAGE}\n\nCommands:\n");
     for verb in VERBS {
-        let flags: String = verb.flags.iter().map(|f| format!(" [--{f}]")).collect();
-        out += &format!(
-            "  {} {}{flags}\n      {}\n",
-            verb.noun, verb.verb, verb.does
-        );
+        out += &format!("  {}\n      {}\n", verb.line(), verb.does);
     }
     out += &format!(
         "\n  help, --help, -h   this text\n  help {}            the face of that name\n  --version          the version of this program\n\nExit statuses:\n{}",
@@ -129,19 +254,4 @@ pub(crate) fn statuses(table: &[(u8, &str)]) -> String {
         .iter()
         .map(|(code, when)| format!("  {code:>3}  {when}\n"))
         .collect()
-}
-
-fn site_version(flags: &[&'static str], io: &mut Io<'_>) -> io::Result<u8> {
-    let own = env!("CARGO_PKG_VERSION");
-    let text = if flags.contains(&JSON) {
-        let answer = serde_json::json!({
-            "forge": FORGE,
-            "ok": true,
-            "data": {"tehas-forge": own, "forge": FORGE, "adapter": ADAPTER},
-        });
-        format!("{answer}\n")
-    } else {
-        format!("tehas-forge {own}\nforge {FORGE}\nadapter {ADAPTER}\n")
-    };
-    print(io, &text)
 }
