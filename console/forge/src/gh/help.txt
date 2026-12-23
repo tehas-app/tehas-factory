@@ -1,0 +1,6 @@
+usage: gh --version
+
+Run as gh, tehas-forge stands in for gh 2.107.0 in a container. It serves
+--version today. Every other line is refused with 64, and nothing is asked.
+
+Exit statuses:

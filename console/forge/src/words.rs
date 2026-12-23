@@ -1,0 +1,395 @@
+//! The words for how a call ended: one table, keyed by the call, by the
+//! outcome with its cause, and by the form it was answered in. A form that
+//! does not carry a detail gets words that claim none. The words that
+//! cycle's relay has for the same end are the relay's own.
+
+use tehas_adapter_api::caller::HOST_NOT_MERGEABLE;
+use tehas_adapter_api::sockets::Port;
+use tehas_core::time::iso;
+use tehas_ports::{Lost, Outcome, Passing, Pool, Refusal, Sent, Unread};
+
+use crate::exit::{End, Form, Kind, NoForge};
+
+/// A port call a command makes, and the number of what it is about, where
+/// it names one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Call {
+    pub port: Port,
+    pub method: &'static str,
+    pub no: Option<u64>,
+}
+
+impl Call {
+    pub fn kind(&self) -> Kind {
+        Kind::of(self.port, self.method)
+    }
+}
+
+/// The calls a row is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum On {
+    Any,
+    Reads,
+    Writes,
+    Methods(Port, &'static [&'static str]),
+}
+
+impl On {
+    fn holds(self, call: &Call) -> bool {
+        match self {
+            On::Any => true,
+            On::Reads => call.kind() == Kind::Read,
+            On::Writes => call.kind() == Kind::Write,
+            On::Methods(port, methods) => port == call.port && methods.contains(&call.method),
+        }
+    }
+}
+
+/// One row of the table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub on: On,
+    /// The one form the row is for, or either.
+    pub form: Option<Form>,
+    /// The ends it is for: the first words of their [`name`]. None for
+    /// every end.
+    pub what: &'static [&'static str],
+    /// The words. `{it}` is the number the call names, `{method}` its
+    /// method, `{line}` the ports' own line for the outcome, `{until}` when
+    /// a spent budget is whole again, and `{path}` the socket.
+    pub words: &'static str,
+}
+
+const EDIT_COMMENT: On = On::Methods(Port::BlueprintWrites, &["edit", "comment"]);
+const EDIT: On = On::Methods(Port::BlueprintWrites, &["edit"]);
+const OPEN: On = On::Methods(Port::BlueprintWrites, &["open-blueprint"]);
+
+const fn row(
+    on: On,
+    form: Option<Form>,
+    what: &'static [&'static str],
+    words: &'static str,
+) -> Row {
+    Row {
+        on,
+        form,
+        what,
+        words,
+    }
+}
+
+/// The table. The first row that holds is the one.
+pub const ROWS: &[Row] = &[
+    // The supervisor's own refusals, before anything is written.
+    row(
+        On::Writes,
+        Some(Form::Frame),
+        &["forbidden spent"],
+        "this cycle has made its 50 writes, its limit; nothing was written",
+    ),
+    row(
+        On::Writes,
+        Some(Form::Frame),
+        &["forbidden comment-scope"],
+        "comments only on this cycle's own issue and on issues it created",
+    ),
+    row(
+        On::Writes,
+        Some(Form::Frame),
+        &["forbidden edit-scope"],
+        "edits only issues this cycle created, never its own or another",
+    ),
+    row(
+        On::Any,
+        Some(Form::Frame),
+        &["forbidden"],
+        "this container may not ask this, or this actor may not do it",
+    ),
+    row(
+        On::Writes,
+        None,
+        &["refused read-only"],
+        "read-only: nothing was written",
+    ),
+    row(
+        On::Writes,
+        Some(Form::Frame),
+        &["refused invalid"],
+        "refused: an input is not valid (a tehas marker, a used approval mark, or an edit with no title or body)",
+    ),
+    row(
+        On::Writes,
+        Some(Form::Frame),
+        &["unavailable not-sent timeout"],
+        "did not run this: its time went while it waited. Nothing was written; ask again",
+    ),
+    row(
+        On::Any,
+        Some(Form::Frame),
+        &["unavailable not-sent unreachable"],
+        "not sent: the adapter host or the site could not be reached, or the host's places are all taken. Ask again",
+    ),
+    row(
+        On::Writes,
+        Some(Form::Frame),
+        &["unavailable not-sent broken"],
+        "not sent: the connection to the adapter host changed before the write. Ask again",
+    ),
+    // The ends of a blueprint's writes.
+    row(
+        EDIT,
+        None,
+        &["not-found"],
+        "did not edit {it}: it is not there, or not visible to this actor",
+    ),
+    row(
+        OPEN,
+        Some(Form::Typed),
+        &["refused exists"],
+        "did not open it: an earlier open of this title may have opened the issue, and its end is not known. Look through the open issues for its title before you ask again",
+    ),
+    row(
+        OPEN,
+        Some(Form::Typed),
+        &["unavailable maybe-sent", "unread"],
+        "may have opened the issue, and its end is not known: {line}. Look through the open issues for its title before you ask again",
+    ),
+    row(
+        EDIT_COMMENT,
+        Some(Form::Typed),
+        &["unavailable maybe-sent", "unread"],
+        "may have made the {method} of {it}, and its end is not known: {line}. Read {it} before you ask again",
+    ),
+    row(
+        EDIT,
+        Some(Form::Typed),
+        &["conflict changed"],
+        "did not edit {it}: another account changed its title or body after it was read. Read it again",
+    ),
+    // Every other write whose end is not known.
+    row(
+        On::Any,
+        Some(Form::Frame),
+        &["unavailable maybe-sent broken"],
+        "the connection to the adapter host broke before the answer came. Read before you ask again",
+    ),
+    row(
+        On::Writes,
+        None,
+        &["unavailable maybe-sent"],
+        "may have been written, and its end is not known: {line}. Read before you ask again",
+    ),
+    row(
+        On::Writes,
+        Some(Form::Frame),
+        &["unread too-large"],
+        "too large: the text, which grows as its mentions are broken, or the answer. Nothing is known to be written. Read before you ask again with a shorter text",
+    ),
+    row(
+        On::Writes,
+        Some(Form::Frame),
+        &["unread"],
+        "{line}; nothing is known to be written. Read it before you ask again",
+    ),
+    row(
+        On::Writes,
+        Some(Form::Typed),
+        &["unread"],
+        "may have been written, and its end is not known: {line}. Read before you ask again",
+    ),
+    // What a form does not carry, it does not say.
+    row(
+        On::Any,
+        Some(Form::Frame),
+        &["conflict"],
+        "a conflict, and the answer does not say of what. Read it again",
+    ),
+    row(
+        On::Any,
+        None,
+        &["refused unsupported"],
+        "not served by this host's adapter yet",
+    ),
+    row(On::Any, None, &["spent"], "the budget is spent until {until}"),
+    // The client's own ends.
+    row(
+        On::Writes,
+        None,
+        &["no-reply"],
+        "may have been written: the answer did not come whole. Read before you ask again",
+    ),
+    row(
+        On::Reads,
+        None,
+        &["no-reply"],
+        "the answer did not come whole. It is not known, and it is not empty",
+    ),
+    row(On::Any, None, &["no-forge missing"], "no socket at {path}"),
+    row(
+        On::Any,
+        None,
+        &["no-forge silent"],
+        "nothing listens at {path}",
+    ),
+    row(
+        On::Any,
+        None,
+        &["no-forge no-right"],
+        "no right to open {path}",
+    ),
+    row(On::Any, None, &[], "{line}"),
+];
+
+/// The name of `end`: its kind, then each detail its form carries.
+pub fn name(end: &End) -> String {
+    match end {
+        End::Ok => "ok".to_string(),
+        End::Outcome {
+            outcome,
+            cause,
+            form,
+        } => {
+            let name = outcome_name(outcome, *form);
+            match (outcome, cause) {
+                (Outcome::Forbidden, Some(cause)) => format!("{name} {}", cause.word()),
+                _ => name,
+            }
+        }
+        End::NoReply => "no-reply".to_string(),
+        End::NoForge { why, .. } => format!(
+            "no-forge {}",
+            match why {
+                NoForge::Missing => "missing",
+                NoForge::Silent => "silent",
+                NoForge::NoRight => "no-right",
+            }
+        ),
+    }
+}
+
+fn outcome_name(outcome: &Outcome, form: Form) -> String {
+    match outcome {
+        Outcome::NotFound => "not-found".to_string(),
+        Outcome::Conflict(_) if form == Form::Frame => "conflict".to_string(),
+        Outcome::Conflict(lost) => format!(
+            "conflict {}",
+            match lost {
+                Lost::Changed => "changed",
+                Lost::Gone => "gone",
+                Lost::HeadMoved => "head-moved",
+                Lost::Elsewhere => "elsewhere",
+            }
+        ),
+        Outcome::Refused(why) => format!(
+            "refused {}",
+            match why {
+                Refusal::Invalid => "invalid",
+                Refusal::Cycle => "cycle",
+                Refusal::NotMergeable => HOST_NOT_MERGEABLE,
+                Refusal::Exists => "exists",
+                Refusal::Unsupported => "unsupported",
+                Refusal::ReadOnly => "read-only",
+                _ => "unknown",
+            }
+        ),
+        Outcome::Forbidden => "forbidden".to_string(),
+        Outcome::SignedOut => "signed-out".to_string(),
+        Outcome::Spent { pool, .. } => {
+            let pool = match pool {
+                Pool::Calls => " calls",
+                Pool::Priced => " priced",
+                Pool::Search => " search",
+                Pool::Writes => " writes",
+                _ => "",
+            };
+            format!("spent{}", if form == Form::Frame { "" } else { pool })
+        }
+        Outcome::Unavailable { why, sent } => format!(
+            "unavailable {} {}",
+            match sent {
+                Sent::No => "not-sent",
+                Sent::Maybe => "maybe-sent",
+            },
+            match why {
+                Passing::Timeout => "timeout",
+                Passing::Unreachable => "unreachable",
+                Passing::Server => "server",
+                Passing::Broken => "broken",
+            }
+        ),
+        Outcome::Unread(why) => format!(
+            "unread {}",
+            match why {
+                Unread::Cut => "cut",
+                Unread::Inconsistent => "inconsistent",
+                Unread::TooLarge => "too-large",
+                Unread::Malformed => "malformed",
+                _ => "unknown",
+            }
+        ),
+    }
+}
+
+/// Whether `name` begins with the whole words `what`.
+fn begins(name: &str, what: &str) -> bool {
+    name.strip_prefix(what)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+}
+
+/// The place in [`ROWS`] of the row for `end` of `call`.
+pub fn place(call: &Call, end: &End) -> Option<usize> {
+    let name = name(end);
+    let form = match end {
+        End::Outcome { form, .. } => Some(*form),
+        _ => None,
+    };
+    ROWS.iter().position(|row| {
+        row.on.holds(call)
+            && (row.form.is_none() || row.form == form)
+            && (row.what.is_empty() || row.what.iter().any(|what| begins(&name, what)))
+    })
+}
+
+/// The words for `end` of `call`.
+pub fn words(call: &Call, end: &End) -> String {
+    let words = place(call, end).map_or("{line}", |n| ROWS[n].words);
+    let it = call.no.map_or("it".to_string(), |n| format!("#{n}"));
+    let (line, until) = match end {
+        End::Outcome { outcome, .. } => (
+            outcome.line(),
+            match outcome {
+                Outcome::Spent { until, .. } => iso(until.secs()),
+                _ => String::new(),
+            },
+        ),
+        _ => ("", String::new()),
+    };
+    let path = match end {
+        End::NoForge { socket, .. } => echoed(&socket.to_string_lossy()),
+        _ => String::new(),
+    };
+    words
+        .replace("{line}", line)
+        .replace("{until}", &until)
+        .replace("{method}", call.method)
+        .replace("{it}", &it)
+        .replace("{path}", &path)
+}
+
+/// A line that pi-rukas takes for one of an old gh, which it then probes.
+const OLD_GH: (&str, &str) = ("unknown flag:", concat!("--", "json"));
+
+/// What a caller typed, fit for one line of ours: control characters
+/// escaped, and [`OLD_GH`] never whole.
+pub fn echoed(typed: &str) -> String {
+    let mut out = String::with_capacity(typed.len());
+    for c in typed.chars() {
+        if c.is_control() {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    let (head, tail) = OLD_GH;
+    out.replace(&format!("{head} {tail}"), &format!("{head}\\u{{20}}{tail}"))
+}
