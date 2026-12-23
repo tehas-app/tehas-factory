@@ -406,7 +406,11 @@ impl World {
 
     /// `tehas status` as a shell snippet: bin/tehas of the checkout.
     pub fn summary_cmd(&self) -> String {
-        self.clocked("bin/tehas status")
+        format!(
+            "{} {}",
+            self.clock(),
+            root().join("bin/tehas status").display()
+        )
     }
 
     /// The one instant of the case, read at the end of its reset. Every time
@@ -422,13 +426,9 @@ impl World {
         self.now.set(at);
     }
 
-    /// A command of the checkout on the clock of the case, as a snippet.
-    pub fn clocked(&self, cmd: &str) -> String {
-        format!(
-            "TEHAS_STORE_TEST_NOW={} {}",
-            self.now(),
-            root().join(cmd).display()
-        )
+    /// The clock of the case, as it stands before a command in a snippet.
+    pub fn clock(&self) -> String {
+        format!("TEHAS_STORE_TEST_NOW={}", self.now())
     }
 
     /// tehasbot status, which writes the queue snapshot and the health file.

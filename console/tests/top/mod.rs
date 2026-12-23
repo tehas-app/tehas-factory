@@ -151,14 +151,13 @@ pub fn files0(w: &World) {
 }
 
 /// `tehas top` with these words on the real clock, as a shell snippet.
-#[allow(dead_code)] // each test file uses a part of this module
 pub fn top_cmd(words: &str) -> String {
     format!("{} top {words}", root().join("bin/tehas").display())
 }
 
 /// `tehas top` with these words, on the clock of the case.
 pub fn top(w: &World, words: &str) -> Run {
-    w.sh(&w.clocked(&format!("bin/tehas top {words}")))
+    w.sh(&format!("{} {}", w.clock(), top_cmd(words)))
 }
 
 /// Bytes that are not printing characters, tab and newline excepted.
