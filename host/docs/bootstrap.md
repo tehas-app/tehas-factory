@@ -667,8 +667,13 @@ global copy. `check` reports such a tool as `DIFFERS`, with "not the pinned
 tree" after the version it finds on the `PATH`, since `user` would replace it.
 
 The last step runs pi-rukas's own installer, which links its
-extension and skills into `~/.pi/agent/` and pulls its own `latest` image. It is
-run without `PI_ENSEMBLE_IMAGE`, so it never touches the tehas sandbox image.
+extension and skills into `~/.pi/agent/`. It is run without
+`PI_ENSEMBLE_IMAGE`, so it never touches the tehas sandbox image, and with
+`DOCKER_HOST` naming no daemon, so it skips its own image step: it neither
+pulls upstream's `ghcr.io/trail-openers/pi-rukas:latest`, which tehas never
+runs, nor builds it when the pull fails. Its log says Docker's daemon is not
+running; that line is about this step only. An image of that name an earlier
+bootstrap left stays until it is removed by hand.
 
 The commit it installs is named by the console, the one reading of
 `PI_RUKAS_FOLLOW` the sandbox build uses too. A release carries its console in
