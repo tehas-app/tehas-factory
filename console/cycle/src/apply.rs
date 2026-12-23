@@ -1920,6 +1920,26 @@ esac
             .contains(&"store journal-settle --action 2 --result ok".to_string()));
     }
 
+    /// The first note's answer is lost and the site makes it only after the
+    /// read that settles it, just before the second send is answered.
+    #[test]
+    #[ignore = "#5844: the sender resends before a lost note can no longer land"]
+    fn a_note_the_site_makes_after_the_settle_read_is_there_once() {
+        let h = Host::new("note-late");
+        let w = world();
+        let note = Op::Tickets(TicketsOp::Note);
+        let site = Faulty::new(FakeSite::new(&w))
+            .on(note, Fault::TimeoutMaybe { applied: false })
+            .times(1)
+            .when(note, 2, |w| {
+                w.add_comment(7, "tehas", "Tehas cycle stopped.")
+                    .expect("issue 7 takes a comment");
+            });
+        let mut writer = h.writer(&site);
+        writer.comment("Tehas cycle stopped.");
+        assert_eq!(notes_of_7(&w), 1);
+    }
+
     #[test]
     fn a_note_no_read_can_settle_is_left_unknown_and_not_sent_again() {
         let h = Host::new("note-unread");
