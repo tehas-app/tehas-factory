@@ -22,6 +22,8 @@ use tehas_core::features::AdapterPin;
 use tehas_core::plugin::dist;
 use tehas_core::plugin::vetted::{parse_defaults, DefaultEntry, Defaults, Entry, Origin};
 
+mod lend;
+
 const TAG: &str = "v2.0.0-alpha.9";
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const COMPONENT: &[u8] = b"the depot component";
@@ -1233,7 +1235,7 @@ fn a_component_that_is_not_the_pins_own_is_refused() {
 
 #[test]
 fn the_vet_over_a_package_answers_its_verdict_and_refuses_a_typed_entry() {
-    let Some(tgz) = package() else {
+    let Some(tgz) = packed("pkg", &fixture()) else {
         eprintln!("no tar on this host: the whole-command read stands down");
         return;
     };
@@ -1280,25 +1282,13 @@ fn the_vet_over_a_package_answers_its_verdict_and_refuses_a_typed_entry() {
 
 /// The package as a real `.tar.gz`, built by the system's tar; None when
 /// the host has none.
-fn package() -> Option<Vec<u8>> {
-    let dir = tempdir("pkg");
-    std::fs::create_dir_all(dir.join("dist/wasm")).unwrap();
-    std::fs::write(
-        dir.join("tehas-plugin.json"),
-        serde_json::to_vec(&manifest(None)).unwrap(),
-    )
-    .unwrap();
-    std::fs::write(
-        dir.join("dist/routes.json"),
-        serde_json::to_vec(&routes(true)).unwrap(),
-    )
-    .unwrap();
-    std::fs::write(
-        dir.join("dist/operations.json"),
-        serde_json::to_vec(&operations(KEEP)).unwrap(),
-    )
-    .unwrap();
-    std::fs::write(dir.join("dist/wasm/adapter.wasm"), COMPONENT).unwrap();
+fn packed(tag: &str, asset: &asset::Asset) -> Option<Vec<u8>> {
+    let dir = tempdir(tag);
+    for (name, bytes) in &asset.files {
+        let path = dir.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
     let out = dir.join("package.tgz");
     let status = std::process::Command::new("tar")
         .arg("-czf")
