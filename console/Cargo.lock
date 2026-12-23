@@ -4220,6 +4220,7 @@ dependencies = [
  "sha2 0.10.9",
  "tehas-adapter-api",
  "tehas-core",
+ "tehas-forge-supervise",
  "tehas-ports",
  "tokio",
  "tokio-rustls",

@@ -1417,6 +1417,7 @@ mod tests {
         fn stamp(&self) -> Stamp {
             Stamp {
                 request: None,
+                port: None,
                 scope: None,
                 resolved: Vec::new(),
             }

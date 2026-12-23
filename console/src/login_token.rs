@@ -3,13 +3,16 @@
 //! fresh. The factory never renews it: the caller writes it again before
 //! it expires. It is kept for its login in the one place, the login's
 //! directory `state/adapter-logins/<login>`: the token, its end
-//! `token.expires` and the name git signs with `user`, each mode 600,
+//! `token.expires`, the name git signs with `user` and the id of the
+//! account the provider said it is `account`, each mode 600,
 //! each put in place in its own rename, the end first, so a keep that
 //! cannot write the end changes nothing. In directories only this
 //! account reads. The same directory is the mount source of the
 //! session's container, which reads the files read-only
 //! (console/core/src/sandbox.rs): the record and what the container
-//! reads are the same files, and nothing else holds a copy. The
+//! reads are the same files, and nothing else holds a copy:
+//! forge.sock of the session reads them again for each call ([`Lent`]).
+//! The account's id is no secret, and a container cannot write it. The
 //! shapes of the tokens taken are the entry's, from the release's
 //! default entries (`token_shapes`), no constant of this program's, and
 //! only the shapes its entry marks as a person's (`person`) are taken.
@@ -59,7 +62,7 @@ use tehas_core::lock::{self, Held, Probe};
 use tehas_core::plugin::vetted::TokenShape;
 use tehas_core::sandbox::caller_login_ok;
 use tehas_ops::clean;
-use tehas_ports::{Got, Outcome};
+use tehas_ports::{Account, AccountId, At, Got, Outcome, PersonToken, Secret, Token};
 
 /// The most bytes of a token.
 const MAX: usize = 1024;
@@ -70,9 +73,9 @@ const MAX: usize = 1024;
 const HORIZON: i64 = 8 * 3600;
 
 /// What names the login a token is, with one question to the provider:
-/// the login to ask as, the token lent to the asking, the login the
+/// the login to ask as, the token lent to the asking, the account the
 /// answer says the token is whose.
-pub type Whose = dyn Fn(&str, &str) -> Got<String>;
+pub type Whose = dyn Fn(&str, &str) -> Got<Account>;
 
 /// The provider's own words, read from its entry of the release's
 /// default entries: the label a person reads, and the shapes of the
@@ -172,17 +175,31 @@ fn not_a_token(label: &str) -> String {
     format!("not a {label} token on standard input: one of the shapes its entry names")
 }
 
-/// Whether `token` is `login`'s (folded), by one question to the
-/// provider. Err is the exit status and the line for standard error.
+/// The id of the account `token` is, where that is `login`'s (folded), by
+/// one question to the provider. Err is the exit status and the line for
+/// standard error.
 pub fn belongs(
     login: &str,
     token: &str,
-    whose: &dyn Fn(&str, &str) -> Got<String>,
+    whose: &dyn Fn(&str, &str) -> Got<Account>,
     kind: &Kind,
-) -> Result<(), (u8, String)> {
+) -> Result<String, (u8, String)> {
+    let unasked = || {
+        (
+            1,
+            format!("{} could not be asked whose the token is", kind.label),
+        )
+    };
     match whose(login, token) {
-        Ok(theirs) if accounts::folded(&theirs) == login => Ok(()),
-        Ok(theirs) => Err((64, format!("the token is {theirs}'s, not {login}'s"))),
+        Ok(theirs) if accounts::folded(theirs.login.as_str()) == login => theirs
+            .id
+            .map(|id| id.as_str().to_string())
+            .filter(|id| account_ok(id))
+            .ok_or_else(unasked),
+        Ok(theirs) => Err((
+            64,
+            format!("the token is {}'s, not {login}'s", theirs.login.as_str()),
+        )),
         Err(Outcome::SignedOut | Outcome::Forbidden) => Err((
             64,
             format!(
@@ -190,11 +207,13 @@ pub fn belongs(
                 kind.label
             ),
         )),
-        Err(_) => Err((
-            1,
-            format!("{} could not be asked whose the token is", kind.label),
-        )),
+        Err(_) => Err(unasked()),
     }
+}
+
+/// Whether `id` stands on the one line of the file `account`.
+fn account_ok(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_graphic())
 }
 
 /// `dir` as a directory of this account that only it reads: made with mode
@@ -227,16 +246,22 @@ pub fn open(home: &Home, login: &str) -> io::Result<()> {
     private_dir(&home.login_token_dir(login), true)
 }
 
-/// Keeps `token` as `login`'s in the one place, beside its end and the
-/// name git signs it with (the one word of
+/// Keeps `token` as `login`'s in the one place, beside its end, the id
+/// `account` the provider proved it to be and the name git signs it with (the one word of
 /// [`tehas_ops::github::GIT_ACCESS_TOKEN`], as the App's token carries
-/// beside its own): the end goes first, then the name, and the token
-/// itself last, each put in place in its own rename, so the session and
+/// beside its own): the end goes first, then the name and the account, and
+/// the token itself last, each put in place in its own rename, so the session and
 /// its container read the old files or the new ones, never half. A keep
 /// that cannot write the end changes nothing, none ever puts a new token
 /// beside the old end, and no session finds a new token whose name is
 /// not there: a token not kept leaves the one before it. The token file.
-pub fn keep(home: &Home, login: &str, token: &str, until: i64) -> io::Result<PathBuf> {
+pub fn keep(
+    home: &Home,
+    login: &str,
+    token: &str,
+    until: i64,
+    account: &str,
+) -> io::Result<PathBuf> {
     ensure_logins(home)?;
     let dir = home.login_token_dir(login);
     private_dir(&dir, true)?;
@@ -249,6 +274,12 @@ pub fn keep(home: &Home, login: &str, token: &str, until: i64) -> io::Result<Pat
     file::write_atomic(
         &dir.join("user"),
         format!("{}\n", tehas_ops::github::GIT_ACCESS_TOKEN).as_bytes(),
+        0o600,
+        &Temp::Unique,
+    )?;
+    file::write_atomic(
+        &dir.join(ACCOUNT),
+        format!("{account}\n").as_bytes(),
         0o600,
         &Temp::Unique,
     )?;
@@ -274,6 +305,40 @@ pub fn kept(home: &Home, login: &str, kind: &Kind) -> Option<(String, i64)> {
         return None;
     }
     until.parse::<i64>().ok().map(|u| (token, u))
+}
+
+/// The file of the id of the account a kept token was proved to be.
+const ACCOUNT: &str = "account";
+
+/// The person's token of a running session, for its forge.sock: read from
+/// the login's one place at each call and kept by nothing here.
+pub struct Lent {
+    home: Home,
+    login: String,
+    /// The account the provider proved the session's first token to be.
+    account: String,
+    kind: Kind,
+}
+
+impl Lent {
+    /// The token that stands for the login now, for one call: None where
+    /// none does, where it is past its end, and where it was proved to be
+    /// another account than the session's. The files are read under the
+    /// lock of the login's writes, so the end and the account are the
+    /// token's own.
+    pub fn now(&self) -> Option<PersonToken> {
+        let _writes = clean::login_write_lock(&self.home, &self.login).ok()?;
+        let (token, until) = kept(&self.home, &self.login, &self.kind)?;
+        let file = self.home.login_token_dir(&self.login).join(ACCOUNT);
+        let account = fs::read_to_string(file).ok()?;
+        let same = account.strip_suffix('\n') == Some(self.account.as_str());
+        (same && until > tehas_core::time::now()).then(|| {
+            PersonToken::new(
+                Token::new(Secret::new(token), At::new(until)),
+                AccountId::new(self.account.clone()),
+            )
+        })
+    }
 }
 
 /// The directory of the logins' locks made, as every taker of one of
@@ -303,10 +368,23 @@ fn running(home: &Home, login: &str) -> bool {
 pub struct Session {
     home: Home,
     login: String,
+    /// The account its first token was proved to be; empty until then.
+    account: String,
     lock: Option<Held>,
 }
 
 impl Session {
+    /// The login's token for the session's forge.sock, in the shapes of
+    /// `kind`.
+    pub fn lent(&self, kind: Kind) -> Lent {
+        Lent {
+            home: self.home.clone(),
+            login: self.login.clone(),
+            account: self.account.clone(),
+            kind,
+        }
+    }
+
     /// The end: the one place removed under the lock of the login's
     /// writes, which stays held until the session lock is given back:
     /// a give waiting on that lock asks under it and finds no session
@@ -406,9 +484,10 @@ pub fn start(
             return Err(78);
         }
     };
-    let session = Session {
+    let mut session = Session {
         home: home.clone(),
         login: login.to_string(),
+        account: String::new(),
         lock: Some(held),
     };
     // The session's lock is held: a keep can now be answered for, and
@@ -440,7 +519,7 @@ pub fn start(
         }
         std::thread::sleep(Duration::from_millis(100));
     };
-    belongs(login, &token, whose, kind).map_err(|(rc, why)| {
+    session.account = belongs(login, &token, whose, kind).map_err(|(rc, why)| {
         eprintln!("tehas dev: {why}, not starting a session");
         rc
     })?;
@@ -495,11 +574,14 @@ pub fn command(given: &str, whose: impl FnOnce(&str) -> Option<Box<Whose>>) -> u
         say("TEHAS_REPO is not owner/name");
         return 78;
     };
-    if let Err((rc, why)) = belongs(&login, &token, &*whose, &kind) {
-        say(&why);
-        return rc;
-    }
-    match write_kept(&home, &login, &token, until) {
+    let account = match belongs(&login, &token, &*whose, &kind) {
+        Ok(account) => account,
+        Err((rc, why)) => {
+            say(&why);
+            return rc;
+        }
+    };
+    match write_kept(&home, &login, &token, until, &account) {
         Ok(Some(file)) => {
             tehas_core::outln!(
                 "console dev token: kept the token of {login} in {}",
@@ -543,13 +625,19 @@ fn ask_session(home: &Home, login: &str) -> io::Result<bool> {
 /// under that lock and the keep obeys that second answer. Ok(None): the
 /// second ask found none running, as one that ended while the token was
 /// on its way, and nothing was written.
-fn write_kept(home: &Home, login: &str, token: &str, until: i64) -> io::Result<Option<PathBuf>> {
+fn write_kept(
+    home: &Home,
+    login: &str,
+    token: &str,
+    until: i64,
+    account: &str,
+) -> io::Result<Option<PathBuf>> {
     ensure_logins(home)?;
     let _writes = clean::login_write_lock(home, login)?;
     if !running(home, login) {
         return Ok(None);
     }
-    keep(home, login, token, until).map(Some)
+    keep(home, login, token, until, account).map(Some)
 }
 
 #[cfg(test)]
@@ -617,6 +705,17 @@ mod tests {
             }
         }
         all
+    }
+
+    /// The id every token of these laws is proved to be, but where one says.
+    const ID: &str = "7";
+
+    fn account(login: &str) -> Account {
+        let person = tehas_ports::AccountKind::Person;
+        let realm = tehas_ports::Realm::CodeHost;
+        let mut account = Account::new(realm, tehas_ports::Login::new(login), person);
+        account.id = Some(AccountId::new(ID));
+        account
     }
 
     fn one(text: &[u8]) -> Result<String, String> {
@@ -818,7 +917,7 @@ mod tests {
     #[test]
     fn a_token_belongs_when_the_provider_names_its_login_asked_once() {
         let asked = Cell::new(0);
-        let answer = |a: Got<String>| {
+        let answer = |a: Got<Account>| {
             let asked = &asked;
             move |login: &str, token: &str| {
                 assert_eq!((login, token), ("alice", "ghu_t"));
@@ -827,12 +926,12 @@ mod tests {
             }
         };
         assert_eq!(
-            belongs("alice", "ghu_t", &answer(Ok("Alice".into())), &kind()),
-            Ok(())
+            belongs("alice", "ghu_t", &answer(Ok(account("Alice"))), &kind()),
+            Ok(ID.to_string())
         );
         assert_eq!(asked.get(), 1);
         assert_eq!(
-            belongs("alice", "ghu_t", &answer(Ok("bob".into())), &kind()),
+            belongs("alice", "ghu_t", &answer(Ok(account("bob"))), &kind()),
             Err((64, "the token is bob's, not alice's".to_string()))
         );
         for refused in [Outcome::SignedOut, Outcome::Forbidden] {
@@ -850,14 +949,23 @@ mod tests {
                 .0,
             1
         );
-        assert_eq!(asked.get(), 5);
+        // An account the answer gives no id is not proved.
+        let mut unnamed = account("alice");
+        unnamed.id = None;
+        assert_eq!(
+            belongs("alice", "ghu_t", &answer(Ok(unnamed)), &kind())
+                .unwrap_err()
+                .0,
+            1
+        );
+        assert_eq!(asked.get(), 6);
     }
 
     #[test]
     fn a_token_is_kept_in_one_rename_in_directories_only_this_account_reads() {
         let d = TestDir::new("login-token-keep");
         let home = Home::new(d.path());
-        let file = keep(&home, "alice", "ghu_abc123def456789", 4102444800).unwrap();
+        let file = keep(&home, "alice", "ghu_abc123def456789", 4102444800, ID).unwrap();
         assert_eq!(file, home.login_token_dir("alice").join("token"));
         assert_eq!(fs::read_to_string(&file).unwrap(), "ghu_abc123def456789\n");
         assert_eq!(mode(&file), 0o600);
@@ -868,7 +976,7 @@ mod tests {
         assert_eq!(mode(&home.login_token_dir("alice")), 0o700);
         // A rewrite replaces it whole and leaves no file beside it.
         let before = fs::metadata(&file).unwrap().ino();
-        keep(&home, "alice", "ghu_two000000000000", 4102444800).unwrap();
+        keep(&home, "alice", "ghu_two000000000000", 4102444800, ID).unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), "ghu_two000000000000\n");
         assert_ne!(fs::metadata(&file).unwrap().ino(), before);
         let mut names: Vec<_> = fs::read_dir(file.parent().unwrap())
@@ -876,7 +984,7 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         names.sort();
-        assert_eq!(names, ["token", "token.expires", "user"]);
+        assert_eq!(names, ["account", "token", "token.expires", "user"]);
         let found = kept(&home, "alice", &kind());
         assert_eq!(
             found.map(|(t, _)| t).as_deref(),
@@ -897,7 +1005,7 @@ mod tests {
             fs::Permissions::from_mode(0o755),
         )
         .unwrap();
-        keep(&home, "alice", "ghu_abc123def456789", 4102444800).unwrap();
+        keep(&home, "alice", "ghu_abc123def456789", 4102444800, ID).unwrap();
         assert_eq!(mode(&logins), 0o700);
         assert_eq!(mode(&home.login_token_dir("alice")), 0o700);
         // A link at a login's name is no directory of this account: it is
@@ -906,7 +1014,7 @@ mod tests {
         fs::create_dir_all(&elsewhere).unwrap();
         std::os::unix::fs::symlink(&elsewhere, logins.join("bob")).unwrap();
         assert!(open(&home, "bob").is_err());
-        assert!(keep(&home, "bob", "ghu_b0000000000000", 4102444800).is_err());
+        assert!(keep(&home, "bob", "ghu_b0000000000000", 4102444800, ID).is_err());
         assert!(!elsewhere.join("token").exists());
         assert_eq!(kept(&home, "bob", &kind()), None);
     }
@@ -919,7 +1027,7 @@ mod tests {
         assert!(held.is_some());
         assert!(running(&home, "alice"));
         open(&home, "alice").unwrap();
-        keep(&home, "alice", "ghu_abc123def456789", 4102444800).unwrap();
+        keep(&home, "alice", "ghu_abc123def456789", 4102444800, ID).unwrap();
         assert!(clean::remove_login_token(&home, "alice"));
         assert!(!home.login_token_dir("alice").exists());
         assert!(clean::remove_login_token(&home, "alice"));
@@ -935,7 +1043,7 @@ mod tests {
         // A session of the login runs: its lock is held, and its caller's
         // first token stands in the one place.
         let session = lock(&home, "alice").unwrap().unwrap();
-        keep(&home, "alice", "ghu_abc123def456789", 4102444800).unwrap();
+        keep(&home, "alice", "ghu_abc123def456789", 4102444800, ID).unwrap();
         assert_eq!(
             kept(&home, "alice", &kind()).map(|(t, _)| t).as_deref(),
             Some("ghu_abc123def456789")
@@ -950,7 +1058,7 @@ mod tests {
         let events = watched(&[home.token_dir(TokenDir::Logins)]);
         let writer = std::thread::spawn({
             let home = home.clone();
-            move || write_kept(&home, "alice", "ghu_two000000000000", 4102444800)
+            move || write_kept(&home, "alice", "ghu_two000000000000", 4102444800, ID)
         });
         // The write has come to the writes' lock.
         while seen(&events).is_empty() && !writer.is_finished() {
@@ -999,8 +1107,8 @@ mod tests {
     /// A wait that what the test does at the wait's turns ends, not the clock.
     const NEVER_REACHED: Duration = Duration::from_secs(86400);
 
-    fn whose_is(login: &'static str) -> impl Fn(&str, &str) -> Got<String> {
-        move |_: &str, _: &str| Ok(login.to_string())
+    fn whose_is(login: &'static str) -> impl Fn(&str, &str) -> Got<Account> {
+        move |_: &str, _: &str| Ok(account(login))
     }
 
     #[test]
@@ -1010,13 +1118,13 @@ mod tests {
         let never = || false;
         // A session killed before its end left bob's in the one place;
         // nobody holds his lock.
-        keep(&home, "bob", "ghu_bob0000000000000", 4102444800).unwrap();
+        keep(&home, "bob", "ghu_bob0000000000000", 4102444800, ID).unwrap();
         // The first token comes at the wait's second turn.
         let turns = Cell::new(0);
         let gives = || {
             turns.set(turns.get() + 1);
             if turns.get() == 2 {
-                let gave = write_kept(&home, "alice", "ghu_one0000000000000", 4102444800);
+                let gave = write_kept(&home, "alice", "ghu_one0000000000000", 4102444800, ID);
                 assert!(gave.unwrap().is_some());
             }
             false
@@ -1079,7 +1187,7 @@ mod tests {
         assert!(!running(&home, "alice"));
         // A token planted at its name, as no write of the command could.
         let plants = || {
-            keep(&home, "alice", "ghu_bob0000000000000", 4102444800).unwrap();
+            keep(&home, "alice", "ghu_bob0000000000000", 4102444800, ID).unwrap();
             false
         };
         let bobs = start(
@@ -1142,7 +1250,7 @@ mod tests {
         use std::process::{Command, Stdio};
         let d = TestDir::new("login-token-helper");
         let home = Home::new(d.path());
-        keep(&home, "alice", "ghu_abc123def456789", 4102444800).unwrap();
+        keep(&home, "alice", "ghu_abc123def456789", 4102444800, ID).unwrap();
         let helper =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../host/sandbox/tehas-git-credential");
         let ask = |origin: &str, host: &str, dir: &Path| -> (Vec<u8>, i32) {
@@ -1213,12 +1321,13 @@ mod tests {
         let s = Session {
             home: home.clone(),
             login: "alice".to_string(),
+            account: ID.to_string(),
             lock: lock(&home, "alice").unwrap(),
         };
         open(&home, "alice").unwrap();
         let place = home.login_token_dir("alice");
         let events = watched(&[home.token_dir(TokenDir::Logins), place.clone()]);
-        let give = || write_kept(&home, "alice", "ghu_one0000000000000", 4102444800).unwrap();
+        let give = || write_kept(&home, "alice", "ghu_one0000000000000", 4102444800, ID).unwrap();
         let (taken, asked, given_back) = (
             "open alice.write.lock",
             "open alice.lock",
@@ -1244,17 +1353,17 @@ mod tests {
     fn a_keep_that_cannot_write_leaves_the_old_files_whole() {
         let d = TestDir::new("login-token-keep-fail");
         let home = Home::new(d.path());
-        keep(&home, "alice", "ghu_abc123def456789", 4102444800).unwrap();
+        keep(&home, "alice", "ghu_abc123def456789", 4102444800, ID).unwrap();
         let dir = home.login_token_dir("alice");
-        // Both names that go before the token: a non-empty directory at
+        // The names that go before the token: a non-empty directory at
         // either holds its rename back, the keep answers an error, and
         // the token stands as it was.
-        for before in ["token.expires", "user"] {
+        for before in ["token.expires", "user", "account"] {
             fs::remove_file(dir.join(before)).unwrap();
             fs::create_dir(dir.join(before)).unwrap();
             fs::write(dir.join(format!("{before}/kept")), "x\n").unwrap();
             assert!(
-                keep(&home, "alice", "ghu_two000000000000", 4102444801).is_err(),
+                keep(&home, "alice", "ghu_two000000000000", 4102444801, ID).is_err(),
                 "{before}"
             );
             assert_eq!(
@@ -1265,6 +1374,100 @@ mod tests {
             assert_eq!(mode(&dir.join("token")), 0o600);
             fs::remove_dir_all(dir.join(before)).unwrap();
         }
+    }
+
+    /// The token a session's forge.sock lends is what stands in the
+    /// login's folder at that call: a new one is lent at once, and past its
+    /// end, gone, or proved to be another account, none is.
+    #[test]
+    fn a_sessions_token_is_read_at_each_call_and_another_accounts_is_not_lent() {
+        let d = TestDir::new("login-token-lent");
+        let home = Home::new(d.path());
+        let gives = || {
+            write_kept(&home, "alice", "ghu_one0000000000000", 4102444800, ID).unwrap();
+            false
+        };
+        let whose = whose_is("alice");
+        let s = start(&home, "alice", NEVER_REACHED, &whose, &kind(), &gives).unwrap();
+        let lent = s.lent(kind());
+        let now = || {
+            let person = lent.now()?;
+            Some((
+                person.token.secret.expose().to_string(),
+                person.token.until.secs(),
+                person.who.as_str().to_string(),
+            ))
+        };
+        let of = |token: &str, until| Some((token.to_string(), until, ID.to_string()));
+        assert_eq!(now(), of("ghu_one0000000000000", 4102444800));
+        keep(&home, "alice", "ghu_two0000000000000", 4102444801, ID).unwrap();
+        assert_eq!(now(), of("ghu_two0000000000000", 4102444801));
+        // Another account's token under the same login: refused, never
+        // followed, and the session's own is lent again after it.
+        keep(&home, "alice", "ghu_two0000000000000", 4102444801, "8").unwrap();
+        assert_eq!(now(), None);
+        keep(&home, "alice", "ghu_two0000000000000", 4102444801, ID).unwrap();
+        assert!(now().is_some());
+        let place = home.login_token_dir("alice");
+        for (file, held) in [
+            ("token.expires", format!("{}\n", tehas_core::time::now())),
+            ("token.expires", "soon\n".to_string()),
+            ("account", String::new()),
+            ("account", format!("{ID}8\n")),
+            ("token", "ghs_of_the_apps_own_kind\n".to_string()),
+        ] {
+            let before = fs::read(place.join(file)).unwrap();
+            fs::write(place.join(file), &held).unwrap();
+            assert_eq!(now(), None, "{file}: {held:?}");
+            fs::write(place.join(file), before).unwrap();
+            assert!(now().is_some());
+        }
+        for file in ["token.expires", "account", "token"] {
+            let before = fs::read(place.join(file)).unwrap();
+            fs::remove_file(place.join(file)).unwrap();
+            assert_eq!(now(), None, "without {file}");
+            fs::write(place.join(file), before).unwrap();
+        }
+        // The session ended: nothing is lent past it.
+        assert!(s.end());
+        assert_eq!(now(), None);
+    }
+
+    /// The token of login A is never lent to a session of login B, though
+    /// both sessions run: each reads its own login's folder, and A's files
+    /// put into B's folder are another account's there.
+    #[test]
+    fn the_token_of_one_login_is_never_lent_to_the_session_of_another() {
+        let d = TestDir::new("login-token-lent-two");
+        let home = Home::new(d.path());
+        let session = |login: &'static str, id: &'static str, token: &'static str| {
+            let gives = || {
+                write_kept(&home, login, token, 4102444800, id).unwrap();
+                false
+            };
+            let whose = move |_: &str, _: &str| {
+                let mut whose = account(login);
+                whose.id = Some(AccountId::new(id));
+                Ok(whose)
+            };
+            // The sweep of a start takes no running session's folder.
+            start(&home, login, NEVER_REACHED, &whose, &kind(), &gives).unwrap()
+        };
+        let a = session("alice", "7", "ghu_alices0000000000");
+        let b = session("bob", "8", "ghu_bobs000000000000");
+        let secret = |lent: &Lent| lent.now().map(|p| p.token.secret.expose().to_string());
+        let (of_a, of_b) = (a.lent(kind()), b.lent(kind()));
+        assert_eq!(secret(&of_a).as_deref(), Some("ghu_alices0000000000"));
+        assert_eq!(secret(&of_b).as_deref(), Some("ghu_bobs000000000000"));
+        let place = |login| home.login_token_dir(login);
+        for file in ["token.expires", "user", "account", "token"] {
+            fs::copy(place("alice").join(file), place("bob").join(file)).unwrap();
+        }
+        assert_eq!(secret(&of_b), None);
+        assert!(b.end());
+        assert_eq!(secret(&of_b), None);
+        assert!(secret(&of_a).is_some());
+        assert!(a.end());
     }
 
     /// token_login keeps its own token in every case, behind an industry
@@ -1303,7 +1506,12 @@ mod tests {
         let whose = crate::wiring::token_login("acme/widget").expect("the repo names one project");
         let answer = whose("alice", "ghu_own_token_letters0")
             .unwrap_or_else(|down| panic!("the served host answers whose the token is: {down:?}"));
-        assert_eq!(answer, "alice", "the person the served host knows");
+        assert_eq!(
+            answer.login.as_str(),
+            "alice",
+            "the person the served host knows"
+        );
+        assert!(answer.id.is_some(), "and the account's id with it");
         assert!(
             !record.exists(),
             "the holder's token never takes the brought one's place: the token command was asked not at all"

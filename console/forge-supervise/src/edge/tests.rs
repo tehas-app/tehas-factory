@@ -52,7 +52,10 @@ impl Lender for Keys {
 fn edge(dir: PathBuf, who: Who) -> Edge {
     Edge {
         sock_dir: dir,
-        socket: Serve::Caller(Socket::Cycle),
+        socket: Serve::Caller(match who {
+            Who::Person(_) => Socket::Console,
+            _ => Socket::Cycle,
+        }),
         who,
         lender: Keys::new(),
         caller: p::Caller::new("forge"),
@@ -61,16 +64,20 @@ fn edge(dir: PathBuf, who: Who) -> Edge {
         held: Arc::default(),
         rules: Some(Arc::new(Rules::new(3, false))),
         pin: Ok(None),
+        own: Arc::default(),
+        read_only: false,
     }
 }
 
-/// A host written by hand on `cycle.sock`: every frame it reads is kept,
+/// A host written by hand on `cycle.sock` and `console.sock`: every frame it reads is kept,
 /// an `open` gets the next handle from 7, a `drop` nothing, a `diff` a
 /// renewal question, two chunks and an end, and any other call an
 /// answer.
 struct Host {
     dir: PathBuf,
     seen: Arc<Mutex<Vec<Frame>>>,
+    /// Whether it has a name for the factory's marks.
+    named: Arc<AtomicBool>,
 }
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -120,18 +127,33 @@ fn ok(item: Item) -> Body {
 
 impl Host {
     fn start() -> Host {
+        Host::ending(Vec::new())
+    }
+
+    /// As [`Host::start`], a call of a method `ends` names ended as it says,
+    /// `*` any method but an open and a drop.
+    fn ending(ends: Vec<(&'static str, Body)>) -> Host {
         let dir = short_dir();
-        let listener = UnixListener::bind(dir.join("cycle.sock")).expect("binds");
         let seen: Arc<Mutex<Vec<Frame>>> = Arc::default();
-        let kept = seen.clone();
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(stream) = stream else { return };
-                let kept = kept.clone();
-                std::thread::spawn(move || answer(Line { stream, seq: 0 }, &kept));
-            }
-        });
-        Host { dir, seen }
+        let named = Arc::new(AtomicBool::new(true));
+        for socket in [Socket::Cycle, Socket::Console] {
+            let listener = UnixListener::bind(dir.join(socket.name())).expect("binds");
+            let (kept, names, ends) = (seen.clone(), named.clone(), ends.clone());
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(stream) = stream else { return };
+                    let (kept, names, ends) = (kept.clone(), names.clone(), ends.clone());
+                    let line = Line { stream, seq: 0 };
+                    std::thread::spawn(move || answer(line, &kept, &names, &ends));
+                }
+            });
+        }
+        Host { dir, seen, named }
+    }
+
+    /// Whether it names the factory's marks from now on.
+    fn names(&self, named: bool) {
+        self.named.store(named, Ordering::SeqCst);
     }
 
     fn seen(&self) -> Vec<Frame> {
@@ -162,7 +184,7 @@ impl Drop for Host {
     }
 }
 
-fn answer(mut line: Line, kept: &Mutex<Vec<Frame>>) {
+fn answer(mut line: Line, kept: &Mutex<Vec<Frame>>, named: &AtomicBool, ends: &[(&str, Body)]) {
     let keep = |f: &Frame| kept.lock().expect("one lock").push(f.clone());
     let mut next = 7;
     while let Some(f) = line.recv() {
@@ -170,17 +192,21 @@ fn answer(mut line: Line, kept: &Mutex<Vec<Frame>>) {
         if f.kind != Kind::Call {
             continue;
         }
-        match f.body.text("method").unwrap_or_default() {
-            "open" => {
+        let method = f.body.text("method").unwrap_or_default();
+        let told = ends.iter().find(|(m, _)| *m == method || *m == "*");
+        match (method, told) {
+            ("open", _) => {
                 line.send(Kind::End, f.call, ok(Item::Int(next)));
                 next += 1;
             }
-            "drop" => {}
-            "diff" => {
-                let id = f.body.get("token").and_then(|t| t.get("id").cloned());
+            ("drop", _) => {}
+            (_, Some((_, end))) => line.send(Kind::End, f.call, end.clone()),
+            ("diff", None) => {
+                let lent = f.body.get("token").or_else(|| f.body.get("person"));
+                let id = lent.and_then(|t| t.get("id").cloned());
                 let question = Body::map(vec![
                     ("why".to_string(), Item::Text("token".to_string())),
-                    ("id".to_string(), id.unwrap_or(Item::Int(-1))),
+                    ("id".to_string(), id.unwrap_or(Item::Int(0))),
                 ]);
                 line.send(Kind::Callback, f.call, question);
                 if let Some(a) = line.recv() {
@@ -196,18 +222,26 @@ fn answer(mut line: Line, kept: &Mutex<Vec<Frame>>) {
             }
             // A blueprint comment's answer as the host types it: a cycle's
             // blueprint write is read by the rules on its way back.
-            "comment" => line.send(Kind::End, f.call, ok(commented())),
+            ("comment", None) => line.send(Kind::End, f.call, ok(commented())),
             // A merge that may be done, its answer unread.
-            "merge-as" => {
+            ("merge-as", None) => {
                 let unread = p::Outcome::Unread(p::Unread::Inconsistent);
                 let end = tehas_adapter_api::caller::end_of(&unread, None);
                 line.send(Kind::End, f.call, end);
             }
             // A refusal with the host's own diagnostic beside it.
-            "merge-ways" => {
+            ("merge-ways", None) => {
                 let end =
                     tehas_adapter_api::caller::end_of(&p::Outcome::Forbidden, Some(DIAGNOSTIC));
                 line.send(Kind::End, f.call, end);
+            }
+            ("mark-name", None) => {
+                let name = if named.load(Ordering::SeqCst) {
+                    "a-name"
+                } else {
+                    ""
+                };
+                line.send(Kind::End, f.call, ok(Item::Text(name.to_string())));
             }
             _ => line.send(Kind::End, f.call, ok(Item::Text("answered".to_string()))),
         }
@@ -505,8 +539,8 @@ fn a_frame_naming_a_handle_or_a_token_is_refused_and_nothing_is_sent() {
     }
 }
 
-/// An unlisted call, a merge without the grant and a person's method off
-/// the seventeen are refused with nothing asked of the host.
+/// An unlisted call, a merge without the grant and a write off a person's
+/// list are refused with nothing asked of the host.
 #[test]
 fn a_refused_call_asks_the_host_nothing() {
     let host = Host::start();
@@ -517,8 +551,8 @@ fn a_refused_call_asks_the_host_nothing() {
         (Who::Turn, Port::BlueprintWrites, "comment"),
         (
             Who::Person(p::PersonKey::new("pat")),
-            Port::CodeHost,
-            "change",
+            Port::CodeHostWrites,
+            "close-change",
         ),
     ];
     for (who, port, method) in asks {
@@ -1095,7 +1129,7 @@ fn the_edges_of_one_supervisor_share_one_bound() {
     assert_eq!(held.now(), 0);
 }
 
-/// The supervisor rides the cycles' socket alone: an edge set on any
+/// A cycle's supervisor rides the cycles' socket alone: an edge set on any
 /// other socket of the host, the console's and the others that keep the
 /// host's places among them, asks the host nothing, its containers are
 /// answered unsent, and its accept loop refuses to start.
@@ -1140,4 +1174,6 @@ fn an_edge_rides_the_cycles_socket_and_no_other() {
 }
 
 mod lent;
+mod person;
 mod ruled;
+mod upstream;

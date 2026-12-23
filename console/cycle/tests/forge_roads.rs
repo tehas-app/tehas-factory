@@ -66,7 +66,7 @@ struct Roads {
     relay_thread: Option<std::thread::JoinHandle<()>>,
     forge: Option<Running>,
     sock: PathBuf,
-    _served: Served,
+    _served: Option<Served>,
     _relay_host: Option<Served>,
     rules: Arc<Rules>,
     /// The folder of both roads, removed last.
@@ -95,8 +95,20 @@ impl Roads {
         relay_site: Arc<dyn p::Site>,
         pin: Result<Option<p::ProjectId>, String>,
     ) -> Roads {
-        let rules = Arc::new(Rules::new(3, false));
         let served = Served::temp(site).expect("served");
+        let sock_dir = served.dir().to_path_buf();
+        let mut roads = Roads::beside(sock_dir, relay_site, pin);
+        roads._served = Some(served);
+        roads
+    }
+
+    /// Both roads, forge.sock over the host whose sockets are in `sock_dir`.
+    fn beside(
+        sock_dir: PathBuf,
+        relay_site: Arc<dyn p::Site>,
+        pin: Result<Option<p::ProjectId>, String>,
+    ) -> Roads {
+        let rules = Arc::new(Rules::new(3, false));
         let dir = short_dir();
         let forge_dir = dir.join("forge");
         std::fs::DirBuilder::new()
@@ -104,7 +116,7 @@ impl Roads {
             .create(&forge_dir)
             .expect("made");
         let edge = Edge {
-            sock_dir: served.dir().to_path_buf(),
+            sock_dir,
             socket: Serve::Caller(Socket::Cycle),
             who: Who::Cycle,
             lender: Arc::new(Lends),
@@ -114,6 +126,8 @@ impl Roads {
             held: Arc::new(Held::default()),
             rules: Some(rules.clone()),
             pin,
+            own: Arc::default(),
+            read_only: false,
         };
         let listener = start::bind(&forge_dir).expect("binds");
         let sock = forge_dir.join(start::SOCKET);
@@ -135,7 +149,7 @@ impl Roads {
             relay_thread: Some(relay_thread),
             forge: Some(forge),
             sock,
-            _served: served,
+            _served: None,
             _relay_host: None,
             rules,
             _dir: dir,
@@ -283,6 +297,78 @@ fn thirty_opens_on_each_road_make_fifty() {
         err.contains("has run 50 issue writes for this cycle, its limit"),
         "{err}"
     );
+    assert_eq!(opens(&w), MAX_WRITES);
+}
+
+/// A host written by hand whose upstream does not know the word of any call:
+/// an open of a handle is answered, every other call ends as the host ends it
+/// there.
+fn host_not_served(dir: &Path) {
+    use std::io::Read;
+    use tehas_adapter_api::frame::{self, Body, Frame, Kind};
+    let cause = tehas_adapter_api::words::Cause::ScopeNotServed.to_string();
+    let end = tehas_adapter_api::caller::end_of(&p::Outcome::Forbidden, Some(&cause));
+    let path = dir.join("cycle.sock");
+    let listener = std::os::unix::net::UnixListener::bind(path).expect("binds");
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut seq = 0;
+            loop {
+                let mut bytes = vec![0u8; 4];
+                if stream.read_exact(&mut bytes).is_err() {
+                    break;
+                }
+                let len = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+                bytes.resize(4 + len as usize, 0);
+                stream.read_exact(&mut bytes[4..]).expect("a frame");
+                let asked = frame::decode(&bytes).expect("decodes");
+                let body = match asked.body.text("method") {
+                    Some("open") => Body::map(vec![("ok".to_string(), Item::Int(7))]),
+                    Some("drop") | None => continue,
+                    Some(_) => end.clone(),
+                };
+                let frame = Frame {
+                    v: frame::PROTOCOL_V,
+                    seq,
+                    call: asked.call,
+                    kind: Kind::End,
+                    body,
+                };
+                seq += 1;
+                stream.write_all(&frame::encode(&frame)).expect("written");
+            }
+        }
+    });
+}
+
+/// More than 50 writes through forge.sock that the upstream refuses for their
+/// word are none of the cycle's count: the relay then writes its 50, and no
+/// more.
+#[test]
+fn writes_the_upstream_does_not_serve_leave_the_relay_its_fifty() {
+    let w = world();
+    let host = short_dir();
+    host_not_served(&host);
+    let roads = Roads::beside(host.to_path_buf(), site(&w), Ok(None));
+    let mut c = roads.client();
+    for i in 0..MAX_WRITES + 5 {
+        let why = opened(&c.open(&format!("forge {i}"))).expect_err("not served");
+        assert_eq!(why, "Outcome(Forbidden, Some(NotServed))", "{i}");
+    }
+    assert_eq!(roads.rules.hold().expect("held").run, 0);
+    for i in 0..=MAX_WRITES {
+        let (out, err, rc) = roads.relay(
+            &format!("{}", i + 1),
+            &[
+                ("op", "open"),
+                ("title", &format!("relay {i}")),
+                ("body", "b"),
+            ],
+        );
+        let want = if i < MAX_WRITES { "0\n" } else { "1\n" };
+        assert_eq!(rc, want, "{i}: {out} {err}");
+    }
     assert_eq!(opens(&w), MAX_WRITES);
 }
 

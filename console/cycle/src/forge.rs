@@ -2,18 +2,19 @@
 //! through (tehas_forge_supervise), bound in the cycle's state at
 //! `<state>/forge/forge.sock` and mounted read-only at /run/tehas/forge.
 //! The pieces a planning turn's and a dev session's supervisors share with
-//! it, the held row, the entry's addresses, the upstream's refusal and the
-//! edge served on the cycles' socket ([`serve`]), are the ones here.
+//! it, the held row, the entry's addresses, the upstream's lender and the
+//! edge served on the host's socket ([`serve`]), are the ones here.
 //!
-//! It is served on the direct path alone. Where the host names an upstream
-//! it is not started, and a line says so: the container's connect fails,
-//! and the relay serves its issue writes. It is not started either where
-//! the adapter host does not serve the cycle's ports, nor where its socket
-//! cannot be bound (a path past a socket's bound among them); the cycle
-//! runs without it, and the relay still serves.
+//! It is not started where the adapter host does not serve the cycle's
+//! ports, nor where its socket cannot be bound (a path past a socket's
+//! bound among them); the cycle runs without it, and the relay still
+//! serves.
 //!
 //! Its calls ride the cycles' socket as the cycle, `Ours(Cycle)`, by the
-//! caller name `forge`. Its tokens are held in this process's memory for
+//! caller name `forge`. Where the host names an upstream no token is held
+//! and none is lent ([`upstream`]): each call carries a scope word and the
+//! upstream's addresses, and the adapter host bounds it by the word and the
+//! port. On the direct path its tokens are held in this process's memory for
 //! the cycle's life and lent to each call alone: the App's own for a
 //! blueprint or a ticket write, and for every other port the lend's row:
 //! what the container's own mounted token may do, with the reads of
@@ -36,8 +37,9 @@ use std::time::Instant;
 use tehas_adapter_api::site;
 use tehas_adapter_api::sockets::Socket;
 use tehas_core::token_ask::{self, Program, Row};
-use tehas_forge_supervise::edge::{Edge, Held, CALL_BOUND, RIDES};
-use tehas_forge_supervise::lend::{Lender, Source, Who};
+use tehas_forge_supervise::edge::{self, Edge, Held, CALL_BOUND};
+use tehas_forge_supervise::lend::{Lender, Source, Upstream, Who};
+use tehas_forge_supervise::person::Own;
 use tehas_forge_supervise::rules::Rules;
 use tehas_forge_supervise::start::{self, Running};
 use tehas_ports::{Caller, Token};
@@ -123,23 +125,27 @@ impl Lender for CycleLender {
     }
 }
 
-/// The lender of the cycle's supervisor, from this host's settings.
-pub fn lender(lookup: &dyn Fn(&str) -> Option<String>) -> CycleLender {
-    CycleLender {
-        app: held(Row::Host, lookup),
-        cycle: held_lend("tehas-cycle", Row::Cycle, lookup),
-        names: names("tehas-cycle"),
-    }
+/// The lender of the cycle's supervisor, from this host's settings: the
+/// upstream's where the host names one, and no token is asked.
+pub fn lender(lookup: &dyn Fn(&str) -> Option<String>) -> Arc<dyn Lender> {
+    upstream(lookup).unwrap_or_else(|| {
+        Arc::new(CycleLender {
+            app: held(Row::Host, lookup),
+            cycle: held_lend("tehas-cycle", Row::Cycle, lookup),
+            names: names("tehas-cycle"),
+        })
+    })
 }
 
-/// Whether the host names an upstream: forge.sock is served on the direct
-/// path alone.
-pub fn upstream(lookup: &dyn Fn(&str) -> Option<String>) -> bool {
-    tehas_adapter_api::stamp::lender(Socket::Cycle, lookup).is_some()
+/// The lender of a supervisor on the upstream path, a cycle's, a turn's and
+/// a session's alike; None where the host names no upstream.
+pub fn upstream(lookup: &dyn Fn(&str) -> Option<String>) -> Option<Arc<dyn Lender>> {
+    let names = tehas_adapter_api::stamp::lender(Socket::Cycle, lookup)?;
+    Some(Arc::new(Upstream {
+        names,
+        read_only: tehas_core::read_only::on_in(lookup),
+    }))
 }
-
-/// Why no supervisor is started where the host names an upstream.
-pub const UPSTREAM: &str = "tehas work: forge.sock is served on the direct path alone, and this host names an upstream: the cycle runs without it, and the relay serves its issue writes";
 
 /// A cycle's supervisor, serving until ended.
 pub struct Supervisor(Running);
@@ -158,9 +164,10 @@ impl Supervisor {
 }
 
 /// forge.sock bound in `dir` and served for `who`: its calls ride the
-/// cycles' socket of the adapter host's folder `sock_dir` by the caller
-/// name `forge`, its tokens lent by `lender`, its writes held to `rules`
-/// where it has some and to the project's id on record under `home`.
+/// socket of that session ([`edge::rides`]) in the adapter host's folder
+/// `sock_dir` by the caller name `forge`, its tokens lent by `lender`, its
+/// writes held to `rules` where it has some and to the project's id on
+/// record under `home`, where a person's session keeps its logs too.
 /// Err is why the socket could not be bound.
 pub fn serve(
     dir: &Path,
@@ -171,17 +178,23 @@ pub fn serve(
     lender: Arc<dyn Lender>,
 ) -> io::Result<Supervisor> {
     let listener = start::bind(dir)?;
+    let own = match who {
+        Who::Person(_) => Own::new(home.to_path_buf()),
+        _ => Own::default(),
+    };
     let edge = Edge {
         sock_dir,
-        socket: RIDES,
+        socket: edge::rides(&who),
         who,
         lender,
-        caller: Caller::new("forge"),
+        caller: Caller::new(tehas_adapter_api::lend::SESSION_CALLER),
         bot: tehas_core::accounts::bot(home).1.and_then(NonZeroU64::new),
         bound: CALL_BOUND,
         held: Arc::new(Held::default()),
         rules,
         pin: tehas_core::call::project_pin(home),
+        own: Arc::new(own),
+        read_only: tehas_core::read_only::on(),
     };
     Ok(Supervisor(start::serve(
         listener,
@@ -202,10 +215,6 @@ pub fn start(
     lender: Arc<dyn Lender>,
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Option<Supervisor> {
-    if upstream(lookup) {
-        eprintln!("{UPSTREAM}");
-        return None;
-    }
     let sock_dir = match tehas_adapter_api::operator::sock_dir(lookup) {
         Ok(dir) => dir,
         Err(down) => {
@@ -235,7 +244,7 @@ pub fn start(
 mod tests {
     use super::*;
     use std::os::unix::fs::DirBuilderExt;
-    use tehas_ports::{At, Secret};
+    use tehas_ports::{At, Scope, Secret};
 
     /// A row's lender of the tests: its secret names it.
     struct Kept(&'static str);
@@ -352,20 +361,38 @@ mod tests {
         Arc::new(Rules::new(3, false))
     }
 
-    /// With an upstream named nothing is bound: forge.sock is served on the
-    /// direct path alone.
+    /// With an upstream named the socket is bound as on the direct path, and
+    /// its lender asks the token command nothing: each call carries its
+    /// session's own scope word, or the read one on a read-only instance.
+    /// The word `direct` names no upstream.
     #[test]
-    fn with_an_upstream_named_no_socket_is_bound() {
+    fn with_an_upstream_named_the_socket_is_bound_and_no_token_is_asked() {
         let (d, state) = state("forge-upstream");
-        let lookup = |name: &str| match name {
-            "TEHAS_ADAPTER_UPSTREAM" => Some("https://up.example".to_string()),
-            tehas_adapter_api::operator::SOCK_DIR => Some("/nowhere".to_string()),
-            _ => None,
-        };
-        let got = start(&state, d.path(), rules(), Arc::new(lender()), &lookup);
-        assert!(got.is_none());
-        assert_eq!(std::fs::read_dir(state.join(DIR)).unwrap().count(), 0);
-        assert!(UPSTREAM.contains("on the direct path alone"));
+        let (host, asked) = home(d.path(), "echo lend");
+        for (read_only, cycle, turn) in [
+            ("0", Scope::Cycle, Scope::Session),
+            ("1", Scope::Read, Scope::Read),
+        ] {
+            let lookup = |name: &str| match name {
+                "TEHAS_ADAPTER_UPSTREAM" => Some("https://up.example".to_string()),
+                "TEHAS_READ_ONLY" => Some(read_only.to_string()),
+                tehas_adapter_api::operator::SOCK_DIR => Some("/nowhere".to_string()),
+                _ => host(name),
+            };
+            let l = super::lender(&lookup);
+            for from in [Source::App, Source::Lender, Source::Turn, Source::Person] {
+                assert!(l.token(from).is_none(), "{from:?}");
+            }
+            assert_eq!(l.stamped(&Who::Cycle), Some(cycle));
+            assert_eq!(l.stamped(&Who::Turn), Some(turn));
+            let got = start(&state, d.path(), rules(), l, &lookup).expect("served");
+            assert!(state.join(DIR).join(start::SOCKET).exists());
+            assert!(got.end(Instant::now() + std::time::Duration::from_secs(5)));
+        }
+        assert!(!asked.exists(), "the token command was asked");
+        let direct = |name: &str| (name == "TEHAS_ADAPTER_UPSTREAM").then(|| "direct".to_string());
+        assert!(upstream(&direct).is_none());
+        assert!(upstream(&|_| None).is_none());
     }
 
     /// No socket folder of the adapter host, or a socket path past its

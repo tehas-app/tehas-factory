@@ -78,6 +78,11 @@ fn bp(n: u64) -> p::BlueprintNo {
 /// The world stands in a short folder: under a long `$TMPDIR` the path of
 /// forge.sock would pass the 107 bytes and the cycle would run without it.
 fn running() -> (World, Stand, Child, PathBuf) {
+    running_on(|_| {})
+}
+
+/// As [`running`], the world set by `set` before the cycle starts.
+fn running_on(set: impl FnOnce(&World)) -> (World, Stand, Child, PathBuf) {
     let w = World::short();
     w.images_off();
     w.app_world("tehas-bot");
@@ -88,6 +93,7 @@ fn running() -> (World, Stand, Child, PathBuf) {
     );
     w.record_is("alice", TEXT, &[]);
     w.docker_runs_until(&w.path("forge.done"));
+    set(&w);
     let mut run = w.sh_spawn(&format!(
         "exec \"{}\" 7 >\"$T/work.out\" 2>&1",
         w.work_cmd().display()
@@ -253,6 +259,53 @@ fn a_cycle_opens_edits_and_comments_through_forge_sock_and_its_tokens_stay_in_me
             assert!(!text.contains(secret), "{dir:?} in {what}");
         }
     }
+}
+
+/// The instance names an upstream, this host's own name, so nothing asks a
+/// network, and the kept tokens are the upstream's.
+fn behind_an_upstream(w: &World) {
+    let pin = "00112233445566778899aabbccddeeff".repeat(2);
+    w.minimal(&[
+        "TEHAS_WORK_IMAGES=0",
+        "TEHAS_ADAPTER_UPSTREAM=https://localhost:9",
+        &format!("TEHAS_ADAPTER_UPSTREAM_SPKI={pin}"),
+        "TEHAS_ADAPTER_UPSTREAM_CERT=/home/u/tehas/adapter.crt",
+        "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/home/u/tehas/adapter.key",
+    ]);
+    for dir in [TokenDir::App, TokenDir::Cycle] {
+        let mark = Home::new(&w.home).token_dir(dir).join("token.upstream");
+        std::fs::write(mark, "1\n").expect("written");
+    }
+}
+
+/// On a host that names an upstream the cycle has its forge.sock too: an
+/// open and a comment are made as the cycle, with no word that the socket
+/// is not served, and the token of the supervisor's lend is never asked.
+#[test]
+fn a_cycle_behind_an_upstream_writes_through_forge_sock_with_no_token_lent() {
+    let (w, stand, run, sock) = running_on(behind_an_upstream);
+    let mut c = Client::connect(&sock);
+    let new = p::NewBlueprint {
+        title: "A follow-up".to_string(),
+        body: p::Body::Text("The body.".to_string()),
+        markers: vec![],
+    };
+    let open = encode(&(new,)).expect("encodes");
+    let end = c.ask(Port::BlueprintWrites, "open-blueprint", open);
+    let opened: p::Posted<p::BlueprintNo> = answered(&end).expect("opened");
+    let note = encode(&(opened.id, "Done.", Vec::<p::Marker>::new())).expect("encodes");
+    let end = c.ask(Port::BlueprintWrites, "comment", note);
+    let _: p::Posted<p::CommentId> = answered(&end).expect("commented");
+    drop(c);
+    finish(&w, run);
+    let calls = forge_calls(&stand);
+    assert_eq!(calls.iter().filter(|c| c.write.is_some()).count(), 2);
+    for call in &calls {
+        assert_eq!(call.by, Actor::Ours(Scope::Cycle), "{call:?}");
+    }
+    let out = w.read("work.out");
+    assert!(!out.contains("forge.sock is not served"), "{out}");
+    assert!(!all_files(&w.path("calls")).contains("--lend"), "{out}");
 }
 
 /// The same through tehas-forge, the client the container runs: a blueprint

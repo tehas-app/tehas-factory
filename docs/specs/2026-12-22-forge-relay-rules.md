@@ -33,7 +33,8 @@ read-only run and the time would hold it.
 The answers: a text refused is `refused` of `invalid`; past the count, or
 off the cycle's issues, `forbidden`; a read-only run `refused` of
 `read-only`; too little time left `unavailable`, not sent; a second open
-held `refused` of `exists`. The host's own answers pass back as they came.
+held `refused` of `exists`; a call whose scope word the upstream does not know
+`forbidden` with `not-served`, which is no rule of the relay's; a write answered so is given back to the count of 50, since nothing of it was sent on. The host's own answers pass back as they came.
 
 ## The relay's checks, in its order
 

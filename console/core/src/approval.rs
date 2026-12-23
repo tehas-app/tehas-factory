@@ -156,31 +156,39 @@ pub fn base_proven(proof: Option<&str>, comment_approval: bool) -> bool {
 /// written, markers and all, so lines a marker hides from the reader but
 /// not from a person count as more lines.
 pub fn names_approval(body: &str, issue: u64, sum: &str) -> bool {
+    approval_line(body).is_some_and(|(n, s)| {
+        n == issue.to_string() && (s == sum || s.strip_suffix('.') == Some(sum))
+    })
+}
+
+/// The number and the sum of a comment that has the form of an approval,
+/// as [`names_approval`] reads them, whatever issue and sum they name.
+pub fn approval_line(body: &str) -> Option<(String, String)> {
     let body = body.replace("\r\n", "\n").replace('\r', "\n");
     let mut lines = body
         .split('\n')
         .map(|l| l.trim_end_matches([' ', '\t', '\r']))
         .filter(|l| !l.is_empty());
     let (Some(line), None) = (lines.next(), lines.next()) else {
-        return false;
+        return None;
     };
     let text = line.trim_start_matches(' ');
     if line.len() - text.len() > 3 {
-        return false;
+        return None;
     }
     // A tab or any other space before the first word leads nothing.
     if text.starts_with(char::is_whitespace) {
-        return false;
+        return None;
     }
     let words: Vec<&str> = text.split([' ', '\t']).filter(|w| !w.is_empty()).collect();
-    let tag = format!("#{issue}");
-    matches!(
-        words.as_slice(),
-        [start, t, on, s] if start.eq_ignore_ascii_case("start")
-            && *t == tag
-            && on.eq_ignore_ascii_case("on")
-            && (*s == sum || s.strip_suffix('.') == Some(sum))
-    )
+    match words.as_slice() {
+        [start, t, on, s]
+            if start.eq_ignore_ascii_case("start") && on.eq_ignore_ascii_case("on") =>
+        {
+            Some((t.strip_prefix('#')?.to_string(), (*s).to_string()))
+        }
+        _ => None,
+    }
 }
 
 /// The comment the factory posts when a start has taken a person's approval

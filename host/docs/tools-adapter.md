@@ -213,8 +213,8 @@ widening the token a container is given. It is kept in
 `~/tehas/state/adapter-lend`, a folder of mode 700 that no container is given,
 and no other flag is answered from there.
 
-The adapter host mints it under the grant `cycle-lend`, on both paths. The
-command asks the host's credential port for it by the scope `cycle-merge`:
+The adapter host mints it under the grant `cycle-lend`, on the direct path
+alone. The command asks the host's credential port for it by the scope `cycle-merge`:
 no product lets a cycle merge, so that word stands free, and it needs none of
 its own. The token could merge, so the supervisor refuses a merge that a
 cycle, a turn or a session asks, before anything is sent. A merge that is ever
@@ -229,8 +229,9 @@ permission of it, the command ends 4, and the supervisor lends the
 container's own token instead and says so in one line: the CI reads are then
 refused until the installation is given the permission. A rate limit, or any
 other failure, ends 1 and nothing is lent for that call.
-With an upstream named the command refuses `--lend` with 78, for no supervisor
-runs there. `--lend --check` names the permissions the installation lacks.
+With an upstream named the command refuses `--lend` with 78, for the
+supervisor needs no token there: its calls carry a scope word, and the
+upstream lends each one what the word stands for. `--lend --check` names the permissions the installation lacks.
 
 `--read` makes a token of Contents, Issues and Pull requests read on
 `TEHAS_REPO` alone, for the plugin gate's reads, kept in
@@ -315,12 +316,22 @@ other; and a second open of a title whose first open's end is not known is
 held on both. Both hold each write to the project's id on record, so a
 project deleted and made again under its name is written on through
 neither. A write the rules forbid says which rule in one word (`spent`,
-`comment-scope` or `edit-scope`). forge.sock is served on the direct path
-alone ([its known limits](/contract#amended-for-23)). A planning turn's and
+`comment-scope` or `edit-scope`). Behind an upstream no token of the
+factory's is lent: each call of a cycle, a planning turn or a session on the
+app's token carries a scope word, and the adapter host bounds it, a cycle's
+calls on the issue write ports to Issues write and every other call to the
+permissions of `--lend`. An upstream that does not know the words refuses the call, and the container is
+told `not-served` ([its known limits](/contract#amended-for-23)). A planning turn's and
 a dev session's containers have one of their own, served by `tehas plan` and
-`tehas dev` as the session, with the `--lend` token too: the writes of
+`tehas dev` as the session, on the direct path with the `--lend` token too: the writes of
 changes its scope allows, held to the project's id on record and to no rule
-of the relay's. A session on a person's token is served none. The client
+of the relay's. A session on a person's token has one too, served as that
+person: each call carries the person's own token, read at that call from the
+login's folder, never the `--lend` one, behind an upstream too, where it
+carries no scope word and is never told `not-served`; and what it writes is the person's
+own, never marked as the factory's. A label or a comment of it that could
+start work is refused with a word of its own (`person-mark`, `person-start`
+or `person-retry`). The client
 for it is [tehas-forge](#tehas-forge), which no image has yet.
 
 What an agent can use today in a cycle's container is `gh issue create`,
@@ -490,6 +501,10 @@ of the program's own face and of `gh`.
 | a write | frame | `forbidden spent` | this cycle has made its 50 writes, its limit; nothing was written | 9 | 1 |
 | a write | frame | `forbidden comment-scope` | comments only on this cycle's own issue and on issues it created | 9 | 1 |
 | a write | frame | `forbidden edit-scope` | edits only issues this cycle created, never its own or another | 9 | 1 |
+| a write | frame | `forbidden person-mark` | nothing was changed: this label steers what tehas builds, so a person sets it or takes it off, in the browser | 9 | 1 |
+| a write | frame | `forbidden person-start` | not posted: this comment could approve or start work, so a person writes it, in the browser | 9 | 1 |
+| a write | frame | `forbidden person-retry` | not posted: a comment that says this and nothing more would start a new cycle, which a person does. Reply so in the browser | 9 | 1 |
+| any | frame | `forbidden not-served` | the upstream does not serve this call yet; nothing was sent to the code host | 9 | 1 |
 | any | frame | `forbidden` | this container may not ask this, or this actor may not do it | 9 | 1 |
 | a write | either | `refused read-only` | read-only: nothing was written | 9 | 0 |
 | a write | frame | `refused invalid` | refused: an input is not valid, for example a tehas marker, a used approval mark, or an edit with no title or body | 1 | 1 |
@@ -521,9 +536,10 @@ A text is held to its size twice: when it is sent, and again as it is posted,
 where each broken mention adds to it. So a text just under the bound can
 still end `unread too-large`.
 
-On a read-only instance a cycle's writes are refused by its supervisor. A
-session's are asked of the code host, which refuses them because the session's
-token may not write: they end `forbidden`. On a project that is archived they
+On a read-only instance a cycle's writes and those of a session on a person's
+token are refused by the supervisor: they end `refused read-only`. A planning
+turn's and those of a session on the app's token are asked of the code host,
+which refuses them because the token may not write: they end `forbidden`. On a project that is archived they
 end `refused read-only`, on any instance. Both are 9.
 
 ## tehas github writes

@@ -203,7 +203,23 @@ fn every_row_of_the_list_reads_its_arguments() {
 
 #[test]
 fn a_revision_is_read_from_the_blueprints_answer() {
-    assert_eq!(revision_of(&Item::Null), None);
+    let failed = |why: p::Outcome| {
+        let read: p::Got<p::Blueprint> = Err(why);
+        revision_of(&encode(&read).expect("encodes"))
+    };
+    for why in [
+        p::Outcome::NotFound,
+        p::Outcome::Forbidden,
+        p::Outcome::SignedOut,
+        p::Outcome::Unread(p::Unread::Cut),
+        p::Outcome::Refused(p::Refusal::Invalid),
+    ] {
+        assert_eq!(failed(why.clone()), Err(why));
+    }
+    assert_eq!(
+        revision_of(&Item::Null),
+        Err(p::Outcome::Unread(p::Unread::Malformed))
+    );
     let read = revision_read(bp(2)).expect("encodes");
     let (no, depth): (p::BlueprintNo, p::Depth) = decode(&read).expect("reads");
     assert_eq!((no, depth), (bp(2), p::Depth::Cut { notes: 0 }));

@@ -684,6 +684,7 @@ fn upstream_rig_asks(
     let desk = Desk::new(limits().renew);
     let stamp = Stamp {
         request: Some([9; 16]),
+        port: None,
         scope: None,
         resolved: vec![(NAME.to_string(), addresses)],
     };
@@ -1544,6 +1545,7 @@ fn a_sign_in_that_cannot_leave_ends_unsent() {
         let up = upstream_rig(vec![], RIG_REPO, false);
         let stamp = Stamp {
             request,
+            port: None,
             scope: None,
             resolved: Vec::new(),
         };

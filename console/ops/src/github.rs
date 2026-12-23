@@ -1574,6 +1574,17 @@ fn token_held(
     held: HeldTo<'_>,
 ) -> Result<String, u8> {
     let read_only = narrowing.mark();
+    if narrowing.ask == Narrow::Lend && dir.is_dir() {
+        // A kept token returns below without the folder being made: one
+        // that was opened since is its owner's alone again first.
+        if let Err(e) = token_folder(dir, narrowing) {
+            eprintln!(
+                "tehas: the app's token cannot be kept in {}: {e}",
+                dir.display()
+            );
+            return Err(1);
+        }
+    }
     if ident_agrees(dir, ident) && !asks_past_the_wide(app, dir, held, read_only) {
         if let Some(token) = kept_told(dir, read_only) {
             return Ok(token);
@@ -1766,7 +1777,7 @@ fn token_held(
 }
 
 /// The folder a token of `narrowing` is kept in, made where it is not
-/// there. The lend's is its owner's alone, at each mint: no container is
+/// there. The lend's is its owner's alone, at each ask: no container is
 /// given it, and no other account of the host may list it.
 fn token_folder(dir: &Path, narrowing: &Narrowing) -> io::Result<()> {
     if narrowing.ask != Narrow::Lend {

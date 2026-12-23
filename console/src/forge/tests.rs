@@ -3,7 +3,7 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 
 use tehas_core::testdir::TestDir;
-use tehas_ports::{At, Secret};
+use tehas_ports::{At, Scope, Secret};
 
 /// A row's lender of the tests: its secret names it.
 struct Kept(&'static str);
@@ -15,11 +15,11 @@ impl site::Lender for Kept {
     }
 }
 
-fn kept() -> SessionLender {
-    SessionLender {
+fn kept() -> Arc<dyn Lender> {
+    Arc::new(SessionLender {
         session: Arc::new(Kept("session")),
         names: None,
-    }
+    })
 }
 
 fn secret(t: Option<Token>) -> Option<String> {
@@ -94,19 +94,32 @@ fn host_at(dir: &Path) -> impl Fn(&str) -> Option<String> {
     move |name: &str| (name == tehas_core::features::ADAPTER_SOCK_VAR).then(|| dir.clone())
 }
 
-/// With an upstream named nothing is bound: forge.sock is served on the
-/// direct path alone, the adapter host named or not.
+/// With an upstream named the socket is bound as on the direct path, and its
+/// lender lends no token: the session's word, or the read one on a
+/// read-only instance.
 #[test]
-fn with_an_upstream_named_no_socket_is_bound() {
+fn with_an_upstream_named_the_socket_is_bound_and_no_token_is_lent() {
     let (d, state) = state();
     let host = host_at(d.path());
     let lookup = |name: &str| match name {
         "TEHAS_ADAPTER_UPSTREAM" => Some("https://up.example".to_string()),
         _ => host(name),
     };
-    let got = start("tehas dev", &state, d.path(), &lookup, kept);
-    assert!(got.is_none());
-    assert_eq!(entries(&state.join(forge::DIR)), 0);
+    let l = lender("tehas dev", &lookup);
+    for from in [Source::App, Source::Lender, Source::Turn, Source::Person] {
+        assert!(l.token(from).is_none(), "{from:?}");
+    }
+    assert_eq!(l.stamped(&Who::Turn), Some(Scope::Session));
+    let got = start("tehas dev", &state, d.path(), &lookup, || l);
+    assert!(got.is_some());
+    assert_eq!(entries(&state.join(forge::DIR)), 1);
+    drop(got);
+    let reads = |name: &str| match name {
+        "TEHAS_READ_ONLY" => Some("1".to_string()),
+        _ => lookup(name),
+    };
+    let l = lender("tehas plan", &reads);
+    assert_eq!(l.stamped(&Who::Turn), Some(Scope::Read));
 }
 
 /// No adapter host the console finds, or a drop-in that names it and
@@ -173,8 +186,125 @@ fn a_supervisor_dropped_on_any_way_out_is_ended_and_its_socket_gone() {
     );
 }
 
+/// A dev session's token of `login`, given as its caller gives it, under
+/// `home`.
+fn session(home: &Path, login: &str) -> crate::login_token::Session {
+    use crate::login_token as token;
+    let kind = token::kind().expect("the shipped entry's kind");
+    let home = tehas_core::home::Home::new(home);
+    let gives = || {
+        let until = tehas_core::time::now() + 900;
+        token::keep(&home, login, "ghu_madeup0000000000000", until, "7").expect("kept");
+        false
+    };
+    let whose = |login: &str, _: &str| {
+        let person = tehas_ports::AccountKind::Person;
+        let realm = tehas_ports::Realm::CodeHost;
+        let mut whose = tehas_ports::Account::new(realm, tehas_ports::Login::new(login), person);
+        whose.id = Some(tehas_ports::AccountId::new("7"));
+        Ok(whose)
+    };
+    let wait = std::time::Duration::from_secs(3600);
+    token::start(&home, login, wait, &whose, &kind, &gives).expect("a session")
+}
+
+/// What [`start_person`] serves and says for alice, whose token stands.
+fn person(
+    home: &Path,
+    state: &Path,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> (Option<Serving>, Vec<String>) {
+    let said = std::cell::RefCell::new(Vec::new());
+    let given = session(home, "alice");
+    let own = given.lent(crate::login_token::kind().expect("the kind"));
+    let say = |line: &str| said.borrow_mut().push(line.to_string());
+    let got = start_person("tehas dev", state, home, lookup, "alice", own, &say);
+    assert!(given.end());
+    (got, said.into_inner())
+}
+
+/// A person's session is lent the person's own token and no row of the
+/// host's, whatever the source asked, and none once its token is gone.
+#[test]
+fn a_persons_lender_lends_the_persons_own_token_alone() {
+    let d = TestDir::short();
+    let given = session(d.path(), "alice");
+    let l = PersonLender {
+        own: given.lent(crate::login_token::kind().expect("the kind")),
+        names: None,
+    };
+    for from in [Source::App, Source::Lender, Source::Turn, Source::Person] {
+        assert_eq!(secret(l.token(from)), None, "{from:?}");
+    }
+    let own = l.person().expect("lent");
+    assert_eq!(own.token.secret.expose(), "ghu_madeup0000000000000");
+    assert_eq!(own.who.as_str(), "7");
+    assert!(given.end());
+    assert!(l.person().is_none());
+}
+
+/// With no adapter host a person's session has no forge.sock, and one line
+/// says that the container has no code host command.
+#[test]
+fn a_persons_session_with_no_adapter_host_is_told_so_in_one_line() {
+    let (d, state) = state();
+    let (got, said) = person(d.path(), &state, &|_| None);
+    assert!(got.is_none());
+    assert_eq!(
+        said,
+        ["tehas dev: this host has no adapter host, so the container has no code host command"]
+    );
+    assert_eq!(entries(&state.join(forge::DIR)), 0);
+}
+
+/// Where the instance's file names an upstream the shell knows nothing of,
+/// a person's token goes no direct way: nothing is served, said in a line.
+#[test]
+fn a_persons_session_behind_a_missing_env_sh_is_served_nothing() {
+    let (d, state) = state();
+    std::fs::write(
+        d.join("instance.env"),
+        "TEHAS_REPO=acme/widget\nTEHAS_ADAPTER_UPSTREAM=https://industry.example\n",
+    )
+    .unwrap();
+    let host = host_at(d.path());
+    let dir = d.path().to_string_lossy().into_owned();
+    let lookup = |name: &str| match name {
+        "TEHAS_INSTANCE_DIR" => Some(dir.clone()),
+        _ => host(name),
+    };
+    let (got, said) = person(d.path(), &state, &lookup);
+    assert!(got.is_none());
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].ends_with("so the container has no code host command"));
+    assert_eq!(entries(&state.join(forge::DIR)), 0);
+}
+
+/// A person's session is served with an upstream named and without one:
+/// the host carries a person's call to the upstream as it carries the login
+/// check's. The socket stands 0600 and is gone with the value.
+#[test]
+fn a_persons_session_is_served_with_an_upstream_named_too() {
+    let (d, state) = state();
+    let host = host_at(d.path());
+    let sock = state.join(forge::DIR).join("forge.sock");
+    for upstream in [None, Some("https://up.example")] {
+        let lookup = |name: &str| match name {
+            "TEHAS_ADAPTER_UPSTREAM" => upstream.map(str::to_string),
+            "TEHAS_INSTANCE_DIR" => Some(d.path().to_string_lossy().into_owned()),
+            _ => host(name),
+        };
+        let (got, said) = person(d.path(), &state, &lookup);
+        assert!(got.is_some(), "{said:?}");
+        assert!(said.is_empty(), "{said:?}");
+        assert_eq!(mode(&sock), 0o600);
+        drop(got);
+        assert!(std::fs::symlink_metadata(&sock).is_err());
+    }
+}
+
 /// No source of the two commands, nor this module, sets or names the
-/// cycles' mark or the dispatcher's: the edge names the cycles' socket
+/// cycles' mark or the dispatcher's: the edge names its socket
 /// itself, and the console's own calls keep their place.
 #[test]
 fn the_console_sets_no_mark_for_its_supervisors() {

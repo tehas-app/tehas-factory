@@ -166,6 +166,7 @@ impl Keys for KitKeys {
 pub fn stamp(request: [u8; 16]) -> Stamp {
     Stamp {
         request: Some(request),
+        port: None,
         scope: None,
         resolved: vec![(NAME.to_string(), vec![loopback()])],
     }

@@ -2238,6 +2238,39 @@ mod tests {
         }
     }
 
+    /// The token the supervisor lends its own calls stays on the host: no
+    /// mount of a cycle, a turn or a session, on a person's token too, is
+    /// `state/adapter-lend`, a folder in it or a folder above it.
+    #[test]
+    fn the_lends_folder_is_in_no_containers_mounts() {
+        use std::path::Path;
+        let lend = Home::of_text("/h").token_dir(TokenDir::Lend);
+        assert_eq!(lend, Path::new("/h/state/adapter-lend"));
+        for (kind, token) in [
+            (Kind::Cycle, Token::App),
+            (Kind::Turn, Token::App),
+            (Kind::Session, Token::App),
+            (Kind::Session, Token::Caller("pat")),
+        ] {
+            let app = token_source(kind, "/h", token).expect("a folder");
+            let all = mount_options(kind, &PATHS, "/h/agent", app.as_deref());
+            let sources: Vec<&Path> = all
+                .iter()
+                .filter(|w| *w != "-v")
+                .filter_map(|w| w.split_once(':'))
+                .map(|(from, _)| Path::new(from))
+                .collect();
+            assert!(sources.contains(&Path::new(app.as_deref().expect("a token"))));
+            for from in sources {
+                assert!(
+                    !from.starts_with(&lend) && !lend.starts_with(from),
+                    "{kind:?} is given {}",
+                    from.display()
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_sessions_build_output_comes_after_the_shared_list() {
         let want = format!(

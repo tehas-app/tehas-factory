@@ -107,6 +107,30 @@ pub const ROWS: &[Row] = &[
         "edits only issues this cycle created, never its own or another",
     ),
     row(
+        On::Writes,
+        Some(Form::Frame),
+        &["forbidden person-mark"],
+        "nothing was changed: this label steers what tehas builds, so a person sets it or takes it off, in the browser",
+    ),
+    row(
+        On::Writes,
+        Some(Form::Frame),
+        &["forbidden person-start"],
+        "not posted: this comment could approve or start work, so a person writes it, in the browser",
+    ),
+    row(
+        On::Writes,
+        Some(Form::Frame),
+        &["forbidden person-retry"],
+        "not posted: a comment that says this and nothing more would start a new cycle, which a person does. Reply so in the browser",
+    ),
+    row(
+        On::Any,
+        Some(Form::Frame),
+        &["forbidden not-served"],
+        "the upstream does not serve this call yet; nothing was sent to the code host",
+    ),
+    row(
         On::Any,
         Some(Form::Frame),
         &["forbidden"],

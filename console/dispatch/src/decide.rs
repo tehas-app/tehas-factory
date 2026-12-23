@@ -19,6 +19,7 @@ use tehas_core::events::{
 };
 use tehas_core::hold::{Held, Report, Why, HELD_PARKED, HELD_TEXT_MAX};
 use tehas_core::kinds::Kind;
+use tehas_core::label_pins::{BLOCKED_BY, BLOCKED_MARKER};
 
 mod action;
 mod clean;
@@ -3463,12 +3464,10 @@ fn newest_marker<'v>(nodes: &'v [Comment], c: &Settings) -> Option<&'v Comment> 
     let mut marked: Vec<&Comment> = nodes
         .iter()
         .filter(|x| {
-            x.body_text()
-                .is_some_and(|b| b.contains("<!-- tehas:blocked"))
-                && {
-                    let a = x.author.login.as_str();
-                    !a.is_empty() && (c.allowed(a) || c.is_millwright(a))
-                }
+            x.body_text().is_some_and(|b| b.contains(BLOCKED_MARKER)) && {
+                let a = x.author.login.as_str();
+                !a.is_empty() && (c.allowed(a) || c.is_millwright(a))
+            }
         })
         .collect();
     marked.sort_by_key(|x| {
@@ -3484,7 +3483,7 @@ fn newest_marker<'v>(nodes: &'v [Comment], c: &Settings) -> Option<&'v Comment> 
 /// no marker reads as one: the first `<!-- tehas:blocked by=12,34 -->` in the
 /// body, each number 1 to 9 digits with no leading zero, at most 20.
 fn blockers(body: &str) -> Option<Vec<u64>> {
-    const OPEN: &str = "<!-- tehas:blocked by=";
+    const OPEN: &str = BLOCKED_BY;
     let mut from = 0;
     while let Some(i) = body[from..].find(OPEN) {
         let rest = &body[from + i + OPEN.len()..];
@@ -3515,6 +3514,29 @@ fn blockers(body: &str) -> Option<Vec<u64>> {
 #[cfg(test)]
 mod apply_tests {
     use super::*;
+
+    /// Whatever comment names an issue's blockers to the dispatcher asks a
+    /// start of forge.sock's supervisor, which refuses it from a session on
+    /// a person's own login (tehas_core::asks): the two read one marker.
+    #[test]
+    fn every_comment_that_names_blockers_asks_a_start() {
+        use tehas_core::asks::{of_comment, Asks};
+        let c = Settings::parse(&json!({"TEHAS_ALLOWED_LABELERS": "alice"}));
+        for text in [
+            format!("{BLOCKED_BY}3 -->"),
+            format!("Waiting.\n{BLOCKED_BY}3,4 -->\nThanks."),
+            format!("`{BLOCKED_BY}3 -->`"),
+            format!("{BLOCKED_BY}3"),
+            format!("{BLOCKED_MARKER} -->"),
+            BLOCKED_MARKER.to_string(),
+        ] {
+            let page = json!([{"author": {"login": "alice"}, "body": text}]);
+            let nodes = crate::snapshot::Comments::parse(&page);
+            let read = newest_marker(nodes.nodes_or_bare().unwrap(), &c).is_some();
+            assert!(read, "the dispatcher no longer reads it: {text:?}");
+            assert_eq!(of_comment(&text), Some(Asks::Start), "{text:?}");
+        }
+    }
 
     /// A decision that ended in an error applies only its ending actions
     /// that carry a reason: no label change, no comment, no start.
