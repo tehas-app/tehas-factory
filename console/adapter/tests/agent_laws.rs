@@ -2,9 +2,10 @@
 //! agent's own alone, where the unit named the uid; the folder and the
 //! file are the host's, made to a fixed shape; and the socket holds at
 //! most its share of the host's places, so no single account spends the
-//! whole host on it. The cycles' socket holds its share too, and the
-//! places kept for the dispatcher, the console and MCP stay theirs
-//! whatever the cycles, the agent and the gate ask.
+//! whole host on it. The cycles' socket holds its share too, and so does
+//! the plugin gate's, which answers the web; the places kept for the
+//! dispatcher, the console and MCP stay theirs whatever the cycles, the
+//! agent and the gate ask.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -18,6 +19,7 @@ use tehas_adapter::config::Agent;
 use tehas_adapter::host::{self, KEPT, KEPT_EACH, MAX_AGENT, MAX_CYCLE, MAX_LIVE, MAX_SHARED};
 use tehas_adapter::peer::Peer;
 use tehas_adapter_api::site::AdapterSite;
+use tehas_adapter_api::sockets::MAX_GATE;
 use tehas_adapter_api::sockets::{self, Serve, Socket};
 use tehas_ports as p;
 use tehas_ports::fake::{FakeSite, World};
@@ -551,7 +553,14 @@ fn one_kept_socket_cannot_take_anothers_kept_place() {
     for greedy in KEEPERS {
         let (_run, sock, _agent, _threads) = host_with_agent();
         let mut gate = connect(&sock.join(Socket::PluginGate.name()), MAX_LIVE);
-        assert_eq!(held(&mut gate), MAX_SHARED, "the shared places are full");
+        let mut cycles = connect(&sock.join(Socket::Cycle.name()), MAX_LIVE);
+        let gate_held = held(&mut gate);
+        assert_eq!(gate_held, MAX_GATE, "the gate holds its own bound");
+        assert_eq!(
+            gate_held + held(&mut cycles),
+            MAX_SHARED,
+            "the shared places are full"
+        );
         let mut many = connect(&sock.join(greedy.name()), MAX_LIVE);
         assert_eq!(held(&mut many), 1, "{} holds its own place", greedy.name());
         for socket in KEEPERS.into_iter().filter(|s| *s != greedy) {
@@ -593,4 +602,86 @@ fn each_kept_socket_is_served_while_every_other_socket_is_full() {
             assert!(!admitted(&mut late[0]), "{name} past the whole host");
         }
     }
+}
+
+/// The web's case: however many connections the plugin gate's socket
+/// makes, it holds [`MAX_GATE`] places and no more. A cycle and the agent
+/// are each still served beside it, and so is each kept socket; a further
+/// gate call is answered at once as a host not there, nothing sent and
+/// no wait, and the gate's places are still its bound.
+#[test]
+fn however_many_gate_connections_arrive_a_cycle_the_agent_and_the_kept_sockets_are_served() {
+    let (_run, sock, agent, _threads) = host_with_agent();
+    let mut gate = connect(&sock.join(Socket::PluginGate.name()), 2 * MAX_LIVE);
+    assert_eq!(held(&mut gate), MAX_GATE, "the gate holds its bound");
+    let mut cycle = connect(&sock.join(Socket::Cycle.name()), 1);
+    assert!(admitted(&mut cycle[0]), "a cycle is served beside the web");
+    let mut agents = connect(&agent.join(sockets::AGENT_NAME), 1);
+    assert!(
+        admitted(&mut agents[0]),
+        "the agent is served beside the web"
+    );
+    for socket in KEEPERS {
+        let mut one = connect(&sock.join(socket.name()), 1);
+        assert!(
+            admitted(&mut one[0]),
+            "{} is served beside the web",
+            socket.name()
+        );
+    }
+    let asked = std::time::Instant::now();
+    let late = tehas_adapter_api::operator::site_at(&sock, Socket::PluginGate, Ok(None));
+    let refused = late
+        .identity(
+            &p::Actor::Ours(p::Scope::Read),
+            p::Caller::new("plugin-gate"),
+        )
+        .map(|_| ());
+    assert!(
+        matches!(
+            refused,
+            Err(p::Outcome::Unavailable {
+                sent: p::Sent::No,
+                ..
+            })
+        ),
+        "a gate call past its bound is answered unsent: {refused:?}"
+    );
+    assert!(
+        asked.elapsed() < Duration::from_secs(4),
+        "the refusal comes at once, never a hang: {:?}",
+        asked.elapsed()
+    );
+    assert_eq!(held(&mut gate), MAX_GATE, "a refusal took no place");
+}
+
+/// The gate's bound composes with the cycles', the agent's and the
+/// whole: the gate first holds [`MAX_GATE`], the cycles what their bound
+/// and the shared places left allow, the agent the rest, and the
+/// dispatcher, the console and MCP their kept place each; the host holds
+/// [`MAX_LIVE`] in all. A gate place comes back when its connection
+/// ends, and the gate takes its bound again and no more.
+#[test]
+fn the_gates_bound_composes_with_the_cycles_the_agents_and_the_whole() {
+    let (_run, sock, agent, _threads) = host_with_agent();
+    let gate_path = sock.join(Socket::PluginGate.name());
+    let mut gate = connect(&gate_path, MAX_LIVE);
+    let mut cycles = connect(&sock.join(Socket::Cycle.name()), 2 * MAX_LIVE);
+    let mut agents = connect(&agent.join(sockets::AGENT_NAME), MAX_AGENT + 1);
+    let mut kept = Vec::new();
+    for socket in KEEPERS {
+        kept.extend(connect(&sock.join(socket.name()), MAX_LIVE));
+    }
+    let gate_held = held(&mut gate);
+    let cycle_held = held(&mut cycles);
+    let agent_held = held(&mut agents);
+    assert_eq!(gate_held, MAX_GATE);
+    assert_eq!(cycle_held, MAX_CYCLE.min(MAX_SHARED - MAX_GATE));
+    assert_eq!(agent_held, MAX_SHARED - MAX_GATE - cycle_held);
+    assert_eq!(held(&mut kept), KEPT);
+    assert_eq!(gate_held + cycle_held + agent_held + KEPT, MAX_LIVE);
+    drop(gate);
+    std::thread::sleep(Duration::from_millis(300));
+    let mut again = connect(&gate_path, MAX_LIVE);
+    assert_eq!(held(&mut again), MAX_GATE, "the gate's places came back");
 }

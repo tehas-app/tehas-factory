@@ -157,6 +157,23 @@ pub struct Down {
     pub why: String,
 }
 
+/// The words a [`Down`] carries where the host took the connection and
+/// closed it before it answered a byte of the site's first question. The
+/// adapter host closes a connection so, unread, for either of two
+/// refusals the caller cannot tell apart: past one of its bounds (10.9),
+/// or a caller it does not admit, whose peer check failed (such as a user
+/// missing the instance's group). The host's own log names which. Nothing
+/// of the caller's own work was sent on it.
+pub const CLOSED_UNREAD: &str =
+    "the host closed the connection unread: past a bound, or a caller it does not admit";
+
+/// Whether `why`, the words of a [`Down`] as a caller passed them on,
+/// says the host closed the connection unread ([`CLOSED_UNREAD`]): a
+/// refusal that sent nothing, which a run may ask once more after a wait.
+pub fn closed_unread(why: &str) -> bool {
+    why.contains(CLOSED_UNREAD)
+}
+
 /// What answers the host's `callback` question for the token handle `id`:
 /// the fresh handle's items, or nothing for the refusal (10.2). A caller
 /// with a lender answers from it for the handle of its call in flight
@@ -217,6 +234,9 @@ pub struct Connection {
     /// Whether the last end read carried [`TAKEN`]: a host that serves
     /// the credential port took that call.
     taken: bool,
+    /// Whether the host has sent a byte on this connection: one it
+    /// closed before any is a connection it closed unread.
+    heard: bool,
 }
 
 /// The wall clock, seconds since the epoch.
@@ -324,7 +344,13 @@ impl Connection {
             broken: false,
             dropped: BTreeSet::new(),
             taken: false,
+            heard: false,
         }
+    }
+
+    /// Whether the host has sent a byte on this connection yet.
+    pub(crate) fn heard(&self) -> bool {
+        self.heard
     }
 
     /// Whether the last call's end said a host that serves the credential
@@ -761,7 +787,10 @@ impl Connection {
             let look = self.stream.set_read_timeout(Some(left.min(LOOK)));
             match look.and_then(|()| self.stream.read(&mut buffer[n..])) {
                 Ok(0) => return Err(gone()),
-                Ok(k) => n += k,
+                Ok(k) => {
+                    n += k;
+                    self.heard = true;
+                }
                 Err(why)
                     if matches!(
                         why.kind(),
