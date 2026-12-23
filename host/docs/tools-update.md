@@ -645,10 +645,16 @@ stays recorded, and exits 1. `--pending` with `--check` or with `--to` is refuse
 with 64, before the settings are read. When an upstream is named and the ids of
 the accounts are owed, `--pending` first records them and the pin through the
 upstream's mint and gives git the bot's identity, keeping one that stands; it
-can then end 78 as `tehas update` does. When no token can be minted through the
-upstream, because no adapter host answers or it refuses the mint, it ends 75:
-nothing was recorded and no follow-up ran, and the same `--pending` finishes
-them once the adapter host mints one. With the ids on record it asks no mint.
+can then end 78 as `tehas update` does, also when the adapter host refuses the
+mint, which it names. When no adapter host answers to mint a token through the
+upstream, it ends 75: nothing was recorded and no follow-up ran, and the same
+`--pending` finishes them once the adapter host answers. With the ids on record
+it asks no mint. On a host with no bot login, neither a `TEHAS_BOT_LOGIN` line
+nor `state/github/login`, the bot owes no id and git no identity of it: only the
+logins that are set are asked about, so with theirs on record `--pending` runs
+the recorded follow-ups offline, asks the adapter host for nothing, and ends 0
+when they pass. A host with a bot login whose id is not on record still records
+it first.
 
 Every call outside the command has a limit, and hitting it fails saying how long:
 120s for the fetch, 1800s for install.sh (copies, dependency check and its one
@@ -699,8 +705,8 @@ the shape it wants; the line is said, not counted, and changes no exit status.
 | 1    | Another update is running, the checkout has local changes, is not on a branch, is not on the default branch of origin or does not know it, cannot fast-forward, has no commit yet, a step failed or ran out of its limit, `install.sh` ran out of its limit or gave no answer, a follow-up install.sh asked for is one this command does not know, systemd did not reload the unit files, a container or unit gave no answer, the record of steps owed exists but cannot be read, or cannot be removed once its last step ran, a status of `install.sh` this command does not know (named in the message), or `--check` found something to update (a checkout behind, files that differ, steps left over from an earlier run) or something an update does not fix (the host's tools, the slice, a host's `/usr/local/bin/tehas` that is not the checkout's, a `TEHAS_HOME` that is not provably tehas's, the tests) |
 | 64   | More than one argument, or an argument this command does not know              |
 | 69   | install.sh stopped on the carry of the old control issue's pause: a read that failed wrote the host pause flag (fail closed) before any program was copied, or the flag or its marker could not be written (nothing was installed, no unit was started or restarted, and the next update reads again); an issue that is not there, and a setting that names no issue, are marked and passed over; `--pending` stops with it too until the carry has had its one |
-| 75   | `--pending`, behind an adapter upstream, when the ids of the accounts are still owed and no token could be minted through the upstream (no adapter host answered, or it refused the mint): nothing was recorded and no follow-up ran; run it again once the adapter host mints one |
-| 78   | The instance settings are missing or malformed, a login cannot be resolved or its id changed (`--pending` too, when it records owed ids), git's identity of the bot could not be written, or there is no platform checkout |
+| 75   | `--pending`, behind an adapter upstream, when the ids of the accounts are still owed and no adapter host answered to mint a token through the upstream: nothing was recorded and no follow-up ran; run it again once the adapter host answers |
+| 78   | The instance settings are missing or malformed, a login cannot be resolved or its id changed, the adapter host refused the mint through the upstream (`--pending` too, when it records owed ids), git's identity of the bot could not be written or is half set, or there is no platform checkout |
 
 A 69 leaves the host held by the pause flag of `tehas update`, with the
 old programs in place: the carry reads the old control issue under the

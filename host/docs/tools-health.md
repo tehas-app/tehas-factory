@@ -222,7 +222,9 @@ runs it as it ends, so it is
 refreshed at every poll and at the end of every cycle. When the poll of the
 dispatcher is the one that ran `tehasbot status`, the command does not: the poll
 gives it `TEHAS_FROM_POLL=1` in its environment, one of the names the load of
-the settings keeps, and the poll runs health itself a moment after the status ends. The
+the settings keeps, and the poll runs health itself a moment after the status ends,
+once it has published its own report of the slice, so the slice line is this
+poll's and not the one before (a limit cleared since shows as gone). The
 name says the poll ran it and nothing else: it is given whatever token the poll
 holds, so a host that acts as a machine user, or a poll whose token read
 failed, is still known and does not refresh the file twice. So one
