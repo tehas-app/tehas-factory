@@ -286,6 +286,16 @@
       "method": "GET",
       "path": "/repos/{owner}/{repo}/issues/{number}/dependencies/blocked_by",
       "origin": "api",
+      "keys": [
+        [
+          "per_page",
+          "number"
+        ],
+        [
+          "page",
+          "number"
+        ]
+      ],
       "pools": [
         "calls"
       ],
