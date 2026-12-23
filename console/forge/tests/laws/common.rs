@@ -130,13 +130,14 @@ fn run_with(sock: &Path, wait: Duration, stdin: &str, args: &[&str]) -> (u8, Str
     let status = tehas_forge::run(
         args.iter().map(OsString::from),
         &mut Io {
-            stdin: Box::new(std::io::Cursor::new(stdin.to_string())),
+            stdin: &mut stdin.as_bytes(),
             stdout: &mut out,
             stderr: &mut err,
             socket: sock,
             wait,
         },
-    );
+    )
+    .expect("a vector takes every write");
     let text = |b| String::from_utf8(b).expect("UTF-8");
     (status, text(out), text(err))
 }

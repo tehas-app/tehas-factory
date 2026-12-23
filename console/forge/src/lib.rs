@@ -13,7 +13,7 @@
 //! ends the process, and reads no variable of the environment.
 
 use std::ffi::OsString;
-use std::io::{ErrorKind, Read, Write};
+use std::io::{self, Read, Write};
 use std::path::Path;
 use std::time::Duration;
 
@@ -35,7 +35,7 @@ pub const WAIT: Duration = Duration::from_secs(120);
 /// All that a run reaches: its three streams, the socket it asks, and how
 /// long it waits for each frame of an answer.
 pub struct Io<'a> {
-    pub stdin: Box<dyn Read + Send>,
+    pub stdin: &'a mut dyn Read,
     pub stdout: &'a mut dyn Write,
     pub stderr: &'a mut dyn Write,
     pub socket: &'a Path,
@@ -43,8 +43,9 @@ pub struct Io<'a> {
 }
 
 /// Runs the command line `args`, the program's own name first, and gives its
-/// exit status. A failed write to `stderr` changes nothing.
-pub fn run(args: impl IntoIterator<Item = OsString>, io: &mut Io<'_>) -> u8 {
+/// exit status. The error is a failed write to `stdout`; a failed write to
+/// `stderr` changes nothing.
+pub fn run(args: impl IntoIterator<Item = OsString>, io: &mut Io<'_>) -> io::Result<u8> {
     let mut args = args.into_iter();
     let compatible = args.next().is_some_and(|name| gh::is_face(&name));
     let args: Vec<OsString> = args.collect();
@@ -53,27 +54,13 @@ pub fn run(args: impl IntoIterator<Item = OsString>, io: &mut Io<'_>) -> u8 {
         .iter()
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
-    if !compatible && !text {
-        native::no_text(io)
+    let status = if !compatible && !text {
+        Ok(native::no_text(io))
     } else if compatible {
         gh::run(&args, io)
     } else {
         native::run(&args, io)
-    }
-}
-
-/// Prints `text` whole to standard output, and gives the status of that.
-fn print(io: &mut Io<'_>, text: &str) -> u8 {
-    let printed = io.stdout.write_all(text.as_bytes());
-    let Err(why) = printed.and_then(|()| io.stdout.flush()) else {
-        return exit::OK;
-    };
-    if why.kind() == ErrorKind::BrokenPipe {
-        return exit::CLOSED;
-    }
-    let _ = writeln!(
-        io.stderr,
-        "tehas-forge: cannot write standard output: {why}"
-    );
-    exit::FAILED
+    }?;
+    io.stdout.flush()?;
+    Ok(status)
 }

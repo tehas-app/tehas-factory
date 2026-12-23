@@ -1,9 +1,11 @@
 //! The native face: `tehas-forge <noun> <verb>`, one table of its verbs.
 //! Flags stand in the table without their dashes; the parser adds them.
 
+use std::io;
+
 use crate::exit::{self, End};
 use crate::words::{echoed, name, words, Call};
-use crate::{gh, print, Io};
+use crate::{gh, Io};
 
 mod verbs;
 
@@ -168,24 +170,24 @@ pub(crate) fn no_text(io: &mut Io<'_>) -> u8 {
 }
 
 /// Runs a line of this face, its words without the program's own name.
-pub(crate) fn run(args: &[String], io: &mut Io<'_>) -> u8 {
+pub(crate) fn run(args: &[String], io: &mut Io<'_>) -> io::Result<u8> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words[..] {
         ["--help" | "-h" | "help"] => print(io, &help()),
         ["help", face] if face == gh::NAME => print(io, &gh::help()),
         ["--version"] => print(io, &format!("tehas-forge {}\n", env!("CARGO_PKG_VERSION"))),
-        [] => wrong(io, "no command", USAGE),
+        [] => Ok(wrong(io, "no command", USAGE)),
         [noun, verb, ref rest @ ..] => {
             match VERBS.iter().find(|v| v.noun == noun && v.verb == verb) {
                 Some(found) => one(found, rest, io),
-                None => unknown(io, &format!("{noun} {verb}")),
+                None => Ok(unknown(io, &format!("{noun} {verb}"))),
             }
         }
-        [word] => unknown(io, word),
+        [word] => Ok(unknown(io, word)),
     }
 }
 
-fn one(verb: &Verb, rest: &[&str], io: &mut Io<'_>) -> u8 {
+fn one(verb: &Verb, rest: &[&str], io: &mut Io<'_>) -> io::Result<u8> {
     if let ["--help" | "-h"] = rest {
         return print(io, &format!("{}\n\n{}\n", verb.usage(), verb.does));
     }
@@ -197,13 +199,18 @@ fn one(verb: &Verb, rest: &[&str], io: &mut Io<'_>) -> u8 {
         },
         Err(what) => Stop::Usage(what),
     };
-    match stop {
+    Ok(match stop {
         Stop::Usage(what) => wrong(io, &format!("{said}: {what}"), &verb.usage()),
         Stop::Ended(call, end) => {
             let _ = io.stderr.write_all(line(&said, &call, &end).as_bytes());
             exit::native(&end, call.kind())
         }
-    }
+    })
+}
+
+fn print(io: &mut Io<'_>, text: &str) -> io::Result<u8> {
+    io.stdout.write_all(text.as_bytes())?;
+    Ok(exit::OK)
 }
 
 fn unknown(io: &mut Io<'_>, said: &str) -> u8 {

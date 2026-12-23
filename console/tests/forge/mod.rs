@@ -70,6 +70,41 @@ pub fn rows_answered(w: &World) -> [String; 2] {
     })
 }
 
+/// The home's state store answers `id` as the project's id on record.
+pub fn on_record(w: &World, id: &str) {
+    let store = w.home.join("libexec/store");
+    std::fs::create_dir_all(store.parent().expect("a folder")).expect("made");
+    tehas_core::testing::write_exe(
+        &store,
+        format!(
+            "#!/bin/sh\necho '{{\"api\":1,\"ok\":true,\"verb\":\"project-pin\",\"id\":\"{id}\"}}'\n"
+        ),
+    )
+    .expect("written");
+}
+
+/// Whether a process of the job in `pid`, a job of its own, is still there
+/// after `secs`. What is left is killed.
+pub fn left_behind(pid: &str, secs: u64) -> bool {
+    let job = format!("-{}", pid.trim());
+    let kill = |signal: &str| {
+        let sent = std::process::Command::new("kill")
+            .args([signal, "--", &job])
+            .stderr(std::process::Stdio::null())
+            .status();
+        sent.expect("kill runs").success()
+    };
+    let until = Instant::now() + Duration::from_secs(secs);
+    while kill("-0") {
+        if Instant::now() >= until {
+            kill("-KILL");
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
 /// The stand-in of the container's client.
 pub struct Client(UnixStream);
 
