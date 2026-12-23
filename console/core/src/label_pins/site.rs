@@ -8,7 +8,7 @@ use std::path::Path;
 
 use tehas_ports::{Colour, Mark, MarkHeld, MarkName, MarkSpec, Outcome, Tickets, ALL_MAX};
 
-use super::{pin_made, Seen, Unreadable, GRANTING};
+use super::{pin_made, Seen, Unreadable, GRANTING, SAME_RUN_SECS};
 
 /// The factory's own table, the one owner of the rows.
 const THE_TABLE: &str = include_str!("../../../../host/labels.tsv");
@@ -129,6 +129,29 @@ pub fn pin_reads(
     pin_seen(home, was, &mut |n| id_of(after, n), &made_times(after))
 }
 
+/// [`pin_reads`] where another makes the labels and then runs `tehas
+/// labels` (the industry, with an upstream named): one read of the marks,
+/// `now` the run's time. A mark the site says was made within
+/// [`SAME_RUN_SECS`] of `now` was made by that step, so it is pinned as
+/// one made this run; every other mark was there before. A renamed label
+/// keeps its creation time, so this takes none
+/// (tehas-app/tehas-factory#5724).
+pub fn pin_after_maker(
+    home: &Path,
+    held: &[MarkHeld],
+    now: i64,
+) -> Result<(Vec<String>, bool), Unreadable> {
+    let before: Vec<MarkHeld> = held
+        .iter()
+        .filter(|h| {
+            !h.created
+                .is_some_and(|at| (now - at.secs()).abs() <= SAME_RUN_SECS)
+        })
+        .cloned()
+        .collect();
+    pin_reads(home, &before, held)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,5 +192,51 @@ mod tests {
         let pins = super::super::load(d.path()).unwrap().pins();
         assert_eq!(pins[GRANTING[0]], "LA_0");
         assert_eq!(pins.len(), GRANTING.len());
+    }
+
+    /// Pins were made while the blocked label was missing. The maker adds
+    /// it and runs the pin again: made in the minute before the run, it
+    /// is pinned; made long before, or of no known time, it may be another
+    /// label renamed to the name and stays refused
+    /// (tehas-app/tehas-factory#5724).
+    #[test]
+    fn after_the_maker_a_label_made_just_before_the_run_is_pinned() {
+        const NOW: i64 = 1_770_000_000;
+        let blocked = GRANTING[4];
+        let pinned_then = |name: &str, made: Option<i64>| {
+            let d = TestDir::new("label-pins-after-maker");
+            let mut text = String::new();
+            let mut marks = Vec::new();
+            for (i, n) in GRANTING.iter().enumerate() {
+                let id = format!("LA_{i}");
+                if *n == blocked {
+                    marks.push(held(&id, made, n));
+                } else {
+                    text.push_str(&format!("{n}\t{id}\n"));
+                    marks.push(held(&id, Some(NOW - 30 * 86_400), n));
+                }
+            }
+            let file = d.path().join(super::super::FILE);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, text).unwrap();
+            let (said, whole) = pin_after_maker(d.path(), &marks, NOW).unwrap();
+            let pins = super::super::load(d.path()).unwrap().pins();
+            (said, whole, pins.get(name).cloned())
+        };
+        for made in [NOW - 5, NOW - SAME_RUN_SECS, NOW + 3] {
+            let (said, whole, pin) = pinned_then(blocked, Some(made));
+            assert!(whole, "{made}: {said:?}");
+            assert_eq!(pin.as_deref(), Some("LA_4"), "{made}");
+        }
+        for made in [Some(NOW - SAME_RUN_SECS - 1), Some(NOW - 86_400), None] {
+            let (said, whole, pin) = pinned_then(blocked, made);
+            assert!(!whole, "{made:?}");
+            assert_eq!(pin, None, "{made:?}");
+            assert!(
+                said.iter()
+                    .any(|l| l.contains("was there before with no pin")),
+                "{made:?}: {said:?}"
+            );
+        }
     }
 }

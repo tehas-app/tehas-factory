@@ -420,6 +420,13 @@ events read from the adapter carry the id of their label:
   label <name> as <id> in state/labels: it was made with the pinned labels`).
   A renamed label keeps its creation time, so this does not take one. This is
   how `tehas:blocked`, pinned from 1.0, gets its pin on a host from before.
+- With an upstream named the industry runs `tehas labels` again after each
+  step that makes a label, so a label it makes later, one that was missing
+  when the pins were made, gets its pin there: a granting label with no pin
+  that the adapter says was created within a minute of the run is pinned as
+  one the run made (`pinned the label <name> as <id> in state/labels`). A
+  label made earlier with no pin is still named and refused, and a person
+  adds its line by hand.
 - The poll never pins and never writes the file. A host with no file, a
   fresh one or one from before the pins, has no granting label that counts,
   and each poll logs `WARN: no label pins in state/labels: run tehas labels`,
