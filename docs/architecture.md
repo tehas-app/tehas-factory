@@ -171,7 +171,10 @@ owner's (T4). Where each sits against the ports is in
   the host;
 - the cycle's forge supervisor (`console/forge-supervise`, started by
   `console/cycle/src/forge.rs`), between the container and the host on
-  forge.sock, on the same one state of the relay's rules.
+  forge.sock, on the same one state of the relay's rules;
+- a planning turn's and a dev session's forge supervisor, started by
+  `console/src/forge.rs` from the cycle's pieces, held to the session's
+  scope and the project pin, and to no rule of the relay's.
 
 ## Crate graph
 
@@ -200,7 +203,7 @@ of a manifest changes the table in the same commit.
 | tehas-ops | store, tehas-adapter-api, tehas-core, tehas-cycle, tehas-ports | tehas-adapter-api, tehas-core, tehas-dispatch |
 | tehas-plugin | tehas-core, tehas-ops, tehas-ports | tehas-adapter-api |
 | tehas-xtask | tehas-adapter-api, tehas-core, tehas-ops, tehas-ports | tehas-core |
-| console | attach, store, tehas-adapter-api, tehas-core, tehas-cycle, tehas-ops, tehas-ports | tehas-adapter-api, tehas-core, tehas-dispatch, tehas-mcp, tehas-ops, tehas-ports |
+| console | attach, store, tehas-adapter-api, tehas-core, tehas-cycle, tehas-forge-supervise, tehas-ops, tehas-ports | tehas-adapter-api, tehas-core, tehas-dispatch, tehas-mcp, tehas-ops, tehas-ports |
 | tehas-adapter | tehas-adapter-api, tehas-core, tehas-ports | attach, tehas-adapter-api |
 | tehas-plugin-gate | tehas-adapter-api, tehas-core, tehas-ops, tehas-plugin, tehas-ports | tehas-adapter-api, tehas-core |
 

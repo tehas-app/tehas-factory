@@ -14,6 +14,7 @@
 mod common;
 #[path = "../cycle/tests/docker_args/mod.rs"]
 mod docker_args;
+mod forge;
 
 use common::*;
 use docker_args::*;
@@ -327,8 +328,17 @@ fn free_when(err: PathBuf, h: Arc<Holder>, word: &str) -> std::thread::JoinHandl
 
 impl Dev {
     fn new(name: &str) -> Dev {
+        Dev::on(World::new(&format!("dev-{name}")))
+    }
+
+    /// As `new`, the host in a short folder: forge.sock in the session's
+    /// state fits the bound a socket binds at.
+    fn short() -> Dev {
+        Dev::on(World::short())
+    }
+
+    fn on(w: World) -> Dev {
         static CYCLE: Once = Once::new();
-        let w = World::new(&format!("dev-{name}"));
         // The denied recorder of the PATH stands for gh: it records a run of
         // the command and fails it, so a case that reaches it fails by name.
         w.stub("nproc", "echo 16");
@@ -599,6 +609,7 @@ exit $?"#,
             format!("{state}/models.json:/home/vscode/.pi/agent/models.json:ro"),
             format!("{pi}/settings.json:/home/vscode/.pi/agent/settings.json:ro"),
             format!("{}:/run/tehas/adapter:ro", session.display()),
+            format!("{state}/forge:/run/tehas/forge:ro"),
         ])
     }
 
@@ -1024,6 +1035,9 @@ fn a_dev_session_with_an_upstream_named_reaches_docker_on_the_sessions_mint() {
     let r = d.dev(&[]);
     assert_eq!(r.rc, 0, "{}", r.out);
     lacks(&r.out, "GH_TOKEN is not set");
+    // forge.sock is served on the direct path alone: the session runs
+    // without it and says so.
+    has(&r.out, "forge.sock is served on the direct path alone");
     assert_eq!(d.containers(), 1);
     // The session's own kept directory is the mount: the path comes from
     // `Home::token_dir` alone, never a name the law repeats.
@@ -1044,7 +1058,10 @@ fn the_sessions_state_is_its_own_made_beside_the_clone_and_kept() {
         .into_iter()
         .filter(|n| d.state.join(n).is_dir())
         .collect::<Vec<_>>();
-    assert_eq!(dirs, ["cache", "memory", "runs", "sessions", "target"]);
+    assert_eq!(
+        dirs,
+        ["cache", "forge", "memory", "runs", "sessions", "target"]
+    );
     let mounts = d.after("-v").join("\n");
     lacks(&mounts, "pi-ensemble");
     let home = d.t().join("home");
@@ -3195,4 +3212,231 @@ fn a_second_give_while_the_stub_container_runs_keeps_the_new_token_in_the_login_
         world.sent_by(&person("alice")) >= 2,
         "both gives asked whose the token is, as the person"
     );
+}
+
+// --- forge.sock of a session ------------------------------------------------
+
+/// The stub container of a forge law: it records whether forge.sock stood
+/// in the session's state and the marks its environment carries, and it
+/// stands until the case lets it go. A Ctrl-C ends it.
+fn forge_docker(d: &Dev) -> String {
+    let sock = d.state.join("forge/forge.sock");
+    format!(
+        "{}\n{}\n[ ! -S '{}' ] || echo served >>\"$T/calls/forge.seen\"\n\
+         while [ ! -e \"$T/fx/letgo\" ]; do sleep 0.05; done",
+        docker(),
+        forge::MARKS_SEEN,
+        sock.display()
+    )
+}
+
+impl Dev {
+    /// tehas dev with these words started in the background, in a job of
+    /// its own, and the case back once forge.sock answers or the command
+    /// ended. What it printed is `calls/dev.out`, its status
+    /// `calls/dev.rc`, its job `calls/dev.pid`.
+    fn dev_behind(&self, words: &[&str]) -> PathBuf {
+        let words: Vec<String> = words.iter().map(|w| quote(w)).collect();
+        let cmd = self.t().join("tree/bin/tehas");
+        let r = self.w.sh(&format!(
+            "set -m\n\
+             {{ '{}' dev {}; echo $? >\"$T/calls/dev.rc.w\"; \
+                mv \"$T/calls/dev.rc.w\" \"$T/calls/dev.rc\"; }} \
+                </dev/null >\"$T/calls/dev.out\" 2>&1 &\n\
+             echo $! >\"$T/calls/dev.pid\"",
+            cmd.display(),
+            words.join(" ")
+        ));
+        assert_eq!(r.rc, 0, "{}", r.out);
+        let sock = self.state.join("forge/forge.sock");
+        assert!(
+            forge::answers_within(&sock, 120),
+            "no supervisor answers {}: {}",
+            sock.display(),
+            read(self.t().join("calls/dev.out"))
+        );
+        sock
+    }
+
+    /// The command started by `dev_behind` waited for: its status.
+    fn dev_ended(&self) -> String {
+        let rc = self.t().join("calls/dev.rc");
+        assert!(
+            forge::stands_within(&rc, 120),
+            "the session did not end: {}",
+            read(self.t().join("calls/dev.out"))
+        );
+        read(rc).trim().to_string()
+    }
+}
+
+/// A dev session on the App's token is served forge.sock while its
+/// container runs: a frame of the container is answered, the read went
+/// out on the cycles' socket as the session, `Ours(Session)`, by the
+/// caller name `forge`, with no mark set on the console, and the socket,
+/// 0600 in a 0700 folder, is gone once the container ends. The session's
+/// token reaches no argument, file or line of the run.
+#[test]
+fn an_app_token_session_is_answered_on_forge_sock_as_the_session() {
+    let d = Dev::short();
+    let stand = d.w.serve(forge::world());
+    let secret = forge::rows_answered(&d.w);
+    d.w.stub(DOCKER_BIN, &forge_docker(&d));
+    fs::create_dir_all(d.t().join("fx")).unwrap();
+    let sock = d.dev_behind(&[]);
+    assert_eq!(mode_of(&sock), 0o600);
+    assert_eq!(mode_of(sock.parent().unwrap()), 0o700);
+    let mut client = forge::Client::connect(&sock);
+    assert_eq!(client.read_7().as_deref(), Ok(forge::TEXT));
+    drop(client);
+    write(d.t().join("fx/letgo"), "go\n");
+    assert_eq!(d.dev_ended(), "0", "{}", read(d.t().join("calls/dev.out")));
+    assert!(fs::symlink_metadata(&sock).is_err(), "the socket is gone");
+    assert_eq!(read(d.t().join("calls/forge.seen")), "served\n");
+    assert_eq!(read(d.t().join("calls/marks.seen")), "", "no mark is set");
+    forge::all_as_the_session(&forge::forge_calls(&stand.site));
+    // The read above was lent the session's token (a call lent none is
+    // answered signed-out, and none was): it is in no argument of docker,
+    // no file of the session's state and no line of the run.
+    for (what, text) in [
+        ("the recorded calls", forge::all_files(&d.t().join("calls"))),
+        ("state", forge::all_files(&d.state)),
+        ("output", read(d.t().join("calls/dev.out"))),
+    ] {
+        assert!(!text.contains(&secret), "the token in {what}");
+    }
+}
+
+/// Ctrl-C while the container runs ends the session's supervisor with
+/// it: the socket is gone once the command has ended.
+#[test]
+fn a_ctrl_c_ends_the_sessions_supervisor_and_its_socket() {
+    let d = Dev::short();
+    let _stand = d.w.serve(forge::world());
+    forge::rows_answered(&d.w);
+    d.w.stub(DOCKER_BIN, &forge_docker(&d));
+    fs::create_dir_all(d.t().join("fx")).unwrap();
+    let sock = d.dev_behind(&[]);
+    // The container stands: the signal reaches it as a terminal's would.
+    assert!(forge::stands_within(&d.t().join("calls/forge.seen"), 120));
+    let r = d.w.sh("kill -INT -- -\"$(cat \"$T/calls/dev.pid\")\"");
+    assert_eq!(r.rc, 0, "{}", r.out);
+    d.dev_ended();
+    assert!(fs::symlink_metadata(&sock).is_err(), "the socket is gone");
+    assert!(std::os::unix::net::UnixStream::connect(&sock).is_err());
+}
+
+/// A dev session on a person's token is given no supervisor: nothing
+/// listens in the folder its container has mounted, no call of forge.sock
+/// reached the host, and the session runs as it did.
+#[test]
+fn a_person_token_session_is_served_no_forge_sock() {
+    let d = Dev::short();
+    let world = tehas_ports::fake::World::same_item().person("alice", "alice");
+    let stand = d.w.serve(world);
+    d.w.env("TEHAS_DEV_TOKEN_WAIT", "120");
+    d.w.stub(
+        DOCKER_BIN,
+        &format!(
+            "{}\n[ ! -S '{}' ] || echo served >>\"$T/calls/forge.seen\"",
+            docker(),
+            d.state.join("forge/forge.sock").display()
+        ),
+    );
+    let r = d.dev_giving(&["--disposable", "--login", "alice"], "alice", T_KEEP);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(d.containers(), 1);
+    assert_eq!(
+        d.exactly(&format!("{}/forge:/run/tehas/forge:ro", d.state.display())),
+        1
+    );
+    assert_eq!(read(d.t().join("calls/forge.seen")), "", "nothing listened");
+    assert!(forge::forge_calls(&stand.site).is_empty());
+}
+
+/// With no adapter host the console finds, a session on the App's token
+/// starts no supervisor: its forge folder is mounted, 0700 and empty.
+#[test]
+fn a_session_with_no_adapter_host_is_served_no_forge_sock() {
+    let d = Dev::short();
+    d.w.stub(
+        DOCKER_BIN,
+        &format!(
+            "{}\n[ ! -S '{}' ] || echo served >>\"$T/calls/forge.seen\"",
+            docker(),
+            d.state.join("forge/forge.sock").display()
+        ),
+    );
+    let r = d.dev(&[]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(d.containers(), 1);
+    assert_eq!(read(d.t().join("calls/forge.seen")), "");
+    assert_eq!(mode_of(&d.state.join("forge")), 0o700);
+    assert_eq!(fs::read_dir(d.state.join("forge")).unwrap().count(), 0);
+}
+
+/// The home's state store answers `id` as the project's id on record.
+fn on_record(d: &Dev, id: &str) {
+    let store = d.w.home.join("libexec/store");
+    fs::create_dir_all(store.parent().unwrap()).unwrap();
+    tehas_core::testing::write_exe(
+        &store,
+        format!(
+            "#!/bin/sh\necho '{{\"api\":1,\"ok\":true,\"verb\":\"project-pin\",\"id\":\"{id}\"}}'\n"
+        ),
+    )
+    .unwrap();
+}
+
+/// A comment on change #8 through forge.sock: Ok, or the outcome's word.
+fn comment_8(sock: &Path) -> Result<(), String> {
+    use tehas_adapter_api::typed::{decode, encode};
+    let no = tehas_ports::ChangeNo::new(8).expect("no zero");
+    let args = encode(&(no, "Done.", Vec::<tehas_ports::Marker>::new())).expect("encodes");
+    let end = forge::Client::connect(sock).ask(
+        tehas_adapter_api::sockets::Port::CodeHostWrites,
+        "comment-change",
+        args,
+    );
+    match end.get("ok") {
+        Some(item) => {
+            let got: tehas_ports::Got<tehas_ports::Posted<tehas_ports::CommentId>> =
+                decode(&item).map_err(|e| format!("{e:?}"))?;
+            got.map(|_| ()).map_err(|o| format!("{o:?}"))
+        }
+        None => Err(end.text("outcome").unwrap_or("none").to_string()),
+    }
+}
+
+/// An App-token session's write through forge.sock is held to the
+/// project's id on record, as a cycle's is: another id is refused unread
+/// with nothing written, the one the site holds is written on, as the
+/// session.
+#[test]
+fn an_app_token_sessions_write_is_held_to_the_project_pin() {
+    let d = Dev::short();
+    let world = forge::world().change(8, "feat", |c| c);
+    let stand = d.w.serve(world.clone());
+    forge::rows_answered(&d.w);
+    d.w.stub(DOCKER_BIN, &forge_docker(&d));
+    fs::create_dir_all(d.t().join("fx")).unwrap();
+    on_record(&d, "elsewhere");
+    let sock = d.dev_behind(&[]);
+    assert_eq!(comment_8(&sock), Err("unread".to_string()));
+    write(d.t().join("fx/letgo"), "go\n");
+    assert_eq!(d.dev_ended(), "0", "{}", read(d.t().join("calls/dev.out")));
+    assert!(world.wrote().is_empty(), "{:?}", world.wrote());
+
+    for f in ["fx/letgo", "calls/dev.rc", "calls/dev.out"] {
+        let _ = fs::remove_file(d.t().join(f));
+    }
+    on_record(&d, world.project_id().as_str());
+    let sock = d.dev_behind(&[]);
+    assert_eq!(comment_8(&sock), Ok(()));
+    write(d.t().join("fx/letgo"), "go\n");
+    assert_eq!(d.dev_ended(), "0", "{}", read(d.t().join("calls/dev.out")));
+    assert_eq!(world.wrote().len(), 1, "{:?}", world.wrote());
+    let calls = forge::forge_calls(&stand.site);
+    assert!(calls.iter().any(|c| c.write.is_some()), "{calls:?}");
+    forge::all_as_the_session(&calls);
 }

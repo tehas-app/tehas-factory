@@ -290,7 +290,11 @@ held on both. Both hold each write to the project's id on record, so a
 project deleted and made again under its name is written on through
 neither. A write the rules forbid says which rule in one word (`spent`,
 `comment-scope` or `edit-scope`). forge.sock is served on the direct path
-alone ([its known limits](/contract#amended-for-23)).
+alone ([its known limits](/contract#amended-for-23)). A planning turn's and
+a dev session's containers have one of their own, served by `tehas plan` and
+`tehas dev` as the session, with the session's own token: the writes of
+changes its scope allows, held to the project's id on record and to no rule
+of the relay's. A session on a person's token is served none.
 
 What an agent can use today in a cycle's container is `gh issue create`,
 `gh issue edit` and `gh issue comment`: these write through the host, which

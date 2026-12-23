@@ -66,6 +66,17 @@ supervisor keeps its tokens in its own memory and lends each call its own.
 No variable is added, and no other mount changes. The relay's mount stays
 until the relay goes; its removal joins this entry then.
 
+A planning turn's and a dev session's containers, which are given what a
+cycle's is given, are given the same folder of their own state, read-only
+at `/run/tehas/forge`: `<name>-plan-<issue>.state/forge` for a turn and
+`~/tehas/dev/<name>.state/forge` for a session. `tehas plan` and `tehas dev`
+bind its socket themselves just before the container starts, serve it while
+the container runs, as the session (`Ours(Session)`), lending each call the
+session's own token, and end it and remove the socket when the container
+ends, or when the command stops before. They set no mark of their own: the
+supervisor rides the cycles' socket, and the command's own calls keep the
+console's.
+
 Its writes are held to the project's id on record as the relay's are: the
 first write on each of its connections to the adapter host asks the
 project's id there, and a project deleted and made again under its name, or
@@ -74,20 +85,33 @@ a record that cannot be read, is written on through neither road.
 Known limits of forge.sock in 2.3:
 
 - It is served on the direct path alone. Where the host names an upstream
-  (`TEHAS_ADAPTER_UPSTREAM`), `tehas work` starts no supervisor and says so
-  in one line, and the relay serves the cycle's issue writes.
+  (`TEHAS_ADAPTER_UPSTREAM`), `tehas work`, `tehas plan` and `tehas dev`
+  start no supervisor and say so in one line, and the relay serves the
+  cycle's issue writes.
+- `tehas plan` and `tehas dev` start none either where the console finds
+  no adapter host.
 - The supervisor keeps the App's token in its memory for the cycle's life,
   renewed as it ages, where the relay asks for it at each write.
 - A cycle's reads of checks and runs through it are lent the cycle's own
   token, which holds no Actions, Checks or Statuses read: the code host
   refuses them until a later release lends a token that holds those reads.
-- A supervisor holds at most 2 of the cycles' socket's 4 places. Two busy
-  supervisors fill them, and a further call of any cycle, its status pass
-  and its attachment checker included, is refused unsent until a place
-  frees ([the cycles' socket](#adapter)).
-- A socket path past 107 bytes, which a long `TEHAS_WORK_DIR` or a long
-  project name makes, cannot be bound: the cycle runs without it and says
-  so in one line, and the relay serves.
+- A supervisor holds at most 2 of the cycles' socket's 4 places, and a
+  planning turn's and a dev session's ride the same socket as a cycle's.
+  Any two busy supervisors, of cycles, turns or sessions, fill the 4, and a
+  further call of any of them, a cycle's status pass and its attachment
+  checker included, is refused unsent until a place frees
+  ([the cycles' socket](#adapter)).
+- A planning turn's and a dev session's writes through it are not held to
+  the relay's rules, which bind a cycle's writes alone: no count of 50, no
+  mask, and their mentions are not broken. The session's scope still
+  holds them to the writes of changes; it writes no issue.
+- A dev session on a person's token (`--login`) is not served forge.sock:
+  the host serves a person's token on the console's socket alone, which a
+  supervisor never rides. The folder is mounted, and nothing listens.
+- A socket path past 107 bytes, which a long `TEHAS_WORK_DIR`, a long
+  project name or a long session name makes, cannot be bound: the cycle,
+  turn or session runs without it and says so in one line, and a cycle's
+  relay serves.
 - The socket is the host user's, mode 0600, and the container runs as that
   user. A container run as another user, as a rootless or remapped Docker
   makes it, cannot connect.
@@ -2207,9 +2231,11 @@ and no `building` mark.
   no port the console's does not. The mark passes on to what those
   programs start in turn; the closed start of an attachment checker
   drops it, and a cycle sets it again on the checker it starts. A forge
-  supervisor rides the cycles' socket alone, as its cycle, and holds at
-  most 2 of the 4 places: two busy supervisors fill them, and a further
-  call of a cycle is refused unsent until a place frees. So no more than 4 cycles'
+  supervisor, a cycle's, a planning turn's or a dev session's, rides the
+  cycles' socket alone, never the console's, and holds at most 2 of the 4
+  places: any two busy supervisors fill them, and a further call of any of
+  them, a cycle's status pass and checker included, is refused unsent
+  until a place frees. So no more than 4 cycles'
   host connections, checkers and status passes included, run at once
   together, below the 7 cycles an instance runs at once by default
   (`TEHAS_MAX_CYCLES`); a cycle's call past them is refused unsent until

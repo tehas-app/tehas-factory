@@ -385,6 +385,7 @@ dependencies = [
  "tehas-core",
  "tehas-cycle",
  "tehas-dispatch",
+ "tehas-forge-supervise",
  "tehas-mcp",
  "tehas-ops",
  "tehas-ports",

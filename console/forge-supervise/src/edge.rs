@@ -64,9 +64,12 @@ pub const MAX_CONNECTIONS: usize = 16;
 /// ([`RIDES`]). One supervisor's bound is under [`MAX_CYCLE`] (checked
 /// below, as the build is made), so a busy supervisor leaves its cycle a
 /// place for the cycle's own calls: its status pass and its checker,
-/// marked onto the cycles' socket. Two busy supervisors fill the cycles'
-/// bound between them, and a further call of a cycle is refused unsent
-/// until a place frees, never left to hang. The host keeps the places of
+/// marked onto the cycles' socket. A planning turn's and a dev session's
+/// supervisors ride the same socket under the same bound. Any two busy
+/// supervisors, of cycles, turns or sessions, fill the cycles' bound
+/// between them, and a further call of any of them, a cycle's status pass
+/// and checker included, is refused unsent until a place frees, never
+/// left to hang. The host keeps the places of
 /// its other callers, the dispatcher's, the console's and MCP's, itself:
 /// no number of busy supervisors takes those. Two, as small as lets a
 /// container stream an answer while it asks another, and so one busy

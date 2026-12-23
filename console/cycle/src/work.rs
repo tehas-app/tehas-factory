@@ -616,7 +616,9 @@ fn end_both(relay: Relay, forge: Option<forge::Supervisor>) {
     let until = std::time::Instant::now() + relay.wait;
     relay.end_by(until);
     if let Some(forge) = forge {
-        forge.end(until);
+        if !forge.end(until) {
+            eprintln!("tehas work: forge.sock did not stop in time; its socket is gone");
+        }
     }
 }
 

@@ -231,6 +231,14 @@ impl World {
         ))
     }
 
+    /// One host whose tree stands in a short folder (`TestDir::short`),
+    /// whatever `$TMPDIR` is: for a law that serves forge.sock, whose path
+    /// in a container's state under the home must fit the 107 bytes a
+    /// socket binds at.
+    pub fn short() -> World {
+        World::build(TestDir::short())
+    }
+
     fn build(t: TestDir) -> World {
         let home = t.join("home/tehas");
         for d in ["bin", "calls", "deny", "tmp", "tree/bin", "tree/libexec"] {
