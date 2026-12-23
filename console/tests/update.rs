@@ -1728,14 +1728,21 @@ fn pending_runs_the_labels_step_once_and_clears_the_record() {
 #[test]
 fn an_upstream_factory_s_owed_labels_step_makes_no_labels_and_is_done() {
     let mut h = host("labels-upstream", 0, "");
+    let bot = tehas_core::accounts::bot_key("widget-bot");
+    let bot_line = format!("TEHAS_BOT_LOGIN={bot}");
     let mut lines = MINIMAL.to_vec();
     lines.extend([
         "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org",
         "TEHAS_ADAPTER_UPSTREAM_SPKI=\"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100\"",
         "TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/adapter.crt",
         "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/adapter.key",
+        &bot_line,
     ]);
     h.instance_with(&lines);
+    // The setup recorded the ids, so --pending owes none and asks no mint.
+    let ids = Home::new(&h.home).state(State::AccountIds);
+    fs::create_dir_all(ids.parent().unwrap()).unwrap();
+    fs::write(&ids, format!("alice 1\n{bot} 2\n")).unwrap();
     h.record(&["labels"]);
     let r = h.update(&["--pending"]);
     assert_eq!(r.rc, 0, "{}", r.out);
