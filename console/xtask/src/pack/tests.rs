@@ -846,6 +846,10 @@ const NOT_INSTALLED: &[(&str, &str)] = &[
         "tehas-operator",
         "the plugins' operator, still being built: tehas plugin test finds it beside the console of a build of the workspace",
     ),
+    (
+        "tehas-forge",
+        "the client of forge.sock in a container: a sandbox image takes it, and no host does (tehas-app/tehas-factory#5666)",
+    ),
 ];
 
 /// The operator's unit, which root's step enables and starts, waits on its

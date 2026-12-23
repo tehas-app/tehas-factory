@@ -25,6 +25,7 @@ const LAYERS: &[&[&str]] = &[
         "tehas-mesh-feed",
         "tehas-front",
         "tehas-operator",
+        "tehas-forge",
     ],
     &["tehas-mcp", "tehas-dispatch", "tehas-cycle"],
     &["tehas-ops"],
