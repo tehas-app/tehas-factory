@@ -98,15 +98,16 @@ t_eq "$(real_pick console/core/src/lib.rs)" "cargo"
 t_case "a crate not fetched yet is fetched once, and a fetch that fails is named"
 mkdir -p "$T/sel/scripts" "$T/selbin"
 cp "$T_ROOT/scripts/select-tests.sh" "$T/sel/scripts/"
-printf '#!/usr/bin/env bash\necho "$1" >>%q/calls\ncase $1 in build) [ -e %q/fetched ] ;; fetch) [ ! -e %q/no-net ] && touch %q/fetched ;; run) [ -e %q/fetched ] && echo "test test/a_test.sh" ;; esac\n' \
-  "$T" "$T" "$T" "$T" "$T" >"$T/selbin/cargo"
+printf '#!/usr/bin/env bash\necho "$1" >>%q/cargo-calls\ncase $1 in build) [ -e %q/fetched ] ;; fetch) [ ! -e %q/no-net ] && touch %q/fetched ;; run) [ -e %q/fetched ] && echo "test test/a_test.sh" ;; esac\n' \
+  "$T/sel" "$T/sel" "$T/sel" "$T/sel" "$T/sel" >"$T/selbin/cargo"
 chmod +x "$T/selbin/cargo"
 t_eq "$(PATH="$T/selbin:$PATH" bash "$T/sel/scripts/select-tests.sh" x 2>&1)" "test test/a_test.sh"
-t_eq "$(tr '\n' ' ' <"$T/calls")" "build fetch build run "
-rm -f "$T/calls" "$T/fetched" && touch "$T/no-net"
+t_eq "$(tr '\n' ' ' <"$T/sel/cargo-calls")" "build fetch build run "
+rm -f "$T/sel/cargo-calls" "$T/sel/fetched" && touch "$T/sel/no-net"
 out=$(PATH="$T/selbin:$PATH" bash "$T/sel/scripts/select-tests.sh" x 2>&1) && t_bad "a failed fetch selected: $out"
 t_contains "$out" "cargo could not fetch the workspace's locked crates"
-t_eq "$(tr '\n' ' ' <"$T/calls")" "build fetch "
+t_eq "$(tr '\n' ' ' <"$T/sel/cargo-calls")" "build fetch "
+rm -rf "$T/sel" "$T/selbin"
 
 # The tests that run a built program take it from the run, so a change under
 # console/ needs them. A helper of test/lib.sh that copies a program in
