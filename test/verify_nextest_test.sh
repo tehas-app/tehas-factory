@@ -166,12 +166,15 @@ exec 2>&3 3>&-
 for _ in $(seq 50); do [ "$(running)" = 0 ] && break; sleep 0.1; done
 t_eq "$(running)" 0
 
-t_case "a gate ended by TERM keeps its log, with what the tests still running wrote"
+t_case "a gate ended by TERM keeps its log, with what the tests still running wrote, though its second writing fails"
 fresh && touch "$T/on.slow" && rm -rf "$T/logs" "$T/tmp" && mkdir -p "$T/tmp"
+t_stub cat "case \$1 in */cargo) mkdir '$T/cat1' || exit 1 ;; esac; exec /usr/bin/cat \"\$@\"" # the second time as on a full disk
 env -i PATH="$T/bin:$T/deny:$PATH" HOME="$T/home" T="$T" TMPDIR="$T/tmp" setsid bash -c "$gate" >/dev/null 2>&1 &
 for _ in $(seq 150); do grep -rqs "tests::hung" "$T/tmp" && break; sleep 0.1; done
 kill -TERM -- "-$!"
 for _ in $(seq 300); do grep -qs "tests::hung" "$T"/logs/*.log && break; sleep 0.1; done
+wait "$!"
+rm -f "$T/bin/cat"
 t_contains "$(cat "$T"/logs/*.log 2>&1)" "== cargo: so far, ended by a signal"$'\n'"        SLOW [> 60.000s] crate-a tests::hung"
 
 t_case "nextest runs the tests, with the count, the slowest and the documentation tests"
