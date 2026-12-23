@@ -1,0 +1,309 @@
+//! A plugin pinned by its release's version (tehas-app/tehas-factory#5803).
+//! The commit it runs at is the one its grants line names; what the tag
+//! `v<version>` names is asked of the repository, and an answer always
+//! decides. What an answer said is kept in
+//! `~/tehas/plugins/<name>/versions.json`, so a plugin goes on when the
+//! repository cannot be asked. Nothing here reaches the network.
+
+use crate::grammar::commit_id;
+use crate::time::iso;
+use serde::{Deserialize, Serialize};
+use tehas_plugin_manifest::shown::{quoted, Keep};
+
+/// What the tag of a version is, as its repository answered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Tag {
+    /// The commit it names.
+    At(String),
+    /// The repository answered and has no such tag.
+    Gone,
+    /// No answer, with why.
+    Silent(String),
+}
+
+impl Tag {
+    /// No answer, for what git said on standard error: the end of it, as
+    /// its first words are the address and its reason comes last.
+    pub fn unanswered(err: &str) -> Tag {
+        Tag::Silent(quoted(err, Keep::Tail))
+    }
+}
+
+/// The ref that every repository with a commit lists.
+const HEAD: &str = "HEAD";
+
+/// The arguments of `git ls-remote` for the tag: the ref, the commit behind
+/// an annotated one, and HEAD, by which a repository's answer is told from
+/// a blank page.
+pub fn refs(tag: &str) -> [String; 3] {
+    [
+        format!("refs/tags/{tag}"),
+        format!("refs/tags/{tag}^{{}}"),
+        HEAD.to_string(),
+    ]
+}
+
+/// What `git ls-remote` printed for [`refs`], when it ended well. A ref is
+/// taken by its whole name, as git also lists one that only ends like it.
+/// A line that is no ref's is no answer, and neither is a list without
+/// HEAD: git ends well with an empty one when the address gives an empty
+/// page, as a host under repair may.
+pub fn answer(out: &str, tag: &str) -> Tag {
+    let [plain, behind, _] = refs(tag);
+    let mut at = (None, None);
+    let mut head = false;
+    for line in out.lines() {
+        let Some((commit, name)) = line.split_once('\t').filter(|(c, _)| commit_id(c)) else {
+            return Tag::Silent("its answer is no list of refs".to_string());
+        };
+        if name == behind {
+            at.0 = Some(commit);
+        } else if name == plain {
+            at.1 = Some(commit);
+        }
+        head |= name == HEAD;
+    }
+    if !head {
+        return Tag::Silent("its answer is not that of a repository with a commit".to_string());
+    }
+    match at.0.or(at.1) {
+        Some(commit) => Tag::At(commit.to_string()),
+        None => Tag::Gone,
+    }
+}
+
+/// One version as its repository last answered for it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Seen {
+    url: String,
+    tag: String,
+    commit: String,
+    /// When the answer came, in Unix seconds.
+    at: i64,
+    /// Since when the repository has not answered. None: it did, last time.
+    silent_since: Option<i64>,
+}
+
+/// `versions.json`: one commit to a version of a repository.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Record {
+    api: u8,
+    versions: Vec<Seen>,
+}
+
+impl Default for Record {
+    fn default() -> Record {
+        Record {
+            api: 1,
+            versions: Vec::new(),
+        }
+    }
+}
+
+impl Record {
+    /// The file's text as a record. One that does not read confirms nothing.
+    pub fn read(text: &str) -> Record {
+        serde_json::from_str(text)
+            .ok()
+            .filter(|r: &Record| r.api == 1 && r.versions.iter().all(|s| commit_id(&s.commit)))
+            .unwrap_or_default()
+    }
+
+    /// The file's text.
+    pub fn json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+
+    /// Keep what `tag` answered at `now`. A moved tag takes the place of the
+    /// commit kept and a gone one drops it, so a later silence does not
+    /// bring back what an answer refused.
+    pub fn keep(&mut self, url: &str, version: &str, tag: &Tag, now: i64) {
+        let of = |s: &Seen| s.url == url && s.tag == version;
+        match tag {
+            Tag::Silent(_) => {
+                for s in self.versions.iter_mut().filter(|s| of(s)) {
+                    s.silent_since.get_or_insert(now);
+                }
+            }
+            Tag::Gone => self.versions.retain(|s| !of(s)),
+            Tag::At(commit) => {
+                self.versions.retain(|s| !of(s));
+                self.versions.push(Seen {
+                    url: url.to_string(),
+                    tag: version.to_string(),
+                    commit: commit.clone(),
+                    at: now,
+                    silent_since: None,
+                });
+            }
+        }
+    }
+
+    /// Whether the version of `url` may run at `commit`, by what is kept:
+    /// Ok with a note while its repository does not answer. Err is why not.
+    pub fn stands(&self, url: &str, version: &str, commit: &str) -> Result<Option<String>, String> {
+        let kept = self
+            .versions
+            .iter()
+            .find(|s| s.url == url && s.tag == version);
+        match kept {
+            Some(s) if s.commit != commit => Err(moved(version, commit, &s.commit)),
+            Some(s) => Ok(s.silent_since.map(|since| {
+                format!(
+                    "the tag {version} has not been checked since {}: its repository does not answer; it was at the granted commit on {}",
+                    iso(since),
+                    iso(s.at)
+                )
+            })),
+            None => Err(format!(
+                "the tag {version} was never seen at the granted commit {commit} on this host"
+            )),
+        }
+    }
+}
+
+/// The refusal of a tag that names another commit than the grants line.
+fn moved(version: &str, granted: &str, now: &str) -> String {
+    format!(
+        "the tag {version} is at the commit {now} and the grants are for {granted}: nothing of {now} is used"
+    )
+}
+
+/// Whether the version pin of the plugin `name` may run at `commit`, the one
+/// its grants line names, once its repository was asked: `record` keeps the
+/// answer. Ok has what a person is told, None when there is nothing to say.
+pub fn decide(
+    record: &mut Record,
+    (name, url, version): (&str, &str, &str),
+    commit: &str,
+    tag: &Tag,
+    now: i64,
+) -> Result<Option<String>, String> {
+    record.keep(url, version, tag, now);
+    match tag {
+        Tag::At(at) if at == commit => Ok(None),
+        Tag::At(at) => Err(moved(version, commit, at)),
+        Tag::Gone => Err(format!("its repository has no tag {version}")),
+        Tag::Silent(why) => record.stands(url, version, commit).map_err(|not| {
+            format!(
+                "{not}, and its repository does not answer now: {why}; run tehas plugin review {name} once it does"
+            )
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A: &str = "0123456789abcdef0123456789abcdef01234567";
+    const B: &str = "89abcdef0123456789abcdef0123456789abcdef";
+    const URL: &str = "https://h.example/demo";
+    const V: &str = "v1.2.0";
+    const PIN: (&str, &str, &str) = ("demo", URL, V);
+
+    fn at(c: &str) -> Tag {
+        Tag::At(c.to_string())
+    }
+
+    fn silent() -> Tag {
+        Tag::Silent("timed out".to_string())
+    }
+
+    #[test]
+    fn a_tag_is_read_by_its_whole_name_and_to_the_commit_behind_it() {
+        let head = format!("{B}\tHEAD\n");
+        let plain = format!("{head}{A}\trefs/tags/{V}\n");
+        assert_eq!(answer(&plain, V), at(A));
+        let behind = format!("{plain}{B}\trefs/tags/{V}^{{}}\n");
+        assert_eq!(answer(&behind, V), at(B), "an annotated tag");
+        assert_eq!(answer(&head, V), Tag::Gone);
+        let other = format!("{head}{A}\trefs/heads/refs/tags/{V}\n");
+        assert_eq!(answer(&other, V), Tag::Gone, "a ref that ends like it");
+    }
+
+    #[test]
+    fn what_is_no_repositorys_list_is_no_answer() {
+        let tag = format!("{A}\trefs/tags/{V}\n");
+        let far = format!("{tag}{A}\trefs/remotes/x/HEAD\n");
+        let page = format!("{A}\tHEAD\n<html>");
+        let short = format!("{A}\tHEAD\n0123abc\trefs/tags/{V}");
+        for bad in ["", "<html>", &tag, &far, &page, &short] {
+            assert!(matches!(answer(bad, V), Tag::Silent(_)), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_tag_at_the_granted_commit_stands_with_nothing_to_say() {
+        let mut r = Record::default();
+        assert_eq!(decide(&mut r, PIN, A, &at(A), 10), Ok(None));
+        assert_eq!(r.stands(URL, V, A), Ok(None));
+    }
+
+    #[test]
+    fn a_tag_at_another_commit_is_refused_and_both_are_named() {
+        let mut r = Record::default();
+        decide(&mut r, PIN, A, &at(A), 10).unwrap();
+        let why = decide(&mut r, PIN, A, &at(B), 20).unwrap_err();
+        assert!(why.contains(A) && why.contains(B), "{why}");
+        // A silence after it does not bring the old commit back.
+        assert!(decide(&mut r, PIN, A, &silent(), 30).is_err());
+        assert!(r.stands(URL, V, A).is_err());
+        // The tag put back does.
+        assert_eq!(decide(&mut r, PIN, A, &at(A), 40), Ok(None));
+    }
+
+    #[test]
+    fn a_tag_that_is_gone_is_refused_also_when_it_was_seen_before() {
+        let mut r = Record::default();
+        decide(&mut r, PIN, A, &at(A), 10).unwrap();
+        let why = decide(&mut r, PIN, A, &Tag::Gone, 20).unwrap_err();
+        assert!(why.contains("has no tag v1.2.0"), "{why}");
+        assert!(decide(&mut r, PIN, A, &silent(), 30).is_err());
+    }
+
+    #[test]
+    fn with_no_answer_only_what_was_seen_at_this_commit_stands_and_since_when_is_said() {
+        let mut r = Record::default();
+        let why = decide(&mut r, PIN, A, &silent(), 5).unwrap_err();
+        assert!(why.contains("tehas plugin review demo"), "{why}");
+        assert!(why.contains("timed out"), "{why}");
+        decide(&mut r, PIN, A, &at(A), 10).unwrap();
+        for now in [20, 30] {
+            let note = decide(&mut r, PIN, A, &silent(), now).unwrap().unwrap();
+            assert!(note.contains(&iso(20)) && note.contains(&iso(10)), "{note}");
+        }
+        assert!(decide(&mut r, PIN, B, &silent(), 40).is_err());
+        // An answer ends the silence.
+        assert_eq!(decide(&mut r, PIN, A, &at(A), 50), Ok(None));
+        assert_eq!(r.stands(URL, V, A), Ok(None));
+    }
+
+    #[test]
+    fn a_version_is_kept_by_its_repository_and_apart_from_the_others() {
+        let mut r = Record::default();
+        decide(&mut r, PIN, A, &at(A), 10).unwrap();
+        decide(&mut r, ("demo", URL, "v1.3.0"), B, &at(B), 20).unwrap();
+        assert_eq!(r.stands(URL, V, A), Ok(None), "the first is not forgotten");
+        assert!(r.stands("https://h.example/other", V, A).is_err());
+        assert_eq!(Record::read(&r.json()), r);
+    }
+
+    #[test]
+    fn a_record_that_does_not_read_confirms_nothing() {
+        let mut r = Record::default();
+        decide(&mut r, PIN, A, &at(A), 10).unwrap();
+        let good = r.json();
+        for bad in [
+            String::new(),
+            "{".to_string(),
+            good.replace("\"api\":1", "\"api\":2"),
+            good.replace(A, "main"),
+            good.replace("\"at\"", "\"when\""),
+        ] {
+            assert_eq!(Record::read(&bad), Record::default(), "{bad}");
+        }
+    }
+}
