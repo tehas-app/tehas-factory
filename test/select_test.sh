@@ -142,29 +142,24 @@ done < <(real_crates | jq -r '.workspace_root as $r | .packages[] |
   [.name, "console" + (.manifest_path | ltrimstr($r) | rtrimstr("/Cargo.toml"))] | @tsv')
 
 # A crate's tests that run a sibling's program find it from current_exe. A crate
-# that starts to has to be added to `runs` in the selector. tehas-cycle's one
-# call finds the lib/ beside its libexec/, no program, so it stays off the list
-# while that is what the call does. The xtask's one call names itself, to run
-# each check of scripts/test.sh as its own test-task, no sibling's program. The
-# adapter host's one call finds the component beside its program, no program
-# either. The adapter's config law runs its own test binary again as a child,
-# with TEHAS_ADAPTER_LAW_FROM_ENV set, no sibling's program. The adapter's agent
-# config law runs its own test binary again as a child that answers the agent's
-# environment, no sibling's program. The token asker's finding laws run their
-# own test binary again as a child that stands in the law's own folder and names
-# the program beside it, behind the mask feature that builds the asker, no
-# sibling's program. The operator site's session laws run their own test binary
-# again as a child that holds the site and reads the environment, no sibling's
-# program. The entry's package laws run their own test binary again as a child
-# that holds the staged package and stubs the host's reads, no sibling's
-# program. The laws of the judged store run their own test binary again as a
-# child that moves the version, and the update way's law one that updates a
-# plain host, no sibling's program. The adapter's confine laws run their own
-# test binary again as a child that fences itself under a marker word, and its
-# record law one that writes the record of served calls, no sibling's program.
-# The ids' two calls ask for the adapter of a release's tree, which a test's
-# build folder never is. The operator's one call finds the JavaScript engine
-# beside its program, no program either.
+# that starts to has to be added to `runs` in the selector. These calls start no
+# sibling's program, and stay off the list while that is what they do.
+# tehas-cycle's one call finds the lib/ beside its libexec/. The xtask's one
+# names itself, to run each check of scripts/test.sh as its own test-task. The
+# adapter host's one finds the component beside its program, the operator's one
+# the JavaScript engine. The ids' two ask for the adapter of a release's tree,
+# which a test's build folder never is. The others run their own test binary
+# again as a child: the adapter's config law, with TEHAS_ADAPTER_LAW_FROM_ENV
+# set; its agent config law, which answers the agent's environment; its confine
+# laws, which fence themselves under a marker word; its record law, which writes
+# the record of served calls; the token asker's finding laws, which stand in the
+# law's own folder and name the program beside it, behind the mask feature that
+# builds the asker; the operator site's session laws, which hold the site and
+# read the environment; the entry's package laws, which hold the staged package
+# and stub the host's reads; the laws of the judged store, which move the
+# version; the update way's law, which updates a plain host; and the law of the
+# plugin operator's user units, which reads its setting. That last file is held
+# to its one call, word for word: a second one there is red.
 t_case "the real workspace: the list of programs names every crate that calls current_exe"
 dirs=$(real_crates | jq -r '.workspace_root as $r | .packages[] |
   [(.manifest_path | ltrimstr($r) | rtrimstr("/Cargo.toml") | ltrimstr("/")), .name] | @tsv')
@@ -212,8 +207,10 @@ own_way=$T_ROOT/console/ops/src/update/way.rs
 t_contains "$(grep -A4 current_exe "$own_way")" 'update::way::tests::the_plain_child'
 own_engine=$T_ROOT/console/operator/src/main.rs
 t_contains "$(grep -A1 current_exe "$own_engine")" 'with_file_name("engine").join("engine.wasm")'
+own_units=$T_ROOT/console/operator/tests/user_units/mod.rs
+t_eq "$(grep -A1 current_exe "$own_units" | tr -s ' ')" $' let mut law = Command::new(std::env::current_exe().expect("this test program"));\n law.args(["--exact", "with_no_program_installed_nothing_listens"])'
 called=$(grep -rl --include='*.rs' --exclude-dir=target current_exe "$T_ROOT/console" |
-  grep -vxF -e "$own_lib" -e "$own_task" -e "$own_component" -e "$own_child" -e "$own_ops" -e "$own_holds" -e "$own_view" -e "$own_setup" -e "$own_asker" -e "$own_dev" -e "$own_plan" -e "$own_entry" -e "$own_ids" -e "$own_judge" -e "$own_confine" -e "$own_agent" -e "$own_record" -e "$own_way" -e "$own_engine" | while read -r f; do
+  grep -vxF -e "$own_lib" -e "$own_task" -e "$own_component" -e "$own_child" -e "$own_ops" -e "$own_holds" -e "$own_view" -e "$own_setup" -e "$own_asker" -e "$own_dev" -e "$own_plan" -e "$own_entry" -e "$own_ids" -e "$own_judge" -e "$own_confine" -e "$own_agent" -e "$own_record" -e "$own_way" -e "$own_engine" -e "$own_units" | while read -r f; do
   rel=${f#"$T_ROOT"/console/}
   name=$(awk -F'\t' -v d="${rel%%/*}" '$1 == d { print $2 }' <<<"$dirs")
   echo "${name:-console}"
