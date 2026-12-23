@@ -3538,14 +3538,12 @@ fn a_read_only_instances_session_write_is_refused_by_the_sites_answer() {
     forge::rows_answered(&d.w);
     d.w.stub(DOCKER_BIN, &forge_docker(&d));
     fs::create_dir_all(d.t().join("fx")).unwrap();
-    // The mark of a session's token made on a read-only instance, which may
-    // write nothing.
-    write(
-        d.w.at()
-            .token_dir(TokenDir::Session)
-            .join("token.read-only"),
-        "",
-    );
+    // The mark of a token made on a read-only instance, which may write
+    // nothing: beside the session's and beside the one the supervisor lends,
+    // for the token command hands on neither without it.
+    for dir in [TokenDir::Session, TokenDir::Lend] {
+        write(d.w.at().token_dir(dir).join("token.read-only"), "");
+    }
     let sock = d.dev_behind(&[]);
     for line in [
         "forbidden: this actor may not do this",
