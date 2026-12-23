@@ -129,8 +129,8 @@ impl Roots {
     /// Roots with nothing but the run's own `/out`: every other root
     /// answers `missing` until core places it. The door's roots come
     /// whole from [`RunDirs::fresh`](crate::rundirs::RunDirs::fresh);
-    /// only the laws stand a lone `/out` this way.
-    #[cfg(any(test, feature = "testing"))]
+    /// only the laws and the fuzz body stand a lone `/out` this way.
+    #[cfg(any(test, feature = "testing", feature = "fuzzing"))]
     pub fn new(out: impl Into<PathBuf>) -> Roots {
         Roots {
             product: None,
