@@ -121,6 +121,14 @@ impl Memory {
         self.cap.saturating_sub(self.used)
     }
 
+    /// The bytes the limiter has counted: its own high-water mark, since
+    /// a counted growth is never given back. The law of the engine's
+    /// stepped clock reads it as a run's peak.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn used(&self) -> usize {
+        self.used
+    }
+
     /// `by` is `None` when the growth's bytes overflow.
     fn grow(&mut self, by: Option<usize>) -> wasmtime::Result<bool> {
         match by.and_then(|by| self.used.checked_add(by)) {

@@ -10,7 +10,7 @@ view to the factory's dashboard and may report on the pull requests a cycle
 leaves. It gets nothing a person did not grant, by name, for that commit.
 tehas fetches and checks a plugin but runs none now: the 1.x run path, with
 the container each run had, is gone ([What a run gets](#what-a-run-gets)).
-The GitHub plugin's path through an adapter upstream is still being built,
+The adapter plugin's path through an adapter upstream is still being built,
 does no work in this release, and a factory that has to work names no
 upstream.
 
@@ -91,7 +91,7 @@ each setting.
 
 1. **Pin it.** Add `<name>=<url>@<commit>` to `TEHAS_PLUGINS`: at most
    `TEHAS_PLUGINS_MAX` plugins (42 by default), each an `https://` address. A private repository works only when
-   the factory's GitHub App is installed on it.
+   the adapter's app is installed on it.
 2. **Read what it asks.** `tehas plugin review <name>` fetches the pin and
    prints each ask with the line of [the capability
    table](#what-each-capability-gives), whether the model runs on this host
@@ -103,10 +103,13 @@ each setting.
    nothing. An ask that is not granted refuses the plugin.
 4. **Say who sees the view.** `view` and `action:` need `TEHAS_DOMAIN` and
    `TEHAS_PLUGIN_ACCESS`, the least permission on `TEHAS_REPO` that lets a
-   person in: `read`, `triage`, `write`, `maintain` or `admin`. The gate
+   person in: `read`, `triage`, `write`, `maintain` or `admin`. The gate needs
+   both whatever is granted: `install.sh` installs and enables it whenever
+   `TEHAS_PLUGIN` is on, and without them it ends with 78 and its unit stays
+   failed. The gate
    reads the person's standing as the code host port's `Identity::standing`
    gives it. A custom role counts as `read` at most, never above, whatever
-   it allows, as it does for the dispatcher. On a public repository every GitHub account has `read`, so
+   it allows, as it does for the dispatcher. On a public repository every account on github.com has `read`, so
    the gate lets no one in with `read` or `triage` while the repository is
    public.
 5. **Bound it.** `model:<tokens>` is the most one run may spend.
@@ -264,12 +267,28 @@ else:
 A view is served only by the gate, `tehas-plugin-gate`, at
 `plugin-<name>.<domain>`, and only to a person who signed in with GitHub and
 has at least `TEHAS_PLUGIN_ACCESS` on `TEHAS_REPO`. The sign-in goes through
-the factory's GitHub App at `plugins.<domain>`. The gate checks the person's
+the adapter's app at `plugins.<domain>`. The gate checks the person's
 permission again every 10 minutes and on every press, by user id, and keeps
-no GitHub token. A session ends after 2 hours unused or 12 hours after the
+no adapter token. A session ends after 2 hours unused or 12 hours after the
 GitHub sign-in. Signing in on a second plugin name from the same sign-in
 does not start the 12 hours again, and a sign-in code taken after them opens
-nothing. A restart of the gate signs everyone out. The gate reads its
+nothing. A restart of the gate signs everyone out.
+
+A sign-in starts from a plugin's view, and only for a plugin that is pinned
+in `TEHAS_PLUGINS`, not named in `TEHAS_PLUGINS_OFF`, ready (`tehas plugin`
+says `ready`) and granted a view. For any other name
+`https://plugins.<domain>/_auth/start` answers 404 with a page that says no
+plugin of that name is served here. `plugin-<name>.<domain>` answers 404 for
+a name that is not pinned or is named in `TEHAS_PLUGINS_OFF` when the gate
+starts. A pinned plugin that is not ready still shows the sign-in page at its
+address, and its link answers that 404 page.
+
+Only an account that can see the adapter's app can sign in. The app that
+`tehas setup --new-app` makes is private: it can be installed only on the
+account that owns it, and GitHub shows its sign-in only to that account's
+members. A person outside it, an outside collaborator with access to
+`TEHAS_REPO` among them, gets GitHub's 404 page at the sign-in, whatever
+their permission on the repository. The gate reads its
 settings when it starts, so `tehas update` restarts a running gate: a
 changed `TEHAS_PLUGIN_ACCESS`, pin or grant applies, and everyone signed in
 signs in again.
@@ -408,7 +427,7 @@ code, which lives 60 seconds and works once. A request from a preview or
 another site cannot press an action.
 
 The gate holds at most 1024 sign-ins under way, each for up to 10 minutes,
-and at most 4 trips to GitHub for one sign-in. When that many are open, a
+and at most 4 trips to github.com for one sign-in. When that many are open, a
 new one gets "Too many sign-ins under way" (503) and the ones already under
 way still finish, so a flood of requests cannot end a person's sign-in. A
 flood can hold off new sign-ins, though: about 1024 requests fill the gate
@@ -433,7 +452,7 @@ on `TEHAS_PLUGIN_GATE_ADDR`, by default `TEHAS_HOST_ADDR`'s address on port
 8095, where the edge router reaches it. It ends with 78, and is not started
 again, when a setting or the App's client files are missing.
 [The gate of the views](/tools-control#the-gate-of-the-views) has the rest.
-A blessed plugin's vetted entry names its repository exactly as GitHub
+A blessed plugin's vetted entry names its repository exactly as the adapter
 answers it, owner and name in the same case, so after a rename or a case
 change the plugin is not blessed, the reason naming both spellings, until
 the entry is written the new way.
@@ -477,7 +496,7 @@ release ships the feature.
   ```
 
   Remove the file afterwards. Step by step:
-  [The client, for the plugins' sign-in](/github-app#the-client-for-the-plugins-sign-in).
+  [The client, for the plugins' sign-in](/adapter-app#the-client-for-the-plugins-sign-in).
 
 **The edge.**
 
@@ -625,7 +644,16 @@ reads the set and the folders each time it runs.
 ## The reference plugin: Floorplan
 
 [tehas-app/tehas-plugin-floorplan](https://github.com/tehas-app/tehas-plugin-floorplan)
-draws a [Floorplan](https://github.com/haydenschmitty/floorplan) map of the
+is a private repository: outside the tehas-app organisation it cannot be
+pinned or cloned. To try a view and its sign-in, pin a public plugin with a
+view, such as
+[tehas-app/tehas-plugin-hoststats](https://github.com/tehas-app/tehas-plugin-hoststats),
+whose view `view:host` shows the host the factory runs on. Its manifest asks
+for `view:host`, `feed:host`, `action:refresh` and `every:1m`; `tehas plugin
+review hoststats` prints the grants line to write. It has not been run as a
+plugin on a host of this release.
+
+Floorplan draws a [Floorplan](https://github.com/haydenschmitty/floorplan) map of the
 product. A refresh makes or refreshes the map with the model and shows it in
 the view, with a Refresh button. A hook rebuilds the map from a pull
 request's head with no model call and reports what the change added to
@@ -717,7 +745,7 @@ entry. The entry binds:
 | `repo` | The plugin's repository, owner and name. |
 | `commit` | The vetted commit. |
 | `version` | The release the commit is: its tag without the `v`, `x.y.z` with at most one `-beta.N` or `-rc.N`. A pre-release entry need not equal the manifest's `version` at the commit: the manifest may hold none. |
-| `dist_sha256`, `manifest_sha256` | The hashes of `dist/` and of the manifest. |
+| `dist_sha256`, `manifest_sha256` | The hash of the files under `dist/` alone, as `tehas plugin check` prints it, and the hash of the manifest. |
 | `routes_sha256`, `origins` | An adapter's route table hash and its origins; an ordinary plugin has neither. |
 | `vendor`, `wasm` | Each library with its upstream, and each module, hashed and rebuilt. |
 | `grants` | The grants the commit asks. |
@@ -780,7 +808,9 @@ rules. A host will apply them once it fetches a list.
 Who may sign the list is the release's gate file `api/plugins-signers`,
 its shape `api/plugins-signers.schema.json`, which ships from
 2.1.0-beta.3 on the same terms. It has `api` and `signers`; each signer
-names the `issuer`, the `repository` by `name` and by `id`, the numeric
+names the `issuer`, the web `address` the certificate writes before the
+repository (one https address of one host ending with a slash), the
+`repository` by `name` and by `id`, the numeric
 repository id (1 to 20 digits with no leading zero, as `1468331042`), the
 `workflow` (the repository's own `vet.yml` at
 `refs/heads/main`), the `source_ref` and the `triggers` that may sign, `push` or
@@ -798,7 +828,7 @@ among them, refuses the file and blesses nobody.
   `tehas update` and their exit statuses.
 - [The settings table](/tools#instance-settings): every `TEHAS_PLUGIN*` rule.
 - [tehasbot](/tools-tehasbot): the units' commands.
-- [A GitHub App](/github-app): its permissions and the sign-in's client.
+- [A GitHub App](/adapter-app): its permissions and the sign-in's client.
 - [The edge](/edge#plugins-views): the plugins' names and the gate's address.
 - [What the feature leaves visible](/contract#plugins) while it is building.
 - [Features](/features): how far plugins are built and proven.

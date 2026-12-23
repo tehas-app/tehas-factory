@@ -10,7 +10,7 @@
 . "$(dirname "$0")/lib.sh" || exit 1
 
 repo=$T/checkout
-T_ENV=(PATH="$T/bin:/usr/bin:/bin" TEHAS_TEST_JOBS=1 TMPDIR="$T")
+T_ENV=(PATH="$T/bin:/usr/bin:/bin" TEHAS_TEST_JOBS=1 TEHAS_TEST_SPEED=1 TMPDIR="$T")
 
 # The task, built once. The scratch checkout has no workspace, so its
 # select-tests.sh runs this build over the checkout.
@@ -47,7 +47,7 @@ workspace() {
 {"workspace_root": "/w", "packages": [
   {"name": "console", "manifest_path": "/w/Cargo.toml", "dependencies": [
     {"name": "serde_json", "kind": null},
-    {"name": "tehas-core", "kind": null, "path": "/w/core"}, {"name": "tehas-github", "kind": null, "path": "/w/github"}]},
+    {"name": "tehas-core", "kind": null, "path": "/w/core"}]},
   {"name": "store", "manifest_path": "/w/store/Cargo.toml", "dependencies": [
     {"name": "tehas-core", "kind": null, "path": "/w/core"}]},
   {"name": "tehas-core", "manifest_path": "/w/core/Cargo.toml", "dependencies": []},
@@ -55,7 +55,7 @@ workspace() {
     {"name": "tehas-core", "kind": null, "path": "/w/core"}]},
   {"name": "tehas-dispatch", "manifest_path": "/w/dispatch/Cargo.toml", "dependencies": [
     {"name": "tehas-core", "kind": null, "path": "/w/core"}]},
-  {"name": "tehas-github", "manifest_path": "/w/github/Cargo.toml", "dependencies": [{"name": "tehas-core", "kind": null, "path": "/w/core"}]}, {"name": "tehas-mcp", "manifest_path": "/w/mcp/Cargo.toml", "dependencies": [
+{"name": "tehas-mcp", "manifest_path": "/w/mcp/Cargo.toml", "dependencies": [
     {"name": "tehas-core", "kind": null, "path": "/w/core"}]},
   {"name": "report", "manifest_path": "/w/report/Cargo.toml", "dependencies": [
     {"name": "store", "kind": "dev", "path": "/w/store"}]},
@@ -85,13 +85,29 @@ t_case "the real workspace: an MCP change selects the crates that read its tools
 # analytics/tests/sessions_contract.rs reads the snapshot with the MCP
 # server's tools and the console's surface test reads the tool table, so an
 # MCP change selects the server, the console package and their dependents.
-t_eq "$(real_pick console/mcp/src/tools.rs)" "$(printf 'crate %s\n' analytics console store tehas-cycle tehas-dispatch tehas-github tehas-mcp tehas-operator tehas-ops tehas-plugin tehas-plugin-gate tehas-xtask)"
+t_eq "$(real_pick console/mcp/src/tools.rs)" "$(printf 'crate %s\n' analytics console store tehas-cycle tehas-dispatch tehas-mcp tehas-operator tehas-ops tehas-plugin tehas-plugin-gate tehas-xtask)"
 
 t_case "the real workspace: a store change selects the crates that run the store"
-t_eq "$(real_pick console/store/src/db.rs)" "$(printf 'crate %s\n' analytics console store tehas-cycle tehas-dispatch tehas-github tehas-mcp tehas-operator tehas-ops tehas-plugin tehas-plugin-gate tehas-xtask)"
+t_eq "$(real_pick console/store/src/db.rs)" "$(printf 'crate %s\n' console store tehas-cycle tehas-dispatch tehas-operator tehas-ops tehas-plugin tehas-plugin-gate tehas-xtask)"
 
 t_case "the real workspace: a core change selects the whole workspace"
 t_eq "$(real_pick console/core/src/lib.rs)" "cargo"
+
+# A cargo whose offline build fails until the locked crates are fetched, as on
+# a fresh runner (#5791). Its run prints one selection line.
+t_case "a crate not fetched yet is fetched once, and a fetch that fails is named"
+mkdir -p "$T/sel/scripts" "$T/selbin"
+cp "$T_ROOT/scripts/select-tests.sh" "$T/sel/scripts/"
+printf '#!/usr/bin/env bash\necho "$1" >>%q/cargo-calls\ncase $1 in build) [ -e %q/fetched ] ;; fetch) [ ! -e %q/no-net ] && touch %q/fetched ;; run) [ -e %q/fetched ] && echo "test test/a_test.sh" ;; esac\n' \
+  "$T/sel" "$T/sel" "$T/sel" "$T/sel" "$T/sel" >"$T/selbin/cargo"
+chmod +x "$T/selbin/cargo"
+t_eq "$(PATH="$T/selbin:$PATH" bash "$T/sel/scripts/select-tests.sh" x 2>&1)" "test test/a_test.sh"
+t_eq "$(tr '\n' ' ' <"$T/sel/cargo-calls")" "build fetch build run "
+rm -f "$T/sel/cargo-calls" "$T/sel/fetched" && touch "$T/sel/no-net"
+out=$(PATH="$T/selbin:$PATH" bash "$T/sel/scripts/select-tests.sh" x 2>&1) && t_bad "a failed fetch selected: $out"
+t_contains "$out" "cargo could not fetch the workspace's locked crates"
+t_eq "$(tr '\n' ' ' <"$T/sel/cargo-calls")" "build fetch "
+rm -rf "$T/sel" "$T/selbin"
 
 # The tests that run a built program take it from the run, so a change under
 # console/ needs them. A helper of test/lib.sh that copies a program in
@@ -108,7 +124,7 @@ t_case "the real workspace: a core change selects every shell test"
 picked=$(bash "$T_ROOT/scripts/select-tests.sh" console/core/src/settings/load.rs 2>&1)
 for f in refresh_test.sh login_test.sh \
   config_test.sh sandbox_argv_test.sh \
-  shim_writes_log_test.sh; do
+  adapter_app_test.sh; do
   t_contains "$picked" "est test/$f"
 done
 [ "$(grep -cE '^(test|omit) test/' <<<"$picked")" = "$(find "$T_ROOT/test" -maxdepth 1 -name '*_test.sh' | wc -l)" ] ||
@@ -126,17 +142,24 @@ done < <(real_crates | jq -r '.workspace_root as $r | .packages[] |
   [.name, "console" + (.manifest_path | ltrimstr($r) | rtrimstr("/Cargo.toml"))] | @tsv')
 
 # A crate's tests that run a sibling's program find it from current_exe. A crate
-# that starts to has to be added to `runs` in the selector. tehas-cycle's one call
-# finds the lib/ beside its libexec/, no program, so it stays off the list while
-# that is what the call does. The xtask's one call names itself, to run each
-# check of scripts/test.sh as its own test-task, no sibling's program. The
-# adapter host's one call finds the component beside its program, no program
-# either. The adapter's config law runs its own test binary again as a child,
-# with TEHAS_ADAPTER_LAW_FROM_ENV set, no sibling's program. The operator site's
-# session laws run their own test binary again as a child that holds the site
-# and reads the environment, no sibling's program. The entry's package laws
-# run their own test binary again as a child that holds the staged package and
-# stubs the host's reads, no sibling's program.
+# that starts to has to be added to `runs` in the selector. These calls start no
+# sibling's program, and stay off the list while that is what they do.
+# tehas-cycle's one call finds the lib/ beside its libexec/. The xtask's one
+# names itself, to run each check of scripts/test.sh as its own test-task. The
+# adapter host's one finds the component beside its program, the operator's one
+# the JavaScript engine. The ids' two ask for the adapter of a release's tree,
+# which a test's build folder never is. The others run their own test binary
+# again as a child: the adapter's config law, with TEHAS_ADAPTER_LAW_FROM_ENV
+# set; its agent config law, which answers the agent's environment; its confine
+# laws, which fence themselves under a marker word; its record law, which writes
+# the record of served calls; the token asker's finding laws, which stand in the
+# law's own folder and name the program beside it, behind the mask feature that
+# builds the asker; the operator site's session laws, which hold the site and
+# read the environment; the entry's package laws, which hold the staged package
+# and stub the host's reads; the laws of the judged store, which move the
+# version; the update way's law, which updates a plain host; and the law of the
+# plugin operator's user units, which reads its setting. That last file is held
+# to its one call, word for word: a second one there is red.
 t_case "the real workspace: the list of programs names every crate that calls current_exe"
 dirs=$(real_crates | jq -r '.workspace_root as $r | .packages[] |
   [(.manifest_path | ltrimstr($r) | rtrimstr("/Cargo.toml") | ltrimstr("/")), .name] | @tsv')
@@ -157,12 +180,37 @@ own_view=$T_ROOT/console/ops/src/plugin/narrow_tests.rs
 t_contains "$(grep -A8 current_exe "$own_view")" 'plugin::narrow::tests::the_view_has_no_other_bits'
 own_setup=$T_ROOT/console/ops/src/setup.rs
 t_contains "$(grep -A3 current_exe "$own_setup")" 'setup::tests::the_files_home_child'
-own_session=$T_ROOT/console/ops/src/github/tests/served_session_tests.rs
-t_contains "$(grep -A3 current_exe "$own_session")" 'github::tests::served_session_tests::the_child_gives_a_served_session'
+own_asker=$T_ROOT/console/core/src/token_ask.rs
+t_contains "$(grep -A3 current_exe "$own_asker")" 'token_ask::tests::the_child_names_the_program'
+own_dev=$T_ROOT/console/src/dev.rs
+t_contains "$(grep -A3 current_exe "$own_dev")" 'tokens_cmd_from'
+t_contains "$(grep -A4 'fn tokens_cmd_from' "$own_dev")" 'dev::tests::the_child_walks_the_dev_session_road'
+own_plan=$T_ROOT/console/src/plan/start.rs
+t_contains "$(grep -A3 current_exe "$own_plan")" 'tokens_cmd_from'
+t_contains "$(grep -A4 'fn tokens_cmd_from' "$own_plan")" 'plan::start::tests::the_child_walks_the_plan_session_road'
 own_entry=$T_ROOT/console/ops/src/update/entry.rs
 t_contains "$(grep -A3 current_exe "$own_entry")" 'update::entry::tests::the_entry_child'
+own_ids=$T_ROOT/console/ops/src/ids.rs
+t_contains "$(grep -A5 current_exe "$own_ids")" 'program_of_the_release('
+own_judge=$T_ROOT/console/ops/src/update/judge.rs
+t_contains "$(grep -A3 current_exe "$own_judge")" 'update::judge::tests::the_move_child'
+own_confine=$T_ROOT/console/adapter/src/confine.rs
+t_contains "$(grep -A3 current_exe "$own_confine")" 'confine::tests::{name}'
+t_contains "$(grep 'const MARK' "$own_confine")" '"TEHAS_ADAPTER_CONFINE_LAW"'
+own_agent=$T_ROOT/console/adapter/src/config/agent_tests.rs
+t_contains "$(grep -A3 current_exe "$own_agent")" 'config::agent_tests::agent_env_in_a_child'
+t_contains "$(grep 'const CHILD' "$own_agent")" '"TEHAS_ADAPTER_LAW_AGENT_ENV"'
+own_record=$T_ROOT/console/adapter/src/child_tests.rs
+t_contains "$(grep -A3 current_exe "$own_record")" '.arg(LAW)'
+t_contains "$(grep 'const LAW' "$own_record")" '"child_tests::a_fenced_child_writes_its_served_call_to_the_record"'
+own_way=$T_ROOT/console/ops/src/update/way.rs
+t_contains "$(grep -A4 current_exe "$own_way")" 'update::way::tests::the_plain_child'
+own_engine=$T_ROOT/console/operator/src/main.rs
+t_contains "$(grep -A1 current_exe "$own_engine")" 'with_file_name("engine").join("engine.wasm")'
+own_units=$T_ROOT/console/operator/tests/user_units/mod.rs
+t_eq "$(grep -A1 current_exe "$own_units" | tr -s ' ')" $' let mut law = Command::new(std::env::current_exe().expect("this test program"));\n law.args(["--exact", "with_no_program_installed_nothing_listens"])'
 called=$(grep -rl --include='*.rs' --exclude-dir=target current_exe "$T_ROOT/console" |
-  grep -vxF -e "$own_lib" -e "$own_task" -e "$own_component" -e "$own_child" -e "$own_ops" -e "$own_holds" -e "$own_view" -e "$own_setup" -e "$own_session" -e "$own_entry" | while read -r f; do
+  grep -vxF -e "$own_lib" -e "$own_task" -e "$own_component" -e "$own_child" -e "$own_ops" -e "$own_holds" -e "$own_view" -e "$own_setup" -e "$own_asker" -e "$own_dev" -e "$own_plan" -e "$own_entry" -e "$own_ids" -e "$own_judge" -e "$own_confine" -e "$own_agent" -e "$own_record" -e "$own_way" -e "$own_engine" -e "$own_units" | while read -r f; do
   rel=${f#"$T_ROOT"/console/}
   name=$(awk -F'\t' -v d="${rel%%/*}" '$1 == d { print $2 }' <<<"$dirs")
   echo "${name:-console}"
@@ -283,7 +331,7 @@ t_contains "$t_out" "front page files, the crates tehas-mcp"
 t_eq "$(grep -c 'the tests of' <<<"$t_out")" 1
 t_contains "$t_out" "ok    the tests of tehas-mcp"
 t_lacks "$t_out" "the workspace's tests"
-t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --no-fail-fast --manifest-path console/Cargo.toml -p tehas-mcp"
+t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --manifest-path console/Cargo.toml -p tehas-mcp"
 
 t_case "verify.sh --changed gives cargo every crate of the change"
 gitrepo
@@ -293,7 +341,7 @@ echo "// x" >"$repo/console/dispatch/src/poll.rs"
 t_run "cd '$repo' && bash scripts/verify.sh --changed"
 t_eq "$t_rc" 0
 t_contains "$t_out" "ok    the tests of console store tehas-dispatch"
-t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --no-fail-fast --manifest-path console/Cargo.toml -p console -p store -p tehas-dispatch"
+t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --manifest-path console/Cargo.toml -p console -p store -p tehas-dispatch"
 
 t_case "verify.sh --changed fails when a crate's tests fail"
 gitrepo
@@ -314,7 +362,7 @@ t_run "cd '$repo' && bash scripts/verify.sh --changed"
 t_eq "$t_rc" 0
 t_contains "$t_out" "front page files, the workspace"
 t_contains "$t_out" "ok    the workspace's tests"
-t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --no-fail-fast --manifest-path console/Cargo.toml --workspace"
+t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --manifest-path console/Cargo.toml --workspace"
 
 t_case "verify.sh --changed tests the whole workspace when metadata cannot be read"
 gitrepo
@@ -325,7 +373,7 @@ echo "// x" >"$repo/console/mcp/src/tools.rs"
 t_run "cd '$repo' && bash scripts/verify.sh --changed"
 t_eq "$t_rc" 0
 t_contains "$t_out" "ok    the workspace's tests"
-t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --no-fail-fast --manifest-path console/Cargo.toml --workspace"
+t_eq "$(cat "$T/cargo-args")" "test --locked --quiet --manifest-path console/Cargo.toml --workspace"
 
 t_case "the plain and the full gate test the whole workspace, whatever the change"
 for mode in "" --full; do

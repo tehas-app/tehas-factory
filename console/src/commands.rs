@@ -25,14 +25,13 @@
 //!   console tehas epics [--json]
 //!   console tehas dev <arguments>
 //!   console tehas dev-login "Name <email>" [-- <pi arguments>]
-//!   console tehas github writes
 //!   console tehas plugin [--json]
 //!   console tehas remote offers|take|download|token|check-in|result|stopped ...
 //!   console tehas|tehasbot mcp serve|key
 //!   console tehasbot health
 //!   console tehasbot status
-//!   console tehasbot github-token [--cycle | --session | --access | --release] [--check]
-//!   console tehasbot github-writes
+//!   console tehasbot adapter-token [--cycle | --session | --read | --release] [--check]
+//!   console tehasbot git-credential get|store|erase
 //!
 //! status, disk, top and mcp key need no settings, and dev loads its own. The
 //! rest run under `console run` (src/run.rs), which first asks [`check`] with the
@@ -228,15 +227,17 @@ pub fn tehas(given: &[String]) -> u8 {
         "drain" => holds::drain(rest),
         "history" => history::main(rest),
         "export" => export::main(rest),
-        "stop" => stop::main(rest, path_tickets),
+        "stop" => stop::main(rest, stop_tickets),
         "freeze" => freeze::freeze(rest),
         "thaw" => freeze::thaw(rest),
         "dev" => dev::start(rest),
         "dev-login" => dev::login(rest),
         "mcp" => mcp::main(rest),
-        "github" => github_verb(rest),
         "wake" => wake::main(rest),
         "epics" => epics::command(rest),
+        // The dead writes verb keeps its frozen answer under the old group:
+        // the plain words, 1 (api/frozen-2.x.txt).
+        "github" if rest.first().map(String::as_str) == Some("writes") => refuses_writes(),
         _ => {
             eprintln!("console tehas: no such command: {command}");
             64
@@ -244,18 +245,16 @@ pub fn tehas(given: &[String]) -> u8 {
     }
 }
 
-const GITHUB: &str = include_str!("usage/github.txt");
+const GITHUB: &str = include_str!("usage/adapter.txt");
 
-/// `tehas github writes`. `tehas github check` runs under the settings as
-/// `tehasbot github-token --check` (src/front.rs), so it is not met here.
-fn github_verb(given: &[String]) -> u8 {
-    match given {
-        [verb] if verb == "writes" => crate::wiring::github_writes(&[]),
-        _ => {
-            eprint!("{GITHUB}");
-            64
-        }
-    }
+/// The plain words the dead writes verb answers with, as the frozen list
+/// promises: the command went with the built in code host, and the
+/// operator's adapter makes the writes (api/frozen-2.x.txt, exit 1).
+const WRITES_REFUSAL: &str = "the factory no longer keeps a list of the writes of a gh shim: the operator adapter makes them";
+
+fn refuses_writes() -> u8 {
+    eprintln!("tehas: {WRITES_REFUSAL}");
+    exit::FAILED
 }
 
 pub fn tehasbot(given: &[String]) -> u8 {
@@ -263,11 +262,15 @@ pub fn tehasbot(given: &[String]) -> u8 {
         Some("health") => health::loaded(),
         Some("status") => queue::main(),
         Some("mcp") => mcp::main(&given[1..]),
+        Some("adapter-token") => github::main(&given[1..]),
+        Some("git-credential") => github::git_credential(&given[1..]),
+        // The 2.1 word answers as the new verb does; the route said its notice (front.rs).
         Some("github-token") => github::main(&given[1..]),
-        Some("github-writes") => crate::wiring::github_writes(&given[1..]),
+        // The dead writes verb keeps its frozen answer: the plain words, 1.
+        Some("github-writes") => refuses_writes(),
         _ => {
             eprintln!(
-                "console tehasbot: usage: health | status | mcp | github-token [--cycle | --session | --access | --release] [--check] | github-writes"
+                "console tehasbot: usage: health | status | mcp | adapter-token [--cycle | --session | --read | --release] [--check] | git-credential get|store|erase"
             );
             64
         }
@@ -400,7 +403,14 @@ pub fn check(given: &[String]) -> u8 {
         },
         ["tehasbot", "clean"] => clean_words(rest),
         ["tehasbot", "dispatch"] => dispatch_words(rest),
+        ["tehasbot", "adapter-token"] => github::words(rest).map(|_| ()),
         ["tehasbot", "github-token"] => github::words(rest).map(|_| ()),
+        // git stores and erases after most calls: both end here, with no settings.
+        ["tehasbot", "git-credential"] => match github::credential_words(rest) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(ANSWERED),
+            Err(rc) => Err(rc),
+        },
         ["tehasbot", "preview"] => preview_words(rest),
         _ => Ok(()),
     };
@@ -460,7 +470,7 @@ pub fn text(command: &str) -> Option<&'static str> {
         "epics" => include_str!("usage/epics.txt"),
         "export" => include_str!("usage/export.txt"),
         "freeze" => freeze::FREEZE_USAGE,
-        "github" => GITHUB,
+        "github" | "adapter" => GITHUB,
         "history" => include_str!("usage/history.txt"),
         "host-message" => include_str!("usage/host-message.txt"),
         "index" => include_str!("usage/index.txt"),
@@ -508,114 +518,48 @@ pub fn usage(given: &[String]) -> u8 {
     }
 }
 
-/// A tickets handle on `repo` that asks with gh of `PATH`, each call in
-/// `bound`. `host/env.sh` puts the GitHub App shim first there on every
-/// host, so the handle asks as the factory's App: it fails with no App,
-/// and under `TEHAS_READ_ONLY=1` it does nothing yet reports success
-/// (known issue #3653). A person's shell that never sourced it asks with
-/// their own gh.
-fn path_tickets(repo: &str, bound: std::time::Duration) -> Box<dyn tehas_ports::TicketWrites> {
-    crate::wiring::tickets(repo, crate::wiring::host_gh(), bound)
+/// The write handle of `tehas stop`, from the operator's site: the
+/// repository and the bound of one call are the site's own.
+fn stop_tickets(
+    _repo: &str,
+    _bound: std::time::Duration,
+) -> Result<Box<dyn tehas_ports::TicketWrites>, String> {
+    crate::wiring::tickets("stop")
 }
 
-/// A tickets read handle on `repo` for the approval read of `tehas start`.
-/// The adapter host's directory comes from `TEHAS_ADAPTER_SOCK_DIR` or the
-/// dispatcher's drop in, and only where the adapter host is installed and
-/// on for this home; a drop in that gives no usable directory is refused
-/// by name, and the start refuses on a refusal: it does not ask GitHub
-/// another way. With no directory named the start reads GitHub directly,
-/// as the poll does: the built-in handle asks with gh of `PATH`, where
-/// `host/env.sh` puts the GitHub App shim first, so the read asks as the
-/// factory's App. The bound of one call is the read's own READ_BOUND,
-/// named in the opener a law drives; `bound` is the same constant as
-/// `start::main` hands.
+/// The tickets read handle of the approval read of `tehas start`, from the
+/// operator's site. The adapter host's directory comes from
+/// `TEHAS_ADAPTER_SOCK_DIR` or the dispatcher's drop in, and only where the
+/// adapter host is installed and on for this home; a drop in that gives no
+/// usable directory is refused by name, and the start refuses on a refusal
+/// and where no site stands: it says the reason and records nothing, and
+/// GitHub is asked no other way. The repository and the bound of one call are
+/// the site's own.
 fn start_tickets(
-    repo: &str,
-    bound: std::time::Duration,
+    _repo: &str,
+    _bound: std::time::Duration,
 ) -> Result<Box<dyn tehas_ports::Tickets>, String> {
-    start_opener(
-        &tehas_core::features::env_lookup,
-        crate::wiring::home_pin,
-        crate::wiring::host_gh(),
-    )(repo, bound)
-    .0
+    let (home, pin) = crate::wiring::home_pin();
+    start_read(&tehas_core::features::env_lookup, home.as_deref(), pin)
 }
 
-/// The opener the command hands `start::main`, with its parts given: the
-/// environment `lookup`, the read of the instance home and the project's
-/// `pin` (`home_pin`), and the `program` of the direct path. The repository
-/// comes when `start::main` calls it; the bound of one call is the read's
-/// own READ_BOUND, named once in the read's chain below and not by the
-/// caller, so a law driving this very opener pins the constant the
-/// production read runs under.
-fn start_opener<'a>(
-    lookup: &'a dyn Fn(&str) -> Option<String>,
-    home_pin: impl FnOnce() -> (
-            Option<std::path::PathBuf>,
-            Result<Option<tehas_ports::ProjectId>, String>,
-        ) + 'a,
-    program: &'a str,
-) -> impl FnOnce(&str, std::time::Duration) -> (Result<Box<dyn tehas_ports::Tickets>, String>, Handed) + 'a
-{
-    move |repo, _bound| start_tickets_over(lookup, home_pin, program, repo)
-}
-
-/// The read driven with its parts given: the environment `lookup`, the
-/// read of the instance home and the project's `pin` (`home_pin`), the
-/// `program` of the direct path and the repository. The bound of one call
-/// is the read's own READ_BOUND, the one constant in the opener's chain,
-/// so no caller can hand another. The answer is the read's, pair included.
-fn start_tickets_over(
-    lookup: &dyn Fn(&str) -> Option<String>,
-    home_pin: impl FnOnce() -> (
-        Option<std::path::PathBuf>,
-        Result<Option<tehas_ports::ProjectId>, String>,
-    ),
-    program: &str,
-    repo: &str,
-) -> (Result<Box<dyn tehas_ports::Tickets>, String>, Handed) {
-    let (home, pin) = home_pin();
-    start_read(
-        lookup,
-        home.as_deref(),
-        pin,
-        repo,
-        program,
-        crate::start::READ_BOUND,
-    )
-}
-
-/// What the direct path handed its runner: the program and the bound of
-/// one call, given back whatever the answer, so a law reads from the pair
-/// that a refusal made no runner.
-type Handed = Option<(String, std::time::Duration)>;
-
-/// The branch of the start's read as one function a law can drive: the
-/// environment `lookup`, the instance `home` and the project's `pin` on
-/// record as the caller read them, the repository, the `program` of the
-/// direct path and the `bound` of one call all come from the caller, so a
-/// law names the host and sees what the command would do. The answer is
-/// the handle or the reason there is none, and always what the direct path
-/// handed its runner: a refusal must have handed nothing, or no gh was
-/// made behind it.
+/// The start's read as one function a law can drive: the environment
+/// `lookup`, the instance `home` and the project's `pin` on record as the
+/// caller read them, so a law names the host and sees what the command
+/// would do. The answer is the handle of the operator's site or the reason
+/// there is none.
 fn start_read(
     lookup: &dyn Fn(&str) -> Option<String>,
     home: Option<&std::path::Path>,
     pin: Result<Option<tehas_ports::ProjectId>, String>,
-    repo: &str,
-    program: &str,
-    bound: std::time::Duration,
-) -> (Result<Box<dyn tehas_ports::Tickets>, String>, Handed) {
-    // The branch itself is ops' one composition; what is kept here is what
-    // the direct path hands its runner, given back whatever the answer so
-    // a law can read it without a gh ever running.
-    let handed = std::cell::RefCell::new(None);
-    let answer = tehas_ops::github::operator_tickets(lookup, home, "start", pin, || {
-        let runner = tehas_core::forge::Bounded::new(program, bound);
-        *handed.borrow_mut() = Some((runner.program.clone(), runner.bound));
-        crate::wiring::tickets_over(repo, Box::new(runner))
-    });
-    (answer, handed.into_inner())
+) -> Result<Box<dyn tehas_ports::Tickets>, String> {
+    crate::wiring::tickets_read(
+        lookup,
+        home,
+        pin,
+        "start",
+        tehas_ops::operator::operator_site_in,
+    )
 }
 
 #[cfg(test)]
@@ -667,88 +611,23 @@ mod tests {
         std::fs::write(&path, text).expect("the drop in is written");
     }
 
-    /// A release host where the plugin part never ran: the adapter
-    /// program stands in `libexec` because every release install puts it
-    /// there, the person's home holds no drop in and the environment names
-    /// no socket directory. The start reads GitHub directly, as the poll
-    /// does, over the program and bound of the direct path.
-    #[test]
-    fn the_start_of_a_release_host_without_a_drop_in_reads_directly() {
-        let home = adapter_home("noplug");
-        let person = temp_home("person-noplug");
-        let pairs = vec![pair("HOME", person.to_str().unwrap())];
-        let (answer, handed) = start_read(
-            &fixed(&pairs),
-            Some(&home),
-            Ok(None),
-            "acme/widget",
-            "gh-under-law",
-            crate::start::READ_BOUND,
-        );
-        answer.expect("a host without the plugin part reads GitHub directly");
-        assert_eq!(
-            handed,
-            Some(("gh-under-law".to_string(), crate::start::READ_BOUND)),
-            "the direct path made the runner, with the start's own bound"
-        );
-        let _ = std::fs::remove_dir_all(&home);
-        let _ = std::fs::remove_dir_all(&person);
-    }
-
-    /// A `TEHAS_ADAPTER_SOCK_DIR` of spaces names no directory: a blank
-    /// value counts as unset, and with no drop in the start reads GitHub
-    /// directly over the program and bound of the direct path, instead of
-    /// asking an operator at a directory no word names.
-    #[test]
-    fn a_whitespace_only_socket_directory_in_the_environment_reads_directly() {
-        let home = adapter_home("blank");
-        let pairs = vec![
-            pair(tehas_core::features::TEST_VAR, "adapter"),
-            pair(tehas_core::features::ADAPTER_SOCK_VAR, "   "),
-        ];
-        let (answer, handed) = start_read(
-            &fixed(&pairs),
-            Some(&home),
-            Ok(None),
-            "acme/widget",
-            "gh-under-law",
-            crate::start::READ_BOUND,
-        );
-        answer.expect("a blank value names nothing and leaves the read direct");
-        assert_eq!(
-            handed,
-            Some(("gh-under-law".to_string(), crate::start::READ_BOUND)),
-            "the direct path made the runner, with the start's own bound"
-        );
-        let _ = std::fs::remove_dir_all(&home);
-    }
-
     /// The plugin part left its drop in and gave no usable directory: the
-    /// read refuses by name, naming the file and the setting, and the gh
-    /// program of the direct path never becomes a runner.
+    /// read refuses by name, naming the file and the setting.
     #[test]
-    fn a_drop_in_without_a_usable_directory_refuses_without_a_runner() {
+    fn a_drop_in_without_a_usable_directory_refuses() {
         let home = adapter_home("badplug");
         let person = temp_home("person-badplug");
         plant_drop_in(&person, "[Service]\nEnvironment=TEHAS_ADAPTER_SOCK_DIR=\n");
         let pairs = vec![pair("HOME", person.to_str().unwrap())];
-        let (answer, handed) = start_read(
-            &fixed(&pairs),
-            Some(&home),
-            Ok(None),
-            "acme/widget",
-            "gh-under-law",
-            crate::start::READ_BOUND,
-        );
+        let answer = start_read(&fixed(&pairs), Some(&home), Ok(None));
         let Err(why) = answer else {
-            panic!("the start ran gh where its drop in names no directory");
+            panic!("the start read where its drop in names no directory");
         };
         assert!(why.contains("TEHAS_ADAPTER_SOCK_DIR"), "{why}");
         assert!(
             why.contains("tehas-dispatch.service.d/tehas-adapter.conf"),
             "{why}"
         );
-        assert_eq!(handed, None, "a refusal makes no gh runner, none handed");
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&person);
     }
@@ -759,7 +638,7 @@ mod tests {
     /// root reads a directory closed to everyone else: the law then prints
     /// its reason and steps aside.
     #[test]
-    fn a_drop_in_under_an_unsearchable_directory_refuses_without_a_runner() {
+    fn a_drop_in_under_an_unsearchable_directory_refuses() {
         use std::os::unix::fs::PermissionsExt;
         let home = adapter_home("noperm");
         let person = temp_home("person-noperm");
@@ -781,23 +660,15 @@ mod tests {
             return;
         }
         let pairs = vec![pair("HOME", person.to_str().unwrap())];
-        let (answer, handed) = start_read(
-            &fixed(&pairs),
-            Some(&home),
-            Ok(None),
-            "acme/widget",
-            "gh-under-law",
-            crate::start::READ_BOUND,
-        );
+        let answer = start_read(&fixed(&pairs), Some(&home), Ok(None));
         let Err(why) = answer else {
-            panic!("the start ran gh where its drop in cannot be read");
+            panic!("the start read where its drop in cannot be read");
         };
         assert!(why.contains("cannot be read"), "{why}");
         assert!(
             why.contains("tehas-dispatch.service.d/tehas-adapter.conf"),
             "{why}"
         );
-        assert_eq!(handed, None, "a refusal makes no gh runner, none handed");
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755))
             .expect("the directory opens again");
         let _ = std::fs::remove_dir_all(&home);
@@ -806,9 +677,9 @@ mod tests {
 
     /// tehas-adapter.conf is a link whose target is gone: the entry stands
     /// where the drop in should be and its read fails, so the start gives
-    /// the refusal naming the file and the setting, and makes no runner.
+    /// the refusal naming the file and the setting.
     #[test]
-    fn a_drop_in_that_is_a_link_to_nothing_refuses_without_a_runner() {
+    fn a_drop_in_that_is_a_link_to_nothing_refuses() {
         let home = adapter_home("dangle");
         let person = temp_home("person-dangle");
         let dir = person.join(".config/systemd/user/tehas-dispatch.service.d");
@@ -819,33 +690,23 @@ mod tests {
         )
         .expect("the link is made");
         let pairs = vec![pair("HOME", person.to_str().unwrap())];
-        let (answer, handed) = start_read(
-            &fixed(&pairs),
-            Some(&home),
-            Ok(None),
-            "acme/widget",
-            "gh-under-law",
-            crate::start::READ_BOUND,
-        );
+        let answer = start_read(&fixed(&pairs), Some(&home), Ok(None));
         let Err(why) = answer else {
-            panic!("the start ran gh beside a drop in that cannot be read");
+            panic!("the start read beside a drop in that cannot be read");
         };
         assert!(why.contains("cannot be read"), "{why}");
         assert!(
             why.contains("tehas-dispatch.service.d/tehas-adapter.conf"),
             "{why}"
         );
-        assert_eq!(handed, None, "a refusal makes no gh runner, none handed");
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&person);
     }
 
     /// The adapter branch with a socket directory that holds no answering
-    /// host: the branch goes to the operator, the refusal is by name, and
-    /// the gh program never becomes a runner: nothing of the direct path
-    /// is handed to anything.
+    /// host: the branch goes to the operator, and the refusal is by name.
     #[test]
-    fn an_adapter_host_that_stands_silent_refuses_without_a_runner() {
+    fn an_adapter_host_that_stands_silent_refuses() {
         let home = adapter_home("silent");
         let silent = std::env::temp_dir().join(format!("cmd-{}-dir", std::process::id()));
         std::fs::create_dir_all(&silent).expect("the directory is made");
@@ -856,125 +717,30 @@ mod tests {
                 silent.to_str().unwrap(),
             ),
         ];
-        let (answer, handed) = start_read(
-            &fixed(&pairs),
-            Some(&home),
-            Ok(None),
-            "acme/widget",
-            "gh-under-law",
-            crate::start::READ_BOUND,
-        );
+        let answer = start_read(&fixed(&pairs), Some(&home), Ok(None));
         let Err(why) = answer else {
-            panic!("the start ran gh beside a silent operator host");
+            panic!("the start read beside a silent operator host");
         };
         assert!(why.contains("does not answer"), "{why}");
-        assert_eq!(handed, None, "a refusal makes no gh runner, none handed");
         let _ = std::fs::remove_dir_all(&silent);
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// The gh stub keeps the caller on the host's own gh, as the suites
-    /// and a lab leave it: the direct handle is made over the program
-    /// given, under exactly the bound the start names for one call,
-    /// READ_BOUND. The read's own law holds READ_BOUND at twenty seconds.
+    /// A drop in that does not name the setting at all refuses too, naming
+    /// the file.
     #[test]
-    fn the_direct_read_hands_its_runner_the_program_and_the_bound() {
-        let home = adapter_home("stubbed");
-        let pairs = vec![
-            pair(tehas_core::features::TEST_VAR, "adapter"),
-            pair(tehas_core::features::GH_STUB_VAR, "1"),
-        ];
-        let (answer, handed) = start_read(
-            &fixed(&pairs),
-            Some(&home),
-            Ok(None),
-            "acme/widget",
-            "gh-under-law",
-            crate::start::READ_BOUND,
-        );
-        answer.expect("the direct path answers a handle");
-        assert_eq!(
-            handed,
-            Some(("gh-under-law".to_string(), crate::start::READ_BOUND)),
-            "the runner of the direct read is the given program under the given bound"
-        );
-        let _ = std::fs::remove_dir_all(&home);
-    }
-
-    /// The opener the command hands `start::main` is the read driven with
-    /// the environment, the home and pin, and the host's gh: a law sees the
-    /// program and the bound the direct path is handed, the read's own
-    /// READ_BOUND. Nothing here runs a gh: the direct path only records
-    /// what it would hand its runner.
-    #[test]
-    fn the_opener_hands_the_direct_path_the_program_and_the_bound() {
-        let home = adapter_home("opener");
-        let person = temp_home("person-opener");
-        let pairs = vec![pair("HOME", person.to_str().unwrap())];
-        let (answer, handed) = start_opener(
-            &fixed(&pairs),
-            || (Some(home.clone()), Ok(None)),
-            "gh-under-law",
-        )("acme/widget", crate::start::READ_BOUND);
-        answer.expect("the direct path answers a handle");
-        assert_eq!(
-            handed,
-            Some(("gh-under-law".to_string(), crate::start::READ_BOUND)),
-            "the direct path of the opener is handed the given program under the read's own bound"
-        );
-        let _ = std::fs::remove_dir_all(&home);
-        let _ = std::fs::remove_dir_all(&person);
-    }
-
-    /// The opener goes through the read and its branch: on a host with the
-    /// adapter program installed whose drop in names no usable directory it
-    /// answers the refusal, not a gh handle, and hands nothing to any
-    /// runner.
-    #[test]
-    fn the_opener_refuses_where_the_read_refuses_and_hands_nothing() {
+    fn a_drop_in_that_names_no_directory_refuses() {
         let home = adapter_home("bareplug");
         let person = temp_home("person-bareplug");
         plant_drop_in(&person, "[Service]\n");
         let pairs = vec![pair("HOME", person.to_str().unwrap())];
-        let (answer, handed) = start_opener(
-            &fixed(&pairs),
-            || (Some(home.clone()), Ok(None)),
-            "gh-under-law",
-        )("acme/widget", crate::start::READ_BOUND);
+        let answer = start_read(&fixed(&pairs), Some(&home), Ok(None));
         let Err(why) = answer else {
-            panic!("the opener built a gh handle where the read refuses");
+            panic!("the start read where its drop in names no directory");
         };
         assert!(
             why.contains("tehas-dispatch.service.d/tehas-adapter.conf"),
             "{why}"
-        );
-        assert_eq!(
-            handed, None,
-            "the refusal built no runner through the opener"
-        );
-        let _ = std::fs::remove_dir_all(&home);
-        let _ = std::fs::remove_dir_all(&person);
-    }
-
-    /// The direct path of the opener runs under the read's own bound,
-    /// READ_BOUND, whatever bound the caller hands the opener: the constant
-    /// is owned by the opener's chain, so a law driving the very opener the
-    /// command hands `start::main` catches a wrong bound there.
-    #[test]
-    fn the_opener_builds_the_direct_runner_under_the_read_s_own_bound() {
-        let home = adapter_home("bound");
-        let person = temp_home("person-bound");
-        let pairs = vec![pair("HOME", person.to_str().unwrap())];
-        let (answer, handed) = start_opener(
-            &fixed(&pairs),
-            || (Some(home.clone()), Ok(None)),
-            "gh-under-law",
-        )("acme/widget", std::time::Duration::from_secs(3));
-        answer.expect("the direct path answers a handle");
-        assert_eq!(
-            handed,
-            Some(("gh-under-law".to_string(), crate::start::READ_BOUND)),
-            "the runner of the direct path carries the read's own bound, not the caller's"
         );
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&person);
@@ -984,8 +750,7 @@ mod tests {
     /// ` <dir> ` answers as `<dir>` does, in the environment's value and
     /// in the drop in's alike. The value is trimmed before it joins the
     /// socket path, so the refusal a silent host gives names
-    /// `<dir>/console.sock`, not a path with spaces in it, and no runner
-    /// of gh is made behind it.
+    /// `<dir>/console.sock`, not a path with spaces in it.
     #[test]
     fn a_padded_socket_directory_answers_as_the_trimmed_one_does() {
         // The environment's value, padded on both sides.
@@ -997,11 +762,7 @@ mod tests {
             pair(tehas_core::features::TEST_VAR, "adapter"),
             pair(tehas_core::features::ADAPTER_SOCK_VAR, &padded),
         ];
-        let (answer, handed) = start_opener(
-            &fixed(&pairs),
-            || (Some(home.clone()), Ok(None)),
-            "gh-under-law",
-        )("acme/widget", crate::start::READ_BOUND);
+        let answer = start_read(&fixed(&pairs), Some(&home), Ok(None));
         let Err(why) = answer else {
             panic!("a padded socket directory answered a handle");
         };
@@ -1009,7 +770,6 @@ mod tests {
             why.contains(&format!("{}/console.sock", dir.display())),
             "the refusal names the trimmed path, as the trimmed value does: {why}"
         );
-        assert_eq!(handed, None, "a refusal makes no gh runner, none handed");
 
         // The drop in's value, quoted and padded inside the quotes.
         let person2 = temp_home("person-padplug");
@@ -1024,11 +784,7 @@ mod tests {
             pair(tehas_core::features::TEST_VAR, "adapter"),
             pair("HOME", person2.to_str().unwrap()),
         ];
-        let (answer, handed) = start_opener(
-            &fixed(&pairs),
-            || (Some(home.clone()), Ok(None)),
-            "gh-under-law",
-        )("acme/widget", crate::start::READ_BOUND);
+        let answer = start_read(&fixed(&pairs), Some(&home), Ok(None));
         let Err(why) = answer else {
             panic!("a padded drop in value answered a handle");
         };
@@ -1036,7 +792,6 @@ mod tests {
             why.contains(&format!("{}/console.sock", dir.display())),
             "the refusal names the trimmed path, as the trimmed value does: {why}"
         );
-        assert_eq!(handed, None, "a refusal makes no gh runner, none handed");
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&person2);
@@ -1199,10 +954,26 @@ mod tests {
         );
         assert_eq!(check(&words(&["tehas", "state", "bogus"])), 0);
         assert_eq!(check(&words(&["tehasbot", "health"])), 0);
-        assert_eq!(check(&words(&["tehasbot", "github-token", "--check"])), 0);
-        assert_eq!(check(&words(&["tehasbot", "github-token", "--print"])), 64);
+        assert_eq!(check(&words(&["tehasbot", "adapter-token", "--check"])), 0);
+        assert_eq!(check(&words(&["tehasbot", "adapter-token", "--read"])), 0);
         assert_eq!(
-            check(&words(&["tehasbot", "github-token", "--cycle", "--check"])),
+            check(&words(&["tehasbot", "adapter-token", "--access"])),
+            64
+        );
+        assert_eq!(
+            check(&words(&["tehasbot", "adapter-token", "--release"])),
+            0
+        );
+        assert_eq!(check(&words(&["tehasbot", "adapter-token", "--login"])), 64);
+        assert_eq!(check(&words(&["tehasbot", "adapter-token", "--print"])), 64);
+        assert_eq!(check(&words(&["tehasbot", "github-token", "--print"])), 64);
+        assert_eq!(check(&words(&["tehasbot", "github-token", "--check"])), 0);
+        for (op, rc) in [("get", 0), ("store", ANSWERED), ("erase", ANSWERED)] {
+            assert_eq!(check(&words(&["tehasbot", "git-credential", op])), rc);
+        }
+        assert_eq!(check(&words(&["tehasbot", "git-credential"])), 64);
+        assert_eq!(
+            check(&words(&["tehasbot", "adapter-token", "--cycle", "--check"])),
             0
         );
         assert_eq!(check(&[]), 0);
@@ -1296,7 +1067,7 @@ mod tests {
             );
         }
         assert!(required(&words(&["tehasbot", "health"])).is_empty());
-        assert!(required(&words(&["tehasbot", "github-token"])).is_empty());
+        assert!(required(&words(&["tehasbot", "adapter-token"])).is_empty());
         for repo in [
             &["tehas", "check-product"][..],
             &["tehas", "init-product"],

@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime};
 use tehas_core::home::{Home, State, TokenDir};
 use tehas_core::testdir::TestDir;
 use tehas_core::testing::GIT_BIN;
-use tehas_core::testing::{link_exe, write_exe};
+use tehas_core::testing::{link_exe, write_exe, EMAIL, RESOLVER};
 
 /// The stub docker. Each knob is a variable of the run: DOCKER_RC fails the
 /// prune of the build cache, IMAGE_LS_RC the listing of the sandbox image's
@@ -109,7 +109,7 @@ echo "/dev/x 60000000 1 $answer 1% /""#;
 /// The values of a minimal valid instance (T_MINIMAL).
 #[allow(dead_code)] // each test file uses a part of this module
 pub const MINIMAL: &[&str] = &[
-    "TEHAS_GITHUB_APP_ID=1",
+    "TEHAS_ADAPTER_APP_ID=1",
     "TEHAS_REPO=acme/widget",
     "TEHAS_ALLOWED_LABELERS=alice",
     "PI_ENSEMBLE_SUBAGENT_MODEL=test-model",
@@ -447,8 +447,14 @@ impl Host {
 
     /// `tehasbot clean` with these words.
     pub fn clean(&self, words: &[&str]) -> Run {
-        let mut c = Command::new(self.t.join("tree/bin/tehasbot"));
+        let mut c = self.command(&self.t.join("tree/bin/tehasbot"));
         c.arg("clean").args(words);
+        run(c)
+    }
+
+    /// `program` in the environment of a run.
+    pub fn command(&self, program: &Path) -> Command {
+        let mut c = Command::new(program);
         let path = format!(
             "{}:{}:{}",
             self.t.join("bin").display(),
@@ -464,12 +470,16 @@ impl Host {
             .env("CARGO_TARGET_DIR", self.t.join("target"))
             .env("TEHAS_SETTINGS_CMD", env!("CARGO_BIN_EXE_console"))
             .env("TEHAS_TEST_STORE_ANSWERS", self.t.join("store-answers"))
-            .env("TMPDIR", self.t.join("tmp"));
+            .env("TMPDIR", self.t.join("tmp"))
+            // No run asks the machine's resolver: not for a name of the
+            // direct path, and not git for the host's own name.
+            .env(tehas_adapter_api::names::TEST_RESOLVER, RESOLVER)
+            .env("EMAIL", EMAIL);
         if *self.instance.borrow() {
             c.env("TEHAS_INSTANCE_DIR", self.t.join("instance"));
         }
         c.envs(self.env.borrow().iter().map(|(k, v)| (k, v)));
-        run(c)
+        c
     }
 
     /// A stub program on the PATH of a run that records its arguments, then
@@ -547,6 +557,7 @@ impl Host {
         ] {
             let d = self.home().token_dir(dir);
             fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("user"), "tehas-bot[bot]\n").unwrap();
             fs::write(d.join("token"), format!("ghs_{token}\n")).unwrap();
             fs::write(d.join("token.expires"), format!("{until}\n")).unwrap();
         }
@@ -847,6 +858,7 @@ impl Host {
             .env("HOME", self.t.join("home"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("EMAIL", EMAIL)
             .stdin(Stdio::null());
         c
     }

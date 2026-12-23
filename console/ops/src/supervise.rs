@@ -41,7 +41,7 @@ pub fn supervise(
     held: &Held,
     now: i64,
 ) -> bool {
-    let Some(unit) = detection::op_unit(records, instance) else {
+    let Some(unit) = tehas_core::plugin::unit::op_unit(records, instance) else {
         return false;
     };
     let Some(report) = detection::unit_status(systemd, &unit) else {
@@ -80,9 +80,13 @@ pub fn from_env(home: &Path, systemd: &Path, records: &Path, now: i64) {
     let Some(instance) = env::var_os(INSTANCE_DIR_ENV) else {
         return;
     };
-    let instance = PathBuf::from(instance);
+    from_book(home, &PathBuf::from(instance), records, systemd, now);
+}
+
+/// The step of one instance, with the issues the gate's kept book holds.
+fn from_book(home: &Path, instance: &Path, records: &Path, systemd: &Path, now: i64) {
     let (held, _) = gate::read_book_file(home);
-    supervise(home, &instance, records, systemd, &held, now);
+    supervise(home, instance, records, systemd, &held, now);
 }
 
 #[cfg(test)]
@@ -386,6 +390,9 @@ mod tests {
             },
         ];
         gate::write_book(w.home.path(), &entries).expect("the kept book is there");
+        // The one law that goes through the setting: the environment is
+        // the whole process's, so a second one beside it would read this
+        // one's instance or none.
         env::set_var(INSTANCE_DIR_ENV, &w.instance);
         from_env(w.home.path(), &ask, &w.records, NOW);
         env::remove_var(INSTANCE_DIR_ENV);
@@ -412,9 +419,7 @@ mod tests {
         fs::create_dir_all(book.parent().expect("the state directory"))
             .expect("the state directory");
         fs::write(&book, b"{\"held\": [{\"issue\": 40").expect("a torn book stands");
-        env::set_var(INSTANCE_DIR_ENV, &w.instance);
-        from_env(w.home.path(), &ask, &w.records, NOW);
-        env::remove_var(INSTANCE_DIR_ENV);
+        from_book(w.home.path(), &w.instance, &w.records, &ask, NOW);
         let list = messages(w.home.path());
         assert_eq!(list.len(), 1, "the loop is raised: {list:?}");
         assert!(

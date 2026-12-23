@@ -36,7 +36,8 @@ fresh() {
       printf '\n## %s (2026-01-01)\n\n### Changes\n\n- first\n\n### Adopter action\n\nNone.\n' "$v"
     done
   } >"$T/up/CHANGELOG.md"
-  mkdir -p "$T/up/api" && printf '{"api":1,"entries":[]}\n' >"$T/up/api/plugins-default" && printf '# one immutable repository id per line\n' >"$T/up/api/plugins-blessed" && g -C "$T/up" add scripts/verify.sh CHANGELOG.md api/plugins-default api/plugins-blessed
+  # And the RipHub gate files complete: the tag gate reads them at the head, the pin and its entry naming one final plugin release so the freeze gate lets the head pass, and the head's counter, which the python3 stub below holds.
+  mkdir -p "$T/up/api/adapter" "$T/up/.tehas" "$T/up/console" && printf 'tag=v1.0.0\ncommit=0123456789abcdef0123456789abcdef01234567\nasset-sha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ncomponent-sha256=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n' >"$T/up/api/adapter/component.pin" && printf '{"api":1,"entries":[{"plugin":"review","list_serial":1,"entry":{"repo":"tehas-app/tehas-plugin-review","commit":"0123456789abcdef0123456789abcdef01234567","version":"1.0.0","dist_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","manifest_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","vendor":{},"wasm":{},"grants":[],"policy":"tehas:plugin@2.0.0","tests":"passed","blessed":false,"state":"vetted","at":"2026-01-01T00:00:00Z","by":"vet.yml"}}]}\n' >"$T/up/api/plugins-default" && printf '# one immutable repository id per line\n' >"$T/up/api/plugins-blessed" && printf 'fixture=plain-component\ndigest=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\nhost=gate-host\nday=2026-01-01\n' >"$T/up/.tehas/riphub-neutral.proof" && printf 'method\tfirst_served_day\nsite.open\t2026-01-02\n' >"$T/up/.tehas/riphub-live-ledger.tsv" && printf 'method\tfirst_served_day\nsite.configure-instance\t2026-01-02\n' >"$T/up/.tehas/riphub-live-ledger-industry.tsv" && printf '0\n' >"$T/up/.tehas/riphub-count.max" && printf '# nothing red\n' >"$T/up/.tehas/riphub-red.list" && printf '[workspace]\nmembers = ["core", "xtask"]\n' >"$T/up/console/Cargo.toml" && printf '# the counter of the head\n' >"$T/up/scripts/riphub-count.py" && g -C "$T/up" add scripts/verify.sh scripts/riphub-count.py CHANGELOG.md api/plugins-default api/plugins-blessed api/adapter/component.pin .tehas/riphub-neutral.proof .tehas/riphub-live-ledger.tsv .tehas/riphub-live-ledger-industry.tsv .tehas/riphub-count.max .tehas/riphub-red.list console/Cargo.toml
   commit first
   g -C "$T/up" tag v0.1.0
   g -C "$T/up" push --quiet origin v0.1.0
@@ -50,8 +51,9 @@ fresh() {
   t_stub gh 'case "$1 $2" in
   "run list")
     c=$(git -C "$T/origin.git" rev-parse "main^{commit}")
-    printf "[{\"databaseId\":1,\"displayTitle\":\"release-gate %s with proofs and property tests\",\"status\":\"completed\",\"conclusion\":\"success\",\"url\":\"https://github.com/acme/widget/actions/runs/1\"}]\n" "$c" ;;
+    printf "[{\"databaseId\":1,\"displayTitle\":\"release-gate %s with proofs and property tests\",\"headBranch\":\"main\",\"status\":\"completed\",\"conclusion\":\"success\",\"url\":\"https://github.com/acme/widget/actions/runs/1\"}]\n" "$c" ;;
 esac'
+  t_stub python3 'cat >/dev/null'
 }
 tags() { git -C "$origin" tag --list | sort -V | tr '\n' ' '; }
 
@@ -244,9 +246,9 @@ t_eq "$(git -C "$work" tag --list 'v*' --sort=-v:refname | head -n 1)" v0.1.0
 # started), as a run moving on. `workflow run` puts
 # $T/runs.started in place, as the run it starts. TEHAS_GATE_POLL=0: the
 # looks follow each other at once, and the bound is what --gate-wait says.
-# gate_run <id> <commit> <status> <conclusion>: one run, as gh gives it.
+# gate_run <id> <commit> <status> <conclusion> [attempt] [branch, main]: one run, as gh gives it.
 gate_run() {
-  printf '{"databaseId":%s,"displayTitle":"release-gate %s with proofs and property tests","status":"%s","conclusion":"%s","url":"https://github.com/acme/widget/actions/runs/%s"}' "$1" "$2" "$3" "$4" "$1"
+  printf '{"databaseId":%s,"attempt":%s,"displayTitle":"release-gate %s with proofs and property tests","headBranch":"%s","status":"%s","conclusion":"%s","url":"https://github.com/acme/widget/actions/runs/%s"}' "$1" "${5:-1}" "$2" "${6:-main}" "$3" "$4" "$1"
 }
 lane() {
   fresh
@@ -299,6 +301,27 @@ t_eq "$t_rc" 1
 t_contains "$t_out" "the release gate failed on ${c:0:7}, https://github.com/acme/widget/actions/runs/7; nothing was tagged"
 t_eq "$(grep -c 'workflow run' "$T/calls/gh")" 1
 t_eq "$(tags)" "v0.1.0 "
+
+t_case "once a rerun of its failed jobs passes, the same run (its second attempt) tags and none is started"
+echo "[$(gate_run 7 "$c" in_progress '' 2)]" >"$T/runs.json"
+echo "[$(gate_run 7 "$c" completed success 2)]" >"$T/runs.next"
+t_run "$work/scripts/tag-release.sh --gate-wait 1"
+t_eq "$t_rc" 0
+t_eq "$(tail -n 1 <<<"$t_out")" v0.1.1
+t_contains "$t_out" "the release gate passed on ${c:0:7}, https://github.com/acme/widget/actions/runs/7; no local gate"
+t_eq "$(grep -c 'workflow run' "$T/calls/gh")" 1
+
+t_case "a green gate started from another branch counts only when TEHAS_GATE_RUN names it"
+lane
+c=$(head_of)
+echo "[$(gate_run 5 "$c" completed success 1 feature)]" >"$T/runs.json"
+t_run "$work/scripts/tag-release.sh --gate-wait 0"
+t_eq "$t_rc" 1
+t_contains "$(t_calls gh)" "workflow run release-gate.yml --ref main -f commit=$c"
+T_ENV=(TEHAS_GATE_POLL=0 TEHAS_GATE_RUN=5)
+t_run "$work/scripts/tag-release.sh --gate-wait 1"
+t_eq "$t_rc" 0
+t_contains "$t_out" "the release gate passed on ${c:0:7}, https://github.com/acme/widget/actions/runs/5; no local gate"
 
 t_case "a release gate already running is waited for, and none is started"
 lane
@@ -372,6 +395,15 @@ t_run "$work/scripts/tag-release.sh --pre rc --gate-wait 1"
 t_eq "$t_rc" 0
 t_contains "$(t_calls gh)" "workflow run release-gate.yml --ref main -f commit=$c -f proofs=true"
 T_ENV=()
+
+t_case "a pin moved to a plugin alpha is refused before the release gate is asked"
+fresh
+printf 'tag=v2.0.0-alpha.1\ncommit=0123456789abcdef0123456789abcdef01234567\nasset-sha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ncomponent-sha256=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n' >"$T/up/api/adapter/component.pin" && g -C "$T/up" add api/adapter/component.pin && commit alpha-pin
+t_run "$work/scripts/tag-release.sh --pre rc --gate-wait 1"
+t_eq "$t_rc" 1
+t_contains "$t_out" "the head's adapter pin names the plugin alpha v2.0.0-alpha.1"
+t_eq "$(tags)" "v0.1.0 "
+t_eq "$(t_calls gh)" ""
 
 # The host: the update's status from $T/ssh_rc, its checkout's commit from
 # $T/host_head.

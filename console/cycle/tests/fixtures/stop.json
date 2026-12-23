@@ -398,11 +398,11 @@
     ],
     [
      "question",
-     "Tehas cycle stopped, and its pull request could not be looked up: GitHub did not list the pull requests of the branch `feature/x` (status `running`, last step `develop`, 0 min, runner exit 2). Look for one there before you retry. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. The label of this issue could not be changed. The next poll of the dispatcher hands it to a human.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=develop kind= provider=0 sig=f25ff331a7f9960c458526d7b95b14f9fedd00ddfe504a1800921c36c4c7908c -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle stopped, and its pull request could not be looked up: the adapter did not list the pull requests of the branch `feature/x` (status `running`, last step `develop`, 0 min, runner exit 2). Look for one on the code host before you retry. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. The label of this issue could not be changed. The next poll of the dispatcher hands it to a human.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=develop kind= provider=0 sig=f25ff331a7f9960c458526d7b95b14f9fedd00ddfe504a1800921c36c4c7908c -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "comment",
-     "Tehas cycle stopped, and its pull request could not be looked up: GitHub did not list the pull requests of the branch `feature/x` (status `running`, last step `develop`, 0 min, runner exit 2). Look for one there before you retry. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. The label of this issue could not be changed. The next poll of the dispatcher hands it to a human. To retry, apply `tehas:ready`.\n\n<!-- tehas:park issue=7 step=develop kind= provider=0 sig=f25ff331a7f9960c458526d7b95b14f9fedd00ddfe504a1800921c36c4c7908c -->"
+     "Tehas cycle stopped, and its pull request could not be looked up: the adapter did not list the pull requests of the branch `feature/x` (status `running`, last step `develop`, 0 min, runner exit 2). Look for one on the code host before you retry. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. The label of this issue could not be changed. The next poll of the dispatcher hands it to a human. To retry, apply `tehas:ready`.\n\n<!-- tehas:park issue=7 step=develop kind= provider=0 sig=f25ff331a7f9960c458526d7b95b14f9fedd00ddfe504a1800921c36c4c7908c -->"
     ]
    ]
   }
@@ -752,7 +752,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/9",
+      "url": "https://fake.test/acme/widget/c/9",
+      "number": 9,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/x",
@@ -770,7 +771,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=10 status=handoff step=commit-pr minutes=0 pr=https://github.com/acme/widget/pull/9 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=10 status=handoff step=commit-pr minutes=0 pr=https://fake.test/acme/widget/c/9 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -801,11 +802,11 @@
     ],
     [
      "comment",
-     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://github.com/acme/widget/pull/9"
+     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://fake.test/acme/widget/c/9"
     ],
     [
      "pr_comment",
-     "https://github.com/acme/widget/pull/9\nTehas cycle for #7: status `handoff`, last step `commit-pr`, 0 min.\n\nNo token usage was recorded for this cycle."
+     "https://fake.test/acme/widget/c/9\nTehas cycle for #7: status `handoff`, last step `commit-pr`, 0 min.\n\nNo token usage was recorded for this cycle."
     ]
    ]
   }
@@ -886,7 +887,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/9",
+      "url": "https://fake.test/acme/widget/c/9",
+      "number": 9,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/x",
@@ -904,7 +906,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=10 status=handoff step=commit-pr minutes=0 pr=https://github.com/acme/widget/pull/9 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=10 status=handoff step=commit-pr minutes=0 pr=https://fake.test/acme/widget/c/9 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -935,11 +937,11 @@
     ],
     [
      "comment",
-     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://github.com/acme/widget/pull/9 The label of this issue could not be changed. The next poll of the dispatcher hands it to a human."
+     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://fake.test/acme/widget/c/9 The label of this issue could not be changed. The next poll of the dispatcher hands it to a human."
     ],
     [
      "pr_comment",
-     "https://github.com/acme/widget/pull/9\nTehas cycle for #7: status `handoff`, last step `commit-pr`, 0 min.\n\nNo token usage was recorded for this cycle."
+     "https://fake.test/acme/widget/c/9\nTehas cycle for #7: status `handoff`, last step `commit-pr`, 0 min.\n\nNo token usage was recorded for this cycle."
     ]
    ]
   }
@@ -1020,7 +1022,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/9",
+      "url": "https://fake.test/acme/widget/c/9",
+      "number": 9,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/x",
@@ -1044,7 +1047,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=30 status=failed step=review minutes=0 pr=https://github.com/acme/widget/pull/9 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=30 status=failed step=review minutes=0 pr=https://fake.test/acme/widget/c/9 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -1084,7 +1087,7 @@
     ],
     [
      "question",
-     "Tehas cycle stopped with pull request #9 open: status `failed`, last step `review`, 0 min (runner exit 30). The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. Its branch has an open pull request: https://github.com/acme/widget/pull/9\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=review kind= provider=0 sig=db051e68b1bc0ed32abdd1bc742e0da0ba9073f41868d0c2fa5ab1ada90535bd -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle stopped with pull request #9 open: status `failed`, last step `review`, 0 min (runner exit 30). The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. Its branch has an open pull request: https://fake.test/acme/widget/c/9\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=review kind= provider=0 sig=db051e68b1bc0ed32abdd1bc742e0da0ba9073f41868d0c2fa5ab1ada90535bd -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "relabel",
@@ -1169,7 +1172,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/9",
+      "url": "https://fake.test/acme/widget/c/9",
+      "number": 9,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/x",
@@ -1193,7 +1197,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=20 status=aborted step=review minutes=0 pr=https://github.com/acme/widget/pull/9 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=20 status=aborted step=review minutes=0 pr=https://fake.test/acme/widget/c/9 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -1233,7 +1237,7 @@
     ],
     [
      "question",
-     "Tehas cycle stopped with pull request #9 open: status `aborted`, last step `review`, 0 min (runner exit 20). The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. Its branch has an open pull request: https://github.com/acme/widget/pull/9\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=review kind= provider=0 sig=db051e68b1bc0ed32abdd1bc742e0da0ba9073f41868d0c2fa5ab1ada90535bd -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle stopped with pull request #9 open: status `aborted`, last step `review`, 0 min (runner exit 20). The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. Its branch has an open pull request: https://fake.test/acme/widget/c/9\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=review kind= provider=0 sig=db051e68b1bc0ed32abdd1bc742e0da0ba9073f41868d0c2fa5ab1ada90535bd -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "relabel",
@@ -1318,7 +1322,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/9",
+      "url": "https://fake.test/acme/widget/c/9",
+      "number": 9,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/x",
@@ -1342,7 +1347,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=30 status=unknown step=review minutes=0 pr=https://github.com/acme/widget/pull/9 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=30 status=unknown step=review minutes=0 pr=https://fake.test/acme/widget/c/9 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -1382,7 +1387,7 @@
     ],
     [
      "question",
-     "Tehas cycle stopped with pull request #9 open: status `unknown`, last step `review`, 0 min (runner exit 30). The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. Its branch has an open pull request: https://github.com/acme/widget/pull/9\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=review kind= provider=0 sig=db051e68b1bc0ed32abdd1bc742e0da0ba9073f41868d0c2fa5ab1ada90535bd -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle stopped with pull request #9 open: status `unknown`, last step `review`, 0 min (runner exit 30). The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. Its branch has an open pull request: https://fake.test/acme/widget/c/9\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=review kind= provider=0 sig=db051e68b1bc0ed32abdd1bc742e0da0ba9073f41868d0c2fa5ab1ada90535bd -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "relabel",
@@ -1467,7 +1472,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/9",
+      "url": "https://fake.test/acme/widget/c/9",
+      "number": 9,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/x",
@@ -1491,7 +1497,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=30 status=running step=review minutes=0 pr=https://github.com/acme/widget/pull/9 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=30 status=running step=review minutes=0 pr=https://fake.test/acme/widget/c/9 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -1531,7 +1537,7 @@
     ],
     [
      "question",
-     "Tehas cycle stopped with pull request #9 open: status `running`, last step `review`, 0 min (runner exit 30). The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. Its branch has an open pull request: https://github.com/acme/widget/pull/9\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=review kind= provider=0 sig=db051e68b1bc0ed32abdd1bc742e0da0ba9073f41868d0c2fa5ab1ada90535bd -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle stopped with pull request #9 open: status `running`, last step `review`, 0 min (runner exit 30). The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. Its branch has an open pull request: https://fake.test/acme/widget/c/9\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=review kind= provider=0 sig=db051e68b1bc0ed32abdd1bc742e0da0ba9073f41868d0c2fa5ab1ada90535bd -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "relabel",
@@ -1616,7 +1622,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/9",
+      "url": "https://fake.test/acme/widget/c/9",
+      "number": 9,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/x",
@@ -1634,7 +1641,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=10 status=handoff step=commit-pr minutes=0 pr=https://github.com/acme/widget/pull/9 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=10 status=handoff step=commit-pr minutes=0 pr=https://fake.test/acme/widget/c/9 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -1665,11 +1672,11 @@
     ],
     [
      "comment",
-     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://github.com/acme/widget/pull/9"
+     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://fake.test/acme/widget/c/9"
     ],
     [
      "pr_comment",
-     "https://github.com/acme/widget/pull/9\nTehas cycle for #7: status `handoff`, last step `commit-pr`, 0 min.\n\nNo token usage was recorded for this cycle."
+     "https://fake.test/acme/widget/c/9\nTehas cycle for #7: status `handoff`, last step `commit-pr`, 0 min.\n\nNo token usage was recorded for this cycle."
     ]
    ]
   }
@@ -1750,7 +1757,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/9",
+      "url": "https://fake.test/acme/widget/c/9",
+      "number": 9,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/x",
@@ -1768,7 +1776,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=10 status=handoff step=commit-pr minutes=0 pr=https://github.com/acme/widget/pull/9 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=10 status=handoff step=commit-pr minutes=0 pr=https://fake.test/acme/widget/c/9 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -1799,11 +1807,11 @@
     ],
     [
      "comment",
-     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://github.com/acme/widget/pull/9"
+     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://fake.test/acme/widget/c/9"
     ],
     [
      "pr_comment",
-     "https://github.com/acme/widget/pull/9\nTehas cycle for #7: status `handoff`, last step `commit-pr`, 0 min.\n\nNo token usage was recorded for this cycle."
+     "https://fake.test/acme/widget/c/9\nTehas cycle for #7: status `handoff`, last step `commit-pr`, 0 min.\n\nNo token usage was recorded for this cycle."
     ]
    ]
   }
@@ -1884,7 +1892,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/9",
+      "url": "https://fake.test/acme/widget/c/9",
+      "number": 9,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/x",
@@ -1902,7 +1911,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=10 status=handoff step=commit-pr minutes=0 pr=https://github.com/acme/widget/pull/9 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=10 status=handoff step=commit-pr minutes=0 pr=https://fake.test/acme/widget/c/9 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -1933,11 +1942,11 @@
     ],
     [
      "comment",
-     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://github.com/acme/widget/pull/9"
+     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://fake.test/acme/widget/c/9"
     ],
     [
      "pr_comment",
-     "https://github.com/acme/widget/pull/9\nTehas cycle for #7: status `handoff`, last step `commit-pr`, 0 min.\n\nNo token usage was recorded for this cycle."
+     "https://fake.test/acme/widget/c/9\nTehas cycle for #7: status `handoff`, last step `commit-pr`, 0 min.\n\nNo token usage was recorded for this cycle."
     ]
    ]
   }
@@ -2074,7 +2083,7 @@
     ],
     [
      "question",
-     "Tehas cycle stopped, and its pull request could not be looked up: GitHub did not list the pull requests of the branch `feature/x` (status `handoff`, last step `commit-pr`, 0 min, runner exit 10). Look for one there before you retry. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=commit-pr kind= provider=0 sig=bf3851bddbeacad2f648af429d45ad8e3698bbd824537d0efad74ce85d8f59ae -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle stopped, and its pull request could not be looked up: the adapter did not list the pull requests of the branch `feature/x` (status `handoff`, last step `commit-pr`, 0 min, runner exit 10). Look for one on the code host before you retry. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=commit-pr kind= provider=0 sig=bf3851bddbeacad2f648af429d45ad8e3698bbd824537d0efad74ce85d8f59ae -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "relabel",
@@ -2159,7 +2168,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/9",
+      "url": "https://fake.test/acme/widget/c/9",
+      "number": 9,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/y",
@@ -2177,7 +2187,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=10 status=handoff step=commit-pr minutes=0 pr=https://github.com/acme/widget/pull/9 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=10 status=handoff step=commit-pr minutes=0 pr=https://fake.test/acme/widget/c/9 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -2208,11 +2218,11 @@
     ],
     [
      "comment",
-     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://github.com/acme/widget/pull/9"
+     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://fake.test/acme/widget/c/9"
     ],
     [
      "pr_comment",
-     "https://github.com/acme/widget/pull/9\nTehas cycle for #7: status `handoff`, last step `commit-pr`, 0 min.\n\nNo token usage was recorded for this cycle."
+     "https://fake.test/acme/widget/c/9\nTehas cycle for #7: status `handoff`, last step `commit-pr`, 0 min.\n\nNo token usage was recorded for this cycle."
     ]
    ]
   }
@@ -2526,7 +2536,7 @@
     ],
     [
      "question",
-     "Tehas cycle stopped, and its pull request could not be looked up: GitHub did not list the pull requests of the branch `feature/xyz` (status `handoff`, last step `commit-pr`, 0 min, runner exit 10). Look for one there before you retry. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=commit-pr kind= provider=0 sig=bf3851bddbeacad2f648af429d45ad8e3698bbd824537d0efad74ce85d8f59ae -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle stopped, and its pull request could not be looked up: the adapter did not list the pull requests of the branch `feature/xyz` (status `handoff`, last step `commit-pr`, 0 min, runner exit 10). Look for one on the code host before you retry. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=commit-pr kind= provider=0 sig=bf3851bddbeacad2f648af429d45ad8e3698bbd824537d0efad74ce85d8f59ae -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "relabel",
@@ -2611,7 +2621,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/9",
+      "url": "https://fake.test/acme/widget/c/9",
+      "number": 9,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/x",
@@ -2629,7 +2640,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=10 status=handoff step=commit-pr minutes=0 pr=https://github.com/acme/widget/pull/9 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=10 status=handoff step=commit-pr minutes=0 pr=https://fake.test/acme/widget/c/9 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -2660,11 +2671,11 @@
     ],
     [
      "comment",
-     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://github.com/acme/widget/pull/9 The label of this issue could not be changed. The next poll of the dispatcher hands it to a human."
+     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://fake.test/acme/widget/c/9 The label of this issue could not be changed. The next poll of the dispatcher hands it to a human."
     ],
     [
      "pr_comment",
-     "https://github.com/acme/widget/pull/9\nTehas cycle for #7: status `handoff`, last step `commit-pr`, 0 min.\n\nNo token usage was recorded for this cycle."
+     "https://fake.test/acme/widget/c/9\nTehas cycle for #7: status `handoff`, last step `commit-pr`, 0 min.\n\nNo token usage was recorded for this cycle."
     ]
    ]
   }
@@ -2745,7 +2756,8 @@
    "github": {
     "prs": [
      {
-      "url": "https://github.com/acme/widget/pull/9",
+      "url": "https://fake.test/acme/widget/c/9",
+      "number": 9,
       "state": "OPEN",
       "body": "Fixes #7",
       "headRefName": "feature/x",
@@ -2763,7 +2775,7 @@
    ]
   },
   "expect": {
-   "done": "done #7 rc=10 status=handoff step=commit-pr minutes=0 pr=https://github.com/acme/widget/pull/9 oom_kills=0 forks_refused=0",
+   "done": "done #7 rc=10 status=handoff step=commit-pr minutes=0 pr=https://fake.test/acme/widget/c/9 oom_kills=0 forks_refused=0",
    "end": [
     "7",
     "--attempt",
@@ -2794,11 +2806,11 @@
     ],
     [
      "comment",
-     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://github.com/acme/widget/pull/9"
+     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://fake.test/acme/widget/c/9"
     ],
     [
      "pr_comment",
-     "https://github.com/acme/widget/pull/9\nTehas cycle for #7: status `handoff`, last step `commit-pr`, 0 min.\n\nNo token usage was recorded for this cycle."
+     "https://fake.test/acme/widget/c/9\nTehas cycle for #7: status `handoff`, last step `commit-pr`, 0 min.\n\nNo token usage was recorded for this cycle."
     ]
    ]
   }

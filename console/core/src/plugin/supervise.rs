@@ -16,11 +16,6 @@ use std::process::{Command, Stdio};
 
 use crate::plugin::door::door_sock_path;
 
-/// The prefix of the operator's unit name, as the instance's bootstrap
-/// installs it: `tehas-op-<id>.service`, the id the record under the
-/// instance records names it by.
-const UNIT_PREFIX: &str = "tehas-op-";
-
 /// Where the instance records stand, as the instance's bootstrap writes
 /// them: one file an id, its first line the instance directory.
 pub const RECORDS: &str = "/etc/tehas/instances";
@@ -103,57 +98,15 @@ pub fn crash_loop_at(report: &Report) -> bool {
         || (report.failed && report.burst > 0 && report.restarts >= report.burst)
 }
 
-/// Whether a record's name is an instance id: the eight lower case hex
-/// digits of the sha256 of the instance directory's path, as the
-/// instance's bootstrap cut them.
-fn is_id(name: &str) -> bool {
-    name.len() == 8
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-/// The operator's unit of the instance directory: the record under
-/// `records` whose first line is that path carries the instance's id in
-/// its name, and the unit is `tehas-op-<id>.service`. None where no
-/// record names the directory, or where a name is none of the ids the
-/// bootstrap makes: a unit name read wrong would ask systemd about
-/// another unit. A record that does not read is passed over, not fatal.
-pub fn op_unit(records: &Path, instance: &Path) -> Option<String> {
-    Some(format!(
-        "{UNIT_PREFIX}{}.service",
-        id_of(records, instance)?
-    ))
-}
-
 /// The operator's socket of the instance directory, under `var`. It is found
 /// by the instance's record and by no setting: an instance with no adapter
 /// upstream is given no socket directory, and has an operator all the same.
 /// None where no record names the directory.
 pub fn door_socket(records: &Path, var: &Path, instance: &Path) -> Option<PathBuf> {
-    let dir = var.join(id_of(records, instance)?).join(DOOR_DIR);
+    let dir = var
+        .join(crate::plugin::unit::instance_id(records, instance)?)
+        .join(DOOR_DIR);
     Some(door_sock_path(&dir))
-}
-
-/// The id of the instance directory: the name of the record under `records`
-/// whose first line is that path.
-fn id_of(records: &Path, instance: &Path) -> Option<String> {
-    for entry in std::fs::read_dir(records).ok()? {
-        let Ok(entry) = entry else { continue };
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        if !is_id(name) {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(entry.path()) else {
-            continue;
-        };
-        let path = text.lines().next().unwrap_or("").trim();
-        if Path::new(path) == instance {
-            return Some(name.to_string());
-        }
-    }
-    None
 }
 
 /// What systemd reports of `unit` now, asked of the given reader under the

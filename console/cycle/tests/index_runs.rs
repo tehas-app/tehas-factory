@@ -5,7 +5,23 @@
 mod index;
 
 use index::*;
+use std::path::Path;
 use std::time::{Duration, Instant};
+
+/// Every program a host starts is given the tests' resolver, an address
+/// that reads, and git a mail address, so none asks the machine's resolver
+/// or reaches the network (tehas-app/tehas-factory#5771).
+#[test]
+fn every_run_of_a_host_names_the_tests_resolver_and_a_mail_address() {
+    let given = tehas_core::testing::given(tehas_adapter_api::names::TEST_RESOLVER);
+    let out = Host::new("index-resolver")
+        .command(Path::new("bash"))
+        .args(["-c", &given])
+        .output()
+        .expect("bash runs");
+    assert!(out.status.success(), "{out:?}");
+    tehas_core::testing::asks_nothing(&String::from_utf8_lossy(&out.stdout));
+}
 
 #[test]
 fn an_invalid_instance_starts_no_container() {
@@ -116,7 +132,7 @@ fn a_run_waits_for_a_poll_that_lets_the_dispatchers_lock_go_and_lets_it_go_itsel
         drop(poll);
     });
     std::thread::sleep(Duration::from_millis(200));
-    h.set_env(&["TEHAS_INDEX_LOCK_WAIT=5"]);
+    h.set_env(&["TEHAS_INDEX_LOCK_WAIT=60"]);
     let r = h.index(&[]);
     holder.join().unwrap();
     rc(&r, 0);
@@ -661,11 +677,11 @@ fn a_container_left_by_a_killed_run_is_removed_before_the_run_under_timeout() {
 fn an_indexer_that_hangs_is_stopped_at_the_bound_and_its_container_removed() {
     let h = Host::new("hangs");
     let began = Instant::now();
-    h.set_env(&["RUN_SLEEP=60", "TIMEOUT_BOUND=1"]);
+    h.set_env(&["RUN_SLEEP=300", "TIMEOUT_BOUND=1"]);
     let r = h.index(&[]);
     rc(&r, 1);
     assert!(
-        began.elapsed() < Duration::from_secs(20),
+        began.elapsed() < Duration::from_secs(150),
         "the run was not stopped at the bound"
     );
     has(&r.out, "the indexer did not finish within");

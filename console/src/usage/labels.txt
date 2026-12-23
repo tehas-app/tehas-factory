@@ -2,14 +2,20 @@ Create the tehas labels in the product repository, or bring their colours
 and descriptions back to the table this console was built with. A setup
 step: run once for a new product, and again when a release changes the
 table. Then pin each granting label (tehas:ready, tehas:plan, ...) with no
-pin to its GitHub id in state/labels; a pin that is there is never changed.
+pin to its id in state/labels; a pin that is there is never changed.
+With an upstream named (TEHAS_ADAPTER_UPSTREAM) the industry makes the
+labels: the command makes none, names each one missing, and pins the
+granting labels it finds.
 
 Usage: tehas labels          one line for the labels, one per label pinned
 
 Exit: 0 every label is there and every granting label is pinned; 1 a label
-could not be made, or a granting label could not be pinned or is not the
-pinned one; 64 an argument,
+could not be made or is missing, the labels could not be read, or a granting
+label could not be pinned or is not the pinned one; 64 an argument,
 this command takes none; 78 the instance settings are missing or malformed.
 
-Instance settings (lib/config.sh): TEHAS_REPO, required. Nothing else, so it
-runs before the rest of an instance is filled in.
+Instance settings (lib/config.sh): TEHAS_REPO, required, and
+TEHAS_ADAPTER_UPSTREAM, which picks the road above. An upstream named needs
+its pins and certificate as well: TEHAS_ADAPTER_UPSTREAM_SPKI,
+TEHAS_ADAPTER_UPSTREAM_CERT and TEHAS_ADAPTER_UPSTREAM_CERT_KEY. Nothing else,
+so it runs before the rest of an instance is filled in.

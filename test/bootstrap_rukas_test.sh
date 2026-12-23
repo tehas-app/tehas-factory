@@ -151,6 +151,17 @@ T_ENV+=(PI_ENSEMBLE_IMAGE=tehas/pi-rukas:uid1000)
 t_run "$bootstrap user"
 T_ENV=(BOOTSTRAP_OS_RELEASE="$T/os-ubuntu" PATH="$T_PATH")
 t_eq "$(cat "$T/installer-env")" "image=unset"
+
+t_case "pi-rukas's installer finds no Docker daemon, so it pulls and builds no image of its own"
+# Its image step, run when docker info answers, takes a floating :latest that
+# tehas never runs. docker here answers DOCKER_HOST as docker does.
+printf '#!/bin/sh\n! docker info >/dev/null 2>&1 || docker pull "${PI_ENSEMBLE_IMAGE:-ghcr.io/trail-openers/pi-rukas:latest}"\n' >"$T/home/tehas/repos/pi-rukas/install.sh"
+t_stub docker 'case "${DOCKER_HOST:-}" in unix://*) [ -S "${DOCKER_HOST#unix://}" ] || exit 1 ;; esac; echo "Docker version 29.1.3"'
+rm -f "$T/calls/docker"
+t_run "$bootstrap user"
+t_contains "$(t_calls docker)" "info"
+t_lacks "$(t_calls docker)" "pull"
+t_stub docker 'echo "Docker version 29.1.3"'
 rm -rf "$T/home/tehas/repos/pi-rukas"
 
 # The clone moved without the image is the case health calls behind: an
@@ -252,7 +263,6 @@ behind_head
 
 # <tool>|<what --version says>|<the version in it>|<the pin>|<its download>|<the file>
 for pin in "jq|jq-1.7.1|1.7.1|$JQ_VERSION|https://github.com/jqlang/jq/releases/download/jq-$JQ_VERSION/jq-linux-amd64|jq" \
-  "gh|gh version 1.0.0|1.0.0|$GH_VERSION|https://github.com/cli/cli/releases/download/v$GH_VERSION/gh_${GH_VERSION}_linux_amd64.tar.gz|gh.tar.gz" \
   "tsc|Version 6.0.0|6.0.0|$TSC_VERSION|https://registry.npmjs.org/@typescript/typescript-linux-x64/-/typescript-linux-x64-$TSC_VERSION.tgz|tsc.tgz"; do
   IFS='|' read -r pin_tool says found want url file <<<"$pin"
   t_case "check reports a $pin_tool at another version, and user fetches the pinned one and refuses one that is not it"

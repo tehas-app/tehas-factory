@@ -12,18 +12,24 @@ fresh
 instance
 t_run "$install"
 old_layout
-echo "# a tool bootstrap.sh put there" >"$th/bin/gh"
+echo "# the gh an older bootstrap.sh put there" >"$th/bin/gh"
+mkdir -p "$th/shim" && echo "# the host's gh shim of 2.1" >"$th/shim/gh"
 t_run "$install --check"
 t_eq "$t_rc" 1
-t_contains "$t_out" "Installed:    DRIFT (9 files)"
+# The nine commands and the shim 2.2 retires, and nothing more.
+t_contains "$t_out" "Installed:    DRIFT (10 files)"
+t_lacks "$t_out" "stale: $th/bin/gh"
+t_contains "$t_out" "stale: $th/shim/"
 t_eq "$(printf '%s\n' "$t_out" | grep -c "stale: $th/bin/tehas-")" 9
 t_contains "$t_out" "stale: $th/bin/tehas-dispatch"
 t_eq "$([ -e "$th/bin/tehas-dispatch" ] && echo there)" "there"
 
-t_case "a real run removes them, and nothing else in bin"
+t_case "a real run removes them and the shim, and nothing else in bin"
 rm -f "$T/calls/systemctl"
 t_run "$install"
 t_eq "$t_rc" 0
+t_contains "$t_out" "removed: $th/shim/"
+t_eq "$([ -e "$th/shim" ] && echo there)" ""
 t_contains "$t_out" "removed: $th/bin/tehas-dispatch"
 t_contains "$t_out" "removed: $th/bin/tehas-test"
 # The old sampler left with energy use, so no running loop is the old file

@@ -44,7 +44,7 @@ macro_rules! pass {
 }
 
 impl<T: ?Sized + Reports> Reports for Counted<T> {
-    fn take_reports(&mut self) -> Vec<Report> {
+    fn take_reports(&mut self) -> Got<Vec<Report>> {
         self.inner.take_reports()
     }
 }
@@ -72,7 +72,6 @@ impl<T: ?Sized + Tickets> Tickets for Counted<T> {
         what_are(numbers: &[NonZeroU64]) -> Vec<(NonZeroU64, Got<Item>)>;
         list(filter: &Filter, bound: Bound) -> Got<Whole<TicketDigest>>;
         recent(filter: &Filter, first: NonZeroU32) -> Got<Took<TicketDigest>>;
-        recently_closed(first: NonZeroU32) -> Got<Took<ClosedTicket>>;
         count(filter: &Filter) -> Got<u64>;
         several(keys: &[TicketKey]) -> Vec<(TicketKey, Got<TicketDigest>)>;
         several_with_closers(keys: &[TicketKey]) -> Vec<(TicketKey, Got<WithCloser>)>;
@@ -88,8 +87,6 @@ impl<T: ?Sized + Tickets> Tickets for Counted<T> {
         kinds() -> Got<Whole<Kind>>;
         marks(bound: Bound) -> Got<Whole<MarkHeld>>;
         targets(bound: Bound) -> Got<Whole<Target>>;
-        members(target: &TargetId, bound: Bound) -> Got<Whole<TicketDigest>>;
-        changed(since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)>;
         delta(from: Option<&Cursor>, bound: Bound) -> Got<TicketDelta>;
     );
     fn new_ticket_link(&self, title: &str, text: &str) -> WebLink {
@@ -104,17 +101,14 @@ impl<T: ?Sized + Blueprints> Blueprints for Counted<T> {
         comments(no: BlueprintNo, bound: Bound) -> Got<Whole<Comment>>;
         comments_by_id(ids: &[CommentId]) -> Vec<(CommentId, Got<Comment>)>;
         body_edits(no: BlueprintNo, bound: Bound) -> Got<Whole<Edit>>;
-        comment_edits(id: &CommentId, bound: Bound) -> Got<Whole<Edit>>;
         body_edits_of(nos: &[BlueprintNo], bound: Bound) -> Vec<(BlueprintNo, Got<Whole<Edit>>)>;
         body_edits_together(nos: &[BlueprintNo], bound: Bound) -> Got<Vec<(BlueprintNo, Got<Whole<Edit>>)>>;
-        comment_edits_of(ids: &[CommentId], bound: Bound) -> Vec<(CommentId, Got<Whole<Edit>>)>;
         search(words: &str, within: Within, open: Option<bool>, first: NonZeroU32) -> Got<Took<BlueprintHit>>;
         attachments(no: BlueprintNo) -> Got<Whole<Attachment>>;
         fetch(a: &AttachmentId, limit: u64, into: &mut dyn std::io::Write) -> Did;
-        changed(since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)>;
         delta(from: Option<&Cursor>, bound: Bound) -> Got<BlueprintDelta>;
     );
-    fn attachments_in(&self, text: &str) -> Vec<Attachment> {
+    fn attachments_in(&self, text: &str) -> Got<Vec<Attachment>> {
         self.inner.attachments_in(text)
     }
 }
@@ -123,7 +117,6 @@ impl<T: ?Sized + CodeHost> CodeHost for Counted<T> {
     pass!(
         facts() -> Got<Facts>;
         branch(name: &Branch) -> Got<Option<CommitId>>;
-        compare(base: &CommitId, head: &CommitId) -> Got<Compared>;
         file(path: &RepoPath, at: &Rev, limit: u64) -> Got<Vec<u8>>;
         changes(filter: &ChangeFilter, bound: Bound) -> Got<Whole<ChangeDigest>>;
         change(no: ChangeNo, bound: Bound) -> Got<Change>;
@@ -144,9 +137,10 @@ impl<T: ?Sized + CodeHost> CodeHost for Counted<T> {
         release(tag: &TagName) -> Got<Release>;
         download(tag: &TagName, file: &FileName, limit: u64, into: &mut dyn std::io::Write) -> Did;
         archive(at: &CommitId, limit: u64, into: &mut dyn std::io::Write) -> Did;
-        changed(since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)>;
         delta(from: Option<&Cursor>, bound: Bound) -> Got<ChangeDelta>;
         remote(access: Access) -> Got<Remote>;
+        diff(no: ChangeNo, limit: u64, into: &mut dyn std::io::Write) -> Did;
+        merge_ways() -> Got<MergeWays>;
     );
 }
 
@@ -159,4 +153,30 @@ impl<T: ?Sized + Board> Board for Counted<T> {
         open_changes(ask: &ChangeAsk, bound: Bound) -> Got<Whole<ChangeItem>>;
         as_blockers(numbers: &[NonZeroU64]) -> Vec<(NonZeroU64, Got<Blocker>)>;
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tehas_ports::fake::{FakeSite, World};
+
+    /// The code host's diff and merge ways reach the site through the
+    /// counted handle, each counted as every read is: neither answers the
+    /// trait's own refusal.
+    #[test]
+    fn the_diff_and_the_merge_ways_pass_and_are_counted() {
+        let w = World::new().change(50, "work", |c| c.title("work"));
+        w.put_file("work", "notes.txt", b"the work");
+        let calls = Arc::new(AtomicU64::new(0));
+        let inner = FakeSite::new(&w)
+            .code_host(&Actor::Ours(Scope::Full), Caller::new("test.counted"))
+            .expect("the code host opens");
+        let mut h = count(inner, &calls);
+        let mut diff = Vec::new();
+        let no = ChangeNo::new(50).expect("a number");
+        assert_eq!(h.diff(no, 1 << 10, &mut diff), Ok(()));
+        assert!(!diff.is_empty(), "the diff was written");
+        assert!(h.merge_ways().is_ok(), "the merge ways are read");
+        assert_eq!(calls.load(Ordering::Relaxed), 2, "each call is counted");
+    }
 }

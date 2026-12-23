@@ -290,7 +290,3 @@ field plugin.plugins[].tag
 field plugin.plugins[].tokens_today
 field plugin.plugins[].url
 field plugin.plugins[].vetted_serial
-setting TEHAS_PLUGIN_COMPONENT_MAX
-field vetted-list.plugins[].vetted.external
-field vetted-list.plugins[].vetted.external.source
-field vetted-list.plugins[].vetted.external.wasm

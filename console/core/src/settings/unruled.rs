@@ -18,7 +18,7 @@ pub const UNRULED: &[(&str, &str)] = &[
     ),
     (
         "TEHAS_CYCLE_LOGIN",
-        "refused by the load: a cycle's token comes from the GitHub App",
+        "refused by the load: a cycle's token comes from the adapter's app",
     ),
     (
         "TEHAS_CYCLE_DONE_WAIT",
@@ -37,8 +37,16 @@ pub const UNRULED: &[(&str, &str)] = &[
         "a test's file the law child writes what it said to",
     ),
     (
+        "TEHAS_PINWORLD_DIR",
+        "a test's folder with the files of the published plugin package, read by the laws of the adapter host over them",
+    ),
+    (
         "TEHAS_WORK_LAW_SERVED",
         "a test's mark that the law child answers through the served path",
+    ),
+    (
+        "TEHAS_CREDENTIAL_DIR",
+        "the place the container's credential folder is read from: the image's git credential helper of this line reads its two files there, and the host mounts the one folder there",
     ),
     (
         "TEHAS_DISPATCH_LOCK_WAIT",
@@ -59,27 +67,14 @@ pub const UNRULED: &[(&str, &str)] = &[
         "a test's view of the store's retries",
     ),
     (
-        "TEHAS_GH_BIN",
-        "the sandbox's gh shim: the real gh, for tests",
-    ),
-    (
-        "TEHAS_GH_WRAPPER",
-        "the sandbox's gh shim: the seam the image's wrapper stands at",
-    ),
-    ("TEHAS_GH_RETRY_WAIT", "the gh shims' pause, for tests"),
-    (
-        "TEHAS_GH_RETRY",
-        "set by tehas's own gh calls: the host shim sends a write once",
-    ),
-    (
         "TEHAS_RELAY_DIR",
-        "the sandbox's gh shim: the relay, for tests",
+        "the ask client of a container: the relay, for tests",
     ),
     (
         "TEHAS_RELAY_WAIT",
-        "the sandbox's gh shim: the relay's wait",
+        "the ask client of a container: the relay's wait",
     ),
-    ("TEHAS_GITHUB_WRITES_LOG", "the gh shim's log of writes"),
+    ("TEHAS_ADAPTER_WRITES_LOG", "an older tehas's log of writes"),
     ("TEHAS_MCP_MASK", "handed by tehasbot mcp to the MCP server"),
     (
         "TEHAS_PREVIEW_SETTLE",
@@ -146,7 +141,7 @@ pub const UNRULED: &[(&str, &str)] = &[
     ),
     (
         "TEHAS_CYCLE_STOP_GH_WAIT",
-        "a test's bound on GitHub at a cycle's stop",
+        "a test's bound on the adapter at a cycle's stop",
     ),
     (
         "TEHAS_CYCLE_FROM",
@@ -160,20 +155,15 @@ pub const UNRULED: &[(&str, &str)] = &[
     ("TEHAS_FINISH_CMD", "a test's finish"),
     ("TEHAS_DISPATCH_CMD", "a test's dispatcher"),
     ("TEHAS_HEALTH_CMD", "a test's health"),
-    (
-        "TEHAS_PUSH_PROBE_CMD",
-        "a test's probe of the sandbox's push",
-    ),
-    ("TEHAS_TIDY_WAIT", "a test's bound on the tidy"),
     ("TEHAS_ANALYTICS_WAIT", "a test's bound on analytics"),
     ("TEHAS_FROM_POLL", "handed by the poll to tehasbot status"),
     (
         "TEHAS_GH_TOKEN",
-        "handed by the poll to the gh of the commands it runs",
+        "handed by the poll to the commands it runs",
     ),
-    ("TEHAS_GITHUB_API", "a test's GitHub API"),
+    ("TEHAS_ADAPTER_API", "a test's code host API"),
     (
-        "TEHAS_GITHUB_APP_KEY",
+        "TEHAS_ADAPTER_APP_KEY",
         "handed by tehas setup for a key it has not installed yet",
     ),
     (
@@ -189,6 +179,18 @@ pub const UNRULED: &[(&str, &str)] = &[
     (
         "TEHAS_ADAPTER_SOCK_DIR",
         "the adapter host's socket directory, given by the operator to each program that takes its ports",
+    ),
+    (
+        "TEHAS_LIVE_CALLS",
+        "the live run script's word naming the record of served calls, kept for what a command runs: no setting of the instance",
+    ),
+    (
+        "TEHAS_CYCLE_MARK",
+        "tehas-cycle's mark on every program it starts, so their calls ride the cycles' socket: no setting of the instance",
+    ),
+    (
+        "TEHAS_DISPATCH_MARK",
+        "tehas-dispatch's mark on the runs of its poll it starts, so their calls ride the dispatcher's socket: no setting of the instance",
     ),
     (
         "TEHAS_ADAPTER_COMPONENT",
@@ -207,10 +209,19 @@ pub const UNRULED: &[(&str, &str)] = &[
         "the adapter host's login uid, rendered by the instance's unit",
     ),
     (
+        "TEHAS_ADAPTER_AGENT_UID",
+        "the adapter host's agent uid: rendered by the unit of an instance whose agent has a socket of its own, the uid the host admits there",
+    ),
+    (
+        "TEHAS_ADAPTER_FOR",
+        "the adapter host's word for the project it is the settings row's for, named by that host's unit alone",
+    ),
+    (
         "TEHAS_OPERATOR_LOGIN_UID",
         "the operator door's login uid, rendered by the instance's unit",
     ),
     ("TEHAS_GATE_POLL", "release tooling, not installed"),
+    ("TEHAS_GATE_RUN", "release tooling, not installed"),
     ("TEHAS_PACK_ROOT", "release tooling, not installed"),
     (
         "TEHAS_LAB_BUILD",
@@ -221,6 +232,7 @@ pub const UNRULED: &[(&str, &str)] = &[
         "the pinned tsc of the kit's type check, a workspace test",
     ),
     ("TEHAS_KNOWN", "a rehearsal test's placeholder setting"),
+    ("TEHAS_ADAPTER_", "the prefix of the service's settings, kept from the child by name"),
 ];
 
 /// Every name that starts with one of these.
@@ -259,6 +271,7 @@ pub fn known(name: &str) -> bool {
         || load::retired(name)
         || load::ignored(name)
         || renamed::rows().iter().any(|r| r.old == name)
+        || crate::carry::rows().iter().any(|r| r.old == name)
         || UNRULED.iter().any(|(n, _)| *n == name)
         || FAMILIES.iter().any(|(f, _)| name.starts_with(f))
 }
@@ -404,8 +417,11 @@ mod tests {
 
     #[test]
     fn every_name_the_load_keeps_is_ruled_or_internal() {
+        // A carry row is a third home: kept and read under the old name until 2.3.
         let internal = |n: &str| {
-            UNRULED.iter().any(|(u, _)| *u == n) || FAMILIES.iter().any(|(f, _)| n.starts_with(f))
+            UNRULED.iter().any(|(u, _)| *u == n)
+                || FAMILIES.iter().any(|(f, _)| n.starts_with(f))
+                || crate::carry::carried(n).is_some()
         };
         for name in load::KEPT {
             assert!(

@@ -334,6 +334,7 @@ fn samples() -> Vec<Verb> {
         },
         Verb::PlanEndPosted { issue: 5 },
         Verb::PlanEndClosed { issue: 5 },
+        Verb::PlanWait { issue: 5 },
         Verb::ApprovalClaim {
             issue: 5,
             at: s("1700000000"),
@@ -410,8 +411,9 @@ fn samples() -> Vec<Verb> {
         Verb::PollRecord {
             started: s("1700000000.5"),
             cpu_ms: s("12"),
-            gh: s("3"),
-            writes_log: s("/tmp/github-writes.jsonl"),
+            calls: s("3"),
+            adapter: s("2"),
+            writes: s("1,0,2,0"),
             starts: s("1"),
         },
         Verb::SweepLocks { dry_run: true },
@@ -434,7 +436,7 @@ fn samples() -> Vec<Verb> {
 /// The arms of `Verb`, numbered 0 to `ARMS - 1`. The match has no wildcard,
 /// so a new variant does not build until it has an arm; numbered `ARMS`, with
 /// `ARMS` raised, the test below fails until a sample covers it.
-const ARMS: usize = 69;
+const ARMS: usize = 70;
 
 fn arm(v: &Verb) -> usize {
     match v {
@@ -507,6 +509,7 @@ fn arm(v: &Verb) -> usize {
         Verb::ApprovalUsed => 66,
         Verb::ProjectPin { .. } => 67,
         Verb::ProjectPinShow => 68,
+        Verb::PlanWait { .. } => 69,
     }
 }
 

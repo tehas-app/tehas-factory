@@ -16,6 +16,7 @@
       "manifest_sha256": null,
       "package_sha256": null,
       "vetted_serial": null,
+      "external": false,
       "standing": "none",
       "standing_why": "the adapter this release pins, which the adapter host runs",
       "last_run": null,

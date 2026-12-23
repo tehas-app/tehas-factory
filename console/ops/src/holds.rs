@@ -533,44 +533,55 @@ fn pause_set(file: &Path, reason: &str) -> u8 {
 }
 
 /// `tehas resume`: the flag is gone. The name pause writes through goes too,
-/// so a leftover of it cannot outlive the flag.
+/// so a leftover of it cannot outlive the flag. The removing stands under
+/// the carry's door on the lock of the flag's name, like every other act on
+/// it: a hold the update writes behind that lock cannot land over a resume
+/// it predates.
 /// Each of the two names is ours only when we can take it: what is left of
 /// another uid's run, or planted under one of them, is reported and keeps the
 /// command from saying the host resumed. <me> is the uid of this run, asked
 /// once by the caller: a case which wants a run that does not know its own uid
 /// gives None.
 fn pause_clear(file: &Path, me: Option<u32>) -> u8 {
-    let tmp = file.with_extension("json.new");
-    let there = file.symlink_metadata().is_ok() || tmp.symlink_metadata().is_ok();
-    // A name is ours to remove only when it holds a regular file of this run.
-    // A symlink is not: the command that follows it would be this one, and the
-    // link stays where whoever made it left it. The flag path reads through a
-    // symlink, so the same rule holds there.
-    for name in [file, &tmp] {
-        if name.symlink_metadata().is_ok() && !owned_regular(name, me) {
-            eprintln!("tehas resume: {} is not ours to remove", name.display());
-            return 1;
-        }
-    }
-    for name in [file, &tmp] {
-        match fs::remove_file(name) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => {
-                eprintln!("tehas resume: could not remove {}", name.display());
-                return 1;
+    match crate::update::carry::pause_door(file, |_, _| {
+        let tmp = file.with_extension("json.new");
+        let there = file.symlink_metadata().is_ok() || tmp.symlink_metadata().is_ok();
+        // A name is ours to remove only when it holds a regular file of this
+        // run. A symlink is not: the command that follows it would be this
+        // one, and the link stays where whoever made it left it. The flag
+        // path reads through a symlink, so the same rule holds there.
+        for name in [file, &tmp] {
+            if name.symlink_metadata().is_ok() && !owned_regular(name, me) {
+                eprintln!("tehas resume: {} is not ours to remove", name.display());
+                return Ok(1);
             }
         }
-    }
-    tehas_core::outln!(
-        "{}",
-        if there {
-            "resumed: the pause flag is gone"
-        } else {
-            "no pause flag on this host"
+        for name in [file, &tmp] {
+            match fs::remove_file(name) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => {
+                    eprintln!("tehas resume: could not remove {}", name.display());
+                    return Ok(1);
+                }
+            }
         }
-    );
-    0
+        tehas_core::outln!(
+            "{}",
+            if there {
+                "resumed: the pause flag is gone"
+            } else {
+                "no pause flag on this host"
+            }
+        );
+        Ok(0)
+    }) {
+        Ok(rc) => rc,
+        Err(e) => {
+            eprintln!("tehas resume: {e}");
+            1
+        }
+    }
 }
 
 /// 64 with the usage: `tehas resume` takes no argument.
@@ -729,16 +740,17 @@ const DRAIN: [&str; 6] = ["--cycles", "0", "--plan", "off", "--reason", "drainin
 
 /// Writes the limit `tehas drain` sets and raises `factory.limit-changed`
 /// of the write that changed it, and of it alone: draining a drained
-/// factory writes the same limit and raises nothing.
-fn drain_write(file: &Path) -> Result<(), u8> {
+/// factory writes the same limit and raises nothing. True when it changed.
+fn drain_write(file: &Path) -> Result<bool, u8> {
     let words = DRAIN.map(String::from);
     let Ok(want) = set_args(&words) else {
         return Err(64);
     };
-    if write_limit(file, &want)? {
+    let changed = write_limit(file, &want)?;
+    if changed {
         raise_written(file);
     }
-    Ok(())
+    Ok(changed)
 }
 
 /// `tehas drain`: the limit of no new work, then the count of what still runs.
@@ -753,9 +765,10 @@ pub fn drain(given: &[String]) -> u8 {
     };
     let here = Home::new(here);
     let file = here.state(State::Limit);
-    if let Err(rc) = drain_write(&file) {
-        return rc;
-    }
+    let changed = match drain_write(&file) {
+        Ok(changed) => changed,
+        Err(rc) => return rc,
+    };
     let said = read(&file, now()).said();
     let passed = poll_passed(
         &here.state(State::DispatchLock),
@@ -774,6 +787,11 @@ pub fn drain(given: &[String]) -> u8 {
         "{}",
         drain_report(&said, &running, passed, &limit, asked.json)
     );
+    // Asked once the count is made, so the poll it starts holds no lock
+    // the count waits for.
+    if changed {
+        ask_a_poll(&file);
+    }
     if !passed || !running.is_empty() {
         tehas_core::exit::NO
     } else {
@@ -1061,13 +1079,23 @@ fn poll_if_raised(file: &Path, before: &Reading, after: &Reading) {
     if cycles_let(after) <= cycles_let(before) {
         return;
     }
-    let Some(home) = file.parent().and_then(Path::parent) else {
+    let Some(home) = home_of(file) else {
         return;
     };
-    let home = Home::new(home);
-    let waits = fs::read_to_string(home.live(Live::Demand)).is_ok_and(|t| demand_waits(&t));
+    let waits =
+        fs::read_to_string(Home::new(home).live(Live::Demand)).is_ok_and(|t| demand_waits(&t));
     if waits {
-        let _ = fs::File::create(home.state(State::DispatchAgain));
+        ask_a_poll(file);
+    }
+}
+
+/// Asks for a poll, as `tehas wake` does, in the home of the limit file:
+/// the health file `tehas status` prints is the poll's, so a clear or a
+/// drain that is seen at once needs one. Best effort, as the timer's poll
+/// reads the limit all the same.
+fn ask_a_poll(file: &Path) {
+    if let Some(home) = home_of(file) {
+        let _ = fs::File::create(Home::new(home).state(State::DispatchAgain));
     }
 }
 
@@ -1131,7 +1159,6 @@ fn write_limit(file: &Path, want: &Wanted) -> Result<bool, u8> {
 }
 
 fn clear(file: &Path) -> u8 {
-    let before = read(file, now());
     // There was a limit to clear only when a file was there: `tehas limit
     // clear` of no limit raises nothing, and clearing twice raises once.
     let had = file.symlink_metadata().is_ok();
@@ -1142,8 +1169,10 @@ fn clear(file: &Path) -> u8 {
         }
     }
     let out = read(file, now());
-    poll_if_raised(file, &before, &out);
+    // A clear that took a limit off asks for a poll whatever waits, so
+    // the status the poll writes follows it at once.
     if had {
+        ask_a_poll(file);
         raise_cleared(file);
     }
     tehas_core::outln!("{}", out.said());
@@ -1272,6 +1301,32 @@ mod tests {
         set_in(&d, &["--cycles", "0"]);
         set_in(&d, &["--cycles", "2"]);
         assert!(!again.exists());
+    }
+
+    /// A clear that took a limit off asks for a poll whatever waits, so
+    /// `tehas status` follows at once and not at the next timer; a clear
+    /// of no limit asks for none (tehas-app/tehas-factory#5735).
+    #[test]
+    fn a_clear_that_took_a_limit_off_asks_for_a_poll_with_nothing_waiting() {
+        let d = dir("clear-idle");
+        let again = demand_of(&d, 0);
+        let file = written(&d);
+        assert_eq!(clear(&file), 0);
+        assert!(!again.exists(), "a clear of no limit asked for a poll");
+        set_in(
+            &d,
+            &["--cycles", "0", "--plan", "off", "--reason", "draining"],
+        );
+        assert!(!again.exists());
+        assert_eq!(clear(&file), 0);
+        assert!(again.exists(), "the clear waits for the timer");
+        // No demand on record is the same.
+        fs::remove_file(&again).unwrap();
+        fs::remove_file(Home::new(d.path()).live(Live::Demand)).unwrap();
+        set_in(&d, &["--cycles", "2"]);
+        assert!(!again.exists());
+        assert_eq!(clear(&file), 0);
+        assert!(again.exists(), "the clear waits for the timer");
     }
 
     // A home whose logs/ stands, so the raiser's line lands where the test
@@ -2636,6 +2691,50 @@ mod tests {
         assert!(!file.with_extension("json.new").exists());
         // Clearing a host which is not paused succeeds and says so.
         assert_eq!(pause_clear(&file, account::uid()), 0);
+    }
+
+    #[test]
+    fn resume_waits_behind_the_door_so_a_hold_written_under_it_does_not_outlive_it() {
+        // The race of the issue: a carry running beside a resume writes its
+        // hold behind the door's lock. The clear must go through the same
+        // door: waiting behind the lock, it sees the hold and removes it; a
+        // clear that bypasses the door finds nothing, says the host resumed,
+        // and the hold written after it stands over the resume. The holder
+        // is a process of its own, as in the poll-lock test: a lock this
+        // process took would not stop this process.
+        let d = dir("pause-clear-behind-the-door");
+        let file = pause_file(&d);
+        let lock = PathBuf::from(format!("{}.lock", file.display()));
+        let hold = flag_bytes(
+            "tehas-update",
+            "2026-10-15T10:00:00Z",
+            "a failed read",
+            Some("update"),
+        );
+        let mut holder = std::process::Command::new("flock")
+            .arg("-x")
+            .arg(&lock)
+            .arg("-c")
+            .arg(format!(
+                "echo held; sleep 0.2; printf '%s' '{hold}' > '{}'",
+                file.display()
+            ))
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(holder.stdout.take().unwrap()),
+            &mut said,
+        )
+        .unwrap();
+        assert_eq!(said.trim(), "held", "the holder never took the lock");
+        assert_eq!(pause_clear(&file, account::uid()), 0);
+        holder.wait().unwrap();
+        assert!(
+            !file.exists(),
+            "the hold written behind the lock does not outlive the resume"
+        );
     }
 
     #[test]

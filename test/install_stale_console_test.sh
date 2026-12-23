@@ -38,7 +38,7 @@ instance
 t_run "$install"
 rm -f "$th/state/update-pending"
 gone=""
-for f in check-product dev dispatch github-token improve plan review; do gone+=" $th/libexec/$f"; done
+for f in check-product dev dispatch adapter-token improve plan review; do gone+=" $th/libexec/$f"; done
 for f in $gone; do echo "# old" >"$f"; done
 t_run "$install --check"
 t_eq "$t_rc" 1

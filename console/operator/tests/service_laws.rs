@@ -31,6 +31,8 @@ use tehas_operator::service::{
 };
 use tehas_operator::Operator;
 
+mod door_keeper;
+
 /// The probe, committed compiled as the plugin's entry bytes stand in a
 /// commit: it imports every port the door links, exports each again, and
 /// its driver asks `git.head` before answering the gate allow, so a law
@@ -151,26 +153,43 @@ fn core_side(
 
 /// A door serving its own socket in a thread of its own, with the
 /// operator's own directory ready under the keeper's place for it to
-/// build runs in; the keeper holds both.
+/// build runs in; the keeper holds both, and stands over the place
+/// until the door's threads have ended their writing.
 fn open_door(
     operator: Operator,
     peer: Peer,
     group_text: String,
-) -> (Arc<Service>, PathBuf, tempfile::TempDir) {
+) -> (Arc<Service>, PathBuf, door_keeper::Keeper) {
+    open_door_at(operator, peer, group_text, door::COMPONENT_MAX)
+}
+
+/// The same door at the component cap its instance names, for the law
+/// of the frame bound the setting gives.
+fn open_door_at(
+    operator: Operator,
+    peer: Peer,
+    group_text: String,
+    component_max: usize,
+) -> (Arc<Service>, PathBuf, door_keeper::Keeper) {
     let keep = tempfile::tempdir().expect("the instance's place");
     let path = keep.path().join("op.sock");
     let listener = UnixListener::bind(&path).expect("the door's socket");
-    let service = Arc::new(Service::new(
+    let service = Arc::new(Service::new_at(
         operator,
         peer,
         group_text,
         op_dir(keep.path()),
+        component_max,
     ));
     let door = service.clone();
     thread::spawn(move || {
         let _ = door.serve(&listener);
     });
-    (service, path, keep)
+    (
+        service.clone(),
+        path,
+        door_keeper::Keeper::new(service, keep),
+    )
 }
 
 /// One ask of the door: the probe's bytes, this plugin, these grants.
@@ -310,13 +329,8 @@ fn a_wrong_user_is_refused_before_the_run() {
         );
     }
     // The door itself: a peer of another uid gets the refusal, and no
-    // run starts, thread or slot. A refused door answers and closes its
-    // connection, and the close can beat the asker's own writes: the ask
-    // then reads as `Crashed` before the refusal does. The refusal the
-    // door sent stands on the connection all the same, so the law reads
-    // the wire itself when the ask ends crashed: only the door's own
-    // peer refusal, answered keyed at zero, is the refusal, and an
-    // ending that left no refusal on the wire is no refusal.
+    // run starts, thread or slot. The door closes on its refusal, which
+    // can beat the asker's own writes: the ask ends refused all the same.
     let keep = tempfile::tempdir().expect("the instance's place");
     let service = Arc::new(Service::new(
         Operator::new(4).expect("an operator"),
@@ -336,22 +350,8 @@ fn a_wrong_user_is_refused_before_the_run() {
     let handle = thread::spawn(move || door.handle(&mut door_end));
     let answer = ask(&mut asker, &a, &ours, Duration::from_secs(10));
     handle.join().expect("the door answered");
-    let why = match answer {
-        Err(Stopped::Peer(why)) => why,
-        // The close won the race with the asker's writes. What the door
-        // left on the connection decides: its own peer refusal keyed at
-        // zero, or no law at all. A crash for another reason left no
-        // refusal there and still fails here.
-        Err(Stopped::Crashed) => {
-            let (key, id, answer) = service::read_answer(&mut asker)
-                .expect("the door ended crashed and left no refusal on the connection");
-            assert_eq!((key, id), (0, 0), "the refusal came with a key");
-            match answer {
-                DoorAnswer::Peer(why) => why,
-                other => panic!("the door left {other:?} on the connection, not a peer refusal"),
-            }
-        }
-        other => panic!("the wrong user got further: {other:?}"),
+    let Err(Stopped::Peer(why)) = answer else {
+        panic!("the wrong user got further: {answer:?}");
     };
     assert_eq!(why, REFUSALS[1], "{why}");
     let stopped = Stopped::Peer(why);
@@ -426,13 +426,8 @@ fn a_peer_without_the_instance_group_is_refused() {
     );
     drop(asker);
     drop(door_end);
-    // The door itself. A refused door answers and closes its connection,
-    // and the close can beat the asker's own writes: the ask then reads
-    // as `Crashed` before the refusal does. The refusal the door sent
-    // stands on the connection all the same, so the law reads the wire
-    // itself when the ask ends crashed: only the door's own peer refusal,
-    // answered keyed at zero, is the refusal, and an ending that left no
-    // refusal on the wire is no refusal.
+    // The door itself. It closes on its refusal, which can beat the
+    // asker's own writes: the ask ends refused all the same.
     let keep = tempfile::tempdir().expect("the instance's place");
     let service = Arc::new(Service::new(
         Operator::new(4).expect("an operator"),
@@ -447,22 +442,8 @@ fn a_peer_without_the_instance_group_is_refused() {
     let handle = thread::spawn(move || door.handle(&mut door_end));
     let answer = ask(&mut asker, &a, &ours, Duration::from_secs(10));
     handle.join().expect("the door answered");
-    let why = match answer {
-        Err(Stopped::Peer(why)) => why,
-        // The close won the race with the asker's writes. What the door
-        // left on the connection decides: its own peer refusal keyed at
-        // zero, or no law at all. A crash for another reason left no
-        // refusal there and still fails here.
-        Err(Stopped::Crashed) => {
-            let (key, id, answer) = service::read_answer(&mut asker)
-                .expect("the door ended crashed and left no refusal on the connection");
-            assert_eq!((key, id), (0, 0), "the refusal came with a key");
-            match answer {
-                DoorAnswer::Peer(why) => why,
-                other => panic!("the door left {other:?} on the connection, not a peer refusal"),
-            }
-        }
-        other => panic!("a peer without the group got further: {other:?}"),
+    let Err(Stopped::Peer(why)) = answer else {
+        panic!("a peer without the group got further: {answer:?}");
     };
     assert_eq!(why, REFUSALS[2], "{why}");
     let stopped = Stopped::Peer(why);
@@ -1317,21 +1298,13 @@ fn the_door_audits_a_component_ask_before_it_compiles_the_bytes() {
 #[test]
 fn the_door_reads_asks_at_the_cap_the_setting_names() {
     let cap = tehas_core::plugin::door::COMPONENT_MAX_MIN;
-    let keep = tempfile::tempdir().expect("the instance's place");
-    let path = keep.path().join("op.sock");
-    let listener = UnixListener::bind(&path).expect("the door's socket");
-    let service = Arc::new(Service::new_at(
+    let (service, path, _keeper) = open_door_at(
         Operator::new(2).expect("an operator"),
         my_peer(),
         String::new(),
-        op_dir(keep.path()),
         cap,
-    ));
+    );
     assert_eq!(service.component_max(), cap, "the door keeps its cap");
-    let door = service.clone();
-    thread::spawn(move || {
-        let _ = door.serve(&listener);
-    });
     let release = Release::new();
     let code = |len: usize| {
         let mut a = Ask::new(
@@ -1750,6 +1723,20 @@ fn probe_variant(tag: u8) -> Vec<u8> {
     v
 }
 
+/// A component the audit keeps and the compile refuses: a gc core
+/// module, a proposal this engine does not compile. The custom section
+/// of the tag makes each a component of its own sha256, so a law's
+/// several failing components are several to the failure memory.
+fn refused_component(tag: u8) -> Vec<u8> {
+    let mut v = wat::parse_str(
+        "(component (core module $g (type $s (struct (field i32))) \
+         (func (export \"f\") (result (ref $s)) (struct.new $s (i32.const 1)))))",
+    )
+    .expect("the failing component builds");
+    v.extend_from_slice(&[0x00, 0x06, 0x03, b'l', b'a', b'w', tag, 0x00]);
+    v
+}
+
 /// A burst of asks of one slow component starts one compile: the first
 /// ask waits the compile out, and every ask that reaches the door
 /// while the compile runs is met busy at once — no waiting to the
@@ -1892,6 +1879,361 @@ fn a_third_slow_component_while_two_compile_is_answered_busy() {
     wait_until("the places freed with the compiles", || {
         service.compiling() == 0
     });
+}
+
+/// A component the compile refused is answered from the failure memory
+/// on every ask after the first: each failing component compiled once,
+/// its later asks take no place and compile nothing, and the plugins
+/// that only fail cannot hold the cache. Two such plugins have both
+/// slow compiles run and land; on the next poll their asks answer the
+/// same failure from the memory, and a third plugin's first ask compiles
+/// and answers. Before the memory stood, each poll of the two failing
+/// plugins started a slow compile again, and the third ask met a full
+/// set of places and answered busy, poll after poll.
+#[test]
+fn two_failing_plugins_free_their_places_and_a_third_plugin_compiles() {
+    let (service, path, _keep) = open_door(
+        Operator::new(4).expect("an operator"),
+        my_peer(),
+        String::new(),
+    );
+    // The stub compile runs nine hundred, so the two slow refusals
+    // stand in the caps while any ask of the moment would queue behind
+    // them; the door waits its default, so each failing ask is answered
+    // by the compile's own refusal.
+    service.set_compile_delay(Duration::from_millis(900));
+    let release = Release::new();
+    let failing = |plugin: &str, key: u64, tag: u8| {
+        let mut a = law_ask(plugin, key);
+        a.code = Code::Component(refused_component(tag));
+        a
+    };
+    // Poll one: both failing plugins' compiles run and are refused.
+    for key in 0..2u64 {
+        let (answer, _seen) = ask_the_door(
+            &path,
+            &failing(
+                if key == 0 { "fail-a" } else { "fail-b" },
+                131 + key,
+                (key as u8) + 1,
+            ),
+            vec![Script::Say],
+            &release,
+            Duration::from_secs(30),
+        );
+        match answer {
+            Err(Stopped::Ended(Ended::Failed(why))) => assert!(
+                why.contains("does not compile"),
+                "the failing ask lost the refusal: {why}"
+            ),
+            other => panic!("the failing ask read otherwise: {other:?}"),
+        }
+    }
+    assert_eq!(service.attempts(), 2, "a failing component did not compile");
+    assert_eq!(service.failures(), 2, "a refusal was not remembered");
+    // Poll two: the same two asks answer the same failure at once,
+    // with no place and no compile, and the third plugin gets through.
+    let (answer, _seen) = ask_the_door(
+        &path,
+        &failing("fail-a", 133, 1),
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+    );
+    match answer {
+        Err(Stopped::Ended(Ended::Failed(why))) => assert!(
+            why.contains("does not compile"),
+            "the remembered failure lost the words: {why}"
+        ),
+        other => panic!("the second ask of refused bytes read {other:?}"),
+    }
+    let (answer, _seen) = ask_the_door(
+        &path,
+        &failing("fail-b", 134, 2),
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+    );
+    assert!(
+        matches!(answer, Err(Stopped::Ended(Ended::Failed(_)))),
+        "the second ask of the other refused bytes read {answer:?}"
+    );
+    assert_eq!(
+        service.attempts(),
+        2,
+        "an ask of remembered bytes started a compile"
+    );
+    let (third, _seen) = ask_the_door(
+        &path,
+        &law_ask("third", 135),
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+    );
+    assert_eq!(
+        third.expect("the third plugin's first ask answered on its next poll"),
+        ALLOW,
+        "the third plugin lost the driver's answer"
+    );
+    assert_eq!(service.compiles(), 1, "the third ask did not compile");
+    assert_eq!(
+        service.attempts(),
+        3,
+        "a failing component compiled more than once"
+    );
+}
+
+/// One plugin holds one compile place beside the caps that stand: while
+/// its first component compiles, an ask of the same plugin for another
+/// component is met busy at once and starts nothing, and another
+/// plugin takes the second of the two places. Before the per-plugin cap
+/// stood, each plugin could stack its own slow compiles beside the
+/// first, and two such plugins held every other plugin waiting.
+#[test]
+fn one_plugin_holds_one_compile_place_and_another_plugin_gets_the_second() {
+    let (service, path, _keep) = open_door(
+        Operator::new(4).expect("an operator"),
+        my_peer(),
+        String::new(),
+    );
+    // The stub compile runs nine hundred; the door frees the plugin's
+    // place at two hundred, and the asker gives up at a hundred and
+    // fifty: the compiles stand abandoned, each holding its place.
+    service.set_compile_delay(Duration::from_millis(900));
+    service.set_compile_wait(Duration::from_millis(200));
+    let release = Release::new();
+    let abandoned = |plugin: &'static str, key: u64, code: Vec<u8>| {
+        let path = path.clone();
+        let release = release.clone();
+        thread::spawn(move || {
+            let mut a = law_ask(plugin, key);
+            a.code = Code::Component(code);
+            let reported = ask_the_door_report(
+                &path,
+                &a,
+                vec![Script::Say],
+                &release,
+                Duration::from_secs(30),
+                Some(Duration::from_millis(150)),
+            );
+            assert!(
+                matches!(reported.receipt, Err(Stopped::Late)),
+                "{plugin}: the ask read otherwise: {:?}",
+                reported.receipt
+            );
+        })
+    };
+    let one = abandoned("held", 141, PROBE.to_vec());
+    wait_until("the first compile stands", || service.compiling() == 1);
+    // Past the door's bound (the plugin's place frees there) and well
+    // inside the stub's end. The margins: two hundred ms of bound, two
+    // hundred of grace, and the stub runs to nine hundred.
+    thread::sleep(Duration::from_millis(400));
+    let mut second = law_ask("held", 142);
+    second.code = Code::Component(probe_variant(1));
+    let at = Instant::now();
+    let (answer, _seen) = ask_the_door(
+        &path,
+        &second,
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+    );
+    assert!(
+        matches!(answer, Err(Stopped::Ended(Ended::Full))),
+        "a plugin with a compile standing started a second: {answer:?}"
+    );
+    assert!(
+        at.elapsed() < Duration::from_millis(250),
+        "the busy answer waited the compile instead of answering at once: {:?}",
+        at.elapsed()
+    );
+    assert_eq!(
+        service.compiling(),
+        1,
+        "the second component of one plugin took a place"
+    );
+    // Another plugin: the second place is its, and its compile runs.
+    let two = abandoned("other", 143, probe_variant(2));
+    wait_until("the second place is taken", || service.compiling() == 2);
+    one.join().expect("the first abandoned ask ends");
+    two.join().expect("the second abandoned ask ends");
+    wait_until("the two compiles end", || service.compiling() == 0);
+    assert_eq!(
+        service.compiles(),
+        2,
+        "the plugin's second component compiled beside its first"
+    );
+    assert_eq!(
+        service.attempts(),
+        2,
+        "the busy ask of one plugin began a compile"
+    );
+}
+
+/// A compile that failed after its ask had timed out is remembered
+/// like any other: the ask that abandoned at its own bound never heard
+/// of the failure, and the next ask of those bytes answers it at once,
+/// with no place and no compile. A busy answer is no failure to
+/// remember: the ask that was met busy entered nothing into the memory,
+/// and the next ask of its bytes runs a compile of its own.
+#[test]
+fn a_failure_after_the_asks_bound_is_remembered_and_a_busy_answer_is_not() {
+    let (service, path, _keep) = open_door(
+        Operator::new(4).expect("an operator"),
+        my_peer(),
+        String::new(),
+    );
+    let release = Release::new();
+    // Part one: the asker is gone at its own bound, a hundred and
+    // fifty, before the stub's three hundred ends and the compile is
+    // refused: the door's thread keeps the failure all the same.
+    service.set_compile_delay(Duration::from_millis(300));
+    let mut a = law_ask("late-fail", 151);
+    a.code = Code::Component(refused_component(3));
+    let reported = ask_the_door_report(
+        &path,
+        &a,
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+        Some(Duration::from_millis(100)),
+    );
+    assert!(
+        matches!(reported.receipt, Err(Stopped::Late)),
+        "the ask read otherwise: {:?}",
+        reported.receipt
+    );
+    wait_until("the late refusal ran", || service.attempts() == 1);
+    wait_until("the late refusal was remembered", || {
+        service.failures() == 1
+    });
+    // The next ask of those bytes answers the same failure at once.
+    // Bounded: the refused compile's door thread frees the plugin's
+    // place as it lands its word, and should it never free, the law
+    // fails with a word rather than spinning.
+    let mut a2 = law_ask("late-fail", 152);
+    a2.code = Code::Component(refused_component(3));
+    let mut answer = None;
+    for _ in 0..5_000 {
+        let (got, _seen) = ask_the_door(
+            &path,
+            &a2,
+            vec![Script::Say],
+            &release,
+            Duration::from_secs(30),
+        );
+        if matches!(got, Err(Stopped::Ended(Ended::Full))) {
+            thread::sleep(Duration::from_millis(10));
+            continue;
+        }
+        answer = Some(got);
+        break;
+    }
+    let answer = answer.expect("the abandoned compile's place never freed");
+    match answer {
+        Err(Stopped::Ended(Ended::Failed(why))) => assert!(
+            why.contains("does not compile"),
+            "the remembered failure lost the words: {why}"
+        ),
+        other => panic!("the ask after the abandoned failure read {other:?}"),
+    }
+    assert_eq!(
+        service.attempts(),
+        1,
+        "the abandoned compile's bytes compiled again"
+    );
+    assert_eq!(
+        service.compiling(),
+        0,
+        "the answered failure took a compile place"
+    );
+    // Part two: two slow failing components hold both places; a third
+    // ask of bytes the memory has never seen is met busy, and enters
+    // nothing. When the two refusals land, only theirs stand; the
+    // busy ask's next poll runs a compile of its own bytes.
+    service.set_compile_delay(Duration::from_millis(900));
+    let abandons = |plugin: &'static str, key: u64, tag: u8| {
+        let path = path.clone();
+        let release = release.clone();
+        thread::spawn(move || {
+            let mut a = law_ask(plugin, key);
+            a.code = Code::Component(refused_component(tag));
+            let reported = ask_the_door_report(
+                &path,
+                &a,
+                vec![Script::Say],
+                &release,
+                Duration::from_secs(30),
+                Some(Duration::from_millis(150)),
+            );
+            assert!(
+                matches!(reported.receipt, Err(Stopped::Late)),
+                "{plugin}: the ask read otherwise: {:?}",
+                reported.receipt
+            );
+        })
+    };
+    let one = abandons("busy-a", 161, 4);
+    let two = abandons("busy-b", 162, 5);
+    wait_until("both places are held", || service.compiling() == 2);
+    let mut third = law_ask("busy-c", 163);
+    third.code = Code::Component(refused_component(6));
+    let at = Instant::now();
+    let (answer, _seen) = ask_the_door(
+        &path,
+        &third,
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+    );
+    assert!(
+        matches!(answer, Err(Stopped::Ended(Ended::Full))),
+        "the third ask of a full set was not met busy: {answer:?}"
+    );
+    assert!(
+        at.elapsed() < Duration::from_millis(250),
+        "the busy answer waited instead of answering at once: {:?}",
+        at.elapsed()
+    );
+    assert_eq!(
+        service.failures(),
+        1,
+        "a busy answer entered the failure memory"
+    );
+    one.join().expect("the first abandoned ask ends");
+    two.join().expect("the second abandoned ask ends");
+    wait_until("both refusals landed", || {
+        service.attempts() == 3 && service.failures() == 3
+    });
+    // The busy ask remembered nothing: its next ask compiles its own
+    // bytes and is refused afresh.
+    let mut fourth = law_ask("busy-c", 164);
+    fourth.code = Code::Component(refused_component(6));
+    let (answer, _seen) = ask_the_door(
+        &path,
+        &fourth,
+        vec![Script::Say],
+        &release,
+        Duration::from_secs(30),
+    );
+    match answer {
+        Err(Stopped::Ended(Ended::Failed(why))) => assert!(
+            why.contains("does not compile"),
+            "the busy ask's own bytes answered without a compile: {why}"
+        ),
+        other => panic!("the ask after the busy answer read {other:?}"),
+    }
+    assert_eq!(
+        service.attempts(),
+        4,
+        "the busy ask's bytes were answered from a memory they never entered"
+    );
+    assert_eq!(
+        service.failures(),
+        4,
+        "the fourth refusal was not remembered"
+    );
 }
 
 /// The record of a compile that outlived its ask is not lost with the

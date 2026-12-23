@@ -25,16 +25,16 @@ exit 78, since the shell that sources the file would read it otherwise.
 | --- | --- |
 | `--repo <owner/name>` | The product repository |
 | `--labelers "<a> <b>"` | The logins whose labels count, written to `TEHAS_ALLOWED_LABELERS`. Never the bot |
-| `--new-app` | Make the [GitHub App](/github-app) the factory acts as (below) |
+| `--new-app` | Make [the adapter's app](/adapter-app) the factory acts as (below) |
 | `--app-owner <login>` | The organisation or user that owns the new app. Without it, the repository's owner |
 | `--app-name <name>` | The new app's name, up to 34 characters. Without it, `<repository>-factory` |
-| `--app-id <id>`, `--app-key-file <file>` | A GitHub App you have, in place of `--new-app`: its ID and its private key. Both or neither, and not with `--new-app`, else exit 64 |
-| `--app-client-id <id>`, `--app-secret-file <file>` | For an app made before: its client id and a client secret made on its settings page, for the plugins' sign-in ([A GitHub App](/github-app#the-client-for-the-plugins-sign-in)). The secret is the file's first line, `-` for standard input. Each is one word of printable characters, else exit 78. They are written to `~/.config/tehas/github-app.client-id` and `github-app.client-secret`, mode 600, once every check passed. A value there that differs is replaced only with `--force`. Both or neither, and not with `--new-app`, else exit 64 |
+| `--app-id <id>`, `--app-key-file <file>` | An app you have, in place of `--new-app`: its ID and its private key. Both or neither, and not with `--new-app`, else exit 64 |
+| `--app-client-id <id>`, `--app-secret-file <file>` | For an app made before: its client id and a client secret made on its settings page, for the plugins' sign-in ([A GitHub App](/adapter-app#the-client-for-the-plugins-sign-in)). The secret is the file's first line, `-` for standard input. Each is one word of printable characters, else exit 78. They are written to `~/.config/tehas/adapter-app.client-id` and `adapter-app.client-secret`, mode 600, once every check passed. A value there that differs is replaced only with `--force`. Both or neither, and not with `--new-app`, else exit 64 |
 | `--endpoint <url>` | The OpenAI-compatible model endpoint, with its `/v1`. Its models are read from `<url>/models` |
 | `--model <id>` | The model. Needed when the endpoint offers more than one and there is no terminal to pick on |
 | `--model-key-file <file>` or `-` | The endpoint's key, if it takes one. It goes in `~/.config/tehas/env` as `TEHAS_MODEL_KEY_<PROVIDER>`, and `models.json` names that variable. Curl gets it on standard input. Without the option, setup reads the key already in that file; a key there that holds a `$` or a backtick outside single quotes is refused with a line that names the key and not its value, since setup reads the file and does not run it |
 | `--provider <name>` | The provider's name in `models.json`. Without it, `main` |
-| `--upstream <url>` | The upstream the adapter host speaks to: `https://<host>` or `https://<host>:<port>` (a lower case host name, no IP address, an optional port), or `direct` for none. Written to `TEHAS_ADAPTER_UPSTREAM` in `instance.env`, held to the setting's rule: a value out of form exits 78. With an address, `--upstream-spki`, `--upstream-cert` and `--upstream-cert-key` go with it; `--upstream direct` takes none of them and takes out of `instance.env` the three companion lines an earlier upstream run left, saying each one as it goes; one of the three without `--upstream`, or an option given twice, exits 64. With an address and its three companions, setup skips the GitHub App step: it asks no App question, makes no App, writes no `TEHAS_GITHUB_APP_ID` line, and says in one line that `--new-app`, `--app-id` and `--app-key-file` are not used. With `direct` or no upstream the App step is as before. The path through an adapter upstream is still being built, does no work in this release, and a factory that has to work names no upstream |
+| `--upstream <url>` | The upstream the adapter host speaks to: `https://<host>` or `https://<host>:<port>` (a lower case host name, no IP address, an optional port), or `direct` for none. Written to `TEHAS_ADAPTER_UPSTREAM` in `instance.env`, held to the setting's rule: a value out of form exits 78. With an address, `--upstream-spki`, `--upstream-cert` and `--upstream-cert-key` go with it; `--upstream direct` takes none of them and takes out of `instance.env` the three companion lines an earlier upstream run left, saying each one as it goes; one of the three without `--upstream`, or an option given twice, exits 64. With an address and its three companions, setup skips the step of the adapter's app: it asks no App question, makes no App, writes no `TEHAS_ADAPTER_APP_ID` line, and says in one line that `--new-app`, `--app-id` and `--app-key-file` are not used. With `direct` or no upstream the App step is as before. The path through an adapter upstream is still being built, does no work in this release, and a factory that has to work names no upstream |
 | `--upstream-spki "<pin>[ <pin>]"` | One or two different sha256 pins of the upstream's server key, 64 lower case hex characters each, separated by one space. Written to `TEHAS_ADAPTER_UPSTREAM_SPKI` double quoted, held to the setting's rule |
 | `--upstream-cert <path>` | The absolute path of the client certificate the adapter host presents to the upstream. Written to `TEHAS_ADAPTER_UPSTREAM_CERT`. The path is checked by the setting's rule and the file is never opened: root owns it and setup runs as the person |
 | `--upstream-cert-key <path>` | The absolute path of that certificate's key. Written to `TEHAS_ADAPTER_UPSTREAM_CERT_KEY`, checked as a path and never opened like the certificate |
@@ -44,30 +44,32 @@ exit 78, since the shell that sources the file would read it otherwise.
 
 `--labellers`, `--token-file` and `--app-installation` are unknown options:
 each exits 64 and says why. `--labellers` is now `--labelers`; the factory
-acts as a GitHub App, so there is no token file; the app's installation on
+acts as the adapter's app, so there is no token file; the app's installation on
 the repository is looked up. Run again on an instance that
 names an app and has its key, setup checks that app; `--new-app` then makes
-none. A key in `~/.config/tehas/github-app.pem` with no
-`TEHAS_GITHUB_APP_ID`, or an app ID with no key, stops `--new-app` with 78 and
+none. A key in `~/.config/tehas/adapter-app.pem` with no
+`TEHAS_ADAPTER_APP_ID`, or an app ID with no key, stops `--new-app` with 78 and
 names `--app-id` and `--app-key-file`.
 
 With an upstream given, or kept in an `instance.env` of an earlier run,
-setup prints before its steps the command that takes the four onto the
-adapter host's unit, as `install.sh` prints its later line:
-`sudo <root-owned copy>/bootstrap.sh plugins <user> --repo <owner/name>
+setup prints the commands that take the four onto the adapter host's
+unit after its steps, as the last thing the run says, in the words
+`install.sh` has for its later line (see
+[Root runs its own copy](/bootstrap#root-runs-its-own-copy)). The last
+command ends `plugins <user> --repo <owner/name>
 --upstream <url> --upstream-spki "<pins>" --upstream-cert <path>
---upstream-cert-key <path>`, and `--upstream direct` alone for none
+--upstream-cert-key <path>`, and with `--upstream direct` alone for none
 ([bootstrap.sh](/tools-releases#bootstrapsh)). A differing upstream line in
 `instance.env` is replaced only with `--force`, as for every other setting.
 
 With an upstream named this step is skipped: `--new-app`, `--app-id` and
-`--app-key-file` are not acted on, no key is installed and no App is made,
+`--app-key-file` are not acted on, no key is installed and no app is made,
 and the run says the options are not used. The bot's login is then the
 `TEHAS_BOT_LOGIN` line the factory's manager writes in `instance.env`
 ([adapter-upstream](/contract#adapter-upstream)). With `--new-app` on the app path,
 after the endpoint check:
 
-- It asks GitHub whether the owner is an organisation (`GET /users/<owner>`)
+- It asks the adapter whether the owner is an organisation (`GET /users/<owner>`)
   and builds the app's manifest: Contents, Issues and Pull requests write;
   Metadata, Actions, Checks and Commit statuses read; no workflows, no events,
   the webhook off; private.
@@ -81,13 +83,14 @@ after the endpoint check:
   page with `?code=...&state=...`. Paste that address, or the code alone, at
   setup's prompt. An address must carry the state this run made (random, 48
   hex digits); one with another state or none is refused with 78.
-- It sends the code to `POST /app-manifests/<code>/conversions` (no
-  authentication; the code goes to curl on standard input). A code lasts an
-  hour and works once. The answer's key is written to
-  `~/.config/tehas/github-app.pem` (a new file, mode 600) and the app's ID to
-  `instance.env` as `TEHAS_GITHUB_APP_ID` in the same step, and the page is
+- It hands the code to the adapter host's credential port, and the component
+  sends it to `POST /app-manifests/<code>/conversions` (no authentication).
+  A code lasts an hour and works once. The wait for the installation after
+  the making asks the adapter host's credential port too. The answer's key is written to
+  `~/.config/tehas/adapter-app.pem` (a new file, mode 600) and the app's ID to
+  `instance.env` as `TEHAS_ADAPTER_APP_ID` in the same step, and the page is
   removed. The answer's client id and client secret go to
-  `~/.config/tehas/github-app.client-id` and `github-app.client-secret`,
+  `~/.config/tehas/adapter-app.client-id` and `adapter-app.client-secret`,
   mode 600, for the plugins' sign-in; an answer without them, or a write that
   fails, is said and does not stop setup. The key and the app's secrets are
   never printed.
@@ -96,7 +99,8 @@ after the endpoint check:
   (`plugins-<sub>.<domain>` with `TEHAS_EDGE_ONE_LEVEL=on`). Without a
   domain it names none.
 - It prints the install link `https://github.com/apps/<slug>/installations/new`
-  and waits up to 10 minutes, asking `GET /app/installations` every 5 seconds,
+  and waits up to 10 minutes, asking the adapter host's credential port
+  where the app is installed every 5 seconds, the new key signing each ask,
   for the app to be installed. Then the run goes on as with `--app-id`.
 
 In order, stopping at the first step that fails:
@@ -107,45 +111,52 @@ In order, stopping at the first step that fails:
    token from the key and checks that the token's permissions have
    `contents`, `issues` and `pull_requests` at `write`. It reads the app's
    slug (`GET /app`) and the ID of its bot, `<slug>[bot]`
-   (`GET /users/<slug>[bot]`). Another repository `instance.env` names
-   (`TEHAS_RELEASE_REPO`) that the app does not reach is named with the install
-   link, and the run goes on. A check that
-   fails stops the run with 1 and nothing written, except the key and the ID
-   `--new-app` wrote. The token is kept in no file.
+   (`GET /users/<slug>[bot]`). Where `instance.env` names a repository the
+   releases come from (`TEHAS_RELEASE_REPO`), the run says that it has to be
+   public, or private with the app installed on it, and goes on: the update
+   reads releases without an account unless the app stands on that
+   repository. A check that fails stops the run with 1 and nothing
+   written, except the key and the ID `--new-app` wrote. The token is kept in
+   no file.
 2. It writes the instance directory (`~/.config/tehas`, or the one
    `~/.config/tehas/instance-dir` names): `instance.env` with the five required
-   settings and `TEHAS_GITHUB_APP_ID`, and `models.json` with the provider's `api`,
+   settings and `TEHAS_ADAPTER_APP_ID`, and `models.json` with the provider's `api`,
    `baseUrl`, `apiKey` and the model's `id`. The directory is mode 700, the
-   files 600. A given key is installed at `~/.config/tehas/github-app.pem`,
-   mode 600, and `instance.env` gets `TEHAS_GITHUB_APP_ID`. Another key or
+   files 600. A given key is installed at `~/.config/tehas/adapter-app.pem`,
+   mode 600, and `instance.env` gets `TEHAS_ADAPTER_APP_ID`. Another key or
    another app ID is replaced only with `--force`, which also drops the token
    kept for the old key, and for another app what was looked up for it. The
    app's login goes to `~/tehas/state/github/login`, so the first poll knows
-   the bot. From here `gh` runs through `~/tehas/shim/gh`,
-   which reads the app from these files and keeps the account of what the
-   factory writes ([GitHub App identity](/github-app)).
+   the bot. From here the factory's git acts as the app through `tehasbot
+   git-credential`, which reads the app from these files
+   ([the adapter's app](/adapter-app)). tehas installs no `gh`; the one an older `bootstrap.sh` put in `~/tehas/bin` stays first on `PATH`, at its old pin, and nothing of 2.2 calls it ([bootstrap.sh](/bootstrap)).
 3. It gives git the bot's login and noreply address
    (`<id>+<slug>[bot]@users.noreply.github.com`, the ID the one step 1 read),
-   unless git already has a name or an email, which it keeps. git's credential
-   helper for `github.com` is the app's `~/tehas/shim/gh` (with an upstream
-   named, the factory's), given as
-   environment-level configuration, which outranks git's files: nothing is
-   written to them. That helper is what lets plain git read a private
-   product's remote: the clone in step 4 and the fetches of
-   [tehas dispatch](/operating), [tehas update](/operating) and
-   [tehas status](/tools-status#tehas-status). A helper in git's files is never
-   printed: it is a command an operator wrote and can hold a token. A git
-   config file git cannot open stops the run with 78 here. With an upstream
-   named the run's git and gh children read no git config file and no netrc
-   of the person's at all (`GIT_CONFIG_GLOBAL=/dev/null`,
-   `GIT_CONFIG_NOSYSTEM=1`, `NETRC=/dev/null`, and their HOME is a directory
-   of the run's own, empty, under the instance's state directory), so that
-   stop is the direct path's: on the upstream path no file of the person's
-   can answer for git or gh.
-4. It clones the product to `~/tehas/repos/<name>` when there is no checkout.
-   A checkout it finds, such as one `tehas state unpack` brought from another
-   host, it fetches from origin and fast-forwards on the branch it is on, with
-   `--no-build` too, so the gates run on origin's code. A checkout with local
+   unless git already has a name or an email, which it keeps. The factory's
+   own git calls (the clone of step 4 and its fast-forward fetch) start from
+   one host function: it asks the token command for the read row first and
+   only then starts git, with the helper
+   `~/tehas/sandbox/tehas-git-credential <origin>` on the
+   call's own line and `TEHAS_CREDENTIAL_DIR` naming the directory the
+   command just kept its answer in: `state/adapter-read` for the clone, the
+   fetch and the read of origin, and `state/adapter-cycle` for the push;
+   with an upstream named every ask is the bare one and rides the cycle's
+   directory. A call the command cannot answer stops in its own line before
+   anything is made, and no token stands on a command line. Nothing is
+   written to git's files. The run's children keep the helper
+   `tehasbot git-credential` as environment-level configuration from
+   `lib/adapter-app.sh`, which outranks git's files. With an upstream named the run's git and gh
+   children read no git config file and no netrc of the person's at all
+   (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`,
+   `NETRC=/dev/null`, and their HOME is a directory of the run's own, empty,
+   under the instance's state directory), so no file of the person's can
+   answer for git or gh there either.
+4. It clones the product to `~/tehas/repos/<name>` with the factory's own
+   git, on the token the token command answers when asked for it, when
+   there is no checkout. A checkout it finds, such as one `tehas state unpack` brought
+   from another host, it fetches from origin and fast-forwards on the
+   branch it is on, with `--no-build` too, so the gates run on origin's
+   code. A checkout with local
    changes, commits of its own, a detached HEAD, or a fetch that fails or takes
    over 120 seconds is left as it is: the run names the path and the reason in
    a line `no fast-forward of the product checkout <path> (<why>); the checkout
@@ -165,16 +176,16 @@ In order, stopping at the first step that fails:
 7. It writes the timer's drop-in for `TEHAS_POLL_SECS`, or removes it at the
    default, and enables `tehas-dispatch.timer` and `tehas-dispatch.path`,
    restarting the timer when the drop-in changed. It starts the docs
-   server, runs `tehas github check` (one mint, the login, the reach
+   server, runs `tehas adapter check` (one mint, the login, the reach
    of `TEHAS_REPO`, never the token). It then records the repository's
-   id in the state store: GitHub's list of the app's repositories
+   id in the state store: the code host's list of the app's repositories
    answers the id of `TEHAS_REPO`, and the store keeps the first id it
    is given. The adapter's writes are held to that id before anything
    is sent: the writes of a site's ticket, blueprint and code host
    handles, the remote the code host gives for a push, the console's
    ticket writes, and the writes and the push remote a program makes
    through the adapter host. So a name that has moved to another
-   repository writes nothing, and a write whose check GitHub cannot
+   repository writes nothing, and a write whose check the adapter cannot
    answer is refused too; every write of a pinned site is refused while
    the state store cannot say what the id on record is, and the run
    says why on standard error. An id not on record pins nothing. The
@@ -196,7 +207,7 @@ second app is made and an image that is
 there is not rebuilt unless its recipe changed, and the id already on record
 stands. A
 setting that is there and differs is never replaced without `--force`. The run
-names each one and stops with 78 before it calls GitHub or the endpoint and
+names each one and stops with 78 before it calls the adapter or the endpoint and
 before it writes anything.
 
 An instance set up before the id was recorded has none until its next
@@ -245,9 +256,8 @@ and why, and a label that cannot be made stops none of the others. Its words
 are not contract; its exit status is. It needs `TEHAS_REPO` and no other
 setting. Exit 0 when every label is there, 1 when one could not be made, 64 on
 any argument, 78 when the repository is not set, before any label is made. It
-asks GitHub with the `gh` on `PATH`, the operator's own login, on purpose: it
-is a person's command run at install, before an instance shim exists, and it
-does not ask through the `shim/gh` the bot's writes go by.
+makes the labels through the adapter host, as every write of the factory goes:
+where no site serves it, it says so and ends 78 with no label made.
 
 ## tehas check-product
 
@@ -319,10 +329,16 @@ should check it. With no guess, `.pi/verify-cmd` holds only a comment, and
 `tehas check-product` still fails its gate check.
 
 The work is done in a fresh clone under `~/tehas/tmp`. The files are committed
-to the branch `tehas/init-product`, pushed with gh's credentials, and the bot
-opens the pull request against the default branch. Where the adapter host is
+to the branch `tehas/init-product` and pushed by the factory's own git: the
+push asks the token command for the cycle's row first and starts with the
+helper
+`~/tehas/sandbox/tehas-git-credential` on the line of the call, on the
+token the command keeps in `~/tehas/state/adapter-cycle`, whose writes
+cover contents and pull requests (the read token of a clone, a fetch or a
+peek never rides it). The bot then opens the pull
+request against the default branch. Where the adapter host is
 installed and on, that open goes through the operator's code host port and no
-`gh` runs for it; the push keeps the host's git credential either way. It
+`gh` runs for it. It
 never commits to the default branch. Exit 0 when the pull request is open or
 nothing is missing, 1 when git or gh failed, the open was refused, or
 `tehas/init-product` is already on origin, 64 on a wrong argument, 78 when the

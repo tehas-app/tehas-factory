@@ -8,7 +8,9 @@
 //! wall clock and a steady clock. The steady clock is a counter that moves
 //! 10 ms each time it is read, so what the engine's collector does, and the
 //! memory a run takes, depend on the run and not on how busy the host is.
-//! There are no timers.
+//! There are no timers. The law `tests/engine_memory_laws.rs` lowers this
+//! step for its runs, as the node harness's L43 and L44 of
+//! `tools/engine/laws.mjs` do for its own face.
 
 use std::io::Read;
 use std::path::Path;
@@ -27,8 +29,12 @@ const PIN: &str = include_str!("../../../api/engine/pin");
 /// The most bytes read of an engine file: the pinned one is 14 MB.
 const ENGINE_MAX: u64 = 64 << 20;
 
-/// What the steady clock moves on by at each read, in nanoseconds. The
-/// module rows of `crate::module` read the same step.
+/// What the steady clock moves on by at each read, in nanoseconds: 10 ms,
+/// the same step the node harness answers its law face with
+/// (`CLOCK_STEP_NS` in `tools/engine/laws.mjs`, which says why). The module
+/// rows of `crate::module` read the same step. A law lowers the clock of
+/// the engine's runs alone, never this constant: see
+/// [`Operator::set_steady_step`](crate::run::Operator::set_steady_step).
 pub(crate) const STEP: u64 = 10_000_000;
 
 /// The most random bytes one call gives: the world's own cap on a call of
@@ -143,10 +149,11 @@ pub(crate) fn add_engine<T: 'static>(imports: &mut Imports<T>) -> wasmtime::Resu
         .resource("pollable", ResourceType::host::<Pollable>(), |_, _| Ok(()))?;
     let mut clock = linker.instance(STEADY_CLOCK)?;
     clock.func_wrap("now", |mut run: StoreContextMut<'_, Run<T>>, ()| {
-        Ok((run.data_mut().steady(STEP),))
+        let step = run.data().steady_step();
+        Ok((run.data_mut().steady(step),))
     })?;
-    clock.func_wrap("resolution", |_: StoreContextMut<'_, Run<T>>, ()| {
-        Ok((STEP,))
+    clock.func_wrap("resolution", |run: StoreContextMut<'_, Run<T>>, ()| {
+        Ok((run.data().steady_step(),))
     })?;
     for timer in ["subscribe-instant", "subscribe-duration"] {
         clock.func_wrap(

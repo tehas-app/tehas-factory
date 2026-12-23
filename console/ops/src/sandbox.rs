@@ -20,6 +20,11 @@
 //!     The sum of the instance's layer: sha256: and the hex digest of <file>
 //!     and the files of its directory that its COPY and ADD lines name.
 //!     Nothing when there is no <file>.
+//!   console sandbox kit-hash
+//!     The sha256 the release's own vetted entry names for its kit, one line
+//!     and nothing when the entry names no kit: the sandbox build holds the
+//!     folder it hands the image to this (host/sandbox/build.sh), so the image
+//!     answers to the release and not to a file it is about to check.
 //!
 //! Exit 0 done; 1 refused, with the reason on stderr; 64 any other words.
 
@@ -34,7 +39,8 @@ use tehas_core::time;
 const USAGE: &str = "usage: console sandbox recipe <dir> <build|if-moved|check>
        console sandbox stage <dir>
        console sandbox current <image> <label> <commit> <what> [<layer> <want>]
-       console sandbox layer <file>";
+       console sandbox layer <file>
+       console sandbox kit-hash";
 
 pub const STAGED: &str = "sandbox-uid.Dockerfile";
 const BOUNDARY: &[u8] = b"FROM shared";
@@ -67,6 +73,7 @@ pub fn main(given: &[String]) -> u8 {
             }
             layer_sum(file).map(|sum| tehas_core::outln!("{sum}"))
         }
+        [verb] if verb == "kit-hash" => kit_hash().map(|hash| tehas_core::outln!("{hash}")),
         _ => {
             eprintln!("{USAGE}");
             return 64;
@@ -404,6 +411,65 @@ fn stage(dir: &Path) -> Result<(), String> {
         let _ = fs::remove_file(&tmp);
     }
     done
+}
+
+/// The kit hash the release's vetted entry names, read from the entry the
+/// release itself was built with (the compiled bytes, as in
+/// [`crate::plugin`]): the sandbox build holds the kit folder it hands the
+/// image to this and never to the folder's own kit.json, so the check proves
+/// the folder against the release and not against itself. Nothing when the
+/// entry names no kit; a refusal when the release answers for none or for a
+/// hash it cannot hold.
+pub fn kit_hash() -> Result<String, String> {
+    kit_hash_of(crate::plugin::RELEASE_DEFAULTS, crate::plugin::RELEASE_PIN)
+}
+
+/// The kit the release's vetted entry names: its hash and its names, nothing
+/// when it names none. Read of these entry bytes and this pin the way the
+/// pack and the install read them: the one adapter entry at the pin's
+/// commit, answered mechanically.
+pub(crate) fn entry_kit(
+    defaults: &str,
+    pin: &str,
+) -> Result<Option<(String, Vec<String>)>, String> {
+    let pinned = tehas_core::features::AdapterPin::parse(pin)
+        .map_err(|why| format!("the release's adapter pin does not read: {why}"))?;
+    let read = tehas_core::plugin::vetted::parse_defaults(defaults.as_bytes())
+        .map_err(|why| format!("the release's default entries do not read: {why}"))?;
+    // The entry is taken at the pin's commit, as the packer took the kit it
+    // laid; the word holds of the shown entry (label, reach) are the host's
+    // take path's to make, not this mechanical read's.
+    let found: Vec<_> = read
+        .entries
+        .iter()
+        .filter(|d| {
+            tehas_core::plugin::vetted::policy_is_adapter(&d.entry.policy)
+                && d.entry.commit == pinned.commit
+        })
+        .collect();
+    let e = match found.len() {
+        1 => &found[0].entry,
+        0 => {
+            return Err("the default entries name no adapter entry at the pin's commit".to_string())
+        }
+        n => {
+            return Err(format!(
+                "the default entries name {n} adapter entries at the pin's commit"
+            ))
+        }
+    };
+    if e.kit_sha256.is_some() != e.kit_names.is_some() {
+        return Err("the release's entry names its kit hash and its kit names apart".to_string());
+    }
+    Ok(e.kit_sha256
+        .clone()
+        .map(|hash| (hash, e.kit_names.clone().unwrap_or_default())))
+}
+
+fn kit_hash_of(defaults: &str, pin: &str) -> Result<String, String> {
+    Ok(entry_kit(defaults, pin)?
+        .map(|(hash, _)| hash)
+        .unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -857,5 +923,28 @@ mod tests {
         assert!(install_discards("RUN cd /opt/x && ./install.sh\n").is_empty());
         assert!(install_discards("RUN cd /opt/x && ./install.sh && rm -rf /tmp/x\n").is_empty());
         assert!(install_discards("RUN timeout 300 pi -p warm || true\n").is_empty());
+    }
+
+    #[test]
+    fn the_kit_hash_is_said_from_the_release_entry_and_a_broken_one_refused() {
+        let hash = "a".repeat(64);
+        // The two entry sides of this law state their own ground through
+        // the one helper: the shipped entry names a kit of its own since
+        // the fourteenth plugin alpha, so neither leg reads it for a kit
+        // (tehas-app/tehas-factory#5586).
+        let named = crate::update::testing::kit_told(
+            crate::plugin::RELEASE_DEFAULTS,
+            Some((hash.as_str(), &["forge"])),
+        );
+        assert_eq!(
+            kit_hash_of(&named, crate::plugin::RELEASE_PIN).unwrap(),
+            hash
+        );
+        // The entry of no kit says nothing: the release stands as it did.
+        let none = crate::update::testing::kit_told(crate::plugin::RELEASE_DEFAULTS, None);
+        assert_eq!(kit_hash_of(&none, crate::plugin::RELEASE_PIN).unwrap(), "");
+        // A kit hash the entry cannot answer for is refused, not said as empty.
+        let broken = named.replace(&hash, &"a".repeat(63));
+        assert!(kit_hash_of(&broken, crate::plugin::RELEASE_PIN).is_err());
     }
 }

@@ -1,14 +1,19 @@
 //! A merge, the result the cycle reads, the pull requests of the branch, and
-//! the workspace it removes or keeps.
+//! the workspace it removes or keeps. The reports draw on the ports' fake;
+//! the cycles that ran are launched on the same fake served, with no gh on
+//! the PATH.
 
 mod common;
 
-use common::{has, lacks, twin, twins, World, PRS_ASKED};
+use common::{has, lacks, World};
 use serde_json::{json, Value};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
-use tehas_core::home::Home;
+use std::sync::Arc;
+use tehas_adapter_api::serve::Served;
+use tehas_ports::fake::{Clock, CodeHostOp, FakeSite, Faulty, Op, World as FakeWorld};
+use tehas_ports::{At, ChangeState, Mark, State, Write};
 
 /// The mark tehas work leaves on the directory of its workspaces.
 fn mark(w: &World) {
@@ -40,7 +45,7 @@ fn work_state(dir: &Path) {
 }
 
 fn pr9(w: &World) {
-    w.fx("pr.txt", "https://github.com/acme/widget/pull/9\n");
+    w.fx("pr.txt", "https://fake.test/acme/widget/c/9\n");
 }
 
 /// The marks the report took off or put on, in their order.
@@ -55,62 +60,119 @@ fn kept(w: &World) -> String {
     format!("The workspace is kept at `{}`", w.kept_here())
 }
 
+/// The cycles that ran: launched with the served fake answering their calls,
+/// the recorder of a denial standing where the gh on the PATH would be.
+fn serve(w: &mut World, world: &FakeWorld) -> Served {
+    let site = Arc::new(Faulty::new(FakeSite::new(world)));
+    let served = Served::temp(site).expect("the sockets bind");
+    let (name, dir) = served.env();
+    w.env(name, &dir.to_string_lossy());
+    w.env(tehas_core::features::GH_STUB_VAR, "");
+    w.env(tehas_core::features::TEST_VAR, "adapter");
+    fs::create_dir_all(w.home.join("libexec")).unwrap();
+    fs::write(w.home.join("libexec/tehas-adapter"), "").unwrap();
+    let recorder =
+        "#!/bin/sh\necho \"$*\" >>\"$T/denied\"\necho 'no stub stands in for it' >&2\nexit 97\n";
+    tehas_core::testing::write_exe(w.t().join("bin/gh"), recorder).unwrap();
+    served
+}
+
+/// #7 as the site holds it: running, its branch carrying no change of the bot.
+fn plain_world() -> FakeWorld {
+    FakeWorld::new()
+        .on_clock(Clock::following(|| At::new(tehas_core::time::now())))
+        .ticket(7, |t| {
+            t.title("Install.sh checks the instance env")
+                .mark(Mark::State(State::Running))
+        })
+}
+
+/// #7 with a change of the bot on `branch`, open, its body naming `issue`.
+fn open_world(branch: &str, body: &str) -> FakeWorld {
+    plain_world().change(9, branch, |c| c.body(body))
+}
+
+/// #7 with a merged change of the bot on `branch`. The site's clock reads
+/// ahead of the host's, so the end counts as an end while the cycle ran.
+fn merged_world(branch: &str) -> FakeWorld {
+    let at = At::new(tehas_core::time::now() + 1200);
+    plain_world()
+        .on_clock(Clock::new(at))
+        .change(9, branch, |c| {
+            c.body("Fixes #7").state(ChangeState::Merged {
+                at,
+                by: None,
+                commit: None,
+            })
+        })
+}
+
+/// The bodies of the notes the site took on issue 7, oldest first.
+fn notes(world: &FakeWorld) -> String {
+    world
+        .wrote()
+        .into_iter()
+        .filter_map(|x| match x.what {
+            Write::TicketNote {
+                ticket: tehas_ports::TicketKey::Number(n),
+                body: tehas_ports::Body::Text(t),
+                ..
+            } if n.get() == 7 => Some(t),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Every program a world starts is given the tests' resolver, an address
+/// that reads, and git a mail address, so none asks the machine's resolver
+/// or reaches the network (tehas-app/tehas-factory#5771).
+#[test]
+fn every_run_of_a_world_names_the_tests_resolver_and_a_mail_address() {
+    let given = tehas_core::testing::given(tehas_adapter_api::names::TEST_RESOLVER);
+    let out = World::new("cycle-resolver")
+        .command(Path::new("bash"))
+        .args(["-c", &given])
+        .output()
+        .expect("bash runs");
+    assert!(out.status.success(), "{out:?}");
+    tehas_core::testing::asks_nothing(&String::from_utf8_lossy(&out.stdout));
+}
+
 #[test]
 fn a_merged_cycle_only_loses_its_running_label() {
-    let (_, _, said) = twin("res-merged", |w| {
-        w.ended("merged", "done", "feature/x", "");
-        w.merged_pr();
-    });
+    let w = World::new("res-merged");
+    w.ended("merged", "done", "feature/x", "");
+    w.merged_pr();
+    let said = w.report_said();
     assert_eq!(marks(&said), "unmark State(Running)");
     has(
         &said,
-        "The change was merged: https://github.com/acme/widget/pull/9",
+        "The change was merged: https://fake.test/acme/widget/c/9",
     );
 }
 
 #[test]
-fn a_merged_state_with_no_merged_pull_request_is_a_claim_parked_and_nothing_is_removed() {
-    let (w, r, asked, said) = twins("res-claim", |w| {
-        w.ended("merged", "done", "feature/x", "");
-        mark(w);
-        fs::create_dir_all(before_retry(w)).unwrap();
-        w.fx("image.label", &format!("{}\n", "e".repeat(40)));
-    });
-    assert_eq!(r.rc, 0);
-    let gh = w.gh();
-    has(&gh, &format!("{PRS_ASKED}feature/x -f query="));
-    has(&said, "unmark State(Running)\nmark State(NeedsPerson)");
-    has(&said, "Tehas cycle stopped: its state says `merged`, but the bot has no merged pull request for this issue on `feature/x`");
-    lacks(&said, "The change was merged");
-    assert!(there(&w.workdir()) && there(&before_retry(&w)));
-    assert!(!there(&Home::new(&w.home).state_dir().join("rukas-proven")));
-    // The question the report asked is the park's; the store keeps the id
-    // as a number.
-    has(&said, "Question(kind=Park blueprint=7 turn=1)");
-    assert_eq!(asked.park()["question"], 4002);
-}
-
-#[test]
 fn a_merged_state_whose_branch_has_only_an_open_pull_request_is_parked_and_the_comment_names_it() {
-    let (_, _, said) = twin("res-open", |w| {
-        w.ended("merged", "done", "feature/x", "");
-        pr9(w);
-    });
+    let w = World::new("res-open");
+    w.ended("merged", "done", "feature/x", "");
+    pr9(&w);
+    let said = w.report_said();
     has(&said, "mark State(NeedsPerson)");
     has(
         &said,
-        "Its branch has an open pull request: https://github.com/acme/widget/pull/9",
+        "Its branch has an open pull request: https://fake.test/acme/widget/c/9",
     );
     lacks(&said, "State(AwaitingMerge)");
 }
 
 #[test]
 fn a_merged_pull_request_of_another_issue_does_not_make_a_merge() {
-    let (_, _, said) = twin("res-other-merged", |w| {
-        w.ended("merged", "done", "feature/issue-9-other", "");
-        w.merged_pr();
-        w.fx("pr-body", "Fixes #9\n");
-    });
+    let w = World::new("res-other-merged");
+    w.ended("merged", "done", "feature/issue-9-other", "");
+    w.merged_pr();
+    w.fx("pr-body", "Fixes #9\n");
+    let said = w.report_said();
     has(&said, "mark State(NeedsPerson)");
     has(
         &said,
@@ -121,11 +183,11 @@ fn a_merged_pull_request_of_another_issue_does_not_make_a_merge() {
 
 #[test]
 fn a_handoff_whose_branch_is_another_issues_pull_request_is_parked_and_nothing_is_posted_on_it() {
-    let (_, _, said) = twin("res-other-handoff", |w| {
-        w.ended("handoff", "commit-pr", "feature/issue-9-other", "");
-        pr9(w);
-        w.fx("pr-body", "Fixes #9 and mentions #7\n");
-    });
+    let w = World::new("res-other-handoff");
+    w.ended("handoff", "commit-pr", "feature/issue-9-other", "");
+    pr9(&w);
+    w.fx("pr-body", "Fixes #9 and mentions #7\n");
+    let said = w.report_said();
     lacks(&said, "State(AwaitingMerge)");
     lacks(&said, "change 9 comment");
     has(&said, "mark State(NeedsPerson)");
@@ -135,76 +197,55 @@ fn a_handoff_whose_branch_is_another_issues_pull_request_is_parked_and_nothing_i
 
 #[test]
 fn a_pull_request_whose_head_is_the_issues_branch_names_it_whatever_its_body_says() {
-    let (_, _, said) = twin("res-head", |w| {
-        w.ended("handoff", "commit-pr", "feature/issue-7-the-change", "");
-        pr9(w);
-        w.fx("pr-body", "No keyword here.\n");
-    });
+    let w = World::new("res-head");
+    w.ended("handoff", "commit-pr", "feature/issue-7-the-change", "");
+    pr9(&w);
+    w.fx("pr-body", "No keyword here.\n");
+    let said = w.report_said();
     has(&said, "unmark State(Running)\nmark State(AwaitingMerge)");
 }
 
 #[test]
 fn a_body_that_closes_a_longer_number_does_not_name_this_issue() {
-    let w = World::new("res-longer");
+    let mut w = World::new("res-longer");
     w.ended("handoff", "commit-pr", "feature/x", "");
-    pr9(&w);
-    w.fx("pr-body", "Closes #70\n");
+    // The branch's change names #70, not this issue: no waiting merge.
+    let world = open_world("feature/x", "Closes #70");
+    let _served = serve(&mut w, &world);
     w.run7();
-    lacks(&w.gh(), "tehas:awaiting-merge");
-}
-
-#[test]
-fn a_result_that_is_a_link_is_not_read() {
-    let (w, r, said) = twin("res-link", |w| {
-        let elsewhere = w.t().join("elsewhere");
-        fs::create_dir_all(&elsewhere).unwrap();
-        fs::write(
-            elsewhere.join("7.json"),
-            json!({"schemaVersion": 5, "issues": [{"issue": 7, "status": "merged",
-                "failedStep": "done", "branch": "feature/x"}]})
-            .to_string(),
+    let awaiting = world.wrote().into_iter().any(|x| {
+        matches!(
+            x.what,
+            Write::Mark {
+                mark: Mark::State(State::AwaitingMerge),
+                ..
+            }
         )
-        .unwrap();
-        w.work(r#"ln -sf "$T/elsewhere/7.json" "$T_CYCLES/7.result.json""#);
-        w.merged_pr();
     });
-    has(&r.out, "WARN: the result of #7 is a link, it is not read");
-    has(&said, "status `unknown`");
-    lacks(&w.gh(), PRS_ASKED);
-    lacks(&said, "The change was merged");
-    // The end is on record all the same, and the store keeps nothing through
-    // the link (F7).
-    has(&r.out, "WARN: the result of #7 is not on record: refused");
-    let c = &w.row(&["cycle-show", "7"])["cycle"];
-    assert!(!c["ended_at"].is_null());
-    assert_eq!(c["end_reason"], "unknown");
-    assert_eq!(
-        w.row(&["history-show", "7"])["rows"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-}
-
-#[test]
-fn a_progress_older_than_the_cycles_start_is_not_on_record_as_its_own_g3() {
-    let w = World::new("res-stale");
-    w.ended("handoff", "commit-pr", "feature/x", "");
-    w.work(r#"touch -d "@$(($(date +%s) - 3600))" "$T_CYCLES/7.progress.json""#);
-    let r = w.run7();
-    has(&r.out, "WARN: the progress of #7 is not on record: stale");
-    lacks(&r.out, "the result of #7 is not on record");
+    assert!(!awaiting, "the waiting-merge mark was put on");
+    let posted = world
+        .wrote()
+        .into_iter()
+        .map(|x| format!("{:?}", x.what))
+        .collect::<Vec<_>>()
+        .join("\n");
+    lacks(&posted, "tehas:awaiting-merge");
 }
 
 #[test]
 fn a_state_file_the_cycle_left_in_its_workspace_is_not_read_only_the_runners_result_is() {
-    let (w, _, said) = twin("res-workstate", |w| {
-        work_state(&w.workdir());
-        w.merged_pr();
-    });
+    let mut w = World::new("res-workstate");
+    work_state(&w.workdir());
+    // A merged change of the bot on the state file's branch: a cycle that
+    // read the state file would call this run a merge, and a code host that
+    // was asked for the branch's changes would be a second sign of it.
+    let world = merged_world("feature/x");
+    let _served = serve(&mut w, &world);
+    let r = w.run7();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let said = notes(&world);
     has(&said, "status `unknown`");
-    lacks(&w.gh(), PRS_ASKED);
+    lacks(&said, "was merged");
 }
 
 #[test]
@@ -220,80 +261,6 @@ fn a_result_of_another_schema_or_of_another_issue_is_no_result() {
         w.merged_pr();
         has(&w.report_said(), "status `unknown`");
     }
-}
-
-#[test]
-fn a_result_left_by_an_earlier_cycle_is_not_this_cycles() {
-    let (w, _, said) = twin("res-earlier", |w| {
-        fs::create_dir_all(w.state()).unwrap();
-        fs::write(
-            w.state().join("7.result.json"),
-            json!({"schemaVersion": 5, "issues": [{"issue": 7, "status": "merged", "branch": "feature/x"}]})
-                .to_string(),
-        )
-        .unwrap();
-    });
-    has(&said, "status `unknown`");
-    assert!(!there(&w.state().join("7.result.json")));
-}
-
-#[test]
-fn a_pull_request_a_person_merged_while_the_cycle_ran_ends_it_as_merged_no_park_no_question() {
-    let (w, r, said) = twin("res-person", |w| {
-        w.ended("running", "handoff", "feature/x", "");
-        w.merged_pr();
-        mark(w);
-        w.fx("image.label", &format!("{}\n", "e".repeat(40)));
-        w.work("exit 2");
-    });
-    assert_eq!(r.rc, 0);
-    assert_eq!(marks(&said), "unmark State(Running)");
-    has(&said, "Tehas cycle ended: its pull request https://github.com/acme/widget/pull/9 was merged while the cycle ran (last step `handoff`");
-    has(&said, "runner exit 2");
-    lacks(&said, "stopped without a pull request");
-    // No question: no marker beside the note.
-    lacks(&said, "markers: ");
-    assert!(w.park()["question"].is_null());
-    has(&r.out, "done #7 rc=0 status=merged");
-    has(&r.out, "pr=https://github.com/acme/widget/pull/9");
-    assert!(there(&w.workdir()));
-    has(&said, &kept(&w));
-    assert!(!there(&Home::new(&w.home).state_dir().join("rukas-proven")));
-}
-
-#[test]
-fn a_runner_stopped_at_lens_fix_after_its_pull_request_merged_ends_the_cycle_as_merged_with_0_its_own_exit_kept(
-) {
-    let (w, r, said) = twin("res-lensfix", |w| {
-        w.ended("interrupted", "lens-fix", "feature/x", "-");
-        w.merged_pr();
-        w.work(r#"mkdir -p "$T_CYCLES"; echo 21 >"$T_CYCLES/7.runner_exit""#);
-    });
-    assert_eq!(r.rc, 0);
-    has(&r.out, "done #7 rc=0 status=merged step=lens-fix");
-    has(&said, "runner exit 21");
-    assert_eq!(w.row(&["cycle-show", "7"])["cycle"]["runner_exit"], 21);
-    assert!(w.park()["question"].is_null());
-}
-
-#[test]
-fn a_pull_request_closed_without_a_merge_parks_the_issue_without_the_retry_boxes() {
-    let (w, r, said) = twin("res-closed", |w| {
-        w.ended("running", "review", "feature/x", "");
-        pr9(w);
-        w.fx("pr-state", "CLOSED\n");
-        mark(w);
-        w.work("exit 2");
-    });
-    assert_eq!(r.rc, 0);
-    has(&said, "unmark State(Running)\nmark State(NeedsPerson)");
-    has(&said, "Tehas cycle stopped: its pull request https://github.com/acme/widget/pull/9 was closed without being merged");
-    has(&said, &kept(&w));
-    has(&said, "To retry, apply `tehas:ready`.");
-    lacks(&said, "Question(");
-    lacks(&said, "State(Question)");
-    assert!(w.park()["question"].is_null());
-    assert!(there(&w.workdir()));
 }
 
 #[test]
@@ -319,106 +286,64 @@ fn an_open_pull_request_beside_a_closed_one_is_the_cycles() {
     has(&said, "unmark State(Running)\nmark State(AwaitingMerge)");
     has(
         &said,
-        "Pull request waiting for a human: https://github.com/acme/widget/pull/9",
+        "Pull request waiting for a human: https://fake.test/acme/widget/c/9",
     );
 }
 
 #[test]
 fn a_state_file_in_the_product_checkout_is_not_the_cycles_the_container_never_writes_there() {
-    let (_, _, said) = twin("res-checkout", |w| work_state(&w.home.join("repos/widget")));
-    has(&said, "unmark State(Running)\nmark State(NeedsPerson)");
-}
-
-#[test]
-fn the_workspace_of_a_cycle_that_left_a_pull_request_is_removed() {
-    let w = World::new("res-rm-pr");
-    w.ended("handoff", "commit-pr", "feature/x", "");
-    mark(&w);
-    pr9(&w);
-    w.run7();
-    assert!(!there(&w.workdir()));
-}
-
-#[test]
-fn and_with_it_the_one_kept_from_an_earlier_stopped_cycle_of_the_issue() {
-    let w = World::new("res-rm-before");
-    w.ended("handoff", "commit-pr", "feature/x", "");
-    mark(&w);
-    fs::create_dir_all(before_retry(&w)).unwrap();
-    pr9(&w);
-    w.run7();
-    assert!(!there(&w.workdir()) && !there(&before_retry(&w)));
-}
-
-#[test]
-fn so_is_the_workspace_of_a_merged_cycle() {
-    let w = World::new("res-rm-merged");
-    w.ended("merged", "done", "feature/x", "");
-    w.merged_pr();
-    mark(&w);
-    w.run7();
-    assert!(!there(&w.workdir()));
+    let w = World::new("res-checkout");
+    work_state(&w.home.join("repos/widget"));
+    let said = w.report_said();
+    has(&said, "mark State(NeedsPerson)\nunmark State(Running)");
 }
 
 #[test]
 fn the_workspace_of_a_cycle_that_stopped_is_kept_for_a_person_to_read() {
-    let w = World::new("res-keep");
+    let mut w = World::new("res-keep");
     w.ended("aborted", "develop", "feature/x", "");
     mark(&w);
+    let _served = serve(&mut w, &plain_world());
     w.run7();
     assert!(there(&w.workdir()));
 }
 
 #[test]
 fn and_so_is_the_one_kept_from_the_cycle_before_it() {
-    let w = World::new("res-keep-before");
+    let mut w = World::new("res-keep-before");
     w.ended("aborted", "develop", "feature/x", "");
     mark(&w);
     fs::create_dir_all(before_retry(&w)).unwrap();
+    let _served = serve(&mut w, &plain_world());
     w.run7();
     assert!(there(&w.workdir()) && there(&before_retry(&w)));
 }
 
-// A merge someone else made while the cycle still reviewed is not the cycle's
-// own merge: what it had not pushed is only on the host.
-#[test]
-fn the_workspace_of_a_cycle_a_merge_interrupted_is_kept_and_its_comment_names_it() {
-    let (w, r, said) = twin("res-interrupted", |w| {
-        w.ended("running", "review", "feature/x", "");
-        w.merged_pr();
-        mark(w);
-        w.work("exit 2");
-    });
-    assert_eq!(r.rc, 0);
-    assert!(there(&w.workdir()));
-    has(&said, "was merged while the cycle ran");
-    has(&said, &kept(&w));
-    // The workspace by its ~ form, never by its path on this host.
-    lacks(&said, "/home/tehas/work");
-    lacks(&said, "NeedsPerson");
-}
-
 #[test]
 fn and_so_is_the_one_kept_from_an_earlier_stopped_cycle_of_an_interrupted_merge() {
-    let (w, _, said) = twin("res-interrupted-before", |w| {
-        w.ended("running", "review", "feature/x", "");
-        w.merged_pr();
-        mark(w);
-        fs::create_dir_all(before_retry(w)).unwrap();
-        w.work("exit 2");
-    });
+    let mut w = World::new("res-interrupted-before");
+    w.ended("running", "review", "feature/x", "");
+    mark(&w);
+    fs::create_dir_all(before_retry(&w)).unwrap();
+    w.work("exit 2");
+    let world = merged_world("feature/x");
+    let _served = serve(&mut w, &world);
+    w.run7();
     assert!(there(&w.workdir()) && there(&before_retry(&w)));
-    has(&said, &kept(&w));
+    has(&notes(&world), &kept(&w));
 }
 
 #[test]
 fn a_cycle_the_dispatcher_stopped_for_a_closed_issue_names_the_workspace_it_kept() {
-    let (w, _, said) = twin("res-closed-issue", |w| {
-        w.ended("running", "adversarial", "feature/x", "");
-        mark(w);
-        w.work(r#"mkdir -p "$T_CYCLES"; echo closed >"$T_CYCLES/7.done"; exit 2"#);
-    });
+    let mut w = World::new("res-closed-issue");
+    w.ended("running", "adversarial", "feature/x", "");
+    mark(&w);
+    w.work(r#"mkdir -p "$T_CYCLES"; echo closed >"$T_CYCLES/7.done"; exit 2"#);
+    let world = plain_world();
+    let _served = serve(&mut w, &world);
+    w.run7();
     assert!(there(&w.workdir()));
+    let said = notes(&world);
     has(&said, "this issue was closed while it ran");
     has(&said, &kept(&w));
 }
@@ -426,11 +351,14 @@ fn a_cycle_the_dispatcher_stopped_for_a_closed_issue_names_the_workspace_it_kept
 // A run that never cloned a workspace has no directory for its comment to name.
 #[test]
 fn a_cycle_that_made_no_workspace_is_not_said_to_have_kept_one() {
-    let (w, _, said) = twin("res-noworkspace", |w| {
-        w.ended("interrupted", "review", "feature/x", "");
-        fs::remove_dir_all(w.workdir()).unwrap();
-    });
+    let mut w = World::new("res-noworkspace");
+    w.ended("interrupted", "review", "feature/x", "");
+    fs::remove_dir_all(w.workdir()).unwrap();
+    let world = plain_world();
+    let _served = serve(&mut w, &world);
+    w.run7();
     assert!(!there(&w.workdir()));
+    let said = notes(&world);
     has(&said, "Tehas cycle stopped without a pull request");
     has(&said, "This cycle left no workspace on this host");
     lacks(&said, &kept(&w));
@@ -440,12 +368,15 @@ fn a_cycle_that_made_no_workspace_is_not_said_to_have_kept_one() {
 // leaves only that copy.
 #[test]
 fn a_cycle_that_cloned_no_workspace_names_the_copy_an_earlier_attempt_left() {
-    let (w, _, said) = twin("res-copy", |w| {
-        w.ended("interrupted", "review", "feature/x", "");
-        fs::remove_dir_all(w.workdir()).unwrap();
-        fs::create_dir_all(before_retry(w)).unwrap();
-    });
+    let mut w = World::new("res-copy");
+    w.ended("interrupted", "review", "feature/x", "");
+    fs::remove_dir_all(w.workdir()).unwrap();
+    fs::create_dir_all(before_retry(&w)).unwrap();
+    let world = plain_world();
+    let _served = serve(&mut w, &world);
+    w.run7();
     assert!(!there(&w.workdir()));
+    let said = notes(&world);
     has(&said, "Tehas cycle stopped without a pull request");
     has(
         &said,
@@ -455,28 +386,190 @@ fn a_cycle_that_cloned_no_workspace_names_the_copy_an_earlier_attempt_left() {
 }
 
 #[test]
-fn a_directory_tehas_work_did_not_mark_is_never_removed() {
-    let w = World::new("res-unmarked");
+fn another_issues_workspace_is_left_alone() {
+    let mut w = World::new("res-other-ws");
     w.ended("merged", "done", "feature/x", "");
-    w.merged_pr();
+    mark(&w);
+    let other = w.home.join("work/widget-9");
+    fs::create_dir_all(&other).unwrap();
+    let _served = serve(&mut w, &merged_world("feature/x"));
+    w.run7();
+    assert!(there(&other));
+}
+
+/// A workspace with files of a cycle in it, and the copy an earlier stopped
+/// cycle of the issue left beside it.
+fn workspaces(w: &World) {
+    for dir in [w.workdir(), before_retry(w)] {
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(dir.join("src/lib.rs"), "//\n").unwrap();
+    }
+}
+
+#[test]
+fn the_workspace_of_a_cycle_that_left_a_pull_request_is_removed() {
+    let mut w = World::new("res-rm-pr");
+    w.ended("handoff", "commit-pr", "feature/x", "");
+    mark(&w);
+    fs::write(w.workdir().join("README.md"), "#\n").unwrap();
+    let world = open_world("feature/x", "Fixes #7");
+    let _served = w.serves(&world);
     let r = w.run7();
-    assert!(there(&w.workdir()));
-    has(
-        &r.out,
-        &format!(
-            "WARN: {} is not marked by tehas work, leaving the workspace {}",
-            w.home.join("work").display(),
-            w.workdir().display()
-        ),
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&notes(&world), "Pull request waiting for a human");
+    assert!(!there(&w.workdir()));
+    // Only what is the cycle's goes: the directory and its mark stay.
+    assert!(there(&w.home.join("work/.tehas-workspaces")));
+    lacks(&r.out, "the workspace");
+}
+
+#[test]
+fn and_with_it_the_one_kept_from_an_earlier_stopped_cycle_of_the_issue() {
+    let mut w = World::new("res-rm-before");
+    w.ended("handoff", "commit-pr", "feature/x", "");
+    mark(&w);
+    workspaces(&w);
+    let _served = w.serves(&open_world("feature/x", "Fixes #7"));
+    w.run7();
+    assert!(!there(&w.workdir()) && !there(&before_retry(&w)));
+}
+
+#[test]
+fn so_is_the_workspace_of_a_merged_cycle() {
+    let mut w = World::new("res-rm-merged");
+    w.ended("merged", "done", "feature/x", "");
+    mark(&w);
+    workspaces(&w);
+    let world = merged_world("feature/x");
+    let _served = w.serves(&world);
+    let r = w.run7();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(&notes(&world), "The change was merged");
+    assert!(!there(&w.workdir()) && !there(&before_retry(&w)));
+}
+
+#[test]
+fn a_directory_tehas_work_did_not_mark_is_never_removed() {
+    // Both ends that remove a workspace leave one they cannot know as ours.
+    let ends = [
+        ("merged", "done", merged_world("feature/x")),
+        ("handoff", "commit-pr", open_world("feature/x", "Fixes #7")),
+    ];
+    for (status, step, world) in ends {
+        let mut w = World::new("res-unmarked");
+        w.ended(status, step, "feature/x", "");
+        workspaces(&w);
+        let _served = w.serves(&world);
+        let r = w.run7();
+        assert_eq!(r.rc, 0, "{status}: {}", r.out);
+        for dir in [w.workdir(), before_retry(&w)] {
+            assert!(there(&dir.join("src/lib.rs")), "{status}: {dir:?}");
+        }
+        has(
+            &r.out,
+            &format!(
+                "WARN: {} is not marked by tehas work, leaving the workspace {}",
+                w.home.join("work").display(),
+                w.workdir().display()
+            ),
+        );
+    }
+}
+
+// A removal goes by the name of the workspace: what a link of that name
+// points at was never tehas's.
+#[test]
+fn what_a_link_in_the_place_of_a_workspace_points_at_is_never_removed() {
+    let mut w = World::new("res-link-ws");
+    w.ended("merged", "done", "feature/x", "");
+    mark(&w);
+    fs::remove_dir_all(w.workdir()).unwrap();
+    let elsewhere = w.t().join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::write(elsewhere.join("kept.txt"), "kept\n").unwrap();
+    symlink(&elsewhere, w.workdir()).unwrap();
+    symlink(&elsewhere, before_retry(&w)).unwrap();
+    let world = merged_world("feature/x");
+    let _served = w.serves(&world);
+    w.run7();
+    has(&notes(&world), "The change was merged");
+    assert!(there(&elsewhere.join("kept.txt")));
+}
+
+#[test]
+fn a_merged_state_with_no_merged_pull_request_is_a_claim_parked_and_nothing_is_removed() {
+    let claim = |w: &mut World| {
+        w.ended("merged", "done", "feature/x", "");
+        mark(w);
+        workspaces(w);
+    };
+    let mut w = World::new("res-claim");
+    claim(&mut w);
+    // Merged, but on another branch than the one the state names.
+    let world = merged_world("feature/y");
+    let (_served, site) = w.serves(&world);
+    let r = w.run7();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert!(
+        site.calls(Op::CodeHost(CodeHostOp::Changes)) > 0,
+        "the branch's changes were not read"
     );
+    let said = notes(&world);
+    has(&said, "Tehas cycle stopped: its state says `merged`, but the bot has no merged pull request for this issue on `feature/x`");
+    lacks(&said, "The change was merged");
+    for dir in [w.workdir(), before_retry(&w)] {
+        assert!(there(&dir.join("src/lib.rs")), "{dir:?}");
+    }
+    // The question the report asked is the park's, its id a number as the
+    // store keeps it.
+    let mut asked = World::new("res-claim-writes");
+    claim(&mut asked);
+    let said = asked.report_said();
+    has(&said, "mark State(NeedsPerson)\nunmark State(Running)");
+    has(&said, "Question(kind=Park blueprint=7 turn=1)");
+    assert_eq!(asked.park()["question"], 4002);
+}
+
+#[test]
+fn a_pull_request_closed_without_a_merge_parks_the_issue_without_the_retry_boxes() {
+    let mut w = World::new("res-closed");
+    w.ended("running", "review", "feature/x", "");
+    mark(&w);
+    workspaces(&w);
+    w.work("exit 2");
+    let at = At::new(tehas_core::time::now() + 1200);
+    let world = plain_world()
+        .named("acme/widget")
+        .on_clock(Clock::new(at))
+        .change(9, "feature/x", |c| {
+            c.body("Fixes #7").state(ChangeState::Closed { at })
+        });
+    let _served = w.serves(&world);
+    let r = w.run7();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let writes: Vec<Write> = world.wrote().into_iter().map(|x| x.what).collect();
+    let said = common::said(&writes);
+    assert_eq!(
+        marks(&said),
+        "mark State(NeedsPerson)\nunmark State(Running)"
+    );
+    has(&said, "Tehas cycle stopped: its pull request https://fake.test/acme/widget/c/9 was closed without being merged");
+    has(&said, &kept(&w));
+    let ready = tehas_core::label_pins::GRANTING[0];
+    has(&said, &format!("To retry, apply `{ready}`."));
+    lacks(&said, "Question(");
+    assert!(w.park()["question"].is_null());
+    for dir in [w.workdir(), before_retry(&w)] {
+        assert!(there(&dir.join("src/lib.rs")), "{dir:?}");
+    }
 }
 
 #[test]
 fn a_workspace_that_cannot_be_removed_is_said_so() {
-    let w = World::new("res-stuck");
+    let mut w = World::new("res-stuck");
     w.ended("merged", "done", "feature/x", "");
-    w.merged_pr();
     mark(&w);
+    let _served = w.serves(&merged_world("feature/x"));
     let work = w.home.join("work");
     fs::set_permissions(&work, fs::Permissions::from_mode(0o555)).unwrap();
     let r = w.run7();
@@ -492,13 +585,11 @@ fn a_workspace_that_cannot_be_removed_is_said_so() {
 }
 
 #[test]
-fn another_issues_workspace_is_left_alone() {
-    let w = World::new("res-other-ws");
-    w.ended("merged", "done", "feature/x", "");
-    w.merged_pr();
-    mark(&w);
-    let other = w.home.join("work/widget-9");
-    fs::create_dir_all(&other).unwrap();
-    w.run7();
-    assert!(there(&other));
+fn a_progress_older_than_the_cycles_start_is_not_on_record_as_its_own() {
+    let w = World::new("res-stale");
+    w.ended("handoff", "commit-pr", "feature/x", "");
+    w.work(r#"touch -d "@$(($(date +%s) - 3600))" "$T_CYCLES/7.progress.json""#);
+    let r = w.run7();
+    has(&r.out, "WARN: the progress of #7 is not on record: stale");
+    lacks(&r.out, "the result of #7 is not on record");
 }

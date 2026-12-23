@@ -1,6 +1,8 @@
 //! `tehasbot preview`: the previews' network and Docker's version, a new
-//! title, git's log, and the free-space floor. Run as a host runs it, on the
-//! stubs of console/tests/preview/. Moved from test/preview_network_test.sh.
+//! title, git's log, and the free-space floor. The host answers the
+//! code-host reads over the operator's socket, from the ports' fake world.
+//! Run as a host runs it, on the stubs of console/tests/preview/. Moved
+//! from test/preview_network_test.sh.
 
 mod common;
 #[macro_use]
@@ -12,15 +14,16 @@ use preview::*;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use tehas_core::testing::GIT_BIN;
+use tehas_ports::fake::{CodeHostOp, Fault, Op};
 
-/// With that one thing wrong, nothing is built or run, GitHub is not asked,
-/// and the line names what is wrong (the shell's `unsafe`).
+/// With that one thing wrong, nothing is built or run, the code host is
+/// not asked, and the line names what is wrong (the shell's `unsafe`).
 fn unsafe_network(w: &World, fixture: &str, content: &str, reason: &str) {
-    reset(w);
-    let a = commit(w, "feature");
-    pulls(w, &[&pull(w, 12, &a)]);
+    s_reset(w);
+    let a = s_commit(w, "feature");
+    s_pull(w, 12, &a);
     put(w, fixture, &format!("{content}\n"));
-    let r = preview(w, "");
+    let r = s_run(w, "");
     rc(&r, 0);
     has(
         &r.out,
@@ -29,46 +32,46 @@ fn unsafe_network(w: &World, fixture: &str, content: &str, reason: &str) {
         ),
     );
     assert_eq!(format!("{} {}", builds(w), runs(w)), "0 0");
-    assert_eq!(gh_calls(w), "");
+    assert_eq!(s_list_calls(w), 0);
     assert_eq!(state_of(w, "12"), "");
     assert_eq!(grep_c(&docker(w), "^network create"), 0);
 }
 
 #[test]
 fn a_network_that_is_not_internal_gets_nothing_built() {
-    let w = host("net-internal");
+    let w = served("net-internal");
     unsafe_network(&w, "net-internal", "false", "it is not internal");
 }
 
 #[test]
 fn a_network_that_cannot_be_read_gets_nothing_built() {
-    let w = host("net-unread");
+    let w = served("net-unread");
     unsafe_network(&w, "net-inspect-fails", "", "it could not be read");
 }
 
 #[test]
 fn a_network_that_is_internal_and_gives_the_host_an_address_gets_nothing_built() {
-    let w = host("net-gateway");
+    let w = served("net-gateway");
     unsafe_network(&w, "net-gateway", "", "it is not isolated from the host");
     unsafe_network(&w, "net-gateway", "nat", "it is not isolated from the host");
 }
 
 #[test]
 fn a_network_with_ipv6_gets_nothing_built_the_host_has_an_address_of_that_kind_on_it() {
-    let w = host("net-ipv6");
+    let w = served("net-ipv6");
     unsafe_network(&w, "net-ipv6", "true", "it has IPv6");
     unsafe_network(&w, "net-ipv6", "", "it has IPv6");
 }
 
 #[test]
 fn a_network_of_another_driver_gets_nothing_built_whatever_option_it_echoes() {
-    let w = host("net-driver");
+    let w = served("net-driver");
     unsafe_network(&w, "net-driver", "ipvlan", "its driver is not bridge");
 }
 
 /// A Docker too old for the option that keeps the host out.
 fn docker_too_old(old: &str) {
-    let w = host("docker-old");
+    let w = served("docker-old");
     unsafe_network(
         &w,
         "docker-version",
@@ -86,7 +89,7 @@ cases!(docker_too_old {
 
 /// A Docker version that is no version.
 fn docker_version_odd(odd: &str) {
-    let w = host("docker-odd");
+    let w = served("docker-odd");
     unsafe_network(
         &w,
         "docker-version",
@@ -106,7 +109,7 @@ cases!(docker_version_odd {
 
 #[test]
 fn a_docker_that_does_not_say_its_version_gets_nothing_built() {
-    let w = host("docker-silent");
+    let w = served("docker-silent");
     unsafe_network(
         &w,
         "version-fails",
@@ -117,11 +120,11 @@ fn a_docker_that_does_not_say_its_version_gets_nothing_built() {
 
 /// A Docker that is new enough.
 fn docker_new_enough(new: &str) {
-    let w = host("docker-new");
-    let a = commit(&w, "feature");
-    pulls(&w, &[&pull(&w, 12, &a)]);
+    let w = served("docker-new");
+    let a = s_commit(&w, "feature");
+    s_pull(&w, 12, &a);
     put(&w, "docker-version", &format!("{new}\n"));
-    preview(&w, "");
+    s_run(&w, "");
     assert_eq!(state_of(&w, "12"), "serving");
 }
 
@@ -136,12 +139,12 @@ cases!(docker_new_enough {
 
 #[test]
 fn an_old_docker_is_not_asked_to_make_the_network() {
-    let w = host("old-no-create");
-    let a = commit(&w, "feature");
-    pulls(&w, &[&pull(&w, 12, &a)]);
+    let w = served("old-no-create");
+    let a = s_commit(&w, "feature");
+    s_pull(&w, 12, &a);
     touch(&w, "net-missing");
     put(&w, "docker-version", "26.1.4\n");
-    let r = preview(&w, "");
+    let r = s_run(&w, "");
     has(
         &r.out,
         "(Docker 26.1.4 is older than 27.1); nothing was built",
@@ -151,11 +154,11 @@ fn an_old_docker_is_not_asked_to_make_the_network() {
 
 #[test]
 fn a_host_without_the_network_gets_it_internal_and_with_no_address_for_the_host() {
-    let w = host("net-create");
-    let a = commit(&w, "feature");
-    pulls(&w, &[&pull(&w, 12, &a)]);
+    let w = served("net-create");
+    let a = s_commit(&w, "feature");
+    s_pull(&w, 12, &a);
     touch(&w, "net-missing");
-    preview(&w, "");
+    s_run(&w, "");
     assert_eq!(
         grep(&docker(&w), "^network create"),
         "network create --internal --ipv6=false -o com.docker.network.bridge.gateway_mode_ipv4=isolated tehas-previews"
@@ -165,15 +168,15 @@ fn a_host_without_the_network_gets_it_internal_and_with_no_address_for_the_host(
 
 #[test]
 fn a_console_that_does_not_answer_gets_nothing_built() {
-    let w = host("console-silent");
-    let a = commit(&w, "feature");
-    pulls(&w, &[&pull(&w, 12, &a)]);
+    let w = served("console-silent");
+    let a = s_commit(&w, "feature");
+    s_pull(&w, 12, &a);
     let c = console(&w);
     let kept = w.t().join("console.kept");
     fs::rename(&c, &kept).unwrap();
     fs::write(&c, "#!/bin/sh\nexit 9\n").unwrap();
     fs::set_permissions(&c, fs::Permissions::from_mode(0o755)).unwrap();
-    let r = preview(&w, "");
+    let r = s_run(&w, "");
     fs::remove_file(&c).unwrap();
     fs::rename(&kept, &c).unwrap();
     rc(&r, 9);
@@ -181,22 +184,21 @@ fn a_console_that_does_not_answer_gets_nothing_built() {
     assert_eq!(docker(&w), "");
 }
 
+// The old fixtures renamed a pull request by rewriting its answer between
+// the runs; the host itself edits its title now, and the time of the last
+// edit stays where it was.
 #[test]
 fn a_pull_request_that_got_a_new_title_has_it_in_its_state_and_the_state_began_when_it_did() {
-    let w = host("title");
-    let a = commit(&w, "feature");
-    pulls(&w, &[&pull(&w, 12, &a)]);
-    preview(&w, "");
+    let w = served("title");
+    let a = s_commit(&w, "feature");
+    s_pull(&w, 12, &a);
+    s_run(&w, "");
     let state = pdir(&w).join("12/state.json");
     jq_edit(&w, &[], r#".time = "2026-01-01T00:00:00Z""#, &state);
-    let renamed = jq_run(
-        &["-c", r#".title = "A better name""#],
-        Some(&format!("{}\n", pull(&w, 12, &a))),
-    );
-    pulls(&w, &[&renamed]);
+    s_title(&w, 12, "A better name");
     rm_calls(&w, DOCKER_BIN);
-    rm_calls(&w, "gh-writes");
-    let r = preview(&w, "");
+    s_rm_writes(&w);
+    let r = s_run(&w, "");
     assert_eq!(
         jq_r(r#""\(.state) \(.title) \(.time) \(.sha)""#, &state),
         format!("serving A better name 2026-01-01T00:00:00Z {a}")
@@ -206,27 +208,23 @@ fn a_pull_request_that_got_a_new_title_has_it_in_its_state_and_the_state_began_w
         "A better name"
     );
     assert_eq!(format!("{} {}", builds(&w), runs(&w)), "0 0");
-    assert_eq!(writes(&w), "");
+    assert!(s_writes(&w).is_empty());
     lacks(&r.out, "#12");
 }
 
 #[test]
 fn a_new_title_reaches_a_state_that_is_not_serving_too_and_nothing_is_built_for_it() {
-    let w = host("title-failed");
-    let a = commit(&w, "feature");
-    pulls(&w, &[&pull(&w, 12, &a)]);
+    let w = served("title-failed");
+    let a = s_commit(&w, "feature");
+    s_pull(&w, 12, &a);
     touch(&w, "build-fails");
-    preview(&w, "");
+    s_run(&w, "");
     unput(&w, "build-fails");
     let state = pdir(&w).join("12/state.json");
     let before = jq_file(&["-c"], "del(.title)", &state);
-    let renamed = jq_run(
-        &["-c", r#".title = "A better name""#],
-        Some(&format!("{}\n", pull(&w, 12, &a))),
-    );
-    pulls(&w, &[&renamed]);
+    s_title(&w, 12, "A better name");
     rm_calls(&w, DOCKER_BIN);
-    preview(&w, "");
+    s_run(&w, "");
     assert_eq!(
         jq_r(r#""\(.state) \(.title)""#, &state),
         "build-failed A better name"
@@ -235,7 +233,7 @@ fn a_new_title_reaches_a_state_that_is_not_serving_too_and_nothing_is_built_for_
     assert_eq!(builds(&w), 0);
     // A state that cannot be read is not a reason to stop: the commit is built.
     fs::write(&state, "not json\n").unwrap();
-    let r = preview(&w, "");
+    let r = s_run(&w, "");
     rc(&r, 0);
     assert_eq!(
         jq_r(r#""\(.state) \(.title)""#, &state),
@@ -257,9 +255,9 @@ fn real_git() -> String {
 
 #[test]
 fn what_git_says_of_an_archive_that_fails_is_in_the_pull_request_s_own_log() {
-    let w = host("archive-fails");
-    let a = commit(&w, "feature");
-    pulls(&w, &[&pull(&w, 12, &a)]);
+    let w = served("archive-fails");
+    let a = s_commit(&w, "feature");
+    s_pull(&w, 12, &a);
     w.stub(
         GIT_BIN,
         &format!(
@@ -267,7 +265,7 @@ fn what_git_says_of_an_archive_that_fails_is_in_the_pull_request_s_own_log() {
             real_git()
         ),
     );
-    let r = preview(&w, "");
+    let r = s_run(&w, "");
     fs::remove_file(w.t().join("bin/git")).unwrap();
     assert_eq!(state_of(&w, "12"), "build-failed");
     has(&cat(&log_of(&w, "12")), "fatal: the archive broke");
@@ -275,26 +273,24 @@ fn what_git_says_of_an_archive_that_fails_is_in_the_pull_request_s_own_log() {
     assert_eq!(runs(&w), 0);
 }
 
+// A number the site could not answer is no number at all: what the old
+// fixture wrote as 12.5, the adapter answers as a fault.
 #[test]
 fn a_pull_request_number_that_is_not_a_whole_number_is_never_built() {
-    let w = host("number");
-    let a = commit(&w, "feature");
-    pulls(
-        &w,
-        &[&format!(
-            r#"{{"number":12.5,"title":"x","html_url":"u","author_association":"MEMBER","head":{{"sha":"{a}","repo":{{"full_name":"acme/widget"}}}}}}"#
-        )],
-    );
-    preview(&w, "");
+    let w = served("number");
+    let r = s_run_with(&w, "", |f| {
+        f.on(Op::CodeHost(CodeHostOp::Changes), Fault::Malformed)
+    });
+    rc(&r, 0);
     assert_eq!(builds(&w), 0);
     assert_eq!(count(&pdir(&w), "12*"), 0);
 }
 
 #[test]
 fn a_run_that_died_while_building_is_built_again() {
-    let w = host("died");
-    let a = commit(&w, "feature");
-    pulls(&w, &[&pull(&w, 12, &a)]);
+    let w = served("died");
+    let a = s_commit(&w, "feature");
+    s_pull(&w, 12, &a);
     fs::create_dir_all(pdir(&w).join("12")).unwrap();
     let state = jq_run(
         &[
@@ -307,16 +303,16 @@ fn a_run_that_died_while_building_is_built_again() {
         None,
     );
     fs::write(pdir(&w).join("12/state.json"), format!("{state}\n")).unwrap();
-    preview(&w, "");
+    s_run(&w, "");
     assert_eq!(state_of(&w, "12"), "serving");
 }
 
 /// The first floor case: 1 GB free. Its commit.
 fn under_the_floor(w: &World) -> String {
-    let a = commit(w, "feature");
-    pulls(w, &[&pull(w, 12, &a)]);
+    let a = s_commit(w, "feature");
+    s_pull(w, 12, &a);
     put(w, "free", "1048576\n"); // 1 GB
-    preview(w, "");
+    s_run(w, "");
     assert_eq!(builds(w), 0);
     assert_eq!(state_of(w, "12"), "no-space");
     has(&reason_of(w, "12"), "1.0 GB is free and 5.0 GB is needed");
@@ -330,7 +326,7 @@ fn under_the_floor(w: &World) -> String {
 /// With room again, after the case before.
 fn room_again(w: &World) {
     unput(w, "free");
-    preview(w, "");
+    s_run(w, "");
     assert_eq!(state_of(w, "12"), "serving");
     assert_eq!(jq_r(".disk.low", &previews_json(w)), "false");
 }
@@ -338,27 +334,27 @@ fn room_again(w: &World) {
 /// Under the floor again, serving, after the cases before.
 fn serving_under_the_floor(w: &World, a: &str) {
     put(w, "free", "1048576\n");
-    preview(w, "");
+    s_run(w, "");
     assert_eq!(state_of(w, "12"), "serving");
     assert_eq!(container_of(w, "12"), a);
 }
 
 #[test]
 fn under_the_floor_nothing_is_built_and_the_state_says_how_much_is_free() {
-    let w = host("floor");
+    let w = served("floor");
     under_the_floor(&w);
 }
 
 #[test]
 fn with_room_again_the_same_commit_is_built() {
-    let w = host("floor-room");
+    let w = served("floor-room");
     under_the_floor(&w);
     room_again(&w);
 }
 
 #[test]
 fn a_preview_already_serving_stays_up_under_the_floor() {
-    let w = host("floor-serving");
+    let w = served("floor-serving");
     let a = under_the_floor(&w);
     room_again(&w);
     serving_under_the_floor(&w, &a);
@@ -366,24 +362,23 @@ fn a_preview_already_serving_stays_up_under_the_floor() {
 
 #[test]
 fn removal_still_runs_under_the_floor() {
-    let w = host("floor-removal");
+    let w = served("floor-removal");
     let a = under_the_floor(&w);
     room_again(&w);
     serving_under_the_floor(&w, &a);
-    close(&w, 12);
-    pulls(&w, &[]);
-    preview(&w, "");
+    s_close(&w, 12);
+    s_run(&w, "");
     assert_eq!(count(&docker_fx(&w), "container-12"), 0);
     assert_eq!(count(&pdir(&w), "12"), 0);
 }
 
 #[test]
 fn space_that_cannot_be_read_builds_nothing_and_says_so() {
-    let w = host("df-fails");
-    let a = commit(&w, "feature");
-    pulls(&w, &[&pull(&w, 12, &a)]);
+    let w = served("df-fails");
+    let a = s_commit(&w, "feature");
+    s_pull(&w, 12, &a);
     touch(&w, "df-fails");
-    preview(&w, "");
+    s_run(&w, "");
     assert_eq!(builds(&w), 0);
     assert_eq!(state_of(&w, "12"), "no-space");
     has(&reason_of(&w, "12"), "could not be read");
@@ -396,8 +391,7 @@ fn space_that_cannot_be_read_builds_nothing_and_says_so() {
 
 #[test]
 fn the_figures_are_written_with_nothing_to_build() {
-    let w = host("figures");
-    pulls(&w, &[]);
-    preview(&w, "");
+    let w = served("figures");
+    s_run(&w, "");
     assert_eq!(jq_r(".disk.freeBytes", &previews_json(&w)), "42949672960");
 }

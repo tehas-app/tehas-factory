@@ -1,17 +1,45 @@
-//! The first poll of 2.0 on a store of v1.4.0 (#2782): each question asked
-//! before 2.0 and open at the upgrade is asked again in 2.0's words, once,
-//! and its old comment is told where it went.
+//! The first poll of 2.0 on a store of v1.4.0 (#2782): a question asked
+//! before 2.0 goes off the record before its comment is touched, an old
+//! comment already told is not told again, each open question is asked again
+//! once in 2.0's words with its old comment told where it went, and an old
+//! comment moved since the read is left alone while the decision stands. The
+//! questions of the site answer from the ports' fake, served as the
+//! operator's site; the store is the real one, made by v1.4.0 and migrated
+//! as `tehas update` does.
+//!
+//! The old questions keep their body-sum revisions in the v1.4.0 rows, and a
+//! re-ask edits its old comment at that revision: the served wrappers in
+//! `common` hand the site's own revision to an edit whose text still sums as
+//! it was read, and keep the sent sum when the text moved, which the site
+//! answers as changed. A note the poll posts answers by a number, as a host
+//! gives its comments.
 
 mod common;
 
-use common::{count_lines, has, Part::Off, World};
+use common::{bot_by_login, has, no_pinned_tool_ran, said_of, Stand, World};
 use serde_json::json;
 use std::fs;
-use tehas_core::question::{q_text, question_marker, reasked, superseded, Kind};
-use tehas_ports::{Body, CommentId, Mark, Marker, MarkerEdit, Revision, State, Write};
+use tehas_core::question::{q_text, question_marker, superseded};
+use tehas_ports::{At, Body, CommentId, Mark, Marker, MarkerEdit, Revision, Site, State, Write};
 
-/// The questions the poll asked on issue `n`: notes with the question's
-/// marker typed beside their text.
+/// #21's park question as tehas v1.4.0 posted it.
+fn old_park() -> String {
+    format!(
+        "Tehas cycle stopped without a pull request: status `failed`, last step `develop`.\n\n- [ ] Retry with the issue text only\n- [ ] Leave it parked\n\nTick one box, or reply in a comment.\n\n{}",
+        question_marker("park", 21, 1)
+    )
+}
+
+/// #22's planning question as tehas v1.4.0 posted it.
+fn old_plan() -> String {
+    format!(
+        "Adopt?\n\n- [ ] Adopt all\n  Apply all five\n- [ ] Change some\n- [ ] End this planning session\n\nTick one box, or reply in a comment.\n\n{}",
+        question_marker("plan", 22, 1)
+    )
+}
+
+/// The questions the poll asked on issue `n`: journal notes with the
+/// question's marker typed beside their text.
 fn questions(w: &World, n: u64) -> usize {
     w.writes_of(n)
         .iter()
@@ -20,16 +48,6 @@ fn questions(w: &World, n: u64) -> usize {
                 if markers.iter().any(|m| matches!(m, Marker::Question { .. })))
         })
         .count()
-}
-
-/// #21's park question as tehas v1.4.0 posted it.
-fn old_park() -> String {
-    format!("Tehas cycle stopped without a pull request: status `failed`, last step `develop`.\n\n- [ ] Retry with the issue text only\n- [ ] Leave it parked\n\nTick one box, or reply in a comment.\n\n{}", question_marker("park", 21, 1))
-}
-
-/// #22's planning question as tehas v1.4.0 posted it.
-fn old_plan() -> String {
-    format!("Adopt?\n\n- [ ] Adopt all\n  Apply all five\n- [ ] Change some\n- [ ] End this planning session\n\nTick one box, or reply in a comment.\n\n{}", question_marker("plan", 22, 1))
 }
 
 /// The edit that tells the old comment `old` of #n, whose text was `body`,
@@ -55,6 +73,78 @@ fn edits(w: &World, n: u64) -> Vec<(Write, String)> {
         .into_iter()
         .filter(|(write, _)| matches!(write, Write::EditComment { .. }))
         .collect()
+}
+
+/// The texts of the edits the served fake took of comment `id`, oldest
+/// first: what `edited` reads of the gh stub, read of the ports' fake.
+fn edited_of(world: &tehas_ports::fake::World, id: u64) -> Vec<String> {
+    let id = CommentId::new(id.to_string());
+    world
+        .wrote()
+        .into_iter()
+        .filter_map(|x| match x.what {
+            Write::EditComment {
+                id: at,
+                body: Body::Text(t),
+                ..
+            } if at == id => Some(t),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The comment id the site gave the question of #n the store now waits on:
+/// what `post-id-<n>` named in the world of gh, read of the store now.
+fn posted(w: &World, n: u64) -> u64 {
+    let q = &w.row(&["question-show", &n.to_string()])["question"];
+    match &q["comment"] {
+        serde_json::Value::String(s) => s.parse().expect("a numeric posted id"),
+        v => v.as_i64().expect("a posted id") as u64,
+    }
+}
+
+/// The upgraded home, asking #21 and #22, their old comments in place: the
+/// site as the upgrade found it, and the store made by v1.4.0 and migrated.
+/// The site answers from the ports' fake on the shared serve seam: keep the
+/// returned stand to ask what it was asked and what it took.
+fn asking(name: &str, park: &str) -> (World, Stand) {
+    // #7 and #8 are the issues the v1.4.0 rows of the store name: their reads
+    // must answer, as the stubs answered every number in the world of gh.
+    let world = tehas_ports::fake::World::new()
+        .named("acme/widget")
+        .ticket(7, |t| t.title("Seven").text(common::WORDS))
+        .ticket(8, |t| t.title("Eight").text(common::WORDS))
+        .ticket(21, |t| {
+            t.title("Stopped")
+                .text("Make it fast.")
+                .mark(Mark::State(State::Question))
+                .note(2101, "factory", At::new(tehas_core::time::now() - 60), park)
+        })
+        .ticket(22, |t| {
+            t.title("Planned")
+                .text("Faster search.")
+                .mark(Mark::State(State::Question))
+                .note(
+                    2201,
+                    "factory",
+                    At::new(tehas_core::time::now() - 60),
+                    &old_plan(),
+                )
+        });
+    let w = World::new(name);
+    let s = w.serve(world);
+    bot_by_login(&w);
+    // The served fake hands the factory's own account to the bot's writes,
+    // and only that account may edit a comment. The bot's login is set to
+    // it, so the old questions read as the bot's and the bot may edit them.
+    fs::write(
+        tehas_core::home::Home::new(&w.home).state(tehas_core::home::State::BotLogin),
+        "factory[bot]\n",
+    )
+    .unwrap();
+    upgraded(&w);
+    w.clear_calls();
+    (w, s)
 }
 
 /// The home's store made by v1.4.0, with a retry ticked and the two
@@ -97,36 +187,22 @@ fn upgraded(w: &World) {
     ]);
 }
 
-/// The upgraded home, asking #21 and #22, their old comments in place.
-fn asking(w: &World, park: &str) {
-    upgraded(w);
-    for f in ["ready.json", "plans.json", "marked.json", "awaiting.json"] {
-        w.fx(f, "[]");
-    }
-    w.fx("asking.json", r#"[{"number":21},{"number":22}]"#);
-    w.comments_of(21, 2101, park, "");
-    w.comments_of(22, 2201, &old_plan(), "");
-    w.fx("post-id-21", "4121");
-    w.fx("post-id-22", "4122");
-    w.clear_calls();
-}
-
 /// A stop of before 2.0 that offered no retry is not asked again: 2.0 asks
 /// nothing of it. Its comment is told it is closed, and it goes off the
 /// record.
 #[test]
 fn a_stop_that_offered_no_retry_is_closed_and_not_asked_again() {
-    let w = World::new("reask-none");
     let park = old_park().replace("- [ ] Retry with the issue text only\n", "");
-    asking(&w, &park);
+    let (w, s) = asking("reask-none", &park);
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
-    let gh = w.gh();
+    // 2.0 asks nothing of it: no new question was posted.
     assert_eq!(questions(&w, 21), 0, "{:?}", w.writes_of(21));
-    has(
-        &gh,
-        &format!("\n\n{}", tehas_core::question::superseded(None)),
-    );
+    // The site took the one edit that says it is closed; the gh stub's
+    // PATCH lines become the edit the fake kept.
+    let told = edited_of(&s.world, 2101);
+    assert_eq!(told.len(), 1, "{told:?}");
+    has(&told[0], &format!("\n\n{}", superseded(None)));
     assert_eq!(
         edits(&w, 21),
         [(supersede(21, 2101, &park, None), "done".to_string())]
@@ -136,20 +212,19 @@ fn a_stop_that_offered_no_retry_is_closed_and_not_asked_again() {
     assert_eq!(w.row(&["question-show", "21"])["question"], json!(null));
     // It waits on no question any more.
     assert!(
-        w.changes(21, &[Off(Mark::State(State::Question))]),
+        w.changes(21, &[common::Part::Off(Mark::State(State::Question))]),
         "{:?}",
         w.writes_of(21)
     );
     // The next poll, with the old comment as it now reads, does nothing.
-    let closed = format!("{park}\n\n{}", tehas_core::question::superseded(None));
-    w.comments_of(21, 2101, &closed, "");
     w.clear_calls();
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
-    let gh = w.gh();
     assert_eq!(w.notes(21), 0, "{:?}", w.writes_of(21));
-    assert_eq!(count_lines(&gh, "api -X PATCH"), 0, "{gh}");
+    assert_eq!(edited_of(&s.world, 2101).len(), 1, "it was told again");
     assert!(w.writes_of(21).is_empty(), "{:?}", w.writes_of(21));
+    no_pinned_tool_ran(&w);
+    drop(s);
 }
 
 /// The old question goes off the record before its comment is edited: a
@@ -158,9 +233,8 @@ fn a_stop_that_offered_no_retry_is_closed_and_not_asked_again() {
 /// not edited again.
 #[test]
 fn a_withdrawal_that_fails_edits_nothing_and_a_closed_comment_is_not_edited_again() {
-    let w = World::new("reask-withdraw");
     let park = old_park().replace("- [ ] Retry with the issue text only\n", "");
-    asking(&w, &park);
+    let (w, s) = asking("reask-withdraw", &park);
     w.store_answers("question-answered 21", 1, "store: busy the database", 0);
     for _ in 0..2 {
         w.clear_calls();
@@ -169,87 +243,66 @@ fn a_withdrawal_that_fails_edits_nothing_and_a_closed_comment_is_not_edited_agai
             &r.out,
             "WARN: the old question of #21 could not be taken off the record",
         );
-        assert_eq!(
-            count_lines(
-                &w.gh(),
-                "api -X PATCH repos/acme/widget/issues/comments/2101"
-            ),
-            0
-        );
+        // Nothing of the comment was edited, on the site or in the journal.
+        assert!(edited_of(&s.world, 2101).is_empty(), "the site was edited");
         assert_eq!(edits(&w, 21), []);
+        no_pinned_tool_ran(&w);
     }
-    let w = World::new("reask-closed");
-    let closed = format!("{park}\n\n{}", tehas_core::question::superseded(None));
-    asking(&w, &closed);
+    drop(s);
+    let closed = format!("{park}\n\n{}", superseded(None));
+    let (w, s) = asking("reask-closed", &closed);
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(
-        count_lines(
-            &w.gh(),
-            "api -X PATCH repos/acme/widget/issues/comments/2101"
-        ),
-        0
+    assert!(
+        edited_of(&s.world, 2101).is_empty(),
+        "the closed comment was edited"
     );
     assert_eq!(
         w.row(&["question-known", "21", "--id", "2101"])["recorded"],
         json!(false)
     );
+    no_pinned_tool_ran(&w);
+    drop(s);
 }
 
 #[test]
 fn the_first_poll_asks_each_open_question_again_once_and_tells_the_old_comment() {
-    let w = World::new("reask");
-    asking(&w, &old_park());
+    let (w, s) = asking("reask", &old_park());
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
-    let gh = w.gh();
-    for (n, old, patch, new) in [
-        (
-            21,
-            2101,
-            "api -X PATCH repos/acme/widget/issues/comments/2101",
-            4121,
-        ),
-        (
-            22,
-            2201,
-            "api -X PATCH repos/acme/widget/issues/comments/2201",
-            4122,
-        ),
-    ] {
+    for (n, old) in [(21u64, 2101u64), (22, 2201)] {
+        // The new question, posted once through the ports, kept by the
+        // number the site answered: the store names it, where the world of
+        // gh read it from post-id-<n>.
+        let new = posted(&w, n);
         assert_eq!(questions(&w, n), 1, "{:?}", w.writes_of(n));
-        assert_eq!(count_lines(&gh, patch), 1, "{gh}");
         has(
             &r.out,
             &format!("asked #{n}'s question again in the words of 2.0 (comment {old} superseded)"),
         );
         // The old comment, as it was, with the one line that says where it went.
-        has(
-            &gh,
-            &format!("\n\n{}", tehas_core::question::superseded(Some(new))),
-        );
+        let told = edited_of(&s.world, old);
+        assert_eq!(told.len(), 1, "{told:?}");
+        has(&told[0], &format!("\n\n{}", superseded(Some(new))));
         // Through the code host, at the revision read, its markers kept.
         let body = if n == 21 { old_park() } else { old_plan() };
         assert_eq!(
             edits(&w, n),
             [(supersede(n, old, &body, Some(new)), "done".to_string())]
         );
-        let sent = w.edited(old);
-        assert_eq!(sent.len(), 1, "{sent:?}");
-        assert!(
-            sent[0].ends_with(&question_marker(
-                if n == 21 { "park" } else { "plan" },
-                n,
-                1
-            )),
-            "{}",
-            sent[0]
+        // The site keeps the text of the comment and the one line beside
+        // it, the marker of the old question in the journal's row of the
+        // edit above, as the journal keeps it: the text a person reads, the
+        // marker the ports carry beside it.
+        assert_eq!(
+            told[0],
+            format!("{}\n\n{}", q_text(&body, n).unwrap(), superseded(Some(new)))
         );
         // The old one is off the record.
         let k = w.row(&["question-known", &n.to_string(), "--id", &old.to_string()]);
         assert_eq!(k["recorded"], json!(false), "{k}");
     }
-    let said = |n: u64, text: &str| w.said(n).iter().any(|b| b.contains(text));
+    let said = |n: u64, text: &str| said_of(&s.world, n).iter().any(|b| b.contains(text));
     assert!(said(
         21,
         "Reply in a comment with the word of one of these:"
@@ -263,7 +316,7 @@ fn the_first_poll_asks_each_open_question_again_once_and_tells_the_old_comment()
     let q = w.row(&["question-show", "21"])["question"].clone();
     assert_eq!(q["offers"], json!(["retry-text", "park"]), "{q}");
     assert!(q["id"].as_i64().is_some_and(|id| id > 2), "{q}");
-    let k = w.row(&["question-known", "21", "--id", "4121"]);
+    let k = w.row(&["question-known", "21", "--id", &posted(&w, 21).to_string()]);
     assert_eq!(
         (k["known"].clone(), k["reask"].clone()),
         (json!(true), json!(false)),
@@ -272,27 +325,24 @@ fn the_first_poll_asks_each_open_question_again_once_and_tells_the_old_comment()
     let q = w.row(&["question-show", "22"])["question"].clone();
     assert!(q["id"].as_i64().is_some_and(|id| id > 2), "{q}");
     assert_eq!(
-        w.row(&["question-known", "22", "--id", "4122"])["known"],
+        w.row(&["question-known", "22", "--id", &posted(&w, 22).to_string()])["known"],
         json!(true)
     );
-    // The next poll finds the new questions and does nothing.
-    let new21 = reasked(Kind::Park, 21, 1, &old_park())
-        .unwrap()
-        .body
-        .unwrap();
-    let new22 = reasked(Kind::Plan, 22, 1, &old_plan())
-        .unwrap()
-        .body
-        .unwrap();
-    w.comments_of(21, 4121, &new21, "");
-    w.comments_of(22, 4122, &new22, "");
+    // The next poll finds the new questions on the site as they were posted
+    // and does nothing: there the world of gh wrote them back with
+    // comments_of, and here the fake kept them when it took the posts.
     w.clear_calls();
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
-    let gh = w.gh();
     assert_eq!(w.notes(21) + w.notes(22), 0);
-    assert_eq!(count_lines(&gh, "api -X PATCH"), 0, "{gh}");
+    assert_eq!(
+        edited_of(&s.world, 2101).len() + edited_of(&s.world, 2201).len(),
+        2,
+        "an old comment was told again"
+    );
     assert!(!r.out.contains("asked #"), "{}", r.out);
+    no_pinned_tool_ran(&w);
+    drop(s);
 }
 
 /// An old comment changed since the poll read it is a conflict: it is not
@@ -300,47 +350,81 @@ fn the_first_poll_asks_each_open_question_again_once_and_tells_the_old_comment()
 /// question asked and on record, the old one off it.
 #[test]
 fn an_old_comment_changed_since_the_read_is_not_edited_and_the_decision_stands() {
-    let w = World::new("reask-stale");
-    asking(&w, &old_park());
+    // The rcomment-2101.json override of the world of gh becomes the race
+    // it stood for: the served site is one world the poll reads and writes,
+    // so a thread of this test moves the comment's text as a person's edit
+    // during the poll does, after the poll has read the old comment and
+    // posted the new question (the write it makes to #21 is the signal) and
+    // before it edits the old one. The served host compares the comment as
+    // it now reads with the sum the poll sent and refuses it as changed,
+    // which is the production adapter's compare-then-write.
     let changed = old_park().replace("Leave it parked", "Leave it parked, please");
-    w.fx_json(
-        "rcomment-2101.json",
-        &json!({
-            "id": 2101,
-            "html_url": "https://github.com/acme/widget/issues/21#issuecomment-2101",
-            "body": changed,
-            "user": {"login": "tehas-bot[bot]", "id": common::uid("tehas-bot[bot]"), "type": "Bot"},
-        }),
-    );
+    let (w, s) = asking("reask-stale", &old_park());
+    let racer = {
+        let world = s.world.clone();
+        let changed = changed.clone();
+        std::thread::spawn(move || {
+            use std::time::{Duration, Instant};
+            let key = tehas_ports::TicketKey::Number(std::num::NonZeroU64::new(21).unwrap());
+            let until = Instant::now() + Duration::from_secs(60);
+            while !world.wrote().iter().any(|x| {
+                matches!(&x.what, tehas_ports::Write::TicketNote { ticket, .. } if *ticket == key)
+            }) {
+                assert!(Instant::now() < until, "the poll never posted the new question");
+                std::thread::yield_now();
+            }
+            let site = tehas_ports::fake::FakeSite::new(&world);
+            let mut h = site
+                .blueprint_writes(
+                    &tehas_ports::Actor::Ours(tehas_ports::Scope::Full),
+                    tehas_ports::Caller::new("test.reask"),
+                )
+                .expect("the writes open");
+            let id = CommentId::new("2101");
+            let (_, got) = h
+                .comments_by_id(std::slice::from_ref(&id))
+                .pop()
+                .expect("the comment is there");
+            let c = got.expect("the comment reads");
+            h.edit_comment(&id, &changed, &MarkerEdit::default(), &c.revision)
+                .expect("the move lands");
+        })
+    };
     let r = w.poll();
+    racer.join().unwrap();
     assert_eq!(r.rc, 0, "{}", r.out);
     has(
         &r.out,
         "WARN: the old question of #21 could not be told it is superseded",
     );
+    let new21 = posted(&w, 21);
     assert_eq!(
         edits(&w, 21),
         [(
-            supersede(21, 2101, &old_park(), Some(4121)),
+            supersede(21, 2101, &old_park(), Some(new21)),
             "failed".to_string()
         )]
     );
-    assert!(w.edited(2101).is_empty());
-    assert_eq!(
-        count_lines(
-            &w.gh(),
-            "api -X PATCH repos/acme/widget/issues/comments/2101"
-        ),
-        0
+    // The site kept no edit that tells it superseded: the gh stub's PATCH
+    // lines become the edits the fake took, and the move of the racer is
+    // not that tell.
+    assert!(
+        edited_of(&s.world, 2101)
+            .iter()
+            .all(|b| !b.contains(&superseded(Some(new21)))),
+        "{:?}",
+        edited_of(&s.world, 2101)
     );
     assert_eq!(
         w.row(&["question-known", "21", "--id", "2101"])["recorded"],
         json!(false)
     );
     assert_eq!(
-        w.row(&["question-known", "21", "--id", "4121"])["known"],
+        w.row(&["question-known", "21", "--id", &new21.to_string()])["known"],
         json!(true)
     );
     // #22's comment, unchanged, is told.
     assert_eq!(edits(&w, 22).len(), 1);
+    no_pinned_tool_ran(&w);
+    drop(s);
 }

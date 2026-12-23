@@ -18,8 +18,8 @@ use std::fs;
 use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::time::Duration;
-use tehas_core::call::{store_try, GH_BOUND, GRACE};
+use std::time::{Duration, Instant};
+use tehas_core::call::{store_try, SITE_BOUND};
 use tehas_core::cycle_notes::Note;
 use tehas_core::end_fault;
 use tehas_core::home::Home;
@@ -27,8 +27,8 @@ use tehas_core::journal::{settle as rules, Found, Journal, Journaled, RowId};
 use tehas_core::question::is_handoff_marker;
 use tehas_core::verb::Verb;
 use tehas_ports::{
-    At, Bound, ChangeNo, Depth, Mark, NoBlobs, Outcome, Receipt, Refusal, Sent as Passed, State,
-    TicketKey, Window, Write,
+    At, Blobs, Bound, ChangeNo, Depth, Mark, NoBlobs, Outcome, Receipt, Refusal, Sent as Passed,
+    State, TicketKey, Write, Writes,
 };
 
 /// The comment a park posts when its question's label could not be added.
@@ -38,34 +38,67 @@ fn env(name: &str) -> String {
     std::env::var(name).unwrap_or_default()
 }
 
+/// Seconds of a call to GitHub in the report of a stopped cycle.
+const STOP_GH_WAIT: u64 = 20;
+
 /// The bounds of the report's calls to GitHub. After a stop every call is one
-/// bounded try, and KILL: the report ignores TERM, and gh inherits that.
+/// bounded try: the report ignores TERM, so the bound alone ends it.
 #[derive(Clone, Copy)]
-struct Gh {
+struct Gh<'a> {
     tries: u32,
     retry_wait: Duration,
     bound: Duration,
-    grace: Duration,
+    again: Again<'a>,
 }
 
-impl Gh {
-    fn of(signalled: bool) -> Gh {
+/// Makes the handles again for each call, where the bound is a call's own: a
+/// view of the site has one deadline for every call made through it.
+pub type Again<'a> = Option<&'a dyn Fn() -> tehas_ports::Got<Handles>>;
+
+impl Gh<'_> {
+    /// The handles of the next call, with the whole of its bound. None keeps
+    /// the ones there are.
+    fn fresh(&self) -> Option<Handles> {
+        self.again.and_then(|make| make().ok())
+    }
+
+    fn of(signalled: bool) -> Gh<'static> {
         let wait = env("TEHAS_CYCLE_RETRY_WAIT").parse().unwrap_or(5);
         if !signalled {
             return Gh {
                 tries: 3,
                 retry_wait: Duration::from_secs(wait),
-                bound: GH_BOUND,
-                grace: GRACE,
+                bound: SITE_BOUND,
+                again: None,
             };
         }
         Gh {
             tries: 1,
             retry_wait: Duration::ZERO,
             bound: Duration::from_secs(stop_wait()),
-            grace: Duration::ZERO,
+            again: None,
         }
     }
+}
+
+/// What the next call of a stopped cycle's report is given, `spent` after the
+/// first began: its own bound, until they took four of it together. One after
+/// that is still made, with two seconds at most.
+fn stopped_left(bound: Duration, spent: Duration) -> Duration {
+    let least = Duration::from_secs(2);
+    bound.min((bound * 4).saturating_sub(spent).max(least))
+}
+
+/// The most the calls of a stopped cycle's report take at the default bound,
+/// each of the seven a refresh has hanging: the second begun and the two a
+/// caller waits for the host's word beside what it is given.
+#[cfg(test)]
+pub(crate) fn stopped_worst() -> Duration {
+    let mut spent = Duration::ZERO;
+    for _ in 0..7 {
+        spent += stopped_left(Duration::from_secs(STOP_GH_WAIT), spent) + Duration::from_secs(3);
+    }
+    spent
 }
 
 /// TEHAS_CYCLE_STOP_GH_WAIT, 20 when it is no number of one to four digits.
@@ -74,9 +107,9 @@ fn stop_wait() -> u64 {
     let digits =
         (1..=4).contains(&v.len()) && !v.starts_with('0') && v.bytes().all(|b| b.is_ascii_digit());
     if digits {
-        v.parse().unwrap_or(20)
+        v.parse().unwrap_or(STOP_GH_WAIT)
     } else {
-        20
+        STOP_GH_WAIT
     }
 }
 
@@ -84,7 +117,7 @@ fn stop_wait() -> u64 {
 /// ports with the report's tries.
 struct Tried<'a> {
     issue: u64,
-    gh: Gh,
+    gh: Gh<'a>,
     /// The handle the branch's changes are read through: None when the
     /// wiring made none, and the list is then unread.
     code_host: Option<&'a mut dyn tehas_ports::CodeHost>,
@@ -145,7 +178,11 @@ impl Ask for Tried<'_> {
             bodies: true,
             ..Default::default()
         };
-        let h = self.code_host.as_deref_mut()?;
+        let mut fresh = self.gh.fresh();
+        let h: &mut dyn tehas_ports::CodeHost = match &mut fresh {
+            Some(h) => h.code_host.as_mut(),
+            None => self.code_host.as_deref_mut()?,
+        };
         for t in 1..=self.gh.tries {
             match h.changes(&filter, tehas_ports::ALL_MAX) {
                 Ok(w) => {
@@ -157,7 +194,10 @@ impl Ask for Tried<'_> {
                         };
                         let created = tehas_core::time::iso(d.created.secs());
                         let (body, head) = (d.body.unwrap_or_default(), d.head.as_str());
-                        serde_json::json!({"url": d.link.as_str(), "state": state, "body": body,
+                        // The digest carries the change's own number: the
+                        // report's end keeps it and asks the site for none.
+                        serde_json::json!({"url": d.link.as_str(), "number": d.no.get(),
+                            "state": state, "body": body,
                             "headRefName": head, "isDraft": d.draft, "createdAt": created})
                     });
                     return Some(list.collect());
@@ -174,7 +214,11 @@ impl Ask for Tried<'_> {
     /// time is no answer.
     fn attention(&mut self) -> Option<bool> {
         let key = TicketKey::Number(std::num::NonZeroU64::new(self.issue)?);
-        let h = self.tickets.as_deref_mut()?;
+        let mut fresh = self.gh.fresh();
+        let h: &mut dyn tehas_ports::Tickets = match &mut fresh {
+            Some(h) => h.tickets.as_mut(),
+            None => self.tickets.as_deref_mut()?,
+        };
         for t in 1..=self.gh.tries {
             match h.ticket(&key, Depth::Cut { notes: 0 }, None) {
                 Ok(ticket) => {
@@ -191,7 +235,11 @@ impl Ask for Tried<'_> {
     /// The issue's body as the site holds it, one read.
     fn issue(&mut self) -> Option<last_attempt::IssueBody> {
         let no = tehas_ports::BlueprintNo::new(self.issue)?;
-        let b = self.blueprints.as_deref_mut()?;
+        let mut fresh = self.gh.fresh();
+        let b: &mut dyn tehas_ports::Blueprints = match &mut fresh {
+            Some(h) => h.blueprints.as_mut(),
+            None => self.blueprints.as_deref_mut()?,
+        };
         let read = b.blueprint(no, Depth::Cut { notes: 0 }).ok()?;
         Some(last_attempt::IssueBody {
             body: read.raw.map_or(Field::Null, Field::Str),
@@ -201,10 +249,15 @@ impl Ask for Tried<'_> {
 
 pub use tehas_core::journal::Handles;
 
-/// The wiring's handles of repository `repo` for the factory of `home`, each
-/// call bounded by `bound` with `grace` after TERM.
-pub type HandlesOf =
-    fn(home: &Path, repo: &str, bound: Duration, grace: Duration) -> tehas_ports::Got<Handles>;
+/// The wiring's handles of repository `repo` for the factory of `home`, whose
+/// calls end `bound` after this, where the site itself gives them longer.
+pub type HandlesOf = fn(home: &Path, repo: &str, bound: Duration) -> tehas_ports::Got<Handles>;
+
+/// What one call through handles given `bound` may take: the adapter host
+/// ends each call at its own bound. The time a message names.
+pub fn call_bound(bound: Duration) -> Duration {
+    bound.min(tehas_adapter_api::caller::SERVED_CALL_CAP)
+}
 
 /// The site's time of a merged change, asked of the code-host port. The
 /// wiring builds it from the site; the raise of `change.merged` asks it once
@@ -275,7 +328,7 @@ struct Writer<'a> {
     repo: String,
     issue: u64,
     attempt: u64,
-    gh: Gh,
+    gh: Gh<'a>,
     before: i64,
     poll_at: i64,
     no_row: bool,
@@ -286,15 +339,41 @@ struct Writer<'a> {
     stuck: bool,
     /// A comment that carries the handoff of pi-rukas was posted.
     handed_off: bool,
-    /// What gh said of the last write that failed all its tries.
-    last_failed: Failure,
-    /// What gh said of the comment with the handoff that was not posted.
+    /// The ports' answer of the last write that failed all its tries,
+    /// when a write failed.
+    last_failed: Option<Failure>,
+    /// The ports' answer of the comment with the handoff that was not
+    /// posted.
     handoff_failed: Option<Failure>,
     /// The comment with the handoff may have been posted: no read could tell.
     handoff_maybe: bool,
 }
 
+/// The report's writes, each with the whole of its bound: the journal's own
+/// calls before one are not counted into it.
+struct Afresh<'a>(Gh<'a>, &'a mut Handles);
+
+impl Writes for Afresh<'_> {
+    fn send(&mut self, w: &Write, files: &dyn Blobs) -> tehas_ports::Got<Receipt> {
+        if let Some(h) = self.0.fresh() {
+            *self.1 = h;
+        }
+        self.1.writes.send(w, files)
+    }
+    fn read_only(&self) -> bool {
+        self.1.writes.read_only()
+    }
+}
+
 impl Writer<'_> {
+    /// The handles of the next read, with the whole of its bound.
+    fn ports(&mut self) -> &mut Handles {
+        if let Some(h) = self.gh.fresh() {
+            self.ports = h;
+        }
+        &mut self.ports
+    }
+
     /// One write of the ports through the journal, or with no row once the
     /// journal failed: a hung store must not spend the time a stop leaves.
     fn send(&mut self, write: &Write) -> Sent {
@@ -309,7 +388,8 @@ impl Writer<'_> {
                 row_not_begun: &mut self.no_row,
                 cycle: Some((self.issue, self.attempt)),
             };
-            match journal.send(&mut store, write, &mut *self.ports.writes, &NoBlobs) {
+            let mut writes = Afresh(self.gh, &mut self.ports);
+            match journal.send(&mut store, write, &mut writes, &NoBlobs) {
                 Journaled::Answered(Ok(r)) => return Sent::Done(r),
                 // The site answered; the store did not take the settle. The
                 // cycle raises nothing from a row, so the answer stands as
@@ -326,11 +406,11 @@ impl Writer<'_> {
             }
             self.unjournaled = true;
             log(&format!(
-                "WARN: the journal will not record the report of #{}: its writes go to GitHub with no row",
+                "WARN: the journal will not record the report of #{}: its writes go to the code host with no row",
                 self.issue
             ));
         }
-        match self.ports.writes.send(write, &NoBlobs) {
+        match Afresh(self.gh, &mut self.ports).send(write, &NoBlobs) {
             Ok(r) => Sent::Done(r),
             Err(Outcome::Refused(Refusal::ReadOnly)) => Sent::Done(Receipt::Done),
             Err(e) if maybe(&e) => Sent::Unknown(e, None),
@@ -344,24 +424,28 @@ impl Writer<'_> {
     fn found(&mut self, write: &Write, since: i64) -> Option<Found> {
         std::thread::sleep(self.gh.retry_wait);
         let bound = Bound::new(100).expect("100 is a bound");
-        rules::read(write, &mut self.ports, At::new(since), bound)
+        rules::read(write, self.ports(), At::new(since), bound)
     }
 
-    /// A write of the ports tried as the bash tried it, `warn` logged when
-    /// all tries fail. One the site may have taken is read before it is sent
-    /// again, and its row settled by what the read found: Some(true) when it
-    /// is there, None when no read could tell (#1754). `n` is the item it
-    /// writes to, for the log.
+    /// A write of the ports tried as the bash tried it, `warn` logged with
+    /// why the last try failed when all of them do. One the site may have
+    /// taken is read before it is sent again, and its row settled by what the
+    /// read found: Some(true) when it is there, None when no read could tell
+    /// (#1754). `n` is the item it writes to, for the log.
     fn tried_send(&mut self, warn: &str, n: u64, write: &Write) -> (Option<bool>, Option<Receipt>) {
         let home = self.home;
+        let mut last = "";
         for t in 1..=self.gh.tries {
             let since = tehas_core::time::now();
             match self.send(write) {
                 Sent::Done(r) => return (Some(true), Some(r)),
-                Sent::Failed(why) => self.last_failed = Failure::Answered(why),
+                Sent::Failed(why) => {
+                    last = why.line();
+                    self.last_failed = Some(Failure::Answered(why));
+                }
                 Sent::Unknown(why, row) => {
                     let said = format!(": {}", why.line());
-                    self.last_failed = Failure::Answered(why);
+                    self.last_failed = Some(Failure::Answered(why));
                     let Some(found) = self.found(write, since) else {
                         maybe_posted(n, &said);
                         return (None, None);
@@ -376,6 +460,7 @@ impl Writer<'_> {
                     if landed {
                         return (Some(true), None);
                     }
+                    last = "a read shows that it was not made";
                     continue;
                 }
             }
@@ -383,7 +468,7 @@ impl Writer<'_> {
                 std::thread::sleep(self.gh.retry_wait);
             }
         }
-        log(warn);
+        log(&format!("{warn}: {last}"));
         (Some(false), None)
     }
 
@@ -392,7 +477,11 @@ impl Writer<'_> {
     }
 
     /// The issue's marks, each taken off then each put on, a row each. One
-    /// that fails all its tries stops the rest.
+    /// that fails all its tries stops the rest. The person's mark goes on
+    /// before the running one comes off: a stop between, or a write whose end
+    /// no read can tell, leaves the issue with one of the two. The poll
+    /// parks one that still says running, and `tehas stop` puts the person's
+    /// mark on a parked one before it takes the running mark off.
     fn relabel(&mut self, remove: &[Mark], add: &[Mark]) -> bool {
         let warn = format!(
             "WARN: label change on #{} failed: {}",
@@ -400,17 +489,20 @@ impl Writer<'_> {
             said(remove, add)
         );
         let ticket = self.ticket();
-        let writes = remove
-            .iter()
-            .map(|m| Write::Unmark {
-                ticket: ticket.clone(),
-                mark: m.clone(),
-            })
-            .chain(add.iter().map(|m| Write::Mark {
-                ticket: ticket.clone(),
-                mark: m.clone(),
-            }));
-        for w in writes.collect::<Vec<_>>() {
+        let off = remove.iter().map(|m| Write::Unmark {
+            ticket: ticket.clone(),
+            mark: m.clone(),
+        });
+        let on = add.iter().map(|m| Write::Mark {
+            ticket: ticket.clone(),
+            mark: m.clone(),
+        });
+        let writes: Vec<Write> = if add.contains(&Mark::State(State::NeedsPerson)) {
+            on.chain(off).collect()
+        } else {
+            off.chain(on).collect()
+        };
+        for w in writes {
             if self.tried_send(&warn, self.issue, &w).0 != Some(true) {
                 return false;
             }
@@ -442,7 +534,7 @@ impl Writer<'_> {
         }
         match posted {
             Some(true) => self.handed_off = true,
-            Some(false) => self.handoff_failed = Some(self.last_failed.clone()),
+            Some(false) => self.handoff_failed = self.last_failed.clone(),
             None => self.handoff_maybe = true,
         }
     }
@@ -456,26 +548,7 @@ impl Writer<'_> {
         }
         // On record before the issue is told: a question whose park is not on
         // record would offer boxes that start nothing.
-        let on_record = match p.call.as_ref() {
-            Some(call) => match host::store_try(self.home, 3, call) {
-                Ok(_) => true,
-                Err(e) => {
-                    log(&format!(
-                        "WARN: could not record the park of #{n} ({}: {}), so it asks no question",
-                        e.word, e.line
-                    ));
-                    false
-                }
-            },
-            // A park built with no record at all: nothing to put on record,
-            // and it asks no question. The report's parks all carry one.
-            None => {
-                log(&format!(
-                    "WARN: could not record the park of #{n} (usage: the park names no record), so it asks no question"
-                ));
-                false
-            }
-        };
+        let on_record = park_on_record(self.home, n, p.call.as_ref());
         self.last_attempt(p, f);
         // A park with nothing for a person to decide (no retry to offer)
         // says so in a comment, and asks nothing.
@@ -527,7 +600,7 @@ impl Writer<'_> {
             // Its whole text: a cut one would give the note a wrong base.
             let one = std::num::NonZeroU32::new(1).expect("1 is no zero");
             let Ok(t) = self
-                .ports
+                .ports()
                 .tickets
                 .ticket(&key, Depth::Last { notes: one }, None)
             else {
@@ -585,7 +658,7 @@ impl Writer<'_> {
             Sent::Done(Receipt::Comment(p)) => p.id.as_str().to_string(),
             Sent::Done(_) => String::new(),
             Sent::Failed(why) => {
-                self.last_failed = Failure::Answered(why);
+                self.last_failed = Some(Failure::Answered(why));
                 return Posted::No;
             }
             Sent::Unknown(why, row) => {
@@ -609,7 +682,7 @@ impl Writer<'_> {
                     Some(None) => return Posted::No,
                     None => {
                         maybe_posted(n, &format!(": {}", why.line()));
-                        self.last_failed = Failure::Answered(why);
+                        self.last_failed = Some(Failure::Answered(why));
                         self.handed(None, text);
                         return Posted::Maybe;
                     }
@@ -631,42 +704,9 @@ impl Writer<'_> {
         let Write::TicketNote { ticket, .. } = note else {
             return None;
         };
-        let notes = self.notes_of(ticket)?;
-        let at = At::new(since);
-        // The rule decides; this finds which note it found. A match it cannot
-        // vouch for as ours leaves the question unknown, never sent again.
-        rules::by_comments(note, &notes, at)?;
-        Some(
-            notes
-                .iter()
-                .find(|c| {
-                    rules::by_comments(note, std::slice::from_ref(c), at) == Some(Found::Landed)
-                })
-                .map(|c| c.id.as_str().to_string()),
-        )
-    }
-
-    /// The notes of a ticket: where a ticket is its own blueprint, its
-    /// blueprint's comments.
-    fn notes_of(&mut self, ticket: &TicketKey) -> Option<Vec<tehas_ports::Comment>> {
         let bound = Bound::new(100).expect("100 is a bound");
-        Some(match ticket.same_item() {
-            Some(no) => self
-                .ports
-                .blueprints
-                .comments(no, bound)
-                .ok()?
-                .items()
-                .to_vec(),
-            None => {
-                let last = std::num::NonZeroU32::new(100).expect("100 is no zero");
-                self.ports
-                    .tickets
-                    .notes(ticket, Window::Last(last))
-                    .ok()?
-                    .items
-            }
-        })
+        let notes = rules::notes(ticket, self.ports(), bound)?;
+        rules::landed_id(note, &notes, At::new(since))
     }
 
     /// On record before the label shows it: a tick counts only in the
@@ -740,6 +780,21 @@ impl Writer<'_> {
             format!("WARN: label change on pull request #{pr} failed: off State(Refreshing)");
         self.tried_send(&warn, no.get(), &off);
     }
+}
+
+/// `store park`: false, and said, when the park is not on record.
+fn park_on_record(home: &Path, n: u64, call: Option<&Verb>) -> bool {
+    let why = match call.map(|c| host::store_try(home, 3, c)) {
+        Some(Ok(_)) => return true,
+        Some(Err(e)) => format!("{}: {}", e.word, e.line),
+        // A park built with no record at all: nothing to put on record, and
+        // it asks no question. The report's parks all carry one.
+        None => "usage: the park names no record".to_string(),
+    };
+    log(&format!(
+        "WARN: could not record the park of #{n} ({why}), so it asks no question"
+    ));
+    false
 }
 
 /// The pull request a report names: its number, or the last part of its
@@ -943,8 +998,8 @@ fn keep_end_fault(
 /// Report the cycle `s`. The exit status of the cycle: 0, or 70 when its end
 /// or the record of its failed end is not on record.
 /// How a report's writes go: to which issue and attempt, with what tries
-/// and bounds, and the gh of the writes that do not go through the ports yet.
-pub struct How {
+/// and bounds.
+pub struct How<'a> {
     pub repo: String,
     pub issue: u64,
     pub attempt: u64,
@@ -953,7 +1008,7 @@ pub struct How {
     pub tries: u32,
     pub retry_wait: Duration,
     pub bound: Duration,
-    pub grace: Duration,
+    pub again: Again<'a>,
     /// The workspace a tidy removes.
     pub workdir: String,
 }
@@ -982,7 +1037,7 @@ pub fn write(home: &Path, how: &How, r: &mut Report, facts: &Facts, ports: Handl
             tries: how.tries,
             retry_wait: how.retry_wait,
             bound: how.bound,
-            grace: how.grace,
+            again: how.again,
         },
         before: how.now,
         poll_at: 0,
@@ -990,7 +1045,7 @@ pub fn write(home: &Path, how: &How, r: &mut Report, facts: &Facts, ports: Handl
         unjournaled: false,
         stuck: true,
         handed_off: false,
-        last_failed: Failure::Said(String::new()),
+        last_failed: None,
         handoff_failed: None,
         handoff_maybe: false,
     };
@@ -1046,6 +1101,27 @@ pub fn write(home: &Path, how: &How, r: &mut Report, facts: &Facts, ports: Handl
     }
 }
 
+/// Report `r` with no handle to write through, for `why`: its parks go on
+/// record and nothing is sent. The issue keeps its running mark, by which the
+/// next poll tells it the end from the record.
+fn unsent(home: &Path, issue: u64, r: &Report, why: Outcome) -> Written {
+    for a in &r.actions {
+        if let Action::Park(p) = a {
+            park_on_record(home, issue, p.call.as_ref());
+        }
+    }
+    log(&format!(
+        "WARN: #{issue} was not told how its cycle ended ({}): the next poll tells it from the record",
+        why.line()
+    ));
+    log(&r.done);
+    Written {
+        handed_off: false,
+        handoff_failed: Some(Failure::Answered(why)),
+        handoff_maybe: false,
+    }
+}
+
 pub fn run(home: &Path, s: &Start, handles: HandlesOf) -> i32 {
     reported(home, s, handles).rc
 }
@@ -1058,15 +1134,6 @@ pub struct Reported {
     pub pr: Option<u64>,
     /// tehas work refused the start before its runner ran.
     pub refused: bool,
-}
-
-/// The number of a pull request's URL, `.../pull/<n>`.
-fn pull_number(url: &str) -> Option<u64> {
-    let (rest, n) = url.trim_end_matches('/').rsplit_once('/')?;
-    if !rest.ends_with("/pull") || n.is_empty() || n.starts_with('0') || n.len() > 10 {
-        return None;
-    }
-    n.parse().ok()
 }
 
 /// [`run`], and what the hooks need of the report.
@@ -1091,11 +1158,24 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
             };
         }
     };
-    let gh = Gh::of(s.signalled);
+    let mut gh = Gh::of(s.signalled);
+    let bound = gh.bound;
+    let began = Instant::now();
+    let make = || {
+        // After a stop the calls share one time too, however many a report has.
+        let left = match s.signalled {
+            true => stopped_left(bound, began.elapsed()),
+            false => bound,
+        };
+        handles(home, &facts.repo, left)
+    };
+    if s.signalled {
+        gh.again = Some(&make);
+    }
     // The handles are made before the report reads: it reads the branch's
     // changes through the code host's. With none, the list is unread, and
-    // nothing is written below.
-    let mut ports = handles(home, &facts.repo, gh.bound, gh.grace);
+    // only the store is told below.
+    let mut ports = make();
     let (code_host, tickets, blueprints) = match ports.as_mut() {
         Ok(p) => (
             Some(p.code_host.as_mut() as &mut dyn tehas_ports::CodeHost),
@@ -1112,7 +1192,6 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
         blueprints,
     };
     let mut r = report(&facts, &mut ask);
-    clear_notes(home, issue);
     for line in &r.log {
         log(line);
     }
@@ -1124,29 +1203,22 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
         tries: gh.tries,
         retry_wait: gh.retry_wait,
         bound: gh.bound,
-        grace: gh.grace,
+        again: gh.again,
         workdir: workdir.clone(),
     };
-    let ports = match ports {
-        Ok(p) => p,
-        Err(e) => {
-            log(&format!(
-                "ERROR: the report of #{issue} has no handle to write through: {}",
-                e.line()
-            ));
-            return Reported {
-                rc: 70,
-                pr: None,
-                refused: false,
-            };
-        }
+    let w = match ports {
+        Ok(p) => write(home, &how, &mut r, &facts, p),
+        Err(why) => unsent(home, issue, &r, why),
     };
-    let w = write(home, &how, &mut r, &facts, ports);
     let approved = after::approved(home, issue, s.attempt);
     if !r.refused_why.is_empty() {
         refused_notice(home, &facts, &r.refused_why);
     }
     let on_record = end(home, &r, &facts);
+    // The notes are the only account of an end the store did not take.
+    if on_record {
+        clear_notes(home, issue);
+    }
     let mut a = r.after.clone();
     let delivered = &mut a.ended.handoff_delivered;
     *delivered = delivered.map(|d| d || w.handed_off);
@@ -1159,24 +1231,20 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
     after::after(home, &a);
     Reported {
         rc: if on_record && fault_kept { 0 } else { 70 },
-        pr: pull_number(&r.after.ended.pr),
+        // The digest of the change carries its own number: the report
+        // carries it and asks the site nothing, so one failed call cannot
+        // lose the number in silence.
+        pr: r.pr_number,
         refused: !r.refused_why.is_empty(),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{carries_handoff, pull_number};
+    use super::{
+        carries_handoff, fs, reported, world, Duration, Handles, Home, Mark, Path, Start, State,
+    };
     use serde_json::json;
-
-    #[test]
-    fn the_number_of_a_pull_request_is_read_off_its_url() {
-        assert_eq!(pull_number("https://github.com/a/b/pull/12"), Some(12));
-        assert_eq!(pull_number("https://github.com/a/b/pull/12/"), Some(12));
-        assert_eq!(pull_number("https://github.com/a/b/issues/12"), None);
-        assert_eq!(pull_number("https://github.com/a/b/pull/012"), None);
-        assert_eq!(pull_number(""), None);
-    }
 
     #[test]
     fn a_handoff_counts_only_by_its_marker_on_the_first_line() {
@@ -1217,7 +1285,7 @@ mod tests {
             tries: 3,
             retry_wait: Duration::ZERO,
             bound: Duration::from_secs(5),
-            grace: Duration::ZERO,
+            again: None,
         };
         let by = Actor::Ours(Scope::Full);
         let tried = |h| Tried {
@@ -1276,9 +1344,9 @@ mod tests {
             tries: 3,
             retry_wait: Duration::ZERO,
             bound: Duration::from_secs(5),
-            grace: Duration::ZERO,
+            again: None,
         };
-        fn of(site: &impl Site, gh: Gh) -> (Option<bool>, Option<IssueBody>) {
+        fn of(site: &impl Site, gh: Gh<'_>) -> (Option<bool>, Option<IssueBody>) {
             let (by, c) = (Actor::Ours(Scope::Full), Caller::new("test"));
             let mut t = site.tickets(&by, c).unwrap();
             let mut b = site.blueprints(&by, c).unwrap();
@@ -1312,6 +1380,140 @@ mod tests {
             "three tries of the marks and one of the text"
         );
     }
+
+    /// What the calls of a stopped report are given, `spent` after the
+    /// first began: their own bound until four of it together are spent,
+    /// two seconds apiece after that. The calls share four bounds, whatever
+    /// their number, so the report of a stopped cycle cannot hang for
+    /// seven of them.
+    #[test]
+    fn the_calls_of_a_stopped_report_share_four_of_their_bound() {
+        use super::stopped_left;
+        let s = Duration::from_secs;
+        let bound = s(3);
+        let mut spent = Duration::ZERO;
+        let mut given = Vec::new();
+        for _ in 0..6 {
+            let left = stopped_left(bound, spent);
+            given.push(left);
+            spent += left;
+        }
+        assert_eq!(&given[..4], &[bound, bound, bound, bound]);
+        assert!(given[4] <= s(2) && given[5] <= s(2), "{given:?}");
+        let total: Duration = given.into_iter().sum();
+        assert!(total <= s(16), "{total:?}");
+    }
+
+    thread_local! {
+        /// The bound each handles call of the case below was given.
+        static GIVEN: std::cell::RefCell<Vec<Duration>> = const { std::cell::RefCell::new(Vec::new()) };
+        /// Whether the one call that hangs has hung yet.
+        static HUNG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// The bounds the report gave its calls, then `world::handles`; the
+    /// first call hangs past three bounds of a stopped report, as a call
+    /// the host answers never would.
+    fn timed(home: &Path, repo: &str, left: Duration) -> tehas_ports::Got<Handles> {
+        GIVEN.with(|g| g.borrow_mut().push(left));
+        if !HUNG.with(|h| h.get()) {
+            HUNG.with(|h| h.set(true));
+            std::thread::sleep(Duration::from_millis(9200));
+        }
+        world::handles(home, repo, left)
+    }
+
+    /// The report of a stopped cycle shares the time through the sharing:
+    /// after a first call that hangs past three bounds, the calls that
+    /// follow are given less than a bound of their own, not the whole of
+    /// it. Dropping `stopped_left` from `reported` makes this red.
+    #[test]
+    fn a_stopped_report_shares_the_time_after_a_call_that_hangs() {
+        let _env = crate::testenv::handle()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let d = tehas_core::testdir::TestDir::new("apply-shared-bounds");
+        let home = Home::new(d.path());
+        for dir in ["libexec", "logs"] {
+            fs::create_dir_all(d.join(dir)).unwrap();
+        }
+        fs::create_dir_all(home.cycles_dir()).unwrap();
+        fs::create_dir_all(home.state_dir()).unwrap();
+        tehas_core::testing::write_exe(
+            d.join("libexec/store"),
+            "#!/bin/sh\ncase $1 in\n  poll-begin) echo '{\"api\":1,\"ok\":true,\"at\":100}' ;;\n  cycle-show) echo '{\"api\":1,\"ok\":true,\"cycle\":null}' ;;\n  approval-current) echo '{\"api\":1,\"ok\":true,\"current\":null}' ;;\n  history-show) echo '{\"api\":1,\"ok\":true,\"rows\":[]}' ;;\n  *) echo \"{\\\"api\\\":1,\\\"verb\\\":\\\"$1\\\",\\\"ok\\\":true}\" ;;\nesac\n",
+        )
+        .unwrap();
+        for (name, text) in [
+            (
+                "result.json",
+                r#"{"schemaVersion":5,"issues":[{"issue":7,"status":"aborted","failedStep":"develop","branch":"","cap":""}]}"#,
+            ),
+            (
+                "progress.json",
+                r#"{"roles":[],"reason":"","reviewHeld":false}"#,
+            ),
+        ] {
+            let p = home.cycle_note(7, name);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, text).unwrap();
+        }
+        let w = tehas_ports::fake::World::new()
+            .ticket(7, |t| t.title("T").mark(Mark::State(State::Running)));
+        world::set(&w);
+        GIVEN.with(|g| g.borrow_mut().clear());
+        HUNG.with(|h| h.set(false));
+        for (k, v) in [
+            ("TEHAS_REPO", "acme/widget"),
+            ("TEHAS_ANALYTICS", "off"),
+            ("TEHAS_CYCLE_RETRY_WAIT", "0"),
+            ("TEHAS_CYCLE_STOP_GH_WAIT", "3"),
+        ] {
+            std::env::set_var(k, v);
+        }
+        std::env::set_var("TEHAS_WORK_DIR", d.join("work/widget"));
+        let s = Start {
+            issue: 7,
+            attempt: 1,
+            rc: 10,
+            started: 1000,
+            signalled: true,
+            by: "alice".into(),
+            how: "approved".into(),
+            approval_at: "900".into(),
+            requeued: false,
+            now: Some(1060),
+            console: "true".into(),
+            status_cmd: "true".into(),
+            status_args: vec![],
+        };
+        let r = reported(d.path(), &s, timed);
+        for k in [
+            "TEHAS_REPO",
+            "TEHAS_WORK_DIR",
+            "TEHAS_ANALYTICS",
+            "TEHAS_CYCLE_RETRY_WAIT",
+            "TEHAS_CYCLE_STOP_GH_WAIT",
+        ] {
+            std::env::remove_var(k);
+        }
+        let given = GIVEN.with(|g| g.borrow().clone());
+        assert!(r.rc == 0 || r.rc == 70, "the report ended: {}", r.rc);
+        assert!(
+            given.len() > 1,
+            "the report made more than one call: {given:?}"
+        );
+        assert_eq!(
+            given[0],
+            Duration::from_secs(3),
+            "the first call has its bound"
+        );
+        assert!(
+            given[1..].iter().any(|l| *l < Duration::from_secs(3)),
+            "after a call that hung past three bounds the rest share the time, \
+             each still given a bound of its own: {given:?}"
+        );
+    }
 }
 
 /// Handles over a case's fake world, as the wiring makes them.
@@ -1338,7 +1540,7 @@ pub(crate) mod world {
         WORLD.with(|c| *c.borrow_mut() = Some((w.clone(), Some((op, fault)))));
     }
 
-    pub fn handles(_: &Path, _: &str, _: Duration, _: Duration) -> tehas_ports::Got<Handles> {
+    pub fn handles(_: &Path, _: &str, _: Duration) -> tehas_ports::Got<Handles> {
         use tehas_ports::{Actor, Caller, Scope, Site};
         let (w, fault) = WORLD
             .with(|w| w.borrow().clone())
@@ -1557,7 +1759,7 @@ esac
                     tries: 3,
                     retry_wait: Duration::ZERO,
                     bound: Duration::from_secs(10),
-                    grace: Duration::ZERO,
+                    again: None,
                 },
                 before: 5,
                 poll_at: 0,
@@ -1565,7 +1767,7 @@ esac
                 unjournaled: false,
                 stuck: true,
                 handed_off: false,
-                last_failed: Failure::Said(String::new()),
+                last_failed: None,
                 handoff_failed: None,
                 handoff_maybe: false,
             }
@@ -1583,7 +1785,7 @@ esac
     /// Issue 7, running, and pull request 9 of its branch, refreshing. The
     /// site's clock reads the host's, as a row's time is the host's.
     fn world() -> World {
-        let now = Clock::new(At::new(tehas_core::time::now()));
+        let now = Clock::following(|| At::new(tehas_core::time::now()));
         World::new()
             .on_clock(now)
             .ticket(7, |t| t.title("the issue").mark(running()))
@@ -1630,9 +1832,9 @@ esac
             order,
             [
                 "store journal-record",
-                "write unmark State(Running)",
-                "store journal-record",
                 "write mark State(NeedsPerson)",
+                "store journal-record",
+                "write unmark State(Running)",
             ]
         );
         let record = h
@@ -1656,13 +1858,14 @@ esac
             Fault::Refused(Refusal::Invalid),
         );
         let mut writer = h.writer(&site);
-        assert!(!writer.relabel(&[running()], &[attention()]));
+        let merge = Mark::State(State::AwaitingMerge);
+        assert!(!writer.relabel(&[running()], &[merge]));
         assert_eq!(h.count("write unmark"), 3);
         assert_eq!(h.count("store journal-record"), 3);
         assert_eq!(h.count("write mark"), 0);
         assert_eq!(
             writer.last_failed,
-            Failure::Answered(Outcome::Refused(Refusal::Invalid))
+            Some(Failure::Answered(Outcome::Refused(Refusal::Invalid)))
         );
         assert_eq!(marks_of_7(&w), vec![running()]);
     }
@@ -1821,7 +2024,12 @@ esac
         let path = format!("{}/tests/fixtures/{suite}.json", env!("CARGO_MANIFEST_DIR"));
         let cases: Vec<Value> = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
         let c = &cases[n];
-        let facts = Facts::from_json(&c["facts"]).unwrap();
+        let mut facts = Facts::from_json(&c["facts"]).unwrap();
+        // The report reads its addresses back on a site of the fixture's
+        // project.
+        facts.site = crate::facts::ReportSite(Some(std::sync::Arc::new(
+            tehas_ports::fake::FakeSite::new(&tehas_ports::fake::World::new().named("acme/widget")),
+        )));
         let mut ask = crate::report::Given(c["facts"]["github"].clone());
         let mut r = report(&facts, &mut ask);
         let how = How {
@@ -1832,7 +2040,7 @@ esac
             tries,
             retry_wait: Duration::ZERO,
             bound: Duration::from_secs(10),
-            grace: Duration::ZERO,
+            again: None,
             workdir: h.dir.join("work").to_string_lossy().into_owned(),
         };
         let w = write(
@@ -1880,8 +2088,8 @@ esac
                 &["write", "store park", "store question", "store cycle-end"]
             ),
             [
-                "write unmark State(Running)",
                 "write mark State(NeedsPerson)",
+                "write unmark State(Running)",
                 "store park 7",
                 "write note question",
                 "store question-asked 7",
@@ -1932,7 +2140,7 @@ esac
             // manual name: every later write goes with no row in silence.
             assert_eq!(
                 said.matches(
-                    "WARN: the journal will not record the report of #7: its writes go to GitHub with no row"
+                    "WARN: the journal will not record the report of #7: its writes go to the code host with no row"
                 )
                 .count(),
                 1,
@@ -2034,7 +2242,7 @@ esac
         // A ticket of a long body: the note's base is the sum of all of it.
         let long = "word ".repeat(200);
         let w = World::new()
-            .on_clock(Clock::new(At::new(tehas_core::time::now())))
+            .on_clock(Clock::following(|| At::new(tehas_core::time::now())))
             .ticket(7, |t| t.title("the issue").text(&long).mark(running()));
         case(&h, &FakeSite::new(&w), "park", 70, 3);
         let site = FakeSite::new(&w);
@@ -2086,6 +2294,52 @@ esac
             .unwrap();
         assert!(said.contains("twice on the same text"), "{said}");
         assert!(!said.ends_with("markers [Park, Question]"), "{said}");
+    }
+
+    /// Both writes of a stopped cycle's park may end unknown with no read to
+    /// tell. The issue then still shows a person the park, or the running
+    /// mark by which the next poll parks it.
+    #[test]
+    fn a_stopped_park_whose_mark_ends_unknown_is_never_left_without_a_mark() {
+        let unread = |w: &World, op, applied| {
+            Faulty::new(FakeSite::new(w))
+                .on(Op::Tickets(op), Fault::TimeoutMaybe { applied })
+                .on(Op::Tickets(TicketsOp::Several), Fault::Unreachable)
+        };
+        let h = Host::new("park-unmark-unknown");
+        let w = world();
+        park(&h, &unread(&w, TicketsOp::Unmark, true), 1);
+        let marks = marks_of_7(&w);
+        assert!(!marks.contains(&running()), "{marks:?}");
+        assert!(marks.contains(&attention()), "{marks:?}");
+
+        let h = Host::new("park-mark-unknown");
+        let w = world();
+        park(&h, &unread(&w, TicketsOp::Mark, false), 1);
+        assert_eq!(marks_of_7(&w), vec![running()]);
+        assert_eq!(h.count("write unmark"), 0);
+    }
+
+    #[test]
+    fn a_label_change_that_failed_says_why() {
+        let said = |op, fault| {
+            let h = Host::new("marks-why");
+            let site = Faulty::new(FakeSite::new(&world())).on(Op::Tickets(op), fault);
+            let mut writer = h.writer(&site);
+            after::holding(|| assert!(!writer.relabel(&[running()], &[attention()]))).1
+        };
+        let head = "WARN: label change on #7 failed: off State(Running), on State(NeedsPerson)";
+        let late = said(TicketsOp::Unmark, Fault::Timeout);
+        assert!(
+            late.contains(&format!("{head}: timed out before sending")),
+            "{late}"
+        );
+        // One that went out, and that the read after it did not find.
+        let lost = said(TicketsOp::Unmark, Fault::TimeoutMaybe { applied: false });
+        assert!(
+            lost.contains(&format!("{head}: a read shows that it was not made")),
+            "{lost}"
+        );
     }
 
     #[test]
@@ -2267,7 +2521,7 @@ esac
                 assert_eq!(h.count("store journal-record"), 3, "{fault:?}");
                 assert_eq!(
                     writer.last_failed,
-                    Failure::Answered(fault.outcome()),
+                    Some(Failure::Answered(fault.outcome())),
                     "{fault:?}"
                 );
                 assert_eq!(
@@ -2333,9 +2587,8 @@ esac
                 let site = Faulty::new(FakeSite::new(&w)).on(Op::Tickets(TicketsOp::Unmark), fault);
                 let mut writer = h.writer(&site);
                 assert!(!writer.relabel(&[running()], &[attention()]), "{fault:?}");
-                assert_eq!(h.count("write mark"), 0, "{fault:?}");
-                assert_eq!(marks_of_7(&w), vec![running()], "{fault:?}");
-                assert_eq!(writer.last_failed, Failure::Answered(fault.outcome()));
+                assert_eq!(marks_of_7(&w), vec![running(), attention()], "{fault:?}");
+                assert_eq!(writer.last_failed, Some(Failure::Answered(fault.outcome())));
             }
         }
 

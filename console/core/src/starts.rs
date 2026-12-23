@@ -54,6 +54,9 @@ pub mod code {
     pub const REFRESH_LANE: &str = "refresh-lane";
     pub const UNREADABLE: &str = "unreadable";
     pub const NO_APPROVAL: &str = "no-approval";
+    /// The poll chose it, but an update still owes the sandbox image: no
+    /// cycle starts until `tehas update --pending` has ended well.
+    pub const UPDATE_PENDING: &str = "update-pending";
     pub const OTHER: &str = "other";
 }
 

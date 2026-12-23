@@ -40,6 +40,19 @@ fn laws<R>(
     limits: Limits,
     body: impl FnOnce(&mut Exports<'_, Host<Ports>>) -> wasmtime::Result<R>,
 ) -> Result<R, tehas_operator::Ended> {
+    let operator = Operator::new(1).expect("an operator");
+    laws_with(&operator, modules, limits, body)
+}
+
+/// The same on an operator the law keeps: the laws of the module
+/// compile caps drive several runs of one operator, whose places,
+/// counters and stand-in delay it reads.
+fn laws_with<R>(
+    operator: &Operator,
+    modules: &[(&str, &str)],
+    limits: Limits,
+    body: impl FnOnce(&mut Exports<'_, Host<Ports>>) -> wasmtime::Result<R>,
+) -> Result<R, tehas_operator::Ended> {
     let entries = Entries::of(
         &modules
             .iter()
@@ -49,10 +62,9 @@ fn laws<R>(
             })
             .collect::<Vec<_>>(),
     );
-    let operator = Operator::new(1).expect("an operator");
     let component = Component::new(operator.engine(), include_str!("module_laws/probe.wat"))
         .expect("the probe compiles");
-    let mut imports = Imports::new(&operator);
+    let mut imports = Imports::new(operator);
     add_wasm(&mut imports, entries.clone()).expect("the rows link");
     add_run(&mut imports, entries).expect("the run row links");
     operator.run(
@@ -758,6 +770,272 @@ fn a_program_that_never_ends_is_cut_by_the_runs_own_limits() {
         Err(tehas_operator::Ended::Trapped(_)) => {}
         other => panic!("a spinning program ended as {other:?}, not trapped"),
     }
+}
+
+/// Load one named module through the real `wasm.load` row.
+fn load(exports: &mut Exports<'_, Host<Ports>>, name: &str) -> wasmtime::Result<Result<(), Error>> {
+    Ok(exports.call::<_, (Result<(), Error>,)>("load", (name,))?.0)
+}
+
+/// Hold until `what` holds, with a fixed bound: the laws wait on
+/// counters, never on a sleep they take as proof.
+fn wait_until(what: impl Fn() -> bool) {
+    let ends = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !what() {
+        assert!(
+            std::time::Instant::now() < ends,
+            "the wait for the counter ran past ten seconds"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// Bytes the one audit lets through and `Module::new` refuses: a core
+/// module of the gc proposal, which wasmparser validates by default and
+/// wasmtime's engine does not carry.
+const REFUSED_BYTES: &str = "
+(module $refused
+  (type $s (struct (field i32)))
+  (memory (export \"memory\") 1)
+  (func (export \"f\") (result (ref $s)) (struct.new $s (i32.const 1))))
+";
+
+#[test]
+fn a_repeated_load_of_one_name_compiles_once_and_the_budget_still_ends_at_the_same_load() {
+    // Sixteen loads of one name: the run keeps the one compile, and the
+    // seventeenth is still the named `budget` at the same load, because
+    // a load that reuses a kept module still takes its module place.
+    let operator = Operator::new(1).expect("an operator");
+    laws_with(&operator, &[("score", PURE)], limits(), |exports| {
+        for _ in 0..tehas_plugin_api::budget::MODULES {
+            load(exports, "score")?.expect("a load within the cap");
+        }
+        match load(exports, "score")? {
+            Err(Error::Budget(why)) => {
+                assert!(why.contains("modules"), "the refusal names nothing: {why}")
+            }
+            other => panic!("the seventeenth load answered {other:?}"),
+        }
+        Ok(())
+    })
+    .expect("a spent module budget ends no run");
+    assert_eq!(
+        operator.module_compiles(),
+        1,
+        "a repeated load of one name compiled again"
+    );
+}
+
+#[test]
+fn three_runs_never_hold_more_than_two_module_compiles_and_all_three_finish() {
+    // Three runs, three names, one slow machine (the stand-in delay):
+    // the peak counter says no moment held more than two compiles, and
+    // the third run waited for a place rather than being refused it.
+    let operator = Operator::new(3).expect("an operator");
+    operator.set_module_compile_delay(std::time::Duration::from_millis(300));
+    std::thread::scope(|scope| {
+        let mut runs = Vec::new();
+        for name in ["one", "two", "three"] {
+            let text = PURE.to_string();
+            let operator = &operator;
+            runs.push(scope.spawn(move || {
+                laws_with(operator, &[(name, &text)], limits(), move |exports| {
+                    load(exports, name)?.expect("the module loaded");
+                    Ok(())
+                })
+            }));
+        }
+        for run in runs {
+            run.join()
+                .expect("a run thread")
+                .expect("the run ended well");
+        }
+    });
+    assert_eq!(operator.module_compiles(), 3, "a run compiled nothing");
+    assert_eq!(
+        operator.module_compiles_peak(),
+        2,
+        "the compiles in flight did not reach the cap, or passed it"
+    );
+    assert_eq!(operator.module_compiling(), 0, "a place was never freed");
+}
+
+#[test]
+fn a_run_out_of_time_while_it_waits_starts_no_compile_and_leaves_the_place_usable() {
+    // Two runs hold both places under the stand-in delay; a third, cut
+    // to a shorter time than the wait needs, is answered the plugin
+    // world's `timeout` before its own end, compiles nothing, and its
+    // run goes on whole. Once the holders end, a later run compiles:
+    // the waiting never cost a place.
+    let operator = Operator::new(3).expect("an operator");
+    operator.set_module_compile_delay(std::time::Duration::from_millis(600));
+    std::thread::scope(|scope| {
+        let mut holders = Vec::new();
+        for name in ["held-a", "held-b"] {
+            let text = PURE.to_string();
+            let operator = &operator;
+            holders.push(scope.spawn(move || {
+                laws_with(operator, &[(name, &text)], limits(), move |exports| {
+                    load(exports, name)?.expect("the module loaded");
+                    Ok(())
+                })
+            }));
+        }
+        wait_until(|| operator.module_compiling() == 2);
+        let late = Limits {
+            time: std::time::Duration::from_millis(150),
+            ..limits()
+        };
+        laws_with(&operator, &[("late", PURE)], late, |exports| {
+            match load(exports, "late")? {
+                Err(Error::Timeout(why)) => assert!(
+                    why.contains("late") && why.contains("compile"),
+                    "the refusal names nothing: {why}"
+                ),
+                other => panic!("a compile with no time left answered {other:?}"),
+            }
+            assert_eq!(exports.call::<(), (i32,)>("after", ())?.0, 7);
+            Ok(())
+        })
+        .expect("a refused compile ends no run");
+        assert_eq!(
+            operator.module_compiles(),
+            0,
+            "the run out of time started a compile"
+        );
+        for holder in holders {
+            holder
+                .join()
+                .expect("a holder thread")
+                .expect("the holder ended well");
+        }
+        assert_eq!(operator.module_compiles(), 2, "a holder compiled nothing");
+        laws_with(&operator, &[("after", PURE)], limits(), |exports| {
+            load(exports, "after")?.expect("the module loaded");
+            Ok(())
+        })
+        .expect("the place freed by the waiting run was usable");
+        assert_eq!(
+            operator.module_compiles(),
+            3,
+            "the later run compiled nothing"
+        );
+    });
+    assert_eq!(operator.module_compiling(), 0, "a place was never freed");
+}
+
+#[test]
+fn a_module_that_fails_to_compile_frees_its_place_and_answers_as_it_always_did() {
+    // The one audit lets these bytes through and the engine refuses
+    // them: the answer is the named refusal it always was, the module
+    // place is free again, and the run loads its other module.
+    let operator = Operator::new(1).expect("an operator");
+    laws_with(
+        &operator,
+        &[("refused", REFUSED_BYTES), ("score", PURE)],
+        limits(),
+        |exports| {
+            match load(exports, "refused")? {
+                Err(Error::Refused(why)) => assert!(
+                    why.contains("does not compile") && why.contains("refused"),
+                    "the refusal names nothing: {why}"
+                ),
+                other => panic!("bytes the engine refuses answered {other:?}"),
+            }
+            assert_eq!(
+                operator.module_compiling(),
+                0,
+                "a refused compile kept its place"
+            );
+            load(exports, "score")?.expect("the good module loaded");
+            Ok(())
+        },
+    )
+    .expect("a refused compile ends no run");
+    assert_eq!(
+        operator.module_compiles(),
+        1,
+        "the refused bytes counted as a compile"
+    );
+}
+
+#[test]
+fn a_refused_module_answers_from_the_run_and_starts_no_second_compile() {
+    // The bytes the one audit lets through and the engine refuses:
+    // the first load compiles them once, answers the refusal, and
+    // gives its place back. Every load of that name after answers the
+    // same words from the set the run keeps beside its compiled
+    // modules, with no place and no compile: attempts are counted,
+    // not only the compiles that ended well. The budgets answer as
+    // they do for a refused load, and the run's programs of that name
+    // share the refusal.
+    let operator = Operator::new(1).expect("an operator");
+    laws_with(
+        &operator,
+        &[("refused", REFUSED_BYTES), ("score", PURE)],
+        limits(),
+        |exports| {
+            let mut words = String::new();
+            for round in 0..8 {
+                match load(exports, "refused")? {
+                    Err(Error::Refused(why)) => {
+                        assert!(
+                            why.contains("does not compile") && why.contains("refused"),
+                            "the refusal of round {round} names nothing: {why}"
+                        );
+                        if round > 0 {
+                            assert_eq!(
+                                why, words,
+                                "a load of a refused name answered another word"
+                            );
+                        }
+                        words = why;
+                    }
+                    other => panic!("bytes the engine refuses answered {other:?}"),
+                }
+                assert_eq!(
+                    operator.module_compiling(),
+                    0,
+                    "a refused load kept a compile place"
+                );
+            }
+            assert_eq!(
+                operator.module_compile_attempts(),
+                1,
+                "refused bytes began a compile again"
+            );
+            assert_eq!(
+                operator.module_compiles(),
+                0,
+                "the refused bytes compiled well"
+            );
+            // The refusal answers from the run's memory at once: the
+            // load took no place, so the run's next load of good
+            // bytes compiles with no wait.
+            load(exports, "score")?.expect("the good module loaded");
+            assert_eq!(
+                operator.module_compile_attempts(),
+                2,
+                "the good module started no compile"
+            );
+            // The run's programs share the set: a `run.module` of the
+            // refused name answers the same refusal with no compile.
+            match run_module(exports, "refused.wasm")? {
+                Err(Error::Refused(why)) => assert!(
+                    why.contains("does not compile") && why.contains("refused"),
+                    "the program refusal names nothing: {why}"
+                ),
+                other => panic!("a program of refused bytes answered {other:?}"),
+            }
+            assert_eq!(
+                operator.module_compile_attempts(),
+                2,
+                "a program of a refused name began a compile"
+            );
+            Ok(())
+        },
+    )
+    .expect("refused bytes end no run");
 }
 
 #[test]

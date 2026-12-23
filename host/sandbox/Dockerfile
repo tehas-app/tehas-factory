@@ -87,9 +87,11 @@ RUN mkdir -p /usr/local/cargo/registry && chown -R vscode:vscode /usr/local/carg
 # neither, an agent writes its own PNG decoder to measure a screenshot. They
 # are distribution packages, taken at whatever version the distribution carries,
 # and they are in the container only: bootstrap.sh installs neither and its
-# check does not look for them. A mirror caught mid-sync answers with a hash
-# mismatch that a retry seconds later does not fix, so after apt's own retries
-# the whole step is tried once more after a pause.
+# check does not look for them. apt fetches over https, as the base set it (its
+# stage ubuntu-https), so a body changed on the way fails TLS and is fetched
+# again. A mirror caught mid-sync still answers with a hash mismatch that a
+# retry seconds later does not fix, so after apt's own retries the whole step
+# is tried once more after a pause.
 RUN for try in 1 2; do \
       apt-get update -qq -o Acquire::Retries=5 \
       && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq -o Acquire::Retries=5 --no-install-recommends file python3-pil \
@@ -252,6 +254,9 @@ USER root
 # the install; the browsers are fetched by the command below, not by a package's
 # postinstall hook. Only the headless shell: a container has no display, so a
 # cycle's browser runs headless, and the full Chromium beside it was 594M.
+# --with-deps installs the browsers' system packages with apt, over https as
+# every apt step here, so a mirror mid-sync fails it as it fails an apt step: it
+# is tried once more after a pause.
 COPY npm/playwright/package.json npm/playwright/package-lock.json /opt/pin/playwright/
 # Browsers live outside any home directory so every user can read them.
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
@@ -263,16 +268,32 @@ RUN export npm_config_cache=/tmp/npm-cache \
  && echo "${PLAYWRIGHT_LOCK_SHA256}  package-lock.json" | sha256sum -c - \
  && node -e 'const v=process.argv[1], p=require("./package.json"), l=require("./package-lock.json"); if (p.dependencies.playwright !== v || l.packages[""].dependencies.playwright !== v || l.packages["node_modules/playwright"].version !== v) { console.error("sandbox: the Playwright pin is not " + v); process.exit(1) }' "$PLAYWRIGHT_VERSION" \
  && npm ci --ignore-scripts --no-fund --no-audit \
- && ./node_modules/.bin/playwright install --with-deps --only-shell chromium \
+ && for try in 1 2; do \
+      ./node_modules/.bin/playwright install --with-deps --only-shell chromium \
+      && break; \
+      [ "$try" = 1 ] || exit 1; \
+      echo "sandbox: the browser dependencies failed, trying once more in 30 seconds" >&2; \
+      rm -rf /var/lib/apt/lists/*; sleep 30; \
+    done \
  && chmod -R a+rX /opt/ms-playwright \
  && rm -rf /var/lib/apt/lists/* /tmp/npm-cache /opt/pin \
  && if [ -e /home/vscode/.npm ] && [ -n "$(find /home/vscode/.npm -user root -print -quit)" ]; then echo "sandbox: /home/vscode/.npm holds files of root" >&2; exit 1; fi
 
-# gh reads the GitHub App's token the host keeps fresh, when the host gives the
-# container that directory (host/sandbox/gh-shim). The image's own gh stays at
-# /usr/bin/gh; this one is earlier on PATH.
-COPY gh-shim /usr/local/bin/gh
-RUN chmod 755 /usr/local/bin/gh && [ -x /usr/bin/gh ]
+# The kit the release's vetted entry names: build.sh hands the folder the pack
+# laid beside the component as a build context of its own, with its kit.json's
+# hash as KIT_SHA256; an empty context and hash are the entry naming no kit,
+# and kit-install installs nothing then. It is the only code that reads the kit
+# here (host/sandbox/kit-install); tehas-ask goes to the same folder of the
+# path, beside the git credential helper of the entry's origin. The command
+# line of the forge is the kit's alone: the image brings none of its own.
+ARG KIT_SHA256
+COPY --from=kit . /opt/pin/kit/
+COPY kit-install tehas-ask tehas-git-credential /opt/pin/
+RUN install -m 755 /opt/pin/tehas-ask /opt/pin/tehas-git-credential /usr/local/bin/ \
+ && sh /opt/pin/kit-install /opt/pin/kit "$KIT_SHA256" \
+ && rm -rf /opt/pin
+# The kit this image was built with, its kit.json's hash; empty says none.
+LABEL tehas.kit=$KIT_SHA256
 
 # Every command a cycle's instructions name, and every command tehas gives a
 # container (by --entrypoint or after the image), has to answer there. A tool
@@ -294,9 +315,17 @@ RUN chmod 755 /usr/local/bin/gh && [ -x /usr/bin/gh ]
 # writes a file to the cache npm names.
 RUN mkdir -p /home/vscode/.npm && chown -R vscode:vscode /home/vscode/.npm
 USER vscode
-RUN for tool in bash cargo curl fd file find gh git jq node npm pi python3 rg shellcheck tsc codebase-memory-mcp /opt/pi-rukas/bin/pi-rukas-headless; do \
+# Every program of the kit has to answer on the user's PATH, and with the kit's
+# own file. An image built with no kit says so.
+RUN for tool in bash cargo curl fd file find git jq node npm pi python3 rg shellcheck tsc tehas-ask tehas-git-credential codebase-memory-mcp /opt/pi-rukas/bin/pi-rukas-headless; do \
       command -v "$tool" >/dev/null 2>&1 || { echo "sandbox: $tool is not in this image" >&2; exit 1; }; \
     done \
+ && if [ -d /opt/tehas/kit/bin ]; then \
+      for tool in $(ls /opt/tehas/kit/bin); do \
+        [ "$(readlink -f "$(command -v "$tool")")" = "/opt/tehas/kit/bin/$tool" ] || { echo "sandbox: $tool of the kit does not answer in this image" >&2; exit 1; }; \
+        echo "sandbox: $tool is the kit's"; \
+      done; \
+    else echo "sandbox: this image has no kit, so it has no command line of the forge"; fi \
  && python3 -c 'import PIL' \
  && { cache=$(npm config get cache) && probe=$(mktemp -p "$cache") && rm -f "$probe" \
       || { echo "sandbox: the cycle user cannot write npm's cache ${cache:-}" >&2; exit 1; }; } \

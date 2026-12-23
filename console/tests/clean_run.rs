@@ -10,6 +10,21 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
+/// Every program a host starts is given the tests' resolver, an address
+/// that reads, and git a mail address, so none asks the machine's resolver
+/// or reaches the network (tehas-app/tehas-factory#5771).
+#[test]
+fn every_run_of_a_host_names_the_tests_resolver_and_a_mail_address() {
+    let given = tehas_core::testing::given(tehas_adapter_api::names::TEST_RESOLVER);
+    let out = Host::new("clean-resolver")
+        .command(Path::new("bash"))
+        .args(["-c", &given])
+        .output()
+        .expect("bash runs");
+    assert!(out.status.success(), "{out:?}");
+    tehas_core::testing::asks_nothing(&String::from_utf8_lossy(&out.stdout));
+}
+
 #[test]
 fn a_failing_docker_is_a_warning_the_other_steps_still_run_and_the_exit_is_1() {
     let h = Host::new("docker-fails");
@@ -258,7 +273,7 @@ fn step_6_no_state_store_is_a_warning_and_the_other_steps_still_run() {
 #[test]
 fn step_8_a_callers_token_no_session_holds_goes_and_one_a_session_holds_stays() {
     let h = Host::new("login-tokens");
-    let logins = h.th("/state/github-logins");
+    let logins = h.th("/state/adapter-logins");
     // bob's session was killed before its end; carol's is open.
     write(format!("{logins}/bob/token"), "ghu_bob\n");
     write(format!("{logins}/carol/token"), "ghu_carol\n");

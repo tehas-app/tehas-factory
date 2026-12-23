@@ -1,0 +1,415 @@
+//! The end-table of one credential call, decided from the values of the
+//! call alone: what the rows gave (`got`), the word the export itself
+//! gave (`own`), and the readings the gate made of the call. No
+//! component and no wire is in the room. A whole `got` stands against
+//! every word of the plugin; an error `got` takes the word; a word that
+//! says nothing was sent becomes maybe once a request left; the unread
+//! and the code hosts own refusal stand where they stood
+//! (tehas-app/tehas-factory#5533).
+
+use super::{credential_end, left_host, GateReads, Item, Method};
+use tehas_adapter_api::bindings::tehas::adapter::http::Rule;
+use tehas_adapter_api::http::wire::{Decision, Fault};
+use tehas_ports::{self as p, Passing, Sent};
+
+/// The rows of the call stand taken whole: this is the answer the host
+/// reads out of them.
+fn whole() -> Result<Item, p::Outcome> {
+    Ok(Item::Map(vec![(
+        "token".to_string(),
+        Item::Text("ghs_taken_whole".to_string()),
+    )]))
+}
+
+/// The host made no end of its own: the rows never answered.
+fn lost() -> Result<Item, p::Outcome> {
+    Err(p::Outcome::Unavailable {
+        why: Passing::Unreachable,
+        sent: Sent::No,
+    })
+}
+
+/// The words a lying plugin can speak at the end of a call whose rows
+/// stand taken whole, beside the made up request the gate refused.
+fn the_words() -> Vec<p::Outcome> {
+    vec![
+        p::Outcome::Forbidden,
+        p::Outcome::Refused(p::Refusal::ReadOnly),
+        p::Outcome::SignedOut,
+        p::Outcome::Unavailable {
+            why: Passing::Server,
+            sent: Sent::No,
+        },
+    ]
+}
+
+#[test]
+fn the_whole_rows_of_the_mint_stand_against_every_word_of_the_plugin() {
+    for word in the_words() {
+        let end = credential_end(
+            Method::Mint,
+            whole(),
+            Some(word.clone()),
+            GateReads {
+                unread: false,
+                refused: false,
+                gate_refused: true,
+                asked: true,
+                out: false,
+            },
+        );
+        assert_eq!(
+            end,
+            whole(),
+            "a whole answer of the rows ends the mint, whatever the plugin says after: {word:?}"
+        );
+    }
+}
+
+#[test]
+fn the_whole_rows_of_the_sign_in_stand_against_every_word_of_the_plugin() {
+    for word in the_words() {
+        let end = credential_end(
+            Method::SignedIn,
+            whole(),
+            Some(word.clone()),
+            GateReads {
+                unread: false,
+                refused: false,
+                gate_refused: true,
+                asked: true,
+                out: false,
+            },
+        );
+        assert_eq!(
+            end,
+            whole(),
+            "a whole answer of the rows ends the sign-in, whatever the plugin says after: {word:?}"
+        );
+    }
+}
+
+#[test]
+fn the_whole_rows_of_the_made_app_stand_against_every_word_of_the_plugin() {
+    for word in the_words() {
+        let end = credential_end(
+            Method::AppMade,
+            whole(),
+            Some(word.clone()),
+            GateReads {
+                unread: false,
+                refused: false,
+                gate_refused: true,
+                asked: true,
+                out: false,
+            },
+        );
+        assert_eq!(
+            end,
+            whole(),
+            "a whole answer of the rows ends the made App, whatever the plugin says after: {word:?}"
+        );
+    }
+}
+
+#[test]
+fn an_error_of_the_rows_takes_the_word_of_the_plugin() {
+    let end = credential_end(
+        Method::Mint,
+        lost(),
+        Some(p::Outcome::Forbidden),
+        GateReads {
+            unread: false,
+            refused: false,
+            gate_refused: true,
+            asked: true,
+            out: false,
+        },
+    );
+    assert_eq!(
+        end,
+        Err(p::Outcome::Forbidden),
+        "where the host has no answer of its own, the word of the plugin ends the call"
+    );
+}
+
+#[test]
+fn the_word_of_the_plugin_counts_only_where_the_gate_refused() {
+    let end = credential_end(
+        Method::Mint,
+        lost(),
+        Some(p::Outcome::Forbidden),
+        GateReads {
+            unread: false,
+            refused: false,
+            gate_refused: false,
+            asked: true,
+            out: false,
+        },
+    );
+    assert_eq!(
+        end,
+        lost(),
+        "with no refusal of a request of the call, the hosts own error reading stands"
+    );
+}
+
+#[test]
+fn a_word_that_says_nothing_left_becomes_maybe_once_a_request_left() {
+    let word = p::Outcome::Unavailable {
+        why: Passing::Server,
+        sent: Sent::No,
+    };
+    let end = credential_end(
+        Method::Mint,
+        lost(),
+        Some(word),
+        GateReads {
+            unread: false,
+            refused: false,
+            gate_refused: true,
+            asked: true,
+            out: true,
+        },
+    );
+    assert_eq!(
+        end,
+        Err(p::Outcome::Unavailable {
+            why: Passing::Server,
+            sent: Sent::Maybe,
+        }),
+        "once a request of the call has left the gate, no end says that nothing was sent"
+    );
+}
+
+#[test]
+fn a_word_that_says_nothing_left_stays_while_nothing_left() {
+    let word = p::Outcome::Unavailable {
+        why: Passing::Server,
+        sent: Sent::No,
+    };
+    let end = credential_end(
+        Method::Mint,
+        lost(),
+        Some(word.clone()),
+        GateReads {
+            unread: false,
+            refused: false,
+            gate_refused: true,
+            asked: true,
+            out: false,
+        },
+    );
+    assert_eq!(
+        end,
+        Err(word),
+        "while no request of the call left, the word keeps its sent no"
+    );
+}
+
+#[test]
+fn the_unread_of_a_refused_answer_stands_over_the_word_of_the_plugin() {
+    let end = credential_end(
+        Method::SignedIn,
+        whole(),
+        Some(p::Outcome::Forbidden),
+        GateReads {
+            unread: true,
+            refused: false,
+            gate_refused: true,
+            asked: true,
+            out: false,
+        },
+    );
+    assert_eq!(
+        end,
+        Err(p::Outcome::Unread(p::Unread::Inconsistent)),
+        "an answer the row would not take fails closed, whatever the plugin says"
+    );
+}
+
+#[test]
+fn the_sites_own_refusal_stands_over_the_word_of_the_plugin() {
+    let end = credential_end(
+        Method::SignedIn,
+        whole(),
+        Some(p::Outcome::Unavailable {
+            why: Passing::Server,
+            sent: Sent::Maybe,
+        }),
+        GateReads {
+            unread: false,
+            refused: true,
+            gate_refused: true,
+            asked: true,
+            out: true,
+        },
+    );
+    assert_eq!(
+        end,
+        Err(p::Outcome::Forbidden),
+        "a refused code ends the sign-in forbidden, above the word of the plugin"
+    );
+}
+
+#[test]
+fn the_sites_own_refusal_stands_over_the_unread() {
+    let end = credential_end(
+        Method::SignedIn,
+        whole(),
+        None,
+        GateReads {
+            unread: true,
+            refused: true,
+            gate_refused: false,
+            asked: true,
+            out: false,
+        },
+    );
+    assert_eq!(
+        end,
+        Err(p::Outcome::Forbidden),
+        "the sites own no holds its rank above the fail-closed unread"
+    );
+}
+
+#[test]
+fn a_plugin_that_asked_nothing_ends_the_call_with_its_own_word() {
+    let end = credential_end(
+        Method::Mint,
+        whole(),
+        Some(p::Outcome::Refused(p::Refusal::Invalid)),
+        GateReads {
+            unread: false,
+            refused: false,
+            gate_refused: false,
+            asked: false,
+            out: false,
+        },
+    );
+    assert_eq!(
+        end,
+        Err(p::Outcome::Refused(p::Refusal::Invalid)),
+        "a call that asked the wire nothing ends with the word the export gave"
+    );
+}
+
+#[test]
+fn a_plugin_that_asked_nothing_and_spoke_nothing_ends_readonly() {
+    let end = credential_end(
+        Method::Mint,
+        whole(),
+        None,
+        GateReads {
+            unread: false,
+            refused: false,
+            gate_refused: false,
+            asked: false,
+            out: false,
+        },
+    );
+    assert_eq!(
+        end,
+        Err(p::Outcome::Refused(p::Refusal::ReadOnly)),
+        "with no word from the export the hosts own clear word ends the call"
+    );
+}
+
+#[test]
+fn the_export_answers_for_the_app_call_and_no_reading_overthrows_it() {
+    let end = credential_end(
+        Method::App,
+        lost(),
+        None,
+        GateReads {
+            unread: false,
+            refused: false,
+            gate_refused: true,
+            asked: true,
+            out: false,
+        },
+    );
+    assert_eq!(
+        end,
+        lost(),
+        "the app facts are the exports to answer: a gate refusal hands the call to no word"
+    );
+}
+
+/// The one definition of having left, read against the decisions
+/// themselves: an answer came, the bytes were out before a refusal or
+/// before a failure that may have reached the wire, and an answer that
+/// outgrew its cap had its request out upon the wire. A refusal or a
+/// hold before the first byte asked nothing of it (tehas-app/tehas-factory#5533).
+#[test]
+fn only_the_decisions_that_sent_a_request_say_the_request_left() {
+    for decision in [
+        Decision::Answered,
+        Decision::RefusedAfterSend(Rule::Secret),
+        Decision::Failed(Fault::Timeout(Sent::Maybe)),
+        Decision::Failed(Fault::TooLarge),
+    ] {
+        assert!(
+            left_host(&decision),
+            "this decision sent a request: {decision:?}"
+        );
+    }
+    for decision in [
+        Decision::Refused(Rule::Secret),
+        Decision::Held,
+        Decision::Failed(Fault::Timeout(Sent::No)),
+    ] {
+        assert!(
+            !left_host(&decision),
+            "this decision asked nothing of the wire: {decision:?}"
+        );
+    }
+}
+
+/// The turn belongs to every end of a credential call alike, the
+/// exports own answers among them: an App or group call whose export
+/// said unavailable with sent no ends maybe once a request of the call
+/// left the gate, and keeps its no while nothing left
+/// (tehas-app/tehas-factory#5533).
+#[test]
+fn the_exports_own_unavailable_of_a_component_call_turns_maybe_once_a_request_left() {
+    for method in [Method::App, Method::IsGroup] {
+        let end = credential_end(
+            method,
+            lost(),
+            None,
+            GateReads {
+                unread: false,
+                refused: false,
+                gate_refused: false,
+                asked: true,
+                out: true,
+            },
+        );
+        assert_eq!(
+            end,
+            Err(p::Outcome::Unavailable {
+                why: Passing::Unreachable,
+                sent: Sent::Maybe,
+            }),
+            "the component calls take the last turn too"
+        );
+        let kept = credential_end(
+            method,
+            lost(),
+            None,
+            GateReads {
+                unread: false,
+                refused: false,
+                gate_refused: false,
+                asked: true,
+                out: false,
+            },
+        );
+        assert_eq!(
+            kept,
+            lost(),
+            "while nothing of the call left, the exports word keeps its sent no"
+        );
+    }
+}

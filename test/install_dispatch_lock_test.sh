@@ -3,7 +3,8 @@
 # first copy until the old files are removed, so no poll starts anything in
 # between. And a store older than v1.4 wrote stops the run with the store's
 # own line before anything is copied: there is no import of the files an older
-# tehas kept any more.
+# tehas kept any more. Nor is an update from 2.1 begun while a cycle or a
+# planning turn of it runs.
 # shellcheck disable=SC2016  # stub bodies are expanded when the stub runs
 # shellcheck source=test/lib.sh
 . "$(dirname "$0")/lib.sh" || exit 1
@@ -49,7 +50,10 @@ t_case "a second run asks the store for nothing but its database"
 t_run "$install"
 t_eq "$t_rc" 0
 # The stand-in store makes no database, so the second run makes it again.
-t_eq "$(t_calls store | cut -d' ' -f1-2 | tr '\n' ' ')" "init --version project-pin --show init --version "
+# The pin is read twice: once to name the project for the run, and once when
+# the update carries the settings over, for the operator's site is asked under
+# the pinned project (tehas-app/tehas-factory#5178).
+t_eq "$(t_calls store | cut -d' ' -f1-2 | tr '\n' ' ')" "init --version project-pin --show project-pin --show init --version "
 
 if real_store "a store older than v1.4 wrote stops the run before anything is copied"; then
   if ! command -v sqlite3 >/dev/null 2>&1; then
@@ -100,6 +104,62 @@ if real_store "a held cycle lock with no old record refuses nothing"; then
   unhold
   t_eq "$t_rc" 0
 fi
+
+# The home as 2.1 leaves it: the gh shim, no adapter library, a token of a
+# cycle. This release installs no shim, so the case puts 2.1's back.
+installed_2_1() {
+  installed
+  mkdir -p "$th/shim" && printf '#!/bin/sh\n' >"$th/shim/gh"
+  rm "$th/lib/adapter-app.sh"
+  mkdir -p "$th/state/github-cycle"
+  echo t >"$th/state/github-cycle/token"
+}
+home_sums() { host_files | LC_ALL=C sort | xargs sha256sum | sha256sum; }
+
+while IFS='|' read -r lock line; do
+  t_case "an update from 2.1 is refused while $lock is held, before the carry and the first copy"
+  installed_2_1
+  hold "$th/state/$lock"
+  before=$(home_sums)
+  t_run "$install"
+  unhold
+  t_eq "$t_rc" 78
+  t_contains "$t_out" "tehas: $line; nothing was installed"
+  t_eq "$(home_sums)" "$before"
+  t_eq "$(flock -n "$th/state/dispatch.lock" true && echo free)" "free"
+done <<'EOF'
+cycles/9.lock|#9 still runs: tehas drain --wait 3600, then tehas update
+plan-9.json.lock|the planning of #9 still runs: tehas drain, then tehas update once it ends
+EOF
+
+t_case "an update from 2.1 goes on over lock files that nobody holds"
+installed_2_1
+mkdir -p "$th/state/cycles"
+touch "$th/state/cycles/9.lock" "$th/state/plan-9.json.lock"
+t_run "$install"
+t_eq "$t_rc" 0
+t_eq "$([ -e "$th/state/github-cycle" ] || echo carried)" "carried"
+
+t_case "an update from 2.1 is refused over a cycle lock it cannot open"
+installed_2_1
+mkdir -p "$th/state/cycles"
+touch "$th/state/cycles/9.lock"
+chmod 000 "$th/state/cycles/9.lock"
+t_run "$install"
+if [ "$(id -u)" = 0 ]; then
+  t_eq "$t_rc" 0 # root opens it anyway
+else
+  t_eq "$t_rc" 78
+  t_contains "$t_out" "nothing was installed"
+fi
+
+t_case "a held cycle lock refuses nothing in a home without the gh shim"
+installed_2_1
+rm "$th/shim/gh"
+hold "$th/state/cycles/9.lock"
+t_run "$install"
+unhold
+t_eq "$t_rc" 0
 
 if real_store "a poll during the install finds the dispatcher's lock held"; then
   # The store this run installs reports, each time it is asked to migrate,

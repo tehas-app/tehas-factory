@@ -9,11 +9,12 @@
 #   - vscode is made at the tehas user's uid in the first layer, so the remap of
 #     host/sandbox/Dockerfile finds nothing to copy (it stored every file twice).
 #   - rustup only: tehas's layer installs the pinned toolchain.
-#   - ubuntu by digest, and node, gh, bun, rustup, pi, ctx7 and parallel-cli at
+#   - ubuntu by digest, and node, bun, rustup, pi, ctx7 and parallel-cli at
 #     the versions host/versions.env names: each download is checked against
 #     its sha256 there before it runs, and each npm tool is installed from its
 #     tree in host/npm, as bootstrap.sh installs them on the host. Nothing is
 #     piped from the network into a shell, and nothing is taken at latest.
+#   - apt over https, not ubuntu's plain http (the stage ubuntu-https).
 #   - node in /opt/tehas-node, and the npm tools started by it by its path,
 #     so an instance layer may put a product's own node first on PATH.
 #   - vipune and double-o are built in a stage of their own; only the binaries
@@ -29,7 +30,7 @@
 #     PI_ENSEMBLE_CHILD_EXTENSION_LOAD below), and so does pi when it
 #     discovers pi-rukas through the registration, which the base points
 #     at the bundles as well.
-# Kept: gh, git, node, bun, pi, ctx7, parallel-cli, vipune, oo, rg, fd,
+# Kept: git, node, bun, pi, ctx7, parallel-cli, vipune, oo, rg, fd,
 # tini, the build tools, the pi-rukas checkout with its extension's
 # packages, install.sh and the entrypoint, and the everyday tools the
 # devcontainer base brought.
@@ -39,11 +40,44 @@
 # the versions host/versions.env names, the ones tehas's layer checks.
 #
 # The ubuntu digest is the index of ubuntu:24.04, from
-# `docker buildx imagetools inspect ubuntu:24.04`. Both FROM lines name it.
+# `docker buildx imagetools inspect ubuntu:24.04`. The stage ubuntu-https
+# names it, and the two stages that run on ubuntu stand on that stage.
 # The npm trees are the build context named npm (sandbox/build.sh passes
 # host/npm as it is installed on the host).
 
-FROM ubuntu:24.04@sha256:2198e4c65076e9cb0b3d695219df667c0e3b0072da64ca3c2648aca17dcecaf5 AS cargo-tools
+# Where the image takes vipune and oo from: the stage cargo-tools-out below by
+# default, or the context prebuilt-tools, a directory holding the two binaries
+# a release built once and carries in its tarball (libexec/tools; release.yml
+# builds them with this file's cargo-tools-out). sandbox/build.sh sets it when
+# the installed release has them; then the stage that compiles them is not
+# built at all.
+ARG TOOLS_FROM=cargo-tools-out
+
+# ubuntu with apt over https. Its sources name plain http, where a body changed
+# on the way reaches apt with the right size and the wrong sum, a hash mismatch
+# that no retry cures. The image holds no CA certificates and they come from
+# apt, so ca-certificates alone is fetched over http, which the archive's signed
+# index still checks by hash. Then the archive and security sources move to
+# https, and the build stops if a source still names http. Every later apt
+# step, of this file, of the sandbox layer and of an instance's
+# sandbox.Dockerfile, fetches over https.
+FROM ubuntu:24.04@sha256:2198e4c65076e9cb0b3d695219df667c0e3b0072da64ca3c2648aca17dcecaf5 AS ubuntu-https
+ENV DEBIAN_FRONTEND=noninteractive
+RUN for try in 1 2; do \
+      apt-get update -o Acquire::Retries=5 \
+      && apt-get install -y -o Acquire::Retries=5 --no-install-recommends ca-certificates \
+      && break; \
+      [ "$try" = 1 ] || exit 1; \
+      echo "base: apt failed, trying once more in 30 seconds" >&2; \
+      rm -rf /var/lib/apt/lists/*; sleep 30; \
+    done \
+ && rm -rf /var/lib/apt/lists/* \
+ && sed -i 's|http://archive.ubuntu.com/|https://archive.ubuntu.com/|; s|http://security.ubuntu.com/|https://security.ubuntu.com/|' /etc/apt/sources.list.d/ubuntu.sources \
+ && if grep -rqsE '^[^#]*http://' /etc/apt/sources.list /etc/apt/sources.list.d; then \
+      echo "base: an apt source still names http://" >&2; exit 1; \
+    fi
+
+FROM ubuntu-https AS cargo-tools
 ARG VIPUNE_VERSION
 ARG OO_VERSION
 ARG RUST_VERSION
@@ -52,7 +86,8 @@ ARG RUSTUP_SHA256
 ENV DEBIAN_FRONTEND=noninteractive RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
 # Each apt step retries its fetches, then tries the whole step once more after
 # a pause: a mirror caught mid-sync answers with a hash mismatch that a retry
-# seconds later does not fix.
+# seconds later does not fix. A body changed on the way is another cause, which
+# the pause does not cure: https, from the stage above, does.
 RUN for try in 1 2; do \
       apt-get update -o Acquire::Retries=5 \
       && apt-get install -y -o Acquire::Retries=5 --no-install-recommends ca-certificates curl pkg-config libssl-dev g++ make perl \
@@ -77,12 +112,17 @@ RUN test -n "$VIPUNE_VERSION" && test -n "$OO_VERSION" \
 RUN db=$(mktemp -d) && /out/bin/vipune version --db-path "$db/v.db" && rm -rf "$db" \
  && /out/bin/oo --help >/dev/null
 
-FROM ubuntu:24.04@sha256:2198e4c65076e9cb0b3d695219df667c0e3b0072da64ca3c2648aca17dcecaf5
+# The two binaries alone, at the root: what release.yml exports into the
+# tarball, and what the image copies when nothing ready made is given.
+FROM scratch AS cargo-tools-out
+COPY --from=cargo-tools /out/bin/vipune /out/bin/oo /
+
+FROM ${TOOLS_FROM} AS tools
+
+FROM ubuntu-https
 ARG TEHAS_UID
 ARG NODE_VERSION
 ARG NODE_SHA256
-ARG GH_VERSION
-ARG GH_SHA256
 ARG BUN_VERSION
 ARG BUN_SHA256
 ARG RUSTUP_VERSION
@@ -124,14 +164,6 @@ RUN test -n "$TEHAS_UID" \
  && useradd -m -u "$TEHAS_UID" -g vscode -s /bin/bash vscode \
  && echo 'vscode ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/vscode && chmod 440 /etc/sudoers.d/vscode
 
-# gh at /usr/bin/gh, where host/sandbox/gh-shim looks for it.
-RUN curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz" -o /tmp/gh.tar.gz \
- && echo "${GH_SHA256}  /tmp/gh.tar.gz" | sha256sum -c - \
- && tar -xzf /tmp/gh.tar.gz -C /tmp \
- && install -m 755 "/tmp/gh_${GH_VERSION}_linux_amd64/bin/gh" /usr/bin/gh \
- && rm -rf /tmp/gh.tar.gz "/tmp/gh_${GH_VERSION}_linux_amd64" \
- && gh --version
-
 # node with the npm it ships, in a prefix of its own and linked into
 # /usr/local/bin. An instance layer may put a product's node ahead of it on
 # PATH; pi and the npm tools below still run this one (new-project.md, The
@@ -162,7 +194,16 @@ RUN curl -fsSL --proto '=https' --tlsv1.2 "https://static.rust-lang.org/rustup/a
  && rm -f /tmp/rustup-init \
  && chmod -R a+rwX "$CARGO_HOME" "$RUSTUP_HOME"
 
-COPY --from=cargo-tools /out/bin/vipune /out/bin/oo /usr/local/bin/
+COPY --from=tools /vipune /oo /usr/local/bin/
+# Built here or ready made, they start in this image's distro and answer the
+# versions pinned: one that does not stops the base build rather than the
+# first cycle.
+ARG VIPUNE_VERSION
+ARG OO_VERSION
+RUN db=$(mktemp -d) \
+ && test "$(vipune version --db-path "$db/v.db" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)" = "$VIPUNE_VERSION" \
+ && rm -rf "$db" \
+ && test "$(oo --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)" = "$OO_VERSION"
 
 # Each npm tool from its pinned tree, as bootstrap.sh installs it: the lockfile
 # has to be the file whose sha256 versions.env records, and package.json and the
@@ -201,6 +242,10 @@ RUN --mount=type=bind,source=.devcontainer/Dockerfile,target=/tmp/upstream.Docke
  && rm -rf /root/.npm
 
 ENV PI_ENSEMBLE_DIR=/opt/pi-rukas
+# pi-rukas runs the pi this names, the pinned one the npm step put there.
+# Without it pi-rukas takes pi from PATH and warns of that in every cycle's
+# log; when it names no executable, pi-rukas refuses to start.
+ENV PI_ENSEMBLE_PI_BIN=/usr/local/bin/pi
 COPY --chown=vscode:vscode . ${PI_ENSEMBLE_DIR}
 ARG GITHUB_SHA=
 RUN set -e; if printf '%s' "$GITHUB_SHA" | grep -Eq '^[0-9a-f]{40}$'; then \

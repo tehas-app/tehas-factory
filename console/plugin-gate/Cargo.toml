@@ -14,14 +14,17 @@ publish = false
 # reads through when the adapter setting is on (src/main.rs, adapter-api).
 tehas-adapter-api = { path = "../adapter-api" }
 tehas-core = { path = "../core" }
-tehas-github = { path = "../github" }
 # The instance's gh shim and the forge's bound of a call, for the site the
 # wiring makes (src/main.rs).
 tehas-ops = { path = "../ops" }
 tehas-plugin = { path = "../plugin" }
 tehas-ports = { path = "../ports" }
+rustix = { version = "1", default-features = false, features = ["std", "process"] }
 
 [dev-dependencies]
 # This crate's law of its socket reads the shared port-opening check
 # (adapter-api/src/sockets.rs), named for the test builds alone.
 tehas-adapter-api = { path = "../adapter-api", features = ["test-ports"] }
+# The core's test hook (core/src/testing.rs), for the gate's law of the
+# read row's caller.
+tehas-core = { path = "../core", features = ["testing"] }

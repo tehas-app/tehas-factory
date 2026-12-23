@@ -141,6 +141,19 @@ fn planted(name: &str) -> (World, Run) {
     (w, r)
 }
 
+/// Every program a world starts is given the tests' resolver, an address
+/// that reads, and git a mail address, so none asks the machine's resolver
+/// or reaches the network (tehas-app/tehas-factory#5771).
+#[test]
+fn every_run_of_a_world_names_the_tests_resolver_and_a_mail_address() {
+    let w = World::new("work-resolver");
+    let r = w.sh(&tehas_core::testing::given(
+        tehas_adapter_api::names::TEST_RESOLVER,
+    ));
+    assert_eq!(r.rc, 0, "{}", r.out);
+    tehas_core::testing::asks_nothing(&r.out);
+}
+
 #[test]
 fn what_an_earlier_cycle_left_in_the_workspace_is_gone_and_the_host_runs_none_of_it() {
     let (w, r) = planted("host-left");
@@ -255,12 +268,12 @@ fn hold_lock(w: &World) -> Child {
     let lock = lockf(w);
     let child = Command::new("flock")
         .arg(&lock)
-        .args(["sleep", "30"])
+        .args(["sleep", "300"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    for _ in 0..50 {
+    for _ in 0..600 {
         if !lock_free(&lock) {
             break;
         }
@@ -597,7 +610,7 @@ fn a_cycle_that_is_stopped_is_recorded_as_interrupted() {
     // Every wait is bounded. The live file says running only after the trap is set.
     let r = w.sh(&format!(
         "\"{work}\" 7 >\"$T/work.out\" 2>&1 & pid=$!
-for _ in $(seq 100); do [ \"$(jq -r .running \"{live}/cycles/7.json\" 2>/dev/null)\" = true ] && break; sleep 0.1; done
+for _ in $(seq 600); do [ \"$(jq -r .running \"{live}/cycles/7.json\" 2>/dev/null)\" = true ] && break; sleep 0.1; done
 kill -TERM $pid; wait $pid; echo rc=$?",
         work = w.work_cmd().display(),
         live = w.live.display()
@@ -871,7 +884,15 @@ fn the_pids_limit_the_container_reached_goes_on_the_second_line_of_the_count() {
     w.slice_child(&w.cid, 1000, 0, "max", 0);
     fs::write(scope(&w, &w.cid).join("pids.events"), "max 21\n").unwrap();
     fs::write(scope(&w, &w.cid).join("pids.max"), "2048\n").unwrap();
-    scope_goes(&w, r#"; "$nap" 0.5"#);
+    // The container stands until the watch has read: the clock says stalled,
+    // the watch reads the counts while the container still stands and stops
+    // it, and the scope goes with it then. No half-second stand waits for a
+    // loaded machine to run it out before the first look.
+    w.fs("clock.check", "stalled\n");
+    w.container(&format!(
+        r#""$nap" 120 >/dev/null 2>&1 & echo $! >"$T/sleeper.pid"; wait; rm -rf '{}'"#,
+        scope(&w, &w.cid).display()
+    ));
     w.work7();
     assert_eq!(read(&w.forks_file), "21\n2048");
 }
@@ -886,10 +907,60 @@ fn a_container_that_stayed_under_the_pids_limit_leaves_no_count_and_one_left_by_
     fs::write(&w.forks_file, "9\n").unwrap();
     w.slice_child(&w.cid, 1000, 0, "max", 0);
     fs::write(scope(&w, &w.cid).join("pids.events"), "max 0\n").unwrap();
-    w.container(r#""$nap" 0.5"#);
+    // The container stays under the limit until the watch has read it: the
+    // stalled word makes the watch look at the counts and stop the container
+    // itself, so no half-second stand waits for a loaded host to run it out.
+    w.fs("clock.check", "stalled\n");
+    w.container(r#""$nap" 120 >/dev/null 2>&1 & echo $! >"$T/sleeper.pid"; wait"#);
     let r = w.work7();
     lacks(&r.out, "limit of processes");
     assert!(!w.forks_file.exists());
+}
+
+/// The two docker clients of the cycle that sign or mount, the push check
+/// and the container start, are given none of the host's own token: the
+/// world stands a token in the host environment, the cycle runs whole, and
+/// each named client's own recorded line answers none (the plan and the
+/// dev session have this law; the cycle kept its record unread until now,
+/// tehas-app/tehas-factory#5087).
+#[test]
+fn the_push_check_and_the_container_start_of_a_cycle_carry_not_the_hosts_token() {
+    let w = World::new("clients-no-token");
+    w.fresh();
+    w.under_cycle();
+    w.fs("image.inspect", format!("{} {COMMIT40}\n", image_id()));
+    w.container("says handoff");
+    w.env("GH_TOKEN", "hosts-own");
+    let r = w.work7();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let mut checked = 0;
+    for e in fs::read_dir(w.path("calls")).unwrap().flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        let Some(pid) = n.strip_prefix("docker.args.") else {
+            continue;
+        };
+        if !pid.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        // The stub records one argument to a line, so the words of a
+        // client are read as one line joined with spaces before the
+        // check asks for its words.
+        let args = fs::read_to_string(e.path())
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if args.contains(" push --dry-run ") || args.contains("work-lean") {
+            let env = fs::read_to_string(w.path(&format!("calls/docker.env.{pid}"))).unwrap();
+            assert_eq!(
+                env.trim_end(),
+                "GH_TOKEN=none",
+                "the client of {args} was given the host token",
+            );
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 2, "the push check and the container start ran");
 }
 
 #[test]

@@ -621,6 +621,14 @@ fn credits(case: &str, snap: &str, settings: &Settings) -> Credits {
             .collect()
     };
     let (carried, cut) = (numbers("carried_unknown"), numbers("history_cut"));
+    // comment_approved: {"7": "alice"}, the approval comment of #7 by alice.
+    let comments: Vec<(u64, &str)> = case
+        .get("comment_approved")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(n, by)| Some((n.parse().ok()?, by.as_str()?)))
+        .collect();
     case_credits::of_snapshot(
         snap,
         &case_credits::Who {
@@ -632,6 +640,7 @@ fn credits(case: &str, snap: &str, settings: &Settings) -> Credits {
             carried: &carried,
             cut: &cut,
             marks: case.get("marks_unread") == Some(&json!(true)),
+            comments: &comments,
         },
     )
 }
@@ -672,6 +681,16 @@ fn run_suite(name: &str) {
                 let body = r.get("body").filter(|b| !b.is_null());
                 let body = body.cloned().unwrap_or_else(|| json!(""));
                 r.entry("rawBody").or_insert(body);
+                // The site's word on the files of the text, as the queue
+                // read stamps it: the fixture world lists what its text
+                // links. A case may stamp its own, null included.
+                if k == "work" && !r.contains_key("attachments") {
+                    let raw = r.get("rawBody").and_then(Value::as_str).unwrap_or("");
+                    r.insert(
+                        "attachments".into(),
+                        json!(tehas_dispatch::text::link_list(raw)),
+                    );
+                }
             }
         }
         // drop: facts the snapshot lacks, as dotted paths.
@@ -900,6 +919,18 @@ fn run_suite(name: &str) {
                 bad.push(format!("demand {demand:?} not {x}"));
             }
         }
+        // agree: the law of #5713, that the demand counts what the start
+        // path starts. With room for every issue, the issues the demand
+        // calls waiting are the ones the poll starts.
+        if e.get("agree") == Some(&json!(true)) {
+            let waiting = demand.as_ref().and_then(|v| v["waiting"].as_u64());
+            if waiting != Some(d.picked.len() as u64) {
+                bad.push(format!(
+                    "the demand waits for {waiting:?}, the poll starts {:?}",
+                    d.picked
+                ));
+            }
+        }
         // starts: each issue of the record as "<n> start" or "<n> <code>";
         // edges: the record's edges whole; holds: "<n> <code>".
         let record = json!(d.starts.written(""));
@@ -1057,6 +1088,15 @@ fn held_and_the_rest_decided(name: &str) {
             let body = r.get("body").filter(|b| !b.is_null());
             let body = body.cloned().unwrap_or_else(|| json!(""));
             r.entry("rawBody").or_insert(body);
+            // The site's word, as the queue read stamps it; see the poll's
+            // loader.
+            if k == "work" && !r.contains_key("attachments") {
+                let raw = r.get("rawBody").and_then(Value::as_str).unwrap_or("");
+                r.insert(
+                    "attachments".into(),
+                    json!(tehas_dispatch::text::link_list(raw)),
+                );
+            }
         }
     }
     let (s, settings) = (Snapshot::parse(&snap), Settings::parse(&settings));
@@ -1166,6 +1206,11 @@ fn red() {
 #[test]
 fn room() {
     run_suite("room");
+}
+
+#[test]
+fn demand() {
+    run_suite("demand");
 }
 
 #[test]

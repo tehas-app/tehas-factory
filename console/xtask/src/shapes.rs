@@ -1,7 +1,7 @@
 //! The shapes lists of the two WIT packages, each written by one task from
 //! the resolved WIT of its folder: `cargo xtask plugin-shapes --root <dir>`
 //! writes api/wit/shapes-2.0.0.txt from api/wit, and `cargo xtask
-//! adapter-shapes --root <dir>` writes api/adapter/shapes-2.0.0.txt from
+//! adapter-shapes --root <dir>` writes api/adapter/shapes-3.1.0.txt from
 //! api/adapter (the adapter's world with the http, log and blobs it
 //! imports). Both are made by the same code, in blocks. A block is a head
 //! line and its members, each member a line of its own indented by two
@@ -31,6 +31,15 @@
 //! committed list to what the WIT makes now: until 2.1.0 the list is
 //! written again freely, and from 2.1.0 the WIT changes only as the laws
 //! allow, so the law alone holds the frozen blocks.
+//!
+//! A minor of the adapter's world keeps the list of the minor before it
+//! beside its own, never written again (api/adapter/shapes-3.0.0.txt), and
+//! the law of a minor holds it: a minor only adds. Every block of the
+//! older list is still made and keeps its own law, save that an interface
+//! a world exports may gain members (a function, a resource and its
+//! methods, the use of a type); every member the older list holds stays,
+//! as it was and in its order. A changed or removed member fails, and so
+//! does a field or case added to a closed type.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -62,7 +71,7 @@ pub const PLUGIN: Package = Package {
 /// it imports, resolved together.
 pub const ADAPTER: Package = Package {
     wit: "api/adapter",
-    out: "api/adapter/shapes-2.0.0.txt",
+    out: "api/adapter/shapes-3.1.0.txt",
     intro: "\
 # The shapes of the adapter's WIT package, written by
 # `cargo xtask adapter-shapes --root .` from api/adapter. Do not edit: change the
@@ -359,14 +368,41 @@ fn kept_in(was: &[String], now: &[String]) -> bool {
 /// list's order. None is the law kept.
 #[cfg(test)]
 pub fn missing(text: &str, dir: &Path) -> Result<Vec<String>, String> {
+    broken(text, dir, false)
+}
+
+/// The law of a minor: the heads of the blocks of `text`, the older
+/// minor's list, that the WIT under `dir` no longer makes or whose members
+/// break the law of a minor, in the list's order. The package is matched
+/// by its name, its version being the one thing a minor changes in it.
+#[cfg(test)]
+pub fn not_added(text: &str, dir: &Path) -> Result<Vec<String>, String> {
+    broken(text, dir, true)
+}
+
+/// The listed blocks of `text` that break their law over the WIT under
+/// `dir`; with `minor`, the law of a minor.
+#[cfg(test)]
+fn broken(text: &str, dir: &Path, minor: bool) -> Result<Vec<String>, String> {
     let now = shapes_of(dir)?;
+    let package = |head: &str| head.starts_with("package ");
     Ok(listed(text)
         .into_iter()
         .filter(|was| {
-            let Some(is) = now.iter().find(|b| b.head == was.head) else {
+            let Some(is) = now
+                .iter()
+                .find(|b| b.head == was.head || (minor && package(&b.head) && package(&was.head)))
+            else {
                 return true;
             };
-            let kept = match was.head.rsplit(", ").next() {
+            let law = was.head.rsplit(", ").next();
+            if minor && law != is.head.rsplit(", ").next() {
+                return true;
+            }
+            let kept = match law {
+                Some(CLOSED) if minor && was.head.starts_with("interface ") => {
+                    kept_in(&was.members, &is.members)
+                }
                 Some(CLOSED) => is.members == was.members,
                 Some(APPENDS) => is.members.starts_with(&was.members),
                 Some(GROWS) => kept_in(&was.members, &is.members),
@@ -652,12 +688,132 @@ mod tests {
         );
     }
 
-    /// The adapter's list, `api/adapter/shapes-2.0.0.txt`.
+    /// The adapter's list, `api/adapter/shapes-3.1.0.txt`, and the list
+    /// of the minor before it, `api/adapter/shapes-3.0.0.txt`.
     mod adapter {
         use super::*;
 
         fn committed() -> String {
             committed_of(&ADAPTER)
+        }
+
+        /// The list of the minor before this one, kept as it was written.
+        const BASE: &str = "api/adapter/shapes-3.0.0.txt";
+
+        fn base() -> String {
+            std::fs::read_to_string(root().join(BASE)).unwrap()
+        }
+
+        #[test]
+        fn the_list_names_the_worlds_version() {
+            assert_eq!(
+                ADAPTER.out,
+                format!("api/adapter/shapes-{}.txt", crate::adapter_wit::VERSION)
+            );
+        }
+
+        #[test]
+        fn the_world_only_adds_to_the_list_of_3_0_0() {
+            let base = base();
+            let package = format!(
+                "package {}, grows",
+                tehas_core::plugin::manifest::adapter_world("3.0.0")
+            );
+            assert!(base.contains(&format!("\n{package}\n")), "{package}");
+            let broken = not_added(&base, &root().join(ADAPTER.wit)).unwrap();
+            assert_eq!(broken, Vec::<String>::new());
+            // The same-version law would refuse the site's new members.
+            let site = missing(&base, &root().join(ADAPTER.wit)).unwrap();
+            assert_eq!(site, [package.as_str(), "interface site, closed"]);
+        }
+
+        #[test]
+        fn a_removed_member_of_3_0_0_fails_the_law_of_a_minor() {
+            for (file, from, head) in [
+                (
+                    "adapter.wit",
+                    "  mark-name: func(mark: mark) -> string;\n",
+                    "interface site, closed",
+                ),
+                (
+                    "adapter.wit",
+                    "    remote: func(access: access) -> result<git-remote, outcome>;\n",
+                    "interface site, closed",
+                ),
+                (
+                    "http.wit",
+                    "    origin: string,\n",
+                    "http.outbound record, closed",
+                ),
+                (
+                    "log.wit",
+                    "  log: func(line: string);\n",
+                    "interface log, grows",
+                ),
+            ] {
+                let d = bent(file, from, "");
+                assert_eq!(not_added(&base(), &d).unwrap(), [head], "{from}");
+            }
+        }
+
+        #[test]
+        fn a_changed_member_of_3_0_0_fails_the_law_of_a_minor() {
+            for (from, to, head) in [
+                (
+                    "closed-work: func(ask: board-ask, since: at, bound: bound)",
+                    "closed-work: func(since: at, ask: board-ask, bound: bound)",
+                    "interface site, closed",
+                ),
+                (
+                    "  meter: func() -> list<meter-row>;",
+                    "  meter: func() -> list<report>;",
+                    "interface site, closed",
+                ),
+                (
+                    "  enum port-name {\n    /// The tickets port.\n    tickets,",
+                    "  enum port-name {\n    /// The tickets port.\n    ticket,",
+                    "outcome.port-name enum, appends",
+                ),
+            ] {
+                let d = bent("adapter.wit", from, to);
+                assert_eq!(not_added(&base(), &d).unwrap(), [head], "{from}");
+            }
+        }
+
+        #[test]
+        fn a_field_or_case_added_to_a_closed_type_of_3_0_0_fails_the_law_of_a_minor() {
+            let d = bent(
+                "adapter.wit",
+                "  record meter-row {\n",
+                "  record meter-row {\n    rows: u32,\n",
+            );
+            assert_eq!(
+                not_added(&base(), &d).unwrap(),
+                ["outcome.meter-row record, closed"]
+            );
+            let d = bent(
+                "adapter.wit",
+                "  enum access {\n",
+                "  enum access {\n    clone,\n",
+            );
+            assert_eq!(
+                not_added(&base(), &d).unwrap(),
+                ["outcome.access enum, closed"]
+            );
+        }
+
+        #[test]
+        fn a_function_or_resource_added_to_the_site_keeps_the_law_of_a_minor() {
+            let d = bent(
+                "adapter.wit",
+                "  meter: func() -> list<meter-row>;\n",
+                "  meter: func() -> list<meter-row>;\n  resource jobs {\n    count: func() -> u32;\n  }\n  ping: func();\n",
+            );
+            assert_eq!(not_added(&base(), &d).unwrap(), Vec::<String>::new());
+            assert_eq!(
+                missing(&committed(), &d).unwrap(),
+                ["interface site, closed"]
+            );
         }
 
         fn bent(file: &str, from: &str, to: &str) -> tehas_core::testdir::TestDir {
@@ -700,7 +856,7 @@ mod tests {
             // label words keep to their one module.
             assert!(blocks[0].head.starts_with("package "), "{}", blocks[0].head);
             assert!(
-                blocks[0].head.ends_with(":adapter@2.0.0, grows"),
+                blocks[0].head.ends_with(":adapter@3.1.0, grows"),
                 "{}",
                 blocks[0].head
             );
@@ -708,7 +864,10 @@ mod tests {
                 block("world adapter imports, grows"),
                 ["outcome", "http", "log", "blobs"]
             );
-            assert_eq!(block("world adapter exports, closed"), ["site"]);
+            assert_eq!(
+                block("world adapter exports, closed"),
+                ["site", "credential"]
+            );
             // http as http.wit gives it, log as log.wit gives it.
             assert!(block("interface http, grows").contains(
                 &"http.request: func(req: http.outbound) -> result<http.answer, http.error>".into()

@@ -62,8 +62,8 @@ pub fn asked(needs: &[u64], rest: &[u64], turn: u64) -> Vec<u64> {
 }
 
 /// The answers of `numbers`, read in one ask. A read the site failed on a
-/// bad minute is asked once more, as the queue's reads are (`owed`). With
-/// no tickets handle every number is unread.
+/// bad minute is asked once more, as the queue's reads are (`passing`, the
+/// core's retry rule). With no tickets handle every number is unread.
 pub fn read(
     tickets: Option<&mut (dyn Tickets + '_)>,
     numbers: &[u64],
@@ -135,16 +135,36 @@ pub fn read_asking(
 }
 
 /// When the question mark last came off issue `n`, where its history of
-/// that mark says the newest change was its removal. None where the read
-/// fails, or the newest change put it on, or there is none.
-pub fn question_off(tickets: Option<&mut (dyn Tickets + '_)>, n: u64) -> Option<i64> {
-    use std::num::NonZeroU32;
-    use tehas_ports::{Happened, HappenedKind, Window};
+/// marks, read whole, says the newest change of that mark was its removal.
+/// None where the newest change put it on, or there is none, or the read
+/// fails, which leaves its line in `said`. The pinned plugin answers up to
+/// 100 events of marks: past that the read is cut, and the caller, which
+/// asks only of an issue whose labels carry no question mark, has those
+/// labels to go by: the mark is off by `now`, and that is said (#5657). The
+/// newest events alone are not asked: the host's gate refuses its read of
+/// them.
+pub fn question_off(
+    tickets: Option<&mut (dyn Tickets + '_)>,
+    n: u64,
+    now: i64,
+    said: &mut Vec<String>,
+) -> Option<i64> {
+    use tehas_ports::{Happened, HappenedKind, Outcome, Unread, Window, ALL_MAX};
     let key = TicketKey::Number(NonZeroU64::new(n)?);
     let only = [HappenedKind::Marked, HappenedKind::Unmarked];
-    let took = tickets?
-        .history(&key, Window::Last(NonZeroU32::new(100)?), Some(&only))
-        .ok()?;
+    let took = match tickets?.history(&key, Window::Whole(ALL_MAX), Some(&only)) {
+        Ok(took) => took,
+        Err(Outcome::Unread(Unread::Cut)) => {
+            said.push(format!(
+                "the history of marks of #{n} is past what the read holds, so its planning session ends on its labels, which carry no question mark"
+            ));
+            return Some(now);
+        }
+        Err(o) => {
+            said.push(marks_unread(n, &o));
+            return None;
+        }
+    };
     let question = Mark::State(State::Question);
     let newest = took.items.iter().rev().find(
         |e| matches!(&e.what, Happened::Marked(m) | Happened::Unmarked(m) if *m == question),
@@ -153,6 +173,15 @@ pub fn question_off(tickets: Option<&mut (dyn Tickets + '_)>, n: u64) -> Option<
         Happened::Unmarked(_) => newest.at.map(|a| a.secs()),
         _ => None,
     }
+}
+
+/// What the poll says of a planning session's issue whose history of marks
+/// it could not read: the session stays open on it.
+pub fn marks_unread(n: u64, o: &tehas_ports::Outcome) -> String {
+    format!(
+        "the history of marks of #{n} could not be read, so its planning session stays open: {}",
+        o.line()
+    )
 }
 
 /// The changes of the handle's own account, in every state, updated at
@@ -236,6 +265,131 @@ mod tests {
     fn with_no_handle_every_number_is_unread() {
         let got = read(None, &[2], never);
         assert!(matches!(&got[&2], Answer::Unread(_)));
+    }
+
+    /// No handle is no failed read: nothing is said of it.
+    #[test]
+    fn with_no_handle_no_history_of_marks_is_said_unread() {
+        let mut said = Vec::new();
+        assert_eq!(question_off(None, 2, 0, &mut said), None);
+        assert!(said.is_empty(), "{said:?}");
+    }
+
+    /// Tickets behind the host's gate, with the pinned plugin: it refuses a
+    /// read of the newest events and passes one of the whole history.
+    mod gated {
+        use std::num::{NonZeroU32, NonZeroU64};
+        use tehas_ports::*;
+
+        pub struct Gated(pub Box<dyn Tickets>);
+
+        macro_rules! unasked {
+            ($($m:ident($($t:ty),*) -> $r:ty;)*) => {$(
+                fn $m(&mut self, $(_: $t),*) -> $r {
+                    unreachable!("only the history is asked")
+                }
+            )*};
+        }
+
+        impl Reports for Gated {
+            unasked!(take_reports() -> Got<Vec<Report>>;);
+        }
+
+        impl Cites for Gated {
+            fn cite(&self, what: &Cite) -> String {
+                self.0.cite(what)
+            }
+            fn link(&self, what: &Cite) -> Option<WebLink> {
+                self.0.link(what)
+            }
+        }
+
+        impl Tickets for Gated {
+            fn history(
+                &mut self,
+                key: &TicketKey,
+                window: Window,
+                only: Option<&[HappenedKind]>,
+            ) -> Got<Took<TicketEvent>> {
+                match window {
+                    Window::Last(_) => Err(Outcome::Refused(Refusal::Invalid)),
+                    whole => self.0.history(key, whole, only),
+                }
+            }
+            unasked!(
+                ticket(&TicketKey, Depth, Option<Window>) -> Got<Ticket>;
+                what_is(NonZeroU64) -> Got<Item>;
+                what_are(&[NonZeroU64]) -> Vec<(NonZeroU64, Got<Item>)>;
+                list(&Filter, Bound) -> Got<Whole<TicketDigest>>;
+                recent(&Filter, NonZeroU32) -> Got<Took<TicketDigest>>;
+                count(&Filter) -> Got<u64>;
+                several(&[TicketKey]) -> Vec<(TicketKey, Got<TicketDigest>)>;
+                several_with_closers(&[TicketKey]) -> Vec<(TicketKey, Got<WithCloser>)>;
+                notes(&TicketKey, Window) -> Got<Took<Comment>>;
+                note_edits(&CommentId, Bound) -> Got<Whole<Edit>>;
+                blockers(&TicketKey) -> Got<Whole<Blocker>>;
+                parts(&TicketKey) -> Got<Whole<Part>>;
+                closed_since(&Filter, At, Bound) -> Got<Whole<ClosedTicket>>;
+                search(&str, Within, Option<bool>, NonZeroU32) -> Got<Took<TicketDigest>>;
+                filed_by(&AccountId, At, Bound) -> Got<Whole<Filed>>;
+                find_marked(&Mark, &MarkerKind, &MarkerKey, Option<bool>) -> Got<Whole<TicketKey>>;
+                kinds() -> Got<Whole<Kind>>;
+                marks(Bound) -> Got<Whole<MarkHeld>>;
+                targets(Bound) -> Got<Whole<Target>>;
+                delta(Option<&Cursor>, Bound) -> Got<TicketDelta>;
+            );
+            fn new_ticket_link(&self, title: &str, text: &str) -> WebLink {
+                self.0.new_ticket_link(title, text)
+            }
+        }
+    }
+
+    /// A history of marks past what the read holds is no failed read: the
+    /// caller asks only of an issue whose labels carry no question mark, so
+    /// the mark is off by now, and that is said. Any other failure is still
+    /// none, and the session stays open (#5657).
+    #[test]
+    fn a_history_past_the_read_ends_on_the_labels_at_now() {
+        let now = 1_800_000_000;
+        let ask = |fault: Fault| {
+            let faulty =
+                Faulty::new(FakeSite::new(&world())).on(Op::Tickets(TicketsOp::History), fault);
+            let mut t = faulty
+                .tickets(&Actor::Ours(Scope::Full), Caller::new("test"))
+                .unwrap();
+            let mut said = Vec::new();
+            let got = question_off(Some(t.as_mut()), 2, now, &mut said);
+            (got, said)
+        };
+        let (got, said) = ask(Fault::Cut);
+        assert_eq!(got, Some(now), "{said:?}");
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("past what the read holds"), "{said:?}");
+        let (got, said) = ask(Fault::Unreachable);
+        assert_eq!(got, None, "{said:?}");
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("stays open"), "{said:?}");
+    }
+
+    /// The host's gate refuses a read of the newest events alone, so the
+    /// whole history is asked for when the mark came off.
+    #[test]
+    fn a_question_taken_off_is_heard_where_the_newest_events_are_refused() {
+        use tehas_ports::Happened;
+        let off = 1_793_400_060;
+        let w = World::new().ticket(2, |t| {
+            let mark = Mark::State(State::Question);
+            t.event(
+                Happened::Marked(mark.clone()),
+                Some("tehas-bot"),
+                Some(At::new(off - 60)),
+            )
+            .event(Happened::Unmarked(mark), Some("alice"), Some(At::new(off)))
+        });
+        let mut t = gated::Gated(tickets(&w));
+        let mut said = Vec::new();
+        let got = question_off(Some(&mut t), 2, 0, &mut said);
+        assert_eq!((got, said), (Some(off), Vec::new()));
     }
 
     #[test]

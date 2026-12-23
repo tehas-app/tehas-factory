@@ -23,7 +23,7 @@ cp "$T_ROOT/lib/config.sh" "$tree/lib/config.sh"
 # One line per call: the name, then each argument after a "|".
 # tehas-cycle stands for itself: tehasbot cycle, tehas work and tehas index are
 # its verbs, which the console runs under the settings.
-for name in cycle work index setup update dispatch plan dev check-product github-token tehas-cycle; do
+for name in cycle work index setup update dispatch plan dev check-product adapter-token tehas-cycle; do
   printf '%s\n' '#!/usr/bin/env bash' "# The text of $name." '#' "# Usage: $name" 'set -u' 'IFS="|"' \
     "printf '%s\\n' \"$name\${*:+|\$*}\" >>\"\$T/calls/libexec\"" 'exit "${RC:-0}"' >"$tree/libexec/$name"
   chmod +x "$tree/libexec/$name"
@@ -62,7 +62,7 @@ t_no_instance
 
 t_case "tehas work, tehas index and tehasbot cycle stop with 78 on a missing setting, and 64 on a bad word first"
 reset
-t_instance TEHAS_GITHUB_APP_ID=1
+t_instance TEHAS_ADAPTER_APP_ID=1
 for words in "$tehas work 7" "$tehas index" "$bot cycle 7"; do
   t_run "$words"
   t_eq "$t_rc" 78
@@ -90,8 +90,8 @@ t_no_instance
 t_case "the commands the console runs itself run no script of libexec"
 reset
 for words in "tehas dispatch --dry-run" "tehas plan 7 --out /tmp/o" "tehas check-product --sandbox" \
-  "tehasbot dispatch" "tehasbot github-token --check" "tehas github check" \
-  "tehas github writes" "tehas refresh --pr 7"; do
+  "tehasbot dispatch" "tehasbot adapter-token --check" "tehas adapter check" \
+  "tehas refresh --pr 7"; do
   t_run "$tree/bin/$words"
 done
 t_eq "$(ran)" ""
@@ -133,7 +133,7 @@ t_eq "$t_out" "$("$T_CONSOLE" usage limit)"
 
 t_case "tehas <command> --help and -h print its text and run nothing"
 reset
-for name in dispatch work plan dev index setup update labels status disk state api limit drain top analytics pause resume stop refresh github; do
+for name in dispatch work plan dev index setup update labels status disk state api limit drain top analytics pause resume stop refresh adapter; do
   for flag in --help -h; do
     t_run "$tehas $name $flag 2>/dev/null"
     t_eq "$t_rc" 0
@@ -185,27 +185,6 @@ for name in work plan dev index update labels summary top bogus "''"; do
 done
 t_run "$bot bogus"
 t_contains "$t_out" "tehasbot: unknown command: bogus"
-t_eq "$(ran)" ""
-
-t_case "tehas github writes is tehasbot github-writes, and needs no settings"
-reset
-t_instance 'echo "settings were read" >&2; exit 9'
-t_run "$tehas github writes"
-t_eq "$t_rc" 0
-public=${t_out#*Z:}
-t_lacks "$t_out" "settings were read"
-t_run "$bot github-writes"
-t_eq "$t_rc" 0
-t_eq "${t_out#*Z:}" "$public"
-t_eq "$(ran)" ""
-
-t_case "tehas github with no verb, another verb or another word is 64 with its text"
-reset
-for arg in "" bogus "writes x" "check --cycle" "check --print"; do
-  t_run "$tehas github $arg"
-  t_eq "$arg $t_rc" "$arg 64"
-  t_contains "$t_out" "tehas github check"
-done
 t_eq "$(ran)" ""
 
 t_case "neither command reads the instance settings to choose"
@@ -262,7 +241,7 @@ t_case "every command in the usage of tehas has a text that says how to use it"
 reset
 T_ENV=(TEHAS_CONSOLE="$T_CONSOLE")
 names=$(TEHAS_CONSOLE=$T_CONSOLE "$T_ROOT/bin/tehas" help | sed -n 's/^  tehas \([a-z-]*\).*/\1/p' | grep -v -x help | tr '\n' ' ')
-t_eq "$names" "dispatch work plan dev index setup update labels host-message check-product init-product status api disk preview limit config order blockers epics start answer question refresh wake drain history export state top console analytics mcp github pause resume stop freeze thaw "
+t_eq "$names" "dispatch work plan dev index setup update labels host-message check-product init-product status api disk preview limit config order blockers epics start answer question refresh wake drain history export state top console analytics mcp adapter pause resume stop freeze thaw "
 for name in $names; do
   t_run "$T_ROOT/bin/tehas help $name"
   t_eq "$t_rc" 0
@@ -304,7 +283,10 @@ while IFS= read -r line; do
   fi
   t_eq "$old: $cmd" "$old: tehasbot"
   bot_help=$(TEHAS_CONSOLE=$T_CONSOLE "$T_ROOT/bin/tehasbot" help)
-  if [ -z "$new" ]; then
+  # The writes verb is a ruled cut of 2.2: its old word no longer runs, it
+  # answers with the plain refusal (the run path law in console_run proves
+  # that answer), and a refused word stands in no list of what runs.
+  if [ -z "$new" ] || [ "$cmd $word" = "tehasbot github-writes" ]; then
     t_lacks "$bot_help" "  tehasbot $word"
   else
     t_contains "$bot_help" "  tehasbot $word"
@@ -314,7 +296,11 @@ done <"$T_ROOT/api/renames-1.0.tsv"
 
 t_case "each tehasbot verb of 0.30 is still one, or a command row of the renames file"
 bot_help=$(TEHAS_CONSOLE=$T_CONSOLE "$T_ROOT/bin/tehasbot" help)
-for verb in clean cycle dispatch github-token github-writes health help improve mcp \
+# The words of 0.30, as that release spelled them: the rename tool once
+# rewrote this very list, and the manager ruled the words of the past back
+# by name. github-writes stands outside the loop below: it is the ruled cut
+# of 2.2, refused rather than run, and the cut's own runtime law answers it.
+for verb in clean cycle dispatch github-token health help improve mcp \
   preview refresh status; do
   row=$(awk -F '\t' -v v="tehasbot $verb" '$1 == "command" && $2 == v && $3 == ""' "$T_ROOT/api/renames-1.0.tsv")
   if [ -n "$row" ]; then
@@ -323,6 +309,7 @@ for verb in clean cycle dispatch github-token github-writes health help improve 
     t_contains "$bot_help" "  tehasbot $verb"
   fi
 done
+t_lacks "$bot_help" "  tehasbot github-writes"
 
 t_case "bin holds the two commands and nothing else"
 t_eq "$(cd "$T_ROOT/bin" && find . -type f | LC_ALL=C sort | tr '\n' ' ')" "./tehas ./tehasbot "

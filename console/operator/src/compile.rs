@@ -34,6 +34,20 @@
 //! it is answered busy, and the entry stands for the ask that comes
 //! with the record.
 //!
+//! The caps on compiles in flight ([`COMPILES_PER_SHA_MAX`],
+//! [`COMPILES_PER_PLUGIN_MAX`], [`COMPILES_ALL_MAX`]) keep one plugin
+//! from holding the cache: at most one compile of one component's
+//! bytes, one of one plugin's, and two in all. A component that
+//! `Component::new` refuses is remembered by the sha256 of its bytes
+//! with the words of the refusal ([`FAILED_MAX`], [`FAILED_WORDS_MAX`]):
+//! the next ask of those bytes answers the same failure at once, takes
+//! no place and compiles nothing, so two plugins of failing components
+//! cannot keep every other plugin waiting on busy places. A busy
+//! answer, a timeout past the door's patience and a cache that could
+//! not store are no failures: only a compile that ran and was refused
+//! stands in the memory, and a compile that failed after its ask had
+//! timed out stands there the same.
+//!
 //! Entries are written atomically, a temp file renamed into place, and
 //! the cache as a whole is held to [`CACHE_MAX`] bytes: the oldest
 //! entries go first when the newest would pass it. One entry is read
@@ -60,7 +74,9 @@ use std::hash::{Hash, Hasher};
 use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+#[cfg(any(test, feature = "testing"))]
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -106,38 +122,106 @@ pub(crate) const COMPILES_PER_SHA_MAX: usize = 1;
 /// busy way, and the operator that is compiling keeps its runs.
 pub(crate) const COMPILES_ALL_MAX: usize = 2;
 
+/// The most compiles this cache may have in flight for one plugin
+/// name: one. A plugin whose component is still compiling — an ask that
+/// timed out at the door leaves its compile running, and the next poll
+/// asks of the same plugin — starts no second compile of other bytes
+/// while the first stands: the ask is answered busy the same way, and
+/// the plugin's compiles never hold more than one of the
+/// [`COMPILES_ALL_MAX`] places. Otherwise two plugins of crafted slow
+/// components could hold every other plugin off the cache with asks of
+/// their own, one after the other.
+pub(crate) const COMPILES_PER_PLUGIN_MAX: usize = 1;
+
 /// The most late entries this cache may remember as stored and not yet
 /// reported: one per abandoned compile, and a bound on what the
 /// operator remembers of its own entries when core never asks of those
 /// bytes again.
 const LATE_MAX: usize = 32;
 
+/// The most failed compiles this cache may remember, keyed by the
+/// sha256 of the component bytes, with the words of the refusal. A
+/// component `Component::new` refuses for what its own bytes hold will
+/// refuse again: without the memory the next ask of those bytes
+/// compiles them again, every poll, and two such plugins can keep
+/// every other plugin waiting on busy places. Only such refusals stand
+/// here ([`belongs_to_the_bytes`]). The bound is [`LATE_MAX`]'s shape:
+/// the memory holds one word per refused component, and a bound on
+/// what the operator remembers when core keeps asking of the same
+/// bytes; a full one loses the entry remembered first.
+const FAILED_MAX: usize = 32;
+
+/// The most bytes of the refusal this cache keeps for one failed
+/// compile, and the same bound the rows of `crate::module` keep for
+/// one refused module of a run: wasmtime's words over a planted
+/// component can be long, and what the answer carries is the head of
+/// them. A word past the bound is cut at a character boundary, never
+/// inside a character.
+pub(crate) const FAILED_WORDS_MAX: usize = 4096;
+
+/// The head of `why` within [`FAILED_WORDS_MAX`], cut at a character
+/// boundary: the words a refusal memory keeps.
+pub(crate) fn cut_words(why: &str) -> String {
+    let mut cut = why.len().min(FAILED_WORDS_MAX);
+    while !why.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    why[..cut].to_string()
+}
+
 /// The cache of one operator: the directory it stands in under the
-/// operator's own data, the tag of the engine's precompile
-/// compatibility, and the count of compiles it has done — the number a
-/// law reads to see whether an ask deserialized or compiled.
+/// operator's own data and the tag of the engine's precompile
+/// compatibility. What a law reads of it — the counts of compiles and
+/// the slow-compile wait — stands in [`CacheLawCounters`], which only
+/// the laws build.
 pub(crate) struct Cache {
     dir: PathBuf,
     compat: String,
     bound: u64,
-    compiled: AtomicUsize,
     made: AtomicU64,
-    /// The laws' stand-in for a slow machine: whole nanoseconds this
-    /// cache waits before each fresh compile. No door of an instance
-    /// sets it; a law of the cold compile sets it and watches the
-    /// ask's patience around it.
-    delay: AtomicU64,
-    /// Compiles now in flight: the sha256 of the component bytes and
-    /// how many of them this cache is compiling. One per sha, at most
-    /// [`COMPILES_ALL_MAX`] in all: an ask whose bytes are already
-    /// compiling is answered busy and starts nothing.
-    compiling: Mutex<BTreeMap<String, usize>>,
+    /// The counters of the laws, one cell of each: the cache writes the
+    /// two counts and reads nothing, and the wait is the laws' stand-in
+    /// for a slow machine. With the feature off the cells are gone and
+    /// the notes below are nothing.
+    #[cfg(any(test, feature = "testing"))]
+    laws: CacheLawCounters,
+    /// Compiles now in flight, counted by the sha256 of the component
+    /// bytes and by the plugin name of the ask that started them. One
+    /// per sha, one per plugin, at most [`COMPILES_ALL_MAX`] in all: an
+    /// ask whose bytes are already compiling, or whose plugin already
+    /// has a compile standing, is answered busy and starts nothing.
+    compiling: Mutex<Compiling>,
+    /// Compiles `Component::new` refused, where the refusal belonged
+    /// to the bytes: component sha256 → the words the ask answers with
+    /// and the number that says when they were remembered. The next
+    /// ask of those bytes answers the same failure at once, takes no
+    /// place and compiles nothing. Busy answers, timeouts, a cache
+    /// that could not store and a shortage of the host are no
+    /// failures: only a compile that ran and was refused by its own
+    /// bytes stands here.
+    failed: Mutex<BTreeMap<String, (String, u64)>>,
+    /// The count `note_failed` marks its entries with, so a full
+    /// memory can lose the first remembered and not the first hash.
+    failed_seq: AtomicU64,
     /// Entries a compile stored after its ask was answered, not yet
     /// reported: component sha256 → the entry. The next ask of those
     /// bytes reports its entry with the door's word, as the compile
     /// would have done had its asker still been reading, and core
     /// binds it to that ask's bytes as it binds every report (G2).
     late: Mutex<BTreeMap<String, door::CacheEntry>>,
+}
+
+/// What the laws read of one cache: the compiles it has run and the
+/// compiles it has begun, refused ones among them, and the whole
+/// nanoseconds it waits before each fresh compile (the stand-in for a
+/// slow machine). No door of an instance sets the wait or reads a
+/// count; the laws of the cold compile and of the failure memory do.
+#[cfg(any(test, feature = "testing"))]
+#[derive(Default)]
+struct CacheLawCounters {
+    compiled: AtomicUsize,
+    tried: AtomicUsize,
+    delay: AtomicU64,
 }
 
 impl Cache {
@@ -167,61 +251,178 @@ impl Cache {
             dir: op.join("cache"),
             compat: sha256_hex(&words)[..16].to_string(),
             bound,
-            compiled: AtomicUsize::new(0),
             made: AtomicU64::new(0),
-            delay: AtomicU64::new(0),
-            compiling: Mutex::new(BTreeMap::new()),
+            #[cfg(any(test, feature = "testing"))]
+            laws: CacheLawCounters::default(),
+            compiling: Mutex::new(Compiling::default()),
+            failed: Mutex::new(BTreeMap::new()),
+            failed_seq: AtomicU64::new(0),
             late: Mutex::new(BTreeMap::new()),
         }
     }
 
     /// The law's slow-compile stand-in: every fresh compile of this
     /// cache waits `at` first. The door of an instance never sets it.
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn set_delay(&self, at: Duration) {
-        self.delay.store(at.as_nanos() as u64, Ordering::Relaxed);
+        self.laws
+            .delay
+            .store(at.as_nanos() as u64, Ordering::Relaxed);
+    }
+
+    /// A fresh compile of these bytes has run well: the count a law
+    /// reads to see whether an ask deserialized or compiled.
+    fn note_compiled(&self) {
+        #[cfg(any(test, feature = "testing"))]
+        self.laws.compiled.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// A fresh compile has been asked of `Component::new`, refused
+    /// ones among them.
+    fn note_tried(&self) {
+        #[cfg(any(test, feature = "testing"))]
+        self.laws.tried.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The law's stand-in for a slow machine, before the compile
+    /// proper: a door of an instance carries no delay, and sleeps
+    /// nothing — with the feature off, nothing to wait on either.
+    fn stand_in(&self) {
+        #[cfg(any(test, feature = "testing"))]
+        {
+            let wait = self.laws.delay.load(Ordering::Relaxed);
+            if wait > 0 {
+                std::thread::sleep(Duration::from_nanos(wait));
+            }
+        }
     }
 
     /// How many components this cache has compiled, not deserialized.
     /// A law drives one component twice and reads this once between the
     /// asks to see the second one went the fast way.
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn compiled(&self) -> usize {
-        self.compiled.load(Ordering::Relaxed)
+        self.laws.compiled.load(Ordering::Relaxed)
     }
 
     /// How many compiles stand in flight now, held or abandoned: the
     /// number the laws of the compile caps read.
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn compiling(&self) -> usize {
         self.compiling
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .by_sha
             .values()
             .sum()
     }
 
-    /// Take the place of one compile of these bytes: None when a
-    /// compile of them already stands in flight, or the whole set is
-    /// full (the caps of [`COMPILES_PER_SHA_MAX`] and
-    /// [`COMPILES_ALL_MAX`]). The place frees with the [`Place`], so
-    /// with the compile that holds it, whichever way it ended.
-    fn take_compile(&self, bytes: &[u8]) -> Option<Place<'_>> {
+    /// How many compiles this cache has begun: every call of
+    /// `Component::new`, refused ones among them. A law drives one
+    /// component twice and reads this between the asks to see a failed
+    /// component compiled once and its memory answered the second ask.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn tried(&self) -> usize {
+        self.laws.tried.load(Ordering::Relaxed)
+    }
+
+    /// How many failed compiles this cache remembers: the number the
+    /// law of the failure memory's bound reads.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn failed_len(&self) -> usize {
+        self.failed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
+    /// The bytes of refusal words this cache keeps, all entries
+    /// together: the number the law of the words' bound reads.
+    #[cfg(test)]
+    pub(crate) fn failed_held(&self) -> usize {
+        self.failed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .map(|(words, _)| words.len())
+            .sum()
+    }
+
+    /// Take the place of one compile of these bytes for this plugin:
+    /// None when a compile of them already stands in flight, the
+    /// plugin already has a compile standing, or the whole set is full
+    /// (the caps of [`COMPILES_PER_SHA_MAX`],
+    /// [`COMPILES_PER_PLUGIN_MAX`] and [`COMPILES_ALL_MAX`]). The place
+    /// frees with the [`Place`], so with the compile that holds it,
+    /// whichever way it ended.
+    fn take_compile(&self, plugin: &str, bytes: &[u8]) -> Option<Place<'_>> {
         let key = sha256_hex(bytes);
         let mut compiling = self
             .compiling
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if compiling.get(&key).copied().unwrap_or(0) >= COMPILES_PER_SHA_MAX
-            || (!compiling.contains_key(&key) && compiling.len() >= COMPILES_ALL_MAX)
+        if compiling.by_sha.get(&key).copied().unwrap_or(0) >= COMPILES_PER_SHA_MAX
+            || (!compiling.by_sha.contains_key(&key) && compiling.by_sha.len() >= COMPILES_ALL_MAX)
+            || compiling.by_plugin.get(plugin).copied().unwrap_or(0) >= COMPILES_PER_PLUGIN_MAX
         {
             return None;
         }
-        *compiling.entry(key.clone()).or_insert(0) += 1;
-        Some(Place { cache: self, key })
+        *compiling.by_sha.entry(key.clone()).or_insert(0) += 1;
+        *compiling.by_plugin.entry(plugin.to_string()).or_insert(0) += 1;
+        Some(Place {
+            cache: self,
+            key,
+            plugin: plugin.to_string(),
+        })
+    }
+
+    /// The remembered refusal of these bytes, if a compile of them
+    /// failed and the word stands: the ask answers it at once, takes no
+    /// place and compiles nothing.
+    fn failed_word(&self, bytes: &[u8]) -> Option<String> {
+        self.failed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&sha256_hex(bytes))
+            .map(|(words, _)| words.clone())
+    }
+
+    /// Remember that `Component::new` refused these bytes, with the
+    /// words the ask answers with. Only a refusal that belongs to the
+    /// bytes stands here (the caller judges with
+    /// [`belongs_to_the_bytes`]), and only the caller's road reaches
+    /// this: Busy, a timeout and a cache that could not store are no
+    /// failures. When the memory is full the entry remembered first
+    /// goes, whatever its sha256: a map keyed by sha256 pops its first
+    /// entry as its smallest hash, and the bytes with that hash would
+    /// lose their word every time while stale ones stood. What an
+    /// evicted refusal costs is one more compile of those bytes, which
+    /// must still win a place under the caps and answers the same
+    /// failure, so no hand can drive the fault back cheaply by
+    /// crowding the memory out.
+    fn note_failed(&self, bytes: &[u8], why: &str) {
+        let key = sha256_hex(bytes);
+        let at = self.failed_seq.fetch_add(1, Ordering::Relaxed);
+        let mut failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
+        if failed.len() >= FAILED_MAX && !failed.contains_key(&key) {
+            let oldest = failed
+                .iter()
+                .min_by_key(|(_, (_, then))| *then)
+                .map(|(key, _)| key.clone());
+            if let Some(oldest) = oldest {
+                failed.remove(&oldest);
+            }
+        }
+        failed.insert(key, (cut_words(why), at));
     }
 
     /// Remember the entry of a compile that stored after its ask was
     /// answered, for the next ask of those bytes to report. The list
     /// is the operator's own memory of its own entries: a full one
-    /// loses the newest word, never a record core holds.
+    /// loses the entry whose sha256 sorts first, never a record core
+    /// holds. (The order of a sha256 means nothing; what goes is no
+    /// one's word of price, and every entry here is the operator's
+    /// own note of a file it still keeps.)
     pub(crate) fn note_late(&self, bytes: &[u8], entry: &door::CacheEntry) {
         let key = sha256_hex(bytes);
         let mut late = self.late.lock().unwrap_or_else(PoisonError::into_inner);
@@ -243,6 +444,7 @@ impl Cache {
     /// How many entries stand stored and not yet reported: the number
     /// the law of the late list reads to see a word has landed before
     /// the ask that is to carry it is sent.
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn late_len(&self) -> usize {
         self.late
             .lock()
@@ -269,12 +471,21 @@ impl Cache {
     /// comes with the record (J2). When this call stores a new entry it
     /// answers with its record, so the ask can carry it to core: the
     /// second half of the pair. A compile answers [`Compile::Busy`]
-    /// when these bytes are already compiling or the whole set of
-    /// compiles is full (H2): the ask is answered as one whose place is
-    /// taken, and the poll asks again next time.
+    /// when these bytes are already compiling, this plugin already has
+    /// a compile standing, or the whole set of compiles is full (H2):
+    /// the ask is answered as one whose place is taken, and the poll
+    /// asks again next time. A compile of these bytes that
+    /// `Component::new` refused before, for what the bytes themselves
+    /// hold, answers [`Compile::Failed`] with the same words at once,
+    /// taking no place and compiling nothing; a failure of a host
+    /// shortage or of no named kind is not remembered, and its bytes
+    /// compile again.
+    /// `plugin` is the ask's plugin name, the key of the one-compile
+    /// per plugin cap; it holds nothing but a name.
     pub(crate) fn component(
         &self,
         engine: &Engine,
+        plugin: &str,
         bytes: &[u8],
         records: &[door::CacheEntry],
         late: Option<&door::CacheEntry>,
@@ -317,22 +528,38 @@ impl Cache {
             // or an orphan, and is never deserialized.
             self.drop(&name);
         }
+        // A compile of these bytes that `Component::new` refused
+        // before, for what the bytes themselves hold, answers the
+        // same failure at once: no place is taken, nothing is
+        // compiled, and no Cranelift working set is ever laid out for
+        // bytes that refuse. The word stands in this process only: a
+        // new operator starts empty, and a new pin carries new bytes.
+        if let Some(why) = self.failed_word(bytes) {
+            return Err(Compile::Failed(why));
+        }
         // The compile's place in the caps (H2): the deserializing road
         // above needs none and never waits on a compile of its own
         // bytes; the compile road takes its place here and frees it
         // when it ends, however far past its ask's bound it runs.
-        let _place = self.take_compile(bytes).ok_or(Compile::Busy)?;
-        // The law's stand-in for a slow machine, before the compile
-        // proper: a door of an instance carries no delay, and sleeps
-        // nothing.
-        let wait = self.delay.load(Ordering::Relaxed);
-        if wait > 0 {
-            std::thread::sleep(Duration::from_nanos(wait));
-        }
+        let _place = self.take_compile(plugin, bytes).ok_or(Compile::Busy)?;
+        self.stand_in();
+        self.note_tried();
         let component = Component::new(engine, bytes).map_err(|e| {
-            Compile::Failed(format!("the plugin's gate component does not compile: {e}"))
+            let why = format!("the plugin's gate component does not compile: {e}");
+            // Remembered where the compile ran, not where its ask
+            // still stands: a compile that failed after its ask timed
+            // out is remembered too, and the next ask of these bytes
+            // is answered from the word without a place or a compile.
+            // Only a refusal of the bytes stands: a shortage of the
+            // host passes, and the next ask must compile again; a
+            // refusal of no named kind is unclear, and unclear goes
+            // unremembered too.
+            if belongs_to_the_bytes(&e) {
+                self.note_failed(bytes, &why);
+            }
+            Compile::Failed(why)
         })?;
-        self.compiled.fetch_add(1, Ordering::Relaxed);
+        self.note_compiled();
         // The cache never stops an ask: what cannot be kept is simply
         // not kept, and the next ask of these bytes compiles again.
         if let Ok(cwasm) = component.serialize() {
@@ -588,6 +815,26 @@ impl Cache {
     }
 }
 
+/// Whether a compile's refusal belongs to the bytes: worth remembering,
+/// because the same bytes will refuse again. The one reader of the
+/// bytes says what a bytes' own failure says: wasmparser's reader and
+/// validator, whose `BinaryReaderError` stands in the chain when the
+/// bytes do not parse or do not validate. (This operator's wasmtime
+/// carries no text format, so every refusal of these bytes is read by
+/// that reader.) A shortage reports itself otherwise — a failed `mmap`
+/// or thread spawn as a `std::io::Error`, an `mmap` of the runtime's
+/// rustix calls as a `rustix::io::Errno`, a failed allocation as
+/// wasmtime's typed `OutOfMemory` — and none of those belongs to the
+/// bytes: the host that was short grows back, and a healthy plugin
+/// must compile then. A refusal of no named kind is unclear, and the
+/// safe side of unclear is not to remember: the next ask compiles
+/// again, under the caps, which costs time and never a gate held shut
+/// on a guess.
+pub(crate) fn belongs_to_the_bytes(why: &wasmtime::Error) -> bool {
+    why.chain()
+        .any(|e| e.downcast_ref::<wasmparser::BinaryReaderError>().is_some())
+}
+
 /// Why a compile did not answer with a component: its place in the
 /// caps was taken, or the compile itself refused the bytes. The first
 /// is an ordinary moment the gate answers busy; the second is the
@@ -603,14 +850,27 @@ pub(crate) enum Compile {
     Failed(String),
 }
 
-/// A compile's place in the caps of [`COMPILES_PER_SHA_MAX`] and
-/// [`COMPILES_ALL_MAX`]: one entry of the cache's in-flight set, freed
-/// when the compile ends, however it ended. A compile that runs past
-/// its ask's bound holds its place the whole way; an abandoned ask
-/// never lets a second compile of the same bytes start under it.
+/// The cache's in-flight set, counted by component sha256 and by the
+/// plugin name of the ask that started the compile: one lock, so the
+/// three caps of [`COMPILES_PER_SHA_MAX`], [`COMPILES_PER_PLUGIN_MAX`]
+/// and [`COMPILES_ALL_MAX`] are judged together and a place is taken
+/// under all three or none.
+#[derive(Default)]
+struct Compiling {
+    by_sha: BTreeMap<String, usize>,
+    by_plugin: BTreeMap<String, usize>,
+}
+
+/// A compile's place in the caps of [`COMPILES_PER_SHA_MAX`],
+/// [`COMPILES_PER_PLUGIN_MAX`] and [`COMPILES_ALL_MAX`]: one entry of
+/// the cache's in-flight set, freed when the compile ends, however it
+/// ended. A compile that runs past its ask's bound holds its place the
+/// whole way; an abandoned ask never lets a second compile of the same
+/// bytes, or a second compile of the same plugin, start under it.
 struct Place<'a> {
     cache: &'a Cache,
     key: String,
+    plugin: String,
 }
 
 impl Drop for Place<'_> {
@@ -620,10 +880,16 @@ impl Drop for Place<'_> {
             .compiling
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if let Some(n) = compiling.get_mut(&self.key) {
+        if let Some(n) = compiling.by_sha.get_mut(&self.key) {
             *n -= 1;
             if *n == 0 {
-                compiling.remove(&self.key);
+                compiling.by_sha.remove(&self.key);
+            }
+        }
+        if let Some(n) = compiling.by_plugin.get_mut(&self.plugin) {
+            *n -= 1;
+            if *n == 0 {
+                compiling.by_plugin.remove(&self.plugin);
             }
         }
     }
@@ -665,10 +931,33 @@ mod tests {
     use super::*;
     use crate::run::Operator;
     use std::os::unix::fs::PermissionsExt;
+    use std::thread;
 
     /// The bytes of a small component, made from its text.
     fn component(text: &str) -> Vec<u8> {
         wat::parse_str(text).expect("a component")
+    }
+
+    /// Bytes `Component::new` refuses in the reader's own words: the
+    /// component header and a body cut short, so wasmparser's reader
+    /// answers with its `BinaryReaderError` in every build. Text
+    /// bytes are no law's fixture: they are refused by the text
+    /// reader where it stands, and that reader is no part of the
+    /// operator anyone ships.
+    fn refused_bytes(tag: u8) -> Vec<u8> {
+        let mut v = b"\0asm\x0d\0\x01\0".to_vec();
+        v.extend_from_slice(&[tag, 0x40, tag]);
+        v
+    }
+
+    /// The refused bytes of one round, distinct per round: the laws
+    /// that fill the failure memory need one refused component each,
+    /// not one text claim each.
+    fn refused_round(round: usize) -> Vec<u8> {
+        let mut v = b"\0asm\x0d\0\x01\0".to_vec();
+        v.extend_from_slice(&round.to_le_bytes());
+        v.push(0x40);
+        v
     }
 
     fn entry_names(dir: &Path) -> Vec<String> {
@@ -731,13 +1020,13 @@ mod tests {
         let cache = Cache::new(engine, keep.path());
         let bytes = component("(component)");
         let (_, report) = cache
-            .component(engine, &bytes, &[], None)
+            .component(engine, "law", &bytes, &[], None)
             .expect("the first ask compiles");
         assert_eq!(cache.compiled(), 1, "the first ask did not compile");
         let report = report.expect("the storing ask reported its entry");
         drop(
             cache
-                .component(engine, &bytes, std::slice::from_ref(&report), None)
+                .component(engine, "law", &bytes, std::slice::from_ref(&report), None)
                 .expect("the second ask"),
         );
         assert_eq!(cache.compiled(), 1, "the second ask compiled again");
@@ -762,7 +1051,7 @@ mod tests {
         let cache = Cache::new(engine, keep.path());
         let bytes = component("(component)");
         let (_, report) = cache
-            .component(engine, &bytes, &[], None)
+            .component(engine, "law", &bytes, &[], None)
             .expect("the first ask compiles");
         let report = report.expect("the storing ask reported its entry");
         let path = keep.path().join("cache").join(cache.name(&bytes));
@@ -770,7 +1059,7 @@ mod tests {
         // matches the record, so it is dropped before deserialization.
         fs::write(&path, b"not a cwasm at all").expect("the rubbish goes in");
         let (_, fresh) = cache
-            .component(engine, &bytes, std::slice::from_ref(&report), None)
+            .component(engine, "law", &bytes, std::slice::from_ref(&report), None)
             .expect("a corrupt entry still answers its ask");
         assert_eq!(cache.compiled(), 2, "the corrupt entry did not fall back");
         let report = fresh.expect("the rewrite was reported afresh");
@@ -778,7 +1067,7 @@ mod tests {
         let whole = fs::read(&path).expect("the rewrite happened");
         fs::write(&path, &whole[..whole.len() / 2]).expect("the cut goes in");
         let (_, fresh) = cache
-            .component(engine, &bytes, std::slice::from_ref(&report), None)
+            .component(engine, "law", &bytes, std::slice::from_ref(&report), None)
             .expect("a cut entry still answers its ask");
         assert_eq!(cache.compiled(), 3, "the cut entry did not fall back");
         let report = fresh.expect("the second rewrite was reported too");
@@ -786,7 +1075,7 @@ mod tests {
         // deserialization, and no new compile stands behind it.
         drop(
             cache
-                .component(engine, &bytes, std::slice::from_ref(&report), None)
+                .component(engine, "law", &bytes, std::slice::from_ref(&report), None)
                 .expect("the ask after"),
         );
         assert_eq!(
@@ -832,7 +1121,7 @@ mod tests {
         let cache = Cache::new(engine, keep.path());
         let bytes = component("(component)");
         let (_, report) = cache
-            .component(engine, &bytes, &[], None)
+            .component(engine, "law", &bytes, &[], None)
             .expect("the first ask compiles");
         let mut report = report.expect("the storing ask reported its entry");
         let path = keep.path().join("cache").join(cache.name(&bytes));
@@ -847,7 +1136,7 @@ mod tests {
                 .set_len(claim)
                 .expect("the claim goes in");
             let (_, fresh) = cache
-                .component(engine, &bytes, std::slice::from_ref(&report), None)
+                .component(engine, "law", &bytes, std::slice::from_ref(&report), None)
                 .expect("the wide claim still answers its ask");
             assert_eq!(
                 cache.compiled(),
@@ -871,7 +1160,7 @@ mod tests {
         let cache = Cache::new(engine, keep.path());
         let bytes = component("(component)");
         let (_, first) = cache
-            .component(engine, &bytes, &[], None)
+            .component(engine, "law", &bytes, &[], None)
             .expect("the first ask compiles");
         assert!(first.is_some(), "the first ask reported no entry");
         assert_eq!(cache.compiled(), 1);
@@ -879,7 +1168,7 @@ mod tests {
         // makes it: the entry stands, and the ask carries no record.
         let cache = Cache::new(engine, keep.path());
         let (_, report2) = cache
-            .component(engine, &bytes, &[], None)
+            .component(engine, "law", &bytes, &[], None)
             .expect("the ask is answered anyway");
         assert_eq!(
             cache.compiled(),
@@ -907,7 +1196,7 @@ mod tests {
         let cache = Cache::new(engine, keep.path());
         let bytes = component("(component)");
         let (_, report) = cache
-            .component(engine, &bytes, &[], None)
+            .component(engine, "law", &bytes, &[], None)
             .expect("the first ask compiles and stores");
         let report = report.expect("the storing ask reported its entry");
         // The entry lands on the list the way an overrun compile puts
@@ -915,7 +1204,7 @@ mod tests {
         cache.note_late(&bytes, &report);
         let late = cache.take_late(&bytes).expect("the word stands");
         assert_eq!(late, report, "the list carried another entry");
-        let made = cache.component(engine, &bytes, &[], Some(&late));
+        let made = cache.component(engine, "law", &bytes, &[], Some(&late));
         assert!(
             matches!(made, Err(Compile::Busy)),
             "the ask of its own unreported entry did not answer busy: {made:?}"
@@ -938,7 +1227,7 @@ mod tests {
         // deserializes: still one compile in all.
         drop(
             cache
-                .component(engine, &bytes, std::slice::from_ref(&report), None)
+                .component(engine, "law", &bytes, std::slice::from_ref(&report), None)
                 .expect("the recorded ask"),
         );
         assert_eq!(
@@ -959,7 +1248,7 @@ mod tests {
         let cache = Cache::new(engine, keep.path());
         let bytes = component("(component)");
         let (_, report) = cache
-            .component(engine, &bytes, &[], None)
+            .component(engine, "law", &bytes, &[], None)
             .expect("the first ask compiles");
         let report = report.expect("the storing ask reported its entry");
         // The record of another bytes: right name, another sha256 — what
@@ -972,7 +1261,7 @@ mod tests {
         let path = keep.path().join("cache").join(&report.name);
         assert!(path.is_file(), "the entry stood before the ask");
         let (_, fresh) = cache
-            .component(engine, &bytes, std::slice::from_ref(&lie), None)
+            .component(engine, "law", &bytes, std::slice::from_ref(&lie), None)
             .expect("the ask is answered by a compile");
         assert_eq!(
             cache.compiled(),
@@ -984,7 +1273,7 @@ mod tests {
         let right = fresh.expect("the report");
         drop(
             cache
-                .component(engine, &bytes, std::slice::from_ref(&right), None)
+                .component(engine, "law", &bytes, std::slice::from_ref(&right), None)
                 .expect("the ask after"),
         );
         assert_eq!(cache.compiled(), 2, "the rewrite did not answer by itself");
@@ -1002,7 +1291,7 @@ mod tests {
         let cache = Cache::new(engine, keep.path());
         let bytes = component("(component)");
         let (_, report) = cache
-            .component(engine, &bytes, &[], None)
+            .component(engine, "law", &bytes, &[], None)
             .expect("the first ask compiles");
         let report = report.expect("the storing ask reported its entry");
         let file = fs::read(keep.path().join("cache").join(&report.name)).expect("the entry");
@@ -1010,7 +1299,7 @@ mod tests {
         let cache = Cache::new(engine, keep.path());
         drop(
             cache
-                .component(engine, &bytes, std::slice::from_ref(&report), None)
+                .component(engine, "law", &bytes, std::slice::from_ref(&report), None)
                 .expect("the ask with its record"),
         );
         assert_eq!(
@@ -1036,7 +1325,7 @@ mod tests {
         let cache = Cache::new(engine, keep.path());
         let bytes = component("(component)");
         let (_, report) = cache
-            .component(engine, &bytes, &[], None)
+            .component(engine, "law", &bytes, &[], None)
             .expect("the first ask compiles");
         let report = report.expect("the storing ask reported its entry");
         // The record of a build this engine is not: the key whole, the
@@ -1049,7 +1338,13 @@ mod tests {
         let cache = Cache::new(engine, keep.path());
         drop(
             cache
-                .component(engine, &bytes, &[stale.clone(), report.clone()], None)
+                .component(
+                    engine,
+                    "law",
+                    &bytes,
+                    &[stale.clone(), report.clone()],
+                    None,
+                )
                 .expect("the set asked"),
         );
         assert_eq!(
@@ -1059,7 +1354,13 @@ mod tests {
         );
         drop(
             cache
-                .component(engine, &bytes, &[report.clone(), stale.clone()], None)
+                .component(
+                    engine,
+                    "law",
+                    &bytes,
+                    &[report.clone(), stale.clone()],
+                    None,
+                )
                 .expect("the set asked, other order"),
         );
         assert_eq!(
@@ -1071,7 +1372,7 @@ mod tests {
         // among them, and the bytes compile.
         drop(
             cache
-                .component(engine, &bytes, std::slice::from_ref(&stale), None)
+                .component(engine, "law", &bytes, std::slice::from_ref(&stale), None)
                 .expect("the stale set asked"),
         );
         assert_eq!(cache.compiled(), 1, "another engine's record deserialized");
@@ -1087,9 +1388,11 @@ mod tests {
         let cache = Cache::new(engine, keep.path());
         let one = component("(component)");
         let two = component("(component (type (instance)))");
-        let (_, r1) = cache.component(engine, &one, &[], None).expect("the first");
+        let (_, r1) = cache
+            .component(engine, "law", &one, &[], None)
+            .expect("the first");
         let (_, r2) = cache
-            .component(engine, &two, &[], None)
+            .component(engine, "law", &two, &[], None)
             .expect("the second");
         assert_eq!(cache.compiled(), 2, "the two bytes did not each compile");
         assert_eq!(
@@ -1099,12 +1402,12 @@ mod tests {
         );
         drop(
             cache
-                .component(engine, &one, r1.as_slice(), None)
+                .component(engine, "law", &one, r1.as_slice(), None)
                 .expect("one again"),
         );
         drop(
             cache
-                .component(engine, &two, r2.as_slice(), None)
+                .component(engine, "law", &two, r2.as_slice(), None)
                 .expect("two again"),
         );
         assert_eq!(cache.compiled(), 2, "an old bytes ask compiled again");
@@ -1123,7 +1426,7 @@ mod tests {
         let cache = Cache::new(engine, keep.path());
         let bytes = component("(component)");
         let (_, report) = cache
-            .component(engine, &bytes, &[], None)
+            .component(engine, "law", &bytes, &[], None)
             .expect("the first ask compiles");
         let report = report.expect("the storing ask reported its entry");
         // The true entry moves outside the cache, and its name becomes
@@ -1135,7 +1438,7 @@ mod tests {
         std::os::unix::fs::symlink(&outside, &path).expect("the link stands in its place");
         drop(
             cache
-                .component(engine, &bytes, std::slice::from_ref(&report), None)
+                .component(engine, "law", &bytes, std::slice::from_ref(&report), None)
                 .expect("the ask with the link is answered"),
         );
         assert_eq!(
@@ -1172,7 +1475,7 @@ mod tests {
             .expect("the planted name");
         let bytes = component("(component)");
         let (_, report) = cache
-            .component(engine, &bytes, &[], None)
+            .component(engine, "law", &bytes, &[], None)
             .expect("the ask is answered");
         assert_eq!(cache.compiled(), 1);
         assert!(report.is_none(), "a store through the planted name claimed");
@@ -1196,14 +1499,14 @@ mod tests {
         let cache = Cache::new(engine, keep.path());
         let bytes = component("(component)");
         let (_, report) = cache
-            .component(engine, &bytes, &[], None)
+            .component(engine, "law", &bytes, &[], None)
             .expect("the first ask compiles");
         let report = report.expect("the storing ask reported its entry");
         let dir = keep.path().join("cache");
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o775)).expect("opened to the group");
         drop(
             cache
-                .component(engine, &bytes, std::slice::from_ref(&report), None)
+                .component(engine, "law", &bytes, std::slice::from_ref(&report), None)
                 .expect("the ask with the opened directory is answered"),
         );
         assert_eq!(
@@ -1227,7 +1530,7 @@ mod tests {
         std::os::unix::fs::symlink(&elsewhere, &dir).expect("the link stands in its place");
         drop(
             cache
-                .component(engine, &bytes, std::slice::from_ref(&report), None)
+                .component(engine, "law", &bytes, std::slice::from_ref(&report), None)
                 .expect("the ask behind the swapped directory is answered"),
         );
         assert_eq!(
@@ -1336,6 +1639,301 @@ mod tests {
             names.contains(&"new.cwasm".to_string()),
             "the stored entry went: {names:?}"
         );
+    }
+
+    /// A component `Component::new` refuses is remembered by the sha256
+    /// of its bytes with the words of the refusal: the next ask of those
+    /// bytes answers the same failure at once, takes no place and
+    /// compiles nothing. The rules of one sha stand for the bytes of two
+    /// plugins alike: the second plugin's ask of the same refused bytes
+    /// is answered from the memory too, with no second compile.
+    #[test]
+    fn a_refused_component_answers_from_the_failure_memory_and_compiles_nothing() {
+        let keep = tempfile::tempdir().expect("the operator's place");
+        let operator = Operator::new(1).expect("an operator");
+        let engine = operator.engine();
+        let cache = Cache::new(engine, keep.path());
+        let bytes = refused_bytes(7);
+        let first = cache.component(engine, "law", &bytes, &[], None);
+        assert!(
+            matches!(first, Err(Compile::Failed(_))),
+            "bytes of no component did not fail the compile: {first:?}"
+        );
+        assert_eq!(cache.tried(), 1, "the first ask did not compile");
+        assert_eq!(cache.failed_len(), 1, "the refusal was not remembered");
+        let second = cache.component(engine, "law", &bytes, &[], None);
+        match second {
+            Err(Compile::Failed(why)) => assert!(
+                why.contains("does not compile"),
+                "the remembered failure lost the words: {why}"
+            ),
+            other => panic!("the refused bytes answered {other:?}"),
+        }
+        assert_eq!(
+            cache.tried(),
+            1,
+            "an ask of refused bytes compiled them again"
+        );
+        assert_eq!(
+            cache.compiling(),
+            0,
+            "the answered failure took a compile place"
+        );
+        // The same bytes from another plugin: the memory keys on the
+        // sha256 alone, and the rules of one sha stand as they do.
+        let third = cache.component(engine, "another", &bytes, &[], None);
+        assert!(
+            matches!(third, Err(Compile::Failed(_))),
+            "another plugin's ask of refused bytes compiled them: {third:?}"
+        );
+        assert_eq!(cache.tried(), 1, "the refused bytes compiled again");
+    }
+
+    /// The failure memory is bounded by count, the way the late list
+    /// is, and by the bytes it keeps of the words: a full one loses
+    /// the entry remembered first (the law above holds that rule to
+    /// its order), and a word past the bound is cut at a character
+    /// boundary. What an evicted refusal costs is one more compile
+    /// under the caps and the same words, never the fault back cheaply.
+    #[test]
+    fn the_failure_memory_holds_to_its_count_and_its_words() {
+        let keep = tempfile::tempdir().expect("the operator's place");
+        let operator = Operator::new(1).expect("an operator");
+        let engine = operator.engine();
+        let cache = Cache::new(engine, keep.path());
+        for round in 0..FAILED_MAX + 8 {
+            let bytes = refused_round(round);
+            assert!(
+                matches!(
+                    cache.component(engine, "law", &bytes, &[], None),
+                    Err(Compile::Failed(_))
+                ),
+                "round {round} did not fail the compile"
+            );
+        }
+        assert_eq!(
+            cache.failed_len(),
+            FAILED_MAX,
+            "the failure memory stood past its bound"
+        );
+        // The last bytes stand: answered from the memory, no compile.
+        let last = refused_round(FAILED_MAX + 7);
+        let before = cache.tried();
+        assert!(matches!(
+            cache.component(engine, "law", &last, &[], None),
+            Err(Compile::Failed(_))
+        ));
+        assert_eq!(
+            cache.tried(),
+            before,
+            "an ask of refused bytes compiled them again"
+        );
+        // A word past the bytes' bound is kept cut, at a character
+        // boundary: the whole memory costs no more than the bound times
+        // the count, and no cut falls inside a character.
+        let wild = "字".repeat(FAILED_WORDS_MAX); // three bytes a character
+        cache.note_failed(b"wild", &wild);
+        let kept = cache.failed_word(b"wild").expect("the word stands");
+        assert!(
+            kept.len() <= FAILED_WORDS_MAX,
+            "the kept word is past its bound"
+        );
+        assert!(
+            wild.starts_with(&kept),
+            "the kept word is no head of the whole"
+        );
+        assert_eq!(
+            cache.failed_held(),
+            cache
+                .failed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .values()
+                .map(|(words, _)| words.len())
+                .sum::<usize>(),
+            "the held count reads otherwise"
+        );
+        assert!(
+            cache.failed_held() <= FAILED_MAX * FAILED_WORDS_MAX,
+            "the failure memory holds past its whole bound: {}",
+            cache.failed_held()
+        );
+    }
+
+    /// One plugin holds one compile place: while its first component
+    /// compiles, an ask of the same plugin for other bytes is answered
+    /// busy and starts nothing, and another plugin takes the second of
+    /// the [`COMPILES_ALL_MAX`] places. Before the cap stood, each ask
+    /// of one plugin stacked its own compile beside the first, to the
+    /// operator's memory and every other plugin's patience with it.
+    #[test]
+    fn one_plugin_holds_one_compile_place_and_another_plugin_gets_the_second() {
+        let keep = tempfile::tempdir().expect("the operator's place");
+        let operator = Operator::new(1).expect("an operator");
+        let engine = operator.engine();
+        let cache = Cache::new(engine, keep.path());
+        cache.set_delay(Duration::from_millis(400));
+        let one = component("(component)");
+        let two = component("(component (type (instance)))");
+        let three = component("(component (type (instance (export \"x\" (func)))))");
+        thread::scope(|scope| {
+            let first = scope.spawn(|| cache.component(engine, "held", &one, &[], None));
+            // The place stands once the compile begins its delay; a law
+            // never sleeps as proof, it reads the counter.
+            let start = std::time::Instant::now();
+            while cache.compiling() == 0 {
+                assert!(
+                    start.elapsed() < Duration::from_secs(30),
+                    "no compile began"
+                );
+                std::thread::yield_now();
+            }
+            // The same plugin, other bytes: busy at once, and the set
+            // holds one compile, not two.
+            let busy = cache.component(engine, "held", &two, &[], None);
+            assert!(
+                matches!(busy, Err(Compile::Busy)),
+                "a plugin with a compile standing started a second: {busy:?}"
+            );
+            assert_eq!(
+                cache.compiling(),
+                1,
+                "the second component of one plugin took a place"
+            );
+            // Another plugin: the second place is its, and it compiles.
+            let other = cache.component(engine, "free", &three, &[], None);
+            assert!(
+                other.is_ok(),
+                "another plugin's compile was refused: {other:?}"
+            );
+            first
+                .join()
+                .expect("the first compile ends")
+                .expect("the first component compiles");
+        });
+        assert_eq!(cache.compiling(), 0, "a place stood past its compile");
+        assert_eq!(cache.tried(), 2, "the busy ask of one plugin compiled");
+    }
+
+    /// A full failure memory loses the entry remembered first, the
+    /// oldest word, whatever the order of the sha256s: a map keyed by
+    /// sha256 who pops its first entry pops the smallest hash, which
+    /// would take the same component down every time and leave the
+    /// words that are actually stale standing. The bytes here are
+    /// named in the reverse of their sha256 order, so the two rules
+    /// part: on the smallest-sha rule the first-remembered entry would
+    /// stand and a late one would go.
+    #[test]
+    fn the_failure_memory_loses_the_oldest_entry_when_full() {
+        let keep = tempfile::tempdir().expect("the operator's place");
+        let operator = Operator::new(1).expect("an operator");
+        let engine = operator.engine();
+        let cache = Cache::new(engine, keep.path());
+        // The round names in the reverse of their hashes' order, so the
+        // first remembered has the greatest sha256 of the set.
+        let mut rounds: Vec<usize> = (0..FAILED_MAX + 1).collect();
+        rounds.sort_by_key(|a| std::cmp::Reverse(sha256_hex(&refused_round(*a))));
+        assert_ne!(
+            rounds.first().copied().expect("a first round"),
+            0,
+            "the rounds do not stand in the reverse of their hashes' order"
+        );
+        for round in &rounds {
+            let bytes = refused_round(*round);
+            assert!(
+                matches!(
+                    cache.component(engine, "law", &bytes, &[], None),
+                    Err(Compile::Failed(_))
+                ),
+                "round {round} did not fail the compile"
+            );
+        }
+        assert_eq!(
+            cache.failed_len(),
+            FAILED_MAX,
+            "the failure memory stood past its bound"
+        );
+        // The first remembered went; every later one stands,
+        // whatever their sha256.
+        let first = refused_round(rounds[0]);
+        assert!(
+            cache.failed_word(&first).is_none(),
+            "a full failure memory did not lose the first remembered"
+        );
+        for round in &rounds[1..] {
+            let bytes = refused_round(*round);
+            assert!(
+                cache.failed_word(&bytes).is_some(),
+                "round {round} went before the oldest"
+            );
+        }
+    }
+
+    /// The failure memory holds only refusals that belong to the
+    /// bytes: a real component the compile refuses is remembered, a
+    /// shortage is not, and a failure of no named kind is not either.
+    /// A remembered shortage would hold a healthy plugin's gate shut
+    /// long after the host grew the memory, threads or descriptors
+    /// back; a remembered mystery can say the same. The real road is
+    /// driven whole: the refused component answers the next ask from
+    /// the memory with no second compile, and the made errors answer
+    /// the judgement over the error alone.
+    #[test]
+    fn only_a_refusal_of_the_bytes_is_remembered() {
+        let keep = tempfile::tempdir().expect("the operator's place");
+        let operator = Operator::new(1).expect("an operator");
+        let engine = operator.engine();
+        // A real component the compile refuses, in the reader's own
+        // words: bytes that are no component, and a component cut
+        // short. Both stand as wasmparser's `BinaryReaderError` in the
+        // chain, in every build.
+        let bytes = refused_bytes(7);
+        let why = Component::new(engine, &bytes).expect_err("bytes of no component");
+        assert!(
+            belongs_to_the_bytes(&why),
+            "a refused component's words are not of the bytes: {why}"
+        );
+        let cut = b"\0asm\x0d\0\x01\0garbagegarbage".to_vec();
+        let why = Component::new(engine, &cut).expect_err("a cut component");
+        assert!(
+            belongs_to_the_bytes(&why),
+            "a cut component's words are not of the bytes: {why}"
+        );
+        // The shortages, each kind as wasmtime reports it: a failed
+        // mmap or thread spawn stands as a `std::io::Error` of the
+        // chain, an `mmap` of the runtime's rustix calls as a
+        // `rustix::io::Errno`, and a failed allocation of the typed
+        // out-of-memory error. None belongs to the bytes.
+        for why in [
+            wasmtime::Error::new(std::io::Error::from_raw_os_error(12)),
+            wasmtime::Error::new(std::io::Error::from_raw_os_error(24)),
+            wasmtime::Error::new(std::io::Error::other("no thread")),
+            wasmtime::Error::new(rustix::io::Errno::NOMEM),
+            wasmtime::Error::new(rustix::io::Errno::MFILE),
+            wasmtime::Error::new(wasmtime::OutOfMemory::new(1 << 30)),
+            // A failure of no named kind at all: unclear, so unkept.
+            wasmtime::format_err!("the compiler gave up"),
+        ] {
+            assert!(
+                !belongs_to_the_bytes(&why),
+                "a shortage or a mystery is of the bytes: {why}"
+            );
+        }
+        // The real road: refused bytes are remembered, and the next
+        // ask of them answers from the memory with no second compile.
+        let cache = Cache::new(engine, keep.path());
+        assert!(matches!(
+            cache.component(engine, "law", &bytes, &[], None),
+            Err(Compile::Failed(_))
+        ));
+        assert_eq!(cache.failed_len(), 1, "the refusal was not remembered");
+        drop(cache.component(engine, "law", &bytes, &[], None));
+        assert_eq!(
+            cache.failed_len(),
+            1,
+            "the answered ask wrote the memory again"
+        );
+        assert_eq!(cache.tried(), 1, "refused bytes compiled again");
     }
 
     /// Whole seconds are enough to set an mtime apart; the helper is

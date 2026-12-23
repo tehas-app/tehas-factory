@@ -28,6 +28,10 @@ mod say;
 mod upkeep;
 mod verbs;
 
+/// The schema this build's store writes. A test that must name it reads it
+/// from here, so the next migration step does not break it again.
+pub use db::SCHEMA_VERSION;
+
 #[cfg(test)]
 mod answer_tests;
 #[cfg(test)]
@@ -96,7 +100,7 @@ use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-const USAGE: &str = "usage: store init [--force] [--version <v> --commit <sha> --instance <name> --repo <owner/name>] [--json|--say] | migrate --backup <dir> [--json|--say] | migrate --dry-run [--backup <dir>] [--json] | check [--json] | batch | cycle-start | cycle-image | cycle-end | cycle-show | settings-view | cycle-note | cycle-stop-asked | cycle-heartbeat | publish | park | park-show | park-retry | park-told | question-asked | question-known | question-adopt | question-answered | answer-record | answer-drop | question-show | question-list | approval-record | approval-current | approval-view | plan-begin | plan-answer | plan-end | plan-note | plan-show | plan-view | history-show | backup | copy | prune | sweep-locks | locks-held | upkeep | poll-record | poll-show | poll-idle | poll-begin | link-record | project-pin";
+const USAGE: &str = "usage: store init [--force] [--version <v> --commit <sha> --instance <name> --repo <owner/name>] [--json|--say] | migrate --backup <dir> [--json|--say] | migrate --dry-run [--backup <dir>] [--json] | check [--json] | batch | cycle-start | cycle-image | cycle-end | cycle-show | settings-view | cycle-note | cycle-stop-asked | cycle-heartbeat | publish | park | park-show | park-retry | park-told | question-asked | question-known | question-adopt | question-answered | answer-record | answer-drop | question-show | question-list | approval-record | approval-current | approval-view | plan-begin | plan-answer | plan-end | plan-wait | plan-note | plan-show | plan-view | history-show | backup | copy | prune | sweep-locks | locks-held | upkeep | poll-record | poll-show | poll-idle | poll-begin | link-record | project-pin";
 
 /// The longest a value the caller passes may be. The four come from an
 /// instance's settings and a checkout's git, not from a container.
@@ -298,7 +302,11 @@ fn settings(given: BTreeMap<&str, &str>) -> Option<Settings> {
     })
 }
 
-fn now() -> Result<i64, String> {
+/// The host's clock, as the store and the commands beside it read it: a debug
+/// build -- the tests' -- takes `TEHAS_STORE_TEST_NOW` when it is set, and a
+/// value that is not a Unix time is the line that says so; a release build
+/// never reads the variable.
+pub fn now() -> Result<i64, String> {
     #[cfg(debug_assertions)]
     if let Some(t) = test_clock(std::env::var_os(TEST_NOW).as_deref())? {
         return Ok(t);

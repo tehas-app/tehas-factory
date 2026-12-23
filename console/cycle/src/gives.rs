@@ -17,10 +17,11 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
+use tehas_adapter_api::sockets::{Socket, CYCLE_MARK};
 use tehas_core::call;
 use tehas_core::events;
 use tehas_core::home::{Home, State};
-use tehas_ports::{Blueprint, Got};
+use tehas_ports::{Attachment, Blueprint, Got};
 
 /// Why nothing can be checked without the program.
 const NO_ATTACH: &str =
@@ -48,7 +49,15 @@ fn attach(home: &Path) -> Option<PathBuf> {
     tehas_core::file::runnable(&bin).then_some(bin)
 }
 
-use attach::link::may_link;
+/// Why a start waits when the site's list of a text's files could not be
+/// read: an unread list is never taken for an empty one, so no checker
+/// starts and the cycle says so.
+fn list_unread(why: &tehas_ports::Outcome) -> String {
+    format!(
+        "the site's list of the issue's files could not be read: {}; no checker starts",
+        why.line()
+    )
+}
 
 fn status_of(s: std::process::ExitStatus) -> i32 {
     s.code()
@@ -101,6 +110,11 @@ fn ask_within(home: &Path, verb: &str, args: &[String], secs: u64) -> Result<Val
             .stdin(Stdio::null())
             .stdout(writer.try_clone().map_err(|_| NoAnswer::NotRun)?)
             .stderr(writer);
+        // The child holds no token: the environment is closed, as the
+        // fetch start's is, so no name of the caller rides the start. It
+        // is marked as the cycle's own, so it rides the cycles' socket.
+        tehas_core::attach_env::close(&mut cmd);
+        cmd.env(CYCLE_MARK, Socket::Cycle.name());
         cmd.spawn()
     };
     let mut child = child.map_err(|_| NoAnswer::NotRun)?;
@@ -167,14 +181,27 @@ fn take_within(
         images.to_string(),
     ];
     child_args.splice(1..1, args.iter().map(|a| a.to_string()));
-    let token = env("GH_TOKEN");
-    let ran = call::run_input_env(
+    // The child holds no token: what it fetches, it fetches through the
+    // adapter's socket, as its own caller with read scope alone. Its
+    // environment is closed: the caller's names do not ride the start. It
+    // is marked as the cycle's own, so it rides the cycles' socket and
+    // counts with the cycles, never in a place kept for the console.
+    let mark = [(
+        std::ffi::OsStr::new(CYCLE_MARK),
+        std::ffi::OsStr::new(Socket::Cycle.name()),
+    )];
+    let ran = call::run_input_closed_env(
         &bin.to_string_lossy(),
         &child_args,
         Some(input),
         Duration::from_secs(secs),
-        &[("GH_TOKEN", token.as_str())],
+        &mark,
     );
+    // What the checker said on its error stream goes to the cycle's log: a
+    // check with no token says so there alone.
+    for line in ran.err.lines().filter(|line| !line.is_empty()) {
+        eprintln!("{}", tehas_core::mask::mask(line));
+    }
     // A call that outlived its bound was stopped by it: the refusal names the
     // repository, the verb and the seconds waited on.
     if ran.status.is_none() {
@@ -208,17 +235,56 @@ fn array_or_none<'a>(v: &'a Value, key: &str) -> Option<&'a [Value]> {
     }
 }
 
-/// With no program: <dir> with a manifest that gives nothing, when there is
-/// nothing to give. A record's links and the words of a retry are what a start
-/// with one is given, else the links of the issue's text. With no answer kept,
-/// the issue is read through `read`, and its text as the site holds it is
-/// what is scanned for links.
+/// The two questions a start asks the site about its issue, asked through
+/// the blueprints port by the caller's handles: the text the site holds,
+/// and which of a text's links it holds as its own files.
+pub struct Reader<'a> {
+    pub read: &'a mut dyn FnMut() -> Got<Blueprint>,
+    pub ask: &'a mut dyn FnMut(&str) -> Got<Vec<Attachment>>,
+}
+
+/// The text a start asks about: the answer it already read for the issue,
+/// or the issue read through `read`, with the words the site holds in its
+/// place.
+fn issue_text(data: &str, read: &mut dyn FnMut() -> Got<Blueprint>) -> Result<String, String> {
+    let unread = "the issue could not be read for its images";
+    if data.is_empty() {
+        return Ok(read().map_err(|_| unread)?.raw.unwrap_or_default());
+    }
+    let v: Value = serde_json::from_str(data).map_err(|_| unread)?;
+    let body_ok = matches!(v.get("body"), None | Some(Value::Null | Value::String(_)));
+    if !v.is_object() || !body_ok {
+        return Err(unread.to_string());
+    }
+    Ok(data.to_string())
+}
+
+/// <dir> remade with a manifest that gives nothing, under `approval`.
+fn gives_no_dir(issue: u64, dir: &Path, approval: &str) -> Result<(), String> {
+    let unmade = "the directory for the issue's images could not be made";
+    let _ = fs::remove_dir_all(dir);
+    fs::create_dir_all(dir).map_err(|_| unmade)?;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).map_err(|_| unmade)?;
+    let manifest = dir.join("manifest.json");
+    let text = attach::manifest::nothing(&issue.to_string(), approval, false);
+    fs::write(&manifest, text).map_err(|_| unmade)?;
+    fs::set_permissions(&manifest, fs::Permissions::from_mode(0o644)).map_err(|_| unmade)?;
+    Ok(())
+}
+
+/// With no program: <dir> with a manifest that gives nothing, when the site
+/// lists none of the text's links as attached. A record's links and the words
+/// of a retry are what a start with one is given; else the reader asks `ask`,
+/// the site's word on the blueprints port, and holds no link rule of its own.
+/// An answer that could not be read starts no checker and says so. With no
+/// answer kept, the issue is read through `read`, and its text as the site
+/// holds it is what is asked about.
 fn gives_nothing(
     issue: u64,
     dir: &Path,
     record: &str,
     data: &str,
-    read: &mut dyn FnMut() -> Got<Blueprint>,
+    site: &mut Reader,
 ) -> Result<(), String> {
     let approval = if !record.is_empty() {
         let r = record_value(Path::new(record)).ok_or(NO_ATTACH)?;
@@ -232,31 +298,15 @@ fn gives_nothing(
         let field = |k: &str| r.get(k).cloned().unwrap_or(Value::Null);
         json!({"at": field("at"), "by": field("by"), "how": field("how")}).to_string()
     } else {
-        let unread = "the issue could not be read for its images";
-        let text = if data.is_empty() {
-            read().map_err(|_| unread)?.raw.unwrap_or_default()
-        } else {
-            let v: Value = serde_json::from_str(data).map_err(|_| unread)?;
-            let body_ok = matches!(v.get("body"), None | Some(Value::Null | Value::String(_)));
-            if !v.is_object() || !body_ok {
-                return Err(unread.to_string());
-            }
-            data.to_string()
-        };
-        if may_link(&text) {
-            return Err(NO_ATTACH.to_string());
+        let text = issue_text(data, site.read)?;
+        match (site.ask)(&text) {
+            Err(why) => return Err(list_unread(&why)),
+            Ok(list) if !list.is_empty() => return Err(NO_ATTACH.to_string()),
+            Ok(_) => {}
         }
         "null".to_string()
     };
-    let unmade = "the directory for the issue's images could not be made";
-    let _ = fs::remove_dir_all(dir);
-    fs::create_dir_all(dir).map_err(|_| unmade)?;
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).map_err(|_| unmade)?;
-    let manifest = dir.join("manifest.json");
-    let text = attach::manifest::nothing(&issue.to_string(), &approval, false);
-    fs::write(&manifest, text).map_err(|_| unmade)?;
-    fs::set_permissions(&manifest, fs::Permissions::from_mode(0o644)).map_err(|_| unmade)?;
-    Ok(())
+    gives_no_dir(issue, dir, &approval)
 }
 
 /// Remake <dir> from the issue's text, with a manifest.json; Err is why
@@ -264,7 +314,10 @@ fn gives_nothing(
 /// with its label: the images are then taken whoever opened the issue. With
 /// the dispatcher's approval record the links are the record's. `data` is the
 /// answer the start already read for the issue, so it is not read again;
-/// with none and no program, the issue is read through `read`.
+/// with none and no program, the issue is read through `read`. The checker
+/// starts only when the site lists one of the text's links as attached:
+/// `ask` is the site's word, asked through the blueprints port. An ask that
+/// cannot be answered starts no checker and says so.
 pub fn issue_images(
     home: &Path,
     issue: u64,
@@ -272,11 +325,19 @@ pub fn issue_images(
     approved: &str,
     record: &str,
     data: &str,
-    read: &mut dyn FnMut() -> Got<Blueprint>,
+    site: &mut Reader,
 ) -> Result<(), String> {
     let Some(bin) = attach(home) else {
-        return gives_nothing(issue, dir, record, data, read);
+        return gives_nothing(issue, dir, record, data, site);
     };
+    if record.is_empty() {
+        let text = issue_text(data, site.read)?;
+        match (site.ask)(&text) {
+            Err(why) => return Err(list_unread(&why)),
+            Ok(list) if list.is_empty() => return gives_no_dir(issue, dir, "null"),
+            Ok(_) => {}
+        }
+    }
     let (issue_str, repo, dir_str) = (issue.to_string(), env("TEHAS_REPO"), dir.to_string_lossy());
     let args: Vec<&str> = [
         issue_str.as_str(),
@@ -737,26 +798,6 @@ mod tests {
     }
 
     #[test]
-    fn a_link_to_an_attachment_may_be_one() {
-        for yes in [
-            "see https://github.com/user-attachments/assets/abc",
-            "https://github.com/user-attachments/files/1/a.md",
-            r#"{"body":"https:\/\/github.com\/user-attachments\/assets\/x"}"#,
-            "https://user-images.githubusercontent.com/1/a.png",
-        ] {
-            assert!(may_link(yes), "{yes}");
-        }
-        for no in [
-            "",
-            "https://github.com/acme/widget/pull/1",
-            "/assets/ before https://github.com/",
-            "https://example.com/assets/a.png",
-        ] {
-            assert!(!may_link(no), "{no}");
-        }
-    }
-
-    #[test]
     fn a_field_reads_as_jq_prints_it() {
         let v = json!({"s": "x", "n": 3, "null": null, "f": false});
         assert_eq!(word(&v, "s"), "x");
@@ -1072,6 +1113,55 @@ mod tests {
         serde_json::from_str(&fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap()
     }
 
+    /// The site's answer that lists no file of the text.
+    fn asked_none(_text: &str) -> Got<Vec<Attachment>> {
+        Ok(Vec::new())
+    }
+
+    /// The site's answer that could not be had: no checker ever starts on
+    /// it, and the reader says so.
+    fn asked_unread(_text: &str) -> Got<Vec<Attachment>> {
+        Err(tehas_ports::Outcome::Unavailable {
+            why: tehas_ports::Passing::Unreachable,
+            sent: tehas_ports::Sent::No,
+        })
+    }
+
+    /// An ask that must never be made: the record's links decide.
+    fn never_asked(_text: &str) -> Got<Vec<Attachment>> {
+        panic!("the record's links decide: the site is not asked")
+    }
+
+    /// The site's word through the blueprints port of `site`: it lists what
+    /// it holds as its own, and nothing the text merely links.
+    fn asked_of(site: &impl tehas_ports::Site) -> impl FnMut(&str) -> Got<Vec<Attachment>> + '_ {
+        use tehas_ports::{Actor, Caller, Scope};
+        let h = site
+            .blueprints(&Actor::Ours(Scope::Read), Caller::new("gives"))
+            .unwrap();
+        move |t| h.attachments_in(t)
+    }
+
+    /// The key of item `n` of a law's world.
+    fn number(n: u64) -> tehas_ports::TicketKey {
+        tehas_ports::TicketKey::Number(std::num::NonZeroU64::new(n).unwrap())
+    }
+
+    /// A home whose libexec/attach is a stub that marks its runs in `mark`
+    /// and answers nothing.
+    fn stub_home(name: &str, mark: &Path) -> TestDir {
+        let d = scratch(name);
+        fs::create_dir_all(d.join("libexec")).unwrap();
+        let bin = d.join("libexec/attach");
+        fs::write(
+            &bin,
+            format!("#!/bin/sh\necho take >> {}\nexit 0\n", mark.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        d
+    }
+
     #[test]
     fn with_no_program_an_issue_that_links_nothing_gets_a_manifest_that_gives_nothing() {
         let d = scratch("nothing");
@@ -1080,7 +1170,18 @@ mod tests {
         fs::write(dir.join("old.png"), "x").unwrap();
         let body = r#"{"body":"No link here, and https://github.com/acme/widget/pull/3 is no attachment"}"#;
         assert_eq!(
-            issue_images(&d, 7, &dir, "approved", "", body, &mut unasked),
+            issue_images(
+                &d,
+                7,
+                &dir,
+                "approved",
+                "",
+                body,
+                &mut Reader {
+                    read: &mut unasked,
+                    ask: &mut asked_none
+                }
+            ),
             Ok(())
         );
         let names: Vec<_> = fs::read_dir(&dir)
@@ -1090,14 +1191,17 @@ mod tests {
         assert_eq!(names, ["manifest.json"]);
         assert_eq!(
             manifest(&dir),
-            json!({"version": 1, "images": [], "leftOut": [], "linksUnavailable": "The text links no file of GitHub's storage.", "issue": 7, "approval": null, "leftOutMore": 0})
+            json!({"version": 1, "images": [], "leftOut": [], "linksUnavailable": "The text links no file of the code host's storage.", "issue": 7, "approval": null, "leftOutMore": 0})
         );
         // Nothing was given, so the comment of what was given says nothing.
         assert_eq!(said(&d, &dir, "cycle", "1"), "");
     }
 
+    /// The site's list decides, never the shape of the text: an unlisted
+    /// link of any shape lets the start on, and the start stops only for a
+    /// file the site lists as its own.
     #[test]
-    fn with_no_program_every_shape_of_a_link_stops_the_start() {
+    fn with_no_program_the_start_stops_only_for_a_file_the_site_lists() {
         let d = scratch("links");
         let dir = d.join("images");
         for link in [
@@ -1108,14 +1212,145 @@ mod tests {
             "https://user-images.githubusercontent.com/5/a.png",
         ] {
             let body = json!({"body": format!("See {link}")}).to_string();
+            // The site holds nothing of this text: its shape alone holds
+            // nothing back.
+            let w = site_with(&format!("See {link}"));
+            let site = tehas_ports::fake::FakeSite::new(&w);
             assert_eq!(
-                issue_images(&d, 7, &dir, "approved", "", &body, &mut unasked),
+                issue_images(
+                    &d,
+                    7,
+                    &dir,
+                    "approved",
+                    "",
+                    &body,
+                    &mut Reader {
+                        read: &mut unasked,
+                        ask: &mut asked_of(&site)
+                    }
+                ),
+                Ok(()),
+                "{link}: an unlisted link stopped the start"
+            );
+            // The site lists the link as its store's: with no program
+            // nothing can be checked, and the start stops.
+            assert!(w.list_file(&number(7), link));
+            assert_eq!(
+                issue_images(
+                    &d,
+                    7,
+                    &dir,
+                    "approved",
+                    "",
+                    &body,
+                    &mut Reader {
+                        read: &mut unasked,
+                        ask: &mut asked_of(&site)
+                    }
+                ),
                 Err(NO_ATTACH.to_string()),
-                "{link}"
+                "{link}: a listed file went unchecked"
             );
         }
         // The reason may be put on the issue: it names no path of the host.
         assert!(!NO_ATTACH.contains('/'));
+    }
+
+    /// A cycle that cannot ask starts no checker and says so: no manifest
+    /// is made, and the words name the list that could not be read.
+    #[test]
+    fn with_no_program_a_cycle_that_cannot_ask_starts_no_checker_and_says_so() {
+        let d = scratch("ask-unread");
+        let dir = d.join("images");
+        let body = r#"{"body":"plain words"}"#;
+        let why = issue_images(
+            &d,
+            7,
+            &dir,
+            "approved",
+            "",
+            body,
+            &mut Reader {
+                read: &mut unasked,
+                ask: &mut asked_unread,
+            },
+        )
+        .unwrap_err();
+        assert!(
+            why.contains("the site's list of the issue's files could not be read"),
+            "{why}"
+        );
+        assert!(why.contains("no checker starts"), "{why}");
+        assert!(!dir.join("manifest.json").exists(), "a manifest was made");
+        // The reason may be put on the issue: it names no path of the host.
+        assert!(!why.contains('/'), "{why}");
+    }
+
+    /// The checker starts only when the site lists one of the text's links:
+    /// with none listed the start goes on without the program, and an ask
+    /// that cannot be answered leaves the program untouched.
+    #[test]
+    fn the_checker_starts_only_when_the_site_lists_a_file_of_the_text() {
+        let md = scratch("checker-mark");
+        let mark = md.join("takes");
+        let d = stub_home("checker", &mark);
+        let dir = d.join("images");
+        let body = r#"{"body":"see https://github.com/user-attachments/files/2/a.md"}"#;
+        let w = site_with("see https://github.com/user-attachments/files/2/a.md");
+        let site = tehas_ports::fake::FakeSite::new(&w);
+        // Nothing listed: no checker starts, and the manifest says nothing.
+        assert_eq!(
+            issue_images(
+                &d,
+                7,
+                &dir,
+                "approved",
+                "",
+                body,
+                &mut Reader {
+                    read: &mut unasked,
+                    ask: &mut asked_of(&site)
+                }
+            ),
+            Ok(())
+        );
+        assert!(!mark.exists(), "the checker started with nothing listed");
+        assert!(dir.join("manifest.json").exists());
+        // Listed: the checker is asked.
+        assert!(w.list_file(
+            &number(7),
+            "https://github.com/user-attachments/files/2/a.md"
+        ));
+        let _ = issue_images(
+            &d,
+            7,
+            &dir,
+            "approved",
+            "",
+            body,
+            &mut Reader {
+                read: &mut unasked,
+                ask: &mut asked_of(&site),
+            },
+        );
+        assert!(mark.exists(), "the checker did not start for a listed file");
+        // An ask that cannot be answered starts no checker and says so.
+        fs::remove_file(&mark).unwrap();
+        let why = issue_images(
+            &d,
+            7,
+            &dir,
+            "approved",
+            "",
+            body,
+            &mut Reader {
+                read: &mut unasked,
+                ask: &mut asked_unread,
+            },
+        )
+        .unwrap_err();
+        assert!(why.contains("could not be read"), "{why}");
+        assert!(!mark.exists(), "the checker started on an unread list");
     }
 
     #[test]
@@ -1124,7 +1359,16 @@ mod tests {
         let dir = d.join("images");
         for data in ["[1]", "nonsense", r#"{"body":7}"#] {
             assert_eq!(
-                gives_nothing(7, &dir, "", data, &mut unasked),
+                gives_nothing(
+                    7,
+                    &dir,
+                    "",
+                    data,
+                    &mut Reader {
+                        read: &mut unasked,
+                        ask: &mut never_asked
+                    }
+                ),
                 Err("the issue could not be read for its images".to_string()),
                 "{data}"
             );
@@ -1148,7 +1392,10 @@ mod tests {
                 "approved",
                 &path,
                 r#"{"body":"no link"}"#,
-                &mut unasked
+                &mut Reader {
+                    read: &mut unasked,
+                    ask: &mut never_asked
+                }
             ),
             Err(NO_ATTACH.to_string())
         );
@@ -1156,7 +1403,18 @@ mod tests {
         fs::write(&record, r.to_string()).unwrap();
         let linked = r#"{"body":"https://github.com/user-attachments/files/9/any.zip"}"#;
         assert_eq!(
-            issue_images(&d, 7, &dir, "approved", &path, linked, &mut unasked),
+            issue_images(
+                &d,
+                7,
+                &dir,
+                "approved",
+                &path,
+                linked,
+                &mut Reader {
+                    read: &mut unasked,
+                    ask: &mut never_asked
+                }
+            ),
             Ok(())
         );
         assert_eq!(
@@ -1168,7 +1426,18 @@ mod tests {
         e["comment_links"] = json!([{"link": "L"}]);
         fs::write(&record, e.to_string()).unwrap();
         assert_eq!(
-            issue_images(&d, 7, &dir, "approved", &path, linked, &mut unasked),
+            issue_images(
+                &d,
+                7,
+                &dir,
+                "approved",
+                &path,
+                linked,
+                &mut Reader {
+                    read: &mut unasked,
+                    ask: &mut never_asked
+                }
+            ),
             Ok(())
         );
         // The words of a retry, or a record of another shape.
@@ -1182,7 +1451,18 @@ mod tests {
             }
             fs::write(&record, e.to_string()).unwrap();
             assert_eq!(
-                issue_images(&d, 7, &dir, "approved", &path, "{}", &mut unasked),
+                issue_images(
+                    &d,
+                    7,
+                    &dir,
+                    "approved",
+                    &path,
+                    "{}",
+                    &mut Reader {
+                        read: &mut unasked,
+                        ask: &mut never_asked
+                    }
+                ),
                 Err(NO_ATTACH.to_string()),
                 "{edit}"
             );
@@ -1217,7 +1497,19 @@ mod tests {
         let dir = d.join("images");
         let w = site_with("No link here.");
         let site = tehas_ports::fake::FakeSite::new(&w);
-        assert_eq!(gives_nothing(7, &dir, "", "", &mut read_of(&site)), Ok(()));
+        assert_eq!(
+            gives_nothing(
+                7,
+                &dir,
+                "",
+                "",
+                &mut Reader {
+                    read: &mut read_of(&site),
+                    ask: &mut asked_none
+                }
+            ),
+            Ok(())
+        );
         let nothing = attach::manifest::nothing("7", "null", false);
         assert_eq!(
             fs::read_to_string(dir.join("manifest.json")).unwrap(),
@@ -1229,10 +1521,21 @@ mod tests {
     fn with_no_program_and_no_answer_a_linked_body_gives_no_attach() {
         let d = scratch("port-linked");
         let dir = d.join("images");
-        let w = site_with("See https://github.com/user-attachments/files/2/a.md");
+        let link = "https://github.com/user-attachments/files/2/a.md";
+        let w = site_with(&format!("See {link}"));
+        assert!(w.list_file(&number(7), link));
         let site = tehas_ports::fake::FakeSite::new(&w);
         assert_eq!(
-            gives_nothing(7, &dir, "", "", &mut read_of(&site)),
+            gives_nothing(
+                7,
+                &dir,
+                "",
+                "",
+                &mut Reader {
+                    read: &mut read_of(&site),
+                    ask: &mut asked_of(&site)
+                }
+            ),
             Err(NO_ATTACH.to_string())
         );
     }
@@ -1247,14 +1550,32 @@ mod tests {
             let site =
                 Faulty::new(FakeSite::new(&w)).on(Op::Blueprints(BlueprintsOp::Blueprint), fault);
             assert_eq!(
-                gives_nothing(7, &dir, "", "", &mut read_of(&site)),
+                gives_nothing(
+                    7,
+                    &dir,
+                    "",
+                    "",
+                    &mut Reader {
+                        read: &mut read_of(&site),
+                        ask: &mut never_asked
+                    }
+                ),
                 Err("the issue could not be read for its images".to_string())
             );
         }
         let none = tehas_ports::fake::World::new();
         let site = FakeSite::new(&none);
         assert_eq!(
-            gives_nothing(7, &dir, "", "", &mut read_of(&site)),
+            gives_nothing(
+                7,
+                &dir,
+                "",
+                "",
+                &mut Reader {
+                    read: &mut read_of(&site),
+                    ask: &mut never_asked
+                }
+            ),
             Err("the issue could not be read for its images".to_string())
         );
     }
@@ -1264,7 +1585,17 @@ mod tests {
         let d = scratch("changed");
         let dir = d.join("images");
         let kept = d.join("kept.json");
-        gives_nothing(7, &dir, "", "{}", &mut unasked).unwrap();
+        gives_nothing(
+            7,
+            &dir,
+            "",
+            "{}",
+            &mut Reader {
+                read: &mut unasked,
+                ask: &mut asked_none,
+            },
+        )
+        .unwrap();
         fs::write(&kept, r#"{"images":[{"link":"L","sha256":"aa"}]}"#).unwrap();
         // Nothing given has no bytes to hold to the kept manifest.
         assert_eq!(changed(&d, &kept, &dir), Ok(()));
@@ -1397,6 +1728,168 @@ mod tests {
                 30,
             ),
             Ok(())
+        );
+    }
+
+    /// The child of the cycle's fetch start sees none of the planted names:
+    /// the provider's tokens, the adapter's token and app key, and a name
+    /// nobody knows stand in the parent before the start, and none of them
+    /// rides the child's environment.
+    #[test]
+    fn no_planted_name_reaches_the_cycle_fetch_child() {
+        const PLANTED: [&str; 5] = [
+            "GH_TOKEN",
+            "GH_CYCLE_TOKEN",
+            "TEHAS_GH_TOKEN",
+            "TEHAS_ADAPTER_APP_KEY",
+            "TEHAS_NAME_OF_NO_ONE",
+        ];
+        let _held = crate::testenv::hold();
+        let d = scratch("planted-child");
+        let bin = d.join("libexec/attach");
+        fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        let record = d.join("names-seen");
+        let script = r#"#!/bin/sh
+: > 'RECORD'
+for n in NAMES ; do
+  eval 'v=$'"$n"
+  if [ -n "$v" ]; then printf '%s\n' "$n" >> 'RECORD'; fi
+done
+printf '%s\n' '{"api":1,"ok":true,"verb":"issue"}'
+"#;
+        let script = script
+            .replace("RECORD", &record.to_string_lossy())
+            .replace("NAMES", &PLANTED.join(" "));
+        tehas_core::testing::write_exe(&bin, &script).unwrap();
+        for name in PLANTED {
+            std::env::set_var(name, "planted-for-the-law");
+        }
+        let got = take_within(&bin, "issue", &["7", "dir"], "{}", "1", 30);
+        for name in PLANTED {
+            std::env::remove_var(name);
+        }
+        assert_eq!(got, Ok(()), "the fetch start stopped");
+        assert_eq!(
+            fs::read_to_string(&record).unwrap_or_default(),
+            "",
+            "the child saw a planted name"
+        );
+    }
+
+    /// The cycle's checker is started marked as the cycle's, by both
+    /// roads, the verbs that fetch nothing and the fetch: it rides the
+    /// cycles' socket of the host and counts with the cycles, never the
+    /// console's. A mark standing in the cycle's own environment is not
+    /// what rides: the start sets its own.
+    #[test]
+    fn the_cycles_checker_is_started_marked_to_ride_the_cycles_socket() {
+        let _held = crate::testenv::hold();
+        let d = scratch("marked-child");
+        let bin = d.join("libexec/attach");
+        fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        let record = d.join("mark-seen");
+        let script = r#"#!/bin/sh
+printf '%s\n' "$1=${NAME:-none}" >> 'RECORD'
+printf '{"api":1,"ok":true,"verb":"%s"}\n' "$1"
+"#;
+        let script = script
+            .replace("RECORD", &record.to_string_lossy())
+            .replace("NAME", CYCLE_MARK);
+        tehas_core::testing::write_exe(&bin, &script).unwrap();
+        std::env::set_var(CYCLE_MARK, "console.sock");
+        let asked = ask(&d, "changed", &[]);
+        let took = take_within(&bin, "issue", &["7", "dir"], "{}", "1", 30);
+        std::env::remove_var(CYCLE_MARK);
+        assert!(asked.is_ok(), "{asked:?}");
+        assert_eq!(took, Ok(()));
+        let cycle = Socket::Cycle.name();
+        assert_eq!(
+            fs::read_to_string(&record).unwrap_or_default(),
+            format!("changed={cycle}\nissue={cycle}\n"),
+        );
+    }
+
+    /// No program the cycle starts rides the console's socket: the cycle
+    /// marks its own process before anything else, so every start that
+    /// passes the environment on passes the mark, and the only starts
+    /// that close their environment are the checker's two, which set the
+    /// mark again after the close (the law above). Nothing outside the
+    /// laws takes the mark away from a start or from the process. Each
+    /// file of the crate is read up to its laws.
+    #[test]
+    fn every_start_of_the_cycle_carries_its_mark() {
+        // It moves nothing, but it names the moves it looks for, so it
+        // stands under the one guard the scan of the cases asks for.
+        let _held = crate::testenv::hold();
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = vec![];
+        let mut dirs = vec![root.clone()];
+        while let Some(dir) = dirs.pop() {
+            for entry in fs::read_dir(&dir).expect("the sources read") {
+                let path = entry.expect("an entry").path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    files.push(path);
+                }
+            }
+        }
+        files.sort();
+        let closers = [
+            "env_clear(",
+            "attach_env::close(",
+            "attach_env::start(",
+            "_closed(",
+            "_closed_env(",
+        ];
+        let mut closed = vec![];
+        let mut unmarked = vec![];
+        for path in &files {
+            let name = path
+                .strip_prefix(&root)
+                .expect("under src")
+                .display()
+                .to_string();
+            if name.ends_with("tests.rs") || name == "testenv.rs" {
+                continue;
+            }
+            let text = fs::read_to_string(path).expect("the source reads");
+            let body = text
+                .split("#[cfg(test)]\nmod tests")
+                .next()
+                .unwrap_or_default();
+            for closer in closers {
+                closed.extend(body.matches(closer).map(|_| format!("{name}: {closer}")));
+            }
+            for taker in [
+                "remove_var(CYCLE_MARK",
+                "env_remove(CYCLE_MARK",
+                "TEHAS_CYCLE_MARK",
+            ] {
+                if body.contains(taker) {
+                    unmarked.push(format!("{name}: {taker}"));
+                }
+            }
+        }
+        assert_eq!(
+            closed,
+            ["gives.rs: attach_env::close(", "gives.rs: _closed_env("],
+            "a start closes its environment, and the mark with it"
+        );
+        assert!(unmarked.is_empty(), "the mark is taken away: {unmarked:?}");
+        let main = fs::read_to_string(root.join("main.rs")).expect("main reads");
+        assert!(
+            main.contains("fn main() {\n    mark_the_cycles();\n"),
+            "the cycle marks its process before anything else"
+        );
+        assert!(
+            main.contains("std::env::set_var(CYCLE_MARK, Socket::Cycle.name());"),
+            "the mark is the cycles' socket's name"
+        );
+        let scrubbed = fs::read_to_string(root.join("finish/cmd.rs")).expect("cmd reads");
+        assert!(
+            !scrubbed.contains("CYCLE_MARK"),
+            "the finish scrubs no mark from its starts"
         );
     }
 

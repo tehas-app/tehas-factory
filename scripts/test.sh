@@ -49,7 +49,9 @@
 # While the host's load is its CPUs or more, from other runners or a build,
 # the next task waits for one to end; one task always runs, so the run goes
 # on. TEHAS_TEST_LOADAVG names the file read in place of /proc/loadavg. Each
-# task is stopped after TEHAS_TEST_FILE_TIMEOUT seconds [300] and counts as failed,
+# task is stopped after TEHAS_TEST_FILE_TIMEOUT seconds [300 times the speed,
+# from 1 to 4: TEHAS_TEST_SPEED, else measured once and printed; twice that for
+# the few heavy files listed in LONGER of run.rs] and counts as failed,
 # named with "timed out". Each file's output is printed whole, in name order,
 # once all have ended, then the number of cases and the five slowest files. What failed and
 # what never ran is named again after all of it, sized so the block fits the

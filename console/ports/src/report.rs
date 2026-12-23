@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::Outcome;
+use crate::{Got, Outcome};
 
 /// A caller's name for the meter: `"dispatch.poll"`, `"cycle.report"`. It
 /// is written out but never read back.
@@ -38,6 +38,8 @@ pub enum PortName {
     Identity,
     /// The joined reads.
     Board,
+    /// The runs of the code host's automation.
+    Runs,
     /// A port this copy does not know.
     #[serde(other)]
     Unknown,
@@ -66,5 +68,5 @@ new!(
 /// What a handle met since the last take, for the pass to log once.
 pub trait Reports {
     /// The reports since the last take, each kind once with its count.
-    fn take_reports(&mut self) -> Vec<Report>;
+    fn take_reports(&mut self) -> Got<Vec<Report>>;
 }

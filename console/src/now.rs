@@ -99,9 +99,12 @@ enum Said {
 }
 
 // What one progress line says: the step it starts, or the notice. Nothing for
-// any other line, and for a line that is not JSON.
+// any other line, and for a line that is not JSON. A pi-rukas 1.0 event
+// arrives inside a log line, so the line is unwrapped by the shared rule
+// first: a wrapped step names its step, and only the driver's own words
+// become the notice.
 fn of(line: &str) -> Option<Said> {
-    let r: serde_json::Value = serde_json::from_str(line).ok()?;
+    let r: serde_json::Value = serde_json::from_str(&tehas_core::runstream::unwrap(line)).ok()?;
     if r["v"].as_u64() != Some(render::NDJSON_VERSION) || r["unstable"] == true {
         return None;
     }
@@ -322,6 +325,40 @@ mod tests {
             .two(),
             ("develop", "the driver's notice")
         );
+    }
+
+    // The stream pi-rukas 1.0 writes, where each event sits inside a log
+    // line. The watch loop reads the event, not the wrapper.
+    fn stream_1_0() -> Vec<String> {
+        std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../test/fixtures/run-1.0-stream.txt"
+        ))
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect()
+    }
+
+    #[test]
+    fn a_stream_wrapped_by_pi_rukas_1_0_names_its_steps_and_its_notice() {
+        let now = read(&stream_1_0());
+        // The wrapped step-started lines are read: the run started explore,
+        // then handoff, and handoff stands.
+        assert_eq!(now.step, "handoff");
+        assert!(
+            now.text
+                .starts_with("[pi-rukas] pi-binary-resolve: WARNING"),
+            "{}",
+            now.text
+        );
+        assert_eq!(now.starts.get("explore"), Some(&1));
+        assert_eq!(now.starts.get("handoff"), Some(&1));
+        assert_eq!(now.starts.len(), 2);
+        // The notice is the driver's own words, not the escaped text of a
+        // wrapped event.
+        assert!(!now.text.contains("\\\""), "{}", now.text);
+        assert_eq!(now.at.since, Some(1796857078));
     }
 
     #[test]

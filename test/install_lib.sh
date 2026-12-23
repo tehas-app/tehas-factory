@@ -61,6 +61,13 @@ t_stub_cargo
 t_console || t_bad "$t_console_why"
 T_APP_WORLD=0
 T_ENV_ALWAYS+=(TEHAS_CONSOLE="$T_CONSOLE" GH_TOKEN=ghs_test)
+# The record of ids asks the home's adapter program and never gh
+# (console/ops/src/ids.rs): every home a case makes holds one, a child host
+# whose world answers each login the tests list with its t_uid.
+# shellcheck source=test/serve_lib.sh
+. "$T_ROOT/test/serve_lib.sh" || exit 1
+for l in "${T_LOGINS[@]}" bob[bot]; do printf '%s\n%s\n' "$l" "$(t_uid "$l")"; done |
+  jq -Rn '{accounts: ([inputs] | [range(0; length; 2) as $i | {(.[$i]): (.[$i + 1] | tonumber)}] | add)}' >"$T/ids-world.json"
 
 # An instance directory with settings and a model list that matches them.
 # shellcheck disable=SC2120  # some parts never pass it settings
@@ -70,8 +77,10 @@ instance() {
 {"providers": {"test-provider": {"models": [{"id": "test-model"}, {"id": "session-model"}]}}}
 EOF
 }
-# Everything install.sh put on the host, relative to the scratch home.
-installed_files() { (cd "$home" && find . -type f ! -name '*.prev' | LC_ALL=C sort); }
+# Everything install.sh put on the host, relative to the scratch home. The
+# adapter program fresh plants for the record of ids is the case's, not the
+# install's: a checkout installs no adapter.
+installed_files() { (cd "$home" && find . -type f ! -name '*.prev' ! -path ./tehas/libexec/tehas-adapter | LC_ALL=C sort); }
 # The host facts after an install: `tehas api --json` in a clean environment.
 # shellcheck disable=SC2154  # t_out is set by test/lib.sh, which the part sources first
 api_json() { t_run "'$th/bin/tehas' api --json"; printf '%s\n' "$t_out"; }
@@ -79,6 +88,7 @@ api_json() { t_run "'$th/bin/tehas' api --json"; printf '%s\n' "$t_out"; }
 fresh() {
   rm -rf "$home" "$T"/calls/*
   mkdir -p "$home"
+  plant_home_child "$T/ids-world.json"
 }
 
 files="./.bashrc
@@ -106,7 +116,7 @@ files="./.bashrc
 ./tehas/edge/router.compose.yaml
 ./tehas/env.sh
 ./tehas/lib/config.sh
-./tehas/lib/github-app.sh
+./tehas/lib/adapter-app.sh
 ./tehas/lib/issue-brief.md
 ./tehas/lib/labels.tsv
 ./tehas/lib/paths.sh
@@ -126,8 +136,6 @@ files="./.bashrc
 ./tehas/libexec/tehas-cycle.stamp
 ./tehas/libexec/tehas-dispatch
 ./tehas/libexec/tehas-dispatch.stamp
-./tehas/libexec/tehas-gh
-./tehas/libexec/tehas-gh.stamp
 ./tehas/libexec/tehas-mcp
 ./tehas/libexec/tehas-mcp.stamp
 ./tehas/libexec/update
@@ -141,10 +149,11 @@ files="./.bashrc
 ./tehas/sandbox/Dockerfile
 ./tehas/sandbox/base.Dockerfile
 ./tehas/sandbox/build.sh
-./tehas/sandbox/gh-shim
+./tehas/sandbox/kit-install
 ./tehas/sandbox/npm/playwright/package-lock.json
 ./tehas/sandbox/npm/playwright/package.json
-./tehas/shim/gh
+./tehas/sandbox/tehas-ask
+./tehas/sandbox/tehas-git-credential
 ./tehas/versions.env"
 # Checked on their own: the manual, the front page, whole directories, state/
 # and the marker that says the home is tehas's.
@@ -155,7 +164,7 @@ core_files() {
 sorted() { printf '%s\n' "$@" | LC_ALL=C sort; }
 # Every file under the scratch home but the update lock, which a real run takes
 # before it builds or copies anything.
-host_files() { find "$home" -type f ! -path "$th/state/update.lock"; }
+host_files() { find "$home" -type f ! -path "$th/state/update.lock" ! -path "$th/libexec/tehas-adapter"; }
 
 # The follow-ups a fresh install of this repository asks for, taken from the one
 # place that names them and the sources a fresh host has none of.

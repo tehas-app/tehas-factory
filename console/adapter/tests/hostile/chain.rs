@@ -31,7 +31,9 @@ pub use tehas_adapter_api::bindings::tehas::adapter::http::Host;
 use tehas_adapter_api::caller::{Connection, End};
 use tehas_adapter_api::frame::Item;
 use tehas_adapter_api::http::grant::{Body, Call, Credential, Grant, Limits, Origin, Route, Var};
-use tehas_adapter_api::http::wire::{Cause, Decision, Keys, Stamp};
+use tehas_adapter_api::http::wire::{
+    Cause, Decision, Fault, Incoming, Keys, Outgoing, Stamp, Wire,
+};
 use tehas_adapter_api::http::Gate;
 use tehas_adapter_api::lend::Desk;
 use tehas_adapter_api::sockets::{Port, Socket};
@@ -145,6 +147,10 @@ impl Keys for KitKeys {
             .is_some_and(|s| bytes.windows(s.len()).any(|w| w == s.as_slice()))
     }
 
+    fn longest_secret(&self) -> usize {
+        self.secret.as_ref().map_or(0, |s| s.len())
+    }
+
     fn stamp(&self) -> Stamp {
         self.stamp.clone()
     }
@@ -154,25 +160,23 @@ impl Keys for KitKeys {
     }
 }
 
-/// The stamp of a stamped call: a request id, no bound (the class none
+/// The stamp of a stamped call: a request id, no scope (the class none
 /// and the class person stamp none), and the upstream resolved to the
 /// loopback the fake listens on.
 pub fn stamp(request: [u8; 16]) -> Stamp {
     Stamp {
         request: Some(request),
-        bound: None,
+        scope: None,
         resolved: vec![(NAME.to_string(), vec![loopback()])],
     }
 }
 
-/// The stamp of a factory call through the upstream: its bound comes
-/// with the frame, or the gate holds the request unsent.
+/// The stamp of a factory call through the upstream: its scope word
+/// comes with the frame, or the gate holds the request unsent. The
+/// read word answers the pairs the laws check, from the one table.
 pub fn stamped_bound(request: [u8; 16]) -> Stamp {
     Stamp {
-        bound: Some(vec![
-            ("issues".to_string(), "read".to_string()),
-            ("contents".to_string(), "read".to_string()),
-        ]),
+        scope: Some(Scope::Read),
         ..stamp(request)
     }
 }
@@ -241,6 +245,8 @@ pub struct Plan {
     pub instance: String,
     pub repository: Option<String>,
     pub keys: Option<KitKeys>,
+    /// How far ahead of the gate's the client is told the deadline.
+    pub ahead: Duration,
 }
 
 impl Default for Plan {
@@ -254,11 +260,26 @@ impl Default for Plan {
             instance: "kit.hostile".to_string(),
             repository: Some("acme/widgets".to_string()),
             keys: None,
+            ahead: Duration::ZERO,
         }
     }
 }
 
 impl Plan {
+    /// A plan of a cap of one second on each request, whose client is
+    /// told a deadline a minute on: the cap alone ends a request, and no
+    /// turn of the wall clock's second does (see [`Told`]).
+    pub fn quick() -> Plan {
+        Plan {
+            limits: Limits {
+                request: Duration::from_secs(1),
+                ..Default::default()
+            },
+            ahead: Duration::from_secs(60),
+            ..Default::default()
+        }
+    }
+
     /// A plan of keys of the caller's own.
     pub fn keys(self, keys: KitKeys) -> Plan {
         Plan {
@@ -268,10 +289,51 @@ impl Plan {
     }
 }
 
+/// The real upstream client, told each request's wall clock deadline
+/// `ahead` of the gate's. The client tells it in whole seconds and sends
+/// nothing past it, so a gate of a one second cap is refused unsent
+/// whenever the wall clock turns a second between the two. A law of a
+/// short cap puts it ahead; the deadline the client waits by is the
+/// gate's own either way.
+pub struct Told {
+    up: Upstream,
+    ahead: Duration,
+}
+
+impl Told {
+    fn told<'a>(&self, out: &Outgoing<'a>) -> Outgoing<'a> {
+        Outgoing {
+            until: out.until + self.ahead,
+            ..*out
+        }
+    }
+}
+
+impl Wire for Told {
+    fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault> {
+        let out = self.told(out);
+        self.up.send(&out)
+    }
+
+    fn send_into(
+        &mut self,
+        out: &Outgoing<'_>,
+        limit: u64,
+        into: &mut dyn std::io::Write,
+    ) -> Result<Incoming, Fault> {
+        let out = self.told(out);
+        self.up.send_into(&out, limit, into)
+    }
+
+    fn upstream(&self) -> bool {
+        self.up.upstream()
+    }
+}
+
 /// One kit chain: the gate of an instance over the real upstream
 /// client, toward one scripted fake.
 pub struct Chain {
-    pub gate: Gate<Upstream, KitKeys>,
+    pub gate: Gate<Told, KitKeys>,
     pub keys: KitKeys,
     pub supplier: Supplier,
 }
@@ -299,7 +361,10 @@ pub fn chain(supplier: Supplier, plan: Plan) -> Chain {
 /// in the handshake: the impersonation laws stand a fake in another
 /// fixture's certificate and ask what the pinned verifier does.
 pub fn chain_as(supplier: Supplier, plan: Plan, pinned: &[&str], cert: &str) -> Chain {
-    let up = client(supplier.port, pinned, cert);
+    let up = Told {
+        up: client(supplier.port, pinned, cert),
+        ahead: plan.ahead,
+    };
     let keys = plan
         .keys
         .clone()
@@ -379,20 +444,40 @@ pub fn try_begin(
     )
 }
 
+/// The search rule of the reach the kit makes its operations under: the
+/// words the corpus's searches qualify by, as the factory's corpus rule
+/// spells them. `Operation::new` judges every text's search against the
+/// vetted entry's rule; the kit's entry holds this one.
+pub fn search_rule() -> p::Search {
+    let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    p::Search {
+        scope: "repo".to_string(),
+        plain: words(&["is", "label", "sort", "in", "state", "no"]),
+        dated: words(&["closed", "created", "updated"]),
+        refused: vec![],
+        field: Some("search".to_string()),
+        argument: Some("query".to_string()),
+        key: Some("q".to_string()),
+        order: None,
+    }
+}
+
 /// The persisted operation of `name` and `kind`, held to the sha256 of
-/// its own text: the kit gives the host what `dist/operations.json`
-/// would, and the laws ask what the gate does with it.
+/// its own text and judged by the search rule `search`: the kit gives
+/// the host what `dist/operations.json` would, and the laws ask what the
+/// gate does with it.
 pub fn operation(
     name: &str,
     kind: tehas_adapter_api::http::grant::Kind,
     text: &str,
+    search: &p::Search,
 ) -> Result<tehas_adapter_api::http::grant::Operation, String> {
     use sha2::{Digest, Sha256};
     let sum: String = Sha256::digest(text.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    tehas_adapter_api::http::grant::Operation::new(name, kind, &sum, text)
+    tehas_adapter_api::http::grant::Operation::new(name, kind, &sum, text, search)
 }
 
 /// As [`begin`], with the person's token and without unwrapping: the
@@ -624,6 +709,12 @@ impl Site for Probe {
     }
     fn mark_name(&self, mark: &p::Mark) -> String {
         self.fake.mark_name(mark)
+    }
+    fn read_names(&self, text: &str) -> p::Got<Vec<p::Named>> {
+        self.fake.read_names(text)
+    }
+    fn read_page(&self, page: &p::SitePage) -> p::Got<Option<p::WebLink>> {
+        self.fake.read_page(page)
     }
     fn until(&self, _until: At) -> Arc<dyn Site> {
         unreachable!("the kit's callers set no deadline")

@@ -3,26 +3,28 @@
 # of the workspace, so the gate's cargo commands on this manifest cover the
 # analytics program in analytics/, the store in store/, the MCP server in
 # mcp/, the attachment checker in attach/, the library they share in core/,
-# the dispatcher's decisions in dispatch/, the GitHub adapter in github/,
-# the one gh wrapper in gh/,
-# the words of an image's description in describe/, a cycle's report in
-# cycle/, the files of an item and their page in items/, the operations
-# modules in ops/, the cut of the 2.1 `feed:host` in host-feed/, the mesh
-# read of the 2.1 `feed:mesh` in mesh-feed/, the plugins' program in
-# plugin/, the plugins' world in plugin-api/, the adapter host in adapter/,
+# the dispatcher's decisions in dispatch/, the supervisor's side of
+# forge.sock in forge-supervise/,
+# a cycle's report in cycle/, the operations modules in ops/, the cut of
+# the 2.1 `feed:host` in host-feed/, the mesh read of the 2.1 `feed:mesh`
+# in mesh-feed/, the plugins' program in plugin/, the plugins' world in plugin-api/, the adapter host in adapter/,
 # the adapters' world in adapter-api/, the plugins' operator in
 # operator/, the plugins' gate in plugin-gate/, the ports' types in ports/,
-# the product wiki's kept rules in wiki-render/ and its collector in
-# wiki-collect/, and the development tasks behind scripts/ in xtask/ as
-# well.
+# and the development tasks behind scripts/ in xtask/ as well.
 [workspace]
-members = ["adapter", "adapter-api", "analytics", "attach", "core", "cycle", "describe", "dispatch", "front", "gh", "github", "host-feed", "items", "mcp", "mesh-feed", "operator", "ops", "plugin", "plugin-api", "plugin-gate", "ports", "store", "wiki-collect", "wiki-render", "xtask"]
-default-members = [".", "adapter", "adapter-api", "analytics", "attach", "core", "cycle", "describe", "dispatch", "front", "gh", "github", "host-feed", "items", "mcp", "mesh-feed", "operator", "ops", "plugin", "plugin-api", "plugin-gate", "ports", "store", "wiki-collect", "wiki-render", "xtask"]
+members = ["adapter", "adapter-api", "analytics", "attach", "core", "cycle", "dispatch", "forge-supervise", "front", "host-feed", "mcp", "mesh-feed", "operator", "ops", "plugin", "plugin-api", "plugin-gate", "ports", "store", "xtask"]
+default-members = [".", "adapter", "adapter-api", "analytics", "attach", "core", "cycle", "dispatch", "forge-supervise", "front", "host-feed", "mcp", "mesh-feed", "operator", "ops", "plugin", "plugin-api", "plugin-gate", "ports", "store", "xtask"]
 
 [workspace.package]
 # The toolchain floor for the workspace: the version host/versions.env
 # installs, so a host, the sandbox image and CI build with one compiler.
 rust-version = "1.100"
+
+# Kani's stubs, for every crate the release gate's proofs job checks: a
+# harness may swap a function for a model that a test or a proof holds
+# equal to it (forge-supervise's K3, K4 and K5 split harnesses, src/proofs.rs).
+[workspace.metadata.kani.unstable]
+stubbing = true
 
 [package]
 name = "console"
@@ -46,18 +48,24 @@ signal-hook = "0.3"
 store = { path = "store" }
 tehas-core = { path = "core", features = ["mask"] }
 tehas-cycle = { path = "cycle" }
-# The GitHub adapter, which only the wiring in src/main.rs names.
-tehas-github = { path = "github" }
+# forge.sock of a planning turn and of a dev session, served in this
+# process while the container runs (src/forge.rs).
+tehas-forge-supervise = { path = "forge-supervise" }
 # The operations modules (ops/src), which main.rs takes by one use line.
 tehas-ops = { path = "ops" }
 # The cycle id of status and history (src/history.rs), the events' own word,
 # and the tickets port the commands take from the wiring.
 tehas-ports = { path = "ports" }
+# The caller's starter of the child host: the release reads start their
+# children through it, the same crate their laws bind their fake sites in.
+tehas-adapter-api = { path = "adapter-api" }
 
 [dev-dependencies]
 # The core's test hook (core/src/testing.rs), for the tests of this crate too.
 tehas-core = { path = "core", features = ["testing"] }
 regex = "1"
+# The kernel's file events, for the law of a session's end (src/login_token.rs).
+rustix = { version = "1", default-features = false, features = ["fs"] }
 # The store's test hook, which the history tests plant answers in.
 tehas-ops = { path = "ops", features = ["testing"] }
 # The dispatcher's read of a refresh request, which a test holds to the console's.
@@ -68,14 +76,41 @@ tehas-ports = { path = "ports" }
 # The MCP server's tool table, which the tool lines of the surface are read
 # from (tests/surface.rs).
 tehas-mcp = { path = "mcp" }
+# The adapter host's served sockets, which the console's and cycle's laws
+# bind in the tests so the attachment checker reads an issue through a fake
+# site handle (adapter-api/src/serve.rs).
+tehas-adapter-api = { path = "adapter-api" }
+# The database of an older version, made in the update tests
+# (tests/update_from_2_1.rs).
+rusqlite = { version = "0.41", features = ["bundled"] }
 
-# Line tables only, and no incremental data: a build of the workspace in the
-# dev and test profiles is about a third the size. Backtraces keep file and
-# line, which is why debug is not 0. The worst rebuild costs a few seconds,
-# the cold build saves more than that.
+# No debug info and no incremental data: a build of the workspace and its tests
+# takes about 9 GB, where line tables make it 28. A panic still names its file
+# and line, and a backtrace its functions. For lines in backtraces set
+# CARGO_PROFILE_DEV_DEBUG=line-tables-only, or =full for a debugger.
 [profile.dev]
-debug = "line-tables-only"
+debug = false
 incremental = false
+
+# The compiler of wasmtime, which the tests of the adapter host run on the
+# whole plugin each time they start a host: 80 seconds a time unoptimised, 7
+# with these. A clean build takes a few seconds more.
+[profile.dev.package.cranelift-codegen]
+opt-level = 2
+[profile.dev.package.cranelift-entity]
+opt-level = 2
+[profile.dev.package.cranelift-frontend]
+opt-level = 2
+[profile.dev.package.regalloc2]
+opt-level = 2
+[profile.dev.package.wasmtime-internal-cranelift]
+opt-level = 2
+
+# Some of tehas-core's tests check millions of cases on many cores. Optimised,
+# the longest takes about one minute in place of eight, and a full build a few
+# seconds more. The cases, the overflow checks and the debug assertions stay.
+[profile.dev.package.tehas-core]
+opt-level = 2
 
 [profile.release]
 strip = true

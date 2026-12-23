@@ -6,199 +6,862 @@
       "case": "the account of an id by a literal of digits",
       "group": "id",
       "port": "code-host.account_of_id",
-      "route": {"operation": "AccountOfId", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/42", "keys": [], "pools": ["calls"], "credential": "none", "variables": []}
+      "route": {
+        "operation": "AccountOfId",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/user/42",
+        "keys": [],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": []
+      }
     },
     {
       "case": "the account of an id by a single variable",
       "group": "id",
       "port": "code-host.account_of_id_var",
-      "route": {"operation": "AccountOfIdVar", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "bigid", "source": "argument"}]}
-    },
-    {
-      "case": "the account of an id by a variable declared a number",
-      "group": "id",
-      "port": "code-host.account_of_id_num",
-      "route": {"operation": "AccountOfIdNum", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "number", "source": "argument"}]}
+      "route": {
+        "operation": "AccountOfIdVar",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/user/{id}",
+        "keys": [],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": [
+          {
+            "name": "id",
+            "ty": "bigid",
+            "source": "adapter"
+          }
+        ]
+      }
     },
     {
       "case": "the account of a login by a literal",
       "group": "login",
       "port": "code-host.account_of_login",
-      "route": {"operation": "AccountOfLogin", "kind": "rest", "origin": "api", "method": "GET", "path": "/users/octocat", "keys": [], "pools": ["calls"], "credential": "none", "variables": []}
+      "route": {
+        "operation": "AccountOfLogin",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/users/octocat",
+        "keys": [],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": []
+      }
     },
     {
       "case": "the account of a login by a single variable",
       "group": "login",
       "port": "code-host.account_of_login_var",
-      "route": {"operation": "AccountOfLoginVar", "kind": "rest", "origin": "api", "method": "GET", "path": "/users/{login}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "login", "ty": "login", "source": "argument"}]}
+      "route": {
+        "operation": "AccountOfLoginVar",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/users/{login}",
+        "keys": [],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": [
+          {
+            "name": "login",
+            "ty": "login",
+            "source": "adapter"
+          }
+        ]
+      }
     }
   ],
   "refused": [
     {
       "case": "a write of the account of an id",
-      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "POST", "path": "/user/42", "keys": [], "pools": ["writes"], "credential": "none", "variables": []}
+      "route": {
+        "operation": "AccountRefused",
+        "kind": "rest",
+        "origin": "api",
+        "method": "POST",
+        "path": "/user/42",
+        "keys": [],
+        "pools": [
+          "writes"
+        ],
+        "credential": "none",
+        "variables": []
+      },
+      "message": "a route of no place"
     },
     {
       "case": "a write of the account of a login",
-      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "POST", "path": "/users/octocat", "keys": [], "pools": ["writes"], "credential": "none", "variables": []}
+      "route": {
+        "operation": "AccountRefused",
+        "kind": "rest",
+        "origin": "api",
+        "method": "POST",
+        "path": "/users/octocat",
+        "keys": [],
+        "pools": [
+          "writes"
+        ],
+        "credential": "none",
+        "variables": []
+      },
+      "message": "a route of no place"
     },
     {
       "case": "a repository named past the login",
-      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/users/x/repos/y", "keys": [], "pools": ["calls"], "credential": "none", "variables": []}
+      "route": {
+        "operation": "AccountRefused",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/users/x/repos/y",
+        "keys": [],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": []
+      },
+      "message": "a route of no place"
     },
     {
       "case": "an id one segment deeper",
-      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/1/x", "keys": [], "pools": ["calls"], "credential": "none", "variables": []}
+      "route": {
+        "operation": "AccountRefused",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/user/1/x",
+        "keys": [],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": []
+      },
+      "message": "a route of no place"
     },
     {
       "case": "a variable id one segment deeper",
-      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}/x", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "bigid", "source": "argument"}]}
+      "route": {
+        "operation": "AccountRefused",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/user/{id}/x",
+        "keys": [],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": [
+          {
+            "name": "id",
+            "ty": "bigid",
+            "source": "adapter"
+          }
+        ]
+      },
+      "message": "a route of no place"
     },
     {
       "case": "a login past its segment",
-      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/users/{login}/repos", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "login", "ty": "login", "source": "argument"}]}
+      "route": {
+        "operation": "AccountRefused",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/users/{login}/repos",
+        "keys": [],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": [
+          {
+            "name": "login",
+            "ty": "login",
+            "source": "adapter"
+          }
+        ]
+      },
+      "message": "a route of no place"
     },
     {
       "case": "bare users",
-      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/users", "keys": [], "pools": ["calls"], "credential": "none", "variables": []}
+      "route": {
+        "operation": "AccountRefused",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/users",
+        "keys": [],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": []
+      },
+      "message": "a route of no place"
     },
     {
       "case": "bare user",
-      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user", "keys": [], "pools": ["calls"], "credential": "none", "variables": []}
+      "route": {
+        "operation": "AccountRefused",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/user",
+        "keys": [],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": []
+      },
+      "message": "a route of no place"
     },
     {
       "case": "users with a trailing slash",
-      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/users/", "keys": [], "pools": ["calls"], "credential": "none", "variables": []}
+      "route": {
+        "operation": "AccountRefused",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/users/",
+        "keys": [],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": []
+      },
+      "message": "a route of no place"
     },
     {
       "case": "user with a trailing slash",
-      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/", "keys": [], "pools": ["calls"], "credential": "none", "variables": []}
+      "route": {
+        "operation": "AccountRefused",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/user/",
+        "keys": [],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": []
+      },
+      "message": "a route of no place"
     },
     {
       "case": "an id percent escaped",
-      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/%34%32", "keys": [], "pools": ["calls"], "credential": "none", "variables": []}
+      "route": {
+        "operation": "AccountRefused",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/user/%34%32",
+        "keys": [],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": []
+      },
+      "message": "a route of no place"
     },
     {
       "case": "a login percent escaped",
-      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/users/%6Fctocat", "keys": [], "pools": ["calls"], "credential": "none", "variables": []}
+      "route": {
+        "operation": "AccountRefused",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/users/%6Fctocat",
+        "keys": [],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": []
+      },
+      "message": "a route of no place"
     },
     {
       "case": "the account of an id in capitals",
-      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/User/42", "keys": [], "pools": ["calls"], "credential": "none", "variables": []}
+      "route": {
+        "operation": "AccountRefused",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/User/42",
+        "keys": [],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": []
+      },
+      "message": "a route of no place"
     },
     {
       "case": "the account of a login in capitals",
-      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/USERS/octocat", "keys": [], "pools": ["calls"], "credential": "none", "variables": []}
+      "route": {
+        "operation": "AccountRefused",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/USERS/octocat",
+        "keys": [],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": []
+      },
+      "message": "a route of no place"
     },
     {
       "case": "two variables for one account",
-      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/users/{first}{last}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "first", "ty": "text(100)", "source": "argument"}, {"name": "last", "ty": "text(100)", "source": "argument"}]}
+      "route": {
+        "operation": "AccountRefused",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/users/{first}{last}",
+        "keys": [],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": [
+          {
+            "name": "first",
+            "ty": "text(100)",
+            "source": "adapter"
+          },
+          {
+            "name": "last",
+            "ty": "text(100)",
+            "source": "adapter"
+          }
+        ]
+      },
+      "message": "a route of no place"
     },
     {
       "case": "a repository by its id keeps its own refusal",
-      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/repositories/1", "keys": [], "pools": ["calls"], "credential": "none", "variables": []}
+      "route": {
+        "operation": "AccountRefused",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/repositories/1",
+        "keys": [],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": []
+      },
+      "message": "a route of no place"
     }
   ],
   "refused_types": [
     {
       "case": "the account of an id by a variable declared a login",
       "group": "id",
-      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "login", "source": "argument"}]}
+      "route": {
+        "operation": "AccountRefused",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/user/{id}",
+        "keys": [],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": [
+          {
+            "name": "id",
+            "ty": "login",
+            "source": "adapter"
+          }
+        ]
+      },
+      "message": "the route and the row are apart on its kind and source"
     },
     {
       "case": "the account of an id by a variable declared a label",
       "group": "id",
-      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "label", "source": "argument"}]}
+      "route": {
+        "operation": "AccountRefused",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/user/{id}",
+        "keys": [],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": [
+          {
+            "name": "id",
+            "ty": "label",
+            "source": "adapter"
+          }
+        ]
+      },
+      "message": "the route and the row are apart on its kind and source"
     },
     {
       "case": "the account of an id by a variable declared a tag",
       "group": "id",
-      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "tag", "source": "argument"}]}
+      "route": {
+        "operation": "AccountRefused",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/user/{id}",
+        "keys": [],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": [
+          {
+            "name": "id",
+            "ty": "tag",
+            "source": "adapter"
+          }
+        ]
+      },
+      "message": "the route and the row are apart on its kind and source"
     },
     {
       "case": "the account of an id by a variable declared a sha",
       "group": "id",
-      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "sha", "source": "argument"}]}
+      "route": {
+        "operation": "AccountRefused",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/user/{id}",
+        "keys": [],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": [
+          {
+            "name": "id",
+            "ty": "sha",
+            "source": "adapter"
+          }
+        ]
+      },
+      "message": "the route and the row are apart on its kind and source"
     },
     {
       "case": "the account of an id by a variable declared a ref",
       "group": "id",
-      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "ref", "source": "argument"}]}
+      "route": {
+        "operation": "AccountRefused",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/user/{id}",
+        "keys": [],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": [
+          {
+            "name": "id",
+            "ty": "ref",
+            "source": "adapter"
+          }
+        ]
+      },
+      "message": "the route and the row are apart on its kind and source"
     },
     {
       "case": "the account of an id by a variable declared a datetime",
       "group": "id",
-      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "datetime", "source": "argument"}]}
+      "route": {
+        "operation": "AccountRefused",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/user/{id}",
+        "keys": [],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": [
+          {
+            "name": "id",
+            "ty": "datetime",
+            "source": "adapter"
+          }
+        ]
+      },
+      "message": "the route and the row are apart on its kind and source"
     },
     {
       "case": "the account of an id by a variable declared a bool",
       "group": "id",
-      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "bool", "source": "argument"}]}
+      "route": {
+        "operation": "AccountRefused",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/user/{id}",
+        "keys": [],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": [
+          {
+            "name": "id",
+            "ty": "bool",
+            "source": "adapter"
+          }
+        ]
+      },
+      "message": "the route and the row are apart on its kind and source"
     },
     {
       "case": "the account of an id by a variable declared a text",
       "group": "id",
-      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "text(10)", "source": "argument"}]}
+      "route": {
+        "operation": "AccountRefused",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/user/{id}",
+        "keys": [],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": [
+          {
+            "name": "id",
+            "ty": "text(10)",
+            "source": "adapter"
+          }
+        ]
+      },
+      "message": "the route and the row are apart on its kind and source"
     },
     {
       "case": "the account of an id by a variable declared an id",
       "group": "id",
-      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "id", "source": "argument"}]}
+      "route": {
+        "operation": "AccountRefused",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/user/{id}",
+        "keys": [],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": [
+          {
+            "name": "id",
+            "ty": "id",
+            "source": "adapter"
+          }
+        ]
+      },
+      "message": "a variable's ty is a word of host/docs/contract.md, as api/adapter-routes.schema.json has it"
     },
     {
       "case": "the account of an id by a variable declared a number with a suffix",
       "group": "id",
-      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "number?", "source": "argument"}]}
+      "route": {
+        "operation": "AccountRefused",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/user/{id}",
+        "keys": [],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": [
+          {
+            "name": "id",
+            "ty": "number?",
+            "source": "adapter"
+          }
+        ]
+      },
+      "message": "the route and the row are apart on its kind and source"
     },
     {
       "case": "the account of an id by a variable declared a big id with a suffix",
       "group": "id",
-      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "bigid?", "source": "argument"}]}
+      "route": {
+        "operation": "AccountRefused",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/user/{id}",
+        "keys": [],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": [
+          {
+            "name": "id",
+            "ty": "bigid?",
+            "source": "adapter"
+          }
+        ]
+      },
+      "message": "the route and the row are apart on its kind and source"
     },
     {
       "case": "the account of an id by a variable declared a list of numbers",
       "group": "id",
-      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "list(number)", "source": "argument"}]}
+      "route": {
+        "operation": "AccountRefused",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/user/{id}",
+        "keys": [],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": [
+          {
+            "name": "id",
+            "ty": "list(number)",
+            "source": "adapter"
+          }
+        ]
+      },
+      "message": "the route and the row are apart on its kind and source"
     },
     {
       "case": "the account of an id by a variable declared a list of big ids",
       "group": "id",
-      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": [{"name": "id", "ty": "list(bigid)", "source": "argument"}]}
+      "route": {
+        "operation": "AccountRefused",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/user/{id}",
+        "keys": [],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": [
+          {
+            "name": "id",
+            "ty": "list(bigid)",
+            "source": "adapter"
+          }
+        ]
+      },
+      "message": "the route and the row are apart on its kind and source"
+    },
+    {
+      "case": "the account of an id by a variable declared a number",
+      "group": "id",
+      "port": "code-host.account_of_id_num",
+      "route": {
+        "operation": "AccountOfIdNum",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/user/{id}",
+        "keys": [],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": [
+          {
+            "name": "id",
+            "ty": "number",
+            "source": "adapter"
+          }
+        ]
+      },
+      "message": "the route and the row are apart on its kind and source"
     }
   ],
   "refused_undeclared": [
     {
       "case": "the account of an id by a variable the table never declares",
       "group": "id",
-      "route": {"operation": "AccountRefused", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "none", "variables": []}
+      "route": {
+        "operation": "AccountRefused",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/user/{id}",
+        "keys": [],
+        "pools": [
+          "calls"
+        ],
+        "credential": "none",
+        "variables": []
+      },
+      "message": "the path binds it with no variable for it"
     }
   ],
   "credential": {
-    "origin": {"id": "api", "host": "api.example.com"},
+    "origin": {
+      "id": "api",
+      "host": "api.example.com"
+    },
     "routes": [
-      {"operation": "RepositoryRead", "kind": "rest", "origin": "api", "method": "GET", "path": "/repos/acme/{repo}/issues", "keys": [], "pools": ["calls"], "credential": "@C@", "variables": [{"name": "repo", "ty": "text(100)", "source": "instance"}]},
-      {"operation": "AccountOfId", "kind": "rest", "origin": "api", "method": "GET", "path": "/user/{id}", "keys": [], "pools": ["calls"], "credential": "@C@", "variables": [{"name": "id", "ty": "bigid", "source": "argument"}]},
-      {"operation": "AccountOfLogin", "kind": "rest", "origin": "api", "method": "GET", "path": "/users/{login}", "keys": [], "pools": ["calls"], "credential": "@C@", "variables": [{"name": "login", "ty": "login", "source": "argument"}]}
+      {
+        "operation": "RepositoryRead",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/repos/{owner}/{repo}/issues",
+        "keys": [],
+        "pools": [
+          "calls"
+        ],
+        "credential": "@C@",
+        "variables": [
+          {
+            "name": "owner",
+            "ty": "text(100)",
+            "source": "instance"
+          },
+          {
+            "name": "repo",
+            "ty": "text(100)",
+            "source": "instance"
+          }
+        ]
+      },
+      {
+        "operation": "AccountOfId",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/user/{id}",
+        "keys": [],
+        "pools": [
+          "calls"
+        ],
+        "credential": "@C@",
+        "variables": [
+          {
+            "name": "id",
+            "ty": "bigid",
+            "source": "adapter"
+          }
+        ]
+      },
+      {
+        "operation": "AccountOfLogin",
+        "kind": "rest",
+        "origin": "api",
+        "method": "GET",
+        "path": "/users/{login}",
+        "keys": [],
+        "pools": [
+          "calls"
+        ],
+        "credential": "@C@",
+        "variables": [
+          {
+            "name": "login",
+            "ty": "login",
+            "source": "adapter"
+          }
+        ]
+      }
     ],
     "methods": [
-      {"name": "code-host.repository_read", "operation": "RepositoryRead"},
-      {"name": "code-host.account_of_id", "operation": "AccountOfId"},
-      {"name": "code-host.account_of_login", "operation": "AccountOfLogin"}
+      {
+        "name": "code-host.repository_read",
+        "operation": "RepositoryRead"
+      },
+      {
+        "name": "code-host.account_of_id",
+        "operation": "AccountOfId"
+      },
+      {
+        "name": "code-host.account_of_login",
+        "operation": "AccountOfLogin"
+      }
     ],
     "cases": [
       {
         "port": "code-host.repository_read",
-        "request": {"method": "GET", "path": "/repos/acme/{repo}/issues", "args": []},
+        "request": {
+          "method": "GET",
+          "path": "/repos/{owner}/{repo}/issues",
+          "args": []
+        },
         "sends": "/repos/acme/widgets/issues"
       },
       {
         "port": "code-host.account_of_id",
-        "request": {"method": "GET", "path": "/user/{id}", "args": [["id", "583231"]]},
+        "request": {
+          "method": "GET",
+          "path": "/user/{id}",
+          "args": [
+            [
+              "id",
+              "583231"
+            ]
+          ]
+        },
         "sends": "/user/583231"
       },
       {
         "port": "code-host.account_of_login",
-        "request": {"method": "GET", "path": "/users/{login}", "args": [["login", "octocat"]]},
+        "request": {
+          "method": "GET",
+          "path": "/users/{login}",
+          "args": [
+            [
+              "login",
+              "octocat"
+            ]
+          ]
+        },
         "sends": "/users/octocat"
       }
     ]

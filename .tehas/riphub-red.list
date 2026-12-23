@@ -1,0 +1,3 @@
+# Red test targets of the alpha stage, per package. The list only shrinks;
+# it is empty at the first beta. One line per package and test target:
+# <package directory> <space> <test target name>.

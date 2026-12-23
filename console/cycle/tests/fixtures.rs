@@ -10,6 +10,8 @@
 //! park with the same ones, say the same `done` line, and make the same writes
 //! to GitHub in the same order.
 
+mod common;
+
 use serde_json::Value;
 use std::fs;
 use tehas_cycle::report::{last_attempts, report, Action, Given};
@@ -145,7 +147,8 @@ fn the_reports_of_the_bash_cases() {
         for c in cases {
             count += 1;
             let name = format!("{suite}: {}", c["case"].as_str().unwrap_or("?"));
-            let facts = Facts::from_json(&c["facts"]).unwrap();
+            let mut facts = Facts::from_json(&c["facts"]).unwrap();
+            facts.site = common::fixture_site();
             let mut gh = Given(c["facts"]["github"].clone());
             let mut r = report(&facts, &mut gh);
             last_attempts(&mut r, &facts, &mut gh);
@@ -239,7 +242,8 @@ fn refused(rc: i64, note: bool) -> (Vec<String>, String) {
     if note {
         c["facts"]["files"]["lean-refused"] = "".into();
     }
-    let facts = Facts::from_json(&c["facts"]).unwrap();
+    let mut facts = Facts::from_json(&c["facts"]).unwrap();
+    facts.site = common::fixture_site();
     let r = report(&facts, &mut Given(c["facts"]["github"].clone()));
     let said = r.actions.iter().find_map(|a| match a {
         Action::Park(p) => Some(format!("{p:?}")),
@@ -281,7 +285,8 @@ fn the_park_of_a_refused_lean_start_is_on_record_as_one() {
         if note {
             c["facts"]["files"]["lean-refused"] = "".into();
         }
-        let facts = Facts::from_json(&c["facts"]).unwrap();
+        let mut facts = Facts::from_json(&c["facts"]).unwrap();
+        facts.site = common::fixture_site();
         let r = report(&facts, &mut Given(c["facts"]["github"].clone()));
         r.actions
             .into_iter()
@@ -338,7 +343,8 @@ fn refresh_parked(note: Option<&str>) -> (Vec<String>, tehas_cycle::report::Park
     if let Some(n) = note {
         c["facts"]["files"]["refresh-conflict"] = n.into();
     }
-    let facts = Facts::from_json(&c["facts"]).unwrap();
+    let mut facts = Facts::from_json(&c["facts"]).unwrap();
+    facts.site = common::fixture_site();
     let r = report(&facts, &mut Given(c["facts"]["github"].clone()));
     let end = end_words(&r);
     let park = r
@@ -409,7 +415,8 @@ fn check_refused(note: Option<&str>, lean: bool) -> (Vec<String>, String) {
     if let Some(n) = note {
         c["facts"]["files"]["refused"] = n.into();
     }
-    let facts = Facts::from_json(&c["facts"]).unwrap();
+    let mut facts = Facts::from_json(&c["facts"]).unwrap();
+    facts.site = common::fixture_site();
     let r = report(&facts, &mut Given(c["facts"]["github"].clone()));
     let p = r
         .actions
@@ -555,7 +562,8 @@ fn a_start_refused_before_its_runner_logs_the_refusal_not_a_missing_result() {
         })
         .unwrap();
     c["facts"]["files"]["refused"] = "caps-lacking\nthe input PI_ENSEMBLE_X\n".into();
-    let facts = Facts::from_json(&c["facts"]).unwrap();
+    let mut facts = Facts::from_json(&c["facts"]).unwrap();
+    facts.site = common::fixture_site();
     let r = report(&facts, &mut Given(c["facts"]["github"].clone()));
     assert_eq!(
         r.log,
@@ -571,7 +579,8 @@ fn a_start_refused_before_its_runner_logs_the_refusal_not_a_missing_result() {
     assert_eq!(r.refused_why, "the sandbox image lacks what it was given");
     // A run that ran and left no result still warns.
     c["facts"]["files"]["runner_exit"] = "0\n".into();
-    let facts = Facts::from_json(&c["facts"]).unwrap();
+    let mut facts = Facts::from_json(&c["facts"]).unwrap();
+    facts.site = common::fixture_site();
     let r = report(&facts, &mut Given(c["facts"]["github"].clone()));
     assert!(
         r.log
@@ -606,7 +615,8 @@ fn a_repeat_park_says_so_in_the_host_s_words() {
 fn a_history_that_cannot_be_read_says_nothing_of_a_repeat() {
     let mut c = said("park", "This park repeats the one before it").remove(0);
     c["facts"]["history"] = serde_json::json!({"error": "busy"});
-    let facts = Facts::from_json(&c["facts"]).unwrap();
+    let mut facts = Facts::from_json(&c["facts"]).unwrap();
+    facts.site = common::fixture_site();
     let r = report(&facts, &mut Given(c["facts"]["github"].clone()));
     let said = format!("{:?}", r.actions);
     assert!(!said.contains("repeats the one before it"), "{said}");
@@ -678,7 +688,8 @@ fn a_reason_that_reads_like_an_outage_is_no_outage_without_its_kind() {
     );
     c["facts"]["files"]["progress.json"] =
         serde_json::json!(r#"{"reason":"Connection error. 502"}"#);
-    let facts = Facts::from_json(&c["facts"]).unwrap();
+    let mut facts = Facts::from_json(&c["facts"]).unwrap();
+    facts.site = common::fixture_site();
     let r = report(&facts, &mut Given(c["facts"]["github"].clone()));
     assert!(r.log.is_empty(), "{:?}", r.log);
     assert!(
@@ -704,7 +715,8 @@ fn stop_with(prs: Value) -> String {
         })
         .unwrap();
     c["facts"]["github"]["prs"] = prs;
-    let facts = Facts::from_json(&c["facts"]).unwrap();
+    let mut facts = Facts::from_json(&c["facts"]).unwrap();
+    facts.site = common::fixture_site();
     let r = report(&facts, &mut Given(c["facts"]["github"].clone()));
     assert_eq!(r.arm, "parked");
     r.actions
@@ -776,9 +788,7 @@ fn a_stop_with_a_draft_pull_request_says_it_is_a_draft() {
         "{said}"
     );
     assert!(
-        said.contains(
-            "Its branch has an open pull request: https://github.com/acme/widget/pull/67"
-        ),
+        said.contains("Its branch has an open pull request: https://fake.test/acme/widget/c/67"),
         "{said}"
     );
 }
@@ -801,7 +811,8 @@ fn no_comment_says_without_a_pull_request_and_names_one() {
         let path = format!("{}/tests/fixtures/{suite}.json", env!("CARGO_MANIFEST_DIR"));
         let cases: Vec<Value> = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
         for c in cases {
-            let facts = Facts::from_json(&c["facts"]).unwrap();
+            let mut facts = Facts::from_json(&c["facts"]).unwrap();
+            facts.site = common::fixture_site();
             let r = report(&facts, &mut Given(c["facts"]["github"].clone()));
             for a in &r.actions {
                 let said = match a {
@@ -865,13 +876,15 @@ fn a_park_of_a_retry_is_not_made_by_an_earlier_attempts_pull_request() {
         .unwrap();
     c["facts"]["github"]["prs"] = serde_json::json!([]);
     c["facts"]["github"]["attention"] = serde_json::json!(false);
-    let plain = Facts::from_json(&c["facts"]).unwrap();
+    let mut plain = Facts::from_json(&c["facts"]).unwrap();
+    plain.site = common::fixture_site();
     let plain = report(&plain, &mut Given(c["facts"]["github"].clone()));
     assert_eq!(plain.arm, "parked", "{}", plain.arm);
     for state in ["CLOSED", "MERGED"] {
         let mut with = c.clone();
         with["facts"]["github"]["prs"] = earlier_pr(state, "2026-11-01T09:38:00Z");
-        let facts = Facts::from_json(&with["facts"]).unwrap();
+        let mut facts = Facts::from_json(&with["facts"]).unwrap();
+        facts.site = common::fixture_site();
         let r = report(&facts, &mut Given(with["facts"]["github"].clone()));
         assert_eq!(r.arm, plain.arm, "{state}: {}", r.arm);
         assert_eq!(r.done, plain.done, "{state}: {}", r.done);
@@ -879,7 +892,7 @@ fn a_park_of_a_retry_is_not_made_by_an_earlier_attempts_pull_request() {
         assert!(!r.arm.starts_with("pr-closed"), "{state}: {}", r.arm);
         assert!(!r.done.contains("status=merged"), "{state}: {}", r.done);
         assert!(
-            !on_issue(&r).contains("pull/4"),
+            !on_issue(&r).contains("widget/c/4"),
             "{state}: {}",
             on_issue(&r)
         );
@@ -887,10 +900,11 @@ fn a_park_of_a_retry_is_not_made_by_an_earlier_attempts_pull_request() {
         // own: it is the one thing that makes the earlier one wrong.
         let mut own = c.clone();
         own["facts"]["github"]["prs"] = earlier_pr(state, "2026-11-01T09:40:00Z");
-        let facts = Facts::from_json(&own["facts"]).unwrap();
+        let mut facts = Facts::from_json(&own["facts"]).unwrap();
+        facts.site = common::fixture_site();
         let own = report(&facts, &mut Given(own["facts"]["github"].clone()));
         assert!(
-            on_issue(&own).contains("pull/4"),
+            on_issue(&own).contains("widget/c/4"),
             "{state}: the cycle's own pull request is said nowhere: {}",
             on_issue(&own)
         );
@@ -912,7 +926,8 @@ fn refresh_of_an_older_pr(state: &str) -> (Value, tehas_cycle::Report) {
         .unwrap();
     c["facts"]["github"]["prs"][0]["createdAt"] = "2026-10-20T08:00:00Z".into();
     c["facts"]["github"]["prs"][0]["state"] = state.into();
-    let facts = Facts::from_json(&c["facts"]).unwrap();
+    let mut facts = Facts::from_json(&c["facts"]).unwrap();
+    facts.site = common::fixture_site();
     let r = report(&facts, &mut Given(c["facts"]["github"].clone()));
     (c, r)
 }
@@ -924,7 +939,7 @@ fn refresh_of_an_older_pr(state: &str) -> (Value, tehas_cycle::Report) {
 fn a_refresh_ends_on_the_open_pull_request_an_earlier_cycle_opened() {
     let (c, r) = refresh_of_an_older_pr("OPEN");
     assert_eq!(r.done, c["expect"]["done"].as_str().unwrap(), "{}", r.done);
-    assert!(r.done.contains("pr=https://github.com/acme/widget/pull/9"));
+    assert!(r.done.contains("pr=https://fake.test/acme/widget/c/9"));
     assert!(
         r.actions
             .iter()
@@ -948,8 +963,12 @@ fn a_refresh_whose_older_pull_request_merged_is_merged_outside() {
 #[test]
 fn a_refresh_takes_no_other_older_merged_pull_request() {
     let (mut c, _) = refresh_of_an_older_pr("MERGED");
-    c["facts"]["github"]["prs"][0]["url"] = "https://github.com/acme/widget/pull/90".into();
-    let facts = Facts::from_json(&c["facts"]).unwrap();
+    c["facts"]["github"]["prs"][0]["url"] = "https://fake.test/acme/widget/c/90".into();
+    // A different pull request of the branch: its digest entry carries its
+    // own number, as the port gives every entry its own.
+    c["facts"]["github"]["prs"][0]["number"] = serde_json::json!(90);
+    let mut facts = Facts::from_json(&c["facts"]).unwrap();
+    facts.site = common::fixture_site();
     let r = report(&facts, &mut Given(c["facts"]["github"].clone()));
     assert_ne!(r.arm, "merged-outside", "{}", r.arm);
     assert!(!r.done.contains("status=merged"), "{}", r.done);

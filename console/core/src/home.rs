@@ -63,9 +63,9 @@ pub enum State {
     /// answer, `plugin` and `text` beside each (`plugin::gate`).
     GateHeld,
     /// The recent failures of GitHub calls.
-    GithubFailures,
+    AdapterFailures,
     /// The log of the writes made to GitHub.
-    GithubWrites,
+    AdapterWrites,
     /// The messages `tehas host-message` keeps.
     HostMessages,
     /// The pins of the state labels to their node ids.
@@ -84,6 +84,10 @@ pub enum State {
     /// Written once by `tehas update` beside a pause it carried from the
     /// old control issue (src/update/carry.rs).
     PauseCarried,
+    /// The mark an upstream setup leaves when no adapter host answered and
+    /// the project id could not be put on record: the first start of the
+    /// poll with an answering host records it and takes the mark away.
+    PinOwed,
     /// The day of model tokens per plugin, kept by core
     /// (`plugin::day::DayBook`).
     PluginDay,
@@ -99,8 +103,6 @@ pub enum State {
     PublishLock,
     /// The record of a sandbox that cannot push.
     PushFault,
-    /// Where the push probe copies the checkout for its one check.
-    PushProbe,
     /// The local records of starts a read-only host made.
     ReadOnly,
     /// The writes a read-only host did not make.
@@ -167,8 +169,8 @@ impl State {
             State::EgressLock => "state/egress.lock",
             State::FirstInstall => "state/first-install",
             State::GateHeld => "state/gate-held.json",
-            State::GithubFailures => "state/github-failures",
-            State::GithubWrites => "state/github-writes.log",
+            State::AdapterFailures => "state/adapter-failures",
+            State::AdapterWrites => "state/adapter-writes.log",
             State::HostMessages => "state/host-messages.json",
             State::LabelPins => "state/labels",
             State::Ledger => "state/ledger.json",
@@ -177,6 +179,7 @@ impl State {
             State::McpFetchLock => "state/mcp-fetch.lock",
             State::Pause => "state/pause.json",
             State::PauseCarried => "state/pause-carried",
+            State::PinOwed => "state/project-pin-owed",
             State::PluginDay => "state/plugin-day.json",
             State::PluginDayLock => "state/plugin-day.lock",
             State::PluginFiles => "state/plugin-files",
@@ -184,7 +187,6 @@ impl State {
             State::PlatformNewest => "state/platform-newest",
             State::PublishLock => "state/publish.lock",
             State::PushFault => "state/push-fault.json",
-            State::PushProbe => "state/push-probe",
             State::ReadOnly => "state/read-only",
             State::ReadOnlyLog => "state/read-only.log",
             State::Refined => "state/refined.jsonl",
@@ -216,7 +218,11 @@ pub enum TokenDir {
     Cycle,
     /// The token of a planning turn and of a session.
     Session,
-    /// The plugin gate's token, for its access questions alone.
+    /// The plugin gate's reads token. Its own folder since the gate's
+    /// reads ask took the place of the old `--access` ask: a kept token
+    /// of that ask, made for access questions with Metadata read, sits
+    /// in `state/adapter-access` and can never answer the reads ask
+    /// (tehas-app/tehas-factory#5226).
     Access,
     /// The token of the update's read of tehas's releases, with the
     /// installation and login of the release repository's owner beside it.
@@ -224,27 +230,39 @@ pub enum TokenDir {
     /// The tokens callers give their sessions, a directory for each login
     /// ([`Home::login_token_dir`]). Not the app's: a person's.
     Logins,
+    /// The factory's own git signs its clone, fetch and read of origin
+    /// with the token kept here: reads, nothing written
+    /// (tehas-app/tehas-factory#5560). A TokenDir so the sweeps of setup
+    /// reach it: a kept token of another App or repository is stale.
+    GitRead,
+    /// The token the factory's git pushes with: contents write, kept
+    /// apart from the read token (tehas-app/tehas-factory#5560).
+    GitPush,
 }
 
 impl TokenDir {
-    pub const ALL: [TokenDir; 6] = [
+    pub const ALL: [TokenDir; 8] = [
         TokenDir::App,
         TokenDir::Cycle,
         TokenDir::Session,
         TokenDir::Access,
         TokenDir::Release,
         TokenDir::Logins,
+        TokenDir::GitRead,
+        TokenDir::GitPush,
     ];
 
     /// The path relative to the home, for the consts and tests that pin it.
     pub const fn relative(self) -> &'static str {
         match self {
             TokenDir::App => "state/github",
-            TokenDir::Cycle => "state/github-cycle",
-            TokenDir::Session => "state/github-session",
-            TokenDir::Access => "state/github-access",
-            TokenDir::Release => "state/github-release",
-            TokenDir::Logins => "state/github-logins",
+            TokenDir::Cycle => "state/adapter-cycle",
+            TokenDir::Session => "state/adapter-session",
+            TokenDir::Access => "state/adapter-read",
+            TokenDir::Release => "state/adapter-release",
+            TokenDir::Logins => "state/adapter-logins",
+            TokenDir::GitRead => "state/git-read",
+            TokenDir::GitPush => "state/git-push",
         }
     }
 }
@@ -405,10 +423,21 @@ impl Home {
         self.root.join(t.relative())
     }
 
-    /// `state/github-logins/<login>`, the token directory of one caller's
+    /// `state/adapter-logins/<login>`, the token directory of one caller's
     /// login, as the caller of it has folded and checked the login.
     pub fn login_token_dir(&self, login: &str) -> PathBuf {
         self.token_dir(TokenDir::Logins).join(login)
+    }
+
+    /// `state/git-read` or `state/git-push`: the token directories the
+    /// factory's own git calls keep their tokens in on the direct path,
+    /// one per ask, so a push never rides a write token into a clone
+    /// (tehas-app/tehas-factory#5560). The road's git keeps them; the
+    /// helper of `host/sandbox/tehas-git-credential` reads `user` and
+    /// `token` from one named by `TEHAS_CREDENTIAL_DIR`.
+    pub fn git_token_dir(&self, push: bool) -> PathBuf {
+        self.state_dir()
+            .join(if push { "git-push" } else { "git-read" })
     }
 
     /// `live/`, the views the factory publishes, for the mount and the MCP
@@ -517,8 +546,8 @@ mod tests {
             (State::EgressLock, "/h/state/egress.lock"),
             (State::FirstInstall, "/h/state/first-install"),
             (State::GateHeld, "/h/state/gate-held.json"),
-            (State::GithubFailures, "/h/state/github-failures"),
-            (State::GithubWrites, "/h/state/github-writes.log"),
+            (State::AdapterFailures, "/h/state/adapter-failures"),
+            (State::AdapterWrites, "/h/state/adapter-writes.log"),
             (State::HostMessages, "/h/state/host-messages.json"),
             (State::LabelPins, "/h/state/labels"),
             (State::Ledger, "/h/state/ledger.json"),
@@ -533,7 +562,6 @@ mod tests {
             (State::PlatformNewest, "/h/state/platform-newest"),
             (State::PublishLock, "/h/state/publish.lock"),
             (State::PushFault, "/h/state/push-fault.json"),
-            (State::PushProbe, "/h/state/push-probe"),
             (State::ReadOnly, "/h/state/read-only"),
             (State::ReadOnlyLog, "/h/state/read-only.log"),
             (State::Refined, "/h/state/refined.jsonl"),
@@ -628,11 +656,13 @@ mod tests {
     fn each_token_dir_is_its_directory() {
         let cases = [
             (TokenDir::App, "/h/state/github"),
-            (TokenDir::Cycle, "/h/state/github-cycle"),
-            (TokenDir::Session, "/h/state/github-session"),
-            (TokenDir::Access, "/h/state/github-access"),
-            (TokenDir::Release, "/h/state/github-release"),
-            (TokenDir::Logins, "/h/state/github-logins"),
+            (TokenDir::Cycle, "/h/state/adapter-cycle"),
+            (TokenDir::Session, "/h/state/adapter-session"),
+            (TokenDir::Access, "/h/state/adapter-read"),
+            (TokenDir::Release, "/h/state/adapter-release"),
+            (TokenDir::Logins, "/h/state/adapter-logins"),
+            (TokenDir::GitRead, "/h/state/git-read"),
+            (TokenDir::GitPush, "/h/state/git-push"),
         ];
         for (t, want) in cases {
             assert_eq!(at(h().token_dir(t)), want, "{t:?}");
@@ -641,16 +671,22 @@ mod tests {
             TokenDir::ALL.map(|t| t.relative()),
             [
                 "state/github",
-                "state/github-cycle",
-                "state/github-session",
-                "state/github-access",
-                "state/github-release",
-                "state/github-logins"
+                "state/adapter-cycle",
+                "state/adapter-session",
+                "state/adapter-read",
+                "state/adapter-release",
+                "state/adapter-logins",
+                "state/git-read",
+                "state/git-push"
             ]
         );
+        // The git asks' folders are TokenDirs: the sweeps of setup reach
+        // them (tehas-app/tehas-factory#5560).
+        assert_eq!(at(h().git_token_dir(false)), "/h/state/git-read");
+        assert_eq!(at(h().git_token_dir(true)), "/h/state/git-push");
         assert_eq!(
             at(h().login_token_dir("alice")),
-            "/h/state/github-logins/alice"
+            "/h/state/adapter-logins/alice"
         );
     }
 }

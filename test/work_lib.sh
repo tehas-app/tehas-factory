@@ -171,7 +171,6 @@ if [ "$1" = image ]; then
   exit
 fi
 printf "%s\n" "$@" >"$T/calls/docker.args.$$"
-printf "%s\n" "${GH_TOKEN:-}" >"$T/calls/docker.token"
 prev=""
 for a in "$@"; do
   if [ "$prev" = --cidfile ]; then
@@ -287,16 +286,6 @@ env_ok=("TEHAS_CGROUP_ROOT=$T_CGROUP" "TEHAS_DRIVER=lean")
 # lean, and a line of classic is refused, as is every other ask for the old
 # driver: lean has been the only driver since 2.2.
 T_MINIMAL+=("TEHAS_DRIVER=lean")
-# lean_record <home> <issue>: an approval whose input names driver lean,
-# as every 2.2 start writes it, and the issue body its hash was taken of.
-lean_record() {
-  printf '{"links": [], "driver": "lean"}' >"$T/lean-input.json"
-  printf '{"number":7,"html_url":"https://github.com/acme/widget/issues/7","title":"Issue 7","state":"open","state_reason":null,"body":"Words.","user":{"login":"alice","id":101,"type":"User"},"author_association":"OWNER","labels":[],"assignees":[],"milestone":null,"comments":0,"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","closed_at":null}\n' >"$T/issue.json"
-  t_approve "$1" "$2" alice approved 1760000000 --input-file "$T/lean-input.json"
-  # A start follows an approval that has run: the row is claimed first, the
-  # way the dispatcher claims it before the unit's start reads it.
-  t_started "$1" "$2"
-}
 
 runner=/opt/pi-rukas/bin/pi-rukas-headless
 # The arguments of the docker call that starts the cycle.
@@ -367,8 +356,7 @@ after() { cycle_args | awk -v flag="$1" 'prev == flag { print } { prev = $0 }'; 
 
 # What the cycle's container is given (AGENTS.md rule 4): the variables, by
 # name, and the mounts when it is given nothing of the issue.
-want="GH_TOKEN
-GIT_CONFIG_COUNT
+want="GIT_CONFIG_COUNT
 GIT_CONFIG_KEY_0
 GIT_CONFIG_KEY_1
 GIT_CONFIG_KEY_2
@@ -400,7 +388,7 @@ $state/sessions:/home/vscode/.pi/agent/sessions
 $T/home/.pi/agent/mcp.json:/home/vscode/.pi/agent/mcp.json:ro
 $state/models.json:/home/vscode/.pi/agent/models.json:ro
 $T/home/.pi/agent/settings.json:/home/vscode/.pi/agent/settings.json:ro
-$T/home/tehas/state/github-cycle:/run/tehas/github:ro
+$T/home/tehas/state/adapter-cycle:/run/tehas/adapter:ro
 $state/relay:/run/tehas/relay"
 image="tehas/pi-rukas:uid$(id -u)"
 live=$T/home/tehas/live

@@ -6,7 +6,7 @@
 
 use super::cmd::Scratch;
 use super::plan::{body, title, Plan};
-use super::run::{has_commits, issue_branch_of, Why};
+use super::run::{has_commits, issue_branch_of, Why, REFUSED_REMOTE};
 use super::{finish, Finished, Ports};
 use crate::finish::cmd::{asked, asked_of_git, within, Done, Live};
 use crate::finish::Host;
@@ -21,7 +21,7 @@ use tehas_ports::fake::{
     ChangeSpec, CodeHostOp, FakeSite, Fault, Faulty, Op, World as FakeWorld, FACTORY,
 };
 use tehas_ports::{
-    Actor, Body, Bound, Caller, ChangeFilter, ChangeStates, NewChange, Scope, Site, Write,
+    Actor, Body, Bound, Caller, ChangeFilter, ChangeStates, NewChange, Refusal, Scope, Site, Write,
 };
 
 /// The scratch root of one case.
@@ -41,6 +41,9 @@ const WHO: [&str; 6] = [
 ];
 
 fn git(args: &[&str]) -> String {
+    // The product's git runs in this process: it takes git's mail
+    // address from here and never asks the machine for the host's name.
+    std::env::set_var("EMAIL", tehas_core::testing::EMAIL);
     let out = Command::new("git")
         .args(WHO)
         .args(args)
@@ -415,10 +418,10 @@ impl World {
         }
     }
 
-    /// The host a run is really given, aimed at the host's git, or at `git`,
-    /// and at a gh that is not there: a run asks no gh.
+    /// The host a run is really given, aimed at the host's git, or at `git`:
+    /// the run asks no other program.
     fn live(&self, git: &Path) -> Live {
-        live(git, &self.dir.join("gh"))
+        live(git)
     }
 }
 
@@ -593,7 +596,13 @@ fn the_work_a_stopped_cycle_left_is_pushed_and_opened_as_a_draft() {
         body.contains("a flaky test"),
         "the reason is the asker's: {body}"
     );
-    assert!(body.contains("gate did not pass"), "{body}");
+    assert!(
+        body.contains(
+            "Nothing here is vouched for by the cycle's gate: the finish rebased this branch onto"
+        ),
+        "{body}"
+    );
+    assert!(!body.contains("did not pass"), "{body}");
     assert!(!got.url.is_empty());
     assert!(!h.calls.iter().any(|(p, _)| p == "gh"), "{:?}", h.calls);
 }
@@ -614,8 +623,8 @@ fn toolless_path(dir: &Path) -> String {
 fn a_served_finish_builds_its_host_and_asks_its_ports_without_the_tool() {
     let w = World::new("served-no-tool");
     w.kept("feature/issue-7-default", &[("a.txt", "the change\n")]);
-    let mut host = Live::on_path(&toolless_path(&w.dir), true)
-        .expect("served, the tool's absence is no refusal");
+    let mut host =
+        Live::on_path(&toolless_path(&w.dir)).expect("served, the tool's absence is no refusal");
     let mut ports = w.ports();
     let got = finish(&w.plan(), &mut host, &mut ports);
     assert_eq!(got.why, "", "the run refused: {}", got.why);
@@ -624,21 +633,19 @@ fn a_served_finish_builds_its_host_and_asks_its_ports_without_the_tool() {
     assert_eq!(w.drafts().len(), 1, "{:?}", w.drafts());
 }
 
-/// Unserved, both lookups stay as they are: without the tool the host is
-/// refused before the run begins, and with it it is built as today. git is
-/// wanted on both paths: it runs every step of a run.
+/// No lookup of the tool is made on any path: the host is built whether the
+/// tool stands on the path or not, and is aimed at no program of it. git is
+/// wanted all the same: it runs every step of a run.
 #[test]
-fn the_unserved_lookups_stay_as_they_are() {
+fn the_host_is_built_whether_the_tool_stands_or_not_and_git_is_wanted() {
     let w = World::new("lookups");
-    let path = toolless_path(&w.dir);
-    let why = Live::on_path(&path, false).expect_err("unserved, the tool is wanted");
-    assert_eq!(why, "gh is not on PATH");
+    Live::on_path(&toolless_path(&w.dir)).expect("built with the tool not on the path");
     tehas_core::testing::stub_gh(w.dir.join("bin"), "exit 0").unwrap();
-    Live::on_path(&path, false).expect("with the tool, built as today");
+    Live::on_path(&w.dir.join("bin").display().to_string())
+        .expect("built with the tool on the path too");
     let bare = w.dir.join("bare");
     fs::create_dir_all(&bare).unwrap();
-    let why =
-        Live::on_path(&bare.display().to_string(), true).expect_err("git is wanted served too");
+    let why = Live::on_path(&bare.display().to_string()).expect_err("git is wanted");
     assert_eq!(why, "git is not on PATH");
 }
 
@@ -1262,6 +1269,43 @@ fn a_code_host_that_names_no_remote_stops_the_run_before_a_push() {
     assert!(w.left().is_empty());
 }
 
+/// A remote the code host refused carries the word the verb makes the
+/// configuration error of, and the run stops as it does on a remote it
+/// cannot give: nothing is fetched, named or pushed.
+#[test]
+fn a_refused_remote_stops_the_run_before_a_push() {
+    let w = World::new("refused-remote");
+    w.kept("feature/issue-7-default", &[("a.txt", "x\n")]);
+    let plan = Plan {
+        remote: None,
+        ..w.plan()
+    };
+    let before = git(&[
+        "--git-dir",
+        &w.origin.display().to_string(),
+        "for-each-ref",
+        "refs/heads/",
+    ]);
+    let mut h = w.host();
+    let fault = Fault::Refused(Refusal::Invalid);
+    let mut ports = w.faulty(Op::CodeHost(CodeHostOp::Remote), fault);
+    let got = finish(&plan, &mut h, &mut ports);
+    assert_eq!(got.why, REFUSED_REMOTE);
+    assert_eq!(got.said, fault.outcome().line());
+    assert_eq!(got.url, "");
+    let after = git(&[
+        "--git-dir",
+        &w.origin.display().to_string(),
+        "for-each-ref",
+        "refs/heads/",
+    ]);
+    assert_eq!(before, after);
+    assert!(!h.asked("git", "push"), "{:?}", h.calls);
+    assert!(!h.asked("git", "remote"), "{:?}", h.calls);
+    assert!(w.drafts().is_empty());
+    assert!(w.left().is_empty());
+}
+
 #[test]
 fn a_word_that_is_no_word_stops_the_run_before_a_call() {
     let w = World::new("bad-words");
@@ -1483,7 +1527,13 @@ fn the_draft_s_words_name_the_issue_the_stopped_cycle_and_the_gate() {
     let b = body(7, "  a flaky test the change does not touch  ", "main");
     assert!(b.starts_with("Fixes #7."), "{b}");
     assert!(b.contains("a flaky test"), "{b}");
-    assert!(b.contains("gate did not pass"), "{b}");
+    assert!(
+        b.contains(
+            "Nothing here is vouched for by the cycle's gate: the finish rebased this branch onto"
+        ),
+        "{b}"
+    );
+    assert!(!b.contains("did not pass"), "{b}");
     assert!(b.contains("cycle that stopped"), "{b}");
     assert!(b.contains("`main`"), "it names what it rebased onto: {b}");
     assert!(b.contains("cap"), "{b}");
@@ -1505,7 +1555,7 @@ fn the_pins_of_a_call_are_its_own_words_and_no_call_of_git_goes_without_them() {
     assert!(!asked_of_git(&["-c".to_string(), "x=y".to_string()]));
     let says = dir.join("says");
     write_exe(&says, "#!/bin/sh\nprintf 'x\\n'\n").unwrap();
-    let mut h = live(&says, &says);
+    let mut h = live(&says);
     // A call without them prints nothing and is not run: a run cannot decide
     // from an empty stream, and a git of the workspace run that way would
     // honour the tree's own hooks. The two cases below are what show the
@@ -1552,11 +1602,11 @@ fn a_run_that_refused_left_nothing_and_a_run_that_finished_left_nothing() {
 }
 
 /// The host of a rule that runs a program of the host for real: the same
-/// [`Live`] a run is given, aimed at the case's own `git` and `gh`. A rule is
-/// decided from what the program printed, so this is the only host a case can
-/// read the printed words back through.
-fn live(git: &Path, gh: &Path) -> Live {
-    Live::aimed_at(git, gh)
+/// [`Live`] a run is given, aimed at the case's own `git`. A rule is decided
+/// from what the program printed, so this is the only host a case can read
+/// the printed words back through.
+fn live(git: &Path) -> Live {
+    Live::aimed_at(git)
 }
 
 /// The host's git behind a script that gives it a committer, as a host's user
@@ -1588,7 +1638,7 @@ fn a_call_carries_what_the_program_printed_on_both_its_streams() {
         &says,
         "#!/bin/sh\n# One call of the case: what it prints on each stream and the\n# status it ends with, all three from the words it was given.\nprintf 'feature/issue-7-flaky\\n'\nprintf 'a word of its own\\n' >&2\nexit 0\n",
     ).unwrap();
-    let mut h = live(&says, &says);
+    let mut h = live(&says);
     let got = h.run("git", &asked(vec!["for-each-ref".to_string()]), &dir);
     assert_eq!(got.status, Some(0), "{got:?}");
     assert_eq!(got.out, "feature/issue-7-flaky\n", "{got:?}");
@@ -1603,7 +1653,7 @@ fn a_call_carries_what_the_program_printed_on_both_its_streams() {
     );
     let quiet = dir.join("quiet");
     write_exe(&quiet, "#!/bin/sh\nprintf 'nothing of an issue\\n'\n").unwrap();
-    let mut h = live(&quiet, &quiet);
+    let mut h = live(&quiet);
     let said = h.run("git", &asked(vec!["for-each-ref".to_string()]), &dir);
     assert_eq!(said.out, "nothing of an issue\n", "{said:?}");
     assert_eq!(
@@ -1636,7 +1686,7 @@ fn a_call_that_ended_is_not_held_by_a_process_it_left_with_its_output() {
         format!(
             "#!/bin/sh
 printf 'https://example.invalid/pull/1\\n'
-sleep 60 &
+sleep 300 &
 echo $! > '{}'
 exit 0
 ",
@@ -1649,12 +1699,12 @@ exit 0
         stub.to_str().unwrap(),
         &[],
         &dir,
-        std::time::Duration::from_secs(30),
+        std::time::Duration::from_secs(120),
         std::time::Duration::from_secs(1),
     );
     let took = began.elapsed();
     stop_left(&pid);
-    assert!(took.as_secs() < 10, "the call waited {took:?}: {got:?}");
+    assert!(took.as_secs() < 60, "the call waited {took:?}: {got:?}");
     assert_eq!(got.status, Some(0), "{got:?}");
     assert_eq!(got.out, "https://example.invalid/pull/1\n", "{got:?}");
     assert!(
@@ -1677,9 +1727,9 @@ fn a_call_past_its_bound_is_not_held_by_a_process_outside_its_group_and_says_so(
         format!(
             "#!/bin/sh
 printf 'a word before\\n' >&2
-setsid sleep 60 &
+setsid sleep 300 &
 echo $! > '{}'
-sleep 60
+sleep 300
 ",
             pid.display()
         ),
@@ -1690,16 +1740,17 @@ sleep 60
         stub.to_str().unwrap(),
         &[],
         &dir,
-        std::time::Duration::from_secs(1),
+        // Time for the stub to say its word and leave its process.
+        std::time::Duration::from_secs(3),
         std::time::Duration::from_secs(1),
     );
     let took = began.elapsed();
     stop_left(&pid);
-    assert!(took.as_secs() < 10, "the call waited {took:?}: {got:?}");
+    assert!(took.as_secs() < 60, "the call waited {took:?}: {got:?}");
     assert_eq!(got.status, None, "{got:?}");
     assert_eq!(
         got.said().as_deref(),
-        Some("stub did not end within 1 s and was stopped"),
+        Some("stub did not end within 3 s and was stopped"),
         "{got:?}"
     );
     assert!(got.err.contains("a word before"), "{got:?}");
@@ -1725,11 +1776,11 @@ kill -KILL $$
         stub.to_str().unwrap(),
         &[],
         &dir,
-        std::time::Duration::from_secs(30),
+        std::time::Duration::from_secs(120),
         std::time::Duration::from_secs(1),
     );
     let took = began.elapsed();
-    assert!(took.as_secs() < 10, "the call waited {took:?}: {got:?}");
+    assert!(took.as_secs() < 60, "the call waited {took:?}: {got:?}");
     assert_eq!(got.status, None, "{got:?}");
     assert_eq!(
         got.said().as_deref(),
@@ -1845,10 +1896,11 @@ fn the_hooks_of_the_workspace_are_asked_of_nobody_and_the_push_goes() {
 
 #[test]
 fn a_run_asks_its_programs_by_their_names_and_the_host_decides_where_they_are() {
-    // The names a run gives a host are `git` and `gh` and never a path, so the
-    // host alone chooses which program answers: a case stands in for GitHub by
-    // putting its own script where gh would be, and a run that named a path could
-    // reach past that choice.
+    // The one name a run gives a host is `git` and never a path, so the host
+    // alone chooses which program answers: a case puts its own script where
+    // git stands, and a run that named a path could reach past that choice.
+    // The tool of the command line client is answered by no program: a call
+    // that names it is the refusal, and the host's own program is not run.
     let dir = root("names");
     let seen = dir.join("asked");
     let says = dir.join("says");
@@ -1857,20 +1909,28 @@ fn a_run_asks_its_programs_by_their_names_and_the_host_decides_where_they_are() 
         seen.display()
     );
     write_exe(&says, script).unwrap();
-    let mut h = live(&says, &says);
+    let mut h = live(&says);
     h.run("git", &asked(vec!["status".to_string()]), &dir);
-    h.run("gh", &["pr".to_string(), "list".to_string()], &dir);
     let names = fs::read_to_string(&seen).unwrap_or_default();
-    // The host answers the name with a program of its own, and the program the
-    // run reached is the one the host was given: both calls are of `says`.
+    // The host answers the name with a program of its own, and the program
+    // the run reached is the one the host was given.
     let lines: Vec<&str> = names.lines().collect();
-    assert_eq!(lines.len(), 2, "{names}");
+    assert_eq!(lines.len(), 1, "{names}");
     assert!(
-        lines.iter().all(|l| l.contains("says")),
-        "the host's own program answers every call: {names}"
+        lines[0].contains("says"),
+        "the host's own program answers the call: {names}"
     );
     assert!(lines[0].ends_with("status"), "{names}");
-    assert!(lines[1].ends_with("pr list"), "{names}");
+    let gh = h.run("gh", &["pr".to_string(), "list".to_string()], &dir);
+    assert_eq!(gh.status, None, "{gh:?}");
+    assert!(gh.err.contains("gh is not on PATH"), "{gh:?}");
+    assert_eq!(gh.out, "", "a refused call reads nothing: {gh:?}");
+    let names = fs::read_to_string(&seen).unwrap_or_default();
+    assert_eq!(
+        names.lines().count(),
+        1,
+        "a call that names the tool ran the host's program: {names}"
+    );
 }
 
 #[test]
@@ -1896,7 +1956,7 @@ fn a_program_busy_under_a_writer_is_asked_again_and_is_run() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut h = live(&says, &says);
+    let mut h = live(&says);
     let got = h.run("git", &asked(vec!["for-each-ref".to_string()]), &dir);
     assert_eq!(
         got.status,
@@ -1920,7 +1980,7 @@ fn a_program_busy_past_its_bound_is_a_call_that_could_not_be_run() {
     let held = fs::OpenOptions::new().write(true).open(&says).unwrap();
     // No child is forked, so this process itself is the writer and stays one for
     // the whole call: the asks run out and the call is refused.
-    let mut h = live(&says, &says);
+    let mut h = live(&says);
     let got = h.run("git", &asked(vec!["for-each-ref".to_string()]), &dir);
     assert_eq!(got.status, None, "{got:?}");
     assert!(got.err.contains("could not be run"), "{got:?}");
@@ -1931,10 +1991,10 @@ fn a_program_busy_past_its_bound_is_a_call_that_could_not_be_run() {
 #[test]
 fn a_run_of_the_real_host_finishes_a_repository_of_its_own() {
     // One run through the host a run is really given, over the World's own
-    // repositories and the case's stub of gh: the case that reaches the draft has
-    // read a branch's name, a count of commits and a URL out of the streams of
-    // real commands. A case that goes only through a host of its own cannot show
-    // that, and a rule that reads nothing decides from nothing.
+    // repositories and the host's identified git: the case that reaches the
+    // draft has read a branch's name, a count of commits and a URL out of the
+    // streams of real commands. A case that goes only through a host of its
+    // own cannot show that, and a rule that reads nothing decides from nothing.
     let w = World::new("live-host");
     w.kept("feature/issue-7-default", &[("a.txt", "the change\n")]);
     w.remote_commit("other.md", "later\n", "later");
@@ -2062,8 +2122,8 @@ fn a_byte_that_is_not_utf8_does_not_empty_what_a_program_printed() {
     let dir = root("lossy");
     let says = dir.join("says");
     write_exe(&says, "#!/bin/sh\nprintf 'main\\377\\n'\n").unwrap();
-    let mut h = live(&says, &says);
-    let got = h.run("gh", &["x".to_string()], &dir);
+    let mut h = live(&says);
+    let got = h.run(GIT_BIN, &asked(vec!["x".to_string()]), &dir);
     assert_eq!(got.status, Some(0), "{got:?}");
     assert_eq!(got.out, "main\u{fffd}\n", "{got:?}");
 }

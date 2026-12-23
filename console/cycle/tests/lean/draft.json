@@ -76,13 +76,13 @@
         "step": "handoff",
         "role": "developer"
       },
-      "prUrl": "https://github.com/acme/widget/pull/41",
+      "prUrl": "https://fake.test/acme/widget/c/41",
       "handoff": {
         "channel": "host",
         "marker": "<!-- pi-rukas:handoff issue=7 cap=none -->",
         "labelApplied": false,
         "labelSkipped": "host-channel",
-        "body": "<!-- pi-rukas:handoff issue=7 cap=none -->\n\nThe gate is red: acceptance test test-ac2 is red. The draft pull request https://github.com/acme/widget/pull/41 holds the work so far."
+        "body": "<!-- pi-rukas:handoff issue=7 cap=none -->\n\nThe gate is red: acceptance test test-ac2 is red. The draft pull request https://fake.test/acme/widget/c/41 holds the work so far."
       }
     }
   ]

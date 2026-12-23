@@ -10,7 +10,7 @@
 
 retry='curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o '
 
-for w in verify.yml release-gate.yml release.yml; do
+for w in verify.yml release-gate.yml release.yml plugin-laws.yml; do
   workflow=$T_ROOT/.github/workflows/$w
 
   t_case "$w: each download retries a failed transfer and is checked against its sum"

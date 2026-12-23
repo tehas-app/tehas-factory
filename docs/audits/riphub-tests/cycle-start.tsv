@@ -1,0 +1,11 @@
+# The test moves' ledger for console/cycle/tests/cycle_start.rs (RipHub 2.2, the F-T0 record of 2026-12-15).
+# Laws are seeded from the record's tables; the unit that moves the file
+# fills the after columns, sets state landed and clears this file of the gh word.
+# file console/cycle/tests/cycle_start.rs
+# state seeded
+law	before_test	kinds	after_test	how	note
+A closed issue starts no work and writes nothing	cycle_start.rs:115	2			
+The pull request list is read as a step of the start	cycle_start.rs:113	4			
+The what-is read is tried three times on a server fault	cycle_start.rs:208	8			
+The edited-since read comes before the sub-issues read	cycle_start.rs:262	10			
+The issue is asked for first, before the cycle starts	cycle_start.rs:413	10			

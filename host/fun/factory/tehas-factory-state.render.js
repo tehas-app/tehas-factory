@@ -13,12 +13,12 @@ export const mount = view((props, ctx) => {
   const none = (_e) => html`<div class="dash-top">
     <span id="state" class="pill idle">loading</span>
     <span id="fresh" class="muted">no status yet: the dispatcher has not written one</span>
-    <a id="all" class="muted" href="#">all issues on GitHub</a>
+    <a id="all" class="muted" href="#">all issues</a>
   </div>`;
   return html`<${Errored} fallback=${none}><${Loading} fallback=${() => ctx.first}><div class="dash-top">
     <${Errored} fallback=${() => pill(m)}><${Loading} fallback=${() => pill(m)}>${() => pill(withRunning)}<//><//>
-    <span id="readonly" class="pill pause" title="TEHAS_READ_ONLY=1: this factory writes nothing to GitHub" hidden=${() => !m().readOnly}>read-only</span>
+    <span id="readonly" class="pill pause" title="TEHAS_READ_ONLY=1: this factory writes nothing to the code host" hidden=${() => !m().readOnly}>read-only</span>
     <span id="fresh" class="muted">${() => m().fresh}</span>
-    <a id="all" class="muted" href=${() => m().all}>all issues on GitHub</a>
+    <a id="all" class="muted" href=${() => m().all}>all issues</a>
   </div><//><//>`;
 });

@@ -56,7 +56,7 @@ when a person pulls and runs `install.sh` there.
    exits, because login shells source it.
 4. **Do not widen what a cycle's container is given.** Its mounts and
    environment variables are made in `console/core/src/sandbox.rs` and
-   pinned by `test/work_test.sh` and the argument lists in
+   pinned by `console/cycle/tests/work_container.rs` and the argument lists in
    `test/fixtures/argv/` (`test/sandbox_argv_test.sh`).
    No Docker socket, no SSH keys, nothing from `~/.config/tehas`. A change here
    is a security change: say so in the pull request and do not relax the test
@@ -175,16 +175,24 @@ in `docs/architecture-review.md`, and answer them in the pull request.
 ## Verify
 
 ```
-scripts/verify.sh --changed  # what your change can affect: the lint, shellcheck and tests of the changed files
-scripts/verify.sh            # the whole gate: lint, shellcheck, every shell test, the workspace's tests, the front page's tests where node is
-scripts/verify.sh --full     # plus the workspace's format and lints (rustfmt, clippy); a missing node fails
+scripts/verify.sh --changed  # what your change can affect, cheapest step first; stops at the first failure
+scripts/verify.sh            # the whole gate: name lint, ceilings, format, lints, then the shell tests and the workspace's tests side by side (cargo-nextest), the front page's tests where node is
+scripts/verify.sh --full     # the same, and a missing node, rustfmt or clippy fails rather than skips
 ```
 
-Each prints one line per step and exits non-zero on failure. In a work cycle,
+Each prints one line per step and exits non-zero on failure. The workspace's
+tests run under the cargo-nextest of `host/versions.env`; without it they run
+under cargo test, more slowly, and in CI its absence fails the gate. In a work cycle,
 run `scripts/verify.sh --changed` before you say a change is done, and quote
 its output. Do not run the whole gate yourself: the driver runs it on your
 work when you finish, and in a cycle's container it takes many minutes.
 Working by hand, run the whole gate once on the final state.
+
+Development builds carry no debug info: a panic names its file and line, a
+backtrace only its functions. When you need the lines, run the one test with
+`CARGO_PROFILE_DEV_DEBUG=line-tables-only RUST_BACKTRACE=1 cargo test --locked -p <crate> <test>`
+from `console/`, or with `full` for a debugger. The first such run builds the
+crate and its dependencies again, beside the ordinary build.
 
 ## Changelog
 

@@ -5,8 +5,11 @@
 //! functions get the run's data (`Imports`), and the body its exports
 //! (`Exports`), so neither can change the run's limits.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(any(test, feature = "testing"))]
+use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -16,11 +19,12 @@ use tehas_core::plugin::gate::NoAnswer;
 use tehas_plugin_api::bindings::tehas::plugin::types::Error;
 use tehas_plugin_api::ctx::Ctx;
 use wasmtime::component::{Component, ComponentNamedList, Instance, Lift, Lower};
-use wasmtime::{Config, Engine, Store, Trap};
+use wasmtime::{Config, Engine, Module, Store, Trap};
 
 use crate::deadline;
 use crate::imports::{interface, Imports};
 use crate::limits::{over_count, Limits, Memory, MAX_TIME};
+use crate::module::ModuleCompiles;
 use crate::slots::{Slot, Slots};
 
 /// Runs at once by default: 8 runs at the 128 MiB cap are 1 GiB, half of
@@ -79,6 +83,33 @@ pub(crate) struct Run<T> {
     host_calls: u32,
     /// Where the engine's steady clock stands, in nanoseconds.
     steady: u64,
+    /// What the engine's steady clock moves on by at a read, copied from
+    /// the operator when the run is made so no clock moves mid-run. Only a
+    /// law moves the operator's step; production runs the constant.
+    #[cfg(any(test, feature = "testing"))]
+    step: u64,
+    /// The modules this run has compiled, by the name the ask gave
+    /// each: a repeated `wasm.load` or `run.module` of one name compiles
+    /// nothing, and the run's children share the set. The set ends with
+    /// the run; its whole is bounded by the modules one ask can carry
+    /// (the door's `MODULES_MAX` names of `MODULE_BYTES_MAX` bytes), and
+    /// the compile places of `MODULE_COMPILES_MAX` hold the operator's
+    /// memory against any number of runs.
+    kept: BTreeMap<String, Module>,
+    /// The modules this run tried to compile and the engine refused,
+    /// by name, with the words of the refusal kept to
+    /// [`FAILED_WORDS_MAX`](crate::compile::FAILED_WORDS_MAX): the next
+    /// load or program of that name answers the same refusal from here,
+    /// takes no compile place and starts no compile, so refused bytes
+    /// cannot make a run compile them again and again. Only a refusal
+    /// that belongs to the bytes stands
+    /// ([`belongs_to_the_bytes`](crate::compile::belongs_to_the_bytes));
+    /// a shortage of the host is tried again. The set ends with the
+    /// run and holds at most the ask's names.
+    refused: BTreeMap<String, String>,
+    /// The operator's module compile places, for the rows of
+    /// `crate::module`.
+    compiles: Arc<ModuleCompiles>,
 }
 
 impl<T> Run<T> {
@@ -91,6 +122,21 @@ impl<T> Run<T> {
     pub(crate) fn steady(&mut self, step: u64) -> u64 {
         self.steady = self.steady.saturating_add(step);
         self.steady
+    }
+
+    /// What the run's engine clock moves on by at a read: the constant in
+    /// production, the operator's step where a law runs, so the operator's
+    /// answer to `wasi:clocks/monotonic-clock` stands under the step a law
+    /// sets with `Operator::set_steady_step`.
+    pub(crate) fn steady_step(&self) -> u64 {
+        #[cfg(any(test, feature = "testing"))]
+        {
+            self.step
+        }
+        #[cfg(not(any(test, feature = "testing")))]
+        {
+            crate::engine::STEP
+        }
     }
 
     /// A host call under its own deadline, cut to what is left of the run:
@@ -151,6 +197,45 @@ impl<T> Run<T> {
     /// runs on a store of its own and is cut by the same end (`crate::module`).
     pub(crate) fn ticks_left(&self) -> u64 {
         ticks(self.end.saturating_duration_since(Instant::now()))
+    }
+
+    /// The module this run already compiled under this name, if its kept
+    /// set holds one: the rows of `crate::module` reuse it and compile
+    /// nothing.
+    pub(crate) fn held_module(&self, name: &str) -> Option<Module> {
+        self.kept.get(name).cloned()
+    }
+
+    /// Keep one newly compiled module of the run, by the name the ask
+    /// gave it.
+    pub(crate) fn keep_module(&mut self, name: &str, module: &Module) {
+        self.kept.insert(name.to_string(), module.clone());
+    }
+
+    /// The words the run answered last for a module of this name the
+    /// engine refused, if it holds one: the rows of `crate::module`
+    /// answer it again and start no compile.
+    pub(crate) fn held_refusal(&self, name: &str) -> Option<String> {
+        self.refused.get(name).cloned()
+    }
+
+    /// Keep the words of one refusal of these bytes the run met, by
+    /// the name the ask gave them, within the refusal memory's bound.
+    pub(crate) fn keep_refusal(&mut self, name: &str, why: &str) {
+        self.refused
+            .insert(name.to_string(), crate::compile::cut_words(why));
+    }
+
+    /// The operator's module compile places, for the rows of
+    /// `crate::module`.
+    pub(crate) fn module_compiles(&self) -> Arc<ModuleCompiles> {
+        self.compiles.clone()
+    }
+
+    /// The time left to the run: the rows of `crate::module` read it
+    /// before a compile starts, and start none with none left.
+    pub(crate) fn time_left(&self) -> Duration {
+        self.end.saturating_duration_since(Instant::now())
     }
 }
 
@@ -222,6 +307,10 @@ impl<T: 'static> Exports<'_, T> {
         f.call(&mut *store, params)
     }
 
+    /// The run's data, as the laws read what a run wrote: the rows of
+    /// the run take their own data through the host functions, and no
+    /// production body reads it whole.
+    #[cfg(any(test, feature = "testing"))]
     pub fn data(&self) -> &T {
         &self.store.data().data
     }
@@ -265,11 +354,26 @@ impl Drop for Ticker {
     }
 }
 
-/// The engine every run shares, and the runs' slots.
+/// The engine every run shares, the runs' slots, and the module compile
+/// places every run shares: [`MODULE_COMPILES_MAX`](crate::module::MODULE_COMPILES_MAX)
+/// compiles run at once across all runs.
 pub struct Operator {
     engine: Engine,
     slots: Slots,
+    module_compiles: Arc<ModuleCompiles>,
     _ticker: Ticker,
+    /// What the engine's steady clock moves on by at a read. A law lowers
+    /// it to hold the step past its knee, as the L43 and L44 laws of
+    /// `tools/engine/laws.mjs` do for the harness's own face; every
+    /// production run moves by [`STEP`](crate::engine::STEP). Each run
+    /// copies it when it is made.
+    #[cfg(any(test, feature = "testing"))]
+    step: AtomicU64,
+    /// The bytes the last finished run's memory limiter had counted: the
+    /// peak of linear memory the law of the stepped clock reads (a linear
+    /// memory never shrinks). Each run that ends writes it.
+    #[cfg(any(test, feature = "testing"))]
+    last_memory: AtomicUsize,
 }
 
 impl Operator {
@@ -293,7 +397,12 @@ impl Operator {
         Ok(Operator {
             engine,
             slots: Slots::new(cap),
+            module_compiles: Arc::new(ModuleCompiles::default()),
             _ticker: ticker,
+            #[cfg(any(test, feature = "testing"))]
+            step: AtomicU64::new(crate::engine::STEP),
+            #[cfg(any(test, feature = "testing"))]
+            last_memory: AtomicUsize::new(0),
         })
     }
 
@@ -303,9 +412,81 @@ impl Operator {
     }
 
     /// The slots taken now: the runs running, and those whose host calls,
-    /// abandoned at their deadline, have not ended.
+    /// abandoned at their deadline, have not ended. The number the laws
+    /// read to see a run hold its slot and give it back.
+    #[cfg(any(test, feature = "testing"))]
     pub fn running(&self) -> usize {
         self.slots.taken()
+    }
+
+    /// How many modules this operator has compiled, not kept from a
+    /// run's earlier load: the number the laws read to see a repeated
+    /// load compiled nothing.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn module_compiles(&self) -> usize {
+        self.module_compiles.compiled()
+    }
+
+    /// How many module compiles this operator has begun, the refused
+    /// ones among them: the number the laws read to see refused bytes
+    /// compiled once and the loads since then compiled nothing.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn module_compile_attempts(&self) -> usize {
+        self.module_compiles.attempted()
+    }
+
+    /// How many module compiles stand in flight now, each holding one
+    /// of the places: the number the laws of the cap read. A run that
+    /// waits for a place holds none and is not counted here.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn module_compiling(&self) -> usize {
+        self.module_compiles.in_flight()
+    }
+
+    /// The most module compiles ever seen in flight at one moment: the
+    /// counter the law of the cap reads, so no sleep is its proof.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn module_compiles_peak(&self) -> usize {
+        self.module_compiles.peak()
+    }
+
+    /// The law's stand-in for a slow machine: every fresh module
+    /// compile of this operator waits `at` before `Module::new`,
+    /// holding its place the while. No row of an instance sets it.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn set_module_compile_delay(&self, at: Duration) {
+        self.module_compiles.set_delay(at);
+    }
+
+    /// The law's step for the engine's steady clock: what `now` moves on
+    /// by at each read, where `resolution` answers the same, for every
+    /// run made after this word. A production build stands no setter and
+    /// no step to move: the clock runs
+    /// [`STEP`](crate::engine::STEP) alone.
+    /// A step of zero would freeze the clock: the law's loads would spin
+    /// against their time bound instead of pacing, which is a broken
+    /// test, not a law.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn set_steady_step(&self, step: u64) {
+        debug_assert!(step > 0, "a step of zero freezes the clock");
+        self.step.store(step, Ordering::Relaxed);
+    }
+
+    /// The bytes the last finished run's memory limiter had counted: the
+    /// peak of linear memory the run's own limiter saw. Read it after
+    /// your own ask's run has ended, on an operator that runs nothing
+    /// else the while: the counter names the last run, whoever's it was.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn run_memory_peak(&self) -> usize {
+        self.last_memory.load(Ordering::Relaxed)
+    }
+
+    /// Note the bytes the run's limiter has counted, for
+    /// [`run_memory_peak`](Self::run_memory_peak) to read after the run.
+    #[cfg(any(test, feature = "testing"))]
+    fn note_memory<T: 'static>(&self, store: &Store<Run<T>>) {
+        self.last_memory
+            .store(store.data().memory.used(), Ordering::Relaxed);
     }
 
     /// Runs `component` once under `limits`: a fresh store holding `data`,
@@ -358,6 +539,11 @@ impl Operator {
             calls: 0,
             host_calls: limits.host_calls,
             steady: 0,
+            #[cfg(any(test, feature = "testing"))]
+            step: self.step.load(Ordering::Relaxed),
+            kept: BTreeMap::new(),
+            refused: BTreeMap::new(),
+            compiles: self.module_compiles.clone(),
         };
         let mut store = Store::new(&self.engine, run);
         store.limiter(|run| &mut run.memory);
@@ -367,11 +553,17 @@ impl Operator {
         let instance = imports
             .linker()
             .instantiate(&mut store, component)
-            .map_err(|e| not_instantiated(e, store.data().memory.over))?;
+            .map_err(|e| {
+                #[cfg(any(test, feature = "testing"))]
+                self.note_memory(&store);
+                not_instantiated(e, store.data().memory.over)
+            })?;
         let answer = body(&mut Exports {
             store: &mut store,
             instance: &instance,
         });
+        #[cfg(any(test, feature = "testing"))]
+        self.note_memory(&store);
         answer.map_err(|e| ended(e, store.data().memory.over))
     }
 }

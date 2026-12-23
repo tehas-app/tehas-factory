@@ -16,7 +16,7 @@ waiting on a cycle, or showing a colleague what the factory is doing.
 
 ## Product Purpose
 
-tehas is a software factory: GitHub issues go in, reviewed pull requests come
+tehas is a software factory: issues go in, reviewed pull requests come
 out. The site shows the factory's live queue and the running cycle's console,
 and the manual that says how the factory is run.
 

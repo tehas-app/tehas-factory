@@ -22,7 +22,7 @@ on [the contract](/contract).
 | `~/tehas/env.sh`                     | Environment for every tehas process, its tool directories taken from `lib/paths.sh`; sourced from `~/.bashrc`           |
 | `~/tehas/lib/config.sh`              | Asks `libexec/console` to load and check the instance settings; sourced by every command |
 | `~/tehas/lib/paths.sh`               | The home of each tool this host installs, and the `PATH` that finds them. `env.sh`, `bootstrap.sh` and `install.sh` all take the list from here |
-| `~/tehas/lib/github-app.sh`          | With a GitHub App: puts the `gh` shim first on `PATH` and gives git its credential helper; sourced by `env.sh` |
+| `~/tehas/lib/adapter-app.sh`          | With the adapter's app: drops `GH_TOKEN` and gives git its credential helper; sourced by `env.sh` |
 | `~/tehas/bin/`                       | The two commands on `PATH`: `tehas` for a person, `tehasbot` for the units, each a few lines that run the console's front (`console/src/front.rs`), which chooses the command. Without a console both stop with exit 78, except `tehas setup`, which builds one. Plus `gh` |
 | `~/tehas/libexec/`                   | The scripts behind the two commands, and the programs they run. Three bash scripts (`dev-login`, `setup` and `update`) and the Rust programs `install.sh` builds: the console, analytics, the MCP server, the state store, the attachment checker, the dispatcher and the cycle supervisor. Every other command is a verb of one of those programs. Not on `PATH` |
 | `~/tehas/run/`                       | One copy of `bin/`, `libexec/` and `lib/` for each running cycle (`cycle-<issue>-<pid>`) and planning turn (`plan-<issue>-<pid>`), as hardlinks, so an update leaves the code of what runs as it started. The next start removes the copies whose process has ended |
@@ -33,7 +33,7 @@ on [the contract](/contract).
 | `~/tehas/work/tehas-<issue>.images`  | With `TEHAS_WORK_IMAGES=on`, the images of the cycle's issue and their `manifest.json`. Made for each cycle, read-only in its container at `~/tehas/work/tehas.images`, removed when the cycle is over |
 | `~/tehas/work/tehas-plan-<issue>.images` | With `TEHAS_WORK_IMAGES=on`, a copy of a planning session's images for one turn, read-only in its container at `~/tehas/work/tehas.images`, removed after the turn |
 | `~/tehas/work/tehas-plan-<issue>.keep` | What a planning session carries from one turn to the next: the approved text, the commit it began at, pi-rukas's record of the session, the last turn's exit status, the issue's images, and a later turn's answer as `answer.md`. Removed when the session ends. No container is given it; each turn copies what it needs into its workspace |
-| `~/tehas/dev/<name>`                 | A person's clone for working by hand, named after their account, made and used by `tehas dev`, never removed. With `tehas dev <name> --disposable` the clone is made fresh and removed with the session, with its state, images and marker `<name>.disposable` (see [A disposable session](/tools-dev#a-disposable-session)); with `--login` it acts as a person, with the token its caller keeps in `~/tehas/state/github-logins/<login>` (see [A session that acts as its caller](/tools-dev#a-session-that-acts-as-its-caller)). `<name>.author` next to it holds whose name its commits carry, `<name>.state` its memory, sessions, transcripts, code index and cargo build output (`target`, kept so a later session of that clone builds on what an earlier one built; see [tehas dev](/tools-dev#tehas-dev)), and `<name>.images` the images of the issue named by `--issue`, read-only in the session's container |
+| `~/tehas/dev/<name>`                 | A person's clone for working by hand, named after their account, made and used by `tehas dev`, never removed. With `tehas dev <name> --disposable` the clone is made fresh and removed with the session, with its state, images and marker `<name>.disposable` (see [A disposable session](/tools-dev#a-disposable-session)); with `--login` it acts as a person, with the token its caller keeps in `~/tehas/state/adapter-logins/<login>` (see [A session that acts as its caller](/tools-dev#a-session-that-acts-as-its-caller)). `<name>.author` next to it holds whose name its commits carry, `<name>.state` its memory, sessions, transcripts, code index and cargo build output (`target`, kept so a later session of that clone builds on what an earlier one built; see [tehas dev](/tools-dev#tehas-dev)), and `<name>.images` the images of the issue named by `--issue`, read-only in the session's container |
 | `~/tehas/repos/pi-rukas`             | pi-rukas, at the commit `PI_RUKAS_FOLLOW` names                         |
 | `~/tehas/docs/`, `~/tehas/fun/`      | This site's pages, installed from `host/`                          |
 | `~/tehas/sandbox/`, `versions.env`   | Sandbox image definition, build script, the Playwright npm pin, and the pinned tool versions |
@@ -258,7 +258,7 @@ Rules that hold for every command:
   [Commands](/tools) and the hooks the tests use are taken from the
   environment.
 - A missing or malformed setting stops the command with exit 78 and one line
-  naming the setting, before it calls GitHub, Docker or git.
+  naming the setting, before it calls the adapter, Docker or git.
 - Loading settings runs no git command, makes no network call and writes
   nothing. The rules are the console's (`console settings load`): with no
   console that can run, a command stops with 78 and a line that says so, and a
@@ -286,7 +286,7 @@ host:
 tehas update --check     # report what would change; changes no file of the
                          # checkout or of the host (origin/ refs do move)
 tehas update             # pull, install, run the follow-ups that apply
-tehas update --pending   # run only the follow-ups the record lists: no git
+tehas update --pending   # run only the follow-ups the record lists: no pull
 ```
 
 You do not have to remember to look. `tehas status` has a `platform` line
@@ -315,7 +315,8 @@ until it has run, so the next update finishes it instead of calling the host
 current.
 
 The third form is for the host that cannot do the first two: `--pending` runs the
-steps `update-pending` lists and calls no git command and no `install.sh`. A
+steps `update-pending` lists and calls no `install.sh`, and no git command but
+the `git config` of the bot's identity when the ids of the accounts are owed. A
 checkout at a release tag, or a remote that is a local path which stopped
 answering, stops a plain update at its first step and leaves the follow-ups of
 the install it did run owed; `--pending` finishes them. `install.sh` and then
@@ -391,7 +392,9 @@ root-installed copy:
 ```
 Instance:     /home/boss/tehas/platform/instances/tehas-tehas OK
 Dependencies: OK
-Slice:        MISSING (sudo ./bootstrap.sh slice)
+Slice:        MISSING. Root's step:
+  sudo git clone https://github.com/tehas-app/tehas-factory /opt/tehas
+  sudo git -C /opt/tehas checkout --detach v2.2.0 && sudo /opt/tehas/bootstrap.sh slice
 Installed:    DRIFT (1 files)
   differs: /home/boss/tehas/libexec/update
 Follow-ups:   NOT DONE (2 from an earlier run, see /home/boss/tehas/state/update-pending)
@@ -428,8 +431,8 @@ The record is also the way to finish an install on a host that cannot run an
 update. A checkout at a release tag has no branch to fast-forward, and a remote
 that is a local path can stop answering, while the copies `install.sh` made are
 already in place. `tehas update --pending` reads that record, runs the steps it
-lists in the order they run, and calls no git command and
-no `install.sh`, so it needs no checkout and no remote and no hold to be removed.
+lists in the order they run, and calls no `install.sh`, and no git command
+but the `git config` of the bot's identity when the ids are owed, so it needs no checkout and no remote and no hold to be removed.
 A program finishes an install with `install.sh` and then that command; see
 [tehas update](/tools-update#tehas-update).
 
@@ -595,12 +598,14 @@ A real run builds each with `cargo` in the checkout and installs them as
 and `~/tehas/libexec/tehas-cycle`. The attachment checker fetches the files of an issue
 and of a planning reply, judges who may attach them and how much is given,
 reads their bytes, unpacks their zips, and composes what a cycle is told it was
-given (see [Tools](/tools)). It holds `GH_TOKEN` only to pass it to `gh` and to
-`curl`, on `curl`'s standard input; what was fetched is read by the same program
-run as a child with no environment but `PATH`. Without it a start or a planning
-reply that links a file stops, with a reason that names no host path, one that
-links nothing goes on with a manifest that gives nothing, a cycle given none says
-it could not read the record. A host installed from a release tarball has neither
+given (see [Tools](/tools)). It holds no token: what an issue is given is
+what the site's own attachments answer lists, brought down through the
+adapter host's socket as the program's own caller with read scope alone;
+what was fetched is read by the same program run as a child with no
+environment but `PATH`. Where the site's list of the files cannot be read,
+a start or a planning reply that may link a file stops, with a reason that
+names no host path; one the site lists no file for goes on with a manifest
+that gives nothing; a cycle given none says it could not read the record. A host installed from a release tarball has neither
 `cargo` nor `console/`: its programs are the ones the release packed
 ([Releases](/tools-releases#releases)), and a release without a store installs only on a
 host that has one. On a host with none, `--check` says so on a `Store: REFUSED`
@@ -687,7 +692,8 @@ nothing: each says the lean driver has been the only driver since 2.2 and
 what to do instead. See [From a release](/tools-update#from-a-release) and
 [Choosing the driver](/operating#choosing-the-driver).
 
-An update does not wait for the running cycles. Each cycle and planning turn
+An update does not wait for the running cycles; the one from 2.1 to 2.2 is
+refused while one runs, and asks for a drain first. Each cycle and planning turn
 runs from its own copy of the code in `~/tehas/run`, made when it started, and
 `install.sh` replaces each file by renaming a new one over it, so what runs
 ends on the version it began on while the next cycle starts on the new one. An
@@ -1223,7 +1229,7 @@ cycle runs becomes another user (the image has no `sudo`, the container runs as
 one uid, and tehas gives it no setuid program to reach another); `SYS_ADMIN`,
 the one capability that would let a container mount anything, which Chromium's
 own sandbox would want, and Playwright's Chromium is run with `--no-sandbox`
-instead; and `NET_RAW`, which nothing needs: the agents reach GitHub and the
+instead; and `NET_RAW`, which nothing needs: the agents reach the code host and the
 models over HTTP with `curl`, `git`, `npm` and `cargo`, none of which opens a
 raw socket. `no-new-privileges:true` breaks `sudo` inside the image, and
 nothing in `host/sandbox/Dockerfile` installs it or relies on it.
@@ -1247,7 +1253,7 @@ the slice is loaded from its file and has a `MemoryMax`, Docker uses the
 systemd cgroup driver on cgroup v2, the `cpu`, `memory` and `pids` controllers
 are there, and the reserve fits under the ceiling. If not, the command stops
 with exit 78 and one line that says what is missing, before it clones
-anything, calls GitHub or starts a container:
+anything, calls the adapter or starts a container:
 
 ```
 tehas work: no slice file on this host (sudo ./bootstrap.sh slice)
@@ -1341,17 +1347,20 @@ hold a slot for ever:
 
 | Step | Bound | After it |
 | --- | --- | --- |
-| GitHub's answer for the issue before a cycle starts | 60 s a try, then a kill 10 s later; three tries | The cycle refuses its number and exits 65, with `GitHub could not be asked what the number is (3 tries, the last: no answer within 60s)` |
-| The answer for the issue's labels before a cycle starts | 60 s a try, then a kill 10 s later; three tries | The cycle refuses the start and exits 65, with `GitHub could not be asked for its labels (3 tries, the last: no answer within 60s)` |
+| The adapter's answer for the issue before a cycle starts | 29 s a try, the bound of a call to the adapter host; three tries | The cycle refuses its number and exits 65, with `the adapter could not be asked what the number is (3 tries, the last: no answer within 29s)` |
+| The answer for the issue's labels before a cycle starts | 29 s a try, the bound of a call to the adapter host; three tries | The cycle refuses the start and exits 65, with `the adapter could not be asked for its labels (3 tries, the last: no answer within 29s)` |
 | The image's `--capabilities` answer before a cycle | 120 s | `tehas work` exits 78, with `gave no --capabilities answer` |
 | The push check before a cycle | 300 s | `tehas work` exits 3, with `the push check did not end within 300s` |
 | The product's install before a cycle | 1800 s | `tehas work` exits 78, with `the install did not end within 1800s` in the `.preflight` file |
 | The clone of the cycle's workspace, and each fetch that deepens a refresh's | 300 s | `tehas work` exits 78 |
-| `docker stop` at the end of a cycle, and on a signal | 60 s | `docker kill`, bounded the same way, and the line `docker stop of tehas-work-N did not end within 60s, killing it` |
+| `docker stop` at the end of a cycle, and on a signal | 60 s | `docker kill`, bounded the same way, and the line `docker stop of tehas-work-N did not end within 60s, killing it`. A docker that answers neither is not asked again, and its client is killed at once |
 | The console at the end of a cycle | 3 s, then 30 s after it is asked to stop (`TEHAS_CONSOLE_WAIT`) | The console is killed, with `the console did not stop within 30s, killing it` |
-| A call to GitHub in the report of a cycle that was stopped | 20 s, tried once | The call counts as refused. A label change that never happened leaves the issue `tehas:running` for the next poll |
+| A question the adapter host answers by itself: its realms, and the opening of a port; and the connection to it, when it takes no more | 5 s | The host counts as down, and a command that asks at its start exits 78 |
+| Any other call to the adapter host | 29 s, which the host keeps itself; the caller waits 2 s more for its word. A read of many issues goes out in parts of ten, and the parts share the 29 s. Where each issue has an answer of its own, those read by then keep it and the others count as timed out; a read with one answer for all counts as timed out. A file that is streamed has 30 s between two pieces and 10 minutes for the whole | The call counts as timed out. A write that was out may have been made, so nothing sends it again before it has read the issue: the report looks after the wait between two tries, the dispatcher at its next poll |
+| A call to the adapter in the report of a cycle that was stopped | 20 s, tried once; 80 s for all of them together, after which each has 2 s | The call counts as refused. A label change that never happened leaves the issue `tehas:running` for the next poll |
+| A stop while a cycle's start waits for the adapter host | None: the wait ends with it | `tehas work` says `stopped, not going on with the start` and exits 143. A write that was out may have been made. A poll of the dispatcher ends where it stands |
 | A call of `~/tehas/libexec/analytics` from a cycle or a poll | 5 s, then a kill 1 s later | `WARN analytics <subcommand>: exit N`, and the cycle or the poll goes on as without it |
-| The stop of a cycle, its container and its report | 300 s (`TimeoutStopSec` of `tehas-cycle@.service`) | systemd kills the unit. The worst stop within the bounds above is about 277 s |
+| The stop of a cycle, its container and its report | 300 s (`TimeoutStopSec` of `tehas-cycle@.service`) | systemd kills the unit. While the container runs, the worst stop within the bounds above is about 282 s, with docker and the adapter hanging at once. A stop during the start waits for the step it is in, up to the bound of that step above. Where docker already hangs in a pause or a resume of the container when the stop comes, that call adds up to 65 s |
 | The dispatcher's fetch of the product checkout | 120 s | `WARN: could not fast-forward`, and the poll goes on |
 | The status, tidy or health run by a poll | 120 s, then a kill 5 s later | The poll goes on. A health cut off leaves the health file as the last poll wrote it, and the poll says `WARN: the health file could not be written: <command> ...`. A status that did not end 0 leaves its files as they were, and the poll says `WARN: the status command <command> exited <n>: the status files may be stale` (or `was killed at its bound or did not start`) |
 | A poll of the dispatcher | 1 hour (`TimeoutStartSec` of `tehas-dispatch.service`) | systemd stops it. A poll runs no planning turn and no index run, so it has none to cut off |
@@ -1359,13 +1368,13 @@ hold a slot for ever:
 | One child of a cycle | `TEHAS_CHILD_TIMEOUT`, given as `PI_ENSEMBLE_SPAWN_TIMEOUT_MS` | pi-rukas ends the child and the cycle goes on without it |
 | The code index | 30 minutes for the indexer, then 40 minutes for the unit (`RuntimeMaxSec` of `tehas-index.service`) | The index stays as it was. The next poll starts the cycles |
 
-A start asks GitHub two questions before it clones: what the number is, and
+A start asks the adapter two questions before it clones: what the number is, and
 what the issue's labels are. The labels answer the marks the start decides on,
 the `needs-human-attention` hold among them: an issue a handoff left with that
 label starts again only on a person's answer. The labels read gets the same
-three tries of 60 s as the number read. A read that no answer came to refuses
+three tries of 29 s as the number read. A read that no answer came to refuses
 the start as the row says; an answer that came but could not be read is refused
-the same way, with `GitHub's answer for its labels could not be read
+the same way, with `the adapter's answer for its labels could not be read
 (<the fault>)`.
 
 `tehas-cycle@.service` stops a cycle after 8 hours (`RuntimeMaxSec`), as the
@@ -1483,10 +1492,14 @@ the static MCP binary, in the Caddy image the docs server is pinned to: no
 other image is trusted. It runs as the tehas user with a read-only root, every
 capability dropped, 128m of memory and 512 processes. It connects only to:
 
-- `github.com`, `api.github.com`, `codeload.github.com` and
-  `objects.githubusercontent.com` on 443, for git, gh and downloads;
 - `registry.npmjs.org`, `crates.io`, `static.crates.io` and `index.crates.io`
   on 443, for npm and cargo;
+- the container hosts the release's own default entry names: the
+  `container_hosts` of `api/plugins-default`, compiled into the program,
+  exact lowercase domain names, at most eight, on 443. The entry this
+  release ships names the code host's four built in words:
+  `github.com`, `api.github.com`, `codeload.github.com` and
+  `objects.githubusercontent.com`, the ones the 2.1 base list carried;
 - the host and port of every `baseUrl` and `backupBaseUrl` in models.json;
 - the hosts of `TEHAS_EGRESS_HOSTS`, a name on 443 or `name:port`, each word
   read by the one rule the settings load checks it with.
@@ -1871,19 +1884,31 @@ That stage runs vipune and oo, so a binary that does
 not start stops the base build.
 
 The base is built from pinned inputs only. Both stages start from `ubuntu:24.04`
-by digest. node, gh, bun and rustup are the versions `versions.env` names, each
-download checked against its `_SHA256` there before it runs; the first stage
+by digest, through one stage that moves apt to https. node, bun and rustup are
+the versions `versions.env` names, each download checked against its
+`_SHA256` there before it runs; the stage that builds vipune and oo
 builds with `RUST_VERSION`. pi, ctx7 and parallel-cli are installed from their
 npm trees in `npm/` beside `versions.env`, as `bootstrap.sh` installs them on
 the host: `build.sh` hands that directory to the build as a context named `npm`,
 and the build stops when a lockfile is not the one whose `_LOCK_SHA256` is
 recorded. pi is `PI_VERSION`, and the build stops when that is older than the
-version pi-rukas's own recipe pins. To move the ubuntu digest, take the index
-digest from `docker buildx imagetools inspect ubuntu:24.04` and change both
-`FROM` lines. Each apt step, of the base and of the sandbox layer, has apt
-retry its fetches and, when the step still fails, runs it once more after 30
-seconds: a mirror caught mid-sync answers with a hash mismatch that a quick
-retry does not fix. The
+version pi-rukas's own recipe pins. The base sets `PI_ENSEMBLE_PI_BIN` to that
+pi, `/usr/local/bin/pi`, so pi-rukas runs it by name: without the setting it
+takes pi from `PATH` and writes a `pi-binary-resolve: WARNING` that it did so
+in every cycle's log. To move the ubuntu digest, take the index
+digest from `docker buildx imagetools inspect ubuntu:24.04` and change the
+`FROM` line of the stage `ubuntu-https`. That stage installs `ca-certificates`
+alone over http, which the archive's signed index checks by hash, then
+rewrites the archive and security sources of
+`/etc/apt/sources.list.d/ubuntu.sources` to https, and the build stops if a
+source still names `http://`. Every later apt step, of the base, of the
+sandbox layer and of an instance's `sandbox.Dockerfile`, fetches over https:
+a body changed on the way fails TLS and is fetched again, where over plain
+http it reached apt as a hash mismatch. Each apt step has apt retry its
+fetches and, when the step still fails, runs it once more after 30 seconds: a
+mirror caught mid-sync answers with a hash mismatch that a quick retry does
+not fix. Playwright's install of its browsers' system packages runs apt too,
+and is tried once more after 30 seconds the same way. The
 user `vscode` is made at the tehas user's uid in the first layer, so the remap
 of the sandbox layer finds nothing to copy: it used to store every file twice.
 Playwright brings only its headless shell, since a container has no display.
@@ -1916,16 +1941,16 @@ tehas takes pi-rukas from [upstream](https://github.com/trail-openers/pi-rukas).
 commit a host follows:
 
 - `release:<line>`, the default: the commit of the newest `vX.Y.Z` tag of that
-  line, by version. `release:0` takes the newest `v0.Y.Z`, `release:2` the
-  newest `v2.Y.Z`, `release:1.0` the newest `v1.0.Z`. `versions.env` names the
+  line, by version. `release:0` takes the newest `v0.Y.Z`, `release:1` the
+  newest `v1.Y.Z`, `release:1.0` the newest `v1.0.Z`. `versions.env` names the
   line this tehas works with, `release:2`, so a new 2.Y.Z reaches a host
-  installed from a checkout at its next `tehas update`. A 2.0 waits for a
+  installed from a checkout at its next `tehas update`. A 3.0 waits for a
   tehas change that moves the line. A release archive pins: its `versions.env` ends with
   `PI_RUKAS_FOLLOW=commit:<sha>`, the commit the line resolved to when the
   release was packed, so a host installed from releases gets a new pi-rukas
   with the next release of tehas
   ([the pins](/tools-releases#releases)).
-- `release`: the newest `vX.Y.Z` tag of any line.
+- `release`: the newest `vX.Y.Z` tag of any line, which this version does not take (below).
   A tag with a suffix, such as `v1.0.0-rc1`, does not count.
   Upstream marks its releases as pre-releases; tehas reads the tags, not that mark.
 - `branch:<name>`: the head of that branch, for example `branch:main`.
@@ -1937,6 +1962,18 @@ line in `versions.env` for the sandbox build and for the host's clone, which
 `bootstrap.sh user` moves.
 An instance that sets none follows the line its tehas was shipped with. A load checks `PI_RUKAS_FOLLOW` when the
 settings load and stops the command with 78 naming it.
+
+From 2.4 the sandbox image runs the lean driver, which needs pi-rukas 2.0.0 or
+later: `release:2` and a `release:2.<minor>` are taken. An older line, a later
+one and `release` are refused with 78 and the line to set.
+`branch:` and `commit:` pass: the sandbox build asks their base what it
+supports. The installer of pi-rukas from v1.1.0 on, 2.x with it, wants a git
+clone, which `sandbox/base.Dockerfile` does not give it yet: until it does, a
+base on any of these lines does not build. `tehas update` refuses before it downloads, and the updater of an older version when
+it asks the release for its settings check, before it switches. `install.sh`,
+`tehas setup` and `sandbox/build.sh` refuse too. A poll or a cycle does not
+ask: a running factory goes on with the image it has. Going back to a version
+before 2.2 is not stopped for a line that is too new.
 
 One reading of these values serves the sandbox build, `bootstrap.sh`,
 `tehasbot clean` and the release script: the console's, `console rukas target
@@ -1954,7 +1991,7 @@ What follows from it:
   base](#the-lean-base). A clone that lacks the commit fetches upstream's
   tags, then the commit by its id (`console rukas fetch <clone> <commit>`):
   a release pins a commit, and once upstream re-points the tag it came from,
-  no tag or branch may hold it. GitHub still serves it by id. A clone that
+  no tag or branch may hold it. github.com still serves it by id. A clone that
   still lacks it fails the update with a message that says so. A release's
   `PI_RUKAS_IMAGE_DIGEST` no longer picks the base. `tehas update --check` says
   whether the commit moved.
@@ -2178,11 +2215,11 @@ named and how big they may grow is on [The front end](/frontend).
 
 ## Secrets and trust
 
-- `~/.config/tehas/github-app.pem`: the key of the factory's
-  [GitHub App](/github-app), mode 600. Never given to a container: it is given
-  a token narrowed to the product repository, from `~/tehas/state/github-cycle` or `~/tehas/state/github-session`, read-only.
-- `~/.config/tehas/env`: no GitHub token. `GH_TOKEN` and `GH_CYCLE_TOKEN`
-  in it stop every command with 78, since the factory acts as a GitHub App.
+- `~/.config/tehas/adapter-app.pem`: the key of
+  [the adapter's app](/adapter-app), mode 600. Never given to a container: it is given
+  a token narrowed to the product repository, from `~/tehas/state/adapter-cycle` or `~/tehas/state/adapter-session`, read-only.
+- `~/.config/tehas/env`: no adapter token. `GH_TOKEN` and `GH_CYCLE_TOKEN`
+  in it stop every command with 78, since the factory acts as the adapter's app.
   It holds the model
   endpoints' tokens (`TEHAS_MODEL_KEY_*`, see
   [A backup model endpoint](#a-backup-model-endpoint)), mode 600.
@@ -2194,29 +2231,29 @@ Both are outside the repository and the tehas tree.
 | Question                               | Answer                                                                                                                                  |
 | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
 | Who can start a cycle                  | Only an account in `TEHAS_ALLOWED_LABELERS`. The dispatcher checks who most recently applied `tehas:ready`, not just that it is there   |
-| What the label approves                | The title and body as they were when it was applied. An issue whose text was changed afterwards by any other account, or by one GitHub no longer names, is skipped until the label is applied again. GitHub's times count whole seconds, so a change by another account in the second the label went on counts as afterwards. An approval of `tehas start` is by no account, so every change in its second counts as afterwards, even one by an account called `host` |
+| What the label approves                | The title and body as they were when it was applied. An issue whose text was changed afterwards by any other account, or by one the adapter no longer names, is skipped until the label is applied again. The adapter's times count whole seconds, so a change by another account in the second the label went on counts as afterwards. An approval of `tehas start` is by no account, so every change in its second counts as afterwards, even one by an account called `host` |
 | What else starts a cycle               | A reply of one of those accounts that answers `retry` (or `retry-text`) to a parked issue's question, or the same answer through `tehas answer`. It counts once, and only to the question whose comment id the host has on record for that issue. Like the label, the answer approves the text as it was at that moment. A box ticked in a comment of before 2.0 counts for nothing |
 | Who can start or continue planning     | The same accounts. A session starts when one of them applied `tehas:plan`. A turn runs on a reply from one of them to the question the session is waiting on, or on an answer through `tehas answer` |
-| What a planning container is given     | A token narrowed to the product repository, with Contents and Pull requests write and Issues read, from `~/tehas/state/github-session` (read-only), renewed every 5 minutes while the turn runs. Otherwise the same mounts and the same approve-everything mode as a work cycle's. The agent is asked to plan and file issues. Nothing in the container holds it to that |
-| What an agent can do as the bot        | With the narrowed token: push the branch, open and edit pull requests, and read issues. Its `gh issue create`, `edit` and `comment` go through the host's relay, which comments only on the cycle's own issue and on issues the cycle created, edits only issues it created during that cycle, never sets labels, assignees or state, refuses any text with `<!-- tehas:` in it, and allows 50 writes a cycle. The relay is a host channel under the rule that a container's mounts and variables are not widened ([the relay](/github-app#the-relay-is-a-security-channel)). So a comment is the factory's question only if the host has its id on record in `~/tehas/state`, which no cycle or planning container is given, and an answer counts only by who gave it |
+| What a planning container is given     | A token narrowed to the product repository, with Contents and Pull requests write and Issues read, from `~/tehas/state/adapter-session` (read-only), renewed every 5 minutes while the turn runs. Otherwise the same mounts and the same approve-everything mode as a work cycle's. The agent is asked to plan and file issues. Nothing in the container holds it to that |
+| What an agent can do as the bot        | With the narrowed token: push the branch, open and edit pull requests, and read issues. Its `gh issue create`, `edit` and `comment` go through the host's relay, which comments only on the cycle's own issue and on issues the cycle created, edits only issues it created during that cycle, never sets labels, assignees or state, refuses any text with `<!-- tehas:` in it, and allows 50 writes a cycle. The relay is a host channel under the rule that a container's mounts and variables are not widened ([the relay](/adapter-app#the-relay-is-a-security-channel)). So a comment is the factory's question only if the host has its id on record in `~/tehas/state`, which no cycle or planning container is given, and an answer counts only by who gave it |
 | Where an agent's conversation is kept  | In the container's own sessions directory: `~/tehas/work/<name>-<issue>.state/sessions` for a cycle, `~/tehas/dev/<name>.state/sessions` for a manual session. No other container reads or writes it, and a cycle's goes with its workspace |
-| Does the token enter the cycle         | The cycle token does, never the host's own. Every agent in a cycle's container, and the push check before it, has the cycle token as its `GH_TOKEN`, for the product repository only, with Contents and Pull requests write, Issues read and Metadata read. It is a second installation token of the app narrowed to that (#1814), kept fresh in `~/tehas/state/github-cycle`, which the container is given read-only; the cycle acts as the app's `<slug>[bot]`. Without it a cycle does not start. Neither the app's own installation token nor its `~/tehas/state/github` reaches a cycle. Issues are read-only for it, so a cycle cannot label an issue or comment on one with this token. A planning turn and a manual session are given a token of the same body from `~/tehas/state/github-session` (read-only). A manual session started with `tehas dev --disposable --login <login>` is given none of these: it acts as that person, with the token its caller keeps in `~/tehas/state/github-logins/<login>` (read-only), and has no `GH_TOKEN`. pi-rukas pushes the branch and opens the pull request from inside, as the app's `<slug>[bot]`. Agent code can do anything the token can. So do the model endpoints' tokens that `models.json` names, as `TEHAS_MODEL_KEY_*`: Pi sends them. Agent code can read them and call the endpoints with them |
+| Does the token enter the cycle         | No container is given a token as a variable. Every agent in a cycle's container, and the push check before it, signs from the two files of the cycle's credential folder: the token and the name git sends with it. The folder is kept fresh in `~/tehas/state/adapter-cycle` and given to the container read-only; the token is a second installation token of the app, for the product repository only, with Contents and Pull requests write, Issues read and Metadata read, narrowed to that (#1814). git runs the helper `/usr/local/bin/tehas-git-credential` with the one origin of the vetted entry, and the helper answers from those two files and nothing else. The cycle acts as the app's `<slug>[bot]`. Without the folder no cycle starts; with a token in it and no name beside it the host completes the folder where it stands: the name, known on the host without an ask, goes in beside the kept token and the cycle starts. Only a token past its time is minted anew. Neither the app's own installation token nor its `~/tehas/state/github` reaches a cycle. Issues are read-only for it, so a cycle cannot label an issue or comment on one with this token. A planning turn and a manual session sign the same way from `~/tehas/state/adapter-session` (read-only). A manual session started with `tehas dev --disposable --login <login>` is given none of these: it acts as that person, with the token its caller keeps in `~/tehas/state/adapter-logins/<login>` (read-only). pi-rukas pushes the branch and opens the pull request from inside, as the app's `<slug>[bot]`. Agent code can do anything the token can. So do the model endpoints' tokens that `models.json` names, as `TEHAS_MODEL_KEY_*`: Pi sends them. Agent code can read them and call the endpoints with them |
 | What else enters the container         | `PI_ENSEMBLE_*` settings, the bot's git name and email, the host aliases. Not the rest of the host environment                          |
 | Host paths mounted                     | The cycle's own workspace, `~/tehas/work/<name>-<issue>`, at the same path in every container; its own transcripts, `~/.pi/agent/ensemble-runs/issue-<issue>`; its own state directory, `~/tehas/work/<name>-<issue>.state` (read-write); its own `models.json` from that directory, `mcp.json`, Pi's `settings.json` (read-only). Only the last two are the same host file in every container; nothing one container writes is mounted for another |
 | Not reachable from the container       | The Docker socket, SSH keys, `~/.config/tehas`, the platform checkout, the product checkout, the instance directory                     |
 | What the host runs from the workspace  | Nothing but the cleaner's one bounded `git rev-parse` of a worktree's gitdir, which reads no config of the tree and takes nothing from it. Every other git the host runs is in the product checkout, which no container has written. It reads three files of the workspace, as data: the product's `.pi/settings.json`, for the retry line of the cycle's log, and the runner's record of the attempt, `.pi/work-state/<issue>.json` or `.pi/lean-state/<issue>.json`. Each only as a plain file with no link on the way, and only up to a size bound. A cycle's outcome is the runner's result, from its standard output |
 | The indexing container                 | `tehas index` runs the indexer, not an agent: a clone of the product read-only, and `~/tehas/state/index` to write, which no other container is given; no network, no token, no capabilities and `no-new-privileges` |
-| The network                            | Not restricted by default: the container reaches GitHub, the model endpoint and whatever else the host can route to. With `TEHAS_EGRESS=on`, only the hosts of the egress proxy's list, through the proxy. See [Where a container may connect](#where-a-container-may-connect) |
+| The network                            | Not restricted by default: the container reaches the code host, the model endpoint and whatever else the host can route to. With `TEHAS_EGRESS=on`, only the hosts of the egress proxy's list, through the proxy. See [Where a container may connect](#where-a-container-may-connect) |
 | Merging                                | The token could merge where the repository lets it. Nothing does, because `AGENTS.md` forbids it and the dispatcher never merges        |
 
 Two recommendations follow from that table:
 
-- Give each instance its own [GitHub App](/github-app), installed on its
+- Give each instance an [adapter's app](/adapter-app) of its own, installed on its
   product only. An app or a bot account shared by two instances means a cycle
   on one product holds a token that can write to the other.
 - Put a branch protection rule on the product's default branch that requires a
   person's review. That is what enforces "nothing merges on its own" on
-  GitHub's side. Requiring one approval is not enough: the bot has write
+  the code host's side. Requiring one approval is not enough: the bot has write
   access, and its approval of somebody else's pull request counts. Require
   review from code owners and name people, not the bot, in `CODEOWNERS`.
 - Apply `tehas:ready` only to an issue whose text you have read. The label is
@@ -2273,10 +2310,10 @@ What a member of the group gets, and does not:
 `/usr/local/bin/tehas` is a copy of `host/login/tehas`, so an update of the
 platform can leave the accounts typing an older command. No tehas command runs as
 root, so none replaces it: `install.sh --check` reports it as `Login: NOT CURRENT`
-and a real install prints `later: sudo <root-owned copy>/bootstrap.sh dev boss`.
-Run that command again after an update that changed `host/login/tehas`, from
-root's own copy at the new version: see
-[Root runs its own copy](/bootstrap#root-runs-its-own-copy).
+and a real install prints a `later:` line with the commands that replace it, the
+last of them `sudo /opt/tehas/bootstrap.sh dev boss`. Run them after an update
+that changed `host/login/tehas`: they bring root's own copy to the new version
+first, see [Root runs its own copy](/bootstrap#root-runs-its-own-copy).
 
 A host that ran cycles before the workspace existed gave its containers the
 product checkout itself. Replace that checkout once with a fresh clone, so

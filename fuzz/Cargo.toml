@@ -32,6 +32,8 @@ tehas-operator = { path = "../console/operator", features = ["fuzzing"] }
 # The adapter's request gate: the URL and path builder, the header
 # filters, and the origin and name rules of the grants, same rule.
 tehas-adapter-api = { path = "../console/adapter-api", features = ["fuzzing"] }
+# The forge supervisor's frame reader and its list, same rule.
+tehas-forge-supervise = { path = "../console/forge-supervise", features = ["fuzzing"] }
 
 # @jig:begin fuzz-targets (tehas-jig apply writes this block from fuzz/specs; do not edit inside)
 [[bin]]
@@ -79,6 +81,12 @@ doc = false
 [[bin]]
 name = "door_serve"
 path = "fuzz_targets/door_serve.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "forge_frame"
+path = "fuzz_targets/forge_frame.rs"
 test = false
 doc = false
 

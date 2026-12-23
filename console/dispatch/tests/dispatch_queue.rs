@@ -1,657 +1,238 @@
 //! tehas:blocked, the demand and the fault of a sandbox that cannot push,
-//! where the poll's process says more than its decision: what gh is asked,
-//! the store's record of a start, the files the poll writes, the console
-//! that reads them and the push probe.
+//! where the poll's process says more than its decision: what the site is
+//! asked, the store's record of a start, the files the poll writes, and the
+//! console that reads them. The fault of a host that cannot push is told
+//! where every production host of 2.2 stands: on the operator's site, served
+//! from the ports' fake.
 
 mod common;
 
 use common::*;
-use serde_json::{json, Value};
-use tehas_ports::{Act, Mark, State};
-
-/// One comment, written at second `id` (10-59), edited by `editor` when
-/// one is named (bnote).
-fn bnote(id: u64, author: &str, body: &str, editor: &str) -> Value {
-    let ed = !editor.is_empty();
-    json!({"databaseId": id, "author": {"login": author}, "body": body,
-        "createdAt": format!("2026-10-01T01:00:{id}Z"),
-        "lastEditedAt": if ed { json!("2026-10-01T02:00:00Z") } else { Value::Null },
-        "editor": if ed { json!({"login": editor}) } else { Value::Null }})
-}
-
-fn notes(w: &World, n: u64, list: &[Value]) {
-    w.fx_json(
-        &format!("comments-{n}.json"),
-        &json!({"data": {"repository": {"issue": {"comments": {"nodes": list}}}}}),
-    );
-}
-
-/// The blockers as GitHub gives them, each in its slot, in the order the
-/// question asks them; an empty state is a number it does not know.
-fn states(w: &World, list: &[(u64, &str)]) {
-    let mut repo = serde_json::Map::new();
-    for (k, (n, s)) in list.iter().enumerate() {
-        let v = if s.is_empty() {
-            Value::Null
-        } else {
-            json!({"__typename": "Issue", "number": n, "state": s})
-        };
-        repo.insert(format!("s{k}"), v);
-    }
-    w.fx_json("blockers.json", &json!({"data": {"repository": repo}}));
-}
-
-/// tehas:ready applied by `login` at `at` is the issue's only event.
-fn ready_at(w: &World, n: u64, login: &str, at: &str) {
-    w.fx_json(
-        &format!("events-{n}.json"),
-        &json!([{"event": "labeled", "label": {"name": "tehas:ready"},
-            "actor": {"login": login}, "created_at": at}]),
-    );
-}
-
-/// The issue carries tehas:blocked and these labels, and no tehas:ready.
-fn alone(w: &World, n: u64, labels: &[&str]) {
-    w.fx("ready.json", "[]");
-    let mut all = vec![json!({"name": "tehas:blocked"})];
-    all.extend(labels.iter().map(|l| json!({"name": l})));
-    w.fx_json("blocked.json", &json!([{"number": n, "labels": all}]));
-}
-
-/// tehas:blocked by `login` is the issue's only label event.
-fn blocked_by(w: &World, n: u64, login: &str) {
-    w.fx_json(
-        &format!("events-{n}.json"),
-        &json!([{"event": "labeled", "label": {"name": "tehas:blocked"},
-            "actor": {"login": login}, "created_at": "2026-10-01T00:01:00Z"}]),
-    );
-}
-
-/// #7 carries tehas:blocked beside tehas:ready, applied by `by`, and a
-/// comment of `author`'s names its blockers.
-fn blocked(w: &World, by: &str, author: &str, marker: &str) {
-    w.queue(&["7 tehas:blocked"]);
-    w.label_events(7, &[&format!("tehas:blocked={by}")]);
-    notes(w, 7, &[bnote(10, author, marker, "")]);
-}
-
-fn starts_json(w: &World) -> String {
-    w.read_home("state/starts.json")
-}
-
-/// The console of a host, as a shell runs it.
-fn console(w: &World, words: &str) -> Run {
-    w.sh(&format!("'{}' {words}", w.console().display()))
-}
-
-/// The time `ago` before now, as GitHub writes one.
-fn iso_ago(ago: &str) -> String {
-    let out = std::process::Command::new("date")
-        .args(["-u", "-d", ago, "+%Y-%m-%dT%H:%M:%SZ"])
-        .output()
-        .unwrap();
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
-const DENIED: &str = "remote: Permission to acme/widget denied to tehas-bot";
-
-/// The host file a start that could not push leaves, from `at`.
-fn push_fault(w: &World, at: &str) {
-    w.home_file(
-        "state/push-fault.json",
-        &format!(
-            "{}\n",
-            json!({"at": at, "login": "tehas-bot", "line": DENIED})
-        ),
-    );
-}
-
-fn fault(w: &World) -> Value {
-    w.json_home("state/push-fault.json")
-}
-
-fn why(w: &World) -> Value {
-    w.dispatch_state()["why"].clone()
-}
-
-fn pause(w: &World) {
-    w.pause_flag(r#"{"by":"boss","at":"2026-10-15T10:00:00Z","reason":"weekend"}"#);
-}
-
-#[test]
-fn the_poll_records_why_each_issue_would_not_start_and_tehas_order_and_tehas_blockers_read_it() {
-    let w = World::new("queue-record");
-    w.queue(&["7 tehas:blocked", "8"]);
-    w.label_events(7, &["tehas:blocked=alice"]);
-    notes(
-        &w,
-        7,
-        &[bnote(
-            10,
-            "alice",
-            "Blocked by #12.\n\n<!-- tehas:blocked by=12 -->",
-            "",
-        )],
-    );
-    states(&w, &[(12, "OPEN")]);
-    assert_eq!(w.poll().rc, 0);
-    assert_eq!(w.started(), "8 ");
-    let record = starts_json(&w);
-    assert_eq!(
-        jq(
-            r#"[.issues[] | [.issue, (.reason.code // "start")]]"#,
-            &record
-        ),
-        r#"[[7,"blocked"],[8,"start"]]"#
-    );
-    assert_eq!(
-        jq(".edges", &record),
-        r#"[{"by":"alice","issue":7,"kind":"marker","on":12}]"#
-    );
-    assert_eq!(
-        jq("[.holds[] | [.issue, .reason.code]]", &record),
-        r#"[[12,"no-approval"]]"#
-    );
-    let c = w.console().display().to_string();
-    let r = w.sh(&format!(
-        "'{c}' tehas order set --issues 7,8,9 >/dev/null && '{c}' tehas order --json"
-    ));
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(jq("[.issues, .only]", &r.out), "[[7,8,9],false]");
-    assert_eq!(
-        jq(
-            r#"[.starts.issues[] | [.issue, .start, (.reason.code // "")]]"#,
-            &r.out
-        ),
-        r#"[[7,false,"blocked"],[8,true,""],[9,false,"unseen"]]"#
-    );
-    has(&jq(".starts.issues[0].reason.text", &r.out), "#12 is open");
-    let r = console(&w, "tehas blockers --json");
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(
-        jq(
-            "[.state, .cycles, [.chains[] | [.issue, .cycle, [.ends[] | [.issue, .reason.code]]]]]",
-            &r.out
-        ),
-        r#"["ok",[],[[7,false,[[12,"no-approval"]]]]]"#
-    );
-    has(
-        &console(&w, "tehas blockers").out,
-        "#7 waits on #12: it is open, and no allowed account made it ready",
-    );
-}
-
-#[test]
-fn a_dry_run_writes_no_record_and_with_none_tehas_blockers_says_not_yet() {
-    let w = World::new("queue-dry-record");
-    blocked(&w, "alice", "alice", "<!-- tehas:blocked by=12 -->");
-    states(&w, &[(12, "OPEN")]);
-    let _ = std::fs::remove_file(w.home.join("state/starts.json"));
-    assert_eq!(w.dispatch(&["--dry-run"]).rc, 0);
-    assert!(!w.home.join("state/starts.json").exists());
-    let r = console(&w, "tehas blockers --json");
-    assert_eq!(r.rc, 3);
-    assert_eq!(r.out, r#"{"api":1,"state":"none"}"#);
-}
-
-#[test]
-fn an_open_blocked_by_link_holds_a_ready_issue_and_the_slot_goes_to_the_next_one() {
-    let w = World::new("queue-link");
-    w.queue(&["7", "8"]);
-    w.fx(
-        "work-7.json",
-        r#"{"number":7,"state":"open","issue_dependencies_summary":{"blocked_by":1}}"#,
-    );
-    let r = w.poll();
-    assert_eq!(r.rc, 0);
-    assert_eq!(w.started(), "8 ");
-    has(&w.gh(), "blockedBy(first: 100)");
-    has(
-        &r.out,
-        "wait #7: a blocked-by link holds it: 1 blocker is open",
-    );
-}
-
-#[test]
-fn a_blocked_issue_starts_once_every_blocker_it_names_is_closed() {
-    let w = World::new("queue-closed");
-    blocked(&w, "alice", "alice", "<!-- tehas:blocked by=12,34 -->");
-    states(&w, &[(12, "CLOSED"), (34, "CLOSED")]);
-    w.poll();
-    assert_eq!(w.started(), "7 ");
-    has(&w.gh(), "-F n0=12 -F use0=true -F n1=34 -F use1=true ");
-    has(
-        &w.gh(),
-        "s0: issueOrPullRequest(number: $n0) @include(if: $use0)",
-    );
-}
-
-#[test]
-fn a_blocked_issue_that_starts_is_recorded_as_the_ready_labels_not_the_blocked_labels() {
-    let w = World::new("queue-recorded");
-    w.slots(1, &[]);
-    blocked(&w, "tehas-bot", "tehas-bot", "<!-- tehas:blocked by=12 -->");
-    states(&w, &[(12, "CLOSED")]);
-    let r = w.poll();
-    assert_eq!(w.started(), "7 ");
-    assert_eq!(
-        w.row(&["cycle-show", "7"])["cycle"]["started_by"],
-        json!("alice")
-    );
-    assert_eq!(
-        w.approval(r#""\(.by) \(.at)""#, 7),
-        "alice 2026-10-01T00:00:00Z"
-    );
-    lacks(&r.out, "authorized by @tehas-bot");
-}
-
-#[test]
-fn the_millwrights_tehas_blocked_and_its_comment_count() {
-    let w = World::new("queue-millwright");
-    w.slots(1, &[]);
-    blocked(&w, "tehas-bot", "tehas-bot", "<!-- tehas:blocked by=12 -->");
-    states(&w, &[(12, "OPEN")]);
-    let r = w.poll();
-    assert_eq!(w.started(), "");
-    has(&r.out, "wait #7: tehas:blocked holds it: #12 is open");
-}
-
-// A GitHub App as the millwright: its label events are REST's, <slug>[bot], and
-// its comments GraphQL's, <slug>. Either form of the setting is that one
-// account.
-#[test]
-fn the_app_as_the_millwright_its_tehas_blocked_and_its_comment_count() {
-    let w = World::new("queue-app-millwright");
-    w.slots(1, &[]);
-    blocked(
-        &w,
-        "tehas-bot[bot]",
-        "tehas-bot",
-        "<!-- tehas:blocked by=12 -->",
-    );
-    states(&w, &[(12, "OPEN")]);
-    let r = w.poll();
-    assert_eq!(w.started(), "");
-    has(&r.out, "wait #7: tehas:blocked holds it: #12 is open");
-}
-
-#[test]
-fn the_app_as_the_millwright_a_comment_by_a_name_like_its_own_names_no_blockers() {
-    let w = World::new("queue-app-like");
-    w.slots(1, &[]);
-    blocked(
-        &w,
-        "tehas-bot[bot]",
-        "tehas-bot2",
-        "<!-- tehas:blocked by=12 -->",
-    );
-    states(&w, &[(12, "OPEN")]);
-    let r = w.poll();
-    assert_eq!(w.started(), "");
-    has(&r.out, "wait #7: tehas:blocked holds it: no comment of an allowed account or the millwright names its blockers");
-}
-
-#[test]
-fn tehas_blocked_alone_starts_the_issue_once_its_blockers_close_and_comes_off() {
-    let w = World::new("queue-alone");
-    alone(&w, 7, &[]);
-    blocked_by(&w, 7, "alice");
-    notes(
-        &w,
-        7,
-        &[bnote(10, "alice", "<!-- tehas:blocked by=12 -->", "")],
-    );
-    states(&w, &[(12, "CLOSED")]);
-    assert_eq!(w.poll().rc, 0);
-    assert_eq!(w.started(), "7 ");
-    let gh = w.gh();
-    assert!(
-        w.on(7, Mark::State(State::Running)) && w.off(7, Mark::Act(Act::Block)),
-        "{:?}",
-        w.writes_of(7)
-    );
-    lacks(&gh, "--remove-label tehas:ready");
-    has(&gh, "authorized by @alice's `tehas:blocked` label");
-    assert_eq!(
-        w.approval(r#""\(.by) \(.at)""#, 7),
-        "alice 2026-10-01T00:01:00Z"
-    );
-}
+use std::fs;
+use tehas_core::home::{Home, State};
 
 #[test]
 fn tehas_blocked_alone_from_the_millwright_holds_the_issue_but_does_not_start_it() {
+    // The block mark of the millwright's tool, applied by the factory's bot,
+    // its marker naming #12 as the blocker, and #12 closed on the site: the
+    // issue is held, starts nothing, and no poll edits it.
+    let site = tehas_ports::fake::World::new();
+    let blocked = tehas_ports::Mark::Act(tehas_ports::Act::Block);
+    site.board_id(&blocked, "LA_act_blocked");
+    let key12 = site.key(12);
+    let world = site
+        .ticket(7, |t| {
+            t.title("Seven")
+                .text(common::WORDS)
+                .marked(blocked.clone(), "tehas-bot")
+                .note(
+                    10,
+                    "tehas-bot",
+                    tehas_ports::At::new(tehas_core::time::now() - 120),
+                    "<!-- tehas:blocked by=12 -->",
+                )
+                .blocker(tehas_ports::Item::Ticket(key12))
+        })
+        .ticket(12, |t| {
+            t.title("Twelve")
+                .text(common::WORDS)
+                .closed(tehas_ports::CloseReason::Done)
+        });
     let w = World::new("queue-alone-millwright");
-    w.slots(1, &[]);
-    alone(&w, 7, &[]);
-    blocked_by(&w, 7, "tehas-bot");
-    notes(
-        &w,
-        7,
-        &[bnote(10, "tehas-bot", "<!-- tehas:blocked by=12 -->", "")],
-    );
-    states(&w, &[(12, "CLOSED")]);
+    let s = w.serve(world);
+    // The board answers the block mark by this id, and the pin spells it,
+    // as the ready laws do theirs.
+    pins_saved(&w, &[("tehas:blocked", "LA_act_blocked")]);
     w.poll();
+    // Nothing ran, and the site took no edit of issue 7: the hold of the
+    // mark left the issue as the bot's marker wrote it.
     assert_eq!(w.started(), "");
-    lacks(&w.gh(), "issue edit 7 ");
-}
-
-#[test]
-fn demand_a_poll_with_no_room_counts_the_waiting_issues_and_the_oldest_acceptance() {
-    let w = World::new("queue-demand");
-    w.ready(&[7, 8]);
-    ready_at(&w, 7, "alice", "2026-10-17T10:00:00Z");
-    ready_at(&w, 8, "alice", "2026-10-17T09:00:00Z");
-    w.hold(5);
-    let r = w.poll();
-    w.release();
-    assert_eq!(r.rc, 0);
-    assert_eq!(w.calls("fake-start"), "");
-    let demand = std::fs::read_to_string(w.demand_file()).unwrap();
-    assert_eq!(
-        jq("{waiting, oldest}", &demand),
-        r#"{"waiting":2,"oldest":"2026-10-17T09:00:00Z"}"#
-    );
-    assert_eq!(jq(".time | fromdateiso8601 | type", &demand), r#""number""#);
-}
-
-// The one case that reads health's output, so it runs the real command.
-#[test]
-fn demand_the_health_file_carries_it_after_the_poll() {
-    let w = World::new("queue-demand-health");
-    w.real_health();
-    ready_at(&w, 7, "alice", "2026-10-17T10:00:00Z");
-    w.hold(5);
-    w.poll();
-    w.release();
-    assert_eq!(
-        jq(
-            ".checks.demand | {waiting, oldest}",
-            &w.read_home("live/health.json")
-        ),
-        r#"{"waiting":1,"oldest":"2026-10-17T10:00:00Z"}"#
-    );
-}
-
-#[test]
-fn demand_counts_a_ready_issue_whose_planning_session_the_poll_ended() {
-    let w = World::new("queue-demand-plan");
-    ready_at(&w, 7, "alice", "2026-10-17T10:00:00Z");
-    // #7 no longer asks, so the poll ends its session after it counted.
-    w.t_plan(7, json!({"turns": 1, "comment": 4001}));
-    w.question_taken_off(7);
-    w.hold(5);
-    let r = w.poll();
-    w.release();
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(w.rec_open(), "none");
-    let demand = std::fs::read_to_string(w.demand_file()).unwrap();
-    assert_eq!(
-        jq("{waiting, oldest}", &demand),
-        r#"{"waiting":1,"oldest":"2026-10-17T10:00:00Z"}"#
-    );
-    assert_eq!(jq(".time | fromdateiso8601 | type", &demand), r#""number""#);
-    // And the poll that can start it comes at once (#2708).
-    assert!(w.home.join("state/dispatch.again").exists());
-}
-
-#[test]
-fn demand_the_millwrights_label_waits_like_a_persons() {
-    let w = World::new("queue-demand-millwright");
-    w.slots(1, &[]);
-    ready_at(&w, 7, "tehas-bot", "2026-10-17T10:00:00Z");
-    w.hold(5);
-    w.poll();
-    w.release();
-    assert_eq!(
-        jq(
-            ".waiting",
-            &std::fs::read_to_string(w.demand_file()).unwrap()
-        ),
-        "1"
-    );
-}
-
-#[test]
-fn a_fresh_push_fault_starts_no_cycle_and_the_log_says_why_once() {
-    let w = World::new("queue-fault-fresh");
-    w.slots(3, &[]);
-    w.ready(&[7, 8]);
-    push_fault(&w, &iso_ago("-1 minute"));
-    let r = w.poll();
-    assert_eq!(r.rc, 0);
-    assert_eq!(w.calls("fake-start"), "");
-    has(
-        &r.out,
-        &format!("holding: the sandbox cannot push: {DENIED} (tehas-bot)"),
-    );
-    assert_eq!(
-        r.out.matches("the sandbox cannot push").count(),
-        1,
-        "{}",
-        r.out
-    );
-    assert_eq!(why(&w), json!("lane"));
-}
-
-#[test]
-fn a_fault_that_cannot_be_read_still_holds_with_a_line_of_the_hosts_own() {
-    let w = World::new("queue-fault-unread");
-    w.ready(&[7]);
-    w.home_file("state/push-fault.json", "not json\n");
-    let r = w.poll();
-    assert_eq!(r.rc, 0);
-    assert_eq!(w.calls("fake-start"), "");
-    has(
-        &r.out,
-        "holding: the sandbox cannot push: the sandbox cannot push to origin",
+    no_gh_ran(&w);
+    assert!(
+        s.writes_on(7)
+            .into_iter()
+            .all(|wt| !matches!(wt, tehas_ports::Write::EditTicket { .. })),
+        "the poll edited issue 7: {:?}",
+        s.writes()
     );
 }
 
 // The fault of a minute ago is well inside the ten minutes the poll holds
-// on; one of an hour ago is past the wait, so the poll asks the sandbox
-// again.
+// on; one of an hour ago is past the wait, and frees exactly one start,
+// which asks again with its own push check. The record on disk stands while
+// the poll decides: the start whose check passes takes it off, and a
+// refusal writes it fresh, so the hold begins again from that moment.
 
-#[test]
-fn a_push_fault_older_than_ten_minutes_is_the_polls_to_end_it_asks_the_sandbox_and_starts() {
-    let w = World::new("queue-probe-ok");
-    w.slots(3, &[]);
-    w.ready(&[7, 8]);
-    push_fault(&w, &iso_ago("-1 hour"));
-    w.env(
-        "TEHAS_PUSH_PROBE_CMD",
-        &w.t().join("bin/probe-ok").to_string_lossy(),
-    );
-    w.stub("probe-ok", "exit 0");
-    let r = w.poll();
-    assert_eq!(r.rc, 0);
-    assert_eq!(w.started(), "7 8 ");
-    has(&r.out, "push probe: the sandbox can push: the fault is off");
-    assert_eq!(w.calls("probe-ok").lines().count(), 1);
-    lacks(&r.out, "holding: the sandbox cannot push");
-    assert_eq!(why(&w), json!(""));
-    assert!(
-        !w.home.join("state/push-fault.json").exists(),
-        "a passing probe left the fault on record"
-    );
+/// The record of a sandbox that cannot push, as the cycle's push check
+/// writes it: the moment, the bot's login, and the line of the refusal.
+fn fault(at: &str) -> String {
+    format!(
+        r#"{{"at":"{at}","login":"tehas-bot","line":"remote: Permission to acme/widget denied to tehas-bot"}}"#
+    )
 }
 
-// The snapshot of this poll is read before the probe, so the line of the
-// hold it decided on is git's own word of the start an hour ago; the login
-// of the renewed fault is the settings' answer of state/github/login.
-#[test]
-fn a_push_fault_older_than_ten_minutes_and_a_probe_that_is_refused_holds_and_renews_the_fault() {
-    let w = World::new("queue-probe-bad");
-    w.slots(3, &[]);
-    w.ready(&[7, 8]);
-    push_fault(&w, &iso_ago("-1 hour"));
-    w.env(
-        "TEHAS_PUSH_PROBE_CMD",
-        &w.t().join("bin/probe-bad").to_string_lossy(),
-    );
-    w.stub(
-        "probe-bad",
-        &format!("printf '%s\\n' '{DENIED}' >&2\nexit 1"),
-    );
-    let before = epoch("now");
-    let r = w.poll();
-    let after = epoch("now");
-    assert_eq!(r.rc, 0);
-    assert_eq!(w.calls("fake-start"), "");
-    has(
-        &r.out,
-        &format!("push probe: the sandbox cannot push: {DENIED}"),
-    );
-    let f = fault(&w);
-    assert_eq!(
-        format!(
-            "{} {}",
-            f["login"].as_str().unwrap(),
-            f["line"].as_str().unwrap()
-        ),
-        format!("tehas-bot[bot] {DENIED}")
-    );
-    // The renewed fault holds the next poll the same way, in git's words and
-    // the bot's name.
-    has(
-        &r.out,
-        &format!("holding: the sandbox cannot push: {DENIED} (tehas-bot[bot])"),
-    );
-    assert_eq!(why(&w), json!("lane"));
-    assert_eq!(w.calls("probe-bad").lines().count(), 1);
-    // The time is the probe's own, taken during the poll: the next poll
-    // waits the wait out.
-    let at = epoch(f["at"].as_str().unwrap());
-    assert!(
-        (before..=after).contains(&at),
-        "the renewed time {at} lies outside the poll, {before}..={after}"
-    );
+/// Stand the fault of `at` in the home's state, and say what the file holds.
+fn seed_fault(w: &World, at: &str) -> String {
+    let file = Home::new(&w.home).state(State::PushFault);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let text = format!("{}\n", fault(at));
+    fs::write(&file, &text).unwrap();
+    text
 }
 
-/// With an upstream named the login that renews the fault is the line the
-/// load exported: the file under the home answers no bot of its own accord,
-/// as it answers none to the load and the accounts.
+/// What the fault file holds now.
+fn kept_fault(w: &World) -> String {
+    fs::read_to_string(Home::new(&w.home).state(State::PushFault)).unwrap()
+}
+
+/// The site of the fault's laws: #7 and #8 both ready, each credited to
+/// alice, which a poll with room starts both of when nothing holds it.
+fn ready_two() -> tehas_ports::fake::World {
+    let site = tehas_ports::fake::World::new();
+    let ready = ready_mark(&site);
+    let asked = credited_mark(
+        &site,
+        ready.clone(),
+        "alice",
+        tehas_core::time::now() - 60,
+        READY_PIN,
+    );
+    site.ticket(7, |t| {
+        t.title("Seven")
+            .text(common::WORDS)
+            .mark(ready.clone())
+            .seeded(asked.clone())
+    })
+    .ticket(8, |t| {
+        t.title("Eight")
+            .text(common::WORDS)
+            .mark(ready)
+            .seeded(asked)
+    })
+}
+
+/// A fault of a minute ago holds the poll: it says what the sandbox refused,
+/// starts nothing, and the record stands untouched.
 #[test]
-fn the_login_that_renews_the_fault_of_an_upstream_run_is_the_line_the_load_exported() {
-    let w = World::new("queue-probe-bad-upstream-bot");
-    // The manager has written the line: the instance names the upstream and
-    // gives the bot login the load exports in place of the file.
-    w.slots(
-        3,
-        &[
-            "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org",
-            "TEHAS_ADAPTER_UPSTREAM_SPKI=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
-            &format!("TEHAS_ADAPTER_UPSTREAM_CERT={}", w.t().join("adapter.crt").display()),
-            &format!(
-                "TEHAS_ADAPTER_UPSTREAM_CERT_KEY={}",
-                w.t().join("adapter.key").display()
-            ),
-            "TEHAS_BOT_LOGIN=acme-gateway[bot]",
-        ],
+fn a_young_push_fault_starts_nothing() {
+    let (w, served) = served_world(&ready_two(), "queue-fault-young", 2);
+    pin_ready(&w);
+    let text = seed_fault(&w, &tehas_core::time::iso(tehas_core::time::now() - 60));
+    let r = w.poll();
+    drop(served);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "");
+    has(
+        &r.out,
+        "holding: the sandbox cannot push: remote: Permission to acme/widget denied to tehas-bot (tehas-bot)",
     );
-    w.ready(&[7, 8]);
-    push_fault(&w, &iso_ago("-1 hour"));
-    w.env(
-        "TEHAS_PUSH_PROBE_CMD",
-        &w.t().join("bin/probe-bad").to_string_lossy(),
+    lacks(&r.out, "starting #");
+    assert_eq!(kept_fault(&w), text, "the poll touches no file");
+}
+
+/// A dry poll on an aged fault names no start and keeps the hold: the
+/// release of the freed start is a thing of polls that start, and the
+/// record on disk stands as it stood, untouched.
+#[test]
+fn a_dry_poll_on_an_aged_fault_names_no_start_and_keeps_the_hold() {
+    let at = tehas_core::time::iso(tehas_core::time::now() - 3600);
+    let (w, served) = served_world(&ready_two(), "queue-fault-dry", 2);
+    pin_ready(&w);
+    let text = seed_fault(&w, &at);
+    let r = w.dispatch(&["--dry-run"]);
+    drop(served);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "");
+    lacks(
+        &r.out,
+        &format!("starting #7 alone: the sandbox could not push at {at}"),
     );
-    w.stub(
-        "probe-bad",
-        &format!("printf '%s\\n' '{DENIED}' >&2\nexit 1"),
-    );
-    w.home_file("state/github/login", "old-app[bot]\n");
+    lacks(&r.out, "starting #");
+    assert_eq!(kept_fault(&w), text, "the dry poll touches no file");
+}
+
+/// A fault past its wait frees exactly one start of the poll, and not the
+/// second: the rules decide as with no fault, `starts` lets the first
+/// through saying so, and the record on disk stands for that start's own
+/// check. Take the record off afterwards and the second issue starts at
+/// once: it waited on the file alone.
+#[test]
+fn an_aged_push_fault_lets_one_start_ask_again() {
+    let at = tehas_core::time::iso(tehas_core::time::now() - 3600);
+    let (w, served) = served_world(&ready_two(), "queue-fault-aged", 2);
+    pin_ready(&w);
+    let text = seed_fault(&w, &at);
     let r = w.poll();
     assert_eq!(r.rc, 0, "{}", r.out);
-    let f = fault(&w);
+    assert_eq!(w.started(), "7 ", "{}", r.out);
+    has(
+        &r.out,
+        &format!(
+            "starting #7 alone: the sandbox could not push at {at}, and this start asks again"
+        ),
+    );
     assert_eq!(
-        f["login"].as_str().unwrap(),
-        "acme-gateway[bot]",
-        "the line the load exported renews the fault, not the file of its own accord: {}",
-        f["login"]
+        kept_fault(&w),
+        text,
+        "the freed start leaves the record to its own check"
+    );
+    // The start whose check passes takes the file off: nothing else held
+    // #8, so it starts now.
+    fs::remove_file(Home::new(&w.home).state(State::PushFault)).unwrap();
+    let r = w.poll();
+    drop(served);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(
+        w.started(),
+        "7 8 ",
+        "the other issue waited on the file alone"
     );
 }
 
+/// The freed start asks again and is refused: its own check writes the
+/// record fresh, and the next poll holds again. The one start spent itself
+/// and nothing more, and the issue that never ran stays held while the
+/// young file stands.
 #[test]
-fn a_push_fault_younger_than_ten_minutes_asks_no_probe_and_starts_nothing() {
-    let w = World::new("queue-probe-young");
-    w.slots(3, &[]);
-    w.ready(&[7, 8]);
-    push_fault(&w, &iso_ago("-1 minute"));
-    w.env(
-        "TEHAS_PUSH_PROBE_CMD",
-        &w.t().join("bin/probe-ok").to_string_lossy(),
-    );
-    w.stub("probe-ok", "exit 0");
-    assert_eq!(w.poll().rc, 0);
-    assert_eq!(w.calls("fake-start"), "");
-    assert_eq!(
-        w.calls("probe-ok"),
-        "",
-        "the wait holds, so the poll asks nothing"
-    );
-    assert_eq!(why(&w), json!("lane"));
-}
-
-#[test]
-fn a_probe_the_host_could_not_run_records_nothing_and_the_starts_decide_as_before() {
-    let w = World::new("queue-probe-missing");
-    w.slots(3, &[]);
-    w.ready(&[7, 8]);
-    let at = iso_ago("-1 hour");
-    push_fault(&w, &at);
-    // A stand-in that cannot be run: the probe asked nothing of the sandbox.
-    w.env(
-        "TEHAS_PUSH_PROBE_CMD",
-        &w.t().join("bin/probe-missing").to_string_lossy(),
+fn a_start_refused_again_renews_the_hold() {
+    let at = tehas_core::time::iso(tehas_core::time::now() - 3600);
+    let fresh = tehas_core::time::iso(tehas_core::time::now() - 10);
+    let (w, served) = served_world(&ready_two(), "queue-fault-renew", 2);
+    pin_ready(&w);
+    seed_fault(&w, &at);
+    // The started cycle's own push check finds the sandbox still cannot
+    // push and writes the record fresh, as the cycle's check does on a
+    // refusal. The cycle stands on the store while it asks, as on a host.
+    fs::create_dir_all(w.cycles_dir()).unwrap();
+    w.stub(
+        "fake-start",
+        &format!(
+            "flock -w 5 \"$T_CYCLES/$1.lock\" \"$T/store-bin\" cycle-start \"$1\" >>\"$T/calls/cycle-start\" 2>&1 || exit 0\nprintf '%s\\n' '{}' >\"$T_PUSH_FAULT\"",
+            fault(&fresh)
+        ),
     );
     let r = w.poll();
-    assert_eq!(r.rc, 0);
-    has(&r.out, "no fault recorded");
-    lacks(&r.out, "holding: the sandbox cannot push");
-    assert_eq!(w.started(), "7 8 ");
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "7 ", "{}", r.out);
+    has(
+        &r.out,
+        &format!(
+            "starting #7 alone: the sandbox could not push at {at}, and this start asks again"
+        ),
+    );
+    let renewed = format!("{}\n", fault(&fresh));
     assert_eq!(
-        fault(&w)["at"],
-        json!(at),
-        "the fault keeps the time the start wrote"
+        kept_fault(&w),
+        renewed,
+        "the refusal writes the record fresh"
     );
-}
-
-#[test]
-fn a_push_fault_past_the_wait_asks_no_probe_while_nothing_is_ready_or_the_factory_is_paused() {
-    let w = World::new("queue-probe-idle");
-    w.slots(3, &[]);
-    w.fx("ready.json", "[]");
-    let at = iso_ago("-1 hour");
-    push_fault(&w, &at);
-    w.env(
-        "TEHAS_PUSH_PROBE_CMD",
-        &w.t().join("bin/probe-ok").to_string_lossy(),
-    );
-    w.stub("probe-ok", "exit 0");
-    assert_eq!(w.poll().rc, 0);
-    assert_eq!(
-        w.calls("probe-ok").lines().count(),
-        0,
-        "nothing ready: no start for the probe to free"
-    );
-    w.ready(&[7, 8]);
-    pause(&w);
-    assert_eq!(w.poll().rc, 0);
-    assert_eq!(
-        w.calls("probe-ok").lines().count(),
-        0,
-        "paused: no start for the probe to free"
-    );
-    assert_eq!(w.calls("fake-start"), "");
-    assert_eq!(fault(&w)["at"], json!(at));
-}
-
-#[test]
-fn with_no_fault_on_record_the_queue_starts_and_nothing_is_said_of_it() {
-    let w = World::new("queue-no-fault");
-    w.slots(3, &[]);
-    w.ready(&[7, 8]);
     let r = w.poll();
-    assert_eq!(r.rc, 0);
-    assert_eq!(w.started(), "7 8 ");
-    lacks(&r.out, "the sandbox cannot push");
+    assert_eq!(r.rc, 0, "{}", r.out);
+    // The renewal holds: the spent start freed no more, and #8, which never
+    // ran, waits on the young file.
+    assert_eq!(w.started(), "7 ", "the renewed fault starts nothing");
+    lacks(&r.out, "starting #");
+    has(&r.out, "holding: the sandbox cannot push:");
+    assert_eq!(kept_fault(&w), renewed, "no poll touches the file");
+    drop(served);
 }

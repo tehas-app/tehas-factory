@@ -2,8 +2,9 @@
 //! upstream.
 //!
 //! A cycle asks its host to mint its code-host token, and where the
-//! instance names an upstream the host asks `/v1/mint/cycle` of it
-//! through the very client the G1 stamp and the PR-D gate made, and
+//! instance names an upstream the host asks `/v2/mint/<scope>` of it,
+//! the asked scope riding the path, through the very client the G1
+//! stamp and the PR-D gate made, and
 //! hands core the token and nothing else. These laws are the host side:
 //! a frame whose port is `mint` on the sockets the ruling names, over
 //! the served host, against the loopback upstream of the fixture key.
@@ -35,9 +36,10 @@ use tehas_adapter::host;
 use tehas_adapter::host::CycleMint;
 use tehas_adapter_api::caller::{Connection, End};
 use tehas_adapter_api::frame::Item;
+use tehas_adapter_api::http::grant::Credential;
+use tehas_adapter_api::http::wire::{Cause, Fault, Outgoing, Stamp, Wire};
 use tehas_adapter_api::lend::Desk;
 use tehas_adapter_api::sockets::{Port, Socket};
-use tehas_adapter_api::stamp::Caller;
 use tehas_adapter_api::typed::encode;
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{self as p, Site};
@@ -286,14 +288,23 @@ fn answer_bytes(status: u16, headers: &[(&str, &str)], body: &str) -> Vec<u8> {
     text.into_bytes()
 }
 
-fn mint_body(token: &str, expiry: &str, read_only: bool) -> String {
-    let perms = if read_only {
-        r#""permissions":{"contents":"read","pull_requests":"read","issues":"read"}"#
+/// The scope word the fixed table gives the cycle's bound at each of
+/// its two asks: the one the mint's path carries and the one its
+/// answer must name.
+fn scope_word(read_only: bool) -> &'static str {
+    if read_only {
+        "read"
     } else {
-        r#""permissions":{"contents":"write","pull_requests":"write","issues":"read"}"#
-    };
+        "session"
+    }
+}
+
+/// The contract's answer body: exactly the four keys, the asked scope
+/// and the factory's own project.
+fn mint_body(token: &str, expiry: &str, read_only: bool) -> String {
     format!(
-        r#"{{"token":"{token}","expires_at":"{expiry}",{perms},"repositories":[{{"id":7,"name":"web","full_name":"acme/web"}}]}}"#
+        r#"{{"token":"{token}","expires_at":"{expiry}","scope":"{}","project":{{"id":"7","name":"{REPO}"}}}}"#,
+        scope_word(read_only)
     )
 }
 
@@ -301,22 +312,52 @@ fn good_answer(read_only: bool) -> Vec<u8> {
     answer_bytes(200, &[], &mint_body(TOKEN, FUTURE, read_only))
 }
 
-/// The bound the caller table gives a cycle, as the request's header
-/// must hold it: the words of `Caller::permissions`, joined by one space.
-fn bound_words(read_only: bool) -> String {
-    Caller::Cycle
-        .permissions(read_only)
-        .iter()
-        .map(|(n, l)| format!("{n}:{l}"))
-        .collect::<Vec<_>>()
-        .join(" ")
+/// One port call of a law through the laws' client: `class` with its
+/// `bound` and `token`, a call of the none class asked of the loopback.
+fn port_send(
+    up: &mut Upstream,
+    class: Credential,
+    bound: Option<Vec<(&str, &str)>>,
+    token: Option<&str>,
+) -> Result<(), Fault> {
+    let url = "https://api.example.com/repos/items?state=open&page=2"
+        .parse()
+        .expect("the law's URL parses");
+    let held = bound.map(|b| {
+        b.into_iter()
+            .map(|(n, l)| (n.to_string(), l.to_string()))
+            .collect::<Vec<_>>()
+    });
+    let secret = token.map(|t| p::Token::new(p::Secret::new(t), p::At::new(i64::MAX / 2)));
+    let out = Outgoing {
+        origin: "api",
+        method: "GET",
+        url: &url,
+        headers: &[],
+        credential: secret.as_ref(),
+        body: None,
+        deadline: Instant::now() + Duration::from_secs(10),
+        answer: 1 << 20,
+        class,
+        call: "tickets.list",
+        until: SystemTime::now() + Duration::from_secs(600),
+        request: Some(&REQ),
+        bound: held.as_deref(),
+        resolved: &[(
+            NAME.to_string(),
+            vec!["127.0.0.1".parse().expect("loopback")],
+        )],
+    };
+    up.send(&out).map(|_| ())
 }
 
 /// The stamp entries a frame carries for a call that may go upstream:
-/// the mint's own request id and core's resolved addresses.
+/// the mint's own request id, the cycle's scope word and core's resolved
+/// addresses.
 fn stamped() -> Vec<(String, Item)> {
     vec![
         ("request".to_string(), Item::Bytes(REQ.to_vec())),
+        ("scope".to_string(), Item::Text("cycle".to_string())),
         (
             "resolved".to_string(),
             Item::Map(vec![(
@@ -359,11 +400,26 @@ impl Rig {
     }
 }
 
-/// One call of the mint port: `method` with the read-only ask, `extra`
-/// beside the stamp entries, and the frame's own deadline.
+/// One call of the mint port on a connection of its own: `method` with the
+/// read-only ask, `extra` beside the stamp entries, and the frame's own
+/// deadline.
 fn mint_call(
     sock: &std::path::Path,
     socket: Socket,
+    method: &str,
+    read_only: bool,
+    extra: Vec<(String, Item)>,
+    until: Option<i64>,
+) -> Result<End, p::Outcome> {
+    let mut conn = Connection::connect(sock, socket).expect("the host is up");
+    mint_call_on(&mut conn, method, read_only, extra, until)
+}
+
+/// As [`mint_call`], on a connection that is open. A law that asks one
+/// socket more often than it holds places at once asks on one connection:
+/// the host frees the place of a dropped one in its own time.
+fn mint_call_on(
+    conn: &mut Connection,
     method: &str,
     read_only: bool,
     extra: Vec<(String, Item)>,
@@ -379,7 +435,6 @@ fn mint_call(
         }
     }
     args.extend(extra);
-    let mut conn = Connection::connect(sock, socket).expect("the host is up");
     conn.call(
         Port::Mint,
         method,
@@ -399,16 +454,6 @@ fn mint_frame(
     until: Option<i64>,
 ) -> Result<End, p::Outcome> {
     mint_call(sock, socket, "cycle", read_only, extra, until)
-}
-
-/// A frame's permission entries as the wire carries them.
-fn levels(pairs: &[(&str, &str)]) -> Item {
-    Item::Map(
-        pairs
-            .iter()
-            .map(|(k, v)| (k.to_string(), Item::Text(v.to_string())))
-            .collect(),
-    )
 }
 
 /// The token and expiry a good answer's end carries.
@@ -455,7 +500,7 @@ fn deadline_capped(saw: &str) -> bool {
 /// token handle: the mint is the host's own port, asked with no lender.
 #[test]
 fn the_mint_is_answered_where_a_cycle_works() {
-    let (up, f) = Loopback::start(vec![good_answer(false), good_answer(true)]);
+    let (up, f) = Loopback::start(vec![good_answer(false), good_answer(false)]);
     let rig = Rig::start(Some(up), Some(REPO));
     for socket in [Socket::Cycle, Socket::Console] {
         let end = mint_frame(&rig.sock, socket, false, Vec::new(), Some(UNTIL))
@@ -507,15 +552,8 @@ fn the_mint_is_no_site_method_and_no_handle() {
         );
     }
     for method in ["open", "token", "close", "cycle ", ""] {
-        let end = mint_call(
-            &rig.sock,
-            Socket::Cycle,
-            method,
-            false,
-            Vec::new(),
-            Some(UNTIL),
-        )
-        .expect("the frame is answered");
+        let end = mint_call_on(&mut conn, method, false, Vec::new(), Some(UNTIL))
+            .expect("the frame is answered");
         assert_eq!(
             end,
             End::Outcome(p::Outcome::Refused(p::Refusal::Unsupported), None),
@@ -528,9 +566,11 @@ fn the_mint_is_no_site_method_and_no_handle() {
 
 // --- the request the upstream sees --------------------------------------
 
-/// The host asks the mint of the upstream alone, with the caller table's
-/// bound: the route, the frame's own id, the frame's deadline, and the
-/// permissions the table gives a cycle. No authority rides beside them.
+/// The host asks the mint of the upstream alone: the version 2 route
+/// with the asked scope on its path, the frame's own id, the frame's
+/// capped deadline, and nothing of the bound as words. The scope rides
+/// the path alone: no scope header, no permissions header, and no
+/// authority rides beside any of it.
 #[test]
 fn the_host_asks_the_upstream_with_the_tables_bound_alone() {
     for read_only in [false, true] {
@@ -545,17 +585,11 @@ fn the_host_asks_the_upstream_with_the_tables_bound_alone() {
         let saw = f.only_request();
         assert!(
             saw.starts_with(&format!(
-                "post /v1/mint/cycle http/1.1\r\nhost: {NAME}:{}\r\n",
+                "post /v2/mint/{} http/1.1\r\nhost: {NAME}:{}\r\n",
+                scope_word(read_only),
                 f.port
             )),
-            "the mint's own route: {saw}"
-        );
-        assert!(
-            saw.contains(&format!(
-                "tehas-permissions: {}\r\n",
-                bound_words(read_only)
-            )),
-            "the table's bound alone, read_only {read_only}: {saw}"
+            "the mint's own route and asked scope, read_only {read_only}: {saw}"
         );
         assert!(
             saw.contains(&format!("tehas-request-id: {REQ_HEX}\r\n")),
@@ -570,22 +604,21 @@ fn the_host_asks_the_upstream_with_the_tables_bound_alone() {
             "idempotency-key",
             "tehas-port-method",
             "cookie",
+            "tehas-permissions",
+            "tehas-scope",
         ] {
             assert!(!saw.contains(absent), "{absent} rides with no mint: {saw}");
         }
     }
 }
 
-/// The frame's own permission entries bind nothing: a mint asks what the
-/// table gives, byte for byte, whatever names the frame brings beside it.
+/// The frame's own scope word binds nothing: a mint asks what the table
+/// gives, byte for byte, whatever word the frame brings beside it.
 #[test]
 fn the_frames_own_entries_cannot_widen_a_mint() {
     let (up, f) = Loopback::start(vec![good_answer(false)]);
     let rig = Rig::start(Some(up), Some(REPO));
-    let extra = vec![(
-        "permissions".to_string(),
-        levels(&[("actions", "read"), ("admin", "write")]),
-    )];
+    let extra = vec![("scope".to_string(), Item::Text("full".to_string()))];
     let end = mint_frame(&rig.sock, Socket::Cycle, false, extra, Some(UNTIL))
         .expect("the frame is answered");
     assert!(token_of(&end).is_some(), "odd valid entries are no refusal");
@@ -595,7 +628,8 @@ fn the_frames_own_entries_cannot_widen_a_mint() {
         "the request's deadline is the host's own bound: {saw}"
     );
     // The one line the cap moves is the deadline: every other byte of
-    // the head is the table's bound alone, in the client's own order.
+    // the head is the table's scope word on the path alone, in the
+    // client's own order.
     let headless: Vec<&str> = saw
         .lines()
         .filter(|l| !l.starts_with("tehas-deadline: "))
@@ -603,35 +637,25 @@ fn the_frames_own_entries_cannot_widen_a_mint() {
     assert_eq!(
         headless.join("\r\n") + "\r\n",
         format!(
-            "post /v1/mint/cycle http/1.1\r\nhost: {NAME}:{}\r\ntehas-request-id: {REQ_HEX}\r\n\
-             tehas-permissions: {}\r\n\
+            "post /v2/mint/session http/1.1\r\nhost: {NAME}:{}\r\ntehas-request-id: {REQ_HEX}\r\n\
              user-agent: tehas-adapter\r\naccept-encoding: gzip\r\nconnection: close\r\n\
              content-length: 0\r\n\r\n",
-            f.port,
-            bound_words(false)
+            f.port
         ),
-        "the table's bound alone, in the client's own header order"
+        "the table's scope word on the path alone, in the client's own header order"
     );
 }
 
 /// A stamp entry the wire cannot read refuses the call before the
 /// upstream is asked: the mint's authority is read, not guessed. A
-/// bound of seventeen names is one past the sixteen the wire reads,
-/// and refuses like the rest, with nothing dialed.
+/// scope word of no table is refused like the rest, with nothing dialed.
 #[test]
 fn an_unreadable_stamp_refuses_before_the_upstream_is_asked() {
-    let wide: Vec<(String, Item)> = {
-        let names: Vec<String> = (0..17u8)
-            .map(|n| format!("perm{}", (b'a' + n) as char))
-            .collect();
-        let pairs: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "read")).collect();
-        vec![("permissions".to_string(), levels(&pairs))]
-    };
     let cases: Vec<Vec<(String, Item)>> = vec![
-        vec![("permissions".to_string(), levels(&[("a,b", "read")]))],
-        vec![("permissions".to_string(), levels(&[("Name", "read")]))],
+        vec![("scope".to_string(), Item::Text("a,b".to_string()))],
+        vec![("scope".to_string(), Item::Text("Name".to_string()))],
+        vec![("scope".to_string(), Item::Text("a".repeat(41)))],
         vec![("request".to_string(), Item::Bytes(vec![9; 17]))],
-        wide,
     ];
     for extra in cases {
         let (up, f) = Loopback::start(vec![good_answer(false)]);
@@ -702,12 +726,63 @@ fn a_refusal_comes_back_as_the_upstream_named_it() {
     assert_eq!(f.accepts(), 1, "one crossing, refused");
 }
 
+/// The gateway's words for an App that is not installed and for one that
+/// may not do this end the cycle's mint forbidden, with the cause that
+/// tells the two apart. Every other word may pass, so it ends
+/// unavailable: forbidden is said of nothing that mends itself.
+#[test]
+fn the_two_refusals_of_the_app_end_the_mint_forbidden_and_no_other_does() {
+    let absent = "the app is not installed on this project";
+    let denied = "the app is installed and may not do this";
+    let down = p::Outcome::Unavailable {
+        why: p::Passing::Unreachable,
+        sent: p::Sent::Maybe,
+    };
+    for (word, outcome, cause) in [
+        ("absent", p::Outcome::Forbidden, absent),
+        ("scope", p::Outcome::Forbidden, denied),
+        ("permissions", p::Outcome::Forbidden, denied),
+        ("code", p::Outcome::Forbidden, denied),
+        ("busy", down.clone(), "upstream busy"),
+        (
+            "destination",
+            down.clone(),
+            "upstream refused the destination",
+        ),
+        (
+            "connect",
+            down.clone(),
+            "upstream could not reach the supplier",
+        ),
+        ("mint", down.clone(), "mint failed"),
+        ("planted words", down.clone(), "upstream error"),
+    ] {
+        let answer = answer_bytes(
+            503,
+            &[("tehas-upstream-error", word)],
+            &mint_body(TOKEN, FUTURE, false),
+        );
+        let (up, f) = Loopback::start(vec![answer]);
+        let rig = Rig::start(Some(up), Some(REPO));
+        let end = mint_frame(&rig.sock, Socket::Cycle, false, Vec::new(), Some(UNTIL))
+            .expect("the frame is answered");
+        assert_eq!(
+            end,
+            End::Outcome(outcome, Some(cause.to_string())),
+            "{word}"
+        );
+        assert_eq!(rig.lines(), [format!("mint: {cause}")], "{word}");
+        assert_eq!(f.accepts(), 1, "{word}: asked once");
+    }
+}
+
 /// An answer of the wrong shape mints nothing even at 200: no token for
 /// core, the cause's words alone for the log, and the answer's bytes
 /// held by neither.
 #[test]
 fn an_answer_of_the_wrong_shape_mints_nothing() {
-    let body = mint_body(TOKEN, FUTURE, false).replacen("}", ",\"installation\":7}", 1);
+    let whole = mint_body(TOKEN, FUTURE, false);
+    let body = format!("{},\"installation\":7}}", &whole[..whole.len() - 1]);
     let (up, f) = Loopback::start(vec![answer_bytes(200, &[], &body)]);
     let rig = Rig::start(Some(up), Some(REPO));
     let end = mint_frame(&rig.sock, Socket::Cycle, false, Vec::new(), Some(UNTIL))
@@ -882,29 +957,17 @@ fn the_mint_needs_no_lent_token() {
 
 // --- the bound's ceiling, the frame's deadline, and the cap ----------
 
-/// No frame on either socket can get a bound wider than the writable
-/// cycle table: the table's words alone go upstream, whatever names and
-/// levels the frame brings beside them, at either of the two asks.
+/// No frame on either socket can get a scope word wider than the
+/// writable cycle table gives: the path carries the asked table's word
+/// alone, whatever scope word the frame brings beside it, at either of
+/// the two asks, and never the writer's.
 #[test]
 fn no_frame_asks_wider_than_the_writable_cycle_table() {
-    let rank = |level: &str| match level {
-        "read" => 1,
-        "write" => 2,
-        _ => 9,
-    };
     for socket in [Socket::Cycle, Socket::Console] {
         for read_only in [false, true] {
             let (up, f) = Loopback::start(vec![good_answer(read_only)]);
             let rig = Rig::start(Some(up), Some(REPO));
-            let extra = vec![(
-                "permissions".to_string(),
-                levels(&[
-                    ("contents", "write"),
-                    ("actions", "write"),
-                    ("admin", "write"),
-                    ("pull_requests", "write"),
-                ]),
-            )];
+            let extra = vec![("scope".to_string(), Item::Text("full".to_string()))];
             let end = mint_frame(&rig.sock, socket, read_only, extra, Some(UNTIL))
                 .expect("the frame is answered");
             assert!(
@@ -916,25 +979,14 @@ fn no_frame_asks_wider_than_the_writable_cycle_table() {
                 !saw.contains("admin") && !saw.contains("actions"),
                 "the frame's own entries crossed nowhere: {saw}"
             );
-            let line = saw
-                .lines()
-                .find(|l| l.starts_with("tehas-permissions: "))
-                .expect("the mint names its bound");
-            assert_eq!(
-                line,
-                format!("tehas-permissions: {}", bound_words(read_only)),
-                "the asked table's words alone, {socket:?} read_only {read_only}: {saw}"
+            assert!(
+                saw.starts_with(&format!("post /v2/mint/{} http/1.1", scope_word(read_only))),
+                "the asked table's word alone, {socket:?} read_only {read_only}: {saw}"
             );
-            for pair in line["tehas-permissions: ".len()..].split_whitespace() {
-                let (name, level) = pair.split_once(':').expect("a name and a level");
-                assert!(
-                    Caller::Cycle
-                        .permissions(false)
-                        .iter()
-                        .any(|(n, a)| *n == name && rank(level) <= rank(a)),
-                    "nothing crossed beyond the writable table: {pair}, {socket:?} read_only {read_only}"
-                );
-            }
+            assert!(
+                !saw.contains("/v2/mint/full"),
+                "no frame mints under the writer's scope: {saw}"
+            );
         }
     }
 }
@@ -1001,4 +1053,328 @@ fn an_answer_past_the_cap_tells_the_mints_own_cause() {
         "no byte of the body is a line's: {lines:?}"
     );
     assert_eq!(f.accepts(), 1, "the answer came, and was refused whole");
+}
+
+// --- the port call of each class ------------------------------------------
+
+/// The port call leaves out in its class alone: every line is version
+/// two under its class word, the scope name rides the adapter class
+/// alone, a person's call carries its own authority and no scope, and a
+/// call of no credential carries neither. No bound crosses as words:
+/// the table's one name stands where the bound's own list used to, and
+/// the permissions header is nowhere on any of the three.
+#[test]
+fn the_port_call_lines_are_version_two_and_scope_rides_the_adapter_class_alone() {
+    let ok = answer_bytes(200, &[], "{}");
+    let (mut up, f) = Loopback::start(vec![ok.clone(), ok.clone(), ok]);
+    let writer: Vec<(&str, &str)> = vec![
+        ("contents", "write"),
+        ("issues", "write"),
+        ("pull_requests", "write"),
+        ("metadata", "read"),
+        ("actions", "read"),
+        ("checks", "read"),
+        ("statuses", "read"),
+    ];
+    port_send(&mut up, Credential::Factory, Some(writer), None).expect("the adapter call answers");
+    port_send(&mut up, Credential::Person, None, Some("person-bytes"))
+        .expect("the person call answers");
+    port_send(&mut up, Credential::None, None, None).expect("the call of none answers");
+    let saw = f.requests();
+    assert_eq!(saw.len(), 3, "three calls, three requests");
+    assert!(
+        saw[0].starts_with(
+            "get /v2/adapter/api.example.com/repos/items?state=open&page=2 http/1.1\r\n"
+        ),
+        "the adapter class under its word: {}",
+        saw[0]
+    );
+    assert!(
+        saw[0].contains("tehas-scope: full\r\n"),
+        "the table's name alone rides the adapter: {}",
+        saw[0]
+    );
+    assert!(
+        saw[1].starts_with(
+            "get /v2/person/api.example.com/repos/items?state=open&page=2 http/1.1\r\n"
+        ),
+        "the person class under its word: {}",
+        saw[1]
+    );
+    assert!(
+        saw[1].contains("authorization: bearer person-bytes\r\n"),
+        "the person carries its own authority: {}",
+        saw[1]
+    );
+    assert!(
+        saw[2]
+            .starts_with("get /v2/none/api.example.com/repos/items?state=open&page=2 http/1.1\r\n"),
+        "the none class under its word: {}",
+        saw[2]
+    );
+    for one in &saw {
+        assert!(
+            !one.contains("tehas-permissions"),
+            "no permissions header: {one}"
+        );
+        assert!(!one.contains("contents"), "no bound name crosses: {one}");
+        assert!(!one.contains("statuses"), "no bound name crosses: {one}");
+        assert!(
+            one.contains("tehas-port-method: tickets.list\r\n"),
+            "the call is told: {one}"
+        );
+    }
+    assert!(
+        !saw[1].contains("tehas-scope"),
+        "no scope on a person's call: {}",
+        saw[1]
+    );
+    assert!(
+        !saw[2].contains("tehas-scope"),
+        "no scope on a call of none: {}",
+        saw[2]
+    );
+    assert!(
+        !saw[2].contains("authorization"),
+        "none carries no authority: {}",
+        saw[2]
+    );
+}
+
+/// A bound the fixed table does not name is refused before a socket
+/// opens, with nothing dialed: a list that only covers one of the
+/// whole lists, one wider than another, the same pairs out of their
+/// order, a name or a level no table holds, and no bound at all on an
+/// adapter call are all the request unformed.
+#[test]
+fn a_bound_outside_the_fixed_table_refuses_before_a_socket_opens() {
+    let cases: Vec<(&str, Vec<(&str, &str)>)> = vec![
+        (
+            "a bound that only covers the cycle's list",
+            vec![("contents", "write"), ("pull_requests", "write")],
+        ),
+        (
+            "a bound wider than the cycle's list",
+            vec![
+                ("contents", "write"),
+                ("pull_requests", "write"),
+                ("issues", "read"),
+                ("metadata", "read"),
+            ],
+        ),
+        (
+            "the writer's list without its last name",
+            vec![
+                ("contents", "write"),
+                ("issues", "write"),
+                ("pull_requests", "write"),
+                ("metadata", "read"),
+                ("actions", "read"),
+                ("checks", "read"),
+            ],
+        ),
+        (
+            "the cycle's reads out of their order",
+            vec![
+                ("pull_requests", "read"),
+                ("contents", "read"),
+                ("issues", "read"),
+            ],
+        ),
+        (
+            "a name no table holds",
+            vec![
+                ("contents", "read"),
+                ("issues", "read"),
+                ("pull_requests", "read"),
+                ("gists", "read"),
+            ],
+        ),
+        (
+            "a level no table holds",
+            vec![
+                ("contents", "write"),
+                ("pull_requests", "write"),
+                ("issues", "admin"),
+            ],
+        ),
+        ("a single read alone", vec![("contents", "read")]),
+        ("the writer's first pair alone", vec![("contents", "write")]),
+    ];
+    for (what, bound) in cases {
+        let (mut up, f) = Loopback::start(vec![answer_bytes(200, &[], "{}")]);
+        assert_eq!(
+            port_send(&mut up, Credential::Factory, Some(bound.clone()), None).map(|_| ()),
+            Err(Fault::Upstream(p::Sent::No, Cause::Unformed)),
+            "{what}"
+        );
+        settled(50);
+        assert_eq!(
+            f.accepts(),
+            0,
+            "{what}: a bound the table does not name never dials"
+        );
+    }
+    let (mut up, f) = Loopback::start(vec![answer_bytes(200, &[], "{}")]);
+    assert_eq!(
+        port_send(&mut up, Credential::Factory, None, None).map(|_| ()),
+        Err(Fault::Upstream(p::Sent::No, Cause::Unformed)),
+        "an adapter call with no bound at all is as unformed as any other"
+    );
+    settled(50);
+    assert_eq!(f.accepts(), 0, "no bound, no dial");
+}
+
+/// The row-bound classes stay on the credential port: neither is a road
+/// this client can form, refused before a socket opens.
+#[test]
+fn the_row_bound_classes_are_never_requests_of_this_client() {
+    for class in [Credential::App, Credential::Taken] {
+        let (mut up, f) = Loopback::start(vec![answer_bytes(200, &[], "{}")]);
+        assert_eq!(
+            port_send(&mut up, class, None, None).map(|_| ()),
+            Err(Fault::Upstream(p::Sent::No, Cause::Unformed)),
+            "the {class:?} class is no road out"
+        );
+        settled(50);
+        assert_eq!(f.accepts(), 0, "a class off the row never dials");
+    }
+}
+
+// --- the supervisor's lend ---------------------------------------------
+
+/// The contract's answer body of the lend: the asked word is its own.
+fn lend_answer(word: &str) -> Vec<u8> {
+    answer_bytes(
+        200,
+        &[],
+        &format!(
+            r#"{{"token":"{TOKEN}","expires_at":"{FUTURE}","scope":"{word}","project":{{"id":"7","name":"{REPO}"}}}}"#
+        ),
+    )
+}
+
+/// The stamp the supervisor's own mint carries: an id and the
+/// loopback's address, and no scope word, which binds nothing here.
+fn lend_stamp() -> Stamp {
+    Stamp {
+        request: Some(REQ),
+        scope: None,
+        resolved: vec![(
+            NAME.to_string(),
+            vec!["127.0.0.1".parse().expect("loopback")],
+        )],
+    }
+}
+
+/// The supervisor's lend asks the upstream for the lend's own word on
+/// the mint route, and hands back the token the answer carried; on a
+/// read-only instance it asks the cycle's read-only word, and nothing
+/// wider. No line keeps the token.
+#[test]
+fn the_supervisors_lend_asks_the_lends_own_word() {
+    for (read_only, word) in [(false, "cycle-lend"), (true, "read")] {
+        let (up, f) = Loopback::start(vec![lend_answer(word)]);
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let capture = {
+            let lines = lines.clone();
+            move |line: String| lines.lock().expect("one lock").push(line)
+        };
+        let mint = CycleMint::new(Some(up), Some(REPO.to_string())).logged(capture);
+        let token = mint
+            .lend(read_only, &lend_stamp(), Some(UNTIL))
+            .expect("the lend is minted");
+        assert_eq!(token.secret.expose(), TOKEN);
+        let saw = f.only_request();
+        assert!(
+            saw.starts_with(&format!("post /v2/mint/{word} http/1.1\r\n")),
+            "the lend's word, read_only {read_only}: {saw}"
+        );
+        assert!(
+            deadline_capped(&saw),
+            "the host's own limit bounds the lend: {saw}"
+        );
+        let told = lines.lock().expect("one lock").clone();
+        assert!(
+            told.iter().all(|l| !l.contains(TOKEN)),
+            "no line keeps the token: {told:?}"
+        );
+    }
+}
+
+/// An answer that names the cycle's word to the lend's ask mints
+/// nothing: the lend's token is never a token of another scope.
+#[test]
+fn a_lend_answered_under_another_word_mints_nothing() {
+    let (up, _f) = Loopback::start(vec![good_answer(false)]);
+    let mint = CycleMint::new(Some(up), Some(REPO.to_string())).logged(|_| {});
+    assert!(
+        mint.lend(false, &lend_stamp(), Some(UNTIL)).is_err(),
+        "a session answer to the lend's ask is refused"
+    );
+}
+
+/// The lend is the host's own call and no port's: the mint port of
+/// every socket answers no method of that name, a `mint cycle` frame
+/// that names the merge grant or the lend still asks the cycle's
+/// mounted table, and the lend's word never leaves for one.
+#[test]
+fn no_frame_reaches_the_lend() {
+    let (up, f) = Loopback::start(vec![good_answer(false)]);
+    let rig = Rig::start(Some(up), Some(REPO));
+    for socket in [
+        Socket::Cycle,
+        Socket::Console,
+        Socket::Dispatch,
+        Socket::Mcp,
+        Socket::PluginGate,
+    ] {
+        let mut conn = Connection::connect(&rig.sock, socket).expect("the host is up");
+        for method in ["lend", "cycle-lend", "lent"] {
+            let end = mint_call_on(&mut conn, method, false, Vec::new(), Some(UNTIL))
+                .expect("the frame is answered");
+            assert!(
+                matches!(
+                    end,
+                    End::Outcome(
+                        p::Outcome::Refused(p::Refusal::Unsupported) | p::Outcome::Forbidden,
+                        None
+                    )
+                ),
+                "the {socket:?} mint port answers no {method:?}: {end:?}"
+            );
+        }
+    }
+    settled(150);
+    assert_eq!(f.accepts(), 0, "no frame of the lend dials");
+    for word in ["cycle-merge", "cycle-lend"] {
+        let (up, f) = Loopback::start(vec![good_answer(false)]);
+        let rig = Rig::start(Some(up), Some(REPO));
+        let extra = vec![("scope".to_string(), Item::Text(word.to_string()))];
+        let end = mint_frame(&rig.sock, Socket::Cycle, false, extra, Some(UNTIL))
+            .expect("the frame is answered");
+        if word == "cycle-merge" {
+            assert!(token_of(&end).is_some(), "{word}: {end:?}");
+        }
+        settled(150);
+        // A word no frame carries is refused before a dial; a word that
+        // reads still asks the mounted table's word alone.
+        for saw in f.requests() {
+            assert!(
+                saw.starts_with("post /v2/mint/session http/1.1\r\n"),
+                "a frame naming {word} asks the mounted table's word: {saw} {end:?}"
+            );
+        }
+    }
+}
+
+/// Without an upstream the lend ends unavailable with nothing sent, as
+/// the cycle's mint does on the direct path.
+#[test]
+fn the_direct_path_refuses_the_lend_with_nothing_sent() {
+    let mint = CycleMint::new(None, Some(REPO.to_string())).logged(|_| {});
+    assert!(matches!(
+        mint.lend(false, &lend_stamp(), Some(UNTIL)),
+        Err(Fault::Unavailable(p::Sent::No))
+    ));
 }

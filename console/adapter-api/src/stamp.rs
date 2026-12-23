@@ -1,65 +1,39 @@
 //! The lender of the upstream path (plugin spec 10.4, tehas-factory
 //! #4421 G1). With `TEHAS_ADAPTER_UPSTREAM` naming an https upstream,
-//! every port call of the socket carries that socket's permission bound
+//! every port call of the socket carries that socket's scope, one word,
 //! and the addresses the factory resolved for the upstream's name, and
 //! lends no token: on that path no token is minted and none crosses the
 //! socket, and a call the host cannot address is held, never sent. The
-//! mint's narrowing and this bound read one table: `Caller::permissions`
-//! lives here, beside the stamp, because the MCP server and the plugin
-//! gate may take this crate and may not take the mint's own (ops).
-//! The resolver is the factory's own: it is asked per call, never
-//! cached, and its answer is kept to the host's reader's caps before it
-//! leaves ([`crate::serve`]'s own rules), so an answer past them caps
-//! rather than refuses. A resolver that fails, or answers nothing,
-//! leaves the call no address, which the host holds as
+//! mint's narrowing and the host's bound header read one table:
+//! [`permissions`] lives here, beside the stamp, because the MCP server
+//! and the plugin gate may take this crate and may not take the mint's
+//! own (ops).
+//! The resolver is the factory's own. This lender keeps no answer: the
+//! site asks it at each call, or once for the handles and the call of a
+//! view with a deadline (`names`). Its answer is cut to the host's
+//! reader's caps before it leaves ([`crate::serve`]'s own rules), so an
+//! answer past them caps rather than refuses. A resolver that fails, or
+//! answers nothing, leaves the call no address, which the host holds as
 //! `upstream address missing`: there is no fallback to the direct path.
 
 use std::fmt;
-use std::net::{IpAddr, ToSocketAddrs};
+use std::net::IpAddr;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use tehas_ports as p;
 
-use crate::http::wire::unservable;
+use crate::names::{self, Resolve};
 use crate::serve::NAME_ADDRESSES;
 use crate::site::Lender;
 use crate::sockets::Socket;
-
-/// Who asks: the narrowing a token is minted with, and the permission
-/// bound the caller's socket stamps on every port call (#3338, 10.4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Caller {
-    /// The dispatcher, the cycle supervisor and the console: the host's own
-    /// token, the one the gh shim hands on. TEHAS_REPO with the app manifest's
-    /// permissions (`setup::manifest`), written and read.
-    Writer,
-    /// A cycle's container, a planning turn's and a dev session's: TEHAS_REPO
-    /// with what a cycle writes. It reads issues and never writes them or
-    /// their labels. On a read-only instance it writes nothing: the
-    /// container's gh and git configuration stop the writes a cycle means to
-    /// make, and the token stops any other request made with it.
-    Cycle,
-    /// The plugin gate's access questions, identity and access only (spec
-    /// 10.5): whether the repository is public and a collaborator's
-    /// permission, which GitHub answers under Metadata read.
-    Access,
-    /// The update's read of tehas's own releases: TEHAS_RELEASE_REPO, its
-    /// contents read and nothing written.
-    Release,
-    /// The adapter's reads: the plugin gate's direct-path mint, and the
-    /// read bound the MCP socket and the plugin gate socket stamp on
-    /// every port call on the upstream path (spec 10.4): TEHAS_REPO's
-    /// contents, issues and pull requests read, nothing written. On the
-    /// upstream path the stamping caller lends no token and asks no
-    /// mint, whatever the socket: no caller on that path gets a token
-    /// from this table.
-    AdapterRead,
-}
+use crate::words::unservable;
 
 /// The host's own token's permissions, and so the app's: its manifest asks
-/// for these (`setup::manifest`), and the token for no more.
+/// for these (`setup::manifest`), and the token for no more. The writer's
+/// scope, and the bound its socket's calls carry: TEHAS_REPO with the app
+/// manifest's permissions, written and read.
 const WRITER: &[(&str, &str)] = &[
     ("contents", "write"),
     ("issues", "write"),
@@ -69,66 +43,110 @@ const WRITER: &[(&str, &str)] = &[
     ("checks", "read"),
     ("statuses", "read"),
 ];
+/// A cycle's container, a planning turn's and a dev session's scope:
+/// TEHAS_REPO with what a cycle writes. It reads issues and never writes
+/// them or their labels.
 const CYCLE: &[(&str, &str)] = &[
     ("contents", "write"),
     ("pull_requests", "write"),
     ("issues", "read"),
 ];
+/// The supervisor's lend: the cycle's writes, and the reads of checks,
+/// statuses and actions that a cycle's CI lines need. Only the host's
+/// supervisor asks it, through [`lent`]: no container is mounted a token
+/// of it, and no scope a frame can name is answered with it but the
+/// merge grant's, which is this table by its own arm.
+const CYCLE_LEND: &[(&str, &str)] = &[
+    ("contents", "write"),
+    ("pull_requests", "write"),
+    ("issues", "read"),
+    ("actions", "read"),
+    ("checks", "read"),
+    ("statuses", "read"),
+];
+/// The cycle's scope on a read-only instance: it writes nothing. The
+/// container's gh and git configuration stop the writes a cycle means to
+/// make, and the token stops any other request made with it.
 const CYCLE_READ_ONLY: &[(&str, &str)] = &[
     ("contents", "read"),
     ("pull_requests", "read"),
     ("issues", "read"),
 ];
-const ACCESS: &[(&str, &str)] = &[("metadata", "read")];
-const RELEASE: &[(&str, &str)] = &[("contents", "read")];
+/// The reader's scope, the one the MCP socket and the plugin gate socket
+/// stamp on every port call on the upstream path (spec 10.4): TEHAS_REPO's
+/// contents, issues and pull requests read, nothing written.
 const ADAPTER_READ: &[(&str, &str)] = &[
     ("contents", "read"),
     ("issues", "read"),
     ("pull_requests", "read"),
 ];
+/// The agent's scope, the writer's with contents read alone: its work on
+/// issues and on the talk of pull requests, and no code. It keeps pull
+/// requests write because the agent's socket serves `open-change` and
+/// `set-draft` (`AGENT_CHANGE_WRITES`), which need it. A gateway that mints
+/// the agent pull requests read alone, as an industry's workshop does, has
+/// those two refused, while the edit and the close of a change go by the
+/// issues route since the GitHub plugin v2.0.1
+/// (tehas-app/tehas-factory#5661).
+const AGENT: &[(&str, &str)] = &[
+    ("contents", "read"),
+    ("issues", "write"),
+    ("pull_requests", "write"),
+    ("metadata", "read"),
+    ("actions", "read"),
+    ("checks", "read"),
+    ("statuses", "read"),
+];
+/// The files scope: contents read alone, and nothing written.
+const FILE_READS: &[(&str, &str)] = &[("contents", "read")];
 
-impl Caller {
-    /// The caller's permissions; `read_only` is the instance's setting, which
-    /// only the cycle's token follows. The mint port takes this one choice
-    /// from the frame: the host's peer check takes any process of the
-    /// instance's login user, as on the direct path where that same
-    /// user reads the App key: the instance group is admitted by the
-    /// socket directory, not by that check. Any process of that user
-    /// can pick either of the cycle's two tables through the frame,
-    /// never a permission wider than the writable one.
-    pub fn permissions(self, read_only: bool) -> &'static [(&'static str, &'static str)] {
-        match self {
-            Caller::Writer => WRITER,
-            Caller::Cycle if read_only => CYCLE_READ_ONLY,
-            Caller::Cycle => CYCLE,
-            Caller::Access => ACCESS,
-            Caller::Release => RELEASE,
-            Caller::AdapterRead => ADAPTER_READ,
-        }
+/// The permissions `scope` answers with, the one table the mint's
+/// narrowing and the host's bound header read. `read_only` is the
+/// instance's setting, which only the cycle's token follows: the host's
+/// peer check takes any process of the instance's login user, as on the
+/// direct path where that same user reads the App key: the instance group
+/// is admitted by the socket directory, not by that check. Any process of
+/// that user can pick either of the cycle's two tables through the frame,
+/// never a permission wider than the writable one. A scope with no table
+/// answers nothing: a request that names one is held before a socket
+/// opens.
+pub fn permissions(scope: p::Scope, read_only: bool) -> &'static [(&'static str, &'static str)] {
+    match scope {
+        p::Scope::Full => WRITER,
+        p::Scope::Cycle if read_only => CYCLE_READ_ONLY,
+        p::Scope::Cycle => CYCLE,
+        p::Scope::CycleMerge if read_only => CYCLE_READ_ONLY,
+        p::Scope::CycleMerge => CYCLE_LEND,
+        p::Scope::Session if read_only => ADAPTER_READ,
+        p::Scope::Session => CYCLE,
+        p::Scope::Read => ADAPTER_READ,
+        p::Scope::Files => FILE_READS,
+        p::Scope::Agent => AGENT,
+        _ => &[],
     }
 }
 
-/// The caller whose bound the socket's port calls carry: writes for the
-/// three writer sockets, reads for the two that serve none (10.5). The
-/// table is the mint's own: a socket can never stamp more than its
-/// caller may be minted.
-fn caller_of(socket: Socket) -> Caller {
+/// The permissions of the token the host's supervisor lends to the
+/// calls it sends on for a cycle, a planning turn or a dev session: the
+/// cycle's table and the reads of checks, statuses and actions, or the
+/// cycle's read-only table where `read_only` is set. Its one caller is
+/// the host's lend mint; the token it binds stays on the host.
+pub fn lent(read_only: bool) -> &'static [(&'static str, &'static str)] {
+    if read_only {
+        CYCLE_READ_ONLY
+    } else {
+        CYCLE_LEND
+    }
+}
+
+/// The scope the socket's port calls carry: full for the three writer
+/// sockets, read for the two that serve none (10.5). A socket can never
+/// stamp a scope its calls may not be answered with.
+fn caller_of(socket: Socket) -> p::Scope {
     match socket {
-        Socket::Dispatch | Socket::Cycle | Socket::Console => Caller::Writer,
-        Socket::Mcp | Socket::PluginGate => Caller::AdapterRead,
+        Socket::Dispatch | Socket::Cycle | Socket::Console => p::Scope::Full,
+        Socket::Mcp | Socket::PluginGate => p::Scope::Read,
     }
-}
-
-/// The bound `socket` stamps: its caller's permissions, as the pairs the
-/// host reads them in. The bound never follows the instance's read-only
-/// setting: the stamping callers are the writers and the readers, whose
-/// tables it does not touch.
-fn bound(socket: Socket) -> Vec<(String, String)> {
-    caller_of(socket)
-        .permissions(false)
-        .iter()
-        .map(|(name, level)| (name.to_string(), level.to_string()))
-        .collect()
 }
 
 /// The setting naming the upstream, as the host's own client reads it.
@@ -167,14 +185,9 @@ fn thread_spawner(work: Box<dyn FnOnce() + Send + 'static>) -> Result<(), ()> {
         .map_err(|_| ())
 }
 
-/// Where the upstream's addresses come from: the system resolver on a
-/// host, and a law's own fake in the laws. Asked per call, kept by no
-/// one: the next call asks again.
-type Resolve = Arc<dyn Fn(&str) -> Vec<IpAddr> + Send + Sync>;
-
 /// The lender of the upstream path: it lends no token (10.4: the
 /// upstream mints what it mints, and until that port lands, nothing),
-/// stamps the socket's bound, and gives the upstream's resolved
+/// stamps the socket's scope, and gives the upstream's resolved
 /// addresses under the name the host's client dials them by. Its
 /// `Debug` names the socket and the host: there is no token to name.
 pub struct Stamped {
@@ -197,7 +210,7 @@ impl Stamped {
     /// The lender for `socket` on the upstream path, over the settings
     /// `lookup` gives: None on the direct path, where the caller lends
     /// as it does today. The name is read once here; the resolver is
-    /// asked at every call. `resolve` is the resolver the lender asks:
+    /// asked at every question. `resolve` is the resolver the lender asks:
     /// None for the system's, Some for a law's fake, which sees no real
     /// DNS and no settings behind it.
     pub fn of(
@@ -210,10 +223,7 @@ impl Stamped {
             return None;
         }
         let (host, port) = authority(&url);
-        let resolve = resolve.unwrap_or_else(|| {
-            let resolve: Resolve = Arc::new(move |name| resolve_all(name, port));
-            resolve
-        });
+        let resolve = resolve.unwrap_or_else(|| names::system(port));
         Some(Stamped::made(socket, host, resolve))
     }
 
@@ -346,8 +356,8 @@ impl Lender for Stamped {
         None
     }
 
-    fn bound(&self) -> Option<Vec<(String, String)>> {
-        Some(bound(self.socket))
+    fn scope(&self) -> Option<p::Scope> {
+        Some(caller_of(self.socket))
     }
 
     fn resolved(&self, within: Option<Duration>) -> Vec<(String, Vec<IpAddr>)> {
@@ -406,7 +416,7 @@ fn authority(url: &str) -> (Option<String>, u16) {
         },
         None => (rest, HTTPS_PORT),
     };
-    if !crate::http::wire::dns_name(name) {
+    if !crate::words::dns_name(name) {
         return (None, HTTPS_PORT);
     }
     (Some(name.to_string()), port)
@@ -431,16 +441,6 @@ fn port_of(text: &str) -> Option<u16> {
 /// no reader's error to keep.
 fn link_local(a: IpAddr) -> bool {
     matches!(a, IpAddr::V6(v) if v.segments()[0] & 0xffc0 == 0xfe80)
-}
-
-/// The system's resolver, as the call asks it: every address it gives
-/// for `host`, in its order; no address at all when it fails or answers
-/// nothing. The name was taken by [`authority`] alone.
-fn resolve_all(host: &str, port: u16) -> Vec<IpAddr> {
-    (host.to_string(), port)
-        .to_socket_addrs()
-        .map(|addrs| addrs.map(|a| a.ip()).collect())
-        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -469,6 +469,77 @@ mod tests {
 
     fn ok_spawn() -> Box<Spawn> {
         Box::new(thread_spawner)
+    }
+
+    /// The tables of the tokens a container is mounted, the cycle's and
+    /// the session's, are kept byte for byte: the lend widens neither.
+    #[test]
+    fn the_mounted_tables_are_kept_byte_for_byte() {
+        let writes: &[(&str, &str)] = &[
+            ("contents", "write"),
+            ("pull_requests", "write"),
+            ("issues", "read"),
+        ];
+        let reads: &[(&str, &str)] = &[
+            ("contents", "read"),
+            ("pull_requests", "read"),
+            ("issues", "read"),
+        ];
+        let session_reads: &[(&str, &str)] = &[
+            ("contents", "read"),
+            ("issues", "read"),
+            ("pull_requests", "read"),
+        ];
+        assert_eq!(permissions(p::Scope::Cycle, false), writes);
+        assert_eq!(permissions(p::Scope::Cycle, true), reads);
+        assert_eq!(permissions(p::Scope::Session, false), writes);
+        assert_eq!(permissions(p::Scope::Session, true), session_reads);
+    }
+
+    /// The lend is the cycle's table and the reads of checks, statuses
+    /// and actions, in that order, and writes nothing more; on a
+    /// read-only instance it is the cycle's read-only table.
+    #[test]
+    fn the_lend_is_the_cycles_writes_and_the_ci_reads() {
+        let mut want: Vec<(&str, &str)> = permissions(p::Scope::Cycle, false).to_vec();
+        want.extend([
+            ("actions", "read"),
+            ("checks", "read"),
+            ("statuses", "read"),
+        ]);
+        assert_eq!(lent(false), want.as_slice());
+        assert_eq!(lent(true), permissions(p::Scope::Cycle, true));
+    }
+
+    /// No scope a frame can name is answered with the lend's table but
+    /// the merge grant's, whose own arm is that table: the lend is
+    /// reached through [`lent`], never through the cycle's or the
+    /// session's scope.
+    #[test]
+    fn the_lend_is_no_scopes_table_but_the_merge_grants() {
+        for read_only in [false, true] {
+            for scope in [
+                p::Scope::Full,
+                p::Scope::Cycle,
+                p::Scope::Session,
+                p::Scope::Read,
+                p::Scope::Files,
+                p::Scope::Agent,
+                p::Scope::Unknown,
+            ] {
+                assert_ne!(
+                    permissions(scope, read_only),
+                    lent(false),
+                    "{scope:?} read_only {read_only}"
+                );
+            }
+        }
+        assert_eq!(permissions(p::Scope::CycleMerge, false), lent(false));
+        assert_eq!(
+            permissions(p::Scope::CycleMerge, true),
+            permissions(p::Scope::Cycle, true),
+            "the merge grant writes nothing on a read-only instance"
+        );
     }
 
     /// A spawn that fails gives the call no address, and says nothing:

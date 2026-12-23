@@ -7,15 +7,12 @@
 
 mod work;
 
-use serde_json::{json, Value};
 use std::fs;
-use tehas_core::home::Home;
-use work::{absent, body_sha256, epoch, git_out, git_rc, has, World};
+use work::{absent, git_out, git_rc, has, World};
 
 /// Twenty commits on main and a branch of the product beside it.
 fn twenty(name: &str) -> World {
     let w = World::new(name);
-    w.stub_github();
     for n in 1..=20 {
         w.commit_upstream(&format!("main {n}"), None);
     }
@@ -102,47 +99,13 @@ fn a_depth_that_is_no_whole_number_stops_the_start_with_78_and_names_it_before_a
 
 // --- A refresh of a pull request that started beyond the depth -------------
 
-/// The approval of a refresh of pull request 50 at `head`, as the dispatcher
-/// records it.
-fn refresh_at(w: &World, head: &str) {
-    w.issue_is("", "NONE", "");
-    w.store_db();
-    let input = w.path("refresh-input.json");
-    let v = json!({"links": [], "refresh_of": {"pr": 50, "head_sha": head, "branch": "main"}});
-    fs::write(&input, v.to_string()).unwrap();
-    w.approve(
-        7,
-        "alice",
-        "refresh",
-        epoch("2026-10-01T00:00:00Z"),
-        &[
-            "--body-sha",
-            &body_sha256(""),
-            "--input-file",
-            &input.to_string_lossy(),
-            "--refresh-pr",
-            "50",
-            "--refresh-head",
-            head,
-        ],
-    );
-    w.started(7, &[]);
-}
-
 /// A pull request's branch off main of `n` commits, the first writing `file`,
 /// then main moved on by 8 commits, the last writing `file` too for a
 /// conflict. The branch's first head and its last.
-fn old_pr(
-    w: &World,
-    branch: &str,
-    file: &str,
-    n: u32,
-    line: &str,
-    conflict: bool,
-) -> (String, String) {
+fn old_pr(w: &World, branch: &str, file: &str, n: u32, conflict: bool) -> (String, String) {
     let up = &w.upstream;
     git_out(up, &["checkout", "-q", "-b", branch, "main"]);
-    w.commit_upstream("the pull request", Some((file, line)));
+    w.commit_upstream("the pull request", Some((file, "the pull request's line")));
     let first = git_out(up, &["rev-parse", "HEAD"]);
     for k in 2..=n {
         w.commit_upstream(&format!("the pull request {k}"), None);
@@ -152,11 +115,7 @@ fn old_pr(
     for k in 1..=7 {
         w.commit_upstream(&format!("main moves {k}"), None);
     }
-    if conflict {
-        w.commit_upstream("main moves 8", Some((file, "main moved on")));
-    } else {
-        w.commit_upstream("main moves 8", None);
-    }
+    w.commit_upstream("main moves 8", conflict.then_some((file, "main moved on")));
     w.fetched();
     (first, last)
 }
@@ -171,16 +130,9 @@ fn refreshed(name: &str) -> World {
 #[test]
 fn a_conflict_refresh_on_a_branch_that_started_beyond_the_depth_is_judged_and_names_the_file() {
     let w = refreshed("depth-conflict");
-    let (_, head) = old_pr(
-        &w,
-        "feature/far",
-        "far.txt",
-        2,
-        "the pull request's line",
-        true,
-    );
+    let (_, head) = old_pr(&w, "feature/far", "far.txt", 2, true);
     let base = git_out(&w.upstream, &["merge-base", "main", &head]);
-    refresh_at(&w, &head);
+    w.refresh_start(&head);
     let r = w.work7();
     assert_eq!(r.rc, 78, "{}", r.out);
     assert!(w.cycle_args().is_empty());
@@ -188,11 +140,9 @@ fn a_conflict_refresh_on_a_branch_that_started_beyond_the_depth_is_judged_and_na
         &r.out,
         "pull request #50 conflicts with origin/main in 1 file(s)",
     );
-    let note = Home::new(&w.home).cycle_note(7, "refresh-conflict");
-    let got: Value = serde_json::from_str(&fs::read_to_string(&note).unwrap()).unwrap();
     assert_eq!(
-        got,
-        json!({"branch": "main", "more": 0, "paths": ["far.txt"], "pr": 50})
+        w.refresh_conflict(),
+        r#"{"branch":"main","more":0,"paths":["far.txt"],"pr":50}"#
     );
     // The workspace holds the start of the branch, and is still shallow below it.
     assert_eq!(git_out(&w.ws, &["merge-base", "origin/main", &head]), base);
@@ -206,15 +156,8 @@ fn a_conflict_refresh_on_a_branch_that_started_beyond_the_depth_is_judged_and_na
 fn a_pull_request_picked_up_again_its_head_reviewed_earlier_beyond_the_depth_is_an_ancestor_of_its_head(
 ) {
     let w = refreshed("depth-again");
-    let (first, head) = old_pr(
-        &w,
-        "feature/long",
-        "long.txt",
-        12,
-        "a file of its own",
-        false,
-    );
-    refresh_at(&w, &head);
+    let (first, head) = old_pr(&w, "feature/long", "long.txt", 12, false);
+    w.refresh_start(&head);
     let r = w.work7();
     assert_eq!(r.rc, 2, "{}", r.out);
     has(&w.cycle_args().join(" "), "--continue-pr");
@@ -231,7 +174,7 @@ fn a_pull_request_picked_up_again_its_head_reviewed_earlier_beyond_the_depth_is_
 #[test]
 fn a_refresh_whose_head_the_checkout_does_not_hold_starts_no_container_78_and_says_why() {
     let w = refreshed("depth-unheld");
-    refresh_at(&w, &"b".repeat(40));
+    w.refresh_start(&"b".repeat(40));
     let r = w.work7();
     assert_eq!(r.rc, 78, "{}", r.out);
     assert!(w.cycle_args().is_empty());
@@ -239,4 +182,5 @@ fn a_refresh_whose_head_the_checkout_does_not_hold_starts_no_container_78_and_sa
         &r.out,
         "the workspace of the refresh of pull request #50 cannot hold the commit its branch started from",
     );
+    assert_eq!(w.refresh_conflict(), "");
 }

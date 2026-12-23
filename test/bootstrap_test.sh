@@ -36,13 +36,14 @@ t_eq "$t_rc" 0
 t_eq "$(cat "$T/rustc-path")" "$T/home/tehas/bin:$T/home/tehas/tools/node/bin:$T/home/.local/bin:$T/home/.bun/bin:$T/home/.cargo/bin:$T_PATH"
 t_eq "$(cat "$T/rustc-homes")" "$T/home/tehas $T/home/.local $T/home/.cargo $T/home/.rustup"
 
-t_case "check reports a tool at another version and exits 1"
-t_stub gh 'echo "gh version 2.0.0 (2022-01-01)"'
+t_case "check reports a tool at another version and exits 1, and has no row of gh"
+t_stub bun 'echo "2.0.0"'
 t_run "$bootstrap check"
 t_eq "$t_rc" 1
-t_contains "$(grep '^gh ' <<<"$t_out")" "2.0.0"
-t_contains "$(grep '^gh ' <<<"$t_out")" "$GH_VERSION"
-t_contains "$(grep '^gh ' <<<"$t_out")" "DIFFERS"
+t_contains "$(grep '^bun ' <<<"$t_out")" "2.0.0"
+t_contains "$(grep '^bun ' <<<"$t_out")" "$BUN_VERSION"
+t_contains "$(grep '^bun ' <<<"$t_out")" "DIFFERS"
+t_eq "$(grep -c '^gh ' <<<"$t_out")" 0
 
 t_case "check reports an npm tool at its version but not on the pinned tree, as user would replace it"
 all_present
@@ -140,6 +141,41 @@ t_eq "$t_rc" 1
 t_contains "$t_out" "installing ctx7 $CTX7_VERSION (replacing 0.0.1)"
 t_contains "$(t_calls npm)" "ci --no-fund --no-audit --ignore-scripts"
 t_contains "$t_out" "ctx7 is 0.0.1 after installing, expected $CTX7_VERSION"
+
+# --- vipune and oo, ready made by the release -------------------------------
+# A release root: bootstrap.sh beside lib/, host/ and the tools a release packs.
+release_root() { # <what the release's vipune prints>
+  rm -rf "$T/rel" "$T/home/.cargo"
+  mkdir -p "$T/rel/libexec/tools"
+  cp -a "$T_ROOT/bootstrap.sh" "$T_ROOT/lib" "$T_ROOT/host" "$T/rel/"
+  printf '#!/bin/sh\necho "%s"\n' "$1" >"$T/rel/libexec/tools/vipune"
+  printf '#!/bin/sh\necho "oo %s"\n' "$OO_VERSION" >"$T/rel/libexec/tools/oo"
+  chmod 755 "$T/rel/libexec/tools/vipune" "$T/rel/libexec/tools/oo"
+}
+
+t_case "user takes vipune and oo from the release when they start here, and compiles nothing"
+all_present
+rm "$T/bin/vipune" "$T/bin/oo"
+t_stub cargo
+release_root "vipune $VIPUNE_VERSION"
+rm -f "$T"/calls/*
+t_run "'$T/rel/bootstrap.sh' user"
+t_contains "$t_out" "installing vipune $VIPUNE_VERSION"
+t_contains "$t_out" "installing oo $OO_VERSION"
+t_eq "$(t_calls cargo)" ""
+t_eq "$("$T/home/.cargo/bin/vipune")" "vipune $VIPUNE_VERSION"
+t_lacks "$t_out" "after installing"
+
+t_case "a release vipune that does not start here is compiled instead"
+all_present
+rm "$T/bin/vipune"
+t_stub cargo "printf '#!/bin/sh\necho vipune $VIPUNE_VERSION\n' >'$T/home/.cargo/bin/vipune'; chmod 755 '$T/home/.cargo/bin/vipune'"
+release_root "error while loading shared libraries: libc.so.6: version GLIBC_2.38 not found"
+rm -f "$T"/calls/*
+t_run "'$T/rel/bootstrap.sh' user"
+t_contains "$t_out" "bootstrap: the release's vipune does not start here; compiling it"
+t_contains "$(t_calls cargo)" "install vipune --version $VIPUNE_VERSION --locked --quiet"
+t_lacks "$t_out" "vipune is"
 
 # --- npm pins: the tree beside versions.env --------------------------------
 

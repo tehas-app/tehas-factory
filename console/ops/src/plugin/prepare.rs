@@ -13,7 +13,7 @@ use tehas_core::plugin::enablement::Enablement;
 use tehas_core::plugin::fetch::{self, MANIFEST};
 use tehas_core::plugin::manifest::{self, Manifest};
 use tehas_core::plugin::state::{State, Word};
-use tehas_core::plugin::{compare, dist, requires, skill, Grants, Pin};
+use tehas_core::plugin::{compare, dist, hosts, requires, skill, Grants, Pin};
 
 pub(super) use tehas_core::sum::sha256_hex as sha256;
 
@@ -242,7 +242,8 @@ pub fn read(x: &mut dyn Exec, home: &Path, name: &str, commit: &str) -> Result<R
 }
 
 /// Vet the files of `dist/` among `paths`, each read through `file` up to
-/// its area's cap, against the manifest `r` read (plugin spec 2.0.0,
+/// its area's cap (the gate's one component at the door's component cap),
+/// against the manifest `r` read (plugin spec 2.0.0,
 /// part 3): their refusals join `r`'s, and their hash is kept. A file that
 /// cannot be read, a link or one over its cap among them, is refused.
 pub fn vet_dist<S: AsRef<str>>(r: &mut Reading, file: &mut File, paths: &[S]) {
@@ -252,13 +253,13 @@ pub fn vet_dist<S: AsRef<str>>(r: &mut Reading, file: &mut File, paths: &[S]) {
         if !p.starts_with(dist::DIST) {
             continue;
         }
-        match file(p, dist::read_max(p)) {
+        match file(p, dist::read_max_of(m, p)) {
             Ok(Some(bytes)) => got.push((p.to_string(), bytes)),
             Ok(None) => {}
             Err(why) => r.refusals.push(why),
         }
     }
-    let v = dist::vet(m, &got);
+    let v = dist::vet(m, &got, hosts::shipped());
     r.refusals.extend(v.refusals);
     r.dist_sha256 = Some(v.sha256);
     r.dist_files = got;
@@ -528,6 +529,78 @@ pub(super) mod tests {
 
     fn granted(words: &str) -> Grants {
         tehas_core::plugin::grants(&format!("{C} {words}")).unwrap()
+    }
+
+    /// The one module a gate hook runs as a component is read up to the
+    /// door's component cap, not a core module's: the file seam is
+    /// asked at the larger bound for the hook entry's listed path, and
+    /// the dist is kept. A core module beside it is still read at a
+    /// module's bound and kept by its own cap.
+    #[test]
+    fn the_gate_component_of_a_dist_is_read_up_to_the_door_s_cap() {
+        let m = manifest::read(
+            r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan",
+                "asks": ["product", "hook:before:cycle.started"], "timeout": 60,
+                "driver": "dist/driver/main.js",
+                "hooks": [{"at": "hook:before:cycle.started",
+                            "entry": "dist/wasm/gate.wasm"}],
+                "wasm": {"gate": {"path": "dist/wasm/gate.wasm"},
+                          "score": {"path": "dist/wasm/score.wasm"}}}"#
+                .as_bytes(),
+            "floorplan",
+        )
+        .unwrap();
+        let mut r = Reading {
+            manifest: Some(m),
+            ..Reading::default()
+        };
+        let gate_len = (8usize << 20) + 1;
+        let mut bounds: Vec<(String, u64)> = Vec::new();
+        let mut file = |path: &str, max: u64| -> Result<Option<Vec<u8>>, String> {
+            bounds.push((path.to_string(), max));
+            let bytes: Vec<u8> = match path {
+                "dist/driver/main.js" => b"export function run(c) { return c; }\n".to_vec(),
+                "dist/wasm/gate.wasm" => vec![0u8; gate_len],
+                "dist/wasm/score.wasm" => vec![0u8; 64],
+                _ => return Ok(None),
+            };
+            if bytes.len() as u64 > max {
+                return Err(format!("{path}: over {max} bytes"));
+            }
+            Ok(Some(bytes))
+        };
+        vet_dist(
+            &mut r,
+            &mut file,
+            &[
+                "dist/driver/main.js",
+                "dist/wasm/gate.wasm",
+                "dist/wasm/score.wasm",
+            ],
+        );
+        assert!(r.refusals.is_empty(), "{:?}", r.refusals);
+        assert_eq!(
+            r.dist_files.len(),
+            3,
+            "the gate's component rides with the rest"
+        );
+        let bound = |p: &str| {
+            bounds
+                .iter()
+                .find(|(b, _)| b == p)
+                .map(|(_, m)| *m)
+                .unwrap_or_else(|| panic!("{p} was never read"))
+        };
+        assert!(
+            bound("dist/wasm/gate.wasm") > (8 << 20),
+            "the gate's component is read past a module's bound: {}",
+            bound("dist/wasm/gate.wasm")
+        );
+        assert_eq!(
+            bound("dist/wasm/score.wasm"),
+            8 << 20,
+            "a core module keeps its own"
+        );
     }
 
     #[test]

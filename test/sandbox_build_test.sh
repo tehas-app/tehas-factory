@@ -52,7 +52,8 @@ passed=$(grep -oE -- '--build-arg=[A-Z0-9_]+=' "$T_ROOT/host/sandbox/build.sh" |
   grep -vx TEHAS_BASE | LC_ALL=C sort -u)
 t_eq "$passed" "$base_args"
 for arg in $base_args; do
-  [ "$arg" = TEHAS_UID ] || [ "$arg" = GITHUB_SHA ] || grep -q "^$arg=" "$T_ROOT/host/versions.env" ||
+  # TOOLS_FROM names a stage or the ready made tools, no version.
+  [ "$arg" = TEHAS_UID ] || [ "$arg" = GITHUB_SHA ] || [ "$arg" = TOOLS_FROM ] || grep -q "^$arg=" "$T_ROOT/host/versions.env" ||
     t_bad "$arg is not in versions.env"
 done
 # pi-rukas's own recipe is read for the floor of the pi version.
@@ -60,19 +61,40 @@ t_contains "$(cat "$T_ROOT/host/sandbox/base.Dockerfile")" "source=.devcontainer
 
 t_case "each apt step of the base retries its fetches, and the whole step once after a pause"
 recipe=$T_ROOT/host/sandbox/base.Dockerfile
-t_eq "$(grep -c 'apt-get update' "$recipe")" 3
-t_eq "$(grep -c 'apt-get update -o Acquire::Retries=5 ' "$recipe")" 3
-t_eq "$(grep -c 'apt-get install' "$recipe")" 3
-t_eq "$(grep -c 'apt-get install -y -o Acquire::Retries=5 --no-install-recommends' "$recipe")" 3
-t_eq "$(grep -c 'RUN for try in 1 2; do' "$recipe")" 3
-t_eq "$(grep -c '&& break; ' "$recipe")" 3
-t_eq "$(grep -c 'rm -rf /var/lib/apt/lists/\*; sleep 30; ' "$recipe")" 3
+# Four steps: the CA certificates alone, then the three that install.
+for want in 'apt-get update' 'apt-get update -o Acquire::Retries=5 ' 'apt-get install' 'RUN for try in 1 2; do' '&& break; ' \
+  'apt-get install -y -o Acquire::Retries=5 --no-install-recommends' 'rm -rf /var/lib/apt/lists/\*; sleep 30; '; do
+  t_eq "$want: $(grep -c "$want" "$recipe")" "$want: 4"
+done
+
+t_case "every apt step of the base and the image fetches over https, but the one that brings the CA certificates"
+# Each FROM and RUN of a recipe on one line, comments left out.
+steps() { awk '/^[[:space:]]*#/ { next } { sub(/[[:space:]]+$/, "") } j != "" { j = j " " $0 }
+  j == "" && /^(FROM|RUN) / { j = $0 } j != "" && !/\\$/ { print j; j = "" } { sub(/\\$/, "", j) }' "$1"; }
+base_steps=$(steps "$T_ROOT/host/sandbox/base.Dockerfile") image_steps=$(steps "$T_ROOT/host/sandbox/Dockerfile")
+# One stage pulls ubuntu. Its first step installs ca-certificates alone over http, which the
+# archive's signed index checks, moves ubuntu's http sources to https, and stops if one is left.
+pulled=$(grep -A1 '^FROM [^ ]*@sha256:' <<<"$base_steps")
+t_eq "$(wc -l <<<"$pulled"):$(sed -n '1s/.* AS //p' <<<"$pulled")" 2:ubuntu-https
+boot=$(sed -n 2p <<<"$pulled") stock=$'URIs: http://archive.ubuntu.com/ubuntu/\nURIs: http://security.ubuntu.com/ubuntu/'
+t_eq "$(grep -oE 'apt-get install [^&;]*' <<<"${boot%%sed -i *}" | tr ' ' '\n' | grep -vE '^(-.*|.*=.*|apt-get|install|)$')" ca-certificates
+t_eq "$(sed "$(sed -n "s|.* sed -i '\([^']*\)' /etc/apt/sources.list.d/ubuntu.sources .*|\1|p" <<<"$boot")" <<<"$stock")" "${stock//http:/https:}"
+t_contains "$boot" "if grep -rqsE '^[^#]*http://' /etc/apt/sources.list /etc/apt/sources.list.d; then"
+# Every other stage stands on it or pulls nothing, the image on the base, and no other step names an apt source.
+t_eq "$(grep '^FROM ' <<<"$base_steps" | grep -cvE '@sha256:|^FROM (ubuntu-https|scratch|\$\{TOOLS_FROM\})( |$)')" 0
+t_eq "$(grep '^FROM ' <<<"$image_steps" | grep -cvE '^FROM (\$\{PI_RUKAS_IMAGE\}|shared)( |$)')" 0
+t_eq "$(printf '%s\n' "$base_steps" "$image_steps" | grep -vxF "$boot" | grep -c '/etc/apt/')" 0
 
 t_case "the base is built from pinned inputs: images by digest, downloads checked before they run"
 recipe=$T_ROOT/host/sandbox/base.Dockerfile
-froms=$(grep -E '^FROM ' "$recipe")
+# Four stages pull no image: the tools alone (from scratch), the stage that
+# names where the tools come from, and the two that stand on ubuntu-https.
+froms=$(grep -E '^FROM ' "$recipe" | grep -vxF -e 'FROM scratch AS cargo-tools-out' -e 'FROM ${TOOLS_FROM} AS tools' \
+  -e 'FROM ubuntu-https AS cargo-tools' -e 'FROM ubuntu-https')
 t_eq "$(printf '%s\n' "$froms" | grep -cvE '^FROM [^ ]+@sha256:[0-9a-f]{64}( AS [a-z-]+)?$')" 0
-t_eq "$(printf '%s\n' "$froms" | wc -l)" 2
+t_eq "$(printf '%s\n' "$froms" | wc -l)" 1
+t_eq "$(grep -cE '^FROM ' "$recipe")" 5
+t_contains "$(cat "$recipe")" "ARG TOOLS_FROM=cargo-tools-out"
 # No download goes straight into a shell, and no tool is taken at its newest.
 t_eq "$(grep -cE '\| *(ba)?sh\b|@latest|sh\.rustup\.rs|deb\.nodesource|bun\.sh/install' "$recipe")" 0
 # Every file it fetches is checked against a pinned sum.
@@ -85,6 +107,33 @@ reset
 t_run "$build"
 t_eq "$t_rc" 0
 t_contains "$(t_calls docker)" "--build-context=npm=$home/sandbox/../npm -"
+
+t_case "the base takes vipune and oo ready made when the release carries both, and compiles them otherwise"
+reset
+t_run "$build"
+t_lacks "$(t_calls docker)" "TOOLS_FROM"
+tool() { # <name> <what it answers>: a ready made tool as install.sh puts it
+  mkdir -p "$home/libexec/tools"
+  printf '#!/bin/sh\necho "%s"\n' "$2" >"$home/libexec/tools/$1"
+  chmod 755 "$home/libexec/tools/$1"
+}
+pinned_vipune=$(sed -n 's/^VIPUNE_VERSION=//p' "$T_ROOT/host/versions.env")
+pinned_oo=$(sed -n 's/^OO_VERSION=//p' "$T_ROOT/host/versions.env")
+tool vipune "vipune $pinned_vipune"
+reset
+t_run "$build"
+t_lacks "$(t_calls docker)" "TOOLS_FROM"
+tool oo "oo $pinned_oo"
+reset
+t_run "$build"
+t_eq "$t_rc" 0
+t_contains "$(t_calls docker)" "--build-arg=TOOLS_FROM=prebuilt-tools --build-context=prebuilt-tools=$home/sandbox/../lib/../libexec/tools --build-context=npm="
+# An older release's tools, left behind: the base compiles both.
+tool oo "oo 0.0.1"
+reset
+t_run "$build"
+t_lacks "$(t_calls docker)" "TOOLS_FROM"
+rm -rf "$home/libexec/tools"
 
 t_case "tehas's node has a prefix of its own, and pi and the npm tools run it whatever node is first on PATH (#2607)"
 recipe=$(cat "$T_ROOT/host/sandbox/base.Dockerfile")
@@ -119,6 +168,14 @@ t_eq "$(grep -c . "$w/loop.sh")" 6
 bins="js native" sh -c 'cd "$1" && . "$2"' sh "$w/tree" "$w/loop.sh" || t_bad "the loop failed"
 t_eq "$(PATH=$w/product:$PATH "$w/bin/js" a b)" "tehas $w/tree/node_modules/js/bin/cli.js a b"
 t_eq "$(readlink "$w/bin/native")" "$w/tree/node_modules/js/bin/native"
+
+t_case "the base names its pinned pi to pi-rukas, which then takes no pi from PATH and warns of none"
+# pi-rukas runs the pi PI_ENSEMBLE_PI_BIN names, and refuses to start when that
+# is no executable; with none it takes PATH's and warns in every cycle's log.
+recipe=$T_ROOT/host/sandbox/base.Dockerfile
+t_eq "$(grep -E '^ENV .*PI_ENSEMBLE_PI_BIN' "$recipe")" "ENV PI_ENSEMBLE_PI_BIN=/usr/local/bin/pi"
+# It is where the links above put the pinned tree's pi.
+t_contains "$(cat "$recipe")" '>"/usr/local/bin/$bin"'
 
 t_case "the example layer pins the product's node in its own prefix, ahead of tehas's on PATH (#2607)"
 layer=$T_ROOT/instances/example/product-node.Dockerfile
@@ -356,13 +413,13 @@ t_eq "$t_rc" 0
 t_lacks "$(t_calls git)" "ls-remote"
 t_contains "$(t_calls docker)" "--build-arg PI_RUKAS_COMMIT=$commit40"
 
-t_case "an instance whose PI_RUKAS_FOLLOW is not valid builds nothing, with 78"
-for bad in main "commit:${commit40:0:39}" ""; do
+t_case "an instance whose PI_RUKAS_FOLLOW is not valid, or has no image here, builds nothing, with 78"
+for bad in main "commit:${commit40:0:39}" "" release release:3 release:1.0; do
   reset
   t_instance "${T_MINIMAL[@]}" "PI_RUKAS_FOLLOW=$bad"
   t_run "$build"
   t_eq "$t_rc" 78
-  t_contains "$t_out" "PI_RUKAS_FOLLOW is not valid"
+  case $bad in release*) t_contains "$t_out" "PI_RUKAS_FOLLOW=$bad follows" ;; *) t_contains "$t_out" "PI_RUKAS_FOLLOW is not valid" ;; esac
   t_eq "$(t_calls git)$(t_calls docker)" ""
 done
 
@@ -394,5 +451,36 @@ t_case "the Dockerfile takes its base from the build, not from a pin"
 t_contains "$(cat "$T_ROOT/host/sandbox/Dockerfile")" 'FROM ${PI_RUKAS_IMAGE}'
 t_lacks "$(cat "$T_ROOT/host/versions.env")" "PI_RUKAS_COMMIT"
 t_contains "$(cat "$T_ROOT/host/versions.env")" "PI_RUKAS_FOLLOW=release"
+
+# The kit of the pinned entry, answered by the rig's console so both laws
+# below stand on the entry naming a kit, whatever the shipped bytes say.
+kit_named=$(sed -n 's/^ *"kit_sha256": "\([0-9a-f]\{64\}\)".*/\1/p' "$T_ROOT/api/plugins-default" | head -1)
+kit_named_console() {
+  printf '#!/bin/sh\nif [ "$1" = sandbox ] && [ "$2" = kit-hash ]; then echo %s; exit 0; fi\nexec %s "$@"\n' \
+    "$kit_named" "$T_CONSOLE" >"$home/libexec/console"
+  chmod 755 "$home/libexec/console"
+}
+
+t_case "the component without its kit is refused though the entry names a kit"
+reset
+kit_named_console
+mkdir -p "$home/libexec/adapter"
+printf 'wasm\n' >"$home/libexec/adapter/adapter.wasm"
+t_run "$build"
+t_eq "$t_rc" 1
+t_contains "$t_out" "sandbox: the release names a kit and the folder holds none"
+t_eq "$(sandbox_builds)" ""
+
+t_case "neither the component nor its kit builds the image without a kit and says so"
+reset
+kit_named_console
+rm -f "$home/libexec/adapter/adapter.wasm"
+t_run "$build"
+t_eq "$t_rc" 0
+t_contains "$t_out" "no component stands under the home, so the image is built without a kit"
+t_contains "$t_out" "the image gets no kit, so it has no gh: a cycle in it cannot open a pull request"
+t_contains "$(sandbox_builds)" "KIT_SHA256= "
+t_lacks "$(sandbox_builds)" "KIT_SHA256=$kit_named"
+cp "$T_CONSOLE" "$home/libexec/console"
 
 t_done

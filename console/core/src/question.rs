@@ -122,27 +122,40 @@ pub struct Offered {
 
 /// The choices of a planning question whose turn offered `options`, in the
 /// order its comment lists them: each option up to [`MAX_OPTIONS`] (the
-/// planner's [`crate::plan::UPDATE`] as `update`), then the end of the session.
+/// planner's [`crate::plan::UPDATE`] as `update`), and the end of the session
+/// after them; a refine draft's answer that files and closes stands after the
+/// end, as `option:4`.
 pub fn plan_choices(options: &[String]) -> Vec<Offered> {
+    let n = options.len().min(MAX_OPTIONS);
     let mut out: Vec<Offered> = options
         .iter()
         .take(MAX_OPTIONS)
         .enumerate()
-        .map(|(i, label)| Offered {
-            label: label.clone(),
-            choice: if label == crate::plan::UPDATE {
-                Choice::Update
-            } else {
-                Choice::Option
-            },
-            option: Some(i as u64 + 1),
+        .map(|(i, label)| {
+            // An end kept with the options is the question's own end line
+            // when an answer follows it: the answer that files and closes
+            // stands after it, and keeps the number the person was shown.
+            let ends = label == BOX_END && i + 1 < n;
+            Offered {
+                label: label.clone(),
+                choice: if ends {
+                    Choice::End
+                } else if label == crate::plan::UPDATE {
+                    Choice::Update
+                } else {
+                    Choice::Option
+                },
+                option: (!ends).then(|| i as u64 + 1),
+            }
         })
         .collect();
-    out.push(Offered {
-        label: BOX_END.to_string(),
-        choice: Choice::End,
-        option: None,
-    });
+    if !out.iter().any(|o| o.choice == Choice::End) {
+        out.push(Offered {
+            label: BOX_END.to_string(),
+            choice: Choice::End,
+            option: None,
+        });
+    }
     out
 }
 
@@ -350,6 +363,75 @@ pub fn q_clean(text: &str, max: usize) -> String {
     cut.trim_end_matches('\n').to_string()
 }
 
+/// The line's text past at most three leading spaces, when they are few
+/// enough for a fence line: what the open and close of a fence are read by.
+fn fence_body(line: &str) -> Option<&str> {
+    let indent = line.len() - line.trim_start_matches(' ').len();
+    (indent <= 3).then(|| &line[indent..])
+}
+
+/// The fence a line opens: three or more backticks or tildes at the line's
+/// first character past its spaces, and no backtick in a backtick fence's
+/// words after the run. As the GitHub plugin's marker reader reads one, the
+/// one rule its writing path refuses by.
+fn opens_fence(line: &str) -> Option<(u8, usize)> {
+    let t = fence_body(line)?;
+    let c = *t
+        .as_bytes()
+        .first()
+        .filter(|c| **c == b'`' || **c == b'~')?;
+    let n = t.bytes().take_while(|b| *b == c).count();
+    (n >= 3 && (c == b'~' || !t[n..].contains('`'))).then_some((c, n))
+}
+
+/// Whether `line` closes a fence opened by `n` of `c`: the same character,
+/// at least as many, at most three spaces before them, nothing but spaces
+/// and tabs after the run.
+fn closes_fence(line: &str, c: u8, n: usize) -> bool {
+    fence_body(line).is_some_and(|t| {
+        let run = t.bytes().take_while(|b| *b == c).count();
+        run >= n && t[run..].bytes().all(|b| b == b' ' || b == b'\t')
+    })
+}
+
+/// The fence the text's lines leave open: the opening character and run of
+/// the line that opened it, when no later line closes it. Read line by
+/// line, as the marker readers read them, over `\n` line ends.
+fn open_fence(text: &str) -> Option<(u8, usize)> {
+    let mut open: Option<(u8, usize)> = None;
+    for line in text.split('\n') {
+        match open {
+            Some((c, n)) if closes_fence(line, c, n) => open = None,
+            Some(_) => {}
+            None => open = opens_fence(line),
+        }
+    }
+    open
+}
+
+/// A handed-back text whose last lines leave a code fence open, closed: a
+/// line of the opening character, at least as many, alone after the text.
+/// The GitHub plugin's writing path refuses a whole whose fence stays open:
+/// the markers after it would read as code, and a parked issue would wait
+/// for an answer nobody can give. Closing the fence where the text ends
+/// keeps the markers outside it and every other byte of the text where it
+/// was. A text whose fences all close is returned as it is. A line end
+/// here is `\n`: the caller's text came through [`q_clean`], which takes
+/// the `\r` out.
+pub fn close_open_fence(text: &str) -> String {
+    let Some((c, n)) = open_fence(text) else {
+        return text.to_string();
+    };
+    let mut out = text.to_string();
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    for _ in 0..n {
+        out.push(char::from(c));
+    }
+    out
+}
+
 /// Which question: a planning turn's or a park's. Each ends in its own boxes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -402,7 +484,9 @@ pub fn q_render(kind: Kind, issue: u64, turn: u64, out: &Value, line: &str) -> S
         if is_handoff_marker(marker, issue) {
             b += &format!("{marker}\n");
         }
-        b += &format!("{}\n\n", q_clean(s(out, "/text"), 40000));
+        // What the cut leaves open is closed here, before the boxes and
+        // the markers go in after it.
+        b += &format!("{}\n\n", close_open_fence(&q_clean(s(out, "/text"), 40000)));
     }
     if out.get("question").is_some_and(|q| !q.is_null()) {
         b += &format!("{}\n\n", q_clean(s(out, "/question/question"), 4000));
@@ -433,20 +517,37 @@ pub fn q_render(kind: Kind, issue: u64, turn: u64, out: &Value, line: &str) -> S
     let name = match kind {
         Kind::Plan => {
             b += &format!("{ASK_PLAN}\n\n");
-            for (k, o) in options[..n].iter().enumerate() {
+            // The answer that files and closes stands after the end of the
+            // session: a person who knows `3` as the end cannot file and
+            // close by it. The question lists it last, after the end line.
+            let split = options[..n]
+                .iter()
+                .position(|o| {
+                    o.get("label")
+                        .and_then(Value::as_str)
+                        .is_some_and(crate::plan::after_end)
+                })
+                .unwrap_or(n);
+            let one_line_of = |k: usize, o: &Value| {
                 let mut label = q_clean(&one_line(o.get("label")), 300);
                 // An agent's option never reads as the end of the session.
                 if label.to_lowercase().starts_with(&BOX_END.to_lowercase()) {
                     label = format!("Option {}, {label}", k + 1);
                 }
                 let desc = q_clean(&one_line(o.get("description")), 600);
-                b += &if desc.is_empty() {
+                if desc.is_empty() {
                     format!("{}. {label}\n", k + 1)
                 } else {
                     format!("{}. {label}: {desc}\n", k + 1)
-                };
+                }
+            };
+            for (k, o) in options[..split].iter().enumerate() {
+                b += &one_line_of(k, o);
             }
-            b += &format!("{}. {BOX_END}: {LEADS_END}.\n\n", n + 1);
+            b += &format!("{}. {BOX_END}: {LEADS_END}.\n\n", split + 1);
+            for (k, o) in options[split..n].iter().enumerate() {
+                b += &one_line_of(split + k + 1, o);
+            }
             b += &format!("{ONLY_ALLOWED}\n");
             "plan"
         }
@@ -905,6 +1006,60 @@ mod tests {
     }
 
     #[test]
+    fn close_open_fence_closes_only_what_stands_open() {
+        // The cut of q_clean can leave a fence open; the closer is the
+        // opener's own character and run, alone on a line of its own.
+        assert_eq!(
+            close_open_fence("Look:\n```rust\nfn x()"),
+            "Look:\n```rust\nfn x()\n```"
+        );
+        assert_eq!(close_open_fence("````\n```"), "````\n```\n````");
+        assert_eq!(close_open_fence("~~~ sh\nmake"), "~~~ sh\nmake\n~~~");
+        assert_eq!(close_open_fence("```"), "```\n```");
+        // A fence closed by a shorter run stays open: the closer takes the
+        // opener's run, not the last line's.
+        assert_eq!(close_open_fence("````\nx\n```"), "````\nx\n```\n````");
+        // A text whose fences all close is returned byte for byte: the
+        // run that closes is read by, a fence indented four spaces opens
+        // nothing, a tilde fence takes backticks in its words.
+        for closed in [
+            "",
+            "a\n```rust\nfn x()\n```",
+            "```\nx\n````",
+            "~~~``\na\n~~~",
+            "a\n    ```",
+            "   ```\nx\n   ```",
+        ] {
+            assert_eq!(close_open_fence(closed), closed, "{closed:?}");
+        }
+    }
+
+    #[test]
+    fn an_open_fence_in_a_park_text_still_delivers_its_question() {
+        // A park whose handed-back text ends inside an open fence: the
+        // fence is closed where the text ends, so the boxes and the
+        // markers that follow it stand outside and read.
+        let out = json!({"text": "It stopped here:\n```rust\nfn x()",
+            "question": null, "retry": true});
+        let body = q_render(Kind::Park, 7, 2, &out, "");
+        let after = body
+            .split_once("fn x()\n")
+            .unwrap()
+            .1
+            .lines()
+            .next()
+            .unwrap();
+        assert_eq!(after, "```");
+        // The whole stands with no fence open: the asking line of the
+        // boxes reads, and the question's parts come apart whole.
+        assert_eq!(open_fence(&body), None);
+        assert!(body.lines().any(|l| l == ASK_PARK));
+        let (text, markers) = q_parts(&body, Kind::Park, 7, 2, None).unwrap();
+        assert_eq!(markers.len(), 1);
+        assert!(text.contains(ASK_PARK));
+    }
+
+    #[test]
     fn a_planning_question_holds_no_text_of_the_plan() {
         let out = json!({"text": "- [ ] #1 sub\n- [HIGH] gap",
             "question": {"question": "Which?", "options": [{"label": "Update this issue"}]}});
@@ -915,6 +1070,105 @@ mod tests {
         // A turn with nothing but text: the choices open the comment.
         let out = json!({"text": "Which branch?", "question": null});
         assert!(q_render(Kind::Plan, 7, 1, &out, "").starts_with(ASK_PLAN));
+    }
+
+    /// The answer that files and closes stands after the end, so `3` stays
+    /// the end for a person who knows it as such; a question without that
+    /// answer is rendered byte for byte as it always was.
+    #[test]
+    fn the_answer_that_files_and_closes_is_listed_after_the_end() {
+        let update = json!({"label": crate::plan::UPDATE,
+            "description": "make the plan above the text of this issue"});
+        let file = json!({"label": "File as a new issue",
+            "description": "file the plan above as one new issue"});
+        let close = json!({"label": crate::plan::FILE_AND_CLOSE,
+            "description": "file the plan above as one new issue and close this issue"});
+        let out = json!({"question": {"question": "Which?", "options": [update.clone(), file.clone(), close]}});
+        let body = q_render(Kind::Plan, 7, 2, &out, "");
+        let shown: Vec<&str> = body
+            .lines()
+            .skip_while(|l| *l != ASK_PLAN)
+            .skip(1)
+            .take_while(|l| *l != ONLY_ALLOWED)
+            .filter(|l| !l.is_empty())
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "1. Update this issue: make the plan above the text of this issue",
+                "2. File as a new issue: file the plan above as one new issue",
+                "3. End this planning session: the session ends, and nothing more is planned.",
+                "4. File as a new issue and close this one: file the plan above as one new issue and close this issue",
+            ]
+        );
+        // The listed lines carry the end between the options, and `listed`
+        // reads them back in the order the person was shown them.
+        assert_eq!(
+            listed(&body).unwrap(),
+            [
+                crate::plan::UPDATE,
+                "File as a new issue",
+                BOX_END,
+                crate::plan::FILE_AND_CLOSE
+            ]
+        );
+        // Without the answer, the question is what it was before it existed.
+        let out = json!({"question": {"question": "Which?", "options": [update, file]}});
+        assert_eq!(
+            q_render(Kind::Plan, 7, 2, &out, ""),
+            format!(
+                "Which?\n\n{ASK_PLAN}\n\n1. Update this issue: make the plan above the text of this issue\n2. File as a new issue: file the plan above as one new issue\n3. End this planning session: the session ends, and nothing more is planned.\n\n{ONLY_ALLOWED}\n\n{}",
+                question("plan", 7, 2)
+            )
+        );
+    }
+
+    /// A planning question's choices, as `tehas answer` words them: the end
+    /// line kept with the options it was listed among is the end, and the
+    /// answer after it keeps its number. A session's options with no such
+    /// line end after them all, as they always did.
+    #[test]
+    fn the_kept_end_line_ends_and_the_answer_after_it_keeps_its_number() {
+        let words = |options: &[&str]| -> Vec<(String, String)> {
+            plan_choices(&options.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+                .into_iter()
+                .map(|o| (o.answer_word(), o.label))
+                .collect()
+        };
+        assert_eq!(
+            words(&[
+                crate::plan::UPDATE,
+                "File as a new issue",
+                BOX_END,
+                crate::plan::FILE_AND_CLOSE
+            ]),
+            [
+                ("update".into(), crate::plan::UPDATE.to_string()),
+                ("option:2".into(), "File as a new issue".to_string()),
+                ("end".into(), BOX_END.to_string()),
+                ("option:4".into(), crate::plan::FILE_AND_CLOSE.to_string()),
+            ]
+        );
+        assert_eq!(
+            words(&["Adopt all", "Change some"]),
+            [
+                ("option:1".into(), "Adopt all".to_string()),
+                ("option:2".into(), "Change some".to_string()),
+                ("end".into(), BOX_END.to_string()),
+            ]
+        );
+        // An agent's option named as the end is still an option: it names
+        // the end of nothing, as q_render says of its line.
+        assert_eq!(
+            words(&["Adopt all", BOX_END])
+                .last()
+                .map(|(w, _)| w.as_str()),
+            Some("end")
+        );
+        assert_eq!(
+            words(&["Adopt all", BOX_END])[1],
+            ("option:2".into(), BOX_END.to_string())
+        );
     }
     #[test]
     fn a_park_question_lists_its_choices_in_words_and_both_markers() {

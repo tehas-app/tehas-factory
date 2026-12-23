@@ -67,8 +67,13 @@ pub fn main(given: &[String]) -> u8 {
         [verb, lines, was @ ..] if verb == "snapshot" && was.len() < 2 => match lines.parse() {
             Ok(lines) => {
                 let was = was.first().map_or("", String::as_str);
-                tehas_core::outln!("{}", take(lines, was, second).0);
-                0
+                match take(lines, was, second) {
+                    Ok((snapshot, _)) => {
+                        tehas_core::outln!("{snapshot}");
+                        0
+                    }
+                    Err(why) => refused(&why),
+                }
             }
             _ => {
                 eprintln!("console top: snapshot: <lines> is a whole number");
@@ -158,13 +163,21 @@ fn readings(read: impl Fn() -> Option<String>, wait: impl FnOnce(), was: &str) -
     }
 }
 
-/// One snapshot, and the reading the next one compares against.
-fn take(lines: usize, was: &str, wait: impl FnOnce()) -> (String, String) {
+/// One snapshot, and the reading the next one compares against, or why the
+/// clock was refused.
+fn take(lines: usize, was: &str, wait: impl FnOnce()) -> Result<(String, String), String> {
     let dir = proc_dir();
     let (now, earlier) = readings(|| reading(&dir), wait, was);
     let live = Home::new(home()).live_dir();
-    let snapshot = crate::snapshot::snapshot(&live, lines, MAX_AGE, &now, &earlier);
-    (snapshot, now)
+    let at = ::store::now()?;
+    let snapshot = crate::snapshot::snapshot(&live, at, lines, MAX_AGE, &now, &earlier);
+    Ok((snapshot, now))
+}
+
+/// A test clock that is not a Unix time, which a debug build alone reads.
+fn refused(why: &str) -> u8 {
+    eprintln!("tehas top: {why}");
+    64
 }
 
 #[derive(Debug, PartialEq)]
@@ -314,7 +327,7 @@ impl Drop for Screen {
     }
 }
 
-fn live_view(every: u64) -> u8 {
+fn live_view(every: u64) -> Result<u8, String> {
     let stop = Arc::new(AtomicBool::new(false));
     use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
     for signal in [SIGHUP, SIGINT, SIGQUIT, SIGTERM] {
@@ -324,18 +337,18 @@ fn live_view(every: u64) -> u8 {
     let mut was = String::new();
     loop {
         let (cols, rows) = size();
-        let (snapshot, now) = take(rows, &was, second);
+        let (snapshot, now) = take(rows, &was, second)?;
         was = now;
         if stop.load(Ordering::Relaxed) {
-            return 0;
+            return Ok(0);
         }
         let Some(frame) = lines(&snapshot, cols, rows) else {
-            return 1;
+            return Ok(1);
         };
         let frame = frame.join("\n");
         put(&format!("\x1b[H\x1b[2J{}\n", frame.trim_end_matches('\n')));
         if screen.wait(every, &stop) {
-            return 0;
+            return Ok(0);
         }
     }
 }
@@ -353,21 +366,20 @@ pub fn view(given: &[String]) -> u8 {
         eprintln!("tehas top: no live directory at {} yet", live.display());
         return 1;
     }
-    match mode {
+    let shown = match mode {
         Mode::Json => {
-            let (snapshot, _) = take(size().1, "", second);
-            printed(&format!("{snapshot}\n"))
+            take(size().1, "", second).map(|(snapshot, _)| printed(&format!("{snapshot}\n")))
         }
         Mode::Live if std::io::stdout().is_terminal() => live_view(every),
         _ => {
             let (cols, rows) = size();
-            let (snapshot, _) = take(rows, "", second);
-            match lines(&snapshot, cols, rows) {
+            take(rows, "", second).map(|(snapshot, _)| match lines(&snapshot, cols, rows) {
                 Some(frame) => printed(&format!("{}\n", frame.join("\n"))),
                 None => 1,
-            }
+            })
         }
-    }
+    };
+    shown.unwrap_or_else(|why| refused(&why))
 }
 
 /// The section from two readings, as text: nothing when either is no object,

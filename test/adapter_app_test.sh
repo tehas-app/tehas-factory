@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# Tests for lib/adapter-app.sh and the bash around the app's token: the settings
+# that name the app, tehas_github_app_env and env.sh. The token
+# itself, tehasbot adapter-token, tehas adapter check and console ids record are
+# tested in Rust (console/tests/adapter_app.rs).
+# openssl and curl are stubs: no key is read, no network is asked.
+# shellcheck disable=SC2016  # stub bodies are expanded when the stub runs
+# shellcheck source=test/lib.sh
+. "$(dirname "$0")/lib.sh" || exit 1
+
+t_console || t_bad "no console: $t_console_why"
+# The console the commands under test run.
+T_ENV_ALWAYS=(TEHAS_CONSOLE="$T_CONSOLE" TEHAS_CONSOLE_CMD="$T_CONSOLE")
+
+lib=". '$T_ROOT/lib/config.sh' && . '$T_ROOT/lib/adapter-app.sh' && tehas_load"
+key=$T/home/.config/tehas/adapter-app.pem
+
+# openssl: dgst signs with a fixed signature.
+t_stub openssl 'case "$1" in dgst) cat >/dev/null; printf "signature" ;; esac'
+# curl: the token exchange answers a token that runs out in an hour, unless
+# CURL_FAILS. Its word has a counter on the end, so a case can tell two apart.
+t_stub curl '[ -z "${CURL_FAILS:-}" ] || exit 22
+case "$*" in
+*access_tokens*) n=$(($(cat "$T/mints" 2>/dev/null || echo 0) + 1)); echo "$n" >"$T/mints"
+  printf "{\"token\":\"ghs_fresh%s\",\"expires_at\":\"%s\"}" "$n" "$(date -u -d "+1 hour" +%FT%TZ)" ;;
+*/repos/*/installation*) printf "{\"id\":174742089}" ;;
+*/app) printf "{\"slug\":\"tehas-app-bot\"}" ;;
+esac'
+
+app=(TEHAS_REPO=acme/widget TEHAS_ADAPTER_APP_ID=5452597)
+reset() {
+  rm -rf "$T"/calls/* "$T/home/tehas/state" "$T/home/.config" "$T/mints"
+  mkdir -p "$T/home/.config/tehas"
+  printf 'a key\n' >"$key"
+  chmod 600 "$key"
+  T_ENV=()
+  T_APP_WORLD=0 t_instance "${app[@]}"
+  mkdir -p "$T/home/tehas/state/github"
+  printf 'acme 174742089\n' >"$T/home/tehas/state/github/installation"
+  printf 'tehas-app-bot[bot]\n' >"$T/home/tehas/state/github/login"
+}
+t_case "the app ID loads, and the login comes from the kept file"
+reset
+mkdir -p "$T/home/tehas/state/github"
+printf 'tehas-app-bot[bot]\n' >"$T/home/tehas/state/github/login"
+t_run "$lib && echo \"\$TEHAS_ADAPTER_APP_ID \$TEHAS_BOT_LOGIN \$TEHAS_MILLWRIGHT_LOGIN\""
+t_eq "$t_rc" 0
+t_eq "$t_out" "5452597 tehas-app-bot[bot] tehas-app-bot[bot]"
+
+t_case "an ID that is not a number is refused"
+for bad in "TEHAS_ADAPTER_APP_ID=app" "TEHAS_ADAPTER_APP_ID=0"; do
+  t_instance TEHAS_REPO=acme/widget "$bad"
+  t_run "$lib"
+  t_eq "$t_rc" 78
+  t_contains "$t_out" "${bad%%=*} is not valid"
+done
+
+# An installed home for env.sh: the real commands at their installed paths,
+# and a gh of the person's own on their PATH, a stub that says the token it
+# was given.
+installed() {
+  local h=$T/home/tehas
+  mkdir -p "$h/lib" "$h/libexec" "$h/bin" "$T/person"
+  cp "$T_ROOT/lib/config.sh" "$T_ROOT/lib/adapter-app.sh" "$T_ROOT/lib/paths.sh" "$h/lib/"
+  cp "$T_ROOT/bin/tehasbot" "$h/bin/"
+  ln -sf "$T_CONSOLE" "$h/libexec/console"
+  cp "$T_ROOT/host/env.sh" "$h/env.sh"
+  printf '#!/usr/bin/env bash\necho "gh $* token=${GH_TOKEN:-none}"\n' >"$T/person/gh"
+  chmod +x "$T/person/gh" "$h/bin/tehasbot"
+}
+
+t_case "tehas_github_app_env drops GH_TOKEN, puts nothing on PATH and gives git tehasbot's helper"
+reset
+t_run "GH_TOKEN=ghp_user; before=\$PATH; $lib && tehas_github_app_env && tehas_github_app_env
+  echo \"token=\${GH_TOKEN:-none}\"; [ \"\$PATH\" = \"\$before\" ] && echo 'PATH as it was'
+  echo \"\$GIT_CONFIG_COUNT|\$GIT_CONFIG_KEY_0|\$GIT_CONFIG_VALUE_0|\$GIT_CONFIG_KEY_1|\$GIT_CONFIG_VALUE_1\""
+t_eq "$t_rc" 0
+t_eq "$t_out" "token=none
+PATH as it was
+2|credential.https://github.com.helper||credential.https://github.com.helper|!$T/home/tehas/bin/tehasbot git-credential"
+
+for ro in 0 1; do
+  t_case "env.sh with an app, read-only $ro: git asks tehasbot, the user token is gone, and gh is the person's own"
+  reset
+  installed
+  T_APP_WORLD=0 t_instance "${app[@]}" TEHAS_READ_ONLY=$ro
+  t_run "export GH_TOKEN=ghp_user PATH=$T/person:\$PATH; . $T/home/tehas/env.sh; command -v gh; echo \"token=\${GH_TOKEN:-none}\"; git config --get-all credential.https://github.com.helper | tail -n 1"
+  t_eq "$t_out" "$T/person/gh
+token=none
+!$T/home/tehas/bin/tehasbot git-credential"
+done
+
+t_done

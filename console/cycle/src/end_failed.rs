@@ -1,4 +1,4 @@
-//! Which GitHub step of a cycle's end failed, and whether GitHub was at fault
+//! Which step of a cycle's end failed, and whose fault the failure was
 //! (#1726): the record `tehas_core::end_fault` keeps, made from what the
 //! cycle left and what its report could not post.
 //!
@@ -15,11 +15,11 @@ use crate::runner::{Entry, Progress};
 use tehas_core::end_fault::EndFault;
 use tehas_ports::Outcome;
 
-/// Why a write of the report failed: gh's words, of a write that still goes
-/// with gh, or the site's answer, of one that goes through the ports.
+/// Why a write of the report failed: the site's typed answer of it. Nothing
+/// failed with words of its own any more: every write goes through the
+/// ports, and the ports answer is the whole of what is kept.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Failure {
-    Said(String),
     Answered(Outcome),
 }
 
@@ -44,7 +44,7 @@ pub struct Left<'a> {
     pub handoff_failed: Option<&'a Failure>,
 }
 
-/// The record of a failed end, or None for an end with no failed GitHub step.
+/// The record of a failed end, or None for an end with no failed step.
 pub fn of(l: &Left, now: i64) -> Option<EndFault> {
     if !l.pr {
         if let Some((step, said)) = commit_pr(l) {
@@ -52,13 +52,11 @@ pub fn of(l: &Left, now: i64) -> Option<EndFault> {
         }
     }
     l.handoff_failed.map(|failed| {
-        let fault = match failed {
-            Failure::Said(said) => EndFault::new(l.issue, l.attempt, "handoff", said, now),
-            Failure::Answered(o) => EndFault {
-                github: o.sites_fault(),
-                why: o.line().to_string(),
-                ..EndFault::new(l.issue, l.attempt, "handoff", "", now)
-            },
+        let Failure::Answered(o) = failed;
+        let fault = EndFault {
+            github: o.sites_fault(),
+            why: o.line().to_string(),
+            ..EndFault::new(l.issue, l.attempt, "handoff", "", now)
         };
         EndFault {
             host: true,
@@ -131,22 +129,27 @@ mod tests {
     }
 
     #[test]
-    fn a_push_that_failed_on_githubs_side_is_on_record_on_the_results_word() {
+    fn a_push_that_failed_is_on_record_on_the_results_words() {
         let r = result(
             r#"{"kind":"tooling","step":"commit-pr","message":"git push failed: The requested URL returned error: 502"}"#,
         );
         let f = of(&left(&r, false, None), 100).unwrap();
+        // The words name the step and hold only the fixed list: whose fault
+        // the failure was is told by a typed answer alone, so a record made
+        // from the results says none.
         assert_eq!(
             (f.step.as_str(), f.github, f.why.as_str(), f.at, f.attempt),
-            ("push", true, "returned error: 502", 100, 2)
+            ("push", false, "returned error: 502", 100, 2)
         );
-        // The host did not see it fail, so the poll does not finish it.
+        // The host did not see it fail, so the sentence names no side and
+        // the poll does not finish it.
         assert!(!f.host);
+        assert_eq!(f.failure(), "its push failed (returned error: 502)");
         assert!(matches!(f.due(101), tehas_core::end_fault::Due::Never(_)));
     }
 
     #[test]
-    fn a_pull_request_refused_is_the_requests_own() {
+    fn a_pull_request_failure_is_told_by_its_step_words_alone() {
         let r = result(
             r#"{"kind":"tooling","message":"gh pr create: HTTP 422: Validation Failed (a pull request already exists)"}"#,
         );
@@ -154,7 +157,7 @@ mod tests {
         assert_eq!((f.step.as_str(), f.github), ("pr", false));
         let r = result(r#"{"message":"gh pr create: HTTP 429: Too Many Requests"}"#);
         let f = of(&left(&r, false, None), 100).unwrap();
-        assert_eq!((f.step.as_str(), f.github), ("pr", true));
+        assert_eq!((f.step.as_str(), f.github), ("pr", false));
     }
 
     #[test]
@@ -169,8 +172,11 @@ mod tests {
     fn a_cycle_with_its_pull_request_failed_only_what_came_after() {
         let r = result(r#"{"message":"git push: HTTP 502"}"#);
         assert_eq!(of(&left(&r, true, None), 100), None);
-        let said = Failure::Said(": HTTP 503".into());
-        let f = of(&left(&r, true, Some(&said)), 100).unwrap();
+        let failed = Failure::Answered(Outcome::Unavailable {
+            why: tehas_ports::Passing::Server,
+            sent: tehas_ports::Sent::Maybe,
+        });
+        let f = of(&left(&r, true, Some(&failed)), 100).unwrap();
         assert_eq!((f.step.as_str(), f.github, f.host), ("handoff", true, true));
     }
 
@@ -223,6 +229,6 @@ mod tests {
             handoff_failed: None,
         };
         let f = of(&l, 5).unwrap();
-        assert_eq!((f.step.as_str(), f.github), ("push", true));
+        assert_eq!((f.step.as_str(), f.github), ("push", false));
     }
 }

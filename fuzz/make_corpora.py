@@ -3,7 +3,7 @@
 
     python3 -I fuzz/make_corpora.py        # from the repository root
 
-It writes the seeds of two corpora, and only these two:
+It writes the seeds of three corpora, and only these three:
 
   corpora/door_ask/   whole door frames for `tehas_operator::fuzz::door_ask`.
                       The codec is `console/core/src/plugin/door.rs`: an
@@ -34,6 +34,18 @@ It writes the seeds of two corpora, and only these two:
                       absent interface, and the file-count rule of
                       `FILES_MAX` at its boundary both ways.
 
+  corpora/forge_frame/ whole frames a container writes on forge.sock, for
+                      `tehas_forge_supervise::fuzz::forge_frame`. The codec
+                      is `console/forge-supervise/src/wire.rs`: a 4-byte
+                      big-endian length and one map of the wire profile's
+                      CBOR with exactly `port`, `method` and `args`. Seeds
+                      that read: calls on the list, and calls off it.
+                      Seeds that are refused: a member past the three, a
+                      member missing, a key twice at the top and deep in
+                      the arguments, a length of 0 and one past the bound,
+                      a byte past the map, a cut body, a non-minimal head,
+                      a port no port is, and a map that is not one.
+
 Other corpora under `corpora/` are handcrafted or minimised by a campaign
 and are not written here. Run the fixed corpora as ordinary tests with:
 
@@ -47,6 +59,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 DOOR_DIR = HERE / "corpora" / "door_ask"
 LINK_DIR = HERE / "corpora" / "link_join"
+FORGE_DIR = HERE / "corpora" / "forge_frame"
 
 # The door's own caps, from console/core/src/plugin/door.rs.
 VERSION = 2
@@ -337,14 +350,110 @@ def write_link():
     return inventory
 
 
+# The forge frame's bound, from console/forge-supervise/src/wire.rs:
+# the profile's MAX_FRAME less the supervisor's own members.
+FORGE_MAX = (1 << 20) - (64 << 10)
+
+
+def cbor_head(major, n):
+    """A head of the profile: the shortest form of `n`."""
+    if n < 24:
+        return bytes([major << 5 | n])
+    if n < 1 << 8:
+        return bytes([major << 5 | 24]) + struct.pack(">B", n)
+    if n < 1 << 16:
+        return bytes([major << 5 | 25]) + struct.pack(">H", n)
+    if n < 1 << 32:
+        return bytes([major << 5 | 26]) + struct.pack(">I", n)
+    return bytes([major << 5 | 27]) + struct.pack(">Q", n)
+
+
+def cbor(v):
+    """The profile's CBOR of a value: ints, bools, None, bytes, text,
+    lists, and maps given as lists of pairs (so a key may come twice)."""
+    if v is True:
+        return b"\xf5"
+    if v is False:
+        return b"\xf4"
+    if v is None:
+        return b"\xf6"
+    if isinstance(v, int):
+        return cbor_head(0, v) if v >= 0 else cbor_head(1, -1 - v)
+    if isinstance(v, bytes):
+        return cbor_head(2, len(v)) + v
+    if isinstance(v, str):
+        b = v.encode("utf-8")
+        return cbor_head(3, len(b)) + b
+    if isinstance(v, tuple):
+        return cbor_head(5, len(v)) + b"".join(cbor(k) + cbor(x) for k, x in v)
+    return cbor_head(4, len(v)) + b"".join(cbor(x) for x in v)
+
+
+def forge(body):
+    return struct.pack(">I", len(body)) + body
+
+
+def ask(port, method, args, *extra):
+    return cbor((("port", port), ("method", method), ("args", args)) + extra)
+
+
+FORGE_SEEDS = [
+    ("ok-change.frame", "reads: code-host change", lambda: forge(ask("code-host", "change", [7, 5]))),
+    ("ok-merge-as.frame", "reads: a merge under the grant",
+     lambda: forge(ask("code-host-writes", "merge-as", [7, "a" * 40, "Squash", None, False]))),
+    ("ok-comment-markers.frame", "reads: a comment whose markers the supervisor drops",
+     lambda: forge(ask("blueprint-writes", "comment", [3, "hi", [(("type", "HoldCleared"),)]]))),
+    ("ok-off-list.frame", "reads: a port method off the list, refused after",
+     lambda: forge(ask("board", "work-item", None))),
+    ("ok-mint.frame", "reads: the mint, refused after", lambda: forge(ask("mint", "cycle", [True]))),
+    ("ok-facts-null.frame", "reads: facts of no arguments", lambda: forge(ask("code-host", "facts", None))),
+    ("extra-token.frame", "refused: a token member",
+     lambda: forge(ask("code-host", "facts", None, ("token", "secret")))),
+    ("extra-scope.frame", "refused: a scope member",
+     lambda: forge(ask("code-host", "facts", None, ("scope", "full")))),
+    ("extra-handle.frame", "refused: a handle member",
+     lambda: forge(ask("code-host", "facts", None, ("handle", 3)))),
+    ("missing-args.frame", "refused: no args",
+     lambda: forge(cbor((("port", "code-host"), ("method", "facts"))))),
+    ("dup-port.frame", "refused: port twice",
+     lambda: forge(ask("code-host", "facts", None, ("port", "site")))),
+    ("dup-deep.frame", "refused: a key twice inside the arguments",
+     lambda: forge(ask("code-host", "change", [(("a", 1), ("b", [(("x", 1), ("x", 2))]))]))),
+    ("len-zero.frame", "refused: a length of 0", lambda: struct.pack(">I", 0)),
+    ("len-over.frame", "refused: a length past the bound",
+     lambda: struct.pack(">I", FORGE_MAX + 1) + b"\xa0"),
+    ("trailing-outside.frame", "refused: a byte after the frame",
+     lambda: forge(ask("code-host", "facts", None)) + b"\x00"),
+    ("trailing-inside.frame", "refused: a byte past the map inside the length",
+     lambda: forge(ask("code-host", "facts", None) + b"\x00")),
+    ("cut.frame", "refused: a body cut short", lambda: forge(ask("code-host", "facts", None))[:-3]),
+    ("nonminimal.frame", "refused: a non-minimal head",
+     lambda: forge(b"\xb8\x03" + ask("code-host", "facts", None)[1:])),
+    ("no-port.frame", "refused: a port no port is", lambda: forge(ask("nowhere", "facts", None))),
+    ("list.frame", "refused: a list, not a map", lambda: forge(cbor(["code-host", "facts", None]))),
+]
+
+
+def write_forge():
+    inventory = []
+    for name, why, make in FORGE_SEEDS:
+        (FORGE_DIR / name).write_bytes(make())
+        inventory.append((name, why))
+    return inventory
+
+
 def main():
     if not DOOR_DIR.is_dir() or not LINK_DIR.is_dir():
         sys.exit("run from the repository: fuzz/corpora/{door_ask,link_join} must exist")
+    FORGE_DIR.mkdir(exist_ok=True)
     print("door_ask:")
     for name, kind in write_door():
         print("  %-32s %s" % (name, kind))
     print("link_join:")
     for name, kind in write_link():
+        print("  %-32s %s" % (name, kind))
+    print("forge_frame:")
+    for name, kind in write_forge():
         print("  %-32s %s" % (name, kind))
 
 

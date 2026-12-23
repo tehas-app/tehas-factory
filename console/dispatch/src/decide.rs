@@ -10,6 +10,7 @@ use crate::snapshot::{
 };
 use crate::text;
 use serde_json::{json, Map, Value};
+use startable::{Ask, ByComment, HostText};
 use tehas_core::credit::{Credit, Credited, Credits, GrantLabel, Why as Refused};
 use tehas_core::driver::Driver;
 use tehas_core::events::{
@@ -21,12 +22,14 @@ use tehas_core::kinds::Kind;
 
 mod action;
 mod clean;
+mod ended;
 mod epic;
 mod flow;
 pub mod known;
 mod note;
 mod plan;
 pub(crate) mod retry;
+mod startable;
 mod starts;
 
 pub(crate) use crate::snapshot::{base_approver, base_stands, named_blockers, record_base, shape};
@@ -786,6 +789,22 @@ impl<'a> Poll<'a> {
             .collect()
     }
 
+    /// How many unread issues count as awaiting their merge: those the host
+    /// knows a cycle or a pull request of. One held for a read that failed
+    /// during the decision has them in what the poll read of it.
+    fn unread_awaiting(&self) -> usize {
+        let started = |n: &u64| {
+            let approval = self.s.issues.get(n).and_then(|i| i.approval.as_ref());
+            matches!(approval, Some(Ok(Some(a))) if a.used_by.is_some())
+        };
+        self.unread_all()
+            .iter()
+            .filter(|n| {
+                self.s.unread_ours.contains(n) || self.s.pulls_name.contains_key(n) || started(n)
+            })
+            .count()
+    }
+
     /// Each unread issue, said once at the top of the clean-up.
     fn say_unread(&mut self) {
         let lines: Vec<String> = self
@@ -863,14 +882,6 @@ impl<'a> Poll<'a> {
         self.standing(n, label) == Credit::Not(Refused::Millwright)
     }
 
-    /// Whether the factory's own ready on `n` is the millwright's: the
-    /// millwright is the factory's login unless a second app is named.
-    fn millwright_is_bot(&self, n: u64) -> bool {
-        self.credits
-            .millwright_applier(n, GrantLabel::Ready)
-            .is_some()
-    }
-
     /// When `label` was last applied to `n`, as credit reads its newest
     /// event; empty when that is not an application it can name.
     fn applied_at(&self, n: u64, label: &str) -> String {
@@ -899,9 +910,12 @@ impl<'a> Poll<'a> {
         self.events_of(n).map_err(|end| self.held(n, end))
     }
 
-    /// A pull request's label events, or the end of the poll.
-    pub(super) fn change_events(&mut self, pr: u64) -> Step<Vec<Event>> {
-        self.events_of(pr)
+    /// A pull request's label events, None when they were not read.
+    pub(super) fn change_events(&self, pr: u64) -> Option<Vec<Event>> {
+        match self.s.issues.get(&pr).map(|i| &i.events) {
+            Some(Events::Read(v)) => Some(v.clone()),
+            _ => None,
+        }
     }
 
     /// The label events of `n`, or the end of the poll.
@@ -941,14 +955,9 @@ impl<'a> Poll<'a> {
         if actual.to_lowercase() != c.repo.to_lowercase() {
             // The name is the site's: cut as the log cuts outside text.
             let actual = tehas_core::text::trim(or_unknown(&actual));
-            let on = if s.repo_on_code_host {
-                "the code host"
-            } else {
-                "GitHub"
-            };
             return Err(self.fail(
                 format!(
-                    "ERROR: {} is now {actual} on {on}: set TEHAS_REPO in {}/instance.env and the checkout's origin",
+                    "ERROR: {} is now {actual} on the code host: set TEHAS_REPO in {}/instance.env and the checkout's origin",
                     c.repo, c.instance_dir
                 ),
                 1,
@@ -1057,10 +1066,15 @@ impl<'a> Poll<'a> {
     }
 
     /// report_demand: the open issues that would start with room, and when
-    /// the oldest was accepted. A read that fails removes the file.
+    /// the oldest was accepted. A read that fails removes the file. An issue
+    /// counts when rule 6 would start it on its approval (`credited_at`).
+    /// The demand's own exclusions: a running cycle, or the running label,
+    /// is the start it asked for; an open planning session holds it until it
+    /// ends, when `demand_after` counts it again; and a label's history this
+    /// poll could not read leaves the count unknown, not low. A
+    /// `tehas:blocked` whose blockers are not all closed is no start yet.
     fn demand(&mut self) -> Demand {
-        let s = self.s;
-        let Some(list) = &s.ready.0 else {
+        let Some(list) = self.asking() else {
             return Demand::Unread;
         };
         let (mut waiting, mut oldest) = (0, String::new());
@@ -1071,23 +1085,21 @@ impl<'a> Poll<'a> {
                 continue;
             }
             let planning = self.plan_open(n);
-            match self.s.issues.get(&n).map(|x| &x.events) {
-                Some(Events::Read(_)) => {}
-                _ if planning => continue,
-                _ => return Demand::Unread,
-            }
-            // A person's ready, the millwright's, or the bot's on a plan's
-            // record: each waits for room.
-            let at = match self.standing(n, READY) {
-                Credit::Credited(c) => when(&c),
-                Credit::Not(Refused::Millwright) => self.applied_at(n, READY),
-                Credit::Not(Refused::Factory)
-                    if self.plan_recorded(n) || self.millwright_is_bot(n) =>
-                {
-                    self.applied_at(n, READY)
+            let ask = self.ask(n, &i.labels);
+            // The host's approval is its own record, read with no event.
+            if !matches!(ask, Ask::Host(_)) {
+                match self.s.issues.get(&n).map(|x| &x.events) {
+                    Some(Events::Read(_)) => {}
+                    _ if planning => continue,
+                    _ => return Demand::Unread,
                 }
-                Credit::Not(_) => continue,
+            }
+            let Some(at) = self.credited_at(n, &ask) else {
+                continue;
             };
+            if has(&i.labels, BLOCKED) && self.blocked_holds(n) != Some(false) {
+                continue;
+            }
             if planning {
                 self.d.demand_planning.push((n, at));
                 continue;
@@ -1313,25 +1325,14 @@ impl<'a> Poll<'a> {
     /// The ready list, read once a poll: the open issues labelled tehas:ready,
     /// and those labelled tehas:blocked in no other flow, by number.
     fn ready(&mut self) -> Step<Vec<Listed>> {
-        let ready = self.list(&self.s.ready.clone(), "issues marked as ready")?;
-        let blocked = self.list(&self.s.blocked.clone(), "issues marked as blocked")?;
-        let mut all: Vec<Listed> = ready;
-        all.extend(blocked.into_iter().filter(|i| !in_flow(&i.labels)));
-        match &self.s.host_starts {
-            Some(hosts) => all.extend(hosts.iter().filter_map(|h| {
-                Some(Listed {
-                    number: Some(h.issue?),
-                    labels: h.labels.clone(),
-                    state: "OPEN".into(),
-                })
-            })),
-            None => self.log(
+        self.list(&self.s.ready.clone(), "issues marked as ready")?;
+        self.list(&self.s.blocked.clone(), "issues marked as blocked")?;
+        if self.s.host_starts.is_none() {
+            self.log(
                 "WARN: the host's approvals could not be read from the state store: no issue starts on one this poll",
-            ),
+            );
         }
-        all.sort_by_key(|i| i.number);
-        all.dedup_by_key(|i| i.number);
-        Ok(all)
+        Ok(self.asking().unwrap_or_default())
     }
 
     /// refresh_waits: a refresh request is on this host.
@@ -1354,23 +1355,19 @@ impl<'a> Poll<'a> {
     /// time of the approval, or None.
     fn host_ok(&mut self, n: u64, h: &HostStart) -> Option<String> {
         let at = h.at.map(iso)?;
-        let t = self.text(n);
-        let Some(raw) = t.raw.text() else {
-            self.text_waits(n, None);
-            return None;
-        };
-        let body = h.body_sha256.as_deref() == Some(&text::body_sum(raw));
-        let title = match h.title_sha256.as_deref() {
-            Some(sum) => text::title_sum(t.title.as_deref()).as_deref() == Some(sum),
-            None => true,
-        };
-        if body && title {
-            return Some(at);
+        match self.host_text(n, h) {
+            HostText::Same => Some(at),
+            HostText::Unread => {
+                self.text_waits(n, None);
+                None
+            }
+            HostText::Changed => {
+                self.log(format!(
+                    "skip #{n}: its title or text changed since the host approved it at {at}; run `tehas start {n}` again to approve it"
+                ));
+                None
+            }
         }
-        self.log(format!(
-            "skip #{n}: its title or text changed since the host approved it at {at}; run `tehas start {n}` again to approve it"
-        ));
-        None
     }
 
     /// 2 and 3: the slots, the limit, the slice and the cap on unreviewed
@@ -1588,9 +1585,8 @@ impl<'a> Poll<'a> {
                     limit_plan_ok,
                 });
             };
-            // An unread issue may await merge: it counts.
             awaiting =
-                (self.list(&list, "issues awaiting merge")?.len() + self.unread_all().len()) as i64;
+                (self.list(&list, "issues awaiting merge")?.len() + self.unread_awaiting()) as i64;
             let room = c.max_awaiting - awaiting - count;
             await_room = Some(room);
             if room <= 0 {
@@ -2088,10 +2084,9 @@ impl<'a> Poll<'a> {
     /// issue's `pi-spec v1` block, so an issue without one is asked for it
     /// here rather than started and declined by lean: nothing starts, the
     /// labels that asked for the cycle come off, and the reason is said once.
-    /// `tehas:lean` stays on, or the next `tehas:ready` would run classic in
-    /// its place. Classic is asked nothing of the block, and a start that
-    /// follows a record on purpose runs the driver of that record: a tick, an
-    /// outage retry and a refresh ask nothing new of the body. Only a start
+    /// `tehas:lean` stays on. A start that follows a record on purpose runs the
+    /// driver of that record: a tick, an outage retry and a refresh ask nothing
+    /// new of the body. Only a start
     /// that asks for a cycle is asked this question, so `ask` is the label
     /// that asked it and always sits on the issue here.
     fn spec_ok(&mut self, n: u64, ask: &str, labels: &[String]) -> Step<bool> {
@@ -2228,27 +2223,21 @@ impl<'a> Poll<'a> {
     /// comment state holding it back. A state a person can answer is said
     /// once on the issue.
     fn comment_start(&mut self, n: u64) -> CommentStart {
-        if !self.c.comment_approval {
-            return CommentStart::No;
-        }
-        match self.credits.start_credit(n) {
-            Credit::Credited(c) if c.proof() == tehas_core::credit::Proof::Comment => {
+        match self.by_comment(n) {
+            ByComment::Go(c) => {
                 CommentStart::Go(c.by().to_string(), when(&c), c.event_id().to_string())
             }
             // A read that failed decides nothing: the issue waits with its
             // label on, as a label whose events could not be read waits.
-            Credit::Not(
-                why
-                @ (Refused::CommentUnread | Refused::CommentMarkUnread | Refused::CommentCapped),
-            ) => {
+            ByComment::Wait(why) => {
                 self.comment_said(n, why);
                 CommentStart::Wait
             }
-            Credit::Not(why) => {
+            ByComment::No(Some(why)) => {
                 self.comment_said(n, why);
                 CommentStart::No
             }
-            Credit::Credited(_) => CommentStart::No,
+            ByComment::No(None) => CommentStart::No,
         }
     }
 
@@ -2584,7 +2573,7 @@ impl<'a> Poll<'a> {
                 Ok(false)
             }
             _ => Err(self.fail(
-                format!("ERROR: GitHub's answer for #{n} could not be read"),
+                format!("ERROR: the adapter's answer for #{n} could not be read"),
                 1,
             )),
         }
@@ -2613,14 +2602,18 @@ impl<'a> Poll<'a> {
     /// is what holds its issue. The lowest number decides, so the line is the
     /// same on every poll while two of them name the issue.
     pub(super) fn named_pr(&self, n: u64) -> Option<String> {
-        // The address comes from the repository the page answered, the way
-        // `open_pr` reads GitHub's own url: no repository, no address, no hold.
+        let pr = *self.s.pulls_name.get(&n)?.iter().min()?;
+        // The site's own link for the pull request, carried onto the snapshot
+        // by the read that named it: the same answer `open_pr` reads of
+        // GitHub. Where a handle stood at the read, it answers here.
+        if let Some(link) = self.s.pulls_link.get(&pr) {
+            return Some(link.clone());
+        }
+        // Where no handle stood (no site, unserved) the address comes from
+        // the repository the page answered, the way `open_pr` reads GitHub's
+        // own url: no repository, no address, no hold.
         let repo = self.s.repo.as_deref().filter(|r| !r.is_empty())?;
-        self.s
-            .pulls_name
-            .get(&n)
-            .and_then(|hits| hits.iter().min())
-            .map(|pr| format!("https://github.com/{repo}/pull/{pr}"))
+        Some(format!("https://github.com/{repo}/pull/{pr}"))
     }
 
     /// The hold of an open pull request: `tehas:ready` (or whatever asked)
@@ -2895,15 +2888,17 @@ impl<'a> Poll<'a> {
         Ok(false)
     }
 
-    /// image_ok: with TEHAS_WORK_IMAGES=1, an issue that links an attachment
-    /// waits while the sandbox's pi-rukas or the model cannot read one. The
-    /// image and the model are asked once a poll.
+    /// image_ok: with TEHAS_WORK_IMAGES=1, an issue whose files the site
+    /// lists waits while the sandbox's pi-rukas or the model cannot read
+    /// one. The image and the model are asked once a poll. The site's list
+    /// decides, read at the queue; a list it could not answer holds the
+    /// start for the next poll and says so: an unread list is never taken
+    /// for an empty one.
     fn image_ok(&mut self, n: u64) -> Step<bool> {
         if !self.c.work_images {
             return Ok(true);
         }
-        let linked = match self.work_raw(n) {
-            Raw::Text(b) => text::links(&b) > 0,
+        match self.work_raw(n) {
             Raw::Missing => {
                 self.text_waits(n, None);
                 return Ok(false);
@@ -2914,6 +2909,16 @@ impl<'a> Poll<'a> {
                     1,
                 ))
             }
+            Raw::Text(_) => {}
+        }
+        let linked = match self.work(n).and_then(|w| w.linked()) {
+            None => {
+                self.log(format!(
+                    "hold #{n}: the site's list of its files could not be read; the start waits for the next poll"
+                ));
+                return Ok(false);
+            }
+            Some(linked) => linked,
         };
         if !linked {
             return Ok(true);
@@ -2951,18 +2956,34 @@ impl<'a> Poll<'a> {
         Ok(false)
     }
 
-    /// image_missing_ok: a text that promises a file and links none waits for
-    /// its owner, with nothing on the issue changed.
+    /// image_missing_ok: a text that promises a file while the site lists
+    /// none of its files waits for its owner, with nothing on the issue
+    /// changed. A list the site could not answer holds the start too: it is
+    /// never taken for an empty one.
     fn image_missing_ok(&mut self, n: u64) -> bool {
         if self.work_raw(n).text().is_none() {
             self.text_waits(n, None);
             return false;
         }
-        let Some(word) = self.work(n).and_then(|w| text::promise_of(&w.strings)) else {
+        let Some(w) = self.work(n) else {
             return true;
         };
-        self.log(format!("hold #{n}: its text says {word} and links no attachment, so the cycle would be given none; attach the file or write out what it shows, before applying `tehas:ready`"));
-        false
+        match w.linked() {
+            None => {
+                self.log(format!(
+                    "hold #{n}: the site's list of its files could not be read; the start waits for the next poll"
+                ));
+                false
+            }
+            Some(true) => true,
+            Some(false) => {
+                let Some(word) = w.promised() else {
+                    return true;
+                };
+                self.log(format!("hold #{n}: its text says {word} and links no attachment, so the cycle would be given none; attach the file or write out what it shows, before applying `tehas:ready`"));
+                false
+            }
+        }
     }
 
     /// park_holds: a fresh label on the very body the last cycle parked on
@@ -3265,22 +3286,15 @@ impl<'a> Poll<'a> {
             if self.read_only_ran(n) {
                 continue;
             }
-            let host = self.host_start(n);
-            // Blocked counts only from a whole list of labels with no ready.
-            if host.is_none()
-                && self.credits.start_credit(n) == Credit::Not(Refused::CarriedUnknown)
-            {
-                self.log(format!(
-                    "skip #{n}: its labels were not read whole, so neither tehas:ready nor tehas:blocked starts it this poll"
-                ));
-                continue;
-            }
-            let ask = if host.is_some() {
-                HOST
-            } else if has(&labels, "tehas:ready") {
-                "tehas:ready"
-            } else {
-                "tehas:blocked"
+            let (ask, host) = match self.ask(n, &labels) {
+                Ask::Unknown => {
+                    self.log(format!(
+                        "skip #{n}: its labels were not read whole, so neither tehas:ready nor tehas:blocked starts it this poll"
+                    ));
+                    continue;
+                }
+                Ask::Host(h) => (HOST, Some(h)),
+                Ask::Label(l) => (l, None),
             };
             let mut epic: Option<EpicGrant> = None;
             let mut planned = false;

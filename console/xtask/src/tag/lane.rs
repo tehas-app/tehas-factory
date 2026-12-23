@@ -3,8 +3,12 @@
 //! input names, and its title says which (`release-gate <commit>`): the run's
 //! own head is the branch it was started on, which can be another commit.
 //!
-//! tag-release trusts a green run on the exact commit it tags. With none, it
-//! starts one with `gh workflow run` and waits for it, up to a bound.
+//! tag-release trusts a green run on the exact commit it tags, started from
+//! the branch it tags: main for a release candidate or a final. A run
+//! started from another branch ran that branch's copy of the workflow, which
+//! may gate nothing, so it counts only when it is the run TEHAS_GATE_RUN
+//! names by id. With no run that counts, it starts one with `gh workflow run`
+//! from the branch it tags and waits for it, up to a bound.
 //!
 //! An alpha or a beta needs no Kani proofs and no property tests at their
 //! larger number: its run is started with `proofs=false` and titled
@@ -20,6 +24,9 @@ pub const WORKFLOW: &str = "release-gate.yml";
 pub struct Run {
     pub id: u64,
     pub title: String,
+    /// The branch the run was started from: its workflow file is that
+    /// branch's.
+    pub branch: String,
     pub status: String,
     pub conclusion: String,
     pub url: String,
@@ -38,7 +45,7 @@ pub fn title(commit: &str, proofs: bool) -> String {
 }
 
 /// The fields `parse` reads.
-pub const FIELDS: &str = "databaseId,displayTitle,status,conclusion,url";
+pub const FIELDS: &str = "databaseId,displayTitle,headBranch,status,conclusion,url";
 
 /// The runs of `gh run list --json FIELDS`. None when the text is not a list
 /// of them.
@@ -51,12 +58,28 @@ pub fn parse(json: &str) -> Option<Vec<Run>> {
             Some(Run {
                 id: r.get("databaseId")?.as_u64()?,
                 title: text(r, "displayTitle"),
+                branch: text(r, "headBranch"),
                 status: text(r, "status"),
                 conclusion: text(r, "conclusion"),
                 url: text(r, "url"),
             })
         })
         .collect()
+}
+
+/// Which runs may gate a commit: those started from `branch`, the branch
+/// tag-release tags and starts its own run from, and the one run `named`
+/// by id, whatever its branch.
+#[derive(Debug, Clone, Copy)]
+pub struct Dispatch<'a> {
+    pub branch: &'a str,
+    pub named: Option<u64>,
+}
+
+impl Dispatch<'_> {
+    fn takes(&self, r: &Run) -> bool {
+        r.branch == self.branch || self.named == Some(r.id)
+    }
 }
 
 /// What the runs say of one commit.
@@ -72,14 +95,17 @@ pub enum Verdict {
     Missing,
 }
 
-/// The verdict of the runs that gate `commit` and are newer than `after`.
-/// With `proofs`, a run without them does not count.
-pub fn judge(runs: &[Run], commit: &str, after: u64, proofs: bool) -> Verdict {
+/// The verdict of the runs that gate `commit`, are newer than `after` and
+/// come `from` where a gate may. With `proofs`, a run without them does not
+/// count. A run's status and conclusion are its newest attempt's, so a red
+/// run whose failed jobs passed on a rerun is green.
+pub fn judge(runs: &[Run], commit: &str, after: u64, proofs: bool, from: Dispatch) -> Verdict {
     let full = title(commit, true);
     let bare = title(commit, false);
     let mut mine: Vec<&Run> = runs
         .iter()
         .filter(|r| r.id > after && (r.title == full || (!proofs && r.title == bare)))
+        .filter(|r| from.takes(r))
         .collect();
     mine.sort_by_key(|r| std::cmp::Reverse(r.id));
     if let Some(r) = mine
@@ -121,6 +147,7 @@ pub enum Outcome {
 pub fn gate(
     commit: &str,
     proofs: bool,
+    from: Dispatch,
     mut list: impl FnMut() -> Option<Vec<Run>>,
     start: impl FnOnce() -> bool,
     mut wait: impl FnMut() -> bool,
@@ -131,7 +158,7 @@ pub fn gate(
     };
     let mut after = 0;
     let mut seen = None;
-    match judge(&runs, commit, 0, proofs) {
+    match judge(&runs, commit, 0, proofs, from) {
         Verdict::Green(url) => return Outcome::Green(url),
         Verdict::Running(url) => {
             say(&format!("waiting for the release gate: {url}"));
@@ -153,7 +180,7 @@ pub fn gate(
         let Some(runs) = list() else {
             return Outcome::NoList;
         };
-        match judge(&runs, commit, after, proofs) {
+        match judge(&runs, commit, after, proofs, from) {
             Verdict::Green(url) => return Outcome::Green(url),
             Verdict::Red(url) => return Outcome::Red(url),
             Verdict::Running(url) => {
@@ -174,10 +201,17 @@ mod tests {
     const C: &str = "1111111111111111111111111111111111111111";
     const OTHER: &str = "2222222222222222222222222222222222222222";
 
+    /// A run started from main, as tag-release starts it for a release.
+    const MAIN: Dispatch = Dispatch {
+        branch: "main",
+        named: None,
+    };
+
     fn run(id: u64, commit: &str, status: &str, conclusion: &str) -> Run {
         Run {
             id,
             title: title(commit, true),
+            branch: "main".into(),
             status: status.into(),
             conclusion: conclusion.into(),
             url: format!("u{id}"),
@@ -185,9 +219,9 @@ mod tests {
     }
 
     #[test]
-    fn runs_are_read_from_gh_json() {
+    fn the_runs_are_read_from_their_json() {
         let json = format!(
-            r#"[{{"databaseId":7,"displayTitle":"{}","status":"in_progress","conclusion":"","url":"https://x/7"}}]"#,
+            r#"[{{"databaseId":7,"displayTitle":"{}","headBranch":"main","status":"in_progress","conclusion":"","url":"https://x/7"}}]"#,
             title(C, true)
         );
         assert_eq!(
@@ -195,6 +229,7 @@ mod tests {
             Some(vec![Run {
                 id: 7,
                 title: title(C, true),
+                branch: "main".into(),
                 status: "in_progress".into(),
                 conclusion: String::new(),
                 url: "https://x/7".into(),
@@ -208,25 +243,28 @@ mod tests {
     #[test]
     fn only_runs_on_the_exact_commit_count() {
         let green_other = [run(5, OTHER, "completed", "success")];
-        assert_eq!(judge(&green_other, C, 0, true), Verdict::Missing);
+        assert_eq!(judge(&green_other, C, 0, true, MAIN), Verdict::Missing);
         // A title that only starts with the commit is another one.
         let mut prefix = run(6, C, "completed", "success");
         prefix.title = format!("release-gate {}", &C[..12]);
-        assert_eq!(judge(&[prefix], C, 0, true), Verdict::Missing);
+        assert_eq!(judge(&[prefix], C, 0, true, MAIN), Verdict::Missing);
         let runs = [
             run(3, C, "completed", "failure"),
             run(4, C, "completed", "success"),
             run(5, OTHER, "in_progress", ""),
         ];
-        assert_eq!(judge(&runs, C, 0, true), Verdict::Green("u4".into()));
-        assert_eq!(judge(&runs, C, 4, true), Verdict::Missing);
+        assert_eq!(judge(&runs, C, 0, true, MAIN), Verdict::Green("u4".into()));
+        assert_eq!(judge(&runs, C, 4, true, MAIN), Verdict::Missing);
         let runs = [run(3, C, "completed", "failure"), run(4, C, "queued", "")];
-        assert_eq!(judge(&runs, C, 0, true), Verdict::Running("u4".into()));
+        assert_eq!(
+            judge(&runs, C, 0, true, MAIN),
+            Verdict::Running("u4".into())
+        );
         let runs = [
             run(3, C, "completed", "failure"),
             run(4, C, "completed", "cancelled"),
         ];
-        assert_eq!(judge(&runs, C, 0, true), Verdict::Red("u4".into()));
+        assert_eq!(judge(&runs, C, 0, true, MAIN), Verdict::Red("u4".into()));
     }
 
     #[test]
@@ -235,22 +273,25 @@ mod tests {
         bare.title = title(C, false);
         assert_eq!(bare.title, format!("release-gate {C} without proofs"));
         assert_eq!(
-            judge(&[bare.clone()], C, 0, false),
+            judge(&[bare.clone()], C, 0, false, MAIN),
             Verdict::Green("u4".into())
         );
-        assert_eq!(judge(&[bare.clone()], C, 0, true), Verdict::Missing);
+        assert_eq!(judge(&[bare.clone()], C, 0, true, MAIN), Verdict::Missing);
         // A run with the proofs gates either.
         let full = run(5, C, "completed", "success");
-        assert_eq!(judge(&[full], C, 0, false), Verdict::Green("u5".into()));
+        assert_eq!(
+            judge(&[full], C, 0, false, MAIN),
+            Verdict::Green("u5".into())
+        );
         let mut running = run(6, C, "in_progress", "");
         running.title = title(C, false);
-        assert_eq!(judge(&[bare, running], C, 0, true), Verdict::Missing);
+        assert_eq!(judge(&[bare, running], C, 0, true, MAIN), Verdict::Missing);
         // A green run titled the old way (the bare commit, before the
         // property tests joined the title) ran no property test at its
         // larger number, so it gates no release that needs them.
         let mut old = run(7, C, "completed", "success");
         old.title = format!("release-gate {C}");
-        assert_eq!(judge(&[old], C, 0, true), Verdict::Missing);
+        assert_eq!(judge(&[old], C, 0, true, MAIN), Verdict::Missing);
     }
 
     /// The lane over a list of answers to `list`, one per look; `wait` says
@@ -262,6 +303,7 @@ mod tests {
         let out = gate(
             C,
             true,
+            MAIN,
             || {
                 calls.borrow_mut().push("list".to_string());
                 answers.next().unwrap_or(Some(vec![]))
@@ -331,6 +373,86 @@ mod tests {
         );
         assert_eq!(out, Outcome::Red("u4".into()));
         assert!(!calls.contains(&"start".to_string()));
+    }
+
+    #[test]
+    fn a_run_started_from_another_branch_is_refused_unless_named_by_id() {
+        // A run started from a side branch ran that branch's workflow file,
+        // which can be green and gate nothing.
+        let side = |id, status: &str, conclusion: &str| Run {
+            branch: "feature".into(),
+            ..run(id, C, status, conclusion)
+        };
+        let green = [side(5, "completed", "success")];
+        assert_eq!(judge(&green, C, 0, true, MAIN), Verdict::Missing);
+        let going = side(6, "in_progress", "");
+        assert_eq!(judge(&[going], C, 0, true, MAIN), Verdict::Missing);
+        let main = run(5, C, "completed", "success");
+        assert_eq!(
+            judge(&[main], C, 0, true, MAIN),
+            Verdict::Green("u5".into())
+        );
+        // A prerelease tagged on its own branch takes the runs started there.
+        let v23 = Dispatch {
+            branch: "v2.3",
+            named: None,
+        };
+        let on_v23 = Run {
+            branch: "v2.3".into(),
+            ..run(7, C, "completed", "success")
+        };
+        assert_eq!(
+            judge(&[on_v23], C, 0, true, v23),
+            Verdict::Green("u7".into())
+        );
+        // The one run named by id counts from any branch, and no other.
+        let named = |id| Dispatch {
+            branch: "main",
+            named: Some(id),
+        };
+        assert_eq!(
+            judge(&green, C, 0, true, named(5)),
+            Verdict::Green("u5".into())
+        );
+        assert_eq!(judge(&green, C, 0, true, named(4)), Verdict::Missing);
+        // Named, it still gates only its own commit and kind of release.
+        assert_eq!(judge(&green, OTHER, 0, true, named(5)), Verdict::Missing);
+        // The lane starts a run of its own beside a green side-branch run.
+        let (out, calls) = lane(
+            vec![
+                Some(green.to_vec()),
+                Some(vec![green[0].clone(), run(8, C, "completed", "success")]),
+            ],
+            true,
+            9,
+        );
+        assert_eq!(out, Outcome::Green("u8".into()));
+        assert_eq!(calls, ["list", "start", "wait", "list"]);
+    }
+
+    #[test]
+    fn a_red_run_whose_failed_jobs_pass_on_a_rerun_is_taken() {
+        // tehas-app/tehas-factory#5766: `gh run rerun <run> --failed` runs
+        // the red jobs again in the same run, under the same id and title;
+        // the run's status and conclusion are its newest attempt's.
+        let red = [run(4, C, "completed", "failure")];
+        assert_eq!(judge(&red, C, 0, true, MAIN), Verdict::Red("u4".into()));
+        let rerun = [run(4, C, "in_progress", "")];
+        assert_eq!(
+            judge(&rerun, C, 0, true, MAIN),
+            Verdict::Running("u4".into())
+        );
+        // The rerun going is waited for, and no run is started.
+        let (out, calls) = lane(
+            vec![
+                Some(vec![run(4, C, "in_progress", "")]),
+                Some(vec![run(4, C, "completed", "success")]),
+            ],
+            true,
+            9,
+        );
+        assert_eq!(out, Outcome::Green("u4".into()));
+        assert_eq!(calls, ["list", "wait", "list"]);
     }
 
     const GATE: &str = include_str!("../../../../.github/workflows/release-gate.yml");
@@ -538,9 +660,74 @@ mod tests {
     }
 
     #[test]
+    fn each_part_of_the_gate_on_the_lane_is_a_job_that_reruns_alone() {
+        // tehas-app/tehas-factory#5766: `gh run rerun --failed` runs again
+        // only the red jobs, so a red image build does not run
+        // scripts/verify.sh again. Each job stands alone: it needs no other,
+        // checks the commit, checks it out and sets up its own tools.
+        assert!(jobs(GATE).iter().all(|(n, _)| *n != "gate"));
+        let verify_sh = "run: scripts/verify.sh\n";
+        let laws = "bash scripts/pinworld-laws.sh \"$stage\"\n";
+        let build = "host/sandbox/build.sh\n";
+        let smoke = "vipune search";
+        let kept = "actions/upload-artifact@";
+        let lane = |name: &str, has: &[&str], lacks: &[&str]| {
+            let body = job(GATE, name);
+            assert!(
+                body.contains("    runs-on: [self-hosted, speedlane]\n"),
+                "{name}"
+            );
+            assert!(!body.contains("    needs:"), "{name} waits for another job");
+            for line in [
+                "[[ $COMMIT =~ ^[0-9a-f]{40}$ ]] || ",
+                "ref: ${{ inputs.commit }}\n",
+                "persist-credentials: false\n",
+                "rev-parse HEAD)\" = \"$COMMIT\"\n",
+            ]
+            .iter()
+            .chain(has)
+            {
+                assert!(body.contains(line), "{name}: {line}");
+            }
+            for other in lacks {
+                assert!(!body.contains(other), "{name} also runs {other}");
+            }
+            body
+        };
+        let verify = lane(
+            "verify",
+            &[verify_sh, "TEHAS_TEST_JOBS=", kept],
+            &[laws, build, smoke],
+        );
+        let adapter = lane(
+            "adapter",
+            &["adapter-component --root . ", laws],
+            &[verify_sh, build, smoke, kept],
+        );
+        lane("image", &[build, smoke], &[verify_sh, laws, kept]);
+        // The full log of a red verify is kept by attempt, so the log of a
+        // rerun does not meet the one of the attempt before it.
+        assert!(verify.contains("          name: verify-log-${{ github.run_attempt }}\n"));
+        // A tool both jobs set up is set up the same way in both.
+        let step = |body: &str, name: &str| {
+            let at = body
+                .find(&format!("      - name: {name}\n"))
+                .unwrap_or_else(|| panic!("no step {name}"));
+            let rest = &body[at + 1..];
+            rest[..rest.find("\n      - ").unwrap_or(rest.len())].to_string()
+        };
+        for name in [
+            "cargo-nextest at the pinned version",
+            "the cargo build kept between runs",
+        ] {
+            assert_eq!(step(&verify, name), step(&adapter, name), "{name}");
+        }
+    }
+
+    #[test]
     fn express_batches_go_to_the_lane_and_the_rest_stay() {
         assert!(VERIFY.contains(
-            "runs-on: ${{ (startsWith(github.head_ref, 'choo-choore-') || startsWith(github.head_ref, 'epic-express-')) && fromJSON('[\"self-hosted\", \"speedlane\"]') || fromJSON('[\"self-hosted\", \"tehas\"]') }}\n"
+            "runs-on: ${{ (startsWith(github.head_ref, 'choo-choore-') || startsWith(github.head_ref, 'epic-express-')) && fromJSON('[\"self-hosted\", \"speedlane\"]') || fromJSON('[\"self-hosted\", \"forge\"]') }}\n"
         ));
         // The release job runs on a clean hosted runner, never in the lane.
         assert!(RELEASE.contains("runs-on: ubuntu-24.04\n"));
@@ -624,15 +811,15 @@ mod tests {
 
     /// The release repoints the adapter's default entry and its pin to
     /// the one published candidate: the pin names the plugin release
-    /// v1.0.0-rc.10 at its commit, the pin's asset hash is that release's
+    /// v2.0.2 at its commit, the pin's asset hash is that release's
     /// published asset digest, and the default entry names the same
     /// release, by the tag without its v and by that commit. The two
     /// files name one release or the release does not ship (tehas-app/tehas-factory#4792).
     #[test]
     fn the_release_repoints_the_default_adapter_to_the_published_candidate() {
-        const TAG: &str = "v1.0.0-rc.10";
-        const COMMIT: &str = "c02c474d7f48275313425f291627a78211aa04ca";
-        const ASSET: &str = "e3c1db3a60a341c1e152d9c44460998003d8b1784192aabe6278f218a229d1c1";
+        const TAG: &str = "v2.0.2";
+        const COMMIT: &str = "826f6ac0a6328b055e66ad7033f31087038d0e1e";
+        const ASSET: &str = "faf7bb5ccb1bb5a20578bbf1923f9ec9ee3d8ac9af6687edf0a35e0336f006d1";
         let pin_text = std::fs::read_to_string(repo_root().join("api/adapter/component.pin"))
             .expect("the release carries api/adapter/component.pin");
         let pin =
@@ -715,13 +902,17 @@ mod tests {
         );
     }
 
-    /// The release binds the default entry's repository: the release
-    /// fetches its plugin package, every URL that fetches one names the
-    /// repository the entry names, and no line fetches a release the other
-    /// way, with gh release download, unless it names the same repository
-    /// with -R. Comment lines carry no fetch, and every URL of a line it
-    /// reads counts, not the first of it: a good URL beside a second one
-    /// fails, as does a good URL written only in a comment.
+    /// The release binds the default entry's repository. Its one fetch of
+    /// the plugin package is the checkout's own command, called by the
+    /// component job of the page: the command takes the entry plugin's
+    /// package of the pinned tag off the release site by a plain transfer
+    /// of its release download URL, and that address names the repository
+    /// the entry names. On the page no line fetches a release the other
+    /// way, with the release tool, unless it names the same repository by
+    /// that tool's own repository flag. Comment lines carry no fetch, and
+    /// every URL of a line it reads counts, not the first of it: a good
+    /// URL beside a second one fails, as does a good URL written only in
+    /// a comment.
     #[test]
     fn the_release_fetches_the_default_entry_from_the_repository_it_names() {
         let bytes = std::fs::read(repo_root().join("api/plugins-default"))
@@ -730,6 +921,40 @@ mod tests {
             .expect("the release's default entries parse");
         assert!(!d.entries.is_empty(), "the release ships a default entry");
         let repo = &d.entries[0].entry.repo;
+        let plugin = &d.entries[0].plugin;
+        // The release's fetch of the package is the command the component
+        // job calls, and the command names the entry: its plugin, its
+        // repository, and the release site the package comes from. The
+        // package is taken by a plain transfer of its release download
+        // URL, whose address names the entry's repository, the pinned tag
+        // and the asset name; the release tool stays out of it.
+        assert!(
+            RELEASE.contains("cargo xtask adapter-fetch"),
+            "the release fetches the component through the checkout's command"
+        );
+        let fetch = std::fs::read_to_string(repo_root().join("console/xtask/src/adapter_fetch.rs"))
+            .expect("the fetch command is in the tree");
+        let want_plugin = format!("const PLUGIN: &str = \"{plugin}\"");
+        let want_repo = format!("const PLUGIN_REPO: &str = \"{repo}\"");
+        for what in [
+            want_plugin.as_str(),
+            want_repo.as_str(),
+            "Command::new(\"curl\")",
+            "\"https://github.com/{PLUGIN_REPO}/releases/download/{tag}/{asset}\"",
+            ".arg(\"-fsSL\")",
+            "--retry",
+            "--retry-all-errors",
+            "entry::package_of(PLUGIN",
+        ] {
+            assert!(
+                fetch.contains(what),
+                "the fetch command does not name {what}"
+            );
+        }
+        assert!(
+            !fetch.contains("Command::new(\"gh\")"),
+            "the fetch command spawns the release tool again"
+        );
         const DOWNLOAD: &str = "/releases/download/";
         let mut fetched: Vec<&str> = Vec::new();
         for line in RELEASE.lines() {
@@ -756,10 +981,9 @@ mod tests {
                 }
             }
         }
-        assert!(
-            !fetched.is_empty(),
-            "the release fetches the plugin package of the entry"
-        );
+        // The page fetches no package line itself: the release's one fetch
+        // of the entry's package is the command above. Any line the page
+        // adds must name the entry's repository, the command included.
         for owner_repo in &fetched {
             assert_eq!(
                 repo, owner_repo,
@@ -987,8 +1211,135 @@ mod tests {
         );
     }
 
+    /// The TLS floor of every download in the workflows: https only, TLS
+    /// 1.2 or newer. Each download is held to a sum as well; the floor is
+    /// a second guard.
+    const TLS_FLOOR: [&str; 3] = ["--proto", "=https", "--tlsv1.2"];
+
+    /// How many downloads the shell in `text` holds, and the line of each
+    /// one that does not keep [`TLS_FLOOR`]. A download is a curl that
+    /// follows redirects (`-L`, as a fetch does); a call of an API is not
+    /// one. Comment lines are skipped, and a command continued with `\`
+    /// is one command, named by its first line.
+    fn floor_gaps(text: &str) -> (usize, Vec<usize>) {
+        let mut commands: Vec<(usize, String)> = Vec::new();
+        let mut open = false;
+        for (at, line) in text.lines().enumerate() {
+            let (body, continued) = match line.strip_suffix('\\') {
+                Some(body) => (body, true),
+                None => (line, false),
+            };
+            match commands.last_mut() {
+                Some((_, command)) if open => {
+                    command.push(' ');
+                    command.push_str(body);
+                }
+                _ => commands.push((at + 1, body.to_owned())),
+            }
+            open = continued;
+        }
+        let mut downloads = 0;
+        let mut gaps = Vec::new();
+        for (line, command) in commands
+            .iter()
+            .filter(|(_, c)| !c.trim_start().starts_with('#'))
+        {
+            let words: Vec<&str> = command
+                .split_whitespace()
+                .map(|w| w.trim_start_matches(['$', '(']).trim_matches(['\'', '"']))
+                .collect();
+            for (at, _) in words.iter().enumerate().filter(|(_, w)| **w == "curl") {
+                let args: Vec<&str> = words[at + 1..]
+                    .iter()
+                    .take_while(|w| !matches!(**w, "|" | "||" | "&&" | ";"))
+                    .copied()
+                    .collect();
+                if !args.first().is_some_and(|a| a.starts_with('-')) {
+                    continue;
+                }
+                let follows = args.iter().any(|a| {
+                    *a == "--location"
+                        || (a.len() > 1
+                            && !a.starts_with("--")
+                            && a.starts_with('-')
+                            && a.contains('L'))
+                });
+                if !follows {
+                    continue;
+                }
+                downloads += 1;
+                let kept =
+                    args.windows(2).any(|w| w == &TLS_FLOOR[..2]) && args.contains(&TLS_FLOOR[2]);
+                if !kept {
+                    gaps.push(*line);
+                }
+            }
+        }
+        (downloads, gaps)
+    }
+
+    /// Every download of every workflow keeps the TLS floor; a gap is
+    /// named by its file and line.
     #[test]
-    fn the_bound_and_gh_failures_end_it() {
+    fn every_workflow_download_keeps_the_tls_floor() {
+        let dir = repo_root().join(".github/workflows");
+        let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+            .expect("the workflows are in the tree")
+            .map(|e| e.expect("a workflow entry").path())
+            .filter(|p| p.extension().is_some_and(|x| x == "yml" || x == "yaml"))
+            .collect();
+        files.sort();
+        assert!(!files.is_empty(), "no workflow to read");
+        let mut downloads = 0;
+        let mut gaps = Vec::new();
+        for file in &files {
+            let text = std::fs::read_to_string(file).expect("a workflow reads");
+            let (n, lines) = floor_gaps(&text);
+            downloads += n;
+            let name = file.file_name().unwrap_or_default().to_string_lossy();
+            gaps.extend(
+                lines
+                    .iter()
+                    .map(|l| format!(".github/workflows/{name}:{l}")),
+            );
+        }
+        assert!(downloads > 0, "the workflows hold no download to check");
+        assert!(
+            gaps.is_empty(),
+            "downloads without --proto '=https' --tlsv1.2: {}",
+            gaps.join(", ")
+        );
+    }
+
+    #[test]
+    fn a_workflow_download_without_the_tls_floor_is_found() {
+        let good = "          curl -fsSL --proto '=https' --tlsv1.2 -o x https://example.com/x\n";
+        assert_eq!(floor_gaps(good), (1, vec![]));
+        for half in ["--proto '=https' ", "--tlsv1.2 "] {
+            let (n, gaps) = floor_gaps(&good.replace(half, ""));
+            assert_eq!((n, gaps), (1, vec![1]), "a download without {half}");
+        }
+        // A command over three lines is one, named by its first line, and
+        // the floor may stand on a line after it.
+        let split =
+            "run: |\n  x=1\n  curl -fsSL --retry 5 \\\n    -o x \\\n    https://example.com/x\n";
+        assert_eq!(floor_gaps(split), (1, vec![3]));
+        let kept = "  curl -fsSL -o x \\\n    --proto '=https' --tlsv1.2 \\\n    https://e/x\n";
+        assert_eq!(floor_gaps(kept), (1, vec![]));
+        let after = format!("{split}  echo done\n  curl -fsSL -o y https://example.com/y\n");
+        assert_eq!(floor_gaps(&after), (2, vec![3, 7]));
+        // A call of an API, a comment and a word that only names curl are
+        // no download.
+        let api = "  role=$(curl -fsS -H \"Accept: x\" \\\n    \"https://api.example.com/x\")\n";
+        assert_eq!(floor_gaps(api), (0, vec![]));
+        assert_eq!(
+            floor_gaps("# curl -fsSL x\nfor tool in curl minisign; do\n"),
+            (0, vec![])
+        );
+    }
+
+    #[test]
+    fn the_bound_and_a_failed_answer_end_it() {
         let (out, calls) = lane(vec![Some(vec![])], true, 2);
         assert_eq!(out, Outcome::TimedOut(None));
         assert_eq!(

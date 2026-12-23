@@ -2,7 +2,8 @@
 //! cannot be judged, and when the product's install cannot open its preflight
 //! log. A refresh that is not judged starts no container, says which part of
 //! the answer was missing, and writes no note. A git with no such read at all
-//! is the shape of the host, and its start runs.
+//! is the shape of the host, and its start runs. The issue is read on the
+//! served site; git answers as each case has it.
 
 mod work;
 
@@ -12,9 +13,11 @@ use tehas_core::home::{Home, State};
 use tehas_core::testing::GIT_BIN;
 use work::{body_sha256, epoch, git_out, has, lacks, World};
 
+/// What a git with no such read answers: the usage of the one it has.
+const OLD_GIT: &str = "usage: git merge-tree [--write-tree] [<options>] <branch1> <branch2>";
+
 fn world(name: &str) -> World {
     let w = World::new(name);
-    w.stub_github();
     w.caps_continue();
     w
 }
@@ -160,16 +163,11 @@ fn a_refresh_judged_by_a_git_with_no_such_read_runs_with_git_s_words_in_the_log(
     caps_fresh(&w);
     let head = pr_branch(&w, "feature/old", "old.txt", "a line of its own");
     refresh_at(&w, &head);
-    git_reads(
-        &w,
-        129,
-        "usage: git merge-tree [--write-tree] [<options>] <branch1> <branch2>",
-        "",
-    );
+    git_reads(&w, 129, OLD_GIT, "");
     let r = w.work7();
     assert_eq!(r.rc, 2, "{}", r.out);
     has(&w.cycle_args().join(" "), "--continue-pr");
-    has(&r.out, "usage: git merge-tree");
+    has(&r.out, OLD_GIT);
     no_note(&w);
 }
 
@@ -182,7 +180,6 @@ fn a_refresh_judged_by_a_git_with_no_such_read_runs_with_git_s_words_in_the_log(
 #[test]
 fn an_install_whose_preflight_log_cannot_be_opened_says_that_with_the_path_and_is_not_127() {
     let w = World::new("judge-preflight");
-    w.stub_github();
     caps_fresh(&w);
     fs::create_dir_all(w.upstream.join("extension")).unwrap();
     w.commit_upstream("lock", Some(("extension/bun.lock", "{}")));
@@ -211,11 +208,11 @@ fn an_install_whose_preflight_log_cannot_be_opened_says_that_with_the_path_and_i
     refresh_at(&w, &git_out(&w.upstream, &["rev-parse", "main"]));
     fs::remove_file(&preflight).unwrap();
     // Whichever second the start names its log by, its preflight is a
-    // directory.
-    let now = tehas_core::time::now() as i64;
+    // directory: two minutes of them, for a host that is slow.
+    let now = tehas_core::time::now();
     let logs = w.home.join("logs");
-    for s in 0..=2 {
-        let name = second(now + s);
+    for s in 0..=120 {
+        let name = tehas_core::time::stamp(now + s);
         fs::create_dir_all(logs.join(format!("work-7-{name}.jsonl.preflight"))).unwrap();
     }
     fs::create_dir_all(&preflight).unwrap();
@@ -243,13 +240,4 @@ fn an_install_whose_preflight_log_cannot_be_opened_says_that_with_the_path_and_i
     lacks(&r.out, "install failed");
     lacks(&r.out, "(exit 127)");
     assert!(!Home::new(&w.home).state(State::PushFault).exists());
-}
-
-/// An epoch second as a start's log names it: `%y%m%d-%H%M%S` in UTC.
-fn second(at: i64) -> String {
-    let out = std::process::Command::new("date")
-        .args(["-u", "-d", &format!("@{at}"), "+%y%m%d-%H%M%S"])
-        .output()
-        .unwrap();
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
 }

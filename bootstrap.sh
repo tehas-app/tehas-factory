@@ -25,10 +25,12 @@
 #                                     instance <id> moved to <path>
 #     <upstream options>, each at most once, kept from the adapter host's
 #     unit when none is given, as --repo is:
-#       --upstream direct     the unit names no upstream: the callers keep
-#                             reading GitHub directly, and the part writes
-#                             no drop ins and no adapter socket file, taking
-#                             out what an earlier run wrote
+#       --upstream direct     the unit names no upstream: no caller reads
+#                             GitHub of its own, and the part writes the
+#                             drop ins and the adapter socket file wherever
+#                             the unit stands, upstream or none; the host's
+#                             unit denies the refused ranges as its direct
+#                             wire refuses them
 #       --upstream <https url> --upstream-spki "<pin>[ <pin>]"
 #           --upstream-cert <abs path> --upstream-cert-key <abs path>
 #                             the instance's TEHAS_ADAPTER_UPSTREAM, its
@@ -53,6 +55,13 @@
 #   sudo ./bootstrap.sh clock         keep the clock right on a restored VM:
 #                                     qemu-guest-agent on a VM, and chrony set
 #                                     to step the clock at any time after boot
+#   ./bootstrap.sh adapter-unit <id> <instance directory> <owner/name>
+#                           [<upstream options>]
+#                                     change nothing; print the adapter host's
+#                                     unit as the plugins part writes it from
+#                                     these values for the account that asks,
+#                                     so install.sh can compare it with the
+#                                     one that stands
 #   ./bootstrap.sh check              change nothing; one line per tool with
 #                                     the version found and the one expected,
 #                                     and one each for the slice, its rule and
@@ -63,7 +72,7 @@
 #
 # Supported: Ubuntu 26.04 on x86_64. It stops elsewhere.
 #
-# What `user` owns and will replace: Node, gh and Bun from release archives;
+# What `user` owns and will replace: Node and Bun from release archives;
 # Pi, ctx7 and parallel-cli from the npm trees pinned in host/npm; Rust, vipune
 # and oo; codebase-memory-mcp; the pi-rukas clone, moved to the commit
 # PI_RUKAS_FOLLOW names (the newest tag of the line in versions.env by default)
@@ -88,6 +97,26 @@ packages=(docker.io docker-compose-v2 docker-buildx git jq curl openssl rsync ut
   minisign shellcheck unzip xz-utils build-essential pkg-config libssl-dev musl-tools)
 
 die() { echo "bootstrap: $*" >&2; exit 1; }
+
+# A download breaks in transit now and then: a TLS read cut short, a mirror
+# caught mid-sync. A step run through here is tried once more after a pause, as
+# the sandbox build tries its apt steps, and a second failure is the step's
+# failure as before: the apt steps, the files checked against versions.env,
+# npm ci, cargo install, the codebase-memory installer and the fetches of the
+# pi-rukas clone. The clone itself, the Rust toolchain and ls-remote are tried
+# once. The retry is said on a line of its own.
+again_wait=30
+again() { # <what> <command> [<arg>...]
+  local what=$1
+  shift
+  "$@" && return 0
+  echo "bootstrap: the download of $what failed, trying once more in $again_wait seconds" >&2
+  sleep "$again_wait"
+  "$@"
+}
+# <command> [<arg>...]: run it with what it says on either stream in $why, the
+# words of its last try when again runs it.
+with_why() { why=$("$@" 2>&1); }
 
 supported() {
   local id="" version="" arch
@@ -131,8 +160,8 @@ do_root() {
     echo "bootstrap: made the user $user"
   fi
   export DEBIAN_FRONTEND=noninteractive
-  apt-get update -qq
-  apt-get install -y -qq "${packages[@]}"
+  again "the package lists" apt-get update -qq
+  again "the system packages" apt-get install -y -qq "${packages[@]}"
   usermod -aG docker "$user"
   loginctl enable-linger "$user"
   systemctl enable --now docker >/dev/null
@@ -432,8 +461,8 @@ do_clock() {
   machine=${virtual:-bare metal}
   if [ -n "$virtual" ]; then
     export DEBIAN_FRONTEND=noninteractive
-    apt-get update -qq || die "apt-get update failed; nothing was installed"
-    apt-get install -y -qq qemu-guest-agent || die "could not install qemu-guest-agent"
+    again "the package lists" apt-get update -qq || die "apt-get update failed; nothing was installed"
+    again qemu-guest-agent apt-get install -y -qq qemu-guest-agent || die "could not install qemu-guest-agent"
     # The unit is what a person looks at with systemctl, so the status line names
     # it: "none" is this part's own word for a host that is no VM and was never
     # asked for the agent. A unit that will not start is a failure of the part.
@@ -495,13 +524,25 @@ do_clock() {
 #     the operator's group; the views the operator reads), sock (the adapter
 #     host's, group tehas-<id>, 2750), fetch (root's, group tehas-<id>, 0770:
 #     the login user writes, the fetch-only run reads), staged (the adapter
-#     host's, group tehas-<id>, 0750), op (the operator's own, 0700) and door
-#     (root's, group tehas-<id>, 0751: the operator's socket, which systemd
-#     makes; root's, so no plugin user can put another in its place, and open
-#     to pass through, since the operator reads its socket file's group)
+#     host's, group tehas-<id>, 0750), mcp (the adapter host's, group
+#     tehas-<id>, 2711: it holds the one socket the MCP server's
+#     container is given, read only, and no other), op (the operator's
+#     own, 0700) and door (root's, group tehas-<id>, 0751: the operator's
+#     socket, which systemd makes; root's, so no plugin user can put
+#     another in its place, and open to pass through, since the operator
+#     reads its socket file's group)
 #   - the units tehas-ad-<id>.service, tehas-af-<id>.service and its timer,
 #     and tehas-op-<id>.service and its socket, from host/plugins, in
-#     /etc/systemd/system
+#     /etc/systemd/system, and beside the adapter host's unit the drop in
+#     tehas-ad-<id>.service.d/zzzz-tehas.conf. Images built with distrobuilder
+#     write a drop in of their own for every service at each start of a
+#     system container: an empty LoadCredential=, which clears the unit's
+#     own, and NoNewPrivileges=no, ProtectProc=default,
+#     ProtectKernelTunables=no and ProtectControlGroups=no. The drop in says
+#     those lines again, in a name that sorts after the image's, so the host
+#     keeps its credentials directory and its fences. It is written
+#     everywhere, not only in a container: on a plain host it says what the
+#     unit says
 #   - /etc/sudoers.d/tehas-<id>: the login user may start, stop and restart
 #     the adapter host and the operator, and start the fetch-only run, as one
 #     full literal command each, and nothing else
@@ -523,6 +564,9 @@ plugin_units=$plugin_etc/systemd/system
 plugin_sudoers=$plugin_etc/sudoers.d
 plugin_var=${BOOTSTRAP_VAR:-/var/lib}/tehas
 plugin_templates=$root/host/plugins
+# Where a process's status is read for the proof of the adapter host; a test
+# names its own tree.
+plugin_proc=${BOOTSTRAP_PROC:-/proc}
 plugin_unit_names=(ad.service af.service af.timer op.service op.socket)
 # Where the unit <name> of the instance <id> goes: ad.service is tehas-ad-<id>.service.
 plugin_unit_path() { echo "$plugin_units/tehas-${1%%.*}-$2.${1#*.}"; }
@@ -662,26 +706,32 @@ upstream_sources() {
 }
 
 # The upstream the installed adapter host unit of <id> carries, for a run
-# that names none: no unit, no upstream. A unit is read only as the
-# repository is, and only its four upstream lines as plugin_unit_text renders
-# them, in order and each value in its form; otherwise the run stops.
+# that names none: no unit and no drop in, no upstream. The unit is read only
+# as the repository is, and only its two Environment lines as plugin_unit_text
+# renders them; the two LoadCredential= sources are read from the drop in
+# bootstrap.sh wrote beside the unit, never from the unit, so the two can
+# never disagree. Each value is held to its form; otherwise the run stops.
 plugin_unit_upstream() { # <id>
-  local f lines=() fix
+  local f d e lines=() creds=() fix
   f=$(plugin_unit_path ad.service "$1")
+  d=$(plugin_ad_dropin_path "$1")
   fix="run sudo ./bootstrap.sh plugins <user> with --upstream and the instance's upstream settings, or --upstream direct; nothing was changed"
-  [ -e "$f" ] || [ -L "$f" ] || return 0
-  if [ ! -f "$f" ] || ! root_only "$f"; then
-    die "$f is not a regular file of root's that no one else writes, so its upstream is not kept: $fix"
-  fi
-  mapfile -t lines < <(grep -E '^(Environment="?TEHAS_ADAPTER_UPSTREAM|LoadCredential=)' -- "$f")
-  [ "${#lines[@]}" != 0 ] || return 0
-  if ! { [ "${#lines[@]}" = 4 ] &&
+  for e in "$f" "$d"; do
+    [ -e "$e" ] || [ -L "$e" ] || continue
+    if [ ! -f "$e" ] || ! root_only "$e"; then
+      die "$e is not a regular file of root's that no one else writes, so its upstream is not kept: $fix"
+    fi
+  done
+  mapfile -t lines < <(grep -E '^Environment="?TEHAS_ADAPTER_UPSTREAM' -- "$f" 2>/dev/null)
+  mapfile -t creds < <(grep -E '^LoadCredential=' -- "$d" 2>/dev/null)
+  [ "${#lines[@]}" != 0 ] || [ "${#creds[@]}" != 0 ] || return 0
+  if ! { [ "${#lines[@]}" = 2 ] && [ "${#creds[@]}" = 2 ] &&
     [[ ${lines[0]} =~ ^Environment=TEHAS_ADAPTER_UPSTREAM=(.*)$ ]] && plug_up=${BASH_REMATCH[1]} &&
     [[ ${lines[1]} =~ ^Environment=\"TEHAS_ADAPTER_UPSTREAM_SPKI=(.*)\"$ ]] && plug_up_spki=${BASH_REMATCH[1]} &&
-    [[ ${lines[2]} =~ ^LoadCredential=upstream-cert:(.*)$ ]] && plug_up_cert=${BASH_REMATCH[1]} &&
-    [[ ${lines[3]} =~ ^LoadCredential=upstream-key:(.*)$ ]] && plug_up_key=${BASH_REMATCH[1]} &&
+    [[ ${creds[0]} =~ ^LoadCredential=upstream-cert:(.*)$ ]] && plug_up_cert=${BASH_REMATCH[1]} &&
+    [[ ${creds[1]} =~ ^LoadCredential=upstream-key:(.*)$ ]] && plug_up_key=${BASH_REMATCH[1]} &&
     upstream_shaped "$plug_up" && pins_shaped "$plug_up_spki" && cred_path_shaped "$plug_up_cert" && cred_path_shaped "$plug_up_key"; }; then
-    die "$f does not carry the four upstream lines bootstrap.sh writes, so its upstream is not kept: $fix"
+    die "$f and $d do not carry the four upstream lines bootstrap.sh writes, so its upstream is not kept: $fix"
   fi
 }
 
@@ -907,10 +957,41 @@ plugin_unit_text() { # <template> <id> <instance> <login> <home> <login uid> <ow
       die "an upstream value is out of its form; nothing was changed"
     fi
     up="s|^@UPSTREAM@\$|Environment=TEHAS_ADAPTER_UPSTREAM=$plug_up\\nEnvironment=\"TEHAS_ADAPTER_UPSTREAM_SPKI=$plug_up_spki\"\\nLoadCredential=upstream-cert:$plug_up_cert\\nLoadCredential=upstream-key:$plug_up_key|"
+  else
+    # A direct factory's unit denies the refused ranges: the same the
+    # adapter host itself refuses before any socket opens, so even a
+    # host that reads wrong reaches none of its own network's addresses,
+    # no metadata address and no translated or multicast one. The generic
+    # lint refuses a private address written out in a platform file, so
+    # each prefix is made from its numbers and nothing writes one.
+    local deny_ranges
+    deny_ranges="$(printf '%d.%d.%d.%d/%d' 127 0 0 0 8) ::1/128"
+    deny_ranges+=" $(printf '%d.%d.%d.%d/%d' 169 254 0 0 16) fe80::/10"
+    deny_ranges+=" $(printf '%d.%d.%d.%d/%d' 10 0 0 0 8) $(printf '%d.%d.%d.%d/%d' 172 16 0 0 12)"
+    deny_ranges+=" $(printf '%d.%d.%d.%d/%d' 192 168 0 0 16) $(printf '%d.%d.%d.%d/%d' 100 64 0 0 10)"
+    deny_ranges+=" $(printf '%d.%d.%d.%d/%d' 224 0 0 0 4) ff00::/8"
+    deny_ranges+=' ::ffff:0:0/96 ::ffff:0:0:0/96'
+    up="s|^@UPSTREAM@\$|IPAddressDeny=$deny_ranges|"
   fi
   sed -e "s|@ID@|$2|g" -e "s|@INSTANCE@|$3|g" -e "s|@LOGIN@|$4|g" -e "s|@HOME@|$5|g" \
     -e "s|@UID@|$6|g" -e "s|@REPO@|$7|g" -e "s|@VAR@|$plugin_var/$2|g" \
     -e "s|@COMPONENT_MAX@|${plug_cap:-33554432}|g" -e "$tmpfs" -e "$up" "$1"
+}
+
+# The adapter host's own drop in, written beside its unit wherever the unit
+# goes. A system container image writes a drop in for every service that
+# clears the unit's LoadCredential= and opens four of its fences; the name
+# sorts after it, so these lines win. On a plain host they say what the unit
+# already says. The sources are the ones plugin_unit_text renders, held in
+# the same names, so unit and drop in take them from one reading.
+plugin_ad_dropin_path() { echo "$plugin_units/tehas-ad-$1.service.d/zzzz-tehas.conf"; } # <id>
+plugin_ad_dropin_text() { # <id> <instance>
+  echo "$(plugin_mark "$1")($2). Run it again to change this file: an edit here is lost."
+  printf '%s\n' "[Service]"
+  if [ -n "${plug_up:-}" ]; then
+    printf '%s\n' "LoadCredential=upstream-cert:$plug_up_cert" "LoadCredential=upstream-key:$plug_up_key"
+  fi
+  printf '%s\n' "NoNewPrivileges=yes" "ProtectProc=invisible" "ProtectKernelTunables=yes" "ProtectControlGroups=yes"
 }
 
 plugin_rule_text() { # <id> <login> <instance>
@@ -1089,6 +1170,7 @@ plugin_rule_user() { # <id>
 plugin_dirs() { # <id> <login>
   local d=$plugin_var/$1
   printf '%s\n' "$d/view $2 tehas-op-$1 2750" "$d/sock tehas-ad-$1 tehas-$1 2750" \
+    "$d/mcp tehas-ad-$1 tehas-$1 2711" \
     "$d/fetch root tehas-$1 770" "$d/staged tehas-ad-$1 tehas-$1 750" "$d/op tehas-op-$1 tehas-op-$1 700" \
     "$d/door root tehas-$1 751"
 }
@@ -1216,9 +1298,14 @@ plugin_plan() { # <user>
     die "the adapter host of the instance $plug_id needs the instance's repository, and $plug_repo_why: run sudo ./bootstrap.sh plugins $user --repo <owner/name>, with the TEHAS_REPO of its settings (sudo ./bootstrap.sh root $user takes --repo too); nothing was changed"
   fi
   [ -n "$plug_repo" ] || plug_no_ad=1
-  for f in "${plugin_unit_names[@]}" sudoers; do
+  for f in "${plugin_unit_names[@]}" ad-dropin sudoers; do
     [ "$f" != ad.service ] || [ "$plug_no_ad" = 0 ] || continue
-    if [ "$f" = sudoers ]; then f=$plugin_sudoers/tehas-$plug_id; else f=$(plugin_unit_path "$f" "$plug_id"); fi
+    [ "$f" != ad-dropin ] || [ "$plug_no_ad" = 0 ] || continue
+    case $f in
+      sudoers) f=$plugin_sudoers/tehas-$plug_id ;;
+      ad-dropin) f=$(plugin_ad_dropin_path "$plug_id") ;;
+      *) f=$(plugin_unit_path "$f" "$plug_id") ;;
+    esac
     [ ! -e "$f" ] && [ ! -L "$f" ] && continue
     if [ ! -f "$f" ] || [ -L "$f" ] || ! plugin_marked "$f" "$plug_id"; then
       die "$f is there and was not written for the instance $plug_id; nothing was changed"
@@ -1262,12 +1349,12 @@ plugin_plan() { # <user>
   upstream_sources
 }
 
-# Runs the system manager on units of the instance plug_id, for three asks
-# only: is-enabled --quiet, enable --now and try-restart, each on one or more
-# of the instance's own units and nothing else.
+# Runs the system manager on units of the instance plug_id, for four asks
+# only: is-enabled --quiet, enable --now, disable --now and try-restart,
+# each on one or more of the instance's own units and nothing else.
 plugin_units_do() {
   local words=1 unit name
-  case "$1 ${2:-}" in "is-enabled --quiet" | "enable --now") words=2 ;; "try-restart "?*) ;; *) return 2 ;; esac
+  case "$1 ${2:-}" in "is-enabled --quiet" | "enable --now" | "disable --now") words=2 ;; "try-restart "?*) ;; *) return 2 ;; esac
   # The id has the shape every instance id has, so no glob or empty id makes
   # a unit name that matches units of other instances.
   [[ $plug_id =~ ^[0-9a-f]{8}$ ]] && [ "$#" -gt "$words" ] || return 2
@@ -1278,6 +1365,49 @@ plugin_units_do() {
     return 2
   done
   systemctl "$@" >/dev/null 2>&1
+}
+
+# The proof that the adapter host of <id> runs fenced. The service being up
+# proves nothing: with a system container image that cleared the unit's
+# fences, a host with the credentials alone restored starts, opens its
+# sockets and looks right while NoNewPrivs is 0. So the proof reads NoNewPrivs
+# of the running process and stops when it is 0, or when a running process is
+# there and its status does not answer. No main process is no proof either
+# way: the unit is skipped until install.sh puts the program in place, and
+# starts at its next start.
+#
+# systemd sets NoNewPrivs in the new process some moments after it made it, and
+# a restart is over before that. So the proof looks again, each time at the
+# process that is the main one then, and only a 1 it read ends it well. A
+# process that ended between two looks proves nothing; the next one is asked.
+# 100 looks with 0.05 s between them are 5 s at the least: systemd took about
+# 0.1 s on an idle host, so a busy one has fifty times that, and only a run
+# that is going to fail waits for all of it.
+plugin_ad_prove() { # <id>
+  local unit pid line look why=""
+  unit="tehas-ad-$1.service"
+  for ((look = 0; look < 100; look++)); do
+    [ "$look" = 0 ] || sleep 0.05
+    pid=$(unit_show "$unit" -p MainPID) ||
+      die "could not ask the system manager for the main process of $unit"
+    pid=${pid#MainPID=}
+    [[ $pid =~ ^[0-9]+$ ]] || die "$unit: the system manager gives no MainPID: $(printf %q "$pid")"
+    if [ "$pid" = 0 ]; then
+      [ -n "$why" ] || return 0
+      why="$unit: its main process ended before NoNewPrivs 1 was seen on it, and no other runs; journalctl -u $unit says why it ended"
+      continue
+    fi
+    if ! line=$(sed -n 's/^NoNewPrivs:[[:space:]]*//p' -- "$plugin_proc/$pid/status" 2>/dev/null); then
+      why="$unit: cannot read the status of its main process $pid from $plugin_proc/$pid/status"
+      continue
+    fi
+    case $line in
+      1) return 0 ;;
+      0) why="$unit: its main process $pid runs with NoNewPrivs 0: the fences the unit names do not hold on it, so the image's own drop in is beating it; check that $plugin_units/tehas-ad-$1.service.d/zzzz-tehas.conf is there with the unit's lines, and restart the unit" ;;
+      *) why="$unit: its main process $pid has no NoNewPrivs line in $plugin_proc/$pid/status" ;;
+    esac
+  done
+  die "$why"
 }
 
 # Makes what plugin_plan worked out. Each step is skipped when its result is
@@ -1355,6 +1485,23 @@ plugin_apply() { # <user>
     install -D -m 644 "$tmp" "$want" || { rm -f "$tmp"; die "could not write $want"; }
     changed=1
   done
+  # The adapter host's drop in, beside its unit. It changed with the unit
+  # when an upstream came or went: the unit is restarted once either did. A
+  # run that leaves the adapter host out writes no unit, so it writes no
+  # drop in for one either.
+  if [ "$plug_no_ad" = 0 ]; then
+    want=$(plugin_ad_dropin_path "$id")
+    plugin_ad_dropin_text "$id" "$plug_path" >"$tmp"
+    if ! cmp -s "$tmp" "$want"; then
+      # A drop in that was there with other text is one reason to restart the
+      # adapter host: the unit's own name goes in once, from either change.
+      if [ -e "$want" ]; then
+        case " ${restart[*]-} " in *" tehas-ad-$id.service "*) ;; *) restart+=("tehas-ad-$id.service") ;; esac
+      fi
+      install -D -m 644 "$tmp" "$want" || { rm -f "$tmp"; die "could not write $want"; }
+      changed=1
+    fi
+  fi
   plugin_rule_text "$id" "$user" "$plug_path" >"$tmp"
   want=$plugin_sudoers/tehas-$id
   if ! cmp -s "$tmp" "$want"; then
@@ -1364,8 +1511,14 @@ plugin_apply() { # <user>
   rm -f "$tmp"
   # Loaded and enabled when a text changed or a unit is not enabled, so a run
   # after a failed enable, or after a unit was disabled by hand, mends it.
-  units=("tehas-op-$id.socket" "tehas-op-$id.service" "tehas-af-$id.timer")
+  units=("tehas-op-$id.socket" "tehas-op-$id.service")
   [ "$plug_no_ad" = 1 ] || units=("tehas-ad-$id.service" "${units[@]}")
+  # The fetch-only timer of 10.8 fetches the signed list from the upstream:
+  # with none named there is nothing for it to fetch, so it stands out and
+  # the run that names an upstream is what brings it (no step by a person).
+  if [ -n "$plug_up" ]; then
+    units+=("tehas-af-$id.timer")
+  fi
   # A unit the system manager has not read since its file changed, as after a
   # daemon-reload that failed, is read again and restarted, as a changed one is.
   for unit in "${units[@]}"; do
@@ -1383,22 +1536,31 @@ plugin_apply() { # <user>
   fi
   [ "${#restart[@]}" = 0 ] || plugin_units_do try-restart "${restart[@]}" ||
     die "could not restart the changed units ${restart[*]} of the instance $id"
-  # The adapter host stands where an upstream is named, and its callers reach
+  # The adapter host stands wherever its unit stands, and its callers reach
   # it through the socket directory: the drop ins and the person's file come
-  # with the upstream, and a run that names none takes out what an earlier
+  # with the unit, upstream or none, since 2.2 left the factory no other
+  # road to GitHub. A run that leaves the unit out takes out what an earlier
   # run wrote, as it does for a member who left the group.
-  if [ -n "$plug_up" ]; then
-    plugin_dropins_write "$user"
-  else
+  if [ "$plug_no_ad" = 1 ]; then
     plugin_dropins_clear "$user" "$plug_home" "$id"
+  else
+    plugin_dropins_write "$user"
+  fi
+  # The fetch-only timer follows the upstream alone, whether the adapter
+  # host's unit stands or not: a run that names none takes out a timer an
+  # earlier run left standing, so none wakes every 15 minutes on a host with
+  # nothing to fetch.
+  if [ -z "$plug_up" ] && plugin_units_do is-enabled --quiet "tehas-af-$id.timer"; then
+    plugin_units_do disable --now "tehas-af-$id.timer" ||
+      die "could not take the fetch-only timer of the instance $id out"
   fi
   if [ "$plug_no_ad" = 1 ]; then
-    echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-op-$id and tehas-af-$id, their units, and the rule $want; the instance names no upstream, so the adapter host unit and the callers' drop ins were left out: the factory reads GitHub directly, as in 2.0. To add them: run sudo ./bootstrap.sh plugins $user --repo <owner/name> with the instance's upstream options"
+    echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-op-$id and tehas-af-$id, their units, and the rule $want; no repository was named and none stands on an installed unit, so the adapter host unit and the callers' drop ins were left out and no call of this instance reaches the code host. To add them: run sudo ./bootstrap.sh plugins $user --repo <owner/name>, the TEHAS_REPO of the instance's settings"
   else
+    plugin_ad_prove "$id"
     echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-ad-$id and tehas-op-$id, their units, and the rule $want"
-    if [ -n "$plug_up" ]; then
-      echo "bootstrap: $user's dispatcher, cycles, MCP server and plugin gate reach the adapter host only once $user's user manager has the group tehas-$id, after a reboot or with no program of $user's left running and a new login, and after a daemon-reload of $user's user manager and a restart of those units"
-    fi
+    echo "bootstrap: $user's dispatcher, cycles, MCP server and plugin gate reach the adapter host only once $user's user manager has the group tehas-$id, after a reboot or with no program of $user's left running and a new login, and after a daemon-reload of $user's user manager and a restart of those units"
+    echo "bootstrap: after that login, $user starts the dispatcher with systemctl --user enable --now tehas-dispatch.timer tehas-dispatch.path"
   fi
 }
 
@@ -1429,6 +1591,29 @@ do_plugins() { # <user> [--repo <owner/name>] [--move <id> <path>] [<upstream op
   plugin_apply "$user"
 }
 
+# The adapter host's unit on standard output, as plugin_apply writes it for the
+# account that asks. Any account may: it reads the template and the passwd.
+do_adapter_unit() { # <id> <instance directory> <owner/name> [<upstream options>]
+  local id=${1:-} path=${2:-} project=${3:-} user uid home
+  local usage="usage: ./bootstrap.sh adapter-unit <id> <instance directory> <owner/name> $up_usage"
+  [ "$#" -ge 3 ] || { echo "$usage" >&2; exit 64; }
+  shift 3
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --upstream | --upstream-spki | --upstream-cert | --upstream-cert-key) ;;
+      *) echo "$usage" >&2; exit 64 ;;
+    esac
+    if [ "$#" -lt 2 ] || ! upstream_opt "$1" "$2"; then echo "$usage" >&2; exit 64; fi
+    shift 2
+  done
+  upstream_given
+  [[ $id =~ ^[0-9a-f]{8}$ ]] || die "not an instance id: $id"
+  user=$(id -un)
+  IFS=: read -r _ _ uid _ _ home _ <<<"$(passwd_of "$user")"
+  if ! plain_path "$path" || ! plain_path "$home"; then die "not two plain paths: $path and $home"; fi
+  plugin_unit_text "$plugin_templates/tehas-ad.service" "$id" "$path" "$user" "$home" "$uid" "$project"
+}
+
 # --- shared -------------------------------------------------------------------
 home_paths() {
   [ -f "$root/lib/paths.sh" ] || die "lib/paths.sh is missing from this checkout"
@@ -1441,7 +1626,6 @@ home_paths() {
 version_of() { "$@" 2>/dev/null | grep -o -E '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true; }
 
 found_node() { version_of node --version; }
-found_gh() { version_of gh --version; }
 found_jq() { version_of jq --version; }
 found_tsc() { version_of tsc --version; }
 found_bun() { version_of bun --version; }
@@ -1519,7 +1703,6 @@ do_check() {
     line "$name" "$("$found")" "$want"
   done <<EOF
 node found_node $NODE_VERSION
-gh found_gh $GH_VERSION
 jq found_jq $JQ_VERSION
 tsc found_tsc $TSC_VERSION
 bun found_bun $BUN_VERSION
@@ -1577,12 +1760,19 @@ EOF
 
 # --- user ---------------------------------------------------------------------
 # fetch <url> <sha256> <file>: download and verify; a kept download is reused.
+# A download that breaks is tried again; one that does not match its sum is not.
 fetch() {
   local url=$1 sha=$2 to=$3
   if [ ! -f "$to" ] || ! echo "$sha  $to" | sha256sum -c --status; then
-    curl -fsSL "$url" -o "$to"
+    again "$url" download "$url" "$to" || die "could not download $url"
   fi
   echo "$sha  $to" | sha256sum -c --status || die "checksum mismatch for $(basename "$to")"
+}
+# <url> <file>: a download cut short leaves nothing at <file>.
+download() {
+  curl -fsSL "$1" -o "$2.part" && mv -f "$2.part" "$2" && return 0
+  rm -f "$2.part"
+  return 1
 }
 
 # step <name> <found function> <expected> <install function>
@@ -1604,11 +1794,6 @@ install_node() {
   rm -rf "$TEHAS_HOME/tools/node"
   mkdir -p "$TEHAS_HOME/tools/node"
   tar -xJf "$dl/node.tar.xz" -C "$TEHAS_HOME/tools/node" --strip-components=1
-}
-install_gh() {
-  fetch "https://github.com/cli/cli/releases/download/v$GH_VERSION/gh_${GH_VERSION}_linux_amd64.tar.gz" "$GH_SHA256" "$dl/gh.tar.gz"
-  tar -xzf "$dl/gh.tar.gz" -C "$dl"
-  install -m 755 "$dl/gh_${GH_VERSION}_linux_amd64/bin/gh" "$TEHAS_HOME/bin/gh"
 }
 # The system's jq stays for bootstrap.sh itself. No installed tehas command runs
 # jq: this pinned one is for the gate and the shell tests on a host that works on
@@ -1712,7 +1897,7 @@ npm_ci_pin() { # <name> <package> [npm flags...]
   rm -rf "$new"
   mkdir -p "$new"
   install -m 644 "$src/package.json" "$src/package-lock.json" "$new/"
-  (cd "$new" && npm ci --no-fund --no-audit "$@" >/dev/null) || {
+  again "the npm tree $name" npm_ci "$new" "$@" || {
     rm -rf "$new"
     die "npm ci installed nothing for $pkg from $src: $dir is as it was"
   }
@@ -1742,6 +1927,10 @@ npm_ci_pin() { # <name> <package> [npm flags...]
   rm -rf "$HOME/.local/lib/node_modules/$pkg"
 }
 
+npm_ci() { # <directory> [npm flags...]
+  (cd "$1" && shift && npm ci --no-fund --no-audit "$@" >/dev/null)
+}
+
 install_pi() { npm_ci_pin pi "@earendil-works/pi-coding-agent" --ignore-scripts; }
 install_ctx7() { npm_ci_pin ctx7 ctx7 --ignore-scripts; }
 # Its postinstall script downloads the binary; with scripts off there is none.
@@ -1757,8 +1946,29 @@ install_rust() {
   fi
   rustup target add x86_64-unknown-linux-musl --toolchain "$RUST_VERSION" >/dev/null
 }
-install_vipune() { cargo install vipune --version "$VIPUNE_VERSION" --locked --quiet; }
-install_oo() { cargo install double-o --version "$OO_VERSION" --locked --quiet; }
+# A release carries vipune and oo ready made (libexec/tools, built once by
+# release.yml on Ubuntu 24.04). They go where cargo install puts them, and stay
+# only when they answer the version here: on an older glibc they do not start,
+# and the host compiles them as before.
+ready_made() { # <name> <found function> <version>
+  local from=$root/libexec/tools/$1 to=${CARGO_HOME:-$HOME/.cargo}/bin/$1
+  [ -x "$from" ] || return 1
+  mkdir -p "${to%/*}" && install -m 755 "$from" "$to" || return 1
+  [ "$("$2" 2>/dev/null)" = "$3" ] && return 0
+  echo "bootstrap: the release's $1 does not start here; compiling it"
+  rm -f "$to"
+  return 1
+}
+# --force: a binary a release put there is not cargo's, and cargo refuses to
+# write over one it did not install.
+install_vipune() {
+  ready_made vipune found_vipune "$VIPUNE_VERSION" ||
+    again "vipune $VIPUNE_VERSION" cargo install vipune --version "$VIPUNE_VERSION" --locked --quiet --force
+}
+install_oo() {
+  ready_made oo found_oo "$OO_VERSION" ||
+    again "double-o $OO_VERSION" cargo install double-o --version "$OO_VERSION" --locked --quiet --force
+}
 install_cbm() {
   # Its installer refuses a group- or world-writable install directory, and
   # the default umask on Ubuntu leaves these group-writable.
@@ -1768,7 +1978,9 @@ install_cbm() {
   # checks the archive against the release's own checksum list.
   fetch "https://raw.githubusercontent.com/DeusData/codebase-memory-mcp/v$CBM_VERSION/install.sh" "$CBM_INSTALLER_SHA256" "$dl/cbm-install.sh"
   # --skip-config: pi-rukas registers the server with Pi; nothing else is configured.
-  CBM_DOWNLOAD_URL="https://github.com/DeusData/codebase-memory-mcp/releases/download/v$CBM_VERSION" \
+  # The installer downloads the archive, so a break runs the verified script again.
+  again "codebase-memory-mcp $CBM_VERSION" \
+    env CBM_DOWNLOAD_URL="https://github.com/DeusData/codebase-memory-mcp/releases/download/v$CBM_VERSION" \
     bash "$dl/cbm-install.sh" --skip-config >/dev/null
 }
 install_rukas() {
@@ -1780,7 +1992,7 @@ install_rukas() {
     # --force: upstream re-points a release tag now and then, and git refuses
     # one that would move a tag the clone already has. The clone is only a copy
     # of upstream, so its tags follow upstream. Git's own words are the report.
-    why=$(git -C "$dir" fetch --tags --force origin 2>&1) ||
+    again "the pi-rukas tags" with_why git -C "$dir" fetch --tags --force origin ||
       die "git fetch --tags --force failed for the pi-rukas clone in $dir: ${why:-git gave no reason}"
   else
     mkdir -p "$TEHAS_HOME/repos"
@@ -1788,12 +2000,15 @@ install_rukas() {
       die "git clone failed for $PI_RUKAS_REPO in $dir: ${why:-git gave no reason}"
   fi
   # A release's pin may be on no tag or branch upstream any more.
-  why=$("$(console_of)" rukas fetch "$dir" "$rukas_want" 2>&1) || die "$why"
+  # It asks upstream only when the clone does not hold the commit already.
+  again "pi-rukas $rukas_want" with_why "$(console_of)" rukas fetch "$dir" "$rukas_want" || die "$why"
   why=$(git -C "$dir" checkout -q "$rukas_want" 2>&1) ||
     die "git checkout of $rukas_want failed in the pi-rukas clone in $dir: ${why:-git gave no reason}"
   # A login shell exports PI_ENSEMBLE_IMAGE as the tehas sandbox image. The
   # installer would pull that name, fail, and build upstream's image over it.
-  (cd "$dir" && env -u PI_ENSEMBLE_IMAGE ./install.sh >"$TEHAS_HOME/tmp/pi-rukas-install.log" 2>&1) ||
+  # Its image step runs only when Docker's daemon answers: with none at
+  # DOCKER_HOST it pulls no floating :latest of its own, which tehas never runs.
+  (cd "$dir" && env -u PI_ENSEMBLE_IMAGE DOCKER_HOST=unix:///dev/null ./install.sh >"$TEHAS_HOME/tmp/pi-rukas-install.log" 2>&1) ||
     die "pi-rukas's installer failed, see $TEHAS_HOME/tmp/pi-rukas-install.log"
 }
 
@@ -1831,7 +2046,6 @@ do_user() {
   check_pins
   mkdir -p "$TEHAS_HOME/bin" "$TEHAS_HOME/tools" "$TEHAS_HOME/repos" "$dl" "$HOME/.local/bin"
   step node found_node "$NODE_VERSION" install_node
-  step gh found_gh "$GH_VERSION" install_gh
   step jq found_jq "$JQ_VERSION" install_jq
   step tsc found_tsc "$TSC_VERSION" install_tsc
   step bun found_bun "$BUN_VERSION" install_bun
@@ -1868,13 +2082,15 @@ do_user() {
 case "${1:-}" in
   root) shift; do_root "$@" ;;
   plugins) shift; do_plugins "$@" ;;
+  adapter-unit) shift; do_adapter_unit "$@" ;;
   slice) shift; do_slice "$@" ;;
   user) do_user ;;
   dev) shift; do_dev "$@" ;;
   clock) shift; do_clock "$@" ;;
   check) do_check ;;
   *)
-    sed -n '2,56p' "$0" | sed 's/^# \{0,1\}//'
+    # the header's usage block, from its first line to the check line
+    sed -n '2,65p' "$0" | sed 's/^# \{0,1\}//'
     exit 64
     ;;
 esac

@@ -1,213 +1,23 @@
 //! What the tests of `tehas-cycle cycle` share: one cycle for issue #7 of
-//! acme/widget against a stub gh, the real store, and a stub tehas work that
-//! does what the case's fixture files say. The fixtures are files in `fx/`,
-//! named as the stubs read them; the stubs record each call in `calls/<name>`.
+//! acme/widget against the ports' fake served on the run's sockets (no gh
+//! answers any more: where the stub stood there is a deny recorder that
+//! fails the case reaching for one), the real store, and a stub tehas work
+//! that does what the case's fixture files say. The fixtures are files in
+//! `fx/`, named as the stubs read them; the stubs record each call in
+//! `calls/<name>`.
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Once;
+use std::sync::{Arc, Once};
 use tehas_core::home::{Home, State};
 use tehas_core::testdir::TestDir;
 use tehas_core::testing::{link_exe, write_exe, DOCKER_BIN};
 
-/// The stub gh. A body given on standard input is written down as an argument,
-/// as the cycle's own calls give it. Its fixtures are named beside each arm.
-const GH: &str = r##"#!/usr/bin/env bash
-# The question of the repository's name, asked before a write: answered by
-# answers/name.json when the case has one, so its id agrees with the case's
-# own answers; the fixture project otherwise. Recorded but kept out of the
-# answers' count.
-case "$*" in *"{ databaseId nameWithOwner } }") printf '%s\n' "$*" >>"$T/calls/gh"; if [ -e "$T/answers/name.json" ]; then cat "$T/answers/name.json"; else echo '{"data":{"repository":{"databaseId":7001,"nameWithOwner":"acme/widget"}}}'; fi; exit 0 ;; esac
-call="$*"
-body=""
-case " $* " in
-  *" --body-file - "*) body=$(cat); call=${call/--body-file -/--body $body} ;;
-  *" --input - "*) body=$(cat); body=$(jq -r '.body // empty' <<<"$body" 2>/dev/null); call=${call/--input -/-f body=$body} ;;
-esac
-printf '%s\n' "$call" >>"$T/calls/gh"
-# answers/: call <n> is answered by the file <n>-*.json, and a call with no
-# file fails. A body can be many lines, so the calls are counted apart.
-if [ -d "$T/answers" ]; then
-  echo >>"$T/calls/gh.n"
-  n=$(wc -l <"$T/calls/gh.n")
-  for f in "$T/answers/$n-"*.json; do
-    [ -e "$f" ] || exit 1
-    cat "$f"
-  done
-  exit 0
-fi
-nap=$(command -pv sleep)
-# gh-hangs: a GitHub that does not answer.
-[ ! -e "$T/fx/gh-hangs" ] || exec "$nap" 30
-rest_verb=$3
-rest_path=$4
-# fails <fixture> [<countdown>]: exit 1 when the first is there, or while the
-# second holds a count above 0, which it lowers.
-fails() {
-  local left
-  if [ -s "$T/fx/${2:-none}" ]; then
-    left=$(cat "$T/fx/$2")
-    [ "$left" -gt 0 ] || return 0
-    echo $((left - 1)) >"$T/fx/$2"
-    exit 1
-  fi
-  [ ! -e "$T/fx/$1" ] || exit 1
-}
-# countdown <fixture>: exit 1 while it holds a count above 0, which it lowers.
-countdown() {
-  local left
-  [ -s "$T/fx/$1" ] || return 0
-  left=$(cat "$T/fx/$1")
-  [ "$left" -gt 0 ] || return 0
-  echo $((left - 1)) >"$T/fx/$1"
-  exit 1
-}
-# pulls: the bot's pull requests on a branch, as the code host's list asks
-# them, one page: pr.json is the whole list. pr.txt is the address of one
-# pull request of the bot on the branch asked for, in the state pr-state
-# says [OPEN], whose body is pr-body [Fixes #7], a draft when pr-draft is
-# there, created now. pr-fails-times counts down. Each is answered as
-# GitHub's GraphQL gives it, the bot the viewer; a pull request with no
-# branch is on the one asked, and one with no time of its own an old one.
-pulls() {
-  local head list state
-  countdown pr-fails-times
-  head=$(printf "%s\n" "$@" | sed -n "s/^head=//p")
-  if [ -e "$T/fx/pr.json" ]; then list=$(cat "$T/fx/pr.json")
-  elif [ -e "$T/fx/pr.txt" ]; then
-    state="$(cat "$T/fx/pr-state" 2>/dev/null || echo OPEN)"
-    list=$(jq -n --arg url "$(cat "$T/fx/pr.txt")" --arg head "$head" \
-      --arg state "$state" \
-      --arg body "$(cat "$T/fx/pr-body" 2>/dev/null || echo "Fixes #7")" \
-      --arg created "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-      --argjson draft "$([ -e "$T/fx/pr-draft" ] && echo true || echo false)" \
-      "[{url: \$url, state: \$state, body: \$body, headRefName: \$head, isDraft: \$draft, createdAt: \$created}]")
-  else list="[]"; fi
-  jq -n --argjson prs "$list" --arg head "$head" --arg repo acme/widget -f "$T/pulls.jq"
-  exit 0
-}
-# taken <fixture>: when it is there, the body of this call is a comment of the
-# issue now, as GitHub keeps one it answered 5xx for.
-taken() {
-  [ -e "$T/fx/$1" ] || return 0
-  jq -n --arg b "$body" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    "[{id: 4002, body: \$b, created_at: \$t}]" >"$T/fx/comments.json"
-}
-not_found() { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
-# api_rest <verb> <path-glob>: whether this is gh api -X <verb> on that path
-# of the issues endpoint.
-api_rest() {
-  [ "$rest_verb" = "$1" ] || return 1
-  case "$rest_path" in
-    repos/acme/widget/issues/$2) return 0 ;;
-    *) return 1 ;;
-  esac
-}
-case "$1 $2" in
-  # A label of an issue or a pull request through the REST endpoint, the
-  # body of the issue, and a comment on it. label-missing answers 404; mark-fails, unmark-fails and
-  # patch-fails fail at once, the -times ones count down. With edit-slow the
-  # call takes a second and says when it starts.
-  "api -X")
-    [ ! -e "$T/fx/edit-slow" ] || { : >"$T/calls/edit.started"; sleep 1; }
-    if api_rest POST "*/labels"; then
-      [ ! -e "$T/fx/label-missing" ] || not_found
-      fails mark-fails mark-fails-times
-    elif api_rest DELETE "*/labels/*"; then
-      [ ! -e "$T/fx/label-missing" ] || not_found
-      fails unmark-fails unmark-fails-times
-    elif api_rest PATCH 7; then
-      fails patch-fails
-    elif api_rest POST 7/comments; then
-      echo '{"id":4002,"html_url":"https://github.com/acme/widget/issues/7#issuecomment-4002"}'
-    else
-      exit 1
-    fi ;;
-  "issue edit")
-    countdown edit-fails-times
-    # An edit whose arguments hold the text of edit-fails-on fails.
-    if [ -s "$T/fx/edit-fails-on" ]; then
-      case "$*" in *"$(cat "$T/fx/edit-fails-on")"*) exit 1 ;; esac
-    fi ;;
-  # The park question, whose id comes back. post-fails holds what gh says when
-  # it fails; post-taken makes the failed post a comment all the same.
-  "api repos/acme/widget/issues/"*"/comments") [ ! -e "$T/fx/post-fails" ] || { taken post-taken; cat "$T/fx/post-fails" >&2; exit 1; }; echo 4002 ;;
-  # The comments of the issue. No comments.json fails the read.
-  "api repos/acme/widget/issues/"*"/comments?per_page=100") cat "$T/fx/comments.json" 2>/dev/null || exit 1 ;;
-  # A comment on the issue. comment-fails-times counts down, saying
-  # comment-says; comment-fails holds what gh says, and comment-taken makes the
-  # failed comment one all the same.
-  "issue comment")
-    if [ -s "$T/fx/comment-fails-times" ]; then
-      left=$(cat "$T/fx/comment-fails-times")
-      if [ "$left" -gt 0 ]; then
-        echo $((left - 1)) >"$T/fx/comment-fails-times"
-        cat "$T/fx/comment-says" >&2 2>/dev/null
-        exit 1
-      fi
-    fi
-    [ ! -e "$T/fx/comment-fails" ] || { taken comment-taken; cat "$T/fx/comment-fails" >&2; exit 1; } ;;
-  # What the number is: the open issue of issue.json unless issue-<n>.json
-  # says otherwise.
-  "api repos/acme/widget/issues/"[0-9]*)
-    n=${2#repos/acme/widget/issues/}
-    case "$n" in *[!0-9]*) exit 1 ;; esac
-    countdown issue-fails-times
-    [ ! -e "$T/fx/issue-fails" ] || exit 1
-    if [ -e "$T/fx/issue-$n.json" ]; then cat "$T/fx/issue-$n.json"; else sed "s/@N@/$n/g" "$T/issue.json"; fi ;;
-  # Any other api call carries its question as a word starting query=: the
-  # list of the bot's pull requests on a branch, which `pulls` answers, and
-  # the one question of a change's numbers, which answers the site's time of
-  # a merge. The cases answer that on the ports' fake instead (R7), so the
-  # stub fails it here and the raise falls back to the line's end.
-  "api "*)
-    case "$*" in *"pullRequests(first: 100"*) pulls "$@" ;; esac
-    # The question a ticket read asks beside the issue's: nothing beside it.
-    # ticket-fails fails it at once, as GitHub refusing the ask; and
-    # ticket-answer.json is the case's own answer to it, however broken.
-    # What a number names that is no issue: a pull request.
-    case "$*" in
-      *"subIssues(first: 100"*)
-        fails ticket-fails
-        if [ -e "$T/fx/ticket-answer.json" ]; then
-          cat "$T/fx/ticket-answer.json"
-          exit 0
-        fi
-        sed "s/@N@/$(printf "%s\n" "$@" | sed -n "s/^number=//p")/g" "$T/ticket-beside.json"
-        exit 0 ;;
-      *"issueOrPullRequest(number: "*)
-        # what-is-fails fails the ask of what a number is.
-        fails what-is-fails
-        # The number in the first slot, the only one the start asks.
-        n=$(printf "%s\n" "$@" | sed -n "s/^n0=//p")
-        # what-is-null answers it for a number that names nothing: the
-        # alias null with its NOT_FOUND error and gh exiting 1, as GitHub
-        # does (console/github/tests/recorded/what/live).
-        if [ -e "$T/fx/what-is-null" ]; then
-          echo "{\"data\":{\"repository\":{\"s0\":null}},\"errors\":[{\"type\":\"NOT_FOUND\",\"path\":[\"repository\",\"s0\"],\"message\":\"Could not resolve to an issue or pull request with the number of $n.\"}]}"
-          exit 1
-        fi
-        echo "{\"data\":{\"repository\":{\"s0\":{\"__typename\":\"PullRequest\",\"number\":$n}}}}"
-        exit 0 ;;
-      # Who last edited the body of an issue touched since it was opened:
-      # nobody, it was never edited.
-      *"issue(number: \$number) { lastEditedAt"*)
-        echo '{"data":{"repository":{"issue":{"lastEditedAt":null,"editor":null}}}}'
-        exit 0 ;;
-    esac
-    for a in "$@"; do
-      case "$a" in query=*) exit 1 ;; esac
-    done ;;
-esac
-"##;
-
-/// What a call of the code host's list of the bot's pull requests on a
-/// branch holds, the branch next.
-#[allow(dead_code)] // each test file uses a part of this module
-pub const PRS_ASKED: &str = "-f order=CREATED_AT -f direction=ASC -f head=";
+/// The resolver of the programs a test starts (tehas_core::testing).
+pub use tehas_core::testing::RESOLVER;
 
 /// How many lines of `text` hold `part`.
 #[allow(dead_code)] // each test file uses a part of this module
@@ -215,14 +25,7 @@ pub fn count_having(text: &str, part: &str) -> usize {
     text.lines().filter(|l| l.contains(part)).count()
 }
 
-/// The jq program the stub gh answers the code host's list of the bot's
-/// pull requests on a branch with.
-const PULLS: &str = include_str!("../fixtures/pulls.jq");
-
-/// Issue `@N@` as GitHub's REST read answers it, open and never touched; and
-/// what a ticket read asks beside it, nothing.
 const ISSUE: &str = include_str!("../fixtures/templates/issue-rest.json");
-const BESIDE: &str = include_str!("../fixtures/templates/ticket-beside.json");
 
 /// Issue `n` as GitHub's REST read answers it, with the fields of the JSON
 /// object `fields` set over it.
@@ -294,7 +97,7 @@ const SETTINGS: &[(&str, &str)] = &[
     ("TEHAS_CONTROL_ISSUE", "1"),
     ("TEHAS_CYCLE_RETRY_WAIT", "0"),
     ("TEHAS_DRIVER", "lean"),
-    ("TEHAS_GITHUB_APP_ID", "1"),
+    ("TEHAS_ADAPTER_APP_ID", "1"),
     ("TEHAS_LEAN", "1"),
     ("TEHAS_MAX_CYCLES", "127"),
     ("TEHAS_MILLWRIGHT_LOGIN", "tehas-bot[bot]"),
@@ -410,6 +213,15 @@ pub struct World {
     unnumbered: std::cell::Cell<bool>,
     /// Our markers beside #7's text on the in-process site.
     ticket_markers: std::cell::RefCell<Vec<tehas_ports::Marker>>,
+    /// The served hosts alive for this test: each holds its socket directory,
+    /// so the run that took it reads and writes the ports' fake.
+    served: std::cell::RefCell<Vec<tehas_adapter_api::serve::Served>>,
+    /// Whether a law stands its runs off the served fake: the host where no
+    /// site stands, for the laws of the refusal.
+    site_off: std::cell::Cell<bool>,
+    /// Calls the served site answers with a fault, as the laws of the
+    /// served read fault the fake (console/attach, the `Faulty` wrapper).
+    faults: std::cell::RefCell<Vec<(tehas_ports::fake::Op, tehas_ports::fake::Fault)>>,
 }
 
 #[allow(dead_code)] // each test file uses a part of this module
@@ -418,7 +230,7 @@ impl World {
         let t = TestDir::new(&format!("cycle-{name}"));
         let home = t.join("home/tehas");
         let fx = t.join("fx");
-        for d in ["fx", "calls", "bin", "tmp", "instance"] {
+        for d in ["fx", "calls", "bin", "deny", "tmp", "instance"] {
             fs::create_dir_all(t.join(d)).unwrap();
         }
         for d in ["libexec", "logs", "state"] {
@@ -434,11 +246,10 @@ impl World {
             logged: std::cell::RefCell::new(String::new()),
             unnumbered: std::cell::Cell::new(false),
             ticket_markers: std::cell::RefCell::new(vec![]),
+            served: std::cell::RefCell::new(vec![]),
+            site_off: std::cell::Cell::new(false),
+            faults: std::cell::RefCell::new(vec![]),
         };
-        w.stub("gh", GH);
-        fs::write(w.t.join("pulls.jq"), PULLS).unwrap();
-        fs::write(w.t.join("issue.json"), ISSUE).unwrap();
-        fs::write(w.t.join("ticket-beside.json"), BESIDE).unwrap();
         w.stub("fake-work", WORK);
         w.stub(
             DOCKER_BIN,
@@ -446,6 +257,19 @@ impl World {
         );
         for s in ["fake-status", "fake-console", "systemctl"] {
             w.stub(s, "");
+        }
+        // Where the answering gh stub used to stand: a recorder that fails
+        // the case that reaches for one of these, so the law that the cycle
+        // runs no gh is proved and not merely kept (tehas-app/tehas-factory#5222).
+        for name in tehas_core::testing::DENIED {
+            write_exe(
+                w.t.join("deny").join(name),
+                format!(
+                    "#!{}\necho \"{name} $*\" >>\"$T/denied\"\necho \"no stub stands in for {name}\" >&2\nexit 97\n",
+                    "/bin/bash"
+                ),
+            )
+            .unwrap();
         }
         w.store_ok(&[
             "init",
@@ -463,11 +287,12 @@ impl World {
         let until = tehas_core::time::now() + 86400;
         for (dir, token) in [
             ("github", "app"),
-            ("github-cycle", "cycle"),
-            ("github-session", "session"),
+            ("adapter-cycle", "cycle"),
+            ("adapter-session", "session"),
         ] {
             let d = Home::new(&w.home).state_dir().join(dir);
             fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("user"), "tehas-bot[bot]\n").unwrap();
             fs::write(d.join("token"), format!("ghs_{token}\n")).unwrap();
             fs::write(d.join("token.expires"), format!("{until}\n")).unwrap();
         }
@@ -477,7 +302,7 @@ impl World {
         )
         .unwrap();
         w.instance(&[
-            "TEHAS_GITHUB_APP_ID=1",
+            "TEHAS_ADAPTER_APP_ID=1",
             "TEHAS_REPO=acme/widget",
             "TEHAS_CONTROL_ISSUE=1",
             "TEHAS_ALLOWED_LABELERS=alice",
@@ -605,19 +430,18 @@ impl World {
         self.fx("progress.json", &v.to_string());
     }
 
-    /// The bot's pull request on the branch, merged. The one question of
-    /// its number is answered by no case here: the stub fails it, the
-    /// raise falls back to the line's end, and the merge time itself is
+    /// The bot's pull request on the branch, merged. Its number comes with
+    /// the digest entry, as the port gives it; the merge time itself is
     /// tested on the ports' fake (R7).
     pub fn merged_pr(&self) {
-        self.fx("pr.txt", "https://github.com/acme/widget/pull/9\n");
+        self.fx("pr.txt", "https://fake.test/acme/widget/c/9\n");
         self.fx("pr-state", "MERGED\n");
     }
 
     /// The bot's pull request on the branch, open.
     pub fn open_pr(&self, url: &str) {
         let url = if url.is_empty() {
-            "https://github.com/acme/widget/pull/347"
+            "https://fake.test/acme/widget/c/347"
         } else {
             url
         };
@@ -684,11 +508,13 @@ impl World {
             {"role": "coder", "dispatches": 1, "turns": 2, "input": 3, "output": 4, "cacheRead": 5}]}));
     }
 
-    fn command(&self, program: &Path) -> Command {
+    /// `program` in the environment of a run.
+    pub fn command(&self, program: &Path) -> Command {
         let mut c = Command::new(program);
         let path = format!(
-            "{}:{}",
+            "{}:{}:{}",
             self.t.join("bin").display(),
+            self.t.join("deny").display(),
             std::env::var("PATH").unwrap_or_default()
         );
         c.env_clear()
@@ -699,13 +525,82 @@ impl World {
             .env("T", self.t.path())
             .env("TMPDIR", self.t.join("tmp"))
             .env("TEHAS_TEST_STORE_ANSWERS", self.t.join("store-answers"))
-            .env("TEHAS_TEST_GH_STUB", "1")
             .env("TEHAS_INSTANCE_DIR", self.t.join("instance"))
+            .env(tehas_adapter_api::names::TEST_RESOLVER, RESOLVER)
+            .env("EMAIL", tehas_core::testing::EMAIL)
+            // The slice check of every run waits long enough for a slow
+            // machine to answer its stand-ins; the bound itself has its own
+            // laws elsewhere.
+            .env("TEHAS_SLICE_WAIT", "120")
             .env("TEHAS_WORK_DIR", self.home.join("work/widget"))
             .env("TEHAS_WORK_REPO", self.home.join("repos/widget"))
             .envs(SETTINGS.iter().copied())
             .envs(self.env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+        // A case that names the socket directory of its own answers its
+        // runs from the world it planted: the harness then serves nothing,
+        // for its own stand below would answer over that world and the
+        // last setting of the variable would win.
+        if !self.site_off.get()
+            && !self
+                .env
+                .iter()
+                .any(|(k, _)| k == tehas_adapter_api::operator::SOCK_DIR)
+        {
+            // The run answers its ports from the fake of the tehas-ports
+            // fakes, served on the sockets of a directory of its own: the
+            // adapter program's mark in the home is the road that takes it
+            // (console/ops/src/operator.rs), as the stand of the work
+            // harness serves it. A stray gh meets the deny recorder: the
+            // cycle runs no gh, which the denied line proves.
+            let world = site_of(self);
+            let faults = self.faults.borrow().clone();
+            let site: Arc<dyn tehas_ports::Site> = if faults.is_empty() {
+                Arc::new(tehas_ports::fake::FakeSite::new(&world))
+            } else {
+                let mut faulty =
+                    tehas_ports::fake::Faulty::new(tehas_ports::fake::FakeSite::new(&world));
+                for (op, fault) in faults {
+                    faulty = faulty.on(op, fault);
+                }
+                Arc::new(faulty)
+            };
+            let served = tehas_adapter_api::serve::Served::temp(site).expect("the sockets bind");
+            let (name, dir) = served.env();
+            let dir = dir.to_path_buf();
+            self.served.borrow_mut().push(served);
+            c.env(name, dir);
+            fs::write(self.home.join("libexec/tehas-adapter"), "").unwrap();
+            // The adapter joins the features a case named rather than
+            // taking their place: a law that names `lean` keeps it.
+            let have = self
+                .env
+                .iter()
+                .rev()
+                .find(|(k, _)| k == tehas_core::features::TEST_VAR)
+                .map(|(_, v)| v.clone());
+            let names = match have {
+                Some(have) if have.split_whitespace().any(|n| n == "adapter") => have,
+                Some(have) => format!("{have} adapter"),
+                None => "adapter".to_string(),
+            };
+            c.env(tehas_core::features::TEST_VAR, names);
+            // The stub branch is off for every run: it was the switch of the
+            // stub gh, and no gh answers here any more.
+            c.env(tehas_core::features::GH_STUB_VAR, "");
+        }
         c
+    }
+
+    /// The served site answers calls of `op` with `fault`, as the laws of
+    /// the served read fault the fake (console/attach/src/take_tests.rs):
+    /// a law whose stub once refused a read faults the port that answers
+    /// that read instead. The faulted code host stands here, not behind an
+    /// answering stub: the stub gh that answered such laws left with
+    /// tehas-app/tehas-factory#5222, and the roads of the programs
+    /// themselves to gh fall under tehas-app/tehas-factory#5522.
+    #[allow(dead_code)] // each test file uses a part of this module
+    pub fn site_refuses(&self, op: tehas_ports::fake::Op, fault: tehas_ports::fake::Fault) {
+        self.faults.borrow_mut().push((op, fault));
     }
 
     /// `tehas-cycle` with these words, as the console execs it.
@@ -882,9 +777,12 @@ impl World {
             self.as_run(&store, &self.t.join("store-bin"));
         }
         let env = |k: &str| self.setting(k);
-        let facts = tehas_cycle::host::facts_with(&self.home, &start, &env)
+        let mut facts = tehas_cycle::host::facts_with(&self.home, &start, &env)
             .checked()
             .expect("the facts read");
+        // The report reads its addresses back on a site of the fixture's
+        // project, as the run's wiring gives it the served one.
+        facts.site = fixture_site();
         let mut ask = self.fx_answers();
         let mut r = tehas_cycle::report::report(&facts, &mut ask);
         let fake = through;
@@ -921,7 +819,7 @@ impl World {
             tries: 3,
             retry_wait: std::time::Duration::ZERO,
             bound: std::time::Duration::from_secs(10),
-            grace: std::time::Duration::ZERO,
+            again: None,
             workdir: tehas_cycle::host::workdir_with(&start, &env),
         };
         let (written, logged) = tehas_cycle::after::holding(|| {
@@ -964,8 +862,8 @@ impl World {
         path.display().to_string()
     }
 
-    /// The report's questions of GitHub answered from the fixtures the stub
-    /// gh answers them from: the bot's pull request of `pr.txt` (or the whole
+    /// The report's questions of GitHub answered from the fixtures the case
+    /// plants in its world: the bot's pull request of `pr.txt` (or the whole
     /// of `pr.json`), none at all while `pr-fails-times` outlasts the report's
     /// three asks, and the issue of `issue-7.json`.
     pub fn fx_answers(&self) -> tehas_cycle::report::Given {
@@ -979,9 +877,20 @@ impl World {
         } else if let Some(all) = fx("pr.json") {
             serde_json::from_str(&all).unwrap_or(Value::Null)
         } else if let Some(url) = fx("pr.txt") {
-            json!([{"url": url.trim(), "state": or("pr-state", "OPEN"),
+            let url = url.trim();
+            // The port gives each digest entry its own number, read from
+            // the address as its own project's change: the harness says the
+            // same, so the report never needs the site for one.
+            let number = url
+                .rsplit_once("/c/")
+                .and_then(|(_, k)| k.trim_end_matches('/').parse::<u64>().ok());
+            let mut entry = json!({"url": url, "state": or("pr-state", "OPEN"),
                 "body": or("pr-body", "Fixes #7"), "isDraft": self.fx.join("pr-draft").exists(),
-                "createdAt": tehas_core::time::iso(tehas_core::time::now())}])
+                "createdAt": tehas_core::time::iso(tehas_core::time::now())});
+            if let Some(n) = number {
+                entry["number"] = json!(n);
+            }
+            json!([entry])
         } else {
             json!([])
         };
@@ -1004,11 +913,6 @@ impl World {
     /// What a stub was called with, one call per line.
     pub fn calls(&self, name: &str) -> String {
         fs::read_to_string(self.t.join("calls").join(name)).unwrap_or_default()
-    }
-
-    /// The gh calls.
-    pub fn gh(&self) -> String {
-        self.calls("gh")
     }
 
     /// The calls are forgotten.
@@ -1199,6 +1103,122 @@ impl World {
         v.sort();
         v
     }
+
+    /// A cycle of #7 as the binary makes it, `world` served to it on sockets
+    /// of its own, and the writes the site took, as [`said`] says them. A
+    /// later cycle of the case is given a world of its own.
+    pub fn run_on(&mut self, world: &tehas_ports::fake::World) -> (Run, String) {
+        let site = Arc::new(tehas_ports::fake::FakeSite::new(world));
+        let served = tehas_adapter_api::serve::Served::temp(site).expect("the sockets bind");
+        let (name, dir) = served.env();
+        fs::write(self.home.join("libexec/tehas-adapter"), "").unwrap();
+        let before = self.env.len();
+        self.env(name, &dir.to_string_lossy());
+        self.env(tehas_core::features::GH_STUB_VAR, "");
+        self.env(tehas_core::features::TEST_VAR, "adapter");
+        let r = self.run7();
+        self.env.truncate(before);
+        let wrote: Vec<_> = world.wrote().into_iter().map(|x| x.what).collect();
+        (r, said(&wrote))
+    }
+
+    /// The mark tehas work leaves on the directory of its workspaces.
+    pub fn mark_workspaces(&self) {
+        let work = self.home.join("work");
+        fs::create_dir_all(&work).unwrap();
+        fs::write(work.join(".tehas-workspaces"), "").unwrap();
+    }
+
+    /// The later runs of this world answered by `world` in place of the
+    /// harness's own: the sockets, which stay bound while they are held, and
+    /// the site behind them, whose asked log holds every call.
+    pub fn serves(
+        &mut self,
+        world: &tehas_ports::fake::World,
+    ) -> (
+        tehas_adapter_api::serve::Served,
+        Arc<tehas_ports::fake::Faulty<tehas_ports::fake::FakeSite>>,
+    ) {
+        let site = Arc::new(tehas_ports::fake::Faulty::new(
+            tehas_ports::fake::FakeSite::new(world),
+        ));
+        let served =
+            tehas_adapter_api::serve::Served::temp(site.clone()).expect("the sockets bind");
+        let (name, dir) = served.env();
+        self.env(name, &dir.to_string_lossy());
+        self.env(tehas_core::features::GH_STUB_VAR, "");
+        self.env(tehas_core::features::TEST_VAR, "adapter");
+        fs::write(self.home.join("libexec/tehas-adapter"), "").unwrap();
+        (served, site)
+    }
+
+    /// Every later run answered by `world` served on the sockets, its calls
+    /// faulted as `wrap` arms them: the launched cycle's own asks and writes
+    /// stand in the log of what comes back.
+    pub fn stand_on(
+        &mut self,
+        world: &tehas_ports::fake::World,
+        wrap: impl FnOnce(Faulted) -> Faulted,
+    ) -> SiteStand {
+        let site = Arc::new(wrap(Faulted::new(tehas_ports::fake::FakeSite::new(world))));
+        let served =
+            tehas_adapter_api::serve::Served::temp(site.clone()).expect("the sockets bind");
+        let (name, dir) = served.env();
+        self.env(name, &dir.to_string_lossy());
+        self.env(tehas_core::features::GH_STUB_VAR, "");
+        self.env(tehas_core::features::TEST_VAR, "adapter");
+        fs::write(self.home.join("libexec/tehas-adapter"), "").unwrap();
+        SiteStand {
+            world: world.clone(),
+            site,
+            _served: served,
+        }
+    }
+}
+
+/// The fake with faults armed over it.
+pub type Faulted = tehas_ports::fake::Faulty<tehas_ports::fake::FakeSite>;
+
+/// The site a launched cycle runs on, served while this stands.
+pub struct SiteStand {
+    pub world: tehas_ports::fake::World,
+    pub site: Arc<Faulted>,
+    _served: tehas_adapter_api::serve::Served,
+}
+
+#[allow(dead_code)] // each test file uses a part of this module
+impl SiteStand {
+    /// The directory of the sockets the site answers on.
+    pub fn dir(&self) -> &Path {
+        self._served.dir()
+    }
+
+    /// The method of every call the site was asked, in order.
+    pub fn ops(&self) -> Vec<tehas_ports::fake::Op> {
+        self.site.asked().into_iter().map(|c| c.op).collect()
+    }
+
+    /// How many calls of `op` the site was asked.
+    pub fn count(&self, op: tehas_ports::fake::Op) -> usize {
+        self.ops().into_iter().filter(|o| *o == op).count()
+    }
+
+    /// The writes the site was sent, taken or not, as `said` says them.
+    pub fn sent(&self) -> String {
+        let writes: Vec<_> = self
+            .site
+            .asked()
+            .into_iter()
+            .filter_map(|c| c.write)
+            .collect();
+        said(&writes)
+    }
+
+    /// The writes the site took, as `said` says them.
+    pub fn wrote(&self) -> String {
+        let writes: Vec<_> = self.world.wrote().into_iter().map(|w| w.what).collect();
+        said(&writes)
+    }
 }
 
 impl Drop for World {
@@ -1206,6 +1226,13 @@ impl Drop for World {
         if std::thread::panicking() {
             return;
         }
+        // The comment beside the plant of the denied recorders says they
+        // fail the case that reaches for one of these; here the record of
+        // the run says it, as the Drop of the work harness says it there,
+        // so a run of the command whose own failure was tolerated cannot
+        // pass unseen.
+        let denied = fs::read_to_string(self.t.join("denied")).unwrap_or_default();
+        assert!(denied.is_empty(), "no stub stands in for:\n{denied}");
         let mut left = vec![];
         let home = Home::new(&self.home);
         for f in self.files(&home.cycles_dir()) {
@@ -1376,7 +1403,7 @@ impl tehas_ports::Cites for Numbered {
 }
 
 impl tehas_ports::Reports for Numbered {
-    fn take_reports(&mut self) -> Vec<tehas_ports::Report> {
+    fn take_reports(&mut self) -> tehas_ports::Got<Vec<tehas_ports::Report>> {
         self.inner.take_reports()
     }
 }
@@ -1425,13 +1452,6 @@ impl tehas_ports::Blueprints for Numbered {
     ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::Edit>> {
         self.inner.body_edits(no, bound)
     }
-    fn comment_edits(
-        &mut self,
-        id: &tehas_ports::CommentId,
-        bound: tehas_ports::Bound,
-    ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::Edit>> {
-        self.inner.comment_edits(id, bound)
-    }
     fn search(
         &mut self,
         words: &str,
@@ -1447,7 +1467,7 @@ impl tehas_ports::Blueprints for Numbered {
     ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::Attachment>> {
         self.inner.attachments(no)
     }
-    fn attachments_in(&self, text: &str) -> Vec<tehas_ports::Attachment> {
+    fn attachments_in(&self, text: &str) -> tehas_ports::Got<Vec<tehas_ports::Attachment>> {
         self.inner.attachments_in(text)
     }
     fn fetch(
@@ -1457,12 +1477,6 @@ impl tehas_ports::Blueprints for Numbered {
         into: &mut dyn std::io::Write,
     ) -> tehas_ports::Did {
         self.inner.fetch(a, limit, into)
-    }
-    fn changed(
-        &mut self,
-        since: Option<&tehas_ports::ChangeToken>,
-    ) -> tehas_ports::Got<(bool, tehas_ports::ChangeToken)> {
-        self.inner.changed(since)
     }
     fn delta(
         &mut self,
@@ -1517,15 +1531,27 @@ pub fn twins(name: &str, setup: impl Fn(&mut World)) -> (World, Run, World, Stri
     (w, r, twin, said)
 }
 
+/// The site the in-process reports read their addresses back on: the fake
+/// naming `acme/widget`, the project of the fixtures' addresses.
+pub fn fixture_site() -> tehas_cycle::facts::ReportSite {
+    tehas_cycle::facts::ReportSite(Some(std::sync::Arc::new(tehas_ports::fake::FakeSite::new(
+        &tehas_ports::fake::World::new().named("acme/widget"),
+    ))))
+}
+
+/// The host's clock for a site, read anew at each write: a journal row's
+/// time is the host's, and a note is looked for since its send.
+fn host_clock() -> tehas_ports::fake::Clock {
+    tehas_ports::fake::Clock::following(|| tehas_ports::At::new(tehas_core::time::now()))
+}
+
 /// The site the report writes to in process: issue 7, running, and the bot's
 /// pull requests #9 and #347 of the cases.
 #[allow(dead_code)] // each test file uses a part of this module
 pub fn site() -> tehas_ports::fake::World {
     use tehas_ports::{Mark, State};
-    // The site's clock reads the host's, as a journal row's time is the host's.
-    let now = tehas_ports::At::new(tehas_core::time::now());
     tehas_ports::fake::World::new()
-        .on_clock(tehas_ports::fake::Clock::new(now))
+        .on_clock(host_clock())
         .ticket(7, |t| {
             t.title("Install.sh checks the instance env")
                 .mark(Mark::State(State::Running))
@@ -1545,9 +1571,8 @@ pub fn site_of(w: &World) -> tehas_ports::fake::World {
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
         .and_then(|v| v["body"].as_str().map(str::to_string));
     let markers = w.ticket_markers.borrow().clone();
-    let now = tehas_ports::At::new(tehas_core::time::now());
     tehas_ports::fake::World::new()
-        .on_clock(tehas_ports::fake::Clock::new(now))
+        .on_clock(host_clock())
         .ticket(7, |t| {
             let mut t = t
                 .title("Install.sh checks the instance env")
@@ -1635,17 +1660,4 @@ pub fn said(writes: &[tehas_ports::Write]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-/// The writes the stub saw the adapter send, by their method alone: the
-/// binary's report reaches the code host through the adapter at all. No path
-/// or field is read, so no GitHub word is written here.
-#[allow(dead_code)] // each test file uses a part of this module
-pub fn write_methods(w: &World) -> Vec<String> {
-    w.gh()
-        .lines()
-        .filter_map(|l| l.strip_prefix("api -X "))
-        .filter_map(|rest| rest.split_whitespace().next())
-        .map(str::to_string)
-        .collect()
 }

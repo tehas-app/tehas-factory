@@ -152,12 +152,14 @@ struct Door {
     asks: Arc<Mutex<Vec<Ask>>>,
     /// The law's own test directory, held for the door's whole life: when
     /// the law ends it takes the sock directory away with it, so a passed
-    /// run leaves nothing under the cargo tmp.
+    /// run leaves nothing behind.
     _keep: TestDir,
 }
 
 fn a_door(name: &str, script: Script) -> Door {
-    let keep = TestDir::new(name);
+    // Under /tmp whatever TMPDIR names: a long one leaves no room for the
+    // path of the socket.
+    let keep = TestDir::new_under(Path::new("/tmp"), name);
     let dir = keep.path().join("socks");
     std::fs::create_dir_all(&dir).expect("the sock directory is there");
     let connects = Arc::new(AtomicUsize::new(0));
@@ -2179,6 +2181,65 @@ fn a_gated_hook_of_a_manifest_listing_modules_is_asked_with_both() {
     );
 }
 
+/// A gate component past the 8 MiB of a core module is asked all the
+/// same: its bytes ride as the ask's code, held to the component cap,
+/// and the module set holds every other listed module — and not the
+/// entry again, whose bytes would ride twice and pass no module's cap.
+/// A script hook's set still carries every listed module, as the law
+/// above holds.
+#[test]
+fn a_gate_component_past_a_module_s_cap_is_asked_without_the_entry_in_its_modules() {
+    let door = a_door("gate-large-component", Script::Bytes(ALLOW));
+    let big = vec![b'x'; (8 << 20) + 1];
+    let score = "(module score)";
+    let mut x = a_fake(&manifest_hooking(
+        ENTRY,
+        Some(&[("gate", ENTRY), ("score", "dist/wasm/score.wasm")][..]),
+    ));
+    x.on(
+        &format!("cat-file -s {COMMIT}:{ENTRY}"),
+        ok(&big.len().to_string()),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:{ENTRY}"),
+        Done {
+            ok: true,
+            exit: Some(0),
+            out: big.clone(),
+            err: String::new(),
+        },
+    );
+    x.on(
+        &format!("cat-file -s {COMMIT}:dist/wasm/score.wasm"),
+        size(score),
+    );
+    x.on(
+        &format!("cat-file blob {COMMIT}:dist/wasm/score.wasm"),
+        ok(score),
+    );
+    let step = the_gate(vec![start(7)], &door, true, &mut x);
+    assert_eq!(
+        step.proceed,
+        vec![0],
+        "the component past a module's cap rides as the ask's code: {:?}",
+        step.held
+    );
+    let asks = door.asks.lock().expect("the asks");
+    assert_eq!(asks.len(), 1, "the door is asked once");
+    assert!(
+        matches!(&asks[0].code, Code::Component(bytes) if bytes == &big),
+        "the entry rides whole as the ask's code"
+    );
+    assert_eq!(
+        asks[0].modules,
+        vec![ModuleBytes {
+            name: "score".to_string(),
+            bytes: score.as_bytes().to_vec(),
+        }],
+        "the set holds every other module, and the entry rides no second time"
+    );
+}
+
 /// A manifest module the pin cannot answer for is no answer of the gate:
 /// the run could load a half set, which is never sent. The start holds
 /// as the failed no answer, the door is connected no once, and the
@@ -2315,17 +2376,15 @@ fn a_gated_hook_whose_files_and_modules_fit_each_alone_but_not_together_is_held(
 
 /// A compiled component's ask carries the manifest's modules too: the
 /// operator reads no repository, so its `wasm.load` and `run.module`
-/// answer only what the ask carried, the component's own code among
-/// them. The entry rides as the component the door compiles and, when
-/// the manifest lists it, as that module too: read once, the cache
-/// answers its second asking.
+/// answer only what the ask carried. The entry is the one exception:
+/// it rides as the component the door compiles and not again as a
+/// module — `wasm.load` and `run.module` answer no component anyway.
 #[test]
 fn a_compiled_component_ask_carries_its_manifest_modules() {
     let door = a_door("compiled-modules-asked", Script::Bytes(ALLOW));
     // The gated manifest of `manifest_timed` lists its hook entry as a
     // module under `wasm` and hooks at it: the entry rides as the
-    // component and, under the name the manifest gives it, as its
-    // module, each of the same bytes read once.
+    // component it is, and that module rides no second time.
     let mut x = a_fake(&manifest_timed(true, 1));
     let step = the_gate(vec![start(7)], &door, true, &mut x);
     assert_eq!(step.proceed, vec![0], "the compiled hook answers its gate");
@@ -2336,13 +2395,10 @@ fn a_compiled_component_ask_carries_its_manifest_modules() {
         Code::Component(COMPONENT.to_vec()),
         "the entry rides as the component it is"
     );
-    assert_eq!(
-        asks[0].modules,
-        vec![ModuleBytes {
-            name: "gate".to_string(),
-            bytes: COMPONENT.to_vec(),
-        }],
-        "the listed module rides with the component whose entry it is"
+    assert!(
+        asks[0].modules.is_empty(),
+        "the module whose path is the entry rides as the code, never as a module too: {:?}",
+        asks[0].modules
     );
     let reads = x
         .ran
@@ -2488,7 +2544,7 @@ fn a_gated_hook_entry_of_no_known_shape_holds_the_start() {
     assert!(
         step.held[0]
             .text
-            .contains("dist/hook/before.txt names neither a core module nor JavaScript"),
+            .contains("dist/hook/before.txt names neither a listed module nor JavaScript"),
         "the hold says what the door cannot run: {}",
         step.held[0].text
     );
@@ -2519,7 +2575,7 @@ fn a_gated_hook_entry_the_manifest_does_not_list_holds_the_start() {
     assert!(
         step.held[0]
             .text
-            .contains("dist/wasm/rogue.wasm is not a core module the manifest lists"),
+            .contains("dist/wasm/rogue.wasm is not a module the manifest lists under wasm"),
         "the hold names the entry and the missing list: {}",
         step.held[0].text
     );

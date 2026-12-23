@@ -18,12 +18,12 @@ use std::sync::Once;
 use std::time::{Duration, SystemTime};
 use tehas_core::home::{Home, State, TokenDir};
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::{link_exe, write_exe, DOCKER_BIN, GIT_BIN};
+use tehas_core::testing::{link_exe, write_exe, DOCKER_BIN, EMAIL, GIT_BIN, RESOLVER};
 
 /// The settings of a minimal valid instance (T_MINIMAL).
 #[allow(dead_code)] // each test file uses a part of this module
 pub const MINIMAL: &[&str] = &[
-    "TEHAS_GITHUB_APP_ID=1",
+    "TEHAS_ADAPTER_APP_ID=1",
     "TEHAS_REPO=acme/widget",
     "TEHAS_ALLOWED_LABELERS=alice",
     "PI_ENSEMBLE_SUBAGENT_MODEL=test-model",
@@ -353,6 +353,7 @@ impl Host {
                 (TokenDir::Session, "session"),
             ] {
                 let d = self.home().token_dir(dir);
+                write(d.join("user"), "tehas-bot[bot]\n");
                 write(d.join("token"), &format!("ghs_{token}\n"));
                 write(d.join("token.expires"), &format!("{until}\n"));
             }
@@ -382,7 +383,8 @@ impl Host {
 
     // --- Runs ----------------------------------------------------------------
 
-    fn command(&self, program: &Path) -> Command {
+    /// `program` in the environment of a run.
+    pub fn command(&self, program: &Path) -> Command {
         let mut c = Command::new(program);
         let path = format!(
             "{}:{}:{}",
@@ -401,7 +403,15 @@ impl Host {
             .env("TEHAS_TEST_STORE_ANSWERS", self.t.join("store-answers"))
             .env("TMPDIR", self.t.join("tmp"))
             .env("TEHAS_CGROUP_ROOT", self.t.join("cgroup"))
-            .env("TEHAS_INDEX_LOCK_WAIT", "1");
+            // No run asks the machine's resolver: not for a name of the
+            // direct path, and not git for the host's own name.
+            .env(tehas_adapter_api::names::TEST_RESOLVER, RESOLVER)
+            .env("EMAIL", EMAIL)
+            .env("TEHAS_INDEX_LOCK_WAIT", "1")
+            // The slice check of every run waits long enough for a slow
+            // machine; the bound has its laws elsewhere, in the console's
+            // own slice tests and the dispatch_images poll.
+            .env("TEHAS_SLICE_WAIT", "120");
         if *self.instance_on.borrow() {
             c.env("TEHAS_INSTANCE_DIR", self.t.join("instance"));
         }
@@ -524,6 +534,7 @@ impl Host {
             .args(args)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("EMAIL", EMAIL)
             .stdin(Stdio::null());
         c
     }

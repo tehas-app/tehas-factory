@@ -2,57 +2,51 @@
 //!
 //!   console epics <owner/name> <out>
 //!
-//! An epic is an open issue with sub-issues, GitHub's own links, as the
-//! dispatcher reads them (dispatch/src/decide.rs, epic_ok). This reads the open
-//! issues a page at a time with gh, keeps the ones with sub-issues and writes
-//! <out>, live/epics.json:
+//! An epic is an open ticket with parts, as the board reads them: the board's
+//! one `open_work` read answers every open ticket with its parts whole, so
+//! the panel needs one read and no search of its own. This keeps the tickets
+//! that have parts and writes <out>, live/epics.json:
 //!
 //!   {generatedAt, repo, epics: [{number, title, url, total, completed, more,
 //!     subIssues: [{number, title, url, state}]}], unlinked: [number]}
 //!
-//! Newest epic first; the sub-issues in the order the epic gives them, with
-//! `state` "open" or "closed". `total` and `completed` are GitHub's count of
-//! all of them. Only sub-issues of this repository are listed, the first
-//! hundred: `more` is how many of the count are not, so a sub-issue elsewhere,
-//! perhaps in a private repository, is never named on the public page. A closed
-//! epic is not read, so it leaves the file at the next run.
+//! Newest epic first; the sub-issues in the order the board gives them, with
+//! `state` "open" or "closed". `total` and `completed` count all of the
+//! parts. Only parts of this repository that the read could name are listed:
+//! `more` is how many of the total are not, so a part elsewhere, perhaps in
+//! a private project, is never named on the public page. A closed epic is
+//! not read, so it leaves the file at the next run.
 //!
-//! `unlinked` is the open issues labelled `epic` with no sub-issues, newest
-//! first: the label is a person's word or the poll's (dispatch/src/decide/epic.rs),
-//! the links are what makes the epic, and `tehasbot health` warns about these.
+//! `unlinked` is the open tickets carrying the epic mark with no parts,
+//! newest first: the mark is a person's word or the poll's
+//! (dispatch/src/decide/epic.rs), the parts are what makes the epic, and
+//! `tehasbot health` warns about these.
 //!
-//! The file is written whole or not at all. A read that fails, or an answer
-//! with errors or without the list, writes nothing and leaves the file there.
+//! The file is written whole or not at all. A read that fails writes nothing
+//! and leaves the file there. An item the read cannot answer whole is left
+//! out of the one run, with a word on stderr.
 //!
 //! `tehas epics [--json]` prints the same document on the terminal: one read
-//! of the same pages, the same builder, and a line per epic in text mode.
+//! of the same board, the same builder, and a line per epic in text mode.
+//! The document's fields are the ones api/epics.schema.json says.
 //!
-//! Exit: 0 written or printed; 1 GitHub gave no whole answer, or the file
-//! could not be written; 64 usage; 78 without a repository setting.
+//! Exit: 0 written or printed; 1 no site was settled, the read failed, or
+//! the file could not be written; 64 usage; 78 without a repository setting.
 
-use serde::de::{Deserializer, IgnoredAny};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::env;
 use std::path::Path;
 use tehas_core::file::Temp;
-use tehas_core::{call, time};
+use tehas_core::time;
+use tehas_ports::{
+    Actor, BoardAsk, Bound, Caller, Depth, Mark, Ref, Scope, Site, TicketKey, WorkItem,
+};
 
-/// At most this many pages of open issues are read: a thousand.
-const PAGES: usize = 10;
-
-const QUERY: &str = r#"query($owner: String!, $name: String!, $cursor: String) {
-  repository(owner: $owner, name: $name) {
-    issues(states: OPEN, first: 100, after: $cursor, orderBy: {field: CREATED_AT, direction: DESC}) {
-      pageInfo { hasNextPage endCursor }
-      nodes {
-        number title url
-        labels(first: 50) { nodes { name } }
-        subIssuesSummary { total completed }
-        subIssues(first: 100) { nodes { number title url state repository { nameWithOwner } } }
-      }
-    }
-  }
-}"#;
+/// The most open tickets one read answers. Past it the read answers what it
+/// has with `more`, which waits for the next poll.
+const OPEN: u32 = 1000;
+/// The most of a title or a page the file keeps, in characters.
+const SUBJECT_MAX: usize = 300;
 
 /// The document of live/epics.json, and what `tehas epics --json` prints.
 /// Its fields sit in the order the file's keys sort to, so the typed write
@@ -89,296 +83,26 @@ struct SubIssue {
     url: String,
 }
 
-/// The answer of one page read: the issue nodes, and the shape that says the
-/// answer is whole. A field of a wrong type is a bad answer and refuses the
-/// page; what reads as no value is a field that is absent or null, as
-/// GitHub's GraphQL says absent with null, and a number written as a string
-/// is read. What is no whole answer is no list of issues at all, or an
-/// answer that is no JSON.
-#[derive(Deserialize)]
-struct Answer {
-    /// Present in any form, null included, means GitHub said no.
-    #[serde(default, deserialize_with = "present")]
-    errors: bool,
-    data: Option<Data>,
-}
-
-#[derive(Deserialize)]
-struct Data {
-    repository: Option<Repository>,
-}
-
-#[derive(Deserialize)]
-struct Repository {
-    issues: Option<Issues>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Issues {
-    page_info: Option<PageInfo>,
-    /// Absent or no list is no whole answer: the read says so.
-    #[serde(default, deserialize_with = "list_or_nothing")]
-    nodes: Option<Vec<Node>>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PageInfo {
-    #[serde(default, deserialize_with = "bool_or_false")]
-    has_next_page: bool,
-    #[serde(default, deserialize_with = "string_or_nothing")]
-    end_cursor: Option<String>,
-}
-
-/// One open issue, as the query answers it. Every field is optional in the
-/// same shapes the old untyped read left out: a node with no number joins
-/// neither list, a label of no name labels nothing.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Node {
-    #[serde(default, deserialize_with = "number_or_nothing")]
-    number: Option<u64>,
-    #[serde(default, deserialize_with = "string_or_nothing")]
-    title: Option<String>,
-    #[serde(default, deserialize_with = "string_or_nothing")]
-    url: Option<String>,
-    #[serde(default)]
-    labels: Option<Labels>,
-    #[serde(rename = "subIssuesSummary", default)]
-    summary: Option<Summary>,
-    #[serde(rename = "subIssues", default)]
-    sub_issues: Option<SubList>,
-}
-
-#[derive(Deserialize)]
-struct Labels {
-    #[serde(default, deserialize_with = "list_or_nothing")]
-    nodes: Option<Vec<Label>>,
-}
-
-#[derive(Deserialize)]
-struct Label {
-    #[serde(default, deserialize_with = "string_or_nothing")]
-    name: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct Summary {
-    #[serde(default, deserialize_with = "number_or_nothing")]
-    total: Option<u64>,
-    #[serde(default, deserialize_with = "number_or_nothing")]
-    completed: Option<u64>,
-}
-
-#[derive(Deserialize)]
-struct SubList {
-    #[serde(default, deserialize_with = "list_or_nothing")]
-    nodes: Option<Vec<SubNode>>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SubNode {
-    #[serde(default, deserialize_with = "number_or_nothing")]
-    number: Option<u64>,
-    #[serde(default, deserialize_with = "string_or_nothing")]
-    title: Option<String>,
-    #[serde(default, deserialize_with = "string_or_nothing")]
-    url: Option<String>,
-    #[serde(default, deserialize_with = "string_or_nothing")]
-    state: Option<String>,
-    #[serde(default)]
-    repository: Option<RepoRef>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RepoRef {
-    #[serde(default, deserialize_with = "string_or_nothing")]
-    name_with_owner: Option<String>,
-}
-
-impl Node {
-    /// GitHub's count of all sub-issues: no summary and no number count none.
-    fn total(&self) -> u64 {
-        self.summary.as_ref().and_then(|s| s.total).unwrap_or(0)
-    }
-
-    fn labelled(&self, label: &str) -> bool {
-        self.labels
-            .as_ref()
-            .and_then(|l| l.nodes.as_ref())
-            .is_some_and(|l| l.iter().any(|x| x.name.as_deref() == Some(label)))
-    }
-}
-
-/// The title or url of a node, in the file's words: a wrong type is empty,
-/// and the text is cut at three hundred characters.
-fn cut(t: &Option<String>) -> String {
-    t.as_deref().unwrap_or("").chars().take(300).collect()
-}
-
-/// A field that is there in any form, null included.
-fn present<'de, D>(d: D) -> Result<bool, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    IgnoredAny::deserialize(d)?;
-    Ok(true)
-}
-
-// How the answer's scalars are read: a number written as a string is
-// read; a field of a wrong type is a bad answer and refuses the page; and a
-// field that is absent or null reads as no value, as GitHub's GraphQL says
-// absent with null; it is never a silently invented default. Nodes of no
-// number join neither list, as the old untyped read left them out.
-
-/// A JSON list, or no list when the field is null; another type, and nodes
-/// of the wrong shape, refuse the whole read: an answer whose list is not a
-/// list is no whole answer.
-fn list_or_nothing<'de, D, T>(d: D) -> Result<Option<Vec<T>>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    struct List<T>(std::marker::PhantomData<T>);
-    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for List<T> {
-        type Value = Option<Vec<T>>;
-        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("a list")
-        }
-        fn visit_seq<A: serde::de::SeqAccess<'de>>(
-            self,
-            mut seq: A,
-        ) -> Result<Option<Vec<T>>, A::Error> {
-            let mut out = Vec::new();
-            while let Some(x) = seq.next_element::<T>()? {
-                out.push(x);
-            }
-            Ok(Some(out))
-        }
-        fn visit_unit<E: serde::de::Error>(self) -> Result<Option<Vec<T>>, E> {
-            Ok(None)
-        }
-    }
-    d.deserialize_any(List(std::marker::PhantomData))
-}
-
-/// A JSON number, or one written as a string; null is no number, and a bool
-/// or a float is a bad answer.
-fn number_or_nothing<'de, D>(d: D) -> Result<Option<u64>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    struct Number;
-    impl<'de> serde::de::Visitor<'de> for Number {
-        type Value = Option<u64>;
-        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("a number")
-        }
-        fn visit_u64<E: serde::de::Error>(self, n: u64) -> Result<Option<u64>, E> {
-            Ok(Some(n))
-        }
-        fn visit_i64<E: serde::de::Error>(self, n: i64) -> Result<Option<u64>, E> {
-            match u64::try_from(n) {
-                Ok(n) => Ok(Some(n)),
-                Err(_) => Err(E::custom("a number below zero")),
-            }
-        }
-        fn visit_str<E: serde::de::Error>(self, s: &str) -> Result<Option<u64>, E> {
-            match s.parse::<u64>() {
-                Ok(n) => Ok(Some(n)),
-                Err(_) => Err(E::custom("a number written wrong")),
-            }
-        }
-        fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Option<u64>, E> {
-            Err(E::custom("a bool where a number sits"))
-        }
-        fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Option<u64>, E> {
-            Err(E::custom("a fraction where a number sits"))
-        }
-        fn visit_unit<E: serde::de::Error>(self) -> Result<Option<u64>, E> {
-            Ok(None)
-        }
-    }
-    d.deserialize_any(Number)
-}
-
-/// A JSON string; null is no string, and a number or a bool is a bad answer.
-fn string_or_nothing<'de, D>(d: D) -> Result<Option<String>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    struct Stringish;
-    impl<'de> serde::de::Visitor<'de> for Stringish {
-        type Value = Option<String>;
-        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("a string")
-        }
-        fn visit_str<E: serde::de::Error>(self, s: &str) -> Result<Option<String>, E> {
-            Ok(Some(s.to_string()))
-        }
-        fn visit_string<E: serde::de::Error>(self, s: String) -> Result<Option<String>, E> {
-            Ok(Some(s))
-        }
-        fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Option<String>, E> {
-            Err(E::custom("a bool where a word sits"))
-        }
-        fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Option<String>, E> {
-            Err(E::custom("a number where a word sits"))
-        }
-        fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Option<String>, E> {
-            Err(E::custom("a number where a word sits"))
-        }
-        fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Option<String>, E> {
-            Err(E::custom("a fraction where a word sits"))
-        }
-        fn visit_unit<E: serde::de::Error>(self) -> Result<Option<String>, E> {
-            Ok(None)
-        }
-    }
-    d.deserialize_any(Stringish)
-}
-
-/// A JSON bool; null reads as no next page, and another type is a bad answer.
-fn bool_or_false<'de, D>(d: D) -> Result<bool, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    struct Boolish;
-    impl<'de> serde::de::Visitor<'de> for Boolish {
-        type Value = bool;
-        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("a bool")
-        }
-        fn visit_bool<E: serde::de::Error>(self, b: bool) -> Result<bool, E> {
-            Ok(b)
-        }
-        fn visit_unit<E: serde::de::Error>(self) -> Result<bool, E> {
-            Ok(false)
-        }
-    }
-    d.deserialize_any(Boolish)
-}
-
 pub fn main(given: &[String]) -> u8 {
     let [repo, out] = given else {
         eprintln!("usage: console epics <owner/name> <out>");
         return 64;
     };
-    let Some((owner, name)) = repo.split_once('/') else {
+    if repo.split_once('/').is_none() {
         eprintln!("console epics: {repo} is not owner/name");
         return 64;
+    }
+    let mut site = match settled_site("console epics", repo) {
+        Ok(site) => site,
+        Err(rc) => return rc,
     };
-    let nodes = match read(|cursor| gh(owner, name, cursor)) {
-        Ok(nodes) => nodes,
+    let doc = match document(repo, site.as_mut(), &time::iso(time::now())) {
+        Ok(doc) => doc,
         Err(why) => {
             eprintln!("console epics: {why}, live/epics.json left as it was");
             return 1;
         }
     };
-    let doc = epics(repo, &nodes, &time::iso(time::now()));
     let body = match serde_json::to_string(&doc) {
         Ok(body) => body,
         Err(e) => {
@@ -404,15 +128,77 @@ pub fn words(given: &[String]) -> Result<bool, u8> {
     })
 }
 
-/// The document `tehas epics --json` prints: one read of the pages `ask`
-/// answers, mapped by the builder that writes the live file, so the command
-/// and the panel's file never read or build apart.
-fn document(
-    repo: &str,
-    ask: impl FnMut(Option<&str>) -> Result<String, String>,
-    now: &str,
-) -> Result<Document, String> {
-    Ok(epics(repo, &read(ask)?, now))
+/// The operator's site, or the exit status of its absence. The repository
+/// names the panel only; the board it reads is the one the settle gives.
+fn settled_site(verb: &str, repo: &str) -> Result<Box<dyn Site>, u8> {
+    let (home, pin) = crate::wiring::home_pin();
+    let lookup = tehas_core::features::env_lookup;
+    match crate::wiring::settle(
+        &lookup,
+        home.as_deref(),
+        pin,
+        tehas_ops::github::operator_site_in,
+    ) {
+        crate::wiring::Settled::Site(site) => Ok(site),
+        crate::wiring::Settled::Direct => {
+            eprintln!("{verb}: {repo}: no site is settled for this host");
+            Err(1)
+        }
+        crate::wiring::Settled::Refused(why) => {
+            eprintln!("{verb}: {repo}: {why}");
+            Err(1)
+        }
+    }
+}
+
+/// The document `tehas epics --json` prints: one read of the board, mapped
+/// by the builder that writes the live file, so the command and the panel's
+/// file never read or build apart.
+fn document(repo: &str, site: &mut dyn Site, now: &str) -> Result<Document, String> {
+    let (items, skipped) = open_work(site)?;
+    for word in skipped {
+        eprintln!("console epics: {word}");
+    }
+    Ok(epics(repo, &items, now))
+}
+
+/// The open work, in one read: the board answers every open ticket with its
+/// parts whole. Items the read cannot answer whole are left out, each with
+/// the word of its own answer.
+fn open_work(site: &mut dyn Site) -> Result<(Vec<WorkItem>, Vec<String>), String> {
+    let ask = BoardAsk::new(Depth::Cut { notes: 0 });
+    let actor = Actor::Ours(Scope::Full);
+    let mut board = site
+        .board(&actor, Caller::new("epics"))
+        .map_err(|o| format!("the board is not here: {}", o.line()))?;
+    let work = board
+        .open_work(&ask, Bound::new(OPEN).expect("1000 is not zero"))
+        .map_err(|o| o.line().to_string())?;
+    Ok(take_items(work.items.into_items()))
+}
+
+/// The items the read answered, and the word of each one it did not: one
+/// ticket past a bound leaves that ticket alone, never the list.
+fn take_items(list: Vec<(TicketKey, tehas_ports::Got<WorkItem>)>) -> (Vec<WorkItem>, Vec<String>) {
+    let mut items = Vec::new();
+    let mut skipped = Vec::new();
+    for (key, answer) in list {
+        match answer {
+            Ok(item) => items.push(item),
+            Err(outcome) => {
+                skipped.push(format!("{} left out: {}", key_text(&key), outcome.line()));
+            }
+        }
+    }
+    (items, skipped)
+}
+
+/// A key in the few words a skipped item gets on stderr.
+fn key_text(key: &TicketKey) -> String {
+    match key {
+        TicketKey::Number(n) => format!("#{n}"),
+        TicketKey::Key(k) => k.as_str().to_string(),
+    }
 }
 
 /// The text mode's lines: one per epic, newest first, and the unlinked
@@ -440,7 +226,7 @@ fn lines(doc: &Document) -> Vec<String> {
     out
 }
 
-/// `tehas epics [--json]`: the open epics on stdout, from the host's gh.
+/// `tehas epics [--json]`: the open epics on stdout, from the host's site.
 pub fn command(given: &[String]) -> u8 {
     let json = match words(given) {
         Ok(j) => j,
@@ -451,11 +237,15 @@ pub fn command(given: &[String]) -> u8 {
         eprintln!("tehas epics: TEHAS_REPO is not set");
         return 78;
     }
-    let Some((owner, name)) = repo.split_once('/') else {
+    if repo.split_once('/').is_none() {
         eprintln!("tehas epics: {repo} is not owner/name");
         return 64;
+    }
+    let mut site = match settled_site("tehas epics", &repo) {
+        Ok(site) => site,
+        Err(rc) => return rc,
     };
-    let doc = match document(&repo, |c| gh(owner, name, c), &time::iso(time::now())) {
+    let doc = match document(&repo, site.as_mut(), &time::iso(time::now())) {
         Ok(doc) => doc,
         Err(why) => {
             eprintln!("tehas epics: {why}");
@@ -478,109 +268,51 @@ pub fn command(given: &[String]) -> u8 {
     0
 }
 
-fn gh(owner: &str, name: &str, cursor: Option<&str>) -> Result<String, String> {
-    let mut args = vec![
-        "api".to_string(),
-        "graphql".to_string(),
-        "-f".to_string(),
-        format!("query={QUERY}"),
-        "-f".to_string(),
-        format!("owner={owner}"),
-        "-f".to_string(),
-        format!("name={name}"),
-    ];
-    if let Some(c) = cursor {
-        args.extend(["-f".to_string(), format!("cursor={c}")]);
-    }
-    let out = call::run("gh", &args, call::GH_BOUND);
-    if !out.ok() {
-        return Err("GitHub did not answer".into());
-    }
-    Ok(out.out)
-}
-
-/// The issue nodes of every page `ask` answers, given the cursor of the next.
-fn read(mut ask: impl FnMut(Option<&str>) -> Result<String, String>) -> Result<Vec<Node>, String> {
-    let mut nodes = Vec::new();
-    let mut cursor: Option<String> = None;
-    for _ in 0..PAGES {
-        let page: Answer = serde_json::from_str(&ask(cursor.as_deref())?)
-            .map_err(|_| "the answer is no JSON".to_string())?;
-        if page.errors {
-            return Err("the answer carries errors".into());
-        }
-        let issues = page
-            .data
-            .and_then(|d| d.repository.and_then(|r| r.issues))
-            .ok_or("the answer holds no list of issues")?;
-        let list = issues.nodes.ok_or("the answer holds no list of issues")?;
-        nodes.extend(list);
-        let next = issues
-            .page_info
-            .filter(|p| p.has_next_page)
-            .and_then(|p| p.end_cursor);
-        match next {
-            Some(c) => cursor = Some(c),
-            None => break,
-        }
-    }
-    Ok(nodes)
-}
-
-/// The file: the nodes with sub-issues, newest first.
-fn epics(repo: &str, nodes: &[Node], now: &str) -> Document {
-    let mut list: Vec<Epic> = nodes
-        .iter()
-        .filter_map(|n| {
-            let number = n.number?;
-            let summary = n.summary.as_ref()?;
-            let total = summary.total.unwrap_or(0);
-            if total == 0 {
-                return None;
+/// The file: the open items with parts, newest first, and the open tickets
+/// carrying the epic mark with none.
+fn epics(repo: &str, items: &[WorkItem], now: &str) -> Document {
+    let mut list: Vec<Epic> = Vec::new();
+    let mut unlinked: Vec<u64> = Vec::new();
+    for item in items {
+        let d = &item.ticket.digest;
+        let TicketKey::Number(number) = d.key else {
+            continue;
+        };
+        let number = number.get();
+        let parts = &item.ticket.parts;
+        if parts.is_empty() {
+            if d.marks.contains(&Mark::Epic) {
+                unlinked.push(number);
             }
-            let subs: Vec<SubIssue> = n
-                .sub_issues
-                .as_ref()
-                .and_then(|s| s.nodes.as_ref())
-                .into_iter()
-                .flatten()
-                .filter(|s| {
-                    s.repository
-                        .as_ref()
-                        .and_then(|r| r.name_with_owner.as_deref())
-                        == Some(repo)
+            continue;
+        }
+        let subs: Vec<SubIssue> = parts
+            .iter()
+            .filter_map(|p| {
+                let Ref::Here(TicketKey::Number(n)) = p.key else {
+                    return None;
+                };
+                let title = p.title.as_deref()?;
+                let link = p.link.as_ref()?;
+                Some(SubIssue {
+                    number: n.get(),
+                    state: if p.open { "open" } else { "closed" },
+                    title: cut(title),
+                    url: cut(link.as_str()),
                 })
-                .filter_map(|s| {
-                    let state = match s.state.as_deref() {
-                        Some("OPEN") => "open",
-                        Some("CLOSED") => "closed",
-                        _ => return None,
-                    };
-                    Some(SubIssue {
-                        number: s.number?,
-                        title: cut(&s.title),
-                        url: cut(&s.url),
-                        state,
-                    })
-                })
-                .collect();
-            Some(Epic {
-                completed: summary.completed.unwrap_or(0).min(total),
-                more: total.saturating_sub(subs.len() as u64),
-                number,
-                sub_issues: subs,
-                title: cut(&n.title),
-                total,
-                url: cut(&n.url),
             })
-        })
-        .collect();
+            .collect();
+        list.push(Epic {
+            completed: parts.iter().filter(|p| !p.open).count() as u64,
+            more: (parts.len() - subs.len()) as u64,
+            number,
+            sub_issues: subs,
+            title: cut(&d.title),
+            total: parts.len() as u64,
+            url: cut(d.url.as_ref().map_or(d.link.as_str(), |u| u.as_str())),
+        });
+    }
     list.sort_by_key(|e| std::cmp::Reverse(e.number));
-    let mut unlinked: Vec<u64> = nodes
-        .iter()
-        .filter(|n| n.total() == 0 && n.labelled(EPIC_LABEL))
-        .filter_map(|n| n.number)
-        .collect();
     unlinked.sort_unstable_by(|a, b| b.cmp(a));
     Document {
         epics: list,
@@ -590,8 +322,10 @@ fn epics(repo: &str, nodes: &[Node], now: &str) -> Document {
     }
 }
 
-/// The label that says an issue is an epic, for people.
-const EPIC_LABEL: &str = "epic";
+/// A title or url, cut at three hundred characters.
+fn cut(t: &str) -> String {
+    t.chars().take(SUBJECT_MAX).collect()
+}
 
 /// Writes the file whole: a side file renamed into place. The edge serves no
 /// *.new, so a half-written file is never public.
@@ -603,57 +337,37 @@ fn put(out: &Path, body: &str) -> std::io::Result<()> {
 mod tests {
     use super::*;
     use std::fs;
+    use std::num::NonZeroU64;
+    use tehas_ports::fake::{BoardOp, FakeSite, Fault, Faulty, Op, World};
+    use tehas_ports::CloseReason;
 
     const REPO: &str = "acme/widget";
 
-    /// One node, as the query would answer it.
-    fn node(raw: &str) -> Node {
-        serde_json::from_str(raw).unwrap()
+    fn key(n: u64) -> TicketKey {
+        TicketKey::Number(NonZeroU64::new(n).unwrap())
     }
 
-    fn sub(n: u64, state: &str) -> String {
-        format!(
-            r#"{{"number":{n},"title":"Sub {n}","url":"https://github.com/{REPO}/issues/{n}","state":"{state}","repository":{{"nameWithOwner":"{REPO}"}}}}"#
-        )
+    /// A world where #10 is an epic of two parts, one closed, #13 carries
+    /// the epic mark with no parts, and #14 is an open ticket of neither.
+    fn seeded() -> World {
+        World::new()
+            .named(REPO)
+            .ticket(10, |t| t.title("Issue 10").part(key(11)).part(key(12)))
+            .ticket(11, |t| t.title("Sub 11").closed(CloseReason::Done))
+            .ticket(12, |t| t.title("Sub 12"))
+            .ticket(13, |t| t.title("Issue 13").mark(Mark::Epic))
+            .ticket(14, |t| t.title("Issue 14"))
     }
 
-    fn issue_raw(n: u64, total: u64, completed: u64, subs: Vec<String>) -> String {
-        format!(
-            r#"{{"number":{n},"title":"Issue {n}","url":"https://github.com/{REPO}/issues/{n}","subIssuesSummary":{{"total":{total},"completed":{completed}}},"subIssues":{{"nodes":[{}]}}}}"#,
-            subs.join(",")
-        )
-    }
-
-    fn issue(n: u64, total: u64, completed: u64, subs: Vec<String>) -> Node {
-        node(&issue_raw(n, total, completed, subs))
-    }
-
-    /// An issue of no sub-issues, labelled epic by a person.
-    fn labelled_raw(n: u64) -> String {
-        format!(
-            r#"{{"number":{n},"title":"Issue {n}","url":"https://github.com/{REPO}/issues/{n}","labels":{{"nodes":[{{"name":"{EPIC_LABEL}"}}]}},"subIssuesSummary":{{"total":0,"completed":0}},"subIssues":{{"nodes":[]}}}}"#
-        )
-    }
-
-    fn page(nodes: Vec<String>, next: Option<&str>) -> String {
-        let cursor = match next {
-            Some(c) => format!(r#""{c}""#),
-            None => "null".to_string(),
-        };
-        format!(
-            r#"{{"data":{{"repository":{{"issues":{{"pageInfo":{{"hasNextPage":{},"endCursor":{cursor}}},"nodes":[{}]}}}}}}}}"#,
-            next.is_some(),
-            nodes.join(",")
-        )
+    fn read_items(world: &World) -> Vec<WorkItem> {
+        let (items, skipped) = open_work(&mut FakeSite::new(world)).unwrap();
+        assert!(skipped.is_empty(), "nothing was skipped: {skipped:?}");
+        items
     }
 
     #[test]
-    fn an_issue_with_sub_issues_is_an_epic_and_one_without_is_not() {
-        let nodes = [
-            issue(10, 2, 1, vec![sub(11, "CLOSED"), sub(12, "OPEN")]),
-            issue(13, 0, 0, vec![]),
-        ];
-        let f = epics(REPO, &nodes, "2026-10-29T10:00:00Z");
+    fn an_issue_with_parts_is_an_epic_and_one_without_is_not() {
+        let f = epics(REPO, &read_items(&seeded()), "2026-10-29T10:00:00Z");
         assert_eq!(f.generated_at, "2026-10-29T10:00:00Z");
         assert_eq!(f.repo, REPO);
         assert_eq!(f.epics.len(), 1);
@@ -668,111 +382,100 @@ mod tests {
                     number: 11,
                     state: "closed",
                     title: "Sub 11".into(),
-                    url: "https://github.com/acme/widget/issues/11".into(),
+                    url: "https://fake.test/acme/widget/t/11".into(),
                 },
                 SubIssue {
                     number: 12,
                     state: "open",
                     title: "Sub 12".into(),
-                    url: "https://github.com/acme/widget/issues/12".into(),
+                    url: "https://fake.test/acme/widget/t/12".into(),
                 },
             ]
         );
     }
 
+    // The board answers the whole list in one read: a part the reader may
+    // not name is counted, never named on the public page.
     #[test]
-    fn an_issue_labelled_epic_with_no_sub_issues_is_unlinked() {
-        let labelled_two = |n: u64| {
-            node(&format!(
-                r#"{{"number":{n},"title":"Issue {n}","url":"u{n}","labels":{{"nodes":[{{"name":"bug"}},{{"name":"{EPIC_LABEL}"}}]}},"subIssuesSummary":{{"total":0,"completed":0}},"subIssues":{{"nodes":[]}}}}"#
-            ))
-        };
-        let nodes = [
-            node(&format!(
-                r#"{{"number":10,"title":"Issue 10","url":"u10","labels":{{"nodes":[{{"name":"bug"}},{{"name":"{EPIC_LABEL}"}}]}},"subIssuesSummary":{{"total":1,"completed":0}},"subIssues":{{"nodes":[{}]}}}}"#,
-                sub(11, "OPEN")
-            )),
-            labelled_two(13),
-            issue(14, 0, 0, vec![]),
-            node(
-                r#"{"number":4,"title":"Issue 4","url":"u4","labels":{"nodes":[{"name":"bug"},{"name":"epic"}]}}"#,
-            ),
-        ];
-        let f = epics(REPO, &nodes, "t");
-        assert_eq!(f.unlinked, [13, 4]);
+    fn a_part_the_read_cannot_name_is_counted_and_not_named() {
+        let world = World::new()
+            .named(REPO)
+            .ticket(10, |t| t.title("Issue 10").part(key(11)).part(key(3)))
+            .ticket(11, |t| t.title("Sub 11"));
+        let f = epics(REPO, &read_items(&world), "t");
+        assert_eq!(f.epics[0].sub_issues.len(), 1);
+        assert_eq!(f.epics[0].total, 2);
+        assert_eq!(f.epics[0].more, 1);
+        let printed = serde_json::to_string(&f).unwrap();
+        assert!(!printed.contains("\"number\":3"), "{printed}");
+    }
+
+    #[test]
+    fn an_issue_marked_epic_with_no_parts_is_unlinked() {
+        let f = epics(REPO, &read_items(&seeded()), "t");
+        assert_eq!(f.unlinked, [13]);
         let listed: Vec<u64> = f.epics.iter().map(|e| e.number).collect();
-        assert_eq!(listed, [10], "the label puts no issue on the panel");
+        assert_eq!(listed, [10], "the mark puts no issue on the panel");
         assert!(epics(REPO, &[], "t").unlinked.is_empty());
     }
 
     #[test]
-    fn epics_are_newest_first_and_sub_issues_keep_their_order() {
-        let nodes = [
-            issue(5, 2, 0, vec![sub(9, "OPEN"), sub(7, "OPEN")]),
-            issue(8, 1, 0, vec![sub(6, "OPEN")]),
-        ];
-        let f = epics(REPO, &nodes, "t");
+    fn epics_are_newest_first_and_parts_keep_their_order() {
+        let world = World::new()
+            .named(REPO)
+            .ticket(5, |t| t.title("Issue 5").part(key(9)).part(key(7)))
+            .ticket(9, |t| t.title("Sub 9"))
+            .ticket(7, |t| t.title("Sub 7"))
+            .ticket(8, |t| t.title("Issue 8").part(key(6)))
+            .ticket(6, |t| t.title("Sub 6"));
+        let f = epics(REPO, &read_items(&world), "t");
         let numbers: Vec<u64> = f.epics.iter().map(|e| e.number).collect();
         assert_eq!(numbers, [8, 5]);
         assert_eq!(f.epics[1].sub_issues[0].number, 9);
     }
 
-    #[test]
-    fn a_sub_issue_of_another_repository_is_counted_and_not_named() {
-        let other = r#"{"number":3,"title":"Sub 3","url":"https://github.com/acme/widget/issues/3","state":"OPEN","repository":{"nameWithOwner":"acme/secret"}}"#;
-        let f = epics(
-            REPO,
-            &[issue(10, 3, 0, vec![sub(11, "OPEN"), other.to_string()])],
-            "t",
-        );
-        assert_eq!(f.epics[0].sub_issues.len(), 1);
-        assert_eq!(f.epics[0].more, 2);
-        assert!(!serde_json::to_string(&f).unwrap().contains("secret"));
-    }
-
-    #[test]
-    fn odd_nodes_are_left_out() {
-        let nodes = [
-            node(r#"{"title": "no number", "subIssuesSummary": {"total": 1}}"#),
-            node(r#"{"number": 4, "title": "no summary"}"#),
-            issue(
-                10,
-                1,
-                5,
-                vec![
-                    r#"{"number":1,"state":"MERGED","repository":{"nameWithOwner":"acme/widget"}}"#
-                        .to_string(),
-                ],
-            ),
-        ];
-        let f = epics(REPO, &nodes, "t");
-        assert_eq!(f.epics.len(), 1);
-        assert_eq!(f.epics[0].completed, 1, "completed is never over total");
-        assert!(f.epics[0].sub_issues.is_empty());
-    }
-
-    // The file is tehas's own output: its bytes are pinned, so a move of the
-    // read behind it changes none.
+    // tehas's own output: its bytes are pinned, so the move of the read
+    // behind them changed them only where the board says differently.
     #[test]
     fn the_file_keeps_its_bytes() {
-        let other = r#"{"number":3,"title":"Sub 3","url":"https://github.com/acme/widget/issues/3","state":"CLOSED","repository":{"nameWithOwner":"acme/secret"}}"#;
-        let nodes = [
-            issue(
-                10,
-                3,
-                2,
-                vec![sub(11, "CLOSED"), sub(12, "OPEN"), other.to_string()],
-            ),
-            node(&labelled_raw(13)),
-            issue(14, 1, 0, vec![sub(15, "OPEN")]),
-        ];
+        let f = epics(REPO, &read_items(&seeded()), "2026-10-29T10:00:00Z");
         assert_eq!(
-            format!(
-                "{}\n",
-                serde_json::to_string(&epics(REPO, &nodes, "2026-10-29T10:00:00Z")).unwrap()
-            ),
+            format!("{}\n", serde_json::to_string(&f).unwrap()),
             include_str!("../tests/fixtures/epics/epics.json")
         );
+    }
+
+    // An item the board cannot answer whole leaves the one run, with a word
+    // on stderr; the rest of the panel stands.
+    #[test]
+    fn an_item_the_board_cannot_answer_is_left_out_and_the_rest_stands() {
+        let world = seeded();
+        let whole = read_items(&world);
+        let ok = whole
+            .into_iter()
+            .find(|i| matches!(i.ticket.digest.key, TicketKey::Number(_)));
+        let (items, skipped) = take_items(vec![
+            (
+                key(13),
+                Err(tehas_ports::Outcome::Unread(tehas_ports::Unread::Cut)),
+            ),
+            (key(10), Ok(ok.expect("the epic"))),
+        ]);
+        assert_eq!(items.len(), 1, "one failed answer fails that item alone");
+        assert_eq!(
+            skipped,
+            ["#13 left out: the answer is longer than its bound"]
+        );
+    }
+
+    // The whole read failing is a failed run: the file is left as it was.
+    #[test]
+    fn a_failed_read_is_a_failed_run() {
+        let r = open_work(
+            &mut Faulty::new(FakeSite::new(&seeded()))
+                .on(Op::Board(BoardOp::OpenWork), Fault::Unreachable),
+        );
+        assert!(r.is_err(), "no whole answer is no file");
     }
 
     fn w(a: &[&str]) -> Vec<String> {
@@ -795,50 +498,12 @@ mod tests {
 
     #[test]
     fn the_document_is_the_read_and_the_builder_together() {
-        let raws = vec![
-            issue_raw(10, 1, 0, vec![sub(11, "OPEN")]),
-            issue_raw(4, 0, 0, vec![]),
-        ];
-        let ask = |_c: Option<&str>| Ok::<String, String>(page(raws.clone(), None));
-        let nodes: Vec<Node> = raws.iter().map(|r| node(r)).collect();
-        assert_eq!(document(REPO, ask, "t").unwrap(), epics(REPO, &nodes, "t"));
-    }
-
-    // The object tehas epics --json prints is the sample beside the schema.
-    // The page is the one the glue test stubs (tests/epics.rs): the sample is
-    // written from it, its own urls, so the committed sample names no host.
-    #[test]
-    fn the_command_document_is_the_sample() {
-        let u_sub = |n: u64, state: &str| {
-            format!(
-                r#"{{"number":{n},"title":"Sub {n}","url":"u{n}","state":"{state}","repository":{{"nameWithOwner":"{REPO}"}}}}"#
-            )
+        let world = seeded();
+        let with_read = {
+            let mut site = FakeSite::new(&world);
+            document(REPO, &mut site, "t").unwrap()
         };
-        let u_issue = |n: u64, total: u64, completed: u64, subs: Vec<String>| {
-            format!(
-                r#"{{"number":{n},"title":"Issue {n}","url":"u{n}","subIssuesSummary":{{"total":{total},"completed":{completed}}},"subIssues":{{"nodes":[{}]}}}}"#,
-                subs.join(",")
-            )
-        };
-        let unlinked = format!(
-            r#"{{"number":13,"title":"Issue 13","url":"u13","labels":{{"nodes":[{{"name":"{EPIC_LABEL}"}}]}},"subIssuesSummary":{{"total":0,"completed":0}},"subIssues":{{"nodes":[]}}}}"#
-        );
-        let raws = vec![
-            u_issue(20, 3, 2, vec![u_sub(21, "CLOSED"), u_sub(22, "OPEN")]),
-            unlinked,
-            u_issue(9, 1, 0, vec![u_sub(10, "OPEN")]),
-        ];
-        let ask = |_c: Option<&str>| Ok::<String, String>(page(raws.clone(), None));
-        let doc = document(REPO, ask, "2026-11-05T09:00:00Z").unwrap();
-        let sample: serde_json::Value = serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../api/epics.sample.json"
-        )))
-        .unwrap();
-        assert_eq!(
-            serde_json::to_string(&doc).unwrap(),
-            serde_json::to_string(&sample).unwrap()
-        );
+        assert_eq!(with_read, epics(REPO, &read_items(&world), "t"));
     }
 
     #[test]
@@ -885,105 +550,15 @@ mod tests {
         assert_eq!(lines(&none), Vec::<String>::new());
     }
 
-    // The read's leniency: a number written as a string is read.
     #[test]
-    fn a_number_written_as_a_string_is_read() {
-        let n = node(
-            r#"{"number":"10","title":"Issue 10","url":"u10","subIssuesSummary":{"total":"2","completed":"1"},"subIssues":{"nodes":[{"number":"11","title":"Sub 11","url":"u11","state":"OPEN","repository":{"nameWithOwner":"acme/widget"}}]}}"#,
-        );
-        let f = epics(REPO, &[n], "t");
-        assert_eq!(f.epics[0].number, 10);
-        assert_eq!(f.epics[0].total, 2);
-        assert_eq!(f.epics[0].completed, 1);
-        assert_eq!(f.epics[0].sub_issues[0].number, 11);
-    }
-
-    // And leniency ends there: a field of a wrong type is a bad answer and
-    // refuses the page, never an invented default. Absent and null fields
-    // read as no value, as GitHub's GraphQL says absent with null.
-    #[test]
-    fn a_malformed_field_refuses_the_answer() {
-        let answer = |node_raw: &str| {
-            format!(
-                r#"{{"data":{{"repository":{{"issues":{{"pageInfo":{{"hasNextPage":false,"endCursor":null}},"nodes":[{}]}}}}}}}}"#,
-                node_raw
-            )
-        };
-        for bad in [
-            r#"{"number":10,"subIssuesSummary":{"total":true}}"#,
-            r#"{"number":"ten","subIssuesSummary":{"total":1}}"#,
-            r#"{"number":10,"title":7,"subIssuesSummary":{"total":1}}"#,
-            r#"{"number":10,"subIssuesSummary":{"total":1.5}}"#,
-            r#"{"number":-5,"subIssuesSummary":{"total":1}}"#,
-        ] {
-            let whole = answer(bad);
-            assert!(
-                read(|_| Ok(whole.clone())).is_err(),
-                "{bad} must refuse the answer"
-            );
-        }
-    }
-
-    #[test]
-    fn a_list_that_is_not_a_list_is_no_whole_answer() {
-        assert!(
-            read(|_| Ok(r#"{"data":{"repository":{"issues":{"nodes":"all"}}}}"#.to_string()))
-                .is_err()
-        );
-        // null is GitHub's absent: no nodes is no list, which is no whole answer.
-        assert!(
-            read(|_| Ok(r#"{"data":{"repository":{"issues":{"nodes":null}}}}"#.to_string()))
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn every_page_is_read_with_the_cursor_of_the_one_before() {
-        let mut asked = Vec::new();
-        let nodes = read(|c| {
-            asked.push(c.map(str::to_string));
-            Ok(match c {
-                None => page(vec![issue_raw(2, 0, 0, vec![])], Some("A")),
-                _ => page(vec![issue_raw(1, 0, 0, vec![])], None),
-            })
-        })
-        .unwrap();
-        assert_eq!(asked, [None, Some("A".to_string())]);
-        assert_eq!(nodes.len(), 2);
-    }
-
-    #[test]
-    fn the_pages_stop_at_the_bound() {
-        let mut n = 0;
-        read(|_| {
-            n += 1;
-            Ok(page(vec![], Some("again")))
-        })
-        .unwrap();
-        assert_eq!(n, PAGES);
-    }
-
-    #[test]
-    fn no_whole_answer_is_an_error() {
-        for answer in [
-            "",
-            "{}",
-            r#"{"errors":[{"message":"x"}],"data":null}"#,
-            r#"{"data":{"repository":null}}"#,
-        ] {
-            assert!(read(|_| Ok(answer.to_string())).is_err(), "{answer}");
-        }
-        assert!(read(|_| Err("down".into())).is_err());
-        let mut n = 0;
-        let r = read(|_| {
-            n += 1;
-            if n == 1 {
-                Ok(page(vec![], Some("A")))
-            } else {
-                Err("down".into())
-            }
-        });
-        assert!(r.is_err(), "a later page that fails fails the read");
+    fn a_long_title_is_cut() {
+        let world = World::new()
+            .named(REPO)
+            .ticket(10, |t| t.title(&"t".repeat(SUBJECT_MAX + 10)).part(key(11)));
+        let world = world.ticket(11, |t| t.title(&"s".repeat(SUBJECT_MAX + 10)));
+        let f = epics(REPO, &read_items(&world), "t");
+        assert_eq!(f.epics[0].title.chars().count(), SUBJECT_MAX);
+        assert_eq!(f.epics[0].sub_issues[0].title.chars().count(), SUBJECT_MAX);
     }
 
     #[test]
@@ -993,5 +568,11 @@ mod tests {
         put(&out, "{}\n").unwrap();
         assert_eq!(fs::read_to_string(&out).unwrap(), "{}\n");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn usage_and_the_whole_read_stay_apart() {
+        assert_eq!(main(&w(&["only"])), 64);
+        assert_eq!(main(&w(&["nope", "out"])), 64);
     }
 }

@@ -10,8 +10,8 @@
 #                   tehas-preview-<number> that `tehasbot preview` runs
 #   uat-main.       the preview of the default branch, a container named
 #                   tehas-preview-main that the same command runs
-#   item-<number>.  that item's page and its files, as the item store wrote
-#                   them under $TEHAS_HOME/items
+#   item-<number>.  that item's page and its files, as they lie under
+#                   $TEHAS_HOME/items
 #   anything else   the items by path: the list at /, an item at /<number>/
 #
 # This file is fixed. Nothing writes it when a preview comes or goes: Docker's
@@ -79,7 +79,7 @@
         header Referrer-Policy "no-referrer"
         # The pages are rebuilt in place; a browser asks again every time.
         header Cache-Control "no-cache"
-        # What the item store keeps for itself: stamps, lists, work in progress.
+        # What is kept beside the items and is no page: stamps, lists, work in progress.
         respond @kept 404
         # The typeface, the style sheets and the sprites, shared with the
         # dashboard. Its page and its scripts stay there.
@@ -102,7 +102,7 @@
                 header Access-Control-Allow-Origin "*"
                 file_server
             }
-            # The page the item store wrote: no script, nothing from elsewhere.
+            # The item's page: no script, nothing from elsewhere.
             handle {
                 header Content-Security-Policy "default-src 'none'; style-src 'self'; img-src 'self' data:; media-src 'self'; font-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'"
                 file_server

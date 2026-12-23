@@ -134,6 +134,46 @@ fn snapshot_dir(dir: &Path) -> Result<(), String> {
         .map_err(|e| format!("could not make {}: {e}", dir.display()))
 }
 
+/// The host's folder of the server's own adapter socket, beside the
+/// caller sockets, where its one socket takes a connection of this
+/// account: the container is then given that folder, read only, and
+/// nothing of the folder the other four stand in. The folder is the
+/// instance's bootstrap's to make, so a start before the host ever ran,
+/// and an account the host does not admit on its socket, leave the mount
+/// out and say so: the answers then carry no links, as they do with no
+/// adapter host. The container's program carries this account's own uid
+/// and gid and no other group; the socket's mode lets in its group and
+/// others alike, so a connection made here is what it can make there.
+fn adapter_folder(home: &str) -> Option<String> {
+    let lookup = tehas_core::features::env_lookup;
+    if !tehas_core::features::adapter_installed_in(&lookup, Some(Path::new(home))) {
+        return None;
+    }
+    let dir = match tehas_core::features::adapter_sock_dir(&lookup) {
+        Ok(Some(dir)) => dir,
+        Ok(None) => return None,
+        Err(why) => {
+            say(&why);
+            return None;
+        }
+    };
+    let folder = Path::new(&dir)
+        .parent()?
+        .join(tehas_adapter_api::sockets::MCP_DIR);
+    if std::os::unix::net::UnixStream::connect(
+        folder.join(tehas_adapter_api::sockets::Socket::Mcp.name()),
+    )
+    .is_err()
+    {
+        say(&format!(
+            "{} does not answer the server's socket: the answers carry no links to issues and pull requests",
+            folder.display()
+        ));
+        return None;
+    }
+    Some(folder.display().to_string())
+}
+
 fn remove_container() {
     let _ = Command::new("docker")
         .args(["rm", "-f", NAME])
@@ -154,6 +194,11 @@ struct Run {
     sums: String,
     /// TEHAS_MCP_CHECKOUT: the shared clone the git tools read, read only.
     checkout: Option<String>,
+    /// The host's folder of the server's own adapter socket, mounted read
+    /// only with its one socket. None where the host has made none or its
+    /// socket does not answer this account: the answers then carry no
+    /// links, as they do with no adapter host.
+    adapter: Option<String>,
 }
 
 /// Where the server finds the shared checkout.
@@ -161,6 +206,9 @@ const CHECKOUT_MOUNT: &str = "/checkout";
 /// Where the server finds `Socket::McpFetch`: a connection asks for a fetch
 /// of the checkout.
 const FETCH_MOUNT: &str = "/run/tehas/fetch";
+/// Where the server finds the folder of its own adapter socket: the one
+/// socket made for it, and the names that lead there given as words.
+const ADAPTER_MOUNT: &str = "/run/tehas/adapter";
 
 /// Every argument the container gets. A change here widens or narrows what a
 /// caller on the internet can reach.
@@ -211,6 +259,12 @@ fn run_args(run: &Run) -> Vec<String> {
             layout.socket_dir(Socket::McpFetch).display()
         ));
     }
+    // The folder itself is mounted, never a path above it: the five
+    // caller sockets stay out of the container's reach.
+    if let Some(dir) = &run.adapter {
+        args.push("-v".to_string());
+        args.push(format!("{dir}:{ADAPTER_MOUNT}:ro"));
+    }
     args.extend(
         [
             "-e",
@@ -240,6 +294,12 @@ fn run_args(run: &Run) -> Vec<String> {
         args.push(CHECKOUT_MOUNT.to_string());
         args.push("--checkout-fetch".to_string());
         args.push(format!("{FETCH_MOUNT}/fetch.sock"));
+    }
+    // The names that lead to the links are words of the command, never
+    // an environment value: no token and no home come with them.
+    if run.adapter.is_some() {
+        args.push("--adapter-dir".to_string());
+        args.push(ADAPTER_MOUNT.to_string());
     }
     for name in &run.private {
         args.push("--private".to_string());
@@ -306,6 +366,7 @@ fn prepare(home: &str) -> Result<Run, (u8, String)> {
         private: mask::host_names(&models::host_path(), &email),
         sums: mask::sums_line(&salt),
         checkout,
+        adapter: adapter_folder(home),
     })
 }
 
@@ -565,6 +626,7 @@ mod tests {
             private: vec!["gpu1".to_string()],
             sums: "salt 9:abcd:sum".to_string(),
             checkout: None,
+            adapter: None,
         });
         let mounts: Vec<&String> = args
             .iter()
@@ -604,6 +666,7 @@ mod tests {
                 private: vec![],
                 sums: String::new(),
                 checkout: checkout.map(str::to_string),
+                adapter: None,
             })
         };
         let with = run(Some("/srv/checkout/p"));
@@ -630,6 +693,57 @@ mod tests {
                     without[at - 1].as_str(),
                     "-v" | "--checkout" | "--checkout-fetch"
                 ),
+                "{value}"
+            );
+            without.drain(at - 1..=at);
+        }
+        assert_eq!(without, run(None));
+    }
+
+    // The container's arguments with the folder of the server's own
+    // adapter socket, against test/fixtures/argv/mcp-adapter, one word a
+    // line. Its mount and its word come after the checkout's, and taking
+    // out the two pairs gives the plain list (#5606). To write the file
+    // again:
+    //   TEHAS_TEST_ARGV_RECORD=1 cargo test --locked -p tehas-ops mcp_adapter_argv
+    #[test]
+    fn mcp_adapter_argv_is_pinned_and_adds_only_the_folder() {
+        let run = |adapter: Option<&str>| {
+            run_args(&Run {
+                home: "/h".to_string(),
+                addr: "127.0.0.1".to_string(),
+                user: "1:2".to_string(),
+                digest: "sha256:x".to_string(),
+                version: "v1".to_string(),
+                private: vec![],
+                sums: String::new(),
+                checkout: None,
+                adapter: adapter.map(str::to_string),
+            })
+        };
+        let folder = "/var/lib/tehas/cafe0000/mcp";
+        let with = run(Some(folder));
+        let got: String = with.iter().map(|a| format!("{a}\n")).collect();
+        let file = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../test/fixtures/argv/mcp-adapter"
+        );
+        if std::env::var_os("TEHAS_TEST_ARGV_RECORD").is_some() {
+            fs::write(file, &got).unwrap();
+        }
+        let want = fs::read_to_string(file).unwrap_or_else(|e| panic!("{file}: {e}"));
+        assert_eq!(got, want, "{file}");
+        // Nothing goes by value that could name a secret: the environment
+        // keeps its three names and gains none.
+        assert_eq!(with.iter().filter(|a| *a == "-e").count(), 3);
+        let mut without = with.clone();
+        for value in [
+            format!("{folder}:{ADAPTER_MOUNT}:ro"),
+            ADAPTER_MOUNT.to_string(),
+        ] {
+            let at = without.iter().position(|w| *w == value).unwrap();
+            assert!(
+                matches!(without[at - 1].as_str(), "-v" | "--adapter-dir"),
                 "{value}"
             );
             without.drain(at - 1..=at);

@@ -22,19 +22,10 @@ use super::{begin, chain, get, read_route, Plan};
 
 /// The caps of a law that waits on its own clock: one request, one
 /// second, as the egress laws write theirs.
-fn quick_limits(answer: u32) -> tehas_adapter_api::http::grant::Limits {
-    tehas_adapter_api::http::grant::Limits {
-        request: Duration::from_secs(1),
-        answer,
-        ..Default::default()
-    }
-}
-
 fn quick(answer: u32) -> Plan {
-    Plan {
-        limits: quick_limits(answer),
-        ..Default::default()
-    }
+    let mut plan = Plan::quick();
+    plan.limits.answer = answer;
+    plan
 }
 
 fn ask(c: &mut super::Chain) -> Result<(), Error> {

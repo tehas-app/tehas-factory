@@ -1,0 +1,3 @@
+crate = "tehas_forge_supervise"
+doc = ["The frame a container writes on forge.sock: `wire::decode`, the", "length judged before the body, exactly port, method and args, and an", "admitted ask on a row of the list alone (tehas-app/tehas-factory#5666)."]
+name = "forge_frame"

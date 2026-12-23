@@ -1,14 +1,14 @@
 //! How a command of the workspace runs a program: under a bound, with what it
-//! printed and how it ended, and what a failed call of gh or of the state store
-//! says. The poll's calls and a cycle's go through here, so the two read one
-//! failure the same way.
+//! printed and how it ended, and what a failed call of the state store says.
+//! The poll's calls and a cycle's go through here, so the two read one failure
+//! the same way.
 
 use crate::exit;
-use regex::Regex;
 use serde_json::{json, Value};
+use std::ffi::OsStr;
 use std::io::Read;
+use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 /// The refused status, in the i32 shape a call's exit status comes in. The
@@ -19,9 +19,9 @@ const SETTINGS_RC: i32 = exit::SETTINGS as i32;
 /// signal gets this long.
 pub const GRACE: Duration = Duration::from_secs(10);
 
-/// A call of gh whose caller names no bound of its own: long past any answer
-/// GitHub gives, so a call that hangs ends.
-pub const GH_BOUND: Duration = Duration::from_secs(120);
+/// The bound of a cycle's calls of the site that name none of their own: long
+/// past any answer, so a call that hangs ends.
+pub const SITE_BOUND: Duration = Duration::from_secs(120);
 
 /// The most calls of one `store batch`. The store refuses a request of more
 /// calls with 64, and the poll asks in runs of this size.
@@ -58,6 +58,95 @@ pub fn run_input(program: &str, args: &[String], input: Option<&str>, bound: Dur
     run_input_env(program, args, input, bound, &[])
 }
 
+/// run_input for the attachment checker's child: the environment is cleared
+/// and only [`crate::attach_env::NAMES`] passes, so no token or key of the
+/// caller's environment rides the start.
+pub fn run_input_closed(
+    program: &str,
+    args: &[String],
+    input: Option<&str>,
+    bound: Duration,
+) -> Ran {
+    run_input_closed_env(program, args, input, bound, &[])
+}
+
+/// run_input_closed with the pairs of `extra` set after the environment is
+/// closed: the caller's own words for the child, never the parent's.
+pub fn run_input_closed_env(
+    program: &str,
+    args: &[String],
+    input: Option<&str>,
+    bound: Duration,
+    extra: &[(&OsStr, &OsStr)],
+) -> Ran {
+    run_capped(
+        Path::new(program),
+        args,
+        input,
+        Caps {
+            bound,
+            grace: GRACE,
+            ceiling: None,
+        },
+        extra,
+        true,
+    )
+}
+
+/// The pairs of text become the pairs of the child's environment.
+fn pairs<'a>(extra: &'a [(&str, &str)]) -> Vec<(&'a OsStr, &'a OsStr)> {
+    extra
+        .iter()
+        .map(|(k, v)| (k.as_ref(), v.as_ref()))
+        .collect()
+}
+
+/// The asker's start: a bounded call of a named program with its standard
+/// input closed, its answer and its cause piped for the reading, and the
+/// environment as it stands plus the caller's `extra`.
+pub fn run_bound(
+    program: &Path,
+    args: &[String],
+    bound: Duration,
+    extra: &[(&OsStr, &OsStr)],
+) -> Ran {
+    run_capped(
+        program,
+        args,
+        None,
+        Caps {
+            bound,
+            grace: GRACE,
+            ceiling: None,
+        },
+        extra,
+        false,
+    )
+}
+
+/// run_bound with the child's environment cleared and held to exactly
+/// `extra`: the ask of a caller that hands in its own environment, as the
+/// setup road hands its vars to the token command.
+pub fn run_bound_closed(
+    program: &Path,
+    args: &[String],
+    bound: Duration,
+    extra: &[(&OsStr, &OsStr)],
+) -> Ran {
+    run_capped(
+        program,
+        args,
+        None,
+        Caps {
+            bound,
+            grace: GRACE,
+            ceiling: None,
+        },
+        extra,
+        true,
+    )
+}
+
 /// run_input with extra variables in the child's environment, each a name and
 /// its value. A poll gives every gh call it makes the token it took once.
 pub fn run_input_env(
@@ -80,25 +169,46 @@ pub fn run_full(
     grace: Duration,
     extra: &[(&str, &str)],
 ) -> Ran {
-    run_capped(program, args, input, bound, grace, extra, None)
+    run_capped(
+        Path::new(program),
+        args,
+        input,
+        Caps {
+            bound,
+            grace,
+            ceiling: None,
+        },
+        &pairs(extra),
+        false,
+    )
 }
 
-/// run_full, its standard output held up to `ceiling` bytes when there is one.
-/// What comes past it is read and dropped, so the program is not held up.
-fn run_capped(
-    program: &str,
-    args: &[String],
-    input: Option<&str>,
+/// The times and the cap of one capped run, riding together: the bound, the
+/// grace between TERM and KILL, and the ceiling on the bytes of the answer
+/// when there is one.
+struct Caps {
     bound: Duration,
     grace: Duration,
-    extra: &[(&str, &str)],
     ceiling: Option<u64>,
+}
+
+/// run_full, its standard output held to the ceiling of its `caps` when there
+/// is one. What comes past it is read and dropped, so the program is not
+/// held up.
+fn run_capped(
+    program: &Path,
+    args: &[String],
+    input: Option<&str>,
+    caps: Caps,
+    extra: &[(&OsStr, &OsStr)],
+    closed: bool,
 ) -> Ran {
+    let ceiling = caps.ceiling;
     use std::os::unix::process::CommandExt;
     let mut cmd = Command::new(program);
     cmd.args(args);
-    if crate::forge::is_gh(program) {
-        cmd.env(crate::forge::GH_NO_RETRY.0, crate::forge::GH_NO_RETRY.1);
+    if closed {
+        crate::attach_env::close(&mut cmd);
     }
     for (k, v) in extra {
         cmd.env(k, v);
@@ -120,7 +230,7 @@ fn run_capped(
         return Ran {
             status: None,
             out: String::new(),
-            err: format!("{program} could not be run"),
+            err: format!("{} could not be run", program.display()),
             truncated: false,
             unread: false,
         };
@@ -159,7 +269,7 @@ fn run_capped(
         Some(s) => drain(s),
         None => (String::new(), true),
     });
-    let status = wait(&mut child, bound, grace, true);
+    let status = wait(&mut child, caps.bound, caps.grace, true);
     // A reader that panicked read nothing that can be trusted.
     let (out, truncated, out_unread) = reader.join().unwrap_or((String::new(), false, true));
     let (err, err_read) = ereader.join().unwrap_or_default();
@@ -241,7 +351,18 @@ pub fn run_input_bounded(
     extra: &[(&str, &str)],
     ceiling: u64,
 ) -> Ran {
-    run_capped(program, args, input, bound, GRACE, extra, Some(ceiling))
+    run_capped(
+        Path::new(program),
+        args,
+        input,
+        Caps {
+            bound,
+            grace: GRACE,
+            ceiling: Some(ceiling),
+        },
+        &pairs(extra),
+        false,
+    )
 }
 
 /// Run a program with a bound and no pipe: nothing it leaves running can hold
@@ -284,9 +405,6 @@ pub fn run_grace_env(
     use std::os::unix::process::CommandExt;
     let mut cmd = Command::new(program);
     cmd.args(args);
-    if crate::forge::is_gh(program) {
-        cmd.env(crate::forge::GH_NO_RETRY.0, crate::forge::GH_NO_RETRY.1);
-    }
     for (k, v) in extra {
         cmd.env(k, v);
     }
@@ -354,39 +472,6 @@ pub fn wait(
                 break Some(137);
             }
         }
-    }
-}
-
-/// What a failed gh call's line says of its error: ": " and a limit's words
-/// anywhere in it, in gh's case (`forge::limit_said`), unless a signal that
-/// the call may have been sent is anywhere in it too (`forge::unsure_said`),
-/// which is said instead; else the first words of a fixed list in what gh
-/// printed, or nothing. Only these words, as an agent can write the rest.
-pub fn gh_why(err: &str) -> String {
-    if let Some(w) = crate::forge::limit_said(err) {
-        return format!(": {}", crate::forge::unsure_said(err).unwrap_or(w));
-    }
-    static WORDS: OnceLock<Regex> = OnceLock::new();
-    let words = WORDS.get_or_init(|| {
-        Regex::new(
-            r"(?i)HTTP [0-9]{3}|timed? ?out|connection (reset|refused)|no such host|unexpected EOF",
-        )
-        .expect("the list is a regex")
-    });
-    err.lines()
-        .find_map(|l| words.find(l))
-        .map(|m| format!(": {}", m.as_str()))
-        .unwrap_or_default()
-}
-
-/// The environment a process of the poll is given beyond its own: the poll's
-/// token as `TEHAS_GH_TOKEN`, which host/shim/gh hands to gh as `GH_TOKEN`. A
-/// poll with no app named, or no token it could take, gives nothing and each
-/// gh of it pays for a token of its own.
-pub fn gh_env(token: Option<&str>) -> Vec<(&str, &str)> {
-    match token {
-        Some(t) => vec![("TEHAS_GH_TOKEN", t)],
-        None => Vec::new(),
     }
 }
 
@@ -563,6 +648,49 @@ pub fn store_try(
     }
 }
 
+/// The project's id on record of setup's record (#3437, `store
+/// project-pin --show`), read from the state store of `home` for the
+/// pinned handles of the program's wiring: `Ok(Some(id))` where an id
+/// stands on record, `Ok(None)` where none pins (an instance set up
+/// before the record, or one whose store is not there at all), and `Err`
+/// with a line where a store that is there could not be read or answered
+/// no id. The read of the programs' mains that take no edge to tehas-ops,
+/// which holds its own read with the telling of the reason for the
+/// console's wiring (`tehas_ops::operator::project_pin`).
+pub fn project_pin(home: &std::path::Path) -> Result<Option<tehas_ports::ProjectId>, String> {
+    use crate::verb::Verb;
+    let program = home.join("libexec").join("store");
+    let program = program.to_string_lossy().to_string();
+    if !store_executable(&program) {
+        return Ok(None);
+    }
+    let given = home
+        .to_str()
+        .ok_or_else(|| "the home names no directory the store can be asked in".to_string())?;
+    let words = Verb::ProjectPinShow.args();
+    let args: Vec<&str> = words.iter().map(String::as_str).collect();
+    match store_try(3, Duration::from_secs(1), || {
+        store(
+            &program,
+            &args,
+            Duration::from_secs(20),
+            Duration::from_secs(2),
+            &[("TEHAS_HOME", given)],
+        )
+    }) {
+        Ok(answer) => match &answer["id"] {
+            Value::Null => Ok(None),
+            Value::String(id) => Ok(Some(tehas_ports::ProjectId::new(id))),
+            _ => Err("the store's answer held no id to read".to_string()),
+        },
+        Err(no) => Err(no
+            .get("line")
+            .and_then(Value::as_str)
+            .unwrap_or("the store did not answer")
+            .to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -574,40 +702,6 @@ mod tests {
     #[test]
     fn one_store_batch_is_at_most_512_calls() {
         assert_eq!(STORE_BATCH_CALLS, 512);
-    }
-
-    #[test]
-    fn a_failure_is_named_by_the_words_of_the_list_only() {
-        assert_eq!(
-            gh_why("HTTP 502: Bad Gateway for query with a sk-secret-looking body"),
-            ": HTTP 502"
-        );
-        assert_eq!(
-            gh_why("first line\nerror: API Secondary Rate Limit exceeded"),
-            ": Secondary Rate Limit"
-        );
-        assert_eq!(
-            gh_why("dial tcp: lookup api.github.com: no such host"),
-            ": no such host"
-        );
-        assert_eq!(
-            gh_why("read: connection reset by peer"),
-            ": connection reset"
-        );
-        assert_eq!(gh_why("request timed out"), ": timed out");
-        // A limit before any other word, wherever it is, in gh's case
-        // (with a status first: tests/identity.rs of tehas-github), but
-        // never before a sign the call may have been sent.
-        assert_eq!(
-            gh_why("first line\nAPI Rate Limit exceeded\nconnection refused"),
-            ": Rate Limit"
-        );
-        assert_eq!(
-            gh_why("request timed out\nAPI Rate Limit exceeded"),
-            ": timed out"
-        );
-        assert_eq!(gh_why("something an agent wrote"), "");
-        assert_eq!(gh_why(""), "");
     }
 
     #[test]

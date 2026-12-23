@@ -535,6 +535,28 @@ fn roles_come_from_the_progress_and_steps_from_the_stream_when_the_result_has_no
 }
 
 #[test]
+fn a_step_wrapped_by_pi_rukas_1_0_is_counted_by_name() {
+    // The stream fixture: each event sits inside a log line, so a reader
+    // that reads the wrapper reads no step at all.
+    let log = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/fixtures/run-1.0-stream.txt");
+    let (steps, gates) = run::stream_lines(&log, 1, None);
+    let read: Vec<(&str, i64, Option<i64>)> = steps
+        .iter()
+        .map(|s| (s.step.as_str(), s.round, s.started))
+        .collect();
+    assert_eq!(
+        read,
+        vec![
+            ("explore", 1, Some(1796857068)),
+            ("handoff", 1, Some(1796857078)),
+        ]
+    );
+    assert!(gates.is_empty());
+    // An issue's stream names no other run.
+    assert!(run::stream_lines(&log, 2, None).0.is_empty());
+}
+
+#[test]
 fn a_run_with_no_result_is_stored_with_tehas_s_status_and_times() {
     for (status, rc) in [("killed", 137), ("stalled", 2), ("timeout", 2)] {
         let home = scratch(status);
@@ -2202,6 +2224,114 @@ fn an_open_behind_a_writer_that_hangs_reports_the_wait_it_was_given() {
     );
 }
 
+/// A write that meets a lock waits it out and writes: a holder commits
+/// shortly after the write begins, and the write goes into its place. The
+/// opener waited for the lock and then wrote, which is the case a busy
+/// host makes and the one whose loss the ticket reported.
+#[test]
+fn a_write_behind_a_holder_waits_and_still_writes() {
+    let home = scratch("write-behind-holder");
+    let now = 1_792_000_000;
+    let (conn, _) = db::open(&home, now).unwrap();
+    let file = db::path(&home);
+    let (held_s, held_r) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn({
+        let file = file.clone();
+        move || {
+            let holder = Connection::open(&file).unwrap();
+            holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+            holder
+                .execute("UPDATE meta SET value = value WHERE key = 'created'", [])
+                .unwrap();
+            // The write starts only once the lock is really held.
+            held_s.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            holder.execute_batch("COMMIT").unwrap();
+        }
+    });
+    held_r
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the holder never answered with the lock held");
+    let started = std::time::Instant::now();
+    db::write_retry(
+        &file,
+        "the event",
+        std::time::Duration::from_secs(30),
+        || db::event(&conn, 42, "ready", now),
+    )
+    .expect("a write behind a holder that commits lost its place");
+    assert!(
+        started.elapsed() >= std::time::Duration::from_millis(100),
+        "the write did not wait for the lock the holder was keeping"
+    );
+    holder.join().unwrap();
+    assert_eq!(
+        one::<i64>(&conn, "SELECT count(*) FROM issue_events WHERE issue = 42"),
+        1,
+        "the write that waited wrote twice or not at all"
+    );
+}
+
+/// A holder that hangs moves no file, so the write's own wait times it
+/// out, and the giving-up words name the write and the wait it was given.
+/// Once the holder is gone the same write answers at once.
+#[test]
+fn a_write_behind_a_hung_holder_names_the_write_and_its_wait() {
+    let home = scratch("write-stuck-holder");
+    let now = 1_792_000_000;
+    let (conn, _) = db::open(&home, now).unwrap();
+    let file = db::path(&home);
+    let holder = Connection::open(&file).unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+    // SQLite's own wait here is the test's milliseconds: the write's wait
+    // is what the test measures, not the handler's five seconds.
+    conn.busy_timeout(std::time::Duration::from_millis(40))
+        .unwrap();
+    let before = fs::read(&file).unwrap();
+    let start = std::time::Instant::now();
+    let err = db::write_retry(
+        &file,
+        "the event",
+        std::time::Duration::from_millis(250),
+        || db::event(&conn, 42, "ready", now),
+    )
+    .unwrap_err();
+    let waited = start.elapsed();
+    assert!(
+        err.contains("database is locked"),
+        "the error hides the lock: {err}"
+    );
+    assert!(
+        err.contains("the write of the event waited for the lock about 0.25 s"),
+        "the error hides what waited and for how long: {err}"
+    );
+    assert!(
+        waited >= std::time::Duration::from_millis(200),
+        "timed out after {waited:?}"
+    );
+    assert!(
+        waited < std::time::Duration::from_secs(8),
+        "kept waiting after its deadline: {waited:?}"
+    );
+    assert_eq!(
+        fs::read(&file).unwrap(),
+        before,
+        "a timed-out write changed the file"
+    );
+    drop(holder);
+    db::write_retry(
+        &file,
+        "the event",
+        std::time::Duration::from_secs(30),
+        || db::event(&conn, 42, "ready", now),
+    )
+    .expect("the write failed once the holder was gone");
+    assert_eq!(
+        one::<i64>(&conn, "SELECT count(*) FROM issue_events WHERE issue = 42"),
+        1
+    );
+}
+
 /// The progress a waiter reads: a commit moves it, and a file no one writes
 /// does not.
 #[test]
@@ -2218,6 +2348,90 @@ fn a_commit_moves_the_progress_a_waiter_reads_and_stillness_does_not() {
         still,
         "a commit did not move the signal"
     );
+}
+
+/// A write waits a busy database out as the open waits its turn: while the
+/// holder moves the file, up to the write's wait (`db::WRITE_WAIT`,
+/// injected through `db::open_inner_waits` as the open's laws inject their
+/// waits). A holder that hangs, moving nothing, is bounded: the insert
+/// answers as locked once the wait is spent, and its row reaches nothing.
+#[test]
+fn a_write_behind_a_holder_that_moves_nothing_is_bounded_and_says_locked() {
+    let home = scratch("write-stuck-holder");
+    let now = 1_792_000_000;
+    execute(&home, &Cmd::Event(1, "ready".into(), None), now).unwrap();
+    let file = db::path(&home);
+    let holder = Connection::open(&file).unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let (conn, _) = db::open_inner_waits(
+        &home,
+        now,
+        std::time::Duration::from_secs(30),
+        db::BUSY_TIMEOUT,
+        std::time::Duration::from_millis(300),
+    )
+    .unwrap();
+    let start = std::time::Instant::now();
+    let e = db::event(&conn, 2, "ready", now).unwrap_err();
+    let waited = start.elapsed();
+    assert!(db::is_busy(&e), "{e}");
+    assert!(
+        waited >= std::time::Duration::from_millis(200),
+        "gave up after {waited:?}"
+    );
+    assert!(
+        waited < std::time::Duration::from_secs(10),
+        "kept waiting past its wait: {waited:?}"
+    );
+    drop(conn);
+    drop(holder);
+    let read = Connection::open(&file).unwrap();
+    assert_eq!(
+        one::<String>(&read, "SELECT group_concat(issue) FROM issue_events"),
+        "1",
+        "a write refused its wait still reached the file"
+    );
+}
+
+/// The write's wait belongs to one statement, not to the open that long
+/// preceded it: a program that has sat on an idle database longer than
+/// its own write wait, then meets a holder that lets go soon, still waits
+/// that holder out and writes. Were the deadline run from the open, this
+/// write would find the wait spent and answer locked with no wait at all.
+#[test]
+fn a_write_after_an_idle_open_still_waits_its_statement_and_writes() {
+    let home = scratch("write-after-idle-open");
+    let now = 1_792_000_000;
+    execute(&home, &Cmd::Event(1, "ready".into(), None), now).unwrap();
+    let file = db::path(&home);
+    // The open's write wait is short, and the file then stands still past
+    // it: an idle minute of a long-lived program, in the law's small coin.
+    let (conn, _) = db::open_inner_waits(
+        &home,
+        now,
+        std::time::Duration::from_secs(30),
+        db::BUSY_TIMEOUT,
+        std::time::Duration::from_millis(300),
+    )
+    .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    // A holder of the write lock that lets go soon, well inside the wait.
+    let holder = Connection::open(&file).unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        holder.execute_batch("COMMIT").unwrap();
+    });
+    db::event(&conn, 2, "ready", now)
+        .expect("a write after an idle open answered locked with no wait at all");
+    release.join().unwrap();
+    drop(conn);
+    let read = Connection::open(&file).unwrap();
+    let landed: i64 = one::<i64>(
+        &read,
+        "SELECT count(*) FROM issue_events WHERE issue = 2 AND event = 'ready'",
+    );
+    assert_eq!(landed, 1, "the write behind the quick holder did not land");
 }
 
 /// v0.30.0 wrote schema 4 already, so a database of an older schema is no

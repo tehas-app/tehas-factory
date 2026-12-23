@@ -1,11 +1,12 @@
-//! Each poll records what it cost in the state store.
+//! Each poll records what it cost in the state store. The site answers
+//! from the ports' fake, served as the operator's site: a poll of this law
+//! runs no gh.
 
 mod common;
 
-use common::{has, lacks, root, World};
+use common::{served_world, World};
 use serde_json::Value;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use tehas_core::home::{Home, State};
 
@@ -35,21 +36,8 @@ fn idle(w: &World, since: &str) -> Value {
     idle_at(w, now(), since)
 }
 
-/// The gh calls the stub recorded: the lines of a multi-line argument after
-/// a call are not calls.
-fn gh_calls(w: &World) -> u64 {
-    w.gh()
-        .lines()
-        .filter(|l| {
-            ["repo ", "api ", "issue ", "pr ", "label "]
-                .iter()
-                .any(|p| l.starts_with(p))
-        })
-        .count() as u64
-}
-
 fn log(w: &World) -> PathBuf {
-    Home::new(&w.home).state(State::GithubWrites)
+    Home::new(&w.home).state(State::AdapterWrites)
 }
 
 fn paused(w: &World) {
@@ -57,49 +45,17 @@ fn paused(w: &World) {
 }
 
 #[test]
-fn a_poll_records_its_wall_and_cpu_time_its_gh_calls_and_the_shims_writes() {
-    let w = World::new("cost");
-    fs::write(log(&w), "").unwrap();
-    let r = w.poll();
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(w.started(), "7 ");
-    let c = cost(&w);
-    assert!(c["last"]["wall_ms"].as_f64().unwrap() > 0.0, "{c}");
-    assert!(c["last"]["cpu_ms"].as_f64().unwrap() > 0.0, "{c}");
-    assert_eq!(c["last"]["gh"].as_u64(), Some(gh_calls(&w)));
-    let text = fs::read_to_string(log(&w)).unwrap();
-    let writes = text.lines().count() as u64;
-    assert!(writes > 0);
-    assert_eq!(c["last"]["writes"].as_u64(), Some(writes));
-    let edits = text
-        .lines()
-        .filter(|l| l.contains("\tissue edit\t"))
-        .count() as u64;
-    assert_eq!(c["last"]["kinds"]["edit"].as_u64(), Some(edits));
-    assert_eq!(c["hour"]["polls"].as_u64(), Some(1));
-    has(c["line"].as_str().unwrap(), "poll      last ");
-    lacks(&r.out, "WARN: the cost of the poll");
-    // One issue picked, so the poll's own row says one start, whatever the
-    // late cycle's record says after the trap ran.
-    assert_eq!(c["last"]["starts"].as_u64(), Some(1));
-    assert_eq!(idle(&w, "3600")["polls"].as_u64(), Some(0));
-}
-
-#[test]
 fn a_poll_that_starts_no_cycle_says_0_starts_and_is_one_of_the_idle_polls() {
-    let w = World::new("cost");
-    // No write log: the host has no GitHub App, so the idle polls have no
-    // writes.
-    let _ = fs::remove_file(log(&w));
+    let site = tehas_ports::fake::World::new();
+    let (w, served) = served_world(&site, "cost", 1);
     paused(&w);
     w.poll();
+    drop(served);
     assert_eq!(w.started(), "");
     assert_eq!(cost(&w)["last"]["starts"].as_u64(), Some(0));
-    // No write figure with no write log: the figure is left out rather than
-    // said as 0.
     let hour = idle(&w, "3600");
     assert_eq!(hour["polls"].as_u64(), Some(1));
-    assert!(hour.get("writes").is_none(), "{hour}");
+    assert_eq!(hour["writes"].as_u64(), Some(0), "{hour}");
     assert_eq!(idle(&w, "60")["polls"].as_u64(), Some(1));
     // A window of no seconds holds nothing, and a window that stops before
     // the poll ended holds nothing either.
@@ -107,174 +63,38 @@ fn a_poll_that_starts_no_cycle_says_0_starts_and_is_one_of_the_idle_polls() {
     assert_eq!(idle_at(&w, 1, "3600")["polls"].as_u64(), Some(0));
 }
 
-/// The branch's check costs an idle poll one gh call: the code host's one
-/// question for the branch's head and the check on it (was 3, then 4).
+/// The tidy at the poll's end is a program of its own, and the labels it
+/// takes off are writes of the poll: the record holds them by kind, its
+/// calls hold them too, and the line of `tehas status` says them. The log
+/// an older tehas left, which nothing writes any more, counts for nothing.
 #[test]
-fn a_branch_check_costs_an_idle_poll_one_call() {
-    let calls = |more: &[&str]| {
-        let w = World::new("cost");
-        w.slots(1, more);
-        // Nothing ready: the poll reads the whole snapshot and starts nothing.
-        w.ready(&[]);
-        let r = w.poll();
-        assert_eq!(r.rc, 0, "{}", r.out);
-        assert_eq!(w.started(), "");
-        for long in ["/check-runs?", "/status?", "/actions/runs?"] {
-            lacks(&w.gh(), long);
-        }
-        gh_calls(&w)
-    };
-    let without = calls(&[]);
-    assert_eq!(calls(&["TEHAS_BRANCH_CHECK=verify"]), without + 1);
-}
-
-/// The improvement type costs an idle poll one gh call: the owner's one
-/// question for its issue types. Both settings together cost two: five
-/// calls idle, six with either set and seven with both, as the changelog
-/// of #3820 says.
-#[test]
-fn an_issue_type_costs_an_idle_poll_one_call() {
-    let calls = |more: &[&str]| {
-        let w = World::new("cost-types");
-        // The owner really has the type: the stub answers the one question
-        // for the types from here.
-        w.fx(
-            "issue-types.json",
-            r#"[{"name":"Bug"},{"name":"Improvement"}]"#,
-        );
-        w.slots(1, more);
-        // Nothing ready: the poll reads the whole snapshot and starts nothing.
-        w.ready(&[]);
-        let r = w.poll();
-        assert_eq!(r.rc, 0, "{}", r.out);
-        assert_eq!(w.started(), "");
-        gh_calls(&w)
-    };
-    let without = calls(&[]);
-    assert_eq!(
-        calls(&["TEHAS_ISSUE_TYPES=improvement=Improvement"]),
-        without + 1,
-        "the owner's types are asked once"
-    );
-    assert_eq!(
-        calls(&[
-            "TEHAS_ISSUE_TYPES=improvement=Improvement",
-            "TEHAS_BRANCH_CHECK=verify",
-        ]),
-        without + 2,
-        "both settings cost their two calls"
-    );
-}
-
-/// An idle poll makes five gh calls (was 6: the judge asked the labels a
-/// second time although it read no history, #3821; and the repository's
-/// labels are read once, by the queue alone, #4012). Nothing of the old
-/// control issue is read now: not whole by REST, not by GraphQL, not on
-/// the page.
-#[test]
-fn an_idle_poll_reads_nothing_of_the_control_issue() {
-    let w = World::new("cost");
-    w.ready(&[]);
-    let r = w.poll();
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(w.started(), "");
-    let gh = w.gh();
-    assert!(
-        !gh.lines().any(|l| l == "api repos/acme/widget/issues/1"),
-        "{gh}"
-    );
-    lacks(&gh, "issues/1");
-    lacks(&gh, "-F number=1 ");
-    assert_eq!(gh_calls(&w), 5, "{gh}");
-    // The repository's own labels question, not the `labels` fields the
-    // issue queries carry.
-    assert_eq!(
-        gh.lines()
-            .filter(|l| l.contains("labels(first: 100, after: $cursor, orderBy"))
-            .count(),
-        1,
-        "{gh}"
-    );
-}
-
-#[test]
-fn without_a_write_log_the_writes_are_not_on_record_and_the_calls_still_are() {
-    let w = World::new("cost");
-    let _ = fs::remove_file(log(&w));
-    let r = w.poll();
-    assert_eq!(r.rc, 0, "{}", r.out);
-    let c = cost(&w);
-    assert!(c["last"]["writes"].is_null(), "{c}");
-    assert_eq!(c["last"]["gh"].as_u64(), Some(gh_calls(&w)));
-    // The row of a poll that started cycles is not an idle one.
-    assert_eq!(idle(&w, "3600")["polls"].as_u64(), Some(0));
-}
-
-/// The shim of host/shim/gh in an installed home, beside the stub gh that
-/// stays on PATH: the shim runs $TEHAS_HOME/bin/gh, a copy of the stub.
-fn install_shim(w: &World) {
-    let h = &w.home;
-    for d in ["bin", "shim", "libexec"] {
-        fs::create_dir_all(h.join(d)).unwrap();
+fn the_labels_the_tidy_takes_off_are_writes_of_the_poll() {
+    use tehas_ports::{CloseReason, Mark, State as At};
+    let mut site = tehas_ports::fake::World::new();
+    for n in [19, 25, 27, 29] {
+        site = site.ticket(n, |t| {
+            t.closed(CloseReason::Done).mark(Mark::State(At::Question))
+        });
     }
-    let shim = h.join("shim/gh");
-    tehas_core::testing::copy_exe(root().join("host/shim/gh"), &shim).unwrap();
-    fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
-    let console = h.join("libexec/console");
-    let _ = fs::remove_file(&console);
-    std::os::unix::fs::symlink(w.console(), &console).unwrap();
-    tehas_core::testing::copy_exe(w.t().join("bin/gh"), h.join("bin/gh")).unwrap();
-}
-
-#[test]
-fn the_writes_of_a_poll_count_a_graphql_mutation_and_not_its_queries() {
-    let w = World::new("cost");
-    let log = log(&w);
-    fs::write(&log, "").unwrap();
-    install_shim(&w);
-    let shim = |args: &str| {
-        let r = w.sh(&format!(
-            "TEHAS_GH_TOKEN=ghs_t TEHAS_HOME=\"$T/home/tehas\" TEHAS_GITHUB_WRITES_LOG='{}' \"$T/home/tehas/shim/gh\" api graphql {args}",
-            log.display()
-        ));
-        assert_eq!(r.rc, 0, "{}", r.out);
-    };
-    // The two ways the poll asks: the document of -f alone, and beside the
-    // variables of -F.
-    shim("-f 'query=query { viewer { login } }' -F owner=acme -F name=widget");
-    shim(
-        "-F owner=acme -F name=widget -f 'query=query($owner: String!, $name: String!) {
-  repository(owner: $owner, name: $name) { pullRequests(states: OPEN, first: 100) { nodes { mutation } } } }'",
-    );
-    assert_eq!(fs::read_to_string(&log).unwrap(), "");
-    // A mutation, named first and named after a name of its own.
-    shim("-f 'query=mutation { addLabels(subjectId: 1) { clientMutationId } }'");
-    shim("-f 'query=AddLabel mutation($n: Int!) { updateLabels(subjectId: $n) { x } }'");
-    let text = fs::read_to_string(&log).unwrap();
-    assert_eq!(text.lines().count(), 2, "{text}");
-    let last = text.lines().last().unwrap();
-    assert_eq!(last.split('\t').nth(1), Some("api POST"), "{last}");
-    let r = w.poll();
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert!(cost(&w)["last"]["writes"].as_u64().unwrap() >= 2);
-}
-
-#[test]
-fn a_dry_run_records_nothing() {
-    let w = World::new("cost");
-    let r = w.dispatch(&["--dry-run"]);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert!(cost(&w)["last"].is_null());
-    assert_eq!(idle(&w, "3600")["polls"].as_u64(), Some(0));
-}
-
-#[test]
-fn a_poll_that_stops_early_records_its_cost_too() {
-    let w = World::new("cost");
+    let (w, served) = served_world(&site, "cost-tidy", 1);
+    // The console's own tidy, beside the dispatcher as an install has it.
+    let console = w.t().join("dispatch/libexec/console");
+    if !console.exists() {
+        std::os::unix::fs::symlink(w.console(), &console).unwrap();
+    }
+    w.env("TEHAS_TIDY_CMD", "");
+    fs::write(log(&w), "").unwrap();
     paused(&w);
-    w.poll();
-    assert_eq!(w.started(), "");
-    let c = cost(&w);
-    assert!(c["last"]["gh"].as_u64().unwrap() > 0, "{c}");
-    assert_eq!(c["last"]["starts"].as_u64(), Some(0));
+    let r = w.poll();
+    drop(served);
+    assert_eq!(r.out.matches(": removed ").count(), 4, "{}", r.out);
+    let cost = cost(&w);
+    assert_eq!(cost["last"]["writes"].as_u64(), Some(4), "{cost}");
+    assert_eq!(cost["last"]["kinds"]["label"].as_u64(), Some(4), "{cost}");
+    assert!(cost["last"]["calls"].as_u64() >= Some(6), "{cost}");
+    let line = cost["line"].as_str().unwrap();
+    assert!(
+        line.contains(" calls (4 writes); last hour 1 poll, "),
+        "{line}"
+    );
 }

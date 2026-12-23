@@ -1,9 +1,9 @@
 //! The laws of what core sends with a port call beside its token (plugin
 //! spec 5.2, 5.4, 10.4 and 10.5), over the host's own sockets and accept
-//! loop: the call's request id, the calling socket's permission bound and
+//! loop: the call's request id, the calling socket's scope word and
 //! the addresses core resolved reach the gate of that call on its own
 //! thread and no other, and are gone when the call ends. A stamp that does
-//! not read refuses its call, and a write level on a socket of reads is
+//! not read refuses its call, and a writing scope on a socket of reads is
 //! forbidden, before anything runs.
 //!
 //! The site the host serves here is a probe over the ports' fake: as a
@@ -304,6 +304,12 @@ impl Site for Probe {
     fn mark_name(&self, mark: &p::Mark) -> String {
         self.fake.mark_name(mark)
     }
+    fn read_names(&self, text: &str) -> p::Got<Vec<p::Named>> {
+        self.fake.read_names(text)
+    }
+    fn read_page(&self, page: &p::SitePage) -> p::Got<Option<p::WebLink>> {
+        self.fake.read_page(page)
+    }
     fn until(&self, _until: At) -> Arc<dyn Site> {
         unreachable!("the laws' callers set no deadline")
     }
@@ -408,15 +414,6 @@ fn text(v: &str) -> Item {
     Item::Text(v.to_string())
 }
 
-fn levels(pairs: &[(&str, &str)]) -> Item {
-    Item::Map(
-        pairs
-            .iter()
-            .map(|(k, v)| (k.to_string(), text(v)))
-            .collect(),
-    )
-}
-
 fn names(entries: &[(&str, &[&str])]) -> Item {
     Item::Map(
         entries
@@ -462,10 +459,7 @@ fn the_frames_stamp_reaches_the_gate_on_its_thread_alone_and_is_gone_at_the_next
         Port::Tickets,
         vec![
             ("request", Item::Bytes(vec![3; 16])),
-            (
-                "permissions",
-                levels(&[("issues", "write"), ("contents", "read")]),
-            ),
+            ("scope", text("cycle")),
             (
                 "resolved",
                 names(&[
@@ -491,10 +485,7 @@ fn the_frames_stamp_reaches_the_gate_on_its_thread_alone_and_is_gone_at_the_next
         looks[0].stamp,
         Stamp {
             request: Some([3; 16]),
-            bound: Some(vec![
-                ("issues".to_string(), "write".to_string()),
-                ("contents".to_string(), "read".to_string()),
-            ]),
+            scope: Some(p::Scope::Cycle),
             resolved: resolved.clone(),
         }
     );
@@ -529,20 +520,11 @@ fn the_frames_stamp_reaches_the_gate_on_its_thread_alone_and_is_gone_at_the_next
 }
 
 #[test]
-fn a_write_bound_on_a_read_socket_is_forbidden_before_anything_runs() {
+fn a_writing_scope_on_a_read_socket_is_forbidden_before_anything_runs() {
     let rig = Rig::start();
-    let write = || {
-        vec![(
-            "permissions",
-            levels(&[("contents", "read"), ("issues", "write")]),
-        )]
-    };
-    let read = || {
-        vec![(
-            "permissions",
-            levels(&[("contents", "read"), ("issues", "read")]),
-        )]
-    };
+    let write = || vec![("scope", text("full"))];
+    let read = || vec![("scope", text("read"))];
+    let files = || vec![("scope", text("files"))];
     for (socket, port) in [
         (Socket::Mcp, Port::Tickets),
         (Socket::PluginGate, Port::Identity),
@@ -553,12 +535,15 @@ fn a_write_bound_on_a_read_socket_is_forbidden_before_anything_runs() {
         assert_eq!(
             end,
             End::Outcome(p::Outcome::Forbidden, None),
-            "{socket:?}: a write level on a socket of reads"
+            "{socket:?}: a writing scope on a socket of reads"
         );
         assert_eq!(rig.looks().len(), before, "{socket:?}: nothing ran");
         let end = open(&mut conn, port, read());
         assert!(opened(&end), "{socket:?}: reads are taken: {end:?}");
         assert_eq!(rig.looks().len(), before + 1);
+        let end = open(&mut conn, port, files());
+        assert!(opened(&end), "{socket:?}: files are taken: {end:?}");
+        assert_eq!(rig.looks().len(), before + 2);
     }
     for socket in [Socket::Dispatch, Socket::Cycle, Socket::Console] {
         let mut conn = rig.connect(socket);
@@ -573,9 +558,6 @@ fn a_write_bound_on_a_read_socket_is_forbidden_before_anything_runs() {
 #[test]
 fn a_stamp_that_does_not_read_refuses_the_call() {
     let rig = Rig::start();
-    let many_levels: Vec<(String, Item)> = (0..17)
-        .map(|n| (format!("perm_{}", char::from(b'a' + n)), text("read")))
-        .collect();
     let many_names: Vec<(String, Item)> = (0..9)
         .map(|n| (format!("n{n}.example"), Item::List(vec![text("192.0.2.1")])))
         .collect();
@@ -585,47 +567,14 @@ fn a_stamp_that_does_not_read_refuses_the_call() {
         ("15 bytes", vec![("request", Item::Bytes(vec![1; 15]))]),
         ("17 bytes", vec![("request", Item::Bytes(vec![1; 17]))]),
         ("an id of text", vec![("request", text("sixteen letters!"))]),
+        ("no such word", vec![("scope", text("nope"))]),
+        ("a word in capitals", vec![("scope", text("READ"))]),
+        ("an empty word", vec![("scope", text(""))]),
+        ("a word of a space", vec![("scope", text("read write"))]),
+        ("a word not text", vec![("scope", Item::Int(1))]),
         (
-            "level admin",
-            vec![("permissions", levels(&[("issues", "admin")]))],
-        ),
-        (
-            "level in capitals",
-            vec![("permissions", levels(&[("issues", "READ")]))],
-        ),
-        (
-            "a name in capitals",
-            vec![("permissions", levels(&[("Issues", "read")]))],
-        ),
-        (
-            "an empty name",
-            vec![("permissions", levels(&[("", "read")]))],
-        ),
-        (
-            "a name of 41",
-            vec![("permissions", levels(&[(&"a".repeat(41), "read")]))],
-        ),
-        (
-            "a level not text",
-            vec![(
-                "permissions",
-                Item::Map(vec![("issues".to_string(), Item::Int(1))]),
-            )],
-        ),
-        (
-            "a bound not a map",
-            vec![("permissions", text("issues:read"))],
-        ),
-        (
-            "a permission twice",
-            vec![(
-                "permissions",
-                levels(&[("issues", "read"), ("issues", "read")]),
-            )],
-        ),
-        (
-            "past 16 permissions",
-            vec![("permissions", Item::Map(many_levels))],
+            "a scope of a map",
+            vec![("scope", Item::Map(vec![("read".to_string(), text("read"))]))],
         ),
         (
             "not an address",
@@ -706,18 +655,19 @@ fn a_stamp_that_does_not_read_refuses_the_call() {
                 )]),
             )],
         ),
-        (
-            "an empty bound",
-            vec![("permissions", Item::Map(Vec::new()))],
-        ),
         ("no names", vec![("resolved", Item::Map(Vec::new()))]),
         (
             "addresses not a map",
             vec![("resolved", Item::List(vec![text("192.0.2.1")]))],
         ),
     ];
+    // One connection for all, and a new one only for one the host closed:
+    // it frees the place of a dropped one in its own time.
+    let mut conn = rig.connect(Socket::Dispatch);
     for (what, stamp) in bad {
-        let mut conn = rig.connect(Socket::Dispatch);
+        if conn.is_broken() {
+            conn = rig.connect(Socket::Dispatch);
+        }
         let got = try_open(&mut conn, Port::Tickets, stamp);
         if what.ends_with("twice") {
             // The profile reads no map with a key twice: the host closes
@@ -733,10 +683,8 @@ fn a_stamp_that_does_not_read_refuses_the_call() {
     }
     assert!(rig.looks().is_empty(), "the site was never asked");
     let mut conn = rig.connect(Socket::Dispatch);
-    // At the bounds, the call is taken.
-    let sixteen: Vec<(String, Item)> = (0..16)
-        .map(|n| (format!("perm_{}", char::from(b'a' + n)), text("write")))
-        .collect();
+    // At the bounds, the call is taken: every word of the scope set,
+    // and the roomiest addresses.
     let eight: Vec<(String, Item)> = (0..8)
         .map(|n| {
             let all = (0..16).map(|k| text(&format!("192.0.2.{k}"))).collect();
@@ -756,7 +704,7 @@ fn a_stamp_that_does_not_read_refuses_the_call() {
         Port::Tickets,
         vec![
             ("request", Item::Bytes(vec![0; 16])),
-            ("permissions", Item::Map(sixteen)),
+            ("scope", text("cycle-merge")),
             ("resolved", Item::Map(eight)),
         ],
     );
@@ -938,6 +886,7 @@ fn a_resolved_name_breaking_the_label_rules_refuses_the_call() {
         "c".repeat(63),
         "d".repeat(62)
     );
+    let mut conn = rig.connect(Socket::Dispatch);
     for name in [
         "a..b",
         ".a",
@@ -954,7 +903,6 @@ fn a_resolved_name_breaking_the_label_rules_refuses_the_call() {
         "192.0.2.0xfe",
         "0x",
     ] {
-        let mut conn = rig.connect(Socket::Dispatch);
         let got = try_open(
             &mut conn,
             Port::Tickets,
@@ -967,7 +915,6 @@ fn a_resolved_name_breaking_the_label_rules_refuses_the_call() {
         );
     }
     assert!(rig.looks().is_empty(), "the site was never asked");
-    let mut conn = rig.connect(Socket::Dispatch);
     for name in ["localhost", "upstream.test", "a-b.c1.example", "1a.example"] {
         let end = open(
             &mut conn,
@@ -1239,7 +1186,7 @@ fn a_stamped_call_leaves_through_the_upstream_client() {
     };
     assert_eq!(saw.len(), 1, "one request crossed: {saw:?}");
     let saw = &saw[0];
-    assert!(saw.starts_with("get /v1/none/upstream.test/items"), "{saw}");
+    assert!(saw.starts_with("get /v2/none/upstream.test/items"), "{saw}");
     assert!(saw.contains("tehas-request-id:"), "{saw}");
     assert!(saw.contains("tehas-deadline:"), "{saw}");
     assert!(saw.contains("tehas-port-method: tickets.open"), "{saw}");

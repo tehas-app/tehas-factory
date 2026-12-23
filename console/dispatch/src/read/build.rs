@@ -4,7 +4,7 @@
 //! and locks. Nothing is written.
 
 use super::run::{Calls, GhFail};
-use super::{board, comments, credit, github, host, models, store};
+use super::{board, comments, credit, host, models, queue_shapes, store};
 use crate::apply::{said_file, SAID_MAX};
 use crate::decide::has;
 use crate::settings::Settings;
@@ -16,6 +16,7 @@ use std::num::NonZeroU64;
 use std::path::Path;
 use tehas_core::events::Events;
 use tehas_core::home::{Home, State};
+use tehas_core::retry::{again, passing};
 use tehas_ports::{
     BlockerState, BlueprintNo, Board, Bound, Got, Outcome, TicketEvent, Took, Unread,
 };
@@ -53,8 +54,10 @@ pub struct Sources<'a> {
     /// markers with it, from the program's wiring.
     pub marker_text: crate::apply::MarkerText,
     /// Lines the reads leave for the poll to say once, each once: the code
-    /// host's refusal of the branch's checks (`read::checks::refused`), and
-    /// an ids file that cannot be read, so no answer counts.
+    /// host's refusal of the branch's checks (`read::checks::refused`),
+    /// an ids file that cannot be read, so no answer counts, a planning
+    /// session's history of marks that failed (`read::own::marks_unread`),
+    /// and what the board met under the queue's open work (`board_met`).
     pub said: Vec<String>,
     /// What the snapshot read that credit takes, judged once the poll has
     /// settled the pins. None until a snapshot is read.
@@ -64,26 +67,13 @@ pub struct Sources<'a> {
     /// without words, and the poll records the class rather than class the
     /// line it logs. Empty when the failed read was not the queue's.
     pub faults: Vec<&'static str>,
-    /// `Wiring::gh_on_host`: false where the site is the operator's.
-    pub gh_on_host: bool,
 }
 
-/// The repository's current name, None when it cannot be read. Where gh is
-/// on the host it is full_name of GitHub's REST answer; where the site is
-/// the operator's it is the code host's name of the project.
-fn repo_name(src: &mut Sources, repo: &str) -> Option<String> {
-    if !src.gh_on_host {
-        let facts = src.code_host.as_deref_mut()?.facts().ok()?;
-        return Some(facts.name.as_str().to_string());
-    }
-    src.calls
-        .gh(&["api", &format!("repos/{repo}")])
-        .ok()
-        .and_then(|v| {
-            v.get("full_name")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
+/// The repository's current name as the code host names its project, None
+/// when no handle stands or the facts cannot be read.
+fn repo_name(src: &mut Sources) -> Option<String> {
+    let facts = src.code_host.as_deref_mut()?.facts().ok()?;
+    Some(facts.name.as_str().to_string())
 }
 
 /// The facts a decision names in needs that are read only when it asks:
@@ -105,7 +95,7 @@ pub fn fill(src: &Sources, snap: &mut Value, needs: &[&str]) -> bool {
 /// An open issue of the issue type `name` carries `label` from here on, as
 /// though GitHub had given it: every rule that holds an issue on the label
 /// holds it on the type too. The label itself still counts.
-fn typed_as_label(open: &mut [github::Open], name: &str, label: &str) {
+fn typed_as_label(open: &mut [queue_shapes::Open], name: &str, label: &str) {
     for o in open {
         if o.node.pointer("/issueType/name").and_then(Value::as_str) == Some(name)
             && !has(&o.labels, label)
@@ -115,9 +105,9 @@ fn typed_as_label(open: &mut [github::Open], name: &str, label: &str) {
     }
 }
 
-fn listed(open: &[github::Open], label: &str) -> Value {
+fn listed<'a>(open: impl IntoIterator<Item = &'a queue_shapes::Open>, label: &str) -> Value {
     Value::Array(
-        open.iter()
+        open.into_iter()
             .filter(|o| has(&o.labels, label))
             .map(|o| {
                 json!({"number": o.number,
@@ -147,13 +137,12 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
     };
     let faults = &mut src.faults;
     let mut fail = |what: &str, o: Outcome| {
-        faults.push(tehas_core::github_fails::line_of(&o));
+        faults.push(tehas_core::adapter_fails::line_of(&o));
         GhFail {
             line: format!(
                 "ERROR: the {what} of the queue could not be read: {}",
                 o.line()
             ),
-            ran: None,
         }
     };
     // Every open issue, every closed running issue and every mark: the
@@ -181,19 +170,20 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
     let work = {
         let board = src.board.as_mut().ok_or_else(|| GhFail {
             line: "ERROR: the poll has no board handle to read the queue by".to_string(),
-            ran: None,
         })?;
-        read(|| board.open_work(&ask, bound)).map_err(|o| fail("open work", o))?
+        let work = again(|| board.open_work(&ask, bound)).map_err(|o| fail("open work", o))?;
+        let work = from_labels(board.as_mut(), work, ask.changes, &mut src.said);
+        board_met(board.as_mut(), &mut src.said);
+        work
     };
     let mark_name = src.mark_name;
     let (closed_running, labels, marks) = {
         let tickets = src.tickets.as_mut().ok_or_else(|| GhFail {
             line: "ERROR: the poll has no tickets handle to read the queue by".to_string(),
-            ran: None,
         })?;
         // The closed issues that still carry the running mark, as the page
         // gave their numbers. A key that is no number names no issue.
-        let closed_running: Vec<u64> = (read(|| {
+        let closed_running: Vec<u64> = (again(|| {
             tickets.list(
                 &Filter {
                     open: Some(false),
@@ -211,7 +201,7 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
             TicketKey::Key(_) => None,
         })
         .collect();
-        let marks = read(|| tickets.marks(bound)).map_err(|o| fail("repository's marks", o))?;
+        let marks = again(|| tickets.marks(bound)).map_err(|o| fail("repository's marks", o))?;
         let labels: Vec<Value> = (marks.items().iter())
             .filter_map(|h| {
                 let name = mark_name(&h.mark);
@@ -227,9 +217,8 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
         .map(|_| {
             let tickets = src.tickets.as_mut().ok_or_else(|| GhFail {
                 line: "ERROR: the poll has no tickets handle to read the queue by".to_string(),
-                ran: None,
             })?;
-            read(|| tickets.kinds())
+            again(|| tickets.kinds())
                 .map(|w| w.into_items())
                 .map_err(|o| fail("the owner's issue types", o))
         })
@@ -238,7 +227,7 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
         .code_host
         .as_mut()
         .map(|h| {
-            read(|| {
+            again(|| {
                 h.changes(
                     &ChangeFilter {
                         bodies: true,
@@ -256,6 +245,28 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
         mark: &mark_name,
     };
     let mut m = board::queue(&work, pulls.as_deref(), kinds.as_deref(), &words);
+    // The site's word on which files of each open ticket's text it holds as
+    // its own, asked while the poll holds its handles and stamped beside the
+    // ticket. An answer that could not be read stamps null: the judge waits
+    // on it and never takes an unread list for an empty one.
+    if let Some(blues) = src.blueprints.as_mut() {
+        for o in m.queue.open.iter_mut() {
+            let text = o
+                .node
+                .get(tehas_core::events::RAW_BODY)
+                .or_else(|| o.node.get("body"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            o.node["attachments"] = match blues.attachments_in(text) {
+                Ok(list) => Value::Array(
+                    list.into_iter()
+                        .map(|a| Value::String(a.link.as_str().to_string()))
+                        .collect(),
+                ),
+                Err(_) => Value::Null,
+            };
+        }
+    }
     let unread = m
         .unread
         .iter()
@@ -278,35 +289,89 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
     })
 }
 
+/// The cut issues a poll reads again from their labels, past which the
+/// rest stay unread.
+const LABEL_READS_MAX: usize = credit::OWN_READS_MAX;
+
+/// The open work, each issue the board cut read again from its labels: the
+/// board cuts an issue whose history of marks is past what it reads whole,
+/// and the second read asks no history at all. That history stands as cut,
+/// so the credit reads the issue's own history: where that is cut too,
+/// nothing is credited on it and no work starts on it. What ends a cycle or
+/// a planning session reads the issue as any other. Up to
+/// [`LABEL_READS_MAX`] a poll; past it, or where the second read fails too,
+/// the issue stays the board's cut item and is unread (#5657).
+pub(super) fn from_labels(
+    board: &mut dyn Board,
+    mut work: tehas_ports::OpenWork,
+    changes: Option<(tehas_ports::ChangeStates, tehas_ports::Window)>,
+    said: &mut Vec<String>,
+) -> tehas_ports::OpenWork {
+    use tehas_ports::{BoardAsk, Depth, TicketKey, Whole};
+    let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
+    ask.changes = changes;
+    let mut read = 0;
+    let mut items = Vec::new();
+    for (key, item) in std::mem::take(&mut work.items).into_items() {
+        let cut = matches!(item, Err(Outcome::Unread(Unread::Cut)));
+        let TicketKey::Number(n) = key else {
+            items.push((key, item));
+            continue;
+        };
+        if !cut || read == LABEL_READS_MAX {
+            items.push((key, item));
+            continue;
+        }
+        read += 1;
+        match board.work_item(&key, &ask) {
+            Ok(mut labels) => {
+                let mut history = Took::default();
+                history.more = true;
+                labels.ticket.history = history;
+                said.push(format!(
+                    "the label history of #{n} is past what the board's read holds: it is read from its labels, and none of them is credited unless its own history reads whole"
+                ));
+                items.push((key, Ok(labels)));
+            }
+            Err(_) => items.push((key, item)),
+        }
+    }
+    work.items = Whole::new(items);
+    work
+}
+
+/// What the board's handle met under an open work it answered, for the poll
+/// to say: each kind once, and a take that failed as that.
+fn board_met(board: &mut dyn Board, said: &mut Vec<String>) {
+    let lines = match board.take_reports() {
+        Ok(reports) => reports
+            .iter()
+            .map(|r| {
+                format!(
+                    "the read of the open work met a failure: {}",
+                    r.outcome.line()
+                )
+            })
+            .collect(),
+        Err(o) => vec![format!(
+            "the read of the open work gave no word on the failures it met: {}",
+            o.line()
+        )],
+    };
+    for l in lines {
+        if !said.contains(&l) {
+            said.push(l);
+        }
+    }
+}
+
 /// The queue in the page's shapes, the tickets that could not be given as
 /// issues, and the ports' answers the credit reads again.
 struct Queued {
-    queue: github::Queue,
+    queue: queue_shapes::Queue,
     unread: Vec<(u64, String)>,
     work: tehas_ports::OpenWork,
     marks: tehas_ports::Got<tehas_ports::Whole<tehas_ports::MarkHeld>>,
-}
-
-/// A read the queue owes a retry to: the ports' words for the bad minute
-/// the page read retried once, and never for a refusal.
-fn owed(o: &tehas_ports::Outcome) -> bool {
-    matches!(
-        o,
-        tehas_ports::Outcome::Unavailable {
-            why: tehas_ports::Passing::Server | tehas_ports::Passing::Timeout,
-            ..
-        }
-    )
-}
-
-/// A read of the queue, asked again on a bad minute, once. The attempts go
-/// through the handle's counter, so the poll's cost counts them.
-fn read<T>(mut ask: impl FnMut() -> tehas_ports::Got<T>) -> tehas_ports::Got<T> {
-    let first = ask();
-    match &first {
-        Err(o) if owed(o) => ask(),
-        _ => first,
-    }
 }
 
 /// The page's events for the whole history it read for the judge: Some of
@@ -319,6 +384,16 @@ fn page_events(got: &Option<tehas_ports::Got<Took<TicketEvent>>>) -> Option<&[Ti
     match got {
         Some(Ok(took)) if !took.more => Some(&took.items),
         _ => None,
+    }
+}
+
+/// Whether a whole history read says the history is past what it holds:
+/// cut, or answered with more than it took. A read that failed otherwise
+/// may answer the next poll, and holds the issue as before.
+fn past_the_read(got: &tehas_ports::Got<Took<TicketEvent>>) -> bool {
+    match got {
+        Ok(took) => took.more,
+        Err(o) => *o == Outcome::Unread(Unread::Cut),
     }
 }
 
@@ -344,7 +419,6 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
                 "ERROR: {} cannot be read: {e}. The poll does nothing until it can",
                 State::ReadOnly.relative()
             ),
-            ran: None,
         })?;
         s["read_only_ran"] = json!(ran);
     }
@@ -363,8 +437,7 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     // The board answers by a repository's id, which a rename leaves
     // standing, so the poll reads the repository's name and checks it
     // against the setting.
-    s["repo"] = json!(repo_name(src, &c.repo));
-    s["repo_on_code_host"] = json!(!src.gh_on_host);
+    s["repo"] = json!(repo_name(src));
     let calls = &mut src.calls;
     if let Some(labels) = q.labels.take() {
         s["tehas_labels"] = labels;
@@ -374,7 +447,7 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     let dropped_of_page: Vec<u64> = q
         .open
         .iter()
-        .filter(|o| github::dropped_events(o, &[github::RUNNING]))
+        .filter(|o| queue_shapes::dropped_events(o, &[queue_shapes::RUNNING]))
         .map(|o| o.number)
         .collect();
     if let Some(t) = &c.improvement_type {
@@ -397,7 +470,6 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
             u.says(tehas_core::accounts::FILE)
                 .trim_start_matches("tehas: ")
         ),
-        ran: None,
     });
     if let Some(f) = &ids_unread {
         src.said.push(f.line.clone());
@@ -406,12 +478,10 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     // every open pull request of `own_pull` that names it with a closing
     // keyword, by number, whatever base it targets. GitHub's own links are
     // kept to the same pull requests.
-    if let Some(pulls) = &q.open_pulls {
-        names_from_bodies(&mut s, pulls, &q.open, c);
-    }
+    names_from_bodies(&mut s, &q, c, src.code_host.as_deref());
     let mut issues = Map::new();
     for o in &q.open {
-        let mut i = github::issue(o);
+        let mut i = queue_shapes::issue(o);
         if let Some(prs) = i.get_mut("prs").and_then(Value::as_array_mut) {
             prs.retain(|p| own_pull(p, c));
         }
@@ -425,8 +495,11 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     // The open issues the poll labels `epic`. Whether a person took the
     // label off is read of their events: a page whose timeline holds no
     // event of the label may have cut a removal off, so it is read whole.
-    let epic_titled: Vec<&github::Open> =
-        q.open.iter().filter(|o| github::epic_titled(o)).collect();
+    let epic_titled: Vec<&queue_shapes::Open> = q
+        .open
+        .iter()
+        .filter(|o| queue_shapes::epic_titled(o))
+        .collect();
     s["epic_titled"] = epic_titled.iter().map(|o| json!(o.number)).collect();
     let dropped: Vec<u64> = q
         .open
@@ -434,7 +507,7 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         .filter(|o| {
             dropped_of_page.contains(&o.number)
                 || (epic_titled.iter().any(|e| e.number == o.number)
-                    && !github::has_event_of(o, text::EPIC))
+                    && !queue_shapes::has_event_of(o, text::EPIC))
         })
         .map(|o| o.number)
         .collect();
@@ -450,7 +523,7 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
                 .map(|t| credit::whole_history(t, no))
         });
         issues[&n.to_string()]["events"] = match page_events(&got) {
-            Some(items) => github::events(&json!({github::TIMELINE: {"nodes":
+            Some(items) => queue_shapes::events(&json!({queue_shapes::TIMELINE: {"nodes":
                 board::event_nodes(items, &src.mark_name)}})),
             None => json!({"failed": true}),
         };
@@ -458,6 +531,21 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
             answers.insert(n, got);
         }
     }
+    // An issue whose history is past what the read holds whole credits no
+    // label, so no rule may start it: it is no candidate of one, and the
+    // rules that read its events never hold it unread for that. Its
+    // question, its finish and the end of its cycle read it as any other
+    // (#5657).
+    let past: BTreeSet<u64> = answers
+        .iter()
+        .filter(|(_, got)| past_the_read(got))
+        .map(|(n, _)| *n)
+        .collect();
+    let startable: Vec<&queue_shapes::Open> = q
+        .open
+        .iter()
+        .filter(|o| !past.contains(&o.number))
+        .collect();
     src.credit = Some(credit::Inputs {
         work,
         cut: dropped.iter().copied().collect(),
@@ -467,12 +555,12 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     for (key, label) in [
         ("ready", "tehas:ready"),
         ("blocked", "tehas:blocked"),
-        ("asking", "tehas:question"),
         ("plans", "tehas:plan"),
         ("refines", "tehas:refine"),
     ] {
-        s[key] = listed(&q.open, label);
+        s[key] = listed(startable.iter().copied(), label);
     }
+    s["asking"] = listed(&q.open, "tehas:question");
     s["awaiting"] = Value::Array(
         q.open
             .iter()
@@ -483,7 +571,7 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     let mut marked: Vec<Value> = q
         .open
         .iter()
-        .filter(|o| has(&o.labels, github::RUNNING))
+        .filter(|o| has(&o.labels, queue_shapes::RUNNING))
         .map(|o| json!({"number": o.number, "state": "OPEN"}))
         .collect();
     marked.extend(
@@ -542,6 +630,22 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
             .collect();
         s["lost"] = Value::Array(lost);
     }
+    // The open issues marked running with no cycle on this host and no open
+    // record: the cycle ended and the mark stayed. What the store holds of
+    // its end is read below. Records that could not be read could hide an
+    // end: every such issue is then unread, and the next poll parks it.
+    let records_read = records.is_ok();
+    let ended: Vec<u64> = q
+        .open
+        .iter()
+        .filter(|o| has(&o.labels, queue_shapes::RUNNING) && !locks.contains(&o.number))
+        .filter(|o| {
+            records.as_ref().map_or(true, |r| {
+                !r.iter().any(|x| x["issue"].as_u64() == Some(o.number))
+            })
+        })
+        .map(|o| o.number)
+        .collect();
     if !locks.is_empty() {
         // The earliest start of a running cycle: a change of one opened
         // since, so updated since then.
@@ -625,37 +729,13 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         s["refresh_warn"] = json!(refresh_warn);
     }
     if !from.is_empty() || !requests.is_empty() {
-        s["refreshing"] = if src.gh_on_host {
-            github::list(
-                calls,
-                &[
-                    "pr",
-                    "list",
-                    "--repo",
-                    &c.repo,
-                    "--state",
-                    "open",
-                    "--label",
-                    "tehas:refreshing",
-                    "--limit",
-                    "1000",
-                    "--json",
-                    "number,labels",
-                ],
-            )
-        } else {
-            refreshing_list(src.board.as_deref_mut(), src.mark_name)
-        };
+        s["refreshing"] = refreshing_list(src.board.as_deref_mut(), src.mark_name);
     }
-    // The events of the refreshing pull requests are read side by side, 8 at a
-    // time, as the issues that lost the mark are read above (#1423). Where
-    // the site is the operator's the code host answers them, one read each.
+    // The events of the refreshing pull requests: the code host answers each
+    // with one read of its change, as the issues that lost the mark are read
+    // above (#1423).
     let refreshing = numbers(&s["refreshing"]);
-    let answers = if src.gh_on_host {
-        events_all(calls, &c.repo, &refreshing)
-    } else {
-        activity_all(src.code_host.as_deref_mut(), src.mark_name, &refreshing)
-    };
+    let answers = activity_all(src.code_host.as_deref_mut(), src.mark_name, &refreshing);
     for (pr, r) in refreshing.iter().zip(answers) {
         entry(&mut issues, *pr)["events"] = r;
     }
@@ -682,6 +762,9 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
                 .filter_map(|mut h| {
                     let n = h.get("issue").and_then(Value::as_u64)?;
                     let o = q.open.iter().find(|o| o.number == n)?;
+                    if past.contains(&n) {
+                        return None;
+                    }
                     h["labels"] = o.labels.iter().map(|l| json!({"name": l})).collect();
                     candidates.insert(n);
                     Some(h)
@@ -723,6 +806,9 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         &mut per_issue,
         lean.iter().copied().map(store::Read::Approval),
     );
+    if records_read {
+        want(&mut per_issue, ended.iter().copied().map(store::Read::Park));
+    }
     // One run of the store answers all of them, and the answers are read below
     // as the single calls were read. A poll that ends at the pause below pays
     // this batch for the refresh reads above the pause and nothing else: the
@@ -730,6 +816,21 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     let mut asked = store::Asked::empty();
     store::gather(calls, &mut asked, &per_issue);
 
+    for n in ended {
+        let end = if records_read {
+            store::last_end(calls, n)
+        } else {
+            Err(())
+        };
+        entry(&mut issues, n)["ended"] = match end {
+            Ok(line) => json!({
+                "line": line,
+                "park": store::park(&asked, n),
+                "comments": host::gives_comments(home, n),
+            }),
+            Err(()) => json!({"failed": true}),
+        };
+    }
     for n in &from {
         let (_, current) = store::approval(&asked, *n);
         entry(&mut issues, *n)["current"] = current;
@@ -747,22 +848,18 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         i["approval"] = shaped;
         i["history"] = store::history(calls, *n);
         if let Some(pr) = req.get("pr").and_then(Value::as_u64) {
-            let p = if src.gh_on_host {
-                github::pull(calls, &c.repo, pr)
-            } else {
-                let words = board::Words {
-                    repo: &c.repo,
-                    mark: &src.mark_name,
-                };
-                // The closing information comes from the board's answer the
-                // queue read already holds, kept beside the credit reads.
-                let work = src
-                    .credit
-                    .as_ref()
-                    .map(|i| &i.work)
-                    .expect("the queue read gave its work");
-                pull_from_host(src.code_host.as_deref_mut(), work, &words, pr)
+            let words = board::Words {
+                repo: &c.repo,
+                mark: &src.mark_name,
             };
+            // The closing information comes from the board's answer the
+            // queue read already holds, kept beside the credit reads.
+            let work = src
+                .credit
+                .as_ref()
+                .map(|i| &i.work)
+                .expect("the queue read gave its work");
+            let p = pull_from_host(src.code_host.as_deref_mut(), work, &words, pr);
             s["pulls"][pr.to_string()] = p;
         }
     }
@@ -873,7 +970,7 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         for &n in &candidates {
             let i = entry(&mut issues, n);
             if i.get("comments").is_some() && park_lifts(&i["park"]) {
-                i["comments"] = github::failed_read(f);
+                i["comments"] = queue_shapes::failed_read(f);
             }
         }
     }
@@ -886,13 +983,9 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         .filter(|o| behind_last_start(&issues[&o.number.to_string()], &o.labels))
         .map(|o| o.number)
         .collect();
-    // Where the site is the operator's, the whole history of each comes from
-    // the tickets port, the same read the credit judge makes of a cut page.
-    let answers = if src.gh_on_host {
-        events_all(calls, &c.repo, &behind)
-    } else {
-        history_all(src.tickets.as_deref_mut(), src.mark_name, &behind)
-    };
+    // The whole history of each comes from the tickets port, the same read
+    // the credit judge makes of a cut page.
+    let answers = history_all(src.tickets.as_deref_mut(), src.mark_name, &behind);
     for (n, r) in behind.iter().zip(answers) {
         issues[&n.to_string()]["events"] = r;
     }
@@ -956,7 +1049,8 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         asking: &asking,
         left: &left,
     };
-    let (known, unread) = known_of(src.tickets.as_deref_mut(), &q, unread, &ends, src.now);
+    let tickets = src.tickets.as_deref_mut();
+    let (known, unread) = known_of(tickets, &q, unread, &ends, src.now, &mut src.said);
     s["known"] = known
         .into_iter()
         .map(|(n, (w, off))| {
@@ -968,6 +1062,8 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         })
         .collect::<Map<String, Value>>()
         .into();
+    let numbers: Vec<u64> = unread.keys().copied().collect();
+    s["unread_ours"] = json!(ours(calls, &numbers, &locks, &q, c));
     s["unread"] = json!(unread);
     let wanted = edit_wanted(&s, &q, &candidates);
     edit_histories(src.blueprints.as_deref_mut(), &mut issues, &wanted);
@@ -975,7 +1071,7 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     // Last, so the reads above still knew which issues ask: decide skips the
     // questions of a failed list and goes on with the poll.
     if let Some(f) = &ids_unread {
-        s["asking"] = github::failed_read(f);
+        s["asking"] = queue_shapes::failed_read(f);
     }
     Ok(s)
 }
@@ -1003,13 +1099,15 @@ type KnownEntry = (&'static str, Option<String>);
 /// number (`own`), the locks first; the queue's unread tickets and the
 /// failed own reads are unread, each with its line. A session's issue read
 /// open and asking nothing has its history read for when the question mark
-/// came off. The snapshot's `known` and `unread`.
+/// came off; one that fails leaves its line in `said`, not in `unread`, which
+/// would hold the issue back. The snapshot's `known` and `unread`.
 fn known_of(
     mut tickets: Option<&mut (dyn tehas_ports::Tickets + '_)>,
-    q: &github::Queue,
+    q: &queue_shapes::Queue,
     unread: Vec<(u64, String)>,
     e: &Ends,
     now: i64,
+    said: &mut Vec<String>,
 ) -> (BTreeMap<u64, KnownEntry>, BTreeMap<u64, String>) {
     let page: BTreeSet<u64> = q.open.iter().map(|o| o.number).collect();
     let queued: BTreeMap<u64, String> = unread.into_iter().collect();
@@ -1026,7 +1124,7 @@ fn known_of(
         .chain(off(e.owed))
         .collect();
     let asked = super::own::asked(&needs, &off(e.left), (now.max(0) as u64) / 60);
-    let (answers, asking) = super::own::read_asking(tickets.as_deref_mut(), &asked, owed);
+    let (answers, asking) = super::own::read_asking(tickets.as_deref_mut(), &asked, passing);
     let mut known = BTreeMap::new();
     for &n in e
         .locks
@@ -1047,7 +1145,7 @@ fn known_of(
         if !open || e.asking.contains(&n) || asking.contains(&n) {
             continue;
         }
-        if let Some(at) = super::own::question_off(tickets.as_deref_mut(), n) {
+        if let Some(at) = super::own::question_off(tickets.as_deref_mut(), n, now, said) {
             known.insert(n, ("open", Some(crate::decide::iso(at.max(0) as u64))));
         }
     }
@@ -1060,12 +1158,38 @@ fn known_of(
     (known, lines)
 }
 
+/// The unread issues this host knows a cycle or a pull request of: one whose
+/// cycle holds its lock, one the store has a start of, or one an open pull
+/// request that may hold an issue (`own_pull`) names. Each may await its
+/// merge. A store that does not answer leaves every one of them the host's.
+/// With none unread the store is not asked.
+fn ours(
+    calls: &mut Calls,
+    unread: &[u64],
+    locks: &[u64],
+    q: &queue_shapes::Queue,
+    c: &Settings,
+) -> Vec<u64> {
+    if unread.is_empty() {
+        return Vec::new();
+    }
+    let Some(used) = store::approval_used(calls) else {
+        return unread.to_vec();
+    };
+    let named: BTreeSet<u64> = mentions(q, c).into_values().flatten().collect();
+    unread
+        .iter()
+        .copied()
+        .filter(|n| locks.contains(n) || used.starts.contains_key(n) || named.contains(n))
+        .collect()
+}
+
 /// The open issues a rule may start or finish on an approval, and so whose
 /// body edits after it are judged whole: the candidates and their epics, the
 /// plans, the refines, the questions a ticked Retry starts, the finishes and
 /// the parks owed a cycle. Only one that was ever edited, as one with no edit
 /// has no history to read.
-fn edit_wanted(s: &Value, q: &github::Queue, candidates: &[u64]) -> Vec<u64> {
+fn edit_wanted(s: &Value, q: &queue_shapes::Queue, candidates: &[u64]) -> Vec<u64> {
     let mut want: BTreeSet<u64> = candidates.iter().copied().collect();
     for key in ["plans", "refines", "asking"] {
         want.extend(numbers(&s[key]));
@@ -1142,7 +1266,7 @@ fn edit_histories(
 /// one source of the label, so an issue it did not answer for is not blocked:
 /// it is read as no other rule reads it, rather than written as blocked with
 /// nothing behind it.
-fn is_blocked(q: &github::Queue, n: u64) -> bool {
+fn is_blocked(q: &queue_shapes::Queue, n: u64) -> bool {
     q.open
         .iter()
         .any(|o| o.number == n && has(&o.labels, crate::decide::BLOCKED))
@@ -1157,7 +1281,7 @@ fn is_blocked(q: &github::Queue, n: u64) -> bool {
 /// candidate. An asking issue is read once, by the question read, but it stays
 /// a candidate of rule 6: the rule writes its comments and its blockers from
 /// the answer it already has.
-fn blocked_list(q: &github::Queue, candidates: &[u64], asking: &[u64]) -> Vec<u64> {
+fn blocked_list(q: &queue_shapes::Queue, candidates: &[u64], asking: &[u64]) -> Vec<u64> {
     candidates
         .iter()
         .copied()
@@ -1181,7 +1305,7 @@ fn park_lifts(park: &Value) -> bool {
 /// may lift. An asking issue is read once, by the question read.
 fn lifting_parks(
     asked: &store::Asked,
-    q: &github::Queue,
+    q: &queue_shapes::Queue,
     candidates: &[u64],
     asking: &[u64],
 ) -> Vec<u64> {
@@ -1208,7 +1332,7 @@ fn lifting_parks(
 /// all `Unread(Cut)` at the board, so every issue they hold stays held.
 fn blocker_reads(
     board: Option<&mut dyn Board>,
-    q: &github::Queue,
+    q: &queue_shapes::Queue,
     candidates: &[u64],
     comments: &BTreeMap<u64, Value>,
     asked_of: &BTreeMap<u64, Value>,
@@ -1246,8 +1370,8 @@ fn blocker_reads(
 /// Whether the poll stops at the pause, as decide finds it: this host's
 /// flag, and nothing else.
 /// Whether the poll may start a cycle at all: not paused, and an issue ready
-/// or approved by `tehas start`. A poll that can start nothing has no start for
-/// the push probe to free, and asks the sandbox nothing.
+/// or approved by `tehas start`. A poll that can start nothing has no start
+/// for an aged push fault to free.
 pub fn may_start(s: &Value) -> bool {
     let waiting = |k: &str| s[k].as_array().is_some_and(|a| !a.is_empty());
     !paused(s) && (waiting("ready") || waiting("host_starts"))
@@ -1265,19 +1389,14 @@ fn own_pull(p: &Value, c: &Settings) -> bool {
     tehas_core::accounts::own_pull(p, &c.repo, &c.bot_login, |a| c.allowed(a))
 }
 
-/// Which open pull requests name an open issue with a closing keyword in their
-/// own description, written to `pulls_name` of the snapshot by issue number.
-///
-/// A body is read once per keyword it holds, not once per open issue: a page of
-/// 25 issues over 100 bodies is 2500 matches otherwise, and most descriptions
-/// hold no keyword at all. The nodes are what the page answered: a list of no
-/// shape a rule reads holds nothing, and no issue is held on a body no poll read.
-fn names_from_bodies(s: &mut Value, pulls: &Value, open: &[github::Open], c: &Settings) {
-    let Some(nodes) = pulls.as_array() else {
-        return;
-    };
-    let mentions: BTreeMap<u64, Vec<u64>> = nodes
-        .iter()
+/// The numbers each open pull request that may hold an issue (`own_pull`)
+/// names with a closing keyword in its description, by pull request.
+fn mentions(q: &queue_shapes::Queue, c: &Settings) -> BTreeMap<u64, Vec<u64>> {
+    q.open_pulls
+        .as_ref()
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
         .filter(|p| own_pull(p, c))
         .filter_map(|p| {
             let pr = p.get("number").and_then(Value::as_u64)?;
@@ -1286,20 +1405,61 @@ fn names_from_bodies(s: &mut Value, pulls: &Value, open: &[github::Open], c: &Se
             let body = p.get("body").and_then(Value::as_str).unwrap_or("");
             Some((pr, closing_numbers(body)))
         })
-        .collect();
+        .collect()
+}
+
+/// Which open pull requests name an open issue with a closing keyword in their
+/// own description, written to `pulls_name` of the snapshot by issue number,
+/// and the link the code host's handle gives each named pull request, written
+/// to `pulls_link` by pull request: where a handle stands, rule 6 takes the
+/// address from it rather than spell it.
+///
+/// A body is read once per keyword it holds, not once per open issue: a page of
+/// 25 issues over 100 bodies is 2500 matches otherwise, and most descriptions
+/// hold no keyword at all. The nodes are what the page answered: a list of no
+/// shape a rule reads holds nothing, and no issue is held on a body no poll read.
+fn names_from_bodies(
+    s: &mut Value,
+    q: &queue_shapes::Queue,
+    c: &Settings,
+    host: Option<&(dyn tehas_ports::CodeHost + '_)>,
+) {
+    let mentions = mentions(q, c);
     let mut names: Map<String, Value> = Map::new();
-    for o in open {
+    let mut named: BTreeSet<u64> = BTreeSet::new();
+    for o in &q.open {
         let hits: Vec<u64> = mentions
             .iter()
             .filter(|(pr, hits)| **pr != o.number && hits.contains(&o.number))
             .map(|(pr, _)| *pr)
             .collect();
         if !hits.is_empty() {
+            named.extend(hits.iter().copied());
             names.insert(o.number.to_string(), json!(hits));
+        }
+    }
+    // The pull request is a change of the code host: its handle holds the
+    // link the change's own read gives, made without a request. A handle that
+    // stands nowhere, or one that cannot link the pull request, writes
+    // nothing: rule 6 then spells the address as it did before the handle
+    // carried it.
+    let mut links: Map<String, Value> = Map::new();
+    if let Some(h) = host {
+        for pr in named {
+            let Some(no) = tehas_ports::ChangeNo::new(pr) else {
+                continue;
+            };
+            let what = tehas_ports::Cite::Change(tehas_ports::Ref::Here(no));
+            if let Some(link) = h.link(&what) {
+                links.insert(pr.to_string(), json!(link.as_str()));
+            }
         }
     }
     if !names.is_empty() {
         s["pulls_name"] = Value::Object(names);
+    }
+    if !links.is_empty() {
+        s["pulls_link"] = Value::Object(links);
     }
 }
 
@@ -1350,7 +1510,7 @@ fn refreshing_list(
         activity: None,
     };
     let bound = tehas_ports::Bound::new(1000).expect("1000 is a bound");
-    match read(|| b.open_changes(&ask, bound)) {
+    match again(|| b.open_changes(&ask, bound)) {
         Ok(items) => Value::Array(board::refreshing_items(items.items(), &mark_name)),
         Err(_) => json!({"failed": true}),
     }
@@ -1372,7 +1532,7 @@ fn activity_all(
             let Some(no) = tehas_ports::ChangeNo::new(*n) else {
                 return json!({"failed": true});
             };
-            match read(|| h.activity(no, tehas_ports::Window::Whole(tehas_ports::ALL_MAX))) {
+            match again(|| h.activity(no, tehas_ports::Window::Whole(tehas_ports::ALL_MAX))) {
                 Ok(took) if !took.more => board::change_activity(&took.items, &mark_name),
                 _ => json!({"failed": true}),
             }
@@ -1393,7 +1553,7 @@ fn history_all(
             let got = NonZeroU64::new(*n)
                 .and_then(|no| tickets.as_deref_mut().map(|t| credit::whole_history(t, no)));
             match page_events(&got) {
-                Some(items) => github::events(&json!({github::TIMELINE: {"nodes":
+                Some(items) => queue_shapes::events(&json!({queue_shapes::TIMELINE: {"nodes":
                     board::event_nodes(items, &mark_name)}})),
                 None => json!({"failed": true}),
             }
@@ -1418,30 +1578,10 @@ fn pull_from_host(
         return json!({"failed": true});
     };
     let bound = tehas_ports::Bound::new(u32::MAX).expect("a count is a bound");
-    match read(|| h.change(no, bound)) {
+    match again(|| h.change(no, bound)) {
         Ok(ch) => board::pull(&ch.digest, work, words),
         Err(o) => json!({"failed": true, "line": o.line()}),
     }
-}
-
-/// The label events of several issues or pull requests, read side by side
-/// through `Calls::gh_all`: one answer per number, in the order given.
-fn events_all(calls: &mut Calls, repo: &str, ns: &[u64]) -> Vec<Value> {
-    let reads: Vec<Vec<String>> = ns
-        .iter()
-        .map(|n| {
-            vec![
-                "api".into(),
-                format!("repos/{repo}/issues/{n}/events?per_page=100"),
-                "--paginate".into(),
-            ]
-        })
-        .collect();
-    calls
-        .gh_all(&reads)
-        .into_iter()
-        .map(|r| r.unwrap_or_else(|_| json!({"failed": true})))
-        .collect()
 }
 
 fn numbers(list: &Value) -> Vec<u64> {
@@ -1462,7 +1602,7 @@ fn bot_prs(host: Option<&mut (dyn tehas_ports::CodeHost + '_)>, since: Option<u6
     let Some(since) = since else {
         return json!([]);
     };
-    let Some(list) = super::own::bot_changes(host, since as i64, owed) else {
+    let Some(list) = super::own::bot_changes(host, since as i64, passing) else {
         return json!({"failed": true});
     };
     list.iter()
@@ -1484,6 +1624,48 @@ mod tests {
     use tehas_ports::fake::World;
     use tehas_ports::{Mark, TicketKey};
 
+    /// Each issue the board cut is read again from its labels, its history
+    /// said cut, up to the poll's cap of such reads; one whose second read
+    /// fails too, and each past the cap, stays the board's cut item
+    /// (#5657).
+    #[test]
+    fn a_cut_issue_is_read_again_from_its_labels_up_to_the_cap() {
+        use tehas_ports::{Act, Actor, Caller, Scope, Site, Whole};
+        let max = LABEL_READS_MAX as u64;
+        let world = (1..=max).fold(World::new().named("acme/widget"), |w, n| {
+            w.ticket(n, |t| t.title("t").mark(Mark::Act(Act::Approve)))
+        });
+        let mut board = tehas_ports::fake::FakeSite::new(&world)
+            .board(&Actor::Ours(Scope::Full), Caller::new("test"))
+            .unwrap();
+        // #99 is no issue of the site: its second read fails too.
+        let key = |n: u64| TicketKey::Number(NonZeroU64::new(n).unwrap());
+        let cut = || Err(Outcome::Unread(Unread::Cut));
+        let mut work = tehas_ports::OpenWork::default();
+        work.items = Whole::new(
+            std::iter::once(99)
+                .chain(1..=max)
+                .map(|n| (key(n), cut()))
+                .collect(),
+        );
+        let mut said = Vec::new();
+        let got = from_labels(board.as_mut(), work, None, &mut said);
+        let items = got.items.items();
+        assert_eq!(items[0], (key(99), cut()));
+        for (k, item) in &items[1..max as usize] {
+            let item = item.as_ref().unwrap_or_else(|o| panic!("{k:?}: {o:?}"));
+            assert!(item.ticket.history.more, "{k:?}: its history is said cut");
+            assert!(item.ticket.history.items.is_empty(), "{k:?}");
+            assert_eq!(item.ticket.digest.marks, vec![Mark::Act(Act::Approve)]);
+        }
+        assert_eq!(items[max as usize], (key(max), cut()), "past the cap");
+        assert_eq!(said.len(), max as usize - 1, "{said:?}");
+        assert_eq!(
+            said[0],
+            "the label history of #1 is past what the board's read holds: it is read from its labels, and none of them is credited unless its own history reads whole"
+        );
+    }
+
     /// The page shows a whole history it read, refuses one that failed,
     /// and refuses one that came back holding more than it took: the
     /// judge reads that answer as a cut history, and the page does not
@@ -1492,7 +1674,7 @@ mod tests {
     fn the_events_answer_refuses_a_history_holding_more_than_it_took() {
         let mark_name = &|_: &Mark| String::new();
         let answer = |got: &Option<Got<Took<TicketEvent>>>| match page_events(got) {
-            Some(items) => github::events(&json!({github::TIMELINE: {"nodes":
+            Some(items) => queue_shapes::events(&json!({queue_shapes::TIMELINE: {"nodes":
                 board::event_nodes(items, mark_name)}})),
             None => json!({"failed": true}),
         };
@@ -1537,7 +1719,7 @@ mod tests {
                 world.edit_elsewhere(&world.key(*n), "edited", "alice");
             }
         }
-        let q = github::Queue {
+        let q = queue_shapes::Queue {
             open: board::fake::page(&world),
             closed_running: Vec::new(),
             open_pulls: None,
@@ -1554,8 +1736,8 @@ mod tests {
     /// a board answer it.
     #[test]
     fn no_board_leaves_every_blocker_unread() {
-        let q = github::Queue {
-            open: vec![github::Open {
+        let q = queue_shapes::Queue {
+            open: vec![queue_shapes::Open {
                 number: 21,
                 labels: vec![crate::decide::BLOCKED.to_string()],
                 node: Value::Null,
@@ -1578,8 +1760,8 @@ mod tests {
 
     #[test]
     fn a_merged_change_is_read_as_merged() {
-        let q = github::Queue {
-            open: vec![github::Open {
+        let q = queue_shapes::Queue {
+            open: vec![queue_shapes::Open {
                 number: 21,
                 labels: vec![crate::decide::BLOCKED.to_string()],
                 node: Value::Null,
@@ -1662,11 +1844,13 @@ mod tests {
     /// The board of a case on the ports' fake: its queue reads come from
     /// `queue`, and its tickets the blockers of `states` (a number and OPEN
     /// or CLOSED, or MERGED for a merged change), each `as_blockers` it is
-    /// asked kept in `asked`.
+    /// asked kept in `asked`, and each `open_changes` it is asked, by the
+    /// words of its filter, in `changes`.
     struct Board {
         queue: Box<dyn tehas_ports::Board + Send>,
         blockers: Box<dyn tehas_ports::Board + Send>,
         asked: std::sync::Arc<std::sync::Mutex<Vec<Vec<u64>>>>,
+        changes: std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>>,
     }
 
     /// The board of a case: the queue's, and the blockers' states of the
@@ -1710,15 +1894,16 @@ mod tests {
                     .board(&by, caller)
                     .unwrap(),
                 asked: Default::default(),
+                changes: Default::default(),
             }
         }
     }
 
     impl tehas_ports::Reports for Board {
-        fn take_reports(&mut self) -> Vec<tehas_ports::Report> {
-            let mut r = self.queue.take_reports();
-            r.extend(self.blockers.take_reports());
-            r
+        fn take_reports(&mut self) -> tehas_ports::Got<Vec<tehas_ports::Report>> {
+            let mut r = self.queue.take_reports()?;
+            r.extend(self.blockers.take_reports()?);
+            Ok(r)
         }
     }
 
@@ -1775,6 +1960,13 @@ mod tests {
             ask: &tehas_ports::ChangeAsk,
             bound: tehas_ports::Bound,
         ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::ChangeItem>> {
+            let words = ask
+                .filter
+                .carrying
+                .iter()
+                .map(|m| format!("{m:?}"))
+                .collect();
+            self.changes.lock().unwrap().push(words);
             self.queue.open_changes(ask, bound)
         }
     }
@@ -1789,9 +1981,12 @@ mod tests {
     }
 
     /// `blocked` with the given issues alone.
+    /// Named for the setting's repository: the poll reads the project's name
+    /// from the code host's facts and the rules hold a poll whose name
+    /// disagrees with the setting.
     fn blocked_of(numbers: &[u64]) -> World {
         use tehas_ports::{Act, At};
-        let blocked = World::new();
+        let blocked = World::new().named("acme/widget");
         blocked.set_now(At::new(
             tehas_core::time::from_iso("2026-10-02T00:00:00Z").unwrap(),
         ));
@@ -1821,16 +2016,11 @@ mod tests {
                  "userContentEdits": {"totalCount": 0, "nodes": []}}
             ]}}}}})
         };
-        let labeled = || {
-            json!([{"event": "labeled", "label": {"name": crate::decide::BLOCKED},
-                    "actor": {"login": "alice"}, "created_at": "2026-10-02T00:00:00Z"}])
-        };
         json!({
             // The three issues are the candidates of rule 6.
             "blocked": [{"number": 21, "labels": [{"name": crate::decide::BLOCKED}]},
                         {"number": 22, "labels": [{"name": crate::decide::BLOCKED}]},
                         {"number": 23, "labels": [{"name": crate::decide::BLOCKED}]}],
-            "events": {"21": labeled(), "22": labeled(), "23": labeled()},
             "comments": {"21": comment("<!-- tehas:blocked by=11 -->"),
                          "22": comment("<!-- tehas:blocked by=11,12 -->"),
                          "23": comment("<!-- tehas:blocked by=13 -->")},
@@ -1844,52 +2034,6 @@ mod tests {
         std::fs::write(dir.join(format!(".{name}")), v.to_string()).unwrap();
     }
 
-    /// The reads a poll of the blocked world makes, in the order the stub asks
-    /// them. A `gh` read is told apart by the word only its own arguments carry,
-    /// and the first word a call holds picks the answer, so the order of this
-    /// table is the disambiguation. `fixture` holds either the bytes of the
-    /// answer, or the name of a file beside the programs to read; a name ending
-    /// in `-` takes the number out of the call, because the comment read and the
-    /// events read answer one issue at a time. A read whose `fails` is set is
-    /// answered as a call GitHub refused. A new read of the poll costs one entry
-    /// here and nothing else.
-    struct Read {
-        /// The word a call's arguments must hold for this entry to answer it.
-        word: &'static str,
-        fixture: &'static str,
-        fails: bool,
-    }
-
-    const READS: &[Read] = &[
-        Read {
-            word: "check-runs",
-            fixture: r#"{"check_runs":[]}"#,
-            fails: false,
-        },
-        Read {
-            word: "events?per_page=100",
-            fixture: "events-",
-            fails: false,
-        },
-        Read {
-            word: "tehas:refreshing",
-            fixture: "refreshing",
-            fails: false,
-        },
-        // Last: every other REST path holds this word too, and the first
-        // word a call's arguments hold picks the answer.
-        Read {
-            word: "repos/acme/widget",
-            fixture: r#"{"full_name":"acme/widget"}"#,
-            fails: false,
-        },
-    ];
-
-    /// Whether a table entry names a file to read rather than holding its bytes.
-    fn is_fixture(answer: &str) -> bool {
-        !answer.starts_with('{')
-    }
-
     /// The home of a case. `broken` names issues whose comments the site
     /// refuses to give; the queue is told of them in `seed`, not here.
     fn host(world: &Value) -> tehas_core::testdir::TestDir {
@@ -1899,16 +2043,6 @@ mod tests {
         std::fs::create_dir_all(Home::new(&*dir).state(State::Refreshes)).unwrap();
         std::fs::create_dir_all(dir.join("logs")).unwrap();
 
-        // The stub's own list of words is held in w-10.. and asked of the table
-        // by `tr`: the first word a call's arguments hold picks the answer, so
-        // the order of the table is the disambiguation, and a word may hold a
-        // `?`, so the shell sees the list as one word per line and never
-        // splits it further.
-        let words: Vec<&'static str> = READS.iter().map(|r| r.word).collect();
-        assert_eq!(words.len(), 4, "the stub's list holds one word a read");
-        // One word a line; the stub reads it with IFS set to the newline alone,
-        // so a word that holds a space stays one word.
-        std::fs::write(dir.join("words"), words.join("\n")).unwrap();
         std::fs::write(
             dir.join("store-words"),
             ["plan-show", "history-show", "park-show"].join("\n"),
@@ -1931,70 +2065,15 @@ mod tests {
             )
             .unwrap();
         }
-        for (n, r) in READS.iter().enumerate() {
-            let answer = format!(
-                "{}{}",
-                if r.fails { "!" } else { "" },
-                if is_fixture(r.fixture) {
-                    format!(".{}", r.fixture)
-                } else {
-                    r.fixture.to_string()
-                }
-            );
-            std::fs::write(dir.join(format!("w-{}", n + 1)), answer).unwrap();
-        }
         fixture(&dir, "states", &world["states"]);
-        if let Some(r) = world.get("refreshing") {
-            fixture(&dir, "refreshing", r);
-        }
-        // The events reads named in `together` wait, each, until every one of
-        // them has started: they answer only when they run side by side, and
-        // a read of them one at a time gives up and is refused. The wait is
-        // for the count, bounded well inside the call's own bound.
-        for n in world["together"].as_array().into_iter().flatten() {
-            std::fs::write(dir.join(format!("together-{n}")), "").unwrap();
-        }
-        for (n, events) in world["events"].as_object().into_iter().flatten() {
-            fixture(&dir, &format!("events-{n}"), events);
-        }
 
-        // `answer` takes the status its caller leaves: 0 for an answer, 1 for
-        // the fixture that asked to be refused.
+        // The gh stub only records and fails: the poll asks the ports, and a
+        // call that came back to a gh process is a read that should not have
+        // been made.
         stub(
             &dir.join("bin"),
             "gh",
-            r#"i=0
-OLDIFS=$IFS
-IFS=$(printf '\nX')
-IFS=${IFS%X}
-for word in $(cat "$here/../words"); do
-  i=$((i + 1))
-  a=$(cat "$here/../w-$i")
-  case "$line" in
-    *"$word"*)
-      case "$a" in
-        .*) key=$(printf '%s' "$line" | sed -n 's|.*/issues/\([0-9]*\)/events.*|\1|p')
-            [ -n "$key" ] || key=$(printf '%s' "$line" | sed -n 's/.*number=\([0-9]*\).*/\1/p')
-            f="$here/../$a$key"
-            if [ -n "$key" ] && [ -f "$here/../together-$key" ]; then
-              : >"$here/../started-$key"
-              want=$(ls "$here/.." | grep -c '^together-')
-              tries=0
-              while [ "$(ls "$here/.." | grep -c '^started-')" -lt "$want" ]; do
-                tries=$((tries + 1))
-                [ "$tries" -le 100 ] || { printf 'alone' >&2; printf '{}' >"$out"; answer 1; }
-                sleep 0.05
-              done
-            fi
-            [ -f "$f" ] || { printf '{}' >"$out"; answer 1; }
-            cat "$f" >"$out" ;;
-        *) printf '%s' "$a" >"$out" ;;
-      esac
-      answer 0 ;;
-  esac
-done
-IFS=$OLDIFS
-printf '{}' >"$out""#,
+            "printf 'the poll asked gh: %s\\n' \"$line\" >&2\nanswer 1",
         );
         // The store says it holds nothing. `batch` answers its own request the
         // way the store does: the shape of that answer is the store's contract,
@@ -2046,7 +2125,9 @@ case "$line" in
     rm -f "$req"
     printf '{"api":1,"ok":true,"verb":"batch","answers":%s}' "$acc" >"$out"
     answer 0 ;;
-  $(sed -n 1p "$here/../store-words")*) printf '%s' '{"api":1,"ok":true,"verb":"plan-show","sessions":[]}' >"$out" ;;
+  # The open planning sessions a case wrote beside the programs, or none.
+  $(sed -n 1p "$here/../store-words")*) if [ -f "$here/../.sessions" ]; then cat "$here/../.sessions" >"$out"
+    else printf '%s' '{"api":1,"ok":true,"verb":"plan-show","sessions":[]}' >"$out"; fi ;;
   cycle-show*) printf '%s' '{"api":1,"ok":true,"verb":"cycle-show","cycles":[]}' >"$out" ;;
   $(sed -n 2p "$here/../store-words")*) printf '%s' '{"api":1,"ok":true,"verb":"history-show","rows":[]}' >"$out" ;;
   $(sed -n 3p "$here/../store-words")*) printf '%s' '{"api":1,"ok":true,"verb":"park-show","parks":[]}' >"$out" ;;
@@ -2054,6 +2135,9 @@ case "$line" in
   # The approvals of `tehas start` a case wrote beside the programs, or none.
   approval-hosts*) if [ -f "$here/../.approval-hosts" ]; then cat "$here/../.approval-hosts" >"$out"
     else printf '%s' '{"api":1,"ok":true,"verb":"approval-hosts","waiting":[]}' >"$out"; fi ;;
+  # The newest start of each issue a case wrote beside the programs, or none.
+  approval-used*) if [ -f "$here/../.approval-used" ]; then cat "$here/../.approval-used" >"$out"
+    else printf '%s' '{"api":1,"ok":true,"verb":"approval-used","used":[],"starts":[]}' >"$out"; fi ;;
   # The answer of any other verb is the one line of its own: a store of this
   # host has nothing to say. The leading dot is spelled out so that the body
   # file `tehas_core::testing` leaves beside the program cannot answer for a
@@ -2130,17 +2214,11 @@ esac"#,
     fn wide_world(count: u64) -> (Value, World) {
         let mut w = world();
         let comment = w["comments"]["21"].clone();
-        let labeled = w["events"]["21"].clone();
         let numbers: Vec<u64> = (21..21 + count).collect();
         w["blocked"] = numbers
             .iter()
             .map(|n| json!({"number": n, "labels": [{"name": crate::decide::BLOCKED}]}))
             .collect();
-        w["events"] = numbers
-            .iter()
-            .map(|n| (n.to_string(), labeled.clone()))
-            .collect::<serde_json::Map<String, Value>>()
-            .into();
         w["comments"] = numbers
             .iter()
             .map(|n| (n.to_string(), comment.clone()))
@@ -2233,22 +2311,18 @@ esac"#,
             .collect()
     }
 
-    /// The whole poll of a world: the snapshot, the calls the stubs recorded, what
-    /// the poll counted of them, and what it asked the store. The host lives only
-    /// as long as this call, so a case cannot leave it behind. The clock of
+    /// The whole poll of a world: the snapshot, the calls the stubs recorded,
+    /// and what it asked the store. The host lives only as long as this call,
+    /// so a case cannot leave it behind. The clock of
     /// `run.rs` is held for the whole of it: the poll's reads are measured against
     /// that clock, and a retry case of `run.rs` that set it while one of them ran
     /// would be the reason the read gave up.
-    fn poll(world: &Value, broken: &[u64]) -> (Value, Vec<String>, u32, Vec<String>) {
+    fn poll(world: &Value, broken: &[u64]) -> (Value, Vec<String>, Vec<String>) {
         poll_with(world, broken, &settings())
     }
 
     /// `poll`, under settings of the case's own.
-    fn poll_with(
-        world: &Value,
-        broken: &[u64],
-        c: &Settings,
-    ) -> (Value, Vec<String>, u32, Vec<String>) {
+    fn poll_with(world: &Value, broken: &[u64], c: &Settings) -> (Value, Vec<String>, Vec<String>) {
         poll_q(&blocked(), world, broken, c)
     }
 
@@ -2260,14 +2334,14 @@ esac"#,
         world: &Value,
         broken: &[u64],
         c: &Settings,
-    ) -> (Value, Vec<String>, u32, Vec<String>) {
-        let (snap, gh_calls, gh, store, _) = poll_h_asked(queue, world, broken, c, true);
-        (snap, gh_calls, gh, store)
+    ) -> (Value, Vec<String>, Vec<String>) {
+        let (snap, gh_calls, store, _) = poll_h_asked(queue, world, broken, c, true);
+        (snap, gh_calls, store)
     }
 
     /// `poll_q`, and without the code host handle at all when `pulls` is
     /// false: a wiring that made none, where the open pull requests are
-    /// nothing known rather than none open. The fifth part is the numbers
+    /// nothing known rather than none open. The fourth part is the numbers
     /// of each read of the blockers' states.
     fn poll_h_asked(
         queue: &World,
@@ -2275,12 +2349,12 @@ esac"#,
         broken: &[u64],
         c: &Settings,
         pulls: bool,
-    ) -> (Value, Vec<String>, u32, Vec<String>, Vec<Vec<u64>>) {
+    ) -> (Value, Vec<String>, Vec<String>, Vec<Vec<u64>>) {
         let _clock = crate::read::run::no_case_clock();
         let dir = host(world);
         seed(queue, &world.to_string(), broken);
         let fault = world["note-edits-fault"].as_bool().unwrap_or(false);
-        let mut src = sources_of(&dir, queue, pulls, fault);
+        let mut src = sources_of(&dir, queue, pulls, fault, None);
         let board = test_board(queue, &dir);
         let asked = std::sync::Arc::clone(&board.asked);
         src.board = Some(Box::new(board));
@@ -2288,19 +2362,12 @@ esac"#,
             Ok(s) => s,
             Err(f) => panic!("the stubs answer: {}", f.line),
         };
-        let gh = src.calls.gh_count;
         let asked = asked.lock().unwrap().clone();
-        (
-            snap,
-            calls_of(&dir, "gh"),
-            gh,
-            calls_of(&dir, "store"),
-            asked,
-        )
+        (snap, calls_of(&dir, "gh"), calls_of(&dir, "store"), asked)
     }
 
     fn sources(dir: &Path) -> Sources<'_> {
-        sources_of(dir, &blocked(), true, false)
+        sources_of(dir, &blocked(), true, false, None)
     }
 
     /// `sources` with the queue's handles of the ports' fake: the board,
@@ -2311,6 +2378,7 @@ esac"#,
         queue: &World,
         pulls: bool,
         note_edits_fault: bool,
+        guard: Option<&tehas_ports::fake::Faulty<tehas_ports::fake::FakeSite>>,
     ) -> Sources<'a> {
         use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp};
         use tehas_ports::{Actor, Caller, Scope, Site};
@@ -2320,7 +2388,12 @@ esac"#,
                 .on(Op::Tickets(TicketsOp::NoteEdits), Fault::Unreachable)
         };
         let (by, caller) = (Actor::Ours(Scope::Full), Caller::new("test"));
-        let tickets: Box<dyn tehas_ports::Tickets> = if note_edits_fault {
+        let tickets: Box<dyn tehas_ports::Tickets> = if let Some(site) = guard {
+            // The port-read guard of a case: the tickets handles come from
+            // the caller's `Faulty`, which keeps the list of every call, so
+            // a read the rules must not make stands there in the open.
+            site.tickets(&by, caller).unwrap()
+        } else if note_edits_fault {
             faulty().tickets(&by, caller).unwrap()
         } else {
             plain.tickets(&by, caller).unwrap()
@@ -2336,12 +2409,7 @@ esac"#,
                 home: Some(dir.to_string_lossy().into_owned()),
                 bound: Duration::from_secs(10),
                 store_bound: Duration::from_secs(10),
-                gh: Some(dir.join("bin").join("gh").to_string_lossy().into_owned()),
                 store: dir.join("bin").join("store").to_string_lossy().into_owned(),
-                gh_count: 0,
-                gh_token: None,
-                retry: run::RetryPolicy::default(),
-                run_gh: run::gh_process,
             },
             systemctl: "true".into(),
             now: 1_793_404_800,
@@ -2368,7 +2436,6 @@ esac"#,
             said: Vec::new(),
             credit: None,
             faults: Vec::new(),
-            gh_on_host: true,
         }
     }
 
@@ -2489,7 +2556,6 @@ esac"#,
         assert!(f.line.starts_with("ERROR: "), "{}", f.line);
         assert!(f.line.contains(State::ReadOnly.relative()), "{}", f.line);
         assert!(f.line.contains("does nothing"), "{}", f.line);
-        assert!(f.ran.is_none());
         std::fs::remove_file(&records).unwrap();
         let snap = snapshot(&mut sources(&dir), &c).unwrap_or_else(|f| panic!("{}", f.line));
         assert_eq!(snap["read_only_ran"], json!([]));
@@ -2505,8 +2571,8 @@ esac"#,
         let dir = host(&world());
         let (by, caller) = (Actor::Ours(Scope::Full), Caller::new("test"));
         for (fault, kind) in [
-            (Fault::Forbidden, "GitHub refused the call"),
-            (Fault::Unreachable, "GitHub could not be reached"),
+            (Fault::Forbidden, "the adapter refused the call"),
+            (Fault::Unreachable, "the adapter could not be reached"),
         ] {
             let mut src = sources(&dir);
             src.tickets = Some(
@@ -2554,9 +2620,10 @@ esac"#,
     }
 
     /// Two blocked issues that share a blocker read their comments through
-    /// the tickets port and their blockers once: no gh call reads a comment,
-    /// one call answers the states of every blocker the queue names, and each
-    /// issue is given only the numbers its own comment names (#1161).
+    /// the tickets port and their blockers once: the poll asks the gh stub
+    /// nothing at all, one call answers the states of every blocker the
+    /// queue names, and each issue is given only the numbers its own
+    /// comment names (#1161).
     ///
     /// The contract is asserted against the shape of the calls and against
     /// `Snapshot::parse`, the type the rules actually read: a read that went
@@ -2565,18 +2632,12 @@ esac"#,
     #[test]
     fn the_blocked_issues_read_their_comments_side_by_side_and_their_blockers_once() {
         let w = world();
-        let (snap, calls, gh_count, store, blocker_reads) =
+        let (snap, calls, store, blocker_reads) =
             poll_h_asked(&blocked(), &w, &[], &settings(), true);
 
-        // No gh call reads a comment: the notes come through the tickets
-        // port, and the queries a comment used to pay are gone. The one
-        // call that remains per issue is its events.
-        assert!(
-            calls
-                .iter()
-                .all(|c| !c.contains("comments(last") && !c.contains("nodes(ids:")),
-            "no gh call reads a comment: {calls:?}"
-        );
+        // The poll asks the gh stub nothing: the notes, the events and the
+        // blockers all come through the ports.
+        assert!(calls.is_empty(), "the poll makes no gh call: {calls:?}");
         // The states of every blocker are one read of the board. #23 names
         // #13, which no other issue names, so a read of the same list one
         // issue at a time costs three reads here, not one.
@@ -2584,12 +2645,6 @@ esac"#,
             blocker_reads,
             [vec![11, 12, 13]],
             "the states of the blockers are one read of each blocker once"
-        );
-        // The poll's own record of what it paid agrees with the stub's.
-        assert_eq!(
-            gh_count as usize,
-            calls.len(),
-            "the poll counted every gh call it made"
         );
 
         // Each issue holds its own numbers, from that one answer, and the shape
@@ -2667,7 +2722,7 @@ esac"#,
             .ticket(41, |t| t.title("issue 41").kind(tehas_ports::Kind::Task));
         let mut c = settings();
         c.improvement_type = Some("Improvement".into());
-        let (snap, calls, _, _) = poll_q(&typed, &w, &[], &c);
+        let (snap, calls, _) = poll_q(&typed, &w, &[], &c);
         // The fake's types beside the two the world names.
         let types = snap["issue_types"].as_array().unwrap();
         assert!(
@@ -2680,7 +2735,7 @@ esac"#,
         assert_eq!(snap["issues"]["41"]["work"]["labels"], json!([]));
         assert!(!calls.iter().any(|c| c.contains("issues/40/events")));
 
-        let (snap, _, _, _) = poll_q(&typed, &w, &[], &settings());
+        let (snap, _, _) = poll_q(&typed, &w, &[], &settings());
         assert_eq!(snap["issues"]["40"]["work"]["labels"], json!([]));
         assert!(snap.get("issue_types").is_none());
     }
@@ -2705,7 +2760,7 @@ esac"#,
             })
             .ticket(32, |t| t.title(epic).marked(Mark::Epic, "alice"))
             .ticket(33, |t| t.title("feat: a part of epic 30"));
-        let (snap, calls, _, _) = poll_q(&epics, &w, &[], &settings());
+        let (snap, calls, _) = poll_q(&epics, &w, &[], &settings());
         assert_eq!(snap["epic_titled"], json!([30, 31]));
         // #30's events are read through the tickets port, as the credit
         // judge's read of it is: the page's REST read beside it is gone, so
@@ -2741,12 +2796,8 @@ esac"#,
                 .mark(Mark::Epic)
                 .event(Happened::Marked(Mark::Epic), Some("bob"), at)
         });
-        let mut w = world();
-        // The answer the REST read would have given, had it been made: no
-        // rule may read this, for the read is not made.
-        w["events"]["30"] = json!([{"event": "labeled", "label": {"name": crate::decide::BLOCKED},
-            "actor": {"login": "alice"}, "created_at": "2026-09-01T00:00:00Z"}]);
-        let (snap, calls, _, _) = poll_q(&epics, &w, &[], &settings());
+        let w = world();
+        let (snap, calls, _) = poll_q(&epics, &w, &[], &settings());
         let read = calls
             .iter()
             .filter(|c| c.contains("issues/30/events?"))
@@ -2760,124 +2811,220 @@ esac"#,
         assert_eq!(ev[0]["created_at"], json!("2026-10-01T00:00:00Z"));
     }
 
-    /// A ready issue whose page timeline was cut right after the `tehas:ready`
-    /// its last cycle started on: the newest application on the page is that
-    /// used approval, so the guard sees nothing wrong, and every start would be
-    /// refused as an approval that started a cycle already. The events are read
-    /// whole, and the person's newer label is what the rules see. An issue whose
-    /// page shows a label newer than its last start costs no read.
+    /// A ready issue whose newest application on the page is no newer than
+    /// the approval its last start used is read whole again: the page holds
+    /// only the newest retitle, and the read of the tickets history holds
+    /// them all, which is what the rules see. An issue whose page shows a
+    /// newer application costs no such read.
     #[test]
     fn a_ready_label_no_newer_than_the_last_start_reads_the_events_whole() {
-        use tehas_ports::{Act, At, Happened, Mark, State};
+        use tehas_ports::{Act, At, Happened, Mark};
         let mut w = world();
         let ready = Mark::Act(Act::Approve);
-        let question = Mark::State(State::Question);
-        let whole = [
-            (true, "2026-10-02T22:13:03Z", &ready, "alice"),
-            (false, "2026-10-03T02:30:05Z", &ready, "tehas-bot"),
-            (true, "2026-10-03T03:00:07Z", &question, "tehas-bot"),
-            (false, "2026-10-03T12:26:07Z", &question, "alice"),
-            (true, "2026-10-03T12:26:07Z", &ready, "alice"),
-        ];
         let at = |iso: &str| Some(At::new(tehas_core::time::from_iso(iso).unwrap()));
-        let issue = |t: tehas_ports::fake::TicketSpec, n: u64, events: usize| {
-            whole[..events].iter().fold(
-                t.title(&format!("issue {n}"))
-                    .text("Words.")
-                    .mark(ready.clone()),
-                |t, (on, iso, mark, who)| {
-                    let what = match on {
-                        true => Happened::Marked((*mark).clone()),
-                        false => Happened::Unmarked((*mark).clone()),
-                    };
-                    t.event(what, Some(who), at(iso))
-                },
-            )
+        let retitle = |from: &str, to: &str| Happened::Retitled {
+            from: from.to_string(),
+            to: to.to_string(),
         };
-        // #50 is cut after its first event, #51 is whole.
+        // #50 shows its one application of the ready label, stamped with the
+        // approval its last start used, and its page cut leaves the earlier
+        // retitle out. #51 shows a newer application and is left alone.
         let ready_world = blocked()
-            .ticket(50, |t| issue(t, 50, 1))
-            .ticket(51, |t| issue(t, 51, whole.len()));
-        let full: Vec<Value> = whole
-            .iter()
-            .map(|(on, iso, mark, who)| {
-                json!({"event": if *on { "labeled" } else { "unlabeled" },
-                    "label": {"name": board::fake::label(mark)},
-                    "actor": {"login": who}, "created_at": iso})
+            .ticket(50, |t| {
+                t.title("issue 50")
+                    .text("Words.")
+                    .mark(ready.clone())
+                    .event(
+                        Happened::Marked(ready.clone()),
+                        Some("alice"),
+                        at("2026-10-02T22:13:03Z"),
+                    )
+                    .event(
+                        retitle("issue 50", "issue 50 again"),
+                        Some("alice"),
+                        at("2026-10-03T03:00:07Z"),
+                    )
+                    .event(
+                        retitle("issue 50 again", "issue 50 once more"),
+                        Some("alice"),
+                        at("2026-10-03T12:26:07Z"),
+                    )
             })
-            .collect();
+            .ticket(51, |t| {
+                t.title("issue 51")
+                    .text("Words.")
+                    .mark(ready.clone())
+                    // Two early retritles of its own, by a name no other
+                    // issue carries: its answer below can then only be its
+                    // own page's one read of its history, since the guard
+                    // beside refuses any further read of it, and the names
+                    // tell one issue's answer from another's.
+                    .event(
+                        retitle("issue 51", "issue 51 first"),
+                        Some("bob"),
+                        at("2026-10-01T00:00:00Z"),
+                    )
+                    .event(
+                        retitle("issue 51 first", "issue 51"),
+                        Some("bob"),
+                        at("2026-10-01T00:00:01Z"),
+                    )
+                    .event(
+                        Happened::Marked(ready.clone()),
+                        Some("alice"),
+                        at("2026-10-02T22:13:03Z"),
+                    )
+                    .event(
+                        Happened::Unmarked(ready.clone()),
+                        Some("tehas-bot"),
+                        at("2026-10-03T02:30:05Z"),
+                    )
+                    .event(
+                        Happened::Marked(ready.clone()),
+                        Some("alice"),
+                        at("2026-10-03T12:26:07Z"),
+                    )
+            });
         let sum = tehas_core::approval::body_sha256(&json!({"body": "Words."}));
-        let at = tehas_core::time::from_iso("2026-10-02T22:13:03Z").unwrap();
+        let used = tehas_core::time::from_iso("2026-10-02T22:13:03Z").unwrap();
         let said = format!(
-            "{{\"api\":1,\"ok\":true,\"verb\":\"approval-current\",\"approval\":null,\"current\":{{\"at\":{at},\"by\":\"alice\",\"how\":\"approved\",\"body_sha256\":\"{sum}\",\"input\":{{}}}},\"rests_on\":null}}"
+            "{{\"api\":1,\"ok\":true,\"verb\":\"approval-current\",\"approval\":null,\"current\":{{\"at\":{used},\"by\":\"alice\",\"how\":\"approved\",\"body_sha256\":\"{sum}\",\"input\":{{}}}},\"rests_on\":null}}"
         );
         w["approvals"] = json!({"50": said, "51": said});
-        w["events"]["50"] = json!(full);
-        w["events"]["51"] = json!(full);
-        let (snap, calls, _, _) = poll_q(&ready_world, &w, &[], &settings());
-        for n in [50, 51] {
-            let read = calls
+        // The guard of the case is the port itself: the tickets handles
+        // come from a `Faulty` whose list of calls the test reads after
+        // the poll, so every history read of every issue stands there in
+        // the open. The behind issue owes two reads, its page read and the
+        // whole read that replaces its answer; the left-alone issue owes
+        // its page read alone, and a whole read beside it would show as a
+        // second call of its name.
+        let _clock = crate::read::run::no_case_clock();
+        let dir = host(&w);
+        seed(&ready_world, &w.to_string(), &[]);
+        let guard = tehas_ports::fake::Faulty::new(tehas_ports::fake::FakeSite::new(&ready_world));
+        let mut src = sources_of(&dir, &ready_world, true, false, Some(&guard));
+        let board = test_board(&ready_world, &dir);
+        src.board = Some(Box::new(board));
+        let snap = match snapshot(&mut src, &settings()) {
+            Ok(s) => s,
+            Err(f) => panic!("the stubs answer: {}", f.line),
+        };
+        let calls = calls_of(&dir, "gh");
+        assert!(
+            calls.is_empty(),
+            "the whole read comes from the ports: {calls:?}"
+        );
+        let reads = |n: u64| -> usize {
+            let key = tehas_ports::Item::Ticket(tehas_ports::TicketKey::Number(
+                std::num::NonZeroU64::new(n).expect("a number"),
+            ));
+            guard
+                .asked()
                 .iter()
-                .filter(|c| c.contains(&format!("issues/{n}/events?")))
-                .count();
-            assert_eq!(read, usize::from(n == 50), "#{n}: {calls:?}");
-        }
-        assert_eq!(snap["issues"]["50"]["events"], json!(full));
+                .filter(|c| {
+                    c.op == tehas_ports::fake::Op::Tickets(tehas_ports::fake::TicketsOp::History)
+                        && c.item.as_ref() == Some(&key)
+                })
+                .count()
+        };
+        assert_eq!(
+            reads(50),
+            1,
+            "the behind issue pays the one history read that answers it whole"
+        );
+        assert_eq!(
+            reads(51),
+            1,
+            "the left-alone issue pays its page read alone, no whole read beside it"
+        );
+        let renamed_by = |n: u64| -> Vec<String> {
+            snap["issues"][n.to_string()]["events"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter(|e| e["event"] == "renamed")
+                        .map(|e| e["actor"]["login"].as_str().unwrap_or("?").to_string())
+                        .collect()
+                })
+                .unwrap_or_else(|| vec!["refused".to_string()])
+        };
+        // Two renamed events of alice are the whole read of #50's own
+        // history replacing the page. #51 is left on its page, answering
+        // its own two retritles under bob: a wrong whole read of it would
+        // answer refused, and no answer of one issue can pass for the
+        // other's.
+        assert_eq!(
+            renamed_by(50),
+            vec!["alice", "alice"],
+            "the behind issue is read whole again, of its own history"
+        );
+        assert_eq!(
+            renamed_by(51),
+            vec!["bob", "bob"],
+            "the kept page costs no whole read: its own retritles stand, named as its own"
+        );
         assert_eq!(
             snap["issues"]["50"]["approval"]["at"],
             json!("2026-10-02T22:13:03Z")
         );
     }
 
-    /// The refreshing sweep reads the events of its pull requests side by side,
-    /// as the read of the issues that lost the mark does (#1423): the stub
-    /// answers the events of #31, #32 and #33 only once all three have started,
-    /// so a sweep that reads them one at a time is refused, and each pull
-    /// request keeps its own answer. A refused read is `{"failed": true}`.
+    /// The refreshing sweep reads the events of its pull requests: the code
+    /// host answers one read of each change (#1423), and each pull request
+    /// keeps its own answer. A pull request with no event of the mark on
+    /// record reads an empty history, not a failed one.
     #[test]
-    fn the_refreshing_sweep_reads_the_events_of_its_pull_requests_side_by_side() {
-        let mut w = world();
-        let labeled = |n: u64| {
-            json!([{"event": "labeled", "label": {"name": "tehas:refreshing"},
-                    "actor": {"login": "tehas-bot"}, "created_at": format!("2026-10-0{}T00:00:00Z", n - 30)}])
-        };
-        w["refreshing"] = json!([31, 32, 33, 34].map(|n| json!({"number": n,
-            "labels": [{"name": "tehas:refreshing"}]})));
-        for n in 31..=33u64 {
-            w["events"][n.to_string()] = labeled(n);
-        }
-        w["together"] = json!([31, 32, 33]);
-        // #34 has no events to give, so its read is refused. A waiting
-        // request is what has the list read.
+    fn the_refreshing_sweep_reads_the_events_of_its_pull_requests() {
+        use tehas_ports::{ChangeHappened, Mark, State};
+        let refresh = Mark::State(State::Refreshing);
+        // Each pull request is marked by a name of its own, so one pull
+        // request's answer can never pass for another's: a mispairing leaves
+        // an answer whose actor is not the one this change's event gave.
+        let queue = blocked()
+            .change(31, "refresh-31", |c| {
+                c.mark(refresh.clone())
+                    .event("tehas-bot-31", ChangeHappened::Marked(refresh.clone()))
+            })
+            .change(32, "refresh-32", |c| {
+                c.mark(refresh.clone())
+                    .event("tehas-bot-32", ChangeHappened::Marked(refresh.clone()))
+            })
+            .change(33, "refresh-33", |c| {
+                c.mark(refresh.clone())
+                    .event("tehas-bot-33", ChangeHappened::Marked(refresh.clone()))
+            })
+            .change(34, "refresh-34", |c| c.mark(refresh.clone()));
+        // A waiting request is what has the list read.
+        let w = world();
         let _clock = crate::read::run::no_case_clock();
         let dir = host(&w);
         std::fs::write(Home::new(&*dir).refresh_request(40), r#"{"asked":"pr"}"#).unwrap();
-        let mut src = sources(&dir);
+        let mut src = sources_of(&dir, &queue, true, false, None);
         let snap = match snapshot(&mut src, &settings()) {
             Ok(s) => s,
             Err(f) => panic!("the stubs answer: {}", f.line),
         };
-        let (calls, gh_count) = (calls_of(&dir, "gh"), src.calls.gh_count);
-
+        let said = |n: u64| {
+            json!([{"event": "labeled", "label": {"name": "tehas:refreshing"},
+                    "actor": {"login": format!("tehas-bot-{n}")},
+                    "created_at": "2026-10-02T00:00:00Z"}])
+        };
         for n in 31..=33u64 {
             assert_eq!(
                 snap["issues"][n.to_string()]["events"],
-                labeled(n),
-                "pull request {n} keeps its own events: {calls:?}"
-            );
-        }
-        assert_eq!(snap["issues"]["34"]["events"], json!({"failed": true}));
-        for n in 31..=34u64 {
-            let path = format!("repos/acme/widget/issues/{n}/events?per_page=100");
-            assert!(
-                calls.iter().any(|c| c.contains(&path)),
-                "pull request {n} has its events read: {calls:?}"
+                said(n),
+                "pull request {n} keeps its own events"
             );
         }
         assert_eq!(
-            gh_count as usize,
-            calls.len(),
-            "the poll counted every gh call it made"
+            snap["issues"]["34"]["events"],
+            json!([]),
+            "a pull request with no event of the mark reads empty"
+        );
+        let calls = calls_of(&dir, "gh");
+        assert!(
+            calls.is_empty(),
+            "the sweep asks the gh stub nothing: {calls:?}"
         );
     }
 
@@ -2911,7 +3058,7 @@ esac"#,
         std::fs::create_dir_all(home.plan_starts()).unwrap();
         let start = host::plan_start_file(&dir, 21);
         std::fs::write(start, r#"{"by":"alice","sum":"21"}"#).unwrap();
-        let mut src = sources_of(&dir, &queue, true, false);
+        let mut src = sources_of(&dir, &queue, true, false, None);
         src.board = Some(Box::new(test_board(&queue, &dir)));
         let mut snap = match snapshot(&mut src, &settings()) {
             Ok(s) => s,
@@ -2951,24 +3098,26 @@ esac"#,
             (None, false),
         ] {
             let _clock = crate::read::run::no_case_clock();
-            let mut w = world();
-            w["refreshing"] = json!([]);
+            let w = world();
             let dir = host(&w);
             if let Some(body) = body {
                 std::fs::write(Home::new(&*dir).refresh_request(40), body).unwrap();
             }
-            let mut src = sources(&dir);
+            let queue = blocked();
+            let mut src = sources_of(&dir, &queue, true, false, None);
+            let board = test_board(&queue, &dir);
+            let asked = std::sync::Arc::clone(&board.changes);
+            src.board = Some(Box::new(board));
             let s = settings();
             let snap = match snapshot(&mut src, &s) {
                 Ok(s) => s,
                 Err(f) => panic!("the stubs answer: {}", f.line),
             };
-            let calls = calls_of(&dir, "gh");
-            assert_eq!(
-                calls.iter().any(|c| c.contains("tehas:refreshing")),
-                read,
-                "{body:?}: {calls:?}"
-            );
+            let asked = asked.lock().unwrap();
+            let listed = asked
+                .iter()
+                .any(|words| words.iter().any(|w| w == "State(Refreshing)"));
+            assert_eq!(listed, read, "{body:?}: {asked:?}");
             assert_eq!(snap.get("refreshing").is_some(), read, "{body:?}");
             let waiting = if body.is_some() {
                 json!([40])
@@ -3072,7 +3221,7 @@ esac"#,
             &json!({"api": 1, "ok": true, "verb": "approval-hosts",
                     "waiting": [waiting(21), waiting(40), waiting(77)]}),
         );
-        let mut src = sources_of(&dir, &queue, true, false);
+        let mut src = sources_of(&dir, &queue, true, false, None);
         let snap = match snapshot(&mut src, &settings()) {
             Ok(s) => s,
             Err(f) => panic!("the stubs answer: {}", f.line),
@@ -3103,12 +3252,11 @@ esac"#,
         // The one blocked issue of the queue, and its newest comment names no
         // blocker at all.
         let queue = blocked_of(&[21]);
-        world["events"] = json!({"21": world["events"]["21"]});
         // An unedited comment, with the empty history GitHub gives one.
         world["comments"] = json!({"21": {"data": {"repository": {"issue": {"comments":
                 {"nodes": [{"body": "no marker here",
                             "userContentEdits": {"totalCount": 0, "nodes": []}}]}}}}}});
-        let (snap, _, _, _, blocker_reads) = poll_h_asked(&queue, &world, &[], &settings(), true);
+        let (snap, _, _, blocker_reads) = poll_h_asked(&queue, &world, &[], &settings(), true);
         assert!(
             blocker_reads.is_empty(),
             "no blocker is named, so none is asked: {blocker_reads:?}"
@@ -3134,7 +3282,6 @@ esac"#,
     fn an_edited_comment_carries_the_history_read_by_its_id() {
         let mut world = world();
         let queue = blocked_of(&[21]);
-        world["events"] = json!({"21": world["events"]["21"]});
         world["comments"] = json!({"21": {"data": {"repository": {"issue": {"comments":
         {"nodes": [
             {"id": "IC_kwDOplain", "body": "never edited",
@@ -3145,7 +3292,7 @@ esac"#,
              "editor": {"login": "mallory"}}
         ]}}}}}});
         let _ = ();
-        let (snap, _, _, _) = poll_q(&queue, &world, &[], &settings());
+        let (snap, _, _) = poll_q(&queue, &world, &[], &settings());
         let nodes = nodes_of(&snap.to_string(), 21);
         assert_eq!(nodes.len(), 2);
         assert_eq!(
@@ -3169,7 +3316,7 @@ esac"#,
         world["comments"]["21"]["data"]["repository"]["issue"]["comments"]["nodes"] =
             json!([world["comments"]["21"]["data"]["repository"]["issue"]["comments"]["nodes"][0]]);
         world["note-edits-fault"] = json!(true);
-        let (snap, _, _, _) = poll_q(&queue, &world, &[], &settings());
+        let (snap, _, _) = poll_q(&queue, &world, &[], &settings());
         let nodes = nodes_of(&snap.to_string(), 21);
         assert_eq!(
             nodes[0]["userContentEdits"],
@@ -3184,7 +3331,6 @@ esac"#,
     fn an_edited_comment_whose_history_is_not_answered_holds() {
         let mut world = world();
         let queue = blocked_of(&[21]);
-        world["events"] = json!({"21": world["events"]["21"]});
         world["comments"] = json!({"21": {"data": {"repository": {"issue": {"comments":
         {"nodes": [
             {"id": "IC_kwDOedited", "body": "<!-- tehas:retry -->",
@@ -3193,7 +3339,7 @@ esac"#,
              "editor": {"login": "tehas-bot"}}
         ]}}}}}});
         world["note-edits-fault"] = json!(true);
-        let (snap, _, _, _) = poll_q(&queue, &world, &[], &settings());
+        let (snap, _, _) = poll_q(&queue, &world, &[], &settings());
         let c = &nodes_of(&snap.to_string(), 21)[0];
         assert_eq!(c["userContentEdits"]["failed"], json!(true), "{c}");
         let ours = |w: &str| w == "tehas-bot";
@@ -3212,7 +3358,7 @@ esac"#,
     fn a_failed_comment_read_holds_its_issue_and_starts_nothing() {
         let w = startable(world());
         // With every read answered, the poll goes as far as a start.
-        let (snap, _, _, _) = poll(&w, &[]);
+        let (snap, _, _) = poll(&w, &[]);
         let d = crate::decide::decide(
             &Snapshot::parse(&roomy(snap.clone())),
             &settings(),
@@ -3225,7 +3371,7 @@ esac"#,
             d.log
         );
         // #22's comments are refused; #21 and #23 stand.
-        let (snap, _, _, _) = poll(&w, &[22]);
+        let (snap, _, _) = poll(&w, &[22]);
         let parsed = Snapshot::parse(&snap);
         assert_eq!(
             snap["issues"]["22"]["comments"],
@@ -3273,7 +3419,7 @@ esac"#,
     fn the_comment_read_is_one_an_issue_and_a_failed_read_spoils_only_its_own() {
         let (w, q) = wide_world(12);
         let w = startable(w);
-        let (snap, _, _, _) = poll_q(&q, &w, &[], &settings());
+        let (snap, _, _) = poll_q(&q, &w, &[], &settings());
         for n in 21..=32 {
             let nodes = nodes_of(&snap.to_string(), n);
             assert_eq!(nodes.len(), 1, "issue {n} is read once, whole");
@@ -3286,7 +3432,7 @@ esac"#,
         }
 
         // #32 is refused; its neighbours keep their answers.
-        let (snap, _, _, _) = poll_q(&q, &w, &[32], &settings());
+        let (snap, _, _) = poll_q(&q, &w, &[32], &settings());
         for n in 21..=31 {
             assert!(
                 snap["issues"][n.to_string()]["comments"]
@@ -3313,7 +3459,7 @@ esac"#,
         );
 
         // #21 is refused: its hold ends the poll, and nothing starts.
-        let (snap, _, _, _) = poll_q(&q, &w, &[21], &settings());
+        let (snap, _, _) = poll_q(&q, &w, &[21], &settings());
         assert_eq!(
             snap["issues"]["21"]["comments"],
             json!({"failed": true, "line": FAILED_NOTES}),
@@ -3346,7 +3492,7 @@ esac"#,
         let mut w = world();
         // The merged read answers #11 and #12 but not #13, which #23 names.
         w["states"] = json!({"11": "OPEN", "12": "CLOSED"});
-        let (snap, _, _, _) = poll(&w, &[]);
+        let (snap, _, _) = poll(&w, &[]);
         let parsed = Snapshot::parse(&snap);
         assert_eq!(parsed.issues[&23].blockers, states(&[]));
         assert_eq!(
@@ -3372,7 +3518,7 @@ esac"#,
             t.mark(tehas_ports::Mark::State(tehas_ports::State::Question))
         });
         w["asking"] = json!([{"number": 22, "labels": [{"name": "tehas:question"}]}]);
-        let (snap, _, _, _) = poll_q(&queue, &w, &[], &settings());
+        let (snap, _, _) = poll_q(&queue, &w, &[], &settings());
         // The asking issue is one of the numbers asked for, not asked for
         // twice: its answer carries its own comment once.
         let nodes = nodes_of(&snap.to_string(), 22);
@@ -3402,7 +3548,7 @@ esac"#,
         let queue = blocked().ticket(22, |t| {
             t.mark(tehas_ports::Mark::State(tehas_ports::State::Question))
         });
-        let (snap, _, _, _) = poll_q(&queue, &w, &[], &settings());
+        let (snap, _, _) = poll_q(&queue, &w, &[], &settings());
         assert!(snap["bot_id"].is_null());
         assert_eq!(snap["asking"]["failed"], true, "{}", snap["asking"]);
         let line = snap["asking"]["line"].as_str().unwrap_or_default();
@@ -3436,7 +3582,7 @@ esac"#,
         // #23 stays a candidate of rule 6 and keeps the label in the blocked
         // list, but the queue did not answer for it.
         let queue = blocked_of(&[21, 22]);
-        let (snap, _, _, _, blocker_reads) = poll_h_asked(&queue, &w, &[], &settings(), true);
+        let (snap, _, _, blocker_reads) = poll_h_asked(&queue, &w, &[], &settings(), true);
         // The two issues on the page are read; #23, off the page, is not.
         assert_eq!(nodes_of(&snap.to_string(), 21).len(), 1);
         assert_eq!(nodes_of(&snap.to_string(), 22).len(), 1);
@@ -3486,7 +3632,7 @@ esac"#,
             let queue = blocked().change(90, "feature/other-90", |c| {
                 c.body("Closes #21, #22").author(author).fork(fork)
             });
-            let (snap, _, _, _) = poll_q(&queue, &w, &[], &settings());
+            let (snap, _, _) = poll_q(&queue, &w, &[], &settings());
             assert_eq!(snap.get("pulls_name"), None, "{what} names nothing");
             assert!(
                 Snapshot::parse(&snap).pulls_name.is_empty(),
@@ -3507,7 +3653,7 @@ esac"#,
             .change(91, "feature/other-91", |c| {
                 c.body("Fixes #22").author("alice")
             });
-        let (snap, _, _, _) = poll_q(&queue, &w, &[], &settings());
+        let (snap, _, _) = poll_q(&queue, &w, &[], &settings());
         assert_eq!(snap["pulls_name"], json!({"21": [90], "22": [91]}));
     }
 
@@ -3531,7 +3677,7 @@ esac"#,
             .find(|p| p["isCrossRepository"] == json!(false))
             .unwrap()["url"]
             .clone();
-        let (snap, _, _, _) = poll_q(&fake, &w, &[], &settings());
+        let (snap, _, _) = poll_q(&fake, &w, &[], &settings());
         let parsed = Snapshot::parse(&snap);
         let own = ClosingPr {
             url: own.as_str().unwrap().to_string(),
@@ -3564,7 +3710,7 @@ esac"#,
                 c.body("Resolves #212, which is not #21").author("alice")
             })
             .change(93, "x", |c| c.author("alice"));
-        let (snap, _, _, _) = poll_q(&queue, &w, &[], &settings());
+        let (snap, _, _) = poll_q(&queue, &w, &[], &settings());
         assert_eq!(
             snap["pulls_name"],
             json!({"21": [90], "22": [90]}),
@@ -3580,13 +3726,110 @@ esac"#,
         );
     }
 
+    /// A standing handle answers the address of each named pull request at
+    /// the read: `pulls_link` carries the link of the change's own read, by
+    /// pull request, and rule 6 gets it instead of spelling an address. It is
+    /// the handle's: the read carries what the same world's handle gives,
+    /// unchanged.
+    #[test]
+    fn the_named_pull_requests_carry_the_link_of_their_handle() {
+        use tehas_ports::fake::FakeSite;
+        use tehas_ports::{Actor, Caller, ChangeNo, Cite, Ref, Scope, Site};
+        let w = world();
+        let queue = blocked()
+            .change(90, "feature/other-90", |c| {
+                c.body("Closes #21").author("app/tehas-bot")
+            })
+            .change(91, "feature/other-91", |c| {
+                c.body("Fixes #21 and #22").author("alice")
+            });
+        let (snap, _, _) = poll_q(&queue, &w, &[], &settings());
+        assert_eq!(snap["pulls_name"], json!({"21": [90, 91], "22": [91]}));
+        // The same world through the same port: what the handle answers is
+        // what the snapshot must carry.
+        let h = FakeSite::new(&queue)
+            .code_host(&Actor::Ours(Scope::Full), Caller::new("test"))
+            .expect("the fake opens every handle");
+        let said = |pr: u64| {
+            let what = Cite::Change(Ref::Here(ChangeNo::new(pr).expect("a number")));
+            h.link(&what)
+                .expect("a change of this project links")
+                .as_str()
+                .to_string()
+        };
+        let parsed = Snapshot::parse(&snap);
+        assert_eq!(
+            parsed.pulls_link[&90],
+            said(90),
+            "the pull request that names #21"
+        );
+        assert_eq!(
+            parsed.pulls_link[&91],
+            said(91),
+            "the one that names #21 and #22"
+        );
+        assert!(
+            !parsed.pulls_link.contains_key(&92),
+            "a pull request that names nobody is linked nowhere: {:?}",
+            parsed.pulls_link
+        );
+    }
+
+    /// Where the wiring made no code host handle, the read names the pull
+    /// requests and links nothing: rule 6 then spells the address itself,
+    /// the words it had before a handle ever stood beside the read.
+    #[test]
+    fn no_handle_stands_at_the_read_so_no_named_pull_request_is_linked() {
+        let mut s = json!({});
+        let pulls = json!([{"number": 90, "body": "Closes #21",
+            "author": {"login": "alice"}, "isCrossRepository": false,
+            "headRepository": {"nameWithOwner": "acme/widget"}}]);
+        let q = queue_shapes::Queue {
+            open: vec![queue_shapes::Open {
+                number: 21,
+                labels: Vec::new(),
+                node: json!({}),
+            }],
+            closed_running: Vec::new(),
+            open_pulls: Some(pulls),
+            issue_types: None,
+            labels: None,
+        };
+        names_from_bodies(&mut s, &q, &settings(), None);
+        assert_eq!(
+            s["pulls_name"],
+            json!({"21": [90]}),
+            "the body still names it"
+        );
+        assert_eq!(
+            s.get("pulls_link"),
+            None,
+            "no handle stood, so nothing is linked"
+        );
+    }
+
+    /// The entries of `pulls_link` are read the way every other object of
+    /// the snapshot is: an entry that is no text reads as none, never as a
+    /// link no handle gave, and the rest of the list is kept.
+    #[test]
+    fn the_entries_of_pulls_link_read_as_the_snapshot_reads_an_object() {
+        let snap = json!({"pulls_link": {
+            "90": "https://site.test/acme/widget/pull/90",
+            "91": null,
+            "x": "https://site.test/a",
+        }});
+        let parsed = Snapshot::parse(&snap);
+        let kept = BTreeMap::from([(90, "https://site.test/acme/widget/pull/90".to_string())]);
+        assert_eq!(parsed.pulls_link, kept);
+    }
+
     /// The hold reads only the open pull requests the poll could ask of the
     /// code host: a wiring that made no code host handle writes no names, so
     /// no issue is held by a body no poll read.
     #[test]
     fn a_page_that_answered_no_open_pull_requests_writes_no_names() {
         let w = world();
-        let (snap, _, _, _, _) = poll_h_asked(&blocked(), &w, &[], &settings(), false);
+        let (snap, _, _, _) = poll_h_asked(&blocked(), &w, &[], &settings(), false);
         assert_eq!(snap.get("pulls_name"), None);
         assert!(Snapshot::parse(&snap).pulls_name.is_empty());
     }
@@ -3671,7 +3914,7 @@ esac"#,
         for n in [60, 61] {
             std::fs::write(Home::new(&*dir).live_console(n), "x").unwrap();
         }
-        let mut src = sources_of(&dir, &queue, true, false);
+        let mut src = sources_of(&dir, &queue, true, false, None);
         let snap = match snapshot(&mut src, &settings()) {
             Ok(s) => s,
             Err(f) => panic!("the stubs answer: {}", f.line),
@@ -3681,7 +3924,7 @@ esac"#,
         assert!(snap["unread"]["61"].is_string(), "{}", snap["unread"]);
         // An issue on the page is open, and costs no read of its own.
         std::fs::write(Home::new(&*dir).live_console(21), "x").unwrap();
-        let mut src = sources_of(&dir, &queue, true, false);
+        let mut src = sources_of(&dir, &queue, true, false, None);
         let snap = match snapshot(&mut src, &settings()) {
             Ok(s) => s,
             Err(f) => panic!("the stubs answer: {}", f.line),
@@ -3699,7 +3942,7 @@ esac"#,
         let dir = host(&world());
         let lock = std::fs::File::create(Home::new(&*dir).cycles_dir().join("50.lock")).unwrap();
         lock.lock().unwrap();
-        let mut src = sources_of(&dir, &queue, true, false);
+        let mut src = sources_of(&dir, &queue, true, false, None);
         // The page gives the open work: #50 is open, so the page names it.
         // The read by number is what this case is about, so the page is
         // asked of a world without it.
@@ -3731,6 +3974,65 @@ esac"#,
         );
     }
 
+    /// A person took the question mark off #50, whose planning session is
+    /// open. A history of marks that answers ends the session and says
+    /// nothing. One past what the read holds ends it on the labels, which
+    /// carry no question mark, and says so (#5657); one that fails keeps it.
+    /// Either is said with the issue's number, once, and the issue is not
+    /// held back as unread.
+    #[test]
+    fn a_session_kept_on_a_failed_history_of_marks_is_said() {
+        use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp};
+        use tehas_ports::{At, Happened, State as Word};
+        let _clock = crate::read::run::no_case_clock();
+        let queue = blocked().ticket(50, |t| {
+            let mark = Mark::State(Word::Question);
+            let at = |s: i64| Some(At::new(1_793_400_000 + s));
+            t.title("issue 50")
+                .event(Happened::Marked(mark.clone()), Some("tehas-bot"), at(0))
+                .event(Happened::Unmarked(mark), Some("alice"), at(60))
+        });
+        let dir = host(&world());
+        fixture(
+            &dir,
+            "sessions",
+            &json!({"api": 1, "ok": true, "verb": "plan-show", "sessions": [
+                {"issue": 50, "running": false, "pending": false}]}),
+        );
+        let past = "the history of marks of #50 is past what the read holds, so its planning session ends on its labels, which carry no question mark";
+        let kept = |w: &str| {
+            format!("the history of marks of #50 could not be read, so its planning session stays open: {w}")
+        };
+        for (fault, said, ends) in [
+            (None, None, true),
+            (Some(Fault::Cut), Some(past.to_string()), true),
+            (
+                Some(Fault::Unreachable),
+                Some(kept("the site could not be reached")),
+                false,
+            ),
+        ] {
+            let mut site = Faulty::new(FakeSite::new(&queue));
+            if let Some(f) = fault {
+                site = site.on(Op::Tickets(TicketsOp::History), f);
+            }
+            let mut src = sources_of(&dir, &queue, true, false, Some(&site));
+            let snap = match snapshot(&mut src, &settings()) {
+                Ok(s) => s,
+                Err(f) => panic!("the stubs answer: {}", f.line),
+            };
+            assert_eq!(src.said, Vec::from_iter(said));
+            assert_eq!(snap["unread"], json!({}), "nothing is held back");
+            let parsed = Snapshot::parse(&snap);
+            let d = crate::decide(&parsed, &settings(), &credited(&snap.to_string()), false);
+            let closed = d
+                .actions
+                .iter()
+                .any(|a| matches!(a, crate::decide::Action::PlanClose { issue: 50, .. }));
+            assert_eq!(closed, ends, "{:?} {:?}", d.actions, snap["known"]);
+        }
+    }
+
     /// A ticket of the queue the seam cannot give as an issue is named in
     /// the snapshot as unread, with the line of why.
     #[test]
@@ -3738,12 +4040,165 @@ esac"#,
         let _clock = crate::read::run::no_case_clock();
         let queue = blocked().ticket(22, |t| t.mark(tehas_ports::Mark::Unknown));
         let dir = host(&world());
-        let mut src = sources_of(&dir, &queue, true, false);
+        let mut src = sources_of(&dir, &queue, true, false, None);
         let snap = match snapshot(&mut src, &settings()) {
             Ok(s) => s,
             Err(f) => panic!("the stubs answer: {}", f.line),
         };
         assert!(snap["unread"]["22"].is_string(), "{}", snap["unread"]);
         assert_eq!(snap["known"].get("22"), None);
+    }
+
+    /// Of the unread issues #21 to #24, the store has a start of #22 and an
+    /// open pull request of the factory's names #23: those two are the
+    /// host's. A store that does not answer leaves all four its own, and a
+    /// poll that read every issue does not ask.
+    #[test]
+    fn an_unread_issue_is_the_hosts_by_a_cycle_or_a_pull_request() {
+        let _clock = crate::read::run::no_case_clock();
+        let asks = |dir: &Path| {
+            calls_of(dir, "store")
+                .iter()
+                .filter(|c| c.contains("approval-used"))
+                .count()
+        };
+        let queue = [21, 22, 23, 24]
+            .iter()
+            .fold(World::new().named("acme/widget"), |w, n| {
+                w.ticket(*n, |t| t.mark(tehas_ports::Mark::Unknown))
+            })
+            .change(90, "feature/other-90", |c| {
+                c.body("Closes #23").author("app/tehas-bot")
+            });
+        let started = json!({"api": 1, "ok": true, "verb": "approval-used", "used": [],
+            "starts": [{"issue": 22, "at": 1_793_400_000}, {"issue": 60, "at": 1_793_400_000}]});
+        for (answer, ours) in [
+            (started, json!([22, 23])),
+            (json!({"api": 1, "ok": true}), json!([21, 22, 23, 24])),
+        ] {
+            let dir = host(&world());
+            fixture(&dir, "approval-used", &answer);
+            let mut src = sources_of(&dir, &queue, true, false, None);
+            let snap = match snapshot(&mut src, &settings()) {
+                Ok(s) => s,
+                Err(f) => panic!("the stubs answer: {}", f.line),
+            };
+            assert_eq!(snap["unread"].as_object().unwrap().len(), 4);
+            assert_eq!(snap["unread_ours"], ours, "{answer}");
+            assert_eq!(asks(&dir), 1);
+        }
+        let dir = host(&world());
+        let mut src = sources(&dir);
+        let snap = match snapshot(&mut src, &settings()) {
+            Ok(s) => s,
+            Err(f) => panic!("the stubs answer: {}", f.line),
+        };
+        assert_eq!(snap["unread"], json!({}));
+        assert_eq!(asks(&dir), 0);
+    }
+
+    /// A board that answers the open work and keeps `reports` of it, given
+    /// once, or the outcome of a take that failed.
+    struct Reporting {
+        inner: Board,
+        reports: tehas_ports::Got<Vec<tehas_ports::Report>>,
+    }
+
+    impl tehas_ports::Reports for Reporting {
+        fn take_reports(&mut self) -> tehas_ports::Got<Vec<tehas_ports::Report>> {
+            std::mem::replace(&mut self.reports, Ok(Vec::new()))
+        }
+    }
+
+    impl tehas_ports::Board for Reporting {
+        fn open_work(
+            &mut self,
+            ask: &tehas_ports::BoardAsk,
+            bound: tehas_ports::Bound,
+        ) -> tehas_ports::Got<tehas_ports::OpenWork> {
+            self.inner.open_work(ask, bound)
+        }
+        fn work_item(
+            &mut self,
+            key: &TicketKey,
+            ask: &tehas_ports::BoardAsk,
+        ) -> tehas_ports::Got<tehas_ports::WorkItem> {
+            self.inner.work_item(key, ask)
+        }
+        fn closed_work(
+            &mut self,
+            ask: &tehas_ports::BoardAsk,
+            since: tehas_ports::At,
+            bound: tehas_ports::Bound,
+        ) -> tehas_ports::Got<
+            tehas_ports::Whole<(TicketKey, tehas_ports::Got<tehas_ports::WorkItem>)>,
+        > {
+            self.inner.closed_work(ask, since, bound)
+        }
+        fn target_work(
+            &mut self,
+            ask: &tehas_ports::BoardAsk,
+            target: &tehas_ports::TargetId,
+            bound: tehas_ports::Bound,
+        ) -> tehas_ports::Got<
+            tehas_ports::Whole<(TicketKey, tehas_ports::Got<tehas_ports::WorkItem>)>,
+        > {
+            self.inner.target_work(ask, target, bound)
+        }
+        fn open_changes(
+            &mut self,
+            ask: &tehas_ports::ChangeAsk,
+            bound: tehas_ports::Bound,
+        ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::ChangeItem>> {
+            self.inner.open_changes(ask, bound)
+        }
+        fn as_blockers(
+            &mut self,
+            numbers: &[NonZeroU64],
+        ) -> Vec<(NonZeroU64, tehas_ports::Got<tehas_ports::Blocker>)> {
+            self.inner.as_blockers(numbers)
+        }
+    }
+
+    /// What the board's handle met under an open work it answered is said,
+    /// each kind once, and so is a take that failed. The poll goes on.
+    #[test]
+    fn the_boards_reports_of_the_open_work_are_said_once_each() {
+        use tehas_ports::{Passing, PortName, Report, Sent};
+        let _clock = crate::read::run::no_case_clock();
+        let timeout = Outcome::Unavailable {
+            why: Passing::Timeout,
+            sent: Sent::Maybe,
+        };
+        let mut late = Report::new(PortName::Board, timeout.clone());
+        late.calls = 3;
+        let refused = Report::new(PortName::Board, Outcome::Forbidden);
+        for (reports, said) in [
+            (Ok(vec![]), vec![]),
+            (
+                Ok(vec![late.clone(), refused, late]),
+                vec![
+                    "the read of the open work met a failure: timed out; it may have been sent",
+                    "the read of the open work met a failure: this actor may not do this",
+                ],
+            ),
+            (
+                Err(timeout),
+                vec!["the read of the open work gave no word on the failures it met: timed out; it may have been sent"],
+            ),
+        ] {
+            let dir = host(&world());
+            let mut src = sources(&dir);
+            src.board = Some(Box::new(Reporting {
+                inner: test_board(&blocked(), &dir),
+                reports,
+            }));
+            let snap = match snapshot(&mut src, &settings()) {
+                Ok(s) => s,
+                Err(f) => panic!("the stubs answer: {}", f.line),
+            };
+            assert_eq!(src.said, said);
+            assert_eq!(snap["blocked"].as_array().map(Vec::len), Some(3));
+        }
     }
 }

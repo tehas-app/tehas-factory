@@ -1,0 +1,9 @@
+# The test moves' ledger for console/tests/stop.rs (RipHub 2.2, the F-T0 record of 2026-12-15).
+# Laws are seeded from the record's tables; the unit that moves the file
+# fills the after columns, sets state landed and clears this file of the gh word.
+# file console/tests/stop.rs
+# state seeded
+law	before_test	kinds	after_test	how	note
+Stop asks nothing of the site when all is quiet	stop.rs:780	3			
+Stop speaks of one item only, and the neighbours keep their state	stop.rs:713	6			
+Stop makes the four calls its comment names	stop.rs:613	7			

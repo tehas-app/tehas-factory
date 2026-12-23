@@ -1,13 +1,14 @@
 //! tag-release: tag the head of the remote's default branch as the next
-//! release. scripts/tag-release.sh execs it; its header is the usage, the
+//! release, or with `--branch` an alpha or a beta on the head of the branch
+//! its minor is made on (`prerelease_branch`). scripts/tag-release.sh execs it; its header is the usage, the
 //! order of the steps and the exit statuses, and `--help` prints it.
 //!
 //! The steps run in the order the script has always run them, with the same
 //! lines on stderr and the tag alone on stdout. The code host, its pull
 //! requests and the upstream work of a polyfill are asked through the ports,
-//! as the operator, on the sites the program's wiring gives ([`Hosts`]).
+//! as the operator, on the code host the program's wiring gives ([`CodeHost`]).
 //! git, gh for the release gate's runs, docker, the console's
-//! `rukas`, scripts/polyfills.sh, scripts/pins.sh, scripts/verify.sh and
+//! `rukas`, scripts/polyfills.sh, scripts/verify.sh and
 //! the head's scripts/collect-changelog.sh are still the programs that do
 //! the work; what moved here is what decides between them: the next version, the remote's head, the changelog's
 //! section and its Adopter action with the head's changelog fragments
@@ -21,15 +22,14 @@
 
 use crate::changelog::{collect, name_release, order, Refusal};
 use crate::pack::{is_exec, logical, Stage};
+use serde_json::Value;
 use std::fs::File;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::time::Duration;
 use tehas_core::version::{self, Stage as Pre};
-use tehas_ports::{
-    Actor, Body, Branch, Caller, ChangeFilter, ChangeNo, ChangeState, ChangeStates, Item,
-    NewChange, Site, ALL_MAX,
-};
+use tehas_ports::{At, Body, Branch, ChangeNo, ChangeState, NewChange, WebLink, ALL_MAX};
 
 thread_local! {
     /// The lines a test listens for, kept in place of stderr.
@@ -72,12 +72,241 @@ fn heard() -> String {
 }
 
 /// The code hosts tag-release asks, as the program's wiring makes them.
-pub struct Hosts<'a> {
+pub trait CodeHost {
     /// The project `owner/name` a git remote names; None when it names no
     /// project of the code host.
-    pub project_of: &'a dyn Fn(&str) -> Option<String>,
-    /// The code host of a project, `owner/name`.
-    pub site: &'a dyn Fn(&str) -> Arc<dyn Site>,
+    fn project_of(&self, url: &str) -> Option<String>;
+
+    fn open_pulls(&self, project: &str) -> Result<Vec<(Branch, WebLink)>, String>;
+
+    /// The state of one pull request; None when it cannot be found.
+    fn pull_state(&self, project: &str, no: ChangeNo) -> Option<ChangeState>;
+
+    fn has_issue(&self, project: &str, number: NonZeroU64) -> bool;
+
+    fn open_pull(&self, project: &str, new: &NewChange) -> Result<WebLink, String>;
+}
+
+/// gh's own name for the branch a pull request merges from.
+const HEAD: &str = "headRefName";
+
+/// The bound of one call of the operator's gh.
+const ASK_BOUND: Duration = Duration::from_secs(30);
+
+/// Every question is the operator's own, as the gh of the operator's shell
+/// asked them.
+pub struct Operator;
+
+impl Operator {
+    /// One call of gh of the operator's PATH, in [`ASK_BOUND`]: its
+    /// standard output, or why it failed.
+    fn ask(&self, args: &[&str], input: Option<&str>) -> Result<String, String> {
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        answer(tehas_core::call::run_input("gh", &args, input, ASK_BOUND))
+    }
+}
+
+/// What a call of gh printed, or the first line it said of its failure: the
+/// terminal is the operator's own.
+fn answer(ran: tehas_core::call::Ran) -> Result<String, String> {
+    if ran.ok() && !ran.unread {
+        return Ok(ran.out);
+    }
+    let said = ran.err.lines().map(str::trim).find(|l| !l.is_empty());
+    Err(match (said, ran.status) {
+        (Some(line), _) => line.to_string(),
+        (None, None | Some(0) | Some(137)) => "gh gave no answer".to_string(),
+        (None, Some(n)) => format!("gh exited {n}"),
+    })
+}
+
+/// The project of the answer to `gh repo view --json url`, host taken off.
+fn read_project(out: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(out.trim()).ok()?;
+    let path = v.get("url")?.as_str()?;
+    project_from_url(path)
+}
+
+/// The project `owner/name` a remote line names on its own: host, owner and
+/// repository standing in the line, the https form and the scp-like ssh form
+/// `[user@]host:owner/name`, each with or without a trailing `.git` or slash.
+/// None when the line's shape is not one of these; the caller asks the code
+/// host's view then.
+fn project_from_url(url: &str) -> Option<String> {
+    let line = url.trim();
+    let line = line.strip_suffix('/').unwrap_or(line);
+    if let Some(path) = strip_folded(line, "https://") {
+        let (_, path) = path.split_once('/')?;
+        return named(path);
+    }
+    // The scp-like ssh form: the colon that separates host from path comes
+    // before any slash. A form with a scheme of its own, ssh:// or the like,
+    // keeps a slashed path after its colon and is left to the code host's
+    // view.
+    let (host, path) = line.split_once(':')?;
+    if host.is_empty() || host.contains('/') || path.is_empty() || path.starts_with('/') {
+        return None;
+    }
+    named(path)
+}
+
+/// `owner/name` of a repository, `.git` off the back.
+fn named(path: &str) -> Option<String> {
+    let path = match path.len().checked_sub(4) {
+        Some(at) if path.is_char_boundary(at) && path[at..].eq_ignore_ascii_case(".git") => {
+            &path[..at]
+        }
+        _ => path,
+    };
+    let (owner, name) = parts(path)?;
+    Some(format!("{owner}/{name}"))
+}
+
+/// `text` after `prefix`, the prefix's ASCII case folded.
+fn strip_folded<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = text.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix)
+        .then(|| &text[prefix.len()..])
+}
+
+/// `owner` and `name` of a repository a code host could hold, or None.
+fn parts(repo: &str) -> Option<(&str, &str)> {
+    let (owner, name) = repo.split_once('/')?;
+    let owner_ok = !owner.is_empty()
+        && owner.len() <= 39
+        && owner
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !owner.starts_with('-')
+        && !owner.ends_with('-')
+        && !owner.contains("--");
+    let name_ok = !name.is_empty()
+        && name.len() <= 100
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        && !name.starts_with('-')
+        && name != "."
+        && name != ".."
+        && !name.to_ascii_lowercase().ends_with(".git");
+    (owner_ok && name_ok).then_some((owner, name))
+}
+
+/// The open pull requests of a `gh pr list --json` answer, or None.
+fn read_pulls(out: &str) -> Option<Vec<(Branch, WebLink)>> {
+    let v: Value = serde_json::from_str(out.trim()).ok()?;
+    let mut pulls = Vec::new();
+    for r in v.as_array()? {
+        let text = |k: &str| r.get(k).and_then(Value::as_str);
+        let head = Branch::new(text(HEAD)?).ok()?;
+        let link = WebLink::new(text("url")?).ok()?;
+        pulls.push((head, link));
+    }
+    Some(pulls)
+}
+
+/// When a state the answer does not date happened.
+fn dated_now() -> At {
+    tehas_ports::At::new(tehas_core::time::now())
+}
+
+impl CodeHost for Operator {
+    fn project_of(&self, url: &str) -> Option<String> {
+        let out = self
+            .ask(&["repo", "view", url, "--json", "url"], None)
+            .ok()?;
+        read_project(&out)
+    }
+
+    fn open_pulls(&self, project: &str) -> Result<Vec<(Branch, WebLink)>, String> {
+        let limit = ALL_MAX.get().to_string();
+        let fields = format!("url,{HEAD}");
+        let out = self.ask(
+            &[
+                "pr", "list", "--repo", project, "--state", "open", "--limit", &limit, "--json",
+                &fields,
+            ],
+            None,
+        )?;
+        read_pulls(&out).ok_or("gh's answer is not a list of pull requests".to_string())
+    }
+
+    fn pull_state(&self, project: &str, no: ChangeNo) -> Option<ChangeState> {
+        let out = self
+            .ask(
+                &[
+                    "pr",
+                    "view",
+                    &no.get().to_string(),
+                    "--repo",
+                    project,
+                    "--json",
+                    "state",
+                ],
+                None,
+            )
+            .ok()?;
+        let v: Value = serde_json::from_str(out.trim()).ok()?;
+        let text = |k: &str| v.get(k).and_then(Value::as_str);
+        let state = match text("state")? {
+            "OPEN" => ChangeState::Open,
+            "MERGED" => ChangeState::Merged {
+                // the tag reads which state a pull request is in, not when.
+                at: dated_now(),
+                by: None,
+                commit: None,
+            },
+            "CLOSED" => ChangeState::Closed {
+                // nor by whom, nor which commit closed it.
+                at: dated_now(),
+            },
+            _ => return None,
+        };
+        Some(state)
+    }
+
+    fn has_issue(&self, project: &str, number: NonZeroU64) -> bool {
+        self.ask(
+            &[
+                "issue",
+                "view",
+                &number.get().to_string(),
+                "--repo",
+                project,
+            ],
+            None,
+        )
+        .is_ok()
+    }
+
+    fn open_pull(&self, project: &str, new: &NewChange) -> Result<WebLink, String> {
+        if new.draft || !new.closes.is_empty() {
+            return Err("this runner opens plain pull requests only".to_string());
+        }
+        let Body::Text(body) = &new.body else {
+            return Err("this runner sends the body as text".to_string());
+        };
+        let head = new.head.as_str();
+        let base = new.base.as_str();
+        let out = self.ask(
+            &[
+                "pr",
+                "create",
+                "--repo",
+                project,
+                "--head",
+                head,
+                "--base",
+                base,
+                "--title",
+                &new.title,
+                "--body-file",
+                "-",
+            ],
+            Some(body),
+        )?;
+        WebLink::new(out.lines().next().unwrap_or_default()).map_err(|e| e.to_string())
+    }
 }
 
 /// What the operator's environment names that the task runs, read by the
@@ -89,11 +318,6 @@ pub struct Programs {
     pub console: Option<std::ffi::OsString>,
     pub path: Option<std::ffi::OsString>,
 }
-
-/// Every question is the operator's own, as the gh of the operator's shell
-/// asked them.
-const BY: Actor = Actor::Operator;
-const CALLER: Caller = Caller::new("tag-release");
 
 /// The state of an upstream pull request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,6 +353,9 @@ pub struct Args {
     pub local_gate: bool,
     /// The minutes tag-release waits for the release gate.
     pub gate_wait: u64,
+    /// The branch whose head is tagged, named by --branch, instead of the
+    /// remote's default branch: an alpha and a beta only.
+    pub branch: Option<String>,
 }
 
 impl Default for Args {
@@ -145,6 +372,7 @@ impl Default for Args {
             pins: true,
             local_gate: false,
             gate_wait: 90,
+            branch: None,
         }
     }
 }
@@ -153,6 +381,17 @@ impl Default for Args {
 pub enum Parsed {
     Help,
     Run(Args),
+}
+
+/// The one branch besides the default the release workflow takes an alpha or
+/// a beta of `release` (vX.Y.Z) from (.github/workflows/release.yml, its
+/// first step): the branch where that minor is made, named vX.Y after it.
+/// 2.2 alone is made on a branch of another name.
+pub fn prerelease_branch(release: &str) -> &str {
+    match release.rsplit_once('.').map_or(release, |(line, _)| line) {
+        "v2.2" => "v22_riphub",
+        line => line,
+    }
 }
 
 /// The release workflow hands a release's notes to jq as one argument, which
@@ -208,6 +447,14 @@ pub fn parse(args: &[String], pwd: &Path) -> Result<Parsed, String> {
             }
             "--message" => a.message = it.next().ok_or("--message needs a text")?.clone(),
             "--remote" => a.remote = it.next().ok_or("--remote needs a name")?.clone(),
+            "--branch" => {
+                a.branch = Some(
+                    it.next()
+                        .filter(|v| Branch::new(v.as_str()).is_ok() && !v.starts_with('-'))
+                        .ok_or("--branch needs a branch name")?
+                        .clone(),
+                );
+            }
             "--rukas-caps" => match it.next() {
                 Some(v) if pwd.join(v).is_file() => a.rukas_caps = Some(caps_path(pwd, v)),
                 _ => return Err("--rukas-caps needs a file".into()),
@@ -227,6 +474,12 @@ pub fn parse(args: &[String], pwd: &Path) -> Result<Parsed, String> {
             return Err(skip_refused("--local-gate"));
         }
     }
+    // An rc and a final are cut from the default branch, the one the release
+    // workflow holds them to; an alpha and a beta may come from the branch
+    // where the next minor is made.
+    if a.branch.is_some() && !matches!(a.pre, Some(Pre::Alpha | Pre::Beta)) {
+        return Err("--branch is for an alpha or a beta: a release candidate and a final are tagged on the default branch".into());
+    }
     Ok(Parsed::Run(a))
 }
 
@@ -239,6 +492,19 @@ fn caps_path(pwd: &Path, v: &str) -> PathBuf {
         Some(name) => dir.join(name),
         None => dir,
     }
+}
+
+/// The commit of `branch`, from `git ls-remote <remote> refs/heads/<branch>`:
+/// the line that names exactly that ref.
+pub fn branch_head(text: &str, branch: &str) -> Option<String> {
+    let want = format!("refs/heads/{branch}");
+    text.lines().find_map(|line| {
+        let mut f = line.split_whitespace();
+        match (f.next(), f.next(), f.next()) {
+            (Some(sha), Some(r), None) if r == want && !sha.is_empty() => Some(sha.to_string()),
+            _ => None,
+        }
+    })
 }
 
 /// The default branch and its commit, from `git ls-remote --symref <remote>
@@ -479,6 +745,12 @@ pub fn split_ref(r: &str) -> (&str, &str) {
     (repo, num)
 }
 
+/// `owner/repo#N` as its project and number; None when the number is none.
+fn split_number(r: &str) -> Option<(&str, NonZeroU64)> {
+    let (repo, num) = split_ref(r);
+    Some((repo, num.parse().ok().and_then(NonZeroU64::new)?))
+}
+
 /// What the kept polyfills' upstream work says: the lines said for a merged
 /// pull request whose feature is not set, in order, and the lines of each
 /// polyfill that stands in for no work upstream is doing. `issue_found`
@@ -650,7 +922,13 @@ impl Drop for Scratch {
 
 /// The task: `root` is the checkout the script lives in. Returns the exit
 /// status; every line it says is on stderr, the tag on stdout.
-pub fn run(a: &Args, root: &Path, hosts: &Hosts, programs: &Programs) -> u8 {
+pub fn run(
+    a: &Args,
+    root: &Path,
+    code_host: &dyn CodeHost,
+    programs: &Programs,
+    pins_world: &dyn crate::pins::World,
+) -> u8 {
     let git = || {
         let mut c = Command::new("git");
         c.current_dir(root);
@@ -664,13 +942,27 @@ pub fn run(a: &Args, root: &Path, hosts: &Hosts, programs: &Programs) -> u8 {
         say!("tag-release: git fetch --tags --force from {remote} failed");
         return 1;
     }
-    let Some(listing) = ok_out(git().args(["ls-remote", "--symref", remote, "HEAD"])) else {
-        say!("tag-release: cannot read HEAD of {remote}");
-        return 1;
-    };
-    let Some((branch, head)) = remote_head(&listing) else {
-        say!("tag-release: {remote} did not name its default branch");
-        return 1;
+    let (branch, head) = if let Some(named) = &a.branch {
+        let want = format!("refs/heads/{named}");
+        let Some(listing) = ok_out(git().args(["ls-remote", remote, &want])) else {
+            say!("tag-release: cannot read {named} of {remote}");
+            return 1;
+        };
+        let Some(head) = branch_head(&listing, named) else {
+            say!("tag-release: {remote} has no branch {named}");
+            return 1;
+        };
+        (named.clone(), head)
+    } else {
+        let Some(listing) = ok_out(git().args(["ls-remote", "--symref", remote, "HEAD"])) else {
+            say!("tag-release: cannot read HEAD of {remote}");
+            return 1;
+        };
+        let Some(pair) = remote_head(&listing) else {
+            say!("tag-release: {remote} did not name its default branch");
+            return 1;
+        };
+        pair
     };
 
     let (tags, _) = capture(git().args(["tag", "--list", "v*", "--sort=-v:refname"]));
@@ -695,7 +987,13 @@ pub fn run(a: &Args, root: &Path, hosts: &Hosts, programs: &Programs) -> u8 {
             git().args(["merge-base", "--is-ancestor", &latest_commit, &head]),
             false,
         ) {
-            say!("tag-release: {latest} is not on {branch}; tag by hand");
+            if a.branch.is_some() {
+                // A hand-made tag carries no pi-rukas line, which the release
+                // refuses: the way through is the merge, not a hand tag.
+                say!("tag-release: {latest} is not on {branch}: merge the release line that holds it into {branch} first");
+            } else {
+                say!("tag-release: {latest} is not on {branch}; tag by hand");
+            }
             return 1;
         }
     }
@@ -706,6 +1004,15 @@ pub fn run(a: &Args, root: &Path, hosts: &Hosts, programs: &Programs) -> u8 {
             return 1;
         }
     };
+    // A tag on any other branch would be pushed and then refused by the
+    // release workflow.
+    if let Some(named) = &a.branch {
+        let line = prerelease_branch(&next);
+        if named != line {
+            say!("tag-release: an alpha or a beta of {next} is tagged on {line}, the branch the release workflow takes it from, not on {named}; nothing was tagged");
+            return 1;
+        }
+    }
     if let Some(stage) = a.pre {
         let (pre, same) = match next_prerelease(&tags, &next, stage) {
             Ok(found) => found,
@@ -819,6 +1126,37 @@ pub fn run(a: &Args, root: &Path, hosts: &Hosts, programs: &Programs) -> u8 {
         say!("tag-release: {m}; nothing was tagged");
         return 1;
     }
+    // A release candidate and a final never stand on the plugin's alpha:
+    // its alphas move the plugin's interface freely and only its beta
+    // freezes it, and a core release is held to the plugin release it
+    // ships. Asked of every rc-or-final head before anything is written;
+    // an alpha and a beta of the core may stand on the plugin's alpha, so
+    // the gate is the proofs' own question.
+    if needs_proofs(a.pre) {
+        if let Err(m) = plugin_release_is_frozen(root, &head) {
+            say!("tag-release: {m}; nothing was tagged");
+            return 1;
+        }
+    }
+    // The plan's release measures gate the tag itself, read from the head's
+    // tree alone: a beta asks the fixture proof and the complete live
+    // ledger, the kinds the proofs bind ask the rest, among it the head's
+    // own counter run on the head, and an alpha asks nothing. A dry run
+    // refuses the same head.
+    let date = tehas_core::time::iso(tehas_core::time::now())[..10].to_string();
+    let whys = riphub::measure_whys(
+        |path| head_file(root, &head, path),
+        |script| head_count(root, &head, programs, script),
+        &date,
+        a.pre,
+    );
+    if !whys.is_empty() {
+        say!("tag-release: the head does not hold the release measures of the plan; nothing was tagged:");
+        for w in whys {
+            say!("    {w}");
+        }
+        return 1;
+    }
     // A release's notes are its own section: Unreleased is named for it in
     // the changelog pull request. A prerelease's are what is new since the
     // tag before it, which needs that tag's Unreleased.
@@ -831,7 +1169,6 @@ pub fn run(a: &Args, root: &Path, hosts: &Hosts, programs: &Programs) -> u8 {
             return 1;
         }
     }
-    let date = tehas_core::time::iso(tehas_core::time::now())[..10].to_string();
 
     let range = match &latest {
         Some(l) => format!("{l}..{head}"),
@@ -853,11 +1190,12 @@ pub fn run(a: &Args, root: &Path, hosts: &Hosts, programs: &Programs) -> u8 {
             say!("tag-release: would name the Unreleased section of CHANGELOG.md {next} ({date}) in a pull request, with a new empty Unreleased above it");
         }
         // The polyfills and the pinned tools can still stop a real run; a
-        // dry run asks neither script, so it says that plainly.
+        // dry run asks neither the script nor the pins module, so it says
+        // that plainly.
         if head_exec(root, &head, "scripts/polyfills.sh") {
             say!("tag-release: the dry run does not check the polyfills: a real run may stop there; nothing was tagged");
         }
-        if a.pins && head_exec(root, &head, "scripts/pins.sh") {
+        if a.pins && crate::pins::carries(|p| head_file(root, &head, p).is_some()) {
             say!("tag-release: the dry run does not check the pinned tools: a real run may stop there; nothing was tagged");
         }
         say!(
@@ -894,8 +1232,9 @@ pub fn run(a: &Args, root: &Path, hosts: &Hosts, programs: &Programs) -> u8 {
         remote,
         branch: &branch,
         verify: a.verify,
-        hosts,
+        code_host,
         programs,
+        pins_world,
     };
 
     if let Some(code) = polyfills(&ctx, a, &scratch.dir.0, &head, &next) {
@@ -905,7 +1244,7 @@ pub fn run(a: &Args, root: &Path, hosts: &Hosts, programs: &Programs) -> u8 {
         let named = rename.then_some(date.as_str());
         return fragments_pr(&ctx, name, &next, &head, !fragments.is_empty(), named);
     }
-    if a.pins && is_exec(&tree.join("scripts/pins.sh")) {
+    if a.pins {
         if let Some(code) = pins(&ctx, &next) {
             return code;
         }
@@ -977,8 +1316,12 @@ struct Ctx<'a> {
     remote: &'a str,
     branch: &'a str,
     verify: bool,
-    hosts: &'a Hosts<'a>,
+    code_host: &'a dyn CodeHost,
     programs: &'a Programs,
+    /// The world the pins move reads through, handed in by the caller: the
+    /// plain anonymous curl reads for a shipped run, a rig's answers for a
+    /// law that runs the move in process.
+    pins_world: &'a dyn crate::pins::World,
 }
 
 impl Ctx<'_> {
@@ -1053,7 +1396,15 @@ impl Ctx<'_> {
         if !proofs {
             say("an alpha or a beta: the release gate runs without the Kani proofs and the property tests at their larger number");
         }
-        match lane::gate(commit, proofs, list, start, wait, say) {
+        // A run counts when it was started from the branch tagged, as the
+        // run started here is, or when TEHAS_GATE_RUN names it by id.
+        let from = lane::Dispatch {
+            branch: self.branch,
+            named: std::env::var("TEHAS_GATE_RUN")
+                .ok()
+                .and_then(|id| id.parse().ok()),
+        };
+        match lane::gate(commit, proofs, from, list, start, wait, say) {
             lane::Outcome::Green(url) => {
                 say!("tag-release: the release gate passed on {c}, {url}; no local gate");
                 true
@@ -1088,12 +1439,16 @@ impl Ctx<'_> {
         }
     }
 
-    /// The checkout's own project, as its remote names it. A remote that
-    /// names no project of the code host stops the task, 78.
+    /// The checkout's own project, as its remote names it: the line alone
+    /// when it names the project plainly, the code host's view otherwise. A
+    /// remote that names no project of the code host stops the task, 78.
     fn project(&self) -> Result<String, u8> {
         let url =
             ok_out(self.cmd("git").args(["remote", "get-url", self.remote])).unwrap_or_default();
-        (self.hosts.project_of)(&url).ok_or_else(|| {
+        if let Some(project) = project_from_url(&url) {
+            return Ok(project);
+        }
+        self.code_host.project_of(&url).ok_or_else(|| {
             say!(
                 "tag-release: the remote {} names no project of the code host; nothing was tagged",
                 self.remote
@@ -1107,25 +1462,14 @@ impl Ctx<'_> {
     /// said, 1.
     fn open_pr(&self, prefix: &str) -> Result<String, u8> {
         let project = self.project()?;
-        let filter = ChangeFilter {
-            states: ChangeStates::Open,
-            ..Default::default()
-        };
-        let open = (self.hosts.site)(&project)
-            .code_host(&BY, CALLER)
-            .and_then(|mut c| c.changes(&filter, ALL_MAX));
-        match open {
+        match self.code_host.open_pulls(&project) {
             Ok(open) => Ok(open
-                .items()
-                .iter()
-                .find(|d| d.head.as_str().starts_with(prefix))
-                .map(|d| d.link.as_str().to_string())
+                .into_iter()
+                .find(|(head, _)| head.as_str().starts_with(prefix))
+                .map(|(_, link)| link.as_str().to_string())
                 .unwrap_or_default()),
-            Err(o) => {
-                say!(
-                    "tag-release: cannot list the open pull requests: {}",
-                    o.line()
-                );
+            Err(why) => {
+                say!("tag-release: cannot list the open pull requests: {why}");
                 Err(1)
             }
         }
@@ -1159,21 +1503,21 @@ impl Ctx<'_> {
             return Err(1);
         }
         let opened = match (Branch::new(name), Branch::new(self.branch)) {
-            (Ok(head), Ok(base)) => (self.hosts.site)(&project)
-                .code_host_writes(&BY, CALLER)
-                .and_then(|mut w| {
-                    w.open_change(&NewChange {
+            (Ok(head), Ok(base)) => self
+                .code_host
+                .open_pull(
+                    &project,
+                    &NewChange {
                         head,
                         base,
                         title: title.to_string(),
                         body: Body::Text(body.to_string()),
                         draft: false,
                         closes: Vec::new(),
-                    })
-                })
-                .map(|p| p.link.as_str().to_string())
-                .map_err(|o| o.line()),
-            _ => Err("a branch name the code host cannot take"),
+                    },
+                )
+                .map(|link| link.as_str().to_string()),
+            _ => Err("a branch name the code host cannot take".to_string()),
         };
         opened.map_err(|why| {
             say!("tag-release: {name} is pushed, but no pull request could be opened for it ({why}); nothing was tagged");
@@ -1259,6 +1603,45 @@ pub fn plugin_lists(defaults: Option<&[u8]>, blessed: Option<&str>) -> Result<()
     Ok(())
 }
 
+/// The adapter pin and the release's default entries, read at the head,
+/// refused when either names a plugin alpha: a release candidate and a
+/// final stand on a plugin release whose interface has stopped moving, and
+/// the plugin's interface stops at its own beta — its alphas move it
+/// freely, so a core release that shipped one would freeze an interface
+/// still in motion. The pin's tag and every entry's version go through the
+/// one version reader ([`version::prerelease`]). A pin the gate cannot
+/// read is refused too: what it cannot read, it cannot hold to a release.
+fn plugin_release_is_frozen(root: &Path, head: &str) -> Result<(), String> {
+    let pin = head_file(root, head, "api/adapter/component.pin")
+        .ok_or("the head has no api/adapter/component.pin")?;
+    let pin =
+        String::from_utf8(pin).map_err(|_| "api/adapter/component.pin is not UTF-8".to_string())?;
+    let pinned = tehas_core::features::AdapterPin::parse(&pin)
+        .map_err(|e| format!("api/adapter/component.pin: {e}"))?;
+    if matches!(version::prerelease(&pinned.tag), Some((_, Pre::Alpha, _))) {
+        return Err(format!(
+            "the head's adapter pin names the plugin alpha {}",
+            pinned.tag
+        ));
+    }
+    let defaults = head_file(root, head, "api/plugins-default")
+        .ok_or("the head has no api/plugins-default")?;
+    let read = tehas_core::plugin::vetted::parse_defaults(&defaults)
+        .map_err(|e| format!("api/plugins-default: {e}"))?;
+    for d in read.entries {
+        if matches!(
+            version::prerelease(&d.entry.version),
+            Some((_, Pre::Alpha, _))
+        ) {
+            return Err(format!(
+                "the head's default entry of {:?} names the plugin alpha {}",
+                d.plugin, d.entry.version
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// A git command in the checkout `root`, silent on stderr.
 fn git_quiet(root: &Path) -> Command {
     let mut c = Command::new("git");
@@ -1293,8 +1676,33 @@ fn head_file(root: &Path, commit: &str, path: &str) -> Option<Vec<u8>> {
     Some(o.stdout)
 }
 
+/// How long the head's counter may take over the head: it reads every
+/// tracked file once, under a minute on the factory's tree.
+const COUNT_BOUND: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// The counter's text run as `python3 -I -` with `--gate` on the commit
+/// `head` of the checkout `root`: python3 is found on the PATH the task
+/// runs its programs on.
+fn head_count(root: &Path, head: &str, programs: &Programs, script: &str) -> tehas_core::call::Ran {
+    let repo = root.to_string_lossy();
+    let args = ["-I", "-", "--repo", &repo, "--commit", head, "--gate"].map(String::from);
+    let path = programs
+        .path
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned());
+    let extra: Vec<(&str, &str)> = path.as_deref().map(|p| ("PATH", p)).into_iter().collect();
+    tehas_core::call::run_full(
+        "python3",
+        &args,
+        Some(script),
+        COUNT_BOUND,
+        tehas_core::call::GRACE,
+        &extra,
+    )
+}
+
 /// Whether the commit carries an executable regular file at `path`: what
-/// makes the polyfills and the pinned tools a step of a real run.
+/// makes the polyfills a step of a real run.
 fn head_exec(root: &Path, commit: &str, path: &str) -> bool {
     let o = match git_quiet(root).args(["ls-tree", commit, path]).output() {
         Ok(o) if o.status.success() => o,
@@ -1527,35 +1935,15 @@ fn polyfills(ctx: &Ctx, a: &Args, scratch: &Path, head: &str, next: &str) -> Opt
         return Some(1);
     };
     let expired: Vec<&str> = expired.lines().collect();
-    let site = |r: &str| {
-        let (repo, num) = split_ref(r);
-        let num = num.parse().ok().and_then(std::num::NonZeroU64::new);
-        num.map(|n| ((ctx.hosts.site)(repo), n))
-    };
     // An issue is there when the number names one; any failure to say is
     // "cannot be found", as gh's empty answer was.
-    let issue_found = |i: &str| {
-        site(i).is_some_and(|(site, n)| {
-            matches!(
-                site.tickets(&BY, CALLER).and_then(|mut t| t.what_is(n)),
-                Ok(Item::Ticket(_))
-            )
-        })
-    };
+    let issue_found =
+        |i: &str| split_number(i).is_some_and(|(repo, n)| ctx.code_host.has_issue(repo, n));
     let pr_state = |p: &str| {
-        let (site, n) = site(p)?;
+        let (repo, n) = split_number(p)?;
         let no = ChangeNo::new(n.get())?;
-        let filter = ChangeFilter {
-            states: ChangeStates::All,
-            numbers: vec![no],
-            ..Default::default()
-        };
-        let found = site
-            .code_host(&BY, CALLER)
-            .and_then(|mut c| c.changes(&filter, ALL_MAX))
-            .ok()?;
-        let d = found.items().iter().find(|d| d.no == no)?;
-        Some(match d.state {
+        let state = ctx.code_host.pull_state(repo, no)?;
+        Some(match state {
             ChangeState::Open => Upstream::Open,
             ChangeState::Merged { .. } => Upstream::Merged,
             ChangeState::Closed { .. } => Upstream::Closed,
@@ -1611,9 +1999,15 @@ fn polyfills(ctx: &Ctx, a: &Args, scratch: &Path, head: &str, next: &str) -> Opt
     Some(2)
 }
 
-/// The pinned tools moved to the newest of their major: when anything moved,
-/// a pull request. Some(status) ends the task; None goes on to the gate.
+/// The pinned tools moved to the newest of their major by this crate's own
+/// pins module: when anything moved, a pull request. Some(status) ends the
+/// task; None goes on to the gate. A head that carries no pinned tools is
+/// skipped in the open, in one line.
 fn pins(ctx: &Ctx, next: &str) -> Option<u8> {
+    if !crate::pins::carries(|p| ctx.tree.join(p).is_file()) {
+        say!("tag-release: the head carries no pinned tools to move; the pins step was skipped");
+        return None;
+    }
     let open = match ctx.open_pr("pins-") {
         Ok(open) => open,
         Err(code) => return Some(code),
@@ -1622,13 +2016,17 @@ fn pins(ctx: &Ctx, next: &str) -> Option<u8> {
         say!("tag-release: {open} moves the pinned tools; merge it, then tag. Nothing was tagged");
         return Some(2);
     }
-    let Some(moves) = ok_out(ctx.script("pins.sh").args(["move", "--release", next])) else {
-        say!("tag-release: a pinned tool could not be moved; nothing was tagged");
-        say!("tag-release: --no-pins tags without moving them");
-        return Some(1);
+    let moves = match crate::pins::move_release(ctx.tree, next, ctx.pins_world) {
+        Ok(moves) => moves,
+        Err(e) => {
+            say!("tag-release: pins: {e}");
+            say!("tag-release: a pinned tool could not be moved; nothing was tagged");
+            say!("tag-release: --no-pins tags without moving them");
+            return Some(1);
+        }
     };
-    let moved: Vec<&str> = moves.split('\n').collect();
-    if !moves.is_empty() {
+    let moved: Vec<&str> = moves.iter().map(String::as_str).collect();
+    if !moved.is_empty() {
         for m in &moved {
             say!("tag-release: {m}");
         }
@@ -1654,6 +2052,7 @@ fn pins(ctx: &Ctx, next: &str) -> Option<u8> {
 }
 
 pub mod lane;
+mod riphub;
 
 #[cfg(test)]
 mod tests;

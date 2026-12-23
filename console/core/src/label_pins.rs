@@ -1,7 +1,8 @@
 //! The pins of the granting `tehas:` labels: `$TEHAS_HOME/state/labels`, one
 //! `<name>\t<GitHub node id>` line each. The dispatcher judges each label
-//! application against them (tehas_dispatch::pins), and `tehas labels` pins
-//! the labels it made (`pin_made`).
+//! application against them (tehas_dispatch::pins), and `tehas labels` and
+//! the setup that makes the labels on the adapter's child host pin the
+//! labels they made (`pin_made`, from the site's marks through `site`).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -10,6 +11,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use crate::file::ReadError;
+
+pub mod site;
 
 /// The labels whose application the dispatcher takes as a person's word to
 /// start or plan work, the ones `tehas labels` pins. A lone `tehas:blocked` starts an issue once its
@@ -23,6 +26,12 @@ pub const GRANTING: [&str; 7] = [
     "tehas:lean",
     "tehas:classic",
 ];
+
+/// The label of the finisher, as the pinned [`GRANTING`] list spells it,
+/// its order held by the law that reads the list against the tables: the
+/// record's sentences name the mark through here, so the bare word stands
+/// only where the pins spell it.
+pub const FINISH: &str = GRANTING[3];
 
 /// The prefix of the labels of plugin phases. No core label takes it, and
 /// none of them grants: core neither pins nor acts on one.
@@ -62,8 +71,9 @@ impl std::fmt::Display for Unreadable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "the label pins in {FILE} cannot be read ({}): no granting label counts until they can. Make {FILE} a regular file, readable by tehas, of <name><tab><id> lines; or, after checking the tehas labels on GitHub, remove it and run tehas labels to pin them again",
-            self.0
+            "the label pins in {FILE} cannot be read ({}): no granting label counts until they can. Make {FILE} a regular file, readable by tehas, of <name><tab><id> lines; or, after checking the tehas labels on {}, remove it and run tehas labels to pin them again",
+            self.0,
+            crate::plugin::adapter_label(),
         )
     }
 }

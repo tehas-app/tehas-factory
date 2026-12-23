@@ -22,6 +22,7 @@
 //! the plugins' hooks on the change it offered.
 //! `merge` makes a conflicted pull request's merge with one run of the coding
 //! agent, inside the bounds `resolve` sets; nothing starts it yet.
+//! `forge` serves a cycle's container its forge.sock beside the relay.
 //! `lock` takes the locks of a cycle, tehas work and the index, and hands them
 //! down to what they start.
 
@@ -34,8 +35,8 @@ pub mod end_failed;
 pub mod events;
 pub mod facts;
 pub mod finish;
+pub mod forge;
 pub mod freeze;
-pub mod gh_port;
 pub mod gives;
 pub mod host;
 pub mod index;

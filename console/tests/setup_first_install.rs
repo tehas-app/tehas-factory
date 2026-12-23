@@ -133,6 +133,61 @@ fn the_upstream_install_runs_its_network_git_with_the_run_own_home() {
     );
 }
 
+/// A record of served calls switched on for setup stays on for the
+/// install.sh it runs from the swept variables, and so for the
+/// `console ids record` that install.sh runs: the network git of
+/// install.sh sees the word.
+#[test]
+fn the_install_setup_runs_keeps_the_live_record() {
+    let mut h = Host::new("install-live-record");
+    let th = s(&h.home);
+    h.instance_with(&[
+        "TEHAS_REPO=acme/widget",
+        "TEHAS_ALLOWED_LABELERS=alice",
+        "PI_ENSEMBLE_SUBAGENT_MODEL=test-model",
+        "PI_ENSEMBLE_SUBAGENT_PROVIDER=test-provider",
+        &format!("TEHAS_WORK_REPO={th}/work"),
+        "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org",
+        &format!("TEHAS_ADAPTER_UPSTREAM_SPKI=\"{SPKI}\""),
+        "TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/adapter.crt",
+        "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/adapter.key",
+    ]);
+    h.real_platform();
+    let record = s(&h.join("calls.tsv"));
+    h.env("TEHAS_LIVE_CALLS", &record);
+    fs::create_dir_all(h.home.join("work/.git")).unwrap();
+    h.stub(
+        "curl",
+        "cat >/dev/null\necho '{\"data\":[{\"id\":\"test-model\"}]}'",
+    );
+    let real_git = std::process::Command::new("which")
+        .arg(tehas_core::testing::GIT_BIN)
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    assert!(!real_git.is_empty(), "a real git stands beside the stub");
+    tehas_core::testing::write_exe(
+        h.join("bin/git"),
+        format!(
+            "#!/bin/sh\ncase \"$*\" in\n  *rev-parse*) exec {real_git} \"$@\" ;;\nesac\n{{\n  echo \"GIT $*\"\n  echo \"LIVE=${{TEHAS_LIVE_CALLS-unset}}\"\n}} >>\"$T/git-calls\"\nexit 0\n"
+        ),
+    )
+    .unwrap();
+    let r = setup(&h);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let log = fs::read_to_string(h.join("git-calls")).unwrap_or_default();
+    let lines: Vec<&str> = log.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| l.ends_with("remote set-head origin -a"))
+        .unwrap_or_else(|| panic!("install.sh made its network git call: {log}"));
+    assert_eq!(
+        lines[at + 1],
+        format!("LIVE={record}"),
+        "install.sh run by setup keeps the record: {log}"
+    );
+}
+
 /// The same call as `tehas update` reaches it: install.sh runs in the
 /// person's whole environment, with no hygiene of setup's behind the
 /// spawn (on the update path the record's guard has given the process
@@ -169,6 +224,9 @@ fn the_upstream_update_run_s_network_git_gets_no_credential_of_the_person() {
     )
     .unwrap();
     fs::create_dir_all(h.home.join("work/.git")).unwrap();
+    // The run's own git home, as `tehas setup` leaves it on the upstream
+    // road: the record of ids, which asks no gh, makes none of its own.
+    fs::create_dir_all(Home::new(&h.home).state_dir().join("git-home")).unwrap();
     h.stub(
         "curl",
         "cat >/dev/null\necho '{\"data\":[{\"id\":\"test-model\"}]}'",
@@ -208,7 +266,7 @@ fn the_upstream_update_run_s_network_git_gets_no_credential_of_the_person() {
     h.env("GIT_SSH", "/opt/personal/ssh");
     h.env("GIT_SSH_COMMAND", "ssh -o ProxyJump=person@example");
     // The factory's helper, as host/env.sh exports it for the login shell
-    // (lib/github-app.sh): the pairs that give git the shim's own
+    // (lib/adapter-app.sh): the pairs that give git the factory's own
     // credential helper. They are environment pairs too, and the ask of a
     // private repository authenticates through them.
     h.env("GIT_CONFIG_COUNT", "2");
@@ -217,7 +275,7 @@ fn the_upstream_update_run_s_network_git_gets_no_credential_of_the_person() {
     h.env("GIT_CONFIG_KEY_1", "credential.https://github.com.helper");
     h.env(
         "GIT_CONFIG_VALUE_1",
-        &format!("!{}/shim/gh auth git-credential", s(&h.home)),
+        &format!("!{}/bin/tehasbot git-credential", s(&h.home)),
     );
     // The stub git writes the environment it stands in, marking a name
     // the environment holds nothing for. rev-parse passes to the real
@@ -308,7 +366,7 @@ fn the_upstream_update_run_s_network_git_gets_no_credential_of_the_person() {
         );
     }
     // The person's own pairs are gone and the factory's stand in their
-    // place: the ask authenticates through the shim helper, which is how
+    // place: the ask authenticates through tehasbot's helper, which is how
     // the factory gives git its credential on the upstream path.
     want(
         "GIT_CONFIG_COUNT",
@@ -328,8 +386,8 @@ fn the_upstream_update_run_s_network_git_gets_no_credential_of_the_person() {
     );
     want(
         "GIT_CONFIG_VALUE_1",
-        &format!("!{}/shim/gh auth git-credential", s(&h.home)),
-        "the default branch lookup authenticates through the shim helper",
+        &format!("!{}/bin/tehasbot git-credential", s(&h.home)),
+        "the default branch lookup authenticates through the factory's helper",
     );
 }
 
@@ -356,164 +414,4 @@ fn lines_of(name: &str) -> usize {
         "GIT_SSH_COMMAND",
     ];
     NAMES.iter().position(|n| *n == name).unwrap() + 1
-}
-
-/// The upstream instance lines the fresh-host laws share.
-fn upstream_lines(h: &Host) -> Vec<String> {
-    let th = s(&h.home);
-    vec![
-        "TEHAS_REPO=acme/widget".to_string(),
-        "TEHAS_ALLOWED_LABELERS=alice".to_string(),
-        "PI_ENSEMBLE_SUBAGENT_MODEL=test-model".to_string(),
-        "PI_ENSEMBLE_SUBAGENT_PROVIDER=test-provider".to_string(),
-        format!("TEHAS_WORK_REPO={th}/work"),
-        "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org".to_string(),
-        format!("TEHAS_ADAPTER_UPSTREAM_SPKI=\"{SPKI}\""),
-        "TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/adapter.crt".to_string(),
-        "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/adapter.key".to_string(),
-    ]
-}
-
-/// The `bin/tehasbot` of these laws: it records the mint ask with the
-/// socket directory it stands in and answers a token, and gives every
-/// other verb to the console as the real command does. The install copies
-/// it into the home, so the run's shim asks this one.
-fn record_mint_tehasbot(h: &Host) {
-    tehas_core::testing::write_exe(
-        h.checkout.join("bin/tehasbot"),
-        r#"#!/usr/bin/env bash
-set -uo pipefail
-if [ "${1-}" = github-token ]; then
-  { echo "TOKEN $*"; echo "SOCK=${TEHAS_ADAPTER_SOCK_DIR-<unset>}"; } >>"$T/token-calls"
-  echo ghs_minted
-  exit 0
-fi
-libexec=$(cd "$(dirname "${BASH_SOURCE[0]}")/../libexec" && pwd) || exit 1
-exec "${TEHAS_CONSOLE:-$libexec/console}" front "$libexec" "$EUID" "$BASH" tehasbot "$@"
-"#,
-    )
-    .unwrap();
-}
-
-/// The real gh of the host, at `$home/bin/gh`: it records its calls with
-/// the token it stands in, leaves a clone standing, and answers an
-/// assignee ask only when a token came with it, as GitHub answers 401
-/// without one.
-fn record_gh(h: &Host) {
-    let bin = h.home.join("bin");
-    fs::create_dir_all(&bin).unwrap();
-    tehas_core::testing::write_exe(
-        bin.join("gh"),
-        r#"#!/bin/sh
-{ echo "GH $*"; echo "TOKEN=${GH_TOKEN-<unset>}"; } >>"$T/gh-calls"
-case "$1 $2" in
-  "repo clone") mkdir -p "$5/.git" ;;
-  "api repos"*) [ -n "${GH_TOKEN:-}" ] || exit 1 ;;
-esac
-exit 0
-"#,
-    )
-    .unwrap();
-}
-
-/// The person's socket file, as bootstrap.sh writes it.
-fn sock_file(h: &Host, dir: &str) {
-    let conf = h.join("home/.config/tehas");
-    fs::create_dir_all(&conf).unwrap();
-    fs::write(
-        conf.join("adapter-sock.env"),
-        format!("TEHAS_ADAPTER_SOCK_DIR=\"{dir}\"\n"),
-    )
-    .unwrap();
-}
-
-/// On a fresh upstream host the clone is the run's first gh: its mint ask
-/// sees the adapter host's socket directory that bootstrap.sh wrote beside
-/// the credential file, carried down by setup the way the other setup
-/// environment facts travel. The second install law pre-creates the clone
-/// and so asks no clone; this one runs it.
-#[test]
-fn the_fresh_upstream_clone_mints_with_the_socket_the_host_wrote() {
-    let mut h = Host::new("setup-clone-sock");
-    let lines = upstream_lines(&h);
-    let given: Vec<&str> = lines.iter().map(String::as_str).collect();
-    h.instance_with(&given);
-    h.real_platform();
-    sock_file(&h, "/run/tehas-ad");
-    record_mint_tehasbot(&h);
-    record_gh(&h);
-    // The install builds its programs through the cargo stub: name the real
-    // console, so the run's shim execs a console that answers.
-    let cbin = h.console().display().to_string();
-    h.env("CONSOLE_BIN", &cbin);
-    h.stub(
-        "curl",
-        "cat >/dev/null\necho '{\"data\":[{\"id\":\"test-model\"}]}'",
-    );
-    let r = setup(&h);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    has(&r.out, "cloned acme/widget to");
-    let mints = fs::read_to_string(h.join("token-calls")).unwrap_or_default();
-    let lines: Vec<&str> = mints.lines().collect();
-    let at = lines
-        .iter()
-        .position(|l| *l == "TOKEN github-token")
-        .unwrap_or_else(|| panic!("the clone's gh asked the mint for a token: {mints}"));
-    assert_eq!(
-        lines[at + 1],
-        "SOCK=/run/tehas-ad",
-        "the mint ask of the fresh clone carries the socket directory the host wrote: {mints}"
-    );
-    let ghs = fs::read_to_string(h.join("gh-calls")).unwrap_or_default();
-    assert!(
-        ghs.lines()
-            .any(|l| l.starts_with("GH repo clone acme/widget ")),
-        "the run asked gh for the clone: {ghs}"
-    );
-}
-
-/// A fresh upstream setup with a valid TEHAS_ASSIGNEE goes on to the
-/// install rather than blaming the setting: the assignee's ask runs after
-/// the shim stands, so it asks through the shim on a minted token, not
-/// through a gh with the person's credentials taken away.
-#[test]
-fn a_fresh_upstream_setup_with_a_valid_assignee_reaches_the_install() {
-    let mut h = Host::new("setup-assignee-shim");
-    let mut lines = upstream_lines(&h);
-    lines.push("TEHAS_ASSIGNEE=alice".to_string());
-    let given: Vec<&str> = lines.iter().map(String::as_str).collect();
-    h.instance_with(&given);
-    h.real_platform();
-    sock_file(&h, "/run/tehas-ad");
-    record_mint_tehasbot(&h);
-    record_gh(&h);
-    // The gh of the person's PATH, first on it before the shim stands: a
-    // call of the assignee's ask that reaches it carries no token and is
-    // refused, which is the shape of the run's fault.
-    h.stub(
-        "gh",
-        "case \"$1 $2\" in \"api repos\"*) [ -n \"${GH_TOKEN:-}\" ] || exit 1 ;; esac\nexit 0",
-    );
-    // The install builds its programs through the cargo stub: name the real
-    // console, so the run's shim execs a console that answers.
-    let cbin = h.console().display().to_string();
-    h.env("CONSOLE_BIN", &cbin);
-    h.stub(
-        "curl",
-        "cat >/dev/null\necho '{\"data\":[{\"id\":\"test-model\"}]}'",
-    );
-    let r = setup(&h);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    lacks(&r.out, "TEHAS_ASSIGNEE is not valid");
-    let ghs = fs::read_to_string(h.join("gh-calls")).unwrap_or_default();
-    let lines: Vec<&str> = ghs.lines().collect();
-    let at = lines
-        .iter()
-        .position(|l| *l == "GH api repos/acme/widget/assignees/alice --silent")
-        .unwrap_or_else(|| panic!("the run asked the assignee check of the factory's gh: {ghs}"));
-    assert_eq!(
-        lines[at + 1],
-        "TOKEN=ghs_minted",
-        "the assignee's ask went through the shim on a minted token: {ghs}"
-    );
 }

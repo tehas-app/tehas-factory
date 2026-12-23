@@ -6,7 +6,7 @@ Usage: tehas pause [--reason TEXT]
 The pause flag is one file, $TEHAS_HOME/state/pause.json, holding who set it,
 when and why. While it is there the dispatcher does its housekeeping and
 starts no cycle: a cycle already running finishes. The flag needs no call to
-GitHub, so a host can be paused when GitHub cannot be reached, and pausing a
+the adapter, so a host can be paused when the adapter cannot be reached, and pausing a
 paused host changes nothing. tehas resume lifts it.
 
 The flag is reported by tehas status and on the dashboard.

@@ -5,7 +5,7 @@ Each run of the preview supervisor writes live/previews.json: one row a
 preview, the default branch first, then the pull requests newest first,
 each with its state, its commit and why, and with the figures of the disk
 at that moment. This prints that list. It reads the one file and asks
-nothing of GitHub or Docker, and it writes nothing.
+nothing of the adapter or Docker, and it writes nothing.
 
 Usage: tehas preview [--json]. With --json, one object: api 1, state ok,
 generatedAt (when the previews last wrote the list), disk, lastSweep and

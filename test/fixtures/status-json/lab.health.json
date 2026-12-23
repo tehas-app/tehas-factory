@@ -3,7 +3,14 @@
   "time": "2026-10-17T13:59:40Z",
   "output": "A lab build: TEHAS_TEST_FEATURES names work-orders, still being built. No release reads it.",
   "checks": {
-    "queue": {"time": "2026-10-17T13:59:30Z", "paused": false, "inLine": 0, "building": 0, "review": 0, "stopped": 0},
+    "queue": {
+      "time": "2026-10-17T13:59:30Z",
+      "paused": false,
+      "inLine": 0,
+      "building": 0,
+      "review": 0,
+      "stopped": 0
+    },
     "cycle": null,
     "cycles": [],
     "last": null,
@@ -12,9 +19,15 @@
     "disk": null,
     "slice": null,
     "demand": null,
-    "limit": {"state": "none"},
-    "order": {"state": "none"},
-    "pause": {"flag": null},
+    "limit": {
+      "state": "none"
+    },
+    "order": {
+      "state": "none"
+    },
+    "pause": {
+      "flag": null
+    },
     "platform": null,
     "harness": null,
     "units": null,
@@ -23,8 +36,24 @@
     "poll_cost": null,
     "epics": null,
     "mcp": null,
-    "github": {"failed": 0, "windowSeconds": 600, "lastAt": null, "last": null},
-    "hostMessages": {"list": []},
-    "testFeatures": {"read": true, "features": ["work-orders"], "lab": true}
+    "hostMessages": {
+      "list": []
+    },
+    "testFeatures": {
+      "read": true,
+      "features": [
+        "work-orders"
+      ],
+      "lab": true
+    },
+    "adapter": {
+      "on": true,
+      "installed": false,
+      "reason": "tehas-adapter is not installed: the adapter is on, but this tree carries no adapter component, which only a release carries",
+      "failed": 0,
+      "windowSeconds": 600,
+      "lastAt": null,
+      "last": null
+    }
   }
 }

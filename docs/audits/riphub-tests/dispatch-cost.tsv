@@ -1,0 +1,8 @@
+# The test moves' ledger for console/dispatch/tests/dispatch_cost.rs (RipHub 2.2, the F-T0 record of 2026-12-15).
+# Laws are seeded from the record's tables; the unit that moves the file
+# fills the after columns, sets state landed and clears this file of the gh word.
+# The suite rule of 3.7: processes and requests, each under its own ceiling.
+# file console/dispatch/tests/dispatch_cost.rs
+# state seeded
+law	before_test	kinds	after_test	how	note
+Cost is processes and requests, each under its own ceiling	dispatch_cost.rs	7			

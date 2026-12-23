@@ -1,0 +1,96 @@
+# The start list: every place of the shipped programs that can start a
+# process, by file, each with the number of construction lines outside the
+# tests and one line of why. scripts/start-list.py reads the constructions
+# that can start one (`Command::new`, `Child::start`, the run roads
+# `call::run...`) outside the tests, the
+# xtask and the scripts outside the release, counts them per file, and the
+# check goes red when a file appears that is not named here, when one of
+# these holds more starts than its count, or when one holds fewer. A new
+# place, or a new start in a place of the list, is reviewed before it
+# lands, with its why. At the end of 2.2 the only lines left are the ones
+# the adapter host itself carries.
+#
+# The gh list, [gh] at the end, names the places of the shipped programs
+# that can start gh or call GitHub's API by curl, Rust and shell, each with
+# its count and why, checked the same way. It is to be empty by the end of
+# 2.2: each place goes to the adapter, and its line leaves with it.
+
+"console/adapter-api/src/child.rs" = { count = 1, why = "the child host starting itself: the adapter's program as the child of the instance's repository" }
+"console/attach/src/take.rs" = { count = 2, why = "timeout bounds a download and cp carries its bytes into place" }
+"console/core/src/attach_env.rs" = { count = 1, why = "the closed start of the checker's child: the room's environment is cleared and only the standing names ride the run: tehas-app/tehas-factory#5486" }
+"console/core/src/call.rs" = { count = 5, why = "the run roads themselves, and the kill of a call that ran out of its bound" }
+"console/core/src/depth.rs" = { count = 1, why = "timeout and git read the depth of a checkout" }
+"console/core/src/egress.rs" = { count = 1, why = "timeout bounds the egress probe" }
+"console/core/src/file.rs" = { count = 1, why = "id says who owns a file" }
+"console/core/src/install.rs" = { count = 1, why = "timeout bounds an install step" }
+"console/core/src/models.rs" = { count = 1, why = "curl asks the host's endpoint for its model list" }
+"console/core/src/plugin/exec.rs" = { count = 1, why = "a plugin's hook runs as a child of its own" }
+"console/core/src/plugin/supervise.rs" = { count = 1, why = "timeout bounds a supervised host's call" }
+"console/core/src/sandbox.rs" = { count = 7, why = "timeout, id and the mounts stand the sandbox, and docker says whether an image carries the credential helper of git" }
+"console/core/src/settings.rs" = { count = 1, why = "timeout and git read the person's settings" }
+"console/core/src/token_ask.rs" = { count = 2, why = "the one asker of the token command, its open and its cleared road, tehas-app/tehas-factory#5237" }
+"console/core/src/slice.rs" = { count = 2, why = "timeout and nproc bound a slice's work" }
+"console/cycle/src/after.rs" = { count = 4, why = "a step's status command runs behind a timeout" }
+"console/cycle/src/conflict.rs" = { count = 1, why = "git reads a conflict, and a waiter stands behind it" }
+"console/cycle/src/finish/cmd.rs" = { count = 2, why = "the finish step's runner for its fetch, rebase and push, and the kill of a faller" }
+"console/cycle/src/gives.rs" = { count = 3, why = "a give starts the attach program of the instance, with no token and a closed environment, for it asks the host for the files, and timeout binds an attach that never answers" }
+"console/cycle/src/host.rs" = { count = 1, why = "timeout bounds a host's call" }
+"console/cycle/src/index.rs" = { count = 7, why = "mktemp and git keep a cycle's index" }
+"console/cycle/src/main.rs" = { count = 1, why = "the cycle's entry execs a program of the instance's root" }
+"console/cycle/src/merge.rs" = { count = 2, why = "timeout bounds the git that makes and reads the merge, and the one run of the coding agent that resolves it" }
+"console/cycle/src/prepare.rs" = { count = 9, why = "git and timeout ready a work tree" }
+"console/cycle/src/renew.rs" = { count = 1, why = "the cycle's token renewer runs its token program again for the life of a cycle, so the token a container reads never runs out" }
+"console/cycle/src/sandbox.rs" = { count = 1, why = "timeout and sh run a cycle's steps confined" }
+"console/cycle/src/scratch.rs" = { count = 1, why = "df reads the free space on a run road" }
+"console/cycle/src/supervise.rs" = { count = 3, why = "the supervised work child, the kill when it falls, and docker says which pi-rukas commit the image holds, within its own bound" }
+"console/cycle/src/watch.rs" = { count = 6, why = "the watch's own programs, and the kill of a faller" }
+"console/cycle/src/work.rs" = { count = 3, why = "the console for a turn, and the cycle's own program as its child" }
+"console/dispatch/src/poll.rs" = { count = 1, why = "the poll starts the cycle's finish program on a run road, within its bound" }
+"console/dispatch/src/read/run.rs" = { count = 1, why = "the dispatcher's one import of core's run roads, in a group and given on to its modules: the store, the tehas programs beside it and the host's own tools ride them" }
+"console/front/src/main.rs" = { count = 1, why = "the front execs the program it was given" }
+"console/host-feed/src/lib.rs" = { count = 1, why = "a host feed's program is asked, with grace, on a run road" }
+"console/mesh-feed/src/lib.rs" = { count = 1, why = "curl fetches a mesh feed" }
+"console/ops/src/account.rs" = { count = 1, why = "id names the account's owner" }
+"console/ops/src/checkout.rs" = { count = 1, why = "git brings a checkout on a run road" }
+"console/ops/src/clean.rs" = { count = 7, why = "docker and fuser take a clean's levers" }
+"console/ops/src/config.rs" = { count = 1, why = "bash evaluates a config's command" }
+"console/ops/src/edge.rs" = { count = 1, why = "docker answers the edge's questions" }
+"console/ops/src/github.rs" = { count = 2, why = "curl mints and openssl signs on the App's direct road; the read lender now asks through the holder's kept token, its start of the command lives in the asker" }
+"console/ops/src/ids.rs" = { count = 1, why = "the record's child host: the adapter's program answers the logins; where none stands the record refuses and starts no gh (tehas-app/tehas-factory#5522)" }
+"console/ops/src/mcp.rs" = { count = 7, why = "docker runs the MCP server's container" }
+"console/ops/src/plugin/vet.rs" = { count = 1, why = "a vetted program is run to be vetted" }
+"console/ops/src/rukas.rs" = { count = 2, why = "rukas' checks on a run road, and git behind them" }
+"console/ops/src/settings.rs" = { count = 2, why = "bash and nproc answer what a settings step asks" }
+"console/ops/src/setup.rs" = { count = 6, why = "the setup's steps and their stty, the factory's git among them, the curl of the served read, and the child host of the adapter for the App's credentials, for the labels and for the person in TEHAS_ASSIGNEE" }
+"console/ops/src/stop.rs" = { count = 3, why = "timeout bounds the commands of a stop, so a hung docker or fuser cannot keep a cycle from being ended" }
+"console/ops/src/store.rs" = { count = 1, why = "timeout bounds a store's call" }
+"console/ops/src/update/checkout.rs" = { count = 2, why = "git and bash bring an update's checkout" }
+"console/ops/src/update/finish.rs" = { count = 1, why = "git closes an update" }
+"console/ops/src/update/host.rs" = { count = 1, why = "mv carries a host into place" }
+"console/ops/src/update/release.rs" = { count = 7, why = "uname and sha256sum stand the release's sums" }
+"console/ops/src/update/report.rs" = { count = 3, why = "docker and a program of the host report an update" }
+"console/ops/src/update/run.rs" = { count = 2, why = "the console runs an update's calls, and the finisher closes it" }
+"console/ops/src/update/tree.rs" = { count = 1, why = "git reads and writes the update's tree" }
+"console/plugin/src/gate/catalog.rs" = { count = 1, why = "git reads the gate's catalog" }
+"console/src/attach.rs" = { count = 2, why = "the console's docker road and the timeout-bounded saying of the checker: tehas-app/tehas-factory#5486" }
+"console/src/commands.rs" = { count = 1, why = "a command runs its bin" }
+"console/src/dev.rs" = { count = 3, why = "docker stands a dev's sandbox" }
+"console/src/front.rs" = { count = 2, why = "the front execs the program it was given" }
+"console/src/main.rs" = { count = 1, why = "the adapter's child host" }
+"console/src/plan/start.rs" = { count = 1, why = "the cycle's own program as its child" }
+"console/src/plan/turn.rs" = { count = 6, why = "cp carries a turn's images, and git its checkout" }
+"console/src/platform.rs" = { count = 2, why = "git and timeout read the platform" }
+"console/src/preview/build.rs" = { count = 7, why = "git builds a preview" }
+"console/src/preview/run.rs" = { count = 3, why = "docker runs a preview" }
+"console/src/preview/sweep.rs" = { count = 1, why = "git sweeps a preview's branches" }
+"console/src/product.rs" = { count = 9, why = "git and mktemp ready the product's scratch checkout, timeout and docker run its check's steps in a container and kill one that hangs, id gives the container the owner's ids, and chmod marks the worktree's setup; its read and push of origin go through the setup's factory git" }
+"console/src/publish.rs" = { count = 2, why = "sh and timeout carry a publish" }
+"console/src/queue.rs" = { count = 3, why = "timeout re-runs this program for the board's epics, tickets and health reads, so a stuck read cannot hold the dashboard" }
+"console/src/review.rs" = { count = 2, why = "git and timeout answer a review" }
+"console/src/run.rs" = { count = 3, why = "bash and the refresh program, and the exec of a run into its own" }
+"console/src/snapshot.rs" = { count = 1, why = "a snapshot's command runs on a run road" }
+"console/src/state.rs" = { count = 5, why = "the state's read on a run road, and tar carries a state away" }
+"console/src/top.rs" = { count = 3, why = "the frames are read on run roads" }
+
+[gh]
+"console/ops/src/github.rs" = { count = 2, why = "curl mints the App's token at GitHub's API and openssl signs the JWT it is minted with, the App's direct road: tehas-app/tehas-factory#5658" }

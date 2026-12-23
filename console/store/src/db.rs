@@ -19,7 +19,7 @@ use tehas_core::home::{Home, State};
 use crate::live;
 
 /// PRAGMA user_version of the schema in schema.sql.
-pub const SCHEMA_VERSION: i64 = 35;
+pub const SCHEMA_VERSION: i64 = 37;
 pub const SCHEMA: &str = include_str!("schema.sql");
 
 /// The five tables schemas 15 to 28 held for outsource, which 2.0 dropped:
@@ -376,6 +376,20 @@ ALTER TABLE approvals ADD COLUMN label_id TEXT;
 ALTER TABLE approvals ADD COLUMN proof TEXT CHECK (proof IN ('event','host','comment'));
 ALTER TABLE approvals ADD COLUMN rests_issue_at INTEGER;
 ALTER TABLE approvals ADD COLUMN consumed_through INTEGER;
+";
+
+/// The step from 35 to 36 (the GitHub move, F-API): `poll_cost.adapter`, the
+/// calls a poll made through the adapter. The `gh` figure keeps holding them
+/// too, so a row of before answers 0 for a poll that made its site calls the
+/// only way it knew.
+pub const STEP_36: &str = "
+ALTER TABLE poll_cost ADD COLUMN adapter INTEGER NOT NULL DEFAULT 0;
+";
+
+/// The step from 36 to 37: a waiting planning turn keeps the count of the
+/// polls it has waited on a reading of the site, so the wait has an end.
+pub const STEP_37: &str = "
+ALTER TABLE planning ADD COLUMN waits INTEGER NOT NULL DEFAULT 0;
 ";
 
 /// The step from 29 to 30 (docs/specs/2026-11-22-events.md, T11.2), in the
@@ -1531,6 +1545,12 @@ pub(crate) const STEPS: &[(i64, Step)] = &[
     // A store at 34 is one this binary wrote before an approval kept its
     // proof.
     (35, |c| step(c, 35, STEP_35)),
+    // A store at 35 is one this binary wrote before a poll kept its adapter
+    // calls beside its gh ones.
+    (36, |c| step(c, 36, STEP_36)),
+    // A store at 36 is one this binary wrote before a waiting turn counted
+    // its polls toward an end.
+    (37, |c| step(c, 37, STEP_37)),
 ];
 
 /// One schema step to `to`, in one transaction with `meta.schema` and

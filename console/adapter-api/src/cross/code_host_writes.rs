@@ -1,5 +1,6 @@
 //! The crossings the `code-host-writes` resource reaches: the write's own
-//! types, `to` and `from`, beside the ones `code-host` and the ticket
+//! types, `to` and `from`, and the merge ways the code host's read
+//! answers for its merges, beside the ones `code-host` and the ticket
 //! writes already cross. What the ports check when a value is made,
 //! `from` checks again. The files a write sends are not among them: the
 //! adapter reads them through `blobs`, by the sums the call names.
@@ -30,6 +31,14 @@ pub mod to {
         }
     }
 
+    pub fn merge_ways(v: p::MergeWays) -> w::MergeWays {
+        w::MergeWays {
+            merge: v.merge,
+            squash: v.squash,
+            rebase: v.rebase,
+        }
+    }
+
     pub fn new_change(v: &p::NewChange) -> w::NewChange {
         w::NewChange {
             head: v.head.as_str().to_string(),
@@ -41,26 +50,9 @@ pub mod to {
         }
     }
 
-    pub fn new_release(v: &p::NewRelease) -> w::NewRelease {
-        w::NewRelease {
-            tag: v.tag.as_str().to_string(),
-            title: v.title.clone(),
-            notes: body(&v.notes),
-            draft: v.draft,
-            prerelease: v.prerelease,
-        }
-    }
-
     pub fn posted_change_no(v: &p::Posted<p::ChangeNo>) -> w::PostedChangeNo {
         w::PostedChangeNo {
             id: v.id.get().to_string(),
-            link: v.link.as_str().to_string(),
-        }
-    }
-
-    pub fn posted_release_id(v: &p::Posted<p::ReleaseId>) -> w::PostedReleaseId {
-        w::PostedReleaseId {
-            id: v.id.as_str().to_string(),
             link: v.link.as_str().to_string(),
         }
     }
@@ -92,24 +84,6 @@ pub mod to {
         w::Proposed {
             change: posted_change_no(&v.change),
             head: v.head.as_str().to_string(),
-        }
-    }
-
-    pub fn status(v: &p::Status) -> w::Status {
-        w::Status {
-            name: v.name.clone(),
-            state: status_state(v.state),
-            about: v.about.clone(),
-            link: v.link.as_ref().map(|l| l.as_str().to_string()),
-        }
-    }
-
-    pub fn status_state(v: p::StatusState) -> w::StatusState {
-        match v {
-            p::StatusState::Pending => w::StatusState::Pending,
-            p::StatusState::Passed => w::StatusState::Passed,
-            p::StatusState::Failed => w::StatusState::Failed,
-            p::StatusState::Errored => w::StatusState::Errored,
         }
     }
 
@@ -159,6 +133,12 @@ pub mod from {
         }
     }
 
+    pub fn merge_ways(v: w::MergeWays) -> p::Got<p::MergeWays> {
+        let mut out = p::MergeWays::new();
+        (out.merge, out.squash, out.rebase) = (v.merge, v.squash, v.rebase);
+        Ok(out)
+    }
+
     pub fn new_change(v: w::NewChange) -> p::Got<p::NewChange> {
         Ok(p::NewChange {
             head: branch(v.head)?,
@@ -170,25 +150,11 @@ pub mod from {
         })
     }
 
-    pub fn new_release(v: w::NewRelease) -> p::Got<p::NewRelease> {
-        Ok(p::NewRelease {
-            tag: p::TagName::new(v.tag).map_err(|_| MALFORMED)?,
-            title: v.title,
-            notes: body(v.notes)?,
-            draft: v.draft,
-            prerelease: v.prerelease,
-        })
-    }
-
     pub fn posted_change_no(v: w::PostedChangeNo) -> p::Got<p::Posted<p::ChangeNo>> {
         Ok(p::Posted::new(
             p::ChangeNo::from(nonzero(&v.id)?),
             web_link(v.link)?,
         ))
-    }
-
-    pub fn posted_release_id(v: w::PostedReleaseId) -> p::Got<p::Posted<p::ReleaseId>> {
-        Ok(p::Posted::new(p::ReleaseId::new(v.id), web_link(v.link)?))
     }
 
     pub fn proposal(v: w::Proposal) -> p::Got<p::Proposal> {
@@ -217,24 +183,6 @@ pub mod from {
             posted_change_no(v.change)?,
             commit(v.head)?,
         ))
-    }
-
-    pub fn status(v: w::Status) -> p::Got<p::Status> {
-        Ok(p::Status {
-            name: v.name,
-            state: status_state(v.state),
-            about: v.about,
-            link: v.link.map(web_link).transpose()?,
-        })
-    }
-
-    pub fn status_state(v: w::StatusState) -> p::StatusState {
-        match v {
-            w::StatusState::Pending => p::StatusState::Pending,
-            w::StatusState::Passed => p::StatusState::Passed,
-            w::StatusState::Failed => p::StatusState::Failed,
-            w::StatusState::Errored => p::StatusState::Errored,
-        }
     }
 
     pub fn takeover(v: w::Takeover) -> p::Takeover {
@@ -314,39 +262,6 @@ mod tests {
         ] {
             assert_eq!(from::merge_how(to::merge_how(how)), how);
         }
-        for state in [
-            p::StatusState::Pending,
-            p::StatusState::Passed,
-            p::StatusState::Failed,
-            p::StatusState::Errored,
-        ] {
-            let status = p::Status {
-                name: "gate".into(),
-                state,
-                about: "one line".into(),
-                link: Some(p::WebLink::new("https://example.test/run").unwrap()),
-            };
-            assert_eq!(from::status(to::status(&status)).unwrap(), status);
-        }
-        let release = p::NewRelease {
-            tag: p::TagName::new("v2.1.0").unwrap(),
-            title: "2.1.0".into(),
-            notes: p::Body::Summed(sum()),
-            draft: true,
-            prerelease: false,
-        };
-        assert_eq!(
-            from::new_release(to::new_release(&release)).unwrap(),
-            release
-        );
-        let made = p::Posted::new(
-            p::ReleaseId::new("r1".to_string()),
-            p::WebLink::new("https://example.test/r1").unwrap(),
-        );
-        assert_eq!(
-            from::posted_release_id(to::posted_release_id(&made)).unwrap(),
-            made
-        );
         assert_eq!(
             from::posted_change_no(to::posted_change_no(&posted)).unwrap(),
             posted

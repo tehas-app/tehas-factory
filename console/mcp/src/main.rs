@@ -3,6 +3,7 @@
 //!   tehas-mcp --live <dir> --sessions <dir> --logs <dir> --listen <addr:port>
 //!             --server-version <v> [--io-timeout <seconds>] [--private <name>]...
 //!             [--checkout <dir> [--checkout-fetch <socket>]]
+//!             [--adapter-dir <dir>]
 //!
 //! --checkout serves, to full keys, the history of the shared checkout of
 //! the product at <dir> (mcp::git). A directory that is not a git repository
@@ -21,19 +22,22 @@
 //! must hold a key, and no key may be in both. One line per request on stderr
 //! names the key by fingerprint and the key's scope.
 //!
-//! The links of a repository come from the operator's adapter only where
-//! the adapter host is installed and the host's own units give the server
+//! The links of a repository come from the operator's adapter where the
+//! adapter host is installed and the host's own units give the server
 //! its socket directory: the adapter is on and the home's libexec directory
 //! holds `tehas-adapter`, where install.sh puts it. The units give it where
 //! the plugin part is installed (`bootstrap.sh plugins <user>` writes the
-//! drop in); elsewhere they give none and the server reads GitHub directly,
-//! as in 2.0. Where they do, the links come over the server's own caller
-//! socket
+//! drop in). The links come over the server's own caller socket
 //! (console/adapter-api, 10.5): the realm question is asked on the bare
 //! connection before the server listens, and a host that is down, silent or
-//! unreadable stops the command there. Otherwise, and in a test or lab build
-//! that keeps the gh stub, the server takes the direct path: the code host
-//! site made of the repository's own name, which asks GitHub nothing.
+//! unreadable stops the command there. Where the units give no socket
+//! directory, the server links nothing.
+//! --adapter-dir is the container's shape of the same reading: the folder
+//! of the server's own socket, mounted read only, is named as a word, and
+//! the links are read at the one socket inside it, with no token and no
+//! home. Where that host stands installed and cannot be answered, the
+//! server says so once in its log and leaves the links out, as it does
+//! with no adapter host.
 //!
 //! Exit 78 when the keys or the arguments are wrong, or when the adapter
 //! host is installed, its socket directory is given, and it is empty, not
@@ -68,7 +72,7 @@ fn of(setting: Setting) -> (&'static Setting, &'static str) {
 fn usage(why: &str) -> ! {
     eprintln!("tehas-mcp: {why}");
     eprintln!(
-        "usage: tehas-mcp --live <dir> --sessions <dir> --logs <dir> --listen <addr:port> --server-version <v> [--io-timeout <seconds>] [--private <name>]... [--checkout <dir> [--checkout-fetch <socket>]]"
+        "usage: tehas-mcp --live <dir> --sessions <dir> --logs <dir> --listen <addr:port> --server-version <v> [--io-timeout <seconds>] [--private <name>]... [--checkout <dir> [--checkout-fetch <socket>]] [--adapter-dir <dir>]"
     );
     std::process::exit(78);
 }
@@ -135,7 +139,15 @@ fn main() {
     let mut io_timeout: Option<String> = None;
     let mut private = Vec::new();
     let mut fetch: Option<PathBuf> = None;
+    let mut adapter: Option<PathBuf> = None;
     while let Some(a) = args.next() {
+        if a == "--adapter-dir" {
+            adapter = Some(PathBuf::from(
+                args.next()
+                    .unwrap_or_else(|| usage("--adapter-dir needs a directory")),
+            ));
+            continue;
+        }
         if a == "--checkout" {
             let dir = args
                 .next()
@@ -199,9 +211,17 @@ fn main() {
     // socket is served and before it listens.
     let home = tehas_core::home::Home::from_env();
     let home = home.as_ref().map(|h| h.root());
-    let links = match links_of(&tehas_core::features::env_lookup, home, github_site) {
-        Ok(links) => links,
-        Err(why) => stop(&format!("the adapter is not reachable: {why}")),
+    let links = match adapter {
+        // The container's shape: the folder of the server's own socket
+        // comes as a word, so the links are read at the one socket
+        // inside it, with no token and no home. A host that stands
+        // installed there and cannot be answered is said once, and the
+        // links stay out as they do with no adapter host.
+        Some(dir) => given_links(&dir),
+        None => match links_of(&tehas_core::features::env_lookup, home) {
+            Ok(links) => links,
+            Err(why) => stop(&format!("the adapter is not reachable: {why}")),
+        },
     };
     if let Some(socket) = fetch {
         if !mcp::git::serving() {
@@ -273,7 +293,7 @@ fn main() {
 
 /// Whether the server takes the operator's adapter host: only where it is
 /// installed and the host's own units give the server its socket directory,
-/// and otherwise it reads GitHub directly
+/// and otherwise the server links nothing
 /// (`tehas_core::features::adapter_host_in`).
 fn adapter_on(lookup: &dyn Fn(&str) -> Option<String>, home: Option<&Path>) -> bool {
     tehas_core::features::adapter_host_in(lookup, home)
@@ -298,14 +318,13 @@ fn operator_links(_: &str) -> Option<Arc<dyn tehas_ports::Site>> {
 /// connection before any handle opens: `Err` names a host that is down,
 /// silent or unreadable, and the server stops on it before it listens, with
 /// no request of its own sent and no write handle asked anywhere. The site
-/// stands pinned as the direct one does, by the id on record under `home`
-/// (#3437).
+/// stands pinned by the id on record under `home` (#3437).
 fn adapter_site(
     lookup: &dyn Fn(&str) -> Option<String>,
     home: Option<&Path>,
 ) -> Result<Arc<dyn tehas_ports::Site>, String> {
     let pin = match home {
-        Some(home) => tehas_github::project_pin(home),
+        Some(home) => tehas_core::call::project_pin(home),
         None => Ok(None),
     };
     // The MCP server mints nothing: see mcp_lender.
@@ -322,69 +341,70 @@ fn adapter_site(
 }
 
 /// The MCP server's lender (10.4): the server mints nothing, so on the
-/// upstream path the stamping lender stamps its socket's read bound and
-/// the addresses the factory resolved for the upstream's host, and lends
-/// no token; on the direct path it lends nothing. The law in the tests
-/// below reads the bound this one function gives, so a wrong socket at
-/// the connect site goes red.
+/// upstream path the stamping lender stamps its socket's read scope word
+/// and the addresses the factory resolved for the upstream's host, and
+/// lends no token; on the direct path the entry's lender names hosts. The law
+/// in the tests below reads the scope this one function gives, so a wrong
+/// socket at the connect site goes red.
 fn mcp_lender(
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Option<std::sync::Arc<dyn tehas_adapter_api::site::Lender>> {
-    tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Mcp, lookup)
+    tehas_adapter_api::stamp::lender(tehas_adapter_api::sockets::Socket::Mcp, lookup).or_else(
+        || {
+            tehas_adapter_api::direct::lender(
+                tehas_core::features::release_entry_hosts(),
+                None,
+                &|why| eprintln!("tehas-mcp: {why}, so the server dials no host"),
+            )
+        },
+    )
 }
 
 /// The links' maker the server is served with: the operator's site over the
 /// server's own socket where the adapter host is installed in `home` and
-/// its socket directory given, and `built_in` of the repository on the
-/// direct path. On the adapter branch the operator's site is preflighted
-/// and kept for the maker above, and the direct maker is never installed,
-/// so no site of a repository and no runner of gh is made at all. `lookup`
-/// and `home` are parameters so that a test hands the maker the directory
-/// of a host it serves itself.
-fn links_of(
-    lookup: &dyn Fn(&str) -> Option<String>,
-    home: Option<&Path>,
-    built_in: Links,
-) -> Result<Links, String> {
+/// its socket directory given, and nothing to link elsewhere. On the
+/// adapter branch the operator's site is preflighted and kept for the maker
+/// above, so no site of a repository and no runner of gh is made anywhere.
+/// `lookup` and `home` are parameters so that a test hands the maker the
+/// directory of a host it serves itself.
+fn links_of(lookup: &dyn Fn(&str) -> Option<String>, home: Option<&Path>) -> Result<Links, String> {
     if !adapter_on(lookup, home) {
-        return Ok(built_in);
+        return Ok(operator_links);
     }
     let site = adapter_site(lookup, home)?;
     let _ = OPERATOR.set(site);
     Ok(operator_links)
 }
 
-/// The site of `repo`: GitHub's, whose code host's read handle makes the
-/// links with no request. The server asks GitHub nothing, so the site's
-/// runner of gh runs none, and no account of its own is named. The direct
-/// maker, which the server is served with where the adapter host is not
-/// installed, its socket directory is not given, or a test keeps the gh
-/// stub.
-fn github_site(repo: &str) -> Option<Arc<dyn tehas_ports::Site>> {
-    let make: tehas_github::MakeRunner =
-        Arc::new(|_| Ok(Box::new(NoCalls) as Box<dyn tehas_core::forge::GhRunner>));
-    let site = tehas_github::GitHubSite::new(repo, "", None, make);
-    // The server writes nothing, but the site stands pinned as every other
-    // production site does, by the id on record under TEHAS_HOME (#3437).
-    let site = match tehas_core::home::Home::from_env() {
-        Some(home) => site.with_pin(tehas_github::project_pin(home.root())),
-        None => site,
-    };
-    Some(Arc::new(site))
-}
-
-/// A runner of gh that runs none: the server links, and asks nothing.
-struct NoCalls;
-
-impl tehas_core::forge::GhRunner for NoCalls {
-    fn run(&mut self, _: &[&str]) -> Result<String, String> {
-        Err("the MCP server asks GitHub nothing".into())
+/// The links over the one socket inside the folder named as a word of
+/// the container's arguments: the same caller path as the host's reading,
+/// with no home to pin and no token to lend. The host was installed when
+/// the folder was mounted; where it cannot be answered, the server says
+/// so once in its log and leaves the links out, as it does with no
+/// adapter host.
+fn given_links(dir: &Path) -> Links {
+    let at = dir.join(tehas_adapter_api::sockets::Socket::Mcp.name());
+    let given = dir.display().to_string();
+    let lookup =
+        |name: &str| (name == tehas_adapter_api::operator::SOCK_DIR).then_some(given.clone());
+    match adapter_site(&lookup, None) {
+        Ok(site) => {
+            let _ = OPERATOR.set(site);
+            operator_links
+        }
+        Err(why) => {
+            eprintln!(
+                "tehas-mcp: the adapter host stands installed at {} and cannot be answered: {why}, so the answers carry no links to issues and pull requests",
+                at.display()
+            );
+            mcp::tools::no_links
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{adapter_on, github_site, links_of, mcp_lender, NoCalls};
+    use super::{adapter_on, links_of, mcp_lender};
     use mcp::sessions::Linker;
     use mcp::tools::Links;
     use std::io::Read as _;
@@ -395,41 +415,41 @@ mod tests {
     use tehas_adapter_api::operator::SOCK_DIR;
     use tehas_adapter_api::serve::Served;
     use tehas_adapter_api::sockets::{opened_port, serves, Port, Socket, WORLD_PORTS};
-    use tehas_core::forge::GhRunner;
     use tehas_ports::fake::{FakeSite, World};
     use tehas_ports::{
         Actor, At, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites, Got,
-        Identity, Mark, MeterRow, Outcome, Realm, Scope, Site, TicketWrites, Tickets,
+        Identity, Mark, MeterRow, Realm, Scope, Site, TicketWrites, Tickets,
     };
 
     /// The repository the tests link.
     const REPO: &str = "acme/widget";
 
     /// G1: the connect site's lender gives the Mcp socket the reader's
-    /// bound on a real setting, and lends no token: the server stamps
-    /// read levels alone, and a wrong socket at the site reads a
-    /// different bound here.
+    /// scope on a real setting, and lends no token: the server stamps
+    /// read scopes alone, and a wrong socket at the site reads a
+    /// different scope here.
     #[test]
-    fn the_connect_site_lender_stamps_the_mcp_bound() {
+    fn the_connect_site_lender_stamps_the_mcp_scope() {
         let lookup = |name: &str| {
             (name == "TEHAS_ADAPTER_UPSTREAM").then(|| "https://adapter.example.org".to_string())
         };
         let keys = mcp_lender(&lookup).expect("an upstream named makes the lender");
         assert!(keys.lend().is_none(), "the upstream path lends no token");
-        let bound = keys.bound().expect("the server stamps its bound");
-        assert!(
-            bound.iter().all(|(_, level)| level == "read"),
-            "the server is a reader: {bound:?}"
-        );
         assert_eq!(
-            bound,
-            vec![
-                ("contents".to_string(), "read".to_string()),
-                ("issues".to_string(), "read".to_string()),
-                ("pull_requests".to_string(), "read".to_string()),
-            ],
-            "the read bound, not the writer's"
+            keys.scope(),
+            Some(Scope::Read),
+            "the reader's scope, not the writer's"
         );
+    }
+
+    /// The direct path's lender is the one of the checked entry (10.3):
+    /// it stands so the host dials by name, and it lends no token and
+    /// stamps no scope, as the server minted nothing before the wrap.
+    #[test]
+    fn the_direct_lender_names_the_entrys_hosts() {
+        let keys = mcp_lender(&lookup(&[])).expect("the direct path lends the entry's hosts");
+        assert!(keys.lend().is_none(), "the server lends no token");
+        assert_eq!(keys.scope(), None, "and stamps no scope");
     }
 
     /// A lookup over fixed pairs: what tehas_load and the operator leave in
@@ -447,19 +467,6 @@ mod tests {
         }
     }
 
-    /// The names a test's lookup was asked for, so one can say that the
-    /// direct path went looking for no socket directory at all.
-    static ASKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-    /// A lookup that writes down each name it is asked and keeps the gh
-    /// stub, so the direct path answers.
-    fn asked_for_the_stub() -> impl Fn(&str) -> Option<String> {
-        move |name| {
-            ASKED.lock().unwrap().push(name.to_string());
-            (name == tehas_core::features::GH_STUB_VAR).then(|| "1".to_string())
-        }
-    }
-
     fn temp(name: &str) -> PathBuf {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         std::env::temp_dir().join(format!(
@@ -473,18 +480,18 @@ mod tests {
     /// The test variable naming the adapter, so that it is on.
     const NAMED: (&str, &str) = (tehas_core::features::TEST_VAR, "adapter");
 
-    /// A home where install.sh put the adapter host's program.
+    /// A home where install.sh put the adapter host's program. This
+    /// process asks the direct path's names itself, so it takes the tests'
+    /// resolver and never asks the machine's.
     fn installed() -> PathBuf {
+        std::env::set_var(
+            tehas_adapter_api::names::TEST_RESOLVER,
+            tehas_core::testing::RESOLVER,
+        );
         let home = temp("home");
         std::fs::create_dir_all(home.join("libexec")).expect("the directory is made");
         std::fs::write(home.join("libexec/tehas-adapter"), "").expect("the program is put");
         home
-    }
-
-    /// Whether `links` is the direct maker: it links at github.com.
-    fn direct(links: Links) -> bool {
-        Linker::of(links, Some(REPO)).issue(7)
-            == Some("https://github.com/acme/widget/issues/7".to_string())
     }
 
     /// A directory holding an `mcp.sock` that takes the bytes sent and
@@ -587,6 +594,12 @@ mod tests {
         fn mark_name(&self, mark: &Mark) -> String {
             self.inner.mark_name(mark)
         }
+        fn read_names(&self, text: &str) -> Got<Vec<tehas_ports::Named>> {
+            self.inner.read_names(text)
+        }
+        fn read_page(&self, page: &tehas_ports::SitePage) -> Got<Option<tehas_ports::WebLink>> {
+            self.inner.read_page(page)
+        }
         fn until(&self, until: At) -> Arc<dyn Site> {
             self.inner.until(until)
         }
@@ -602,8 +615,8 @@ mod tests {
         // is in the home, and the host's own units give it its socket
         // directory; never under the gh stub. The adapter is on by
         // default; a checkout installs no program for it, and so takes
-        // the direct path, as does an install whose units give it none,
-        // one without the plugin part.
+        // no adapter, as does an install whose units give it none, one
+        // without the plugin part.
         let stub = tehas_core::features::GH_STUB_VAR;
         let named = tehas_core::features::TEST_VAR;
         let sock = (SOCK_DIR, "/run/tehas-adapter");
@@ -638,7 +651,7 @@ mod tests {
             (&[NAMED, (stub, " "), sock], home, true),
             // The selector given a value turns it off.
             (&[NAMED, ("TEHAS_ADAPTER", "1"), sock], home, false),
-            // The gh stub keeps the direct path.
+            // The gh stub takes no adapter.
             (&[NAMED, (stub, "1"), sock], home, false),
             (&[(stub, "1"), sock], home, false),
             (&[(stub, "1")], home, false),
@@ -654,123 +667,62 @@ mod tests {
     }
 
     #[test]
-    fn an_adapter_not_installed_or_not_named_is_direct_and_one_not_ready_stops() {
+    fn an_adapter_not_installed_or_not_named_never_stops_and_one_not_ready_stops() {
         // The rows of the links' maker. Installed, named and reachable is
         // `the_server_takes_its_links_from_the_served_operator`, which
-        // alone keeps a site for the process.
+        // alone keeps a site for the process. Where no adapter is taken
+        // the maker answers with nothing to link and never stops: only an
+        // installed adapter can stop it.
         let home = installed();
-        // The gh stub: direct, whatever else is named.
+        // The gh stub: no adapter, whatever else is named.
         let stub = (tehas_core::features::GH_STUB_VAR, "1");
         let found = lookup(&[NAMED, stub, (SOCK_DIR, "")]);
-        let links = links_of(&found, Some(&home), github_site).expect("the gh stub");
-        assert!(direct(links));
+        links_of(&found, Some(&home)).expect("the gh stub");
         // Installed, and the host's own units give no socket directory:
-        // direct, as an install without the plugin part is.
-        let links = links_of(&lookup(&[]), Some(&home), github_site).expect("installed, unset");
-        assert!(direct(links));
-        let links = links_of(&lookup(&[NAMED]), Some(&home), github_site).expect("unset");
-        assert!(direct(links));
+        // no adapter, as an install without the plugin part is.
+        links_of(&lookup(&[]), Some(&home)).expect("installed, unset");
+        links_of(&lookup(&[NAMED]), Some(&home)).expect("unset");
         // Not installed: its program not in the home, by default too, or
-        // no home. The direct path needs no socket directory.
-        let links = links_of(&lookup(&[]), Some(&temp("bare")), github_site).expect("by default");
-        assert!(direct(links));
+        // no home. The path needs no socket directory.
+        links_of(&lookup(&[]), Some(&temp("bare"))).expect("by default");
         let bare = temp("bare");
-        let links = links_of(&lookup(&[NAMED]), Some(&bare), github_site).expect("no program");
-        assert!(direct(links));
-        let links = links_of(&lookup(&[NAMED]), None, github_site).expect("no home");
-        assert!(direct(links));
+        links_of(&lookup(&[NAMED]), Some(&bare)).expect("no program");
+        links_of(&lookup(&[NAMED]), None).expect("no home");
         // Installed and named empty: a stop with its own reason.
         let found = lookup(&[NAMED, (SOCK_DIR, "")]);
-        let Err(why) = links_of(&found, Some(&home), github_site) else {
-            panic!("an installed adapter named empty ran direct");
+        let Err(why) = links_of(&found, Some(&home)) else {
+            panic!("an installed adapter named empty ran without an adapter");
         };
         assert!(
             why.contains(&format!("{SOCK_DIR} is set but empty")),
             "{why}"
         );
         // Installed and set to bytes that are no text: a stop with the
-        // named reason, never direct, whatever the read of the variable.
+        // named reason, never an unmade answer, whatever the read of the
+        // variable.
         use std::os::unix::ffi::OsStrExt as _;
         let odd = std::ffi::OsStr::from_bytes(b"/run/\xff")
             .to_string_lossy()
             .into_owned();
         let found = lookup(&[NAMED, (SOCK_DIR, odd.as_str())]);
-        let Err(why) = links_of(&found, Some(&home), github_site) else {
-            panic!("an installed adapter set to bytes that are no text ran direct");
+        let Err(why) = links_of(&found, Some(&home)) else {
+            panic!("an installed adapter set to bytes that are no text ran without an adapter");
         };
         assert!(
             why.contains(&format!("{SOCK_DIR} is not readable as text")),
             "{why}"
         );
         // Installed and not ready: a directory where nothing listens. The
-        // server stops with the reason, never direct.
+        // server stops with the reason, never an unmade answer.
         let empty = temp("empty");
         std::fs::create_dir_all(&empty).expect("the directory is made");
         let found = lookup(&[NAMED, (SOCK_DIR, empty.to_str().unwrap())]);
-        let Err(why) = links_of(&found, Some(&home), github_site) else {
-            panic!("an installed adapter that serves nothing ran direct");
+        let Err(why) = links_of(&found, Some(&home)) else {
+            panic!("an installed adapter that serves nothing ran without an adapter");
         };
         assert!(why.contains(Socket::Mcp.name()), "{why}");
         let _ = std::fs::remove_dir_all(&empty);
         let _ = std::fs::remove_dir_all(&home);
-    }
-
-    #[test]
-    fn the_gh_stub_is_the_built_in_maker_and_asks_no_socket_directory() {
-        ASKED.lock().unwrap().clear();
-        let home = installed();
-        let links = links_of(&asked_for_the_stub(), Some(&home), github_site)
-            .expect("the direct path answers");
-        // The one question the environment was asked was the stub: the
-        // direct path looks for no socket directory of the operator.
-        assert_eq!(
-            *ASKED.lock().unwrap(),
-            vec![tehas_core::features::GH_STUB_VAR.to_string()]
-        );
-        assert_eq!(
-            (Linker::of(links, Some(REPO)).issue(7),),
-            (Some("https://github.com/acme/widget/issues/7".to_string()),)
-        );
-        let _ = std::fs::remove_dir_all(&home);
-    }
-
-    #[test]
-    fn the_links_are_githubs_made_with_no_request() {
-        let links = Linker::of(github_site, Some("acme/widget"));
-        assert_eq!(
-            (links.issue(7), links.pr(8)),
-            (
-                Some("https://github.com/acme/widget/issues/7".into()),
-                Some("https://github.com/acme/widget/pull/8".into())
-            )
-        );
-        // A repository that is not owner/name links nothing.
-        let none = Linker::of(github_site, Some("acme"));
-        assert_eq!((none.issue(7), none.pr(8)), (None, None));
-    }
-
-    #[test]
-    fn the_servers_site_asks_github_nothing_and_writes_nothing() {
-        let site = github_site("acme/widget").unwrap();
-        let by = Actor::Ours(Scope::Read);
-        let caller = Caller::new("test.mcp");
-        // Its runner runs nothing, whatever it is asked.
-        assert_eq!(
-            NoCalls.run(&["api", "repos/acme/widget"]),
-            Err("the MCP server asks GitHub nothing".to_string())
-        );
-        // A read handle runs no gh: its question fails with no answer.
-        let mut code_host = site.code_host(&by, caller).unwrap();
-        assert!(code_host.facts().is_err());
-        // No write handle is made at read scope.
-        assert_eq!(
-            site.code_host_writes(&by, caller).err(),
-            Some(Outcome::Forbidden)
-        );
-        assert_eq!(
-            site.ticket_writes(&by, caller).err(),
-            Some(Outcome::Forbidden)
-        );
     }
 
     #[test]
@@ -780,7 +732,7 @@ mod tests {
         let (name, dir) = served.env();
         let found = lookup(&[NAMED, (name, dir.to_str().unwrap())]);
         let home = installed();
-        let links = links_of(&found, Some(&home), github_site).expect("the operator answers");
+        let links = links_of(&found, Some(&home)).expect("the operator answers");
         let site = links(REPO).expect("the operator gives a site of its realm");
         // The realms came from the preflight on the bare connection.
         assert!(!site.realms().is_empty());
@@ -791,8 +743,8 @@ mod tests {
         assert!(HELD.set(site).is_ok(), "one test holds the site");
         let links: Links = held;
         let linker = Linker::of(links, Some(REPO));
-        // The built-in maker would have linked the name at github.com, so
-        // what the answer carries can only have come over the socket.
+        // The links are the served site's own, so what the answer carries
+        // can only have come over the socket.
         assert_eq!(
             (linker.issue(7), linker.pr(8)),
             (
@@ -838,18 +790,18 @@ mod tests {
         let home = installed();
         let at = Some(home.as_path());
         let found = lookup(&[NAMED, (SOCK_DIR, "")]);
-        assert!(links_of(&found, at, github_site).is_err());
+        assert!(links_of(&found, at).is_err());
 
         // A directory given that holds no sockets.
         let empty = temp("empty");
         std::fs::create_dir_all(&empty).expect("the directory is made");
         let found = lookup(&[NAMED, (SOCK_DIR, empty.to_str().unwrap())]);
-        assert!(links_of(&found, at, github_site).is_err());
+        assert!(links_of(&found, at).is_err());
 
         // A host bound that takes the bytes and answers nothing.
         let broken = broken_host();
         let found = lookup(&[NAMED, (SOCK_DIR, broken.to_str().unwrap())]);
-        let Err(why) = links_of(&found, at, github_site) else {
+        let Err(why) = links_of(&found, at) else {
             panic!("a silent host answered");
         };
         // The realm preflight refused it, before any handle of the server.

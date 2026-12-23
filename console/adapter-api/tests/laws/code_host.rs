@@ -5,9 +5,10 @@
 //! fixtures. Beside them, what the shim holds a code host answer to.
 
 use std::num::NonZeroU32;
+use std::sync::Arc;
 
 use crate::probe::{self, Lie};
-use tehas_ports::fake::{FakeSite, World};
+use tehas_ports::fake::{CodeHostOp, FakeSite, Faulty, Op, Status, StatusState, World, OPERATOR};
 use tehas_ports::laws;
 use tehas_ports::*;
 
@@ -292,6 +293,167 @@ fn code_host_may_write_never_guesses_a_name_it_does_not_know() {
     }
 }
 
+/// The word of the plugin may lower the write answer and never raise
+/// it: its yes beside a pair that reads read admits nobody, its no is
+/// the answer whole, and the two words of yes make the only yes
+/// (tehas-app/tehas-factory#5587).
+#[test]
+fn the_word_of_the_plugin_lowers_the_write_answer_and_never_raises_it() {
+    let w = World::new()
+        .with_account("reader", AccountKind::Person, Standing::Read)
+        .with_account("writer", AccountKind::Person, Standing::Write);
+    let (_a, mut h) = through(&w, Lie::MayWrite(true));
+    assert_eq!(
+        h.may_write(&Login::new("reader")),
+        Ok(false),
+        "a yes of the plugin beside a pair that reads read admits nobody"
+    );
+    let (_a, mut h) = through(&w, Lie::MayWrite(false));
+    assert_eq!(
+        h.may_write(&Login::new("writer")),
+        Ok(false),
+        "the no of the plugin is the answer whole: the pair may not raise it"
+    );
+    let (_a, mut h) = through(&w, Lie::None);
+    assert_eq!(
+        h.may_write(&Login::new("writer")),
+        Ok(true),
+        "plugin yes and pair write is the only yes"
+    );
+}
+
+/// A name the site does not hold ends at the resolve even beside a
+/// lying yes: the answer is a failure, never the bare word of the
+/// plugin and never false (tehas-app/tehas-factory#5587, holding the
+/// law of tehas-app/tehas-factory#5243).
+#[test]
+fn a_lying_yes_for_a_name_the_site_does_not_hold_ends_at_the_resolve() {
+    let w = World::new().with_account("writer", AccountKind::Person, Standing::Write);
+    let (_a, mut h) = through(&w, Lie::MayWrite(true));
+    let answer = h.may_write(&Login::new("nobody-here"));
+    assert!(
+        answer.is_err(),
+        "the resolve that names no account ends the answer: {answer:?}"
+    );
+}
+
+/// Where the handle the pair is read through opens not, the yes of the
+/// plugin is refused and never passed on; a no of the plugin is still
+/// the answer whole, asked with no reading
+/// (tehas-app/tehas-factory#5587).
+#[test]
+fn a_served_yes_is_refused_when_the_identity_handle_opens_not() {
+    let w = World::new()
+        .with_account("reader", AccountKind::Person, Standing::Read)
+        .with_account("writer", AccountKind::Person, Standing::Write);
+    let (_a, mut h) = through(&w, Lie::IdentityOpen(Outcome::Refused(Refusal::Invalid)));
+    assert_eq!(
+        h.may_write(&Login::new("writer")),
+        Err(Outcome::Refused(Refusal::Invalid)),
+        "no way leads from the missing reading to the served yes"
+    );
+    assert_eq!(
+        h.may_write(&Login::new("reader")),
+        Ok(false),
+        "the no of the plugin is still the answer with no handle open"
+    );
+}
+
+/// The law that counts the calls: the no of the plugin ends the answer
+/// with the component's own read alone; its yes adds the resolve and
+/// the pair, three more and no other (tehas-app/tehas-factory#5587).
+#[test]
+fn a_no_of_the_plugin_asks_nothing_beyond_its_own_read() {
+    let w = World::new().with_account("writer", AccountKind::Person, Standing::Write);
+    let asked = |entered: &probe::Entered| {
+        entered
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter_map(|(m, _)| m.clone())
+            .collect::<Vec<_>>()
+    };
+    let entered = probe::Entered::default();
+    let a = probe::adapter_entered(FakeSite::new(&w), Lie::MayWrite(false), entered.clone());
+    let mut h = a.code_host(&full(), C).unwrap();
+    assert_eq!(h.may_write(&Login::new("writer")), Ok(false));
+    assert_eq!(
+        asked(&entered),
+        vec!["code-host.may_write"],
+        "a no asks the component's read alone"
+    );
+    let entered = probe::Entered::default();
+    let a = probe::adapter_entered(FakeSite::new(&w), Lie::None, entered.clone());
+    let mut h = a.code_host(&full(), C).unwrap();
+    assert_eq!(h.may_write(&Login::new("writer")), Ok(true));
+    assert_eq!(
+        asked(&entered),
+        vec![
+            "code-host.may_write",
+            "identity.account_by_login",
+            "identity.standing"
+        ],
+        "a yes asks the resolve and the pair, three more and no other"
+    );
+}
+
+/// The port gives the write handle the reads too, so the one helper
+/// opens the identity for both makers: a yes asked on the write handle
+/// takes the standing the host read and stands, never refused for ever
+/// for want of the reading, and its no is still the answer whole
+/// (tehas-app/tehas-factory#5587).
+#[test]
+fn the_write_handle_answers_a_served_yes_as_the_read_handle_does() {
+    let w = World::new().with_account("writer", AccountKind::Person, Standing::Write);
+    let a = probe::adapter(FakeSite::new(&w), Lie::MayWrite(true));
+    let mut h = a.code_host_writes(&full(), C).unwrap();
+    assert_eq!(
+        h.may_write(&Login::new("writer")),
+        Ok(true),
+        "a yes asked on the write handle stands beside the pair, never refused for want of the reading"
+    );
+    let a = probe::adapter(FakeSite::new(&w), Lie::MayWrite(false));
+    let mut h = a.code_host_writes(&full(), C).unwrap();
+    assert_eq!(
+        h.may_write(&Login::new("writer")),
+        Ok(false),
+        "the no of the plugin is still the answer whole on the write handle"
+    );
+}
+
+/// The served word of the standing call lowers the write answer as
+/// everywhere else: a component that says yes to the write and read to
+/// the standing gets no, the host's pair notwithstanding, since neither
+/// word may raise the other (tehas-app/tehas-factory#5587).
+#[test]
+fn the_served_word_of_the_standing_lowers_the_write_answer() {
+    let w = World::new().with_account("writer", AccountKind::Person, Standing::Write);
+    let (_a, mut h) = through(
+        &w,
+        Lie::Two(
+            Box::new(Lie::MayWrite(true)),
+            Box::new(Lie::Standing(Standing::Read)),
+        ),
+    );
+    assert_eq!(
+        h.may_write(&Login::new("writer")),
+        Ok(false),
+        "yes to the write and read to the standing is no: the served word lowers"
+    );
+    let (_a, mut h) = through(
+        &w,
+        Lie::Two(
+            Box::new(Lie::MayWrite(true)),
+            Box::new(Lie::Standing(Standing::None)),
+        ),
+    );
+    assert_eq!(
+        h.may_write(&Login::new("writer")),
+        Ok(false),
+        "none spoken of the standing is none answered, the pair may not raise it"
+    );
+}
+
 #[test]
 fn a_change_gives_its_base_and_what_its_text_closes() {
     for w in both() {
@@ -459,8 +621,6 @@ fn every_answer_of_the_fake_crosses_as_itself() {
             }
         }
         let base = w.head("main").unwrap();
-        let head = w.head("work").unwrap();
-        assert_eq!(through.compare(&base, &head), direct.compare(&base, &head));
         assert_eq!(through.checks(&base, None), direct.checks(&base, None));
         let path = RepoPath::new("VERSION").unwrap();
         for rev in [
@@ -522,8 +682,6 @@ fn every_answer_of_the_fake_crosses_as_itself() {
             direct.recent_releases(n32(1))
         );
         assert_eq!(through.latest_release(), direct.latest_release());
-        let token = direct.changed(None).unwrap().1;
-        assert_eq!(through.changed(Some(&token)), direct.changed(Some(&token)));
         assert_eq!(through.delta(None, b(50)), direct.delta(None, b(50)));
         for cite in [
             Cite::Change(Ref::Here(cn(n))),
@@ -533,7 +691,10 @@ fn every_answer_of_the_fake_crosses_as_itself() {
             assert_eq!(through.cite(&cite), direct.cite(&cite), "{cite:?}");
             assert_eq!(through.link(&cite), direct.link(&cite), "{cite:?}");
         }
-        assert_eq!(through.take_reports(), direct.take_reports());
+        assert_eq!(
+            through.take_reports().unwrap(),
+            direct.take_reports().unwrap()
+        );
     }
 }
 
@@ -578,7 +739,7 @@ fn a_trap_is_the_ports_failure_and_its_report() {
     assert_eq!(h.tags(b(5)).map(|_| ()), Err(trapped.clone()));
     let mut want = Report::new(PortName::CodeHost, trapped);
     want.calls = 2;
-    assert_eq!(h.take_reports(), vec![want]);
+    assert_eq!(h.take_reports().unwrap(), vec![want]);
 }
 
 #[test]
@@ -682,4 +843,164 @@ fn a_deltas_page_is_held_to_its_bound() {
             assert_eq!(read(past), Err(Outcome::Unread(Unread::Cut)), "{past:?}");
         }
     }
+}
+
+/// A changes read of a thousand and one numbers asks more than the
+/// hundred parts hold: the read answers its cut before any request, and
+/// no number rides out of the read in silence (tehas-app/tehas-factory#5604).
+#[test]
+fn changes_with_more_numbers_than_the_hundred_parts_hold_are_cut_before_any_request() {
+    let w = World::same_item();
+    let changes = Op::CodeHost(CodeHostOp::Changes);
+    let site = Arc::new(Faulty::new(FakeSite::new(&w)));
+    let adapter = probe::adapter(Arc::clone(&site), Lie::None);
+    let mut h = adapter.code_host(&full(), C).unwrap();
+    let filter = ChangeFilter {
+        numbers: (1..=1001).filter_map(ChangeNo::new).collect(),
+        ..ChangeFilter::default()
+    };
+    assert_eq!(
+        h.changes(&filter, b(50)),
+        Err(Outcome::Unread(Unread::Cut)),
+        "more numbers than the hundred parts hold answer the cut"
+    );
+    assert_eq!(site.calls(changes), 0, "nothing was sent");
+}
+
+/// A code host write handle through the probe, over the fake of `w`.
+fn writes_through(w: &World) -> (Adapter, Box<dyn CodeHostWrites + Send>) {
+    let adapter = probe::adapter(FakeSite::new(w), Lie::None);
+    let h = adapter.code_host_writes(&full(), C).unwrap();
+    (adapter, h)
+}
+
+#[test]
+fn a_diff_past_its_limit_is_too_large_through_the_component() {
+    for w in both() {
+        let no = first_change(&w);
+        let w = w.change(no, "work", |c| c.title("work"));
+        w.put_file("work", "notes.txt", &[b'x'; 64]);
+        let (_a, mut h) = through(&w, Lie::None);
+        ok(laws::code_host::a_diff_past_its_limit_is_too_large(
+            h.as_mut(),
+            cn(no),
+            20,
+        ));
+        // The write handle reads its diff through its reads.
+        let (_a, mut wr) = writes_through(&w);
+        ok(laws::code_host::a_diff_past_its_limit_is_too_large(
+            wr.as_mut(),
+            cn(no),
+            20,
+        ));
+    }
+}
+
+#[test]
+fn merge_ways_are_the_projects_through_the_component() {
+    let mut squash = MergeWays::new();
+    squash.squash = true;
+    let w = World::new().merge_ways(squash);
+    let (_a, mut h) = through(&w, Lie::None);
+    ok(laws::code_host::merge_ways_are_the_projects(
+        h.as_mut(),
+        squash,
+    ));
+    let (_a, mut wr) = writes_through(&w);
+    ok(laws::code_host::merge_ways_are_the_projects(
+        wr.as_mut(),
+        squash,
+    ));
+}
+
+#[test]
+fn set_draft_goes_both_ways_through_the_component() {
+    for w in both() {
+        let no = first_change(&w);
+        let w = w.change(no, "work", |c| c.title("work"));
+        let (_a, mut h) = writes_through(&w);
+        ok(laws::code_host::set_draft_goes_both_ways(
+            h.as_mut(),
+            cn(no),
+        ));
+    }
+}
+
+#[test]
+fn merge_as_drops_the_head_only_after_the_merge_through_the_component() {
+    for w in both() {
+        let no = first_change(&w);
+        let w = w
+            .change(no, "drop", |c| c.title("drop"))
+            .change(no + 1, "keep", |c| c.title("keep"));
+        let (_a, mut h) = writes_through(&w);
+        ok(
+            laws::code_host::merge_as_drops_the_head_only_after_the_merge(
+                h.as_mut(),
+                cn(no),
+                cn(no + 1),
+            ),
+        );
+    }
+}
+
+#[test]
+fn merge_as_drops_no_branch_of_another_project_through_the_component() {
+    for w in both() {
+        let no = first_change(&w);
+        let w = w.change(no, "theirs", |c| c.title("theirs").fork(true));
+        let (_a, mut h) = writes_through(&w);
+        let wrote = w.wrote().len();
+        ok(laws::code_host::merge_as_drops_no_branch_of_another_project(h.as_mut(), cn(no)));
+        assert_eq!(w.wrote().len(), wrote, "the refused merge wrote nothing");
+    }
+}
+
+#[test]
+fn merge_as_sets_a_subject_or_refuses_it_through_the_component() {
+    for w in both() {
+        let no = first_change(&w);
+        let w = w.change(no, "work", |c| c.title("work"));
+        let (_a, mut h) = writes_through(&w);
+        ok(laws::code_host::merge_as_sets_a_subject_or_refuses_it(
+            h.as_mut(),
+            cn(no),
+            "Land the work",
+        ));
+    }
+}
+
+#[test]
+fn merge_as_at_a_moved_head_is_a_conflict_through_the_component() {
+    for w in both() {
+        let no = first_change(&w);
+        let w = w.change(no, "work", |c| c.title("work"));
+        let pusher = w.clone();
+        let (_a, mut h) = writes_through(&w);
+        ok(laws::code_host::merge_as_at_a_moved_head_is_a_conflict(
+            h.as_mut(),
+            cn(no),
+            &mut |b: &Branch| {
+                pusher.push(b.as_str(), "more work", OPERATOR);
+            },
+        ));
+    }
+}
+
+/// The host drops no default branch: a merge that would drop the head of
+/// a change whose head is the project's default branch is refused
+/// `Refused(Invalid)` before any write, and the branch stays.
+#[test]
+fn merge_as_drops_no_default_branch() {
+    let w = World::same_item();
+    let main = w.head("main").unwrap();
+    let w = w.change(50, "main", |c| c.title("from main"));
+    let (_a, mut h) = writes_through(&w);
+    let wrote = w.wrote().len();
+    assert_eq!(
+        h.merge_as(cn(50), &main, MergeHow::Squash, None, true),
+        Err(Outcome::Refused(Refusal::Invalid))
+    );
+    assert_eq!(w.wrote().len(), wrote, "nothing was written");
+    assert_eq!(w.head("main"), Some(main), "the default branch stays");
 }

@@ -4,13 +4,16 @@ use crate::common::SESSIONS_SHAPE;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
+use tehas_adapter_api::serve::Served;
 use tehas_core::home::Home;
 use tehas_core::testdir::TestDir;
 use tehas_core::testing::GIT_BIN;
 use tehas_core::time::iso;
+use tehas_ports::fake::{FakeSite, World};
 
 const BIN: &str = env!("CARGO_BIN_EXE_tehas-mcp");
 const K1: &str = "abcdefghijklmnopqrstuvwxyz012345";
@@ -26,8 +29,72 @@ fn fixture(name: &str) -> String {
         .to_string()
 }
 
+/// The provider a spawned server is served with: the ports' fake on the
+/// server's own caller socket, in a home whose libexec holds `tehas-adapter`
+/// and whose environment names the socket directory. It is what the host's
+/// own units give the server on a host, so the server reads its ports from
+/// the served fake and runs no program of a provider. Dropped with the
+/// server it stands beside.
+struct Provider {
+    _served: Served,
+    _home: TestDir,
+    sock: (&'static str, PathBuf),
+}
+
+impl Provider {
+    fn new(name: &str) -> Provider {
+        let world = World::new().named("acme/widget");
+        let served = Served::temp(Arc::new(FakeSite::new(&world))).expect("the fake serves");
+        let home = TestDir::new(&format!("mcp-{name}-home"));
+        std::fs::create_dir_all(home.join("libexec")).unwrap();
+        std::fs::write(home.join("libexec/tehas-adapter"), "").unwrap();
+        let (var, dir) = served.env();
+        let sock = (var, dir.to_path_buf());
+        Provider {
+            _served: served,
+            _home: home,
+            sock,
+        }
+    }
+
+    /// The settings a spawned server needs to reach this provider: its socket
+    /// directory and home, the adapter named on, the tests' resolver for the
+    /// names of the direct path, git's mail address, and the two settings that
+    /// could take the server off the served provider named off too, so no
+    /// setting of the run's environment reaches the child.
+    fn give(&self, c: &mut Command) {
+        c.env(self.sock.0, &self.sock.1)
+            .env("TEHAS_HOME", self._home.path())
+            .env(tehas_core::features::TEST_VAR, "adapter")
+            .env(
+                tehas_adapter_api::names::TEST_RESOLVER,
+                tehas_core::testing::RESOLVER,
+            )
+            .env("EMAIL", tehas_core::testing::EMAIL)
+            .env_remove("TEHAS_ADAPTER")
+            .env_remove("TEHAS_ADAPTER_UPSTREAM");
+    }
+}
+
 fn run_once(keys: Option<&str>, args: &[&str]) -> (i32, String) {
     run_once_with(keys, None, args)
+}
+
+/// Every server a provider starts is given the tests' resolver, an address
+/// that reads, and git a mail address, so none asks the machine's resolver
+/// or reaches the network (tehas-app/tehas-factory#5771).
+#[test]
+fn every_server_a_provider_starts_names_the_tests_resolver_and_a_mail_address() {
+    let provider = Provider::new("resolver");
+    let mut c = Command::new("bash");
+    c.args([
+        "-c",
+        &tehas_core::testing::given(tehas_adapter_api::names::TEST_RESOLVER),
+    ]);
+    provider.give(&mut c);
+    let out = c.output().expect("bash runs");
+    assert!(out.status.success(), "{out:?}");
+    tehas_core::testing::asks_nothing(&String::from_utf8_lossy(&out.stdout));
 }
 
 /// Outsource was dropped in 2.0: the server has no `--outsource` to start
@@ -60,11 +127,12 @@ fn the_outsource_flag_is_an_unknown_argument() {
 /// of one of the two must not inherit the other from the environment of the
 /// run, so both are named every time.
 fn run_once_with(keys: Option<&str>, dashboard: Option<&str>, args: &[&str]) -> (i32, String) {
+    let provider = Provider::new("run");
     let mut c = Command::new(BIN);
     c.args(args)
-        .env("TEHAS_TEST_GH_STUB", "1")
         .env_remove("TEHAS_MCP_KEYS")
         .env_remove("TEHAS_MCP_DASHBOARD_KEYS");
+    provider.give(&mut c);
     if let Some(k) = keys {
         c.env("TEHAS_MCP_KEYS", k);
     }
@@ -83,6 +151,9 @@ struct Server {
     port: u16,
     log: BufReader<ChildStderr>,
     first: String,
+    // Kept alive beside the child: the served fake the server reads its
+    // ports from, and the home that installs the adapter host.
+    _provider: Provider,
 }
 
 impl Server {
@@ -124,6 +195,7 @@ impl Server {
         dashboard: Option<&str>,
         set: Option<(&str, &str)>,
     ) -> Self {
+        let provider = Provider::new("server");
         let mut command = Command::new(BIN);
         command
             .args([
@@ -140,8 +212,8 @@ impl Server {
             ])
             .args(extra)
             .env("TEHAS_MCP_KEYS", keys)
-            .env("TEHAS_TEST_GH_STUB", "1")
             .stderr(Stdio::piped());
+        provider.give(&mut command);
         // The second list, when the test has one. Both settings are named to
         // the child every time, so a server of one list never inherits the
         // other from the environment of the run.
@@ -172,6 +244,7 @@ impl Server {
             port,
             log,
             first,
+            _provider: provider,
         }
     }
 
@@ -1249,7 +1322,9 @@ fn the_events_answer_hides_each_line_of_a_secret_value() {
 
 #[test]
 fn a_bad_line_of_sums_is_78_and_not_printed() {
-    let out = Command::new(BIN)
+    let provider = Provider::new("mask");
+    let mut command = Command::new(BIN);
+    command
         .args([
             "--live",
             "/x",
@@ -1263,10 +1338,9 @@ fn a_bad_line_of_sums_is_78_and_not_printed() {
             "v1",
         ])
         .env("TEHAS_MCP_KEYS", K1)
-        .env("TEHAS_MCP_MASK", "secretword 9:zz")
-        .env("TEHAS_TEST_GH_STUB", "1")
-        .output()
-        .unwrap();
+        .env("TEHAS_MCP_MASK", "secretword 9:zz");
+    provider.give(&mut command);
+    let out = command.output().unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(78), "{err}");
     assert!(err.contains("TEHAS_MCP_MASK"), "{err}");
@@ -1698,6 +1772,131 @@ fn a_handshake_asks_the_fetch_socket_for_a_fetch() {
         .expect("no request for a fetch");
     assert_eq!(got, Some(Vec::new()));
     s.stop();
+}
+
+// The container's shape of the links (tehas-app/tehas-factory#5606):
+// --adapter-dir names the folder of the server's own socket, mounted
+// read only, and no setting of the adapter or of the home is given.
+
+#[test]
+fn the_folder_word_carries_the_links_into_the_container() {
+    let provider = Provider::new("word");
+    let root = TestDir::new("mcp-serve-word");
+    let (live, sessions) = (Home::new(&*root).live_dir(), root.join("sessions"));
+    std::fs::create_dir_all(&live).unwrap();
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::write(
+        live.join("status.json"),
+        json!({"repo": "acme/widget"}).to_string(),
+    )
+    .unwrap();
+    let t = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() as i64;
+    let rows = [
+        json!({"api": 1, "days": 30, "generatedAt": iso(t), "sessions": SESSIONS_SHAPE}),
+        json!({"id": "work-7-1", "kind": "work", "issue": 7, "attempt": 1,
+               "started": iso(t - 600), "ended": iso(t - 540), "seconds": 60,
+               "outcome": "merged"}),
+    ];
+    let text: String = rows.iter().map(|r| format!("{}\n", r)).collect();
+    std::fs::write(sessions.join("sessions.jsonl"), text).unwrap();
+    let folder = provider.sock.1.display().to_string();
+    let mut command = Command::new(BIN);
+    command
+        .args([
+            "--live",
+            live.to_str().unwrap(),
+            "--sessions",
+            sessions.to_str().unwrap(),
+            "--logs",
+            &fixture("logs"),
+            "--listen",
+            "127.0.0.1:0",
+            "--server-version",
+            "v1.2.3",
+            "--adapter-dir",
+            &folder,
+        ])
+        .env("TEHAS_MCP_KEYS", K1)
+        // The folder's host is asked the direct path's names: the tests'
+        // resolver answers them, never the machine's.
+        .env(
+            tehas_adapter_api::names::TEST_RESOLVER,
+            tehas_core::testing::RESOLVER,
+        )
+        .env_remove("TEHAS_MCP_DASHBOARD_KEYS")
+        .env_remove(tehas_core::features::ADAPTER_SOCK_VAR)
+        .env_remove("TEHAS_HOME")
+        .env_remove("TEHAS_MCP_MASK")
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let mut log = BufReader::new(child.stderr.take().unwrap());
+    let mut first = String::new();
+    log.read_line(&mut first).unwrap();
+    let port = first
+        .split(" listening on ")
+        .nth(1)
+        .and_then(|s| s.split(',').next())
+        .and_then(|a| a.rsplit(':').next())
+        .and_then(|p| p.parse().ok())
+        .unwrap_or_else(|| panic!("the server did not start: {first}"));
+    assert!(!first.contains("cannot be answered"), "{first}");
+    let s = Server {
+        child,
+        port,
+        log,
+        first,
+        _provider: provider,
+    };
+    let meta = json!({"io.modelcontextprotocol/protocolVersion": "2026-07-28"});
+    let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "factory_sessions", "arguments": {}, "_meta": meta}})
+    .to_string();
+    let (status, out) = s.post_with(
+        Some(&format!("Bearer {K1}")),
+        &[
+            ("MCP-Protocol-Version", "2026-07-28"),
+            ("Mcp-Method", "tools/call"),
+            ("Mcp-Name", "factory_sessions"),
+        ],
+        body.as_bytes(),
+    );
+    assert_eq!(status, 200, "{out}");
+    // The link came over the one socket inside the folder the word named.
+    assert!(out.contains("https://fake.test/acme/widget/b/7"), "{out}");
+    s.stop();
+}
+
+#[test]
+fn a_folder_whose_host_cannot_be_answered_is_said_once() {
+    // The required words are given so the server reaches the links; the
+    // empty key lists then end it with 78, after the one word for the
+    // host that cannot be answered.
+    let (rc, err) = run_once(
+        None,
+        &[
+            "--live",
+            "/x",
+            "--sessions",
+            "/x",
+            "--logs",
+            "/x",
+            "--listen",
+            "127.0.0.1:0",
+            "--server-version",
+            "v1",
+            "--adapter-dir",
+            "/nonexistent-adapter-folder",
+        ],
+    );
+    assert_eq!(rc, 78, "{err}");
+    assert_eq!(err.matches("cannot be answered").count(), 1, "{err}");
+    assert!(
+        err.contains("no links to issues and pull requests"),
+        "{err}"
+    );
+    // The word is read, and the usage names it beside the flag.
+    assert!(!err.contains("unknown argument"), "{err}");
+    assert!(err.contains("[--adapter-dir <dir>]"), "{err}");
 }
 
 #[test]

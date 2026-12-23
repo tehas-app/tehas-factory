@@ -185,6 +185,28 @@ done <<<"$(docker_runs "$dockerfile")"
   t_eq "$apt_installs" 1
 t_eq "$apt_unclean" ""
 
+t_case "the browser dependencies step is tried once more after a pause, and no more"
+# Playwright's --with-deps installs the browsers' system packages with apt, so
+# a mirror mid-sync fails it as it fails an apt step. The step's own loop runs
+# here with a playwright that fails as often as asked; rm and sleep only say so.
+pw_loop=$(docker_runs "$dockerfile" | grep -F 'playwright install --with-deps' | grep -o 'for try in 1 2; do .* done')
+mkdir -p "$T/pw/node_modules/.bin"
+printf '#!/bin/sh\necho "playwright $*"\nleft=$(cat fails)\n[ "$left" = 0 ] && exit 0\necho $((left - 1)) >fails\nexit 1\n' >"$T/pw/node_modules/.bin/playwright"
+chmod +x "$T/pw/node_modules/.bin/playwright"
+pw_try() { # <failures>: what the loop ran, and its exit
+  echo "$1" >"$T/pw/fails"
+  (cd "$T/pw" && sh -c 'set -f; rm() { echo "rm $*"; }; sleep() { echo "sleep $*"; }; '"$pw_loop" 2>&1; echo "rc=$?")
+}
+pw_call="playwright install --with-deps --only-shell chromium"
+pw_twice="$pw_call
+sandbox: the browser dependencies failed, trying once more in 30 seconds
+rm -rf /var/lib/apt/lists/*
+sleep 30
+$pw_call"
+t_eq "$(pw_try 0)" "$pw_call"$'\nrc=0'
+t_eq "$(pw_try 1)" "$pw_twice"$'\nrc=0'
+t_eq "$(pw_try 2)" "$pw_twice"$'\nrc=1'
+
 t_case "npm run as root leaves no cache in the cycle user's home"
 # The base sets HOME=/home/vscode and USER root keeps it, so npm run as root
 # writes its cache to /home/vscode/.npm owned by root, and the cycle's own npm
@@ -396,11 +418,30 @@ gate=$(gate_tools "$dockerfile")
 # The read is not vacuous: a RUN for which no words were read matches no tool
 # below, so the loop's own first words are asked for as well.
 t_contains " $gate " ' bash '
-for tool in file python3 rg git jq curl gh node npm cargo shellcheck codebase-memory-mcp fd find bash pi /opt/pi-rukas/bin/pi-rukas-headless; do
+for tool in file python3 rg git jq curl node npm cargo shellcheck codebase-memory-mcp fd find bash pi /opt/pi-rukas/bin/pi-rukas-headless; do
   case " $gate " in *" $tool "*) ;; *) t_bad "$tool is not one of the tools the image checks" ;; esac
 done
 t_lacks " $gate " ' wigolo '
 t_contains "$recipe" 'is not in this image'
+
+# The command line of the forge is the kit's alone. The part of the gate that
+# asks for the kit's programs is run here, its two folders moved under $T.
+t_case "no recipe of the image names gh, and the gate asks every program of the kit"
+t_eq "$(grep -nwiE 'gh|GH_[A-Z0-9_]+' "$dockerfile" "$T_ROOT/host/sandbox/base.Dockerfile")" ""
+kit_gate=$(docker_runs "$dockerfile" | grep -m 1 '^for tool in ' | grep -oE 'if \[ -d /opt/tehas/kit/bin .* fi +&& python3 ' |
+  sed -e 's/ *&& python3 $//' -e "s#/opt/tehas/kit#$T/kitroot#g")
+[ -n "$kit_gate" ] || t_bad "the gate does not ask for the programs of the kit"
+kit_gate="PATH=$T/kitpath:\$PATH; $kit_gate"
+t_run "$kit_gate"
+t_eq "$t_rc $t_out" "0 sandbox: this image has no kit, so it has no command line of the forge"
+mkdir -p "$T/kitroot/bin" "$T/kitpath"
+for p in gh other; do printf '#!/bin/sh\n' >"$T/kitroot/bin/$p" && chmod 755 "$T/kitroot/bin/$p" && ln -s "$T/kitroot/bin/$p" "$T/kitpath/$p"; done
+t_run "$kit_gate"
+t_eq "$t_rc $t_out" "0 sandbox: gh is the kit's"$'\n'"sandbox: other is the kit's"
+rm "$T/kitpath/other"
+t_run "$kit_gate"
+t_eq "$t_rc" 1
+t_contains "$t_out" "sandbox: other of the kit does not answer in this image"
 
 # The gate checks what a cycle can run, so it runs as the cycle's user: a tool
 # only root could execute passed the gate and failed in the cycle. The image is

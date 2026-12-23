@@ -23,7 +23,7 @@ pub const KEEP: usize = 40;
 
 /// The slowest files, started first so none of them starts last and holds the
 /// run. A fixed list, the same on every host.
-const FIRST: [&str; 8] = [
+const FIRST: [&str; 9] = [
     "work_",
     "dispatch_",
     "install_",
@@ -32,7 +32,21 @@ const FIRST: [&str; 8] = [
     "top_",
     "update_",
     "plan_",
+    "setup_",
 ];
+
+/// The files with a limit of their own, LONGER_TIMES the base. Each is heavy
+/// work over real installs or a scratch host or platform, and in a full gate cargo's
+/// build and tests start beside them after the speed was measured, so the
+/// base runs out on a loaded machine with nothing hanging. The manual says so
+/// too (host/docs/tools.md).
+const LONGER: [&str; 4] = [
+    "test/bootstrap_plugins_test.sh",
+    "test/install_first_test.sh",
+    "test/install_release_test.sh",
+    "test/setup_test.sh",
+];
+const LONGER_TIMES: u128 = 2;
 
 /// The programs the run builds for the test files: the variable that names
 /// each one to them, its package and the program.
@@ -118,9 +132,7 @@ pub fn lint_files(root: &Path, given: &Given) -> Vec<PathBuf> {
         "install.sh",
         "bootstrap.sh",
         "host/env.sh",
-        "host/shim/gh",
         "host/sandbox/build.sh",
-        "host/sandbox/gh-shim",
         "host/login/tehas",
         "host/release/install",
     ] {
@@ -224,9 +236,140 @@ pub fn jobs(setting: Option<&str>, default: impl FnOnce() -> u128) -> u128 {
     }
 }
 
-/// TEHAS_TEST_FILE_TIMEOUT when it is a number, else 300.
-pub fn limit(setting: Option<&str>) -> u128 {
-    setting.and_then(positive).unwrap_or(300)
+/// The milliseconds `probe` takes on the reference, the CI runner that counts
+/// as speed 1. Not measured there yet: 155 is the median of seven runs on an
+/// idle build host (155 to 160 ms, one of 317). To be set from the first CI
+/// run on the reference that prints its probe.
+pub const REFERENCE_PROBE_MS: u128 = 155;
+
+/// How much slower than the reference this machine runs, in tenths: 10 is
+/// speed 1.0, the floor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Speed(pub u128);
+
+impl std::fmt::Display for Speed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}", self.0 / 10, self.0 % 10)
+    }
+}
+
+/// The speed of this machine: TEHAS_TEST_SPEED when it is a number, from 1 to
+/// 1000, and no probe runs; else the median of three probes against
+/// REFERENCE_PROBE_MS, from 1 to 4, rounded up to a tenth. The milliseconds of
+/// the median come back when the probes ran.
+pub fn speed(setting: Option<&str>, mut probe: impl FnMut() -> u128) -> (Speed, Option<u128>) {
+    if let Some(v) = setting
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|v| v.is_finite())
+    {
+        // Less a hair, so 2.6, which is 26.000000000000004 tenths, stays 26.
+        let tenths = (v * 10.0 - 1e-9).ceil().clamp(10.0, 10_000.0) as u128;
+        return (Speed(tenths), None);
+    }
+    let mut ms = [probe(), probe(), probe()];
+    ms.sort_unstable();
+    let tenths = (ms[1] * 10).div_ceil(REFERENCE_PROBE_MS.max(1));
+    (Speed(tenths.clamp(10, 40)), Some(ms[1]))
+}
+
+/// The fork, exec and small-file work the install suites do: 100 short bash
+/// runs that each write and read a file in `dir`. Its time in milliseconds.
+fn probe(dir: &Path) -> u128 {
+    let file = dir.join("speed-probe");
+    let start = Instant::now();
+    for _ in 0..100 {
+        let _ = Command::new("bash")
+            .args(["-c", r#"echo probe >"$1" && read -r _ <"$1""#, "probe"])
+            .arg(&file)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let ms = start.elapsed().as_millis();
+    let _ = fs::remove_file(&file);
+    ms
+}
+
+/// The time a task may run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Limit {
+    /// The seconds TEHAS_TEST_FILE_TIMEOUT names, for every task as they are.
+    Set(u128),
+    /// `times` the base, at the speed of the machine.
+    Made {
+        base: u128,
+        speed: Speed,
+        times: u128,
+    },
+}
+
+impl Limit {
+    /// In seconds, rounded up.
+    pub fn secs(&self) -> u128 {
+        match *self {
+            Limit::Set(secs) => secs,
+            Limit::Made { base, speed, times } => (base * speed.0 * times).div_ceil(10),
+        }
+    }
+
+    /// The speed, when it stretched the limit.
+    pub fn scaled(&self) -> Option<Speed> {
+        match *self {
+            Limit::Made { speed, .. } if speed.0 > 10 => Some(speed),
+            _ => None,
+        }
+    }
+
+    /// The limit of one test file, named by its path in the checkout: a longer
+    /// one for those of LONGER, unless the limit is set.
+    pub fn of(self, file: &str) -> Limit {
+        match self {
+            Limit::Made { base, speed, .. } if LONGER.contains(&file) => Limit::Made {
+                base,
+                speed,
+                times: LONGER_TIMES,
+            },
+            _ => self,
+        }
+    }
+}
+
+/// "780s (300 s at speed 2.6)", "600s (twice 300 s, a limit of its own)", or
+/// "300s" when neither the speed nor the file changed it.
+impl std::fmt::Display for Limit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}s", self.secs())?;
+        let Limit::Made { base, times, .. } = *self else {
+            return Ok(());
+        };
+        let at = self
+            .scaled()
+            .map(|s| format!(" at speed {s}"))
+            .unwrap_or_default();
+        match times {
+            1 if at.is_empty() => Ok(()),
+            1 => write!(f, " ({base} s{at})"),
+            2 => write!(f, " (twice {base} s{at}, a limit of its own)"),
+            n => write!(f, " ({n} times {base} s{at}, a limit of its own)"),
+        }
+    }
+}
+
+/// The limit of a task at speed 1, in seconds.
+const BASE_LIMIT: u128 = 300;
+
+/// TEHAS_TEST_FILE_TIMEOUT when it is a number, as it is; else the base times
+/// the speed.
+pub fn limit(setting: Option<&str>, base: u128, speed: Speed) -> Limit {
+    match setting.and_then(positive) {
+        Some(secs) => Limit::Set(secs),
+        None => Limit::Made {
+            base,
+            speed,
+            times: 1,
+        },
+    }
 }
 
 /// TEHAS_TEST_SLOWEST when it is a number, empty or not, else 5: how many of
@@ -472,7 +615,7 @@ pub fn judge(
     log_read: bool,
     counted: bool,
     rc: Option<Option<String>>,
-    limit: u128,
+    limit: &Limit,
 ) -> Option<String> {
     let mut reason = (!log_read).then(|| "its output could not be read".to_string());
     let ok;
@@ -487,7 +630,7 @@ pub fn judge(
             if digits(&rc).is_some() {
                 ok = digits(&rc) == Some(0);
                 if rc == "124" || rc == "137" {
-                    reason = Some(format!("timed out after {limit}s"));
+                    reason = Some(format!("timed out after {limit}"));
                 } else if ok && log_read && !counted {
                     reason = Some("ended before t_done".into());
                 }
@@ -746,7 +889,6 @@ struct Pool<'a> {
     recorder: &'a Path,
     root: &'a Path,
     jobs: u128,
-    limit: String,
     cores: bool,
     host_cpus: u128,
     loadavg: PathBuf,
@@ -773,9 +915,15 @@ impl Pool<'_> {
         }
     }
 
-    /// Start one check, recorded under <key>. Err is the message of a record
+    /// Start one check under its limit, recorded under <key>. Err is the message of a record
     /// directory that cannot be made or of a task that cannot be started.
-    fn run(&mut self, key: &Path, out: &Path, cmd: &[&std::ffi::OsStr]) -> Result<(), String> {
+    fn run(
+        &mut self,
+        key: &Path,
+        out: &Path,
+        limit: &Limit,
+        cmd: &[&std::ffi::OsStr],
+    ) -> Result<(), String> {
         if let Some(dir) = key.parent() {
             if fs::create_dir_all(dir).is_err() {
                 let rel = key.strip_prefix(out).unwrap_or(key);
@@ -796,7 +944,7 @@ impl Pool<'_> {
         let child = Command::new(self.recorder)
             .arg("test-task")
             .arg(key)
-            .arg(&self.limit)
+            .arg(limit.secs().to_string())
             .args(core)
             .args(cmd)
             .current_dir(self.root)
@@ -877,7 +1025,6 @@ pub fn main(root: &Path, args: &[String], recorder: &Path) -> u8 {
     let loadavg = env("TEHAS_TEST_LOADAVG")
         .filter(|l| !l.is_empty())
         .unwrap_or_else(|| "/proc/loadavg".into());
-    let limit = limit(env("TEHAS_TEST_FILE_TIMEOUT").as_deref());
     let slowest_of = slowest_count(env("TEHAS_TEST_SLOWEST").as_deref());
     // Where the kernel of this host puts a dump: `|` is a program it pipes the
     // dump to, a `/` is a path and a `%` a template named after the crash, and
@@ -932,6 +1079,23 @@ pub fn main(root: &Path, args: &[String], recorder: &Path) -> u8 {
         }
         Err(why) => std::env::set_var("T_STORE_WHY", why),
     }
+    // Measured after the build, which it would time too, and given to the
+    // tasks and the runs inside them, so none of them probes again. A limit
+    // that is set needs no speed.
+    let timeout = env("TEHAS_TEST_FILE_TIMEOUT");
+    let speed = if timeout.as_deref().and_then(positive).is_some() {
+        Speed(10)
+    } else {
+        let (speed, probed) = speed(env("TEHAS_TEST_SPEED").as_deref(), || probe(&out));
+        if let Some(ms) = probed {
+            putln(&format!(
+                "test.sh: speed {speed} (probe {ms} ms, reference {REFERENCE_PROBE_MS} ms)"
+            ));
+        }
+        std::env::set_var("TEHAS_TEST_SPEED", speed.to_string());
+        speed
+    };
+    let limit = limit(timeout.as_deref(), BASE_LIMIT, speed);
 
     let tests = test_files(root, &given);
     let rel = |p: &Path| p.strip_prefix(root).unwrap_or(p).to_path_buf();
@@ -939,7 +1103,6 @@ pub fn main(root: &Path, args: &[String], recorder: &Path) -> u8 {
         recorder,
         root,
         jobs,
-        limit: limit.to_string(),
         cores: cores_kept,
         host_cpus,
         loadavg: PathBuf::from(loadavg),
@@ -950,7 +1113,8 @@ pub fn main(root: &Path, args: &[String], recorder: &Path) -> u8 {
         // One record per test file, by its path relative to the checkout, so
         // no two files share one and the block reads back the right log.
         let key = out.join(rel(t));
-        if let Err(msg) = pool.run(&key, &out, &["bash".as_ref(), t.as_os_str()]) {
+        let limit = limit.of(&rel(t).to_string_lossy());
+        if let Err(msg) = pool.run(&key, &out, &limit, &["bash".as_ref(), t.as_os_str()]) {
             eprintln!("{msg}");
             return 2;
         }
@@ -961,6 +1125,7 @@ pub fn main(root: &Path, args: &[String], recorder: &Path) -> u8 {
             if let Err(msg) = pool.run(
                 &key,
                 &out,
+                &limit,
                 &["shellcheck".as_ref(), "-x".as_ref(), f.as_os_str()],
             ) {
                 eprintln!("{msg}");
@@ -984,7 +1149,7 @@ pub fn main(root: &Path, args: &[String], recorder: &Path) -> u8 {
             }
             if rc == "124" || rc == "137" {
                 putln(&format!(
-                    "shellcheck: {} timed out after {limit}s",
+                    "shellcheck: {} timed out after {limit}",
                     rel(f).display()
                 ));
             }
@@ -1026,7 +1191,7 @@ pub fn main(root: &Path, args: &[String], recorder: &Path) -> u8 {
         }
         let rc_path = with_suffix(&key, ".rc");
         let rc = rc_path.is_file().then(|| value(&rc_path));
-        if let Some(why) = judge(log.is_ok(), counted, rc, limit) {
+        if let Some(why) = judge(log.is_ok(), counted, rc, &limit.of(&name)) {
             bad.push(Bad {
                 name,
                 why,
@@ -1038,9 +1203,11 @@ pub fn main(root: &Path, args: &[String], recorder: &Path) -> u8 {
 
     // What the run covered and where its time went.
     if !tests.is_empty() {
+        let speed = limit.scaled().map(|s| format!(", speed {s}"));
         putln(&format!(
-            "test.sh: {cases} cases in {} files, {jobs} at a time",
-            tests.len()
+            "test.sh: {cases} cases in {} files, {jobs} at a time{}",
+            tests.len(),
+            speed.unwrap_or_default()
         ));
         putln("test.sh: the slowest files:");
         for line in slowest(&slow, slowest_of) {

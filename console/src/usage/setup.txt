@@ -4,14 +4,14 @@ Asks for what it is not given, when there is a terminal to ask on:
 
   --repo <owner/name>        the product repository
   --labelers "<a> <b>"       the logins whose labels count; never the bot
-  --new-app                  make the GitHub App the factory acts as, in the
+  --new-app                  make the adapter's app the factory acts as, in the
                              browser: setup prints one link, and you paste
                              back the address GitHub opens after you create
                              the app, or the code in it
   --app-owner <login>        the organisation or user that owns the new app
                              (the repository's owner)
   --app-name <name>          the new app's name (<repository>-factory)
-  --app-id <id>              a GitHub App you have, in place of --new-app:
+  --app-id <id>              an app you have, in place of --new-app:
   --app-key-file <file>      its ID and its private key. Both or neither
   --app-client-id <id>       for an app made before: its client id and a
   --app-secret-file <file>   client secret made on its settings page, for
@@ -46,14 +46,14 @@ Asks for what it is not given, when there is a terminal to ask on:
   --force                    replace a setting that is there and differs
 
 --labellers, --token-file and --app-installation are unknown options, each
-named: --labellers is now --labelers; the factory acts as a GitHub App; the
-installation is looked up.
+named: --labellers is now --labelers; the factory acts as the adapter's
+app; the installation is looked up.
 
 Then, in this order, stopping at the first step that fails:
   1. checks the endpoint offers the model. With --new-app it makes the app:
-     the app's key goes to ~/.config/tehas/github-app.pem, mode 600, and
-     TEHAS_GITHUB_APP_ID to instance.env at once, its client id and secret
-     to github-app.client-id and github-app.client-secret beside the key,
+     the app's key goes to ~/.config/tehas/adapter-app.pem, mode 600, and
+     TEHAS_ADAPTER_APP_ID to instance.env at once, its client id and secret
+     to adapter-app.client-id and adapter-app.client-secret beside the key,
      mode 600; with TEHAS_DOMAIN in instance.env the app's callback URL is
      https://plugins.<domain>/_auth/callback. Then it waits up to 10
      minutes for the app to be installed. It checks the app is installed on
@@ -61,26 +61,35 @@ Then, in this order, stopping at the first step that fails:
      names any other repository the instance names that the app does not
      reach.
   2. writes ~/.config/tehas (or the directory instance-dir names):
-     instance.env with the required settings, TEHAS_GITHUB_APP_ID and the
+     instance.env with the required settings, TEHAS_ADAPTER_APP_ID and the
      upstream's lines when one is given or kept, models.json, the app's
-     key in ~/.config/tehas/github-app.pem, the
+     key in ~/.config/tehas/adapter-app.pem, the
      client of --app-client-id and --app-secret-file beside it and the
      model key in env, mode 600, and the app's login in
-     ~/tehas/state/github/login. The later steps run gh through
-     ~/tehas/shim/gh. With an upstream given or kept it prints, before
-     the steps, the run of bootstrap.sh plugins that takes the four
-     values onto the adapter host's unit
-  3. gives git the bot's name and noreply address, unless it has one; git's
-     helper for github.com is the app's gh
-  4. clones the product to ~/tehas/repos/<name>; a first run installs
-     first. A checkout that is there is fetched and fast-forwarded on its
-     branch; one with local work, or a fetch that fails, is left as it is and
-     named, and the run goes on
+     ~/tehas/state/github/login. From there the factory's git acts as
+     the app through tehasbot git-credential, and tehas puts no gh on
+     PATH. With an upstream given or kept it prints, after
+     the steps, the commands root types to take the four values onto the
+     adapter host's unit
+  3. gives git the bot's name and noreply address, unless it has one. The
+     factory's git carries its credential helper,
+     ~/tehas/sandbox/tehas-git-credential, on the line of each call it
+     starts, beside the token directory the token road just vouched for;
+     nothing is written to git's files
+  4. clones the product to ~/tehas/repos/<name> with the factory's own git,
+     on a token the token road mints for the clone's read; a first run
+     installs first. A checkout that is there is fetched and fast-forwarded
+     on its branch; one with local work, or a fetch that fails, is left as
+     it is and named, and the run goes on
   5. runs install.sh beside this command, then tehas labels
   6. builds the sandbox image unless it is there, and runs the product's
      gates in it with tehas check-product --sandbox where that is installed
   7. enables the dispatch timer and path, starts the docs server, runs
-     tehas github check and prints the dashboard's address
+     tehas adapter check and prints the dashboard's address
+
+The follow-ups install.sh recorded are run on the way, as tehas update
+runs them, and taken off the record, so install.sh --check owes none after
+the run. --no-build leaves the sandbox image's owed.
 
 A second run changes nothing that is right, and a second --new-app on an
 instance that names an app checks that app and makes none. A setting that
@@ -99,5 +108,5 @@ any of the other three with --upstream direct, or one given twice or with an
 empty value (--upstream direct alone is allowed); 78 a setting is missing,
 malformed, or differs from the one there without --force, a pasted address
 without this run's state, a key with no app ID (or an app ID with no key) for
---new-app, a git config file git could not open, or there is
+--new-app, or there is
 no console and no checkout to build it from.

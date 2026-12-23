@@ -4,12 +4,12 @@
 #   scripts/verify.sh          the lint for the names of particular
 #                              installations and private addresses, the
 #                              ceilings on bash lines and on the shell
-#                              of test/, shellcheck,
-#                              every shell test, the tests of the cargo
-#                              workspace, its format and lints (rustfmt,
-#                              clippy), the build of tehas-core without the
-#                              mask feature, the fuzz workspace's lock
-#                              against its manifests (metadata only)
+#                              of test/, the workspace's format (rustfmt),
+#                              the fuzz workspace's lock against its
+#                              manifests (metadata only), the lints (clippy),
+#                              the build of tehas-core without the mask
+#                              feature, then shellcheck, every shell test
+#                              and the tests of the cargo workspace
 #                              and, where node is installed,
 #                              the tests of the front page and a plugin's
 #                              view in headless Chromium, a skip line
@@ -20,22 +20,29 @@
 #   scripts/verify.sh --changed  only what the change since the merge base with
 #                              the branch the work targets can affect,
 #                              uncommitted and untracked
-#                              files included: the name lint and the bash
-#                              ceiling, then the checks
+#                              files included: the name lint, the ceilings,
+#                              format and lints, then the checks
 #                              scripts/select-tests.sh names, the tests of
 #                              only the crates the change can affect among
-#                              them. The gate a
+#                              them. It stops at the first step that fails.
+#                              The gate a
 #                              developer runs while working; pi-rukas reads it
 #                              from .pi/verify-cmd-fast. When the selection
 #                              needs everything, or there is no merge base, it
-#                              runs as scripts/verify.sh does.
+#                              runs the steps of scripts/verify.sh, and still
+#                              stops at the first that fails.
+#
+# The steps run by cost, the cheapest first. A run that stops at a failure
+# says on a "note" line which steps it left out; the other modes run every
+# step, so that one run names every fault. TEHAS_VERIFY_STOP=1 makes any mode
+# stop at the first failure, TEHAS_VERIFY_STOP=0 makes none.
 #
 # The branch the work targets is TEHAS_VERIFY_BASE when it is set. Otherwise
 # it is the one of origin/main, origin/refactor/* and origin/release/* whose
 # merge base with HEAD is the newest, the current branch's own remote branch
 # left out, and origin/main when none is newer. It reads only local refs.
 #
-# Needs bash, git, jq, shellcheck and cargo; --full also needs node. Without
+# Needs bash, git, jq, ps, shellcheck and cargo; --full also needs node. Without
 # cargo the gate fails, fast or full: the dispatcher's rules are Rust tests. A
 # missing node is a "skip" line in the fast gate and a failure in the full one;
 # rustfmt and clippy, which not every toolchain holds, are "skip" lines
@@ -47,18 +54,35 @@
 # network, no sandbox image, no product checkout: except that cargo fetches the
 # workspace's crates the first time it builds it. The workspace's tests run at
 # the same time as the shell tests; each step's output is printed in the order
-# below. Prints one line per step. The workspace's tests get an empty TMPDIR
+# below. They run with cargo nextest, every test of every program in one pool,
+# where its version is the NEXTEST_VERSION of host/versions.env, and their
+# documentation tests, which nextest does not run, in a step of their own.
+# With another nextest or none, cargo test runs them, one program after the
+# other, and a "note" line says so; in CI that fails. RUST_TEST_THREADS bounds
+# the pool as it bounds cargo test. nextest ends a test that hangs
+# (console/.config/nextest.toml), later by TEHAS_TEST_SPEED when it is above
+# 1. In a run that stops, the tests that failed in the last run on this build
+# directory run first. The five slowest are named.
+# The shell tests keep their scratch in memory where /dev/shm has the room.
+# Prints one line per step. The workspace's tests get an empty TMPDIR
 # of their own, and anything they leave in it fails the gate: a test makes
 # its directories with tehas_core::testdir::TestDir, which removes them.
-# Their line counts the tests that passed, and a run of them that printed no
-# "test result:" line fails.
+# Their line counts the tests that passed, and a run of them that ran no test
+# fails. A law this host cannot run, which says SKIPPED <law>: <reason> and
+# whose words console/.config/nextest.toml lets through, has a "skip" line of
+# its own after it. TEHAS_USER_UNITS_REQUIRED=1 makes the laws that need this
+# user's service manager fail there instead.
 #
 # Every run keeps the whole output of its steps in a log of its own,
 # $TEHAS_VERIFY_LOGS/<mode>-<UTC time>-<pid>.log (default
 # ${TMPDIR:-/tmp}/tehas-verify; the newest 20 are kept), and a run that failed
 # names it on its last line, "log: <path>": a failure's lines show the tail of
 # a step, and a failing run of the workspace's tests its per-test blocks and
-# failures list as well, capped at 200 lines.
+# failures list as well, capped at 200 lines. A run ended by INT, TERM or HUP
+# keeps its log too, with what the steps still running wrote so far.
+#
+# It needs bash 5.1 or newer: the side by side steps are waited for with
+# wait -n -p. The runners and the hosts have 5.2 or 5.3.
 #
 # Exit: 0 everything passed, 1 a step failed.
 set -uo pipefail
@@ -68,27 +92,136 @@ cd "$root" || exit 1
 failed=0
 full=0
 changed=0
+stop=0
 case "${1:-}" in
   --full) full=1 ;;
-  --changed) changed=1 ;;
+  --changed) changed=1 stop=1 ;;
 esac
+stop=${TEHAS_VERIFY_STOP:-$stop}
+[[ $stop == [01] ]] || {
+  echo "verify.sh: TEHAS_VERIFY_STOP is 0 or 1, not $stop" >&2
+  exit 1
+}
 
 tmp=$(mktemp -d) || exit 1
 # The tests' scratch: on the file system of the cargo build when /tmp is
 # another (a tmpfs runner), so the tests link the built programs and never
 # copy them: under $HOME, or beside the build, whichever is on its file
 # system with a path short enough for the 108 bytes of a socket's path.
+# The whole candidate must fit, not the base alone: the shell tests append
+# their tail, the socks join and the door socket, so a candidate over 48
+# gives its room back and the next base is tried. The bound holds on every
+# road: a temporary directory over it, a long TMPDIR on the build's file
+# system among them, is left for /tmp, then $HOME, then beside the build,
+# on any file system, and when none of them fits the gate stops here and
+# names the length rather than let the socket laws fail one by one.
 work=$tmp
 built=${CARGO_TARGET_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/console/target}
-if mkdir -p "$built" 2>/dev/null && [ "$(stat -c %d "$tmp")" != "$(stat -c %d "$built")" ]; then
-  for base in "${HOME:-}" "$(dirname "$built")"; do
-    [ -n "$base" ] && [ "${#base}" -le 40 ] && [ -w "$base" ] &&
-      [ "$(stat -c %d "$base")" = "$(stat -c %d "$built")" ] || continue
-    work=$(mktemp -d "$base/.tv.XXXXXX") || work=$tmp
-    break
+pick() { # same-file-system-only base...: work is the first candidate that fits
+  local same=$1 base cand
+  shift
+  for base; do
+    [ -n "$base" ] && [ "${#base}" -le 40 ] && [ -w "$base" ] || continue
+    [ "$same" = 0 ] || [ "$(stat -c %d "$base")" = "$(stat -c %d "$built")" ] || continue
+    cand=$(mktemp -d "$base/.tv.XXXXXX") || continue
+    if [ "${#cand}" -le 48 ]; then work=$cand; return 0; fi
+    rmdir "$cand"
   done
+  return 1
+}
+if mkdir -p "$built" 2>/dev/null && [ "$(stat -c %d "$tmp")" != "$(stat -c %d "$built")" ]; then
+  pick 1 "${HOME:-}" "$(dirname "$built")"
 fi
-trap 'rm -rf "$tmp"; [ "$work" = "$tmp" ] || rm -rf "$work"' EXIT
+[ "${#work}" -le 48 ] || pick 0 /tmp "${HOME:-}" "$(dirname "$built")" || {
+  echo "verify.sh: the tests' scratch $tmp is ${#tmp} characters, over the 48 a socket's path leaves it, and neither /tmp, HOME nor the build's directory gives a shorter one: set a shorter TMPDIR" >&2
+  rm -rf "$tmp"
+  exit 1
+}
+# The two long steps run side by side, each in a process group of its own, so
+# that one that failed can end the other, and an interrupt ends both.
+# The jobs not yet waited for are the roots of the walk below; a job's group
+# is kept until it is empty.
+groups=() roots=()
+ended_here=0
+# A job's processes, down to the last child: a test under timeout or nextest
+# has a process group of its own, which a signal to the job's never reaches.
+# The roots are the jobs', or the ones named.
+job_pids() {
+  ps -eo pid=,ppid= | awk -v roots="${*:-${roots[*]}}" '
+    {kids[$2] = kids[$2] " " $1}
+    function walk(p, n, k, i) {print p; n = split(kids[p], k, " "); for (i = 1; i <= n; i++) walk(k[i])}
+    END {n = split(roots, r, " "); for (i = 1; i <= n; i++) walk(r[i])}'
+}
+signal_jobs() { # signal: the groups too, for a child whose parent is gone
+  local g
+  mapfile -t -O "${#pids[@]}" pids < <(job_pids)
+  for g in "${groups[@]}"; do kill "-$1" -- "-$g" 2>/dev/null; done
+  [ "${#pids[@]}" = 0 ] || kill "-$1" "${pids[@]}" 2>/dev/null
+}
+jobs_live() { # whether one of the pids or of their groups still runs
+  ps -eo pid=,pgid=,stat= | awk -v pids="${pids[*]}" -v groups="${groups[*]}" '
+    BEGIN {n = split(pids, p, " "); for (i = 1; i <= n; i++) a[p[i]]; n = split(groups, g, " "); for (i = 1; i <= n; i++) b[g[i]]}
+    $3 !~ /^Z/ && ($1 in a || $2 in b) {live = 1}
+    END {exit !live}'
+}
+end_groups() {
+  local pids=() until=$((SECONDS + 20))
+  # A second signal must not cut the cleanup short.
+  trap '' INT TERM HUP
+  ended_here=1
+  [ "${#groups[@]}" -gt 0 ] || return 0
+  signal_jobs TERM
+  # nextest gives its tests ten seconds after a TERM before it kills them.
+  while jobs_live; do
+    if [ "$SECONDS" -ge "$until" ]; then
+      signal_jobs KILL
+      break
+    fi
+    sleep 0.2
+  done
+  trap 'signalled=1 keep_log; end_groups; wait; signalled=1 keep_log; exit 130' INT TERM HUP
+}
+# A job waited for: its id may be another process's from here on, so the walk
+# no longer starts from it, and its group goes once nothing is left in it (an
+# id stays taken while a group of that number has a process).
+reaped() {
+  local x keep=()
+  for x in "${roots[@]}"; do [ "$x" = "$1" ] || keep+=("$x"); done
+  roots=("${keep[@]}")
+  ps -eo pgid= | awk -v g="$1" '$1 == g {f = 1} END {exit !f}' && return 0
+  keep=()
+  for x in "${groups[@]}"; do [ "$x" = "$1" ] || keep+=("$x"); done
+  groups=("${keep[@]}")
+}
+# The log of the run, kept before the exit removes $tmp. On a signal, what
+# the steps still running wrote so far goes after it, named so; it is kept
+# before they are ended too, since that can take longer than a cancelled CI
+# job waits before it kills.
+keep_log() {
+  local f again=${log:+1} whole=1
+  logs=${TEHAS_VERIFY_LOGS:-${TMPDIR:-/tmp}/tehas-verify}
+  log=${log:-$logs/${mode:-plain}-$(date -u +%Y%m%dT%H%M%SZ)-$$.log}
+  mkdir -p "$logs" || return
+  {
+    [ ! -e "$tmp/log" ] || cat "$tmp/log" || whole=
+    [ -z "${signalled:-}" ] || for f in shell cargo doc; do
+      [ ! -e "$tmp/$f" ] || { echo "== $f: so far, ended by a signal" && cat "$tmp/$f"; } || whole=
+    done
+  } >"$log.new" || return
+  # Moved into place whole, so a reader never finds the log empty between two
+  # writings. One cut short, by a full disk say, takes no earlier log's place.
+  if [ -z "$whole" ] && [ -s "$log" ]; then
+    rm -f "$log.new"
+    echo "the second writing of the log failed; the first stays: $log" >&2
+    return 1
+  fi
+  mv -f "$log.new" "$log" || return
+  find "$logs" -maxdepth 1 \( -name '*.log' -o -name '*.log.new' \) -printf '%T@ %p\n' | sort -rn | tail -n +21 | cut -d' ' -f2- | xargs -r rm -f
+  [ -n "$again" ] || [ "$failed${signalled:-}" = 0 ] || echo "log: $log"
+}
+memory='' log=''
+trap 'rm -rf "$tmp" ${memory:+"$memory"}; [ "$work" = "$tmp" ] || rm -rf "$work"' EXIT
+trap 'signalled=1 keep_log; end_groups; wait; signalled=1 keep_log; exit 130' INT TERM HUP
 mode=${1:-}
 mode=${mode#--}
 mode=${mode:-plain}
@@ -118,7 +251,8 @@ base_ref=
 # the same mode, from the same merge base for --changed, with the same tools.
 # git add -A does not see the names list, which .gitignore keeps out of the
 # tree, nor CI, so both are hashed here: a pass made without the list is not
-# replayed once it is there, nor a plain one under CI. rustfmt, clippy and
+# replayed once it is there, nor a plain one under CI or where
+# TEHAS_USER_UNITS_REQUIRED asks for the laws that pass did not run. rustfmt, clippy and
 # the tsc of the kit's type check are hashed with the rest of the tools: a pass
 # made on a toolchain without them says nothing about a run that needs them.
 # The pass is kept in the repository's git directory, so its worktrees share
@@ -136,7 +270,7 @@ tree_key() {
     # The list itself, which git add -A cannot see, and CI, which is no file.
     # A file and its contents cannot print the same line: a list whose first
     # line is '42' hashes to an object id, which is no 'names 42'.
-    echo "names ${CI-}"
+    echo "names ${CI-} ${TEHAS_USER_UNITS_REQUIRED+=$TEHAS_USER_UNITS_REQUIRED}"
     [ -f scripts/check-generic.names ] && git hash-object scripts/check-generic.names
     for t in bash jq shellcheck cargo rustc node "${TEHAS_TSC:-tsc}"; do
       ! command -v "$t" >/dev/null || "$t" --version 2>&1 | head -n 1
@@ -144,6 +278,7 @@ tree_key() {
     for t in fmt clippy; do
       ! command -v cargo >/dev/null || cargo "$t" --version 2>&1 | head -n 1
     done
+    ! command -v cargo-nextest >/dev/null || cargo-nextest nextest --version 2>&1 | head -n 1
   } | git hash-object --stdin
 }
 if [ -z "${TEHAS_VERIFY_FRESH:-}" ] && key=$(tree_key "${1:-}") && [ -n "$key" ] &&
@@ -215,9 +350,19 @@ report() { # name rc output-file [why]
   fi
 }
 
+# Whether the step still runs: after a failure, in a run that stops at the
+# first, it is only written down as left out.
+left=()
+runs() { # name
+  [ "$stop" = 1 ] && [ "$failed" = 1 ] || return 0
+  left+=("$1")
+  return 1
+}
+
 step() { # name command...
   local name=$1 rc=0 why
   shift
+  runs "$name" || return 0
   "$@" >"$tmp/out" 2>&1 || rc=$?
   case $name in
     "the names in platform files") why=$(report_skip names "$tmp/out") ;;
@@ -274,76 +419,354 @@ if [ "${#crates[@]}" -gt 0 ]; then
   for f in "${crates[@]}"; do tested+=(-p "$f"); done
   cargo_step="the tests of ${crates[*]}"
 fi
-# The tests run with a TMPDIR of their own, which must be empty after them.
-cargo_pid="" cargo_tmp=$work/cargo-tmp
-if has cargo && [ "$cargo_wanted" = 1 ]; then
-  mkdir -p "$cargo_tmp"
-  TMPDIR=$cargo_tmp cargo test --locked --quiet --no-fail-fast "${tested[@]}" >"$tmp/cargo" 2>&1 &
-  cargo_pid=$!
-fi
-
 step "the names in platform files" scripts/check-generic.sh
 step "the bash under its ceiling (scripts/bash-lines.max)" scripts/check-bash-lines.sh
 step "the shell of test/ under its ceiling (scripts/test-lines.max)" scripts/check-test-lines.sh
-if [ "$changed" = 0 ]; then
-  step "shellcheck and the shell tests" env TMPDIR="$work" scripts/test.sh
+# Format and lints run on every gate, not only --full: tehas setup's product
+# check runs --full, so a change that passed a shorter gate stopped setup on
+# every factory that builds tehas (#1468, #1473, and again on 2026-11-04). In CI or
+# with --full a missing rustfmt or clippy fails rather than skips.
+strict=$full
+[ -n "${CI:-}" ] && strict=1
+if has cargo && cargo fmt --version >/dev/null 2>&1; then
+  step "the workspace's format" cargo fmt --check --manifest-path console/Cargo.toml --all
+elif [ "$strict" = 1 ]; then
+  echo "FAIL  the workspace's format (rustfmt is not installed)"
+  failed=1
 else
-  # test.sh exits 3 when the paths hold no test file and nothing to lint:
-  # nothing ran, which is a skip and not an "ok".
-  rc=3
-  if [ "${#tests[@]}" -gt 0 ] || [ "${#paths[@]}" -gt 0 ]; then
-    rc=0
-    TMPDIR=$work scripts/test.sh "${tests[@]}" "${paths[@]}" >"$tmp/out" 2>&1 || rc=$?
-  fi
-  if [ "$rc" = 3 ]; then
-    echo "skip  shellcheck and the shell tests (no test file or shell script among the change)"
+  echo "skip  the workspace's format (rustfmt is not installed)"
+fi
+# The fuzz workspace is its own workspace and nothing else builds it: its
+# lock is checked against its manifests here, metadata only and no build,
+# so a lock left stale by a merge fails the gate instead of a campaign.
+# shellcheck disable=SC2329  # step below runs the name it is handed: that call is the use
+fuzz_lock() {
+  cargo metadata --locked --manifest-path fuzz/Cargo.toml --format-version 1 >/dev/null
+}
+if has cargo; then
+  step "the fuzz workspace lock is current" fuzz_lock
+elif [ "$strict" = 1 ]; then
+  echo "FAIL  the fuzz workspace lock is current (cargo is not installed)"
+  failed=1
+else
+  echo "skip  the fuzz workspace lock is current (cargo is not installed)"
+fi
+if has cargo && cargo clippy --version >/dev/null 2>&1; then
+  step "the workspace's lints" cargo clippy --locked --quiet --all-targets "${workspace[@]}" -- -D warnings
+elif [ "$strict" = 1 ]; then
+  echo "FAIL  the workspace's lints (clippy is not installed)"
+  failed=1
+else
+  echo "skip  the workspace's lints (clippy is not installed)"
+fi
+if has cargo; then
+  step "the build of tehas-core without the mask" cargo check --locked --quiet -p tehas-core --no-default-features --manifest-path console/Cargo.toml
+  step "the build of the adapter's caller half alone" cargo check --locked --quiet -p tehas-adapter-api --no-default-features --lib --manifest-path console/Cargo.toml
+elif [ "$strict" = 1 ]; then
+  echo "FAIL  the build of tehas-core without the mask (cargo is not installed)"
+  failed=1
+else
+  echo "skip  the build of tehas-core without the mask (cargo is not installed)"
+fi
+# The pinned nextest, or cargo test. Only CI refuses the second: a host's
+# product check runs this gate too, and no host installs nextest.
+nextest=0 no_runner=0 pinned=$(sed -n 's/^NEXTEST_VERSION=//p' host/versions.env 2>/dev/null)
+if [ -n "$pinned" ] && [ "$cargo_wanted" = 1 ] && has cargo; then
+  if [ "$(cargo nextest --version 2>/dev/null | awk 'NR == 1 {print $2}')" = "$pinned" ]; then
+    nextest=1
+  elif [ -n "${CI:-}" ]; then
+    # Red already: the fallback's whole run would only make it red later.
+    echo "FAIL  the test runner (cargo-nextest $pinned is not installed)"
+    failed=1
+    no_runner=1
   else
-    report "shellcheck and the shell tests of the change" "$rc" "$tmp/out"
+    echo "note  cargo-nextest $pinned is not installed: cargo test runs the test programs one after the other"
   fi
+fi
+keep_on=(--no-fail-fast)
+[ "$stop" = 0 ] || keep_on=()
+
+# nextest over the same packages cargo test would take, output to $tmp/cargo.
+# Which tests failed is kept beside the build, by name; they run first the
+# next time, so a fix that does not hold shows before the whole run.
+nextest_run() {
+  local rc=0 last=$built/verify-failed-tests again
+  local run=(cargo nextest run --locked --cargo-quiet "${tested[@]}" --no-tests pass
+    --show-progress none --status-level pass --final-status-level fail --failure-output final)
+  [ -z "${RUST_TEST_THREADS:-}" ] || export NEXTEST_TEST_THREADS=${NEXTEST_TEST_THREADS:-$RUST_TEST_THREADS}
+  # A slower machine (TEHAS_TEST_SPEED, scripts/test.sh) gives a test as many
+  # times the period of console/.config/nextest.toml before it is ended.
+  local period
+  period=$(awk -v s="${TEHAS_TEST_SPEED:-}" 'BEGIN {if (s ~ /^[0-9]+(\.[0-9]+)?$/ && s > 1) printf "%d", 60 * s + 0.999}')
+  if [ -n "$period" ]; then
+    sed "s/period = \"60s\"/period = \"${period}s\"/" console/.config/nextest.toml >"$tmp/nextest.toml"
+    run+=(--config-file "$tmp/nextest.toml")
+  fi
+  again=$(grep -E '^[A-Za-z0-9_:]+$' "$last" 2>/dev/null | head -n 50 | sed 's/.*/test(=&)/' | paste -sd '+' -)
+  if [ -n "$again" ] && [ "$stop" = 1 ]; then
+    "${run[@]}" "${keep_on[@]}" -E "$again" >"$tmp/cargo" 2>&1
+    # 100: a test failed. Anything else is for the whole run to judge.
+    [ "$?" != 100 ] || return 100
+  fi
+  "${run[@]}" "${keep_on[@]}" >"$tmp/cargo" 2>&1 || rc=$?
+  # A run that did not come to its summary says nothing of them.
+  if grep -q '^ *Summary \[' "$tmp/cargo"; then
+    sed -n '/^ *Summary \[/,$p' "$tmp/cargo" |
+      awk '/^ +[A-Z]+[A-Z0-9 -]* \[ *[0-9.]+s\] / && !/^ *Summary/ {print $NF}' | sort -u >"$last.$$" &&
+      mv -f "$last.$$" "$last"
+  fi
+  return "$rc"
+}
+# Each long step writes its status to a file when it ends, so a step ended
+# from outside is one without the file.
+tests_job() {
+  local rc=0
+  watch_gate
+  export TMPDIR=$cargo_tmp
+  if [ "$nextest" = 0 ]; then
+    cargo test --locked --quiet "${keep_on[@]}" "${tested[@]}" >"$tmp/cargo" 2>&1 || rc=$?
+    echo "$rc" >"$tmp/cargo.rc"
+    return "$rc"
+  fi
+  nextest_run || rc=$?
+  echo "$rc" >"$tmp/cargo.rc"
+  [ "$rc" = 0 ] || [ "$stop" = 0 ] || return "$rc"
+  local doc=0
+  cargo test --doc --locked --quiet "${keep_on[@]}" "${tested[@]}" >"$tmp/doc" 2>&1 || doc=$?
+  # Crates that are programs alone have no documentation tests to run.
+  if grep -q '^error: no library targets found' "$tmp/doc"; then
+    doc=0
+    touch "$tmp/doc.none"
+  fi
+  echo "$doc" >"$tmp/doc.rc"
+  [ "$rc" = 0 ] && [ "$doc" = 0 ]
+}
+# The shell tests' scratch in memory, where the machine has the room: they
+# write and sync many small files, and a busy disk made an installer test of
+# 18 seconds take 200. The room is asked of the mount, of the host and of the
+# cgroup, since what lies there counts against a container's own ceiling.
+# TEHAS_VERIFY_MEMORY names another mount, or none when it is empty.
+memory_scratch() {
+  local dir=${TEHAS_VERIFY_MEMORY-/dev/shm} need=${TEHAS_VERIFY_MEMORY_GB:-24} max group
+  [[ $need =~ ^[0-9]+$ ]] || {
+    echo "note  TEHAS_VERIFY_MEMORY_GB is not a number ($need): the shell tests keep their scratch on disk" >&2
+    return 1
+  }
+  [ -n "$dir" ] && [ -w "$dir" ] && [ "$(stat -f -c %T "$dir" 2>/dev/null)" = tmpfs ] || return 1
+  # What a run killed outright left there holds memory until it is removed.
+  find "$dir" -maxdepth 1 -name '.tv.*' -user "$(id -un)" -mmin +180 -exec rm -rf {} + 2>/dev/null
+  [ "$(df --output=avail -k "$dir" | tail -n 1)" -ge $((need * 1048576)) ] || return 1
+  [ "$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)" -ge $((need * 1048576)) ] || return 1
+  # Each cgroup from this one up to the root may hold a ceiling.
+  group=$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)
+  while :; do
+    max=$(cat "/sys/fs/cgroup$group/memory.max" 2>/dev/null)
+    [[ ! $max =~ ^[0-9]+$ ]] || [ "$max" -ge $((need * 1073741824)) ] || return 1
+    [ -n "${group%/}" ] || break
+    group=${group%/*}
+  done
+  # A mount that runs no program is of no use to them.
+  dir=$(mktemp -d "$dir/.tv.XXXXXX") || return 1
+  printf '#!/bin/sh\n' >"$dir/runs" && chmod +x "$dir/runs" && "$dir/runs" 2>/dev/null && rm "$dir/runs" && echo "$dir" && return 0
+  rm -rf "$dir"
+  return 1
+}
+memory=$(memory_scratch) || memory=
+shell_tmp=${memory:-$work}
+shell_step="shellcheck and the shell tests"
+[ "$changed" = 0 ] || shell_step="shellcheck and the shell tests of the change"
+shell_job() {
+  local rc=0
+  watch_gate
+  export TMPDIR=$shell_tmp
+  if [ "$changed" = 0 ]; then
+    scripts/test.sh >"$tmp/shell" 2>&1 || rc=$?
+  else
+    scripts/test.sh "${tests[@]}" "${paths[@]}" >"$tmp/shell" 2>&1 || rc=$?
+  fi
+  echo "$rc" >"$tmp/shell.rc"
+  # 3 of a change: its paths hold no test file and nothing to lint.
+  [ "$rc" = 0 ] || { [ "$changed" = 1 ] && [ "$rc" = 3 ]; }
+}
+
+# A gate killed with its whole process group (a SIGKILL from a timeout or a
+# driver) would leave the jobs running, as each has a group of its own. So
+# each job starts a watcher that reads a pipe only this script writes to: the
+# read ends when this script is gone, however it ended, and the watcher then
+# ends the job's processes and its group. A job that ends first takes its
+# watcher with it.
+mkfifo "$tmp/alive"
+exec {alive_rw}<>"$tmp/alive"
+exec {alive_r}<"$tmp/alive"
+exec {alive_w}>"$tmp/alive"
+exec {alive_rw}>&-
+rm -f "$tmp/alive"
+watch_gate() { # a job's first step
+  local root=$BASHPID
+  (
+    exec {alive_w}>&-
+    read -r -u "$alive_r" _
+    # Itself last, with the group: a kill of its own id would end the list.
+    me=$BASHPID
+    mapfile -t pids < <(job_pids "$root" | grep -vx "$me")
+    [ "${#pids[@]}" = 0 ] || kill -KILL "${pids[@]}"
+    kill -KILL 0
+  ) </dev/null >/dev/null 2>&1 &
+  watcher=$!
+  exec {alive_w}>&- {alive_r}<&-
+  # Not a local: the trap reads it when the job exits, after this returns.
+  trap 'kill "$watcher" 2>/dev/null' EXIT
+}
+
+# The workspace's tests run with a TMPDIR of their own, which must be empty
+# after them.
+cargo_pid="" shell_pid="" cargo_tmp=$work/cargo-tmp
+# A process group for each job: bash's job control gives it one.
+set -m
+if has cargo && [ "$cargo_wanted" = 1 ] && [ "$no_runner" = 0 ] && runs "$cargo_step"; then
+  mkdir -p "$cargo_tmp"
+  tests_job </dev/null &
+  cargo_pid=$!
+  groups+=("$cargo_pid") roots+=("$cargo_pid")
+fi
+if [ "$changed" = 0 ] || [ "${#tests[@]}" -gt 0 ] || [ "${#paths[@]}" -gt 0 ]; then
+  if runs "$shell_step"; then
+    shell_job </dev/null &
+    shell_pid=$!
+    groups+=("$shell_pid") roots+=("$shell_pid")
+  fi
+fi
+set +m
+if [ "$stop" = 1 ] && [ "${#groups[@]}" = 2 ]; then
+  first="" rc=0
+  wait -n -p first "${groups[@]}" || rc=$?
+  [ -z "$first" ] || reaped "$first"
+  [ "$rc" = 0 ] || end_groups
+fi
+
+# A job without its status file was ended from outside. This script does that
+# to the job beside a failed one; anything else that does it is a failure.
+unfinished() { # name status output-file
+  if [ "$ended_here" = 1 ]; then
+    left+=("$1")
+  else
+    touch "$3"
+    echo "the step was ended from outside before it was done (status $2)" >>"$3"
+    report "$1" 1 "$3"
+  fi
+}
+
+if [ -n "$shell_pid" ]; then
+  rc=0
+  wait "$shell_pid" || rc=$?
+  reaped "$shell_pid"
+  if [ ! -e "$tmp/shell.rc" ]; then
+    unfinished "$shell_step" "$rc" "$tmp/shell"
+  else
+    rc=$(cat "$tmp/shell.rc")
+    if [ "$changed" = 1 ] && [ "$rc" = 3 ]; then
+      echo "skip  shellcheck and the shell tests (no test file or shell script among the change)"
+    else
+      report "$shell_step" "$rc" "$tmp/shell" "$(report_skip shell "$tmp/shell")"
+    fi
+  fi
+elif [ "$changed" = 1 ] && [ "${#tests[@]}" = 0 ] && [ "${#paths[@]}" = 0 ]; then
+  echo "skip  shellcheck and the shell tests (no test file or shell script among the change)"
 fi
 if [ "$cargo_wanted" = 0 ]; then
   echo "skip  the workspace's tests (the change touches nothing under console/)"
+elif [ "$no_runner" = 1 ]; then
+  echo "skip  $cargo_step (no pinned test runner, failed above)"
 elif [ -n "$cargo_pid" ]; then
-  rc=0
-  wait "$cargo_pid" || rc=$?
-  # cargo test prints a "test result:" line per test binary. A pass that
-  # printed none ran no test, so it fails; a pass says how many ran.
-  tally=$(awk '/^test result: /{n++; p+=$4; i+=$8} END{if(n) printf "%d passed, %d ignored, %d test binaries", p, i, n}' "$tmp/cargo")
-  if [ "$rc" = 0 ] && [ -z "$tally" ]; then
-    echo 'cargo test exited 0 and printed no "test result:" line: no test ran' >>"$tmp/cargo"
-    rc=1
-  fi
-  # A failing run prints cargo's own words, the per-test blocks and the
-  # failures list, before the step line: report's tail alone cuts them off.
-  [ "$rc" = 0 ] || sed -n '/^---- /,/^test result:/p' "$tmp/cargo" |
-    head -n 200 | sed 's/^/      /'
-  report "$cargo_step${tally:+ ($tally)}" "$rc" "$tmp/cargo"
-  tests_rc=$rc
-  find "$cargo_tmp" -mindepth 1 -maxdepth 1 >"$tmp/left.top" 2>&1
-  cp "$tmp/left.top" "$tmp/left"
-  rc=0 why=
-  if [ -s "$tmp/left.top" ]; then
-    # The TestDir names under a leftover root name the test that left it
-    # (issue 3682). Dump the tree so the log says who made the root.
-    while IFS= read -r dir; do
-      find "$dir" -maxdepth 3 >>"$tmp/left" 2>&1
-    done <"$tmp/left.top"
-    # After a passing run a leftover is a leak. After a failing one a test
-    # that panicked or was killed left it, and the failure is already named.
-    if [ "$tests_rc" = 0 ]; then
-      rc=1
+  ended=0
+  wait "$cargo_pid" || ended=$?
+  reaped "$cargo_pid"
+  if [ ! -e "$tmp/cargo.rc" ]; then
+    unfinished "$cargo_step" "$ended" "$tmp/cargo"
+  else
+    rc=$(cat "$tmp/cargo.rc")
+    # A pass says how many tests ran, and one that names no count ran none,
+    # so it fails: nextest sums the run up on one line, cargo test prints a
+    # "test result:" line per test program.
+    if [ "$nextest" = 1 ]; then
+      none='cargo nextest exited 0 and printed no "Summary" line: no test ran'
+      tally=$(awk '/^ *Starting [0-9]+ tests? across/ {b = $5}
+        /^ *Summary \[/ {s = 1; for (i = 2; i <= NF; i++) {if ($i ~ /^passed/) p = $(i - 1); if ($i ~ /^skipped/) k = $(i - 1)}}
+        END {if (s) printf "%d passed, %d ignored, %d test binaries", p, k, b}' "$tmp/cargo")
     else
-      why="the tests failed, so a test that died may have left it; the log names it"
+      none='cargo test exited 0 and printed no "test result:" line: no test ran'
+      tally=$(awk '/^test result: /{n++; p+=$4; i+=$8} END{if(n) printf "%d passed, %d ignored, %d test binaries", p, i, n}' "$tmp/cargo")
     fi
+    if [ "$rc" = 0 ] && [ -z "$tally" ]; then
+      echo "$none" >>"$tmp/cargo"
+      rc=1
+    elif [ "$rc" = 0 ] && [ "${#crates[@]}" = 0 ] && [[ $tally == "0 passed"* ]]; then
+      echo "the whole workspace was asked for and no test ran" >>"$tmp/cargo"
+      rc=1
+    fi
+    # A failing run prints the per-test blocks and the failures list before
+    # the step line: report's tail alone cuts them off.
+    if [ "$rc" != 0 ] && [ "$nextest" = 1 ]; then
+      sed -n '/^ *Summary \[/,$p' "$tmp/cargo" | head -n 200 | sed 's/^/      /'
+    elif [ "$rc" != 0 ]; then
+      sed -n '/^---- /,/^test result:/p' "$tmp/cargo" | head -n 200 | sed 's/^/      /'
+    fi
+    report "$cargo_step${tally:+ ($tally)}" "$rc" "$tmp/cargo"
+    # The tally counts a law this host cannot run as passed: it is named here.
+    sed -nE 's/^ *SKIPPED ([A-Za-z0-9_:]+): (.*)$/skip  \1 (\2)/p' "$tmp/cargo" | sort -u
+    [ "$nextest" = 0 ] || sed -nE 's/^ *(PASS|FAIL) \[ *([0-9.]+)s\] (.*)$/\2 \3/p' "$tmp/cargo" |
+      awk '!seen[$0]++' | sort -rn | head -n 5 | sed -E 's/^([0-9.]+) (.*)$/note  slow test: \1 s \2/'
+    tests_rc=$rc
+    if [ "$nextest" = 1 ]; then
+      if [ -e "$tmp/doc.rc" ]; then
+        rc=$(cat "$tmp/doc.rc")
+        why=
+        [ ! -e "$tmp/doc.none" ] || why="no library among the crates"
+        report "the documentation tests" "$rc" "$tmp/doc" "$why"
+        [ "$rc" = 0 ] || tests_rc=$rc
+      elif [ "$tests_rc" != 0 ] && [ "$stop" = 1 ]; then
+        left+=("the documentation tests")
+      else
+        unfinished "the documentation tests" "$ended" "$tmp/doc"
+        tests_rc=1
+      fi
+    fi
+    find "$cargo_tmp" -mindepth 1 -maxdepth 1 >"$tmp/left.top" 2>&1
+    cp "$tmp/left.top" "$tmp/left"
+    rc=0 why=
+    if [ -s "$tmp/left.top" ]; then
+      # The TestDir names under a leftover root name the test that left it
+      # (issue 3682). Dump the tree so the log says who made the root.
+      while IFS= read -r dir; do
+        find "$dir" -maxdepth 3 >>"$tmp/left" 2>&1
+      done <"$tmp/left.top"
+      # After a passing run a leftover is a leak. After a failing one a test
+      # that panicked or was killed left it, and the failure is already named.
+      if [ "$tests_rc" = 0 ]; then
+        rc=1
+      else
+        why="the tests failed, so a test that died may have left it; the log names it"
+      fi
+    fi
+    report "nothing left in the TMPDIR of cargo test" "$rc" "$tmp/left" "$why"
+    # Its space back now, not at the exit: on a runner whose /tmp is memory the
+    # steps after this one build in what the leftovers held.
+    rm -rf "$cargo_tmp"
   fi
-  report "nothing left in the TMPDIR of cargo test" "$rc" "$tmp/left" "$why"
-  # Its space back now, not at the exit: on a runner whose /tmp is memory the
-  # steps after this one build in what the leftovers held.
-  rm -rf "$cargo_tmp"
-else
+elif ! has cargo; then
   echo "FAIL  $cargo_step (cargo is not installed)"
   failed=1
 fi
+# Both are reaped, but a child that lost its parent keeps its job's group,
+# whichever job finished first: the stop above ends the groups only when the
+# first one failed. Every group that still holds a process is ended here,
+# before it is forgotten, so no step leaves a process behind the gate.
+for g in "${groups[@]}"; do reaped "$g"; done
+[ "${#groups[@]}" = 0 ] || end_groups
+# Both are done: their ids may be another process's from here on, and no
+# job is left to watch this script.
+groups=() roots=()
+exec {alive_w}>&- {alive_r}<&-
 if [ "$changed" = 1 ] && [ "${#nodes[@]}" = 0 ]; then
   echo "skip  the front page's tests (no test of the change)"
 elif [ "$changed" = 1 ] && has node; then
@@ -367,55 +790,23 @@ elif has node; then
 else
   echo "skip  a plugin's view in a browser (node is not installed)"
 fi
-# Format and lints run on every gate, not only --full: tehas setup's product
-# check runs --full, so a change that passed a shorter gate stopped setup on
-# every factory that builds tehas (#1468, #1473, and again on 2026-11-04). In CI or
-# with --full a missing rustfmt or clippy fails rather than skips.
-strict=$full
-[ -n "${CI:-}" ] && strict=1
-if has cargo && cargo fmt --version >/dev/null 2>&1; then
-  step "the workspace's format" cargo fmt --check --manifest-path console/Cargo.toml --all
-elif [ "$strict" = 1 ]; then
-  echo "FAIL  the workspace's format (rustfmt is not installed)"
-  failed=1
-else
-  echo "skip  the workspace's format (rustfmt is not installed)"
+if [ "${#left[@]}" -gt 0 ]; then
+  # The documentation tests run after the Rust tests, in the same job: left
+  # out with them, they did not run either.
+  if [ "$nextest" = 1 ] && grep -qxF -- "$cargo_step" <(printf '%s\n' "${left[@]}") &&
+    ! grep -qxF "the documentation tests" <(printf '%s\n' "${left[@]}"); then
+    left+=("the documentation tests")
+  fi
+  # Nothing is left out but after a failure. Without one, a step was ended
+  # from outside, and what did not run never reads as a pass.
+  stopped="stopped at the first failure"
+  if [ "$failed" = 0 ]; then
+    echo "FAIL  a step was ended from outside before it was done"
+    failed=1
+    stopped="ended from outside"
+  fi
+  printf -v why '%s; ' "${left[@]}"
+  echo "note  $stopped, not run: ${why%; }"
 fi
-if has cargo && cargo clippy --version >/dev/null 2>&1; then
-  step "the workspace's lints" cargo clippy --locked --quiet --all-targets "${workspace[@]}" -- -D warnings
-elif [ "$strict" = 1 ]; then
-  echo "FAIL  the workspace's lints (clippy is not installed)"
-  failed=1
-else
-  echo "skip  the workspace's lints (clippy is not installed)"
-fi
-if has cargo; then
-  step "the build of tehas-core without the mask" cargo check --locked --quiet -p tehas-core --no-default-features --manifest-path console/Cargo.toml
-elif [ "$strict" = 1 ]; then
-  echo "FAIL  the build of tehas-core without the mask (cargo is not installed)"
-  failed=1
-else
-  echo "skip  the build of tehas-core without the mask (cargo is not installed)"
-fi
-# The fuzz workspace is its own workspace and nothing else builds it: its
-# lock is checked against its manifests here, metadata only and no build,
-# so a lock left stale by a merge fails the gate instead of a campaign.
-# shellcheck disable=SC2329  # step below runs the name it is handed: that call is the use
-fuzz_lock() {
-  cargo metadata --locked --manifest-path fuzz/Cargo.toml --format-version 1 >/dev/null
-}
-if has cargo; then
-  step "the fuzz workspace lock is current" fuzz_lock
-elif [ "$strict" = 1 ]; then
-  echo "FAIL  the fuzz workspace lock is current (cargo is not installed)"
-  failed=1
-else
-  echo "skip  the fuzz workspace lock is current (cargo is not installed)"
-fi
-logs=${TEHAS_VERIFY_LOGS:-${TMPDIR:-/tmp}/tehas-verify}
-log=$logs/$mode-$(date -u +%Y%m%dT%H%M%SZ)-$$.log
-if mkdir -p "$logs" && cp "$tmp/log" "$log" 2>/dev/null; then
-  find "$logs" -maxdepth 1 -name '*.log' -printf '%T@ %p\n' | sort -rn | tail -n +21 | cut -d' ' -f2- | xargs -r rm -f
-  [ "$failed" = 0 ] || echo "log: $log"
-fi
+keep_log
 exit "$failed"

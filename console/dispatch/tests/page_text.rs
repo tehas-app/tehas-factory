@@ -10,7 +10,7 @@ use std::sync::Arc;
 use tehas_adapter_api::serve::Served;
 use tehas_adapter_api::sockets::Socket;
 use tehas_dispatch::read::board::{issue, Words};
-use tehas_dispatch::read::github::{self, Open};
+use tehas_dispatch::read::queue_shapes::{self, Open};
 use tehas_dispatch::snapshot::{View, Work};
 use tehas_dispatch::{decide, Decision, Settings, Snapshot};
 use tehas_ports::fake::{FakeSite, World};
@@ -27,13 +27,15 @@ fn page() -> Open {
         number: 7,
         labels: Vec::new(),
         node: json!({"title": "Faster search", "body": READ, "lastEditedAt": null,
-            "editor": null, "rawBody": format!("{READ}\n\n{marker}")}),
+            "editor": null, "rawBody": format!("{READ}\n\n{marker}"),
+            // The site answered the queue's ask for the text's files: none.
+            "attachments": []}),
     }
 }
 
 /// What a poll decides on the issue, with `sum` as the host's approval.
 fn decided(o: &Open, sum: &str) -> Decision {
-    let mut i = github::issue(o);
+    let mut i = queue_shapes::issue(o);
     for k in ["park", "approval", "current"] {
         i.insert(k.into(), json!(null));
     }
@@ -104,7 +106,7 @@ fn mapped(item: &WorkItem) -> Open {
 #[test]
 fn the_three_records_get_the_body_and_the_raw_text() {
     let o = page();
-    let i = github::issue(&o);
+    let i = queue_shapes::issue(&o);
     for k in ["edit", "work", "view"] {
         assert_eq!(i[k]["body"], READ, "{k}");
         assert_eq!(i[k]["rawBody"], given(&o), "{k}");
@@ -120,7 +122,7 @@ fn the_three_records_lose_the_raw_text_when_the_page_has_none() {
         } else {
             o.node.as_object_mut().unwrap().remove("rawBody");
         }
-        let i = github::issue(&o);
+        let i = queue_shapes::issue(&o);
         for k in ["edit", "work", "view"] {
             assert_eq!(i[k].get("rawBody").and_then(|r| r.as_str()), None, "{k}");
         }
@@ -188,7 +190,7 @@ fn an_item_without_blueprints_waits() {
 
 /// The three records of the page's issue, and the decision's reading of them.
 fn records_agree(o: &Open) {
-    let i = github::issue(o);
+    let i = queue_shapes::issue(o);
     for k in ["work", "view"] {
         assert_eq!(i[k].get("rawBody"), i["edit"].get("rawBody"), "{k}");
         assert_eq!(i[k].get("body"), i["edit"].get("body"), "{k}");
@@ -210,7 +212,7 @@ fn records_agree(o: &Open) {
 fn the_records_agree_and_carry_the_raw_text() {
     let o = page();
     records_agree(&o);
-    assert_eq!(github::issue(&o)["edit"]["rawBody"], given(&o));
+    assert_eq!(queue_shapes::issue(&o)["edit"]["rawBody"], given(&o));
 }
 
 #[test]
@@ -218,7 +220,7 @@ fn the_records_agree_on_an_empty_raw_text() {
     let mut o = page();
     o.node["rawBody"] = json!("");
     records_agree(&o);
-    assert_eq!(github::issue(&o)["edit"]["rawBody"], "");
+    assert_eq!(queue_shapes::issue(&o)["edit"]["rawBody"], "");
 }
 
 #[test]
@@ -226,7 +228,9 @@ fn the_records_agree_without_the_raw_key() {
     let mut o = page();
     o.node.as_object_mut().unwrap().remove("rawBody");
     records_agree(&o);
-    assert!(github::issue(&o)["edit"]["rawBody"].as_str().is_none());
+    assert!(queue_shapes::issue(&o)["edit"]["rawBody"]
+        .as_str()
+        .is_none());
 }
 
 #[test]
@@ -234,5 +238,7 @@ fn the_records_agree_on_a_null_raw_text() {
     let mut o = page();
     o.node["rawBody"] = json!(null);
     records_agree(&o);
-    assert!(github::issue(&o)["edit"]["rawBody"].as_str().is_none());
+    assert!(queue_shapes::issue(&o)["edit"]["rawBody"]
+        .as_str()
+        .is_none());
 }

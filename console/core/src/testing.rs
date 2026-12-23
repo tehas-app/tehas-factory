@@ -40,6 +40,35 @@ pub const UNREACHED: [&str; 3] = ["gh", "docker", GIT_BIN];
 /// imports it from here.
 pub const GIT_BIN: &str = "git";
 
+/// The tests' resolver (`TEHAS_TEST_RESOLVER` of tehas-adapter-api's
+/// names) a test gives every program it starts and every process that
+/// asks the direct path's names itself: each name answers this address of
+/// the documentation range at once, so no test asks the machine's
+/// resolver. The served fakes answer every call, so nothing dials it.
+pub const RESOLVER: &str = "192.0.2.1";
+
+/// The mail address git takes where no setting names one, given as
+/// `EMAIL` to the git a test runs and to the programs it starts: without
+/// it git asks the machine's resolver for the host's own name.
+pub const EMAIL: &str = "tests@example.com";
+
+/// The bash a harness's law runs in a run's environment: what it gives its
+/// programs as `resolver` (the variable of the tests' resolver) and as
+/// `EMAIL`, "unset" for one not given. [`asks_nothing`] reads the answer.
+pub fn given(resolver: &str) -> String {
+    format!("printf '%s|%s' \"${{{resolver}-unset}}\" \"${{EMAIL-unset}}\"")
+}
+
+/// Panics unless `out`, what [`given`] printed, names [`RESOLVER`] and
+/// [`EMAIL`]: a harness whose runs give both asks the machine's resolver
+/// nothing (tehas-app/tehas-factory#5771).
+pub fn asks_nothing(out: &str) {
+    let (resolver, email) = out.split_once('|').expect("two words");
+    assert_eq!(resolver, RESOLVER, "the run's tests' resolver");
+    assert!(resolver.parse::<std::net::IpAddr>().is_ok(), "{resolver}");
+    assert_eq!(email, EMAIL, "the run's EMAIL");
+}
+
 /// Make `path` an executable (mode 0755) that holds `body`.
 pub fn write_exe(path: impl AsRef<Path>, body: impl AsRef<[u8]>) -> io::Result<()> {
     let path = path.as_ref();
@@ -63,18 +92,6 @@ pub fn stub_gh(dir: impl AsRef<Path>, body: impl AsRef<str>) -> io::Result<PathB
     let gh = dir.as_ref().join("gh");
     write_exe(&gh, format!("#!/bin/sh\n{}\n", body.as_ref()))?;
     Ok(gh)
-}
-
-/// Make `<home>/shim/gh` a runnable delegate to the `gh` of the run's PATH,
-/// where a test's stub of gh stands. A set home asks GitHub only through its
-/// shim, and a run stops when the shim cannot be run rather than take gh of
-/// PATH (#3694), so a fixture home that asks GitHub needs a shim. A host's
-/// own `host/shim/gh` keeps a write log and asks for a token, which a fake
-/// has neither use nor means for; this delegate is what a fake installs.
-pub fn install_gh_shim(home: impl AsRef<Path>) -> io::Result<()> {
-    let dir = home.as_ref().join("shim");
-    fs::create_dir_all(&dir)?;
-    write_exe(dir.join("gh"), b"#!/bin/sh\nexec gh \"$@\"\n")
 }
 
 /// Make `to` the program `from` as a hard link, or, where no link can be made
@@ -207,24 +224,6 @@ mod tests {
         };
         assert_eq!(run(&a), "one\n");
         assert_eq!(run(&b), "two\n");
-    }
-
-    #[test]
-    fn the_shim_of_a_home_runs_the_gh_of_path() {
-        let d = TestDir::new("gh-shim");
-        let (home, bin) = (d.join("home"), d.join("bin"));
-        fs::create_dir_all(&bin).unwrap();
-        write_exe(bin.join("gh"), "#!/bin/sh\necho \"gh $*\"\n").unwrap();
-        install_gh_shim(&home).unwrap();
-        let shim = home.join("shim/gh");
-        use std::os::unix::fs::PermissionsExt;
-        assert!(fs::metadata(&shim).unwrap().permissions().mode() & 0o111 != 0);
-        let out = Command::new(&shim)
-            .args(["issue", "view", "7"])
-            .env("PATH", &bin)
-            .output()
-            .unwrap();
-        assert_eq!(String::from_utf8_lossy(&out.stdout), "gh issue view 7\n");
     }
 
     #[test]

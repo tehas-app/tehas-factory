@@ -21,7 +21,8 @@ use tehas_adapter::config::{self, Config, COMPONENT, INSTANCE_RECORD, LOGIN_UID,
 use tehas_adapter::fetch;
 use tehas_adapter::host::{self, MAX_LIVE};
 use tehas_adapter::peer::{self, Cred, Peer};
-use tehas_adapter_api::lend::Book;
+use tehas_adapter_api::credential::{Args, CredentialHost, Method};
+use tehas_adapter_api::lend::{Book, Desk};
 use tehas_adapter_api::operator;
 use tehas_adapter_api::site::{AdapterSite, LinkBook};
 use tehas_adapter_api::sockets::Socket;
@@ -100,7 +101,7 @@ fn test_config(id: &str, sock_dir: &Path, component: PathBuf) -> Config {
         sock_dir: sock_dir.to_path_buf(),
         component,
         run: sock_dir.to_path_buf(),
-        peer: Peer {
+        peer: Peer::Login {
             login_uid: own_uid(),
             login_name: "tehas-user".to_string(),
             group: format!("tehas-{id}"),
@@ -111,6 +112,8 @@ fn test_config(id: &str, sock_dir: &Path, component: PathBuf) -> Config {
         group_text: String::new(),
         repo: None,
         upstream: None,
+        settings_row: false,
+        agent: None,
     }
 }
 
@@ -140,7 +143,7 @@ fn a_group_row_holds_only_its_named_members() {
 }
 
 fn want() -> Peer {
-    Peer {
+    Peer::Login {
         login_uid: 1000,
         login_name: "tehas-user".to_string(),
         group: "tehas-0a1b2c3d".to_string(),
@@ -178,15 +181,18 @@ fn another_user_or_a_peer_outside_the_group_is_refused() {
     assert!(peer::accepts(&outsider, &want(), "").is_err());
     // Nothing about a peer the kernel will not name is ever read as allow.
     let cred = UnixStream::pair().expect("a pair");
-    let wrong_login = Peer {
-        login_uid: own_uid() + 1,
-        ..want_for_self()
+    let wrong_login = {
+        let mut w = want_for_self();
+        if let Peer::Login { login_uid, .. } = &mut w {
+            *login_uid = own_uid() + 1;
+        }
+        w
     };
     assert!(peer::check(&cred.0, &wrong_login, "").is_err());
 }
 
 fn want_for_self() -> Peer {
-    Peer {
+    Peer::Login {
         login_uid: own_uid(),
         login_name: config::user_of(&passwd(), own_uid()).expect("the test user is an account"),
         group: format!("tehas-{}", own_uid()),
@@ -262,11 +268,20 @@ fn the_load_takes_the_layout_the_bootstrap_makes() {
     assert_eq!(cfg.sock_dir, run.join("0a1b2c3d").join("sock"));
     assert_eq!(cfg.run, run.join("0a1b2c3d"));
     assert_eq!(cfg.component, run.join("adapter.wasm"));
-    assert_eq!(cfg.peer.login_uid, own_uid());
-    assert_eq!(cfg.peer.login_name, "tehas-user");
-    assert_eq!(cfg.peer.group, "tehas-0a1b2c3d");
+    let Peer::Login {
+        login_uid,
+        login_name,
+        group,
+        group_gid,
+    } = &cfg.peer
+    else {
+        panic!("the service's peer names the login user");
+    };
+    assert_eq!(*login_uid, own_uid());
+    assert_eq!(login_name, "tehas-user");
+    assert_eq!(group, "tehas-0a1b2c3d");
     assert_eq!(
-        cfg.peer.group_gid,
+        *group_gid,
         fs::metadata(cfg.sock_dir)
             .expect("the socket directory")
             .gid()
@@ -307,7 +322,14 @@ fn the_load_never_reads_the_login_users_home() {
     // pinned keys are the instance's settings of the upstream path, each
     // from the environment its unit gives it; the credentials' directory
     // is where systemd puts the client certificate and its key.
+    // `TEHAS_ADAPTER_FOR` names the project this host is the settings
+    // row's for, the one word its credential calls take (tehas-app/
+    // tehas-factory#5179); `TEHAS_ADAPTER_AGENT_UID` names the agent of
+    // the rows that have one, the uid its socket of its own admits; no
+    // other host unit sets either, and a host asked for another word
+    // stops at the load.
     let allowed = [
+        "TEHAS_ADAPTER_FOR",
         SOCK_DIR,
         INSTANCE_RECORD,
         RUN,
@@ -316,6 +338,7 @@ fn the_load_never_reads_the_login_users_home() {
         "TEHAS_REPO",
         "TEHAS_ADAPTER_UPSTREAM",
         "TEHAS_ADAPTER_UPSTREAM_SPKI",
+        "TEHAS_ADAPTER_AGENT_UID",
         "CREDENTIALS_DIRECTORY",
     ];
     let asked = asked.borrow();
@@ -814,8 +837,16 @@ fn the_host_never_asks_the_instance_directory() {
     let passwd = system("tehas-ad-0a1b2c3d");
     let cfg = config::load(&lookup, own_uid(), &passwd, "")
         .expect("the host loads with the instance hidden");
-    assert_eq!(cfg.peer.login_uid, own_uid());
-    assert_eq!(cfg.peer.login_name, "tehas-ad-0a1b2c3d");
+    let Peer::Login {
+        login_uid,
+        login_name,
+        ..
+    } = &cfg.peer
+    else {
+        panic!("the service's peer names the login user");
+    };
+    assert_eq!(*login_uid, own_uid());
+    assert_eq!(login_name, "tehas-ad-0a1b2c3d");
 }
 
 #[test]
@@ -856,6 +887,37 @@ fn a_missing_or_malformed_record_or_socket_directory_stops_the_load() {
     assert!(config::instance_dir("/srv//i").is_none());
 }
 
+/// Root renders this release's unit only after the update, so a host that
+/// crosses runs the new program under the unit 2.1 left. The fixture is what
+/// the bootstrap.sh of v2.1.0 renders; a setting it does not give is absent
+/// here too, and only the places of the layout stand in for the host's own.
+#[test]
+fn the_2_1_unit_text_starts_the_host() {
+    let run = temp();
+    let layout = happy(&run, "0a1b2c3d");
+    let pem = Path::new("tests/fixtures/upstream");
+    fs::copy(pem.join("client-long.pem"), run.join("upstream-cert")).expect("the cert");
+    fs::copy(pem.join("client-long-key.pem"), run.join("upstream-key")).expect("the key");
+    let wasm = common::component(common::Kind::LeftBoard);
+    fs::write(run.join("adapter.wasm"), wasm).expect("the component");
+    let unit = include_str!("fixtures/v2.1.0-ad.service")
+        .replace("LOGIN_UID=1000", &format!("LOGIN_UID={}", own_uid()));
+    let lookup = |n: &str| match n {
+        SOCK_DIR | INSTANCE_RECORD | RUN | COMPONENT => layout(n),
+        "CREDENTIALS_DIRECTORY" => Some(run.display().to_string()),
+        _ => unit.lines().find_map(|l| {
+            let given = l.strip_prefix("Environment=")?.trim_matches('"');
+            Some(given.strip_prefix(n)?.strip_prefix('=')?.to_string())
+        }),
+    };
+    let cfg = config::load(&lookup, own_uid(), &system("tehas-ad-0a1b2c3d"), "")
+        .expect("the 2.1 unit starts the host");
+    assert_eq!(cfg.repo.as_deref(), Some("acme/widgets"));
+    assert!(cfg.upstream.is_some() && cfg.agent.is_none());
+    let _threads = host::bind_and_serve(&cfg, runtime(&cfg)).expect("the sockets bind");
+    AdapterSite::connect(&cfg.sock_dir, Socket::Console, Ok(None)).expect("the host answers");
+}
+
 // The accept loop: the peer before a frame, the bound of what one host
 // holds, and the served side answering whole.
 
@@ -863,18 +925,66 @@ fn a_missing_or_malformed_record_or_socket_directory_stops_the_load() {
 fn a_connection_whose_peer_is_not_the_login_user_is_closed_unread() {
     let sock = temp();
     let mut cfg = test_config("0a1b2c3d", &sock, sock.join("absent.wasm"));
-    cfg.peer.login_uid = own_uid() + 1;
+    if let Peer::Login { login_uid, .. } = &mut cfg.peer {
+        *login_uid = own_uid() + 1;
+    }
     let _threads = host::bind_and_serve(&cfg, runtime(&cfg)).expect("the sockets bind");
     let stream = UnixStream::connect(sock.join(tehas_adapter_api::sockets::NAMES[0]))
         .expect("the connect goes through the file's group");
     closed(&stream);
 }
 
+/// The host's peer check refuses a caller it does not admit, such as a
+/// user missing the instance's group, with the same close as a refusal
+/// past a bound: the connection is closed unread before any count is
+/// taken. The caller cannot tell the two apart, so the preflight's stop
+/// says both in the words a status run retries on, and the run's one
+/// more ask is refused the same way, promptly, with nothing answered and
+/// nothing of its work sent; the host's own log names the peer.
+#[test]
+fn a_caller_the_host_does_not_admit_reads_as_closed_unread_and_its_one_more_ask_sends_nothing() {
+    use std::time::Instant;
+    use tehas_adapter_api::caller::{closed_unread, CLOSED_UNREAD};
+    let sock = temp();
+    let mut cfg = test_config("0a1b2c3d", &sock, sock.join("absent.wasm"));
+    if let Peer::Login { login_uid, .. } = &mut cfg.peer {
+        *login_uid = own_uid() + 1;
+    }
+    let _threads = host::bind_and_serve(&cfg, runtime(&cfg)).expect("the sockets bind");
+    assert!(
+        CLOSED_UNREAD.contains("past a bound") && CLOSED_UNREAD.contains("does not admit"),
+        "the words say what the caller saw, not which refusal it was: {CLOSED_UNREAD}"
+    );
+    for ask in ["the run's first ask", "its one more ask"] {
+        let asked = Instant::now();
+        let Err(down) = AdapterSite::connect(&sock, Socket::Console, Ok(None)) else {
+            panic!("{ask}: a host that does not admit the caller is no site");
+        };
+        assert!(closed_unread(&down.why), "{ask}: {}", down.why);
+        assert!(
+            down.why
+                .starts_with("the adapter host refused the realm question: "),
+            "{ask}: {}",
+            down.why
+        );
+        assert!(
+            down.why.contains(Socket::Console.name()),
+            "{ask}: {}",
+            down.why
+        );
+        assert!(
+            asked.elapsed() < Duration::from_secs(4),
+            "{ask}: the refusal is no wait: {:?}",
+            asked.elapsed()
+        );
+    }
+    let stream = UnixStream::connect(sock.join(Socket::Console.name()))
+        .expect("the connect goes through the file's group");
+    closed(&stream);
+}
+
 fn runtime(cfg: &Config) -> Arc<host::Runtime> {
-    Arc::new(
-        host::Runtime::open(&cfg.component, "adapter", &cfg.id, &[], cfg.repo.as_deref())
-            .expect("the engine starts"),
-    )
+    common::runtime(cfg)
 }
 
 /// The host closed this end without an answer: nothing was read, and a
@@ -1021,6 +1131,97 @@ fn the_served_side_answers_the_ports_whole_through_the_host_loop() {
     assert_eq!(mcp.realms(), fake.realms());
 }
 
+/// The host's loop served by the fake's world, with the caller's view of
+/// one of its sockets: the handles are the host's own, never a stand-in
+/// (tehas-app/tehas-factory#5603).
+fn gate_serving(world: &World) -> (Temp, Vec<std::thread::JoinHandle<()>>, Arc<FakeSite>) {
+    let sock = temp();
+    let fake = Arc::new(FakeSite::new(world));
+    let cfg = test_config("0a1b2c3d", &sock, sock.join("absent.wasm"));
+    let make = {
+        let fake = fake.clone();
+        move |_: &_| fake.clone() as Arc<dyn p::Site>
+    };
+    let threads = host::bind_and_serve_with(&cfg, make).expect("the sockets bind");
+    (sock, threads, fake)
+}
+
+/// A private project lets the account with the access in and no other:
+/// the gate asks its one question of the identity handle, the answer is
+/// false, and the account's own standing opens the door. The gate's own
+/// socket serves no code host, so it may not ask the facts itself
+/// (tehas-app/tehas-factory#5603).
+#[test]
+fn a_private_project_lets_the_account_with_the_access_in() {
+    let world = World::new()
+        .private()
+        .with_account("alice", p::AccountKind::Person, p::Standing::Read)
+        .with_account("bob", p::AccountKind::Person, p::Standing::None);
+    let alice = world
+        .account("alice", p::Realm::CodeHost)
+        .id
+        .clone()
+        .unwrap();
+    let bob = world.account("bob", p::Realm::CodeHost).id.clone().unwrap();
+    let (sock, _threads, _fake) = gate_serving(&world);
+    let gate = operator::site_at(&sock, Socket::PluginGate, Ok(None));
+    let by = Actor::Ours(Scope::Read);
+    let mut h = gate
+        .identity(&by, C)
+        .expect("the gate's socket serves the identity");
+    assert_eq!(
+        h.public(),
+        Ok(false),
+        "the private word: access decides, and it is the account's own"
+    );
+    assert_eq!(
+        h.standing(&alice),
+        Ok(p::Standing::Read),
+        "the account with the access enters through the same handle"
+    );
+    assert_eq!(
+        h.standing(&bob),
+        Ok(p::Standing::None),
+        "the account without it has nothing to be let in by"
+    );
+    assert_eq!(
+        gate.code_host(&by, C).err(),
+        Some(Outcome::Forbidden),
+        "the facts stay forbidden to the gate's own socket"
+    );
+}
+
+/// A public project admits everyone the access levels cover before any
+/// account is asked, and the person's handle and the stranger's get no
+/// more by the new word than the project's own fact: the person stays
+/// signed out on this socket and no other port opens for it
+/// (tehas-app/tehas-factory#5603).
+#[test]
+fn a_public_project_admits_before_any_account_is_asked() {
+    let world = World::new().person("p1", "carol");
+    let (sock, _threads, _fake) = gate_serving(&world);
+    let gate = operator::site_at(&sock, Socket::PluginGate, Ok(None));
+    let mut h = gate
+        .identity(&Actor::Ours(Scope::Read), C)
+        .expect("the gate's socket serves the identity");
+    assert_eq!(
+        h.public(),
+        Ok(true),
+        "the public word: everyone holds the read already"
+    );
+    assert_eq!(
+        gate.identity(&Actor::Person(p::PersonKey::new("p1")), C)
+            .map(|_| ()),
+        Err(Outcome::SignedOut),
+        "the person's handle stays signed out on the gate's socket, as today"
+    );
+    assert_eq!(
+        gate.tickets(&Actor::Ours(Scope::Read), C).err(),
+        Some(Outcome::Forbidden),
+        "the stranger's socket stays shut to every port the word does not open"
+    );
+}
+
 #[test]
 fn past_its_bound_the_host_closes_a_further_connection_unread() {
     let sock = temp();
@@ -1032,17 +1233,31 @@ fn past_its_bound_the_host_closes_a_further_connection_unread() {
         move |_: &_| fake.clone() as Arc<dyn p::Site>
     };
     let _threads = host::bind_and_serve_with(&cfg, make).expect("the sockets bind");
-    let path = sock.join(tehas_adapter_api::sockets::NAMES[1]);
+    // The dispatcher's socket takes its kept place and every shared one,
+    // the console's and MCP's their kept places: the whole host. Each
+    // socket keeps its own share (agent_laws.rs).
+    use tehas_adapter_api::sockets::{Socket, KEPT_EACH, MAX_SHARED};
+    let path = sock.join(Socket::Dispatch.name());
     let mut held = Vec::new();
-    for _ in 0..MAX_LIVE {
-        let stream = UnixStream::connect(&path).expect("a caller connects");
-        held.push(stream);
-        // The accept loop registers a connection before the next connect
-        // arrives: the delay is the loop's own work, generously timed.
-        std::thread::sleep(Duration::from_millis(50));
+    let fill = [
+        (Socket::Dispatch, KEPT_EACH + MAX_SHARED),
+        (Socket::Console, KEPT_EACH),
+        (Socket::Mcp, KEPT_EACH),
+    ];
+    for (socket, n) in fill {
+        for _ in 0..n {
+            let stream = UnixStream::connect(sock.join(socket.name())).expect("a caller connects");
+            held.push(stream);
+            // The accept loop registers a connection before the next connect
+            // arrives: the delay is the loop's own work, generously timed.
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
-    let extra = UnixStream::connect(&path).expect("the file admits the connect");
-    closed(&extra);
+    assert_eq!(held.len(), MAX_LIVE);
+    for name in tehas_adapter_api::sockets::NAMES {
+        let extra = UnixStream::connect(sock.join(name)).expect("the file admits the connect");
+        closed(&extra);
+    }
     // Freeing a place lets the next caller through.
     drop(held);
     std::thread::sleep(Duration::from_millis(200));
@@ -1068,6 +1283,8 @@ fn run_config(run: &Path) -> Config {
         group_text: String::new(),
         repo: None,
         upstream: None,
+        settings_row: false,
+        agent: None,
     }
 }
 
@@ -1100,4 +1317,231 @@ fn a_spool_that_will_not_open_stops_the_run() {
     let run = temp();
     let why = fetch::run(&run_config(&run)).expect_err("with no spool nothing is fetched");
     assert!(why.contains("fetch"), "the word names the spool: {why}");
+}
+
+// The entry laws of the carried figure: the vetted entry holds the
+// carrier as a field of its chosen row, and the installed table must
+// carry a figure only under the route, the variable, the read and the
+// pair that very row names. A table that carries elsewhere, or not at
+// all where none is named, is refused when the host opens, with the
+// reason the row gives.
+
+/// The carrier's table: the read of one item by its number, and the
+/// remove of one waiting list that carries the figure the read answered,
+/// under the entry's one writing port.
+const CARRIER_TABLE: &str = concat!(
+    r#"{"mapping": 1, "origins": [{"id": "api", "host": "api.example.com", "credential": "none"}], "#,
+    r#""routes": ["#,
+    r#"{"operation": "issues.get", "kind": "rest", "method": "GET", "#,
+    r#""path": "/repos/{owner}/{repo}/items/{number}", "origin": "api", "keys": [], "#,
+    r#""pools": ["calls"], "credential": "none", "variables": ["#,
+    r#"{"name": "owner", "ty": "text(100)", "source": "instance"}, "#,
+    r#"{"name": "repo", "ty": "text(100)", "source": "instance"}, "#,
+    r#"{"name": "number", "ty": "number", "source": "adapter"}]}, "#,
+    r#"{"operation": "issues.unwait", "kind": "rest", "method": "DELETE", "#,
+    r#""path": "/repos/{owner}/{repo}/items/{no}/dependencies/blocked_by/{issue_id}", "#,
+    r#""origin": "api", "keys": [], "pools": ["writes"], "credential": "none", "variables": ["#,
+    r#"{"name": "owner", "ty": "text(100)", "source": "instance"}, "#,
+    r#"{"name": "repo", "ty": "text(100)", "source": "instance"}, "#,
+    r#"{"name": "no", "ty": "number", "source": "intent"}, "#,
+    r#"{"name": "issue_id", "ty": "number", "source": "carried"}]}], "#,
+    r#""methods": {"ticket-writes.unwait": {"credential": "none", "writes": 1, "#,
+    r#""operations": ["issues.get", "issues.unwait"]}}}"#,
+);
+
+/// The reach that names the carrier whole.
+const CARRIER_REACH: &str = concat!(
+    r#"{"roots": [{"origin": "api", "path": "/repos/{owner}/{repo}", "barred": []}], "#,
+    r#""chosen": [{"method": "DELETE", "#,
+    r#""path": "/repos/{owner}/{repo}/items/{no}/dependencies/blocked_by/{issue_id}", "#,
+    r#""carried": {"variable": "issue_id", "read": "issues.get", "field": "id", "#,
+    r#""read_arg": "number", "write_arg": "no"}}]}"#,
+);
+
+/// The same reach with the row holding no carrier: the write still
+/// stands, but no figure of the table is the row's.
+const CARRIER_REACH_UNNAMED: &str = concat!(
+    r#"{"roots": [{"origin": "api", "path": "/repos/{owner}/{repo}", "barred": []}], "#,
+    r#""chosen": [{"method": "DELETE", "#,
+    r#""path": "/repos/{owner}/{repo}/items/{no}/dependencies/blocked_by/{issue_id}"}]}"#,
+);
+
+/// The vetted entry holds the carrier row whole: the host opens on the
+/// installed table whose figure the row names, route, variable, read
+/// and pair, and a table whose carrier the reach does not name is
+/// refused at the open, whole, with the row's own reason.
+#[test]
+fn the_entry_holds_the_carrier_row_and_refuses_a_carrier_it_does_not_name() {
+    let dir = temp();
+    let cfg = test_config("carry", &dir.0, dir.0.join("adapter.wasm"));
+    fs::write(&cfg.component, common::component(common::Kind::Ask)).expect("the component goes");
+    let open = |reach: &str| common::runtime_words(&cfg, CARRIER_TABLE, reach);
+    let rt = open(CARRIER_REACH).expect("the engine starts");
+    assert_eq!(rt.held(), None, "the named carrier is held whole");
+    let why = open(CARRIER_REACH_UNNAMED)
+        .expect("the engine starts")
+        .held()
+        .expect("a carrier of no named row holds the adapter")
+        .to_string();
+    assert!(
+        why.contains("a carried figure of no route and variable the entry's reach names"),
+        "{why}"
+    );
+    // A row that names the write but not the figure's variable names no
+    // carrier either: the host holds the send to words the row gives,
+    // and a figure the row does not name has none to hold it to.
+    let misspelt = CARRIER_REACH.replace("\"variable\": \"issue_id\"", "\"variable\": \"figure\"");
+    let why = open(&misspelt)
+        .expect("the engine starts")
+        .held()
+        .expect("the figure of no named variable holds the adapter")
+        .to_string();
+    assert!(
+        why.contains("a carried figure of no route and variable the entry's reach names"),
+        "{why}"
+    );
+}
+
+// The credential desk of the host's side of the port (#5179): the
+// gate's socket serves no credential call, and `for` rides the frame
+// of the settings row's host alone, on the methods that take it. The
+// laws' table routes no credential method, so a call that stands the
+// host's own rules ends at the host that cannot route it.
+
+fn cred_args() -> Args {
+    Args {
+        scope: None,
+        name: Some("tehas-group".to_string()),
+        code: None,
+        back: None,
+    }
+}
+
+/// The desk of a host that serves the laws' component, with the `for`
+/// rule of the settings row's host or of every other, and the temporary
+/// directory that holds the component and its table.
+fn cred_desk(settings_row: bool) -> (host::CredentialDesk, Temp) {
+    let dir = temp();
+    fs::write(
+        dir.0.join("adapter.wasm"),
+        common::component(common::Kind::Ask),
+    )
+    .expect("the component goes");
+    let cfg = test_config("0a1b2c3d", &dir.0, dir.0.join("adapter.wasm"));
+    let desk = host::CredentialDesk::new(runtime(&cfg), None, settings_row);
+    (desk, dir)
+}
+
+#[test]
+fn the_gate_sockets_desk_serves_no_credential_call() {
+    let (desk, _dir) = cred_desk(true);
+    let lending = Desk::new(Duration::from_secs(60));
+    assert_eq!(
+        desk.credential(
+            Socket::PluginGate,
+            Method::App,
+            &cred_args(),
+            None,
+            None,
+            &lending,
+        ),
+        Err(Outcome::Forbidden),
+        "the plugin gate's plugin carries no credential export, and the sign-in answer is the host's own"
+    );
+}
+
+#[test]
+fn for_rides_the_frame_of_the_settings_rows_host_alone() {
+    let (plain, _dir) = cred_desk(false);
+    let lending = Desk::new(Duration::from_secs(60));
+    assert_eq!(
+        plain.credential(
+            Socket::Cycle,
+            Method::App,
+            &cred_args(),
+            Some("acme/widgets"),
+            None,
+            &lending,
+        ),
+        Err(Outcome::Refused(p::Refusal::Invalid)),
+        "a host that is not the settings row's takes no for"
+    );
+}
+
+#[test]
+fn a_method_that_takes_no_for_refuses_it() {
+    let (desk, _dir) = cred_desk(true);
+    let lending = Desk::new(Duration::from_secs(60));
+    assert_eq!(
+        desk.credential(
+            Socket::Cycle,
+            Method::IsGroup,
+            &cred_args(),
+            Some("acme/widgets"),
+            None,
+            &lending,
+        ),
+        Err(Outcome::Refused(p::Refusal::Invalid)),
+        "is-group names its account, never a second project"
+    );
+    let mint = Args {
+        scope: Some(Scope::Read),
+        name: None,
+        code: None,
+        back: None,
+    };
+    assert_eq!(
+        desk.credential(
+            Socket::Cycle,
+            Method::Mint,
+            &mint,
+            Some("acme/widgets"),
+            None,
+            &lending,
+        ),
+        Err(Outcome::Refused(p::Refusal::Invalid)),
+        "a mint takes for under the files scope alone"
+    );
+}
+
+#[test]
+fn a_for_must_read_as_a_repository() {
+    let (desk, _dir) = cred_desk(true);
+    let lending = Desk::new(Duration::from_secs(60));
+    assert_eq!(
+        desk.credential(
+            Socket::Cycle,
+            Method::App,
+            &cred_args(),
+            Some("not a repository"),
+            None,
+            &lending,
+        ),
+        Err(Outcome::Refused(p::Refusal::Invalid)),
+        "the for of a frame reads as the instance's own word, or the call is refused"
+    );
+}
+
+#[test]
+fn the_settings_rows_host_lets_a_frame_it_rules_through() {
+    let (desk, _dir) = cred_desk(true);
+    let lending = Desk::new(Duration::from_secs(60));
+    let mint = Args {
+        scope: Some(Scope::Files),
+        name: None,
+        code: None,
+        back: None,
+    };
+    for (method, args, for_project) in [
+        (Method::App, cred_args(), Some("acme/widgets")),
+        (Method::Mint, mint.clone(), Some("acme/widgets")),
+        (Method::App, cred_args(), None),
+    ] {
+        assert_eq!(
+            desk.credential(Socket::Cycle, method, &args, for_project, None, &lending),
+            Err(Outcome::Refused(p::Refusal::Unsupported)),
+            "the call stands the host's own rules and ends at the table that routes no credential method: {:?}",
+            method.word()
+        );
+    }
 }
