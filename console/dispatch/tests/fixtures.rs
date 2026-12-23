@@ -1314,6 +1314,7 @@ const NOT_LOGGED: &str = "the poll held it; the dispatch log says why";
 /// that poll starts. It acts on nothing and asks for no read of its own.
 #[test]
 fn a_poll_with_no_room_gives_each_issue_the_reason_a_poll_with_room_gives() {
+    use tehas_core::starts::code;
     let dir = format!("{}/tests/fixtures", env!("CARGO_MANIFEST_DIR"));
     let (mut judged, mut wrong) = (BTreeSet::new(), Vec::new());
     for e in fs::read_dir(&dir).unwrap().flatten() {
@@ -1332,10 +1333,23 @@ fn a_poll_with_no_room_gives_each_issue_the_reason_a_poll_with_room_gives() {
             } = case.start();
             settings["TEHAS_MAX_CYCLES"] = json!(50);
             settings["TEHAS_MAX_AWAITING"] = json!(500);
-            let mut issues: Vec<u64> = ["ready", "blocked", "host_starts"]
+            // Every road to a start: the three lists of rule 6, a retry
+            // answered, a retry owed and a refresh asked for.
+            const ROADS: [&str; 6] = [
+                "ready",
+                "blocked",
+                "host_starts",
+                "asking",
+                "owed",
+                "refresh_requests",
+            ];
+            let mut issues: Vec<u64> = ROADS
                 .iter()
                 .flat_map(|k| snap[*k].as_array().cloned().unwrap_or_default())
-                .filter_map(|i| i.get("number").or(i.get("issue")).cloned())
+                .filter_map(|i| {
+                    let named = i.get("number").or(i.get("issue")).cloned();
+                    named.or(Some(i).filter(Value::is_u64))
+                })
                 .filter_map(|n| n.as_u64().or_else(|| n.as_str()?.parse().ok()))
                 .collect();
             issues.sort_unstable();
@@ -1362,6 +1376,19 @@ fn a_poll_with_no_room_gives_each_issue_the_reason_a_poll_with_room_gives() {
                 .as_ref()
                 .map(|r| r.hold.clone())
                 .unwrap_or_default();
+            // What the demand counts as waiting never says it is not ready.
+            let demand = shut.demand.as_ref().map(Value::from);
+            let waiting = demand.and_then(|d| d["waiting"].as_u64()).unwrap_or(0);
+            let ready = |r: &Option<tehas_core::starts::Reason>| {
+                r.as_ref().is_none_or(|r| r.code != code::NOT_READY)
+            };
+            let asked = shut.starts.issues.iter().filter(|(_, r)| ready(r));
+            if (asked.count() as u64) < waiting {
+                wrong.push(format!(
+                    "{}: {waiting} wait, and the record is {:?}",
+                    c["case"], shut.starts.issues
+                ));
+            }
             for (n, with) in &open.starts.issues {
                 let Some(without) = shut.starts.verdict(*n) else {
                     wrong.push(format!("{}: #{n} is not judged", c["case"]));
@@ -1390,7 +1417,6 @@ fn a_poll_with_no_room_gives_each_issue_the_reason_a_poll_with_room_gives() {
         wrong.join("\n")
     );
     // The law is only as good as the checks the cases reach.
-    use tehas_core::starts::code;
     for code in [
         code::HELD,
         code::PLANNING,

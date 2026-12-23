@@ -549,10 +549,10 @@ logged that no code names, with its line in `text`.
 
 | Code | The issue |
 | --- | --- |
-| `not-ready` | Is not a ready issue, and has no cycle running and no planning session open: no `tehas:ready` or `tehas:blocked` of an allowed account and no [`tehas start`](#tehas-start) |
+| `not-ready` | Nothing asks for a cycle of it: no `tehas:ready` or `tehas:blocked` of an allowed account, no [`tehas start`](#tehas-start), no Retry answered on its park or owed after a provider outage, and no refresh of its pull request. An issue that asks for a planning session alone is `not-ready` too |
 | `not-in-order` | Is ready, outside an order with `only` |
 | `no-room` | Is ready, but the poll had no room left when it came to it, so its own holds were not read |
-| `held` | Would start if there were room: the factory held every start, as `hold` of [`tehas status --json`](#tehas-status---json) says. With `TEHAS_WORK_IMAGES` on, such a poll does not ask whether the sandbox and the model read an attachment, so an issue only that would hold is `held` too |
+| `held` | Would start if there were room, by its label, by `tehas start`, by a Retry or as a refresh: the factory held every start, as `hold` of [`tehas status --json`](#tehas-status---json) says. With `TEHAS_WORK_IMAGES` on, such a poll does not ask whether the sandbox and the model read an attachment, so an issue only that would hold is `held` too |
 | `paused` | Was not looked at: the factory is paused |
 | `unseen` | Was ranked after the last poll |
 | `running` | Has a cycle running |

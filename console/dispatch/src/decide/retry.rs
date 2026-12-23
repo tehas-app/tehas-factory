@@ -662,6 +662,29 @@ impl Poll<'_> {
         }))
     }
 
+    /// Whether the retry answered on the park of `n` starts, None when none is
+    /// answered.
+    pub(super) fn by_retry(&mut self, n: u64) -> Step<Option<bool>> {
+        let asking = self.s.asking.iter().flatten().flatten();
+        let Some(i) = asking.into_iter().find(|i| i.number == Some(n)) else {
+            return Ok(None);
+        };
+        let bot = self.bot.clone();
+        let Some(q) = self.question_of(n, &bot)? else {
+            return Ok(None);
+        };
+        let ticked = q
+            .ans
+            .ticked_label()
+            .and_then(tehas_core::question::retry_of);
+        let asked = q.ans.kind == "park" && q.ans.tick.status.word() == "one" && ticked.is_some();
+        let start = match self.retry_stands(n, &i.labels, &q)? {
+            Some(retry) => self.retry_start(n, &i.labels, &q, &retry)?,
+            None => None,
+        };
+        Ok((asked || start.is_some()).then_some(start.is_some()))
+    }
+
     /// mesh_ok: a model endpoint that does not answer ends the poll; a dry
     /// run says why.
     pub(super) fn mesh_ok(&mut self) -> Step {
@@ -681,22 +704,8 @@ impl Poll<'_> {
         if room.want <= 0 {
             return Ok(());
         }
-        let owed = match self.s.owed.clone() {
-            None => {
-                self.need("owed");
-                return Ok(());
-            }
-            Some(Err(e)) => {
-                let rc = if e.rc == 1 { 1 } else { 78 };
-                return Err(self.fail(
-                    format!(
-                        "ERROR: the state store could not list the parks owed a retry ({})",
-                        e.word
-                    ),
-                    rc,
-                ));
-            }
-            Some(Ok(o)) => o,
+        let Some(owed) = self.owed_parks()? else {
+            return Ok(());
         };
         for p in owed {
             let (n, start) = match self.owed_start(&p)? {
@@ -722,6 +731,37 @@ impl Poll<'_> {
             return Err(End(0));
         }
         Ok(())
+    }
+
+    /// The parks owed a retry, None when they are not read yet.
+    fn owed_parks(&mut self) -> Step<Option<Vec<OwedPark>>> {
+        match self.s.owed.clone() {
+            None => {
+                self.need("owed");
+                Ok(None)
+            }
+            Some(Err(e)) => {
+                let rc = if e.rc == 1 { 1 } else { 78 };
+                Err(self.fail(
+                    format!(
+                        "ERROR: the state store could not list the parks owed a retry ({})",
+                        e.word
+                    ),
+                    rc,
+                ))
+            }
+            Some(Ok(o)) => Ok(Some(o)),
+        }
+    }
+
+    /// Whether the retry `n` is owed after a provider outage starts, None when
+    /// it is owed none.
+    pub(super) fn by_outage(&mut self, n: u64) -> Step<Option<bool>> {
+        let owed = self.owed_parks()?.unwrap_or_default();
+        let Some(p) = owed.iter().find(|p| p.issue == Some(n)) else {
+            return Ok(None);
+        };
+        Ok(Some(matches!(self.owed_start(p)?, Owed::Start(..))))
     }
 
     /// What the retry the park `p` is owed comes to: every check of rule 4a

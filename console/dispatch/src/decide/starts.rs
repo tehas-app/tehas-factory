@@ -4,10 +4,20 @@
 //! the rules of a start, so they are asked here, aside, with nothing done.
 
 use super::known::Known;
-use super::{blockers, has, newest_marker, End, Poll, BLOCKED};
+use super::{blockers, has, newest_marker, End, Poll, Step, BLOCKED, NOT_IN_ORDER};
 use crate::snapshot::{Listed, OrderState};
 use crate::starts::{code_of, of_issue};
 use tehas_core::starts::{code, Edge, Reason, Record};
+
+/// What the ways to a start that need no label say of an issue.
+enum Ways {
+    /// One of them starts it.
+    Starts,
+    /// One of them was asked for, and this refuses it.
+    Refused(Reason),
+    /// Nobody asked for one.
+    None,
+}
 
 impl Poll<'_> {
     /// The ranked issues, then the rest of rule 7's order, each once.
@@ -39,22 +49,26 @@ impl Poll<'_> {
         })
     }
 
-    fn verdict(&self, n: u64) -> Option<Reason> {
+    /// What a poll that came to rule 7 says of `n`; `aside` is a poll apart.
+    fn verdict(&self, n: u64, aside: &mut Poll) -> Option<Reason> {
         if self.d.picked.contains(&n) {
             return None;
         }
         if let Some(text) = self.line_of(n) {
             return Some(Reason::new(code_of(&text), text));
         }
-        Some(if self.d.paused {
-            Reason::new(code::PAUSED, "the factory is paused")
-        } else if !self.cand_order.contains(&n) {
-            self.unlisted(n)
-        } else if !self.cand_seen.contains(&n) {
+        let no_room = || {
             Reason::new(
                 code::NO_ROOM,
                 format!("the poll had no room left when it came to it, so its own holds were not read: {}", self.room_words()),
             )
+        };
+        Some(if self.d.paused {
+            Reason::new(code::PAUSED, "the factory is paused")
+        } else if !self.cand_order.contains(&n) {
+            aside.unlisted(n).unwrap_or_else(no_room)
+        } else if !self.cand_seen.contains(&n) {
+            no_room()
         } else {
             Reason::new(code::OTHER, "the poll held it; the dispatch log says why")
         })
@@ -68,17 +82,67 @@ impl Poll<'_> {
         }
     }
 
-    /// Why an issue on neither the ready nor the blocked list does not start:
-    /// its cycle or its planning session took the label off, or nobody asked.
-    fn unlisted(&self, n: u64) -> Reason {
-        let hold = self.hold_of(n);
-        if [code::RUNNING, code::PLANNING].contains(&hold.code.as_str()) {
-            return hold;
+    /// Why an issue on neither the ready nor the blocked list does not start,
+    /// or None when it starts with no label: its cycle or its planning session
+    /// took the label off, a retry or a refresh of it is refused, or nobody
+    /// asked.
+    fn unlisted(&mut self, n: u64) -> Option<Reason> {
+        if let Some(why) = self.unread_reason(n) {
+            return Some(why);
         }
-        Reason::new(
-            code::NOT_READY,
-            "no tehas:ready or tehas:blocked of an allowed account and no approval of tehas start: the poll does not list it as ready",
-        )
+        let hold = self.hold_of(n);
+        if hold.code == code::RUNNING {
+            return Some(hold);
+        }
+        match self.ways(n) {
+            Ways::Starts => None,
+            Ways::Refused(why) => Some(why),
+            Ways::None if hold.code == code::PLANNING => Some(hold),
+            Ways::None => Some(Reason::new(
+                code::NOT_READY,
+                "no tehas:ready or tehas:blocked of an allowed account and no approval of tehas start: the poll does not list it as ready",
+            )),
+        }
+    }
+
+    /// The ways to a start of `n` that need no label, in the order a poll
+    /// takes them: a retry answered on its park, the retry owed after a
+    /// provider outage, and a refresh of its pull request.
+    fn ways(&mut self, n: u64) -> Ways {
+        let mut refused = None;
+        for way in 0..3 {
+            self.cand_from = Some((self.d.log.len(), self.d.actions.len()));
+            let asked = match way {
+                0 => self.by_retry(n),
+                1 => self.by_outage(n),
+                _ => self.by_refresh(n),
+            };
+            let why = match asked {
+                Ok(Some(true)) => return Ways::Starts,
+                Ok(Some(false)) => Some(self.refusal(n)),
+                Ok(None) => self.line_of(n).map(|_| self.refusal(n)),
+                Err(End(_)) => Some(self.unread_why()),
+            };
+            refused = refused.or(why);
+        }
+        refused.map_or(Ways::None, Ways::Refused)
+    }
+
+    /// Whether the refresh `n` asks for starts, None when it asks for none.
+    fn by_refresh(&mut self, n: u64) -> Step<Option<bool>> {
+        if !self.s.refresh_requests.contains(&n) {
+            return Ok(None);
+        }
+        if let Some(held) = self.refresh_held().filter(|h| !h.is_empty()) {
+            self.log(format!("hold #{n}: its refresh waits: {held}"));
+            return Ok(Some(false));
+        }
+        if self.c.refresh_slots > 0 && self.lane_free() == 0 {
+            self.lane_full(n, 0);
+            return Ok(Some(false));
+        }
+        let bot = self.bot.clone();
+        Ok(Some(self.refresh_ok(n, &bot)?.is_some()))
     }
 
     /// What a poll with no room for a cycle says of `numbers`: the reason the
@@ -101,7 +165,11 @@ impl Poll<'_> {
             }
             let refused = match listed(n) {
                 Some(i) => aside.judged(n, i),
-                None => Some(self.unlisted(n)),
+                // A refresh this poll did come to: the lane had room.
+                None => match self.line_of(n) {
+                    Some(text) => Some(Reason::new(code_of(&text), text)),
+                    None => aside.unlisted(n),
+                },
             };
             let why = refused.unwrap_or_else(|| Reason::new(code::HELD, self.room_words()));
             (n, Some(why))
@@ -114,24 +182,53 @@ impl Poll<'_> {
     /// Why the start path refuses the listed issue `i`, `n` by number, or None
     /// when it would start it.
     fn judged(&mut self, n: u64, i: &Listed) -> Option<Reason> {
-        if let Known::Unread(why) = self.known(n) {
-            return Some(Reason::new(
-                code::UNREADABLE,
-                format!("it could not be read this poll ({why})"),
-            ));
+        if let Some(why) = self.unread_reason(n) {
+            return Some(why);
         }
+        let o = &self.s.order;
+        let out = o.state == OrderState::Ok && o.only && !o.issues.contains(&n);
         self.cand_from = Some((self.d.log.len(), self.d.actions.len()));
-        match self.start_of(n, &i.labels) {
-            Ok(Some(_)) => None,
-            Ok(None) => Some(match self.line_of(n) {
-                Some(text) => Reason::new(code_of(&text), text),
-                None => Reason::new(
-                    code::OTHER,
-                    "a check of its start holds it and logs no line",
-                ),
-            }),
-            Err(End(_)) => Some(self.unread_why()),
+        let refused = if out && !self.running(n) {
+            Reason::new(code::NOT_IN_ORDER, NOT_IN_ORDER)
+        } else {
+            match self.start_of(n, &i.labels) {
+                Ok(Some(_)) => return None,
+                Ok(None) => self.refusal(n),
+                Err(End(_)) => self.unread_why(),
+            }
+        };
+        match self.ways(n) {
+            Ways::Starts => None,
+            _ => Some(refused),
         }
+    }
+
+    /// The reason in the line the rule just asked logged of `n`.
+    fn refusal(&self, n: u64) -> Reason {
+        if let Some(text) = self.line_of(n) {
+            return Reason::new(code_of(&text), text);
+        }
+        let dropped = format!("drop the refresh of #{n}: ");
+        let own = self.d.log.last().and_then(|l| l.strip_prefix(&dropped));
+        match own {
+            Some(why) => {
+                let text = format!("its refresh was dropped: {why}");
+                Reason::new(code_of(&text), text)
+            }
+            None => Reason::new(
+                code::OTHER,
+                "a check of its start holds it and logs no line",
+            ),
+        }
+    }
+
+    /// The reason of an issue this poll could not read.
+    fn unread_reason(&self, n: u64) -> Option<Reason> {
+        let Known::Unread(why) = self.known(n) else {
+            return None;
+        };
+        let text = format!("it could not be read this poll ({why})");
+        Some(Reason::new(code::UNREADABLE, text))
     }
 
     /// The read that failed, as the last line logged names it.
@@ -238,10 +335,12 @@ impl Poll<'_> {
     /// The record of this poll.
     pub(super) fn starts_record(&self) -> Record {
         let numbers = self.start_issues();
-        let (issues, order) = if self.cand_from.is_none() && !self.d.paused {
+        let came = self.cand_from.is_some() && !self.no_room;
+        let (issues, order) = if !came && !self.d.paused {
             self.without_room(&numbers)
         } else {
-            let decided = numbers.iter().map(|n| (*n, self.verdict(*n)));
+            let mut aside = self.aside();
+            let decided = numbers.iter().map(|n| (*n, self.verdict(*n, &mut aside)));
             (decided.collect(), self.cand_order.clone())
         };
         let edges = self.edges(&order);

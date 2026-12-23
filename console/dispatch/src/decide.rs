@@ -485,6 +485,9 @@ const MILLWRIGHT_HELD: [&str; 3] = [
     "tehas:millwright-escalated",
 ];
 
+/// The words of a ready issue an order with `--only` leaves out.
+const NOT_IN_ORDER: &str = "not in the start order (--only)";
+
 struct Poll<'a> {
     s: &'a Snapshot,
     c: &'a Settings,
@@ -517,7 +520,8 @@ struct Poll<'a> {
     /// rules came to before the room ran out.
     cand_order: Vec<u64>,
     cand_seen: Vec<u64>,
-    /// The hold of a poll with no room for a new cycle.
+    /// The poll has no room for a new cycle, and the hold that says so.
+    no_room: bool,
     room_hold: String,
     /// The issues whose text could not be read, said once a poll.
     text_unread: Vec<u64>,
@@ -577,6 +581,7 @@ impl<'a> Poll<'a> {
             cand_from: None,
             cand_order: Vec::new(),
             cand_seen: Vec::new(),
+            no_room: false,
             room_hold: String::new(),
             text_unread: Vec::new(),
         }
@@ -965,6 +970,10 @@ impl<'a> Poll<'a> {
         }
         self.epic_titles();
         let room = self.room()?;
+        if room.want == 0 {
+            self.no_room = true;
+            self.room_hold = room.hold.clone();
+        }
         self.questions(&room, &bot)?;
         self.plan_new(&room)?;
         self.plan_refine(&room)?;
@@ -976,7 +985,6 @@ impl<'a> Poll<'a> {
     fn start_work(&mut self, room: Room) -> Step {
         // With no room for new work, only a refresh may still have room.
         if room.want == 0 {
-            self.room_hold = room.hold.clone();
             if self.dry {
                 self.log(room.hold.clone());
             }
@@ -1324,7 +1332,7 @@ impl<'a> Poll<'a> {
         // the cycles keep every slot otherwise.
         if c.refresh_slots > 0 && (refreshing > 0 || self.refresh_waits()) {
             cycles = count - refreshing;
-            lane = Some((c.refresh_slots - refreshing).max(0));
+            lane = Some(self.lane_free());
         }
         let concurrency = c.concurrency;
         let free = concurrency - cycles;
@@ -3139,13 +3147,7 @@ impl<'a> Poll<'a> {
             }
             if kind == 'r' {
                 if want_refresh.is_some_and(|w| refresh_picked >= w) {
-                    let refreshing = self.live().filter(|(_, h)| h == "refresh").count() as i64;
-                    let lane = (self.c.refresh_slots - refreshing).max(0);
-                    self.log(format!(
-                        "wait #{n}: the refresh lane is full ({} of {})",
-                        self.c.refresh_slots - lane + refresh_picked,
-                        self.c.refresh_slots
-                    ));
+                    self.lane_full(n, refresh_picked);
                     continue;
                 }
                 let bot = self.bot.clone();
@@ -3159,7 +3161,7 @@ impl<'a> Poll<'a> {
             if kind == 'x' && only {
                 self.cand_seen.push(n);
                 if !self.running(n) {
-                    self.log(format!("wait #{n}: not in the start order (--only)"));
+                    self.log(format!("wait #{n}: {NOT_IN_ORDER}"));
                 }
                 continue;
             }
@@ -3203,6 +3205,22 @@ impl<'a> Poll<'a> {
             }
         }
         Ok(())
+    }
+
+    /// How many slots of the refresh lane no running refresh has.
+    fn lane_free(&self) -> i64 {
+        let refreshing = self.live().filter(|(_, how)| how == "refresh").count() as i64;
+        (self.c.refresh_slots - refreshing).max(0)
+    }
+
+    /// Says that the refresh of `n` waits for the lane, of which this poll
+    /// gave `picked` slots.
+    fn lane_full(&mut self, n: u64, picked: i64) {
+        let slots = self.c.refresh_slots;
+        let taken = slots - self.lane_free() + picked;
+        self.log(format!(
+            "wait #{n}: the refresh lane is full ({taken} of {slots})"
+        ));
     }
 
     /// The start of `n`, which carries `labels`, or None with the line of the
