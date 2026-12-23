@@ -7,7 +7,7 @@ use std::io::{Read, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -15,6 +15,7 @@ use tehas_adapter_api::frame::{Body, Item};
 use tehas_adapter_api::serve::Served;
 use tehas_adapter_api::sockets::{Port, Serve, Socket};
 use tehas_adapter_api::typed::{decode, encode};
+use tehas_core::testdir::TestDir;
 use tehas_cycle::relay;
 use tehas_forge_supervise::edge::{Edge, Held};
 use tehas_forge_supervise::lend::{Lender, Source, Who};
@@ -26,21 +27,13 @@ use tehas_ports::{self as p, Actor, At, BlueprintWrites, Caller, Secret, Token};
 
 const REPO: &str = "acme/widget";
 
-static NEXT: AtomicU32 = AtomicU32::new(0);
-
-/// A short folder of the test's own: a socket's path is bounded.
-fn short_dir() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "fr-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir)
-        .expect("a folder");
+/// A short folder of the test's own, 0700, not under `$TMPDIR`: the path
+/// of forge.sock in it fits the 107 bytes a socket binds at whatever
+/// `$TMPDIR` is.
+fn short_dir() -> TestDir {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TestDir::short();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("0700");
     dir
 }
 
@@ -71,6 +64,8 @@ struct Roads {
     _served: Served,
     _relay_host: Option<Served>,
     rules: Arc<Rules>,
+    /// The folder of both roads, removed last.
+    _dir: TestDir,
 }
 
 impl Roads {
@@ -138,6 +133,7 @@ impl Roads {
             _served: served,
             _relay_host: None,
             rules,
+            _dir: dir,
         }
     }
 

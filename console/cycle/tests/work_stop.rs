@@ -718,7 +718,8 @@ fn a_stop_during_the_record_step_ends_it_after_the_command_it_is_in() {
 fn a_stop_while_the_start_waits_for_the_adapter_host_ends_it_at_once() {
     use tehas_adapter_api::{serve, sockets::Socket};
     use tehas_ports::fake::{FakeSite, World as Site};
-    let w = world("stop-in-a-call");
+    // It serves the cycle's forge.sock: a short folder, so its path fits.
+    let w = World::short();
     w.fresh();
     // An approved start reads the issue it is held to.
     w.approve(7, "alice", "approved", 1_700_000_000, &[]);

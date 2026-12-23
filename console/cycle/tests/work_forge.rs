@@ -17,6 +17,8 @@ use tehas_adapter_api::frame::{Body, Item};
 use tehas_adapter_api::sockets::Port;
 use tehas_adapter_api::typed::{decode, encode};
 use tehas_core::home::{Home, TokenDir};
+use tehas_core::testdir::TestDir;
+use tehas_forge_supervise::start;
 use tehas_forge_supervise::wire::{self, Ask};
 use tehas_ports::fake::{BlueprintsOp, Op, World as FakeWorld};
 use tehas_ports::{self as p, Actor, Scope};
@@ -75,8 +77,10 @@ fn bp(n: u64) -> p::BlueprintNo {
 
 /// A cycle of #7 started on the served path, its container's run held
 /// until `forge.done`, and the socket of its supervisor once it stands.
-fn running(name: &str) -> (World, Stand, Child, PathBuf) {
-    let w = World::new(name);
+/// The world stands in a short folder: under a long `$TMPDIR` the path of
+/// forge.sock would pass the 107 bytes and the cycle would run without it.
+fn running() -> (World, Stand, Child, PathBuf) {
+    let w = World::short();
     w.images_off();
     w.app_world("tehas-bot");
     let stand = w.serve(
@@ -136,7 +140,7 @@ fn forge_calls(stand: &Stand) -> Vec<tehas_ports::fake::Call> {
 #[test]
 fn a_cycles_container_is_answered_on_forge_sock_as_the_cycle() {
     use std::os::unix::fs::PermissionsExt;
-    let (w, stand, run, sock) = running("forge-read");
+    let (w, stand, run, sock) = running();
     let mode = |p: &Path| std::fs::symlink_metadata(p).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&sock), 0o600);
     assert_eq!(mode(sock.parent().unwrap()), 0o700);
@@ -168,7 +172,7 @@ fn a_cycles_container_is_answered_on_forge_sock_as_the_cycle() {
 /// cycle's tokens reach no argument, variable, file or log of the run.
 #[test]
 fn a_cycle_opens_edits_and_comments_through_forge_sock_and_its_tokens_stay_in_memory() {
-    let (w, stand, run, sock) = running("forge-write");
+    let (w, stand, run, sock) = running();
     let mut c = Client::connect(&sock);
     let new = p::NewBlueprint {
         title: "A follow-up".to_string(),
@@ -275,4 +279,49 @@ fn a_cycle_off_the_served_path_binds_no_socket() {
     let r = w.work7();
     assert!(w.state.join("forge").is_dir(), "{}", r.out);
     assert_eq!(std::fs::read_dir(w.state.join("forge")).unwrap().count(), 0);
+}
+
+/// The world of the laws that serve forge.sock stands in a short folder:
+/// the path the cycle binds forge.sock at fits the 107 bytes a socket
+/// binds at.
+#[test]
+fn a_short_worlds_forge_sock_fits_the_bound() {
+    let w = World::short();
+    let sock = w.state.join("forge").join(start::SOCKET);
+    assert!(
+        sock.as_os_str().len() <= start::PATH_MAX,
+        "{} is {} bytes, past {}",
+        sock.display(),
+        sock.as_os_str().len(),
+        start::PATH_MAX
+    );
+}
+
+/// The law above holds with a `$TMPDIR` of 80 bytes, under which a world
+/// in `$TMPDIR` passes the bound: it runs again, alone, in a run of this
+/// file's laws with that `$TMPDIR`.
+#[test]
+fn a_short_worlds_forge_sock_fits_the_bound_under_a_tmpdir_of_80_bytes() {
+    let base = TestDir::new("tmp80");
+    let at = base
+        .path()
+        .join("t")
+        .into_os_string()
+        .into_string()
+        .unwrap();
+    let long = format!("{at}{}", "x".repeat(80usize.saturating_sub(at.len())));
+    std::fs::create_dir_all(&long).expect("a folder");
+    assert!(long.len() >= 80, "{long}");
+    let out = std::process::Command::new(std::env::current_exe().expect("this program"))
+        .args(["--exact", "a_short_worlds_forge_sock_fits_the_bound"])
+        .env("TMPDIR", &long)
+        .output()
+        .expect("runs");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "{said}");
 }

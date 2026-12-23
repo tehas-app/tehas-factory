@@ -1483,10 +1483,8 @@ pub(crate) mod tests {
         use std::os::unix::net::{UnixListener, UnixStream};
         use std::time::Instant;
         let d = tehas_core::testdir::TestDir::new("work-end-both");
-        // Short paths: the sockets' bound is 107 bytes.
-        let short = std::env::temp_dir().join(format!("we-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&short);
-        fs::create_dir_all(&short).unwrap();
+        // Short paths, not under $TMPDIR: the sockets' bound is 107 bytes.
+        let short = tehas_core::testdir::TestDir::short();
         fs::set_permissions(&short, fs::Permissions::from_mode(0o700)).unwrap();
         let host = short.join("sock");
         fs::create_dir(&host).unwrap();
@@ -1558,7 +1556,6 @@ pub(crate) mod tests {
             started.elapsed()
         );
         assert!(fs::symlink_metadata(&sock).is_err(), "the socket is gone");
-        let _ = fs::remove_dir_all(&short);
     }
 
     /// A start's refusal comment on #7: one note through the ticket port.

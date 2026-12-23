@@ -2,12 +2,13 @@ use std::io::Write;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tehas_adapter_api::sockets::{Port, Serve, Socket};
 use tehas_adapter_api::typed::encode;
+use tehas_core::testdir::TestDir;
 use tehas_ports::{self as p, At, Secret, Token};
 
 use super::*;
@@ -15,28 +16,45 @@ use crate::edge::{Edge, Held};
 use crate::lend::{Lender, Source, Who};
 use crate::wire::{self, Ask};
 
-static NEXT: AtomicU32 = AtomicU32::new(0);
+/// A folder of a test that holds it: removed when it drops.
+struct Short {
+    path: PathBuf,
+    _keep: TestDir,
+}
 
-/// A short folder of the test's own, 0700.
-fn short_dir() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "fb-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::SeqCst)
-    ));
-    std::fs::create_dir_all(&dir).expect("a folder");
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("0700");
-    dir
+impl std::ops::Deref for Short {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl AsRef<Path> for Short {
+    fn as_ref(&self) -> &Path {
+        &self.path
+    }
+}
+
+/// A short folder of the test's own, 0700, not under `$TMPDIR`: a socket
+/// in it fits the 107 bytes a socket binds at whatever `$TMPDIR` is.
+fn short_dir() -> Short {
+    let keep = TestDir::short();
+    std::fs::set_permissions(&keep, std::fs::Permissions::from_mode(0o700)).expect("0700");
+    Short {
+        path: keep.to_path_buf(),
+        _keep: keep,
+    }
 }
 
 /// A folder `forge` in a short one, 0700, as the sandbox makes it.
-fn forge_dir() -> PathBuf {
-    let dir = short_dir().join("forge");
+fn forge_dir() -> Short {
+    let Short { path, _keep } = short_dir();
+    let path = path.join("forge");
     std::fs::DirBuilder::new()
         .mode(0o700)
-        .create(&dir)
+        .create(&path)
         .expect("made");
-    dir
+    Short { path, _keep }
 }
 
 fn mode(p: &Path) -> u32 {
@@ -153,8 +171,8 @@ fn a_folder_another_user_owns_is_refused() {
 }
 
 /// A folder in a short one whose forge.sock is `len` bytes long.
-fn dir_of_len(len: usize) -> PathBuf {
-    let base = short_dir();
+fn dir_of_len(len: usize) -> Short {
+    let Short { path: base, _keep } = short_dir();
     let fixed = base.as_os_str().len() + 1 + 1 + SOCKET.len();
     assert!(
         fixed < len,
@@ -167,7 +185,7 @@ fn dir_of_len(len: usize) -> PathBuf {
         .create(&dir)
         .expect("made");
     assert_eq!(dir.join(SOCKET).as_os_str().len(), len);
-    dir
+    Short { path: dir, _keep }
 }
 
 #[test]
@@ -207,7 +225,7 @@ impl Lender for Keys {
 
 /// A host on cycle.sock that takes each connection and never answers.
 struct Silent {
-    dir: PathBuf,
+    dir: Short,
     held: Arc<Mutex<Vec<UnixStream>>>,
 }
 
@@ -242,7 +260,7 @@ fn the_end_unlinks_the_socket_and_returns_within_its_wait_while_a_call_is_in_fli
     let host = Silent::start();
     let held = Arc::new(Held::default());
     let edge = Edge {
-        sock_dir: host.dir.clone(),
+        sock_dir: host.dir.to_path_buf(),
         socket: Serve::Caller(Socket::Cycle),
         who: Who::Cycle,
         lender: Arc::new(Keys(AtomicU64::new(0))),
