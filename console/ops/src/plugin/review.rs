@@ -19,7 +19,9 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use tehas_core::models::ModelFile;
 use tehas_core::plugin::manifest::{self, Upstream};
-use tehas_core::plugin::review::{changes, does, grants_line, is_here, url_host, warnings};
+use tehas_core::plugin::review::{
+    changes, does_ask, grants_line, is_here, left_out, url_host, warnings,
+};
 use tehas_core::plugin::vetted;
 use tehas_core::plugin::{ask_v2, dist, Grants, Pin};
 
@@ -128,6 +130,13 @@ impl Review {
             .map_or(&[], |m| m.asks.as_slice())
     }
 
+    /// The warnings of the asks, and what the line to write leaves out.
+    fn warnings(&self) -> Vec<String> {
+        let mut out = warnings(self.asks());
+        out.extend(left_out(self.asks()));
+        out
+    }
+
     /// Whether the line grants `word` at this commit.
     fn granted(&self, word: &str) -> bool {
         let Ok(cap) = ask_v2(word) else { return false };
@@ -194,7 +203,7 @@ impl Review {
                 .iter()
                 .map(|a| Asked {
                     ask: a,
-                    does: ask_v2(a).map(|c| does(&c)).unwrap_or(""),
+                    does: does_ask(a),
                     granted: self.granted(a),
                 })
                 .collect(),
@@ -205,7 +214,7 @@ impl Review {
                 host: e.host.as_deref(),
                 here: e.here,
             }),
-            warnings: warnings(self.asks()),
+            warnings: self.warnings(),
             changes: self.changes.as_deref(),
             refusals: self.refusals(),
             settings: self.lines(),
@@ -258,7 +267,7 @@ impl Review {
             out.push("  nothing".to_string());
         }
         for a in self.asks() {
-            let what = ask_v2(a).map(|c| does(&c)).unwrap_or("");
+            let what = does_ask(a);
             let state = if self.granted(a) {
                 "granted"
             } else {
@@ -290,7 +299,7 @@ impl Review {
             };
             out.push(format!("model: provider {} at {host}, {place}", e.provider));
         }
-        for w in warnings(self.asks()) {
+        for w in self.warnings() {
             out.push(format!("warning: {w}"));
         }
         match &self.changes {
@@ -581,6 +590,41 @@ mod tests {
             env!("CARGO_MANIFEST_DIR")
         );
         serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_review_names_an_ask_no_grants_line_takes() {
+        let m = json!({
+            "plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan",
+            "driver": "dist/driver/main.js", "timeout": 600,
+            "asks": ["product", "every:1h"]
+        })
+        .to_string();
+        let (home, mut x) = good("review-ungrantable", &[("tehas-plugin.json", &m)]);
+        let get = vars(&[]);
+        let models = models();
+        let g = Given {
+            home: &home,
+            get: &get,
+            models: &models,
+            names: &[],
+            operator: None,
+            vetted: None,
+        };
+        let r = review(&mut x, &g, &pin(C), C).unwrap();
+        let text = r.text();
+        let named = "  every:1h (not granted): not grantable in this release";
+        assert!(text.contains(&named.to_string()), "{text:#?}");
+        assert!(
+            text.iter()
+                .any(|l| l.starts_with("warning: the grants line leaves out every:1h")),
+            "{text:#?}"
+        );
+        let j: Value = serde_json::from_str(&r.json().unwrap()).unwrap();
+        assert_eq!(j["asks"][1]["does"], "not grantable in this release");
+        assert_eq!(j["warnings"].as_array().unwrap().len(), 1);
+        let line = j["settings"][0].as_str().unwrap();
+        assert!(line.ends_with(" product\""), "{line}");
     }
 
     #[test]

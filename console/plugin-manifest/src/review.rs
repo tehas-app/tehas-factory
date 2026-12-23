@@ -55,6 +55,30 @@ pub fn does(cap: &Cap) -> &'static str {
     row(cap).does
 }
 
+/// What stands for the sentence of an ask no grants line takes.
+pub const NOT_GRANTABLE: &str = "not grantable in this release";
+
+/// The sentence of the ask `word`, or [`NOT_GRANTABLE`].
+pub fn does_ask(word: &str) -> &'static str {
+    ask_v2(word).map_or(NOT_GRANTABLE, |c| does(&c))
+}
+
+/// What a person is told of the asks that [`grants_line`] leaves out. None:
+/// it holds them all.
+pub fn left_out(asks: &[String]) -> Option<String> {
+    let out: Vec<&str> = asks
+        .iter()
+        .filter(|a| ask_v2(a).is_err())
+        .map(String::as_str)
+        .collect();
+    (!out.is_empty()).then(|| {
+        format!(
+            "the grants line leaves out {}: {NOT_GRANTABLE}, and a plugin with an ask that is not granted is refused",
+            out.join(", ")
+        )
+    })
+}
+
 /// The table as the manual holds it.
 pub fn markdown() -> String {
     let mut out = String::from("| Capability | What it lets the plugin do |\n| --- | --- |\n");
@@ -114,13 +138,18 @@ pub fn is_here(host: &str, names: &[String]) -> bool {
 pub fn grants_line(name: &str, commit: &str, asks: &[String], current: Option<&Grants>) -> String {
     let mut words = vec![commit.to_string()];
     for a in asks {
-        match ask_v2(a) {
+        let word = match ask_v2(a) {
             Ok(Cap::Model) => match current.and_then(|g| g.tokens) {
-                Some(n) => words.push(format!("model:{n}")),
-                None => words.push("model:<tokens>".to_string()),
+                Some(n) => format!("model:{n}"),
+                None => "model:<tokens>".to_string(),
             },
-            Ok(cap) => words.push(cap.ask()),
-            Err(_) => {}
+            Ok(cap) => cap.ask(),
+            Err(_) => continue,
+        };
+        // Two token counts are one grant, and a line that holds it twice is
+        // refused.
+        if !words.contains(&word) {
+            words.push(word);
         }
     }
     format!("{}=\"{}\"", grants_setting(name), words.join(" "))
@@ -304,6 +333,27 @@ mod tests {
         for away in ["llm.example", "203.0.113.5", "128.0.0.1", "tehas"] {
             assert!(!is_here(away, &names), "{away}");
         }
+    }
+
+    /// The line a person is told to write is one the reader takes, for two
+    /// token counts too, and what it leaves out is named.
+    #[test]
+    fn the_grants_line_is_taken_and_what_it_leaves_out_is_named() {
+        let asks = words(&["model:5", "model:6", "every:1h", "product", "issue:draft"]);
+        let g = crate::grants(&format!("{C} model:7")).unwrap();
+        assert_eq!(
+            grants_line("demo", C, &asks, Some(&g)),
+            format!("TEHAS_PLUGIN_GRANTS_DEMO=\"{C} model:7 product\"")
+        );
+        assert!(crate::grants(&format!("{C} model:7 product")).is_ok());
+        let said = left_out(&asks).unwrap();
+        assert!(
+            said.contains("leaves out every:1h, issue:draft: not grantable"),
+            "{said}"
+        );
+        assert_eq!(left_out(&words(&["model:5", "product"])), None);
+        assert_eq!(does_ask("every:1h"), NOT_GRANTABLE);
+        assert_eq!(does_ask("product"), does(&Cap::Product));
     }
 
     #[test]

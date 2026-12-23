@@ -38,7 +38,7 @@ fn sources(dir: &str) -> Vec<(String, PathBuf)> {
 
 /// The crates the guard reads. The clock itself, `core/src/time.rs`, is
 /// left out: it is the one place that may read the host's clock.
-const DIRS: [&str; 10] = [
+const DIRS: [&str; 11] = [
     "src",
     "analytics/src",
     "attach/src",
@@ -47,6 +47,7 @@ const DIRS: [&str; 10] = [
     "dispatch/src",
     "mcp/src",
     "ops/src",
+    "plugin-manifest/src",
     "store/src",
     "xtask/src",
 ];
