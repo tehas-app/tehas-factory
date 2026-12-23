@@ -10,14 +10,15 @@
 //! Everything else a call carries upstream (the token, the scope, the
 //! handle, the request id, the addresses, the clock keys and the bot) is
 //! the supervisor's own, so this frame leaves room for it under the
-//! profile's `MAX_FRAME`.
+//! profile's `MAX_FRAME`. A reply has no such room to leave: it may fill
+//! `MAX_FRAME`, and its reader judges its length by that bound.
 
 use std::io::Read;
 
-use tehas_adapter_api::caller::end_of;
+use tehas_adapter_api::caller::{end_of, read_end, End};
 use tehas_adapter_api::frame::{Body, Item, Kind, MAX_FRAME};
 use tehas_adapter_api::sockets::Port;
-use tehas_ports::Outcome;
+use tehas_ports::{Outcome, Unread};
 
 /// The most bytes of the supervisor's own members of one upstream call:
 /// the token's handle, the scope, the handle, the request id, the
@@ -43,11 +44,12 @@ pub struct Ask {
     pub args: Item,
 }
 
-/// Why bytes are not one frame. Each closes the container's connection:
-/// past a fault the next frame's start is not known.
+/// Why bytes are not one frame, an ask or a reply. Each ends the
+/// connection: past a fault the next frame's start is not known.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refused {
-    /// A length of 0, or past [`FORGE_MAX`]: refused before the body.
+    /// A length of 0, or past the bound, [`FORGE_MAX`] for an ask and
+    /// [`MAX_FRAME`] for a reply: refused before the body.
     Length,
     /// Fewer bytes than the length named.
     Truncated,
@@ -55,7 +57,8 @@ pub enum Refused {
     Unreadable,
     /// A byte past the map, inside the length or after it.
     Trailing,
-    /// Not a map of exactly [`MEMBERS`].
+    /// An ask that is not a map of exactly [`MEMBERS`], or a reply that
+    /// is no map, or whose chunk is no bytes or stands beside an end.
     Members,
     /// A port word that names no port.
     Port,
@@ -78,14 +81,19 @@ pub fn exact(keys: &[&str]) -> bool {
             .all(|m| keys.iter().filter(|k| **k == *m).count() == 1)
 }
 
-/// The ask a frame's body holds: one map of the profile, exactly the
-/// three members, and not a byte more.
-pub fn body(bytes: &[u8]) -> Result<Ask, Refused> {
+/// One item of the profile, and not a byte more.
+fn whole(bytes: &[u8]) -> Result<Body, Refused> {
     let (read, end) = Body::read(bytes, 0, 0).map_err(|_| Refused::Unreadable)?;
     if end != bytes.len() {
         return Err(Refused::Trailing);
     }
-    let Item::Map(entries) = read.item_of() else {
+    Ok(read)
+}
+
+/// The ask a frame's body holds: one map of the profile, exactly the
+/// three members, and not a byte more.
+pub fn body(bytes: &[u8]) -> Result<Ask, Refused> {
+    let Item::Map(entries) = whole(bytes)?.item_of() else {
         return Err(Refused::Members);
     };
     let keys: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
@@ -242,6 +250,49 @@ pub fn reply(r: &Reply) -> Vec<u8> {
         }
     };
     framed(&body)
+}
+
+/// One reply read from `r`, the other way of [`reply`]: the head, its
+/// length judged by [`MAX_FRAME`] before the body, then exactly the body.
+/// Nothing unreadable is an answer: an end with neither an answer nor an
+/// outcome, and an outcome word this copy does not know, are
+/// `Unread(Inconsistent)`. The host's `cause` text is dropped.
+pub fn read_reply(r: &mut dyn Read) -> Result<Reply, Refused> {
+    let mut head = [0u8; 4];
+    r.read_exact(&mut head).map_err(|_| Refused::Truncated)?;
+    let len = usize::try_from(u32::from_be_bytes(head)).map_err(|_| Refused::Length)?;
+    if len == 0 || len > MAX_FRAME {
+        return Err(Refused::Length);
+    }
+    let mut bytes = vec![0u8; len];
+    r.read_exact(&mut bytes).map_err(|_| Refused::Truncated)?;
+    let body = whole(&bytes)?;
+    if !matches!(body.item_of(), Item::Map(_)) {
+        return Err(Refused::Members);
+    }
+    if let Some(chunk) = body.get("chunk") {
+        return match chunk {
+            Item::Bytes(bytes) if !body.has("ok") && !body.has("outcome") => {
+                Ok(Reply::Chunk(bytes))
+            }
+            _ => Err(Refused::Members),
+        };
+    }
+    // `read_end` sees only an outcome that is text: any other beside an
+    // `ok` would read as the answer.
+    if body.has("outcome") && body.text("outcome").is_none() {
+        return Ok(Reply::Outcome(Outcome::Unread(Unread::Inconsistent), None));
+    }
+    Ok(match read_end(&body) {
+        End::Answer(item) => Reply::Answer(item),
+        End::Outcome(outcome, _) => {
+            let rule = match outcome {
+                Outcome::Forbidden => body.text(RULE).and_then(Cause::of),
+                _ => None,
+            };
+            Reply::Outcome(outcome, rule)
+        }
+    })
 }
 
 /// A body behind its 4-byte length.

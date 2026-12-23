@@ -3388,7 +3388,7 @@ fn on_record(d: &Dev, id: &str) {
     .unwrap();
 }
 
-/// A comment on change #8 through forge.sock: Ok, or the outcome's word.
+/// A comment on change #8 through forge.sock: Ok, or the end in words.
 fn comment_8(sock: &Path) -> Result<(), String> {
     use tehas_adapter_api::typed::{decode, encode};
     let no = tehas_ports::ChangeNo::new(8).expect("no zero");
@@ -3398,13 +3398,13 @@ fn comment_8(sock: &Path) -> Result<(), String> {
         "comment-change",
         args,
     );
-    match end.get("ok") {
-        Some(item) => {
+    match end {
+        tehas_forge_supervise::wire::Reply::Answer(item) => {
             let got: tehas_ports::Got<tehas_ports::Posted<tehas_ports::CommentId>> =
                 decode(&item).map_err(|e| format!("{e:?}"))?;
             got.map(|_| ()).map_err(|o| format!("{o:?}"))
         }
-        None => Err(end.text("outcome").unwrap_or("none").to_string()),
+        other => Err(format!("{other:?}")),
     }
 }
 
@@ -3422,7 +3422,10 @@ fn an_app_token_sessions_write_is_held_to_the_project_pin() {
     fs::create_dir_all(d.t().join("fx")).unwrap();
     on_record(&d, "elsewhere");
     let sock = d.dev_behind(&[]);
-    assert_eq!(comment_8(&sock), Err("unread".to_string()));
+    assert_eq!(
+        comment_8(&sock),
+        Err("Outcome(Unread(Inconsistent), None)".to_string())
+    );
     write(d.t().join("fx/letgo"), "go\n");
     assert_eq!(d.dev_ended(), "0", "{}", read(d.t().join("calls/dev.out")));
     assert!(world.wrote().is_empty(), "{:?}", world.wrote());
