@@ -5,6 +5,32 @@
 //! `from` checks again. The files a write sends are not among them: the
 //! adapter reads them through `blobs`, by the sums the call names.
 
+/// What a site named in a done merge's answer that is not the branch it
+/// was to delete. The merge may be done all the same, so the caller hears
+/// `Unread` ([`Misnamed::outcome`]) and the host's log says which it was
+/// ([`crate::blobs::Given::misnamed`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Misnamed {
+    /// Text git refuses as a branch's name. The text is not kept: it is
+    /// whatever the component wrote.
+    NoBranch,
+    /// A branch, and not the change's own.
+    Another(tehas_ports::Branch),
+    /// A branch, where none was to be deleted.
+    NotAsked(tehas_ports::Branch),
+}
+
+impl Misnamed {
+    /// What the caller hears: the answer could not be read. It settles the
+    /// write by a read of the change and sends no merge on this answer.
+    pub fn outcome(&self) -> tehas_ports::Outcome {
+        tehas_ports::Outcome::Unread(match self {
+            Misnamed::NoBranch => tehas_ports::Unread::Malformed,
+            Misnamed::Another(_) | Misnamed::NotAsked(_) => tehas_ports::Unread::Inconsistent,
+        })
+    }
+}
+
 /// The write's types as the world writes them.
 pub mod to {
     use crate::bindings::tehas::adapter::outcome as w;
@@ -102,6 +128,7 @@ pub mod to {
 /// The write's types read back, each checked against what the ports' own
 /// constructors demand.
 pub mod from {
+    use super::Misnamed;
     use crate::bindings::tehas::adapter::outcome as w;
     use crate::cross::from::{
         blueprint_no, body, list, nonzero, outcome, sum, web_link, MALFORMED,
@@ -124,23 +151,23 @@ pub mod from {
     }
 
     /// The answer of a merge that was asked to delete the change's branch
-    /// `dropped`, or, with none, to delete nothing: the branch that still
-    /// stands, or none. The site says the merge is done, so a name that is
-    /// no branch, or not the one asked for, is no refusal and no plain
-    /// none either: it is unread, and the caller reads the change to know.
-    /// A name git refuses is `MALFORMED`; another branch than the one
-    /// asked for, or any where none was, is `Inconsistent`.
+    /// `dropped`, or, with none, to delete nothing: that branch, where it
+    /// still stands, or none. The site says the merge is done, so any
+    /// other name is no refusal and no plain none either: it is
+    /// [`Misnamed`], unread to the caller, who reads the change to know.
     pub fn left_branch(
         named: Option<String>,
         dropped: Option<&p::Branch>,
-    ) -> p::Got<Option<p::Branch>> {
-        let Some(named) = named.map(branch).transpose()? else {
+    ) -> Result<Option<p::Branch>, Misnamed> {
+        let Some(named) = named else {
             return Ok(None);
         };
-        if dropped != Some(&named) {
-            return Err(p::Outcome::Unread(p::Unread::Inconsistent));
+        let named = branch(named).map_err(|_| Misnamed::NoBranch)?;
+        match dropped {
+            Some(own) if *own == named => Ok(Some(named)),
+            Some(_) => Err(Misnamed::Another(named)),
+            None => Err(Misnamed::NotAsked(named)),
         }
-        Ok(Some(named))
     }
 
     pub fn merge_how(v: w::MergeHow) -> p::MergeHow {
@@ -218,7 +245,7 @@ pub mod from {
 /// Each write type crosses to the world's and back as itself.
 #[cfg(test)]
 mod tests {
-    use super::{from, to};
+    use super::{from, to, Misnamed};
     use tehas_ports as p;
 
     fn sum() -> p::Sum {
@@ -288,14 +315,14 @@ mod tests {
         );
     }
 
-    /// The merge is done wherever the site answers so, so what it names
-    /// beside it is a branch, none, or unread: never a refusal, and never
-    /// a none where something was named.
+    /// The merge is done wherever the site answers so: the change's own
+    /// branch is the answer, and any other name is unread, never a refusal
+    /// and never a none.
     #[test]
-    fn a_left_branch_is_the_one_asked_for_or_unread() {
+    fn only_the_changes_own_branch_is_an_answer_and_any_other_name_is_unread() {
         let work = p::Branch::new("work").unwrap();
         let named = |s: &str| Some(s.to_string());
-        let unread = |why| Err(p::Outcome::Unread(why));
+        let branch = |s: &str| p::Branch::new(s).unwrap();
         assert_eq!(from::left_branch(None, None), Ok(None));
         assert_eq!(from::left_branch(None, Some(&work)), Ok(None));
         assert_eq!(
@@ -306,17 +333,27 @@ mod tests {
             for dropped in [Some(&work), None] {
                 assert_eq!(
                     from::left_branch(named(bad), dropped),
-                    unread(p::Unread::Malformed),
+                    Err(Misnamed::NoBranch),
                     "{bad:?}"
                 );
             }
         }
-        for (other, dropped) in [("main", Some(&work)), ("Work", Some(&work)), ("work", None)] {
+        for other in ["main", "Work"] {
             assert_eq!(
-                from::left_branch(named(other), dropped),
-                unread(p::Unread::Inconsistent),
-                "{other:?} of {dropped:?}"
+                from::left_branch(named(other), Some(&work)),
+                Err(Misnamed::Another(branch(other)))
             );
+        }
+        assert_eq!(
+            from::left_branch(named("work"), None),
+            Err(Misnamed::NotAsked(work.clone()))
+        );
+        for (why, unread) in [
+            (Misnamed::NoBranch, p::Unread::Malformed),
+            (Misnamed::Another(work.clone()), p::Unread::Inconsistent),
+            (Misnamed::NotAsked(work), p::Unread::Inconsistent),
+        ] {
+            assert_eq!(why.outcome(), p::Outcome::Unread(unread));
         }
     }
 

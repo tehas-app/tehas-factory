@@ -11,7 +11,9 @@
 //! them at T4.7.
 
 use super::{sha256, Found, Handles};
-use tehas_ports::{AccountKind, At, Body, Comment, Depth, TicketState, Write};
+use tehas_ports::{
+    AccountKind, At, Body, ChangeDigest, ChangeNo, ChangeState, Comment, Depth, TicketState, Write,
+};
 use tehas_ports::{Bound, TicketKey, Window};
 
 /// A comment made this long before the row still counts: the host's clock
@@ -36,6 +38,23 @@ pub fn by_marks(row: &Write, marks: &[tehas_ports::Mark]) -> Option<Found> {
         _ => return None,
     };
     Some(found(marks.contains(mark) == on))
+}
+
+/// `MergeAs`: the row's change as read now, `change`, is merged at the
+/// row's head. Whose merge it was is not asked: merged there is what the
+/// write asks for. Open, closed unmerged or merged at another head, it is
+/// not there, and the caller decides afresh from the same read. A branch
+/// the site named is not in the row; the caller that wants it reads the
+/// branch.
+pub fn by_merge(row: &Write, change: &ChangeDigest) -> Option<Found> {
+    let Write::MergeAs { no, head, .. } = row else {
+        return None;
+    };
+    if change.no != *no {
+        return None;
+    }
+    let merged = matches!(change.state, ChangeState::Merged { .. });
+    Some(found(merged && change.head_commit == *head))
 }
 
 /// `TicketNote` and `CommentChange`: a comment made at or after `at`, the
@@ -103,6 +122,19 @@ pub fn notes(ticket: &TicketKey, h: &mut Handles, bound: Bound) -> Option<Vec<Co
     })
 }
 
+/// The digest of change `no` as read now. Its digest alone: the whole
+/// change answers Cut past its bound of files or comments, and its row
+/// would never settle. None when the read failed or names no such change.
+fn digest(no: ChangeNo, h: &mut Handles, bound: Bound) -> Option<ChangeDigest> {
+    let filter = tehas_ports::ChangeFilter {
+        states: tehas_ports::ChangeStates::All,
+        numbers: vec![no],
+        ..Default::default()
+    };
+    let changes = h.code_host.changes(&filter, bound).ok()?;
+    changes.into_items().into_iter().find(|d| d.no == no)
+}
+
 /// Whether `write` is there, read through `h` by the rule of its kind,
 /// counting what was made at or after `since` (less the rule's slack).
 /// `bound`: how many comments a read of a blueprint or change takes.
@@ -133,18 +165,9 @@ pub fn read(write: &Write, h: &mut Handles, since: At, bound: Bound) -> Option<F
         }
         Write::TicketNote { ticket, .. } => by_comments(write, &notes(ticket, h, bound)?, since),
         Write::MarkChange { no, .. } | Write::UnmarkChange { no, .. } => {
-            // Its digest alone: the whole change answers Cut past its
-            // bound of files or comments, and its marks would never
-            // settle.
-            let filter = tehas_ports::ChangeFilter {
-                states: tehas_ports::ChangeStates::All,
-                numbers: vec![*no],
-                ..Default::default()
-            };
-            let changes = h.code_host.changes(&filter, bound).ok()?;
-            let digest = changes.items().iter().find(|d| d.no == *no)?;
-            by_marks(write, &digest.marks)
+            by_marks(write, &digest(*no, h, bound)?.marks)
         }
+        Write::MergeAs { no, .. } => by_merge(write, &digest(*no, h, bound)?),
         Write::CommentChange { no, .. } => {
             let change = h.code_host.change(*no, bound).ok()?;
             by_comments(write, &change.comments, since)
@@ -165,10 +188,10 @@ fn sum_of(body: &Body) -> Option<(String, u64)> {
 mod tests {
     use super::*;
     use std::num::NonZeroU64;
-    use tehas_ports::fake::{FakeSite, World, FACTORY};
+    use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World, FACTORY};
     use tehas_ports::{
-        AccountKind, Actor, BlueprintNo, Bound, Caller, ChangeNo, Mark, Marker, Sha256, Site,
-        Standing, State, Sum, TicketKey,
+        AccountKind, Actor, BlueprintNo, Bound, Caller, ChangeNo, CommitId, Mark, Marker, MergeHow,
+        NoBlobs, Sha256, Site, Standing, State, Sum, TicketKey,
     };
 
     fn ticket() -> TicketKey {
@@ -441,5 +464,49 @@ mod tests {
 
         // A kind no rule reads yet stays unknown.
         assert_eq!(read(&Write::Prepare, &mut h, since, bound), None);
+    }
+
+    /// A merge of change 9 at `head`.
+    fn merge(head: &CommitId) -> Write {
+        Write::MergeAs {
+            no: change(),
+            head: head.clone(),
+            how: MergeHow::Squash,
+            subject: None,
+            drop_head: true,
+        }
+    }
+
+    /// A merge is there when its change is merged at its head, and not
+    /// while it is open, nor merged at another; a read that fails, and one
+    /// of another change or kind, cannot tell.
+    #[test]
+    fn a_merge_is_read_by_its_changes_state_at_its_head() {
+        let world = World::new().change(9, "work", |c| c.title("work"));
+        let mut h = handles(&world);
+        let (since, bound) = (world.now(), Bound::new(50).unwrap());
+        let head = world.head("work").unwrap();
+        let row = merge(&head);
+        assert_eq!(read(&row, &mut h, since, bound), Some(Found::NotSent));
+        h.writes.send(&row, &NoBlobs).unwrap();
+        assert_eq!(read(&row, &mut h, since, bound), Some(Found::Landed));
+        let other = merge(&CommitId::new("a".repeat(40)).unwrap());
+        assert_eq!(read(&other, &mut h, since, bound), Some(Found::NotSent));
+        let merged = digest(change(), &mut h, bound).unwrap();
+        assert_eq!(by_merge(&note("x"), &merged), None);
+        let of_8 = Write::MergeAs {
+            no: ChangeNo::new(8).unwrap(),
+            head,
+            how: MergeHow::Squash,
+            subject: None,
+            drop_head: true,
+        };
+        assert_eq!(by_merge(&of_8, &merged), None);
+        let site = Faulty::new(FakeSite::new(&world))
+            .on(Op::CodeHost(CodeHostOp::Changes), Fault::Unreachable);
+        h.code_host = site
+            .code_host(&Actor::Operator, Caller::new("test"))
+            .unwrap();
+        assert_eq!(read(&row, &mut h, since, bound), None);
     }
 }

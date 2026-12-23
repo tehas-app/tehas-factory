@@ -5433,7 +5433,8 @@ impl<T: Http + Sinks + Given + Send + 'static> CodeHostWrites for CodeHostWrites
     /// the change's own head, never one the adapter names, and a head in
     /// another project, or the project's default branch, refuses the merge
     /// `Refused(Invalid)` with nothing written. A branch the answer names
-    /// is held to that one (`from::left_branch`).
+    /// is held to that one (`from::left_branch`): any other is `Unread`,
+    /// and the host's log says which it was (`Given::misnamed`).
     fn merge_as(
         &mut self,
         no: ChangeNo,
@@ -5454,11 +5455,12 @@ impl<T: Http + Sinks + Given + Send + 'static> CodeHostWrites for CodeHostWrites
             None
         };
         let entry = en_merge_as(no, head, subject, dropped.as_ref());
+        let change = no;
         let no = no.get().to_string();
         let head = head.as_str().to_string();
         let how = to::merge_how(how);
         let subject = subject.map(str::to_string);
-        self.writes.ask_export(
+        let left = self.writes.ask_export(
             self.writes.until,
             Some(MERGE_AS),
             &entry,
@@ -5477,8 +5479,13 @@ impl<T: Http + Sinks + Given + Send + 'static> CodeHostWrites for CodeHostWrites
                     ),
                 )
             }),
-            |left| from::left_branch(left, dropped.as_ref()),
-        )
+            |left| Ok(from::left_branch(left, dropped.as_ref())),
+        )?;
+        left.map_err(|why| {
+            let mut pass = lock(&self.writes.pass);
+            pass.store.data_mut().misnamed(change, &why);
+            why.outcome()
+        })
     }
 }
 

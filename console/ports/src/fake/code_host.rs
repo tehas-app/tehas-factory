@@ -779,8 +779,8 @@ fn merge_change(
 }
 
 /// Delete the branch of the merged change at `at`, where it still points
-/// at `head`; the branch, where it still stands. The default branch, and a
-/// branch an open change merges into, are kept. One already gone is none.
+/// at `head`; the branch, where it still stands. A branch an open change
+/// merges into is kept. One already gone is none.
 fn drop_branch(s: &mut State, at: usize, head: &CommitId) -> Option<Branch> {
     let name = s.changes[at].head.clone();
     let based = s
@@ -788,7 +788,7 @@ fn drop_branch(s: &mut State, at: usize, head: &CommitId) -> Option<Branch> {
         .iter()
         .any(|c| c.base == name && c.state == ChangeState::Open);
     let stands_at = s.branch_at(&name)?;
-    if name == s.default_branch || based || stands_at != *head {
+    if based || stands_at != *head {
         return Some(name);
     }
     s.branches.retain(|(b, _)| *b != name);
@@ -1056,7 +1056,7 @@ impl CodeHostWrites for Handle {
         self.write(Op::CodeHost(CodeHostOp::MergeAs), |s, ctx| {
             let at = at_change(s, no)?;
             let c = s.changes[at].clone();
-            if drop_head && c.fork {
+            if drop_head && (c.fork || c.head == s.default_branch) {
                 return Err(Outcome::Refused(Refusal::Invalid));
             }
             if matches!(c.state, ChangeState::Merged { .. }) && c.head_commit == *head {

@@ -71,6 +71,7 @@ use tehas_adapter_api::bindings::tehas::adapter::{blobs as wb, http as wh, log a
 use tehas_adapter_api::blobs::{Files, Given};
 use tehas_adapter_api::credential::Minter;
 use tehas_adapter_api::credential::{self as cred, CredentialHost, Method};
+use tehas_adapter_api::cross::Misnamed;
 use tehas_adapter_api::frame::Item;
 use tehas_adapter_api::http::grant::{Body, Call, Credential, Grant, Limits, Origin};
 use tehas_adapter_api::http::wire::{Cause, Decision, Fault, Incoming, Outgoing, Stamp, Wire};
@@ -2076,6 +2077,12 @@ impl Given for Data {
     /// no writes, whatever call the table named (`Data::enter`).
     fn stranger(&mut self, bare: bool) {
         self.stranger = bare;
+    }
+
+    /// A merge-as that named what is not the branch it was to delete is a
+    /// line of the log: the caller hears only that the answer is unread.
+    fn misnamed(&mut self, no: ChangeNo, why: &Misnamed) {
+        eprintln!("adapter[{}]: {}", self.instance, misnamed_line(no, why));
     }
 
     /// The host's own reading of the standing pair of the call in

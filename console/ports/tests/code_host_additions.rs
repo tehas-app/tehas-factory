@@ -96,6 +96,52 @@ fn merge_as_drops_no_branch_of_another_project() {
 }
 
 #[test]
+fn merge_as_drops_no_default_branch() {
+    for w in both() {
+        let no = first_change(&w);
+        let w = w.change(no, "main", |c| c.title("from main"));
+        let wrote = w.wrote().len();
+        ok(laws::code_host::merge_as_drops_no_default_branch(
+            writes(&w, &full()).as_mut(),
+            cn(no),
+        ));
+        assert_eq!(w.wrote().len(), wrote, "the refused merge wrote nothing");
+    }
+}
+
+#[test]
+fn merge_as_of_one_merged_at_another_head_is_not_mergeable() {
+    for w in both() {
+        let no = first_change(&w);
+        let w = w.change(no, "work", |c| c.title("work"));
+        let pusher = w.clone();
+        ok(
+            laws::code_host::merge_as_of_one_merged_at_another_head_is_not_mergeable(
+                writes(&w, &full()).as_mut(),
+                cn(no),
+                &mut |b: &Branch| {
+                    pusher.push(b.as_str(), "more work", OPERATOR);
+                },
+            ),
+        );
+    }
+}
+
+#[test]
+fn merge_as_of_a_closed_change_is_not_mergeable() {
+    for w in both() {
+        let no = first_change(&w);
+        let w = w.change(no, "work", |c| c.title("work"));
+        ok(
+            laws::code_host::merge_as_of_a_closed_change_is_not_mergeable(
+                writes(&w, &full()).as_mut(),
+                cn(no),
+            ),
+        );
+    }
+}
+
+#[test]
 fn merge_as_names_a_branch_that_moved() {
     for w in both() {
         let no = first_change(&w);
@@ -170,10 +216,10 @@ fn stacked() -> World {
     w
 }
 
-/// The fake names a branch it keeps: one another open change merges into,
-/// and the default branch. A branch gone before the merge is none.
+/// The fake names a branch it keeps because another open change merges
+/// into it. A branch gone before the merge is none.
 #[test]
-fn the_fake_names_each_branch_it_keeps() {
+fn the_fake_names_a_branch_it_keeps_and_none_that_is_gone() {
     let work = Some(Branch::new("work").unwrap());
     let w = stacked();
     let head = w.head("work").unwrap();
@@ -183,13 +229,6 @@ fn the_fake_names_each_branch_it_keeps() {
         assert_eq!(left, Ok(work.clone()));
         assert_eq!(w.head("work"), Some(head.clone()));
     }
-    let w = World::new();
-    let main = w.head("main").unwrap();
-    let w = w.change(50, "main", |c| c.title("from main"));
-    assert_eq!(
-        writes(&w, &full()).merge_as(cn(50), &main, MergeHow::Squash, None, true),
-        Ok(Some(Branch::new("main").unwrap()))
-    );
     let w = World::new().change(50, "work", |c| c.title("work"));
     let head = w.head("work").unwrap();
     w.forget_branch("work");
@@ -447,9 +486,14 @@ fn faulty_answers_its_fault_for_the_new_methods_and_writes_nothing() {
 
 /// The impls of a code host whose methods are those of the handle it
 /// holds as `.0`, but the four new ones: those are the traits' own, or
-/// `$extra`.
+/// `$extra`. A `$change` stands for the read of one change.
 macro_rules! forwarding {
     ($ty:ty { $($extra:item)* }) => {
+forwarding!([$ty] [fn change(&mut self, no: ChangeNo, bound: Bound) -> Got<Change> {
+    self.0.change(no, bound)
+}] { $($extra)* });
+    };
+    ([$ty:ty] [$change:item] { $($extra:item)* }) => {
 impl Reports for $ty {
     fn take_reports(&mut self) -> Got<Vec<Report>> {
         self.0.take_reports()
@@ -478,9 +522,7 @@ impl CodeHost for $ty {
     fn changes(&mut self, filter: &ChangeFilter, bound: Bound) -> Got<Whole<ChangeDigest>> {
         self.0.changes(filter, bound)
     }
-    fn change(&mut self, no: ChangeNo, bound: Bound) -> Got<Change> {
-        self.0.change(no, bound)
-    }
+    $change
     fn changed_files(&mut self, no: ChangeNo, bound: Bound) -> Got<Whole<ChangedFile>> {
         self.0.changed_files(no, bound)
     }
@@ -641,6 +683,148 @@ forwarding!(Once {
         Ok(if drop_head { left } else { Some(c.head) })
     }
 });
+
+/// A broken host that names another branch than the change's, from its
+/// merge number `.1` on.
+struct Misnames(Box<dyn CodeHostWrites + Send>, u32);
+
+forwarding!(Misnames {
+    fn merge_as(
+        &mut self,
+        no: ChangeNo,
+        head: &CommitId,
+        how: MergeHow,
+        subject: Option<&str>,
+        drop_head: bool,
+    ) -> Got<Option<Branch>> {
+        let left = self.0.merge_as(no, head, how, subject, drop_head)?;
+        self.1 = self.1.saturating_sub(1);
+        Ok(if drop_head && self.1 == 0 { Branch::new("main").ok() } else { left })
+    }
+});
+
+/// A broken host that merges again at the second ask: the change it reads
+/// then has another merge commit. `.1` counts the merges asked.
+struct Remerges(Box<dyn CodeHostWrites + Send>, u32);
+
+forwarding!([Remerges] [fn change(&mut self, no: ChangeNo, bound: Bound) -> Got<Change> {
+    let mut c = self.0.change(no, bound)?;
+    if let (true, ChangeState::Merged { commit, .. }) = (self.1 > 1, &mut c.digest.state) {
+        *commit = CommitId::new("b".repeat(40)).ok();
+    }
+    Ok(c)
+}] {
+    fn merge_as(
+        &mut self,
+        no: ChangeNo,
+        head: &CommitId,
+        how: MergeHow,
+        subject: Option<&str>,
+        drop_head: bool,
+    ) -> Got<Option<Branch>> {
+        self.1 += 1;
+        self.0.merge_as(no, head, how, subject, drop_head)
+    }
+});
+
+/// A broken host of a change no longer open: it deletes the branch it is
+/// asked to, whatever head was merged, and says done where `.2`.
+struct Careless(Box<dyn CodeHostWrites + Send>, World, bool);
+
+forwarding!(Careless {
+    fn merge_as(
+        &mut self,
+        no: ChangeNo,
+        head: &CommitId,
+        how: MergeHow,
+        subject: Option<&str>,
+        drop_head: bool,
+    ) -> Got<Option<Branch>> {
+        let c = self.0.change(no, ALL_MAX)?.digest;
+        if c.state == ChangeState::Open {
+            return self.0.merge_as(no, head, how, subject, drop_head);
+        }
+        if drop_head {
+            self.1.forget_branch(c.head.as_str());
+        }
+        if self.2 { Ok(None) } else { Err(Outcome::Refused(Refusal::NotMergeable)) }
+    }
+});
+
+/// A host that says a merge at another head, or of a closed change, is
+/// done, and one that refuses it and deletes the branch all the same,
+/// break the laws. So does one that drops the default branch.
+#[test]
+fn a_host_careless_of_a_change_no_longer_open_breaks_the_laws() {
+    for (says_done, what) in [(true, "answered Ok(None)"), (false, "and is at None")] {
+        let host = |w: &World| Careless(writes(w, &full()), w.clone(), says_done);
+        let w = World::new().change(50, "work", |c| c.title("work"));
+        let e =
+            laws::code_host::merge_as_of_a_closed_change_is_not_mergeable(&mut host(&w), cn(50))
+                .unwrap_err();
+        assert_eq!(
+            e.law,
+            "code_host::merge_as_of_a_closed_change_is_not_mergeable"
+        );
+        assert!(e.what.contains(what), "{}", e.what);
+        let w = World::new().change(50, "work", |c| c.title("work"));
+        let pusher = w.clone();
+        let e = laws::code_host::merge_as_of_one_merged_at_another_head_is_not_mergeable(
+            &mut host(&w),
+            cn(50),
+            &mut |b| {
+                pusher.push(b.as_str(), "more work", OPERATOR);
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            e.law,
+            "code_host::merge_as_of_one_merged_at_another_head_is_not_mergeable"
+        );
+        assert!(e.what.contains(what), "{}", e.what);
+    }
+    // Merged though it was asked to drop the default branch.
+    let w = World::new().change(50, "main", |c| c.title("from main"));
+    let e = laws::code_host::merge_as_drops_no_default_branch(
+        &mut DropsFirst(writes(&w, &full()), w.clone()),
+        cn(50),
+    )
+    .unwrap_err();
+    assert_eq!(e.law, "code_host::merge_as_drops_no_default_branch");
+}
+
+/// A host that names another branch, at once or at the second ask alone,
+/// and one that merges again at the second ask, break the laws.
+#[test]
+fn a_host_that_misnames_or_merges_again_breaks_the_laws() {
+    let fixture = || {
+        World::new()
+            .change(50, "drop", |c| c.title("drop"))
+            .change(51, "keep", |c| c.title("keep"))
+    };
+    let named = "the merge of Branch(\"drop\") names Branch(\"main\")";
+    let w = fixture();
+    let e = laws::code_host::merge_as_drops_the_head_only_after_the_merge(
+        &mut Misnames(writes(&w, &full()), 1),
+        cn(50),
+        cn(51),
+    )
+    .unwrap_err();
+    assert_eq!(
+        e.law,
+        "code_host::merge_as_drops_the_head_only_after_the_merge"
+    );
+    assert_eq!(e.what, named);
+    let w = fixture();
+    let again = laws::code_host::merge_as_again_is_done_again;
+    let e = again(&mut Misnames(writes(&w, &full()), 2), cn(50), cn(51)).unwrap_err();
+    assert_eq!(e.law, "code_host::merge_as_again_is_done_again");
+    assert_eq!(e.what, named);
+    let w = fixture();
+    let e = again(&mut Remerges(writes(&w, &full()), 0), cn(50), cn(51)).unwrap_err();
+    assert_eq!(e.law, "code_host::merge_as_again_is_done_again");
+    assert!(e.what.contains("and asked again as"), "{}", e.what);
+}
 
 #[test]
 fn a_host_silent_of_a_branch_it_keeps_breaks_the_laws() {

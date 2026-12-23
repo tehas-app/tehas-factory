@@ -30,8 +30,8 @@ use tehas_adapter_api::blobs::{Files, Given};
 use tehas_adapter_api::shim::{BotId, StandingRead};
 use tehas_adapter_api::{cross, Adapter};
 use tehas_ports::{
-    AccountId, Actor, At, Blobs, Caller, Got, Identity, Links, Login, Outcome, ProjectId, Refusal,
-    SameItem, Site, Sum, Took, Unread, Whole,
+    AccountId, Actor, At, Blobs, Caller, ChangeNo, Got, Identity, Links, Login, Outcome, ProjectId,
+    Refusal, SameItem, Site, Sum, Took, Unread, Whole,
 };
 use wasmtime::component::{Component, Linker, Resource, ResourceTable, ResourceType};
 use wasmtime::{
@@ -831,6 +831,8 @@ pub struct Host {
     /// oldest first: the laws read back which entry named the factory's
     /// own account.
     entered: Entered,
+    /// What a merge-as misnamed, with its change, oldest first.
+    misnamed: Misnames,
     /// The bot of the entry now entering, set by `owner` just before the
     /// same entry's `bounded`.
     pending_bot: Option<Option<std::num::NonZeroU64>>,
@@ -840,6 +842,9 @@ pub struct Host {
 
 /// The end the shim gave each port call, oldest first.
 pub type Ends = Arc<Mutex<Vec<At>>>;
+
+/// What each merge-as misnamed, as the shim told the host (`HostGives`).
+pub type Misnames = Arc<Mutex<Vec<(ChangeNo, cross::Misnamed)>>>;
 
 /// What the shim entered, in order: each entry's port method (None for
 /// one that calls none) beside the factory's own account id it brought.
@@ -900,6 +905,14 @@ impl Given for Host {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .push((call.map(|(m, _)| m.to_string()), bot));
+    }
+
+    /// What a merge-as misnamed, as the host's log would be told it.
+    fn misnamed(&mut self, no: ChangeNo, why: &cross::Misnamed) {
+        self.misnamed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((no, why.clone()));
     }
 
     /// The host the ports' fake answers its remotes of: the one host the
@@ -1471,6 +1484,8 @@ pub struct HostGives {
     /// Where the host keeps the entries the shim entered, for the laws
     /// that read them back.
     pub entered: Entered,
+    /// Where the host keeps what a merge-as misnamed.
+    pub misnamed: Misnames,
     /// Where the ends of the port calls go; each then takes over a second.
     pub slow: Option<Ends>,
 }
@@ -1485,6 +1500,7 @@ impl HostGives {
             pin: None,
             bot: Arc::new(std::num::NonZeroU64::new(tehas_ports::fake::FACTORY_ID)),
             entered: Arc::default(),
+            misnamed: Arc::default(),
             slow: None,
         }
     }
@@ -1513,6 +1529,7 @@ pub fn made_linked(
             sunk: Vec::new(),
             files: Files::default(),
             entered: gives.entered.clone(),
+            misnamed: gives.misnamed.clone(),
             pending_bot: None,
             slow: gives.slow,
         },

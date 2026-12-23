@@ -2617,11 +2617,11 @@ mod tests {
         assert!(sent_before > sent, "the change was read to judge it");
     }
 
-    /// A merge that names a branch that still stands is the answer of its
+    /// A merge that names the change's branch, still standing, is the answer of its
     /// call, and no failure in the record's eyes: the branch crosses as
     /// the handle gave it, the first time and asked again.
     #[test]
-    fn a_merge_as_that_names_a_branch_is_an_answer_and_no_failure() {
+    fn a_merge_as_that_names_the_changes_branch_is_an_answer_and_no_failure() {
         let world = World::new().change(50, "work", |c| c.title("work"));
         let site = FakeSite::new(&world);
         let actor = p::Actor::Ours(p::Scope::CycleMerge);

@@ -1438,6 +1438,9 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("code_host", L("merge_as_at_a_moved_head_is_a_conflict"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
     ("code_host", L("merge_as_drops_the_head_only_after_the_merge"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
     ("code_host", L("merge_as_drops_no_branch_of_another_project"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
+    ("code_host", L("merge_as_drops_no_default_branch"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
+    ("code_host", L("merge_as_of_one_merged_at_another_head_is_not_mergeable"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
+    ("code_host", L("merge_as_of_a_closed_change_is_not_mergeable"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
     ("code_host", L("merge_as_sets_a_subject_or_refuses_it"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
     ("code_host", L("merge_as_names_a_branch_that_moved"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
     ("code_host", L("merge_as_again_is_done_again"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
@@ -2827,6 +2830,25 @@ fn code_host_laws() {
     score.law("merge_as_drops_no_branch_of_another_project", || {
         let mut h = open!("code_host", cw());
         laws::code_host::merge_as_drops_no_branch_of_another_project(h.as_mut(), cn(21))
+    });
+    score.law("merge_as_drops_no_default_branch", || {
+        let mut h = open!("code_host", cw());
+        laws::code_host::merge_as_drops_no_default_branch(h.as_mut(), cn(20))
+    });
+    score.law(
+        "merge_as_of_one_merged_at_another_head_is_not_mergeable (no push: recordings)",
+        || {
+            let mut h = open!("code_host", cw());
+            laws::code_host::merge_as_of_one_merged_at_another_head_is_not_mergeable(
+                h.as_mut(),
+                cn(20),
+                &mut |_| {},
+            )
+        },
+    );
+    score.law("merge_as_of_a_closed_change_is_not_mergeable", || {
+        let mut h = open!("code_host", cw());
+        laws::code_host::merge_as_of_a_closed_change_is_not_mergeable(h.as_mut(), cn(20))
     });
     score.law(
         "merge_as_names_a_branch_that_moved (no push: recordings)",

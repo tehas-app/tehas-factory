@@ -14,6 +14,8 @@ mod code_host_writes;
 mod runs;
 mod ticket_writes;
 
+pub use code_host_writes::Misnamed;
+
 /// The ports' types as the world writes them.
 pub mod to {
     use crate::bindings::tehas::adapter::outcome as w;

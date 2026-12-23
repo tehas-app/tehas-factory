@@ -422,11 +422,11 @@ mod tests {
         assert_eq!(flag(&asked[3], "--result"), "ok");
     }
 
-    /// A merge that names a branch that still stands is settled done, and
+    /// A merge that names the change's branch, still standing, is settled done, and
     /// its caller hears the branch, though the store did not take the
     /// settle.
     #[test]
-    fn a_merge_that_names_a_branch_is_done_and_its_caller_hears_it() {
+    fn a_merge_that_names_the_changes_branch_is_done_and_its_caller_hears_it() {
         let merge = Write::MergeAs {
             no: tehas_ports::ChangeNo::new(50).unwrap(),
             head: tehas_ports::CommitId::new("a".repeat(40)).unwrap(),

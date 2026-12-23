@@ -10,8 +10,8 @@
 //! reports and its meter named as the runs'. Served on the cycle's socket
 //! under the merge grant, a merge-as of the 3.0.0 component is refused so
 //! before the host's own look at whose change it is: the site is asked
-//! nothing. A branch a merge-as of the 3.1.0 component names reaches the
-//! write's receipt through all of it.
+//! nothing. The change's own branch, named by a merge-as of the 3.1.0
+//! component, reaches the write's receipt through all of it.
 
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -430,12 +430,12 @@ fn a_merge_as_under_the_merge_grant_sends_a_component_of_3_0_0_nothing() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// A branch the component names crosses the shim, the server and the
-/// caller's site whole, to the write's receipt: the merge is done, on the
-/// first ask and on the next. One the component misnames is unread there
-/// too, never a refusal.
+/// The change's own branch, named by the component, crosses the shim, the
+/// server and the caller's site whole, to the write's receipt: the merge
+/// is done, on the first ask and on the next. Any other name is unread
+/// there too, never a refusal.
 #[test]
-fn a_branch_the_component_names_reaches_the_receipt_through_the_served_host() {
+fn the_changes_branch_the_component_names_reaches_the_receipt_through_the_served_host() {
     let _ = probe::probe(Kind::Forward);
     let work = Branch::new("work").unwrap();
     for (lie, want) in [
@@ -498,8 +498,9 @@ fn a_branch_the_component_names_reaches_the_receipt_through_the_served_host() {
             subject: None,
             drop_head: true,
         };
-        for _ in 0..2 {
-            assert_eq!(writer.send(&write, &NoBlobs), want);
+        assert_eq!(writer.send(&write, &NoBlobs), want);
+        if want.is_ok() {
+            assert_eq!(writer.send(&write, &NoBlobs), want, "asked again");
         }
         drop(writer);
         drop(served);

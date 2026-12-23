@@ -508,6 +508,36 @@ fn cut_line(cut: usize) -> String {
     )
 }
 
+/// The most characters of a branch's name a line of the log shows.
+const BRANCH_SHOWN: usize = 100;
+
+/// The host's line for a merge-as of change `no` that named what is not
+/// the branch it was to delete: which of the three it was, and that the
+/// merge was sent. A merge the project's pin refused is the same `Unread`
+/// to its caller, was not sent, and has no such line. Text git
+/// refuses as a name is not shown at all. A branch's name comes last in
+/// the line, without the characters a reader does not see, its other
+/// control characters replaced as in any line from outside
+/// (`tehas_core::text::trim`), and cut at [`BRANCH_SHOWN`].
+fn misnamed_line(no: ChangeNo, why: &Misnamed) -> String {
+    let (what, named) = match why {
+        Misnamed::NoBranch => ("a name git refuses", None),
+        Misnamed::Another(b) => ("another branch than the change's own", Some(b)),
+        Misnamed::NotAsked(b) => ("a branch where none was to be deleted", Some(b)),
+    };
+    let line = format!(
+        "merge-as of change {}: the merge was sent and may be done, and its answer names {what}: read the change before another merge",
+        no.get()
+    );
+    let Some(named) = named else {
+        return line;
+    };
+    let seen = tehas_core::text::trim(&tehas_core::text::shown(named.as_str()));
+    let short: String = seen.chars().take(BRANCH_SHOWN).collect();
+    let cut = if short.len() < seen.len() { "..." } else { "" };
+    format!("{line}; it names {short}{cut}")
+}
+
 /// The answer of a persisted read as the host hands it on: unchanged
 /// where the check proves every node; cut, and handed on cut, where
 /// the check refuses and the references can be cut so that it proves every

@@ -197,6 +197,12 @@ fn answer(mut line: Line, kept: &Mutex<Vec<Frame>>) {
             // A blueprint comment's answer as the host types it: a cycle's
             // blueprint write is read by the rules on its way back.
             "comment" => line.send(Kind::End, f.call, ok(commented())),
+            // A merge that may be done, its answer unread.
+            "merge-as" => {
+                let unread = p::Outcome::Unread(p::Unread::Inconsistent);
+                let end = tehas_adapter_api::caller::end_of(&unread, None);
+                line.send(Kind::End, f.call, end);
+            }
             // A refusal with the host's own diagnostic beside it.
             "merge-ways" => {
                 let end =
@@ -622,11 +628,33 @@ fn through_the_host_an_edit_lands_and_the_hosts_own_merge_check_holds() {
     c.close();
 }
 
-/// Through the host's own socket over the ports' fake: a merge that names
-/// a branch that still stands reaches the container as the host's answer,
-/// the branch with it, on the first ask and on the next.
+/// A merge whose answer did not read may be done. The container hears it
+/// as unread, neither done nor refused, and the supervisor sends the merge
+/// no second time on it: what is asked next is the container's, and a read
+/// of the change is served on the same socket.
 #[test]
-fn a_branch_a_merge_as_names_reaches_the_container() {
+fn an_unread_merge_as_is_sent_once_and_told_as_unread() {
+    let host = Host::start();
+    let mut c = Container::on(edge(host.dir.clone(), Who::CycleMerge));
+    let head = p::CommitId::new("a".repeat(40)).expect("a commit");
+    let args = encode(&(ch(50), head, p::MergeHow::Squash, None::<String>, true));
+    c.ask(Port::CodeHostWrites, "merge-as", args.expect("encodes"));
+    let end = c.until_end();
+    assert_eq!(end.len(), 1, "{end:?}");
+    assert_eq!(end[0].text("outcome"), Some("unread"), "{end:?}");
+    assert_eq!(end[0].get("ok"), None, "{end:?}");
+    let read = encode(&(ch(50), p::Bound::new(10).expect("a bound"))).expect("encodes");
+    c.ask(Port::CodeHost, "change", read);
+    assert!(is_ok(&c.until_end()), "the read of the change is served");
+    assert_eq!(host.calls("merge-as").len(), 1, "the merge is sent once");
+    c.close();
+}
+
+/// Through the host's own socket over the ports' fake: a merge that names
+/// the change's branch, still standing, reaches the container as the
+/// host's answer, the branch with it, on the first ask and on the next.
+#[test]
+fn the_changes_branch_a_merge_as_names_reaches_the_container() {
     let world = World::new().change(50, "work", |c| c.title("work"));
     let site: Arc<dyn p::Site> = Arc::new(FakeSite::new(&world));
     let served = Served::temp(site).expect("served");

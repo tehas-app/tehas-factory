@@ -1982,6 +1982,99 @@ pub mod code_host {
         })
     }
 
+    /// `merge-as` deletes no default branch: asked to drop the head of a
+    /// change from the project's default branch, it is `Refused(Invalid)`,
+    /// merges nothing and leaves the branch where it was. The fixture's
+    /// change `no` is open from the default branch.
+    pub fn merge_as_drops_no_default_branch(h: &mut dyn CodeHostWrites, no: ChangeNo) -> Law {
+        const LAW: &str = "code_host::merge_as_drops_no_default_branch";
+        let c = got(LAW, "the change", h.change(no, ALL_MAX))?.digest;
+        let default = got(LAW, "the project", h.facts())?.default_branch;
+        hold(c.head == default, LAW, || {
+            format!("the fixture's change is from {:?}", c.head)
+        })?;
+        merges_nothing(h, LAW, no, &c.head_commit, true, Refusal::Invalid)
+    }
+
+    /// A `merge-as` of `no` at `head` is `Refused(why)`, and the change's
+    /// state and branch are as they were.
+    fn merges_nothing(
+        h: &mut dyn CodeHostWrites,
+        law: &str,
+        no: ChangeNo,
+        head: &CommitId,
+        drop_head: bool,
+        why: Refusal,
+    ) -> Law {
+        let c = got(law, "the change", h.change(no, ALL_MAX))?.digest;
+        let before = got(law, "the branch", h.branch(&c.head))?;
+        let refused = h.merge_as(no, head, MergeHow::Squash, None, drop_head);
+        hold(refused == Err(Outcome::Refused(why)), law, || {
+            format!("a merge with drop-head {drop_head} answered {refused:?}")
+        })?;
+        let now = state(h, law, no)?;
+        hold(now == c.state, law, || {
+            format!("the change was {:?} and is {now:?}", c.state)
+        })?;
+        let after = got(law, "the branch after", h.branch(&c.head))?;
+        hold(after == before, law, || {
+            format!("the branch was at {before:?} and is at {after:?}")
+        })
+    }
+
+    /// `merge-as` of a change merged at another head is
+    /// `Refused(NotMergeable)`: that head was never merged, and nothing is
+    /// merged or deleted for it. The fixture's change `no` is open, from a
+    /// branch of this project, and may merge at its head; `push` moves the
+    /// branch to a new commit, as git does.
+    pub fn merge_as_of_one_merged_at_another_head_is_not_mergeable(
+        h: &mut dyn CodeHostWrites,
+        no: ChangeNo,
+        push: &mut dyn FnMut(&Branch),
+    ) -> Law {
+        const LAW: &str = "code_host::merge_as_of_one_merged_at_another_head_is_not_mergeable";
+        let old = got(LAW, "the change", h.change(no, ALL_MAX))?.digest;
+        push(&old.head);
+        let new = got(LAW, "the pushed change", h.change(no, ALL_MAX))?.digest;
+        hold(new.head_commit != old.head_commit, LAW, || {
+            format!("the push left the change at {:?}", new.head_commit)
+        })?;
+        let left = got(
+            LAW,
+            "the merge at the new head",
+            h.merge_as(no, &new.head_commit, MergeHow::Squash, None, false),
+        )?;
+        names_none(LAW, left)?;
+        merged(h, LAW, no)?;
+        for drop_head in [false, true] {
+            merges_nothing(
+                h,
+                LAW,
+                no,
+                &old.head_commit,
+                drop_head,
+                Refusal::NotMergeable,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// `merge-as` of a change closed unmerged is `Refused(NotMergeable)`,
+    /// and nothing is merged or deleted. The fixture's change `no` is
+    /// open, from a branch of this project.
+    pub fn merge_as_of_a_closed_change_is_not_mergeable(
+        h: &mut dyn CodeHostWrites,
+        no: ChangeNo,
+    ) -> Law {
+        const LAW: &str = "code_host::merge_as_of_a_closed_change_is_not_mergeable";
+        let c = got(LAW, "the change", h.change(no, ALL_MAX))?.digest;
+        got(LAW, "the close", h.close_change(no))?;
+        for drop_head in [false, true] {
+            merges_nothing(h, LAW, no, &c.head_commit, drop_head, Refusal::NotMergeable)?;
+        }
+        Ok(())
+    }
+
     /// A subject is the merge commit's where the site can set it, and a
     /// subject the site cannot set is `Refused(Unsupported)` before any
     /// request, never dropped: a rebase makes no commit of its own. An
