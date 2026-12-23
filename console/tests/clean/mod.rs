@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime};
 use tehas_core::home::{Home, State, TokenDir};
 use tehas_core::testdir::TestDir;
 use tehas_core::testing::GIT_BIN;
-use tehas_core::testing::{link_exe, write_exe};
+use tehas_core::testing::{link_exe, write_exe, EMAIL, RESOLVER};
 
 /// The stub docker. Each knob is a variable of the run: DOCKER_RC fails the
 /// prune of the build cache, IMAGE_LS_RC the listing of the sandbox image's
@@ -464,7 +464,11 @@ impl Host {
             .env("CARGO_TARGET_DIR", self.t.join("target"))
             .env("TEHAS_SETTINGS_CMD", env!("CARGO_BIN_EXE_console"))
             .env("TEHAS_TEST_STORE_ANSWERS", self.t.join("store-answers"))
-            .env("TMPDIR", self.t.join("tmp"));
+            .env("TMPDIR", self.t.join("tmp"))
+            // No run asks the machine's resolver: not for a name of the
+            // direct path, and not git for the host's own name.
+            .env(tehas_adapter_api::names::TEST_RESOLVER, RESOLVER)
+            .env("EMAIL", EMAIL);
         if *self.instance.borrow() {
             c.env("TEHAS_INSTANCE_DIR", self.t.join("instance"));
         }
@@ -848,6 +852,7 @@ impl Host {
             .env("HOME", self.t.join("home"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("EMAIL", EMAIL)
             .stdin(Stdio::null());
         c
     }

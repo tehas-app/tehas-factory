@@ -58,13 +58,18 @@ impl Provider {
     }
 
     /// The settings a spawned server needs to reach this provider: its socket
-    /// directory and home, the adapter named on, and the two settings that
+    /// directory and home, the adapter named on, the tests' resolver for the
+    /// names of the direct path, and the two settings that
     /// could take the server off the served provider named off too, so no
     /// setting of the run's environment reaches the child.
     fn give(&self, c: &mut Command) {
         c.env(self.sock.0, &self.sock.1)
             .env("TEHAS_HOME", self._home.path())
             .env(tehas_core::features::TEST_VAR, "adapter")
+            .env(
+                tehas_adapter_api::names::TEST_RESOLVER,
+                tehas_core::testing::RESOLVER,
+            )
             .env_remove("TEHAS_ADAPTER")
             .env_remove("TEHAS_ADAPTER_UPSTREAM");
     }
@@ -1794,6 +1799,12 @@ fn the_folder_word_carries_the_links_into_the_container() {
             &folder,
         ])
         .env("TEHAS_MCP_KEYS", K1)
+        // The folder's host is asked the direct path's names: the tests'
+        // resolver answers them, never the machine's.
+        .env(
+            tehas_adapter_api::names::TEST_RESOLVER,
+            tehas_core::testing::RESOLVER,
+        )
         .env_remove("TEHAS_MCP_DASHBOARD_KEYS")
         .env_remove(tehas_core::features::ADAPTER_SOCK_VAR)
         .env_remove("TEHAS_HOME")

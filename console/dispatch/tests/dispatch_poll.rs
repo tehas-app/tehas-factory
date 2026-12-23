@@ -59,6 +59,23 @@ fn now() -> i64 {
     tehas_core::time::now()
 }
 
+/// Every program a world starts is given the tests' resolver, an address
+/// that reads, and git a mail address, so none asks the machine's resolver
+/// or reaches the network (tehas-app/tehas-factory#5771).
+#[test]
+fn every_run_of_a_world_names_the_tests_resolver_and_a_mail_address() {
+    let w = World::new("poll-resolver");
+    let name = tehas_adapter_api::names::TEST_RESOLVER;
+    let r = w.sh(&format!(
+        "printf '%s|%s' \"${{{name}-unset}}\" \"${{EMAIL-unset}}\""
+    ));
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let (resolver, email) = r.out.split_once('|').expect("two words");
+    assert_eq!(resolver, tehas_core::testing::RESOLVER, "the run's {name}");
+    assert!(resolver.parse::<std::net::IpAddr>().is_ok(), "{resolver}");
+    assert_eq!(email, tehas_core::testing::EMAIL, "the run's EMAIL");
+}
+
 #[test]
 fn a_poll_that_finds_the_lock_held_changes_nothing() {
     let (w, s) = world();

@@ -426,6 +426,12 @@ mod tests {
     /// the host row bare, so the kept token rides the read.
     #[test]
     fn the_checker_connect_carries_the_addresses_and_the_token() {
+        // The connect asks the direct path's names in this process: the
+        // tests' resolver answers them, never the machine's.
+        std::env::set_var(
+            tehas_adapter_api::names::TEST_RESOLVER,
+            tehas_core::testing::RESOLVER,
+        );
         let w = World::new().ticket(12, |t| t.title("law"));
         let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
         let home = std::env::temp_dir().join(format!("attach-law-{}", std::process::id()));

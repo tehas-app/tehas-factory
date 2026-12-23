@@ -22,7 +22,7 @@ use std::sync::Arc;
 use tehas_adapter_api::serve::Served;
 use tehas_core::home::{Home, State};
 use tehas_core::testdir::TestDir;
-use tehas_core::testing::{copy_exe, write_exe};
+use tehas_core::testing::{copy_exe, write_exe, EMAIL, RESOLVER};
 use tehas_ports::fake::{FakeSite, Faulty, World as FakeWorld};
 
 /// Owned by `tehas_core::testing`; a case says `SYSTEMCTL_BIN`.
@@ -1012,7 +1012,11 @@ exec '{}' "$@""#,
             .env("TMPDIR", self.t.join("tmp"))
             .env("BOOTSTRAP_ETC", &self.dev_etc)
             .env("BOOTSTRAP_BIN", &self.dev_bin)
-            .env("T_IN_TEST", "1");
+            .env("T_IN_TEST", "1")
+            // No run asks the machine's resolver: not for a name of the
+            // direct path, and not git for the host's own name.
+            .env(tehas_adapter_api::names::TEST_RESOLVER, RESOLVER)
+            .env("EMAIL", EMAIL);
         if let Some(dir) = &self.instance {
             c.env("TEHAS_INSTANCE_DIR", dir);
         }
@@ -1509,7 +1513,12 @@ pub fn git_try(dir: Option<&Path>, args: &[&str]) -> Option<String> {
     if let Some(d) = dir {
         c.arg("-C").arg(d);
     }
-    let out = c.args(args).stdin(Stdio::null()).output().unwrap();
+    let out = c
+        .args(args)
+        .env("EMAIL", EMAIL)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).trim_end().to_string())

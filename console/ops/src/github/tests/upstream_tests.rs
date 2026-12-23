@@ -2468,7 +2468,7 @@ fn the_setup_run_child() {
         Ok(w) => w.split_whitespace().map(str::to_string).collect(),
         Err(_) => return,
     };
-    set_law_resolver(|_| vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))]);
+    child_resolvers();
     // The direct run's App asks ride the credential port: the law plants
     // the adapter's program beside libexec and names the directory here,
     // and this process stands the child's console socket, answering the
@@ -3607,7 +3607,7 @@ fn the_ids_record_child() {
     if std::env::var("TEHAS_IDS_RECORD_CHILD").is_err() {
         return;
     }
-    set_law_resolver(|_| vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))]);
+    child_resolvers();
     let rc = crate::ids::record_here(&[]);
     std::process::exit(rc as i32);
 }
@@ -3621,13 +3621,24 @@ fn the_update_gate_child() {
     if std::env::var("TEHAS_UPDATE_GATE_CHILD").is_err() {
         return;
     }
-    set_law_resolver(|_| vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))]);
+    child_resolvers();
     let rc = if std::env::var("TEHAS_UPDATE_GATE_PENDING").is_ok() {
         crate::update::testing::pending_gate()
     } else {
         crate::update::the_ids_and_the_pin(&[])
     };
     std::process::exit(rc as i32);
+}
+
+/// The resolvers of a child of this binary: the law's for the upstream's
+/// name, and the tests' for the names of the direct path, so the child
+/// never asks the machine's.
+fn child_resolvers() {
+    set_law_resolver(|_| vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))]);
+    std::env::set_var(
+        tehas_adapter_api::names::TEST_RESOLVER,
+        tehas_core::testing::RESOLVER,
+    );
 }
 
 /// The factory's bot of the ids laws, as an upstream setup names it.
@@ -3758,7 +3769,7 @@ fn the_update_gate_home_child() {
     if std::env::var("TEHAS_UPDATE_HOME_CHILD").is_err() {
         return;
     }
-    set_law_resolver(|_| vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))]);
+    child_resolvers();
     let rc = crate::update::the_ids_and_the_pin(&[]);
     for name in [
         "HOME",

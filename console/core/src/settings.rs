@@ -423,6 +423,9 @@ mod tests {
 
     #[test]
     fn the_branch_is_the_setting_or_the_checkouts_origin_head() {
+        // The product's git runs in this process: it takes git's mail
+        // address from here and never asks the machine for the host's name.
+        std::env::set_var("EMAIL", crate::testing::EMAIL);
         assert_eq!(branch_at("release", "", ""), Ok("release".to_string()));
         let upstream = crate::testdir::TestDir::new("upstream");
         let at = crate::testdir::TestDir::new("branch");
