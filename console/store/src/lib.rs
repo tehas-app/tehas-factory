@@ -302,7 +302,11 @@ fn settings(given: BTreeMap<&str, &str>) -> Option<Settings> {
     })
 }
 
-fn now() -> Result<i64, String> {
+/// The host's clock, as the store and the commands beside it read it: a debug
+/// build -- the tests' -- takes `TEHAS_STORE_TEST_NOW` when it is set, and a
+/// value that is not a Unix time is the line that says so; a release build
+/// never reads the variable.
+pub fn now() -> Result<i64, String> {
     #[cfg(debug_assertions)]
     if let Some(t) = test_clock(std::env::var_os(TEST_NOW).as_deref())? {
         return Ok(t);
