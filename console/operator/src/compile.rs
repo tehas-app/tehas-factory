@@ -173,9 +173,9 @@ pub(crate) fn cut_words(why: &str) -> String {
 
 /// The cache of one operator: the directory it stands in under the
 /// operator's own data and the tag of the engine's precompile
-/// compatibility. What a law reads of it — the counts of compiles and
-/// the slow-compile wait — stands in [`CacheLawCounters`], which only
-/// the laws build.
+/// compatibility. What a law reads or sets of it stands in
+/// [`CacheLawCounters`], which only the laws build: the counts of
+/// compiles, the slow-compile wait and the hold on them.
 pub(crate) struct Cache {
     dir: PathBuf,
     compat: String,
@@ -216,8 +216,10 @@ pub(crate) struct Cache {
 /// What the laws read of one cache: the compiles it has run and the
 /// compiles it has begun, refused ones among them, and the whole
 /// nanoseconds it waits before each fresh compile (the stand-in for a
-/// slow machine). No door of an instance sets the wait or reads a
-/// count; the laws of the cold compile and of the failure memory do.
+/// slow machine), and the hold that keeps every fresh compile waiting
+/// until a law lets it go. No door of an instance sets the wait, holds a
+/// compile or reads a count; the laws of the cold compile and of the
+/// failure memory do.
 #[cfg(any(test, feature = "testing"))]
 #[derive(Default)]
 struct CacheLawCounters {
@@ -232,13 +234,21 @@ struct CacheLawCounters {
 #[cfg(any(test, feature = "testing"))]
 const HOLD_MAX: Duration = Duration::from_secs(30);
 
-/// Whether the fresh compiles of one cache are held (the first), and
-/// whether one waited [`HOLD_MAX`] out and went on (the second).
+/// The hold on the fresh compiles of one cache.
 #[cfg(any(test, feature = "testing"))]
 #[derive(Default)]
 struct Hold {
-    state: Mutex<(bool, bool)>,
+    state: Mutex<HoldState>,
     changed: Condvar,
+}
+
+#[cfg(any(test, feature = "testing"))]
+#[derive(Default)]
+struct HoldState {
+    /// Whether the compiles are held now.
+    held: bool,
+    /// Whether one waited [`HOLD_MAX`] out under this hold and went on.
+    ran_out: bool,
 }
 
 /// The law's hold on every fresh compile of one door's cache: they wait
@@ -257,7 +267,7 @@ impl CompileHold {
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .1
+            .ran_out
     }
 }
 
@@ -268,7 +278,7 @@ impl Drop for CompileHold {
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .0 = false;
+            .held = false;
         self.0.changed.notify_all();
     }
 }
@@ -319,14 +329,17 @@ impl Cache {
             .store(at.as_nanos() as u64, Ordering::Relaxed);
     }
 
-    /// Holds every fresh compile of this cache until the answer is
-    /// dropped. One hold stands at a time.
+    /// Holds every fresh compile of this cache until the returned
+    /// [`CompileHold`] is dropped. One hold stands at a time.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn hold(&self) -> CompileHold {
         let hold = self.laws.hold.clone();
         let mut state = hold.state.lock().unwrap_or_else(PoisonError::into_inner);
-        assert!(!state.0, "a second hold on the compiles of one door");
-        *state = (true, false);
+        assert!(!state.held, "a second hold on the compiles of one door");
+        *state = HoldState {
+            held: true,
+            ran_out: false,
+        };
         drop(state);
         CompileHold(hold)
     }
@@ -359,10 +372,10 @@ impl Cache {
             let state = hold.state.lock().unwrap_or_else(PoisonError::into_inner);
             let (mut state, waited) = hold
                 .changed
-                .wait_timeout_while(state, HOLD_MAX, |s| s.0)
+                .wait_timeout_while(state, HOLD_MAX, |s| s.held)
                 .unwrap_or_else(PoisonError::into_inner);
             if waited.timed_out() {
-                state.1 = true;
+                state.ran_out = true;
             }
         }
     }

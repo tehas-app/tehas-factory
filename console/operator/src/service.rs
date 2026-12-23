@@ -635,10 +635,10 @@ impl Service {
         self.compiles.set_delay(at);
     }
 
-    /// Holds every fresh compile of this door until the answer is
-    /// dropped, so a law reads what the door does while one runs, and
-    /// needs no clock to land inside it. The door of an instance never
-    /// holds one.
+    /// Holds every fresh compile of this door until the returned
+    /// [`CompileHold`] is dropped, so a law reads what the door does
+    /// while one runs, and needs no clock to land inside it. The door of
+    /// an instance never holds one.
     #[cfg(any(test, feature = "testing"))]
     pub fn hold_compiles(&self) -> CompileHold {
         self.compiles.hold()

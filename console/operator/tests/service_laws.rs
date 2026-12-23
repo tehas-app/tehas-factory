@@ -321,17 +321,52 @@ fn place_freed_under_its_compile(service: &Service) {
     service.set_compile_wait(Duration::from_secs(30));
 }
 
-/// The answer to the ask of `at` came at once, and while the compiles
-/// were held: one that waited a compile out would have come after.
-fn answered_under(hold: &CompileHold, at: Instant) {
-    let took = at.elapsed();
+/// `ask` is met busy at once while the compiles are held. It is asked five
+/// times and the quickest answer counts: a busy machine may slow one, and a
+/// door that waits before it answers slows them all. Each ask starts when
+/// the one before has given its plugin's place back, or that taken place
+/// would answer in the compile's stead.
+fn met_busy(
+    service: &Service,
+    hold: &CompileHold,
+    path: &Path,
+    release: &Release,
+    what: &str,
+    ask: impl Fn(u64) -> Ask,
+) {
+    let places = service.plugins_held();
+    let mut quickest = Duration::MAX;
+    for n in 0..5 {
+        wait_until("the place of the ask before is free", || {
+            service.plugins_held() == places
+        });
+        let ask = ask(n);
+        let at = Instant::now();
+        let (answer, _seen) = ask_the_door(
+            path,
+            &ask,
+            vec![Script::Say],
+            release,
+            Duration::from_secs(30),
+        );
+        let took = at.elapsed();
+        assert!(
+            matches!(answer, Err(Stopped::Ended(Ended::Full))),
+            "{what} was not met busy: {answer:?}"
+        );
+        assert!(
+            hold.stands(),
+            "the hold on the compiles ran out, so the law read nothing: {took:?}"
+        );
+        assert!(
+            took < Duration::from_secs(10),
+            "a busy answer took {took:?}"
+        );
+        quickest = quickest.min(took);
+    }
     assert!(
-        hold.stands(),
-        "the hold on the compiles ran out, so the law read nothing: {took:?}"
-    );
-    assert!(
-        took < Duration::from_secs(10),
-        "the busy answer did not come at once: {took:?}"
+        quickest < Duration::from_millis(250),
+        "no busy answer came at once, the quickest of five took {quickest:?}"
     );
 }
 
@@ -1677,19 +1712,10 @@ fn a_compile_past_the_doors_bound_frees_the_place_and_lands_its_entry_later() {
     // waited its own compile out — a second compile of the very same
     // bytes, standing beside the first.
     place_freed_under_its_compile(&service);
-    let at = Instant::now();
-    let (second, _seen) = ask_the_door(
-        &path,
-        &law_ask("slow-place", 96),
-        vec![Script::Say],
-        &release,
-        Duration::from_secs(30),
-    );
-    assert!(
-        matches!(second, Err(Stopped::Ended(Ended::Full))),
-        "an ask during the running compile of its bytes was not met busy: {second:?}"
-    );
-    answered_under(&hold, at);
+    let what = "an ask during the running compile of its bytes";
+    met_busy(&service, &hold, &path, &release, what, |n| {
+        law_ask("slow-place", 960 + n)
+    });
     drop(hold);
     let Reported {
         receipt, reported, ..
@@ -1791,21 +1817,10 @@ fn a_burst_of_asks_of_one_slow_component_starts_one_compile() {
     // Past the door's bound, where the plugin's place frees, and inside
     // the compile: the burst.
     place_freed_under_its_compile(&service);
-    for key in 102..105u64 {
-        let at = Instant::now();
-        let (answer, _seen) = ask_the_door(
-            &path,
-            &law_ask("burst", key),
-            vec![Script::Say],
-            &release,
-            Duration::from_secs(30),
-        );
-        assert!(
-            matches!(answer, Err(Stopped::Ended(Ended::Full))),
-            "an ask of the burst was not met busy at once: {answer:?}"
-        );
-        answered_under(&hold, at);
-    }
+    let what = "an ask of the burst";
+    met_busy(&service, &hold, &path, &release, what, |n| {
+        law_ask("burst", 102 + n)
+    });
     drop(hold);
     let _reported = first.join().expect("the first ask ends");
     assert_eq!(
@@ -1828,10 +1843,9 @@ fn a_third_slow_component_while_two_compile_is_answered_busy() {
         my_peer(),
         String::new(),
     );
-    // The compiles run until the law lets them go; the door waits its default
-    // fifteen minutes, so the door never frees the compiles — and the
-    // askers give up at their own short bound at once: three asks, all
-    // abandoned, and the compiles are abandoned too.
+    // The compiles run until the law lets them go. The door waits its
+    // default fifteen minutes, so it never frees them, and the askers
+    // give up at their own short bound: the compiles are abandoned too.
     let hold = service.hold_compiles();
     let release = Release::new();
     let abandoned = |plugin: &'static str, key: u64, code: Vec<u8>| {
@@ -1864,21 +1878,12 @@ fn a_third_slow_component_while_two_compile_is_answered_busy() {
     });
     // The third slow component, while both compile: busy at once, and
     // no third compile starts anywhere.
-    let at = Instant::now();
-    let mut third = law_ask("cap-c", 113);
-    third.code = Code::Component(probe_variant(2));
-    let (answer, _seen) = ask_the_door(
-        &path,
-        &third,
-        vec![Script::Say],
-        &release,
-        Duration::from_secs(30),
-    );
-    assert!(
-        matches!(answer, Err(Stopped::Ended(Ended::Full))),
-        "a third slow component was not met busy while two compile: {answer:?}"
-    );
-    answered_under(&hold, at);
+    let what = "a third slow component while two compile";
+    met_busy(&service, &hold, &path, &release, what, |n| {
+        let mut third = law_ask("cap-c", 1130 + n);
+        third.code = Code::Component(probe_variant(2));
+        third
+    });
     assert!(
         service.compiling() <= 2,
         "the caps let a third compile in flight"
@@ -2010,9 +2015,9 @@ fn one_plugin_holds_one_compile_place_and_another_plugin_gets_the_second() {
         my_peer(),
         String::new(),
     );
-    // The compile runs until the law lets it go; the door frees the plugin's
-    // place at two hundred, and the asker gives up at a hundred and
-    // fifty: the compiles stand abandoned, each holding its place.
+    // The compiles run until the law lets them go. The door frees the
+    // plugin's place at two hundred, and the asker gives up at a hundred
+    // and fifty: the compiles stand abandoned, each holding its place.
     let hold = service.hold_compiles();
     service.set_compile_wait(Duration::from_millis(200));
     let release = Release::new();
@@ -2041,21 +2046,12 @@ fn one_plugin_holds_one_compile_place_and_another_plugin_gets_the_second() {
     // Past the door's bound, where the plugin's place frees, and inside
     // the compile.
     place_freed_under_its_compile(&service);
-    let mut second = law_ask("held", 142);
-    second.code = Code::Component(probe_variant(1));
-    let at = Instant::now();
-    let (answer, _seen) = ask_the_door(
-        &path,
-        &second,
-        vec![Script::Say],
-        &release,
-        Duration::from_secs(30),
-    );
-    assert!(
-        matches!(answer, Err(Stopped::Ended(Ended::Full))),
-        "a plugin with a compile standing started a second: {answer:?}"
-    );
-    answered_under(&hold, at);
+    let what = "a second component of a plugin with a compile standing";
+    met_busy(&service, &hold, &path, &release, what, |n| {
+        let mut second = law_ask("held", 1420 + n);
+        second.code = Code::Component(probe_variant(1));
+        second
+    });
     assert_eq!(
         service.compiling(),
         1,
@@ -2094,9 +2090,9 @@ fn a_failure_after_the_asks_bound_is_remembered_and_a_busy_answer_is_not() {
         String::new(),
     );
     let release = Release::new();
-    // Part one: the asker is gone at its own bound, a hundred and
-    // fifty, before the stub's three hundred ends and the compile is
-    // refused: the door's thread keeps the failure all the same.
+    // Part one: the asker is gone at its own bound, a hundred, before
+    // the stub's three hundred ends and the compile is refused: the
+    // door's thread keeps the failure all the same.
     service.set_compile_delay(Duration::from_millis(300));
     let mut a = law_ask("late-fail", 151);
     a.code = Code::Component(refused_component(3));
@@ -2187,21 +2183,12 @@ fn a_failure_after_the_asks_bound_is_remembered_and_a_busy_answer_is_not() {
     let one = abandons("busy-a", 161, 4);
     let two = abandons("busy-b", 162, 5);
     wait_until("both places are held", || service.compiling() == 2);
-    let mut third = law_ask("busy-c", 163);
-    third.code = Code::Component(refused_component(6));
-    let at = Instant::now();
-    let (answer, _seen) = ask_the_door(
-        &path,
-        &third,
-        vec![Script::Say],
-        &release,
-        Duration::from_secs(30),
-    );
-    assert!(
-        matches!(answer, Err(Stopped::Ended(Ended::Full))),
-        "the third ask of a full set was not met busy: {answer:?}"
-    );
-    answered_under(&hold, at);
+    let what = "the third component of a full set";
+    met_busy(&service, &hold, &path, &release, what, |n| {
+        let mut third = law_ask("busy-c", 1630 + n);
+        third.code = Code::Component(refused_component(6));
+        third
+    });
     assert_eq!(
         service.failures(),
         1,
