@@ -2217,7 +2217,7 @@ fn a_gzip_answer_with_no_body_returns_empty() {
 
 /// A gzip bomb is cut at the answer's cap, and soon: the inflated bytes
 /// are counted as they come, so the wire inflates no more than the cap,
-/// never the GiB the bomb holds: the call uses the processor for no more
+/// never the GiB the bomb holds. The call uses the processor for no more
 /// than a second.
 #[test]
 fn a_gzip_bomb_is_cut_at_the_cap() {
@@ -2232,6 +2232,12 @@ fn a_gzip_bomb_is_cut_at_the_cap() {
     let (got, _) = answered_by(act, 2 << 20, Duration::from_secs(10));
     let used = processor_time() - began;
     assert_eq!(got.map(|_| ()), Err(Fault::TooLarge));
+    // A kernel that keeps no such count says 0, and the bound would hold
+    // nothing.
+    assert!(
+        used > Duration::ZERO,
+        "this kernel counts no processor time"
+    );
     assert!(used < Duration::from_secs(1), "{used:?}");
 }
 
@@ -3484,15 +3490,13 @@ fn a_down_upstream_mints_nothing_unsent() {
 /// no fault.
 #[test]
 fn a_slow_mint_answer_ends_at_the_deadline() {
-    let f = fake(
-        A,
-        vec![Act::Slow(
-            answer_bytes(FINE, &[], good_body(false).as_bytes()),
-            Duration::from_millis(50),
-        )],
-    );
+    let answer = answer_bytes(FINE, &[], good_body(false).as_bytes());
+    let gap = Duration::from_millis(50);
+    let whole = gap * answer.len() as u32;
+    let f = fake(A, vec![Act::Slow(answer, gap)]);
     let up = upstream_on(f.port, &["upstream-a"], "client-long", today);
     let resolved = vec![(NAME.to_string(), vec![IpAddr::V4(HERE)])];
+    let began = Instant::now();
     let ask = mint::Mint {
         request: Some([9; 16]),
         bound: &cycle_bound(false),
@@ -3500,14 +3504,19 @@ fn a_slow_mint_answer_ends_at_the_deadline() {
         until: UNIX_EPOCH + Duration::from_secs(UNTIL),
         // Room for a loaded machine to connect and ask; the answer takes far
         // longer than this.
-        deadline: Instant::now() + Duration::from_secs(3),
+        deadline: began + Duration::from_secs(3),
         answer: 1 << 20,
         repository: Some(REPO),
     };
     let got = up.mint(&ask);
+    let took = began.elapsed();
     assert!(
         matches!(got, Err(Fault::Timeout(Sent::Maybe))),
         "{got:?}: the half answer mints nothing"
+    );
+    assert!(
+        took >= Duration::from_secs(3) && took < whole,
+        "the call ended after {took:?}, the whole answer takes {whole:?}"
     );
     assert!(!format!("{got:?}").contains("PLANTED"), "{got:?}");
 }
