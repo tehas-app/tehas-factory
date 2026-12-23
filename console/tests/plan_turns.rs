@@ -1818,6 +1818,8 @@ fn a_case_that_fails_leaves_no_turn_behind() {
     let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let p = Plan::short();
         let _served = p.served_turn_behind();
+        // The container stands, and nothing but the case ends it.
+        assert!(forge::stands_within(&p.t().join("calls/forge.seen"), 120));
         pid = read(p.t().join("calls/plan.pid"));
         panic!("the case fails here, as this law wants it to");
     }));

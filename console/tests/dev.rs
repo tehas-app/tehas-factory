@@ -3323,6 +3323,8 @@ fn a_case_that_fails_leaves_no_session_behind() {
         d.w.stub(DOCKER_BIN, &forge_docker(&d));
         fs::create_dir_all(d.t().join("fx")).unwrap();
         d.dev_behind(&[]);
+        // The container stands, and nothing but the case ends it.
+        assert!(forge::stands_within(&d.t().join("calls/forge.seen"), 120));
         pid = read(d.t().join("calls/dev.pid"));
         panic!("the case fails here, as this law wants it to");
     }));
