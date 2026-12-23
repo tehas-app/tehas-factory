@@ -1438,7 +1438,12 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("code_host", L("merge_as_at_a_moved_head_is_a_conflict"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
     ("code_host", L("merge_as_drops_the_head_only_after_the_merge"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
     ("code_host", L("merge_as_drops_no_branch_of_another_project"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
+    ("code_host", L("merge_as_drops_no_default_branch"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
+    ("code_host", L("merge_as_of_one_merged_at_another_head_is_not_mergeable"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
+    ("code_host", L("merge_as_of_a_closed_change_is_not_mergeable"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
     ("code_host", L("merge_as_sets_a_subject_or_refuses_it"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
+    ("code_host", L("merge_as_names_a_branch_that_moved"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
+    ("code_host", L("merge_as_again_is_done_again"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
     ("code_host", L("set_draft_goes_both_ways"), Why::NotServed(NEW_METHODS), &[P::SetDraft]),
     ("code_host", L("a_diff_past_its_limit_is_too_large"), Why::NotServed(NEW_METHODS), &[P::Diff]),
     ("code_host", L("merge_ways_are_the_projects"), Why::NotServed(NEW_METHODS), &[P::MergeWays]),
@@ -2826,6 +2831,36 @@ fn code_host_laws() {
         let mut h = open!("code_host", cw());
         laws::code_host::merge_as_drops_no_branch_of_another_project(h.as_mut(), cn(21))
     });
+    score.law("merge_as_drops_no_default_branch", || {
+        let mut h = open!("code_host", cw());
+        laws::code_host::merge_as_drops_no_default_branch(h.as_mut(), cn(20))
+    });
+    score.law(
+        "merge_as_of_one_merged_at_another_head_is_not_mergeable (no push: recordings)",
+        || {
+            let mut h = open!("code_host", cw());
+            laws::code_host::merge_as_of_one_merged_at_another_head_is_not_mergeable(
+                h.as_mut(),
+                cn(20),
+                &mut |_| {},
+            )
+        },
+    );
+    score.law("merge_as_of_a_closed_change_is_not_mergeable", || {
+        let mut h = open!("code_host", cw());
+        laws::code_host::merge_as_of_a_closed_change_is_not_mergeable(h.as_mut(), cn(20))
+    });
+    score.law(
+        "merge_as_names_a_branch_that_moved (no push: recordings)",
+        || {
+            let mut h = open!("code_host", cw());
+            laws::code_host::merge_as_names_a_branch_that_moved(h.as_mut(), cn(20), &mut |_| {})
+        },
+    );
+    score.law("merge_as_again_is_done_again", || {
+        let mut h = open!("code_host", cw());
+        laws::code_host::merge_as_again_is_done_again(h.as_mut(), cn(20), cn(22))
+    });
     score.law("merge_as_sets_a_subject_or_refuses_it", || {
         let mut h = open!("code_host", cw());
         laws::code_host::merge_as_sets_a_subject_or_refuses_it(h.as_mut(), cn(20), "Merge it")
@@ -4196,7 +4231,7 @@ fn the_published_component_of_3_0_0_loads_and_refuses_each_method_3_1_0_added() 
     let head = CommitId::new("a".repeat(40)).expect("a commit");
     assert_eq!(
         writes.merge_as(no, &head, MergeHow::Squash, None, false),
-        unsupported
+        Err(Outcome::Refused(Refusal::Unsupported))
     );
     assert_eq!(
         s.runs(&full(), C).err(),

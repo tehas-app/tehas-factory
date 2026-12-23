@@ -221,6 +221,76 @@ fn a_closed_standard_output_ends_141_and_says_nothing() {
     assert!(text(&out.stderr).starts_with("tehas-forge: cannot write standard output"));
 }
 
+/// A descriptor 1 that is closed at the start is not a closed pipe: the
+/// program's start puts /dev/null in its place, so all is printed to nobody.
+/// One that is open and not for writing is taken the same way.
+#[test]
+fn a_standard_output_that_is_none_ends_0_with_nothing_printed() {
+    for to in [">&-", "1</dev/null"] {
+        let out = Command::new("sh")
+            .args(["-c", &format!("exec \"$0\" --version {to}"), PROGRAM])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{to}");
+        assert!(out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
+    }
+}
+
+/// The built program reads the body it is given, from its own standard input
+/// and from a file: one that cannot be sent is refused by what is in it, and
+/// one that can be goes on to the socket.
+#[test]
+fn the_built_program_reads_its_body() {
+    let d = TestDir::new("forge-built-body");
+    let bytes = d.join("bytes");
+    std::fs::write(&bytes, [0xff, 0xfe]).unwrap();
+    let good = d.join("good");
+    std::fs::write(&good, "A body.").unwrap();
+    let run = |stdin: &std::path::Path, file: &str| {
+        let out = Command::new(PROGRAM)
+            .args(["change", "comment", "8", "--body-file", file])
+            .stdin(std::fs::File::open(stdin).unwrap())
+            .output()
+            .unwrap();
+        assert!(out.stdout.is_empty());
+        (out.status.code(), text(&out.stderr).to_string())
+    };
+    let zero = std::path::Path::new("/dev/zero");
+    let null = std::path::Path::new("/dev/null");
+    let path = bytes.to_str().unwrap();
+    for (stdin, file, what) in [
+        (
+            &*bytes,
+            "-",
+            "the body file '-' is not UTF-8 text".to_string(),
+        ),
+        (zero, "-", "the input is too large: ".to_string()),
+        (
+            null,
+            path,
+            format!("the body file '{path}' is not UTF-8 text"),
+        ),
+        (null, "/dev/zero", "the input is too large: ".to_string()),
+    ] {
+        let (status, err) = run(stdin, file);
+        assert_eq!(status, Some(2), "{file}: {err}");
+        let first = format!("tehas-forge: change comment: {what}");
+        assert!(err.starts_with(&first), "{err}");
+    }
+    if std::path::Path::new("/run/tehas/forge/forge.sock").exists() {
+        return;
+    }
+    for (stdin, file) in [(&*good, "-"), (null, good.to_str().unwrap())] {
+        assert_eq!(run(stdin, file).0, Some(11), "{file}");
+    }
+}
+
+/// The help says how a value that begins with a dash is given.
+#[test]
+fn the_help_says_how_a_value_with_a_dash_is_given() {
+    assert!(tehas_forge::native::help().contains("--title=--x"));
+}
+
 #[test]
 fn nothing_printed_has_an_escape_byte() {
     for args in [

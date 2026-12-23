@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use tehas_core::testdir::TestDir;
 
-/// What the listener does once a frame came whole.
+/// What the listener does once a frame came whole, or, for the last two, once
+/// its first bytes came.
 pub enum Then {
     /// Writes these bytes, and waits for the next frame.
     Say(Vec<u8>),
@@ -19,6 +20,10 @@ pub enum Then {
     Hang,
     /// Writes these bytes one at a time, slowly, without an end.
     Drip(Vec<u8>),
+    /// Takes no more of the frame, and closes.
+    Part,
+    /// Takes no more of the frame, and keeps the connection a while.
+    Stall,
 }
 
 /// What came on the one connection.
@@ -64,6 +69,14 @@ pub fn listen(script: Vec<Then>) -> Listener {
 fn follow(mut stream: UnixStream, script: Vec<Then>) -> Came {
     let mut frames = Vec::new();
     for then in script {
+        if matches!(then, Then::Part | Then::Stall) {
+            let mut after = vec![0; 4096];
+            stream.read_exact(&mut after).expect("a part");
+            if matches!(then, Then::Stall) {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            return Came { frames, after };
+        }
         let mut frame = vec![0; 4];
         stream.read_exact(&mut frame).expect("a head");
         let len = u32::from_be_bytes([frame[0], frame[1], frame[2], frame[3]]);
@@ -81,7 +94,7 @@ fn follow(mut stream: UnixStream, script: Vec<Then>) -> Came {
                     after: Vec::new(),
                 };
             }
-            Then::Hang => {}
+            Then::Hang | Then::Part | Then::Stall => {}
             Then::Drip(bytes) => {
                 for byte in bytes {
                     if stream.write_all(&[byte]).is_err() {
@@ -110,6 +123,45 @@ fn none_waits(listener: &UnixListener) {
     listener.set_nonblocking(true).expect("set");
     let next = listener.accept().map(|_| ()).map_err(|e| e.kind());
     assert_eq!(next, Err(ErrorKind::WouldBlock), "a connection waits");
+}
+
+/// A listener nobody accepts from, its queue full, so that a connect waits:
+/// each connection in it is closed already.
+pub struct Full {
+    pub sock: PathBuf,
+    listener: UnixListener,
+    queued: usize,
+    _dir: TestDir,
+}
+
+pub fn full() -> Full {
+    let (dir, sock, listener) = bound();
+    // std asks for the largest queue there is, and one more goes in.
+    let most = std::fs::read_to_string("/proc/sys/net/core/somaxconn").expect("read");
+    let queued = most.trim().parse::<usize>().expect("a number") + 1;
+    for _ in 0..queued {
+        UnixStream::connect(&sock).expect("a place in the queue");
+    }
+    Full {
+        sock,
+        listener,
+        queued,
+        _dir: dir,
+    }
+}
+
+impl Full {
+    /// The bytes that came on every connection, `late` of them made once the
+    /// queue has room.
+    pub fn came(self, late: usize) -> Vec<u8> {
+        let mut all = Vec::new();
+        for _ in 0..self.queued + late {
+            let (mut stream, _) = self.listener.accept().expect("a connection");
+            stream.read_to_end(&mut all).expect("read to its end");
+        }
+        none_waits(&self.listener);
+        all
+    }
 }
 
 /// Runs `with` on a socket that is listened on, and holds it to have made

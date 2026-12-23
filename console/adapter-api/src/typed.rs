@@ -168,8 +168,9 @@ mod tests {
     }
 
     /// What the code host's additions carry on the wire crosses whole:
-    /// the merge ways, the arguments of `merge-as`, a subject or none,
-    /// and those of `set-draft` and `diff`.
+    /// the merge ways, the arguments of `merge-as`, a subject or none, and
+    /// its answer, a branch or none, and the arguments of `set-draft` and
+    /// `diff`. A name that is no branch does not read as none.
     #[test]
     fn the_code_hosts_additions_cross_and_come_back_whole() {
         use tehas_ports as p;
@@ -186,6 +187,15 @@ mod tests {
             type MergeAs = (p::ChangeNo, p::CommitId, p::MergeHow, Option<String>, bool);
             assert_eq!(decode::<MergeAs>(&item), Ok(args));
         }
+        type Left = p::Got<Option<p::Branch>>;
+        let named: Left = Ok(Some(p::Branch::new("work").expect("a branch")));
+        let none: Left = Ok(None);
+        for answer in [named, none] {
+            let item = encode(&answer).expect("merge-as's answer is in the subset");
+            assert_eq!(decode::<Left>(&item), Ok(answer));
+        }
+        let bad: p::Got<&str> = Ok("a branch");
+        assert!(decode::<Left>(&encode(&bad).expect("a text")).is_err());
         let item = encode(&(no, true)).expect("set-draft's arguments");
         assert_eq!(decode::<(p::ChangeNo, bool)>(&item), Ok((no, true)));
         let item = encode(&(no, 4096_u64)).expect("diff's arguments");

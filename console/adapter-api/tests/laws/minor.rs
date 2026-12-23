@@ -10,7 +10,8 @@
 //! reports and its meter named as the runs'. Served on the cycle's socket
 //! under the merge grant, a merge-as of the 3.0.0 component is refused so
 //! before the host's own look at whose change it is: the site is asked
-//! nothing.
+//! nothing. The change's own branch, named by a merge-as of the 3.1.0
+//! component, reaches the write's receipt through all of it.
 
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -25,7 +26,7 @@ use tehas_adapter_api::serve::Served;
 use tehas_adapter_api::shim::Adapter;
 use tehas_adapter_api::site::AdapterSite;
 use tehas_adapter_api::sockets::Socket;
-use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, RunsOp, World};
+use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, RunsOp, World, OPERATOR};
 use tehas_ports::*;
 
 const C: Caller = Caller::new("test.adapter.minor");
@@ -121,9 +122,10 @@ fn code_host_writes_answer(adapter: &Adapter<probe::Host>, w: &World, no: Change
     assert!(writes.change(no, ALL_MAX).unwrap().digest.draft);
     writes.set_draft(no, false).expect("and undone");
     let head = w.head("work").expect("the change's head");
-    writes
-        .merge_as(no, &head, MergeHow::Squash, Some("Land the work"), true)
-        .expect("the change merges");
+    assert_eq!(
+        writes.merge_as(no, &head, MergeHow::Squash, Some("Land the work"), true),
+        Ok(None)
+    );
     assert_eq!(w.head("work"), None, "its head was dropped");
 }
 
@@ -426,4 +428,82 @@ fn a_merge_as_under_the_merge_grant_sends_a_component_of_3_0_0_nothing() {
     drop(writes);
     drop(served);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The change's own branch, named by the component, crosses the shim, the
+/// server and the caller's site whole, to the write's receipt: the merge
+/// is done, on the first ask and on the next. Any other name is unread
+/// there too, never a refusal.
+#[test]
+fn the_changes_branch_the_component_names_reaches_the_receipt_through_the_served_host() {
+    let _ = probe::probe(Kind::Forward);
+    let work = Branch::new("work").unwrap();
+    for (lie, want) in [
+        (Lie::None, Ok(Receipt::Merged(Some(work)))),
+        (
+            Lie::Left("main".into()),
+            Err(Outcome::Unread(Unread::Inconsistent)),
+        ),
+        (
+            Lie::Left("a branch".into()),
+            Err(Outcome::Unread(Unread::Malformed)),
+        ),
+    ] {
+        let w = World::same_item().change(50, "work", |c| c.title("work"));
+        // An open change into `work`: the site keeps the branch.
+        w.push("above", "above", OPERATOR);
+        let new = NewChange {
+            head: Branch::new("above").unwrap(),
+            base: Branch::new("work").unwrap(),
+            title: "above".into(),
+            body: Body::Text("over the work".into()),
+            draft: false,
+            closes: vec![],
+        };
+        FakeSite::new(&w)
+            .code_host_writes(&full(), C)
+            .unwrap()
+            .open_change(&new)
+            .unwrap();
+        let dir = sock_dir();
+        let served = Served::start_with(&dir, {
+            let w = w.clone();
+            move |_| {
+                Arc::new(
+                    probe::made_linked(
+                        FakeSite::new(&w),
+                        lie.clone(),
+                        Arc::default(),
+                        MEMORY,
+                        Kind::Forward,
+                        HostGives::new(Arc::new(SameItem)),
+                    )
+                    .expect("the component instantiates"),
+                )
+            }
+        })
+        .expect("the sockets bind");
+        let site = AdapterSite::connect(served.dir(), Socket::Cycle, Ok(None))
+            .expect("the cycle connects");
+        let by = Actor::Ours(Scope::CycleMerge);
+        let mut writer = Writer {
+            tickets: site.ticket_writes(&by, C).expect("the tickets open"),
+            blueprints: site.blueprint_writes(&by, C).expect("the blueprints open"),
+            code_host: site.code_host_writes(&by, C).expect("the code host opens"),
+        };
+        let write = Write::MergeAs {
+            no: ChangeNo::new(50).unwrap(),
+            head: w.head("work").unwrap(),
+            how: MergeHow::Squash,
+            subject: None,
+            drop_head: true,
+        };
+        assert_eq!(writer.send(&write, &NoBlobs), want);
+        if want.is_ok() {
+            assert_eq!(writer.send(&write, &NoBlobs), want, "asked again");
+        }
+        drop(writer);
+        drop(served);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

@@ -1811,10 +1811,10 @@ pub mod code_host {
 
     /// `merge-as` deletes the change's branch only once the merge is made:
     /// a merge refused first, an unknown way, keeps it; a merge made with
-    /// `drop-head` merges the change and its branch is gone; a merge made
-    /// without it keeps the branch. The fixture's changes `drop` and `keep`
-    /// are open, from branches of this project, and may merge at their
-    /// heads.
+    /// `drop-head` merges the change, and its branch is gone or is named;
+    /// a merge made without it keeps the branch and names none. The
+    /// fixture's changes `drop` and `keep` are open, from branches of this
+    /// project, and may merge at their heads.
     pub fn merge_as_drops_the_head_only_after_the_merge(
         h: &mut dyn CodeHostWrites,
         drop: ChangeNo,
@@ -1832,27 +1832,129 @@ pub mod code_host {
         hold(branch.is_some(), LAW, || {
             "a refused merge deleted the branch".into()
         })?;
-        got(
+        let left = got(
             LAW,
             "the merge",
             h.merge_as(drop, &one.head_commit, MergeHow::Squash, None, true),
         )?;
         merged(h, LAW, drop)?;
-        let branch = got(LAW, "the branch after", h.branch(&one.head))?;
-        hold(branch.is_none(), LAW, || {
-            format!("the merged change's branch is still at {branch:?}")
-        })?;
+        gone_or_named(h, LAW, &one.head, left)?;
         let two = got(LAW, "the other change", h.change(keep, ALL_MAX))?.digest;
-        got(
+        let left = got(
             LAW,
             "the merge that keeps its branch",
             h.merge_as(keep, &two.head_commit, MergeHow::Merge, None, false),
         )?;
         merged(h, LAW, keep)?;
+        names_none(LAW, left)?;
         let kept = got(LAW, "the kept branch", h.branch(&two.head))?;
         hold(kept.is_some(), LAW, || {
             "a merge without drop-head deleted the branch".into()
         })
+    }
+
+    /// What `merge-as` answers of a branch it was to delete: none only
+    /// where `head` is gone, and a name only of `head`. A branch named may
+    /// be gone all the same: a site that cannot tell names it.
+    pub(super) fn gone_or_named(
+        h: &mut dyn CodeHostWrites,
+        law: &str,
+        head: &Branch,
+        left: Option<Branch>,
+    ) -> Law {
+        match left {
+            Some(named) => hold(named == *head, law, || {
+                format!("the merge of {head:?} names {named:?}")
+            }),
+            None => {
+                let at = got(law, "the branch after", h.branch(head))?;
+                hold(at.is_none(), law, || {
+                    format!("the merge names no branch, and {head:?} is still at {at:?}")
+                })
+            }
+        }
+    }
+
+    /// A `merge-as` that was not to delete the branch names none.
+    fn names_none(law: &str, left: Option<Branch>) -> Law {
+        hold(left.is_none(), law, || {
+            format!("a merge without drop-head names {left:?}")
+        })
+    }
+
+    /// A branch that moved past the merged head is kept and named, and the
+    /// merge is done: never an error, never a plain none. The fixture's
+    /// change `no` is open, from a branch of this project, and may merge
+    /// at its head; `push` moves the branch to a new commit, as git does.
+    pub fn merge_as_names_a_branch_that_moved(
+        h: &mut dyn CodeHostWrites,
+        no: ChangeNo,
+        push: &mut dyn FnMut(&Branch),
+    ) -> Law {
+        const LAW: &str = "code_host::merge_as_names_a_branch_that_moved";
+        let c = got(LAW, "the change", h.change(no, ALL_MAX))?.digest;
+        let left = got(
+            LAW,
+            "the merge that keeps its branch",
+            h.merge_as(no, &c.head_commit, MergeHow::Squash, None, false),
+        )?;
+        names_none(LAW, left)?;
+        push(&c.head);
+        let moved = got(LAW, "the pushed branch", h.branch(&c.head))?;
+        hold(
+            moved.as_ref().is_some_and(|at| *at != c.head_commit),
+            LAW,
+            || format!("the push left the branch at {moved:?}"),
+        )?;
+        let left = got(
+            LAW,
+            "the merge asked again, to delete the branch",
+            h.merge_as(no, &c.head_commit, MergeHow::Squash, None, true),
+        )?;
+        hold(left.as_ref() == Some(&c.head), LAW, || {
+            format!("the branch moved, and the merge names {left:?}")
+        })?;
+        merged(h, LAW, no)?;
+        let now = got(LAW, "the branch after", h.branch(&c.head))?;
+        hold(now == moved, LAW, || {
+            format!("the branch that moved to {moved:?} is at {now:?}")
+        })
+    }
+
+    /// `merge-as` asked again of a change merged at that head is done
+    /// again and merges nothing: with `drop-head` the branch is gone or is
+    /// named, though the merge before was not to delete it; without it
+    /// none is named. The fixture's changes are those of
+    /// `merge_as_drops_the_head_only_after_the_merge`.
+    pub fn merge_as_again_is_done_again(
+        h: &mut dyn CodeHostWrites,
+        drop: ChangeNo,
+        keep: ChangeNo,
+    ) -> Law {
+        const LAW: &str = "code_host::merge_as_again_is_done_again";
+        for (no, asks) in [(drop, [true, true]), (keep, [false, false])] {
+            let c = got(LAW, "the change", h.change(no, ALL_MAX))?.digest;
+            let mut first = None;
+            for drop_head in asks.into_iter().chain([true]) {
+                let left = got(
+                    LAW,
+                    "the merge",
+                    h.merge_as(no, &c.head_commit, MergeHow::Squash, None, drop_head),
+                )?;
+                merged(h, LAW, no)?;
+                let now = state(h, LAW, no)?;
+                let was = first.get_or_insert_with(|| now.clone());
+                hold(*was == now, LAW, || {
+                    format!("merged as {was:?}, and asked again as {now:?}")
+                })?;
+                if drop_head {
+                    gone_or_named(h, LAW, &c.head, left)?;
+                } else {
+                    names_none(LAW, left)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// `merge-as` deletes no branch of another project: asked to drop the
@@ -1878,6 +1980,99 @@ pub mod code_host {
         hold(now == ChangeState::Open, LAW, || {
             format!("the change is {now:?} after the refused merge")
         })
+    }
+
+    /// `merge-as` deletes no default branch: asked to drop the head of a
+    /// change from the project's default branch, it is `Refused(Invalid)`,
+    /// merges nothing and leaves the branch where it was. The fixture's
+    /// change `no` is open from the default branch.
+    pub fn merge_as_drops_no_default_branch(h: &mut dyn CodeHostWrites, no: ChangeNo) -> Law {
+        const LAW: &str = "code_host::merge_as_drops_no_default_branch";
+        let c = got(LAW, "the change", h.change(no, ALL_MAX))?.digest;
+        let default = got(LAW, "the project", h.facts())?.default_branch;
+        hold(c.head == default, LAW, || {
+            format!("the fixture's change is from {:?}", c.head)
+        })?;
+        merges_nothing(h, LAW, no, &c.head_commit, true, Refusal::Invalid)
+    }
+
+    /// A `merge-as` of `no` at `head` is `Refused(why)`, and the change's
+    /// state and branch are as they were.
+    fn merges_nothing(
+        h: &mut dyn CodeHostWrites,
+        law: &str,
+        no: ChangeNo,
+        head: &CommitId,
+        drop_head: bool,
+        why: Refusal,
+    ) -> Law {
+        let c = got(law, "the change", h.change(no, ALL_MAX))?.digest;
+        let before = got(law, "the branch", h.branch(&c.head))?;
+        let refused = h.merge_as(no, head, MergeHow::Squash, None, drop_head);
+        hold(refused == Err(Outcome::Refused(why)), law, || {
+            format!("a merge with drop-head {drop_head} answered {refused:?}")
+        })?;
+        let now = state(h, law, no)?;
+        hold(now == c.state, law, || {
+            format!("the change was {:?} and is {now:?}", c.state)
+        })?;
+        let after = got(law, "the branch after", h.branch(&c.head))?;
+        hold(after == before, law, || {
+            format!("the branch was at {before:?} and is at {after:?}")
+        })
+    }
+
+    /// `merge-as` of a change merged at another head is
+    /// `Refused(NotMergeable)`: that head was never merged, and nothing is
+    /// merged or deleted for it. The fixture's change `no` is open, from a
+    /// branch of this project, and may merge at its head; `push` moves the
+    /// branch to a new commit, as git does.
+    pub fn merge_as_of_one_merged_at_another_head_is_not_mergeable(
+        h: &mut dyn CodeHostWrites,
+        no: ChangeNo,
+        push: &mut dyn FnMut(&Branch),
+    ) -> Law {
+        const LAW: &str = "code_host::merge_as_of_one_merged_at_another_head_is_not_mergeable";
+        let old = got(LAW, "the change", h.change(no, ALL_MAX))?.digest;
+        push(&old.head);
+        let new = got(LAW, "the pushed change", h.change(no, ALL_MAX))?.digest;
+        hold(new.head_commit != old.head_commit, LAW, || {
+            format!("the push left the change at {:?}", new.head_commit)
+        })?;
+        let left = got(
+            LAW,
+            "the merge at the new head",
+            h.merge_as(no, &new.head_commit, MergeHow::Squash, None, false),
+        )?;
+        names_none(LAW, left)?;
+        merged(h, LAW, no)?;
+        for drop_head in [false, true] {
+            merges_nothing(
+                h,
+                LAW,
+                no,
+                &old.head_commit,
+                drop_head,
+                Refusal::NotMergeable,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// `merge-as` of a change closed unmerged is `Refused(NotMergeable)`,
+    /// and nothing is merged or deleted. The fixture's change `no` is
+    /// open, from a branch of this project.
+    pub fn merge_as_of_a_closed_change_is_not_mergeable(
+        h: &mut dyn CodeHostWrites,
+        no: ChangeNo,
+    ) -> Law {
+        const LAW: &str = "code_host::merge_as_of_a_closed_change_is_not_mergeable";
+        let c = got(LAW, "the change", h.change(no, ALL_MAX))?.digest;
+        got(LAW, "the close", h.close_change(no))?;
+        for drop_head in [false, true] {
+            merges_nothing(h, LAW, no, &c.head_commit, drop_head, Refusal::NotMergeable)?;
+        }
+        Ok(())
     }
 
     /// A subject is the merge commit's where the site can set it, and a
@@ -1909,11 +2104,12 @@ pub mod code_host {
         hold(now == ChangeState::Open, LAW, || {
             format!("the change is {now:?} after the refused merges")
         })?;
-        got(
+        let left = got(
             LAW,
             "a squash with a subject",
             h.merge_as(no, head, MergeHow::Squash, Some(subject), false),
         )?;
+        names_none(LAW, left)?;
         merged(h, LAW, no)
     }
 
@@ -3454,7 +3650,7 @@ pub mod scopes {
     }
 
     /// A cycle's token with the product's merge grant merges its own change
-    /// with `merge-as`, dropping its branch, and no other. `h` acts as
+    /// with `merge-as`, its branch gone or named, and no other. `h` acts as
     /// `Ours(CycleMerge)`; `own` and `other` as for
     /// `a_cycle_with_the_merge_grant_merges_its_own_change`.
     pub fn a_cycle_with_the_merge_grant_merges_as_its_own_change(
@@ -3468,19 +3664,14 @@ pub mod scopes {
             .digest
             .head;
         let merged = h.merge_as(own.0, own.1, MergeHow::Squash, Some("its own"), true);
-        hold(merged.is_ok(), LAW, || {
-            format!("a merge of its own change answered {merged:?}")
-        })?;
+        let left = got(LAW, "a merge of its own change", merged)?;
         let state = got(LAW, "its own change", h.change(own.0, ALL_MAX))?
             .digest
             .state;
         hold(matches!(state, ChangeState::Merged { .. }), LAW, || {
             format!("its own change is {state:?} after the merge")
         })?;
-        let left = got(LAW, "its branch", h.branch(&branch))?;
-        hold(left.is_none(), LAW, || {
-            format!("its branch is still at {left:?}")
-        })
+        super::code_host::gone_or_named(h, LAW, &branch, left)
     }
 
     /// A cycle's, a session's or an agent's token makes a change a draft

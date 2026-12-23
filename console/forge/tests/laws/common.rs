@@ -2,6 +2,7 @@
 //! library on streams of the test's own.
 
 use std::ffi::OsString;
+use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -81,6 +82,9 @@ pub fn answered() -> Vec<End> {
 pub fn failures() -> Vec<End> {
     let mut all = answered();
     all.push(End::NoReply);
+    all.push(End::NotConnected {
+        socket: PathBuf::from("/run/x.sock"),
+    });
     all.extend(
         [NoForge::Missing, NoForge::Silent, NoForge::NoRight].map(|why| End::NoForge {
             why,
@@ -117,7 +121,7 @@ pub fn calls() -> Vec<Call> {
 /// output and standard error.
 pub fn run(args: &[&str]) -> (u8, String, String) {
     let nowhere = Path::new("/nowhere/forge.sock");
-    run_with(nowhere, Duration::from_millis(1), "", args)
+    run_with(nowhere, Duration::from_secs(20), "", args)
 }
 
 /// The program's own face run on `args`, its first word left out.
@@ -126,20 +130,33 @@ pub fn run_at(sock: &Path, wait: Duration, stdin: &str, args: &[&str]) -> (u8, S
 }
 
 fn run_with(sock: &Path, wait: Duration, stdin: &str, args: &[&str]) -> (u8, String, String) {
-    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let mut out = Vec::new();
+    let stdin = Box::new(Cursor::new(stdin.to_string()));
+    let (status, err) = run_on(sock, wait, stdin, &mut out, args);
+    (status, String::from_utf8(out).expect("UTF-8"), err)
+}
+
+/// The library run on `args`, the program's name first, and on these
+/// streams: its status and standard error.
+pub fn run_on(
+    sock: &Path,
+    wait: Duration,
+    stdin: Box<dyn Read + Send>,
+    stdout: &mut dyn Write,
+    args: &[&str],
+) -> (u8, String) {
+    let mut err = Vec::new();
     let status = tehas_forge::run(
         args.iter().map(OsString::from),
         &mut Io {
-            stdin: &mut stdin.as_bytes(),
-            stdout: &mut out,
+            stdin,
+            stdout,
             stderr: &mut err,
             socket: sock,
             wait,
         },
-    )
-    .expect("a vector takes every write");
-    let text = |b| String::from_utf8(b).expect("UTF-8");
-    (status, text(out), text(err))
+    );
+    (status, String::from_utf8(err).expect("UTF-8"))
 }
 
 /// A file of the repository.

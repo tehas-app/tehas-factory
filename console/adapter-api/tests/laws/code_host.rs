@@ -8,6 +8,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use crate::probe::{self, Lie};
+use tehas_adapter_api::cross::Misnamed;
 use tehas_ports::fake::{CodeHostOp, FakeSite, Faulty, Op, Status, StatusState, World, OPERATOR};
 use tehas_ports::laws;
 use tehas_ports::*;
@@ -941,7 +942,143 @@ fn merge_as_drops_the_head_only_after_the_merge_through_the_component() {
                 cn(no + 1),
             ),
         );
+        assert_eq!(w.head("drop"), None, "the branch is gone");
     }
+}
+
+#[test]
+fn merge_as_names_a_branch_that_moved_through_the_component() {
+    for w in both() {
+        let no = first_change(&w);
+        let w = w.change(no, "work", |c| c.title("work"));
+        let pusher = w.clone();
+        let (_a, mut h) = writes_through(&w);
+        ok(laws::code_host::merge_as_names_a_branch_that_moved(
+            h.as_mut(),
+            cn(no),
+            &mut |b: &Branch| {
+                pusher.push(b.as_str(), "more work", OPERATOR);
+            },
+        ));
+    }
+}
+
+#[test]
+fn merge_as_again_is_done_again_through_the_component() {
+    for w in both() {
+        let no = first_change(&w);
+        let w = w
+            .change(no, "drop", |c| c.title("drop"))
+            .change(no + 1, "keep", |c| c.title("keep"));
+        let (_a, mut h) = writes_through(&w);
+        ok(laws::code_host::merge_as_again_is_done_again(
+            h.as_mut(),
+            cn(no),
+            cn(no + 1),
+        ));
+    }
+}
+
+/// The merge is made, and the component names what is no branch, another
+/// branch than the change's, or one where none was to be deleted: the
+/// answer is unread, for the merge may be done. It is no refusal, no
+/// `not found` and no plain none, and the host is told which of the three
+/// it was. The change's own name is the right one and reads as it is,
+/// though the site deleted it: it may still stand.
+#[test]
+fn a_wrong_name_of_a_merge_as_is_unread_and_the_host_is_told_which() {
+    let unread = |why| Err(Outcome::Unread(why));
+    let branch = |name: &str| Branch::new(name).unwrap();
+    let no_branch = || Some(Misnamed::NoBranch);
+    let another = Some(Misnamed::Another(branch("main")));
+    let not_asked = Some(Misnamed::NotAsked(branch("work")));
+    for (named, drop_head, want, told) in [
+        ("a branch", true, unread(Unread::Malformed), no_branch()),
+        ("", true, unread(Unread::Malformed), no_branch()),
+        ("a branch", false, unread(Unread::Malformed), no_branch()),
+        ("main", true, unread(Unread::Inconsistent), another),
+        ("work", false, unread(Unread::Inconsistent), not_asked),
+        ("work", true, Ok(Some(branch("work"))), None),
+    ] {
+        let w = World::new().change(50, "work", |c| c.title("work"));
+        let gives = probe::HostGives::new(Arc::new(SameItem));
+        let heard = gives.misnamed.clone();
+        let adapter = probe::made_linked(
+            FakeSite::new(&w),
+            Lie::Left(named.into()),
+            Arc::default(),
+            probe::MEMORY,
+            probe::Kind::Forward,
+            gives,
+        )
+        .expect("the component instantiates");
+        let mut h = adapter.code_host_writes(&full(), C).unwrap();
+        let head = w.head("work").unwrap();
+        assert_eq!(
+            h.merge_as(cn(50), &head, MergeHow::Squash, None, drop_head),
+            want,
+            "{named:?} with drop_head {drop_head}"
+        );
+        let told: Vec<_> = told.map(|why| (cn(50), why)).into_iter().collect();
+        assert_eq!(*heard.lock().unwrap(), told, "{named:?} is told once");
+        let state = h.change(cn(50), ALL_MAX).unwrap().digest.state;
+        assert!(matches!(state, ChangeState::Merged { .. }), "{state:?}");
+    }
+}
+
+#[test]
+fn merge_as_of_a_change_no_longer_open_is_refused_through_the_component() {
+    for w in both() {
+        let no = first_change(&w);
+        let w = w
+            .change(no, "work", |c| c.title("work"))
+            .change(no + 1, "closed", |c| c.title("closed"));
+        let pusher = w.clone();
+        let (_a, mut h) = writes_through(&w);
+        ok(
+            laws::code_host::merge_as_of_one_merged_at_another_head_is_not_mergeable(
+                h.as_mut(),
+                cn(no),
+                &mut |b: &Branch| {
+                    pusher.push(b.as_str(), "more work", OPERATOR);
+                },
+            ),
+        );
+        ok(laws::code_host::merge_as_of_a_closed_change_is_not_mergeable(h.as_mut(), cn(no + 1)));
+    }
+}
+
+/// The other `unread(inconsistent)` of this call: the project is not the
+/// one on record, so nothing is sent. The host is told of no name, so its
+/// log holds none of the three lines, and the change is still open.
+#[test]
+fn a_merge_as_of_another_project_is_unread_and_told_of_no_name() {
+    let w = World::new().change(50, "work", |c| c.title("work"));
+    let gives = probe::HostGives {
+        pin: Some(ProjectId::new("recorded")),
+        ..probe::HostGives::new(Arc::new(SameItem))
+    };
+    let heard = gives.misnamed.clone();
+    let adapter = probe::made_linked(
+        FakeSite::new(&w),
+        Lie::Left("main".into()),
+        Arc::default(),
+        probe::MEMORY,
+        probe::Kind::Forward,
+        gives,
+    )
+    .expect("the component instantiates");
+    let mut h = adapter.code_host_writes(&full(), C).unwrap();
+    let head = w.head("work").unwrap();
+    let wrote = w.wrote().len();
+    assert_eq!(
+        h.merge_as(cn(50), &head, MergeHow::Squash, None, true),
+        Err(Outcome::Unread(Unread::Inconsistent))
+    );
+    assert_eq!(*heard.lock().unwrap(), Vec::new());
+    assert_eq!(w.wrote().len(), wrote, "nothing was sent");
+    let state = h.change(cn(50), ALL_MAX).unwrap().digest.state;
+    assert_eq!(state, ChangeState::Open);
 }
 
 #[test]
@@ -991,16 +1128,16 @@ fn merge_as_at_a_moved_head_is_a_conflict_through_the_component() {
 /// a change whose head is the project's default branch is refused
 /// `Refused(Invalid)` before any write, and the branch stays.
 #[test]
-fn merge_as_drops_no_default_branch() {
+fn merge_as_drops_no_default_branch_through_the_component() {
     let w = World::same_item();
     let main = w.head("main").unwrap();
     let w = w.change(50, "main", |c| c.title("from main"));
     let (_a, mut h) = writes_through(&w);
     let wrote = w.wrote().len();
-    assert_eq!(
-        h.merge_as(cn(50), &main, MergeHow::Squash, None, true),
-        Err(Outcome::Refused(Refusal::Invalid))
-    );
+    ok(laws::code_host::merge_as_drops_no_default_branch(
+        h.as_mut(),
+        cn(50),
+    ));
     assert_eq!(w.wrote().len(), wrote, "nothing was written");
     assert_eq!(w.head("main"), Some(main), "the default branch stays");
 }

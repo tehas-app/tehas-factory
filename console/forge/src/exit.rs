@@ -3,6 +3,7 @@
 //! comes from an answer alone, but for the compatible face's write on a
 //! read-only host.
 
+use std::io::{Error, ErrorKind};
 use std::path::PathBuf;
 
 use tehas_adapter_api::sockets::Port;
@@ -70,10 +71,13 @@ pub enum End {
     NoReply,
     /// The call did not go out: nothing answers at `socket`.
     NoForge { why: NoForge, socket: PathBuf },
+    /// The call did not go out: `socket` took no connection in time.
+    NotConnected { socket: PathBuf },
 }
 
 pub const OK: u8 = 0;
-/// The host said no. Also standard output that could not be written.
+/// The host said no. Also standard output that took no answer, a made
+/// write's apart.
 pub const FAILED: u8 = 1;
 pub const USAGE: u8 = 2;
 pub const SIGNED_OUT: u8 = 4;
@@ -99,11 +103,11 @@ pub const NATIVE: &[(u8, &str)] = &[
     (OK, "done"),
     (
         FAILED,
-        "the host said no: not found, a conflict, or a refusal; or standard output could not be written",
+        "the host said no: not found, a conflict, or a refusal; or standard output could not be written, and no write was made",
     ),
     (
         USAGE,
-        "wrong usage, or an input that cannot be read or is too large; nothing was sent",
+        "wrong usage, or an input that cannot be read, is too large or does not end in time; nothing was sent",
     ),
     (SIGNED_OUT, "the credential is no longer good"),
     (
@@ -113,7 +117,7 @@ pub const NATIVE: &[(u8, &str)] = &[
     (NOT_SENT, "unavailable, and not sent: ask again later"),
     (
         MAYBE_SENT,
-        "unavailable, and maybe sent, or a write whose answer did not come whole: read before you ask again",
+        "unavailable, and maybe sent, or a write whose answer did not come whole, or that is made and whose answer could not be printed: read before you ask again",
     ),
     (SPENT, "the budget is spent; the line says until when"),
     (FORBIDDEN, "forbidden, or the host is read-only"),
@@ -123,7 +127,10 @@ pub const NATIVE: &[(u8, &str)] = &[
         "no forge here: no socket, nothing listens on it, or no right to open it",
     ),
     (INTERRUPTED, "interrupted, as a shell reports it"),
-    (CLOSED, "standard output closed before all was printed"),
+    (
+        CLOSED,
+        "standard output closed before all was printed; after a write, a line says that it is made",
+    ),
 ];
 
 /// The compatible face's statuses, as its help and the manual list them.
@@ -135,6 +142,17 @@ pub const GH: &[(u8, &str)] = &[
     (OUTSIDE, "a line outside the subset"),
     (CLOSED, "standard output closed before all was printed"),
 ];
+
+/// The native face's status where standard output did not take a text, the
+/// answer of a write that is `made` or any other. [`FAILED`] would call a
+/// made write refused.
+pub fn unprinted(why: &Error, made: bool) -> u8 {
+    match why.kind() {
+        ErrorKind::BrokenPipe => CLOSED,
+        _ if made => MAYBE_SENT,
+        _ => FAILED,
+    }
+}
 
 /// The native face's status for `end`.
 pub fn native(end: &End, kind: Kind) -> u8 {
@@ -148,6 +166,7 @@ pub fn native(end: &End, kind: Kind) -> u8 {
             }
         }
         End::NoForge { .. } => return NO_FORGE,
+        End::NotConnected { .. } => return NOT_SENT,
     };
     match outcome {
         Outcome::Refused(Refusal::ReadOnly) | Outcome::Forbidden => FORBIDDEN,
@@ -172,6 +191,6 @@ pub fn gh(end: &End, kind: Kind) -> u8 {
             (Outcome::SignedOut, _) => SIGNED_OUT,
             _ => FAILED,
         },
-        End::NoReply | End::NoForge { .. } => FAILED,
+        End::NoReply | End::NoForge { .. } | End::NotConnected { .. } => FAILED,
     }
 }

@@ -2192,7 +2192,8 @@ and no `building` mark.
   an agent. `merge-as` needs the merge grant, as `merge` does, and merges
   the cycle's own change alone; asked to drop the head, the host reads the
   change first and deletes only its own branch, never a branch of another
-  project or the default branch. A person's own token is served both
+  project or the default branch; the answer names a branch that was kept.
+  A person's own token is served both
   reads and both writes. The host serves a component of 3.1.0 its `runs`
   too, a read: a page of the newest runs a filter takes, with `more`, and
   one run by its number. The dispatcher's, the cycle's, the console's, the

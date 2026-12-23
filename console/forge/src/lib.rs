@@ -6,6 +6,7 @@
 //!   The one module that knows that command's words.
 //! - `calls`: the calls the commands make, each with the type of its answer.
 //! - `client`: the connection to forge.sock, and the one reader of replies.
+//! - `limit`: a limit on a wait that has none of its own.
 //! - `exit`: how a call ended, and each face's exit status for it.
 //! - `words`: the words for how a call ended.
 //!
@@ -13,14 +14,17 @@
 //! ends the process, and reads no variable of the environment.
 
 use std::ffi::OsString;
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 use std::path::Path;
 use std::time::Duration;
+
+use crate::words::Call;
 
 mod calls;
 mod client;
 pub mod exit;
 pub mod gh;
+mod limit;
 pub mod native;
 pub mod words;
 
@@ -28,14 +32,15 @@ pub mod words;
 /// version of the crate.
 pub const FORGE: &str = "0.1";
 
-/// How long the program waits for each frame of an answer: the supervisor
-/// answers inside 110 seconds, and this leaves it the way back.
+/// How long the program waits for each thing it waits for: the end of a body,
+/// the connection, and each frame. The supervisor answers inside 110 seconds,
+/// and this leaves it the way back.
 pub const WAIT: Duration = Duration::from_secs(120);
 
 /// All that a run reaches: its three streams, the socket it asks, and how
-/// long it waits for each frame of an answer.
+/// long it waits each time.
 pub struct Io<'a> {
-    pub stdin: &'a mut dyn Read,
+    pub stdin: Box<dyn Read + Send>,
     pub stdout: &'a mut dyn Write,
     pub stderr: &'a mut dyn Write,
     pub socket: &'a Path,
@@ -43,9 +48,8 @@ pub struct Io<'a> {
 }
 
 /// Runs the command line `args`, the program's own name first, and gives its
-/// exit status. The error is a failed write to `stdout`; a failed write to
-/// `stderr` changes nothing.
-pub fn run(args: impl IntoIterator<Item = OsString>, io: &mut Io<'_>) -> io::Result<u8> {
+/// exit status. A failed write to `stderr` changes nothing.
+pub fn run(args: impl IntoIterator<Item = OsString>, io: &mut Io<'_>) -> u8 {
     let mut args = args.into_iter();
     let compatible = args.next().is_some_and(|name| gh::is_face(&name));
     let args: Vec<OsString> = args.collect();
@@ -54,13 +58,29 @@ pub fn run(args: impl IntoIterator<Item = OsString>, io: &mut Io<'_>) -> io::Res
         .iter()
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
-    let status = if !compatible && !text {
-        Ok(native::no_text(io))
+    if !compatible && !text {
+        native::no_text(io)
     } else if compatible {
         gh::run(&args, io)
     } else {
         native::run(&args, io)
-    }?;
-    io.stdout.flush()?;
-    Ok(status)
+    }
+}
+
+/// Prints `text` whole to standard output, and gives the status of that.
+/// `made` is the write that `text` answers, with the command that asked it:
+/// it is made whether or not its answer goes out.
+fn print(io: &mut Io<'_>, text: &str, made: Option<(&str, &Call)>) -> u8 {
+    let printed = io.stdout.write_all(text.as_bytes());
+    let Err(why) = printed.and_then(|()| io.stdout.flush()) else {
+        return exit::OK;
+    };
+    let status = exit::unprinted(&why, made.is_some());
+    let line = match made {
+        Some((said, call)) => native::unprinted(said, call, &why),
+        None if status == exit::CLOSED => String::new(),
+        None => format!("tehas-forge: cannot write standard output: {why}\n"),
+    };
+    let _ = io.stderr.write_all(line.as_bytes());
+    status
 }

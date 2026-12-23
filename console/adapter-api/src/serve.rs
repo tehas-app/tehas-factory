@@ -2617,6 +2617,35 @@ mod tests {
         assert!(sent_before > sent, "the change was read to judge it");
     }
 
+    /// A merge that names the change's branch, still standing, is the answer of its
+    /// call, and no failure in the record's eyes: the branch crosses as
+    /// the handle gave it, the first time and asked again.
+    #[test]
+    fn a_merge_as_that_names_the_changes_branch_is_an_answer_and_no_failure() {
+        let world = World::new().change(50, "work", |c| c.title("work"));
+        let site = FakeSite::new(&world);
+        let actor = p::Actor::Ours(p::Scope::CycleMerge);
+        let mut h = site
+            .code_host_writes(&actor, p::Caller::new("serve"))
+            .expect("open");
+        let no = p::ChangeNo::new(50).expect("a number");
+        let head = world.head("work").expect("a head");
+        let mut asked = |drop_head: bool| {
+            let args = encode(&(no, &head, p::MergeHow::Squash, None::<String>, drop_head))
+                .expect("the arguments cross");
+            let (item, bytes) =
+                code_host_writes(h.as_mut(), "merge-as", &args, None, None).expect("an answer");
+            assert!(bytes.is_empty(), "the answer carries no bytes of its own");
+            assert_eq!(failed(&item), None, "a merge done is no failure");
+            decode::<p::Got<Option<p::Branch>>>(&item).expect("the method's answer")
+        };
+        assert_eq!(asked(false), Ok(None));
+        world.push("work", "more work", tehas_ports::fake::OPERATOR);
+        let work = p::Branch::new("work").expect("a branch");
+        assert_eq!(asked(true), Ok(Some(work.clone())));
+        assert_eq!(asked(true), Ok(Some(work)));
+    }
+
     /// The caller's lender for these laws: a credential call asks the
     /// host for its answer, and lends nothing of its own.
     struct NoLend;

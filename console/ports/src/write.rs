@@ -7,10 +7,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::mark::unknown_tag;
 use crate::{
-    unknown, AccountId, At, Blobs, BlueprintNo, BlueprintWrites, Body, ChangeNo, CloseReason,
-    CodeHostWrites, CommentId, CommitId, Did, Got, Item, Kind, Mark, MarkSpec, Marker, MarkerEdit,
-    MergeHow, NewBlueprint, NewChange, NewTicket, Outcome, Proposal, Proposed, Refusal, Revision,
-    Sha256, TagName, TargetEdit, TargetId, TicketKey, TicketWrites, WebLink,
+    unknown, AccountId, At, Blobs, BlueprintNo, BlueprintWrites, Body, Branch, ChangeNo,
+    CloseReason, CodeHostWrites, CommentId, CommitId, Did, Got, Item, Kind, Mark, MarkSpec, Marker,
+    MarkerEdit, MergeHow, NewBlueprint, NewChange, NewTicket, Outcome, Proposal, Proposed, Refusal,
+    Revision, Sha256, TagName, TargetEdit, TargetId, TicketKey, TicketWrites, WebLink,
 };
 
 /// One write, as the journal records it before it is sent. A row names its
@@ -289,6 +289,10 @@ pub enum Receipt {
     Target(TargetId),
     /// An edit, and where a person opens what it edited.
     Edited(WebLink),
+    /// A `MergeAs`: the change is merged. A branch named here was to be
+    /// deleted and still stands, or may; the merge is done all the same
+    /// and is never sent again for it.
+    Merged(Option<Branch>),
     /// An answer this copy does not know.
     #[serde(
         untagged,
@@ -483,7 +487,7 @@ fn opt_text(body: &Option<Body>) -> Got<Option<&str>> {
 impl Writes for Writer {
     /// An unknown write is `Refused(Invalid)` before any request. A write
     /// that makes nothing answers `Receipt::Done`; an edit, where a person
-    /// opens what it edited.
+    /// opens what it edited; a `MergeAs`, the branch that still stands.
     fn send(&mut self, w: &Write, files: &dyn Blobs) -> Got<Receipt> {
         let done = |r: Did| r.map(|()| Receipt::Done);
         let t = &mut self.tickets;
@@ -562,7 +566,9 @@ impl Writes for Writer {
                 how,
                 subject,
                 drop_head,
-            } => done(c.merge_as(*no, head, *how, subject.as_deref(), *drop_head)),
+            } => c
+                .merge_as(*no, head, *how, subject.as_deref(), *drop_head)
+                .map(Receipt::Merged),
             Write::Propose(p) => match c.propose(p, files) {
                 Ok(proposed) => Ok(Receipt::Proposed(proposed)),
                 Err(applied) => Err(applied

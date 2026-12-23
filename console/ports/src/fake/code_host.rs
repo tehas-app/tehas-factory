@@ -710,9 +710,19 @@ fn propose(
     })
 }
 
+/// A cycle's merge grant covers a change its account opened, the
+/// factory's; which cycle opened it the site cannot tell.
+fn may_merge(s: &State, ctx: &Ctx, c: &ChangeRec) -> Did {
+    if ctx.scope == Some(crate::Scope::CycleMerge)
+        && c.author.as_ref().map(|a| &a.login) != Some(&ctx.me(s).login)
+    {
+        return Err(Outcome::Forbidden);
+    }
+    Ok(())
+}
+
 /// Merge change `no` at `head`, its commit's message `subject` or its
-/// title, as `merge` says; the change's place in the world. It records no
-/// write: its caller does.
+/// title, as `merge` says. It records no write: its caller does.
 fn merge_change(
     s: &mut State,
     ctx: &Ctx,
@@ -720,16 +730,10 @@ fn merge_change(
     head: &CommitId,
     how: MergeHow,
     subject: Option<&str>,
-) -> Got<usize> {
+) -> Did {
     let at = at_change(s, no)?;
     let c = s.changes[at].clone();
-    // A cycle's merge grant covers a change its account opened, the
-    // factory's; which cycle opened it the site cannot tell.
-    if ctx.scope == Some(crate::Scope::CycleMerge)
-        && c.author.as_ref().map(|a| &a.login) != Some(&ctx.me(s).login)
-    {
-        return Err(Outcome::Forbidden);
-    }
+    may_merge(s, ctx, &c)?;
     if c.state != ChangeState::Open {
         return Err(Outcome::Refused(Refusal::NotMergeable));
     }
@@ -771,22 +775,24 @@ fn merge_change(
             }
         }
     }
-    Ok(at)
+    Ok(())
 }
 
 /// Delete the branch of the merged change at `at`, where it still points
-/// at `head`. The default branch, and a branch an open change merges into,
-/// are kept.
-fn drop_branch(s: &mut State, at: usize, head: &CommitId) {
+/// at `head`; the branch, where it still stands. A branch an open change
+/// merges into is kept. One already gone is none.
+fn drop_branch(s: &mut State, at: usize, head: &CommitId) -> Option<Branch> {
     let name = s.changes[at].head.clone();
     let based = s
         .changes
         .iter()
         .any(|c| c.base == name && c.state == ChangeState::Open);
-    if name == s.default_branch || based || s.branch_at(&name).as_ref() != Some(head) {
-        return;
+    let stands_at = s.branch_at(&name)?;
+    if based || stands_at != *head {
+        return Some(name);
     }
     s.branches.retain(|(b, _)| *b != name);
+    None
 }
 
 /// The fake's diff of a change: for each file its head holds with other
@@ -1025,7 +1031,9 @@ impl CodeHostWrites for Handle {
 
     /// `merge`'s rules, then the subject and the drop of the branch. The
     /// fake sets a subject on a merge commit and a squash, the site's way
-    /// among them, and not on a rebase.
+    /// among them, and not on a rebase. A change already merged at `head`
+    /// is done again: nothing is merged, and the branch asked for is
+    /// dropped or named as the first time.
     fn merge_as(
         &mut self,
         no: ChangeNo,
@@ -1033,7 +1041,7 @@ impl CodeHostWrites for Handle {
         how: MergeHow,
         subject: Option<&str>,
         drop_head: bool,
-    ) -> Did {
+    ) -> Got<Option<Branch>> {
         if how == MergeHow::Unknown {
             return Err(Outcome::Refused(Refusal::Invalid));
         }
@@ -1046,13 +1054,21 @@ impl CodeHostWrites for Handle {
             }
         }
         self.write(Op::CodeHost(CodeHostOp::MergeAs), |s, ctx| {
-            if drop_head && s.changes[at_change(s, no)?].fork {
+            let at = at_change(s, no)?;
+            let c = s.changes[at].clone();
+            if drop_head && (c.fork || c.head == s.default_branch) {
                 return Err(Outcome::Refused(Refusal::Invalid));
             }
-            let at = merge_change(s, ctx, no, head, how, subject)?;
-            if drop_head {
-                drop_branch(s, at, head);
+            if matches!(c.state, ChangeState::Merged { .. }) && c.head_commit == *head {
+                may_merge(s, ctx, &c)?;
+            } else {
+                merge_change(s, ctx, no, head, how, subject)?;
             }
+            let left = if drop_head {
+                drop_branch(s, at, head)
+            } else {
+                None
+            };
             ctx.wrote(
                 s,
                 Write::MergeAs {
@@ -1063,7 +1079,7 @@ impl CodeHostWrites for Handle {
                     drop_head,
                 },
             );
-            Ok(())
+            Ok(left)
         })
     }
 }

@@ -2,7 +2,8 @@
 //! connection, what is printed for an answer, and how each other end of a
 //! call is told.
 
-use std::io::Write;
+use std::fs::File;
+use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::time::{Duration, Instant};
@@ -25,8 +26,8 @@ use tehas_ports::{
     Unread, WebLink, Whole, Within,
 };
 
-use crate::common::{answered, run_at};
-use crate::listener::{listen, unasked, Then};
+use crate::common::{answered, run_at, run_on};
+use crate::listener::{full, listen, unasked, Then};
 
 const WAIT: Duration = Duration::from_secs(20);
 const SHORT: Duration = Duration::from_millis(200);
@@ -133,6 +134,16 @@ fn each_read_sends_its_one_frame_and_prints_its_answer() {
     one(&["blueprint", "comments", "7"], of(100), all.clone());
     one(&["blueprint", "comments", "--limit", "3", "7"], of(3), all);
 
+    // A word with a dash is no flag where a space stands before it.
+    let first = std::num::NonZeroU32::new(100).unwrap();
+    let sent = (" -draft", Within::Everything, Some(true), first);
+    let none = Took::<p::BlueprintHit>::default();
+    one(
+        &["blueprint", "search", " -draft"],
+        (Port::Blueprints, "search", sent),
+        none,
+    );
+
     let mut hits = Took::default();
     hits.items = vec![p::BlueprintHit::new(bp(7))];
     hits.more = true;
@@ -158,7 +169,7 @@ fn each_write_sends_its_one_frame_and_prints_its_answer() {
     let file = file.to_str().unwrap();
     for (path, text) in [(file, "From a file.\n"), ("-", "From stdin.")] {
         let new = p::NewBlueprint {
-            title: "--a title".to_string(),
+            title: "--a=title".to_string(),
             body: p::Body::Text(text.to_string()),
             markers: vec![],
         };
@@ -166,8 +177,7 @@ fn each_write_sends_its_one_frame_and_prints_its_answer() {
             &[
                 "blueprint",
                 "create",
-                "--title",
-                "--a title",
+                "--title=--a=title",
                 "--body-file",
                 path,
             ],
@@ -396,6 +406,31 @@ fn a_reply_that_is_no_answer_ends_a_read_5_and_a_write_7() {
     }
 }
 
+/// A write whose own frame does not go out whole, for it is larger than what
+/// the socket holds: a part of it left, so it is told as one that may be made,
+/// and never as one that was not sent.
+#[test]
+fn a_write_whose_frame_goes_out_in_part_ends_7() {
+    let body = "x".repeat(900_000);
+    for (args, call) in commands().into_iter().filter(|(a, _)| a.contains(&"-")) {
+        let late = End::Outcome {
+            outcome: Outcome::Unavailable {
+                why: Passing::Timeout,
+                sent: p::Sent::Maybe,
+            },
+            cause: None,
+            form: Form::Frame,
+        };
+        for (then, wait, end) in [(Then::Part, WAIT, End::NoReply), (Then::Stall, SHORT, late)] {
+            let at = listen(vec![then]);
+            let (status, out, err) = run_at(&at.sock, wait, &body, &args);
+            assert_eq!(err, line(&args[..2].join(" "), &call, &end), "{args:?}");
+            assert_eq!((status, out.as_str()), (7, ""), "{args:?}");
+            at.came();
+        }
+    }
+}
+
 /// The program's own wait: a read may be asked again, and a write may be
 /// made. It bounds a whole frame, so bytes that drip in do not stretch it.
 #[test]
@@ -504,6 +539,34 @@ fn a_wrong_line_or_input_ends_2_and_nothing_is_asked() {
         ),
         (vec!["blueprint", "edit", "7"], "no --body-file".into()),
         (vec!["change", "comment", "--body-file", "-"], "no N".into()),
+        (
+            vec![
+                "blueprint",
+                "create",
+                "--title",
+                "--json",
+                "--body-file",
+                "-",
+            ],
+            "--title needs its TITLE; one that begins with a dash is given as --title=TITLE".into(),
+        ),
+        (with("--json"), "--body-file needs its FILE".into()),
+        (
+            vec!["blueprint", "comments", "7", "--limit", "-1"],
+            "--limit needs its COUNT".into(),
+        ),
+        (
+            vec!["blueprint", "comments", "7", "--limit=-1"],
+            "'-1' is no limit".into(),
+        ),
+        (
+            vec!["blueprint", "comments", "7", "--limit=1", "--limit", "2"],
+            "--limit is given twice".into(),
+        ),
+        (
+            vec!["blueprint", "view", "7", "--json=yes"],
+            "--json takes no value".into(),
+        ),
         (with(none), unread(none)),
         (with(folder), unread(folder)),
         (
@@ -587,16 +650,134 @@ fn a_body_from_a_pipe_is_read_whole_before_the_connection() {
     assert_eq!(slow.join().unwrap().args, sent);
 }
 
+/// A made write whose answer could not be printed is told as made, and never
+/// as refused: 7 where standard output takes nothing, 141 where its reader is
+/// gone. A read ends as it did.
+#[test]
+fn a_write_whose_answer_cannot_be_printed_is_said_to_be_made() {
+    for (args, call) in commands() {
+        let answer = match call.method {
+            "blueprint" => good(blueprint()),
+            "comments" => good(Whole::<Comment>::new(vec![])),
+            "search" => good(Took::<p::BlueprintHit>::default()),
+            "open-blueprint" => good(Posted::new(bp(8), web())),
+            "edit" => good(web()),
+            _ => good(Posted::new(CommentId::new("9"), web())),
+        };
+        let write = args.contains(&"-");
+        let it = call.no.map_or(String::new(), |n| format!(" #{n}"));
+        for (closed, why) in [
+            (false, "No space left on device (os error 28)"),
+            (true, "Broken pipe (os error 32)"),
+        ] {
+            let mut stdout: Box<dyn Write> = if closed {
+                Box::new(std::io::pipe().unwrap().1)
+            } else {
+                Box::new(File::options().write(true).open("/dev/full").unwrap())
+            };
+            let at = listen(vec![Then::Say(answer.clone())]);
+            let words = [&["tehas-forge"], &args[..]].concat();
+            let (status, err) = run_on(&at.sock, WAIT, Box::new(&b"x"[..]), &mut stdout, &words);
+            let (code, line) = match (write, closed) {
+                (true, _) => (
+                    if closed { 141 } else { 7 },
+                    format!(
+                        "tehas-forge: {}: answered, and the write is made, but its answer could not be printed: {why}. Read{it} before you ask again\n",
+                        args[..2].join(" ")
+                    ),
+                ),
+                (false, true) => (141, String::new()),
+                (false, false) => (
+                    1,
+                    format!("tehas-forge: cannot write standard output: {why}\n"),
+                ),
+            };
+            assert_eq!((status, err), (code, line), "{args:?} closed: {closed}");
+            assert_eq!(at.came().frames.len(), 1, "asked once");
+        }
+    }
+}
+
+/// A body that does not end: a FIFO nobody writes to, a pipe and a standard
+/// input that stay open and silent, and one that never stops.
+#[test]
+fn a_body_that_does_not_end_ends_2_and_nothing_is_asked() {
+    use std::os::fd::AsRawFd;
+    struct Endless;
+    impl Read for Endless {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            std::thread::sleep(Duration::from_millis(20));
+            buf[0] = b'x';
+            Ok(1)
+        }
+    }
+    let dir = TestDir::new("forge-fifo");
+    let fifo = dir.join("fifo");
+    let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+    assert!(made.unwrap().success());
+    let (open, _open) = std::io::pipe().unwrap();
+    let (silent, _silent) = std::io::pipe().unwrap();
+    let open = format!("/proc/self/fd/{}", open.as_raw_fd());
+    let cases: [(&str, Box<dyn Read + Send>); 4] = [
+        (fifo.to_str().unwrap(), Box::new(std::io::empty())),
+        (&open, Box::new(std::io::empty())),
+        ("-", Box::new(silent)),
+        ("-", Box::new(Endless)),
+    ];
+    for (path, stdin) in cases {
+        unasked(|sock| {
+            let args = ["tehas-forge", "change", "comment", "8", "--body-file", path];
+            let since = Instant::now();
+            let mut out = Vec::new();
+            let (status, err) = run_on(sock, SHORT, stdin, &mut out, &args);
+            assert!(since.elapsed() < Duration::from_secs(10), "{path}");
+            assert_eq!((status, out.len()), (2, 0), "{path}: {err}");
+            let first = format!("tehas-forge: change comment: the body file '{path}' did not end within 200ms; nothing was sent");
+            assert_eq!(err.lines().next(), Some(&*first));
+        });
+    }
+    // Lets the reader of the FIFO go.
+    drop(File::options().write(true).open(&fifo).unwrap());
+}
+
+/// A connect waits where the supervisor takes nobody and its queue is full.
+/// The connection that comes later still carries no byte.
+#[test]
+fn a_connect_that_waits_ends_6_and_sends_nothing() {
+    let at = full();
+    let mut late = 0;
+    for (args, _) in commands() {
+        let since = Instant::now();
+        let (status, out, err) = run_at(&at.sock, SHORT, "x", &args);
+        assert!(since.elapsed() < Duration::from_secs(10), "{args:?}");
+        assert_eq!((status, out.as_str()), (6, ""), "{args:?}");
+        assert_eq!(
+            err,
+            format!(
+                "tehas-forge: {}: not-connected: nothing was sent: {} took no connection in time. Ask again later\n",
+                args[..2].join(" "),
+                at.sock.display()
+            )
+        );
+        late += 1;
+    }
+    assert!(at.came(late).is_empty());
+}
+
 /// A site's text holds what a person wrote, and none of it moves a
-/// terminal.
+/// terminal or turns the order of a line.
 #[test]
 fn no_control_character_of_an_answer_is_printed() {
     let mut b = blueprint();
-    b.body = "a\u{1b}[31m\u{9b}31m\u{7f}\r\nb".to_string();
+    let hidden = "\u{ad}\u{61c}\u{180e}\u{200b}\u{200d}\u{200f}\u{2028}\u{2029}\u{202e}\u{2060}\u{2066}\u{2069}\u{feff}\u{fff9}\u{13430}\u{1d173}\u{e0001}\u{e0041}";
+    b.body = format!("a\u{1b}[31m\u{9b}31m\u{7f}\r\nb{hidden}é\u{1f600}\u{645}");
     let at = listen(vec![Then::Say(good(b.clone()))]);
     let (_, out, _) = run_at(&at.sock, WAIT, "", &["blueprint", "view", "7"]);
     let line = out.strip_suffix('\n').unwrap();
     assert!(!line.contains(|c: char| c.is_control()), "{line:?}");
+    assert!(!line.contains(|c| hidden.contains(c)), "{line:?}");
+    assert!(line.contains(r"\u202e") && line.contains(r"\udb40\udc01"));
+    assert!(line.contains("é\u{1f600}\u{645}"), "{line:?}");
     assert_eq!(json::<Said<Blueprint>>(&out).data, b);
 }
 

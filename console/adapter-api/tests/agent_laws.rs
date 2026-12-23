@@ -768,6 +768,34 @@ fn a_merge_as_at_a_moved_head_is_a_conflict_on_every_socket() {
     }
 }
 
+/// `merge-as` names a branch that moved past the merged head on every
+/// socket that serves writes, and asked again it is done again.
+#[test]
+fn a_merge_as_names_the_branch_that_stands_on_every_socket() {
+    for socket in WRITERS {
+        let w = scope_world().change(52, "more", |c| c.title("more"));
+        let w = w.change(53, "last", |c| c.title("last"));
+        let served = wide(&w);
+        let site = served.site(socket);
+        let mut h = site
+            .code_host_writes(&Actor::Ours(Scope::CycleMerge), C)
+            .expect("the handle opens");
+        let pusher = w.clone();
+        ok(laws::code_host::merge_as_names_a_branch_that_moved(
+            h.as_mut(),
+            no(50),
+            &mut |b: &Branch| {
+                pusher.push(b.as_str(), "more work", tehas_ports::fake::OPERATOR);
+            },
+        ));
+        ok(laws::code_host::merge_as_again_is_done_again(
+            h.as_mut(),
+            no(52),
+            no(53),
+        ));
+    }
+}
+
 /// The reading word opens no code host writes on any socket that serves
 /// writes: a draft or a merge cannot be asked under it.
 #[test]
