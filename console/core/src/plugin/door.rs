@@ -1365,12 +1365,37 @@ pub fn ask_receipt_at(
     ask_report_at(stream, a, channel, limit, component_max, None).0
 }
 
+/// The whole ask out, and after it the channel, which `gift` sends. A write
+/// or a send that fails or stalls ends the ask at once: with the refusal of
+/// a door that answered and closed before the ask was whole, or else with
+/// the ending a failed read of the same stream answers.
+fn send_whole(
+    stream: &mut UnixStream,
+    a: &Ask,
+    limit: Duration,
+    deadline: Instant,
+    component_max: usize,
+    gift: impl FnOnce(&UnixStream) -> io::Result<()>,
+) -> Result<(), Stopped> {
+    let sent = stream
+        .set_write_timeout(Some(limit))
+        .and_then(|()| write_ask_at(stream, a, component_max))
+        .and_then(|()| gift(stream));
+    sent.map_err(|e| refusal_left(stream, &e, deadline).unwrap_or(Stopped::Crashed))
+}
+
+/// The longest an asker whose send failed waits for the refusal the door
+/// may have left.
+const REFUSAL_WAIT: Duration = Duration::from_secs(1);
+
 /// The refusal a door left on a connection it closed before the ask was
 /// whole, `e` being the error the asker's send met. Only the two answers a
 /// door gives an ask it never read are taken, at key 0 and id 0: no answer
-/// of a run can belong to an ask that was not sent. A door that is not
-/// gone is not read, so a stalled send ends at its own bound; one that is
-/// gone has left all it wrote, so the read does not wait.
+/// of a run can belong to an ask that was not sent. A send that only
+/// stalled is not followed by a read, so it ends at its own bound. A door
+/// that is gone has left all it wrote and the read does not wait; one that
+/// shut only its reading side could be silent, so the read has a bound of
+/// its own, [`REFUSAL_WAIT`], within the ask's.
 fn refusal_left(stream: &mut UnixStream, e: &io::Error, deadline: Instant) -> Option<Stopped> {
     if !matches!(
         e.kind(),
@@ -1378,7 +1403,9 @@ fn refusal_left(stream: &mut UnixStream, e: &io::Error, deadline: Instant) -> Op
     ) {
         return None;
     }
-    let left = deadline.saturating_duration_since(Instant::now());
+    let left = deadline
+        .saturating_duration_since(Instant::now())
+        .min(REFUSAL_WAIT);
     if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
         return None;
     }
@@ -1424,16 +1451,8 @@ pub fn ask_report_at(
     // The ask and its channel go out whole, and within the ask's own
     // bound: a door that accepts and never reads its backlog holds the
     // write, and that is the door's silence, not the asker's endless wait.
-    // A write or a send that fails or stalls ends the ask at once: with
-    // the refusal of a door that answered and closed before the ask was
-    // whole, or else with the ending a failed read of the same stream
-    // answers.
-    let sent = stream
-        .set_write_timeout(Some(limit))
-        .and_then(|()| write_ask_at(stream, a, component_max))
-        .and_then(|()| send_channel(stream, channel));
-    if let Err(e) = sent {
-        let stopped = refusal_left(stream, &e, deadline).unwrap_or(Stopped::Crashed);
+    let gift = |s: &UnixStream| send_channel(s, channel);
+    if let Err(stopped) = send_whole(stream, a, limit, deadline, component_max, gift) {
         return (Err(stopped), None);
     }
     // Every entry the door reports is bound to this ask before core
@@ -1542,8 +1561,8 @@ pub fn ask_report_at(
 mod tests {
     use super::{
         ask, ask_receipt_at, ask_report_at, component_max_of, connect, door_sock_path, entry_shape,
-        gate_of, read_answer, read_answer_at, read_head, sha_shape, write_ask, Answer, Ask, Bad,
-        CacheEntry, Cause, Code, Ended, ModuleBytes, Stopped, ANSWER_BODY_MAX, BODY_MAX,
+        gate_of, read_answer, read_answer_at, read_head, send_whole, sha_shape, write_ask, Answer,
+        Ask, Bad, CacheEntry, Cause, Code, Ended, ModuleBytes, Stopped, ANSWER_BODY_MAX, BODY_MAX,
         COMPONENT_MAX, COMPONENT_MAX_MIN, DOOR_REFUSALS, DOOR_SOCKET, ENTRY_NAMES_MAX, HEAD_LEN,
         KIND_ANSWER, KIND_ASK, MODULES_MAX, MODULE_BYTES_MAX, REFUSALS, VERSION,
     };
@@ -2049,6 +2068,65 @@ mod tests {
                 (_, _, s) => panic!("{left:?} at key {key} read as {s:?}"),
             }
         }
+    }
+
+    /// The door reads the whole ask, refuses it and closes, and only then
+    /// does the asker send its channel: that send fails, and the refusal is
+    /// still the ending.
+    #[test]
+    fn a_refusal_that_beats_the_channel_ends_the_ask() {
+        let (mut asker, mut door_end) = UnixStream::pair().expect("a connection");
+        let (ours, _theirs) = UnixStream::pair().expect("the run's channel");
+        let door = thread::spawn(move || {
+            let (_, _, _, len) = read_head(&mut door_end).expect("a head reads");
+            door_end
+                .read_exact(&mut vec![0u8; len])
+                .expect("the body reads");
+            let refusal = Answer::Refused(DOOR_REFUSALS[0]).encode(0, 0);
+            door_end
+                .write_all(&refusal.expect("a frame"))
+                .expect("the refusal goes out");
+        });
+        let limit = Duration::from_secs(30);
+        let deadline = Instant::now() + limit;
+        let sent = send_whole(
+            &mut asker,
+            &law_ask(42),
+            limit,
+            deadline,
+            COMPONENT_MAX,
+            |s| {
+                door.join().expect("the door answered and closed");
+                super::send_channel(s, &ours)
+            },
+        );
+        assert!(
+            matches!(sent, Err(Stopped::Refused(why)) if why == DOOR_REFUSALS[0]),
+            "the refusal read as {sent:?}"
+        );
+    }
+
+    /// A door that shut only its reading side breaks the asker's send too,
+    /// and may say nothing more: the wait for its refusal ends long before
+    /// the ask's own time, as `Crashed`.
+    #[test]
+    fn a_door_that_stops_reading_and_says_nothing_ends_the_ask_soon() {
+        let (mut asker, door_end) = UnixStream::pair().expect("a connection");
+        door_end
+            .shutdown(std::net::Shutdown::Read)
+            .expect("the door reads no more");
+        let (ours, _theirs) = UnixStream::pair().expect("the run's channel");
+        let at = Instant::now();
+        let answer = ask(&mut asker, &law_ask(42), &ours, Duration::from_secs(60));
+        assert!(
+            matches!(answer, Err(Stopped::Crashed)),
+            "a silent door read as {answer:?}"
+        );
+        assert!(
+            at.elapsed() < Duration::from_secs(30),
+            "the ask waited {:?}",
+            at.elapsed()
+        );
     }
 
     /// A gate reading a stopped ask holds the act: the stopped ask maps
