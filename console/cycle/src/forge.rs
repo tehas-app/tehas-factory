@@ -15,7 +15,10 @@
 //! blueprint or a ticket write, the row of the container's own mounted
 //! token for every other port, so no call is given more than the container
 //! already holds or the relay writes with. Its writes are held to the
-//! cycle's one state of the relay's rules, shared with the relay.
+//! cycle's one state of the relay's rules, shared with the relay, and to
+//! the project pin as the relay's are: the project's id on record under
+//! the home (#3437), confirmed on the host before the first write of each
+//! of its connections, a project made again under its name refused.
 
 use std::net::IpAddr;
 use std::num::NonZeroU64;
@@ -110,7 +113,9 @@ impl Supervisor {
 
 /// The supervisor of the cycle of `rules`, its socket in the folder
 /// `state/forge`, its calls on the adapter host's socket folder `lookup`
-/// names; None, said in one line, where it is not served.
+/// names, its writes held to the project's id on record under `home`, as
+/// the relay's site holds them; None, said in one line, where it is not
+/// served.
 pub fn start(
     state: &Path,
     home: &Path,
@@ -149,6 +154,7 @@ pub fn start(
         bound: CALL_BOUND,
         held: Arc::new(Held::default()),
         rules: Some(rules),
+        pin: tehas_core::call::project_pin(home),
     };
     Some(Supervisor(start::serve(
         listener,

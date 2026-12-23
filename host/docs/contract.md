@@ -66,6 +66,11 @@ supervisor keeps its tokens in its own memory and lends each call its own.
 No variable is added, and no other mount changes. The relay's mount stays
 until the relay goes; its removal joins this entry then.
 
+Its writes are held to the project's id on record as the relay's are: the
+first write on each of its connections to the adapter host asks the
+project's id there, and a project deleted and made again under its name, or
+a record that cannot be read, is written on through neither road.
+
 Known limits of forge.sock in 2.3:
 
 - It is served on the direct path alone. Where the host names an upstream

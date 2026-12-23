@@ -22,6 +22,14 @@
 //! one state, shared by every connection of the cycle, is held from a
 //! write's permit through its make, and a write's calls end
 //! [`rules::ANSWER_BY`] after its frame arrived.
+//!
+//! Every write is held to the project pin (#3437) as the caller's site
+//! holds the relay's (`tehas_adapter_api::site`): the adapter host pins
+//! nothing of its own, so the first write on a host connection asks the
+//! project's facts on it first, and goes on only where their id is the
+//! one on record; another id, or a record that could not be read, is
+//! refused `Unread(Inconsistent)` with nothing written. A new connection
+//! asks again. Reads are held to nothing.
 
 use std::cell::Cell;
 use std::io::{self, ErrorKind, Read, Write};
@@ -39,10 +47,10 @@ use tehas_adapter_api::site::stamp_args;
 use tehas_adapter_api::sockets::{Port, Serve, Socket, MAX_CYCLE};
 use tehas_adapter_api::typed::encode;
 use tehas_adapter_api::words::scope_word;
-use tehas_ports::{At, Caller, Outcome, Passing, Refusal, Sent, Unread};
+use tehas_ports::{At, Caller, Facts, Got, Outcome, Passing, ProjectId, Refusal, Sent, Unread};
 
 use crate::args::{self, Call};
-use crate::lend::{decide, Lender, Lent, Source, Who};
+use crate::lend::{choose, decide, Lender, Lent, Source, Who};
 use crate::rules::{self, Rules, Writer};
 use crate::wire::{self, Ask, Reply};
 
@@ -122,6 +130,10 @@ pub struct Edge {
     /// A cycle's rules, one for every edge of the cycle. A cycle's session
     /// with none writes nothing.
     pub rules: Option<Arc<Rules>>,
+    /// The project's id on record (#3437) each write is held to, as the
+    /// program read it: Ok(None) pins nothing, and Err, a record that
+    /// could not be read, refuses every write.
+    pub pin: Result<Option<ProjectId>, String>,
 }
 
 /// The count of the host connections an [`Edge`] holds.
@@ -299,6 +311,10 @@ impl Write for Chunks<'_> {
 struct Upstream<'e> {
     edge: &'e Edge,
     conn: Option<Live<'e>>,
+    /// The count of host connections made, the live one's its number.
+    generation: u64,
+    /// The connection whose facts gave the id on record.
+    confirmed: Option<u64>,
     handles: Vec<(Port, u64)>,
     /// The id of the next token handle lent on this connection.
     lent: Cell<u64>,
@@ -343,6 +359,8 @@ impl<'e> Upstream<'e> {
         Upstream {
             edge,
             conn: None,
+            generation: 0,
+            confirmed: None,
             handles: Vec::new(),
             lent: Cell::new(0),
             until: None,
@@ -465,6 +483,7 @@ impl<'e> Upstream<'e> {
                 .ok_or_else(|| unsent(Passing::Unreachable))?;
             let conn = Connection::connect(&self.edge.sock_dir, self.edge.socket)
                 .map_err(|_| unsent(Passing::Unreachable))?;
+            self.generation = self.generation.wrapping_add(1);
             self.conn = Some(Live {
                 conn,
                 last: Instant::now(),
@@ -526,7 +545,8 @@ impl<'e> Upstream<'e> {
         }
     }
 
-    /// One call of `method` on the handle `handle`, its arguments `args`.
+    /// One call of `method` on the handle `handle`, its arguments `args`;
+    /// a write held to the pin first, on the connection it is sent on.
     fn call(
         &mut self,
         port: Port,
@@ -536,12 +556,56 @@ impl<'e> Upstream<'e> {
         lent: &Lent,
         bound: Option<StreamBound<'_>>,
     ) -> Result<End, Outcome> {
+        if crate::allow::row_of(port, method).is_some_and(|row| rules::writes_on(row.port)) {
+            let on = self.generation;
+            self.confirm()?;
+            if self.generation != on || self.conn.is_none() {
+                // The connection the handle was opened on is gone: the
+                // new one holds no handle of it, and the write is not sent.
+                return Err(Outcome::Unavailable {
+                    why: Passing::Broken,
+                    sent: Sent::No,
+                });
+            }
+        }
         let handle = i64::try_from(handle).map_err(|_| unread())?;
         let members = vec![
             ("args".to_string(), args),
             ("handle".to_string(), Item::Int(handle)),
         ];
         self.ride(port, method, members, lent, bound)
+    }
+
+    /// The pin before a write, as the caller's site holds it
+    /// (`tehas_adapter_api::site`): the first write on a host connection
+    /// asks the project's facts on it, through a code host handle of the
+    /// session's own, and goes on only where their id is the one on
+    /// record; another id is refused, nothing sent, and the next write
+    /// asks again. Nothing on record pins nothing; a record that could not
+    /// be read refuses before anything is asked.
+    fn confirm(&mut self) -> Result<(), Outcome> {
+        let edge = self.edge;
+        let id: &ProjectId = match &edge.pin {
+            Ok(None) => return Ok(()),
+            Ok(Some(id)) => id,
+            Err(_) => return Err(tehas_adapter_api::PIN_REFUSED),
+        };
+        self.conn()?;
+        if self.confirmed == Some(self.generation) {
+            return Ok(());
+        }
+        let lent = choose(&self.edge.who, Port::CodeHost);
+        let handle = self.handle(Port::CodeHost, &lent)?;
+        let on = self.generation;
+        let args = encode(&()).map_err(|_| invalid())?;
+        let facts = match self.call(Port::CodeHost, "facts", handle, args, &lent, None)? {
+            End::Answer(item) => tehas_adapter_api::typed::decode::<Got<Facts>>(&item)
+                .map_err(|_| Outcome::Unread(Unread::Malformed))??,
+            End::Outcome(outcome, _) => return Err(outcome),
+        };
+        tehas_adapter_api::pin_holds(id, &facts)?;
+        self.confirmed = Some(on);
+        Ok(())
     }
 
     /// One frame upstream: `members` and the supervisor's own (the

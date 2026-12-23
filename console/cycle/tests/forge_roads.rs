@@ -69,11 +69,32 @@ struct Roads {
     forge: Option<Running>,
     sock: PathBuf,
     _served: Served,
+    _relay_host: Option<Served>,
     rules: Arc<Rules>,
 }
 
 impl Roads {
     fn on(site: Arc<dyn p::Site>, relay_site: Arc<dyn p::Site>) -> Roads {
+        Roads::held(site, relay_site, Ok(None))
+    }
+
+    /// Both roads over adapter hosts of `w`, held to the project pin
+    /// `pin` as a cycle's are: the relay through the caller's site, as
+    /// the cycle connects it, and forge.sock through its edge.
+    fn pinned(w: &World, pin: Result<Option<p::ProjectId>, String>) -> Roads {
+        let relay_host = Served::temp(site(w)).expect("served");
+        let relay_site =
+            tehas_adapter_api::operator::site_at(relay_host.dir(), Socket::Cycle, pin.clone());
+        let mut roads = Roads::held(site(w), relay_site, pin);
+        roads._relay_host = Some(relay_host);
+        roads
+    }
+
+    fn held(
+        site: Arc<dyn p::Site>,
+        relay_site: Arc<dyn p::Site>,
+        pin: Result<Option<p::ProjectId>, String>,
+    ) -> Roads {
         let rules = Arc::new(Rules::new(3, false));
         let served = Served::temp(site).expect("served");
         let dir = short_dir();
@@ -92,6 +113,7 @@ impl Roads {
             bound: Duration::from_secs(30),
             held: Arc::new(Held::default()),
             rules: Some(rules.clone()),
+            pin,
         };
         let listener = start::bind(&forge_dir).expect("binds");
         let sock = forge_dir.join(start::SOCKET);
@@ -114,6 +136,7 @@ impl Roads {
             forge: Some(forge),
             sock,
             _served: served,
+            _relay_host: None,
             rules,
         }
     }
@@ -370,4 +393,78 @@ fn an_issue_one_road_created_the_other_may_edit() {
         })
         .collect();
     assert_eq!(edits, [n, m]);
+}
+
+/// The project deleted and made again under its name: the relay's write
+/// is refused by the pin, and so is forge.sock's, nothing opened.
+#[test]
+fn a_project_made_again_is_written_on_neither_road() {
+    let w = world();
+    let roads = Roads::pinned(&w, Ok(Some(w.project_id())));
+    w.made_again();
+    let (out, err, rc) = roads.relay(
+        "1",
+        &[("op", "open"), ("title", "via the relay"), ("body", "b")],
+    );
+    assert_eq!(rc, "1\n", "{out} {err}");
+    assert_eq!(opens(&w), 0);
+    let end = roads.client().open("via forge");
+    assert_eq!(
+        opened(&end),
+        Err("Unread(Inconsistent)".to_string()),
+        "forge.sock wrote to a project made again: {end:?}, opens {}",
+        opens(&w)
+    );
+    assert!(w.wrote().is_empty(), "{:?}", w.wrote());
+}
+
+/// A project whose id is the one on record is written on both roads, a
+/// second write on the same connection among them.
+#[test]
+fn the_project_on_record_is_written_on_both_roads() {
+    let w = world();
+    let roads = Roads::pinned(&w, Ok(Some(w.project_id())));
+    let (out, err, rc) = roads.relay(
+        "1",
+        &[("op", "open"), ("title", "via the relay"), ("body", "b")],
+    );
+    assert_eq!(rc, "0\n", "{out} {err}");
+    let mut c = roads.client();
+    let n = opened(&c.open("via forge")).expect("opened");
+    let end = c.edit(n, "edited");
+    assert!(end.get("ok").is_some(), "{end:?}");
+    assert_eq!(opens(&w), 2);
+}
+
+/// A home with no id on record pins nothing on either road, a project
+/// made again written on both; a record that cannot be read writes on
+/// neither.
+#[test]
+fn with_no_id_on_record_both_roads_write_and_with_an_unread_record_neither() {
+    let w = world();
+    let roads = Roads::pinned(&w, Ok(None));
+    w.made_again();
+    let (out, err, rc) = roads.relay(
+        "1",
+        &[("op", "open"), ("title", "via the relay"), ("body", "b")],
+    );
+    assert_eq!(rc, "0\n", "{out} {err}");
+    opened(&roads.client().open("via forge")).expect("opened");
+    assert_eq!(opens(&w), 2);
+    drop(roads);
+
+    let w = world();
+    let roads = Roads::pinned(&w, Err("the store did not answer".to_string()));
+    let (out, err, rc) = roads.relay(
+        "1",
+        &[("op", "open"), ("title", "via the relay"), ("body", "b")],
+    );
+    assert_eq!(rc, "1\n", "{out} {err}");
+    let end = roads.client().open("via forge");
+    assert_eq!(
+        opened(&end),
+        Err("Unread(Inconsistent)".to_string()),
+        "{end:?}"
+    );
+    assert!(w.wrote().is_empty(), "{:?}", w.wrote());
 }

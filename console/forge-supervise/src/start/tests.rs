@@ -251,6 +251,7 @@ fn the_end_unlinks_the_socket_and_returns_within_its_wait_while_a_call_is_in_fli
         bound: Duration::from_secs(30),
         held: held.clone(),
         rules: None,
+        pin: Ok(None),
     };
     let dir = forge_dir();
     let listener = bind(&dir).expect("binds");

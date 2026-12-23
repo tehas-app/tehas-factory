@@ -286,7 +286,9 @@ writes are held to the relay's rules, and the two roads keep one state: the
 50 count every write of the cycle on both, a pull request's writes through
 forge.sock among them; an issue one road opened may be edited through the
 other; and a second open of a title whose first open's end is not known is
-held on both. A write the rules forbid says which rule in one word (`spent`,
+held on both. Both hold each write to the project's id on record, so a
+project deleted and made again under its name is written on through
+neither. A write the rules forbid says which rule in one word (`spent`,
 `comment-scope` or `edit-scope`). forge.sock is served on the direct path
 alone ([its known limits](/contract#amended-for-23)).
 

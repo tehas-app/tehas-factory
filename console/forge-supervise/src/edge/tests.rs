@@ -60,6 +60,7 @@ fn edge(dir: PathBuf, who: Who) -> Edge {
         bound: Duration::from_secs(30),
         held: Arc::default(),
         rules: Some(Arc::new(Rules::new(3, false))),
+        pin: Ok(None),
     }
 }
 
