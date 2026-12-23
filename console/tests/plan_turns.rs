@@ -1667,10 +1667,11 @@ impl Plan {
     /// marks its environment carries; started in the background, in a job
     /// of its own, and the case back once forge.sock answers. What it
     /// printed is `calls/plan.out`, its status `calls/plan.rc`, its job
-    /// `calls/plan.pid`. The secret of the session's token is returned.
-    fn served_turn_behind(&self) -> (common::Stand, String) {
+    /// `calls/plan.pid`. The secrets [`forge::rows_answered`] gives are
+    /// returned.
+    fn served_turn_behind(&self) -> (common::Stand, [String; 2]) {
         let stand = self.w.serve(forge::world());
-        let secret = forge::rows_answered(&self.w);
+        let secrets = forge::rows_answered(&self.w);
         self.w.fx(
             "fx/live",
             &format!(
@@ -1698,7 +1699,7 @@ impl Plan {
             self.forge_sock().display(),
             read(self.t().join("calls/plan.out"))
         );
-        (stand, secret)
+        (stand, secrets)
     }
 
     /// The turn started by `served_turn_behind` waited for: its status.
@@ -1727,7 +1728,7 @@ fn mode_of(p: &Path) -> u32 {
 #[test]
 fn a_planning_turn_is_answered_on_forge_sock_as_the_session() {
     let p = Plan::short();
-    let (stand, secret) = p.served_turn_behind();
+    let (stand, secrets) = p.served_turn_behind();
     let sock = p.forge_sock();
     eq("socket", &format!("{:o}", mode_of(&sock)), "600");
     eq(
@@ -1752,7 +1753,9 @@ fn a_planning_turn_is_answered_on_forge_sock_as_the_session() {
         ),
         ("output", read(p.t().join("calls/plan.out"))),
     ] {
-        assert!(!text.contains(&secret), "the token in {what}");
+        for secret in &secrets {
+            assert!(!text.contains(secret), "the token in {what}");
+        }
     }
 }
 

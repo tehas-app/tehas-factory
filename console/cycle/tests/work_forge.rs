@@ -236,10 +236,10 @@ fn a_cycle_opens_edits_and_comments_through_forge_sock_and_its_tokens_stay_in_me
         assert_eq!(call.by, Actor::Ours(Scope::Cycle), "{call:?}");
     }
     // The writes above were lent the App's token (a call lent none is
-    // answered signed-out, and none was): it, and the cycle's, are in no
+    // answered signed-out, and none was): it, the cycle's and the lend's are in no
     // argument of docker, no file of the cycle's state and no log.
     let home = Home::new(&w.home);
-    for dir in [TokenDir::App, TokenDir::Cycle] {
+    for dir in [TokenDir::App, TokenDir::Cycle, TokenDir::Lend] {
         let secret = std::fs::read_to_string(home.token_dir(dir).join("token")).expect("kept");
         let secret = secret.trim();
         assert!(secret.len() > 4, "{dir:?}");

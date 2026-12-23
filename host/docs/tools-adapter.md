@@ -108,6 +108,7 @@ answers passed while the adapter host's unit was owed: then the owed unit ends
 tehasbot adapter-token           # print the app's token
 tehasbot adapter-token --cycle   # print the cycle's token, narrowed to TEHAS_REPO
 tehasbot adapter-token --session # the session's body, for a planning turn or a manual session
+tehasbot adapter-token --lend    # what the host's supervisor lends its own calls for a container
 tehasbot adapter-token --read    # the reads on TEHAS_REPO, for the plugin gate
 tehasbot adapter-token --release # the read of the instance's release repository
 ```
@@ -184,7 +185,9 @@ pin stops no mint: a run that records is the one that refuses.
 Exit 0 a token or a check that passed; 1 no token could be had, the check
 found the app not installed here or named a permission it lacks, or the store
 is under the site limit lock; 3 with `--release` alone, the app is not
-installed on `TEHAS_RELEASE_REPO`; 64 an argument it does not know, or a flag that
+installed on `TEHAS_RELEASE_REPO`; 4 with `--lend` alone, the code host
+refused the token and the app's installation lacks one of its permissions,
+which the line names; 64 an argument it does not know, or a flag that
 goes out (`--access` names `--read`, and `--login` says `--check` prints the
 account); 78 settings that are missing, malformed or name
 no app, or a `TEHAS_RELEASE_REPO` that is not owner/name.
@@ -201,15 +204,33 @@ keeps it in `~/tehas/state/adapter-session`. The asking program
 asks for it again every 5 minutes while its container runs, so a session
 longer than an hour keeps a good token.
 
-The adapter host can also mint a third token of this kind for the host
-itself, behind an upstream only: Contents and Pull requests write, Issues
-read, and Actions, Checks and Statuses read, on `TEHAS_REPO` alone, asked of
-the upstream under the grant `cycle-lend`. It is for the host's own calls
-for a cycle, a planning turn or a dev session, so that their CI reads can be
-answered without widening the token a container is given. No socket serves
-it, no command asks for it yet, and no container is ever given it; on a
-read-only instance it is the cycle's read-only token. The token for the
-merge grant (`cycle-merge`) is bound to the same permissions.
+`--lend` makes a third token of this kind, for the host itself: Contents and
+Pull requests write, Issues read, and Actions, Checks and Statuses read, on
+`TEHAS_REPO` alone; on a read-only instance it is the cycle's read-only token.
+The supervisor behind forge.sock lends it to its own calls for a cycle, a
+planning turn or a dev session, so that their CI reads are answered without
+widening the token a container is given. It is kept in
+`~/tehas/state/adapter-lend`, a folder of mode 700 that no container is given,
+and no other flag is answered from there.
+
+The adapter host mints it under the grant `cycle-lend`, on both paths. The
+command asks the host's credential port for it by the scope `cycle-merge`:
+no product lets a cycle merge, so that word stands free, and it needs none of
+its own. The token could merge, so the supervisor refuses a merge that a
+cycle, a turn or a session asks, before anything is sent. A merge that is ever
+served gets a flag, a folder and a grant of its own. The credential port
+answers a mint on the cycle's and the console's sockets alone, so a program of
+the instance's own user on the host can ask for this token, as it can for the
+app's own; the sockets of the agent, the MCP server and the plugin gate refuse
+it.
+
+Where the code host refuses the token and the app's installation lacks a
+permission of it, the command ends 4, and the supervisor lends the
+container's own token instead and says so in one line: the CI reads are then
+refused until the installation is given the permission. A rate limit, or any
+other failure, ends 1 and nothing is lent for that call.
+With an upstream named the command refuses `--lend` with 78, for no supervisor
+runs there. `--lend --check` names the permissions the installation lacks.
 
 `--read` makes a token of Contents, Issues and Pull requests read on
 `TEHAS_REPO` alone, for the plugin gate's reads, kept in
@@ -231,8 +252,8 @@ other failure the update says the command's line on a `tehas: warning:`
 line and reads as nobody once, and a token that the adapter refuses ends the
 read.
 `tehas setup` with another app or key drops the tokens kept in
-`~/tehas/state/github`, `~/tehas/state/adapter-read` and
-`~/tehas/state/adapter-release`.
+`~/tehas/state/github`, `~/tehas/state/adapter-lend`,
+`~/tehas/state/adapter-read` and `~/tehas/state/adapter-release`.
 
 With an app named, the host acts as the app. tehas installs no `gh`. The one an older `bootstrap.sh` put in `~/tehas/bin` stays, first on `PATH` in the tehas user's shells and units, so `gh` there runs that old pin, which nothing of 2.2 calls: run a `gh` of your own by its full path
 ([bootstrap.sh](/bootstrap)). The dispatcher's

@@ -139,6 +139,47 @@ fn the_gate_socket_refuses_the_four_credential_calls() {
     }
 }
 
+/// The token the host's supervisor lends its own calls is had on no socket
+/// a container's program or a plugin stands behind: the agent's, the MCP
+/// server's and the plugin gate's each refuse the mint of its scope, over
+/// the wire and before any row is read. The cycle's socket lets the same
+/// frame past the guard, so the refusals are the sockets' own.
+#[test]
+fn the_agent_the_mcp_server_and_the_plugin_gate_are_refused_the_lend() {
+    use tehas_adapter_api::sockets::Serve;
+    let held = Arc::new(held_desk());
+    let (five, agents) = (temp(), temp());
+    let _reading = serve_credentials(&five.0, &held);
+    let listener = sockets::bind_agent(&agents.0).expect("the agent's socket binds");
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let site = FakeSite::new(&World::same_item());
+            serve::answer_agent(stream, &site, &Desk::new(limits().renew));
+        }
+    });
+    let mint = Args {
+        scope: Some(Scope::CycleMerge),
+        name: None,
+        code: None,
+        back: None,
+    };
+    let asked = |dir: &Path, socket: Serve| match raw_end(dir, socket, Method::Mint, &mint) {
+        End::Outcome(why, _) => why,
+        End::Answer(_) => panic!("{socket:?} answered a token"),
+    };
+    for (dir, socket) in [
+        (&agents.0, Serve::Agent),
+        (&five.0, Serve::Caller(Socket::Mcp)),
+        (&five.0, Serve::Caller(Socket::PluginGate)),
+    ] {
+        assert_eq!(asked(dir, socket), Outcome::Forbidden, "{socket:?}");
+    }
+    assert_ne!(
+        asked(&five.0, Serve::Caller(Socket::Cycle)),
+        Outcome::Forbidden
+    );
+}
+
 #[test]
 fn the_gate_socket_lets_the_sign_in_through() {
     let d = held_desk();
@@ -1108,7 +1149,12 @@ pub(super) fn gateway_words() -> [(&'static str, Outcome, &'static str); 7] {
 
 /// One credential call over the sockets of `socks`, as its caller makes
 /// it, and the whole end with its cause.
-pub(super) fn raw_end(socks: &Path, socket: Socket, method: Method, args: &Args) -> End {
+pub(super) fn raw_end(
+    socks: &Path,
+    socket: impl Into<sockets::Serve>,
+    method: Method,
+    args: &Args,
+) -> End {
     let mut entries = app_frame();
     entries[0].1 = args.item();
     entries.push(("scope".to_string(), Item::Text("files".to_string())));

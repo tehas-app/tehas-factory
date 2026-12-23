@@ -26,16 +26,49 @@ fn secret(t: Option<Token>) -> Option<String> {
     t.map(|t| t.secret.expose().to_string())
 }
 
-/// The session's own row for every call, and nothing of the App's, a
+/// The lend's row for every call, and nothing of the App's, a
 /// cycle's or a person's.
 #[test]
-fn a_sessions_lender_lends_the_sessions_row_alone() {
+fn a_sessions_lender_lends_the_lends_row_alone() {
     let l = kept();
     assert_eq!(secret(l.token(Source::Turn)).as_deref(), Some("session"));
     for from in [Source::App, Source::Lender, Source::Person] {
         assert_eq!(secret(l.token(from)), None, "{from:?}");
     }
     assert!(l.resolved().is_empty());
+}
+
+/// From this host's settings: a turn's and a session's calls carry the
+/// lend's token, and where the installation does not grant its permissions
+/// the session's own row.
+#[test]
+fn a_sessions_supervisor_asks_the_lends_row() {
+    for (lend, want) in [("echo lend", Some("lend")), ("exit 4", Some("session"))]
+        .into_iter()
+        .chain([("exit 1", None)])
+    {
+        let d = TestDir::short();
+        for (row, token) in [(Row::Session, "session"), (Row::Lend, "lend")] {
+            let dir = tehas_core::home::Home::new(d.path()).token_dir(row.kept_dir());
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("token"), format!("{token}\n")).unwrap();
+            let until = tehas_core::time::now() + 3600;
+            std::fs::write(dir.join("token.expires"), format!("{until}\n")).unwrap();
+        }
+        let console = d.join("console");
+        let body = format!(
+            "#!/bin/sh\ncase \"$*\" in *--lend) {lend} ;; *--session) echo session ;; *) exit 9 ;; esac\n"
+        );
+        tehas_core::testing::write_exe(&console, body).unwrap();
+        let lookup = |name: &str| match name {
+            "TEHAS_CONSOLE_CMD" => Some(console.to_string_lossy().into_owned()),
+            "TEHAS_HOME" => Some(d.path().to_string_lossy().into_owned()),
+            _ => None,
+        };
+        let l = lender("tehas dev", &lookup);
+        assert_eq!(secret(l.token(Source::Turn)).as_deref(), want, "{lend}");
+        assert_eq!(secret(l.token(Source::App)), None, "{lend}");
+    }
 }
 
 /// A short folder of the test's own, with the container's state in it

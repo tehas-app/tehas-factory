@@ -218,6 +218,11 @@ pub enum TokenDir {
     Cycle,
     /// The token of a planning turn and of a session.
     Session,
+    /// The token the host's supervisor lends its own calls for a cycle, a
+    /// planning turn and a session: the token of their containers with
+    /// the reads of actions, checks and statuses beside it. Its folder is
+    /// mounted in no container and no other ask is answered from it.
+    Lend,
     /// The plugin gate's reads token. Its own folder since the gate's
     /// reads ask took the place of the old `--access` ask: a kept token
     /// of that ask, made for access questions with Metadata read, sits
@@ -241,10 +246,11 @@ pub enum TokenDir {
 }
 
 impl TokenDir {
-    pub const ALL: [TokenDir; 8] = [
+    pub const ALL: [TokenDir; 9] = [
         TokenDir::App,
         TokenDir::Cycle,
         TokenDir::Session,
+        TokenDir::Lend,
         TokenDir::Access,
         TokenDir::Release,
         TokenDir::Logins,
@@ -258,6 +264,7 @@ impl TokenDir {
             TokenDir::App => "state/github",
             TokenDir::Cycle => "state/adapter-cycle",
             TokenDir::Session => "state/adapter-session",
+            TokenDir::Lend => "state/adapter-lend",
             TokenDir::Access => "state/adapter-read",
             TokenDir::Release => "state/adapter-release",
             TokenDir::Logins => "state/adapter-logins",
@@ -658,6 +665,7 @@ mod tests {
             (TokenDir::App, "/h/state/github"),
             (TokenDir::Cycle, "/h/state/adapter-cycle"),
             (TokenDir::Session, "/h/state/adapter-session"),
+            (TokenDir::Lend, "/h/state/adapter-lend"),
             (TokenDir::Access, "/h/state/adapter-read"),
             (TokenDir::Release, "/h/state/adapter-release"),
             (TokenDir::Logins, "/h/state/adapter-logins"),
@@ -673,6 +681,7 @@ mod tests {
                 "state/github",
                 "state/adapter-cycle",
                 "state/adapter-session",
+                "state/adapter-lend",
                 "state/adapter-read",
                 "state/adapter-release",
                 "state/adapter-logins",

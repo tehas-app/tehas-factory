@@ -3280,7 +3280,7 @@ impl Dev {
 fn an_app_token_session_is_answered_on_forge_sock_as_the_session() {
     let d = Dev::short();
     let stand = d.w.serve(forge::world());
-    let secret = forge::rows_answered(&d.w);
+    let secrets = forge::rows_answered(&d.w);
     d.w.stub(DOCKER_BIN, &forge_docker(&d));
     fs::create_dir_all(d.t().join("fx")).unwrap();
     let sock = d.dev_behind(&[]);
@@ -3295,15 +3295,18 @@ fn an_app_token_session_is_answered_on_forge_sock_as_the_session() {
     assert_eq!(read(d.t().join("calls/forge.seen")), "served\n");
     assert_eq!(read(d.t().join("calls/marks.seen")), "", "no mark is set");
     forge::all_as_the_session(&forge::forge_calls(&stand.site));
-    // The read above was lent the session's token (a call lent none is
-    // answered signed-out, and none was): it is in no argument of docker,
-    // no file of the session's state and no line of the run.
+    // The read above was lent the lend's token (a call lent none is
+    // answered signed-out, and none was): it, and the
+    // session's, are in no argument of docker, no file of the session's
+    // state and no line of the run.
     for (what, text) in [
         ("the recorded calls", forge::all_files(&d.t().join("calls"))),
         ("state", forge::all_files(&d.state)),
         ("output", read(d.t().join("calls/dev.out"))),
     ] {
-        assert!(!text.contains(&secret), "the token in {what}");
+        for secret in &secrets {
+            assert!(!text.contains(secret), "the token in {what}");
+        }
     }
 }
 

@@ -11,6 +11,7 @@
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tehas_ports::{At, Secret, Token};
 
@@ -84,6 +85,11 @@ pub enum Row {
     Cycle,
     /// `--session`: the session's token.
     Session,
+    /// `--lend`: the token the host's supervisor lends its own calls for a
+    /// container. Asked through [`lent_token_ask`] alone, and never a
+    /// merge's: a merge that is ever served has a row and a folder of its
+    /// own.
+    Lend,
     /// `--read`: the read row the plugin gate asks.
     Read,
     /// `--release`: the update's read of the instance's release repository,
@@ -99,6 +105,7 @@ impl Row {
             Row::Host => None,
             Row::Cycle => Some("--cycle"),
             Row::Session => Some("--session"),
+            Row::Lend => Some("--lend"),
             Row::Read => Some("--read"),
             Row::Release => Some("--release"),
         }
@@ -110,6 +117,7 @@ impl Row {
             Row::Host => TokenDir::App,
             Row::Cycle => TokenDir::Cycle,
             Row::Session => TokenDir::Session,
+            Row::Lend => TokenDir::Lend,
             Row::Read => TokenDir::Access,
             Row::Release => TokenDir::Release,
         }
@@ -122,13 +130,23 @@ impl Row {
 /// Every other failure of that row ends the read with its cause.
 pub const NOT_INSTALLED: u8 = 3;
 
+/// The status the token command ends with when the code host refused the
+/// `--lend` row's mint and the App's installation lacks one of the row's
+/// permissions: the one refusal after which the supervisor lends the
+/// container's own row. A mint refused for any other cause, a rate limit
+/// among them, ends 1.
+pub const NOT_GRANTED: u8 = 4;
+
 /// Why the command gave no token, in its own line: the App is not
-/// installed on the repository the row names ([`NOT_INSTALLED`]), or any
+/// installed on the repository the row names ([`NOT_INSTALLED`]), its
+/// installation lacks a permission of the row ([`NOT_GRANTED`]), or any
 /// other cause.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refused {
     /// The command ended [`NOT_INSTALLED`].
     NotInstalled(String),
+    /// The command ended [`NOT_GRANTED`].
+    NotGranted(String),
     /// Any other refusal.
     Failed(String),
 }
@@ -137,8 +155,14 @@ impl Refused {
     /// The command's own line, or what stands for it.
     pub fn line(&self) -> &str {
         match self {
-            Refused::NotInstalled(line) | Refused::Failed(line) => line,
+            Refused::NotInstalled(line) | Refused::NotGranted(line) | Refused::Failed(line) => line,
         }
+    }
+}
+
+impl From<String> for Refused {
+    fn from(line: String) -> Refused {
+        Refused::Failed(line)
     }
 }
 
@@ -162,7 +186,8 @@ pub fn token_of_the_command(
 
 /// [`token_of_the_command`], with its refusal told apart: an end at
 /// [`NOT_INSTALLED`] says the App is not installed on the row's
-/// repository, and every other refusal is [`Refused::Failed`].
+/// repository, one at [`NOT_GRANTED`] that its installation lacks a
+/// permission of the row, and every other refusal is [`Refused::Failed`].
 pub fn token_or_refused(
     program: &Program,
     row: Row,
@@ -202,6 +227,9 @@ pub fn token_or_refused(
     if ran.status == Some(i32::from(NOT_INSTALLED)) {
         return Err(Refused::NotInstalled(refuse("no token, and failed")));
     }
+    if ran.status == Some(i32::from(NOT_GRANTED)) {
+        return Err(Refused::NotGranted(refuse("no token, and failed")));
+    }
     if !ran.ok() {
         return Err(Refused::Failed(refuse("no token, and failed")));
     }
@@ -234,11 +262,19 @@ pub fn whole_token_with(
     ask: &dyn Fn() -> Result<Secret, String>,
     dir: &Path,
 ) -> Result<Token, String> {
+    whole_with(ask, dir)
+}
+
+/// [`whole_token_with`], the ask's refusal kept as it came.
+fn whole_with<E: From<String>>(
+    ask: &dyn Fn() -> Result<Secret, E>,
+    dir: &Path,
+) -> Result<Token, E> {
     let mut answer = ask()?;
     for round in 0..2 {
         let until = text(&dir.join("token.expires"))
             .and_then(|line| line.trim().parse::<i64>().ok())
-            .ok_or("the kept token has no end to read")?;
+            .ok_or_else(|| E::from("the kept token has no end to read".to_string()))?;
         if text(&dir.join("token")).as_deref() == Some(answer.expose()) {
             return Ok(Token::new(answer, At::new(until)));
         }
@@ -246,7 +282,9 @@ pub fn whole_token_with(
             answer = ask()?;
         }
     }
-    Err("the kept token is not the one the command answered".to_string())
+    Err(E::from(
+        "the kept token is not the one the command answered".to_string(),
+    ))
 }
 
 /// The ask of the row's whole token: the command's answer and its true end,
@@ -267,6 +305,42 @@ pub fn whole_token_ask(
             .as_deref()
             .ok_or("the ask names no home to read its end from")?;
         whole_token_with(&|| token_of_the_command(&program, row, vars.as_ref()), dir)
+    }
+}
+
+/// The ask of the token a supervisor lends its own calls for a container:
+/// the whole token of [`Row::Lend`], and the container's row `own` where
+/// the command ended [`NOT_GRANTED`], and there alone. `say` is given one
+/// line the first time this ask falls back. Any other failure of the
+/// lend's row is the ask's own: no row is asked after it and nothing is
+/// lent. The row asked in its place is the one the container already
+/// holds, so a fall back never asks for more.
+pub fn lent_token_ask(
+    program: Program,
+    own: Row,
+    look: &dyn Fn(&str) -> Option<String>,
+    say: Box<dyn Fn(&str) + Send + Sync>,
+) -> impl Fn() -> Result<Token, String> + Send + Sync + 'static {
+    let dir = kept_folder(&program, Row::Lend, None, look);
+    let own = whole_token_ask(program.clone(), own, None, look);
+    let said = AtomicBool::new(false);
+    move || {
+        let dir = dir
+            .as_deref()
+            .ok_or("the ask names no home to read its end from")?;
+        match whole_with(&|| token_or_refused(&program, Row::Lend, None), dir) {
+            Ok(token) => Ok(token),
+            Err(Refused::NotGranted(why)) => {
+                if !said.swap(true, Ordering::Relaxed) {
+                    let why = why.lines().last().unwrap_or_default();
+                    say(&format!(
+                        "{why}; the container's own token is lent in its place"
+                    ));
+                }
+                own()
+            }
+            Err(why) => Err(why.line().to_string()),
+        }
     }
 }
 
@@ -436,6 +510,10 @@ mod tests {
             format!("{} tehasbot adapter-token --session", bin.display())
         );
         assert_eq!(
+            ask(&Program::Console(bin.clone()), Row::Lend),
+            format!("{} tehasbot adapter-token --lend", bin.display())
+        );
+        assert_eq!(
             ask(&Program::Home(home.clone()), Row::Read),
             format!(
                 "{} adapter-token --read",
@@ -520,6 +598,122 @@ mod tests {
             token_or_refused(&Program::Console(down), Row::Release, None).map(|_| ()),
             Err(Refused::Failed("GitHub could not be reached".to_string()))
         );
+    }
+
+    /// The lend's row is kept in a folder no other row is answered from,
+    /// so a merge that is ever served can take nothing from its cache, and
+    /// its word and its folder are named for the lend.
+    #[test]
+    fn the_lends_folder_is_no_other_rows() {
+        assert_eq!(Row::Lend.word(), Some("--lend"));
+        assert_eq!(Row::Lend.kept_dir().relative(), "state/adapter-lend");
+        for row in [Row::Host, Row::Cycle, Row::Session, Row::Read, Row::Release] {
+            assert_ne!(row.kept_dir(), Row::Lend.kept_dir(), "{row:?}");
+            assert_ne!(row.word(), Row::Lend.word(), "{row:?}");
+        }
+    }
+
+    /// A home whose command answers the lend's row with `lend`, a piece of
+    /// shell, and the cycle's row with its own kept token; the asks it got
+    /// are read by the second value.
+    fn lending(house: &House, lend: &str) -> (Program, impl Fn() -> Vec<String>) {
+        let home = house.0.join("home");
+        for (dir, token) in [("adapter-lend", "ghs_lend"), ("adapter-cycle", "ghs_cycle")] {
+            let dir = home.join("state").join(dir);
+            std::fs::create_dir_all(&dir).expect("the folder stands");
+            std::fs::write(dir.join("token"), format!("{token}\n")).expect("kept");
+            std::fs::write(dir.join("token.expires"), "4102444800\n").expect("kept");
+        }
+        let record = house.0.join("asked.txt");
+        script(
+            house,
+            "home/bin/tehasbot",
+            &format!(
+                "echo \"$*\" >>'{}'\ncase \"$*\" in\n*--lend) {lend} ;;\n*) echo ghs_cycle ;;\nesac",
+                record.display()
+            ),
+        );
+        let asked = move || {
+            std::fs::read_to_string(&record)
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_string)
+                .collect()
+        };
+        (Program::Home(home), asked)
+    }
+
+    type Said = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
+    /// The lent ask over `program` with the cycle's row as its own, and
+    /// the lines it said.
+    fn lent(program: Program) -> (impl Fn() -> Result<Token, String>, Said) {
+        let said = Said::default();
+        let kept = said.clone();
+        let say = move |line: &str| kept.lock().expect("one lock").push(line.to_string());
+        let ask = lent_token_ask(program, Row::Cycle, &|_| None, Box::new(say));
+        (ask, said)
+    }
+
+    #[test]
+    fn a_lent_ask_takes_the_lends_row_and_no_other() {
+        let house = house("lent");
+        let (program, asked) = lending(&house, "echo ghs_lend");
+        let (ask, said) = lent(program);
+        let token = ask().expect("the lend's own token");
+        assert_eq!(token.secret.expose(), "ghs_lend");
+        assert_eq!(asked(), ["adapter-token --lend"]);
+        assert!(said.lock().unwrap().is_empty());
+    }
+
+    /// The one status that says the installation lacks a permission of the
+    /// row falls back to the container's row, said in one line once.
+    #[test]
+    fn a_lend_the_installation_does_not_grant_falls_back_and_says_so_once() {
+        let house = house("lent-back");
+        let (program, asked) = lending(
+            &house,
+            "{ echo 'a warning'; echo 'tehas: it lacks checks read'; } >&2; exit 4",
+        );
+        let (ask, said) = lent(program);
+        for _ in 0..2 {
+            let token = ask().expect("the container's own token");
+            assert_eq!(token.secret.expose(), "ghs_cycle");
+        }
+        let both = ["adapter-token --lend", "adapter-token --cycle"];
+        assert_eq!(asked(), [both, both].concat());
+        assert_eq!(
+            *said.lock().unwrap(),
+            ["tehas: it lacks checks read; the container's own token is lent in its place"]
+        );
+    }
+
+    /// Every other failure of the lend's row lends nothing: no row is
+    /// asked after it, and the ask's own line is the command's.
+    #[test]
+    fn any_other_failure_of_the_lend_lends_nothing() {
+        for rc in [1, 3, 64, 78] {
+            let house = house(&format!("lent-fails-{rc}"));
+            let (program, asked) = lending(
+                &house,
+                &format!("echo 'tehas: the budget is spent' >&2; exit {rc}"),
+            );
+            let (ask, said) = lent(program);
+            assert_eq!(
+                ask().map(|_| ()),
+                Err("tehas: the budget is spent".to_string()),
+                "{rc}"
+            );
+            assert_eq!(asked(), ["adapter-token --lend"], "{rc}");
+            assert!(said.lock().unwrap().is_empty(), "{rc}");
+        }
+        // An answer that is not the token kept in the lend's folder is a
+        // failure too, and no refusal.
+        let house = house("lent-other");
+        let (program, asked) = lending(&house, "echo ghs_other");
+        let (ask, _) = lent(program);
+        assert!(ask().is_err());
+        assert!(asked().iter().all(|a| a == "adapter-token --lend"));
     }
 
     #[test]
