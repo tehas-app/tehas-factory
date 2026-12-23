@@ -141,6 +141,19 @@ fn planted(name: &str) -> (World, Run) {
     (w, r)
 }
 
+/// Every program a world starts is given the tests' resolver, an address
+/// that reads, and git a mail address, so none asks the machine's resolver
+/// or reaches the network (tehas-app/tehas-factory#5771).
+#[test]
+fn every_run_of_a_world_names_the_tests_resolver_and_a_mail_address() {
+    let w = World::new("work-resolver");
+    let r = w.sh(&tehas_core::testing::given(
+        tehas_adapter_api::names::TEST_RESOLVER,
+    ));
+    assert_eq!(r.rc, 0, "{}", r.out);
+    tehas_core::testing::asks_nothing(&r.out);
+}
+
 #[test]
 fn what_an_earlier_cycle_left_in_the_workspace_is_gone_and_the_host_runs_none_of_it() {
     let (w, r) = planted("host-left");

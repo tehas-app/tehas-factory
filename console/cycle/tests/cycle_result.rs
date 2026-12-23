@@ -124,6 +124,21 @@ fn notes(world: &FakeWorld) -> String {
         .join("\n")
 }
 
+/// Every program a world starts is given the tests' resolver, an address
+/// that reads, and git a mail address, so none asks the machine's resolver
+/// or reaches the network (tehas-app/tehas-factory#5771).
+#[test]
+fn every_run_of_a_world_names_the_tests_resolver_and_a_mail_address() {
+    let given = tehas_core::testing::given(tehas_adapter_api::names::TEST_RESOLVER);
+    let out = World::new("cycle-resolver")
+        .command(Path::new("bash"))
+        .args(["-c", &given])
+        .output()
+        .expect("bash runs");
+    assert!(out.status.success(), "{out:?}");
+    tehas_core::testing::asks_nothing(&String::from_utf8_lossy(&out.stdout));
+}
+
 #[test]
 fn a_merged_cycle_only_loses_its_running_label() {
     let w = World::new("res-merged");

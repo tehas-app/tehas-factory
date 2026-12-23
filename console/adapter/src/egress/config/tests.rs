@@ -1877,10 +1877,16 @@ fn ready(act: Act) -> (Upstream, Fake) {
 }
 
 /// The call of `act`'s upstream with `wait` as its deadline, and how
-/// long the call alone took.
+/// long the call alone took. The deadline the upstream is told stays a
+/// minute ahead: told in whole seconds, one a second ahead is gone as
+/// soon as the wall clock turns a second, and the wire would not dial.
 fn timed(act: Act, wait: Duration) -> (Result<Incoming, Fault>, Duration) {
     let (mut up, _f) = ready(act);
-    let s = Spec { wait, ..spec() };
+    let s = Spec {
+        wait,
+        until: Some(SystemTime::now() + Duration::from_secs(60)),
+        ..spec()
+    };
     let began = Instant::now();
     let got = send(&mut up, &s);
     (got, began.elapsed())

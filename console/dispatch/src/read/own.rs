@@ -138,20 +138,33 @@ pub fn read_asking(
 /// marks, read whole, says the newest change of that mark was its removal.
 /// None where the newest change put it on, or there is none, or the read
 /// fails, which leaves its line in `said`. The pinned plugin answers up to
-/// 100 events of marks: past that the read is cut, a failed one. The newest
-/// events alone are not asked: the host's gate refuses its read of them.
+/// 100 events of marks: past that the read is cut, and the caller, which
+/// asks only of an issue whose labels carry no question mark, has those
+/// labels to go by: the mark is off by `now`, and that is said (#5657). The
+/// newest events alone are not asked: the host's gate refuses its read of
+/// them.
 pub fn question_off(
     tickets: Option<&mut (dyn Tickets + '_)>,
     n: u64,
+    now: i64,
     said: &mut Vec<String>,
 ) -> Option<i64> {
-    use tehas_ports::{Happened, HappenedKind, Window, ALL_MAX};
+    use tehas_ports::{Happened, HappenedKind, Outcome, Unread, Window, ALL_MAX};
     let key = TicketKey::Number(NonZeroU64::new(n)?);
     let only = [HappenedKind::Marked, HappenedKind::Unmarked];
-    let took = tickets?
-        .history(&key, Window::Whole(ALL_MAX), Some(&only))
-        .map_err(|o| said.push(marks_unread(n, &o)))
-        .ok()?;
+    let took = match tickets?.history(&key, Window::Whole(ALL_MAX), Some(&only)) {
+        Ok(took) => took,
+        Err(Outcome::Unread(Unread::Cut)) => {
+            said.push(format!(
+                "the history of marks of #{n} is past what the read holds, so its planning session ends on its labels, which carry no question mark"
+            ));
+            return Some(now);
+        }
+        Err(o) => {
+            said.push(marks_unread(n, &o));
+            return None;
+        }
+    };
     let question = Mark::State(State::Question);
     let newest = took.items.iter().rev().find(
         |e| matches!(&e.what, Happened::Marked(m) | Happened::Unmarked(m) if *m == question),
@@ -258,7 +271,7 @@ mod tests {
     #[test]
     fn with_no_handle_no_history_of_marks_is_said_unread() {
         let mut said = Vec::new();
-        assert_eq!(question_off(None, 2, &mut said), None);
+        assert_eq!(question_off(None, 2, 0, &mut said), None);
         assert!(said.is_empty(), "{said:?}");
     }
 
@@ -331,6 +344,33 @@ mod tests {
         }
     }
 
+    /// A history of marks past what the read holds is no failed read: the
+    /// caller asks only of an issue whose labels carry no question mark, so
+    /// the mark is off by now, and that is said. Any other failure is still
+    /// none, and the session stays open (#5657).
+    #[test]
+    fn a_history_past_the_read_ends_on_the_labels_at_now() {
+        let now = 1_800_000_000;
+        let ask = |fault: Fault| {
+            let faulty =
+                Faulty::new(FakeSite::new(&world())).on(Op::Tickets(TicketsOp::History), fault);
+            let mut t = faulty
+                .tickets(&Actor::Ours(Scope::Full), Caller::new("test"))
+                .unwrap();
+            let mut said = Vec::new();
+            let got = question_off(Some(t.as_mut()), 2, now, &mut said);
+            (got, said)
+        };
+        let (got, said) = ask(Fault::Cut);
+        assert_eq!(got, Some(now), "{said:?}");
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("past what the read holds"), "{said:?}");
+        let (got, said) = ask(Fault::Unreachable);
+        assert_eq!(got, None, "{said:?}");
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("stays open"), "{said:?}");
+    }
+
     /// The host's gate refuses a read of the newest events alone, so the
     /// whole history is asked for when the mark came off.
     #[test]
@@ -348,7 +388,7 @@ mod tests {
         });
         let mut t = gated::Gated(tickets(&w));
         let mut said = Vec::new();
-        let got = question_off(Some(&mut t), 2, &mut said);
+        let got = question_off(Some(&mut t), 2, 0, &mut said);
         assert_eq!((got, said), (Some(off), Vec::new()));
     }
 

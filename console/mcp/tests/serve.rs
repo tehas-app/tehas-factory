@@ -58,13 +58,19 @@ impl Provider {
     }
 
     /// The settings a spawned server needs to reach this provider: its socket
-    /// directory and home, the adapter named on, and the two settings that
+    /// directory and home, the adapter named on, the tests' resolver for the
+    /// names of the direct path, git's mail address, and the two settings that
     /// could take the server off the served provider named off too, so no
     /// setting of the run's environment reaches the child.
     fn give(&self, c: &mut Command) {
         c.env(self.sock.0, &self.sock.1)
             .env("TEHAS_HOME", self._home.path())
             .env(tehas_core::features::TEST_VAR, "adapter")
+            .env(
+                tehas_adapter_api::names::TEST_RESOLVER,
+                tehas_core::testing::RESOLVER,
+            )
+            .env("EMAIL", tehas_core::testing::EMAIL)
             .env_remove("TEHAS_ADAPTER")
             .env_remove("TEHAS_ADAPTER_UPSTREAM");
     }
@@ -72,6 +78,23 @@ impl Provider {
 
 fn run_once(keys: Option<&str>, args: &[&str]) -> (i32, String) {
     run_once_with(keys, None, args)
+}
+
+/// Every server a provider starts is given the tests' resolver, an address
+/// that reads, and git a mail address, so none asks the machine's resolver
+/// or reaches the network (tehas-app/tehas-factory#5771).
+#[test]
+fn every_server_a_provider_starts_names_the_tests_resolver_and_a_mail_address() {
+    let provider = Provider::new("resolver");
+    let mut c = Command::new("bash");
+    c.args([
+        "-c",
+        &tehas_core::testing::given(tehas_adapter_api::names::TEST_RESOLVER),
+    ]);
+    provider.give(&mut c);
+    let out = c.output().expect("bash runs");
+    assert!(out.status.success(), "{out:?}");
+    tehas_core::testing::asks_nothing(&String::from_utf8_lossy(&out.stdout));
 }
 
 /// Outsource was dropped in 2.0: the server has no `--outsource` to start
@@ -1794,6 +1817,12 @@ fn the_folder_word_carries_the_links_into_the_container() {
             &folder,
         ])
         .env("TEHAS_MCP_KEYS", K1)
+        // The folder's host is asked the direct path's names: the tests'
+        // resolver answers them, never the machine's.
+        .env(
+            tehas_adapter_api::names::TEST_RESOLVER,
+            tehas_core::testing::RESOLVER,
+        )
         .env_remove("TEHAS_MCP_DASHBOARD_KEYS")
         .env_remove(tehas_core::features::ADAPTER_SOCK_VAR)
         .env_remove("TEHAS_HOME")

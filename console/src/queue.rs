@@ -1276,6 +1276,12 @@ mod tests {
             .expect("the sockets bind");
         // A home with the adapter host's program, as every release install
         // puts it: the road to the operator is taken only where it stands.
+        // The read asks the direct path's names in this process: the tests'
+        // resolver answers them, never the machine's.
+        std::env::set_var(
+            tehas_adapter_api::names::TEST_RESOLVER,
+            tehas_core::testing::RESOLVER,
+        );
         let home = temp("site-retried");
         fs::create_dir_all(home.path().join("libexec")).expect("the directory is made");
         fs::write(home.path().join("libexec/tehas-adapter"), "").expect("the program is put");

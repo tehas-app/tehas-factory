@@ -450,7 +450,126 @@ pub(crate) fn dialed(resolved: &[(String, Vec<IpAddr>)], host: &str) -> Vec<IpAd
 
 #[cfg(test)]
 mod tests {
-    use super::dialed;
+    use std::future::poll_fn;
+    use std::io::{self, IoSlice};
+    use std::net::SocketAddr;
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::task::{Context, Poll};
+
+    use tehas_ports::Sent;
+    use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+    use tokio::net::TcpStream;
+    use tokio_rustls::TlsConnector;
+
+    use super::super::tests::{fake, today, upstream_on, Act, A, HERE};
+    use super::{dialed, sent, Counted, Framing};
+
+    /// The socket under the TLS stream: whole until `cut`, and from then
+    /// on it takes `PART` bytes and is reset at the next write.
+    struct Cut {
+        io: TcpStream,
+        cut: Arc<AtomicBool>,
+        out: Arc<AtomicUsize>,
+    }
+
+    const PART: usize = 64;
+
+    impl AsyncRead for Cut {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.io).poll_read(cx, buf)
+        }
+    }
+
+    impl AsyncWrite for Cut {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            if !self.cut.load(Ordering::SeqCst) {
+                return Pin::new(&mut self.io).poll_write(cx, buf);
+            }
+            if self.out.load(Ordering::SeqCst) > 0 {
+                return Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()));
+            }
+            let part = &buf[..buf.len().min(PART)];
+            let polled = Pin::new(&mut self.io).poll_write(cx, part);
+            if let Poll::Ready(Ok(n)) = polled {
+                self.out.fetch_add(n, Ordering::SeqCst);
+            }
+            polled
+        }
+
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.io).poll_flush(cx)
+        }
+
+        fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.io).poll_shutdown(cx)
+        }
+    }
+
+    /// A connection that breaks inside the request's first write, after a
+    /// part of it left, is sent maybe: the TLS stream answers that write
+    /// with the error alone and says nothing of the part.
+    #[test]
+    fn a_first_write_that_breaks_after_a_part_left_is_maybe() {
+        for vectored in [false, true] {
+            let f = fake(A, vec![Act::Reset]);
+            let up = upstream_on(f.port, &["upstream-a"], "client-long", today);
+            let cut = Arc::new(AtomicBool::new(false));
+            let out = Arc::new(AtomicUsize::new(0));
+            let wrote = Arc::new(AtomicBool::new(false));
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_io()
+                .build()
+                .expect("a runtime");
+            let got = rt.block_on(async {
+                let io = TcpStream::connect(SocketAddr::from((HERE, f.port)))
+                    .await
+                    .expect("connected");
+                let tcp = Cut {
+                    io,
+                    cut: cut.clone(),
+                    out: out.clone(),
+                };
+                let tls = TlsConnector::from(up.0.tls.clone())
+                    .connect(up.0.name.clone(), tcp)
+                    .await
+                    .expect("shaken");
+                let mut io = Counted {
+                    io: tls,
+                    wrote: wrote.clone(),
+                    framing: Framing::default(),
+                    both: Arc::new(AtomicBool::new(false)),
+                };
+                assert_eq!(sent(&wrote), Sent::No, "no handshake byte counts");
+                cut.store(true, Ordering::SeqCst);
+                let request = [b'x'; 1000];
+                poll_fn(|cx| {
+                    let io = Pin::new(&mut io);
+                    if vectored {
+                        io.poll_write_vectored(cx, &[IoSlice::new(&request)])
+                    } else {
+                        io.poll_write(cx, &request)
+                    }
+                })
+                .await
+            });
+            assert_eq!(
+                got.map_err(|e| e.kind()),
+                Err(io::ErrorKind::ConnectionReset)
+            );
+            assert_eq!(out.load(Ordering::SeqCst), PART, "a part left");
+            assert_eq!(sent(&wrote), Sent::Maybe, "vectored: {vectored}");
+        }
+    }
 
     fn at(text: &str) -> std::net::IpAddr {
         text.parse().expect("an address")
@@ -1017,9 +1136,10 @@ pub(crate) fn adapter_header(name: &str) -> Option<HeaderName> {
 
 /// The TLS stream of a request, marking the first byte of the request
 /// that reached it. The handshake came before it, so no handshake byte
-/// counts. rustls may hold a byte it took, so the mark errs toward
-/// `Sent::Maybe`, never toward `Sent::No`. It reads the answer's heads as
-/// they come, and marks a final head that names both framings.
+/// counts. rustls may hold a byte it took, and a write that broke may
+/// have put a part of the request on the socket first, so the mark errs
+/// toward `Sent::Maybe`, never toward `Sent::No`. It reads the answer's
+/// heads as they come, and marks a final head that names both framings.
 struct Counted<S> {
     io: S,
     wrote: Arc<AtomicBool>,
@@ -1095,7 +1215,7 @@ impl Framing {
 
 impl<S> Counted<S> {
     fn mark(&self, polled: &Poll<io::Result<usize>>) {
-        if matches!(polled, Poll::Ready(Ok(n)) if *n > 0) {
+        if !matches!(polled, Poll::Pending | Poll::Ready(Ok(0))) {
             self.wrote.store(true, Ordering::SeqCst);
         }
     }

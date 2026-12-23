@@ -1013,8 +1013,14 @@ fn clock_in(v: &str) -> Option<String> {
 
 /// The snapshot, as `tehas top --json` gives it. The host section and the
 /// reading travel as their text, put in where the JSON keeps the place.
-pub fn snapshot(live: &Path, lines: usize, max_age: i64, reading: &str, earlier: &str) -> String {
-    let now = time::now();
+pub fn snapshot(
+    live: &Path,
+    now: i64,
+    lines: usize,
+    max_age: i64,
+    reading: &str,
+    earlier: &str,
+) -> String {
     let health = health(&live.join("health.json"));
     let counts = health
         .as_ref()
@@ -1413,11 +1419,11 @@ mod tests {
     #[test]
     fn the_snapshot_keeps_the_host_text_and_a_reading_that_is_an_object() {
         let d = tehas_core::testdir::TestDir::new("snapshot-frame");
-        let out = snapshot(d.path(), 10, 600, r#"{"a":1}"#, "");
+        let out = snapshot(d.path(), time::now(), 10, 600, r#"{"a":1}"#, "");
         assert!(out.starts_with("{\"console\":"), "{out}");
         assert!(out.contains(r#""reading":{"a":1}"#), "{out}");
         assert!(out.contains(r#""host":null"#), "{out}");
-        let out = snapshot(d.path(), 10, 600, "not json", "");
+        let out = snapshot(d.path(), time::now(), 10, 600, "not json", "");
         assert!(out.contains(r#""reading":null"#), "{out}");
     }
 
@@ -1429,9 +1435,9 @@ mod tests {
             r#"{"status":"ok","time":"2020-01-01T00:00:00Z","checks":{"queue":{"running":1}}}"#,
         )
         .expect("write health.json");
-        let out = snapshot(d.path(), 10, 600, "", "");
+        let out = snapshot(d.path(), time::now(), 10, 600, "", "");
         assert!(out.contains(r#""stale":true"#), "{out}");
-        let out = snapshot(d.path(), 10, i64::MAX, "", "");
+        let out = snapshot(d.path(), time::now(), 10, i64::MAX, "", "");
         assert!(out.contains(r#""stale":false"#), "{out}");
         // The two computed keys stand where the sorted map put them: after
         // the output and before the status.
@@ -1441,7 +1447,7 @@ mod tests {
     #[test]
     fn the_snapshot_prints_its_sections_sorted_as_the_map_did() {
         let d = tehas_core::testdir::TestDir::new("snapshot-order");
-        let out = snapshot(d.path(), 10, 600, "", "");
+        let out = snapshot(d.path(), time::now(), 10, 600, "", "");
         let pos = |key: &str| out.find(&format!("\"{key}\":")).unwrap_or(usize::MAX);
         let order = [
             "console",

@@ -31,6 +31,7 @@ pub const NAMES: &[(&str, &str)] = &[
     ("TEHAS_REMOTE_RUNNER", "the feature setting the adapter's install reads with every other feature"),
     ("TEHAS_ADAPTER_EGRESS", "the feature setting the adapter's install reads with every other feature"),
     ("TEHAS_TEST_FEATURES", "the names of held features, which a test build reads"),
+    ("TEHAS_TEST_RESOLVER", "the tests' resolver of the direct path's names (adapter-api/src/names.rs), which only a build with debug assertions reads"),
     ("TEHAS_BOT_LOGIN", "the bot's login, which the accounts read when an upstream is named"),
     ("TEHAS_ALLOWED_LABELERS", "the accounts allowed to label, read behind an upstream with the bot's name"),
     ("TEHAS_MILLWRIGHT_LOGIN", "the millwright's account, read behind an upstream beside the allowed names"),

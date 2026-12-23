@@ -10,7 +10,7 @@ mod top;
 use common::*;
 use serde_json::json;
 use std::fs;
-use tehas_core::time::{iso, now};
+use tehas_core::time::iso;
 use top::*;
 
 /// A host for these cases. The readings are the same files a second apart or
@@ -86,11 +86,23 @@ fn a_frame_with_a_running_cycle_has_all_six_sections() {
     }
 }
 
+/// The ages count from the instant of the case, however long after it the
+/// command runs. A release build has only the host's clock.
+#[cfg(debug_assertions)]
+#[test]
+fn a_frame_two_minutes_after_the_instant_of_the_case_says_the_same_age() {
+    let w = frame_host("late");
+    w.set_now(w.now() - 120);
+    files0(&w);
+    let r = top(&w, "--once");
+    has(&r.out, "step develop, started 10 min ago");
+}
+
 #[test]
 fn a_cycle_that_ended_is_shown_as_the_last_one_marked_ended() {
     let w = frame_host("ended");
     files0(&w);
-    let t = now();
+    let t = w.now();
     let running = json!({"cycles": [], "last": {"issue": 12, "running": false,
         "status": "handoff", "step": "review", "console": "console-12.txt",
         "startedAt": t - 900, "updatedAt": t - 120}});
@@ -143,7 +155,7 @@ fn a_health_file_older_than_ten_minutes_reads_stale_and_is_still_shown() {
     let path = w.live_file("health.json");
     let mut health: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-    health["time"] = iso(now() - 700).into();
+    health["time"] = iso(w.now() - 700).into();
     fs::write(&path, health.to_string()).unwrap();
     sized(&w, 200, 24);
     let r = top(&w, "--json");
@@ -299,7 +311,7 @@ fn a_c1_control_does_not_reach_the_output_from_a_json_escape() {
         w.live_file("status.json"),
         format!(
             r#"{{"generatedAt":"{}","repo":"acme/widget","paused":false,"running":[{{"number":12,"title":"{esc}"}}],"queued":[],"awaiting":[],"stopped":[]}}"#,
-            iso(now() - 210)
+            iso(w.now() - 210)
         ) + "\n",
     )
     .unwrap();

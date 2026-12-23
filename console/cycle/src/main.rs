@@ -1382,8 +1382,14 @@ mod tests {
     /// The test variable naming the adapter, so that it is on.
     const NAMED: (&str, &str) = (tehas_core::features::TEST_VAR, "adapter");
 
-    /// A home where install.sh put the adapter host's program.
+    /// A home where install.sh put the adapter host's program. This
+    /// process asks the direct path's names itself, so it takes the tests'
+    /// resolver and never asks the machine's.
     fn installed() -> PathBuf {
+        std::env::set_var(
+            tehas_adapter_api::names::TEST_RESOLVER,
+            tehas_core::testing::RESOLVER,
+        );
         let home = temp("home");
         std::fs::create_dir_all(home.join("libexec")).expect("the directory is made");
         std::fs::write(home.join("libexec/tehas-adapter"), "").expect("the program is put");

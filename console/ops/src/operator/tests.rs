@@ -52,8 +52,13 @@ fn not_installed() -> PathBuf {
 
 /// A home where install.sh put the adapter host's program, as every
 /// release install does. The branch takes the operator's road only where
-/// this program stands.
+/// this program stands. This process asks the direct path's names
+/// itself, so it takes the tests' resolver and never asks the machine's.
 fn installed() -> PathBuf {
+    std::env::set_var(
+        tehas_adapter_api::names::TEST_RESOLVER,
+        tehas_core::testing::RESOLVER,
+    );
     let home = temp("home");
     std::fs::create_dir_all(home.join("libexec")).expect("the directory is made");
     std::fs::write(home.join("libexec/tehas-adapter"), "").expect("the program is put");

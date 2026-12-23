@@ -29,6 +29,21 @@ fn site(ago: i64) -> Site {
     })
 }
 
+/// `site`, with #8's history of marks past what a read holds whole: a mark
+/// put on and taken off more often than the board reads (#5657).
+fn past_the_read(ago: i64) -> Site {
+    let since = At::new(tehas_core::time::now() - ago);
+    let past = 2 * (tehas_ports::ALL_MAX.get() + 1);
+    let early = At::new(since.secs() - 100_000);
+    default_world().ticket(8, |t| {
+        t.title("Eight")
+            .text("Words.")
+            .mark(RUNNING)
+            .events(past, early)
+            .event(Happened::Marked(RUNNING), Some("tehas-bot"), Some(since))
+    })
+}
+
 /// #8's cycle on record as ended, parked on its cap with no question.
 fn parked_end(w: &World) {
     w.t_ended(
@@ -74,6 +89,36 @@ fn a_parked_end_the_issue_was_not_told_is_told_with_its_question() {
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(s.notes_on(8).len(), 1, "{}", r.out);
     assert_eq!(w.park_q(8), id);
+}
+
+/// An issue whose history of marks is past what the read holds is read
+/// from its labels: its cycle that ended without a word is parked and the
+/// issue handed to a person, as any other's. When the running mark went on
+/// is in the history it cannot read, so the end on record is not told as
+/// this mark's own: the note says what it says of an end it does not know.
+#[test]
+fn a_parked_end_of_an_issue_past_the_history_read_is_handed_to_a_person() {
+    let w = World::new("ended-long");
+    parked_end(&w);
+    let s = w.serve(past_the_read(600));
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(
+        &r.out,
+        "the label history of #8 is past what the board's read holds",
+    );
+    has(&r.out, "park #8: it is marked");
+    lacks(&r.out, "skip #8");
+    // Its marks as the site's list gives them: a read with its history would
+    // be cut as the poll's is.
+    let by = tehas_ports::Actor::Ours(tehas_ports::Scope::Full);
+    let site = tehas_ports::fake::FakeSite::new(&s.world);
+    let mut t = tehas_ports::Site::tickets(&site, &by, tehas_ports::Caller::new("law")).unwrap();
+    let marks = t.several(&[s.world.key(8)]).pop().unwrap().1.unwrap().marks;
+    assert_eq!(marks, [ATTENTION], "{}", r.out);
+    let notes = s.notes_on(8);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    has(&notes[0], UNKNOWN);
 }
 
 #[test]

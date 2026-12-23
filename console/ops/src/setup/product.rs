@@ -161,6 +161,9 @@ mod tests {
         vars.set("TEHAS_REPO", "acme/widget");
         vars.set("TEHAS_ADAPTER_APP_ID", "77");
         vars.set("REAL_GIT", real_git());
+        // git takes its mail address from here and never asks the machine
+        // for the host's name.
+        vars.set("EMAIL", tehas_core::testing::EMAIL);
         vars
     }
 

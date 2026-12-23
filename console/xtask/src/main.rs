@@ -25,6 +25,7 @@
 //!   xtask adapter-vet --package <tgz> [--write] [--base <ref>] [--root <dir>]
 //!   xtask gen-text-fixtures --out <fixtures dir>
 //!   xtask engine-check --wit <dir> --listing <file> --engine <file>
+//!   xtask resolver-check [nextest argument...]
 //!
 //! select-tests is scripts/select-tests.sh: src/select.rs says what it prints.
 //! pack-release is scripts/pack-release.sh, whose header (the --script) is its
@@ -60,7 +61,9 @@
 //! the dispatcher's text fixtures from tests/fixtures/text-spec.json:
 //! src/gen.rs. engine-check is the check
 //! .github/workflows/engine.yml runs on the plugin engine it built:
-//! src/engine.rs.
+//! src/engine.rs. resolver-check runs the workspace's tests under strace
+//! and names each test that asked the machine's resolver or reached a host
+//! off the machine: src/resolver.rs.
 //!
 //! Exit: what the task says; 64 a task or an argument it does not know;
 //! kani-shard 65 a list or a shard it refuses.
@@ -83,6 +86,7 @@ mod pack;
 mod pins;
 mod plugin_types;
 mod polyfills;
+mod resolver;
 mod run;
 mod select;
 mod shapes;
@@ -119,6 +123,7 @@ fn main() -> ExitCode {
         Some("adapter-vet") => adapter_vet::run(&args[1..]),
         Some("gen-text-fixtures") => gen::run(&args[1..]),
         Some("engine-check") => engine_check(&args[1..]),
+        Some("resolver-check") => resolver::run(&args[1..]),
         _ => {
             eprintln!("xtask: usage: xtask select-tests --root <dir> <path>...");
             eprintln!("       xtask pack-release --script <path> <argument>...");
@@ -146,6 +151,7 @@ fn main() -> ExitCode {
             );
             eprintln!("       xtask gen-text-fixtures --out <fixtures dir>");
             eprintln!("       xtask engine-check --wit <dir> --listing <file> --engine <file>");
+            eprintln!("       xtask resolver-check [nextest argument...]");
             ExitCode::from(64)
         }
     }

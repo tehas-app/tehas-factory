@@ -338,6 +338,36 @@ fn a_dry_run_writes_no_record() {
     no_pinned_tool_ran(&w);
 }
 
+/// #7 made ready by alice, its history of marks past what the read holds
+/// whole: none of its labels is credited, so nothing starts, and the poll
+/// says why it waits rather than hold it unread (#5657).
+#[test]
+fn a_ready_issue_past_the_history_read_starts_nothing_and_is_not_held() {
+    let world = tehas_ports::fake::World::new();
+    let ready = ready_mark(&world);
+    let ev = credited_mark(&world, ready.clone(), "alice", AT, READY_PIN);
+    let past = 2 * (tehas_ports::ALL_MAX.get() + 1);
+    let site = world.ticket(7, |t| {
+        t.title("Seven")
+            .text("Words.")
+            .mark(ready.clone())
+            .events(past, At::new(AT - 100_000))
+            .seeded(ev)
+    });
+    let (w, served) = host(&site, "ap-past", &[]);
+    let r = w.poll();
+    drop(served);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    has(
+        &r.out,
+        "the label history of #7 is past what the board's read holds",
+    );
+    has(&r.out, "#7 waits: its label history could not be read");
+    lacks(&r.out, "skip #7: it could not be read");
+    assert_eq!(w.started(), "", "{}", r.out);
+    assert_eq!(approval_current(&w), json!([null, null]));
+}
+
 // --- Label identity ----------------------------------------------------------
 // A grant by label counts only for the label pinned in state/labels: with no
 // file no label grants, and the poll pins nothing.
