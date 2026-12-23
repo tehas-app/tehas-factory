@@ -661,8 +661,13 @@ fn a_stamp_that_does_not_read_refuses_the_call() {
             vec![("resolved", Item::List(vec![text("192.0.2.1")]))],
         ),
     ];
+    // One connection for all, and a new one only for one the host closed:
+    // it frees the place of a dropped one in its own time.
+    let mut conn = rig.connect(Socket::Dispatch);
     for (what, stamp) in bad {
-        let mut conn = rig.connect(Socket::Dispatch);
+        if conn.is_broken() {
+            conn = rig.connect(Socket::Dispatch);
+        }
         let got = try_open(&mut conn, Port::Tickets, stamp);
         if what.ends_with("twice") {
             // The profile reads no map with a key twice: the host closes
@@ -881,6 +886,7 @@ fn a_resolved_name_breaking_the_label_rules_refuses_the_call() {
         "c".repeat(63),
         "d".repeat(62)
     );
+    let mut conn = rig.connect(Socket::Dispatch);
     for name in [
         "a..b",
         ".a",
@@ -897,7 +903,6 @@ fn a_resolved_name_breaking_the_label_rules_refuses_the_call() {
         "192.0.2.0xfe",
         "0x",
     ] {
-        let mut conn = rig.connect(Socket::Dispatch);
         let got = try_open(
             &mut conn,
             Port::Tickets,
@@ -910,7 +915,6 @@ fn a_resolved_name_breaking_the_label_rules_refuses_the_call() {
         );
     }
     assert!(rig.looks().is_empty(), "the site was never asked");
-    let mut conn = rig.connect(Socket::Dispatch);
     for name in ["localhost", "upstream.test", "a-b.c1.example", "1a.example"] {
         let end = open(
             &mut conn,
