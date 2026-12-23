@@ -1067,16 +1067,20 @@ pub trait CodeHostWrites: CodeHost {
     /// request; an empty subject, or one of more than a line, is `refused`
     /// of `invalid`. `drop-head` asks that the change's branch be deleted
     /// too, only after the merge succeeded, only while it points at `head`,
-    /// and only a branch of this project: asked for a change whose head is
-    /// in another project, the merge is `refused` of `invalid` and nothing
-    /// is merged. The answer names the change's branch where it was to be
+    /// and only a branch of this project. Asked with `drop-head` for a
+    /// change whose branch is the project's default branch, or whose head
+    /// is in another project, the call is `refused` of `invalid` and merges
+    /// nothing. The answer names the change's branch where it was to be
     /// deleted and still stands, or may still stand; none otherwise. The
     /// merge is done all the same: a caller never merges again for it. A
     /// site that cannot hold the delete to `head` deletes nothing and names
     /// the branch. The head pin is `merge`'s: at a head that moved,
     /// `conflict` of `head-moved`, nothing merged and nothing deleted. A
-    /// host that cannot merge this way at all answers `refused` of
-    /// `unsupported`. Added 2026-12-21.
+    /// change already merged at `head` is done again: nothing more is
+    /// merged, and `drop-head` is served and answered as the first time. A
+    /// change merged at another head, or closed unmerged, is `refused` of
+    /// `not-mergeable`. A host that cannot merge this way at all answers
+    /// `refused` of `unsupported`. Added 2026-12-21.
     fn merge_as(
         &mut self,
         no: ChangeNo,
