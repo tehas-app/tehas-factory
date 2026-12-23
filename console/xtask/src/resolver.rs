@@ -365,7 +365,7 @@ mod tests {
                 &["/t/deps/plan-0123456789abcdef", "--exact", "b_case"],
             ),
             "10 vfork( <unfinished ...>".to_string(),
-            exec(11, "/usr/bin/git", &["git", "clone", "-q", "/up"]),
+            exec(11, "/usr/bin/getent", &["getent", "hosts", "forge.example"]),
             "10 <... vfork resumed>)            = 11".to_string(),
             format!(
                 "11 sendto(4, {}, 33, MSG_NOSIGNAL, NULL, 0) = 33",
@@ -374,7 +374,7 @@ mod tests {
         ]);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].0 .0.as_deref(), Some("plan b_case"));
-        assert_eq!(found[0].0 .1, "git clone -q /up");
+        assert_eq!(found[0].0 .1, "getent hosts forge.example");
         assert_eq!(found[0].0 .2, "asks forge.example A");
     }
 
