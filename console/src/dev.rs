@@ -945,8 +945,23 @@ fn session(given: &Words, taken: &Taken) -> u8 {
         }
         return undone("tehas dev: stopped before the container started".to_string());
     }
+    // forge.sock, served from just before the container starts until it
+    // ends, and ended on every way out (src/forge.rs). A person's token is
+    // given none: the host serves it on the console's socket alone.
+    let lookup = tehas_core::features::env_lookup;
+    let forge = match token {
+        Token::App => crate::forge::start(
+            "tehas dev",
+            Path::new(&state),
+            Path::new(&home),
+            &lookup,
+            || crate::forge::lender("tehas dev", &lookup),
+        ),
+        Token::Caller(_) => None,
+    };
     let mut run = docker();
     let status = run.args(line.words()).env_remove("GH_TOKEN").status();
+    drop(forge);
     let rc = status.map_or(127, |s| {
         s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0))
     });

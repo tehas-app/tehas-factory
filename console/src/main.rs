@@ -180,6 +180,7 @@ mod console;
 mod dev;
 mod epics;
 mod export;
+mod forge;
 mod frame;
 mod front;
 mod history;

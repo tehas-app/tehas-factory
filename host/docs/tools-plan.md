@@ -190,7 +190,10 @@ session and says on the issue to apply `tehas:plan` again.
 The container is the one `tehas work` starts, under the name
 `tehas-plan-<issue>`: the same image, the same limits in `tehas.slice`, the
 same mounts, token and settings, from `console/core/src/sandbox.rs`, and no Docker socket,
-SSH keys or `~/.config/tehas`. It works in a workspace of its own,
+SSH keys or `~/.config/tehas`. `tehas plan` serves the container's forge.sock
+itself, in `<name>-plan-<issue>.state/forge` (`/run/tehas/forge` inside,
+read-only), from just before the container starts until it ends, as the
+session ([its known limits](/contract#amended-for-23)). It works in a workspace of its own,
 `~/tehas/work/<name>-plan-<issue>`, made fresh for the turn and removed after
 it, and its cache and memory go in `<name>-plan-<issue>.state` beside it and
 are removed with it. Its transcripts go to

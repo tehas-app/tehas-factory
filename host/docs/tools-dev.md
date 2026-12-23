@@ -50,7 +50,11 @@ host with no instance and a mistyped argument makes no clone.
 
 The container is the one `tehas work` starts, with a terminal: the same image,
 the same limits in `tehas.slice`, mounts, token and settings, and a cargo target
-directory of its own besides (see below). It is named
+directory of its own besides (see below). On the App's token `tehas dev`
+serves the container's forge.sock itself, in `~/tehas/dev/<name>.state/forge`
+(`/run/tehas/forge` inside, read-only), from just before the container starts
+until it ends, as the session; a session with `--login` is served none
+([its known limits](/contract#amended-for-23)). It is named
 `tehas-dev-<name>`, so a clone has one session at a time. Before the clone is
 made or the container started, the command takes the lock
 `~/tehas/state/dev/<name>.lock` and holds it for the whole session: a second

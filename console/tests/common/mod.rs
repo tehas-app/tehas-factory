@@ -18,6 +18,8 @@ pub mod adapter_words;
 mod built;
 pub use built::built;
 
+#[allow(dead_code)] // each test file uses a part of this module
+pub mod forge;
 mod links;
 
 use serde_json::{json, Value};
@@ -229,6 +231,15 @@ impl World {
             Path::new("/tmp"),
             &format!("status-{name}"),
         ))
+    }
+
+    /// One host whose tree stands in a short folder (`TestDir::short`),
+    /// whatever `$TMPDIR` is: for a law that serves forge.sock, whose path
+    /// in a container's state under the home must fit the 107 bytes a
+    /// socket binds at.
+    #[allow(dead_code)] // each test file uses a part of this module
+    pub fn short() -> World {
+        World::build(TestDir::short())
     }
 
     fn build(t: TestDir) -> World {

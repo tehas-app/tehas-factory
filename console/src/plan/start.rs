@@ -884,7 +884,17 @@ fn turn_of(libexec: &str, w: &Words) -> Result<u8, u8> {
         images: &images_given,
         log: &log,
     };
-    Ok(turn::run(&turn, limit, &name, &argv))
+    // forge.sock, served from just before the container starts until it
+    // ends, and ended on every way out (src/forge.rs).
+    let lookup = tehas_core::features::env_lookup;
+    let forge = crate::forge::start(
+        "tehas plan",
+        Path::new(&container),
+        Path::new(&home),
+        &lookup,
+        || crate::forge::lender("tehas plan", &lookup),
+    );
+    Ok(turn::run(&turn, limit, &name, &argv, forge))
 }
 
 #[cfg(test)]

@@ -615,7 +615,15 @@ pub(super) struct Turn<'a> {
     pub log: &'a str,
 }
 
-pub(super) fn run(turn: &Turn, limit: u64, name: &str, argv: &[&str]) -> u8 {
+/// The turn's container run, and `forge`, its supervisor, ended as the
+/// container ends.
+pub(super) fn run(
+    turn: &Turn,
+    limit: u64,
+    name: &str,
+    argv: &[&str],
+    forge: Option<crate::forge::Serving>,
+) -> u8 {
     let signalled = Arc::new(AtomicBool::new(false));
     for signal in [SIGTERM, SIGINT] {
         if signal_hook::flag::register(signal, Arc::clone(&signalled)).is_err() {
@@ -649,6 +657,7 @@ pub(super) fn run(turn: &Turn, limit: u64, name: &str, argv: &[&str]) -> u8 {
         }),
         Err(rc) => rc,
     };
+    drop(forge);
     finish(turn, rc, &doc, started)
 }
 

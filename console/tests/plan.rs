@@ -244,8 +244,7 @@ fn env_names_sorted(lines: &[String]) -> Vec<String> {
 }
 
 /// The words of a cycle's own container that a turn has not: its five
-/// inputs, its issue relay and the folder of its forge.sock, each with the
-/// `-e` or `-v` that names it.
+/// inputs and its issue relay, each with the `-e` or `-v` that names it.
 fn without_cycle_only(lines: &[String]) -> Vec<String> {
     let mut out = vec![];
     let mut held = "";
@@ -261,8 +260,7 @@ fn without_cycle_only(lines: &[String]) -> Vec<String> {
                 ]
                 .iter()
                 .any(|w| l.starts_with(&format!("PI_ENSEMBLE_{w}="))))
-                || (held == "-v"
-                    && (l.ends_with(":/run/tehas/relay") || l.ends_with(":/run/tehas/forge:ro")));
+                || (held == "-v" && l.ends_with(":/run/tehas/relay"));
             if own {
                 held = "";
                 continue;
@@ -945,7 +943,7 @@ fn a_brief_with_no_title_is_planned_as_the_work_in_the_briefs_file_and_its_turn_
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(read(p.t().join("keep/exit")).trim_end(), "11");
 
-    // The mounts of a work cycle, no more.
+    // The mounts of a work cycle, no more, but its relay.
     let pi = p.t().join("home/.pi/agent").display().to_string();
     let want = sorted(vec![
         format!("{}:{}", p.tree.display(), p.work.join("widget").display()),
@@ -966,6 +964,7 @@ fn a_brief_with_no_title_is_planned_as_the_work_in_the_briefs_file_and_its_turn_
             "{}/adapter-session:/run/tehas/adapter:ro",
             p.w.at().state_dir().display()
         ),
+        format!("{}/forge:/run/tehas/forge:ro", p.state.display()),
     ]);
     assert_eq!(sorted(p.after("-v")), want);
     assert_eq!(count_of(&p.turn_args(), "-v"), want.len());

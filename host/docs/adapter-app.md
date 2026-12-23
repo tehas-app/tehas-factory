@@ -296,8 +296,11 @@ named stops every command with exit 78; take them out too.
   supervisor holds the app's token in its own memory for the cycle's life
   and lends it to each issue write, and the two roads share one count of 50,
   a pull request's writes through forge.sock among them, and one set of the
-  issues the cycle created. A planning turn and a session have no relay and
-  no forge.sock. `tehas work` renews the cycle's token
+  issues the cycle created. A planning turn and a session have no relay. They
+  have a forge.sock of their own, served by `tehas plan` and `tehas dev` while
+  the container runs, as the session, with the session's own token, and its
+  writes held to no rule of the relay's; a session on a person's token is
+  served none ([its known limits](/contract#amended-for-23)). `tehas work` renews the cycle's token
   every 5 minutes while the cycle runs. A failed renewal is one line
   in the cycle's work log, never a token, and is tried again after 30 seconds,
   so two failures in a row no longer let the token run out. One renewal

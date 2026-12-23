@@ -10,7 +10,7 @@
 //! files of the adapter directory ([`ADAPTER_DIR`]), and a container is given
 //! only the model endpoints' tokens that models.json names, by name, never by
 //! value. A container that pushes, or asks whether it can, is given a fresh
-//! copy of the checkout ([`clone`]) that carries only the remote. A cycle's
+//! copy of the checkout ([`clone`]) that carries only the remote. Every
 //! container is given the folder of its supervisor's socket read-only
 //! ([`FORGE_DIR`]), with no token in it.
 //!
@@ -143,9 +143,9 @@ fn token_source(kind: Kind, home: &str, token: Token) -> Result<Option<String>, 
 /// sides: host/sandbox/tehas-ask asks there and the host answers.
 pub const RELAY_DIR: &str = "/run/tehas/relay";
 
-/// Where a cycle's container has the folder of forge.sock, read-only: the
-/// cycle's supervisor binds the socket there on the host, and the container
-/// asks port methods through it. No token is mounted with it: the supervisor
+/// Where a container has the folder of forge.sock, read-only: the
+/// supervisor of its cycle, turn or session binds the socket there on the
+/// host, and the container asks port methods through it. No token is mounted with it: the supervisor
 /// keeps its tokens in its own memory and lends each call its own.
 pub const FORGE_DIR: &str = "/run/tehas/forge";
 
@@ -1019,12 +1019,12 @@ pub fn mount_options(kind: Kind, p: &Paths, agent: &str, app: Option<&str>) -> V
     if let (Some(app), true) = (app, kind.app_dir().is_some()) {
         mounts.push(format!("{app}:{ADAPTER_DIR}:ro"));
     }
-    // A cycle's token reads issues only; its issue writes go to the host
-    // through the forge supervisor's socket folder, read-only, and through
-    // the relay's directory (console/cycle/src/relay.rs). Each its own, in
-    // its state, so no cycle sees another's.
+    // The forge supervisor's socket folder, read-only, each container's
+    // own in its state, so none sees another's. A cycle's token reads
+    // issues only; its issue writes also go to the host through the
+    // relay's directory (console/cycle/src/relay.rs).
+    mounts.push(format!("{state}/forge:{FORGE_DIR}:ro"));
     if kind == Kind::Cycle {
-        mounts.push(format!("{state}/forge:{FORGE_DIR}:ro"));
         mounts.push(format!("{state}/relay:{RELAY_DIR}"));
     }
     // After the shared list, so this is the one build output the session has.
@@ -1078,9 +1078,9 @@ pub fn prepared_mounts_with(kind: Kind, p: &Paths, token: Token) -> Result<Vec<S
         format!("{}/memory", p.state),
         format!("{}/sessions", p.state),
     ];
+    forge_dir(&format!("{}/forge", p.state))?;
     if kind == Kind::Cycle {
         dirs.push(format!("{}/relay", p.state));
-        forge_dir(&format!("{}/forge", p.state))?;
     }
     let app = token_source(kind, &env::var("TEHAS_HOME").unwrap_or_default(), token)?;
     match (&app, token) {
@@ -2107,9 +2107,16 @@ mod tests {
         -v /a/mcp.json:/home/vscode/.pi/agent/mcp.json:ro \
         -v /a/settings.json:/home/vscode/.pi/agent/settings.json:ro";
 
+    /// The folder of forge.sock, from the container's own state, read-only:
+    /// every kind has it, after the shared list and the token folder.
+    const FORGE: &str = "-v /s/forge:/run/tehas/forge:ro";
+
     #[test]
-    fn a_turn_has_the_eight_mounts_in_order() {
-        assert_eq!(mount_options(Kind::Turn, &PATHS, "/a", None), words(EIGHT));
+    fn a_turn_has_the_eight_mounts_and_its_forge_folder_in_order() {
+        assert_eq!(
+            mount_options(Kind::Turn, &PATHS, "/a", None),
+            words(&format!("{EIGHT} {FORGE}"))
+        );
     }
 
     /// A cycle's two mounts of its own, the forge folder read-only and then
@@ -2133,7 +2140,7 @@ mod tests {
         let want = format!("{EIGHT} -v /g:/run/tehas/adapter:ro");
         assert_eq!(
             mount_options(Kind::Turn, &PATHS, "/a", Some("/g")),
-            words(&want)
+            words(&format!("{want} {FORGE}"))
         );
         assert_eq!(
             mount_options(Kind::Cycle, &PATHS, "/a", Some("/g")),
@@ -2141,13 +2148,21 @@ mod tests {
         );
     }
 
-    /// A cycle's container is given the folder of forge.sock once, from its
-    /// own state, read-only, after the token folder and before the relay.
-    /// A turn and a session are given none until their supervisors stand.
+    /// Every kind's container is given the folder of forge.sock once, from
+    /// its own state, read-only, after the token folder and before a cycle's
+    /// relay and a session's build output.
     #[test]
-    fn a_cycle_has_its_forge_folder_once_read_only_before_the_relay() {
-        for app in [None, Some("/g")] {
-            let all = mount_options(Kind::Cycle, &PATHS, "/a", app);
+    fn every_kind_has_its_forge_folder_once_read_only_before_its_own() {
+        let own = [
+            (Kind::Cycle, " -v /s/relay:/run/tehas/relay"),
+            (Kind::Turn, ""),
+            (Kind::Session, " -v /s/target:/home/vscode/.tehas-target"),
+        ];
+        for (kind, app) in own
+            .iter()
+            .flat_map(|&(kind, _)| [(kind, None), (kind, Some("/g"))])
+        {
+            let all = mount_options(kind, &PATHS, "/a", app);
             let at: Vec<usize> = (0..all.len())
                 .filter(|&i| all[i].ends_with(":/run/tehas/forge:ro"))
                 .collect();
@@ -2155,22 +2170,18 @@ mod tests {
             let i = at[0];
             assert_eq!(all[i], "/s/forge:/run/tehas/forge:ro");
             assert_eq!(all[i - 1], "-v");
-            let relay = all.iter().position(|w| w.ends_with(":/run/tehas/relay"));
-            assert_eq!(relay, Some(i + 2), "{all:?}");
             if let Some(token) = all
                 .iter()
                 .position(|w| w.ends_with(":/run/tehas/adapter:ro"))
             {
                 assert!(token < i, "{all:?}");
             }
+            let tail = own.iter().find(|(k, _)| *k == kind).expect("a kind").1;
             assert_eq!(
                 &all[i..],
-                &words("/s/forge:/run/tehas/forge:ro -v /s/relay:/run/tehas/relay")[..]
+                &words(&format!("/s/forge:/run/tehas/forge:ro{tail}"))[..],
+                "{kind:?}"
             );
-        }
-        for kind in [Kind::Turn, Kind::Session] {
-            let all = mount_options(kind, &PATHS, "/a", Some("/g")).join(" ");
-            assert!(!all.contains("/run/tehas/forge"), "{kind:?}");
         }
         assert_eq!(FORGE_DIR, "/run/tehas/forge");
         assert_eq!(FORGE_SOCKET, "forge.sock");
@@ -2224,8 +2235,9 @@ mod tests {
 
     #[test]
     fn a_sessions_build_output_comes_after_the_shared_list() {
-        let want =
-            format!("{EIGHT} -v /g:/run/tehas/adapter:ro -v /s/target:/home/vscode/.tehas-target");
+        let want = format!(
+            "{EIGHT} -v /g:/run/tehas/adapter:ro {FORGE} -v /s/target:/home/vscode/.tehas-target"
+        );
         assert_eq!(
             mount_options(Kind::Session, &PATHS, "/a", Some("/g")),
             words(&want)
