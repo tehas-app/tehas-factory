@@ -556,6 +556,7 @@ fn write_kept(home: &Home, login: &str, token: &str, until: i64) -> io::Result<O
 mod tests {
     use super::*;
     use rustix::fs::inotify::{self, ReadFlags, WatchFlags};
+    use rustix::io::Errno;
     use std::cell::Cell;
     use std::mem::MaybeUninit;
     use std::os::fd::OwnedFd;
@@ -597,7 +598,12 @@ mod tests {
         let mut buf = [MaybeUninit::uninit(); 4096];
         let mut events = inotify::Reader::new(fd, &mut buf);
         let mut all = Vec::new();
-        while let Ok(e) = events.next() {
+        while let Some(e) = match events.next() {
+            Err(Errno::AGAIN) => None,
+            read => Some(read.expect("the file events are read")),
+        } {
+            let lost = e.events().contains(ReadFlags::QUEUE_OVERFLOW);
+            assert!(!lost, "the kernel's queue of file events ran over");
             let name = e.file_name().map_or("", |n| n.to_str().unwrap());
             let did = match e.events() {
                 f if f.contains(ReadFlags::DELETE) => "gone",
@@ -937,6 +943,10 @@ mod tests {
         // The session runs, and its end has begun: it holds the writes'
         // lock while it removes.
         let ending = clean::login_write_lock(&home, "alice").unwrap();
+        // It shuts everyone else out: not even a shared lock is given.
+        let writes = home.token_dir(TokenDir::Logins).join("alice.write.lock");
+        let second = fs::File::open(writes).unwrap().try_lock_shared();
+        assert!(matches!(second, Err(fs::TryLockError::WouldBlock)));
         let events = watched(&[home.token_dir(TokenDir::Logins)]);
         let writer = std::thread::spawn({
             let home = home.clone();
