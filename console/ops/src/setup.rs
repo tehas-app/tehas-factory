@@ -4701,6 +4701,11 @@ mod tests {
     /// The run of `files_in` every law drives: the law's own home, and
     /// `is_tty` false, so no law reaches `ask` and none reads the process's
     /// environment.
+    /// A model endpoint that answers nothing: no host holds the port, so
+    /// the list of models is refused at once and no name is asked of the
+    /// machine's resolver.
+    const SILENT: &str = "http://127.0.0.1:1/v1";
+
     fn files_law(dir: &Path, args: &[String], home: &Path) -> Result<Written, Fail> {
         said_reset();
         files_in(
@@ -5386,7 +5391,7 @@ mod tests {
             "--labelers",
             "alice",
             "--endpoint",
-            "http://e/v1",
+            SILENT,
             "--app-id",
             "9",
             "--app-key-file",
@@ -5456,7 +5461,7 @@ mod tests {
             "--labelers",
             "alice",
             "--endpoint",
-            "http://e/v1",
+            SILENT,
         ];
         // The four upstream options with no app of the factory's: the run
         // goes past the App step, to the endpoint that answers nothing.
@@ -8499,7 +8504,7 @@ mod tests {
             "--labelers",
             "alice",
             "--endpoint",
-            "http://e/v1",
+            SILENT,
             "--app-id",
             "9",
             "--app-key-file",
