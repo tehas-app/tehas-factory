@@ -549,7 +549,7 @@ impl End {
     }
 
     /// The three host commands of a poll, each the way the poll sends it: tidy
-    /// as this end sends it, the status, and health as `demand_health` sends
+    /// as this end sends it, the status, and health as `run_health` sends
     /// it. Reached through `End`, so the arguments are the ones a poll gives.
     #[cfg(test)]
     pub fn runs_host_commands(&self, w: &mut Writer, printed: &mut Vec<String>) {
@@ -989,7 +989,14 @@ fn body(
     }
     end.tidy = d.tidy;
     w.host.bot = d.bot.clone();
-    demand_health(home, w, &d);
+    write_demand_file(home, &d);
+    // Health copies the slice line of live/dispatch.json: with a report in
+    // the plan it runs once that report is published, so `tehas status` is
+    // not one poll behind it (tehas-app/tehas-factory#5735).
+    let mut health_owed = d.demand.is_some();
+    if !d.plan.contains(&PlanStep::Report) {
+        run_health(w, &mut health_owed);
+    }
     // While an update still owes the building of its sandbox image, a cycle
     // would run the new programs on the old image and park the issue it was
     // started for: the poll reads `state/update-pending` once, and while it
@@ -1023,6 +1030,7 @@ fn body(
             }
             PlanStep::Report => {
                 report(home, w, &d, &snap);
+                run_health(w, &mut health_owed);
                 continue;
             }
             PlanStep::Act(a) if d.may_apply(a) => a,
@@ -1102,6 +1110,7 @@ fn body(
             say(&format!("WARN: no part of the poll applies the action {a}"));
         }
         if let Some(rc) = done.exit {
+            run_health(w, &mut health_owed);
             demand_again(home, w, &d);
             return rc;
         }
@@ -1109,6 +1118,7 @@ fn body(
             say(&d.log[l]);
         }
     }
+    run_health(w, &mut health_owed);
     demand_again(home, w, &d);
     sandbox_owed_reasons(&mut d.starts, &owed_held);
     if d.exit == 0 && d.tidy && !dry {
@@ -1522,9 +1532,8 @@ fn auto_finish_issue(src: &mut Sources, n: u64) -> Option<IssueFacts> {
     })
 }
 
-/// live/demand.json and health, as the poll's start writes them. A dry run
-/// writes neither.
-fn demand_health(home: &Path, w: &mut Writer, d: &crate::Decision) {
+/// live/demand.json, as the poll's start writes it. A dry run writes none.
+fn write_demand_file(home: &Path, d: &crate::Decision) {
     if let Some(demand) = &d.demand {
         let file = Home::new(home).live(Live::Demand);
         match demand {
@@ -1533,21 +1542,29 @@ fn demand_health(home: &Path, w: &mut Writer, d: &crate::Decision) {
             }
             crate::decide::Demand::Counted(_) => write_demand(&file, demand),
         }
-        // TEHAS_HEALTH_CMD is a test's name for it, as TEHAS_STATUS_CMD is;
-        // health asks nothing of a code host, the ports answer the reads.
-        let mut printed = Vec::new();
-        let mut log = Vec::new();
-        let rc = w.health(&mut printed, &mut log);
-        pass(&printed);
-        for l in &log {
-            say(l);
-        }
-        if let Some(how) = crate::apply::start::ended_badly(rc) {
-            say(&format!(
-                "WARN: the health file could not be written: {} {how}",
-                crate::apply::start::named(&w.host.health_cmd, &w.host.health_args)
-            ));
-        }
+    }
+}
+
+/// Health, once a poll, while `owed`: a poll that wrote its demand owes it,
+/// and a dry run writes neither.
+fn run_health(w: &mut Writer, owed: &mut bool) {
+    if !std::mem::take(owed) {
+        return;
+    }
+    // TEHAS_HEALTH_CMD is a test's name for it, as TEHAS_STATUS_CMD is;
+    // health asks nothing of a code host, the ports answer the reads.
+    let mut printed = Vec::new();
+    let mut log = Vec::new();
+    let rc = w.health(&mut printed, &mut log);
+    pass(&printed);
+    for l in &log {
+        say(l);
+    }
+    if let Some(how) = crate::apply::start::ended_badly(rc) {
+        say(&format!(
+            "WARN: the health file could not be written: {} {how}",
+            crate::apply::start::named(&w.host.health_cmd, &w.host.health_args)
+        ));
     }
 }
 

@@ -22,9 +22,10 @@ dispatcher reads it on every poll: room for new cycles is the smaller of
 `--cycles` and `TEHAS_MAX_CYCLES`, less the cycles running, and its
 hold is `limit`. With `--plan off` no new planning session starts; an answer to a planning
 question still runs. One that expired or cannot be read holds every start, answers and
-answered retries included, while the poll goes on cleaning up. A `set` or `clear`
-that lets more cycles run while the last poll's demand has an issue waiting
-asks for a poll, as `tehas wake` does. See
+answered retries included, while the poll goes on cleaning up. A `set` that
+lets more cycles run while the last poll's demand has an issue waiting asks
+for a poll, as `tehas wake` does, and so does every `clear` that took a limit
+off, so `tehas status` shows the factory without it at once. See
 [Limit and drain](/operating#limit-and-drain) and
 [the factory API](/api#tehas-limit) for the JSON. The reading, the checks of an
 argument that reaches it, the write and the words of the answer are the
@@ -131,7 +132,9 @@ Sets the limit `--cycles 0 --plan off --reason draining`, which does not
 expire, then with `--wait` waits up to that long for the running cycles to
 end. Exit 0 when none is running, 3 when some still are or a poll held its
 lock for the whole wait (`not drained:`, `drained: false` with `--json`). Each
-exit 0 or 3 prints the answer. `tehas limit clear` ends it.
+exit 0 or 3 prints the answer. A drain that wrote its limit, not one over a
+drain, then asks for a poll as `tehas wake` does, so `tehas status` says the
+drain at once. `tehas limit clear` ends it.
 
 While the factory stands drained the dispatcher's hold line names the way out:
 it ends `; tehas limit clear starts the factory`, after the words a limit of no
