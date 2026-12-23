@@ -1,12 +1,13 @@
 //! The contract of tehas status --json. api/status.schema.json says what the
 //! object holds. The samples beside it, api/status.busy.json,
 //! api/status.quiet.json, api/status.readonly.json, api/status.pushfault.json,
-//! api/status.lab.json (TEHAS_TEST_FEATURES set on a lab build) and
+//! api/status.limit-changed.json (the limit changed after the health file was
+//! written), api/status.lab.json (TEHAS_TEST_FEATURES set on a lab build) and
 //! api/status.harness-unknown.json (a harness none of whose values can be
 //! read: all six null, never left out), are what
 //! console status json (console/src/status.rs) makes of the health files in
-//! test/fixtures/status-json/, with the previews' list beside one of them, at
-//! a fixed time. A program that
+//! test/fixtures/status-json/, with the previews' list beside one of them and
+//! the limit's file beside two, at a fixed time. A program that
 //! reads the object copies the samples into its own tests, so a change here is
 //! a change for it: docs/specs/2026-10-24-status-json-contract.md.
 //!
@@ -19,16 +20,19 @@ use common::*;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Once;
-use tehas_core::home::Live;
+use std::time::{Duration, UNIX_EPOCH};
+use tehas_core::home::{Live, State};
 use tehas_core::testdir::TestDir;
 
 /// 2026-10-17T14:00:20Z: forty seconds after the time in the health files.
 const NOW: &str = "1792245620";
 const SAMPLES: &[&str] = &[
     "busy",
+    "limit-changed",
     "quiet",
     "readonly",
     "pushfault",
@@ -57,12 +61,30 @@ fn json(text: &str) -> Value {
     serde_json::from_str(text).unwrap()
 }
 
+/// The limit's file of a sample at `to`, last changed ten seconds before NOW;
+/// none for a sample without one.
+fn put_limit(name: &str, to: &Path) {
+    let _ = fs::remove_file(to);
+    let Ok(text) = fs::read(fixtures().join(format!("{name}.limit.json"))) else {
+        return;
+    };
+    let at = NOW.parse::<u64>().unwrap() - 10;
+    let mut file = fs::File::create(to).unwrap();
+    file.write_all(&text).unwrap();
+    file.set_modified(UNIX_EPOCH + Duration::from_secs(at))
+        .unwrap();
+}
+
 /// The sample as the console makes it, as committed.
 fn sample(name: &str) -> String {
+    let dir = TestDir::new(&format!("status-sample-{name}"));
+    let limit = dir.join("limit.json");
+    put_limit(name, &limit);
     let out = Command::new(env!("CARGO_BIN_EXE_console"))
         .args(["status", "json"])
         .arg(fixtures().join(format!("{name}.health.json")))
-        .arg(NOW)
+        .args([NOW, "--limit"])
+        .arg(&limit)
         .output()
         .unwrap();
     // The newline jq_checked trims: the file's text ends with it.
@@ -189,6 +211,7 @@ fn tehas_status_json_prints_what_the_sample_holds_but_for_the_clock() {
         if from.exists() {
             fs::copy(from, to).unwrap();
         }
+        put_limit(name, &w.at().state(State::Limit));
         let r = w.summary(&["--json"]);
         // The health file is days old: stale, so the exit status is 3.
         assert_eq!(r.rc, 3, "{name}: {}", r.out);
