@@ -798,6 +798,52 @@ fn a_value_the_route_grammar_does_not_take_holds_the_call_and_sends_nothing() {
     );
 }
 
+/// A list of tickets, and the tickets closed since a time, that name no
+/// target send no milestone: the code host reads a null milestone as
+/// "no milestone" and would leave out every ticket that has one
+/// (tehas-app/tehas-factory#5729). A list that names target 3 still
+/// sends its number.
+#[test]
+fn a_list_that_names_no_target_sends_no_milestone() {
+    let variables = |op: &'static str, port: Port| {
+        let got = sent("acme/widget", op, port);
+        assert_eq!(got.len(), 1, "{op} is sent: {got:?}");
+        let text = String::from_utf8(got[0].1.clone()).expect("the body is text");
+        let body = json(&text, tehas_core::call::store_failed);
+        body["variables"].clone()
+    };
+    for (op, port) in [
+        ("IssueList", Port::Tickets(|t| open(t, Some(true)))),
+        (
+            "ClosedSince",
+            Port::Tickets(|t| {
+                let _ = t.closed_since(&Filter::default(), At::new(JAN_3), bound(50));
+            }),
+        ),
+    ] {
+        let vars = variables(op, port);
+        assert!(
+            vars.get("milestone").is_none(),
+            "{op} with no target sends no milestone: {vars}"
+        );
+    }
+    let vars = variables(
+        "IssueList",
+        Port::Tickets(|t| {
+            let f = Filter {
+                target: Some(tehas_ports::TargetId::new("3")),
+                ..Filter::default()
+            };
+            let _ = t.list(&f, bound(50));
+        }),
+    );
+    assert_eq!(
+        vars["milestone"].to_string(),
+        "\"3\"",
+        "a list of target 3 sends its number"
+    );
+}
+
 /// The reason the gate names for each hold: a value its route's type does
 /// not take is the body's (`rule body`), and a call held whole sends on
 /// no route (`rule route`); nothing reaches the wire.

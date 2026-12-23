@@ -123,13 +123,13 @@ fn a_paging_component_with_nothing_granted_is_cut_at_its_deadline_unsent() {
 }
 
 #[test]
-fn after_eight_looping_calls_all_eight_places_come_back_and_a_ninth_is_served() {
+fn after_a_full_host_of_looping_calls_every_place_comes_back_and_one_more_is_served() {
     let sock = temp();
     fs::write(sock.join("adapter.wasm"), component(Kind::Loop)).expect("the bytes go");
     let cfg = test_config("0a1b2c3d", &sock, sock.join("adapter.wasm"));
     let rt = runtime(&cfg);
     let _threads = host::bind_and_serve(&cfg, rt).expect("the sockets bind");
-    let eight: Vec<_> = (0..host::MAX_LIVE)
+    let full_host: Vec<_> = (0..host::MAX_LIVE)
         .map(|_| {
             let sock = sock.0.clone();
             std::thread::spawn(move || {
@@ -142,18 +142,18 @@ fn after_eight_looping_calls_all_eight_places_come_back_and_a_ninth_is_served() 
             })
         })
         .collect();
-    for thread in eight {
+    for thread in full_host {
         thread.join().expect("every looping call came back cut");
     }
-    // All eight held a place while they ran; each came back with its
+    // All of them held a place while they ran; each came back with its
     // cut. The place frees when the connection's thread ends, a moment
     // after the caller let go of it, so wait it out to a bound the host
     // itself never crosses.
     let mut served = false;
     let mut last = None;
     for _ in 0..100 {
-        let ninth = operator::site_at(&sock, Socket::Dispatch, Ok(None));
-        match ninth.tickets(&full(), C) {
+        let next = operator::site_at(&sock, Socket::Dispatch, Ok(None));
+        match next.tickets(&full(), C) {
             Ok(_) => {
                 served = true;
                 break;
@@ -162,9 +162,9 @@ fn after_eight_looping_calls_all_eight_places_come_back_and_a_ninth_is_served() 
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(served, "the ninth call finds its places free: {last:?}");
-    let ninth = operator::site_at(&sock, Socket::Dispatch, Ok(None));
-    assert!(!ninth.realms().is_empty(), "the realm the fixture serves");
+    assert!(served, "the next call finds its places free: {last:?}");
+    let next = operator::site_at(&sock, Socket::Dispatch, Ok(None));
+    assert!(!next.realms().is_empty(), "the realm the fixture serves");
 }
 
 #[test]
@@ -650,9 +650,9 @@ fn a_far_deadline_is_cut_at_the_cap_of_a_served_call() {
 
 #[test]
 fn a_trapped_call_frees_its_place_while_the_others_run() {
-    // Seven calls hold seven of the eight places, and the eighth holds a
-    // call that traps on its own: its place must come back at once,
-    // while the seven still run, for the ninth connection to be served.
+    // Looping calls hold every place but one, and the last holds a call
+    // that traps on its own: its place must come back at once, while the
+    // others still run, for one more connection to be served.
     let sock = temp();
     fs::write(sock.join("adapter.wasm"), component(Kind::GrowBoard)).expect("the bytes go");
     let cfg = test_config("0a1b2c3d", &sock, sock.join("adapter.wasm"));
@@ -669,7 +669,7 @@ fn a_trapped_call_frees_its_place_while_the_others_run() {
             })
         })
         .collect();
-    std::thread::sleep(Duration::from_millis(300)); // the seven are in
+    std::thread::sleep(Duration::from_millis(300)); // the others are in
     let site = operator::site_at(&sock, Socket::Dispatch, Ok(None));
     let mut h = site.tickets(&full(), C).expect("the handle opens");
     let got = h.list(&p::Filter::default(), bound(4));
@@ -685,13 +685,13 @@ fn a_trapped_call_frees_its_place_while_the_others_run() {
     );
     drop(h);
     drop(site);
-    // The trapped call's place came back while the seven still loop: the
-    // ninth is served inside a bound well short of their own twelve.
+    // The trapped call's place came back while the others still loop: one
+    // more is served inside a bound well short of their own twelve.
     let mut served = false;
     let mut last = None;
     for _ in 0..40 {
-        let ninth = operator::site_at(&sock, Socket::Dispatch, Ok(None));
-        match ninth.tickets(&full(), C) {
+        let next = operator::site_at(&sock, Socket::Dispatch, Ok(None));
+        match next.tickets(&full(), C) {
             Ok(_) => {
                 served = true;
                 break;

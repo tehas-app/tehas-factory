@@ -264,3 +264,43 @@ fn a_poll_with_no_room_says_there_are_no_label_pins() {
         r.out
     );
 }
+
+/// Health runs once the poll has published its own report, so the slice
+/// line `tehas status` prints is this poll's: the first poll after a clear
+/// says no drain (tehas-app/tehas-factory#5735).
+#[test]
+fn health_reads_the_report_of_its_own_poll() {
+    let world = tehas_ports::fake::World::new();
+    let (w, served) = served_world(&world, "limit-health", 1);
+    w.limit(0, false, "", "draining");
+    let r = w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    common::has(
+        w.dispatch_state()["hold"].as_str().unwrap_or_default(),
+        "draining",
+    );
+    std::fs::remove_file(w.limit_file()).unwrap();
+    let saw = w.t().join("calls/health-saw");
+    let health = w.t().join("health-saw");
+    tehas_core::testing::write_exe(
+        &health,
+        format!(
+            "#!/bin/sh\ncp '{}' '{}'\n",
+            w.dispatch_json().display(),
+            saw.display()
+        ),
+    )
+    .unwrap();
+    w.env_always("TEHAS_HEALTH_CMD", &health.to_string_lossy());
+    let r = w.poll();
+    drop(served);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let seen = std::fs::read_to_string(&saw).unwrap_or_default();
+    assert_eq!(
+        seen,
+        std::fs::read_to_string(w.dispatch_json()).unwrap(),
+        "health read the report of the poll before: {}",
+        r.out
+    );
+    common::lacks(&seen, "draining");
+}

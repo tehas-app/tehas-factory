@@ -1,6 +1,7 @@
 //! The scratch directory of a test. Every test of the workspace makes its
 //! directories here: under one root per test process,
-//! `$TMPDIR/tehas-cargo-<pid>/`, so a killed run leaves one directory. The
+//! `$TMPDIR/tehas-cargo-<pid>/` (under `/tmp` where `$TMPDIR` is too long,
+//! see [`base`]), so a killed run leaves one directory. The
 //! guard removes its directory when it drops, which is also when its test
 //! panics, and the root with the last one.
 
@@ -20,7 +21,23 @@ pub(crate) const SHARED: &str = "shared-exe";
 
 /// The root of this process's test directories.
 pub fn root() -> PathBuf {
-    std::env::temp_dir().join(format!("tehas-cargo-{}", std::process::id()))
+    base().join(format!("tehas-cargo-{}", std::process::id()))
+}
+
+/// Where a test's scratch goes: the temporary directory, or `/tmp` where
+/// that leaves a law's socket under it no room. A socket's path holds 107
+/// bytes; the steps and socket of a law take up to 48 of them, the room
+/// scripts/verify.sh leaves under the TMPDIR it gives the tests.
+pub fn base() -> PathBuf {
+    base_of(std::env::temp_dir())
+}
+
+fn base_of(temp: PathBuf) -> PathBuf {
+    if temp.as_os_str().len() + 48 < 107 {
+        temp
+    } else {
+        PathBuf::from("/tmp")
+    }
 }
 
 /// A directory that exists until the value drops.
@@ -139,6 +156,22 @@ mod tests {
         .join()
         .unwrap();
         assert!(!held.exists());
+    }
+
+    /// The longest temporary directory scripts/verify.sh gives the tests
+    /// keeps the root, with the door law's socket under it inside the
+    /// bound; one character more takes `/tmp` (tehas-app/tehas-factory#5746).
+    #[test]
+    fn a_temporary_directory_too_long_for_a_socket_gives_tmp() {
+        let kept = PathBuf::from(format!("/{}", "t".repeat(57)));
+        assert_eq!(base_of(kept.clone()), kept);
+        let door = kept
+            // The highest pid Linux gives.
+            .join("tehas-cargo-4194304")
+            .join("door-never-reads-99/op.sock");
+        assert!(door.as_os_str().len() <= 107, "{door:?}");
+        let long = PathBuf::from(format!("/{}", "t".repeat(58)));
+        assert_eq!(base_of(long), Path::new("/tmp"));
     }
 
     #[test]
