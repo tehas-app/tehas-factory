@@ -64,6 +64,8 @@ tehas-adapter-api = { path = "adapter-api" }
 # The core's test hook (core/src/testing.rs), for the tests of this crate too.
 tehas-core = { path = "core", features = ["testing"] }
 regex = "1"
+# The kernel's file events, for the law of a session's end (src/login_token.rs).
+rustix = { version = "1", default-features = false, features = ["fs"] }
 # The store's test hook, which the history tests plant answers in.
 tehas-ops = { path = "ops", features = ["testing"] }
 # The dispatcher's read of a refresh request, which a test holds to the console's.

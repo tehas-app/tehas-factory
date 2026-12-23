@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use tehas_adapter_api::bindings::tehas::adapter::http::Error;
 use tehas_adapter_api::bindings::tehas::adapter::outcome::Sent as WSent;
-use tehas_adapter_api::http::grant::{Credential, Limits};
+use tehas_adapter_api::http::grant::Credential;
 use tehas_adapter_api::http::wire::{Cause, Decision, Fault};
 use tehas_ports::Sent;
 
@@ -85,16 +85,7 @@ fn an_http2_frame_flood_is_not_read_as_http() {
     // The bytes come one at a time so the head never completes and no
     // end of stream comes either: the call's deadline is what ends it.
     let f = attack(A, vec![Act::Slow(flood.clone(), Duration::from_millis(20))]);
-    let mut c = chain(
-        f,
-        Plan {
-            limits: Limits {
-                request: Duration::from_secs(1),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-    );
+    let mut c = chain(f, Plan::quick());
     assert_eq!(ask(&mut c), Err(Error::Unavailable(WSent::Maybe)));
     assert_eq!(
         c.last(),

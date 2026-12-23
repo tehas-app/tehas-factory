@@ -112,10 +112,12 @@ fn disk(w: &World, low: bool, age: i64) {
 }
 
 /// What the dispatcher's last poll wrote about the slice, `age` seconds ago.
-/// 4 GiB of 20 GiB are promised.
+/// 4 GiB of 20 GiB are promised. tehasbot judges its age on the real clock and
+/// tehas status prints it, so the instant of the case moves to this one.
 fn poll(w: &World, why: &str, hold: &str, age: i64) {
+    w.set_now(tehas_core::time::now());
     let v = json!({
-        "time": tehas_core::time::iso(tehas_core::time::now() - age),
+        "time": tehas_core::time::iso(w.now() - age),
         "why": why, "hold": hold, "count": 1, "room": 8,
         "committed": 4294967296u64, "max": 21474836480u64, "reserve": "2g",
     });

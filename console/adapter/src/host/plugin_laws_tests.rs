@@ -1222,19 +1222,18 @@ const NEW_METHODS: &str = "tehas-app/tehas-factory#5666";
 /// The plugin's tickets of the port laws the recordings leave not run: a
 /// request a static book answers one way where the law needs it answered
 /// before and after a step, check runs of a second App, a call the host's
-/// gate refuses before any request, a public repository, the cite the
-/// plugin does not render, a text edit of a body with an unreadable
-/// marker, the change readers' relation of an author, the order of the
-/// recent tags, and the recordings to take again at the next token: the
-/// history reads and change comments captured at two moments, a login no
-/// account holds, and the two spellings of one account.
+/// gate refuses before any request, a public repository, two writes the
+/// recordings do not hold yet, the post of a cited marker and the text
+/// edit of a body whose unreadable markers stand amid its text, the order
+/// of the recent tags, and the recordings to take again at the next token:
+/// the history reads and change comments captured at two moments, a login
+/// no account holds, and the two spellings of one account.
 const STATIC_BOOK: &str = "tehas-app/tehas-plugin-github#340";
 const TWO_APPS: &str = "tehas-app/tehas-plugin-github#341";
 const HOST_GATE: &str = "tehas-app/tehas-plugin-github#342";
 const PUBLIC_REPO: &str = "tehas-app/tehas-plugin-github#343";
-const CITED_MARKER: &str = "tehas-app/tehas-plugin-github#339";
-const UNREADABLE_EDIT: &str = "tehas-app/tehas-plugin-github#344";
-const CHANGE_RELATION: &str = "tehas-app/tehas-plugin-github#345";
+const CITED_MARKER: &str = "tehas-app/tehas-plugin-github#347";
+const UNREADABLE_EDIT: &str = "tehas-app/tehas-plugin-github#347";
 const TAG_ORDER: &str = "tehas-app/tehas-plugin-github#346";
 const NEXT_CAPTURE: &str = "tehas-app/tehas-plugin-github#347";
 
@@ -1433,7 +1432,6 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("code_host", L("carrying_takes_changes_with_every_mark"), Why::LeftNotRun(HOST_GATE), &[]),
     ("identity", L("an_accounts_spellings_fold_to_one_login"), Why::LeftNotRun(NEXT_CAPTURE), &[]),
     ("anonymous", L("reads_public_releases_and_writes_nothing"), Why::LeftNotRun(PUBLIC_REPO), &[]),
-    ("blueprints", L("an_authors_relation_is_given"), Why::LeftNotRun(CHANGE_RELATION), &[]),
     ("code_host", L("recent_tags_and_releases_are_newest_first"), Why::LeftNotRun(TAG_ORDER), &[]),
     ("history", L("oldest_first"), Why::LeftNotRun(NEXT_CAPTURE), &[]),
     ("delta", L("changes_page_on"), Why::LeftNotRun(NEXT_CAPTURE), &[]),
@@ -1743,9 +1741,8 @@ fn the_not_run_table_names_the_ruled_reasons_alone() {
         (Why::LeftNotRun(TWO_APPS), plugin(341)),
         (Why::LeftNotRun(HOST_GATE), plugin(342)),
         (Why::LeftNotRun(PUBLIC_REPO), plugin(343)),
-        (Why::LeftNotRun(CITED_MARKER), plugin(339)),
-        (Why::LeftNotRun(UNREADABLE_EDIT), plugin(344)),
-        (Why::LeftNotRun(CHANGE_RELATION), plugin(345)),
+        (Why::LeftNotRun(CITED_MARKER), plugin(347)),
+        (Why::LeftNotRun(UNREADABLE_EDIT), plugin(347)),
         (Why::LeftNotRun(TAG_ORDER), plugin(346)),
         (Why::LeftNotRun(NEXT_CAPTURE), plugin(347)),
         (
@@ -1767,6 +1764,10 @@ fn the_not_run_table_names_the_ruled_reasons_alone() {
         ),
         ("lists", "last_n_is_never_cut"),
         ("pin", "another_projects_id_gives_no_push_remote"),
+        // The change readers read an author GitHub calls a contributor
+        // as the issue readers do since the plugin v2.0.1
+        // (tehas-app/tehas-plugin-github#345).
+        ("blueprints", "an_authors_relation_is_given"),
     ];
     for (group, law) in served {
         let row = NOT_RUN
@@ -1826,11 +1827,6 @@ fn the_not_run_table_names_the_ruled_reasons_alone() {
         ("code_host", "merge_at_the_proposed_head", STATIC_BOOK),
         ("tickets", "blocker_takes_the_tickets_it_blocks", HOST_GATE),
         ("markers", "an_unreadable_marker_is_kept", UNREADABLE_EDIT),
-        (
-            "blueprints",
-            "an_authors_relation_is_given",
-            CHANGE_RELATION,
-        ),
         (
             "code_host",
             "recent_tags_and_releases_are_newest_first",

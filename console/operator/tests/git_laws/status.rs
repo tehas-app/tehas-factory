@@ -51,6 +51,7 @@ fn fresh_on(
         .args(&args)
         .env("GIT_CONFIG_GLOBAL", &config)
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("EMAIL", tehas_core::testing::EMAIL)
         .output()
         .expect("git runs");
     assert!(made.status.success(), "{made:?}");

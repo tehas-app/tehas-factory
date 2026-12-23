@@ -426,12 +426,33 @@ mod tests {
     use tehas_ports::fake::{FakeSite, World};
     use tehas_ports::{Actor, Caller, Item, Scope};
 
+    /// The closed environment the checker is started with passes the tests'
+    /// resolver, so a checker a test's program starts asks the machine's
+    /// resolver nothing (tehas-app/tehas-factory#5771).
+    #[test]
+    fn the_checkers_closed_environment_passes_the_tests_resolver() {
+        let name = tehas_adapter_api::names::TEST_RESOLVER;
+        std::env::set_var(name, tehas_core::testing::RESOLVER);
+        let out = tehas_core::attach_env::start("printenv")
+            .arg(name)
+            .output()
+            .expect("printenv runs");
+        let given = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(given.trim_end(), tehas_core::testing::RESOLVER);
+    }
+
     /// The checker of a factory that stands alone is answered by its
     /// healthy host and not with unavailable: the connect carries the
     /// entry's hosts, and the token command of this host is asked once for
     /// the host row bare, so the kept token rides the read.
     #[test]
     fn the_checker_connect_carries_the_addresses_and_the_token() {
+        // The connect asks the direct path's names in this process: the
+        // tests' resolver answers them, never the machine's.
+        std::env::set_var(
+            tehas_adapter_api::names::TEST_RESOLVER,
+            tehas_core::testing::RESOLVER,
+        );
         let w = World::new().ticket(12, |t| t.title("law"));
         let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
         let home = std::env::temp_dir().join(format!("attach-law-{}", std::process::id()));
@@ -492,6 +513,12 @@ mod tests {
     /// console's is gone, so such a checker is not answered.
     #[test]
     fn a_cycles_checker_rides_the_cycles_socket_and_no_other_run_does() {
+        // The connect asks the direct path's names in this process: the
+        // tests' resolver answers them, never the machine's.
+        std::env::set_var(
+            tehas_adapter_api::names::TEST_RESOLVER,
+            tehas_core::testing::RESOLVER,
+        );
         let w = World::new().ticket(12, |t| t.title("law"));
         let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
         std::fs::remove_file(served.dir().join(Socket::Console.name()))

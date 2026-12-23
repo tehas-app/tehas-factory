@@ -25,9 +25,13 @@
 # limit, which a call answers with its time. A law absent by name is named
 # on the error stream and falls the step
 # (tehas-app/tehas-factory#5533, tehas-app/tehas-factory#5243,
-# tehas-app/tehas-industry#3100). The law of the agent's write is an ignored
-# one, so that no run without the staged release calls it green; it is asked
-# for here by name.
+# tehas-app/tehas-industry#3100). The laws of the agent's road are ignored
+# ones, so that no run without the staged release calls them green; they are
+# asked for here by their module and each checked by name: the agent's write,
+# and the edit, the close and the open of a change on a token of issues write
+# alone and of pull requests write (tehas-app/tehas-factory#5661). So is the
+# law of a project named like .github, whose token rides the shipped entry
+# (tehas-app/tehas-plugin-github#310).
 set -u
 stage=${1:?usage: scripts/pinworld-laws.sh <staged release dir>}
 # The script stands among the tools of the head and names its own root,
@@ -37,7 +41,8 @@ laws=$(mktemp)
 trap 'rm -f "$laws"' EXIT
 # The laws of the person rule run beside the rig laws, each by name.
 person=host::person_laws::laws
-agent=host::agent_road_laws::an_agents_write_leaves_the_pinned_component_under_its_own_word
+road=host::agent_road_laws
+agent=$road::an_agents_write_leaves_the_pinned_component_under_its_own_word
 # The laws of the readers stand on the staged component alone, so they run
 # alone: no other law's fall may cancel them before they speak.
 TEHAS_PINWORLD_DIR="$stage" cargo nextest run --locked \
@@ -67,7 +72,7 @@ for law in \
 done
 TEHAS_PINWORLD_DIR="$stage" cargo nextest run --locked \
   --manifest-path console/Cargo.toml -p tehas-adapter --no-tests fail \
-  --run-ignored all "$agent" host::pinworld_laws the_published \
+  --run-ignored all "$road::" host::pinworld_laws the_published \
   the_direct_path_still_answers_the_app_from_the_component \
   the_typed_client_walks_the_upstream_row_end_to_end \
   "$person::the_added_part_goes_whole_under_the_person" \
@@ -98,7 +103,12 @@ if [ "$rc" != 0 ]; then
 fi
 missing=0
 for law in "$agent" \
+  "$road::an_agents_edit_of_a_change_goes_by_the_issues_route_with_issues_write_alone" \
+  "$road::an_agents_close_of_a_change_goes_by_the_issues_route_with_issues_write_alone" \
+  "$road::with_pull_requests_write_an_agents_edit_and_close_take_the_pull_route_alone" \
+  "$road::an_agents_open_of_a_change_is_refused_with_issues_write_alone" \
   host::pinworld_laws::the_mint_ends_whole_on_the_answer_as_github_gives_it \
+  host::pinworld_laws::a_project_named_like_dot_github_gets_its_token_through_the_shipped_entry \
   host::pinworld_laws::the_app_ends_on_the_component_s_facts_and_the_host_s_account \
   host::pinworld_laws::the_group_answer_is_the_component_s \
   host::pinworld_laws::the_sign_in_ends_with_the_person_behind_their_token \
@@ -137,4 +147,4 @@ done
 if [ "$missing" != 0 ]; then
   exit 1
 fi
-echo "the five laws of the readers, the eight laws of the rig, the two laws of a foreign node, the law of a limit, the twenty laws of the person rule and the law of the agent's write ran green on the staged release"
+echo "the five laws of the readers, the nine laws of the rig, the two laws of a foreign node, the law of a limit, the twenty laws of the person rule and the five laws of the agent's road ran green on the staged release"

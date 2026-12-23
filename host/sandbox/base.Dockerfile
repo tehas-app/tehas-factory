@@ -14,6 +14,7 @@
 #     its sha256 there before it runs, and each npm tool is installed from its
 #     tree in host/npm, as bootstrap.sh installs them on the host. Nothing is
 #     piped from the network into a shell, and nothing is taken at latest.
+#   - apt over https, not ubuntu's plain http (the stage ubuntu-https).
 #   - node in /opt/tehas-node, and the npm tools started by it by its path,
 #     so an instance layer may put a product's own node first on PATH.
 #   - vipune and double-o are built in a stage of their own; only the binaries
@@ -39,7 +40,8 @@
 # the versions host/versions.env names, the ones tehas's layer checks.
 #
 # The ubuntu digest is the index of ubuntu:24.04, from
-# `docker buildx imagetools inspect ubuntu:24.04`. Both FROM lines name it.
+# `docker buildx imagetools inspect ubuntu:24.04`. The stage ubuntu-https
+# names it, and the two stages that run on ubuntu stand on that stage.
 # The npm trees are the build context named npm (sandbox/build.sh passes
 # host/npm as it is installed on the host).
 
@@ -51,7 +53,31 @@
 # built at all.
 ARG TOOLS_FROM=cargo-tools-out
 
-FROM ubuntu:24.04@sha256:2198e4c65076e9cb0b3d695219df667c0e3b0072da64ca3c2648aca17dcecaf5 AS cargo-tools
+# ubuntu with apt over https. Its sources name plain http, where a body changed
+# on the way reaches apt with the right size and the wrong sum, a hash mismatch
+# that no retry cures. The image holds no CA certificates and they come from
+# apt, so ca-certificates alone is fetched over http, which the archive's signed
+# index still checks by hash. Then the archive and security sources move to
+# https, and the build stops if a source still names http. Every later apt
+# step, of this file, of the sandbox layer and of an instance's
+# sandbox.Dockerfile, fetches over https.
+FROM ubuntu:24.04@sha256:2198e4c65076e9cb0b3d695219df667c0e3b0072da64ca3c2648aca17dcecaf5 AS ubuntu-https
+ENV DEBIAN_FRONTEND=noninteractive
+RUN for try in 1 2; do \
+      apt-get update -o Acquire::Retries=5 \
+      && apt-get install -y -o Acquire::Retries=5 --no-install-recommends ca-certificates \
+      && break; \
+      [ "$try" = 1 ] || exit 1; \
+      echo "base: apt failed, trying once more in 30 seconds" >&2; \
+      rm -rf /var/lib/apt/lists/*; sleep 30; \
+    done \
+ && rm -rf /var/lib/apt/lists/* \
+ && sed -i 's|http://archive.ubuntu.com/|https://archive.ubuntu.com/|; s|http://security.ubuntu.com/|https://security.ubuntu.com/|' /etc/apt/sources.list.d/ubuntu.sources \
+ && if grep -rqsE '^[^#]*http://' /etc/apt/sources.list /etc/apt/sources.list.d; then \
+      echo "base: an apt source still names http://" >&2; exit 1; \
+    fi
+
+FROM ubuntu-https AS cargo-tools
 ARG VIPUNE_VERSION
 ARG OO_VERSION
 ARG RUST_VERSION
@@ -60,7 +86,8 @@ ARG RUSTUP_SHA256
 ENV DEBIAN_FRONTEND=noninteractive RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
 # Each apt step retries its fetches, then tries the whole step once more after
 # a pause: a mirror caught mid-sync answers with a hash mismatch that a retry
-# seconds later does not fix.
+# seconds later does not fix. A body changed on the way is another cause, which
+# the pause does not cure: https, from the stage above, does.
 RUN for try in 1 2; do \
       apt-get update -o Acquire::Retries=5 \
       && apt-get install -y -o Acquire::Retries=5 --no-install-recommends ca-certificates curl pkg-config libssl-dev g++ make perl \
@@ -92,7 +119,7 @@ COPY --from=cargo-tools /out/bin/vipune /out/bin/oo /
 
 FROM ${TOOLS_FROM} AS tools
 
-FROM ubuntu:24.04@sha256:2198e4c65076e9cb0b3d695219df667c0e3b0072da64ca3c2648aca17dcecaf5
+FROM ubuntu-https
 ARG TEHAS_UID
 ARG NODE_VERSION
 ARG NODE_SHA256

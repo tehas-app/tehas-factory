@@ -31,7 +31,9 @@ pub use tehas_adapter_api::bindings::tehas::adapter::http::Host;
 use tehas_adapter_api::caller::{Connection, End};
 use tehas_adapter_api::frame::Item;
 use tehas_adapter_api::http::grant::{Body, Call, Credential, Grant, Limits, Origin, Route, Var};
-use tehas_adapter_api::http::wire::{Cause, Decision, Keys, Stamp};
+use tehas_adapter_api::http::wire::{
+    Cause, Decision, Fault, Incoming, Keys, Outgoing, Stamp, Wire,
+};
 use tehas_adapter_api::http::Gate;
 use tehas_adapter_api::lend::Desk;
 use tehas_adapter_api::sockets::{Port, Socket};
@@ -243,6 +245,8 @@ pub struct Plan {
     pub instance: String,
     pub repository: Option<String>,
     pub keys: Option<KitKeys>,
+    /// How far ahead of the gate's the client is told the deadline.
+    pub ahead: Duration,
 }
 
 impl Default for Plan {
@@ -256,11 +260,26 @@ impl Default for Plan {
             instance: "kit.hostile".to_string(),
             repository: Some("acme/widgets".to_string()),
             keys: None,
+            ahead: Duration::ZERO,
         }
     }
 }
 
 impl Plan {
+    /// A plan of a cap of one second on each request, whose client is
+    /// told a deadline a minute on: the cap alone ends a request, and no
+    /// turn of the wall clock's second does (see [`Told`]).
+    pub fn quick() -> Plan {
+        Plan {
+            limits: Limits {
+                request: Duration::from_secs(1),
+                ..Default::default()
+            },
+            ahead: Duration::from_secs(60),
+            ..Default::default()
+        }
+    }
+
     /// A plan of keys of the caller's own.
     pub fn keys(self, keys: KitKeys) -> Plan {
         Plan {
@@ -270,10 +289,51 @@ impl Plan {
     }
 }
 
+/// The real upstream client, told each request's wall clock deadline
+/// `ahead` of the gate's. The client tells it in whole seconds and sends
+/// nothing past it, so a gate of a one second cap is refused unsent
+/// whenever the wall clock turns a second between the two. A law of a
+/// short cap puts it ahead; the deadline the client waits by is the
+/// gate's own either way.
+pub struct Told {
+    up: Upstream,
+    ahead: Duration,
+}
+
+impl Told {
+    fn told<'a>(&self, out: &Outgoing<'a>) -> Outgoing<'a> {
+        Outgoing {
+            until: out.until + self.ahead,
+            ..*out
+        }
+    }
+}
+
+impl Wire for Told {
+    fn send(&mut self, out: &Outgoing<'_>) -> Result<Incoming, Fault> {
+        let out = self.told(out);
+        self.up.send(&out)
+    }
+
+    fn send_into(
+        &mut self,
+        out: &Outgoing<'_>,
+        limit: u64,
+        into: &mut dyn std::io::Write,
+    ) -> Result<Incoming, Fault> {
+        let out = self.told(out);
+        self.up.send_into(&out, limit, into)
+    }
+
+    fn upstream(&self) -> bool {
+        self.up.upstream()
+    }
+}
+
 /// One kit chain: the gate of an instance over the real upstream
 /// client, toward one scripted fake.
 pub struct Chain {
-    pub gate: Gate<Upstream, KitKeys>,
+    pub gate: Gate<Told, KitKeys>,
     pub keys: KitKeys,
     pub supplier: Supplier,
 }
@@ -301,7 +361,10 @@ pub fn chain(supplier: Supplier, plan: Plan) -> Chain {
 /// in the handshake: the impersonation laws stand a fake in another
 /// fixture's certificate and ask what the pinned verifier does.
 pub fn chain_as(supplier: Supplier, plan: Plan, pinned: &[&str], cert: &str) -> Chain {
-    let up = client(supplier.port, pinned, cert);
+    let up = Told {
+        up: client(supplier.port, pinned, cert),
+        ahead: plan.ahead,
+    };
     let keys = plan
         .keys
         .clone()
