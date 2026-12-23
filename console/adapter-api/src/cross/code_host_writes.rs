@@ -123,6 +123,26 @@ pub mod from {
         Ok(out)
     }
 
+    /// The answer of a merge that was asked to delete the change's branch
+    /// `dropped`, or, with none, to delete nothing: the branch that still
+    /// stands, or none. The site says the merge is done, so a name that is
+    /// no branch, or not the one asked for, is no refusal and no plain
+    /// none either: it is unread, and the caller reads the change to know.
+    /// A name git refuses is `MALFORMED`; another branch than the one
+    /// asked for, or any where none was, is `Inconsistent`.
+    pub fn left_branch(
+        named: Option<String>,
+        dropped: Option<&p::Branch>,
+    ) -> p::Got<Option<p::Branch>> {
+        let Some(named) = named.map(branch).transpose()? else {
+            return Ok(None);
+        };
+        if dropped != Some(&named) {
+            return Err(p::Outcome::Unread(p::Unread::Inconsistent));
+        }
+        Ok(Some(named))
+    }
+
     pub fn merge_how(v: w::MergeHow) -> p::MergeHow {
         match v {
             w::MergeHow::Merge => p::MergeHow::Merge,
@@ -266,6 +286,38 @@ mod tests {
             from::posted_change_no(to::posted_change_no(&posted)).unwrap(),
             posted
         );
+    }
+
+    /// The merge is done wherever the site answers so, so what it names
+    /// beside it is a branch, none, or unread: never a refusal, and never
+    /// a none where something was named.
+    #[test]
+    fn a_left_branch_is_the_one_asked_for_or_unread() {
+        let work = p::Branch::new("work").unwrap();
+        let named = |s: &str| Some(s.to_string());
+        let unread = |why| Err(p::Outcome::Unread(why));
+        assert_eq!(from::left_branch(None, None), Ok(None));
+        assert_eq!(from::left_branch(None, Some(&work)), Ok(None));
+        assert_eq!(
+            from::left_branch(named("work"), Some(&work)),
+            Ok(Some(work.clone()))
+        );
+        for bad in ["", "a branch", "../work", "-work"] {
+            for dropped in [Some(&work), None] {
+                assert_eq!(
+                    from::left_branch(named(bad), dropped),
+                    unread(p::Unread::Malformed),
+                    "{bad:?}"
+                );
+            }
+        }
+        for (other, dropped) in [("main", Some(&work)), ("Work", Some(&work)), ("work", None)] {
+            assert_eq!(
+                from::left_branch(named(other), dropped),
+                unread(p::Unread::Inconsistent),
+                "{other:?} of {dropped:?}"
+            );
+        }
     }
 
     #[test]

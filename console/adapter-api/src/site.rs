@@ -1911,7 +1911,7 @@ impl p::CodeHostWrites for Remote {
         how: p::MergeHow,
         subject: Option<&str>,
         drop_head: bool,
-    ) -> p::Did {
+    ) -> p::Got<Option<p::Branch>> {
         self.put("merge-as", &(no, head, how, subject, drop_head))
     }
 }

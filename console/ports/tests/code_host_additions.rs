@@ -70,6 +70,7 @@ fn merge_as_drops_the_head_only_after_the_merge() {
             ),
         );
         assert!(w.sent() > sent);
+        assert_eq!(w.head("drop"), None, "the fake's branch is gone");
         let merged: Vec<_> = w
             .wrote()
             .into_iter()
@@ -88,10 +89,144 @@ fn merge_as_drops_no_branch_of_another_project() {
         ok(laws::code_host::merge_as_drops_no_branch_of_another_project(h.as_mut(), cn(no)));
         // Asked to keep the branch, the merge goes on.
         let head = w.head("theirs").unwrap();
-        h.merge_as(cn(no), &head, MergeHow::Squash, None, false)
-            .unwrap();
+        let left = h.merge_as(cn(no), &head, MergeHow::Squash, None, false);
+        assert_eq!(left, Ok(None));
         assert_eq!(w.head("theirs"), Some(head));
     }
+}
+
+#[test]
+fn merge_as_names_a_branch_that_moved() {
+    for w in both() {
+        let no = first_change(&w);
+        let w = w.change(no, "work", |c| c.title("work"));
+        let pusher = w.clone();
+        ok(laws::code_host::merge_as_names_a_branch_that_moved(
+            writes(&w, &full()).as_mut(),
+            cn(no),
+            &mut |b: &Branch| {
+                pusher.push(b.as_str(), "more work", OPERATOR);
+            },
+        ));
+    }
+}
+
+#[test]
+fn merge_as_again_is_done_again() {
+    for w in both() {
+        let no = first_change(&w);
+        let w = w
+            .change(no, "drop", |c| c.title("drop"))
+            .change(no + 1, "keep", |c| c.title("keep"));
+        ok(laws::code_host::merge_as_again_is_done_again(
+            writes(&w, &full()).as_mut(),
+            cn(no),
+            cn(no + 1),
+        ));
+        assert_eq!((w.head("drop"), w.head("keep")), (None, None));
+    }
+}
+
+/// A change merged at one head is not done again at another, and one the
+/// grant does not cover is not done again either.
+#[test]
+fn a_merge_as_again_at_another_head_or_without_the_grant_is_refused() {
+    let w = scope_world();
+    let (work, theirs) = (w.head("work").unwrap(), w.head("theirs").unwrap());
+    let mut h = writes(&w, &full());
+    for (no, head) in [(50, &work), (51, &theirs)] {
+        let left = h.merge_as(cn(no), head, MergeHow::Squash, None, false);
+        assert_eq!(left, Ok(None));
+    }
+    assert_eq!(
+        h.merge_as(cn(50), &theirs, MergeHow::Squash, None, true),
+        Err(Outcome::Refused(Refusal::NotMergeable))
+    );
+    let mut h = writes(&w, &Actor::Ours(Scope::CycleMerge));
+    assert_eq!(
+        h.merge_as(cn(51), &theirs, MergeHow::Squash, None, true),
+        Err(Outcome::Forbidden)
+    );
+    assert_eq!(
+        (w.head("work"), w.head("theirs")),
+        (Some(work), Some(theirs))
+    );
+}
+
+/// Change 50 from `work`, and change 51 open into `work`, so the fake
+/// keeps the branch of 50 when it merges.
+fn stacked() -> World {
+    let w = World::new().change(50, "work", |c| c.title("work"));
+    w.push("above", "above", OPERATOR);
+    let new = NewChange {
+        head: Branch::new("above").unwrap(),
+        base: Branch::new("work").unwrap(),
+        title: "above".into(),
+        body: Body::Text("over the work".into()),
+        draft: false,
+        closes: vec![],
+    };
+    writes(&w, &full()).open_change(&new).unwrap();
+    w
+}
+
+/// The fake names a branch it keeps: one another open change merges into,
+/// and the default branch. A branch gone before the merge is none.
+#[test]
+fn the_fake_names_each_branch_it_keeps() {
+    let work = Some(Branch::new("work").unwrap());
+    let w = stacked();
+    let head = w.head("work").unwrap();
+    let mut h = writes(&w, &full());
+    for _ in 0..2 {
+        let left = h.merge_as(cn(50), &head, MergeHow::Squash, None, true);
+        assert_eq!(left, Ok(work.clone()));
+        assert_eq!(w.head("work"), Some(head.clone()));
+    }
+    let w = World::new();
+    let main = w.head("main").unwrap();
+    let w = w.change(50, "main", |c| c.title("from main"));
+    assert_eq!(
+        writes(&w, &full()).merge_as(cn(50), &main, MergeHow::Squash, None, true),
+        Ok(Some(Branch::new("main").unwrap()))
+    );
+    let w = World::new().change(50, "work", |c| c.title("work"));
+    let head = w.head("work").unwrap();
+    w.forget_branch("work");
+    assert_eq!(
+        writes(&w, &full()).merge_as(cn(50), &head, MergeHow::Squash, None, true),
+        Ok(None)
+    );
+}
+
+/// The receipt of a sent `MergeAs` carries the branch that still stands,
+/// and none where it is gone or was to stay; the write is one write either
+/// way.
+#[test]
+fn a_merge_as_sent_as_a_write_keeps_the_branch_in_its_receipt() {
+    let sent = |w: &World, drop_head| {
+        let site = FakeSite::new(w);
+        let mut writer = Writer {
+            tickets: site.ticket_writes(&full(), C).unwrap(),
+            blueprints: site.blueprint_writes(&full(), C).unwrap(),
+            code_host: site.code_host_writes(&full(), C).unwrap(),
+        };
+        let write = Write::MergeAs {
+            no: cn(50),
+            head: w.head("work").unwrap(),
+            how: MergeHow::Squash,
+            subject: None,
+            drop_head,
+        };
+        let wrote = w.wrote().len();
+        let receipt = writer.send(&write, &NoBlobs);
+        assert_eq!(w.wrote().len(), wrote + 1);
+        receipt
+    };
+    let work = Branch::new("work").unwrap();
+    assert_eq!(sent(&stacked(), true), Ok(Receipt::Merged(Some(work))));
+    assert_eq!(sent(&stacked(), false), Ok(Receipt::Merged(None)));
+    assert_eq!(sent(&scope_world(), true), Ok(Receipt::Merged(None)));
 }
 
 #[test]
@@ -291,7 +426,18 @@ fn faulty_answers_its_fault_for_the_new_methods_and_writes_nothing() {
             ..
         })
     ));
+    // Told no fault, it hands on the branch its site names.
+    let w = stacked();
+    let head = w.head("work").unwrap();
+    let mut h = Faulty::new(FakeSite::new(&w))
+        .code_host_writes(&full(), C)
+        .unwrap();
+    assert_eq!(
+        h.merge_as(cn(50), &head, MergeHow::Squash, None, true),
+        Ok(Some(Branch::new("work").unwrap()))
+    );
     // Untold, each passes to the site.
+    let w = scope_world();
     let site = Faulty::new(FakeSite::new(&w));
     let mut h = site.code_host_writes(&full(), C).unwrap();
     h.set_draft(cn(50), true).unwrap();
@@ -449,7 +595,7 @@ forwarding!(DropsFirst {
         how: MergeHow,
         subject: Option<&str>,
         drop_head: bool,
-    ) -> Did {
+    ) -> Got<Option<Branch>> {
         if drop_head {
             let branch = self.0.change(no, ALL_MAX)?.digest.head;
             self.1.forget_branch(branch.as_str());
@@ -457,6 +603,91 @@ forwarding!(DropsFirst {
         self.0.merge_as(no, head, how, subject, false)
     }
 });
+
+/// A broken host that says no word of a branch it keeps.
+struct Silent(Box<dyn CodeHostWrites + Send>);
+
+forwarding!(Silent {
+    fn merge_as(
+        &mut self,
+        no: ChangeNo,
+        head: &CommitId,
+        how: MergeHow,
+        subject: Option<&str>,
+        drop_head: bool,
+    ) -> Got<Option<Branch>> {
+        self.0.merge_as(no, head, how, subject, drop_head).map(|_| None)
+    }
+});
+
+/// A broken host whose merge asked again is refused, and which names a
+/// branch it was not to delete.
+struct Once(Box<dyn CodeHostWrites + Send>);
+
+forwarding!(Once {
+    fn merge_as(
+        &mut self,
+        no: ChangeNo,
+        head: &CommitId,
+        how: MergeHow,
+        subject: Option<&str>,
+        drop_head: bool,
+    ) -> Got<Option<Branch>> {
+        let c = self.0.change(no, ALL_MAX)?.digest;
+        if c.state != ChangeState::Open {
+            return Err(Outcome::Refused(Refusal::NotMergeable));
+        }
+        let left = self.0.merge_as(no, head, how, subject, drop_head)?;
+        Ok(if drop_head { left } else { Some(c.head) })
+    }
+});
+
+#[test]
+fn a_host_silent_of_a_branch_it_keeps_breaks_the_laws() {
+    let fixture = || {
+        World::new()
+            .change(50, "drop", |c| c.title("drop"))
+            .change(51, "keep", |c| c.title("keep"))
+    };
+    let moved = |h: &mut dyn CodeHostWrites, w: &World| {
+        let pusher = w.clone();
+        laws::code_host::merge_as_names_a_branch_that_moved(h, cn(50), &mut |b| {
+            pusher.push(b.as_str(), "more work", OPERATOR);
+        })
+    };
+    let w = fixture();
+    let e = moved(&mut Silent(writes(&w, &full())), &w).unwrap_err();
+    assert_eq!(e.law, "code_host::merge_as_names_a_branch_that_moved");
+    assert!(e.what.contains("names None"), "{}", e.what);
+    // Kept for the change above it, and unsaid.
+    let w = stacked();
+    let above = w.clone().change(60, "keep", |c| c.title("keep"));
+    let e = laws::code_host::merge_as_drops_the_head_only_after_the_merge(
+        &mut Silent(writes(&above, &full())),
+        cn(50),
+        cn(60),
+    )
+    .unwrap_err();
+    assert!(e.what.contains("names no branch"), "{}", e.what);
+    // The branch named, the same law holds.
+    let w = stacked().change(60, "keep", |c| c.title("keep"));
+    ok(
+        laws::code_host::merge_as_drops_the_head_only_after_the_merge(
+            writes(&w, &full()).as_mut(),
+            cn(50),
+            cn(60),
+        ),
+    );
+    let w = fixture();
+    let mut once = Once(writes(&w, &full()));
+    let e = laws::code_host::merge_as_again_is_done_again(&mut once, cn(50), cn(51)).unwrap_err();
+    assert_eq!(e.law, "code_host::merge_as_again_is_done_again");
+    let refused = Outcome::Refused(Refusal::NotMergeable).line();
+    assert_eq!(e.what, format!("the merge: {refused}"));
+    let w = fixture();
+    let e = moved(&mut Once(writes(&w, &full())), &w).unwrap_err();
+    assert!(e.what.contains("without drop-head names"), "{}", e.what);
+}
 
 #[test]
 fn a_host_without_the_new_methods_refuses_them_unsupported_and_sends_nothing() {
@@ -468,7 +699,7 @@ fn a_host_without_the_new_methods_refuses_them_unsupported_and_sends_nothing() {
     assert_eq!(h.set_draft(cn(50), true), unsupported);
     assert_eq!(
         h.merge_as(cn(50), &head, MergeHow::Squash, Some("s"), true),
-        unsupported
+        Err(Outcome::Refused(Refusal::Unsupported))
     );
     let mut into = Vec::new();
     assert_eq!(h.diff(cn(50), 1 << 10, &mut into), unsupported);

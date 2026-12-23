@@ -5432,7 +5432,8 @@ impl<T: Http + Sinks + Given + Send + 'static> CodeHostWrites for CodeHostWrites
     /// reads the change before it writes: the branch the write deletes is
     /// the change's own head, never one the adapter names, and a head in
     /// another project, or the project's default branch, refuses the merge
-    /// `Refused(Invalid)` with nothing written.
+    /// `Refused(Invalid)` with nothing written. A branch the answer names
+    /// is held to that one (`from::left_branch`).
     fn merge_as(
         &mut self,
         no: ChangeNo,
@@ -5440,7 +5441,7 @@ impl<T: Http + Sinks + Given + Send + 'static> CodeHostWrites for CodeHostWrites
         how: MergeHow,
         subject: Option<&str>,
         drop_head: bool,
-    ) -> Did {
+    ) -> Got<Option<Branch>> {
         self.merges_as()?;
         let dropped = if drop_head {
             let change = self.reads.change(no, tehas_ports::ALL_MAX)?.digest;
@@ -5476,7 +5477,7 @@ impl<T: Http + Sinks + Given + Send + 'static> CodeHostWrites for CodeHostWrites
                     ),
                 )
             }),
-            Ok,
+            |left| from::left_branch(left, dropped.as_ref()),
         )
     }
 }

@@ -1065,14 +1065,18 @@ pub trait CodeHostWrites: CodeHost {
     /// the merge makes, where the site lets it be set: where it cannot, as
     /// for a rebase, the merge is `refused` of `unsupported` before any
     /// request; an empty subject, or one of more than a line, is `refused`
-    /// of `invalid`. `drop-head` deletes the change's branch, only after
-    /// the merge succeeded and only a branch of this project: asked for a
-    /// change whose head is in another project, the merge is `refused` of
-    /// `invalid` and nothing is merged. A branch that moved past `head`
-    /// meanwhile is kept. The head pin is `merge`'s: at a head that moved,
+    /// of `invalid`. `drop-head` asks that the change's branch be deleted
+    /// too, only after the merge succeeded, only while it points at `head`,
+    /// and only a branch of this project: asked for a change whose head is
+    /// in another project, the merge is `refused` of `invalid` and nothing
+    /// is merged. The answer names the change's branch where it was to be
+    /// deleted and still stands, or may still stand; none otherwise. The
+    /// merge is done all the same: a caller never merges again for it. A
+    /// site that cannot hold the delete to `head` deletes nothing and names
+    /// the branch. The head pin is `merge`'s: at a head that moved,
     /// `conflict` of `head-moved`, nothing merged and nothing deleted. A
-    /// host that cannot answers `refused` of `unsupported`. Added
-    /// 2026-12-21.
+    /// host that cannot merge this way at all answers `refused` of
+    /// `unsupported`. Added 2026-12-21.
     fn merge_as(
         &mut self,
         no: ChangeNo,
@@ -1080,7 +1084,7 @@ pub trait CodeHostWrites: CodeHost {
         how: MergeHow,
         subject: Option<&str>,
         drop_head: bool,
-    ) -> Did {
+    ) -> Got<Option<Branch>> {
         let _ = (no, head, how, subject, drop_head);
         Err(Outcome::Refused(Refusal::Unsupported))
     }

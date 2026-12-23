@@ -2075,7 +2075,7 @@ impl<H: CodeHostWrites + ?Sized> CodeHostWrites for Wrap<H> {
         how: MergeHow,
         subject: Option<&str>,
         drop_head: bool,
-    ) -> Did {
+    ) -> Got<Option<Branch>> {
         let about = About::change(no).with_write(Write::MergeAs {
             no,
             head: head.clone(),

@@ -1597,6 +1597,7 @@ fn every_receipt() -> Vec<Receipt> {
         Receipt::Proposed(proposed()),
         Receipt::Target(TargetId::new("t")),
         Receipt::Edited(link()),
+        Receipt::Merged(Some(Branch::new("work").unwrap())),
         Receipt::Unknown,
     ]
 }
