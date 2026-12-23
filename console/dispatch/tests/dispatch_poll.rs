@@ -65,15 +65,11 @@ fn now() -> i64 {
 #[test]
 fn every_run_of_a_world_names_the_tests_resolver_and_a_mail_address() {
     let w = World::new("poll-resolver");
-    let name = tehas_adapter_api::names::TEST_RESOLVER;
-    let r = w.sh(&format!(
-        "printf '%s|%s' \"${{{name}-unset}}\" \"${{EMAIL-unset}}\""
+    let r = w.sh(&tehas_core::testing::given(
+        tehas_adapter_api::names::TEST_RESOLVER,
     ));
     assert_eq!(r.rc, 0, "{}", r.out);
-    let (resolver, email) = r.out.split_once('|').expect("two words");
-    assert_eq!(resolver, tehas_core::testing::RESOLVER, "the run's {name}");
-    assert!(resolver.parse::<std::net::IpAddr>().is_ok(), "{resolver}");
-    assert_eq!(email, tehas_core::testing::EMAIL, "the run's EMAIL");
+    tehas_core::testing::asks_nothing(&r.out);
 }
 
 #[test]

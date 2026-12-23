@@ -52,6 +52,23 @@ pub const RESOLVER: &str = "192.0.2.1";
 /// it git asks the machine's resolver for the host's own name.
 pub const EMAIL: &str = "tests@example.com";
 
+/// The bash a harness's law runs in a run's environment: what it gives its
+/// programs as `resolver` (the variable of the tests' resolver) and as
+/// `EMAIL`, "unset" for one not given. [`asks_nothing`] reads the answer.
+pub fn given(resolver: &str) -> String {
+    format!("printf '%s|%s' \"${{{resolver}-unset}}\" \"${{EMAIL-unset}}\"")
+}
+
+/// Panics unless `out`, what [`given`] printed, names [`RESOLVER`] and
+/// [`EMAIL`]: a harness whose runs give both asks the machine's resolver
+/// nothing (tehas-app/tehas-factory#5771).
+pub fn asks_nothing(out: &str) {
+    let (resolver, email) = out.split_once('|').expect("two words");
+    assert_eq!(resolver, RESOLVER, "the run's tests' resolver");
+    assert!(resolver.parse::<std::net::IpAddr>().is_ok(), "{resolver}");
+    assert_eq!(email, EMAIL, "the run's EMAIL");
+}
+
 /// Make `path` an executable (mode 0755) that holds `body`.
 pub fn write_exe(path: impl AsRef<Path>, body: impl AsRef<[u8]>) -> io::Result<()> {
     let path = path.as_ref();
