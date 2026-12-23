@@ -527,9 +527,11 @@ smaller (#1360). The dev profile keeps no debug info and no
 incremental data: with every test program built the tree is about 9 GB, and
 28 GB with line tables. A panic still names its file and line. When a
 backtrace needs them too, set `CARGO_PROFILE_DEV_DEBUG=line-tables-only` for
-the command, or `full` for a debugger. `tehas-core` alone is built optimised
-there, with its overflow checks and debug assertions: some of its tests check
-millions of cases. The test files do not run
+the command, or `full` for a debugger. Two parts are built
+optimised there: the packages of wasmtime's compiler, since the adapter host's
+tests compile the whole plugin with them, and `tehas-core`, with its overflow
+checks and debug assertions, since some of its tests check millions of cases.
+The test files do not run
 the programs in the target: `cargo test` builds them with the features of the
 whole workspace and puts its own in their place while the shell tests run, so
 a test could find no program there (#2495). Once its build ends, the runner
