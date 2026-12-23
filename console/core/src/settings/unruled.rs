@@ -213,6 +213,7 @@ pub const UNRULED: &[(&str, &str)] = &[
         "the operator door's login uid, rendered by the instance's unit",
     ),
     ("TEHAS_GATE_POLL", "release tooling, not installed"),
+    ("TEHAS_GATE_RUN", "release tooling, not installed"),
     ("TEHAS_PACK_ROOT", "release tooling, not installed"),
     (
         "TEHAS_LAB_BUILD",

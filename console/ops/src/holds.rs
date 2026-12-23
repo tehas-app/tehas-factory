@@ -740,16 +740,17 @@ const DRAIN: [&str; 6] = ["--cycles", "0", "--plan", "off", "--reason", "drainin
 
 /// Writes the limit `tehas drain` sets and raises `factory.limit-changed`
 /// of the write that changed it, and of it alone: draining a drained
-/// factory writes the same limit and raises nothing.
-fn drain_write(file: &Path) -> Result<(), u8> {
+/// factory writes the same limit and raises nothing. True when it changed.
+fn drain_write(file: &Path) -> Result<bool, u8> {
     let words = DRAIN.map(String::from);
     let Ok(want) = set_args(&words) else {
         return Err(64);
     };
-    if write_limit(file, &want)? {
+    let changed = write_limit(file, &want)?;
+    if changed {
         raise_written(file);
     }
-    Ok(())
+    Ok(changed)
 }
 
 /// `tehas drain`: the limit of no new work, then the count of what still runs.
@@ -764,9 +765,10 @@ pub fn drain(given: &[String]) -> u8 {
     };
     let here = Home::new(here);
     let file = here.state(State::Limit);
-    if let Err(rc) = drain_write(&file) {
-        return rc;
-    }
+    let changed = match drain_write(&file) {
+        Ok(changed) => changed,
+        Err(rc) => return rc,
+    };
     let said = read(&file, now()).said();
     let passed = poll_passed(
         &here.state(State::DispatchLock),
@@ -785,6 +787,11 @@ pub fn drain(given: &[String]) -> u8 {
         "{}",
         drain_report(&said, &running, passed, &limit, asked.json)
     );
+    // Asked once the count is made, so the poll it starts holds no lock
+    // the count waits for.
+    if changed {
+        ask_a_poll(&file);
+    }
     if !passed || !running.is_empty() {
         tehas_core::exit::NO
     } else {
@@ -1072,13 +1079,23 @@ fn poll_if_raised(file: &Path, before: &Reading, after: &Reading) {
     if cycles_let(after) <= cycles_let(before) {
         return;
     }
-    let Some(home) = file.parent().and_then(Path::parent) else {
+    let Some(home) = home_of(file) else {
         return;
     };
-    let home = Home::new(home);
-    let waits = fs::read_to_string(home.live(Live::Demand)).is_ok_and(|t| demand_waits(&t));
+    let waits =
+        fs::read_to_string(Home::new(home).live(Live::Demand)).is_ok_and(|t| demand_waits(&t));
     if waits {
-        let _ = fs::File::create(home.state(State::DispatchAgain));
+        ask_a_poll(file);
+    }
+}
+
+/// Asks for a poll, as `tehas wake` does, in the home of the limit file:
+/// the health file `tehas status` prints is the poll's, so a clear or a
+/// drain that is seen at once needs one. Best effort, as the timer's poll
+/// reads the limit all the same.
+fn ask_a_poll(file: &Path) {
+    if let Some(home) = home_of(file) {
+        let _ = fs::File::create(Home::new(home).state(State::DispatchAgain));
     }
 }
 
@@ -1142,7 +1159,6 @@ fn write_limit(file: &Path, want: &Wanted) -> Result<bool, u8> {
 }
 
 fn clear(file: &Path) -> u8 {
-    let before = read(file, now());
     // There was a limit to clear only when a file was there: `tehas limit
     // clear` of no limit raises nothing, and clearing twice raises once.
     let had = file.symlink_metadata().is_ok();
@@ -1153,8 +1169,10 @@ fn clear(file: &Path) -> u8 {
         }
     }
     let out = read(file, now());
-    poll_if_raised(file, &before, &out);
+    // A clear that took a limit off asks for a poll whatever waits, so
+    // the status the poll writes follows it at once.
     if had {
+        ask_a_poll(file);
         raise_cleared(file);
     }
     tehas_core::outln!("{}", out.said());
@@ -1283,6 +1301,32 @@ mod tests {
         set_in(&d, &["--cycles", "0"]);
         set_in(&d, &["--cycles", "2"]);
         assert!(!again.exists());
+    }
+
+    /// A clear that took a limit off asks for a poll whatever waits, so
+    /// `tehas status` follows at once and not at the next timer; a clear
+    /// of no limit asks for none (tehas-app/tehas-factory#5735).
+    #[test]
+    fn a_clear_that_took_a_limit_off_asks_for_a_poll_with_nothing_waiting() {
+        let d = dir("clear-idle");
+        let again = demand_of(&d, 0);
+        let file = written(&d);
+        assert_eq!(clear(&file), 0);
+        assert!(!again.exists(), "a clear of no limit asked for a poll");
+        set_in(
+            &d,
+            &["--cycles", "0", "--plan", "off", "--reason", "draining"],
+        );
+        assert!(!again.exists());
+        assert_eq!(clear(&file), 0);
+        assert!(again.exists(), "the clear waits for the timer");
+        // No demand on record is the same.
+        fs::remove_file(&again).unwrap();
+        fs::remove_file(Home::new(d.path()).live(Live::Demand)).unwrap();
+        set_in(&d, &["--cycles", "2"]);
+        assert!(!again.exists());
+        assert_eq!(clear(&file), 0);
+        assert!(again.exists(), "the clear waits for the timer");
     }
 
     // A home whose logs/ stands, so the raiser's line lands where the test
