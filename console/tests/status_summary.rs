@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use tehas_core::home::State;
-use tehas_core::time::iso;
+use tehas_core::time::{iso, now};
 use tehas_ports::{Act, Mark, State as SiteState};
 
 /// The drained status asks the operator's site for every read: a served
@@ -57,10 +57,11 @@ fn health_time(w: &World, time: Value) {
 }
 
 /// What the dispatcher's last poll wrote of the demand: `waiting`, the oldest
-/// accepted `oldest` seconds ago, and the file written `age` seconds ago.
+/// accepted `oldest` seconds ago, which tehas status counts, and the file
+/// written `age` seconds ago, which tehasbot judges on the real clock.
 fn demand(w: &World, waiting: u64, oldest: i64, age: i64) {
     fs::create_dir_all(&w.live).unwrap();
-    let mut v = json!({"time": iso(w.now() - age), "waiting": waiting});
+    let mut v = json!({"time": iso(now() - age), "waiting": waiting});
     if waiting > 0 {
         v["oldest"] = json!(iso(w.now() - oldest));
     }

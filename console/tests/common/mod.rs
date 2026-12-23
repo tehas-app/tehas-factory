@@ -413,15 +413,16 @@ impl World {
         )
     }
 
-    /// The one instant of the case, read at the end of its reset. Every time
-    /// a case plants counts back from it, and it is the clock of `tehas
-    /// status` and `tehas top`, so the ages they print do not depend on how
-    /// long a command took. `tehasbot` and the poll keep the real clock.
+    /// The one instant of the case, read at the end of its reset. It is
+    /// the clock of `tehas status` and `tehas top`, and what a case plants
+    /// for them counts back from it, so the ages they print do not depend on
+    /// how long a command took. `tehasbot` and the poll keep the real clock:
+    /// what they judge by its age counts back from a fresh read of that.
     pub fn now(&self) -> i64 {
         self.now.get()
     }
 
-    /// Another instant for the case, before it plants anything.
+    /// Another instant for the case, before it plants what counts from it.
     pub fn set_now(&self, at: i64) {
         self.now.set(at);
     }
@@ -1048,6 +1049,12 @@ impl World {
         );
         let attempt = self.attempt(n).to_string();
         let state = if running { "--running" } else { "--ended" };
+        // A running heartbeat is judged by tehasbot, on the real clock.
+        let beat = if running {
+            tehas_core::time::now()
+        } else {
+            now
+        };
         self.store_must(
             &[
                 "cycle-heartbeat",
@@ -1058,7 +1065,7 @@ impl World {
                 "--step",
                 step,
             ],
-            Some(now - ago),
+            Some(beat - ago),
             None,
         );
         if !running {
@@ -1089,7 +1096,7 @@ impl World {
     pub fn held(&self, why: &str, hold: &str, free: Value, await_room: Value) {
         fs::create_dir_all(&self.live).unwrap();
         let v = json!({
-            "time": tehas_core::time::iso(self.now() - 30),
+            "time": tehas_core::time::iso(tehas_core::time::now() - 30),
             "why": why, "hold": hold, "count": 1, "room": 3,
             "committed": 2147483648u64, "max": 21474836480u64, "reserve": "2g",
             "free": free, "awaitRoom": await_room,
