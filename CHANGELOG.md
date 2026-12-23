@@ -19,6 +19,10 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
+## v2.2.1 (2026-12-23)
+
+The first patch of tehas 2.2. It brings the GitHub plugin v2.0.2, fetches the packages of the sandbox over https, and lets the adapter host serve 16 callers at once in place of 8. A factory behind an industry pairs with industry v2.2.1.
+
 ### Changes
 
 - The release brings the GitHub plugin v2.0.2 in place of v2.0.0. A project whose name begins with a dot, as `.github`, or ends in `.lock` gets a token again, so a host that serves one, which the notes of v2.2.0 told not to update, may now update; and a file attached in its own folder is fetched: the plugin's entry names such a project as a file name where it named it as a tag (tehas-app/tehas-plugin-github#310, tehas-app/tehas-plugin-github#351). The text of a blueprint, a ticket or a comment can be edited where its own markers, or a marker that cannot be read, stand alone on their lines, amid the text too, and each marker is kept (tehas-app/tehas-plugin-github#353); a new text of a blueprint or a ticket may end in a line end where the body holds only its own markers (tehas-app/tehas-plugin-github#328); a marker that stood alone between two paragraphs can be dropped by an edit, and the two keep one blank line between them (tehas-app/tehas-plugin-github#332); an issue that waits on more than 30 others can be given a wait or have one taken away (tehas-app/tehas-plugin-github#314); a comment may quote a marker in code; an author GitHub calls a contributor is read as an outside author on every read; and a check suite whose App is gone no longer makes a branch's checks unreadable. The plugin's known issues of v2.0.2 hold for this release; among them, an edit that also sets again a marker that stands amid the item's text is still refused (tehas-app/tehas-plugin-github#360).
@@ -90,7 +94,7 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ### Adopter action
 
-Update a test host only: this is a candidate, and `latest` never points at one, so name the version.
+From v2.2.1-rc.1: the program is the same, so `tehas update` alone is enough.
 
 From v2.2.0, before the update, as the tehas user:
 
@@ -110,7 +114,7 @@ The update, as the tehas user:
 - Then update:
 
   ```
-  tehas update --to v2.2.1-rc.1
+  tehas update --to v2.2.1
   ```
 
   The sandbox image is built once more, its base and the layer on top. If the update says that the sandbox step is not done, run `tehas update --pending` before `tehas limit clear`.
@@ -118,7 +122,7 @@ The update, as the tehas user:
 
   ```
   sudo git -C /opt/tehas fetch --tags origin
-  sudo git -C /opt/tehas checkout --detach v2.2.1-rc.1 && sudo /opt/tehas/bootstrap.sh plugins <user> --repo <owner/name>
+  sudo git -C /opt/tehas checkout --detach v2.2.1 && sudo /opt/tehas/bootstrap.sh plugins <user> --repo <owner/name>
   ```
 
   A line under it speaks of a reboot or `loginctl terminate-user`. A host that comes from v2.2.0 needs neither, since its user has the group already.
@@ -145,7 +149,7 @@ The way back to v2.2.0, as the tehas user, on the same data. Do not go back on a
 
   To stay on v2.2.0, make the file `~/tehas/state/update-hold`; without it the next `tehas update` moves the host up again. Root's newer unit of the adapter host may stay.
 
-From 2.1: follow the Adopter action of v2.2.0 in this changelog, with `v2.2.1-rc.1` in place of `v2.2.0` in its commands, and leave out its line on projects whose name begins with a dot or ends in `.lock`. The lines above on https, on `TEHAS_EGRESS_HOSTS` and on the old image hold too.
+From 2.1: follow the Adopter action of v2.2.0 in this changelog, with `v2.2.1` in place of `v2.2.0` in its commands, and leave out its line on projects whose name begins with a dot or ends in `.lock`. The lines above on https, on `TEHAS_EGRESS_HOSTS` and on the old image hold too.
 
 ## v2.2.0 (2026-12-23)
 
