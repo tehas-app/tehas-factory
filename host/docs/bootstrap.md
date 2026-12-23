@@ -737,9 +737,10 @@ then costs half a minute rather than the run. That covers `apt-get update` and
 `apt-get install` of `root` and of `clock`, and the release archives and files
 `user` fetches by checksum: Node, jq, tsc, Bun, `rustup-init` and the
 codebase-memory installer. The same holds for `npm ci` of each pinned npm
-tree, `cargo install` of `vipune` and `oo`, and the codebase-memory
-installer's own download of its archive, for which the checked installer is
-run again. The retry is said on a line of its own, naming the file's address
+tree, `cargo install` of `vipune` and `oo`, the codebase-memory installer's
+own download of its archive, for which the checked installer is run again, and
+the fetches of the pi-rukas clone: its tags, and the commit it is moved to when
+the clone does not hold it yet. The retry is said on a line of its own, naming the file's address
 or what the step fetches:
 
 ```

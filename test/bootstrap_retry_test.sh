@@ -95,4 +95,41 @@ for n in 1 2; do
   said_again "$n" "codebase-memory-mcp $CBM_VERSION" "$(t_calls cbm-install | grep -c -- --skip-config)"
 done
 
+# A pi-rukas clone behind the newest release. Its fetch of the tags breaks as
+# often as $T/left-tags says, and the console's fetch of the commit by its id as
+# often as $T/left-id says; the clone holds the commit once $T/held is there.
+rukas_breaks() { # <breaks of the tags> <breaks by id> <held: yes|no>
+  all_present
+  rm -rf "$T"/calls/* "$T/held" "$T/checked-out" "$T/home/tehas/repos"
+  mkdir -p "$T/home/tehas/repos/pi-rukas/.git"
+  printf '#!/bin/sh\n' >"$T/home/tehas/repos/pi-rukas/install.sh" && chmod +x "$T/home/tehas/repos/pi-rukas/install.sh"
+  echo "$1" >"$T/left-tags" && echo "$2" >"$T/left-id"
+  [ "$3" = no ] || : >"$T/held"
+  t_stub git "case \"\$*\" in
+  *'fetch --tags --force origin') $(cut_short tags) ;;
+  *'fetch -q origin $rukas_head') $(cut_short id); : >'$T/held' ;;
+  *cat-file*) [ -e '$T/held' ] ;;
+  *ls-remote*) printf '%s\trefs/tags/v1.0.81\n' $rukas_head ;;
+  *checkout*) : >'$T/checked-out' ;;
+  *rev-parse*) if [ -e '$T/checked-out' ]; then echo $rukas_head; else printf '0%.0s' {1..40}; fi ;;
+  *) echo 'git version 2.53.0' ;;
+esac"
+  t_run "$bootstrap user"
+}
+
+for n in 1 2; do
+  t_case "the pi-rukas fetch of the tags that breaks $n times is tried once more after 30 seconds"
+  rukas_breaks "$n" 0 yes
+  said_again "$n" "the pi-rukas tags" "$(t_calls git | grep -c 'fetch --tags --force origin$')"
+  [ "$n" = 1 ] || t_contains "$t_out" "git fetch --tags --force failed for the pi-rukas clone in $T/home/tehas/repos/pi-rukas: fatal: the connection broke"
+done
+
+for n in 1 2; do
+  t_case "the console's fetch of the pinned commit that breaks $n times is tried once more after 30 seconds"
+  rukas_breaks 0 "$n" no
+  said_again "$n" "pi-rukas $rukas_head" "$(t_calls git | grep -c "fetch -q origin $rukas_head")"
+  # The reason given is the last try's alone.
+  [ "$n" = 1 ] || t_eq "$(grep -c "does not hold $rukas_head, and a fetch of its tags and of the commit by id did not bring it: fatal: the connection broke$" <<<"$t_out")" 1
+done
+
 t_done

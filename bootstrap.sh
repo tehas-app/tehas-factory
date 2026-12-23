@@ -111,6 +111,9 @@ again() { # <what> <command> [<arg>...]
   sleep "$again_wait"
   "$@"
 }
+# <command> [<arg>...]: run it with what it says on either stream in $why, the
+# words of its last try when again runs it.
+with_why() { why=$("$@" 2>&1); }
 
 supported() {
   local id="" version="" arch
@@ -1931,7 +1934,7 @@ install_rukas() {
     # --force: upstream re-points a release tag now and then, and git refuses
     # one that would move a tag the clone already has. The clone is only a copy
     # of upstream, so its tags follow upstream. Git's own words are the report.
-    why=$(git -C "$dir" fetch --tags --force origin 2>&1) ||
+    again "the pi-rukas tags" with_why git -C "$dir" fetch --tags --force origin ||
       die "git fetch --tags --force failed for the pi-rukas clone in $dir: ${why:-git gave no reason}"
   else
     mkdir -p "$TEHAS_HOME/repos"
@@ -1939,7 +1942,8 @@ install_rukas() {
       die "git clone failed for $PI_RUKAS_REPO in $dir: ${why:-git gave no reason}"
   fi
   # A release's pin may be on no tag or branch upstream any more.
-  why=$("$(console_of)" rukas fetch "$dir" "$rukas_want" 2>&1) || die "$why"
+  # It asks upstream only when the clone does not hold the commit already.
+  again "pi-rukas $rukas_want" with_why "$(console_of)" rukas fetch "$dir" "$rukas_want" || die "$why"
   why=$(git -C "$dir" checkout -q "$rukas_want" 2>&1) ||
     die "git checkout of $rukas_want failed in the pi-rukas clone in $dir: ${why:-git gave no reason}"
   # A login shell exports PI_ENSEMBLE_IMAGE as the tehas sandbox image. The
