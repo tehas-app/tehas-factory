@@ -5,6 +5,7 @@
 mod index;
 
 use index::*;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// Every program a host starts is given the tests' resolver, an address
@@ -12,12 +13,14 @@ use std::time::{Duration, Instant};
 /// or reaches the network (tehas-app/tehas-factory#5771).
 #[test]
 fn every_run_of_a_host_names_the_tests_resolver_and_a_mail_address() {
-    let w = Host::new("index-resolver");
-    let r = w.sh(&tehas_core::testing::given(
-        tehas_adapter_api::names::TEST_RESOLVER,
-    ));
-    assert_eq!(r.rc, 0, "{}", r.out);
-    tehas_core::testing::asks_nothing(&r.out);
+    let given = tehas_core::testing::given(tehas_adapter_api::names::TEST_RESOLVER);
+    let out = Host::new("index-resolver")
+        .command(Path::new("bash"))
+        .args(["-c", &given])
+        .output()
+        .expect("bash runs");
+    assert!(out.status.success(), "{out:?}");
+    tehas_core::testing::asks_nothing(&String::from_utf8_lossy(&out.stdout));
 }
 
 #[test]

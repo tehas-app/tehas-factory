@@ -508,7 +508,8 @@ impl World {
             {"role": "coder", "dispatches": 1, "turns": 2, "input": 3, "output": 4, "cacheRead": 5}]}));
     }
 
-    fn command(&self, program: &Path) -> Command {
+    /// `program` in the environment of a run.
+    pub fn command(&self, program: &Path) -> Command {
         let mut c = Command::new(program);
         let path = format!(
             "{}:{}:{}",
@@ -600,14 +601,6 @@ impl World {
     #[allow(dead_code)] // each test file uses a part of this module
     pub fn site_refuses(&self, op: tehas_ports::fake::Op, fault: tehas_ports::fake::Fault) {
         self.faults.borrow_mut().push((op, fault));
-    }
-
-    /// A bash snippet in the environment of a run.
-    #[allow(dead_code)] // each test file uses a part of this module
-    pub fn sh(&self, snippet: &str) -> Run {
-        let mut c = self.command(Path::new("bash"));
-        c.args(["-c", snippet]);
-        run(c)
     }
 
     /// `tehas-cycle` with these words, as the console execs it.

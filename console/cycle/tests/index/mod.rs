@@ -383,7 +383,8 @@ impl Host {
 
     // --- Runs ----------------------------------------------------------------
 
-    fn command(&self, program: &Path) -> Command {
+    /// `program` in the environment of a run.
+    pub fn command(&self, program: &Path) -> Command {
         let mut c = Command::new(program);
         let path = format!(
             "{}:{}:{}",
@@ -418,14 +419,6 @@ impl Host {
         // The slice is the console's, which a checkout's libexec does not hold.
         c.env("TEHAS_CONSOLE_CMD", &self.console);
         c
-    }
-
-    /// A bash snippet in the environment of a run.
-    #[allow(dead_code)] // each test file uses a part of this module
-    pub fn sh(&self, snippet: &str) -> Run {
-        let mut c = self.command(Path::new("bash"));
-        c.args(["-c", snippet]);
-        run(c)
     }
 
     /// `tehas index` with these words.

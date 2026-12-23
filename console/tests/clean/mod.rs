@@ -452,15 +452,8 @@ impl Host {
         run(c)
     }
 
-    /// A bash snippet in the environment of a run.
-    #[allow(dead_code)] // each test file uses a part of this module
-    pub fn sh(&self, snippet: &str) -> Run {
-        let mut c = self.command(Path::new("bash"));
-        c.args(["-c", snippet]);
-        run(c)
-    }
-
-    fn command(&self, program: &Path) -> Command {
+    /// `program` in the environment of a run.
+    pub fn command(&self, program: &Path) -> Command {
         let mut c = Command::new(program);
         let path = format!(
             "{}:{}:{}",
