@@ -360,7 +360,8 @@ fn past_every_cycle_the_dispatcher_the_console_and_mcp_are_each_served() {
     let others = held(&mut cycles) + held(&mut agents) + held(&mut gate);
     assert_eq!(others, FREE, "the three sockets hold their share");
     // Each asks its first question and keeps its connection, so all three
-    // are served at once and none counts on a place another gave back.
+    // are served at once and none counts on a place that one of the others
+    // gave back. The console's is the one `host_with_agent` freed.
     let _served: Vec<AdapterSite> = [Socket::Dispatch, Socket::Console, Socket::Mcp]
         .into_iter()
         .map(|socket| {
