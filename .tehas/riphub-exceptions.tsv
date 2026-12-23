@@ -22,7 +22,7 @@ console/store	73	tehas-app/tehas-factory#5255	Store comments about GitHub, the d
 console/tests	679	tehas-app/tehas-factory#5252	Integration tests of the console with gh stubs, recorded GitHub answers, fake tokens and github.com addresses as fixtures; none of them reach GitHub.
 console/wiki-collect	2	tehas-app/tehas-factory#5255	A test that builds a fake GitHub personal token string to check it is kept out of the log.
 console/wiki-render	2	tehas-app/tehas-factory#5090	A secret check pattern that recognises GitHub token shapes, and a test token of that shape.
-console/xtask	377	tehas-app/tehas-factory#5650	The release and maintenance tasks spawn gh to find and start release gate runs, read GitHub's public releases API for tool pins, and download plugin release assets from github.com; the rest are tests, stubs and workflow file paths.
+console/xtask	377	tehas-app/tehas-factory#5650	These calls stay as a lasting decision, pinned and checked: the release and maintenance tasks spawn gh to find and start release gate runs, read GitHub's public releases API for tool pins, and download plugin release assets from github.com; the rest are tests, stubs and workflow file paths.
 docs	95	tehas-app/tehas-factory#5254	Architecture pages and design records that describe GitHub as the code host, the gh program and the adapter.
 docs/adr	16	tehas-app/tehas-factory#5254	Architecture decision records that name GitHub and gh as the code host and its tool.
 docs/supply-chain	5	tehas-app/tehas-factory#5254	Supply-chain doc tables whose source column cites the crates.io registry index, which is hosted on github.com.
@@ -31,12 +31,12 @@ host	13	tehas-app/tehas-factory#5252	Host environment script comments and a help
 host/docs	469	tehas-app/tehas-factory#5254	Operator manual pages and tool help pages that name GitHub as the code host, describe the adapter, the App and gh, and quote GitHub API paths and query shapes as documentation.
 host/fun	3	tehas-app/tehas-factory#5254	Browser view texts and links that point people to issues on GitHub, such as 'all issues on GitHub' and 'this factory writes nothing to GitHub'; the views make no GitHub requests.
 host/release	8	tehas-app/tehas-factory#5089	The first install script downloads the newest release, its checksum and its signature from the project's GitHub releases.
-host/sandbox	11	tehas-app/tehas-factory#5653	The sandbox image build downloads pinned tool releases from github.com and raw.githubusercontent.com; the other lines are the GITHUB_SHA build argument and comments about gh.
+host/sandbox	11	tehas-app/tehas-factory#5653	These downloads stay as a lasting decision, pinned and checked: the sandbox image build downloads pinned tool releases from github.com and raw.githubusercontent.com; the other lines are the GITHUB_SHA build argument and comments about gh.
 host/systemd	2	tehas-app/tehas-factory#5254	Unit comments and one unit description that name GitHub, for the cycle's calls and the sign-in at the plugin gate.
 instances	18	tehas-app/tehas-factory#5254	Comments in the example instance settings that describe GitHub logins, the GitHub App and a sample plugin URL on github.com.
 lib	7	tehas-app/tehas-factory#5252	A login shell helper whose function name and comments name the GitHub App and which sets git's credential helper key for github.com, plus a brief that names the .github folder; it starts no request itself.
 preview	9	tehas-app/tehas-factory#5255	Sample data files for the preview page whose links point at github.com.
 rename	23	tehas-app/tehas-factory#5048	A recorded report of the public-names rename check listing old GitHub-named files, settings and words beside their new adapter names.
-scripts	72	tehas-app/tehas-factory#5651	CI and release scripts that read GitHub's REST API: the same-tree gate check with curl, and the merge train and repository-settings check, whose default API root is api.github.com. The other lines are workflow paths, CI environment names, comments and tests.
+scripts	72	tehas-app/tehas-factory#5651	These reads stay as a lasting decision, pinned and checked: CI and release scripts that read GitHub's REST API: the same-tree gate check with curl, and the merge train and repository-settings check, whose default API root is api.github.com. The other lines are workflow paths, CI environment names, comments and tests.
 test	593	tehas-app/tehas-factory#5255	Shell tests with gh stubs, recorded gh answers and fixture files that name GitHub hosts, paths and token shapes.
 tools	1	tehas-app/tehas-factory#5255	A comment in the engine build script that names the CI workflow path under the .github folder.
