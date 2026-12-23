@@ -1366,8 +1366,14 @@ mod tests {
             .map_err(|outcome| outcome.line().to_string())
     }
 
-    /// A home where install.sh put the adapter host's program.
+    /// A home where install.sh put the adapter host's program. This
+    /// process asks the direct path's names itself, so it takes the tests'
+    /// resolver and never asks the machine's.
     fn installed(name: &str) -> tehas_core::testdir::TestDir {
+        std::env::set_var(
+            tehas_adapter_api::names::TEST_RESOLVER,
+            tehas_core::testing::RESOLVER,
+        );
         let home = temp(name);
         fs::create_dir_all(home.path().join("libexec")).expect("the directory is made");
         fs::write(home.path().join("libexec/tehas-adapter"), "").expect("the program is put");
@@ -1509,9 +1515,7 @@ mod tests {
             .expect("the sockets bind");
         fs::remove_file(served.dir().join(Socket::Console.name()))
             .expect("the console's socket taken away");
-        let home = temp("status-cycle");
-        fs::create_dir_all(home.path().join("libexec")).expect("the directory is made");
-        fs::write(home.path().join("libexec/tehas-adapter"), "").expect("the program is put");
+        let home = installed("status-cycle");
         let dir = served.dir().to_str().expect("plain text");
         let cycle = Socket::Cycle.name();
         let marked = [

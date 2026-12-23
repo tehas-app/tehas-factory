@@ -513,6 +513,12 @@ mod tests {
     /// console's is gone, so such a checker is not answered.
     #[test]
     fn a_cycles_checker_rides_the_cycles_socket_and_no_other_run_does() {
+        // The connect asks the direct path's names in this process: the
+        // tests' resolver answers them, never the machine's.
+        std::env::set_var(
+            tehas_adapter_api::names::TEST_RESOLVER,
+            tehas_core::testing::RESOLVER,
+        );
         let w = World::new().ticket(12, |t| t.title("law"));
         let served = Served::temp(Arc::new(FakeSite::new(&w))).expect("the sockets bind");
         std::fs::remove_file(served.dir().join(Socket::Console.name()))
