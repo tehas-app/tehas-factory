@@ -24,3 +24,9 @@ filter = """
 ))
 """
 test-group = "timed-laws"
+
+# These laws say SKIPPED on a host that cannot run them. nextest drops what a
+# passing test prints, and scripts/verify.sh names them from it.
+[[profile.default.overrides]]
+filter = "package(tehas-operator) & binary(gate_real_laws)"
+success-output = "immediate"

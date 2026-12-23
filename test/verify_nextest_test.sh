@@ -64,6 +64,7 @@ case "$1" in
       echo "    the words of the failure"
       exit 100
     fi
+    [ ! -e "$T/on.notrun" ] || printf '  stderr ---\n\n    SKIPPED a_law: no manager; no place\n'
     echo "     Summary [   7.300s] 3 tests run: 3 passed (1 slow), 4 skipped" ;;
   test)
     case "$*" in *--doc*) [ ! -e "$T/on.nolib" ] || { echo "error: no library targets found in package"; exit 101; }; [ ! -e "$T/on.doc" ] || exit 101 ;; esac
@@ -174,13 +175,14 @@ kill -TERM -- "-$!"
 for _ in $(seq 300); do grep -qs "tests::hung" "$T"/logs/*.log && break; sleep 0.1; done
 t_contains "$(cat "$T"/logs/*.log 2>&1)" "== cargo: so far, ended by a signal"$'\n'"        SLOW [> 60.000s] crate-a tests::hung"
 
-t_case "nextest runs the tests, with the count, the slowest and the documentation tests"
-fresh
+t_case "nextest runs the tests, with the count, the slowest, a law not run and the documentation tests"
+fresh && touch "$T/on.notrun"
 t_run "$gate"
 t_eq "$t_rc" 0
 t_contains "$t_out" "ok    the workspace's tests (3 passed, 4 ignored, 2 test binaries)"
 t_lacks "$t_out" "unbound variable"
 t_contains "$t_out" "note  slow test: 7.250 s crate-a tests::slowest"
+t_contains "$t_out" "skip  a_law (no manager; no place)"
 t_contains "$t_out" "ok    the documentation tests"
 t_contains "$(cat "$T/ran")" "--no-fail-fast"
 

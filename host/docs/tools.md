@@ -385,6 +385,24 @@ container's ceiling all have 24 GiB for it (`TEHAS_VERIFY_MEMORY_GB`), and
 beside the build elsewhere. `TEHAS_VERIFY_MEMORY` names another mount, or none
 when it is empty.
 
+Four laws in `console/operator/tests/gate_real_laws.rs` stand the operator's
+units under your user's own service manager. The three that start the
+operator's service need a manager that can hide the homes from a unit and give
+it private devices: a host that keeps user namespaces from ordinary programs
+cannot, and that protection stays on. The fourth starts the socket alone and
+runs there too. All four need a manager that answers, and a `TMPDIR` outside
+`/tmp`, `/var/tmp` and the homes, which the units' sandbox hides. A law that
+cannot run has a line of its own after the step of the workspace's tests,
+`skip  <law> (<reason>)`. The step's count of passed tests still holds it, so a
+pass of the gate with such a line says nothing about that law. Run the laws
+once at the same commit on a host that can, from `console/`, with a short
+`TMPDIR` outside those places. `TEHAS_USER_UNITS_REQUIRED=1` makes
+a law that cannot run fail with its reason, as any value but 0 does:
+
+```
+TMPDIR=<dir> TEHAS_USER_UNITS_REQUIRED=1 cargo nextest run --locked -p tehas-operator --test gate_real_laws
+```
+
 `.pi/verify-cmd-fast` is `scripts/verify.sh --changed`. pi-rukas tells a
 cycle's developer to run that command and not `.pi/verify-cmd`, and its driver
 runs it and then `.pi/verify-cmd` on every tree it gates: each worktree, the
@@ -528,7 +546,9 @@ smaller (#1360). The dev profile keeps no debug info and no
 incremental data: with every test program built the tree is about 9 GB, and
 28 GB with line tables. A panic still names its file and line. When a
 backtrace needs them too, set `CARGO_PROFILE_DEV_DEBUG=line-tables-only` for
-the command, or `full` for a debugger. The test files do not run
+the command, or `full` for a debugger. The packages of wasmtime's compiler
+alone are built optimised there, since the adapter host's tests compile the
+whole plugin with them. The test files do not run
 the programs in the target: `cargo test` builds them with the features of the
 whole workspace and puts its own in their place while the shell tests run, so
 a test could find no program there (#2495). Once its build ends, the runner
