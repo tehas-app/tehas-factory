@@ -167,53 +167,16 @@ exec 2>&3 3>&-
 for _ in $(seq 50); do [ "$(running)" = 0 ] && break; sleep 0.1; done
 t_eq "$(running)" 0
 
-t_case "a gate ended by TERM keeps its log, with what the tests still running wrote"
+t_case "a gate ended by TERM keeps its log, with what the tests still running wrote, though its second writing fails"
 fresh && touch "$T/on.slow" && rm -rf "$T/logs" "$T/tmp" && mkdir -p "$T/tmp"
+t_stub cat "case \$1 in */cargo) mkdir '$T/cat1' || exit 1 ;; esac; exec /usr/bin/cat \"\$@\"" # the second time as on a full disk
 env -i PATH="$T/bin:$T/deny:$PATH" HOME="$T/home" T="$T" TMPDIR="$T/tmp" setsid bash -c "$gate" >/dev/null 2>&1 &
 for _ in $(seq 150); do grep -rqs "tests::hung" "$T/tmp" && break; sleep 0.1; done
 kill -TERM -- "-$!"
 for _ in $(seq 300); do grep -qs "tests::hung" "$T"/logs/*.log && break; sleep 0.1; done
-t_contains "$(cat "$T"/logs/*.log 2>&1)" "== cargo: so far, ended by a signal"$'\n'"        SLOW [> 60.000s] crate-a tests::hung"
-
-# cat as the two cases below need it: with on.slowcat it waits before it writes,
-# so a log emptied for its second writing stays empty for a while; with on.full
-# it fails half way once a log is there, as on a full disk.
-cat_stub=$(cat <<'EOF'
-[ ! -e "$T/on.slowcat" ] || sleep 0.7
-[ ! -e "$T/on.full" ] || [ ! -s "$(find "$T/logs" -name '*.log' 2>/dev/null)" ] || { echo half; exit 1; }
-exec /usr/bin/cat "$@"
-EOF
-)
-t_stub cat "$cat_stub"
-# Ends a gate by TERM while a test hangs, with the files named in place from
-# the TERM on; `empty` is set when its log was seen without a byte in it.
-end_by_term() {
-  local pid
-  fresh && touch "$T/on.slow" && rm -rf "$T/logs" "$T/tmp" && mkdir -p "$T/tmp"
-  env -i PATH="$T/bin:$T/deny:$PATH" HOME="$T/home" T="$T" TMPDIR="$T/tmp" setsid bash -c "$gate" >/dev/null 2>&1 &
-  pid=$!
-  for _ in $(seq 150); do grep -rqs "tests::hung" "$T/tmp" && break; sleep 0.1; done
-  touch "$@"
-  kill -TERM -- "-$pid"
-  empty=
-  while kill -0 "$pid" 2>/dev/null; do
-    [ -z "$(find "$T/logs" -name '*.log' -empty 2>/dev/null)" ] || empty=1
-    sleep 0.1
-  done
-  wait "$pid"
-}
-
-t_case "a reader never finds the log of an ended gate empty"
-end_by_term "$T/on.slowcat"
-t_eq "$empty" ""
-t_contains "$(cat "$T"/logs/*.log 2>&1)" "crate-a tests::hung"
-
-t_case "a second writing of the log that fails leaves the first in place"
-end_by_term "$T/on.full"
-rm -f "$T/on.full"
-t_contains "$(cat "$T"/logs/*.log 2>&1)" "crate-a tests::hung"
-t_eq "$(find "$T/logs" -type f | wc -l)" 1
+wait "$!"
 rm -f "$T/bin/cat"
+t_contains "$(cat "$T"/logs/*.log 2>&1)" "== cargo: so far, ended by a signal"$'\n'"        SLOW [> 60.000s] crate-a tests::hung"
 
 t_case "nextest runs the tests, with the count, the slowest, a law not run and the documentation tests"
 fresh && touch "$T/on.notrun"

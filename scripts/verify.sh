@@ -212,10 +212,11 @@ keep_log() {
   # writings. One cut short, by a full disk say, takes no earlier log's place.
   if [ -z "$whole" ] && [ -s "$log" ]; then
     rm -f "$log.new"
+    echo "the second writing of the log failed; the first stays: $log" >&2
     return 1
   fi
   mv -f "$log.new" "$log" || return
-  find "$logs" -maxdepth 1 -name '*.log*' -printf '%T@ %p\n' | sort -rn | tail -n +21 | cut -d' ' -f2- | xargs -r rm -f
+  find "$logs" -maxdepth 1 \( -name '*.log' -o -name '*.log.new' \) -printf '%T@ %p\n' | sort -rn | tail -n +21 | cut -d' ' -f2- | xargs -r rm -f
   [ -n "$again" ] || [ "$failed${signalled:-}" = 0 ] || echo "log: $log"
 }
 memory='' log=''
