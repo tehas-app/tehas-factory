@@ -8,9 +8,9 @@
   "console/adapter-api": 221,
   "console/analytics": 18,
   "console/attach": 66,
-  "console/core": 1056,
+  "console/core": 1058,
   "console/cycle": 969,
-  "console/dispatch": 2154,
+  "console/dispatch": 2158,
   "console/host-feed": 1,
   "console/mcp": 99,
   "console/ops": 1050,
@@ -20,7 +20,7 @@
   "console/ports": 246,
   "console/src": 390,
   "console/store": 73,
-  "console/tests": 682,
+  "console/tests": 684,
   "console/wiki-collect": 2,
   "console/wiki-render": 2,
   "console/xtask": 380,
@@ -45,12 +45,12 @@
  "total": {
   "api_path": 915,
   "gh_call": 1368,
-  "gh_ident": 883,
-  "graphql": 3780,
-  "host": 1971,
-  "name": 4814,
+  "gh_ident": 885,
+  "graphql": 3783,
+  "host": 1974,
+  "name": 4818,
   "path": 6,
-  "token": 932,
-  "total": 11635
+  "token": 934,
+  "total": 11643
  }
 }
