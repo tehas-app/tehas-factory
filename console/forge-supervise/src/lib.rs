@@ -14,15 +14,19 @@
 //!   posted, the cycle's scope and count, the time, and the make.
 //! - `edge`: the socket's accept loop, and the calls it asks of the
 //!   adapter host on each container connection's behalf.
+//! - `start`: the socket bound in its folder, served on a thread of its
+//!   own, and ended with its socket unlinked.
 //!
 //! The decisions (`wire`, `allow`, `lend`, `args`, and `rules` but its
-//! make) are pure; the socket and the host stand in `edge` alone.
+//! make) are pure; the socket and the host stand in `edge` alone, and
+//! the socket's file in `start`.
 
 pub mod allow;
 pub mod args;
 pub mod edge;
 pub mod lend;
 pub mod rules;
+pub mod start;
 pub mod wire;
 
 // The fuzz body of the fuzz workspace's `forge_frame` target, and its

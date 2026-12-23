@@ -144,6 +144,17 @@ impl Why {
             Why::Held => Outcome::Refused(Refusal::Exists),
         }
     }
+
+    /// The supervisor's own word beside a `forbidden`: which rule it was.
+    pub fn cause(self) -> Option<crate::wire::Cause> {
+        use crate::wire::Cause;
+        match self {
+            Why::Spent => Some(Cause::Spent),
+            Why::CommentScope => Some(Cause::CommentScope),
+            Why::EditScope => Some(Cause::EditScope),
+            _ => None,
+        }
+    }
 }
 
 /// A title or a body as it is posted: masked as the console masks a log,

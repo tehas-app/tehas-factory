@@ -210,7 +210,7 @@ pub fn serve_one(stream: UnixStream, edge: &Edge, stop: &AtomicBool) {
             }
             Ok(None) => break,
             Err(_) => {
-                let refused = Reply::Outcome(Outcome::Refused(Refusal::Invalid));
+                let refused = Reply::Outcome(Outcome::Refused(Refusal::Invalid), None);
                 let _ = out.write_all(&wire::reply(&refused));
                 break;
             }
@@ -314,6 +314,22 @@ struct Live<'e> {
     _place: Place<'e>,
 }
 
+/// Why a call ends unanswered: its outcome, and the supervisor's own cause
+/// where a rule of the cycle forbade it.
+struct Denied(Outcome, Option<wire::Cause>);
+
+impl From<Outcome> for Denied {
+    fn from(outcome: Outcome) -> Denied {
+        Denied(outcome, None)
+    }
+}
+
+impl From<rules::Why> for Denied {
+    fn from(why: rules::Why) -> Denied {
+        Denied(why.outcome(), why.cause())
+    }
+}
+
 /// The unsent answer of a refusal or a host out of reach.
 fn unsent(why: Passing) -> Outcome {
     Outcome::Unavailable {
@@ -338,11 +354,14 @@ impl<'e> Upstream<'e> {
     fn ask(&mut self, ask: &Ask, arrived: i64, out: &mut dyn Write) -> Reply {
         match self.answer(ask, arrived, out) {
             Ok(End::Answer(item)) => Reply::Answer(item),
-            Ok(End::Outcome(outcome, _)) | Err(outcome) => Reply::Outcome(outcome),
+            // The host's diagnostic is dropped here: only the supervisor's
+            // own cause rides.
+            Ok(End::Outcome(outcome, _)) => Reply::Outcome(outcome, None),
+            Err(Denied(outcome, cause)) => Reply::Outcome(outcome, cause),
         }
     }
 
-    fn answer(&mut self, ask: &Ask, arrived: i64, out: &mut dyn Write) -> Result<End, Outcome> {
+    fn answer(&mut self, ask: &Ask, arrived: i64, out: &mut dyn Write) -> Result<End, Denied> {
         let lent = decide(&self.edge.who, ask.port, &ask.method).map_err(|_| Outcome::Forbidden)?;
         let call = args::retyped(ask.port, &ask.method, &ask.args)
             .map_err(|_| Outcome::Refused(Refusal::Invalid))?;
@@ -360,14 +379,14 @@ impl<'e> Upstream<'e> {
                 let read = args::revision_read(no).map_err(|_| invalid())?;
                 let since = match self.call(ask.port, "blueprint", handle, read, &lent, None)? {
                     End::Answer(item) => args::revision_of(&item).ok_or(Outcome::NotFound)?,
-                    End::Outcome(outcome, _) => return Err(outcome),
+                    End::Outcome(outcome, _) => return Err(outcome.into()),
                 };
                 args::edit_at(no, title.as_deref(), body.as_deref(), &since)
                     .map_err(|_| invalid())?
             }
         };
         if sent_len(&sent) > wire::FORGE_MAX {
-            return Err(Outcome::Unread(Unread::TooLarge));
+            return Err(Outcome::Unread(Unread::TooLarge).into());
         }
         let stream = crate::allow::streams(ask.port, &ask.method);
         let mut chunks = Chunks { out };
@@ -380,12 +399,12 @@ impl<'e> Upstream<'e> {
             max_bytes: if into.is_some() { STREAM_MAX } else { 0 },
             into,
         };
-        self.call(ask.port, &ask.method, handle, sent, &lent, Some(bound))
+        Ok(self.call(ask.port, &ask.method, handle, sent, &lent, Some(bound))?)
     }
 
     /// A cycle's write, held to its rules: planned, then, with the cycle's
     /// state held, admitted, counted and made.
-    fn ruled(&mut self, ask: &Ask, call: Call, lent: &Lent, arrived: i64) -> Result<End, Outcome> {
+    fn ruled(&mut self, ask: &Ask, call: Call, lent: &Lent, arrived: i64) -> Result<End, Denied> {
         let held = self.edge.rules.clone().ok_or(Outcome::Forbidden)?;
         let until = rules::ends_by(arrived, now_secs());
         let planned = match (ask.port, call) {
@@ -396,16 +415,14 @@ impl<'e> Upstream<'e> {
                 Err(rules::posted_change(&ask.method, &item).map_err(rules::Why::outcome)?)
             }
             (_, Call::Args(item)) => Err(item),
-            (_, Call::EditAt { .. }) => return Err(invalid()),
+            (_, Call::EditAt { .. }) => return Err(invalid().into()),
         };
         let op = planned.as_ref().map_or(rules::Op::Other, rules::Write::op);
         let mut state = held.hold()?;
         // Opened once the state is held: a wait for it leaves no handle
         // on a host connection gone quiet.
         let handle = self.handle(ask.port, lent)?;
-        state
-            .admit(op, held.read_only(), until, now_secs())
-            .map_err(rules::Why::outcome)?;
+        state.admit(op, held.read_only(), until, now_secs())?;
         self.until = Some(until);
         let end = match planned {
             Ok(write) => {
@@ -420,7 +437,7 @@ impl<'e> Upstream<'e> {
             Err(item) => self.call(ask.port, &ask.method, handle, item, lent, None),
         };
         self.until = None;
-        end
+        Ok(end?)
     }
 
     /// The live connection, made anew where there is none, the last

@@ -196,9 +196,41 @@ fn answer(mut line: Line, kept: &Mutex<Vec<Frame>>) {
             // A blueprint comment's answer as the host types it: a cycle's
             // blueprint write is read by the rules on its way back.
             "comment" => line.send(Kind::End, f.call, ok(commented())),
+            // A refusal with the host's own diagnostic beside it.
+            "merge-ways" => {
+                let end =
+                    tehas_adapter_api::caller::end_of(&p::Outcome::Forbidden, Some(DIAGNOSTIC));
+                line.send(Kind::End, f.call, end);
+            }
             _ => line.send(Kind::End, f.call, ok(Item::Text("answered".to_string()))),
         }
     }
+}
+
+/// The host's diagnostic of a refusal, which no container is given.
+const DIAGNOSTIC: &str = "the host's own words of /srv/a-path";
+
+/// The host's refusal reaches the container as its outcome alone: neither
+/// the host's diagnostic nor a cause of the supervisor's rides with it.
+#[test]
+fn a_hosts_diagnostic_never_rides_to_the_container() {
+    let host = Host::start();
+    for who in [Who::Cycle, Who::Turn] {
+        let mut c = Container::on(edge(host.dir.clone(), who.clone()));
+        c.ask(Port::CodeHost, "merge-ways", Item::Null);
+        let end = c.until_end();
+        let last = end.last().expect("an end");
+        assert_eq!(last.text("outcome"), Some("forbidden"), "{who:?}");
+        assert_eq!(last.get("cause"), None, "{who:?}");
+        assert_eq!(last.get(wire::RULE), None, "{who:?}");
+        let Item::Map(entries) = last.item_of() else {
+            panic!("a map");
+        };
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        assert!(!format!("{end:?}").contains("/srv/a-path"));
+        c.close();
+    }
+    assert_eq!(host.calls("merge-ways").len(), 2);
 }
 
 /// The answer the hand-written host gives a blueprint comment.
