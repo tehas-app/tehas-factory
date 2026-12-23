@@ -2412,6 +2412,18 @@ mod tests {
     }
 
     #[test]
+    fn a_plugin_address_that_can_name_another_repository_stops_the_load() {
+        let at = |path: &str| format!("TEHAS_PLUGINS=floorplan=https://h.example/{path}@{PIN}");
+        let why = plugged_refused(&[&at("one/../two/x")]);
+        assert!(
+            why.starts_with("TEHAS_PLUGINS is not valid: floorplan: "),
+            "{why}"
+        );
+        assert!(why.contains("write https://h.example/two/x"), "{why}");
+        assert_eq!(plugged(&[&at("two/x/")]).1, Ok(()));
+    }
+
+    #[test]
     fn a_grants_line_names_a_plugin_of_the_pins() {
         let line = plugins_line();
         let stray = format!("TEHAS_PLUGIN_GRANTS_MAP={PIN} product");
