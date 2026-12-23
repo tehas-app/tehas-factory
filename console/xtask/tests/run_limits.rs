@@ -62,6 +62,7 @@ fn a_file_that_hangs_is_stopped_at_the_limit_that_applies_to_it_and_the_line_nam
         "1",
         &[
             "test/a_test.sh",
+            "test/bootstrap_plugins_test.sh",
             "test/install_first_test.sh",
             "test/install_release_test.sh",
             "test/setup_test.sh",
@@ -72,9 +73,11 @@ fn a_file_that_hangs_is_stopped_at_the_limit_that_applies_to_it_and_the_line_nam
         limits,
         [
             "300 test/a_test.sh",
+            "300 test/bootstrap_plugins_test.sh",
             "300 test/install_first_test.sh",
             "300 test/install_release_test.sh",
             "300 test/setup_test.sh",
+            "600 test/bootstrap_plugins_test.sh",
             "600 test/install_first_test.sh",
             "600 test/install_release_test.sh",
             "600 test/setup_test.sh",
@@ -83,6 +86,7 @@ fn a_file_that_hangs_is_stopped_at_the_limit_that_applies_to_it_and_the_line_nam
     let own = "timed out after 600s (twice 300 s, a limit of its own)";
     for line in [
         "    test/a_test.sh: timed out after 300s".to_string(),
+        format!("    test/bootstrap_plugins_test.sh: {own}"),
         format!("    test/install_first_test.sh: {own}"),
         format!("    test/install_release_test.sh: {own}"),
         format!("    test/setup_test.sh: {own}"),

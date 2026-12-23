@@ -23,7 +23,7 @@ pub const KEEP: usize = 40;
 
 /// The slowest files, started first so none of them starts last and holds the
 /// run. A fixed list, the same on every host.
-const FIRST: [&str; 8] = [
+const FIRST: [&str; 9] = [
     "work_",
     "dispatch_",
     "install_",
@@ -32,14 +32,16 @@ const FIRST: [&str; 8] = [
     "top_",
     "update_",
     "plan_",
+    "setup_",
 ];
 
 /// The files with a limit of their own, LONGER_TIMES the base. Each is heavy
-/// work over real installs or a scratch platform, and in a full gate cargo's
+/// work over real installs or a scratch host or platform, and in a full gate cargo's
 /// build and tests start beside them after the speed was measured, so the
 /// base runs out on a loaded machine with nothing hanging. The manual says so
 /// too (host/docs/tools.md).
-const LONGER: [&str; 3] = [
+const LONGER: [&str; 4] = [
+    "test/bootstrap_plugins_test.sh",
     "test/install_first_test.sh",
     "test/install_release_test.sh",
     "test/setup_test.sh",
