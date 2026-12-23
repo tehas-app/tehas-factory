@@ -190,6 +190,7 @@ t_run "export CI=1; $gate"
 t_eq "$(runs)" 2
 t_run "export CI=1; $gate"
 t_eq "$(runs)" 2
+t_run "export TEHAS_USER_UNITS_REQUIRED=1; $gate"; t_eq "$(runs)" 3
 
 # rustfmt and clippy are hashed with the other tools: a pass made where one of
 # them was missing is not replayed where it answers, and a version change

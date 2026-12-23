@@ -33,6 +33,7 @@ use tehas_operator::service::{cred_of, Peer, Service};
 use tehas_operator::Operator;
 
 mod door_keeper;
+mod user_units;
 
 /// The gate probe: one component of the plugin world that compiles,
 /// links every port the door links, and whose driver answers the one
@@ -491,8 +492,8 @@ const DROPPED: [(&str, &str); 4] = [
 
 /// Every dropped name must still name a `key=` line of a shipped unit,
 /// or the list above has quietly gone stale. Its own test runs the check
-/// where no service manager stands: the four laws below skip where the
-/// sandbox hides their place, and the guard must not skip with them.
+/// where no service manager stands: the four laws below do not run on
+/// every host, and the guard must not stand aside with them.
 fn check_dropped_name_keys() {
     let shipped = [
         include_str!("../../../host/plugins/tehas-op.socket"),
@@ -536,31 +537,16 @@ struct Units {
 }
 
 impl Units {
-    /// None where this host gives the test no service manager of its own,
-    /// or no place the sandbox leaves in sight. `cap` is the text of the
-    /// instance's `TEHAS_PLUGIN_COMPONENT_MAX`; None gives the default.
-    fn load(nth: u8, cap: Option<&str>) -> Option<Units> {
-        let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") else {
-            eprintln!("skipped: this session gives no runtime directory to the manager");
-            return None;
-        };
-        let run = PathBuf::from(runtime);
-        if !unit(&["show-environment"]) {
-            eprintln!("skipped: no service manager of this user's answers here");
-            return None;
-        }
-        let id = format!("{:07x}{nth:x}", std::process::id());
+    /// None where this host cannot stand the units, once `law` is named as
+    /// not run. `cap` is the text of the instance's
+    /// `TEHAS_PLUGIN_COMPONENT_MAX`; None gives the default.
+    fn load(law: &str, nth: u8, cap: Option<&str>) -> Option<Units> {
         let keep = tempfile::tempdir().expect("the instance's place");
-        // The sandbox hides /tmp, /var/tmp, the homes and /run/user from
-        // its units: a law whose place stood there would test the hiding,
-        // not the units. Skip there, as a missing manager is skipped.
-        if ["/tmp", "/var/tmp", "/home", "/root", "/run/user"]
-            .iter()
-            .any(|m| keep.path().starts_with(m))
-        {
-            eprintln!("skipped: the sandbox hides the law's place; run with TMPDIR elsewhere");
+        if !user_units::can_run(law, keep.path()) {
             return None;
         }
+        let run = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").expect("the manager's own"));
+        let id = format!("{:07x}{nth:x}", std::process::id());
         let home = keep.path().join("home");
         let var = keep.path().join("var");
         let inst = keep.path().join("instance");
@@ -653,7 +639,11 @@ impl Drop for Units {
 /// install.sh do, brings the socket back after both were stopped.
 #[test]
 fn a_service_manager_hands_the_door_its_socket_and_the_gate_gets_its_answer() {
-    let Some(units) = Units::load(1, None) else {
+    let Some(units) = Units::load(
+        "a_service_manager_hands_the_door_its_socket_and_the_gate_gets_its_answer",
+        1,
+        None,
+    ) else {
         return;
     };
     let allowed = |name: &str| {
@@ -690,7 +680,11 @@ fn a_service_manager_hands_the_door_its_socket_and_the_gate_gets_its_answer() {
 /// that works again ends both, once the unit's start limit lets it start.
 #[test]
 fn a_crash_loop_on_a_service_manager_is_detected_and_holds_the_gate() {
-    let Some(units) = Units::load(3, None) else {
+    let Some(units) = Units::load(
+        "a_crash_loop_on_a_service_manager_is_detected_and_holds_the_gate",
+        3,
+        None,
+    ) else {
         return;
     };
     let program = units.keep.path().join("home/tehas/libexec/tehas-operator");
@@ -742,7 +736,7 @@ fn script(file: &Path, body: &str) {
 /// so nothing listens and the gate is told at once that no door is there.
 #[test]
 fn with_no_program_installed_nothing_listens() {
-    let Some(units) = Units::load(2, None) else {
+    let Some(units) = Units::load("with_no_program_installed_nothing_listens", 2, None) else {
         return;
     };
     fs::remove_file(units.keep.path().join("home/tehas/libexec/tehas-operator")).expect("it goes");
@@ -759,7 +753,11 @@ fn with_no_program_installed_nothing_listens() {
 /// restarts on its own until its start limit gives up.
 #[test]
 fn an_unreadable_component_cap_ends_the_door_failed_and_unrestarted() {
-    let Some(units) = Units::load(4, Some("nonsense")) else {
+    let Some(units) = Units::load(
+        "an_unreadable_component_cap_ends_the_door_failed_and_unrestarted",
+        4,
+        Some("nonsense"),
+    ) else {
         return;
     };
     assert!(unit(&["start", &units.service]), "the door starts");

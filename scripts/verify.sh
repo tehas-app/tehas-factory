@@ -68,7 +68,9 @@
 # of their own, and anything they leave in it fails the gate: a test makes
 # its directories with tehas_core::testdir::TestDir, which removes them.
 # Their line counts the tests that passed, and a run of them that ran no test
-# fails.
+# fails. A law that says SKIPPED <law>: <reason>, since this host cannot run
+# it, has a "skip" line of its own after it. TEHAS_USER_UNITS_REQUIRED=1 makes
+# the laws that need this user's service manager fail there instead.
 #
 # Every run keeps the whole output of its steps in a log of its own,
 # $TEHAS_VERIFY_LOGS/<mode>-<UTC time>-<pid>.log (default
@@ -239,7 +241,8 @@ base_ref=
 # the same mode, from the same merge base for --changed, with the same tools.
 # git add -A does not see the names list, which .gitignore keeps out of the
 # tree, nor CI, so both are hashed here: a pass made without the list is not
-# replayed once it is there, nor a plain one under CI. rustfmt, clippy and
+# replayed once it is there, nor a plain one under CI or where
+# TEHAS_USER_UNITS_REQUIRED asks for the laws that pass did not run. rustfmt, clippy and
 # the tsc of the kit's type check are hashed with the rest of the tools: a pass
 # made on a toolchain without them says nothing about a run that needs them.
 # The pass is kept in the repository's git directory, so its worktrees share
@@ -257,7 +260,7 @@ tree_key() {
     # The list itself, which git add -A cannot see, and CI, which is no file.
     # A file and its contents cannot print the same line: a list whose first
     # line is '42' hashes to an object id, which is no 'names 42'.
-    echo "names ${CI-}"
+    echo "names ${CI-} ${TEHAS_USER_UNITS_REQUIRED-}"
     [ -f scripts/check-generic.names ] && git hash-object scripts/check-generic.names
     for t in bash jq shellcheck cargo rustc node "${TEHAS_TSC:-tsc}"; do
       ! command -v "$t" >/dev/null || "$t" --version 2>&1 | head -n 1
@@ -699,6 +702,8 @@ elif [ -n "$cargo_pid" ]; then
       sed -n '/^---- /,/^test result:/p' "$tmp/cargo" | head -n 200 | sed 's/^/      /'
     fi
     report "$cargo_step${tally:+ ($tally)}" "$rc" "$tmp/cargo"
+    # The tally counts a law this host cannot run as passed: it is named here.
+    sed -nE 's/^ *SKIPPED ([A-Za-z0-9_:]+): (.*)$/skip  \1 (\2)/p' "$tmp/cargo" | sort -u
     [ "$nextest" = 0 ] || sed -nE 's/^ *(PASS|FAIL) \[ *([0-9.]+)s\] (.*)$/\2 \3/p' "$tmp/cargo" |
       awk '!seen[$0]++' | sort -rn | head -n 5 | sed -E 's/^([0-9.]+) (.*)$/note  slow test: \1 s \2/'
     tests_rc=$rc
