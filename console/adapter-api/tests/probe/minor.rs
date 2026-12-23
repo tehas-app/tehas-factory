@@ -94,7 +94,8 @@ fn code_host(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
 }
 
 /// The code host's writes 3.1.0 added, asked of the site's code host
-/// write handle.
+/// write handle. Where the host lies with `Lie::Left`, a merge made names
+/// that text as its branch.
 fn code_host_writes(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
     i.func_wrap(
         "[method]code-host-writes.set-draft",
@@ -124,7 +125,13 @@ fn code_host_writes(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
                 subject.as_deref(),
                 drop_head,
             );
-            Ok(got(answer, |()| ()))
+            let lie = match s.data().lie() {
+                Lie::Left(named) => Some(named.clone()),
+                _ => None,
+            };
+            Ok(got(answer, |left| {
+                lie.or(left.map(|b| b.as_str().to_string()))
+            }))
         },
     )?;
     Ok(())

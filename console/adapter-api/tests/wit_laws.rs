@@ -1008,7 +1008,7 @@ fn the_code_host_writes_resource_holds_its_own_methods_in_the_designs_order() {
                     ("subject", "option<string>"),
                     ("drop-head", "bool")
                 ],
-                o
+                "result<option<branch>, outcome>"
             ),
         ]
     );

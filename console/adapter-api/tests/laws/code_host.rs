@@ -941,6 +941,70 @@ fn merge_as_drops_the_head_only_after_the_merge_through_the_component() {
                 cn(no + 1),
             ),
         );
+        assert_eq!(w.head("drop"), None, "the branch is gone");
+    }
+}
+
+#[test]
+fn merge_as_names_a_branch_that_moved_through_the_component() {
+    for w in both() {
+        let no = first_change(&w);
+        let w = w.change(no, "work", |c| c.title("work"));
+        let pusher = w.clone();
+        let (_a, mut h) = writes_through(&w);
+        ok(laws::code_host::merge_as_names_a_branch_that_moved(
+            h.as_mut(),
+            cn(no),
+            &mut |b: &Branch| {
+                pusher.push(b.as_str(), "more work", OPERATOR);
+            },
+        ));
+    }
+}
+
+#[test]
+fn merge_as_again_is_done_again_through_the_component() {
+    for w in both() {
+        let no = first_change(&w);
+        let w = w
+            .change(no, "drop", |c| c.title("drop"))
+            .change(no + 1, "keep", |c| c.title("keep"));
+        let (_a, mut h) = writes_through(&w);
+        ok(laws::code_host::merge_as_again_is_done_again(
+            h.as_mut(),
+            cn(no),
+            cn(no + 1),
+        ));
+    }
+}
+
+/// The merge is made, and the component names what is no branch, another
+/// branch than the change's, or one where none was to be deleted: the
+/// answer is unread, for the merge may be done. It is no refusal, no
+/// `not found` and no plain none. The change's own name reads as it is,
+/// though the site deleted it: it may still stand.
+#[test]
+fn a_branch_a_merge_as_cannot_name_is_unread_and_never_a_refusal() {
+    let unread = |why| Err(Outcome::Unread(why));
+    for (named, drop_head, want) in [
+        ("a branch", true, unread(Unread::Malformed)),
+        ("", true, unread(Unread::Malformed)),
+        ("a branch", false, unread(Unread::Malformed)),
+        ("main", true, unread(Unread::Inconsistent)),
+        ("work", false, unread(Unread::Inconsistent)),
+        ("work", true, Ok(Some(Branch::new("work").unwrap()))),
+    ] {
+        let w = World::new().change(50, "work", |c| c.title("work"));
+        let adapter = probe::adapter(FakeSite::new(&w), Lie::Left(named.into()));
+        let mut h = adapter.code_host_writes(&full(), C).unwrap();
+        let head = w.head("work").unwrap();
+        assert_eq!(
+            h.merge_as(cn(50), &head, MergeHow::Squash, None, drop_head),
+            want,
+            "{named:?} with drop_head {drop_head}"
+        );
+        let state = h.change(cn(50), ALL_MAX).unwrap().digest.state;
+        assert!(matches!(state, ChangeState::Merged { .. }), "{state:?}");
     }
 }
 

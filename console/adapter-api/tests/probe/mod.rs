@@ -782,6 +782,9 @@ pub enum Lie {
     /// `list-runs` answers these runs, and no more, whatever was asked:
     /// a component lying about a page of runs.
     Runs(Vec<w::Run>),
+    /// `merge-as` merges as asked, and names this text as the branch that
+    /// still stands.
+    Left(String),
 }
 
 /// The author of an item the probe claims as the factory's own: `ours`,

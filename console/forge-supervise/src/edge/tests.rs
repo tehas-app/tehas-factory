@@ -622,6 +622,42 @@ fn through_the_host_an_edit_lands_and_the_hosts_own_merge_check_holds() {
     c.close();
 }
 
+/// Through the host's own socket over the ports' fake: a merge that names
+/// a branch that still stands reaches the container as the host's answer,
+/// the branch with it, on the first ask and on the next.
+#[test]
+fn a_branch_a_merge_as_names_reaches_the_container() {
+    let world = World::new().change(50, "work", |c| c.title("work"));
+    let site: Arc<dyn p::Site> = Arc::new(FakeSite::new(&world));
+    let served = Served::temp(site).expect("served");
+    let head = world.head("work").expect("a head");
+    let mut c = Container::on(edge(served.dir().to_path_buf(), Who::CycleMerge));
+    let mut asked = |drop_head: bool| {
+        let args = encode(&(
+            ch(50),
+            &head,
+            p::MergeHow::Squash,
+            None::<String>,
+            drop_head,
+        ))
+        .expect("encodes");
+        c.ask(Port::CodeHostWrites, "merge-as", args);
+        let end = c.until_end();
+        assert_eq!(end.len(), 1, "{end:?}");
+        assert_eq!(keys(&end[0]), ["ok"], "{end:?}");
+        end[0].get("ok").expect("an answer")
+    };
+    type Left = p::Got<Option<p::Branch>>;
+    assert_eq!(decode::<Left>(&asked(false)), Ok(Ok(None)));
+    world.push("work", "more work", tehas_ports::fake::OPERATOR);
+    let work: Left = Ok(Some(p::Branch::new("work").expect("a branch")));
+    let whole = encode(&work).expect("encodes");
+    for _ in 0..2 {
+        assert_eq!(asked(true), whole, "the host's answer, unchanged");
+    }
+    c.close();
+}
+
 /// The sockets of the adapter host the model below stands in front of:
 /// the cycles' and the three that keep a place of their own.
 const MODELLED: [Socket; 4] = [

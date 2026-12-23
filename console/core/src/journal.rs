@@ -422,6 +422,47 @@ mod tests {
         assert_eq!(flag(&asked[3], "--result"), "ok");
     }
 
+    /// A merge that names a branch that still stands is settled done, and
+    /// its caller hears the branch, though the store did not take the
+    /// settle.
+    #[test]
+    fn a_merge_that_names_a_branch_is_done_and_its_caller_hears_it() {
+        let merge = Write::MergeAs {
+            no: tehas_ports::ChangeNo::new(50).unwrap(),
+            head: tehas_ports::CommitId::new("a".repeat(40)).unwrap(),
+            how: tehas_ports::MergeHow::Squash,
+            subject: None,
+            drop_head: true,
+        };
+        let work = Receipt::Merged(tehas_ports::Branch::new("work").ok());
+        for settles in [true, false] {
+            let (mut at, mut no_row, mut asked) = (0, false, vec![]);
+            let mut j = journal(&mut at, &mut no_row, None);
+            let mut w = script(vec![Ok(work.clone())]);
+            let got = j.send(
+                &mut |a| {
+                    let answer = taken(&mut asked, a);
+                    if a[0] == "journal-settle" && !settles {
+                        return Err(json!({"error": "busy"}));
+                    }
+                    answer
+                },
+                &merge,
+                &mut w,
+                &NoBlobs,
+            );
+            let want = if settles {
+                Journaled::Answered(Ok(work.clone()))
+            } else {
+                Journaled::AnsweredUnrecorded(work.clone())
+            };
+            assert_eq!(got, want);
+            assert_eq!(w.sent, std::slice::from_ref(&merge), "sent once");
+            let settle = asked.iter().find(|a| a[0] == "journal-settle").unwrap();
+            assert_eq!(flag(settle, "--result"), "ok");
+        }
+    }
+
     /// The settle each answer of the site is given, and the caller hears
     /// the answer itself. An answer that may have landed stays unknown,
     /// whether it timed out or could not be read.
