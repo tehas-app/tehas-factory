@@ -736,10 +736,14 @@ build tries its apt steps: a connection cut short or a mirror caught mid-sync
 then costs half a minute rather than the run. That covers `apt-get update` and
 `apt-get install` of `root` and of `clock`, and the release archives and files
 `user` fetches by checksum: Node, jq, tsc, Bun, `rustup-init` and the
-codebase-memory installer. The retry is said on a line of its own:
+codebase-memory installer. The same holds for `npm ci` of each pinned npm
+tree, `cargo install` of `vipune` and `oo`, and the codebase-memory
+installer's own download of its archive, for which the checked installer is
+run again. The retry is said on a line of its own, naming the file's address
+or what the step fetches:
 
 ```
-bootstrap: the download of <url> failed, trying once more in 30 seconds
+bootstrap: the download of the package lists failed, trying once more in 30 seconds
 ```
 
 A second failure stops the step as before. A download cut short leaves nothing

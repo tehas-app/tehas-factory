@@ -1836,7 +1836,7 @@ npm_ci_pin() { # <name> <package> [npm flags...]
   rm -rf "$new"
   mkdir -p "$new"
   install -m 644 "$src/package.json" "$src/package-lock.json" "$new/"
-  (cd "$new" && npm ci --no-fund --no-audit "$@" >/dev/null) || {
+  again "the npm tree $name" npm_ci "$new" "$@" || {
     rm -rf "$new"
     die "npm ci installed nothing for $pkg from $src: $dir is as it was"
   }
@@ -1864,6 +1864,10 @@ npm_ci_pin() { # <name> <package> [npm flags...]
   done <<<"$bins"
   # What an earlier bootstrap left in npm's global tree is not used again.
   rm -rf "$HOME/.local/lib/node_modules/$pkg"
+}
+
+npm_ci() { # <directory> [npm flags...]
+  (cd "$1" && shift && npm ci --no-fund --no-audit "$@" >/dev/null)
 }
 
 install_pi() { npm_ci_pin pi "@earendil-works/pi-coding-agent" --ignore-scripts; }
@@ -1898,11 +1902,11 @@ ready_made() { # <name> <found function> <version>
 # write over one it did not install.
 install_vipune() {
   ready_made vipune found_vipune "$VIPUNE_VERSION" ||
-    cargo install vipune --version "$VIPUNE_VERSION" --locked --quiet --force
+    again "vipune $VIPUNE_VERSION" cargo install vipune --version "$VIPUNE_VERSION" --locked --quiet --force
 }
 install_oo() {
   ready_made oo found_oo "$OO_VERSION" ||
-    cargo install double-o --version "$OO_VERSION" --locked --quiet --force
+    again "double-o $OO_VERSION" cargo install double-o --version "$OO_VERSION" --locked --quiet --force
 }
 install_cbm() {
   # Its installer refuses a group- or world-writable install directory, and
@@ -1913,7 +1917,9 @@ install_cbm() {
   # checks the archive against the release's own checksum list.
   fetch "https://raw.githubusercontent.com/DeusData/codebase-memory-mcp/v$CBM_VERSION/install.sh" "$CBM_INSTALLER_SHA256" "$dl/cbm-install.sh"
   # --skip-config: pi-rukas registers the server with Pi; nothing else is configured.
-  CBM_DOWNLOAD_URL="https://github.com/DeusData/codebase-memory-mcp/releases/download/v$CBM_VERSION" \
+  # The installer downloads the archive, so a break runs the verified script again.
+  again "codebase-memory-mcp $CBM_VERSION" \
+    env CBM_DOWNLOAD_URL="https://github.com/DeusData/codebase-memory-mcp/releases/download/v$CBM_VERSION" \
     bash "$dl/cbm-install.sh" --skip-config >/dev/null
 }
 install_rukas() {
