@@ -2644,20 +2644,30 @@ the machine's cores.
 Three things run there:
 
 - **The release gate**, `.github/workflows/release-gate.yml`. Started by hand
-  (`workflow_dispatch`) with the full commit id to gate, it checks out that
-  commit, runs `scripts/verify.sh` with `TEHAS_TEST_JOBS` and
-  `TEHAS_TEST_MEMORY_MAX` set from the runner's own cores and memory, then
-  fetches the adapter's component with the route table and operations its
+  (`workflow_dispatch`) with the full commit id to gate. Three of its jobs
+  run on the lane, and each stands alone: it checks that the commit id is
+  a full one, checks that commit out and sets up only the pinned tools it
+  needs. `verify` runs `scripts/verify.sh` with `TEHAS_TEST_JOBS` and
+  `TEHAS_TEST_MEMORY_MAX` set from the runner's own cores and memory; when
+  it fails, the full log of every task is kept with the run as the
+  artifact `verify-log-<attempt>`. `adapter` fetches the adapter's
+  component with the route table and operations its
   package carries, as `api/adapter/component.pin` names, and holds them to
   the adapter's world and to the route hash the default entry names with
   `cargo xtask adapter-component`, the same comparison `pack-release.sh`
   makes through its pack, proofs or no proofs, so a cut whose pin is not of
   the world fails the gate before pack is ever asked. The same command
   holds the plugin's package to the hash of its `dist/` in
-  `api/plugins-default`, as `tehas update` does on a host with plugins on.
-  The gate then builds the sandbox base image and the sandbox image with
+  `api/plugins-default`, as `tehas update` does on a host with plugins on,
+  and `scripts/pinworld-laws.sh` runs the laws of the rig on that
+  component. `image` builds the sandbox base image and the sandbox image with
   `host/sandbox/build.sh`, as a host builds them, and runs vipune, jq and
-  codebase-memory-mcp in the image offline. The run's other jobs, named
+  codebase-memory-mcp in the image offline. A red job is run again alone:
+  `gh run rerun <run> --failed` runs the red jobs and the `proofs` jobs
+  that waited for them, and not a job that passed, so a red `image` does
+  not run `scripts/verify.sh` again. The rerun is the same run, with the
+  same title, and once every job is green the run is green.
+  The run's other jobs, named
   and not numbered: `build` makes the programs as `release.yml` makes them,
   on a GitHub-hosted runner, so a green run is a tree the release can
   build. `names` checks the names list on a GitHub-hosted runner, so the
@@ -2709,14 +2719,20 @@ Three things run there:
 
 `scripts/tag-release.sh` gates the head of the default branch before it tags
 it. It looks for a green `release-gate` run whose title names that exact
-commit; a run on another commit does not count. With one, it runs no gate of
-its own. With none, or only red ones, it starts one
+commit; a run on another commit does not count. The run must have been
+started from the branch being tagged, `main` for a release candidate or a
+final: a run started from another branch ran that branch's copy of the
+workflow, so it counts only when `TEHAS_GATE_RUN=<run id>` names it. With
+one, it runs no gate of its own. With none, or only red ones, it starts one
 (`gh workflow run release-gate.yml --ref main -f commit=<sha>`) and waits for
 it; a run already going is waited for. It looks every `TEHAS_GATE_POLL`
 seconds (30) for up to `--gate-wait` minutes (90). A run it waited for that
 fails, or no green run in time, tags nothing and exits 1. The proofs run last
 in the run, so a release that needs them wants a longer bound: 180 covers the
-gate's 90 minutes and the proofs' 60. `tag-release` still
+gate's 90 minutes and the proofs' 60. A red run whose failed jobs were run
+again (`gh run rerun <run> --failed`) and passed is green, and the next
+`tag-release` takes it; while the rerun goes, `tag-release` waits for it
+and starts none. `tag-release` still
 pushes the tag itself, so `release.yml` starts as before.
 
 `--local-gate` runs `scripts/verify.sh` on the laptop instead, as before the

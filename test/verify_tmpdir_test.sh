@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Tests for the checks scripts/verify.sh makes of the workspace's tests: the
 # TMPDIR of their own left clean, the tally of a pass, a run that printed no
-# "test result:" line, and the capped blocks and failures print of a failing
-# run. Each case runs the gate in a scratch repository whose steps are stubs.
+# "test result:" line, the capped blocks and failures print of a failing
+# run, and their scratch held short under a long TMPDIR. Each case runs the gate in a scratch repository whose steps are stubs.
 # shellcheck source=test/lib.sh
 . "$(dirname "$0")/lib.sh" || exit 1
 
@@ -75,4 +75,25 @@ fresh
 touch "$T/fail" "$T/big"
 t_run "$gate"
 t_eq "$(awk '/^FAIL  the workspace/{exit} /^      filler /{n++} END{print n+0}' <<<"$t_out")" 199
+
+t_case "a long TMPDIR on the build's file system: the scratch is held to 48 characters"
+fresh
+long=$T/a-temporary-directory-of-a-runner-longer-than-the-bound && mkdir -p "$long" "$T/target"
+T_ENV=(TMPDIR="$long")
+t_run "$gate"
+t_eq "$t_rc" 0
+t_eq "$(stat -c %d "$long")" "$(stat -c %d "$T/target")"
+scratch=$(dirname "$(cat "$T/cargo-tmp")")
+t_eq "$([ "${#scratch}" -le 48 ] && echo within || echo "${#scratch}: $scratch")" within
+
+t_case "when no base gives a short scratch the gate stops at once and names the length"
+fresh
+t_stub mktemp "case \$* in *.tv.*) exit 1 ;; esac; exec $(command -v mktemp) \"\$@\""
+t_run "$gate"
+t_eq "$t_rc" 1
+t_contains "$t_out" "scratch $long/tmp."
+t_contains "$t_out" " is $((${#long} + 15)) characters, over the 48"
+t_eq "$(test -e "$T/cargo-tmp" && echo ran)" ""
+t_eq "$(ls -A "$long")" ""
+T_ENV=() && rm -f "$T/bin/mktemp"
 t_done

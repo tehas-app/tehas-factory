@@ -1728,14 +1728,21 @@ fn pending_runs_the_labels_step_once_and_clears_the_record() {
 #[test]
 fn an_upstream_factory_s_owed_labels_step_makes_no_labels_and_is_done() {
     let mut h = host("labels-upstream", 0, "");
+    let bot = tehas_core::accounts::bot_key("widget-bot");
+    let bot_line = format!("TEHAS_BOT_LOGIN={bot}");
     let mut lines = MINIMAL.to_vec();
     lines.extend([
         "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org",
         "TEHAS_ADAPTER_UPSTREAM_SPKI=\"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100\"",
         "TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/adapter.crt",
         "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/adapter.key",
+        &bot_line,
     ]);
     h.instance_with(&lines);
+    // The setup recorded the ids, so --pending owes none and asks no mint.
+    let ids = Home::new(&h.home).state(State::AccountIds);
+    fs::create_dir_all(ids.parent().unwrap()).unwrap();
+    fs::write(&ids, format!("alice 1\n{bot} 2\n")).unwrap();
     h.record(&["labels"]);
     let r = h.update(&["--pending"]);
     assert_eq!(r.rc, 0, "{}", r.out);
@@ -1745,6 +1752,39 @@ fn an_upstream_factory_s_owed_labels_step_makes_no_labels_and_is_done() {
     );
     assert_eq!(h.calls("tehas"), "", "no tehas labels was run");
     assert_eq!(h.owed_steps(), "", "the step is done");
+}
+
+/// With an upstream named and no bot login set, neither TEHAS_BOT_LOGIN
+/// nor state/github/login, the bot owes no id: `--pending` runs the
+/// recorded follow-ups offline, asks no mint and ends 0
+/// (tehas-app/tehas-factory#5764).
+#[test]
+fn an_upstream_factory_with_no_bot_login_runs_its_follow_ups_and_asks_no_mint() {
+    let mut h = host("pending-upstream-no-bot", 0, "");
+    let mut lines = MINIMAL.to_vec();
+    lines.extend([
+        "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org",
+        "TEHAS_ADAPTER_UPSTREAM_SPKI=\"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100\"",
+        "TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/adapter.crt",
+        "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/adapter.key",
+    ]);
+    h.instance_with(&lines);
+    let login = Home::new(&h.home).state(State::BotLogin);
+    assert!(!login.exists(), "no bot login is kept");
+    let ids = Home::new(&h.home).state(State::AccountIds);
+    fs::create_dir_all(ids.parent().unwrap()).unwrap();
+    fs::write(&ids, "alice 1\n").unwrap();
+    h.record(&["docs --force-recreate", "labels"]);
+    let r = h.update(&["--pending"]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    lacks(&r.out, "the cycle token has no host to ask");
+    lacks(&r.out, "no token was minted");
+    lacks(&r.out, "still owed");
+    has(&r.out, "docs: updating");
+    has(&r.out, "labels: no labels made");
+    assert_eq!(h.owed_steps(), "", "the follow-ups ran");
+    assert_eq!(fs::read_to_string(&ids).unwrap(), "alice 1\n");
+    assert!(!login.exists(), "no bot login was written");
 }
 
 #[test]
