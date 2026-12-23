@@ -12,6 +12,7 @@
 //! private consts beside this file's world.
 
 mod common;
+mod forge;
 #[path = "plan/mod.rs"]
 mod plan_world;
 
@@ -1668,14 +1669,14 @@ impl Plan {
     /// printed is `calls/plan.out`, its status `calls/plan.rc`, its job
     /// `calls/plan.pid`. The secret of the session's token is returned.
     fn served_turn_behind(&self) -> (common::Stand, String) {
-        let stand = self.w.serve(common::forge::world());
-        let secret = common::forge::rows_answered(&self.w);
+        let stand = self.w.serve(forge::world());
+        let secret = forge::rows_answered(&self.w);
         self.w.fx(
             "fx/live",
             &format!(
                 "{}\n[ ! -S '{}' ] || echo served >>\"$T/calls/forge.seen\"\n\
                  while [ ! -e \"$T/fx/letgo\" ]; do sleep 0.05; done\n",
-                common::forge::MARKS_SEEN,
+                forge::MARKS_SEEN,
                 self.forge_sock().display()
             ),
         );
@@ -1692,7 +1693,7 @@ impl Plan {
         ));
         assert_eq!(r.rc, 0, "{}", r.out);
         assert!(
-            common::forge::answers_within(&self.forge_sock(), 120),
+            forge::answers_within(&self.forge_sock(), 120),
             "no supervisor answers {}: {}",
             self.forge_sock().display(),
             read(self.t().join("calls/plan.out"))
@@ -1704,7 +1705,7 @@ impl Plan {
     fn turn_ended(&self) -> String {
         let rc = self.t().join("calls/plan.rc");
         assert!(
-            common::forge::stands_within(&rc, 120),
+            forge::stands_within(&rc, 120),
             "the turn did not end: {}",
             read(self.t().join("calls/plan.out"))
         );
@@ -1734,23 +1735,20 @@ fn a_planning_turn_is_answered_on_forge_sock_as_the_session() {
         &format!("{:o}", mode_of(sock.parent().unwrap())),
         "700",
     );
-    let mut client = common::forge::Client::connect(&sock);
-    assert_eq!(client.read_7().as_deref(), Ok(common::forge::TEXT));
+    let mut client = forge::Client::connect(&sock);
+    assert_eq!(client.read_7().as_deref(), Ok(forge::TEXT));
     drop(client);
     write(p.t().join("fx/letgo"), "go\n");
     p.turn_ended();
     assert!(fs::symlink_metadata(&sock).is_err(), "the socket is gone");
     eq("seen", &read(p.t().join("calls/forge.seen")), "served\n");
     eq("marks", &read(p.t().join("calls/marks.seen")), "");
-    common::forge::all_as_the_session(&common::forge::forge_calls(&stand.site));
+    forge::all_as_the_session(&forge::forge_calls(&stand.site));
     for (what, text) in [
-        (
-            "the recorded calls",
-            common::forge::all_files(&p.t().join("calls")),
-        ),
+        ("the recorded calls", forge::all_files(&p.t().join("calls"))),
         (
             "state",
-            common::forge::all_files(&p.w.home.join("work/widget-plan-7.state")),
+            forge::all_files(&p.w.home.join("work/widget-plan-7.state")),
         ),
         ("output", read(p.t().join("calls/plan.out"))),
     ] {
@@ -1765,6 +1763,8 @@ fn a_ctrl_c_ends_the_turns_supervisor_and_its_socket() {
     let p = Plan::short();
     let _served = p.served_turn_behind();
     let sock = p.forge_sock();
+    // The container stands: the signal reaches it as a terminal's would.
+    assert!(forge::stands_within(&p.t().join("calls/forge.seen"), 120));
     let r = p.w.sh("kill -INT -- -\"$(cat \"$T/calls/plan.pid\")\"");
     assert_eq!(r.rc, 0, "{}", r.out);
     // The command's stop of the container lets the stub go too.

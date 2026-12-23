@@ -1,5 +1,5 @@
 //! forge.sock of a planning turn's and a dev session's container, seen
-//! from the laws: a stand-in of the container's client that writes only
+//! from the laws of console/tests/dev.rs and plan_turns.rs: a stand-in of the container's client that writes only
 //! the frames `wire::encode` makes, the bytes the container's own client
 //! writes, and the waits around a command that serves it.
 
@@ -16,7 +16,7 @@ use tehas_forge_supervise::wire::{self, Ask};
 use tehas_ports::fake::{Call, FakeSite, Faulty, World as FakeWorld};
 use tehas_ports::{self as p, Actor, Scope};
 
-use super::World;
+use crate::common::World;
 
 /// The text of #7 in the world the laws serve.
 pub const TEXT: &str = "Fix it.";
