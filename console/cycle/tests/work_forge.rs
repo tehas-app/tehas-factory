@@ -240,7 +240,7 @@ fn a_cycle_opens_edits_and_comments_through_forge_sock_and_its_tokens_stay_in_me
         let secret = secret.trim();
         assert!(secret.len() > 4, "{dir:?}");
         for (what, text) in [
-            ("docker", all_files(&w.path("calls"))),
+            ("the recorded calls", all_files(&w.path("calls"))),
             ("state", all_files(&w.state)),
             ("logs", all_files(&w.home.join("logs"))),
             ("output", w.read("work.out")),
