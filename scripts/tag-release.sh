@@ -72,7 +72,10 @@
 #
 # The gate before the tag is the release gate on the speed lane
 # (.github/workflows/release-gate.yml, on a [self-hosted, speedlane] runner):
-# a green run of it on the exact commit is taken and no gate runs here. With
+# a green run of it on the exact commit, started from the branch it tags
+# (main for a release candidate or a final), is taken and no gate runs here.
+# A run started from another branch counts only when TEHAS_GATE_RUN names its
+# id. A red run whose failed jobs passed on a rerun is green. With
 # none, or only red ones, it starts one with `gh workflow run` and waits for it,
 # looking every TEHAS_GATE_POLL seconds [30], up to --gate-wait minutes [90];
 # a run already going is waited for. A run it waited for that fails, or no
