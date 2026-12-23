@@ -19,6 +19,53 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
+The second patch of tehas 2.2. It gives each waiting issue its own reason, says when the limit line of `tehas status` is out of date, and no longer tells a refused plugin run as a crash of the operator. A factory behind an industry pairs with industry v2.2.2-rc.1 or later.
+
+### Changes
+
+- When the factory has no room for another cycle, because the limit allows none or every slot is taken, `tehas order --json` gives each issue of the order its own reason. Before, every issue was `held` with the words of the limit, also one that would not start with room. Now an issue whose `tehas:ready` was applied by an account that may not start work, one under a planning session, one whose cycle runs, one that waits on another issue and one that is not ready each say so, and `held` is left for an issue that would start if there were room: by its label, by `tehas start`, by a Retry answered on its park or owed after a provider outage, or as a refresh of its pull request. `tehas blockers` shows the chains of those issues in such a poll too. Which issues start does not change, and the poll reads nothing more (tehas-app/tehas-factory#5714).
+- An issue of the order whose label came off because its cycle runs or its planning session is open says `running` or `planning` in `tehas order --json`, where it said `not-ready`. One whose Retry or refresh is refused says why, and one the poll could not read is `unreadable`; both said `not-ready` as well (tehas-app/tehas-factory#5714).
+- `tehas status` says when its limit line is out of date. The line shows the limit the last poll read; when the limit was set, changed or cleared after that poll and no poll has run since, the line now starts `read before the last change of the limit, made at <time>:`, also where the last poll read no limit and there was no line before. A cleared limit gives no time. The same limit set again is no change, also with another end, so a program that renews its limit every minute marks nothing; only a limit the last poll read as expired is marked, with no time, once it is in force again. `tehas status --json` carries it as `outdated` and `changedAt` in `limit`; both are new and are left out while the limit shown is the one in force. `tehas limit` prints the limit in force, as before (tehas-app/tehas-factory#5759).
+- When the operator's door refused a plugin's run and closed the connection before the whole request had been sent, the hold said that the plugin operator stopped during the run. It now says that the plugin operator is not running, as for every other refusal. The act was held either way (tehas-app/tehas-factory#5813).
+- The operating page says what a shutdown without a drain leaves: a cycle that ends in time waits for a person too, as a killed one does, and its pushed branch and its pull request stay on the code host (tehas-app/tehas-factory#5688).
+
+### Known issues
+
+- The known issues of v2.2.1 hold for this release too, but for one: that an issue is said to be held by the limit although it would not start with room either is cured (tehas-app/tehas-factory#5714).
+
+### Adopter action
+
+Update a test host only: this is a candidate, and `latest` never points at one, so name the version.
+
+On a factory that an industry runs, do none of these steps by hand, and do not take this candidate before the industry runs v2.2.2-rc.1 or later: follow its notes, where `sudo industry factory upgrade <project>` does the rest.
+
+From v2.2.1, as the tehas user:
+
+- End your development sessions first, and any `tehas plan` you started by hand. Then drain, update and let work start again:
+
+  ```
+  tehas drain --wait 3600
+  tehas update --to v2.2.2-rc.1
+  tehas adapter check
+  tehas limit clear
+  ```
+
+  Root has no step to run: no unit changed, and neither did the sandbox. There is no setting to change. If you have not run root's step of v2.2.1 yet, the update prints it again.
+- A program of yours that reads `tehas order --json` meets more reasons in a poll with no room: an issue that was `held` there may now say `running`, `planning`, `not-ready`, `unreadable` or another reason it already had in a poll with room. In any poll, an issue that was `not-ready` may now say one of these too (tehas-app/tehas-factory#5714).
+
+From v2.2.0 or 2.1: follow the Adopter action of v2.2.1 in this changelog, with `v2.2.2-rc.1` in place of `v2.2.1` in its commands.
+
+The way back to v2.2.1, as the tehas user, on the same data. End your development sessions first, and any `tehas plan` you started by hand:
+
+  ```
+  tehas drain --wait 3600
+  tehas update --to v2.2.1
+  tehas adapter check
+  tehas limit clear
+  ```
+
+To stay on v2.2.1, make the file `~/tehas/state/update-hold`; without it the next `tehas update` moves the host up again.
+
 ## v2.2.1 (2026-12-23)
 
 The first patch of tehas 2.2. It brings the GitHub plugin v2.0.2, fetches the packages of the sandbox over https, and lets the adapter host serve 16 callers at once in place of 8. A factory behind an industry pairs with industry v2.2.1.
