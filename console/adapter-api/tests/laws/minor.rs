@@ -390,6 +390,9 @@ fn a_merge_as_under_the_merge_grant_sends_a_component_of_3_0_0_nothing() {
         .change(50, "work", |c| c.title("work"))
         .change(51, "theirs", |c| c.title("theirs").author("alice"));
     let made: Arc<Mutex<Vec<Arc<Adapter<probe::Host>>>>> = Arc::default();
+    // The probe compiles once per process: here, not inside the connection's
+    // make, where the realm question waits only the quiet limit.
+    let _ = probe::probe(Kind::Older);
     let dir = sock_dir();
     let served = Served::start_with(&dir, {
         let (w, made) = (w.clone(), made.clone());

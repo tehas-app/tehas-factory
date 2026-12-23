@@ -19,7 +19,7 @@ mod tickets;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use tehas_adapter_api::bindings::tehas::adapter::blobs::Host as _;
 use tehas_adapter_api::bindings::tehas::adapter::http::{
@@ -536,17 +536,21 @@ fn module(resolve: &Resolve, world: WorldId, kind: &Kind) -> String {
 }
 
 type Built = &'static (Engine, Component, String);
+type Cell = &'static OnceLock<(Engine, Component, String)>;
 
 /// The probe of `kind`, built once: its engine, its component, and the
 /// name of the interface it imports and exports.
 pub(crate) fn probe(kind: Kind) -> Built {
-    static BUILT: Mutex<Option<HashMap<Kind, Built>>> = Mutex::new(None);
-    let mut built = BUILT.lock().unwrap_or_else(|p| p.into_inner());
-    let made: &mut Built = built
+    static BUILT: Mutex<Option<HashMap<Kind, Cell>>> = Mutex::new(None);
+    // The lock ends with this statement: a kind that is built already is
+    // answered at once while another one compiles.
+    let cell = *BUILT
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
         .get_or_insert_with(HashMap::new)
         .entry(kind.clone())
-        .or_insert_with(|| Box::leak(Box::new(build(kind))));
-    made
+        .or_insert_with(|| Box::leak(Box::default()));
+    cell.get_or_init(|| build(kind))
 }
 
 /// The probe of `kind`, built.
