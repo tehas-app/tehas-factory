@@ -8,6 +8,7 @@
 use crate::grammar::commit_id;
 use crate::time::iso;
 use serde::{Deserialize, Serialize};
+use tehas_plugin_manifest::shown::{quoted, Keep};
 
 /// What the tag of a version is, as its repository answered.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,18 +21,37 @@ pub enum Tag {
     Silent(String),
 }
 
-/// The arguments of `git ls-remote` for the tag: the ref and, of an
-/// annotated tag, the commit behind it.
-pub fn refs(tag: &str) -> [String; 2] {
-    [format!("refs/tags/{tag}"), format!("refs/tags/{tag}^{{}}")]
+impl Tag {
+    /// No answer, for what git said on standard error: the end of it, as
+    /// its first words are the address and its reason comes last.
+    pub fn unanswered(err: &str) -> Tag {
+        Tag::Silent(quoted(err, Keep::Tail))
+    }
+}
+
+/// The ref that every repository with a commit lists.
+const HEAD: &str = "HEAD";
+
+/// The arguments of `git ls-remote` for the tag: the ref, the commit behind
+/// an annotated one, and HEAD, by which a repository's answer is told from
+/// a blank page.
+pub fn refs(tag: &str) -> [String; 3] {
+    [
+        format!("refs/tags/{tag}"),
+        format!("refs/tags/{tag}^{{}}"),
+        HEAD.to_string(),
+    ]
 }
 
 /// What `git ls-remote` printed for [`refs`], when it ended well. A ref is
 /// taken by its whole name, as git also lists one that only ends like it.
-/// A line that is no ref's is no answer.
+/// A line that is no ref's is no answer, and neither is a list without
+/// HEAD: git ends well with an empty one when the address gives an empty
+/// page, as a host under repair may.
 pub fn answer(out: &str, tag: &str) -> Tag {
-    let [plain, behind] = refs(tag);
+    let [plain, behind, _] = refs(tag);
     let mut at = (None, None);
+    let mut head = false;
     for line in out.lines() {
         let Some((commit, name)) = line.split_once('\t').filter(|(c, _)| commit_id(c)) else {
             return Tag::Silent("its answer is no list of refs".to_string());
@@ -41,6 +61,10 @@ pub fn answer(out: &str, tag: &str) -> Tag {
         } else if name == plain {
             at.1 = Some(commit);
         }
+        head |= name == HEAD;
+    }
+    if !head {
+        return Tag::Silent("its answer is not that of a repository with a commit".to_string());
     }
     match at.0.or(at.1) {
         Some(commit) => Tag::At(commit.to_string()),
@@ -190,14 +214,23 @@ mod tests {
 
     #[test]
     fn a_tag_is_read_by_its_whole_name_and_to_the_commit_behind_it() {
-        let plain = format!("{A}\trefs/tags/{V}\n");
+        let head = format!("{B}\tHEAD\n");
+        let plain = format!("{head}{A}\trefs/tags/{V}\n");
         assert_eq!(answer(&plain, V), at(A));
         let behind = format!("{plain}{B}\trefs/tags/{V}^{{}}\n");
         assert_eq!(answer(&behind, V), at(B), "an annotated tag");
-        assert_eq!(answer("", V), Tag::Gone);
-        let other = format!("{A}\trefs/heads/refs/tags/{V}\n");
+        assert_eq!(answer(&head, V), Tag::Gone);
+        let other = format!("{head}{A}\trefs/heads/refs/tags/{V}\n");
         assert_eq!(answer(&other, V), Tag::Gone, "a ref that ends like it");
-        for bad in ["<html>", "x\trefs/tags/v1.2.0"] {
+    }
+
+    #[test]
+    fn what_is_no_repositorys_list_is_no_answer() {
+        let tag = format!("{A}\trefs/tags/{V}\n");
+        let far = format!("{tag}{A}\trefs/remotes/x/HEAD\n");
+        let page = format!("{A}\tHEAD\n<html>");
+        let short = format!("{A}\tHEAD\n0123abc\trefs/tags/{V}");
+        for bad in ["", "<html>", &tag, &far, &page, &short] {
             assert!(matches!(answer(bad, V), Tag::Silent(_)), "{bad}");
         }
     }

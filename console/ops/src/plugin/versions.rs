@@ -54,7 +54,7 @@ fn told(done: &Done, tag: &str) -> Tag {
     match done.exit {
         Some(0) => answer(&done.text(), tag),
         Some(TIMED_OUT) => Tag::Silent(format!("nothing came in {} seconds", fetch::TAG_LIMIT)),
-        _ => Tag::Silent(super::quoted(&done.err)),
+        _ => Tag::unanswered(&done.err),
     }
 }
 
@@ -70,10 +70,11 @@ mod tests {
     #[test]
     fn each_tag_is_asked_and_answered_in_its_place() {
         let mut x = Fake::default();
-        let line = format!("{A}\trefs/tags/v1.2.0\n");
+        let head = format!("{A}\tHEAD\n");
+        let line = format!("{head}{A}\trefs/tags/v1.2.0\n");
         for (what, done) in [
             ("example/a ", exited(0, &line, "")),
-            ("example/b ", exited(0, "", "")),
+            ("example/b ", exited(0, &head, "")),
             ("example/c ", exited(124, &line, "")),
             (
                 "example/d ",
@@ -97,6 +98,43 @@ mod tests {
         assert!(!why.contains('\u{1b}'), "{why}");
         assert_eq!(x.ran.len(), 4);
         assert!(x.ran[0].starts_with("timeout 10 git "), "{}", x.ran[0]);
+    }
+
+    /// The host as [`ask`] uses it: what it was given at once.
+    #[derive(Default)]
+    struct Batches(Vec<Vec<Cmd>>);
+
+    impl Exec for Batches {
+        fn run(&mut self, cmd: &Cmd) -> Done {
+            self.run_all(std::slice::from_ref(cmd)).remove(0)
+        }
+
+        fn run_all(&mut self, cmds: &[Cmd]) -> Vec<Done> {
+            self.0.push(cmds.to_vec());
+            cmds.iter().map(|_| exited(1, "", "")).collect()
+        }
+    }
+
+    #[test]
+    fn the_tags_are_asked_all_at_once_and_as_nobody() {
+        let mut x = Batches::default();
+        let asked = [
+            ("https://h.example/a", "v1.2.0"),
+            ("https://h.example/b", "v2.0.0"),
+        ];
+        assert_eq!(ask(&mut x, &asked).len(), 2);
+        assert_eq!(x.0.len(), 1, "one batch");
+        assert_eq!(x.0[0].len(), 2);
+        assert!(x.0[0].iter().all(|c| c.git == Git::Stranger));
+    }
+
+    #[test]
+    fn the_reason_of_a_silence_is_the_end_of_gits_words() {
+        let err = "fatal: unable to access 'https://h.example/a/long/path/of/a/plugin/': Could not resolve host: h.example";
+        let Tag::Silent(why) = told(&exited(128, "", err), "v1.2.0") else {
+            panic!("an answer");
+        };
+        assert!(why.contains("Could not resolve host: h.example"), "{why}");
     }
 
     #[test]

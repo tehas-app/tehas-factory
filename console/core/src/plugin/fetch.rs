@@ -26,13 +26,23 @@ pub fn keep_ref(commit: &str) -> String {
     format!("refs/tehas/{commit}")
 }
 
+/// [`GIT_CONFIG`] as options of git.
+fn config() -> impl Iterator<Item = String> {
+    let pair = |c: &str| ["-c".to_string(), c.to_string()];
+    GIT_CONFIG.into_iter().flat_map(pair)
+}
+
+/// git with an end: the arguments of `timeout`, then git's own.
+fn timed(limit: u32, args: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut out = vec![limit.to_string(), "git".to_string()];
+    out.extend(args);
+    out
+}
+
 /// `git` with the repository and its config, then `args`.
 pub fn git(repo: &str, args: &[&str]) -> Vec<String> {
     let mut out = vec!["-C".to_string(), repo.to_string()];
-    for c in GIT_CONFIG {
-        out.push("-c".to_string());
-        out.push(c.to_string());
-    }
+    out.extend(config());
     out.extend(args.iter().map(|a| a.to_string()));
     out
 }
@@ -41,33 +51,24 @@ pub fn git(repo: &str, args: &[&str]) -> Vec<String> {
 /// arguments of `timeout`.
 pub fn fetch(repo: &str, url: &str, commit: &str) -> Vec<String> {
     let refspec = format!("+{commit}:{}", keep_ref(commit));
-    let mut out = vec![FETCH_LIMIT.to_string(), "git".to_string()];
-    out.extend(git(
-        repo,
-        &[
-            "fetch",
-            "--quiet",
-            "--no-tags",
-            "--no-recurse-submodules",
-            "--depth=1",
-            url,
-            &refspec,
-        ],
-    ));
-    out
+    let args = [
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--no-recurse-submodules",
+        "--depth=1",
+        url,
+        &refspec,
+    ];
+    timed(FETCH_LIMIT, git(repo, &args))
 }
 
 /// The question which commit the tag of a version names: the arguments of
 /// `timeout`. It stands in no repository.
 pub fn tag(url: &str, tag: &str) -> Vec<String> {
-    let mut out = vec![TAG_LIMIT.to_string(), "git".to_string()];
-    for c in GIT_CONFIG {
-        out.push("-c".to_string());
-        out.push(c.to_string());
-    }
-    out.extend(["ls-remote", "--quiet", url].map(str::to_string));
-    out.extend(super::version_pin::refs(tag));
-    out
+    let ask = ["ls-remote", "--quiet", url].map(str::to_string);
+    let refs = super::version_pin::refs(tag);
+    timed(TAG_LIMIT, config().chain(ask).chain(refs))
 }
 
 #[cfg(test)]
@@ -83,7 +84,7 @@ mod tests {
             "10 git -c protocol.allow=never -c protocol.https.allow=always \
              -c http.followRedirects=false -c core.hooksPath=/dev/null \
              -c fetch.recurseSubmodules=false ls-remote --quiet https://h.example/x \
-             refs/tags/v1.2.0 refs/tags/v1.2.0^{}"
+             refs/tags/v1.2.0 refs/tags/v1.2.0^{} HEAD"
         );
     }
 
