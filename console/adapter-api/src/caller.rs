@@ -158,10 +158,14 @@ pub struct Down {
 }
 
 /// The words a [`Down`] carries where the host took the connection and
-/// closed it before it answered a byte of the site's first question: the
-/// host's refusal past one of its bounds (10.9), which closes a
-/// connection unread. Nothing of the caller's own work was sent on it.
-pub const CLOSED_UNREAD: &str = "the host closed the connection unread, past its bound";
+/// closed it before it answered a byte of the site's first question. The
+/// adapter host closes a connection so, unread, for either of two
+/// refusals the caller cannot tell apart: past one of its bounds (10.9),
+/// or a caller it does not admit, whose peer check failed (such as a user
+/// missing the instance's group). The host's own log names which. Nothing
+/// of the caller's own work was sent on it.
+pub const CLOSED_UNREAD: &str =
+    "the host closed the connection unread: past a bound, or a caller it does not admit";
 
 /// Whether `why`, the words of a [`Down`] as a caller passed them on,
 /// says the host closed the connection unread ([`CLOSED_UNREAD`]): a

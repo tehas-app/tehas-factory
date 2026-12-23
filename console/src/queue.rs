@@ -9,7 +9,8 @@
 //! Every read of the run goes on the tickets port: the adapter answers
 //! GitHub, the port speaks tehas, and the list of issues and the count are
 //! the site's search. Where the adapter host refuses the run's first
-//! connection past its bound, closing it unread with nothing sent, the run
+//! connection by closing it unread with nothing sent, past a bound or as
+//! a caller it does not admit, which the run cannot tell apart, the run
 //! asks once more after the host's own quiet limit (`once_more` below);
 //! refused again, it says so and ends, and the next run asks again. Each call runs bounded. The snapshot's own reads go
 //! through `attempt` below, which asks a read that failed on a passing
@@ -907,9 +908,10 @@ fn watched_kept(mut kept: Vec<ClosedTicket>, watched: &[Mark]) -> Vec<ClosedTick
 const REFUSED_WAIT: Duration = tehas_adapter_api::caller::QUIET;
 
 /// The run's first ask of the host, `open`, made once more after `wait`
-/// where the host refused it past its bound: it closed the connection
-/// unread, so nothing of the run was sent and nothing is sent twice
-/// (tehas_adapter_api::caller::closed_unread). Refused again, or refused
+/// where the host refused it by closing the connection unread, past a
+/// bound or as a caller it does not admit, which the run cannot tell
+/// apart and the host's own log names: nothing of the run was sent and
+/// nothing is sent twice (tehas_adapter_api::caller::closed_unread). Refused again, or refused
 /// in any other way, its refusal is the answer, as it was before the
 /// retry stood. A stop during the wait ends it, and nothing is asked.
 fn once_more<T>(
@@ -969,9 +971,9 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     // handle, the reads and the pages are of one site, so the run holds
     // one host link; it lets go of it before its children start, and each
     // of them holds one of its own.
-    // A host that refused the run's first connection past its bound,
-    // closed unread with nothing sent, is asked once more after its own
-    // quiet limit (`once_more`).
+    // A host that refused the run's first connection, closed unread with
+    // nothing sent (past a bound, or a caller it does not admit), is
+    // asked once more after its own quiet limit (`once_more`).
     let opened = once_more(REFUSED_WAIT, &stopped, || {
         let site = crate::wiring::OneSite::default();
         site.ticket_writes("status").map(|handle| (site, handle))
@@ -1408,6 +1410,38 @@ mod tests {
         );
         assert_eq!(host.taken.load(Ordering::SeqCst), 2, "asked twice, no more");
         assert_eq!(twice.sent(), 0, "nothing was sent");
+    }
+
+    /// A status run whose caller the host does not admit, such as a user
+    /// missing the instance's group: the host's peer check closes every
+    /// connection of it unread, as the stand-in here does (the adapter
+    /// host's own law drives the real check). The run reads that in the
+    /// words that say both refusals it may be, asks once more after the
+    /// wait, and is refused again: asked twice, no more, and nothing of
+    /// it was sent.
+    #[test]
+    fn a_status_run_the_host_does_not_admit_asks_once_more_and_sends_nothing() {
+        use tehas_adapter_api::caller::closed_unread;
+        let wait = Duration::from_millis(50);
+        let home = installed("status-not-admitted");
+        let world = World::new().ticket(12, |t| t.title("A title"));
+        let host = refusing_host(&world, usize::MAX);
+        let got = once_more(wait, &|| false, || status_count(&host.dir, home.path()));
+        let Err(why) = got else {
+            panic!("a host that admits no caller serves no run: {got:?}");
+        };
+        assert!(closed_unread(&why), "{why}");
+        assert!(
+            why.starts_with("the adapter host refused the realm question: ")
+                && why.contains("past a bound, or a caller it does not admit"),
+            "the words say what the run saw: {why}"
+        );
+        assert_eq!(
+            host.taken.load(Ordering::SeqCst),
+            2,
+            "asked once more, no more"
+        );
+        assert_eq!(world.sent(), 0, "nothing was sent");
     }
 
     /// Only the host's refusal that sent nothing is asked once more: a

@@ -394,6 +394,10 @@ pub const KEPT: usize = KEEPERS.len() * KEPT_EACH;
 /// [`MAX_AGENT`], [`MAX_GATE`]): a connection takes its own count first,
 /// then a shared place, then a place of the whole, and past the first
 /// that is full it is closed unread, at once, and nothing of it is sent.
+/// A connection whose peer the host does not admit is closed unread the
+/// same way, before it takes any count, so its caller cannot tell the two
+/// refusals apart ([`crate::caller::CLOSED_UNREAD`] says both); the host's
+/// own log names which.
 pub const MAX_SHARED: usize = MAX_LIVE - KEPT;
 
 /// The cycle socket holds at most this many places at once, for all the

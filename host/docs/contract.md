@@ -2200,11 +2200,16 @@ and no `building` mark.
   other shared place taken, the poll's status run and its tidy are
   served, and so is one connection of a person's console command beside
   them, and one of an MCP read. A status run, the poll's or a cycle's,
-  whose first connection the host refuses past its bound, closed unread
-  with nothing sent, asks once more after 5 seconds, the host's own
-  quiet limit; refused again, it says so and ends as before, and the
-  next run asks again. Nothing of the run was sent before the retry,
-  so nothing is sent twice. One connection of a run may stand beside
+  whose first connection the host refuses by closing it unread with
+  nothing sent asks once more after 5 seconds, the host's own quiet
+  limit; refused again, it says so and ends as before, and the next run
+  asks again. The run cannot tell such refusals apart, so it retries any
+  of them: past a bound, or of a caller the host does not admit, such
+  as a user missing the instance's group, whose peer check fails. Its
+  words say both ("the host closed the connection unread: past a bound,
+  or a caller it does not admit"), and the host's own log names which.
+  Nothing of the run was sent before the retry, so nothing is sent
+  twice. One connection of a run may stand beside
   its own: on the direct path, the renewal of the host's token, where a
   call of the run finds the kept token at its end, asks the host's
   credential port on the cycles' socket, counted with the cycles.

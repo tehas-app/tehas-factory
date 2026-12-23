@@ -787,9 +787,10 @@ impl AdapterSite {
                 })
             }
             // The host took the connection and closed it before a byte
-            // of an answer: its refusal past a bound (10.9), which reads
-            // nothing. Said in the words a caller tells apart, for
-            // nothing of its own work went out.
+            // of an answer: its refusal past a bound (10.9), or of a
+            // caller it does not admit, which read nothing and which this
+            // end cannot tell apart. Said in the words a caller tells
+            // apart, for nothing of its own work went out.
             Err(p::Outcome::Unavailable { why, .. })
                 if why != p::Passing::Timeout && !conn.heard() =>
             {
