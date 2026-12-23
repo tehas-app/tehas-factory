@@ -2787,7 +2787,7 @@ The update's plugins step asks each signing repository the release names for the
 | Status | When |
 | --- | --- |
 | 0 | Every label is there and every granting label is pinned |
-| 1 | A label could not be made, a granting label could not be pinned or is not the pinned one, or the adapter cannot run now |
+| 1 | A label could not be made or, with an upstream named, is missing from the repository; the labels could not be read; a granting label could not be pinned or is not the pinned one; or the adapter cannot run now |
 | 64 | Any argument |
 | 78 | The settings are missing or malformed |
 
