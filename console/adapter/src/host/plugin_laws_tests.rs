@@ -30,8 +30,10 @@
 //! variables the host does not fill yet, each call refused by the gate
 //! with nothing sent) and the reads the plugin does not serve (each under
 //! the issue of its row of the plugin's own list), each asserted to
-//! refuse; and the laws whose one request the recordings do not hold,
-//! each asserted to miss exactly that request with nothing sent.
+//! refuse; the laws whose one request the recordings do not hold,
+//! each asserted to miss exactly that request with nothing sent; and the
+//! laws the recordings leave not run, each under the plugin's ticket,
+//! run, and its line not run only where the law does not pass.
 //!
 //! The harness reads its variables in one place, [`named`], and every
 //! test that reads them goes through it. Their 2.1 names,
@@ -262,6 +264,11 @@ impl Asked {
 /// answer is.
 struct Exchange {
     asked: Asked,
+    /// The route it is a call of, by its operation, the instance it was
+    /// called for, `owner/name`, and its arguments.
+    operation: String,
+    instance: String,
+    arguments: Vec<(String, String)>,
     recording: String,
     form: Form,
 }
@@ -288,6 +295,10 @@ impl Book {
                     _ => Form::Body,
                 };
                 let body = x.get("body").filter(|b| !b.is_null()).cloned();
+                let word = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
+                let arguments = x["arguments"].as_array().map_or_else(Vec::new, |a| {
+                    a.iter().map(|p| (word(&p[0]), word(&p[1]))).collect()
+                });
                 exchanges.push(Exchange {
                     asked: Asked {
                         origin: s(&x["outbound"]["origin"]),
@@ -297,6 +308,13 @@ impl Book {
                         body,
                         text: x["query_sha256"].as_str().map(str::to_string),
                     },
+                    operation: word(&x["operation"]),
+                    instance: format!(
+                        "{}/{}",
+                        word(&x["instance"]["owner"]),
+                        word(&x["instance"]["repo"])
+                    ),
+                    arguments,
                     recording: s(&x["recording"]),
                     form,
                 });
@@ -314,6 +332,158 @@ impl Book {
         let x = self.exchanges.iter().find(|x| x.asked == *asked)?;
         Some((root.join(&x.recording), x.form))
     }
+}
+
+/// The id and the time `time` that the book's answer to the route
+/// `operation` for `repository` and the number `no`, any query, gives its
+/// item whose text is `body`: what the site gave it when the answer was
+/// captured. None where the book holds no such answer or item, or the
+/// item no id or time.
+// No filter by GET: an operation names one route of one method, and both routes asked are reads.
+fn recorded_item(
+    book: &Book,
+    (operation, repository, no): (&str, &str, u64),
+    body: &str,
+    time: &str,
+) -> Option<(u64, At)> {
+    let root = book.root.as_ref()?;
+    let number = ("number".to_string(), no.to_string());
+    let x = book.exchanges.iter().find(|x| {
+        x.operation == operation && x.instance == repository && x.arguments.contains(&number)
+    })?;
+    let answer = answer_of(&root.join(&x.recording), x.form);
+    let items: serde_json::Value = serde_json::from_slice(&answer.body).ok()?;
+    let item = items.as_array()?.iter().find(|i| i["body"] == body)?;
+    let at = tehas_ports::events::rfc3339::read(item[time].as_str()?)?;
+    Some((item["id"].as_u64()?, at))
+}
+
+/// The text the site gave the ticket `no` of `repository` in the book's
+/// answers to the ticket search, the read a search hit comes from: a
+/// digest carries no text, and the book holds no read of the ticket
+/// itself for every hit. None where no search answer holds the ticket
+/// with a text.
+fn recorded_text(book: &Book, repository: &str, no: u64) -> Option<String> {
+    let root = book.root.as_ref()?;
+    book.exchanges
+        .iter()
+        .filter(|x| x.operation == "SearchIssues" && x.instance == repository)
+        .find_map(|x| {
+            let answer = answer_of(&root.join(&x.recording), x.form);
+            let mut left: Vec<serde_json::Value> = vec![serde_json::from_slice(&answer.body).ok()?];
+            while let Some(v) = left.pop() {
+                match v {
+                    serde_json::Value::Object(mut o) => {
+                        let body = o.get("body").and_then(|b| b.as_str()).map(str::to_string);
+                        if o.get("number").and_then(|n| n.as_u64()) == Some(no) && body.is_some() {
+                            return body;
+                        }
+                        left.extend(std::mem::take(&mut o).into_iter().map(|(_, v)| v));
+                    }
+                    serde_json::Value::Array(a) => left.extend(a),
+                    _ => {}
+                }
+            }
+            None
+        })
+}
+
+/// A ticket's text is read from the book's search answers by its project
+/// and number; another project, a number no answer holds, or an answer
+/// of another route reads as none.
+#[test]
+fn a_recorded_text_is_read_by_its_number() {
+    let dir = temp();
+    let tests = dir.0.join("tests");
+    fs::create_dir_all(tests.join("replay")).expect("replay");
+    fs::create_dir_all(tests.join("recorded/r")).expect("recorded");
+    let answer = r#"{"data":{"search":{"nodes":[
+        {"number":4,"title":"Alpha","body":"first"},
+        {"number":5,"title":"Notes","body":"the alpha docs"}]}}}"#;
+    fs::write(tests.join("recorded/r/search.json"), answer).expect("search");
+    let row = |operation: &str| {
+        serde_json::json!({
+            "operation": operation,
+            "instance": {"owner": "acme", "repo": "widget"},
+            "outbound": {"origin": "api", "method": "POST"},
+            "sent": {"path": "/q", "query": ""},
+            "recording": "r/search.json",
+        })
+    };
+    let book = serde_json::json!({"exchanges": [row("SearchIssues")]});
+    fs::write(tests.join("replay/exchanges.json"), book.to_string()).expect("book");
+    let book = Book::open(Some(tests.clone()));
+    assert_eq!(
+        recorded_text(&book, PROJECT, 5).as_deref(),
+        Some("the alpha docs")
+    );
+    assert_eq!(recorded_text(&book, PROJECT, 4).as_deref(), Some("first"));
+    assert_eq!(recorded_text(&book, PROJECT, 6), None);
+    assert_eq!(recorded_text(&book, RELEASES, 5), None);
+    let other = serde_json::json!({"exchanges": [row("IssueList")]});
+    fs::write(tests.join("replay/exchanges.json"), other.to_string()).expect("book");
+    assert_eq!(recorded_text(&Book::open(Some(tests)), PROJECT, 5), None);
+}
+
+/// A review's id and time are read from the book's answer, by its route,
+/// project and number, its text and its time field, in the body form and
+/// the http form alike; another route, project or number, or a text or a
+/// time the answer does not hold, reads as none.
+#[test]
+fn a_recorded_item_is_read_by_its_text() {
+    let dir = temp();
+    let tests = dir.0.join("tests");
+    fs::create_dir_all(tests.join("replay")).expect("replay");
+    fs::create_dir_all(tests.join("recorded/r")).expect("recorded");
+    let answer = r#"[{"id":5,"body":"other","submitted_at":"2026-01-01T00:00:00Z"},
+        {"id":4242,"body":"looks well done","submitted_at":"2026-12-22T10:11:12Z"}]"#;
+    fs::write(tests.join("recorded/r/body.json"), answer).expect("body");
+    let http = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\r\n{answer}");
+    fs::write(tests.join("recorded/r/http"), http).expect("http");
+    let row = |no: &str, recording: &str, form: &str| {
+        serde_json::json!({
+            "operation": "pulls.reviews",
+            "instance": {"owner": "acme", "repo": "widget"},
+            "arguments": [["number", no]],
+            "outbound": {"origin": "api", "method": "GET"},
+            "sent": {"path": format!("/{no}"), "query": "per_page=100&page=1"},
+            "recording": recording,
+            "form": form,
+        })
+    };
+    let book = serde_json::json!({"exchanges": [
+        row("21", "r/body.json", "body"),
+        row("22", "r/http", "http"),
+    ]});
+    fs::write(tests.join("replay/exchanges.json"), book.to_string()).expect("book");
+    let book = Book::open(Some(tests));
+    let at = tehas_ports::events::rfc3339::read("2026-12-22T10:11:12Z").expect("a time");
+    let read = |n, body, time| recorded_item(&book, ("pulls.reviews", PROJECT, n), body, time);
+    assert_eq!(
+        read(21, "looks well done", "submitted_at"),
+        Some((4242, at))
+    );
+    assert_eq!(
+        read(22, "looks well done", "submitted_at"),
+        Some((4242, at))
+    );
+    assert_eq!(read(23, "looks well done", "submitted_at"), None);
+    assert_eq!(read(21, "not said", "submitted_at"), None);
+    assert_eq!(read(21, "looks well done", "created_at"), None);
+    let other = recorded_item(
+        &book,
+        ("pulls.reviews", RELEASES, 21),
+        "looks well done",
+        "submitted_at",
+    );
+    assert_eq!(other, None);
+    let notes = recorded_item(
+        &book,
+        ("pulls.review_comments", PROJECT, 21),
+        "looks well done",
+        "submitted_at",
+    );
+    assert_eq!(notes, None);
 }
 
 /// The answer a recording holds, as the wire hands it to the gate.
@@ -477,6 +647,26 @@ impl Given for Pass {
 
     fn bounded(&mut self, end: At, call: Option<(&str, &dyn Fn(&str) -> Option<Vec<String>>)>) {
         self.data.bounded(end, call);
+    }
+
+    // `bounded_export` is not passed on: the host enters the credential
+    // export on an adapter of its own data, never on this pass, and the
+    // laws reach the console socket alone.
+
+    fn owner(&mut self, bot: Option<NonZeroU64>) {
+        self.data.owner(bot);
+    }
+
+    fn stranger(&mut self, bare: bool) {
+        self.data.stranger(bare);
+    }
+
+    fn standing_read(
+        &self,
+        asked: &str,
+        login: Option<&str>,
+    ) -> Option<tehas_adapter_api::shim::StandingRead> {
+        self.data.standing_read(asked, login)
     }
 
     fn made_request(&self) -> bool {
@@ -840,8 +1030,16 @@ impl Laws {
     }
 
     /// The host serving the component for `repository`, `owner/name`: one
-    /// table, one gate per pass sending through the recordings.
+    /// table, one gate per pass sending through the recordings. Its site
+    /// pins no project id.
     fn serve(&self, repository: &str) -> Served {
+        self.serve_pinned(repository, None)
+    }
+
+    /// As [`Laws::serve`], its site pinned to the project id `pin`, as
+    /// core connects with the id on record: every write and push remote
+    /// is held to a project of that id.
+    fn serve_pinned(&self, repository: &str, pin: Option<ProjectId>) -> Served {
         let (engine, component, linker) = compiled(&self.wasm).clone();
         let table = if self.staged {
             instance_table(&self.dist, repository)
@@ -927,7 +1125,7 @@ impl Laws {
         .expect("the sockets bind");
         let lent = Arc::new(Lent::default());
         let site: Arc<dyn Site> =
-            match AdapterSite::connect_lending(&dir.0, Socket::Console, Ok(None), lent) {
+            match AdapterSite::connect_lending(&dir.0, Socket::Console, Ok(pin), lent) {
                 Ok(site) => Arc::new(site),
                 Err(down) => Arc::new(Unreached { why: down.why }),
             };
@@ -977,8 +1175,6 @@ impl Lender for Lent {
 /// brings it to run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Why {
-    /// The plugin opens no write handle at this release.
-    Writes,
     /// The plugin serves no facts: no document reads them.
     Facts,
     /// The plugin serves no checks: no document reads them.
@@ -992,8 +1188,6 @@ enum Why {
     Unrecorded,
     /// The plugin serves no answer of whether an account may write.
     MayWrite,
-    /// The plugin serves no blueprint's text, which the markers are read in.
-    MarkerText,
     /// The host gives no words for the route of the call: its gate
     /// refuses the request before any send. It covers the cursor word
     /// too: the host fills no cursor of a paged read, so a sample whose
@@ -1003,29 +1197,67 @@ enum Why {
     /// A read the plugin does not serve at this release, under the issue
     /// of its row in the plugin's own list of what it does not serve.
     NotServed(&'static str),
+    /// A law the recordings of the seeded repository leave not run, under
+    /// the plugin's ticket of its row in the plugin's own list of the port
+    /// laws left not run: no static book can make it pass. The law is run,
+    /// and its line stands only where it does not pass.
+    LeftNotRun(&'static str),
+    /// A law that passes only on a host that leaves an optional argument
+    /// with no value out of the variables, where this host sends it as a
+    /// null: the code host reads a null milestone as the tickets with no
+    /// milestone. As a law left not run, the law is run and its line
+    /// stands only where it does not pass; it runs once the host's cure
+    /// is joined.
+    NullArgument,
 }
 
-/// The issues of the plugin's rows of the reads it does not serve that
-/// a law of [`NOT_RUN`] names: the readers not registered, the issue's
-/// own read, and the newest tags.
+/// The issue of the plugin's rows of the reads it does not serve that a
+/// law of [`NOT_RUN`] names: the readers not registered.
 const NO_READER: &str = "tehas-app/tehas-plugin-github#57";
-const NO_ISSUE_READ: &str = "tehas-app/tehas-factory#4603";
-const NO_NEWEST_TAGS: &str = "tehas-app/tehas-factory#4605";
+
+/// The plugin's tickets of the port laws the recordings leave not run: a
+/// request a static book answers one way where the law needs it answered
+/// before and after a step, check runs of a second App, a call the host's
+/// gate refuses before any request, a public repository, the cite the
+/// plugin does not render, a text edit of a body with an unreadable
+/// marker, the change readers' relation of an author, the order of the
+/// recent tags, and the recordings to take again at the next token: the
+/// history reads and change comments captured at two moments, a login no
+/// account holds, and the two spellings of one account.
+const STATIC_BOOK: &str = "tehas-app/tehas-plugin-github#340";
+const TWO_APPS: &str = "tehas-app/tehas-plugin-github#341";
+const HOST_GATE: &str = "tehas-app/tehas-plugin-github#342";
+const PUBLIC_REPO: &str = "tehas-app/tehas-plugin-github#343";
+const CITED_MARKER: &str = "tehas-app/tehas-plugin-github#339";
+const UNREADABLE_EDIT: &str = "tehas-app/tehas-plugin-github#344";
+const CHANGE_RELATION: &str = "tehas-app/tehas-plugin-github#345";
+const TAG_ORDER: &str = "tehas-app/tehas-plugin-github#346";
+const NEXT_CAPTURE: &str = "tehas-app/tehas-plugin-github#347";
 
 impl Why {
     /// The reason and its issue, as the score line gives them.
     fn line(self) -> String {
         let line = match self {
-            Why::Writes => "the write handles refuse at their opening tehas-app/tehas-plugin-github#56",
             Why::Facts => "the facts are not served tehas-app/tehas-factory#4601",
             Why::Checks => "the checks are not served tehas-app/tehas-factory#4602",
             Why::Last => "a Last window is not served tehas-app/tehas-factory#4540",
             Why::Samples => "the sample's call is not served tehas-app/tehas-factory#4598",
             Why::Unrecorded => "the requests are not recorded tehas-app/tehas-factory#4606",
-            Why::MayWrite => "whether an account may write is not served tehas-app/tehas-plugin-github#57",
-            Why::MarkerText => "a blueprint's text, which holds the markers, is not served tehas-app/tehas-plugin-github#58",
-            Why::HostWords => "the host gives no words for this route yet tehas-app/tehas-factory#4606",
-            Why::NotServed(issue) => return format!("a read the plugin does not serve at rc.5 {issue}"),
+            Why::MayWrite => {
+                return format!("whether an account may write is not served {NO_READER}")
+            }
+            Why::HostWords => {
+                "the host gives no words for this route yet tehas-app/tehas-factory#4606"
+            }
+            Why::NotServed(issue) => {
+                return format!("a read the plugin does not serve at rc.5 {issue}")
+            }
+            Why::LeftNotRun(issue) => {
+                return format!("no recording can make this law pass {issue}")
+            }
+            Why::NullArgument => {
+                "the host sends an argument with no value as a null tehas-app/tehas-factory#5729"
+            }
         };
         line.to_string()
     }
@@ -1040,83 +1272,13 @@ impl Why {
 /// nothing sent.
 #[derive(Clone, Copy, Debug)]
 enum Probe {
-    /// The opening of a tickets write handle.
-    TicketWrites,
-    /// The opening of a blueprints write handle.
-    BlueprintWrites,
-    /// The opening of a code host write handle.
-    CodeHostWrites,
-    /// The checks at the recorded head.
-    Checks,
-    /// The newest two events of ticket 7.
-    Last,
-    /// Whether alice may write.
-    MayWrite,
-    /// Blueprint 7, its text.
-    Text,
-    /// A search of the tickets' titles for `alpha`.
-    TicketSearch,
-    /// A search of the blueprints' titles for `alpha`.
-    BlueprintSearch,
-    /// The newest two tickets.
-    Recent,
-    /// The count of every ticket.
-    Count,
-    /// The list of the tickets carrying the epic mark.
-    CarryingOne,
-    /// The list of the tickets ticket 7 blocks.
-    BlockerOne,
-    /// The list of the tickets that are parts of ticket 7.
-    PartOne,
-    /// The list of the tickets that mention ticket 7.
-    MentionOne,
-    /// The parts of ticket 7.
-    Parts,
-    /// The recorded tickets, several at once.
-    Several,
-    /// The recorded tickets, several at once, each with its closer.
-    SeveralWithClosers,
-    /// Every change carrying the refreshing mark.
-    ChangesCarrying,
-    /// Tickets 7 and 27 and change 21 as blockers.
-    AsBlockers,
-    /// The edits of blueprint 7's body.
-    BodyEdits,
-    /// The edits of the bodies of blueprints 7, 8, 9999 and 7 together.
-    BodyEditsTogether,
-    /// The account of the login `tehas-app`.
-    Account,
-    /// The standing of alice.
-    Standing,
-    /// The tickets' delta from the start.
-    TicketsDelta,
-    /// The blueprints' delta from the start.
-    BlueprintsDelta,
-    /// Ticket 7.
-    Ticket,
-    /// The attachments of blueprint 7.
-    Attachments,
-    /// The newest two tags.
-    RecentTags,
-    /// The latest release.
-    LatestRelease,
-    /// The reviews of change 21.
-    Reviews,
-    /// The conversation of change 21.
-    Conversation,
     /// Every change, with its body.
     ChangesWithBodies,
     /// A remote to fetch, at read scope.
     Remote,
-    /// A remote to push, at full scope.
-    PushRemote,
-    /// The tickets closed since the epoch, the one request both closed
-    /// since laws ask first.
+    /// The tickets closed since the epoch, the one request of it both
+    /// closed since laws of the table ask.
     ClosedSince,
-    /// Ticket 7 as a work item, with a window of history per kind.
-    WorkItem,
-    /// The open work, each with a window of its history.
-    OpenWorkHistory,
 }
 
 /// The one answer of a read of several: the first answer that is not
@@ -1136,169 +1298,11 @@ impl Probe {
     /// The call, asked of `s`; the opening of a handle refused is the
     /// call refused.
     fn ask(self, s: &dyn Site) -> Got<()> {
-        let invalid = || Outcome::Refused(Refusal::Invalid);
         let every = || ChangeFilter {
             states: ChangeStates::All,
             ..Default::default()
         };
-        let by_kind = || {
-            let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
-            ask.history = Some(Window::Last(n32(2)));
-            ask.history_by_kind = vec![
-                (HappenedKind::Marked, Window::Whole(b(50))),
-                (HappenedKind::Unmarked, Window::Last(n32(1))),
-            ];
-            ask
-        };
-        let with_history = || {
-            let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
-            ask.history = Some(Window::Whole(b(3)));
-            ask
-        };
         match self {
-            Probe::TicketWrites => s.ticket_writes(&full(), C).map(drop),
-            Probe::BlueprintWrites => s.blueprint_writes(&full(), C).map(drop),
-            Probe::CodeHostWrites => s.code_host_writes(&full(), C).map(drop),
-            Probe::Checks => s
-                .code_host(&full(), C)
-                .and_then(|mut h| h.checks(&head(), None))
-                .map(drop),
-            Probe::Last => s
-                .tickets(&full(), C)
-                .and_then(|mut h| h.history(&k(7), Window::Last(n32(2)), None))
-                .map(drop),
-            Probe::MayWrite => s
-                .code_host(&full(), C)
-                .and_then(|mut h| h.may_write(&Login::new("alice")))
-                .map(drop),
-            Probe::Text => s
-                .blueprints(&full(), C)
-                .and_then(|mut h| h.blueprint(bp(7), Depth::Cut { notes: 0 }))
-                .map(drop),
-            Probe::TicketSearch => s
-                .tickets(&full(), C)
-                .and_then(|mut h| h.search("alpha", Within::Titles, None, n32(50)))
-                .map(drop),
-            Probe::BlueprintSearch => s
-                .blueprints(&full(), C)
-                .and_then(|mut h| h.search("alpha", Within::Titles, None, n32(50)))
-                .map(drop),
-            Probe::Recent => s
-                .tickets(&full(), C)
-                .and_then(|mut h| h.recent(&Filter::default(), n32(2)))
-                .map(drop),
-            Probe::Count => s
-                .tickets(&full(), C)
-                .and_then(|mut h| h.count(&Filter::default()))
-                .map(drop),
-            Probe::CarryingOne => {
-                let one = Filter {
-                    carrying: vec![Mark::Epic],
-                    ..Filter::default()
-                };
-                s.tickets(&full(), C)
-                    .and_then(|mut h| h.list(&one, b(50)))
-                    .map(drop)
-            }
-            Probe::BlockerOne => {
-                let one = Filter {
-                    blocker: Some(k(7)),
-                    ..Filter::default()
-                };
-                s.tickets(&full(), C)
-                    .and_then(|mut h| h.list(&one, b(50)))
-                    .map(drop)
-            }
-            Probe::PartOne => {
-                let one = Filter {
-                    part: Some(k(7)),
-                    ..Filter::default()
-                };
-                s.tickets(&full(), C)
-                    .and_then(|mut h| h.list(&one, b(50)))
-                    .map(drop)
-            }
-            Probe::MentionOne => {
-                let one = Filter {
-                    mention: Some(k(7)),
-                    ..Filter::default()
-                };
-                s.tickets(&full(), C)
-                    .and_then(|mut h| h.list(&one, b(50)))
-                    .map(drop)
-            }
-            Probe::Parts => s
-                .tickets(&full(), C)
-                .and_then(|mut h| h.parts(&k(7)))
-                .map(drop),
-            Probe::Several => s
-                .tickets(&full(), C)
-                .and_then(|mut h| of_several(h.several(&keys()), invalid())),
-            Probe::SeveralWithClosers => s
-                .tickets(&full(), C)
-                .and_then(|mut h| of_several(h.several_with_closers(&keys()), invalid())),
-            Probe::ChangesCarrying => {
-                let carrying = ChangeFilter {
-                    carrying: vec![Mark::State(State::Refreshing)],
-                    ..every()
-                };
-                s.code_host(&full(), C)
-                    .and_then(|mut h| h.changes(&carrying, ALL_MAX))
-                    .map(drop)
-            }
-            Probe::AsBlockers => {
-                let n = |x| NonZeroU64::new(x).unwrap();
-                s.board(&full(), C)
-                    .and_then(|mut h| of_several(h.as_blockers(&[n(7), n(27), n(21)]), invalid()))
-            }
-            Probe::BodyEdits => s
-                .blueprints(&full(), C)
-                .and_then(|mut h| h.body_edits(bp(7), ALL_MAX))
-                .map(drop),
-            Probe::BodyEditsTogether => s
-                .blueprints(&full(), C)
-                .and_then(|mut h| h.body_edits_together(&[bp(7), bp(8), bp(9999), bp(7)], ALL_MAX))
-                .map(drop),
-            Probe::Account => s
-                .identity(&full(), C)
-                .and_then(|mut h| h.account_by_login(&Login::new("tehas-app")))
-                .map(drop),
-            Probe::Standing => s
-                .identity(&full(), C)
-                .and_then(|mut h| h.standing(&AccountId::new("id-alice")))
-                .map(drop),
-            Probe::TicketsDelta => s
-                .tickets(&full(), C)
-                .and_then(|mut h| h.delta(None, b(1)))
-                .map(drop),
-            Probe::BlueprintsDelta => s
-                .blueprints(&full(), C)
-                .and_then(|mut h| h.delta(None, b(1)))
-                .map(drop),
-            Probe::Ticket => s
-                .tickets(&full(), C)
-                .and_then(|mut h| h.ticket(&k(7), Depth::Cut { notes: 0 }, None))
-                .map(drop),
-            Probe::Attachments => s
-                .blueprints(&full(), C)
-                .and_then(|mut h| h.attachments(bp(7)))
-                .map(drop),
-            Probe::RecentTags => s
-                .code_host(&full(), C)
-                .and_then(|mut h| h.recent_tags(n32(2)))
-                .map(drop),
-            Probe::LatestRelease => s
-                .code_host(&full(), C)
-                .and_then(|mut h| h.latest_release())
-                .map(drop),
-            Probe::Reviews => s
-                .code_host(&full(), C)
-                .and_then(|mut h| h.reviews(cn(21), ALL_MAX))
-                .map(drop),
-            Probe::Conversation => s
-                .code_host(&full(), C)
-                .and_then(|mut h| h.conversation(cn(21), ALL_MAX))
-                .map(drop),
             Probe::ChangesWithBodies => {
                 let bodies = ChangeFilter {
                     bodies: true,
@@ -1312,21 +1316,9 @@ impl Probe {
                 .code_host(&Actor::Ours(Scope::Read), C)
                 .and_then(|mut h| h.remote(Access::Fetch))
                 .map(drop),
-            Probe::PushRemote => s
-                .code_host(&full(), C)
-                .and_then(|mut h| h.remote(Access::Push))
-                .map(drop),
             Probe::ClosedSince => s
                 .tickets(&full(), C)
                 .and_then(|mut h| h.closed_since(&Filter::default(), At::new(0), b(50)))
-                .map(drop),
-            Probe::WorkItem => s
-                .board(&full(), C)
-                .and_then(|mut h| h.work_item(&k(7), &by_kind()))
-                .map(drop),
-            Probe::OpenWorkHistory => s
-                .board(&full(), C)
-                .and_then(|mut h| h.open_work(&with_history(), b(50)))
                 .map(drop),
         }
     }
@@ -1368,7 +1360,12 @@ use Probe as P;
 /// and issue. It holds the plugin's refusals, the host's missing words
 /// (`Why::HostWords`), the plugin's unserved reads (`Why::NotServed`,
 /// each under its own issue) and the requests the recordings do not hold
-/// (`Why::Unrecorded`). A law of a row is not run only where every call
+/// (`Why::Unrecorded`), and the laws the recordings leave not run
+/// (`Why::LeftNotRun`, each under its plugin ticket, its law run and its
+/// line standing only where the law does not pass), and the laws that
+/// pass only on a host that leaves an argument with no value out
+/// (`Why::NullArgument`, run and judged so too). Any other law of a
+/// row is not run only where every call
 /// of its row is refused (`Score::refuses`): refused invalid by the
 /// host's gate with nothing sent for the host's missing words, answered
 /// unavailable with nothing sent from one miss of its one request for the
@@ -1384,93 +1381,34 @@ use Probe as P;
 /// socket stay outside it (`NO_WIRING`, `NO_LEDGER`, `NO_SINKS`).
 #[rustfmt::skip]
 const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
-    ("tickets", L("a_mark_event_names_the_marks_id"), Why::Writes, &[P::TicketWrites]),
-    ("tickets", L("a_renamed_mark_keeps_its_id"), Why::Writes, &[P::TicketWrites]),
-    ("tickets", L("removing_an_absent_mark_is_done"), Why::Writes, &[P::TicketWrites]),
-    ("tickets", L("closing_a_closed_ticket_is_done"), Why::Writes, &[P::TicketWrites]),
-    ("tickets", L("a_part_of_another_parent_is_refused"), Why::Writes, &[P::TicketWrites]),
-    ("tickets", L("an_account_that_cannot_be_assigned_is_refused"), Why::Writes, &[P::TicketWrites]),
-    ("tickets", L("a_part_has_its_own_title"), Why::HostWords, &[P::Parts, P::Several]),
-    ("writes", L("a_write_is_idempotent_by_its_inputs"), Why::Writes, &[P::TicketWrites, P::BlueprintWrites, P::CodeHostWrites]),
-    ("code_host", L("a_release_gives_its_notes"), Why::Writes, &[P::CodeHostWrites]),
-    ("code_host", L("the_sites_way_merges_and_an_unknown_one_is_refused"), Why::Writes, &[P::CodeHostWrites]),
-    ("code_host", L("checks_hold_the_newest_run_of_each_app_and_name"), Why::Checks, &[P::Checks]),
-    ("code_host", L("two_apps_runs_of_one_name_are_both_held"), Why::Checks, &[P::Checks]),
-    ("code_host", L("two_suites_runs_of_one_name_are_both_held"), Why::Checks, &[P::Checks]),
-    ("code_host", L("a_failed_status_beside_a_passing_run_fails"), Why::Checks, &[P::Checks]),
-    ("code_host", L("branch_checks_are_the_branch_then_its_checks"), Why::Checks, &[P::Checks]),
-    ("code_host", L("may_write_never_guesses_a_name_it_does_not_know"), Why::MayWrite, &[P::MayWrite]),
-    ("code_host", L("merge_at_a_moved_head_is_a_conflict"), Why::Writes, &[P::CodeHostWrites]),
-    ("code_host", L("merge_at_the_proposed_head"), Why::Writes, &[P::CodeHostWrites]),
-    ("code_host", L("a_closed_proposal_opens_anew"), Why::Writes, &[P::CodeHostWrites]),
-    ("code_host", L("takeover_by_shape"), Why::Writes, &[P::CodeHostWrites]),
-    ("lists", L("more_is_exact"), Why::Last, &[P::Last]),
-    ("lists", L("last_n_is_never_cut"), Why::Last, &[P::Last]),
-    ("blueprints", L("only_its_own_comment_is_edited"), Why::Writes, &[P::BlueprintWrites]),
-    ("blueprints", L("an_edit_moves_the_revision"), Why::Writes, &[P::BlueprintWrites]),
-    ("marks", L("prepare_one_makes_the_mark_held"), Why::Writes, &[P::TicketWrites]),
-    ("marks", L("a_cited_mark_reads_back_as_its_name"), Why::Writes, &[P::BlueprintWrites]),
-    ("marks", L("a_mark_keeps_its_time_over_a_rename"), Why::Writes, &[P::TicketWrites]),
-    ("delta", L("a_change_comment_is_in_the_change_delta"), Why::Writes, &[P::CodeHostWrites]),
-    ("markers", L("a_quoted_marker_is_no_marker"), Why::MarkerText, &[P::Text]),
-    ("markers", L("a_bad_field_is_unreadable"), Why::MarkerText, &[P::Text]),
-    ("markers", L("leading_zeros_are_unreadable"), Why::MarkerText, &[P::Text]),
-    ("markers", L("a_list_over_its_limit_is_unreadable"), Why::MarkerText, &[P::Text]),
-    ("markers", L("a_bare_marker_is_bare"), Why::MarkerText, &[P::Text]),
-    ("markers", L("words_without_a_field_are_prose"), Why::MarkerText, &[P::Text]),
-    ("markers", L("markers_keep_their_order"), Why::MarkerText, &[P::Text]),
-    ("markers", L("a_block_without_its_close_is_unreadable"), Why::MarkerText, &[P::Text]),
-    ("markers", L("a_cited_marker_is_no_marker"), Why::Writes, &[P::BlueprintWrites]),
-    ("markers", L("an_unreadable_marker_is_kept"), Why::Writes, &[P::BlueprintWrites]),
-    ("scopes", L("an_agent_makes_no_file_write_and_no_push"), Why::Writes, &[P::CodeHostWrites]),
-    ("scopes", L("an_agent_merges_and_tags_nothing"), Why::Writes, &[P::CodeHostWrites]),
-    ("scopes", L("a_cycle_merges_and_tags_nothing"), Why::Writes, &[P::CodeHostWrites]),
-    ("scopes", L("a_cycle_marks_and_closes_nothing"), Why::Writes, &[P::CodeHostWrites]),
-    ("scopes", L("a_cycle_with_the_merge_grant_merges_its_own_change"), Why::Writes, &[P::CodeHostWrites]),
-    ("scopes", L("a_cycle_marks_and_closes_no_ticket"), Why::Writes, &[P::TicketWrites]),
-    ("pin", L("its_own_project_is_written"), Why::Writes, &[P::TicketWrites]),
-    ("pin", L("another_projects_id_writes_nothing"), Why::Writes, &[P::TicketWrites]),
-    ("tickets", L("recent_is_newest_updated_first"), Why::HostWords, &[P::Recent]),
-    ("tickets", L("count_is_the_lists_length"), Why::HostWords, &[P::Count]),
-    ("tickets", L("carrying_any_takes_any_of_the_marks"), Why::HostWords, &[P::CarryingOne]),
-    ("tickets", L("blocker_takes_the_tickets_it_blocks"), Why::HostWords, &[P::BlockerOne]),
-    ("tickets", L("part_takes_the_parts_of_it"), Why::HostWords, &[P::PartOne]),
-    ("tickets", L("mention_takes_the_tickets_that_mention_it"), Why::HostWords, &[P::MentionOne]),
-    ("tickets", L("a_parent_holds_its_parts"), Why::HostWords, &[P::Parts]),
-    ("tickets", L("a_stable_id_survives_a_move"), Why::HostWords, &[P::Several]),
-    ("tickets", L("stable_ids_are_each_ones"), Why::HostWords, &[P::Several]),
-    ("tickets", L("every_digest_answers_parent_or_refuses"), Why::HostWords, &[P::Parts]),
-    ("tickets", L("every_label_is_in_labels_in_order"), Why::HostWords, &[P::Several]),
-    ("tickets", L("several_carries_each_closer"), Why::HostWords, &[P::Several, P::SeveralWithClosers]),
-    ("search", L("first_n_by_relevance"), Why::HostWords, &[P::BlueprintSearch]),
-    ("search", L("titles_only_matches_titles"), Why::HostWords, &[P::BlueprintSearch]),
-    ("search", L("words_never_widen"), Why::HostWords, &[P::TicketSearch]),
-    ("board", L("as_blockers_name_each_number"), Why::HostWords, &[P::AsBlockers]),
-    ("blueprints", L("several_edits_are_each_ones"), Why::HostWords, &[P::BodyEdits, P::BodyEditsTogether]),
-    ("code_host", L("carrying_takes_changes_with_every_mark"), Why::HostWords, &[P::ChangesCarrying]),
-    ("identity", L("an_accounts_spellings_fold_to_one_login"), Why::NotServed(NO_READER), &[P::Account]),
-    ("identity", L("standings_are_ranked"), Why::NotServed(NO_READER), &[P::Standing]),
-    ("delta", L("tickets_page_on"), Why::NotServed(NO_READER), &[P::TicketsDelta]),
-    ("delta", L("blueprints_page_on"), Why::NotServed(NO_READER), &[P::BlueprintsDelta]),
-    ("delta", L("a_changed_ticket_has_its_parts"), Why::NotServed(NO_READER), &[P::TicketsDelta]),
-    ("blueprints", L("an_attachment_has_a_link_and_a_pasted_one_no_name"), Why::NotServed(NO_READER), &[P::Attachments]),
-    ("code_host", L("a_change_gives_its_reviews_and_notes"), Why::NotServed(NO_READER), &[P::Reviews]),
-    ("code_host", L("a_change_without_reviews_gives_none"), Why::NotServed(NO_READER), &[P::Reviews]),
-    ("code_host", L("conversation_is_the_changes_conversation"), Why::NotServed(NO_READER), &[P::Conversation]),
-    ("code_host", L("updated_is_at_or_after_every_time"), Why::NotServed(NO_READER), &[P::ChangesWithBodies]),
-    ("code_host", L("a_change_gives_its_base_and_what_its_text_closes"), Why::NotServed(NO_READER), &[P::ChangesWithBodies]),
-    ("scopes", L("read_scope_fetches_and_writes_nothing"), Why::NotServed(NO_READER), &[P::Remote]),
-    ("board", L("one_item_fails_alone"), Why::NotServed(NO_READER), &[P::OpenWorkHistory]),
-    ("board", L("a_window_per_kind_cuts_no_other"), Why::NotServed(NO_READER), &[P::WorkItem]),
-    ("anonymous", L("reads_public_releases_and_writes_nothing"), Why::NotServed(NO_READER), &[P::LatestRelease]),
-    ("pin", L("another_projects_id_gives_no_push_remote"), Why::NotServed(NO_READER), &[P::PushRemote]),
-    ("cites", L("a_link_is_the_items_own"), Why::NotServed(NO_ISSUE_READ), &[P::Ticket, P::Text]),
-    ("tickets", L("a_ticket_names_its_target_as_targets_does"), Why::NotServed(NO_ISSUE_READ), &[P::Ticket]),
-    ("history", L("oldest_first"), Why::NotServed(NO_ISSUE_READ), &[P::Ticket]),
-    ("blueprints", L("attachments_in_a_text_are_the_blueprints"), Why::NotServed(NO_ISSUE_READ), &[P::Text]),
-    ("blueprints", L("an_authors_relation_is_given"), Why::NotServed(NO_ISSUE_READ), &[P::Text]),
-    ("blueprints", L("a_changes_number_is_no_blueprint"), Why::NotServed(NO_ISSUE_READ), &[P::Text]),
-    ("code_host", L("recent_tags_and_releases_are_newest_first"), Why::NotServed(NO_NEWEST_TAGS), &[P::RecentTags]),
+    ("tickets", L("a_renamed_mark_keeps_its_id"), Why::LeftNotRun(STATIC_BOOK), &[]),
+    ("code_host", L("the_sites_way_merges_and_an_unknown_one_is_refused"), Why::LeftNotRun(STATIC_BOOK), &[]),
+    ("code_host", L("two_apps_runs_of_one_name_are_both_held"), Why::LeftNotRun(TWO_APPS), &[]),
+    ("code_host", L("may_write_never_guesses_a_name_it_does_not_know"), Why::LeftNotRun(NEXT_CAPTURE), &[]),
+    ("code_host", L("merge_at_a_moved_head_is_a_conflict"), Why::LeftNotRun(STATIC_BOOK), &[]),
+    ("code_host", L("merge_at_the_proposed_head"), Why::LeftNotRun(STATIC_BOOK), &[]),
+    ("code_host", L("a_closed_proposal_opens_anew"), Why::LeftNotRun(STATIC_BOOK), &[]),
+    ("code_host", L("takeover_by_shape"), Why::LeftNotRun(STATIC_BOOK), &[]),
+    ("blueprints", L("only_its_own_comment_is_edited"), Why::LeftNotRun(STATIC_BOOK), &[]),
+    ("blueprints", L("an_edit_moves_the_revision"), Why::LeftNotRun(STATIC_BOOK), &[]),
+    ("marks", L("prepare_one_makes_the_mark_held"), Why::LeftNotRun(STATIC_BOOK), &[]),
+    ("marks", L("a_mark_keeps_its_time_over_a_rename"), Why::LeftNotRun(STATIC_BOOK), &[]),
+    ("markers", L("a_cited_marker_is_no_marker"), Why::LeftNotRun(CITED_MARKER), &[]),
+    ("markers", L("an_unreadable_marker_is_kept"), Why::LeftNotRun(UNREADABLE_EDIT), &[]),
+    ("scopes", L("a_cycle_with_the_merge_grant_merges_its_own_change"), Why::LeftNotRun(STATIC_BOOK), &[]),
+    ("pin", L("its_own_project_is_written"), Why::LeftNotRun(STATIC_BOOK), &[]),
+    ("tickets", L("blocker_takes_the_tickets_it_blocks"), Why::LeftNotRun(HOST_GATE), &[]),
+    ("tickets", L("part_takes_the_parts_of_it"), Why::LeftNotRun(HOST_GATE), &[]),
+    ("tickets", L("mention_takes_the_tickets_that_mention_it"), Why::LeftNotRun(HOST_GATE), &[]),
+    ("tickets", L("every_digest_answers_parent_or_refuses"), Why::Unrecorded, &[P::ClosedSince]),
+    ("blueprints", L("several_edits_are_each_ones"), Why::LeftNotRun(HOST_GATE), &[]),
+    ("code_host", L("carrying_takes_changes_with_every_mark"), Why::LeftNotRun(HOST_GATE), &[]),
+    ("identity", L("an_accounts_spellings_fold_to_one_login"), Why::LeftNotRun(NEXT_CAPTURE), &[]),
+    ("anonymous", L("reads_public_releases_and_writes_nothing"), Why::LeftNotRun(PUBLIC_REPO), &[]),
+    ("blueprints", L("an_authors_relation_is_given"), Why::LeftNotRun(CHANGE_RELATION), &[]),
+    ("code_host", L("recent_tags_and_releases_are_newest_first"), Why::LeftNotRun(TAG_ORDER), &[]),
+    ("history", L("oldest_first"), Why::LeftNotRun(NEXT_CAPTURE), &[]),
+    ("delta", L("changes_page_on"), Why::LeftNotRun(NEXT_CAPTURE), &[]),
     ("tickets", L("several_lists_merged_as_closed_since"), Why::Unrecorded, &[P::ClosedSince]),
     ("samples/code-host-facts", Named::Every, Why::Facts, &[]),
     ("samples/code-host-checks", Named::Every, Why::Checks, &[]),
@@ -1615,6 +1553,11 @@ impl<'a> Score<'a> {
         let row = self
             .rows()
             .find(|(_, named, ..)| matches!(named, Named::Law(l) if name.starts_with(l)));
+        if let Some((_, _, why @ (Why::LeftNotRun(_) | Why::NullArgument), _)) = row {
+            let (verdict, what) = left_line(*why, run());
+            self.line(name, verdict, &what, from);
+            return;
+        }
         if let Some((_, _, why, probes)) = row {
             let site = self.site.expect("a group of a law not run serves a host");
             let served: Vec<String> = probes
@@ -1681,6 +1624,17 @@ impl<'a> Score<'a> {
     }
 }
 
+/// The verdict and the words of the line of a law the recordings leave
+/// not run, from what the law gave when it was run: not run, under its
+/// reason and ticket, where it does not pass; where it passes, a fail
+/// that says its row stands over a law that passes.
+fn left_line(why: Why, ran: Law) -> (&'static str, String) {
+    match ran {
+        Ok(()) => ("fail", format!("listed not run ({why:?}) but it passes")),
+        Err(_) => ("not run", why.line()),
+    }
+}
+
 /// Whether `got` is the host's refusal of a call it gives no words for:
 /// refused invalid, with each request `asked` refused by the gate on its
 /// route and none sent, held or missed.
@@ -1736,63 +1690,156 @@ fn missed_alone<T>(got: &Got<T>, asked: &[String], bodies: &[&str]) -> bool {
 /// a group the harness scores, and its samples' rows sample files.
 #[test]
 fn the_not_run_table_names_the_ruled_reasons_alone() {
+    // The plugin's issues by number, as its own lists name them.
+    let plugin = |n: u32| format!("tehas-app/tehas-plugin-github#{n}");
     let ruled = [
-        (Why::Writes, "tehas-app/tehas-plugin-github#56"),
-        (Why::Facts, "tehas-app/tehas-factory#4601"),
-        (Why::Checks, "tehas-app/tehas-factory#4602"),
-        (Why::Last, "tehas-app/tehas-factory#4540"),
-        (Why::Samples, "tehas-app/tehas-factory#4598"),
-        (Why::Unrecorded, "tehas-app/tehas-factory#4606"),
-        (Why::MayWrite, "tehas-app/tehas-plugin-github#57"),
-        (Why::MarkerText, "tehas-app/tehas-plugin-github#58"),
-        (Why::HostWords, "tehas-app/tehas-factory#4606"),
+        (Why::Facts, "tehas-app/tehas-factory#4601".to_string()),
+        (Why::Checks, "tehas-app/tehas-factory#4602".to_string()),
+        (Why::Last, "tehas-app/tehas-factory#4540".to_string()),
+        (Why::Samples, "tehas-app/tehas-factory#4598".to_string()),
+        (Why::Unrecorded, "tehas-app/tehas-factory#4606".to_string()),
+        (Why::MayWrite, plugin(57)),
+        (Why::HostWords, "tehas-app/tehas-factory#4606".to_string()),
+        (Why::NotServed(NO_READER), plugin(57)),
+        (Why::LeftNotRun(STATIC_BOOK), plugin(340)),
+        (Why::LeftNotRun(TWO_APPS), plugin(341)),
+        (Why::LeftNotRun(HOST_GATE), plugin(342)),
+        (Why::LeftNotRun(PUBLIC_REPO), plugin(343)),
+        (Why::LeftNotRun(CITED_MARKER), plugin(339)),
+        (Why::LeftNotRun(UNREADABLE_EDIT), plugin(344)),
+        (Why::LeftNotRun(CHANGE_RELATION), plugin(345)),
+        (Why::LeftNotRun(TAG_ORDER), plugin(346)),
+        (Why::LeftNotRun(NEXT_CAPTURE), plugin(347)),
         (
-            Why::NotServed("tehas-app/tehas-plugin-github#57"),
-            "tehas-app/tehas-plugin-github#57",
-        ),
-        (
-            Why::NotServed("tehas-app/tehas-factory#4603"),
-            "tehas-app/tehas-factory#4603",
-        ),
-        (
-            Why::NotServed("tehas-app/tehas-factory#4605"),
-            "tehas-app/tehas-factory#4605",
+            Why::NullArgument,
+            "tehas-app/tehas-factory#5729".to_string(),
         ),
     ];
-    // The rows the rulings name, each by its law and its issue.
-    let ruled_rows = [
-        (
-            "scopes",
-            "read_scope_fetches_and_writes_nothing",
-            Why::NotServed("tehas-app/tehas-plugin-github#57"),
-        ),
+    // The laws an earlier ruling listed not run, which the recordings of
+    // the seeded repository now serve: each runs, and no row names it.
+    let served = [
+        ("scopes", "read_scope_fetches_and_writes_nothing"),
         (
             "code_host",
             "a_change_gives_its_base_and_what_its_text_closes",
-            Why::NotServed("tehas-app/tehas-plugin-github#57"),
         ),
-        ("lists", "last_n_is_never_cut", Why::Last),
-        (
-            "pin",
-            "another_projects_id_gives_no_push_remote",
-            Why::NotServed("tehas-app/tehas-plugin-github#57"),
-        ),
+        ("lists", "last_n_is_never_cut"),
+        ("pin", "another_projects_id_gives_no_push_remote"),
     ];
-    for (group, law, why) in ruled_rows {
+    for (group, law) in served {
         let row = NOT_RUN
             .iter()
             .find(|(of, named, ..)| *of == group && matches!(named, Named::Law(l) if *l == law));
-        assert_eq!(row.map(|(.., w, _)| *w), Some(why), "{group} {law}");
+        assert!(row.is_none(), "{group} {law}");
     }
+    // The port laws the plugin lists as left not run by the recordings of
+    // the seeded repository, each under its ticket there.
+    let left = [
+        ("tickets", "a_renamed_mark_keeps_its_id", STATIC_BOOK),
+        ("marks", "a_mark_keeps_its_time_over_a_rename", STATIC_BOOK),
+        (
+            "code_host",
+            "the_sites_way_merges_and_an_unknown_one_is_refused",
+            STATIC_BOOK,
+        ),
+        (
+            "code_host",
+            "merge_at_a_moved_head_is_a_conflict",
+            STATIC_BOOK,
+        ),
+        ("code_host", "a_closed_proposal_opens_anew", STATIC_BOOK),
+        ("code_host", "takeover_by_shape", STATIC_BOOK),
+        ("blueprints", "an_edit_moves_the_revision", STATIC_BOOK),
+        ("blueprints", "only_its_own_comment_is_edited", STATIC_BOOK),
+        (
+            "scopes",
+            "a_cycle_with_the_merge_grant_merges_its_own_change",
+            STATIC_BOOK,
+        ),
+        ("marks", "prepare_one_makes_the_mark_held", STATIC_BOOK),
+        ("pin", "its_own_project_is_written", STATIC_BOOK),
+        (
+            "code_host",
+            "two_apps_runs_of_one_name_are_both_held",
+            TWO_APPS,
+        ),
+        ("tickets", "part_takes_the_parts_of_it", HOST_GATE),
+        (
+            "tickets",
+            "mention_takes_the_tickets_that_mention_it",
+            HOST_GATE,
+        ),
+        (
+            "code_host",
+            "carrying_takes_changes_with_every_mark",
+            HOST_GATE,
+        ),
+        ("blueprints", "several_edits_are_each_ones", HOST_GATE),
+        (
+            "anonymous",
+            "reads_public_releases_and_writes_nothing",
+            PUBLIC_REPO,
+        ),
+        ("markers", "a_cited_marker_is_no_marker", CITED_MARKER),
+        ("code_host", "merge_at_the_proposed_head", STATIC_BOOK),
+        ("tickets", "blocker_takes_the_tickets_it_blocks", HOST_GATE),
+        ("markers", "an_unreadable_marker_is_kept", UNREADABLE_EDIT),
+        (
+            "blueprints",
+            "an_authors_relation_is_given",
+            CHANGE_RELATION,
+        ),
+        (
+            "code_host",
+            "recent_tags_and_releases_are_newest_first",
+            TAG_ORDER,
+        ),
+        ("history", "oldest_first", NEXT_CAPTURE),
+        ("delta", "changes_page_on", NEXT_CAPTURE),
+        (
+            "code_host",
+            "may_write_never_guesses_a_name_it_does_not_know",
+            NEXT_CAPTURE,
+        ),
+        (
+            "identity",
+            "an_accounts_spellings_fold_to_one_login",
+            NEXT_CAPTURE,
+        ),
+    ];
+    let mut listed = Vec::new();
+    for (of, named, why, _) in NOT_RUN {
+        if let (Named::Law(l), Why::LeftNotRun(ticket)) = (named, why) {
+            listed.push((*of, *l, *ticket));
+        }
+    }
+    listed.sort_unstable();
+    let mut want = left.to_vec();
+    want.sort_unstable();
+    assert_eq!(listed, want);
+    // The laws that passed only on a host that leaves an argument with no
+    // value out stood under the host's ticket until its cure was joined:
+    // the cure is joined, they run, and no row stands under the ticket.
+    let null: Vec<(&str, &str)> = NOT_RUN
+        .iter()
+        .filter_map(|(of, named, why, _)| match (named, why) {
+            (Named::Law(l), Why::NullArgument) => Some((*of, *l)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(null, Vec::<(&str, &str)>::new());
     assert!(Why::Last.line().ends_with(" tehas-app/tehas-factory#4540"));
     for (_, named, why, probes) in NOT_RUN {
-        let issue = ruled.iter().find(|(w, _)| w == why).map(|(_, i)| *i);
+        let issue = ruled.iter().find(|(w, _)| w == why).map(|(_, i)| i);
         assert!(
             issue.is_some_and(|i| why.line().ends_with(&format!(" {i}"))),
             "{why:?}"
         );
-        match named {
-            Named::Law(_) => assert!(!probes.is_empty(), "{named:?}: a law's row asks a call"),
+        match (named, why) {
+            (Named::Law(_), Why::LeftNotRun(_) | Why::NullArgument) => {
+                assert!(probes.is_empty(), "{named:?}: the law itself is run");
+            }
+            (Named::Law(_), _) => assert!(!probes.is_empty(), "{named:?}: a law's row asks a call"),
             _ => assert!(probes.is_empty(), "{named:?}: a sample's own call is asked"),
         }
     }
@@ -1840,15 +1887,15 @@ fn a_line_not_run_for_the_host_or_the_plugin_stands_only_over_a_refusal() {
             "{of}: every sample is no host words row"
         );
     }
-    for issue in [NO_READER, NO_ISSUE_READ, NO_NEWEST_TAGS] {
-        let rows = NOT_RUN
-            .iter()
-            .filter(|(.., why, _)| *why == Why::NotServed(issue));
-        assert!(rows.count() > 0, "{issue} names no row");
-        assert!(Why::NotServed(issue)
-            .line()
-            .starts_with("a read the plugin does not serve at rc.5 "));
-    }
+    let rows = NOT_RUN
+        .iter()
+        .filter(|(.., why, _)| *why == Why::NotServed(NO_READER));
+    // The two laws of reads not served are left not run under the
+    // plugin's ticket of the next capture now: no row is under this one.
+    assert_eq!(rows.count(), 0, "{NO_READER} names a row");
+    assert!(Why::NotServed(NO_READER)
+        .line()
+        .starts_with("a read the plugin does not serve at rc.5 "));
 }
 
 /// A sample line not run for the host's missing cursor word stands only
@@ -1950,11 +1997,17 @@ fn an_unrecorded_law_line_stands_only_over_its_one_miss_and_nothing_sent() {
             }
         })
         .collect();
-    assert_eq!(rows, ["several_lists_merged_as_closed_since"]);
+    assert_eq!(
+        rows,
+        [
+            "every_digest_answers_parent_or_refuses",
+            "several_lists_merged_as_closed_since"
+        ]
+    );
 }
 
 /// A line not run for any reason but the host's words and the requests
-/// not recorded (the plugin's write handles, facts, checks, `Last`
+/// not recorded (the plugin's facts, checks, `Last`
 /// windows, samples' calls, whether an account may write, a blueprint's
 /// text and the reads not served) stands only over a refusal as
 /// unsupported of a call that sent nothing: a call refused so after a
@@ -1973,21 +2026,67 @@ fn a_line_not_run_for_a_refusal_stands_only_over_a_call_that_sent_nothing() {
     for sent in [hit, miss, after] {
         assert!(!refused_unsent(&unsupported, std::slice::from_ref(&sent)));
     }
-    let refused = NOT_RUN
-        .iter()
-        .filter(|(.., why, _)| !matches!(why, Why::HostWords | Why::Unrecorded));
+    let refused = NOT_RUN.iter().filter(|(.., why, _)| {
+        !matches!(
+            why,
+            Why::HostWords | Why::Unrecorded | Why::LeftNotRun(_) | Why::NullArgument
+        )
+    });
     for (_, _, why, _) in refused {
         assert!(matches!(
             why,
-            Why::Writes
-                | Why::Facts
-                | Why::Checks
-                | Why::Last
-                | Why::Samples
-                | Why::MayWrite
-                | Why::MarkerText
-                | Why::NotServed(_)
+            Why::Facts | Why::Checks | Why::Last | Why::Samples | Why::MayWrite | Why::NotServed(_)
         ));
+    }
+}
+
+/// A line of a law the recordings leave not run stands only over a law
+/// that does not pass, under its plugin ticket: a law of such a row that
+/// passes fails, and says its row stands over a law that passes. A law
+/// that passes only on a host that leaves an argument with no value out
+/// is judged so too, under the host's ticket. Only the laws of these rows
+/// are run in place of a call; their rows ask none.
+#[test]
+fn a_line_left_not_run_stands_only_over_a_law_that_does_not_pass() {
+    let why = Why::LeftNotRun(STATIC_BOOK);
+    let broken = laws::Broken {
+        law: "tickets".to_string(),
+        what: "the rename was not seen".to_string(),
+    };
+    let (verdict, what) = left_line(why, Err(broken));
+    assert_eq!(verdict, "not run");
+    assert_eq!(
+        what,
+        "no recording can make this law pass tehas-app/tehas-plugin-github#340"
+    );
+    let (verdict, what) = left_line(why, Ok(()));
+    assert_eq!(verdict, "fail");
+    assert!(what.starts_with("listed not run (LeftNotRun("), "{what}");
+    assert!(what.ends_with(" but it passes"), "{what}");
+    let (verdict, what) = left_line(
+        Why::NullArgument,
+        Err(laws::Broken {
+            law: "tickets".to_string(),
+            what: "counts 22, its list holds 21".to_string(),
+        }),
+    );
+    assert_eq!(verdict, "not run");
+    assert_eq!(
+        what,
+        "the host sends an argument with no value as a null tehas-app/tehas-factory#5729"
+    );
+    let (verdict, what) = left_line(Why::NullArgument, Ok(()));
+    assert_eq!(verdict, "fail");
+    assert_eq!(what, "listed not run (NullArgument) but it passes");
+    for (of, named, why, probes) in NOT_RUN {
+        if let Why::LeftNotRun(ticket) = why {
+            assert!(matches!(named, Named::Law(_)), "{of}: {named:?}");
+            assert!(probes.is_empty(), "{of}: {named:?}");
+            assert!(
+                ticket.starts_with("tehas-app/tehas-plugin-github#"),
+                "{ticket}"
+            );
+        }
     }
 }
 
@@ -2247,10 +2346,24 @@ fn proposal(name: &str, files: &[(RepoPath, Sum)]) -> Proposal {
     }
 }
 
-/// The recorded tickets of the project: each number n in
-/// tests/recorded/issue-n/issue.json (7, 8, 17, 19, 20, 21, 25 and 27).
+/// The numbers of the recorded project's changes, 20 to 24: pull
+/// requests, which a read of an issue answers as none.
+const CHANGES: [u64; 5] = [20, 21, 22, 23, 24];
+
+/// The recorded tickets of the project, open and closed: 7 with its parts
+/// 8 and 17, 18 that 7 blocks, 19, 25, 26 closed not planned, and 27
+/// closed by change 21. No change is among them ([`CHANGES`]).
 fn keys() -> Vec<TicketKey> {
-    [7, 8, 17, 19, 20, 21, 25, 27].into_iter().map(k).collect()
+    [7, 8, 17, 18, 19, 25, 26, 27].into_iter().map(k).collect()
+}
+
+/// The recorded tickets name no change: a ticket read of a pull request's
+/// number finds nothing.
+#[test]
+fn the_recorded_tickets_name_no_change() {
+    let changes: Vec<TicketKey> = CHANGES.into_iter().map(k).collect();
+    let both: Vec<TicketKey> = keys().into_iter().filter(|t| changes.contains(t)).collect();
+    assert!(both.is_empty(), "keys name the changes {both:?}");
 }
 
 /// Why the laws that need the host's wiring do not run over a socket.
@@ -2544,14 +2657,28 @@ fn code_host_laws() {
     });
     score.law("a_change_gives_its_reviews_and_notes", || {
         let mut h = open!("code_host", c());
-        // The review and note of change 21, their texts, place and time,
-        // which no recording holds: feeds a law not run, a read the plugin does not serve at rc.5, tehas-app/tehas-plugin-github#57.
-        let when = At::new(1_767_225_600);
+        // The one review and the one note Bob left on change 21: their
+        // texts, file and line are the seed's, their ids and times the
+        // site's, read from the book, so a new capture needs no change
+        // here. The plugin folds a login to lower case, so it gives Bob
+        // as bob.
+        let (review, note) = ("looks well done", "use the port here");
+        let reviews = ("pulls.reviews", PROJECT, 21);
+        let notes = ("pulls.review_comments", PROJECT, 21);
+        let (Some((r, reviewed)), Some((n, noted))) = (
+            recorded_item(&laws.book, reviews, review, "submitted_at"),
+            recorded_item(&laws.book, notes, note, "created_at"),
+        ) else {
+            return Err(laws::Broken {
+                law: "code_host".to_string(),
+                what: "the book holds no review or note of change 21".to_string(),
+            });
+        };
         laws::code_host::a_change_gives_its_reviews_and_notes(
             h.as_mut(),
             cn(21),
-            &[(11, "alice", when, "looks well done")],
-            &[(21, "alice", when, "use the port here", "src/main.rs", 7)],
+            &[(r, "bob", reviewed, review)],
+            &[(n, "bob", noted, note, "src/main.rs", 7)],
         )
     });
     score.law("a_change_without_reviews_gives_none", || {
@@ -2569,9 +2696,10 @@ fn code_host_laws() {
         laws::code_host::may_write_never_guesses_a_name_it_does_not_know(
             h.as_mut(),
             &Login::new("alice"),
-            // The login nobody-here, which no recording holds: absent on
-            // purpose, the law asks for what is not there.
-            &Login::new("nobody-here"),
+            // The made-up login outsider-kq4w9, which no account on the
+            // site holds, tests/recorded/rec-widget/
+            // collaborators-outsider-kq4w9-permission.json.
+            &Login::new("outsider-kq4w9"),
         )
     });
     score.law("carrying_takes_changes_with_every_mark", || {
@@ -2649,12 +2777,13 @@ fn lists_laws() {
     let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
     let mut score = Score::new("lists", &laws, Some(s));
-    // The held counts are the recordings' own. The list: 5 tickets, in
-    // tests/recorded/five/list.json. The history of ticket 7: 10 events,
-    // in tests/recorded/issue-7/history.json.
+    // The held counts are the recordings' own. The list: the 22 tickets
+    // of the seeded project, numbers 1 to 27 but the changes 20 to 24,
+    // captured and restated to acme/widget. The history of ticket 7: 10
+    // events, in tests/recorded/issue-7/history.json.
     score.law("past_the_bound_is_unread", || {
         let mut h = open!("lists", s.tickets(&full(), C));
-        laws::lists::past_the_bound_is_unread(|bound| h.list(&Filter::default(), bound), 5)
+        laws::lists::past_the_bound_is_unread(|bound| h.list(&Filter::default(), bound), 22)
     });
     score.law("last_n_is_never_cut", || {
         let mut h = open!("lists", s.tickets(&full(), C));
@@ -2662,7 +2791,10 @@ fn lists_laws() {
     });
     score.law("more_is_exact", || {
         let mut h = open!("lists", s.tickets(&full(), C));
-        laws::lists::more_is_exact(|win| h.history(&k(7), win, None), 10)
+        // 9 of the 10: the site holds 10 events of ticket 7, and the
+        // plugin drops by design the one that labels "not a label?",
+        // which names no label of ours.
+        laws::lists::more_is_exact(|win| h.history(&k(7), win, None), 9)
     });
     score.end();
 }
@@ -2747,10 +2879,11 @@ fn blueprints_laws() {
             bp(7),
             c.as_mut(),
             cn(21),
-            // No recording holds an author's relation: feeds a law not
-            // run, a read the plugin does not serve at rc.5,
-            // tehas-app/tehas-factory#4603.
-            Relation::Collaborator,
+            // The site answers CONTRIBUTOR for the author of blueprint 7
+            // and of change 21: the organization's membership is private,
+            // so it does not say member. The plugin reads CONTRIBUTOR as
+            // none of the relations the ports name: outside.
+            Relation::Outside,
         )
     });
     score.law("a_changes_number_is_no_blueprint", || {
@@ -2980,18 +3113,84 @@ fn search_laws() {
     });
     score.law("words_never_widen", || {
         let mut h = open!("search", s.tickets(&full(), C));
+        // A hit's title and its text together, as the ports law reads a
+        // search of everything: the text is the one the site gave the
+        // ticket in the recorded search answers, a digest carrying none.
+        let text = |d: &TicketDigest| {
+            let body = match &d.key {
+                TicketKey::Number(n) => recorded_text(&laws.book, PROJECT, n.get()),
+                TicketKey::Key(_) => None,
+            };
+            format!("{} {}", d.title, body.unwrap_or_default())
+        };
         laws::search::words_never_widen(
             |words, within| h.search(words, within, None, n32(50)),
             |d: &TicketDigest| d.title.as_str(),
-            |d: &TicketDigest| d.title.clone(),
-            // The word alpha, tests/recorded/search/alpha-titles/page-1.json.
-            // The words alpha docs, which no recording holds: feeds a law
-            // not run, the host gives no words for this route yet,
-            // tehas-app/tehas-factory#4606.
+            text,
+            // The words alpha and alpha docs, in titles and in everything:
+            // tests/recorded/rec-widget/g-SearchIssues-50-*alpha*.json.
             &["alpha", "alpha docs"],
         )
     });
     score.end();
+}
+
+/// The blueprint whose body each marker law reads, one text a law, as
+/// the ports' own run gives each its own: the seeded tickets 6 and 9 to
+/// 15, each holding the one text its law names, and 7, whose body holds
+/// the markers in their order. One body cannot serve them all: a law of
+/// an unreadable marker needs no readable one of its kind beside it.
+const MARKER_TEXTS: &[(&str, u64)] = &[
+    // `> <!-- tehas:blocked by=1 -->`
+    ("a_quoted_marker_is_no_marker", 6),
+    // `<!-- tehas:blocked by=x -->`
+    ("a_bad_field_is_unreadable", 9),
+    // `<!-- tehas:blocked by=01 -->`
+    ("leading_zeros_are_unreadable", 10),
+    // `<!-- tehas:blocked by=1,2,...,21 -->`, one over the limit of 20.
+    ("a_list_over_its_limit_is_unreadable", 11),
+    // `tehas:blocked by=x`, unwrapped.
+    ("a_bare_marker_is_bare", 12),
+    // `The tehas:blocked words have no field here.`
+    ("words_without_a_field_are_prose", 13),
+    // `<!-- tehas:last-attempt base=0...0 -->` with no close line.
+    ("a_block_without_its_close_is_unreadable", 14),
+    // `<!-- tehas:park kind=park issue=9 turn=1 -->`, of blueprint 9.
+    ("another_items_marker_does_not_read", 15),
+    ("markers_keep_their_order", 7),
+];
+
+/// The blueprint the marker law `law` reads, from [`MARKER_TEXTS`].
+fn marker_text(law: &str) -> BlueprintNo {
+    let (_, no) = MARKER_TEXTS
+        .iter()
+        .find(|(l, _)| *l == law)
+        .unwrap_or_else(|| panic!("{law}: no marker text"));
+    bp(*no)
+}
+
+/// Each marker law of a body reads a text of its own: no two share a
+/// blueprint, and each body the markers test reads has its row.
+#[test]
+fn each_marker_law_reads_its_own_text() {
+    let mut numbers: Vec<u64> = MARKER_TEXTS.iter().map(|(_, n)| *n).collect();
+    numbers.sort_unstable();
+    numbers.dedup();
+    assert_eq!(numbers.len(), MARKER_TEXTS.len(), "{MARKER_TEXTS:?}");
+    let ours = include_str!("plugin_laws_tests.rs");
+    let test = ours
+        .split_once("\nfn markers_laws() {\n")
+        .and_then(|(_, b)| b.split("\n}\n").next())
+        .expect("the markers test");
+    let asked: Vec<&str> = test
+        .split("body!(\"")
+        .skip(1)
+        .filter_map(|b| b.split('"').next())
+        .collect();
+    assert_eq!(asked.len(), MARKER_TEXTS.len(), "{asked:?}");
+    for law in asked {
+        marker_text(law);
+    }
 }
 
 #[test]
@@ -3006,8 +3205,8 @@ fn markers_laws() {
         ($name:literal, |$at:ident| $law:expr) => {
             score.law($name, || {
                 let mut h = open!("markers", s.blueprints(&full(), C));
-                // Blueprint 7, tests/recorded/issue-7/issue.json.
-                let $at = Text::Body(h.as_mut(), bp(7));
+                // The law's own blueprint, `MARKER_TEXTS`.
+                let $at = Text::Body(h.as_mut(), marker_text($name));
                 $law
             });
         };
@@ -3030,13 +3229,11 @@ fn markers_laws() {
     body!("words_without_a_field_are_prose", |at| {
         m::words_without_a_field_are_prose(at)
     });
-    // The ports' own order for this law, which the plugin's blueprint 7
+    // The ports' own order for this law, which the seeded blueprint 7's
     // text answers with: an unreadable blocked marker, a good one,
     // another unreadable, then the hold cleared. The old fixture named
     // only the hold cleared, an order with no marker on each side of a
-    // good one, which fails the law before it reads. No recording holds
-    // this order (blueprint 7's text is not recorded): feeds a law not
-    // run, a blueprint's text is not served, tehas-app/tehas-plugin-github#58.
+    // good one, which fails the law before it reads.
     let order = vec![
         Marker::Unreadable {
             kind: MarkerKind::Blocked,
@@ -3053,15 +3250,20 @@ fn markers_laws() {
         m::markers_keep_their_order(at, &order)
     });
     body!("another_items_marker_does_not_read", |at| {
-        m::another_items_marker_does_not_read(at, &kind)
+        m::another_items_marker_does_not_read(at, &MarkerKind::Park)
     });
+    // A block's open line with no close: the last attempt, as in the
+    // ports' own run; a blocked marker has no close line.
     body!("a_block_without_its_close_is_unreadable", |at| {
-        m::a_block_without_its_close_is_unreadable(at, &kind)
+        m::a_block_without_its_close_is_unreadable(at, &MarkerKind::LastAttempt)
     });
     score.law("a_cited_marker_is_no_marker", || {
         let mut h = open!("markers", s.blueprint_writes(&full(), C));
         let marker = Marker::HoldCleared;
-        let typed = tehas_ports::fake::marker_text(&marker);
+        // What a person types to make the marker: the text the plugin
+        // itself writes for it, which its cite holds, not the ports'
+        // fake's own word for it.
+        let typed = s.marker_text(&marker);
         m::a_cited_marker_is_no_marker(h.as_mut(), bp(7), &marker, &typed)
     });
     score.law("an_unreadable_marker_is_kept", || {
@@ -3201,14 +3403,22 @@ fn pin_laws() {
         blueprint: bp(8),
         change: cn(20),
     };
+    // The project served with its site pinned to its own id, 7001, the
+    // id its code host gives.
+    let own = laws.serve_pinned(PROJECT, Some(ProjectId::new("7001")));
     score.law("its_own_project_is_written", || {
-        laws::pin::its_own_project_is_written(s, C, &aimed)
+        laws::pin::its_own_project_is_written(own.site.as_ref(), C, &aimed)
     });
+    // The same project served with its site pinned to 7002, an id its
+    // code host does not give: the recorded repository's id is 7001. Each
+    // law has a site of its own, so no law reads another's meter.
+    let elsewhere = laws.serve_pinned(PROJECT, Some(ProjectId::new("7002")));
     score.law("another_projects_id_writes_nothing", || {
-        laws::pin::another_projects_id_writes_nothing(s, C, &aimed)
+        laws::pin::another_projects_id_writes_nothing(elsewhere.site.as_ref(), C, &aimed)
     });
+    let another = laws.serve_pinned(PROJECT, Some(ProjectId::new("7002")));
     score.law("another_projects_id_gives_no_push_remote", || {
-        laws::pin::another_projects_id_gives_no_push_remote(s, C)
+        laws::pin::another_projects_id_gives_no_push_remote(another.site.as_ref(), C)
     });
     score.end();
 }
@@ -3221,17 +3431,13 @@ fn identity_laws() {
     let mut score = Score::new("identity", &laws, Some(s));
     score.law("an_accounts_spellings_fold_to_one_login", || {
         let mut h = open!("identity", s.identity(&full(), C));
-        // The logins tehas-app and tehas-app[bot],
-        // tests/recorded/identity/login-*.json. The spellings Tehas-App and
-        // app/tehas-app, which no recording holds: feeds a law not run, a read the plugin does not serve at rc.5, tehas-app/tehas-plugin-github#57.
+        // Two spellings of one recorded account, the person Bob (102), who
+        // files the seeded tickets: Bob as the site names him, bob as the
+        // plugin folds him. An organisation would not do: the plugin
+        // answers NotFound for one by design.
         laws::identity::an_accounts_spellings_fold_to_one_login(
             h.as_mut(),
-            &[
-                Login::new("tehas-app"),
-                Login::new("Tehas-App"),
-                Login::new("tehas-app[bot]"),
-                Login::new("app/tehas-app"),
-            ],
+            &[Login::new("Bob"), Login::new("bob")],
         )
     });
     score.law(
@@ -3253,11 +3459,12 @@ fn identity_laws() {
     );
     score.law("standings_are_ranked", || {
         let mut h = open!("identity", s.identity(&full(), C));
-        // The account id-alice, which no recording holds (alice's standing
-        // is recorded under her login and number): feeds a law not run, a read the plugin does not serve at rc.5, tehas-app/tehas-plugin-github#57.
+        // Alice by her account's number, 101, as the site names an
+        // account: GitHub ids are numbers. She has write in the recorded
+        // world.
         laws::identity::standings_are_ranked(
             h.as_mut(),
-            &[(AccountId::new("id-alice"), Standing::Admin)],
+            &[(AccountId::new("101"), Standing::Write)],
         )
     });
     score.end();
@@ -3326,16 +3533,154 @@ fn the_replay_answers_every_recorded_exchange() {
         "the recordings list no exchange"
     );
     for x in &book.exchanges {
-        let file = &x.recording;
-        let (at, form) = book.find(&x.asked).unwrap_or_else(|| panic!("{file}"));
-        let answer = answer_of(&at, form);
-        assert!(
-            (200..300).contains(&answer.status),
-            "{file}: answers {}",
-            answer.status
-        );
-        eprintln!("{}", replay_line(file));
+        if let Err(why) = replayed(&book, x) {
+            panic!("{why}");
+        }
+        eprintln!("{}", replay_line(&x.recording));
     }
+}
+
+/// The replay of one exchange, held as the plugin's recorded transport
+/// and its replay law hold it: the exchange's own request, whole, finds
+/// its own recording; a whole (http) recording is named by that request,
+/// a write's by its method and body besides; a read answers 200 or a
+/// refusal of the site, a write is answered whole with its 2xx or a
+/// refusal; the body reads, and a refusal says its message.
+fn replayed(book: &Book, x: &Exchange) -> Result<(), String> {
+    let file = &x.recording;
+    let root = book.root.as_ref().ok_or("no recordings")?;
+    let (at, form) = book
+        .find(&x.asked)
+        .ok_or_else(|| format!("{file}: its request finds no recording"))?;
+    if at != root.join(file) {
+        return Err(format!("{file}: its request finds {}", at.display()));
+    }
+    // A write sends a payload; a persisted operation's body is no write.
+    let write = x.asked.body.is_some() && x.asked.text.is_none();
+    if let (Form::Http, Some(name)) = (form, file.rsplit('/').next()) {
+        let key = recording_key(&x.asked, write);
+        if name != key {
+            return Err(format!("{file}: its request names it {key}"));
+        }
+    }
+    let answer = answer_of(&at, form);
+    let status = answer.status;
+    let refusal = (400..500).contains(&status);
+    let fits = match (form, write) {
+        (Form::Body, false) => true,
+        (Form::Body, true) => return Err(format!("{file}: a write is answered whole")),
+        (Form::Http, false) => status == 200 || refusal,
+        (Form::Http, true) => (200..300).contains(&status) || refusal,
+    };
+    if !fits {
+        let what = if write { "write" } else { "read" };
+        return Err(format!("{file}: a {what} answers {status}"));
+    }
+    let body: serde_json::Value = serde_json::from_slice(&answer.body)
+        .map_err(|e| format!("{file}: the body does not read: {e}"))?;
+    if refusal && !body["message"].is_string() {
+        return Err(format!("{file}: a refusal of {status} says no message"));
+    }
+    Ok(())
+}
+
+/// The name a whole recording was taken under, as the plugin's recorded
+/// transport names it: the path and query as sent, the leading slash
+/// left out, each byte that is not an ASCII letter or digit an
+/// underscore; a write's is led by its method and followed by the first
+/// twelve hex digits of the sha256 of its body written as JSON.
+fn recording_key(asked: &Asked, write: bool) -> String {
+    let path = asked.path.trim_start_matches('/');
+    let whole = if asked.query.is_empty() {
+        path.to_string()
+    } else {
+        format!("{path}?{}", asked.query)
+    };
+    let key: String = whole
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    match (&asked.body, write) {
+        (Some(body), true) => {
+            let bytes = serde_json::to_vec(body).unwrap_or_default();
+            let sum = tehas_core::sum::sha256_hex(&bytes);
+            format!("{}_{key}_{}", asked.method, &sum[..12])
+        }
+        _ => key,
+    }
+}
+
+/// The replay takes a recorded refusal of the site as it was taken, and
+/// a write's whole answer by the name its request and body give it; a
+/// read that answers neither 200 nor a refusal, a refusal with no
+/// message, a write in the body form, a whole recording under another
+/// name, and a request no recording holds, each fail.
+#[test]
+fn a_recorded_refusal_replays_as_the_site_gave_it() {
+    let dir = temp();
+    let tests = dir.0.join("tests");
+    fs::create_dir_all(tests.join("replay")).expect("replay");
+    fs::create_dir_all(tests.join("recorded/a")).expect("recorded");
+    let http = |status: &str, body: &str| format!("HTTP/1.1 {status}\r\nx-a: 1\r\n\r\n{body}");
+    let note = r#"{"body":"hi"}"#;
+    let sum = tehas_core::sum::sha256_hex(note.as_bytes());
+    let made = format!("POST_r_7_notes_{}", &sum[..12]);
+    for (name, text) in [
+        ("list.json".to_string(), "[]".to_string()),
+        (
+            "r_7".into(),
+            http("404 Not Found", r#"{"message":"Not Found"}"#),
+        ),
+        ("r_8".into(), http("500 Oops", r#"{"message":"Oops"}"#)),
+        ("r_9".into(), http("404 Not Found", "{}")),
+        (made.clone(), http("201 Created", r#"{"id":1}"#)),
+        ("r_13_notes".into(), http("201 Created", r#"{"id":1}"#)),
+    ] {
+        fs::write(tests.join("recorded/a").join(name), text).expect("recording");
+    }
+    let row = |method: &str, path: &str, name: &str, form: &str| {
+        let mut x = serde_json::json!({
+            "outbound": {"origin": "api", "method": method},
+            "sent": {"path": path, "query": ""},
+            "recording": format!("a/{name}"),
+            "form": form,
+        });
+        if method == "POST" {
+            x["body"] = serde_json::from_str(note).expect("a note");
+        }
+        x
+    };
+    let book = serde_json::json!({"exchanges": [
+        row("GET", "/r/1", "list.json", "body"),
+        row("GET", "/r/7", "r_7", "http"),
+        row("POST", "/r/7/notes", &made, "http"),
+        row("GET", "/r/8", "r_8", "http"),
+        row("GET", "/r/9", "r_9", "http"),
+        row("POST", "/r/12/notes", "list.json", "body"),
+        row("GET", "/r/10", "r_7", "http"),
+        row("POST", "/r/13/notes", "r_13_notes", "http"),
+    ]});
+    fs::write(tests.join("replay/exchanges.json"), book.to_string()).expect("book");
+    let book = Book::open(Some(tests));
+    let got: Vec<Result<(), String>> = book.exchanges.iter().map(|x| replayed(&book, x)).collect();
+    let fault = |why: &str| Err(why.to_string());
+    let want = [
+        Ok(()),
+        Ok(()),
+        Ok(()),
+        fault("a/r_8: a read answers 500"),
+        fault("a/r_9: a refusal of 404 says no message"),
+        fault("a/list.json: a write is answered whole"),
+        fault("a/r_7: its request names it r_10"),
+        fault(&format!(
+            "a/r_13_notes: its request names it POST_r_13_notes_{}",
+            &sum[..12]
+        )),
+    ];
+    assert_eq!(got, want);
+    let mut unheld = book.exchanges[1].asked.clone();
+    unheld.path = "/r/11".into();
+    assert!(book.find(&unheld).is_none(), "a request no recording holds");
 }
 
 /// A run that requires the laws stops on a missing variable, by its name.
