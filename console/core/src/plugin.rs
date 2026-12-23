@@ -41,6 +41,7 @@ pub mod vetted;
 
 use std::sync::OnceLock;
 pub use tehas_plugin_manifest::caps::*;
+use tehas_plugin_manifest::face::version_fits;
 use tehas_plugin_manifest::shown::{is_key, printed, quoted, shown, Keep};
 #[cfg(test)]
 use tehas_plugin_manifest::shown::{unruly, SHOWN_MAX};
@@ -71,7 +72,41 @@ pub const SECRET_WORDS: [&str; 12] = [
     "passwds",
 ];
 
-/// One entry of TEHAS_PLUGINS.
+/// What an entry of TEHAS_PLUGINS is pinned at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum At {
+    /// The whole commit.
+    Commit(String),
+    /// The tag of a version, with its `v`.
+    Version(String),
+}
+
+/// One entry of TEHAS_PLUGINS, as the setting says it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub name: String,
+    pub url: String,
+    pub at: At,
+}
+
+impl Entry {
+    /// What runs: the entry at its own commit or, of a version, at the one
+    /// `granted` names, the commit its grants line starts with. None: a
+    /// version that nobody has granted yet, which names no commit to run.
+    pub fn pin(&self, granted: Option<&str>) -> Option<Pin> {
+        let commit = match &self.at {
+            At::Commit(commit) => commit,
+            At::Version(_) => granted?,
+        };
+        Some(Pin {
+            name: self.name.clone(),
+            url: self.url.clone(),
+            commit: commit.to_string(),
+        })
+    }
+}
+
+/// A plugin at the commit that runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pin {
     pub name: String,
@@ -111,15 +146,47 @@ pub fn pins(value: &str) -> Result<Vec<Pin>, String> {
 /// bounds hold: at the bound the value loads, one over it refuses with the
 /// bound in the reason.
 pub fn pins_of(value: &str, max: usize) -> Result<Vec<Pin>, String> {
+    let commit = |at: &str| {
+        crate::grammar::commit_id(at)
+            .then(|| At::Commit(at.to_string()))
+            .ok_or("expected the whole commit, 40 lower-case hex digits")
+    };
+    let entries = read_entries(value, max, commit)?;
+    Ok(entries.iter().filter_map(|e| e.pin(None)).collect())
+}
+
+/// TEHAS_PLUGINS with a version's tag taken beside the commit:
+/// `<name>=<url>@v<major>.<minor>.<patch>`, with an optional pre-release
+/// part (tehas-app/tehas-factory#5803). The settings do not take it yet:
+/// they are read by [`pins_of`].
+pub fn entries_of(value: &str, max: usize) -> Result<Vec<Entry>, String> {
+    read_entries(value, max, |at| {
+        if crate::grammar::commit_id(at) {
+            Ok(At::Commit(at.to_string()))
+        } else if version_fits(at, None).is_ok() {
+            Ok(At::Version(at.to_string()))
+        } else {
+            Err("expected the whole commit, 40 lower-case hex digits, or a version's tag, v<major>.<minor>.<patch>")
+        }
+    })
+}
+
+/// The entries of TEHAS_PLUGINS, with `at` the reader of what follows the
+/// address.
+fn read_entries(
+    value: &str,
+    max: usize,
+    at: impl Fn(&str) -> Result<At, &'static str>,
+) -> Result<Vec<Entry>, String> {
     if value.is_empty() {
         return Ok(Vec::new());
     }
-    let mut pins: Vec<Pin> = Vec::new();
+    let mut entries: Vec<Entry> = Vec::new();
     for entry in value.split(' ') {
         let shape = entry
             .split_once('=')
             .and_then(|(name, rest)| rest.rsplit_once('@').map(|(u, c)| (name, u, c)));
-        let Some((name, url, commit)) = shape else {
+        let Some((name, url, pinned)) = shape else {
             return Err(
                 "expected <name>=<url>@<commit> entries separated by single spaces".to_string(),
             );
@@ -140,24 +207,20 @@ pub fn pins_of(value: &str, max: usize) -> Result<Vec<Pin>, String> {
                 "{name}: expected an https:// address with no user, password, query or fragment"
             ));
         }
-        if !crate::grammar::commit_id(commit) {
-            return Err(format!(
-                "{name}: expected the whole commit, 40 lower-case hex digits"
-            ));
-        }
-        if pins.iter().any(|p| p.name == name) {
+        let at = at(pinned).map_err(|why| format!("{name}: {why}"))?;
+        if entries.iter().any(|e| e.name == name) {
             return Err(format!("{name} is named twice"));
         }
-        pins.push(Pin {
+        entries.push(Entry {
             name: name.to_string(),
             url: url.to_string(),
-            commit: commit.to_string(),
+            at,
         });
     }
-    if pins.len() > max {
+    if entries.len() > max {
         return Err(format!("at most {max} plugins"));
     }
-    Ok(pins)
+    Ok(entries)
 }
 
 /// TEHAS_PLUGINS_OFF: the plugins the host keeps, names one space apart,
@@ -333,6 +396,70 @@ mod tests {
         );
         let two = format!("{} b=https://git.example:8443/x/y.git@{D}", floorplan());
         assert_eq!(pins(&two).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn an_entry_is_at_a_commit_or_at_a_versions_tag() {
+        let of = |at: &str| entries_of(&format!("a=https://h.example/x@{at}"), 1);
+        assert_eq!(of(C).unwrap()[0].at, At::Commit(C.into()));
+        for tag in ["v1.2.0", "v0.0.1", "v1.2.0-rc.1", "v10.20.30-alpha"] {
+            assert_eq!(of(tag).unwrap()[0].at, At::Version(tag.into()), "{tag}");
+        }
+        let long = format!("v1.2.3-{}", "a".repeat(80));
+        for bad in [
+            "main",
+            "v1",
+            "v1.2",
+            "1.2.0",
+            "V1.2.0",
+            "v01.2.0",
+            "v1.2.0.4",
+            "v1.2.0+b",
+            "v1.2.0-",
+            "",
+            &C[..39],
+            &long,
+        ] {
+            let why = of(bad).unwrap_err();
+            assert!(
+                why.starts_with("a: expected the whole commit"),
+                "{bad}: {why}"
+            );
+            assert!(why.contains("v<major>.<minor>.<patch>"), "{why}");
+        }
+        // The rules of an entry hold for both forms.
+        let twice = format!("a=https://h.example/x@{C} a=https://h.example/x@v1.2.0");
+        assert_eq!(entries_of(&twice, 2).unwrap_err(), "a is named twice");
+        let two = format!("a=https://h.example/x@{C} b=https://h.example/x@v1.2.0");
+        assert_eq!(entries_of(&two, 1).unwrap_err(), "at most 1 plugins");
+    }
+
+    #[test]
+    fn a_version_runs_at_the_granted_commit_and_a_commit_at_its_own() {
+        let two = format!("a=https://h.example/x@{C} b=https://h.example/y@v1.2.0");
+        let got = entries_of(&two, 2).unwrap();
+        assert_eq!(got[0].pin(None).unwrap().commit, C);
+        assert_eq!(
+            got[0].pin(Some(D)).unwrap().commit,
+            C,
+            "a grant moves no commit pin"
+        );
+        assert_eq!(got[1].pin(None), None);
+        let pin = got[1].pin(Some(D)).unwrap();
+        assert_eq!(
+            (pin.name.as_str(), pin.url.as_str()),
+            ("b", "https://h.example/y")
+        );
+        assert_eq!(pin.commit, D);
+    }
+
+    /// The settings open to a version last, with all that holds it.
+    #[test]
+    fn the_settings_take_no_version_yet() {
+        assert_eq!(
+            pins("a=https://h.example/x@v1.2.0").unwrap_err(),
+            "a: expected the whole commit, 40 lower-case hex digits"
+        );
     }
 
     #[test]
