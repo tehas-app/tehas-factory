@@ -305,7 +305,9 @@ impl Serve {
     /// dispatcher's, the console's and the MCP server's do, one each
     /// ([`KEEPERS`]). The cycle's, the agent's and the plugin gate's do
     /// not, for the cycles and their supervisors come many at once, and
-    /// the gate answers the web.
+    /// the gate answers the web; each of the three holds a bound of its
+    /// own inside the shared places instead ([`MAX_CYCLE`], [`MAX_AGENT`],
+    /// [`MAX_GATE`]).
     pub fn keeps(self) -> bool {
         matches!(self, Serve::Caller(socket) if KEEPERS.contains(&socket))
     }
@@ -387,7 +389,15 @@ pub const KEPT: usize = KEEPERS.len() * KEPT_EACH;
 /// The places every socket may take, the cycle's, the agent's and the
 /// plugin gate's, and a socket of [`KEEPERS`] past its own: all of
 /// [`MAX_LIVE`] but the kept ones. Every cycle and its supervisor share
-/// the one cycle socket.
+/// the one cycle socket. The cycles', the agent's and the gate's sockets
+/// each take them under a bound of their own besides ([`MAX_CYCLE`],
+/// [`MAX_AGENT`], [`MAX_GATE`]): a connection takes its own count first,
+/// then a shared place, then a place of the whole, and past the first
+/// that is full it is closed unread, at once, and nothing of it is sent.
+/// A connection whose peer the host does not admit is closed unread the
+/// same way, before it takes any count, so its caller cannot tell the two
+/// refusals apart ([`crate::caller::CLOSED_UNREAD`] says both); the host's
+/// own log names which.
 pub const MAX_SHARED: usize = MAX_LIVE - KEPT;
 
 /// The cycle socket holds at most this many places at once, for all the
@@ -404,16 +414,32 @@ pub const MAX_CYCLE: usize = 4;
 /// host on it.
 pub const MAX_AGENT: usize = 3;
 
+/// The plugin gate's socket holds at most this many places at once. The
+/// gate answers the web, up to 64 connections at once, and every one of
+/// them that asks the host rides this socket: without a bound of its own
+/// the web would take every shared place and leave none to the cycles
+/// and the agent. Past it a call of the gate is refused unsent, as past
+/// any bound, and the gate answers its web caller as it answers a host
+/// that is not there: 503, or its own page saying the host could not be
+/// asked. The gate holds one link for its access questions and a
+/// connection of its own for each sign-in's exchange while it lasts, so
+/// two places serve the link and one sign-in at a time.
+pub const MAX_GATE: usize = 2;
+
 // The host's whole is a kept place of its own for each of the three
-// keepers and the shared places, nothing else; the cycles' and the
-// agent's bounds lie inside the shared places, each leaving one to
-// another socket.
+// keepers and the shared places, nothing else; the cycles', the agent's
+// and the gate's bounds lie inside the shared places, each leaving one to
+// another socket, and the gate's leaves one to a cycle and one to the
+// agent at once: however many connections the web makes, a cycle and the
+// agent are each still served.
 const _: () = assert!(
     KEEPERS.len() == 3
         && KEPT_EACH == 1
         && KEEPERS.len() * KEPT_EACH + MAX_SHARED == MAX_LIVE
         && MAX_CYCLE < MAX_SHARED
         && MAX_AGENT < MAX_SHARED
+        && MAX_GATE < MAX_SHARED
+        && MAX_GATE + 2 <= MAX_SHARED
 );
 
 /// The twelve port words the world's sockets serve, in the order the

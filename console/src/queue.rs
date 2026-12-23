@@ -8,7 +8,11 @@
 //!
 //! Every read of the run goes on the tickets port: the adapter answers
 //! GitHub, the port speaks tehas, and the list of issues and the count are
-//! the site's search. Each call runs bounded. The snapshot's own reads go
+//! the site's search. Where the adapter host refuses the run's first
+//! connection by closing it unread with nothing sent, past a bound or as
+//! a caller it does not admit, which the run cannot tell apart, the run
+//! asks once more after the host's own quiet limit (`once_more` below);
+//! refused again, it says so and ends, and the next run asks again. Each call runs bounded. The snapshot's own reads go
 //! through `attempt` below, which asks a read that failed on a passing
 //! outcome once more when the run has the time for it (tehas_core::retry):
 //! a second ask waits `READ_WAIT` again and is made only with room for it
@@ -898,6 +902,39 @@ fn watched_kept(mut kept: Vec<ClosedTicket>, watched: &[Mark]) -> Vec<ClosedTick
     kept
 }
 
+/// How long a run waits before it asks a host that refused it once more:
+/// the host's own quiet limit, the time a caller gives the host to answer
+/// what it answers by itself.
+const REFUSED_WAIT: Duration = tehas_adapter_api::caller::QUIET;
+
+/// The run's first ask of the host, `open`, made once more after `wait`
+/// where the host refused it by closing the connection unread, past a
+/// bound or as a caller it does not admit, which the run cannot tell
+/// apart and the host's own log names: nothing of the run was sent and
+/// nothing is sent twice (tehas_adapter_api::caller::closed_unread). Refused again, or refused
+/// in any other way, its refusal is the answer, as it was before the
+/// retry stood. A stop during the wait ends it, and nothing is asked.
+fn once_more<T>(
+    wait: Duration,
+    stopped: &dyn Fn() -> bool,
+    mut open: impl FnMut() -> Result<T, String>,
+) -> Result<T, String> {
+    match open() {
+        Err(why) if tehas_adapter_api::caller::closed_unread(&why) => {
+            let until = Instant::now() + wait;
+            while !stopped() {
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return open();
+                }
+                std::thread::sleep(left.min(Duration::from_millis(100)));
+            }
+            Err(why)
+        }
+        got => got,
+    }
+}
+
 /// The read handle of the snapshot's reads as one function a law can
 /// drive: `lookup`, `home` and `pin` come from the caller. The operator's
 /// site answers these reads where one stands, asked as the factory by
@@ -934,9 +971,15 @@ fn queue(home: &Path, live: &Path, analytics: &Analytics, stop: &AtomicBool) {
     // handle, the reads and the pages are of one site, so the run holds
     // one host link; it lets go of it before its children start, and each
     // of them holds one of its own.
-    let site = crate::wiring::OneSite::default();
-    let mut handle = match site.ticket_writes("status") {
-        Ok(handle) => handle,
+    // A host that refused the run's first connection, closed unread with
+    // nothing sent (past a bound, or a caller it does not admit), is
+    // asked once more after its own quiet limit (`once_more`).
+    let opened = once_more(REFUSED_WAIT, &stopped, || {
+        let site = crate::wiring::OneSite::default();
+        site.ticket_writes("status").map(|handle| (site, handle))
+    });
+    let (site, mut handle) = match opened {
+        Ok(opened) => opened,
         // The operator's site refuses: this pass of the snapshot says so and
         // asks GitHub no other way; the next pass asks the site again.
         Err(why) => {
@@ -1247,6 +1290,202 @@ mod tests {
             "the count is the served world's: the served site answered"
         );
         drop(served);
+    }
+
+    /// A host on the console's socket of a folder of its own, which
+    /// closes the first `refuse` connections unread, as the adapter host
+    /// closes one past its bound, and answers every later one from
+    /// `world`'s fake site. It counts the connections it took. The folder
+    /// goes with the guard.
+    struct Refusing {
+        dir: PathBuf,
+        taken: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl Drop for Refusing {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn refusing_host(world: &World, refuse: usize) -> Refusing {
+        use std::os::unix::fs::DirBuilderExt as _;
+        use std::sync::atomic::AtomicUsize;
+        use tehas_adapter_api::sockets::Socket;
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "qr-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
+            .expect("the host's folder");
+        let listener = std::os::unix::net::UnixListener::bind(dir.join(Socket::Console.name()))
+            .expect("the socket binds");
+        let taken = Arc::new(AtomicUsize::new(0));
+        let count = taken.clone();
+        let world = world.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                if count.fetch_add(1, Ordering::SeqCst) < refuse {
+                    drop(stream);
+                    continue;
+                }
+                let world = world.clone();
+                std::thread::spawn(move || {
+                    let site = FakeSite::new(&world);
+                    let desk = tehas_adapter_api::lend::Desk::new(tehas_adapter_api::lend::RENEW);
+                    tehas_adapter_api::serve::answer(stream, Socket::Console, &site, &desk);
+                });
+            }
+        });
+        Refusing { dir, taken }
+    }
+
+    /// One status run's first ask over the host of `dir`, as the run
+    /// opens its site: the handle, and its one read, the count.
+    fn status_count(dir: &Path, home: &Path) -> Result<u64, String> {
+        let dir = dir.to_str().expect("plain text");
+        let pairs = [
+            (tehas_core::features::TEST_VAR, "adapter"),
+            (tehas_adapter_api::operator::SOCK_DIR, dir),
+        ];
+        let mut reads = status_reads(&fixed(&pairs), Some(home), Ok(None))?;
+        reads
+            .count(&Filter::default())
+            .map_err(|outcome| outcome.line().to_string())
+    }
+
+    /// A home where install.sh put the adapter host's program.
+    fn installed(name: &str) -> tehas_core::testdir::TestDir {
+        let home = temp(name);
+        fs::create_dir_all(home.path().join("libexec")).expect("the directory is made");
+        fs::write(home.path().join("libexec/tehas-adapter"), "").expect("the program is put");
+        home
+    }
+
+    /// The fifth cycle's status pass: the host refuses its first
+    /// connection past its bound, closed unread, and the run asks once
+    /// more after the wait and is served. Its reads reach the host once:
+    /// the site sent as much as a run the host served at once, so nothing
+    /// was sent twice. Refused twice, the run gives up with the host's
+    /// refusal, as before the retry stood, having asked twice and sent
+    /// nothing.
+    #[test]
+    fn a_status_run_refused_once_is_served_on_its_retry_and_sends_nothing_twice() {
+        use tehas_adapter_api::caller::closed_unread;
+        let wait = Duration::from_millis(50);
+        let home = installed("status-retry");
+        let world = || World::new().ticket(12, |t| t.title("A title"));
+
+        let at_once = world();
+        let host = refusing_host(&at_once, 0);
+        let got = once_more(wait, &|| false, || status_count(&host.dir, home.path()));
+        assert_eq!(got, Ok(1), "a host that takes the run serves it");
+        assert_eq!(host.taken.load(Ordering::SeqCst), 1, "asked once");
+        let sent = at_once.sent();
+        assert!(sent > 0, "the run's read reached the site");
+
+        let once = world();
+        let host = refusing_host(&once, 1);
+        let refused = status_count(&host.dir, home.path());
+        assert!(
+            refused.as_ref().is_err_and(|why| closed_unread(why)),
+            "the host's refusal reads as one that sent nothing: {refused:?}"
+        );
+        let host = refusing_host(&once, 1);
+        let got = once_more(wait, &|| false, || status_count(&host.dir, home.path()));
+        assert_eq!(got, Ok(1), "refused once, the run is served on its retry");
+        assert_eq!(host.taken.load(Ordering::SeqCst), 2, "asked twice");
+        assert_eq!(once.sent(), sent, "nothing was sent twice");
+
+        let twice = world();
+        let host = refusing_host(&twice, 2);
+        let got = once_more(wait, &|| false, || status_count(&host.dir, home.path()));
+        assert!(
+            got.as_ref().is_err_and(|why| closed_unread(why)),
+            "refused twice, the run gives up with the host's refusal: {got:?}"
+        );
+        assert_eq!(host.taken.load(Ordering::SeqCst), 2, "asked twice, no more");
+        assert_eq!(twice.sent(), 0, "nothing was sent");
+    }
+
+    /// A status run whose caller the host does not admit, such as a user
+    /// missing the instance's group: the host's peer check closes every
+    /// connection of it unread, as the stand-in here does (the adapter
+    /// host's own law drives the real check). The run reads that in the
+    /// words that say both refusals it may be, asks once more after the
+    /// wait, and is refused again: asked twice, no more, and nothing of
+    /// it was sent.
+    #[test]
+    fn a_status_run_the_host_does_not_admit_asks_once_more_and_sends_nothing() {
+        use tehas_adapter_api::caller::closed_unread;
+        let wait = Duration::from_millis(50);
+        let home = installed("status-not-admitted");
+        let world = World::new().ticket(12, |t| t.title("A title"));
+        let host = refusing_host(&world, usize::MAX);
+        let got = once_more(wait, &|| false, || status_count(&host.dir, home.path()));
+        let Err(why) = got else {
+            panic!("a host that admits no caller serves no run: {got:?}");
+        };
+        assert!(closed_unread(&why), "{why}");
+        assert!(
+            why.starts_with("the adapter host refused the realm question: ")
+                && why.contains("past a bound, or a caller it does not admit"),
+            "the words say what the run saw: {why}"
+        );
+        assert_eq!(
+            host.taken.load(Ordering::SeqCst),
+            2,
+            "asked once more, no more"
+        );
+        assert_eq!(world.sent(), 0, "nothing was sent");
+    }
+
+    /// Only the host's refusal that sent nothing is asked once more: a
+    /// refusal in other words is the answer at once, and a stop during
+    /// the wait ends the run with the refusal, asking nothing more.
+    #[test]
+    fn only_a_refusal_that_sent_nothing_is_asked_once_more() {
+        use tehas_adapter_api::caller::CLOSED_UNREAD;
+        let wait = Duration::from_millis(50);
+        for why in [
+            "the operator gave no adapter socket directory (TEHAS_ADAPTER_SOCK_DIR)".to_string(),
+            "the adapter host refused the realm question: this actor may not do this".to_string(),
+            "the adapter host does not answer /run/x/console.sock: it takes no more connections"
+                .to_string(),
+        ] {
+            let asked = Cell::new(0);
+            let got: Result<(), String> = once_more(wait, &|| false, || {
+                asked.set(asked.get() + 1);
+                Err(why.clone())
+            });
+            assert_eq!(got, Err(why.clone()));
+            assert_eq!(asked.get(), 1, "{why}");
+        }
+        let refused = format!("the adapter host refused the realm question: {CLOSED_UNREAD}");
+        let asked = Cell::new(0);
+        let got: Result<(), String> = once_more(wait, &|| true, || {
+            asked.set(asked.get() + 1);
+            Err(refused.clone())
+        });
+        assert_eq!(got, Err(refused.clone()), "a stop ends the wait");
+        assert_eq!(asked.get(), 1, "and asks nothing more");
+        let asked = Cell::new(0);
+        let got: Result<(), String> = once_more(wait, &|| false, || {
+            asked.set(asked.get() + 1);
+            Err(refused.clone())
+        });
+        assert_eq!(got, Err(refused), "refused twice");
+        assert_eq!(asked.get(), 2, "asked once more and no more");
+    }
+
+    /// The wait before the retry is the host's own quiet limit.
+    #[test]
+    fn the_retry_waits_the_hosts_quiet_limit() {
+        assert_eq!(REFUSED_WAIT, tehas_adapter_api::caller::QUIET);
     }
 
     /// The status pass a cycle runs at its end carries the cycle's mark,

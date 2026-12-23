@@ -2195,7 +2195,8 @@ and no `building` mark.
   each of the dispatcher, the console and MCP is served. A second
   connection of any of the three past its own place takes a shared
   place if one is free, and is otherwise refused at once: it is closed
-  unread and nothing is sent, and the client does not retry.
+  unread and nothing is sent, and the client does not retry, but for
+  the one retry of a status run below.
 - All running cycles share the one cycles' socket, which holds at most
   4 of the shared places (`MAX_CYCLE`), and the agent's holds at most
   3. Every connection a cycle makes to the host counts against the 4:
@@ -2213,6 +2214,17 @@ and no `building` mark.
   together, below the 7 cycles an instance runs at once by default
   (`TEHAS_MAX_CYCLES`); a cycle's call past them is refused unsent until
   a place frees.
+- The plugins' gate's socket holds at most 2 of the shared places
+  (`MAX_GATE`). The gate answers the web, up to 64 connections at once,
+  and each of them that asks the host rides this socket; past the 2 a
+  gate call is refused unsent, as past any bound, and the gate answers
+  its web caller as it does when the host is away: 503 with its page
+  saying the host could not be asked, or a bare 503 to a call of the
+  view, and 403 to a press, whose access check failed. So however much
+  the web asks, the gate leaves 3 shared places, and a cycle and the
+  agent are each served beside it. The gate's one held connection and
+  one sign-in fit in the 2; a second sign-in at the same moment gets
+  the 503 page and is tried again by the person.
 - The dispatcher's poll holds the dispatcher's place with its own
   connection, and lets go of it before each run of its own it starts:
   `tehasbot status`, `console tidy run` and health. It sets the
@@ -2230,7 +2242,17 @@ and no `building` mark.
   after a run connects again. So with the cycles at their 4 and every
   other shared place taken, the poll's status run and its tidy are
   served, and so is one connection of a person's console command beside
-  them, and one of an MCP read. One connection of a run may stand beside
+  them, and one of an MCP read. A status run, the poll's or a cycle's,
+  whose first connection the host refuses by closing it unread with
+  nothing sent asks once more after 5 seconds, the host's own quiet
+  limit; refused again, it says so and ends as before, and the next run
+  asks again. The run cannot tell such refusals apart, so it retries any
+  of them: past a bound, or of a caller the host does not admit, such
+  as a user missing the instance's group, whose peer check fails. Its
+  words say both ("the host closed the connection unread: past a bound,
+  or a caller it does not admit"), and the host's own log names which.
+  Nothing of the run was sent before the retry, so nothing is sent
+  twice. One connection of a run may stand beside
   its own: on the direct path, the renewal of the host's token, where a
   call of the run finds the kept token at its end, asks the host's
   credential port on the cycles' socket, counted with the cycles.

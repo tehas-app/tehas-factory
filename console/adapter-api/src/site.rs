@@ -786,6 +786,22 @@ impl AdapterSite {
                     why: "the adapter host's realm answer does not read".to_string(),
                 })
             }
+            // The host took the connection and closed it before a byte
+            // of an answer: its refusal past a bound (10.9), or of a
+            // caller it does not admit, which read nothing and which this
+            // end cannot tell apart. Said in the words a caller tells
+            // apart, for nothing of its own work went out.
+            Err(p::Outcome::Unavailable { why, .. })
+                if why != p::Passing::Timeout && !conn.heard() =>
+            {
+                return Err(Down {
+                    why: format!(
+                        "the adapter host refused the realm question: {} ({})",
+                        crate::caller::CLOSED_UNREAD,
+                        socket.name()
+                    ),
+                })
+            }
             Ok(End::Outcome(outcome, _)) | Err(outcome) => {
                 return Err(Down {
                     why: format!(

@@ -934,6 +934,55 @@ fn a_connection_whose_peer_is_not_the_login_user_is_closed_unread() {
     closed(&stream);
 }
 
+/// The host's peer check refuses a caller it does not admit, such as a
+/// user missing the instance's group, with the same close as a refusal
+/// past a bound: the connection is closed unread before any count is
+/// taken. The caller cannot tell the two apart, so the preflight's stop
+/// says both in the words a status run retries on, and the run's one
+/// more ask is refused the same way, promptly, with nothing answered and
+/// nothing of its work sent; the host's own log names the peer.
+#[test]
+fn a_caller_the_host_does_not_admit_reads_as_closed_unread_and_its_one_more_ask_sends_nothing() {
+    use std::time::Instant;
+    use tehas_adapter_api::caller::{closed_unread, CLOSED_UNREAD};
+    let sock = temp();
+    let mut cfg = test_config("0a1b2c3d", &sock, sock.join("absent.wasm"));
+    if let Peer::Login { login_uid, .. } = &mut cfg.peer {
+        *login_uid = own_uid() + 1;
+    }
+    let _threads = host::bind_and_serve(&cfg, runtime(&cfg)).expect("the sockets bind");
+    assert!(
+        CLOSED_UNREAD.contains("past a bound") && CLOSED_UNREAD.contains("does not admit"),
+        "the words say what the caller saw, not which refusal it was: {CLOSED_UNREAD}"
+    );
+    for ask in ["the run's first ask", "its one more ask"] {
+        let asked = Instant::now();
+        let Err(down) = AdapterSite::connect(&sock, Socket::Console, Ok(None)) else {
+            panic!("{ask}: a host that does not admit the caller is no site");
+        };
+        assert!(closed_unread(&down.why), "{ask}: {}", down.why);
+        assert!(
+            down.why
+                .starts_with("the adapter host refused the realm question: "),
+            "{ask}: {}",
+            down.why
+        );
+        assert!(
+            down.why.contains(Socket::Console.name()),
+            "{ask}: {}",
+            down.why
+        );
+        assert!(
+            asked.elapsed() < Duration::from_secs(4),
+            "{ask}: the refusal is no wait: {:?}",
+            asked.elapsed()
+        );
+    }
+    let stream = UnixStream::connect(sock.join(Socket::Console.name()))
+        .expect("the connect goes through the file's group");
+    closed(&stream);
+}
+
 fn runtime(cfg: &Config) -> Arc<host::Runtime> {
     common::runtime(cfg)
 }
