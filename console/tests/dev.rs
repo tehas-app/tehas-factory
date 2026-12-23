@@ -3221,11 +3221,13 @@ fn a_second_give_while_the_stub_container_runs_keeps_the_new_token_in_the_login_
 
 /// The stub container of a forge law: it records whether forge.sock stood
 /// in the session's state and the marks its environment carries, and it
-/// stands until the case lets it go. A Ctrl-C ends it.
+/// stands until the case lets it go. A Ctrl-C ends it, by a trap: bash
+/// drops one that comes as a `sleep` of the loop has just ended by itself.
 fn forge_docker(d: &Dev) -> String {
     let sock = d.state.join("forge/forge.sock");
     format!(
-        "{}\n{}\n[ ! -S '{}' ] || echo served >>\"$T/calls/forge.seen\"\n\
+        "{}\n{}\ntrap 'exit 130' INT\n\
+         [ ! -S '{}' ] || echo served >>\"$T/calls/forge.seen\"\n\
          while [ ! -e \"$T/fx/letgo\" ]; do sleep 0.05; done",
         docker(),
         forge::MARKS_SEEN,

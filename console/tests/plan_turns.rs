@@ -1680,7 +1680,8 @@ impl Plan {
         self.w.fx(
             "fx/live",
             &format!(
-                "{}\n[ ! -S '{}' ] || echo served >>\"$T/calls/forge.seen\"\n\
+                "{}\ntrap 'exit 130' INT\n\
+                 [ ! -S '{}' ] || echo served >>\"$T/calls/forge.seen\"\n\
                  while [ ! -e \"$T/fx/letgo\" ]; do sleep 0.05; done\n",
                 forge::MARKS_SEEN,
                 self.forge_sock().display()
