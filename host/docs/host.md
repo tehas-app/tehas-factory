@@ -1149,7 +1149,7 @@ How long a gate takes depends on what else the host runs, so
 instance lets run at once (see [The gate's bound and the cycles at
 once](/operating#the-gates-bound-and-the-cycles-at-once)). This repository's
 `scripts/test.sh` also holds its next test file while the host's load average
-is at its CPUs or above, so on a busy host its tests run one file at a time
+is at the machine's CPUs or above, so on a busy host its tests run one file at a time
 and the whole gate gets slower than its share of the CPUs alone would make it.
 
 This repository's whole gate, `scripts/verify.sh`, measured on 6 Nov 2026 on
