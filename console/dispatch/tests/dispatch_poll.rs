@@ -60,12 +60,14 @@ fn now() -> i64 {
 }
 
 #[test]
-fn a_poll_that_finds_the_lock_held_changes_nothing() {
+fn a_poll_that_finds_the_lock_held_says_so_on_stderr_and_changes_nothing() {
     let (w, s) = world();
     let lock = hold_dispatch(&w);
-    let r = rpoll(&w, "");
+    // stdout goes nowhere: a person who typed the poll sees stderr.
+    let r = rpoll(&w, ">/dev/null");
     drop(lock);
     assert_eq!(r.rc, 0, "{}", r.out);
+    has(&r.out, "another poll holds the dispatcher's lock");
     no_pinned_tool_ran(&w);
     assert!(!exists(&w, State::DispatchTaken));
     drop(s);
