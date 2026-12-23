@@ -2234,7 +2234,10 @@ fn a_gzip_bomb_is_cut_at_the_cap() {
     assert_eq!(got.map(|_| ()), Err(Fault::TooLarge));
     // A kernel that keeps no such count says 0, and the bound would hold
     // nothing.
-    assert!(used > Duration::ZERO, "this kernel counts no processor time");
+    assert!(
+        used > Duration::ZERO,
+        "this kernel counts no processor time"
+    );
     assert!(used < Duration::from_secs(1), "{used:?}");
 }
 
