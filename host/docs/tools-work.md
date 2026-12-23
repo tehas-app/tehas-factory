@@ -402,7 +402,13 @@ The directory is remade for every cycle and removed by
 images were fetched, each with its link and sha256, what was left out, and
 whether the cycle was shown them. An image that could not be fetched stops the
 start with exit 4, and the comment names it: the issue is parked, and
-`tehas:ready` tries again.
+`tehas:ready` tries again. In a private repository the code host gives the
+factory no file of an issue, so there a link whose fetch fails is left out
+with the reason `Not fetched: the repository is private, and the code host
+does not give its files to the factory.`, the fetch's own words after it, and
+the cycle starts with what came. The code host's facts say whether the
+repository is private; where they cannot be read, a fetch that fails stops
+the start.
 
 Whether a cycle was shown them is answered by the sandbox image itself.
 `sandbox/build.sh` asks the base image's `--capabilities` whether its

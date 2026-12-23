@@ -1556,6 +1556,12 @@ impl World {
         self.site.on.set(true);
     }
 
+    /// The site's repository is private from here on: its code host says so
+    /// to every read of its facts.
+    pub fn site_private(&self) {
+        self.site.world.clone().private();
+    }
+
     /// jq -c `filter` of the cycle's manifest, or what jq says.
     pub fn manifest(&self, filter: &str) -> String {
         let mut c = Command::new("jq");
