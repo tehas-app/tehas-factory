@@ -1246,8 +1246,53 @@ mod tests {
     /// The processor time one text of a chain may take. In a debug build a
     /// linear scan takes at most a tenth of a second for each, and one that
     /// reads a place again for each token around it takes 11 seconds for the
-    /// text it is done with first.
+    /// text it is done with first. An optimised build is many times faster,
+    /// so there [`reads_at_its_length`] is what catches such a scan.
     const CHAIN_BOUND: std::time::Duration = std::time::Duration::from_secs(2);
+
+    /// Holds the scan of a chain to its length: `text(n)` is a chain of `n`
+    /// parts, and one of `most` parts may take no more than three times as
+    /// long for each part as one of an eighth of them. Both are read as often
+    /// as makes the same number of parts, so a linear scan takes about as long
+    /// for the one as for the other, and one that reads a place again for each
+    /// token around it about eight times as long. A share of the same build on
+    /// the same machine, it holds in an optimised build and in a slow one.
+    /// The least of some rounds of each is taken, which a busy machine
+    /// disturbs least.
+    fn reads_at_its_length(most: usize, text: impl Fn(usize) -> String) {
+        const PARTS: usize = 8;
+        const ROUNDS: usize = 5;
+        let (short, long) = (text(most / PARTS), text(most));
+        let what: String = long.chars().take(24).collect();
+        let (short, long) = within_processor_time(CHAIN_BOUND * 30, move || {
+            let me = std::fs::canonicalize("/proc/thread-self").expect("a thread is in /proc");
+            let used = || processor_time(&me).expect("the scan's processor time is read");
+            let read = |text: &str, times: usize| {
+                let began = used();
+                for _ in 0..times {
+                    std::hint::black_box((hide(text), secret(text.as_bytes())));
+                }
+                used() - began
+            };
+            // As often as takes the clock some 20 ms, or once.
+            let mut times = 1;
+            while times < 1024 && read(&short, times * PARTS).as_millis() < 20 {
+                times *= 2;
+            }
+            let least = |text: &str, times: usize| {
+                (0..ROUNDS)
+                    .map(|_| read(text, times))
+                    .min()
+                    .expect("a round")
+            };
+            (least(&short, times * PARTS), least(&long, times))
+        });
+        eprintln!("{what}: {most} parts {long:?}, as many in eighths {short:?}");
+        assert!(
+            long < short * 3,
+            "{what}: {most} parts took {long:?}, as many in eighths {short:?}"
+        );
+    }
 
     #[test]
     fn a_chain_of_prefixes_is_read_in_time() {
@@ -1282,6 +1327,12 @@ mod tests {
         let text = format!("log ghp_{} end", "xoxb-".repeat(WORD_MOST / 5 - 1));
         let read = hidden_in_time(text);
         assert_eq!(read, ("log ghp_*** end".to_string(), true));
+        reads_at_its_length(WORD_MOST / 11, |n| {
+            format!("log {} end", "github_pat_".repeat(n))
+        });
+        reads_at_its_length(WORD_MOST / 5 - 1, |n| {
+            format!("log ghp_{} end", "xoxb-".repeat(n))
+        });
     }
 
     #[test]
@@ -1298,6 +1349,7 @@ mod tests {
                 let read = hidden_in_time(text.clone());
                 assert_eq!(read, (text, false));
             }
+            reads_at_its_length(most, |n| format!("log {} end", part.repeat(n)));
         }
         let keys = [
             (
@@ -1317,6 +1369,7 @@ mod tests {
                 let read = hidden_in_time(text);
                 assert_eq!(read, ("log ask-*** end".to_string(), true));
             }
+            reads_at_its_length(most, |n| format!("log {} end", part.repeat(n)));
         }
     }
 
