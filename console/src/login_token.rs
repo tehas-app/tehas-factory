@@ -1175,14 +1175,11 @@ mod tests {
         assert_eq!((answer.as_slice(), rc), (&[][..], 0));
     }
 
-    /// A write asks for the session and puts its token in place under the
-    /// lock of the writes, and the end removes the one place under it and
-    /// gives it back after the session lock: so a write lands before the
-    /// removal or finds no session. The order is read from the kernel's
-    /// events, so no writer has to win a race. An end that gives the writes'
-    /// lock back before the session lock is red. A lock's file closes as it
-    /// is given back, unless a child another test forks holds a copy: the
-    /// law runs in a process of its own.
+    /// A write asks and lands under the lock of the writes, and the end
+    /// gives that lock back after the session lock: a write lands before the
+    /// removal or finds no session. Read from the kernel's events, so nobody
+    /// has to win a race. A child another test forks could hold a lock's
+    /// file open past its close: the law runs in a process of its own.
     #[test]
     fn nothing_the_caller_gives_returns_after_the_session_end() {
         const ALONE: &str = "LOGIN_TOKEN_END_ALONE";
