@@ -22,6 +22,10 @@ pub enum Git {
     /// [`PINNED`] over the repository's own, so no program those settings
     /// name runs, and nothing is fetched.
     Local,
+    /// A question to a repository as nobody: no config of the host, the
+    /// system or a repository, no account from a `.netrc` or a program that
+    /// is asked for one, and no prompt.
+    Stranger,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,6 +78,12 @@ impl Done {
 
 pub trait Exec {
     fn run(&mut self, cmd: &Cmd) -> Done;
+
+    /// Each command's end, in their order. The host runs them side by side,
+    /// so together they take as long as the slowest.
+    fn run_all(&mut self, cmds: &[Cmd]) -> Vec<Done> {
+        cmds.iter().map(|c| self.run(c)).collect()
+    }
 }
 
 /// The most of standard error kept.
@@ -148,6 +158,17 @@ pub fn command(cmd: &Cmd) -> Command {
         }
         c.env("GIT_TERMINAL_PROMPT", "0");
     }
+    if cmd.git == Git::Stranger {
+        // git reads `.netrc` under HOME with every config off, asks
+        // SSH_ASKPASS for https too unless GIT_ASKPASS is set, and takes the
+        // config of a repository it stands in.
+        c.env_remove("SSH_ASKPASS")
+            .env("GIT_ASKPASS", "")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_DIR", "/dev/null")
+            .env("HOME", "/dev/null");
+    }
     if cmd.git == Git::Local {
         c.env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -183,6 +204,21 @@ impl Exec for Host {
                 err: format!("{}: {e}", cmd.program),
             },
         }
+    }
+
+    fn run_all(&mut self, cmds: &[Cmd]) -> Vec<Done> {
+        std::thread::scope(|s| {
+            let running: Vec<_> = cmds.iter().map(|c| s.spawn(|| Host.run(c))).collect();
+            running
+                .into_iter()
+                .map(|r| {
+                    r.join().unwrap_or_else(|_| Done {
+                        err: "its run broke off".to_string(),
+                        ..Done::default()
+                    })
+                })
+                .collect()
+        })
     }
 }
 
@@ -456,6 +492,56 @@ mod tests {
         assert!(!fetch
             .get_envs()
             .any(|(k, v)| k == "GIT_CONFIG_COUNT" && v.is_some()));
+    }
+
+    #[test]
+    fn a_question_as_nobody_takes_no_account_and_no_config_from_the_host() {
+        let ask = command(&Cmd::git(Git::Stranger, vec!["version".into()]));
+        let envs: Vec<_> = ask.get_envs().collect();
+        for (key, value) in [
+            ("GIT_TERMINAL_PROMPT", Some("0")),
+            ("GIT_ASKPASS", Some("")),
+            ("SSH_ASKPASS", None),
+            ("GIT_CONFIG_NOSYSTEM", Some("1")),
+            ("GIT_CONFIG_GLOBAL", Some("/dev/null")),
+            ("GIT_DIR", Some("/dev/null")),
+            ("HOME", Some("/dev/null")),
+        ] {
+            assert!(
+                envs.contains(&(key.as_ref(), value.map(|v| v.as_ref()))),
+                "{key}"
+            );
+        }
+        // The fetch keeps the host's home, with its config and its account.
+        let fetch = command(&Cmd::git(Git::Fetch, vec!["version".into()]));
+        assert!(!fetch.get_envs().any(|(k, _)| k == "HOME"));
+    }
+
+    #[test]
+    fn the_host_runs_commands_side_by_side_and_keeps_their_order() {
+        let say = |after: &str, word: &str| {
+            let line = format!("sleep {after}; echo {word}");
+            Cmd::new("sh", vec!["-c".into(), line])
+        };
+        // Each waits for a file that only the other one makes.
+        let dir = std::env::temp_dir().join(format!("tehas-exec-all-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let meet = |mine: &str, other: &str| {
+            let d = dir.display();
+            let line = format!(
+                "touch {d}/{mine}; for i in $(seq 200); do [ -e {d}/{other} ] && echo {mine} && exit 0; sleep 0.05; done; exit 1"
+            );
+            Cmd::new("sh", vec!["-c".into(), line])
+        };
+        let met = Host.run_all(&[meet("a", "b"), meet("b", "a")]);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((met[0].text(), met[1].text()), ("a".into(), "b".into()));
+        let two = Host.run_all(&[say("0.2", "slow"), say("0", "fast")]);
+        assert_eq!(
+            (two[0].text(), two[1].text()),
+            ("slow".into(), "fast".into())
+        );
+        assert!(Host.run_all(&[]).is_empty());
     }
 
     /// A clone of two commits whose work tree changes a file, in a new

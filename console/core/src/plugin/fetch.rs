@@ -7,6 +7,10 @@ pub const MANIFEST: &str = "tehas-plugin.json";
 /// The seconds a fetch may take.
 pub const FETCH_LIMIT: u32 = 600;
 
+/// The seconds the question for a version's tag may take. All of an update's
+/// are asked side by side, so it is the time of them together.
+pub const TAG_LIMIT: u32 = 10;
+
 /// What every git command of a plugin's repository is given: https only, no
 /// redirect to another address, no hook, no submodule.
 pub const GIT_CONFIG: [&str; 5] = [
@@ -53,11 +57,35 @@ pub fn fetch(repo: &str, url: &str, commit: &str) -> Vec<String> {
     out
 }
 
+/// The question which commit the tag of a version names: the arguments of
+/// `timeout`. It stands in no repository.
+pub fn tag(url: &str, tag: &str) -> Vec<String> {
+    let mut out = vec![TAG_LIMIT.to_string(), "git".to_string()];
+    for c in GIT_CONFIG {
+        out.push("-c".to_string());
+        out.push(c.to_string());
+    }
+    out.extend(["ls-remote", "--quiet", url].map(str::to_string));
+    out.extend(super::version_pin::refs(tag));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const C: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    #[test]
+    fn the_question_for_a_tag_is_over_https_alone_and_has_an_end() {
+        assert_eq!(
+            tag("https://h.example/x", "v1.2.0").join(" "),
+            "10 git -c protocol.allow=never -c protocol.https.allow=always \
+             -c http.followRedirects=false -c core.hooksPath=/dev/null \
+             -c fetch.recurseSubmodules=false ls-remote --quiet https://h.example/x \
+             refs/tags/v1.2.0 refs/tags/v1.2.0^{}"
+        );
+    }
 
     #[test]
     fn the_fetch_takes_one_commit_over_https_with_no_hook_or_submodule() {

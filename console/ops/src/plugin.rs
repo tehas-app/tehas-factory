@@ -25,6 +25,7 @@ mod review;
 pub mod runs;
 mod skills;
 mod test;
+pub mod versions;
 mod vet;
 mod vouched;
 pub use test::OPERATOR;
