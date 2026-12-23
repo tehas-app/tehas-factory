@@ -447,8 +447,21 @@ impl Host {
 
     /// `tehasbot clean` with these words.
     pub fn clean(&self, words: &[&str]) -> Run {
-        let mut c = Command::new(self.t.join("tree/bin/tehasbot"));
+        let mut c = self.command(&self.t.join("tree/bin/tehasbot"));
         c.arg("clean").args(words);
+        run(c)
+    }
+
+    /// A bash snippet in the environment of a run.
+    #[allow(dead_code)] // each test file uses a part of this module
+    pub fn sh(&self, snippet: &str) -> Run {
+        let mut c = self.command(Path::new("bash"));
+        c.args(["-c", snippet]);
+        run(c)
+    }
+
+    fn command(&self, program: &Path) -> Command {
+        let mut c = Command::new(program);
         let path = format!(
             "{}:{}:{}",
             self.t.join("bin").display(),
@@ -473,7 +486,7 @@ impl Host {
             c.env("TEHAS_INSTANCE_DIR", self.t.join("instance"));
         }
         c.envs(self.env.borrow().iter().map(|(k, v)| (k, v)));
-        run(c)
+        c
     }
 
     /// A stub program on the PATH of a run that records its arguments, then

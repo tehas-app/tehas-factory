@@ -59,7 +59,7 @@ impl Provider {
 
     /// The settings a spawned server needs to reach this provider: its socket
     /// directory and home, the adapter named on, the tests' resolver for the
-    /// names of the direct path, and the two settings that
+    /// names of the direct path, git's mail address, and the two settings that
     /// could take the server off the served provider named off too, so no
     /// setting of the run's environment reaches the child.
     fn give(&self, c: &mut Command) {
@@ -70,6 +70,7 @@ impl Provider {
                 tehas_adapter_api::names::TEST_RESOLVER,
                 tehas_core::testing::RESOLVER,
             )
+            .env("EMAIL", tehas_core::testing::EMAIL)
             .env_remove("TEHAS_ADAPTER")
             .env_remove("TEHAS_ADAPTER_UPSTREAM");
     }
@@ -81,6 +82,23 @@ fn run_once(keys: Option<&str>, args: &[&str]) -> (i32, String) {
 
 /// Outsource was dropped in 2.0: the server has no `--outsource` to start
 /// with, and says so by name.
+/// Every server a provider starts is given the tests' resolver, an address
+/// that reads, and git a mail address, so none asks the machine's resolver
+/// or reaches the network (tehas-app/tehas-factory#5771).
+#[test]
+fn every_server_a_provider_starts_names_the_tests_resolver_and_a_mail_address() {
+    let provider = Provider::new("resolver");
+    let mut c = Command::new("bash");
+    c.args([
+        "-c",
+        &tehas_core::testing::given(tehas_adapter_api::names::TEST_RESOLVER),
+    ]);
+    provider.give(&mut c);
+    let out = c.output().expect("bash runs");
+    assert!(out.status.success(), "{out:?}");
+    tehas_core::testing::asks_nothing(&String::from_utf8_lossy(&out.stdout));
+}
+
 #[test]
 fn the_outsource_flag_is_an_unknown_argument() {
     let (rc, err) = run_once(

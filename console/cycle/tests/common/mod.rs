@@ -602,6 +602,14 @@ impl World {
         self.faults.borrow_mut().push((op, fault));
     }
 
+    /// A bash snippet in the environment of a run.
+    #[allow(dead_code)] // each test file uses a part of this module
+    pub fn sh(&self, snippet: &str) -> Run {
+        let mut c = self.command(Path::new("bash"));
+        c.args(["-c", snippet]);
+        run(c)
+    }
+
     /// `tehas-cycle` with these words, as the console execs it.
     pub fn exec(&self, words: &[&str]) -> Run {
         let mut c = self.command(Path::new(env!("CARGO_BIN_EXE_tehas-cycle")));

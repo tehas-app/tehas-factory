@@ -10,6 +10,19 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
+/// Every program a host starts is given the tests' resolver, an address
+/// that reads, and git a mail address, so none asks the machine's resolver
+/// or reaches the network (tehas-app/tehas-factory#5771).
+#[test]
+fn every_run_of_a_host_names_the_tests_resolver_and_a_mail_address() {
+    let w = Host::new("clean-resolver");
+    let r = w.sh(&tehas_core::testing::given(
+        tehas_adapter_api::names::TEST_RESOLVER,
+    ));
+    assert_eq!(r.rc, 0, "{}", r.out);
+    tehas_core::testing::asks_nothing(&r.out);
+}
+
 #[test]
 fn a_failing_docker_is_a_warning_the_other_steps_still_run_and_the_exit_is_1() {
     let h = Host::new("docker-fails");
