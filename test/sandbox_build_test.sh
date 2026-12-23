@@ -61,22 +61,39 @@ t_contains "$(cat "$T_ROOT/host/sandbox/base.Dockerfile")" "source=.devcontainer
 
 t_case "each apt step of the base retries its fetches, and the whole step once after a pause"
 recipe=$T_ROOT/host/sandbox/base.Dockerfile
-t_eq "$(grep -c 'apt-get update' "$recipe")" 3
-t_eq "$(grep -c 'apt-get update -o Acquire::Retries=5 ' "$recipe")" 3
-t_eq "$(grep -c 'apt-get install' "$recipe")" 3
-t_eq "$(grep -c 'apt-get install -y -o Acquire::Retries=5 --no-install-recommends' "$recipe")" 3
-t_eq "$(grep -c 'RUN for try in 1 2; do' "$recipe")" 3
-t_eq "$(grep -c '&& break; ' "$recipe")" 3
-t_eq "$(grep -c 'rm -rf /var/lib/apt/lists/\*; sleep 30; ' "$recipe")" 3
+# Four steps: the CA certificates alone, then the three that install.
+for want in 'apt-get update' 'apt-get update -o Acquire::Retries=5 ' 'apt-get install' 'RUN for try in 1 2; do' '&& break; ' \
+  'apt-get install -y -o Acquire::Retries=5 --no-install-recommends' 'rm -rf /var/lib/apt/lists/\*; sleep 30; '; do
+  t_eq "$want: $(grep -c "$want" "$recipe")" "$want: 4"
+done
+
+t_case "every apt step of the base and the image fetches over https, but the one that brings the CA certificates"
+# Each FROM and RUN of a recipe on one line, comments left out.
+steps() { awk '/^[[:space:]]*#/ { next } { sub(/[[:space:]]+$/, "") } j != "" { j = j " " $0 }
+  j == "" && /^(FROM|RUN) / { j = $0 } j != "" && !/\\$/ { print j; j = "" } { sub(/\\$/, "", j) }' "$1"; }
+base_steps=$(steps "$T_ROOT/host/sandbox/base.Dockerfile") image_steps=$(steps "$T_ROOT/host/sandbox/Dockerfile")
+# One stage pulls ubuntu. Its first step installs ca-certificates alone over http, which the
+# archive's signed index checks, moves ubuntu's http sources to https, and stops if one is left.
+pulled=$(grep -A1 '^FROM [^ ]*@sha256:' <<<"$base_steps")
+t_eq "$(wc -l <<<"$pulled"):$(sed -n '1s/.* AS //p' <<<"$pulled")" 2:ubuntu-https
+boot=$(sed -n 2p <<<"$pulled") stock=$'URIs: http://archive.ubuntu.com/ubuntu/\nURIs: http://security.ubuntu.com/ubuntu/'
+t_eq "$(grep -oE 'apt-get install [^&;]*' <<<"${boot%%sed -i *}" | tr ' ' '\n' | grep -vE '^(-.*|.*=.*|apt-get|install|)$')" ca-certificates
+t_eq "$(sed "$(sed -n "s|.* sed -i '\([^']*\)' /etc/apt/sources.list.d/ubuntu.sources .*|\1|p" <<<"$boot")" <<<"$stock")" "${stock//http:/https:}"
+t_contains "$boot" "if grep -rqsE '^[^#]*http://' /etc/apt/sources.list /etc/apt/sources.list.d; then"
+# Every other stage stands on it or pulls nothing, the image on the base, and no other step names an apt source.
+t_eq "$(grep '^FROM ' <<<"$base_steps" | grep -cvE '@sha256:|^FROM (ubuntu-https|scratch|\$\{TOOLS_FROM\})( |$)')" 0
+t_eq "$(grep '^FROM ' <<<"$image_steps" | grep -cvE '^FROM (\$\{PI_RUKAS_IMAGE\}|shared)( |$)')" 0
+t_eq "$(printf '%s\n' "$base_steps" "$image_steps" | grep -vxF "$boot" | grep -c '/etc/apt/')" 0
 
 t_case "the base is built from pinned inputs: images by digest, downloads checked before they run"
 recipe=$T_ROOT/host/sandbox/base.Dockerfile
-# Two stages pull no image: the tools alone (from scratch), and the stage
-# that names where the tools come from, a stage above or the release's.
-froms=$(grep -E '^FROM ' "$recipe" | grep -vxF -e 'FROM scratch AS cargo-tools-out' -e 'FROM ${TOOLS_FROM} AS tools')
+# Four stages pull no image: the tools alone (from scratch), the stage that
+# names where the tools come from, and the two that stand on ubuntu-https.
+froms=$(grep -E '^FROM ' "$recipe" | grep -vxF -e 'FROM scratch AS cargo-tools-out' -e 'FROM ${TOOLS_FROM} AS tools' \
+  -e 'FROM ubuntu-https AS cargo-tools' -e 'FROM ubuntu-https')
 t_eq "$(printf '%s\n' "$froms" | grep -cvE '^FROM [^ ]+@sha256:[0-9a-f]{64}( AS [a-z-]+)?$')" 0
-t_eq "$(printf '%s\n' "$froms" | wc -l)" 2
-t_eq "$(grep -cE '^FROM ' "$recipe")" 4
+t_eq "$(printf '%s\n' "$froms" | wc -l)" 1
+t_eq "$(grep -cE '^FROM ' "$recipe")" 5
 t_contains "$(cat "$recipe")" "ARG TOOLS_FROM=cargo-tools-out"
 # No download goes straight into a shell, and no tool is taken at its newest.
 t_eq "$(grep -cE '\| *(ba)?sh\b|@latest|sh\.rustup\.rs|deb\.nodesource|bun\.sh/install' "$recipe")" 0
