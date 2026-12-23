@@ -459,6 +459,21 @@ pub fn cores_kept(setting: Option<&str>) -> bool {
     setting.is_some_and(|s| !s.is_empty())
 }
 
+/// The CPUs of the whole machine, which its load average counts: those
+/// `/sys/devices/system/cpu/online` lists, as in `0-63,96-127`. In a container
+/// nproc counts the container's share of them, and the load is still the
+/// machine's. A list that cannot be read, or is no list, leaves nproc's count.
+pub fn machine_cpus(online: Option<&str>, nproc: u128) -> u128 {
+    let count = first_word(online.unwrap_or(""))
+        .split(',')
+        .try_fold(0u128, |sum, part| {
+            let (from, to) = part.split_once('-').unwrap_or((part, part));
+            let (from, to) = (digits(from)?, digits(to)?);
+            sum.checked_add(to.checked_sub(from)?.checked_add(1)?)
+        });
+    count.unwrap_or(nproc).max(nproc)
+}
+
 /// Whether the host is busy: the load average's whole part has reached its
 /// CPUs. A load that cannot be read holds nothing back.
 pub fn busy(loadavg: Option<&str>, host_cpus: u128) -> bool {
@@ -1011,20 +1026,24 @@ pub fn main(root: &Path, args: &[String], recorder: &Path) -> u8 {
         return 2;
     }
 
-    let host_cpus = nproc();
+    let nproc = nproc();
     let jobs = jobs(env("TEHAS_TEST_JOBS").as_deref(), || {
         let quota = fs::read_to_string("/sys/fs/cgroup/cpu.max").ok();
         let memory = env("TEHAS_TEST_MEMORY_MAX")
             .filter(|m| !m.is_empty())
             .unwrap_or_else(|| "/sys/fs/cgroup/memory.max".into());
         memory_jobs(
-            cpus(host_cpus, quota.as_deref()),
+            cpus(nproc, quota.as_deref()),
             fs::read_to_string(memory).ok().as_deref(),
         )
     });
     let loadavg = env("TEHAS_TEST_LOADAVG")
         .filter(|l| !l.is_empty())
         .unwrap_or_else(|| "/proc/loadavg".into());
+    let online = env("TEHAS_TEST_CPUS_ONLINE")
+        .filter(|o| !o.is_empty())
+        .unwrap_or_else(|| "/sys/devices/system/cpu/online".into());
+    let host_cpus = machine_cpus(fs::read_to_string(online).ok().as_deref(), nproc);
     let slowest_of = slowest_count(env("TEHAS_TEST_SLOWEST").as_deref());
     // Where the kernel of this host puts a dump: `|` is a program it pipes the
     // dump to, a `/` is a path and a `%` a template named after the crash, and

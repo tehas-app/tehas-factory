@@ -186,6 +186,31 @@ fn the_slowest_count_is_the_setting_or_five() {
 }
 
 #[test]
+fn the_load_is_held_against_the_cpus_of_the_whole_machine() {
+    // A container of 16 CPUs on a machine of 128: its load of 40 is no load.
+    assert_eq!(machine_cpus(Some("0-127\n"), 16), 128);
+    assert!(!busy(Some("40.00\n"), machine_cpus(Some("0-127\n"), 16)));
+    assert!(busy(Some("128.00\n"), machine_cpus(Some("0-127\n"), 16)));
+    assert_eq!(machine_cpus(Some("0\n"), 1), 1);
+    assert_eq!(machine_cpus(Some("0-3,8,10-11\n"), 2), 7);
+    // What is not to be read leaves the count there is.
+    for bad in [
+        None,
+        Some(""),
+        Some("\n"),
+        Some("all\n"),
+        Some("0-\n"),
+        Some("7-0\n"),
+        Some("0-3,,5\n"),
+        Some("0-340282366920938463463374607431768211455\n"),
+    ] {
+        assert_eq!(machine_cpus(bad, 16), 16, "{bad:?}");
+    }
+    // A machine has no fewer CPUs than one of its containers.
+    assert_eq!(machine_cpus(Some("0-3\n"), 16), 16);
+}
+
+#[test]
 fn a_host_is_busy_once_its_load_reaches_its_cpus() {
     assert!(!busy(Some("0.00 0.00 0.00 1/100 1\n"), 8));
     assert!(!busy(Some("7.90 7.90 7.90 1/100 1\n"), 8));

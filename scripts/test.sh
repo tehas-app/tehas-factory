@@ -48,7 +48,10 @@
 # everything under a scratch directory of its own (test/lib.sh).
 # While the host's load is its CPUs or more, from other runners or a build,
 # the next task waits for one to end; one task always runs, so the run goes
-# on. TEHAS_TEST_LOADAVG names the file read in place of /proc/loadavg. Each
+# on. The CPUs here are the whole machine's, as its load is, also in a container
+# that has fewer. TEHAS_TEST_LOADAVG names the file read in place of
+# /proc/loadavg, and TEHAS_TEST_CPUS_ONLINE the one in place of
+# /sys/devices/system/cpu/online; without that list nproc's count stands. Each
 # task is stopped after TEHAS_TEST_FILE_TIMEOUT seconds [300 times the speed,
 # from 1 to 4: TEHAS_TEST_SPEED, else measured once and printed; twice that for
 # the few heavy files listed in LONGER of run.rs] and counts as failed,
