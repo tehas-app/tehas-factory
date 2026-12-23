@@ -22,6 +22,14 @@
 //! one state, shared by every connection of the cycle, is held from a
 //! write's permit through its make, and a write's calls end
 //! [`rules::ANSWER_BY`] after its frame arrived.
+//!
+//! Every write is held to the project pin (#3437) as the caller's site
+//! holds the relay's (`tehas_adapter_api::site`): the adapter host pins
+//! nothing of its own, so the first write on a host connection asks the
+//! project's facts on it first, and goes on only where their id is the
+//! one on record; another id, or a record that could not be read, is
+//! refused `Unread(Inconsistent)` with nothing written. A new connection
+//! asks again. Reads are held to nothing.
 
 use std::cell::Cell;
 use std::io::{self, ErrorKind, Read, Write};
@@ -39,10 +47,10 @@ use tehas_adapter_api::site::stamp_args;
 use tehas_adapter_api::sockets::{Port, Serve, Socket, MAX_CYCLE};
 use tehas_adapter_api::typed::encode;
 use tehas_adapter_api::words::scope_word;
-use tehas_ports::{At, Caller, Outcome, Passing, Refusal, Sent, Unread};
+use tehas_ports::{At, Caller, Facts, Got, Outcome, Passing, ProjectId, Refusal, Sent, Unread};
 
 use crate::args::{self, Call};
-use crate::lend::{decide, Lender, Lent, Source, Who};
+use crate::lend::{choose, decide, Lender, Lent, Source, Who};
 use crate::rules::{self, Rules, Writer};
 use crate::wire::{self, Ask, Reply};
 
@@ -122,6 +130,10 @@ pub struct Edge {
     /// A cycle's rules, one for every edge of the cycle. A cycle's session
     /// with none writes nothing.
     pub rules: Option<Arc<Rules>>,
+    /// The project's id on record (#3437) each write is held to, as the
+    /// program read it: Ok(None) pins nothing, and Err, a record that
+    /// could not be read, refuses every write.
+    pub pin: Result<Option<ProjectId>, String>,
 }
 
 /// The count of the host connections an [`Edge`] holds.
@@ -210,7 +222,7 @@ pub fn serve_one(stream: UnixStream, edge: &Edge, stop: &AtomicBool) {
             }
             Ok(None) => break,
             Err(_) => {
-                let refused = Reply::Outcome(Outcome::Refused(Refusal::Invalid));
+                let refused = Reply::Outcome(Outcome::Refused(Refusal::Invalid), None);
                 let _ = out.write_all(&wire::reply(&refused));
                 break;
             }
@@ -299,6 +311,10 @@ impl Write for Chunks<'_> {
 struct Upstream<'e> {
     edge: &'e Edge,
     conn: Option<Live<'e>>,
+    /// The count of host connections made, the live one's its number.
+    generation: u64,
+    /// The connection whose facts gave the id on record.
+    confirmed: Option<u64>,
     handles: Vec<(Port, u64)>,
     /// The id of the next token handle lent on this connection.
     lent: Cell<u64>,
@@ -314,6 +330,22 @@ struct Live<'e> {
     _place: Place<'e>,
 }
 
+/// Why a call ends unanswered: its outcome, and the supervisor's own cause
+/// where a rule of the cycle forbade it.
+struct Denied(Outcome, Option<wire::Cause>);
+
+impl From<Outcome> for Denied {
+    fn from(outcome: Outcome) -> Denied {
+        Denied(outcome, None)
+    }
+}
+
+impl From<rules::Why> for Denied {
+    fn from(why: rules::Why) -> Denied {
+        Denied(why.outcome(), why.cause())
+    }
+}
+
 /// The unsent answer of a refusal or a host out of reach.
 fn unsent(why: Passing) -> Outcome {
     Outcome::Unavailable {
@@ -327,6 +359,8 @@ impl<'e> Upstream<'e> {
         Upstream {
             edge,
             conn: None,
+            generation: 0,
+            confirmed: None,
             handles: Vec::new(),
             lent: Cell::new(0),
             until: None,
@@ -338,11 +372,14 @@ impl<'e> Upstream<'e> {
     fn ask(&mut self, ask: &Ask, arrived: i64, out: &mut dyn Write) -> Reply {
         match self.answer(ask, arrived, out) {
             Ok(End::Answer(item)) => Reply::Answer(item),
-            Ok(End::Outcome(outcome, _)) | Err(outcome) => Reply::Outcome(outcome),
+            // The host's diagnostic is dropped here: only the supervisor's
+            // own cause rides.
+            Ok(End::Outcome(outcome, _)) => Reply::Outcome(outcome, None),
+            Err(Denied(outcome, cause)) => Reply::Outcome(outcome, cause),
         }
     }
 
-    fn answer(&mut self, ask: &Ask, arrived: i64, out: &mut dyn Write) -> Result<End, Outcome> {
+    fn answer(&mut self, ask: &Ask, arrived: i64, out: &mut dyn Write) -> Result<End, Denied> {
         let lent = decide(&self.edge.who, ask.port, &ask.method).map_err(|_| Outcome::Forbidden)?;
         let call = args::retyped(ask.port, &ask.method, &ask.args)
             .map_err(|_| Outcome::Refused(Refusal::Invalid))?;
@@ -360,14 +397,14 @@ impl<'e> Upstream<'e> {
                 let read = args::revision_read(no).map_err(|_| invalid())?;
                 let since = match self.call(ask.port, "blueprint", handle, read, &lent, None)? {
                     End::Answer(item) => args::revision_of(&item).ok_or(Outcome::NotFound)?,
-                    End::Outcome(outcome, _) => return Err(outcome),
+                    End::Outcome(outcome, _) => return Err(outcome.into()),
                 };
                 args::edit_at(no, title.as_deref(), body.as_deref(), &since)
                     .map_err(|_| invalid())?
             }
         };
         if sent_len(&sent) > wire::FORGE_MAX {
-            return Err(Outcome::Unread(Unread::TooLarge));
+            return Err(Outcome::Unread(Unread::TooLarge).into());
         }
         let stream = crate::allow::streams(ask.port, &ask.method);
         let mut chunks = Chunks { out };
@@ -380,12 +417,12 @@ impl<'e> Upstream<'e> {
             max_bytes: if into.is_some() { STREAM_MAX } else { 0 },
             into,
         };
-        self.call(ask.port, &ask.method, handle, sent, &lent, Some(bound))
+        Ok(self.call(ask.port, &ask.method, handle, sent, &lent, Some(bound))?)
     }
 
     /// A cycle's write, held to its rules: planned, then, with the cycle's
     /// state held, admitted, counted and made.
-    fn ruled(&mut self, ask: &Ask, call: Call, lent: &Lent, arrived: i64) -> Result<End, Outcome> {
+    fn ruled(&mut self, ask: &Ask, call: Call, lent: &Lent, arrived: i64) -> Result<End, Denied> {
         let held = self.edge.rules.clone().ok_or(Outcome::Forbidden)?;
         let until = rules::ends_by(arrived, now_secs());
         let planned = match (ask.port, call) {
@@ -396,16 +433,14 @@ impl<'e> Upstream<'e> {
                 Err(rules::posted_change(&ask.method, &item).map_err(rules::Why::outcome)?)
             }
             (_, Call::Args(item)) => Err(item),
-            (_, Call::EditAt { .. }) => return Err(invalid()),
+            (_, Call::EditAt { .. }) => return Err(invalid().into()),
         };
         let op = planned.as_ref().map_or(rules::Op::Other, rules::Write::op);
         let mut state = held.hold()?;
         // Opened once the state is held: a wait for it leaves no handle
         // on a host connection gone quiet.
         let handle = self.handle(ask.port, lent)?;
-        state
-            .admit(op, held.read_only(), until, now_secs())
-            .map_err(rules::Why::outcome)?;
+        state.admit(op, held.read_only(), until, now_secs())?;
         self.until = Some(until);
         let end = match planned {
             Ok(write) => {
@@ -420,7 +455,7 @@ impl<'e> Upstream<'e> {
             Err(item) => self.call(ask.port, &ask.method, handle, item, lent, None),
         };
         self.until = None;
-        end
+        Ok(end?)
     }
 
     /// The live connection, made anew where there is none, the last
@@ -448,6 +483,7 @@ impl<'e> Upstream<'e> {
                 .ok_or_else(|| unsent(Passing::Unreachable))?;
             let conn = Connection::connect(&self.edge.sock_dir, self.edge.socket)
                 .map_err(|_| unsent(Passing::Unreachable))?;
+            self.generation = self.generation.wrapping_add(1);
             self.conn = Some(Live {
                 conn,
                 last: Instant::now(),
@@ -509,7 +545,8 @@ impl<'e> Upstream<'e> {
         }
     }
 
-    /// One call of `method` on the handle `handle`, its arguments `args`.
+    /// One call of `method` on the handle `handle`, its arguments `args`;
+    /// a write held to the pin first, on the connection it is sent on.
     fn call(
         &mut self,
         port: Port,
@@ -519,12 +556,56 @@ impl<'e> Upstream<'e> {
         lent: &Lent,
         bound: Option<StreamBound<'_>>,
     ) -> Result<End, Outcome> {
+        if crate::allow::row_of(port, method).is_some_and(|row| rules::writes_on(row.port)) {
+            let on = self.generation;
+            self.confirm()?;
+            if self.generation != on || self.conn.is_none() {
+                // The connection the handle was opened on is gone: the
+                // new one holds no handle of it, and the write is not sent.
+                return Err(Outcome::Unavailable {
+                    why: Passing::Broken,
+                    sent: Sent::No,
+                });
+            }
+        }
         let handle = i64::try_from(handle).map_err(|_| unread())?;
         let members = vec![
             ("args".to_string(), args),
             ("handle".to_string(), Item::Int(handle)),
         ];
         self.ride(port, method, members, lent, bound)
+    }
+
+    /// The pin before a write, as the caller's site holds it
+    /// (`tehas_adapter_api::site`): the first write on a host connection
+    /// asks the project's facts on it, through a code host handle of the
+    /// session's own, and goes on only where their id is the one on
+    /// record; another id is refused, nothing sent, and the next write
+    /// asks again. Nothing on record pins nothing; a record that could not
+    /// be read refuses before anything is asked.
+    fn confirm(&mut self) -> Result<(), Outcome> {
+        let edge = self.edge;
+        let id: &ProjectId = match &edge.pin {
+            Ok(None) => return Ok(()),
+            Ok(Some(id)) => id,
+            Err(_) => return Err(tehas_adapter_api::PIN_REFUSED),
+        };
+        self.conn()?;
+        if self.confirmed == Some(self.generation) {
+            return Ok(());
+        }
+        let lent = choose(&self.edge.who, Port::CodeHost);
+        let handle = self.handle(Port::CodeHost, &lent)?;
+        let on = self.generation;
+        let args = encode(&()).map_err(|_| invalid())?;
+        let facts = match self.call(Port::CodeHost, "facts", handle, args, &lent, None)? {
+            End::Answer(item) => tehas_adapter_api::typed::decode::<Got<Facts>>(&item)
+                .map_err(|_| Outcome::Unread(Unread::Malformed))??,
+            End::Outcome(outcome, _) => return Err(outcome),
+        };
+        tehas_adapter_api::pin_holds(id, &facts)?;
+        self.confirmed = Some(on);
+        Ok(())
     }
 
     /// One frame upstream: `members` and the supervisor's own (the

@@ -616,7 +616,18 @@ impl World {
     ];
 
     pub fn new(name: &str) -> World {
-        let t = TestDir::new(&format!("work-{name}"));
+        World::at(TestDir::new(&format!("work-{name}")))
+    }
+
+    /// A world under a short folder of its own, `TestDir::short`, not under
+    /// `$TMPDIR`: for a law that serves the cycle's forge.sock, whose path
+    /// under the home must fit the 107 bytes a socket binds at whatever
+    /// `$TMPDIR` is.
+    pub fn short() -> World {
+        World::at(TestDir::short())
+    }
+
+    fn at(t: TestDir) -> World {
         let home = t.join("home/tehas");
         let tree = t.join("tree");
         for d in ["bin", "calls", "deny", "tmp", "fx/net", "tree/libexec"] {
@@ -787,6 +798,7 @@ impl World {
 {state}/models.json:/home/vscode/.pi/agent/models.json:ro
 {pi}/settings.json:/home/vscode/.pi/agent/settings.json:ro
 {token}:/run/tehas/adapter:ro
+{state}/forge:/run/tehas/forge:ro
 {state}/relay:/run/tehas/relay",
             inside = self.inside.display(),
             runs = self.runs.display(),

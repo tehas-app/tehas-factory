@@ -289,8 +289,15 @@ named stops every command with exit 78; take them out too.
   state, another repository, a body over 1 MiB, a link in place of a file,
   a title or body with `<!-- tehas:` in it, in any letter case and with
   any white space after `<!--`, and a title or body that reads as the
-  factory's used-approval mark are refused with the reason. A planning turn
-  and a session have no relay. `tehas work` renews the cycle's token
+  factory's used-approval mark are refused with the reason. A cycle's
+  container may also write them through forge.sock, the socket of the
+  cycle's supervisor (`<workspace>.state/forge`, `/run/tehas/forge` in the
+  container, read-only, with no token in it), on the direct path alone: the
+  supervisor holds the app's token in its own memory for the cycle's life
+  and lends it to each issue write, and the two roads share one count of 50,
+  a pull request's writes through forge.sock among them, and one set of the
+  issues the cycle created. A planning turn and a session have no relay and
+  no forge.sock. `tehas work` renews the cycle's token
   every 5 minutes while the cycle runs. A failed renewal is one line
   in the cycle's work log, never a token, and is tried again after 30 seconds,
   so two failures in a row no longer let the token run out. One renewal

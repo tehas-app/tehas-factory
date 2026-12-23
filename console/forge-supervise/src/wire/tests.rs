@@ -271,9 +271,47 @@ fn a_reply_says_a_chunk_an_answer_or_an_outcome() {
     assert_eq!(chunk.get("chunk"), Some(Item::Bytes(vec![1, 2])));
     let answer = decoded(reply(&Reply::Answer(Item::Int(7))));
     assert_eq!(answer.get("ok"), Some(Item::Int(7)));
-    let outcome = decoded(reply(&Reply::Outcome(tehas_ports::Outcome::Forbidden)));
+    let outcome = decoded(reply(&Reply::Outcome(
+        tehas_ports::Outcome::Forbidden,
+        None,
+    )));
     assert_eq!(outcome.text("outcome"), Some("forbidden"));
     assert!(passes(Kind::End, false));
     assert!(!passes(Kind::Callback, true));
     assert!(!passes(Kind::Chunk, false));
+}
+
+/// A forbidden write says which of the cycle's rules forbade it, in one
+/// word of a closed set: the outcome's words stay the host's, and the cause
+/// is the one member more.
+#[test]
+fn a_forbidden_reply_names_its_rule_in_one_word_of_a_closed_set() {
+    let decoded = |bytes: Vec<u8>| {
+        let (body, _) = Body::read(&bytes[4..], 0, 0).expect("a body");
+        body
+    };
+    let words: Vec<&str> = Cause::ALL.iter().map(|c| c.word()).collect();
+    assert_eq!(words, ["spent", "comment-scope", "edit-scope"]);
+    for cause in Cause::ALL {
+        assert_eq!(Cause::of(cause.word()), Some(cause));
+        let body = decoded(reply(&Reply::Outcome(
+            tehas_ports::Outcome::Forbidden,
+            Some(cause),
+        )));
+        assert_eq!(body.text("outcome"), Some("forbidden"));
+        assert_eq!(body.text(RULE), Some(cause.word()));
+        let Item::Map(entries) = body.item_of() else {
+            panic!("a map");
+        };
+        let keys: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, ["outcome", RULE]);
+    }
+    assert_eq!(Cause::of("anything else"), None);
+    // With no cause, no member: the host's own end words alone.
+    let plain = decoded(reply(&Reply::Outcome(
+        tehas_ports::Outcome::Forbidden,
+        None,
+    )));
+    assert_eq!(plain.get(RULE), None);
+    assert_eq!(plain.get("cause"), None);
 }

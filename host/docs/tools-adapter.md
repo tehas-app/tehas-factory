@@ -276,6 +276,22 @@ did not change while the host read it (see [the relay](/adapter-app#the-relay-is
 What it posts is masked as the console masks a log, and its `@` mentions
 notify nobody.
 
+Beside the relay, a cycle's container has a second road: forge.sock, the
+socket of the cycle's supervisor, in `/run/tehas/forge`, mounted read-only.
+A client in the container writes one frame per call of a closed list of port
+methods, and `tehas work` asks the adapter host for it as the cycle, lending
+each call a token it keeps in its own memory: the app's for an issue write,
+the cycle's own for every other call. No token is in the folder. Its issue
+writes are held to the relay's rules, and the two roads keep one state: the
+50 count every write of the cycle on both, a pull request's writes through
+forge.sock among them; an issue one road opened may be edited through the
+other; and a second open of a title whose first open's end is not known is
+held on both. Both hold each write to the project's id on record, so a
+project deleted and made again under its name is written on through
+neither. A write the rules forbid says which rule in one word (`spent`,
+`comment-scope` or `edit-scope`). forge.sock is served on the direct path
+alone ([its known limits](/contract#amended-for-23)).
+
 What an agent can use today in a cycle's container is `gh issue create`,
 `gh issue edit` and `gh issue comment`: these write through the host, which
 posts with the app's token. The fields an issue write carries are a title

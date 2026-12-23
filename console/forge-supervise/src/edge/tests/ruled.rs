@@ -126,6 +126,43 @@ fn a_cycle_edits_the_issue_it_created_and_no_other() {
     );
 }
 
+/// A write the cycle's rules forbid says which rule, in the closed word
+/// beside `forbidden`: comment scope, edit scope and the spent count.
+#[test]
+fn a_forbidden_write_names_the_rule_that_forbade_it() {
+    let w = world();
+    let served = served(&w);
+    let rule = |end: &[Body]| {
+        let last = end.last().expect("an end");
+        assert_eq!(last.text("outcome"), Some("forbidden"), "{end:?}");
+        last.text(wire::RULE).map(str::to_string)
+    };
+    let mut c = Container::on(edge(served.dir().to_path_buf(), Who::Cycle));
+    c.ask(Port::BlueprintWrites, "comment", comment_args(99, "x"));
+    assert_eq!(rule(&c.until_end()).as_deref(), Some("comment-scope"));
+    c.ask(Port::BlueprintWrites, "edit", edit_args(99, "x"));
+    assert_eq!(rule(&c.until_end()).as_deref(), Some("edit-scope"));
+    c.close();
+    let mut spent = edge(served.dir().to_path_buf(), Who::Cycle);
+    let rules = Rules::new(3, false);
+    rules.hold().expect("held").run = crate::rules::MAX_WRITES;
+    spent.rules = Some(Arc::new(rules));
+    let mut c = Container::on(spent);
+    c.ask(Port::BlueprintWrites, "comment", comment_args(3, "x"));
+    assert_eq!(rule(&c.until_end()).as_deref(), Some("spent"));
+    // A refusal of another kind names no rule.
+    c.ask(
+        Port::BlueprintWrites,
+        "comment",
+        comment_args(3, "<!-- tehas: x -->"),
+    );
+    let end = c.until_end();
+    assert_eq!(end.last().and_then(|b| b.text("outcome")), Some("refused"));
+    assert_eq!(end.last().and_then(|b| b.get(wire::RULE)), None);
+    c.close();
+    assert_eq!(wrote(&w), vec![]);
+}
+
 /// The relay's `a_request_left_at_the_end_is_answered_1`: a frame that
 /// comes once the supervisor was told to stop is not run.
 #[test]

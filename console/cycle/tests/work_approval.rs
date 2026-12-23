@@ -20,8 +20,10 @@ use tehas_ports::fake::{
 use tehas_ports::{Act, Body, Mark, Relation, TicketKey, Write as PortWrite};
 use work::{has, lacks, uid, World, A, GIF, JPG, PNG, WANT};
 
-fn world(name: &str) -> World {
-    let w = World::new(name);
+/// A world for the served path, in a short folder: the path of the
+/// cycle's forge.sock under its home fits the bound whatever `$TMPDIR` is.
+fn world() -> World {
+    let w = World::short();
     // The home keeps no shim of gh: the reads answer on the served site. A
     // run that still asked gh would reach the denied recorder of the PATH and
     // fail by name.
@@ -223,7 +225,7 @@ fn same(a: &Path, b: &Path) -> bool {
 #[test]
 fn with_nothing_given_a_record_whose_hash_matches_the_issue_starts_the_cycle_and_the_issue_is_read_for_its_text_alone(
 ) {
-    let w = world("text-match");
+    let w = world();
     w.images_off();
     served(&w, issue("Words only.", "NONE", ""));
     w.record_is("alice", "Words only.", &[]);
@@ -237,7 +239,7 @@ fn with_nothing_given_a_record_whose_hash_matches_the_issue_starts_the_cycle_and
 #[test]
 fn with_nothing_given_a_body_changed_after_the_approval_starts_no_cycle_exit_4_no_container_and_the_issue_says_what_changed(
 ) {
-    let w = world("text-changed");
+    let w = world();
     w.images_off();
     served(&w, issue("Words only, edited after the label.", "NONE", ""));
     w.record_is("alice", "Words only.", &[]);
@@ -254,7 +256,7 @@ fn with_nothing_given_a_body_changed_after_the_approval_starts_no_cycle_exit_4_n
 
 #[test]
 fn without_the_state_store_a_start_stops_at_78_before_github_is_asked() {
-    let w = world("no-store");
+    let w = world();
     w.images_off();
     served(&w, issue("Words only.", "NONE", ""));
     w.record_is("alice", "Words only.", &[]);
@@ -276,7 +278,7 @@ fn without_the_state_store_a_start_stops_at_78_before_github_is_asked() {
 /// for one would mint it from GitHub: none is asked for.
 #[test]
 fn an_account_ids_file_that_cannot_be_read_stops_a_start_at_78_before_github_is_asked() {
-    let w = world("ids-unread");
+    let w = world();
     w.images_off();
     served(&w, issue("Words only.", "NONE", ""));
     w.record_is("alice", "Words only.", &[]);
@@ -319,7 +321,7 @@ fn an_account_ids_file_that_cannot_be_read_stops_a_start_at_78_before_github_is_
 #[test]
 fn with_nothing_given_a_record_that_binds_the_title_starts_the_cycle_on_the_one_read_of_the_issue()
 {
-    let w = world("title-bound");
+    let w = world();
     w.images_off();
     served(&w, issue("Words only.", "NONE", "Faster search"));
     w.record_is("alice", "Words only.", &[]);
@@ -332,7 +334,7 @@ fn with_nothing_given_a_record_that_binds_the_title_starts_the_cycle_on_the_one_
 #[test]
 fn with_nothing_given_a_title_renamed_after_the_approval_starts_no_cycle_exit_4_no_container_and_the_issue_is_told_it_was_the_title(
 ) {
-    let w = world("title-renamed");
+    let w = world();
     w.images_off();
     served(&w, issue("Words only.", "NONE", "Faster search, renamed"));
     w.record_is("alice", "Words only.", &[]);
@@ -352,7 +354,7 @@ fn with_nothing_given_a_title_renamed_after_the_approval_starts_no_cycle_exit_4_
 /// start only as one that does not read.
 #[test]
 fn with_nothing_given_an_answer_that_names_no_title_is_a_failed_read_exit_4_not_said_as_a_rename() {
-    let w = world("title-none");
+    let w = world();
     w.images_off();
     served_with(
         &w,
@@ -376,7 +378,7 @@ fn with_nothing_given_an_answer_that_names_no_title_is_a_failed_read_exit_4_not_
 #[test]
 fn with_nothing_given_a_record_that_names_no_title_is_checked_on_the_body_alone_a_rename_starts_the_cycle(
 ) {
-    let w = world("title-unbound");
+    let w = world();
     w.images_off();
     served(&w, issue("Words only.", "NONE", "Renamed after the label"));
     w.record_is("alice", "Words only.", &[]);
@@ -392,7 +394,7 @@ const STORE_FAULTS: &[(i32, &str)] = &[
 #[test]
 fn with_nothing_given_approvals_the_store_cannot_read_start_no_cycle_exit_4_and_nothing_falls_back_to_running_anyway(
 ) {
-    let w = world("approval-unread");
+    let w = world();
     for (rc, line) in STORE_FAULTS {
         w.images_off();
         served(&w, issue("Words only.", "NONE", ""));
@@ -420,7 +422,7 @@ fn with_nothing_given_approvals_the_store_cannot_read_start_no_cycle_exit_4_and_
 #[test]
 fn with_nothing_given_an_issue_that_cannot_be_read_starts_no_cycle_exit_4_and_it_is_not_said_as_a_change(
 ) {
-    let w = world("issue-unread");
+    let w = world();
     w.images_off();
     w.record_is("alice", "Words only.", &[]);
     served_with(
@@ -442,7 +444,7 @@ fn with_nothing_given_an_issue_that_cannot_be_read_starts_no_cycle_exit_4_and_it
 #[test]
 fn with_nothing_given_and_no_record_the_cycle_starts_and_the_line_says_a_run_by_hand_is_its_own_approval(
 ) {
-    let w = world("no-record");
+    let w = world();
     w.images_off();
     served(&w, issue("Words only.", "NONE", ""));
     let r = w.work7();
@@ -457,7 +459,7 @@ fn with_nothing_given_and_no_record_the_cycle_starts_and_the_line_says_a_run_by_
 
 #[test]
 fn with_nothing_given_an_approval_that_started_nothing_is_no_approval_the_run_is_by_hand() {
-    let w = world("approval-unused");
+    let w = world();
     w.images_off();
     served(&w, issue("Words only.", "NONE", ""));
     w.approve(7, "alice", "approved", 1_760_000_000, &[]);
@@ -475,7 +477,7 @@ fn with_nothing_given_an_approval_that_started_nothing_is_no_approval_the_run_is
 #[test]
 fn with_nothing_given_an_issue_read_that_does_not_end_in_time_starts_no_cycle_exit_4_named_as_the_timeout_it_is(
 ) {
-    let w = world("issue-slow");
+    let w = world();
     w.images_off();
     w.record_is("alice", "Words only.", &[]);
     let gate = Gate::new();
@@ -509,7 +511,7 @@ fn with_nothing_given_an_issue_read_that_does_not_end_in_time_starts_no_cycle_ex
 #[test]
 fn with_nothing_given_a_first_token_held_past_the_wait_still_asks_the_site_and_ends_as_the_timeout()
 {
-    let w = world("issue-lend-held");
+    let w = world();
     w.images_off();
     w.record_is("alice", "Words only.", &[]);
     let gate = Gate::new();
@@ -552,7 +554,7 @@ exec "$T/console-bin" "$@""#,
 /// the site is asked, and the start ends as the timeout.
 #[test]
 fn with_nothing_given_names_that_answer_past_the_wait_still_ask_the_site_and_end_as_the_timeout() {
-    let w = world("issue-names-slow");
+    let w = world();
     w.images_off();
     w.record_is("alice", "Words only.", &[]);
     let gate = Gate::new();
@@ -582,7 +584,7 @@ fn with_nothing_given_names_that_answer_past_the_wait_still_ask_the_site_and_end
 #[test]
 fn with_nothing_given_a_number_that_is_a_pull_request_starts_no_cycle_exit_4_before_its_text_is_hashed(
 ) {
-    let w = world("issue-pr");
+    let w = world();
     w.images_off();
     w.record_is("alice", "Words only.", &[]);
     served(
@@ -606,7 +608,7 @@ fn with_nothing_given_a_number_that_is_a_pull_request_starts_no_cycle_exit_4_bef
 #[test]
 fn with_nothing_given_a_body_that_differs_only_in_line_ends_is_the_approved_text_the_cycle_starts_on_one_read(
 ) {
-    let w = world("line-ends-off");
+    let w = world();
     w.images_off();
     w.record_is("alice", "line one\nWords only.", &[]);
     served(&w, issue("line one\r\nWords only.", "NONE", ""));
@@ -648,7 +650,7 @@ fn run_again(w: &World) -> work::Run {
 #[test]
 fn with_a_record_the_links_are_the_record_s_one_the_body_gained_since_is_not_fetched_and_no_events_are_read(
 ) {
-    let w = world("links-record");
+    let w = world();
     let r = record_links(&w);
     assert_eq!(r.rc, 2, "{}", r.out);
     assert_eq!(
@@ -663,7 +665,7 @@ fn with_a_record_the_links_are_the_record_s_one_the_body_gained_since_is_not_fet
 
 #[test]
 fn each_image_is_listed_with_its_sha256_and_the_manifest_names_the_approval() {
-    let w = world("links-sha");
+    let w = world();
     record_links(&w);
     assert_eq!(
         w.manifest(".images[0].sha256"),
@@ -677,7 +679,7 @@ fn each_image_is_listed_with_its_sha256_and_the_manifest_names_the_approval() {
 
 #[test]
 fn the_comment_lists_each_image_with_its_sha256() {
-    let w = world("links-comment");
+    let w = world();
     record_links(&w);
     has(
         &told(&w).join("\n"),
@@ -688,7 +690,7 @@ fn the_comment_lists_each_image_with_its_sha256() {
 #[test]
 fn the_manifest_is_kept_in_the_state_directory_and_a_second_run_of_the_same_approval_yields_the_same_one(
 ) {
-    let w = world("links-kept");
+    let w = world();
     let r = run_again(&w);
     assert_eq!(r.rc, 2, "{}", r.out);
     assert!(same(&w.kept, &kept_first(&w)));
@@ -696,7 +698,7 @@ fn the_manifest_is_kept_in_the_state_directory_and_a_second_run_of_the_same_appr
 
 #[test]
 fn a_link_that_gives_other_bytes_for_the_same_approval_starts_no_cycle_exit_4_said_on_the_issue() {
-    let w = world("links-other-bytes");
+    let w = world();
     run_again(&w);
     w.net(&format!("{A}/1111"), GIF);
     served(&w, issue(&two_links(), "NONE", ""));
@@ -714,7 +716,7 @@ fn a_link_that_gives_other_bytes_for_the_same_approval_starts_no_cycle_exit_4_sa
 
 #[test]
 fn a_new_approval_of_the_same_link_is_not_held_to_the_bytes_of_the_old_one() {
-    let w = world("links-new-approval");
+    let w = world();
     run_again(&w);
     w.images_on(&["TEHAS_ALLOWED_LABELERS=\"alice bob\""]);
     let body = two_links();
@@ -729,7 +731,7 @@ fn a_new_approval_of_the_same_link_is_not_held_to_the_bytes_of_the_old_one() {
 
 #[test]
 fn a_body_changed_since_the_approval_starts_no_cycle_exit_4_said_on_the_issue_nothing_fetched() {
-    let w = world("links-changed");
+    let w = world();
     w.images_on(&[]);
     w.net(&format!("{A}/1111"), PNG);
     served(
@@ -751,7 +753,7 @@ fn a_body_changed_since_the_approval_starts_no_cycle_exit_4_said_on_the_issue_no
 
 #[test]
 fn line_ends_do_not_count_in_the_hash() {
-    let w = world("links-line-ends");
+    let w = world();
     w.images_on(&[]);
     w.net(&format!("{A}/1111"), PNG);
     served(
@@ -770,7 +772,7 @@ fn line_ends_do_not_count_in_the_hash() {
 
 #[test]
 fn an_approval_that_cannot_be_read_starts_no_cycle_exit_4() {
-    let w = world("links-unread");
+    let w = world();
     w.images_on(&[]);
     served(&w, issue("Words only.", "OWNER", ""));
     w.record_is("alice", "Words only.", &[]);
@@ -789,7 +791,7 @@ fn an_approval_that_cannot_be_read_starts_no_cycle_exit_4() {
 
 #[test]
 fn a_link_in_the_record_that_is_not_of_github_s_storage_is_not_fetched() {
-    let w = world("links-foreign");
+    let w = world();
     w.images_on(&[]);
     w.net(&format!("{A}/1111"), PNG);
     // The site holds the file, linked from another issue of it.
@@ -816,7 +818,7 @@ fn a_link_in_the_record_that_is_not_of_github_s_storage_is_not_fetched() {
 #[test]
 fn a_record_by_an_account_no_longer_allowed_approves_nothing_an_outsider_s_issue_is_given_no_image()
 {
-    let w = world("links-outsider");
+    let w = world();
     w.images_on(&[]);
     w.net(&format!("{A}/1111"), PNG);
     served(&w, issue(&format!("![a]({A}/1111)"), "NONE", ""));
@@ -834,7 +836,7 @@ fn a_record_by_an_account_no_longer_allowed_approves_nothing_an_outsider_s_issue
 
 #[test]
 fn with_no_start_on_record_the_issue_is_read_as_by_hand() {
-    let w = world("links-by-hand");
+    let w = world();
     w.images_on(&[]);
     w.net(&format!("{A}/1111"), PNG);
     served(
@@ -933,7 +935,7 @@ fn comments_retry(w: &World) -> work::Run {
 
 #[test]
 fn a_comments_retry_s_comments_are_written_to_comments_json_and_named_in_the_manifest() {
-    let w = world("comments-retry");
+    let w = world();
     let r = comments_retry(&w);
     assert_eq!(r.rc, 2, "{}", r.out);
     assert_eq!(fetches(&w), 0, "{}", ops(&w));
@@ -962,7 +964,7 @@ fn a_comments_retry_s_comments_are_written_to_comments_json_and_named_in_the_man
 
 #[test]
 fn the_comments_are_kept_beside_the_manifest() {
-    let w = world("comments-kept");
+    let w = world();
     comments_retry(&w);
     assert!(same(
         &w.imgs.join("comments.json"),
@@ -972,7 +974,7 @@ fn the_comments_are_kept_beside_the_manifest() {
 
 #[test]
 fn a_cycle_without_comments_leaves_none_of_an_earlier_cycle_s_beside_the_manifest() {
-    let w = world("comments-none");
+    let w = world();
     w.images_on(&[]);
     let cycles = Home::new(&w.home).cycles_dir();
     fs::create_dir_all(&cycles).unwrap();
@@ -990,7 +992,7 @@ fn a_cycle_without_comments_leaves_none_of_an_earlier_cycle_s_beside_the_manifes
 
 #[test]
 fn comments_past_64_kb_drop_the_oldest_and_say_how_many() {
-    let w = world("comments-64k");
+    let w = world();
     w.images_on(&[]);
     served(&w, issue("Words.", "NONE", ""));
     w.record_is("alice", "Words.", &[]);
@@ -1017,7 +1019,7 @@ fn comments_past_64_kb_drop_the_oldest_and_say_how_many() {
 
 #[test]
 fn the_text_only_tick_and_a_start_that_is_no_retry_are_given_no_comments() {
-    let w = world("comments-no-retry");
+    let w = world();
     w.images_on(&[]);
     served(&w, issue("Words.", "NONE", ""));
     w.record_is("alice", "Words.", &[]);
@@ -1058,7 +1060,7 @@ fn tree_of(dir: &Path) -> Vec<String> {
 
 #[test]
 fn with_images_off_a_retry_s_comments_are_mounted_with_the_manifest_alone() {
-    let w = world("comments-images-off");
+    let w = world();
     w.images_off();
     served(&w, issue("Words.", "NONE", ""));
     one_comment_retry(&w);
@@ -1076,7 +1078,7 @@ fn with_images_off_a_retry_s_comments_are_mounted_with_the_manifest_alone() {
 #[test]
 fn the_image_s_word_on_comments_is_noted_for_the_park_and_a_comments_retry_on_the_polyfill_runs_without_the_repeat_park_guard(
 ) {
-    let w = world("comments-polyfill");
+    let w = world();
     w.images_off();
     w.reads_image("none");
     served(&w, issue("Words.", "NONE", ""));
@@ -1117,7 +1119,7 @@ fn millwright_record(w: &World, by: &str) {
 
 #[test]
 fn a_start_the_millwright_made_on_a_person_s_approval_takes_the_links_that_person_approved() {
-    let w = world("millwright-links");
+    let w = world();
     w.images_on(&[]);
     w.net(&format!("{A}/1111"), PNG);
     served(&w, issue(&format!("![a]({A}/1111)"), "NONE", ""));
@@ -1133,7 +1135,7 @@ fn a_start_the_millwright_made_on_a_person_s_approval_takes_the_links_that_perso
 
 #[test]
 fn a_millwright_s_record_that_rests_on_no_allowed_account_takes_no_link() {
-    let w = world("millwright-outsider");
+    let w = world();
     w.images_on(&[]);
     w.net(&format!("{A}/1111"), PNG);
     served(&w, issue(&format!("![a]({A}/1111)"), "NONE", ""));
@@ -1145,7 +1147,7 @@ fn a_millwright_s_record_that_rests_on_no_allowed_account_takes_no_link() {
 
 #[test]
 fn a_refresh_s_task_reaches_comments_json_as_tehas_wrote_it_and_only_a_refresh_s() {
-    let w = world("refresh-task");
+    let w = world();
     w.images_on(&[]);
     w.caps_continue();
     served(&w, issue("Words.", "NONE", ""));
@@ -1184,7 +1186,7 @@ fn unit_start(w: &World, by: &str) {
 
 #[test]
 fn under_a_cycle_the_approval_that_start_used_is_the_one_held_to_the_issue_s_text() {
-    let w = world("unit-text");
+    let w = world();
     w.images_off();
     served(&w, issue("Words only.", "NONE", ""));
     unit_start(&w, "alice");
@@ -1199,7 +1201,7 @@ fn under_a_cycle_the_approval_that_start_used_is_the_one_held_to_the_issue_s_tex
 
 #[test]
 fn under_a_cycle_a_store_that_cannot_be_read_is_never_a_run_by_hand_exit_4_no_labeller_asked_f3() {
-    let w = world("unit-unread");
+    let w = world();
     for (rc, line) in STORE_FAULTS {
         w.images_on(&[]);
         w.net(&format!("{A}/1111"), PNG);
@@ -1224,7 +1226,7 @@ fn under_a_cycle_a_store_that_cannot_be_read_is_never_a_run_by_hand_exit_4_no_la
 
 #[test]
 fn under_a_cycle_a_start_that_used_no_approval_and_is_no_start_by_hand_starts_nothing() {
-    let w = world("unit-unused");
+    let w = world();
     w.images_off();
     served(&w, issue("Words only.", "NONE", ""));
     unit_start(&w, "alice");
@@ -1241,7 +1243,7 @@ fn under_a_cycle_a_start_that_used_no_approval_and_is_no_start_by_hand_starts_no
 
 #[test]
 fn under_a_cycle_by_hand_the_run_is_by_hand_the_label_s_account_approves_as_it_always_has() {
-    let w = world("unit-by-hand");
+    let w = world();
     w.images_on(&[]);
     w.net(&format!("{A}/1111"), PNG);
     served(
@@ -1270,7 +1272,7 @@ fn under_a_cycle_by_hand_the_run_is_by_hand_the_label_s_account_approves_as_it_a
 #[test]
 fn under_a_cycle_a_record_the_store_will_not_take_the_image_on_starts_nothing_a_busy_one_only_costs_the_record(
 ) {
-    let w = world("unit-image");
+    let w = world();
     w.images_off();
     served(&w, issue("Words only.", "NONE", ""));
     unit_start(&w, "alice");

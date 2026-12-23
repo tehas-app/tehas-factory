@@ -161,6 +161,42 @@ pub fn encode(ask: &Ask) -> Vec<u8> {
     ]))
 }
 
+/// The member of an outcome's frame that carries the supervisor's own
+/// [`Cause`].
+pub const RULE: &str = "rule";
+
+/// Which of a cycle's rules forbade a write, where `forbidden` alone would
+/// not tell a client the relay's line for it: a closed set, the
+/// supervisor's own, never the host's text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cause {
+    /// The cycle has made its writes.
+    Spent,
+    /// A comment on an issue neither the cycle's nor one it created.
+    CommentScope,
+    /// An edit of an issue the cycle did not create.
+    EditScope,
+}
+
+impl Cause {
+    /// Every cause, in order.
+    pub const ALL: [Cause; 3] = [Cause::Spent, Cause::CommentScope, Cause::EditScope];
+
+    /// The one word of the cause on the wire.
+    pub fn word(self) -> &'static str {
+        match self {
+            Cause::Spent => "spent",
+            Cause::CommentScope => "comment-scope",
+            Cause::EditScope => "edit-scope",
+        }
+    }
+
+    /// The cause a word names, where it names one.
+    pub fn of(word: &str) -> Option<Cause> {
+        Cause::ALL.into_iter().find(|c| c.word() == word)
+    }
+}
+
 /// What a container is answered: bytes of a stream as they come, then
 /// the call's one end, its typed answer or an outcome.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -170,8 +206,9 @@ pub enum Reply {
     /// The method's typed answer, as the host gave it.
     Answer(Item),
     /// One of the ports' outcomes: the host's, or the supervisor's own
-    /// refusal. The host's diagnostic cause never rides with it.
-    Outcome(Outcome),
+    /// refusal, with the supervisor's own [`Cause`] where a rule of the
+    /// cycle forbade it. The host's diagnostic cause never rides with it.
+    Outcome(Outcome, Option<Cause>),
 }
 
 /// Whether a frame of `kind` from the host gives the container anything:
@@ -188,12 +225,21 @@ pub fn passes(kind: Kind, stream: bool) -> bool {
 
 /// The frame of a reply: a 4-byte length and the body, `{chunk}` for a
 /// piece of a stream, `{ok}` for an answer, and the host's end words for
-/// an outcome.
+/// an outcome, with the [`RULE`] member where a cause is given.
 pub fn reply(r: &Reply) -> Vec<u8> {
     let body = match r {
         Reply::Chunk(bytes) => Body::map(vec![("chunk".to_string(), Item::Bytes(bytes.clone()))]),
         Reply::Answer(item) => Body::map(vec![("ok".to_string(), item.clone())]),
-        Reply::Outcome(outcome) => end_of(outcome, None),
+        Reply::Outcome(outcome, cause) => {
+            let end = end_of(outcome, None);
+            match (cause, end.item_of()) {
+                (Some(cause), Item::Map(mut entries)) => {
+                    entries.push((RULE.to_string(), Item::Text(cause.word().to_string())));
+                    Body::map(entries)
+                }
+                _ => end,
+            }
+        }
     };
     framed(&body)
 }
