@@ -1108,7 +1108,8 @@ fn plugin_origins(vars: &mut Vars, file: &str) -> Result<(), String> {
 /// The plugin settings that mean something only together. Each line has
 /// passed its rule.
 fn plugins_together(vars: &Vars, file: &str) -> Result<(), String> {
-    let pins = crate::plugin::pins_of(&vars.text("TEHAS_PLUGINS"), usize::MAX).unwrap_or_default();
+    let pins =
+        crate::plugin::entries_of(&vars.text("TEHAS_PLUGINS"), usize::MAX).unwrap_or_default();
     // The bound of the count is the instance's: at TEHAS_PLUGINS_MAX the
     // lines load, one over them they do not, and the reason names the setting.
     let max = vars
@@ -2391,6 +2392,23 @@ mod tests {
         let other = format!("TEHAS_PLUGIN_GRANTS_FLOORPLAN={} product", "f".repeat(40));
         assert_eq!(plugged(&["TEHAS_PLUGIN=on", &line]).1, Ok(()));
         assert_eq!(plugged(&["TEHAS_PLUGIN=on", &line, &other]).1, Ok(()));
+    }
+
+    #[test]
+    fn a_version_loads_with_its_grants_and_another_tag_stops_every_command() {
+        let at = |tag: &str| format!("TEHAS_PLUGINS=floorplan=https://h.example/x@{tag}");
+        let grants = format!("TEHAS_PLUGIN_GRANTS_FLOORPLAN={PIN} product");
+        assert_eq!(plugged(&[&at("v1.2.0"), &grants]).1, Ok(()));
+        // Nobody granted it yet: the update says so, not the load.
+        assert_eq!(plugged(&[&at("v1.2.0")]).1, Ok(()));
+        assert_eq!(
+            plugged(&[&at("v1.2.0"), "TEHAS_PLUGINS_OFF=floorplan"]).1,
+            Ok(())
+        );
+        for tag in ["main", "v1.2", "release-1.2.0"] {
+            let why = plugged_refused(&[&at(tag), &grants]);
+            assert!(why.contains("or a version's tag"), "{tag}: {why}");
+        }
     }
 
     #[test]

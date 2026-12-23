@@ -150,9 +150,10 @@ pub enum Rule {
     McpKeys,
     /// Whole seconds from 0 to the bound: 0 refuses at once.
     Seconds(u64),
-    /// `<name>=<url>@<commit>` entries, [`crate::plugin::pins`].
+    /// `<name>=<url>@<commit>` entries, or with a version's tag in place of
+    /// the commit, [`crate::plugin::entries_of`].
     Plugins,
-    /// Plugin names, the names [`crate::plugin::pins`] gives, one space
+    /// Plugin names, the names [`crate::plugin::entries_of`] gives, one space
     /// apart: TEHAS_PLUGINS_OFF.
     PluginOff,
     /// A commit and its grants, [`crate::plugin::grants`].
@@ -707,7 +708,7 @@ fn verdict(rule: Rule, v: &str) -> Result<(), String> {
         ),
         // The bound of the count is TEHAS_PLUGINS_MAX, not the rule: the
         // load holds it, in plugins_together, where both lines are read.
-        Rule::Plugins => crate::plugin::pins_of(v, usize::MAX).map(|_| ()),
+        Rule::Plugins => crate::plugin::entries_of(v, usize::MAX).map(|_| ()),
         Rule::PluginOff => crate::plugin::off_list(v).map(|_| ()),
         Rule::PluginGrants => crate::plugin::grants(v).map(|_| ()),
         Rule::ComponentMax => refuse(
@@ -1917,8 +1918,14 @@ mod tests {
         refuses(
             "TEHAS_PLUGINS",
             "floorplan=https://h.example/x@main",
-            "floorplan: expected the whole commit, 40 lower-case hex digits",
+            "floorplan: expected the whole commit, 40 lower-case hex digits, or a version's tag, v<major>.<minor>.<patch>",
         );
+        for tag in ["v1.2.0", "v1.2.0-rc.1"] {
+            takes(
+                "TEHAS_PLUGINS",
+                &format!("floorplan=https://h.example/x@{tag}"),
+            );
+        }
     }
 
     #[test]

@@ -21,7 +21,7 @@
 
 use super::exec::{Cmd, Exec};
 use super::prepare::{self, prepare_view, Shown};
-use super::runs;
+use super::{runs, versions};
 use std::fs;
 use std::path::Path;
 use tehas_core::file::{write_atomic, Temp};
@@ -29,7 +29,7 @@ use tehas_core::home::{Home, Live, State as HomeState};
 use tehas_core::plugin::enablement::Enablement;
 use tehas_core::plugin::state::{State, Word};
 use tehas_core::plugin::vetted;
-use tehas_core::plugin::{self, is_name, needs, Cap, Pin};
+use tehas_core::plugin::{self, is_name, needs, Cap, Pin, Pinned};
 use tehas_core::settings::rules::switch;
 
 /// What the step said, and whether a plugin was refused.
@@ -91,6 +91,7 @@ fn second_weighing<'a>(
     get: &dyn Fn(&str) -> String,
     built_states: &[(&Pin, State, Option<Shown>, Vec<Cap>)],
     kept_off: impl Iterator<Item = &'a Pin>,
+    barred: &dyn Fn(&str) -> bool,
 ) -> Vec<needs::Plugin> {
     let mut weighing: Vec<needs::Plugin> = built_states
         .iter()
@@ -100,11 +101,42 @@ fn second_weighing<'a>(
             } else {
                 needs::State::Refused
             };
+            if barred(&pin.name) {
+                return unread(&pin.name, state);
+            }
             weighed(x, home, get, pin, state)
         })
         .collect();
     weighing.extend(kept_off.map(|pin| weighed(x, home, get, pin, needs::State::Off)));
     weighing
+}
+
+/// A plugin of the settings that nothing is read of, as the needs weigh it.
+fn unread(name: &str, state: needs::State) -> needs::Plugin {
+    needs::Plugin {
+        name: name.to_string(),
+        state,
+        needs: Vec::new(),
+        granted: Vec::new(),
+        offers: Vec::new(),
+    }
+}
+
+/// The versions that nobody has granted yet, as the needs weigh them: in
+/// the settings, and never ready.
+fn unpinned<'a>(
+    pinned: &'a [Pinned],
+    is_off: &'a dyn Fn(&str) -> bool,
+) -> impl Iterator<Item = needs::Plugin> + 'a {
+    let none = pinned.iter().filter(|p| p.pin.is_none());
+    none.map(|p| {
+        let state = if is_off(&p.entry.name) {
+            needs::State::Off
+        } else {
+            needs::State::Refused
+        };
+        unread(&p.entry.name, state)
+    })
 }
 
 /// The gate reads its settings once, at start. `try-restart` restarts it
@@ -293,7 +325,8 @@ fn stage(list: &Path, bundle: &Path, list_bytes: &[u8], bundle_bytes: &[u8]) -> 
 fn plugins(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String, said: &mut Said) {
     let domain = get("TEHAS_DOMAIN");
     let one_level = switch(&get("TEHAS_EDGE_ONE_LEVEL")) == Some(true);
-    let pins = plugin::pins_of(&get("TEHAS_PLUGINS"), super::allowed(get)).unwrap_or_default();
+    let pinned = plugin::pinned_of(get, super::allowed(get)).unwrap_or_default();
+    let pins: Vec<&Pin> = pinned.iter().filter_map(|p| p.pin.as_ref()).collect();
     // The host's record of the two lists: a plugin named on
     // TEHAS_PLUGINS_OFF keeps its files and its state, is not built here,
     // and its enablement says off, which is what the gate holds it by.
@@ -302,32 +335,50 @@ fn plugins(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String, said: &m
     // nothing of it is served. Its off line is no refusal.
     let off = plugin::off_list(&get("TEHAS_PLUGINS_OFF")).unwrap_or_default();
     let is_off = |name: &str| off.iter().any(|n| n == name);
-    for pin in &pins {
-        let want = if is_off(&pin.name) {
+    for name in pinned.iter().map(|p| &p.entry.name) {
+        let want = if is_off(name) {
             Enablement::off("named in TEHAS_PLUGINS_OFF")
         } else {
             Enablement::on()
         };
-        if prepare::read_enablement(home, &pin.name).as_ref() != Some(&want) {
-            if let Err(e) = prepare::write_enablement(home, &pin.name, &want) {
+        if prepare::read_enablement(home, name).as_ref() != Some(&want) {
+            if let Err(e) = prepare::write_enablement(home, name, &want) {
                 said.lines
-                    .push(format!("plugin {}: enablement.json: {e}", pin.name));
+                    .push(format!("plugin {name}: enablement.json: {e}"));
             }
         }
-        if is_off(&pin.name) {
-            let reason = super::off_reason(prepare::read_enablement(home, &pin.name));
-            said.lines
-                .push(format!("plugin {}: off: {reason}", pin.name));
+        if is_off(name) {
+            let reason = super::off_reason(prepare::read_enablement(home, name));
+            said.lines.push(format!("plugin {name}: off: {reason}"));
         }
     }
+    // A version that no grants line names a commit for: nothing of it runs,
+    // and its folder stays.
+    for p in pinned.iter().filter(|p| p.pin.is_none()) {
+        if !is_off(&p.entry.name) {
+            said.refused = true;
+            said.lines.push(format!(
+                "plugin {0}: refused and left off: {1}",
+                p.entry.name,
+                p.not_granted()
+            ));
+        }
+    }
+    let on = pinned.iter().filter(|p| !is_off(&p.entry.name));
+    let settled = versions::settle(x, home, on, tehas_core::time::now());
+    // Of a version its tag refuses nothing is read, its needs included.
+    let barred = |name: &str| settled.iter().any(|v| v.name == name && v.tag.is_err());
     // Dependencies first, by the needs of each manifest a fetch already
     // brought; then the needs weighed again on what the builds came to. A
     // plugin the host keeps off weighs as off, from the record, in both
     // weightings, so a plugin that needs it says so instead of running on
     // a disabled dependency.
-    let first: Vec<needs::Plugin> = pins
+    let mut first: Vec<needs::Plugin> = pins
         .iter()
-        .map(|p| {
+        .map(|&p| {
+            if barred(&p.name) {
+                return unread(&p.name, needs::State::Refused);
+            }
             weighed(
                 x,
                 home,
@@ -341,9 +392,10 @@ fn plugins(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String, said: &m
             )
         })
         .collect();
+    first.extend(unpinned(&pinned, &is_off));
     let mut states = Vec::new();
     for (name, _) in needs::resolve(&first) {
-        let Some(pin) = pins.iter().find(|p| p.name == name) else {
+        let Some(&pin) = pins.iter().find(|p| p.name == name) else {
             continue;
         };
         if is_off(&pin.name) {
@@ -351,7 +403,11 @@ fn plugins(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String, said: &m
         }
         let grants = plugin::grants(&get(&plugin::grants_setting(&pin.name))).ok();
         let was = prepare::read_state(home, &pin.name).map(|s| s.commit);
-        let (s, view) = prepare_view(x, home, pin, grants.as_ref());
+        let version = settled.iter().find(|v| v.name == pin.name);
+        let made = prepare_view(x, home, pin, grants.as_ref(), version);
+        let notes = made.says.iter();
+        said.lines
+            .extend(notes.map(|n| format!("plugin {}: {n}", pin.name)));
         match runs::forget_view(home, &pin.name, was.as_deref(), &pin.commit) {
             Ok(true) => said.lines.push(format!(
                 "plugin {}: its view was made at another commit and is removed until a refresh at the pin",
@@ -366,15 +422,17 @@ fn plugins(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String, said: &m
             said.lines.push(format!("plugin {}: {why}", pin.name));
         }
         let caps = grants.map(|g| g.caps).unwrap_or_default();
-        states.push((pin, s, view, caps));
+        states.push((pin, made.state, made.view, caps));
     }
-    let built = second_weighing(
+    let mut built = second_weighing(
         x,
         home,
         get,
         &states,
-        pins.iter().filter(|p| is_off(&p.name)),
+        pins.iter().copied().filter(|p| is_off(&p.name)),
+        &barred,
     );
+    built.extend(unpinned(&pinned, &is_off));
     let whys = needs::resolve(&built);
     let mut menu = Vec::new();
     for (pin, mut s, shown, caps) in states {
@@ -417,7 +475,7 @@ fn plugins(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String, said: &m
     };
     let mut gone: Vec<String> = dirs
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
-        .filter(|n| is_name(n) && !pins.iter().any(|p| &p.name == n))
+        .filter(|n| is_name(n) && !pinned.iter().any(|p| &p.entry.name == n))
         .collect();
     gone.sort();
     for name in gone {
@@ -1033,6 +1091,176 @@ mod tests {
         );
     }
 
+    /// The step over floorplan pinned at v1.2.0 and granted at C, with a
+    /// manifest of `version`, its repository answering `tag`.
+    fn version_step(x: &mut Fake, home: &Path, tag: tehas_core::plugin::exec::Done) -> Said {
+        x.rules.retain(|(what, _, _)| what != "ls-remote");
+        x.on("ls-remote", tag);
+        let get = on(&[
+            ("TEHAS_PLUGINS", format!("floorplan={URL}@v1.2.0")),
+            ("TEHAS_PLUGIN_GRANTS_FLOORPLAN", C.to_string()),
+        ]);
+        step(x, home, home, &get)
+    }
+
+    fn versioned(name: &str, version: &str) -> (TestDir, Fake) {
+        let text = manifest("").replace("\"asks\"", &format!("{version}\"asks\""));
+        let (home, mut x) = good(name, &[("tehas-plugin.json", &text)]);
+        for what in [
+            SYSTEMCTL_BIN,
+            "for-each-ref",
+            "update-ref -d",
+            "gc --prune=now",
+        ] {
+            x.on(what, ok(""));
+        }
+        (home, x)
+    }
+
+    fn tag_at(commit: &str) -> tehas_core::plugin::exec::Done {
+        ok(&format!("{commit}\tHEAD\n{commit}\trefs/tags/v1.2.0\n"))
+    }
+
+    #[test]
+    fn a_version_at_the_granted_commit_is_ready_and_stands_through_a_silence() {
+        let (home, mut x) = versioned("plugin-update-version", "\"version\": \"1.2.0\", ");
+        let ready = "plugin floorplan: ready".to_string();
+        assert_eq!(
+            version_step(&mut x, &home, tag_at(C)).lines,
+            std::slice::from_ref(&ready)
+        );
+        let said = version_step(&mut x, &home, fails("could not resolve host"));
+        assert!(!said.refused, "{:?}", said.lines);
+        assert_eq!(said.lines.len(), 2, "{:?}", said.lines);
+        assert!(said.lines[0].contains("the tag v1.2.0 has not been checked since"));
+        assert_eq!(said.lines[1], ready);
+    }
+
+    #[test]
+    fn a_version_whose_tag_does_not_hold_is_off_and_nothing_of_it_is_fetched() {
+        let other = "f".repeat(40);
+        for (what, tag, says) in [
+            ("moved", tag_at(&other), other.as_str()),
+            ("gone", ok(&format!("{C}\tHEAD\n")), "has no tag v1.2.0"),
+            ("silent", fails("no route"), "tehas plugin review floorplan"),
+        ] {
+            let name = format!("plugin-update-version-{what}");
+            let (home, mut x) = versioned(&name, "\"version\": \"1.2.0\", ");
+            let said = version_step(&mut x, &home, tag);
+            assert!(said.refused, "{what}");
+            let line = &said.lines[0];
+            assert!(
+                line.contains("refused and left off") && line.contains(says),
+                "{line}"
+            );
+            assert!(!x.ran_any(" fetch "), "{what}");
+            assert!(!x.ran_any("cat-file blob"), "{what}: nothing of it is read");
+            let state = prepare::read_state(&home, "floorplan").unwrap();
+            assert_eq!((state.state, state.commit.as_str()), (Word::Refused, C));
+        }
+    }
+
+    #[test]
+    fn a_manifest_of_another_version_than_the_tag_is_refused_and_one_of_none_is_said() {
+        let (home, mut x) = versioned("plugin-update-version-other", "\"version\": \"1.3.0\", ");
+        let said = version_step(&mut x, &home, tag_at(C));
+        assert!(said.refused);
+        let line = said.lines.join("\n");
+        assert!(line.contains("v1.2.0") && line.contains("1.3.0"), "{line}");
+        assert!(line.contains(&format!("floorplan={URL}@{C}")), "{line}");
+        let (home, mut x) = versioned("plugin-update-version-none", "");
+        let said = version_step(&mut x, &home, tag_at(C));
+        assert!(!said.refused, "{:?}", said.lines);
+        assert!(
+            said.lines[0].contains("names no version"),
+            "{:?}",
+            said.lines
+        );
+    }
+
+    #[test]
+    fn a_version_nobody_granted_is_off_with_its_cure_and_keeps_its_folder() {
+        let (home, mut x) = versioned("plugin-update-version-new", "");
+        let get = on(&[("TEHAS_PLUGINS", format!("floorplan={URL}@v1.2.0"))]);
+        let said = step(&mut x, &home, &home, &get);
+        assert!(said.refused);
+        assert_eq!(said.lines.len(), 1, "{:?}", said.lines);
+        assert!(said.lines[0].contains("run tehas plugin review floorplan"));
+        assert!(prepare::dir(&home, "floorplan").exists());
+        assert!(!x.ran_any("ls-remote"), "there is no commit to hold it to");
+    }
+
+    #[test]
+    fn a_refused_version_leaves_the_others_on_and_its_dependant_names_it() {
+        for granted in [true, false] {
+            let name = format!("plugin-update-version-beside-{granted}");
+            let text = r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan", "asks": []}"#;
+            let (home, mut x) = good(&name, &[("tehas-plugin.json", text)]);
+            for what in [
+                SYSTEMCTL_BIN,
+                "for-each-ref",
+                "update-ref -d",
+                "gc --prune=now",
+            ] {
+                x.on(what, ok(""));
+            }
+            x.on("ls-remote", ok(&format!("{C}\tHEAD\n")));
+            let line = if granted { C } else { "" };
+            let get = on(&[
+                (
+                    "TEHAS_PLUGINS",
+                    format!("stats=https://h.example/s@v2.0.0 floorplan={URL}@{C}"),
+                ),
+                ("TEHAS_PLUGIN_GRANTS_STATS", line.to_string()),
+                ("TEHAS_PLUGIN_GRANTS_FLOORPLAN", C.to_string()),
+            ]);
+            let said = step(&mut x, &home, &home, &get);
+            assert!(said.refused);
+            assert!(
+                said.lines
+                    .iter()
+                    .any(|l| l.starts_with("plugin stats: refused")),
+                "{:?}",
+                said.lines
+            );
+            let ready = "plugin floorplan: ready".to_string();
+            assert!(said.lines.contains(&ready), "{:?}", said.lines);
+        }
+        let get = on(&[(
+            "TEHAS_PLUGINS",
+            "stats=https://h.example/s@v2.0.0".to_string(),
+        )]);
+        let pinned = plugin::pinned_of(&get, 4).unwrap();
+        let mut all: Vec<_> = unpinned(&pinned, &|_| false).collect();
+        let mut dependant = unread("floorplan", needs::State::Ready);
+        dependant.needs = vec![needs::Need {
+            name: "stats".to_string(),
+            skills: Vec::new(),
+        }];
+        dependant.granted = vec!["stats".to_string()];
+        all.push(dependant);
+        let whys = needs::resolve(&all);
+        let why = whys.iter().find(|(n, _)| n == "floorplan").unwrap();
+        assert!(
+            why.1
+                .as_ref()
+                .is_some_and(|w| w.contains("which is refused")),
+            "{why:?}"
+        );
+    }
+
+    #[test]
+    fn a_version_the_host_keeps_off_is_not_asked_for() {
+        let (home, mut x) = versioned("plugin-update-version-off", "");
+        let get = on(&[
+            ("TEHAS_PLUGINS", format!("floorplan={URL}@v1.2.0")),
+            ("TEHAS_PLUGIN_GRANTS_FLOORPLAN", C.to_string()),
+            ("TEHAS_PLUGINS_OFF", "floorplan".to_string()),
+        ]);
+        assert!(!step(&mut x, &home, &home, &get).refused);
+        assert!(!x.ran_any("ls-remote"));
+    }
+
     #[test]
     fn a_plugin_taken_out_is_removed_and_a_stray_directory_name_left() {
         let (home, mut x) = good("plugin-update-gone", &[]);
@@ -1614,7 +1842,9 @@ mod tests {
             "TEHAS_PLUGINS",
             format!("github={URL}@{c2} floorplan={URL}@{C}"),
         )]);
-        let built = second_weighing(&mut x, &home, &get, &states, std::iter::once(&gh));
+        let built = second_weighing(&mut x, &home, &get, &states, std::iter::once(&gh), &|_| {
+            false
+        });
         // The record puts the kept-off plugin in the weighing, weighed off.
         assert_eq!(
             built.iter().find(|p| p.name == "github").map(|p| p.state),

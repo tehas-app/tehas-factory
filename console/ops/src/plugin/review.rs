@@ -23,7 +23,7 @@ use tehas_core::plugin::review::{
     changes, does_ask, grants_line, is_here, left_out, url_host, warnings,
 };
 use tehas_core::plugin::vetted;
-use tehas_core::plugin::{ask_v2, dist, Grants, Pin};
+use tehas_core::plugin::{ask_v2, dist, version_pin, Grants, Pin};
 
 /// Where a plugin's model runs: the product model's provider, the one the
 /// cycle's main role uses, PI_ENSEMBLE_SUBAGENT_PROVIDER, which every role
@@ -55,6 +55,19 @@ pub struct Review {
     /// accepted one: its held grant words are listed apart, under
     /// "needs your grant".
     pub vetted: Option<vetted::Entry>,
+    /// The version reviewed. None: a commit is.
+    pub version: Option<Version>,
+    /// Whether TEHAS_PLUGINS names what is reviewed already.
+    pub set: bool,
+}
+
+/// The version a review is of.
+#[derive(Clone, Debug)]
+pub struct Version {
+    /// The tag, with its `v`.
+    tag: String,
+    /// What a person is told of how the manifest's version fits the tag.
+    note: Option<String>,
 }
 
 /// What `tehas plugin review --json` answers
@@ -65,6 +78,8 @@ struct Answer<'a> {
     name: &'a str,
     url: &'a str,
     commit: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<&'a str>,
     pin: &'a str,
     manifest_sha256: &'a str,
     dist_sha256: Option<&'a str>,
@@ -117,6 +132,27 @@ pub struct Given<'a> {
 }
 
 impl Review {
+    /// This review as one of the version whose tag is at its commit.
+    pub fn of_version(mut self, tag: &str) -> Review {
+        let named = self.reading.manifest.as_ref();
+        let named = named.and_then(|m| m.version.as_ref().map(ToString::to_string));
+        let of = (self.pin.name.as_str(), self.pin.url.as_str(), tag);
+        // A manifest that could not be read is refused for that already.
+        let fits = match &self.reading.manifest {
+            Some(_) => version_pin::fits(of, &self.commit, named.as_deref()),
+            None => Ok(None),
+        };
+        let note = fits.unwrap_or_else(|why| {
+            self.reading.refusals.push(why);
+            None
+        });
+        self.version = Some(Version {
+            tag: tag.to_string(),
+            note,
+        });
+        self
+    }
+
     /// Each rule the commit breaks: its manifest, its skills and its
     /// `dist/`.
     pub fn refusals(&self) -> Vec<String> {
@@ -134,6 +170,7 @@ impl Review {
     fn warnings(&self) -> Vec<String> {
         let mut out = warnings(self.asks());
         out.extend(left_out(self.asks()));
+        out.extend(self.version.as_ref().and_then(|v| v.note.clone()));
         out
     }
 
@@ -167,14 +204,10 @@ impl Review {
             self.asks(),
             self.grants.as_ref(),
         )];
-        if self.commit != self.pin.commit {
-            out.insert(
-                0,
-                format!(
-                    "TEHAS_PLUGINS: {}={}@{}",
-                    self.pin.name, self.pin.url, self.commit
-                ),
-            );
+        if !self.set {
+            let at = self.version.as_ref().map_or(&self.commit, |v| &v.tag);
+            let line = format!("TEHAS_PLUGINS: {}={}@{at}", self.pin.name, self.pin.url);
+            out.insert(0, line);
         }
         out
     }
@@ -193,6 +226,7 @@ impl Review {
             name: &self.pin.name,
             url: &self.pin.url,
             commit: &self.commit,
+            version: self.version.as_ref().map(|v| v.tag.as_str()),
             pin: &self.pin.commit,
             manifest_sha256: &self.reading.sha256,
             dist_sha256: self.reading.dist_sha256.as_deref(),
@@ -232,11 +266,15 @@ impl Review {
             "{} {}@{}{}{}",
             self.pin.name,
             self.pin.url,
-            self.commit,
-            if self.commit == self.pin.commit {
-                " (the pin)"
-            } else {
-                " (not the pin)"
+            match &self.version {
+                Some(v) => format!("{} ({})", v.tag, self.commit),
+                None => self.commit.clone(),
+            },
+            match &self.version {
+                Some(_) if self.set => " (the version set)",
+                Some(_) => " (not the version set)",
+                None if self.set => " (the pin)",
+                None => " (not the pin)",
             },
             if external {
                 ": built outside tehas, not rebuilt"
@@ -557,6 +595,8 @@ pub fn review(x: &mut dyn Exec, g: &Given, pin: &Pin, commit: &str) -> Result<Re
         model,
         left,
         vetted: g.vetted.cloned(),
+        version: None,
+        set: commit == pin.commit,
     })
 }
 
@@ -625,6 +665,58 @@ mod tests {
         assert_eq!(j["warnings"].as_array().unwrap().len(), 1);
         let line = j["settings"][0].as_str().unwrap();
         assert!(line.ends_with(" product\""), "{line}");
+    }
+
+    #[test]
+    fn a_review_of_a_version_names_its_tag_and_writes_it_into_the_setting() {
+        let read = |version: &str, set: bool| {
+            let m = manifest("\"product\"").replace("\"asks\"", &format!("{version}\"asks\""));
+            let (home, mut x) = good("review-version", &[("tehas-plugin.json", &m)]);
+            let models = models();
+            let g = Given {
+                home: &home,
+                get: &vars(&[]),
+                models: &models,
+                names: &[],
+                operator: None,
+                vetted: None,
+            };
+            let r = review(&mut x, &g, &pin(C), C).unwrap();
+            Review {
+                set,
+                ..r.of_version("v1.2.0")
+            }
+        };
+        let same = "\"version\": \"1.2.0\", ";
+        let new = read(same, false);
+        assert!(new.refusals().is_empty(), "{:?}", new.refusals());
+        let text = new.text();
+        assert_eq!(
+            text[0],
+            format!("floorplan {URL}@v1.2.0 ({C}) (not the version set)")
+        );
+        let grants = format!("TEHAS_PLUGIN_GRANTS_FLOORPLAN=\"{C} product\"");
+        assert_eq!(
+            new.lines(),
+            [
+                format!("TEHAS_PLUGINS: floorplan={URL}@v1.2.0"),
+                grants.clone()
+            ]
+        );
+        let j: Value = serde_json::from_str(&new.json().unwrap()).unwrap();
+        assert_eq!((&j["version"], &j["commit"]), (&json!("v1.2.0"), &json!(C)));
+        let set = read(same, true);
+        assert!(set.text()[0].ends_with(" (the version set)"));
+        assert_eq!(set.lines(), [grants], "the setting has it");
+        let other = read("\"version\": \"1.3.0\", ", true).refusals().join(" ");
+        assert!(
+            other.contains("v1.2.0") && other.contains("1.3.0"),
+            "{other}"
+        );
+        let none = read("", true);
+        assert!(none.refusals().is_empty());
+        let warned = none.text().join("\n");
+        assert!(warned.contains("names no version"), "{warned}");
     }
 
     #[test]

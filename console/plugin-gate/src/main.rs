@@ -46,6 +46,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tehas_adapter_api::credential::AdapterCredentials;
+use tehas_core::plugin::{Grants, Pin, Pinned};
 use tehas_core::settings::rules;
 use tehas_plugin::gate::catalog::Installed;
 use tehas_plugin::gate::github::Level;
@@ -339,6 +340,26 @@ fn gate_wiring(
     Ok((ports, exchange()))
 }
 
+/// The pins the gate serves, with the grants of each that has a line. A
+/// version nobody has granted yet names no commit to serve. Err: a grants
+/// line that does not read, of whatever plugin.
+fn served(
+    pinned: Vec<Pinned>,
+    env: &dyn Fn(&str) -> String,
+) -> Result<(Vec<Pin>, HashMap<String, Grants>), String> {
+    let mut grants = HashMap::new();
+    for name in pinned.iter().map(|p| &p.entry.name) {
+        let line = env(&tehas_core::plugin::grants_setting(name));
+        if line.is_empty() {
+            continue;
+        }
+        let g = tehas_core::plugin::grants(&line)
+            .map_err(|why| format!("the grants of {name} are not valid: {why}"))?;
+        grants.insert(name.clone(), g);
+    }
+    Ok((pinned.into_iter().filter_map(|p| p.pin).collect(), grants))
+}
+
 fn main() {
     if std::env::args().len() > 1 {
         eprintln!("usage: tehas-plugin-gate");
@@ -370,28 +391,18 @@ fn main() {
     let max = env("TEHAS_PLUGINS_MAX")
         .parse()
         .unwrap_or(tehas_core::plugin::MAX_DEFAULT);
-    let pins = tehas_core::plugin::pins_of(&env("TEHAS_PLUGINS"), max)
+    let pinned = tehas_core::plugin::pinned_of(&env, max)
         .unwrap_or_else(|why| stop(&format!("TEHAS_PLUGINS is not valid: {why}")));
     // A plugin the instance turned off is kept and not served: the gate
     // takes no name of TEHAS_PLUGINS_OFF, and its catalog holds the
     // rest by enablement.json.
     let off = tehas_core::plugin::off_list(&env("TEHAS_PLUGINS_OFF"))
         .unwrap_or_else(|why| stop(&format!("TEHAS_PLUGINS_OFF is not valid: {why}")));
-    let pins: Vec<_> = pins
+    let pinned: Vec<_> = pinned
         .into_iter()
-        .filter(|p| !off.iter().any(|n| n == &p.name))
+        .filter(|p| !off.iter().any(|n| n == &p.entry.name))
         .collect();
-    let mut grants = HashMap::new();
-    for pin in &pins {
-        let line = env(&tehas_core::plugin::grants_setting(&pin.name));
-        if line.is_empty() {
-            continue;
-        }
-        let g = tehas_core::plugin::grants(&line).unwrap_or_else(|why| {
-            stop(&format!("the grants of {} are not valid: {why}", pin.name))
-        });
-        grants.insert(pin.name.clone(), g);
-    }
+    let (pins, grants) = served(pinned, &env).unwrap_or_else(|why| stop(&why));
     let one_level = env("TEHAS_EDGE_ONE_LEVEL") == "1";
     let settings = Settings {
         domain: domain.clone(),
@@ -500,6 +511,29 @@ mod tests {
 
     /// The test variable naming the adapter, so that it is on.
     const NAMED: (&str, &str) = (tehas_core::features::TEST_VAR, "adapter");
+
+    #[test]
+    fn the_gate_serves_a_version_at_its_granted_commit_and_not_without_one() {
+        let c = "a".repeat(40);
+        let of = |line: &str| {
+            let line = line.to_string();
+            let env = move |k: &str| match k {
+                "TEHAS_PLUGINS" => "stats=https://h.example/s@v2.0.0".to_string(),
+                "TEHAS_PLUGIN_GRANTS_STATS" => line.clone(),
+                _ => String::new(),
+            };
+            let pinned = tehas_core::plugin::pinned_of(&env, 4).expect("the setting reads");
+            super::served(pinned, &env)
+        };
+        let (pins, grants) = of(&format!("{c} view")).expect("a good line");
+        assert_eq!((pins[0].commit.as_str(), grants.len()), (c.as_str(), 1));
+        let (pins, grants) = of("").expect("no line");
+        assert!(pins.is_empty() && grants.is_empty());
+        assert!(
+            of("v2.0.0 view").is_err(),
+            "a line that does not read stops"
+        );
+    }
 
     /// G1: the connect site's lender is the one composition of ops: on
     /// the upstream path it stamps the gate's read scope and lends no

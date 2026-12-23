@@ -38,12 +38,13 @@ use tehas_core::features::AdapterPin;
 use tehas_core::jq::{obj, J};
 use tehas_core::plugin::enablement::Enablement;
 use tehas_core::plugin::state::{State, Word};
+use tehas_core::plugin::version_pin::{self, Record};
 use tehas_core::plugin::vetted::{Blessing, VettedList};
 use tehas_core::plugin::{self, Pin};
 use tehas_core::verb::Verb;
 use tehas_core::{exit, features, outln};
 
-const USAGE: &str = "usage: tehas plugin [--json] | tehas plugin review <name> [<commit>] [--json] | tehas plugin skills [--chat <chat>] [--json] | tehas plugin check <dir> [--json] | tehas plugin test <dir> [--filter <text>] [--json]";
+const USAGE: &str = "usage: tehas plugin [--json] | tehas plugin review <name> [<commit>|<version>] [--json] | tehas plugin skills [--chat <chat>] [--json] | tehas plugin check <dir> [--json] | tehas plugin test <dir> [--filter <text>] [--json]";
 
 /// The flag that asks for one JSON object.
 const JSON: &str = "--json";
@@ -95,7 +96,7 @@ pub fn words(given: &[String]) -> Result<Words, u8> {
         [verb, name, commit]
             if *verb == "review"
                 && plugin::is_name(name)
-                && tehas_core::grammar::commit_id(commit) =>
+                && (tehas_core::grammar::commit_id(commit) || version_pin::is_tag(commit)) =>
         {
             Ok(Words::Review {
                 name: name.to_string(),
@@ -212,7 +213,20 @@ pub struct Row {
     annex: Option<String>,
     /// Why the plugin does not stand embedded. None: it stands embedded.
     standing_why: Option<String>,
+    /// The version it is pinned at. None: it is pinned at a commit, or
+    /// TEHAS_PLUGINS does not name it.
+    version: Option<Versioned>,
     kind: Kind,
+}
+
+/// The version of a row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Versioned {
+    /// The tag, with its `v`.
+    tag: String,
+    /// What a person is told of the tag: since when it was not checked.
+    /// None: nothing needs saying.
+    note: Option<String>,
 }
 
 /// What a row is: a plugin, or the adapter this release pins, with the pin
@@ -267,50 +281,61 @@ pub fn rows(
     runs: Runs,
     enablement: &dyn Fn(&str) -> Option<Enablement>,
 ) -> Vec<Row> {
-    let pins = plugin::pins_of(&get("TEHAS_PLUGINS"), allowed(get)).unwrap_or_default();
+    let pinned = plugin::pinned_of(get, allowed(get)).unwrap_or_default();
     let off = plugin::off_list(&get("TEHAS_PLUGINS_OFF")).unwrap_or_default();
     let is_off = |name: &str| off.iter().any(|n| n == name);
-    pins.into_iter()
-        .map(|pin| {
-            let line = get(&plugin::grants_setting(&pin.name));
-            let grants = plugin::grants(&line).ok();
+    pinned
+        .into_iter()
+        .map(|p| {
+            let version = p.version().map(|tag| Versioned {
+                tag: tag.to_string(),
+                note: None,
+            });
+            let refusal = match &p.pin {
+                None => Some(p.not_granted()),
+                Some(_) => None,
+            };
+            // A version with no grants line has no commit to show.
+            let pin = p.pin.unwrap_or_else(|| Pin {
+                name: p.entry.name.clone(),
+                url: p.entry.url.clone(),
+                commit: String::new(),
+            });
+            let grants = plugin::grants(&get(&plugin::grants_setting(&pin.name))).ok();
+            let other = "the grants are for another commit";
+            let refusal = refusal.or_else(|| {
+                let g = grants.as_ref()?;
+                (g.commit != pin.commit).then(|| other.to_string())
+            });
             let (last, tokens_today) = runs(&pin.name);
             let off = is_off(&pin.name).then(|| off_reason(enablement(&pin.name)));
             // No source yet for the package digest and the accepted vetted
             // serial of these rows: the fetch is by git and no release
             // package is read. Where a vetted serial is shown, the
             // approval question and the adapter's row read the stored list.
-            match grants {
-                Some(g) if g.commit != pin.commit => Row {
-                    state: State::refused(&pin.commit, "the grants are for another commit"),
-                    pin,
-                    grants: Vec::new(),
-                    last,
-                    tokens_today,
-                    package_sha256: None,
-                    vetted_serial: None,
-                    external: false,
-                    off,
-                    annex: None,
-                    standing_why: Some(ON_ITS_OWN.to_string()),
-                    kind: Kind::Plugin,
-                },
-                g => Row {
-                    state: state(&pin.name)
+            let (state, grants) = match refusal {
+                Some(why) => (State::refused(&pin.commit, why), Vec::new()),
+                None => (
+                    state(&pin.name)
                         .filter(|s| s.commit == pin.commit)
                         .unwrap_or_else(|| State::new(Word::Unbuilt, &pin.commit)),
-                    pin,
-                    grants: g.map(|g| g.words).unwrap_or_default(),
-                    last,
-                    tokens_today,
-                    package_sha256: None,
-                    vetted_serial: None,
-                    external: false,
-                    off,
-                    annex: None,
-                    standing_why: Some(ON_ITS_OWN.to_string()),
-                    kind: Kind::Plugin,
-                },
+                    grants.map(|g| g.words).unwrap_or_default(),
+                ),
+            };
+            Row {
+                off,
+                state,
+                pin,
+                grants,
+                last,
+                tokens_today,
+                package_sha256: None,
+                vetted_serial: None,
+                external: false,
+                annex: None,
+                standing_why: Some(ON_ITS_OWN.to_string()),
+                version,
+                kind: Kind::Plugin,
             }
         })
         .collect()
@@ -380,6 +405,7 @@ fn delivered(instance: &Path, uid: Option<u32>, gid: Option<u32>) -> Vec<Row> {
                 off: None,
                 annex: Some(d.annex),
                 standing_why,
+                version: None,
                 kind: Kind::Plugin,
             }
         })
@@ -435,6 +461,7 @@ fn adapter_row(
         off: None,
         annex: None,
         standing_why: Some(RUN_BY_THE_HOST.to_string()),
+        version: None,
         kind: Kind::Adapter(pinned.ok()),
     }
 }
@@ -696,6 +723,19 @@ fn mark_external(rows: &mut [Row], accepted: Option<&VettedList>) {
     }
 }
 
+/// What the host kept of each row's version, told beside a plugin that is
+/// ready: since when its tag was not checked, or why the next update may
+/// refuse it. A refusal says its own reason.
+fn mark_versions(rows: &mut [Row], kept: &dyn Fn(&str) -> Record) {
+    for row in rows {
+        let (Word::Ready, Some(v)) = (row.state.state, row.version.as_mut()) else {
+            continue;
+        };
+        let stands = kept(&row.pin.name).stands(&row.pin.url, &v.tag, &row.pin.commit);
+        v.note = stands.unwrap_or_else(|why| Some(format!("{why}; run tehas update")));
+    }
+}
+
 /// Why a plugin named on `TEHAS_PLUGINS_OFF` is off, as its enablement
 /// record keeps it. The words of the listing and of the update step. A
 /// record that still reads as enabled means the next `tehas update` has
@@ -774,10 +814,15 @@ pub fn json(rows: &[Row]) -> J {
                     "commit",
                     match &r.kind {
                         Kind::Adapter(None) => J::Null,
+                        _ if r.pin.commit.is_empty() => J::Null,
                         _ => J::str(&r.pin.commit),
                     },
                 ),
             ]);
+            if let Some(v) = &r.version {
+                fields.push(("version", J::str(&v.tag)));
+                fields.push(("version_note", text_or_null(&v.note)));
+            }
             // The adapter: what the release's pin names of it.
             if let Kind::Adapter(pinned) = &r.kind {
                 let of = |f: fn(&AdapterPin) -> &String| {
@@ -899,9 +944,18 @@ fn plugin_lines(rows: &[&Row]) -> Vec<String> {
             } else {
                 r.pin.name.clone()
             };
+            let at = match &r.version {
+                None => r.pin.commit.clone(),
+                Some(v) if r.pin.commit.is_empty() => v.tag.clone(),
+                Some(v) => format!("{} ({})", v.tag, r.pin.commit),
+            };
+            let note = match r.version.as_ref().and_then(|v| v.note.as_ref()) {
+                Some(note) => format!("; {note}"),
+                None => String::new(),
+            };
             format!(
-                "{}\t{}@{}\t{state}\tgrants: {grants}\t{last}\ttokens today: {}",
-                named, r.pin.url, r.pin.commit, r.tokens_today
+                "{named}\t{}@{at}\t{state}{note}\tgrants: {grants}\t{last}\ttokens today: {}",
+                r.pin.url, r.tokens_today
             )
         })
         .collect()
@@ -927,20 +981,83 @@ fn host_names() -> Vec<String> {
     out
 }
 
+/// The commit a review reads.
+struct Target {
+    /// What runs now, to say what changed since: the commit itself when
+    /// nothing is granted yet.
+    pin: Pin,
+    commit: String,
+    /// The version whose tag names the commit.
+    version: Option<String>,
+    /// Whether TEHAS_PLUGINS names what is reviewed already.
+    set: bool,
+}
+
+/// What `tehas plugin review` reads of `pinned`: `at`, a commit or a
+/// version's tag, or without one what TEHAS_PLUGINS names. A tag is asked
+/// for its commit now.
+fn target(
+    x: &mut dyn exec::Exec,
+    home: &Path,
+    pinned: &plugin::Pinned,
+    at: Option<&str>,
+    now: i64,
+) -> Result<Target, String> {
+    let e = &pinned.entry;
+    let version = match at {
+        Some(at) => version_pin::is_tag(at).then_some(at),
+        None => pinned.version(),
+    };
+    let commit = match (version, at, &pinned.pin) {
+        (Some(tag), _, _) => versions::named(x, home, (&e.name, &e.url, tag), now)?,
+        (None, Some(commit), _) => commit.to_string(),
+        (None, None, Some(pin)) => pin.commit.clone(),
+        (None, None, None) => return Err(pinned.not_granted()),
+    };
+    let pin = pinned.pin.clone().unwrap_or_else(|| Pin {
+        name: e.name.clone(),
+        url: e.url.clone(),
+        commit: commit.clone(),
+    });
+    let set = match &e.at {
+        plugin::At::Version(tag) => version == Some(tag),
+        plugin::At::Commit(c) => version.is_none() && *c == commit,
+    };
+    Ok(Target {
+        set,
+        pin,
+        commit,
+        version: version.map(str::to_string),
+    })
+}
+
 fn review_main(
     home: &Path,
     get: &dyn Fn(&str) -> String,
     name: &str,
-    commit: Option<&str>,
+    at: Option<&str>,
     json_out: bool,
     operator: Option<&Path>,
 ) -> u8 {
-    let pins = plugin::pins_of(&get("TEHAS_PLUGINS"), allowed(get)).unwrap_or_default();
-    let Some(pin) = pins.into_iter().find(|p| p.name == name) else {
+    let pinned = plugin::pinned_of(get, allowed(get)).unwrap_or_default();
+    let Some(pinned) = pinned.into_iter().find(|p| p.entry.name == name) else {
         eprintln!("tehas plugin review: TEHAS_PLUGINS names no plugin {name}");
         return exit::USAGE;
     };
-    let commit = commit.unwrap_or(&pin.commit).to_string();
+    let mut x = exec::Host;
+    let now = tehas_core::time::now();
+    let Target {
+        pin,
+        commit,
+        version,
+        set,
+    } = match target(&mut x, home, &pinned, at, now) {
+        Ok(t) => t,
+        Err(why) => {
+            eprintln!("tehas plugin review: {why}");
+            return exit::FAILED;
+        }
+    };
     let models = tehas_core::models::ModelFile::read(&tehas_core::models::host_path());
     let names = host_names();
     // The approval question goes to the stored list, not a path of its
@@ -958,8 +1075,14 @@ fn review_main(
         operator,
         vetted: entry,
     };
-    let r = match review::review(&mut exec::Host, &given, &pin, &commit) {
-        Ok(r) => r,
+    let r = match review::review(&mut x, &given, &pin, &commit) {
+        Ok(r) => review::Review {
+            set,
+            ..match &version {
+                Some(tag) => r.of_version(tag),
+                None => r,
+            }
+        },
         Err(why) => {
             eprintln!("tehas plugin review: {why}");
             return exit::FAILED;
@@ -1043,6 +1166,9 @@ pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
             // stored, through the same reader, when the host has one.
             let accepted = stored_list(&home);
             mark_external(&mut rows, accepted.as_ref());
+            if held.is_none() {
+                mark_versions(&mut rows, &|name| versions::read(&home, name));
+            }
             rows.push(adapter_row(&home, &get, RELEASE_PIN, accepted.as_ref()));
             if json_out {
                 outln!("{}", json(&rows).dump());
@@ -2221,6 +2347,19 @@ mod tests {
                 json: true
             })
         );
+        for tag in ["v1.2.0", "v1.2.0-rc.1"] {
+            assert_eq!(
+                words_of(&["review", "floorplan", tag]),
+                Ok(Words::Review {
+                    name: "floorplan".into(),
+                    commit: Some(tag.into()),
+                    json: false
+                })
+            );
+        }
+        for none in ["main", "v1.2", "1.2.0"] {
+            assert_eq!(words_of(&["review", "floorplan", none]), Err(64), "{none}");
+        }
         assert_eq!(words_of(&["review"]), Err(64));
         assert_eq!(words_of(&["review", "Floor"]), Err(64));
         assert_eq!(words_of(&["review", "floorplan", "0123abc"]), Err(64));
@@ -2394,6 +2533,125 @@ mod tests {
     }
 
     #[test]
+    fn a_review_reads_the_commit_a_tag_names_and_nothing_without_an_answer() {
+        use super::exec::fake::{fails, ok, Fake};
+        let other = "f".repeat(40);
+        let of = |at: &str, grants: &str| {
+            let at = format!("floorplan={URL}@{at}");
+            let get = vars(&[
+                ("TEHAS_PLUGINS", &at),
+                ("TEHAS_PLUGIN_GRANTS_FLOORPLAN", grants),
+            ]);
+            plugin::pinned_of(&get, 4).unwrap().remove(0)
+        };
+        let home = TestDir::new("plugin-review-target");
+        let mut x = Fake::new();
+        let tag = |c: &str| ok(&format!("{c}\tHEAD\n{c}\trefs/tags/v1.2.0\n"));
+        x.on("ls-remote", tag(&other));
+        // The version set, granted at another commit: what runs is the pin.
+        let t = target(&mut x, &home, &of("v1.2.0", PIN), None, 7).unwrap();
+        assert_eq!((t.pin.commit.as_str(), &t.commit), (PIN, &other));
+        assert_eq!((t.version.as_deref(), t.set), (Some("v1.2.0"), true));
+        let kept = versions::read(&home, "floorplan");
+        assert_eq!(kept.stands(URL, "v1.2.0", &other), Ok(None), "it is kept");
+        // Nothing granted yet, and a version asked of a commit pin.
+        let t = target(&mut x, &home, &of("v1.2.0", ""), None, 7).unwrap();
+        assert_eq!(t.pin.commit, other);
+        let t = target(&mut x, &home, &of(PIN, ""), Some("v1.2.0"), 7).unwrap();
+        assert_eq!((t.pin.commit.as_str(), &t.commit), (PIN, &other));
+        // A commit asks no tag.
+        let mut quiet = Fake::new();
+        let t = target(&mut quiet, &home, &of("v1.2.0", PIN), Some(PIN), 7).unwrap();
+        assert_eq!((t.commit.as_str(), t.version, t.set), (PIN, None, false));
+        let t = target(&mut quiet, &home, &of("v1.2.0", ""), Some(PIN), 7).unwrap();
+        assert!(!t.set, "the setting names a tag, not this commit");
+        assert!(
+            target(&mut quiet, &home, &of(PIN, ""), None, 7)
+                .unwrap()
+                .set
+        );
+        assert!(!quiet.ran_any("ls-remote"));
+        // An answer that cannot be kept is none: the folder is a file.
+        let shut = TestDir::new("plugin-review-shut");
+        std::fs::create_dir_all(prepare::root(&shut)).unwrap();
+        std::fs::write(prepare::dir(&shut, "floorplan"), "").unwrap();
+        let why = target(&mut x, &shut, &of("v1.2.0", PIN), None, 7).err();
+        assert!(
+            why.as_ref()
+                .is_some_and(|w| w.contains("could not be written")),
+            "{why:?}"
+        );
+        for (answer, says) in [
+            (ok(&format!("{PIN}\tHEAD\n")), "has no tag v1.2.0"),
+            (fails("no route"), "asked without an account"),
+        ] {
+            let mut x = Fake::new();
+            x.on("ls-remote", answer);
+            let why = target(&mut x, &home, &of("v1.2.0", PIN), None, 7).err();
+            assert!(why.as_ref().is_some_and(|w| w.contains(says)), "{why:?}");
+        }
+    }
+
+    /// The one plugin's row when it is pinned at v1.2.0.
+    fn version_rows(line: &str, state: &dyn Fn(&str) -> Option<State>, kept: &Record) -> Vec<Row> {
+        let at = format!("floorplan={URL}@v1.2.0");
+        let get = vars(&[
+            ("TEHAS_PLUGINS", &at),
+            ("TEHAS_PLUGIN_GRANTS_FLOORPLAN", line),
+        ]);
+        let mut rows = rows(&get, state, &never, &no_record);
+        mark_versions(&mut rows, &|_| kept.clone());
+        rows
+    }
+
+    #[test]
+    fn a_version_is_shown_beside_its_commit_with_what_is_known_of_its_tag() {
+        use tehas_core::plugin::version_pin::Tag;
+        let ready = |_: &str| Some(State::new(Word::Ready, PIN));
+        let shown = |kept: &Record| {
+            let rows = version_rows(PIN, &ready, kept);
+            (text(&rows).remove(0), json(&rows).dump())
+        };
+        let mut kept = Record::default();
+        let (line, all) = shown(&kept);
+        let start = format!("floorplan\t{URL}@v1.2.0 ({PIN})\tready; ");
+        assert!(line.starts_with(&start), "{line}");
+        assert!(
+            line.contains(&format!("at the granted commit {PIN}; run tehas update")),
+            "{line}"
+        );
+        assert!(all.contains(r#""version":"v1.2.0""#), "{all}");
+        assert!(all.contains(&format!(r#""commit":"{PIN}""#)), "{all}");
+        kept.keep(URL, "v1.2.0", &Tag::At(PIN.to_string()), 0);
+        let (line, all) = shown(&kept);
+        assert!(
+            line.contains(&format!("({PIN})\tready\tgrants: ")),
+            "{line}"
+        );
+        assert!(all.contains(r#""version_note":null"#), "{all}");
+        let mut moved = kept.clone();
+        moved.keep(URL, "v1.2.0", &Tag::At("f".repeat(40)), 7);
+        let (line, _) = shown(&moved);
+        assert!(line.contains("is at the commit ffff"), "{line}");
+        kept.keep(URL, "v1.2.0", &Tag::Silent("no route".to_string()), 86_400);
+        let (line, all) = shown(&kept);
+        let since = "has not been checked since 1970-01-02";
+        assert!(line.contains(since) && all.contains(since), "{line} {all}");
+    }
+
+    #[test]
+    fn a_version_nobody_granted_is_listed_with_no_commit_and_its_cure() {
+        let rows = version_rows("", &none, &Record::default());
+        let line = text(&rows).remove(0);
+        let start = format!("floorplan\t{URL}@v1.2.0\trefused: ");
+        assert!(line.starts_with(&start), "{line}");
+        assert!(line.contains("run tehas plugin review floorplan"), "{line}");
+        let all = json(&rows).dump();
+        assert!(all.contains(r#""commit":null"#), "{all}");
+        assert!(all.contains(r#""state":"refused""#), "{all}");
+    }
+
+    #[test]
     fn the_state_update_left_for_the_pin_is_shown() {
         let line =
             format!("{PIN} view product model:2000000 action:refresh hook:after:change.offered");
@@ -2472,6 +2730,7 @@ mod tests {
             off: None,
             annex: None,
             standing_why: Some(ON_ITS_OWN.to_string()),
+            version: None,
             kind: Kind::Plugin,
         };
         let want = format!(
@@ -2502,6 +2761,7 @@ mod tests {
             off: None,
             annex: None,
             standing_why: Some(ON_ITS_OWN.to_string()),
+            version: None,
             kind: Kind::Plugin,
         };
         let lines = text(std::slice::from_ref(&row(true)));

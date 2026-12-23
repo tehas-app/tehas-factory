@@ -49,7 +49,8 @@ page's held book and the crash loop alert read, and a person's lift,
 `tehas phase lift <issue>`, always works, with the operator down or not:
 it touches only that book and the start goes by with the door never
 asked. The lift carries one start; after that a later no-answer can hold
-the issue again. Nothing turns the gate on by itself.
+the issue again. Nothing turns the gate on by itself. A plugin pinned at a
+version can hold every start [without a start hook](#pin-a-version).
 No release carries the operator's program yet, so on a host every such
 start is held until a person lifts it.
 
@@ -86,8 +87,9 @@ TEHAS_PLUGIN_ACCESS=write
 ```
 
 `<commit>` is the whole commit, 40 lower-case hex digits, the same in both
-lines. [The settings table](/tools#instance-settings) has every rule of
-each setting.
+lines. `TEHAS_PLUGINS` also takes [a version](#pin-a-version) in its place.
+[The settings table](/tools#instance-settings) has every rule of each
+setting.
 
 1. **Pin it.** Add `<name>=<url>@<commit>` to `TEHAS_PLUGINS`: at most
    `TEHAS_PLUGINS_MAX` plugins (42 by default), each an `https://` address. A private repository works only when
@@ -99,7 +101,7 @@ each setting.
    since the pin and the grants line to write. An ask this release cannot
    grant reads `not grantable in this release`: the line leaves it out and a
    warning names it. `tehas update` refuses such a plugin. The review writes
-   nothing but the fetched objects.
+   nothing but the fetched objects and, of a version, what its tag answered.
 3. **Grant it.** Write `TEHAS_PLUGIN_GRANTS_<NAME>`, the name in upper case:
    the commit, then the grants. A grant the manifest does not ask for gives
    nothing. An ask that is not granted refuses the plugin.
@@ -131,6 +133,65 @@ plugin review <name> <commit>` on it first: it says what changed since the
 pin. A grant taken away applies at the next `tehas update`. A plugin taken
 out of `TEHAS_PLUGINS` loses its view, its menu entry and its directory at
 the next update; its rows in the state store stay.
+
+### Pin a version
+
+`TEHAS_PLUGINS` takes a version's tag in place of the commit:
+
+```
+TEHAS_PLUGINS="floorplan=https://github.com/tehas-app/tehas-plugin-floorplan@v1.2.0"
+TEHAS_PLUGIN_GRANTS_FLOORPLAN="<commit> view menu"
+```
+
+The tag is `v<major>.<minor>.<patch>`, with a pre-release part if it has
+one, as `v1.2.0-rc.1`. A branch, a short version or any other tag stops the
+load with 78. The grants line keeps the commit, and that commit is what
+runs: a tag never brings code that nobody granted.
+
+`tehas plugin review <name>` asks the repository which commit the tag is at
+and prints the grants line for it. To read a new version before you set it,
+name it: `tehas plugin review <name> v1.3.0` prints both lines. Without a
+grants line the plugin is off, and `tehas plugin` says to review it.
+
+Each `tehas update` asks again, all repositories at once and for 10 seconds
+at most, before it fetches anything:
+
+| The repository says | The plugin |
+| --- | --- |
+| The tag is at the granted commit | runs |
+| The tag is at another commit, or is gone | is refused |
+| Nothing: no answer, or an empty one | runs if this host last saw this tag at the granted commit; `tehas update` and `tehas plugin` say since when it was not checked. Otherwise it is refused |
+
+A plugin that is refused is off, and no older version runs in its place. The
+other plugins and the rest of the update go on.
+
+A version that nobody granted, or whose commit is not fetched yet, also holds
+every cycle start when the plugin was on this host before: its commit is not
+here to say whether it has a start hook. `tehas
+status` names the held issues, with why. Grant the version or put it right
+and run `tehas update`, name the plugin on `TEHAS_PLUGINS_OFF`, or lift one
+start with `tehas phase lift <issue>`. To keep the hold short, read the new
+version first with `tehas plugin review <name> <version>`, write both lines
+at once and run `tehas update`. A plugin without a start hook then holds
+nothing.
+
+The manifest's `version` has to be the tag's. If they differ, the plugin is
+refused: the author has to tag a new release. Of a pre-release tag only the
+three numbers are compared. A manifest without a `version` is not refused,
+and the update says so.
+
+A commit pin asks for no tag and compares no version. It is the way to run a
+commit whose tag and manifest differ.
+
+The tag is asked for without an account and without this host's git
+settings, its proxy and its own certificates included. A private repository
+does not answer that. A commit pin works there only where this host's git
+files can fetch the repository. A repository with neither a default branch
+nor the tag answers with an empty list, so a tag deleted there is not
+noticed. A repository that names its commits by SHA-256 cannot be pinned.
+
+A tehas before 2.3 stops with 78 on a version. Before you go back to one,
+write the commit of the grants line in place of the tag.
 
 ### What the model costs
 
