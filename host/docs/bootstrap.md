@@ -732,6 +732,29 @@ comparing what is under `/etc` with the file in the checkout. They do not change
 the exit status, and they compare files: a limit that did not move is on
 `systemctl show tehas.slice -p MemoryMax`.
 
+## A download that breaks
+
+A download that fails is tried once more, after 30 seconds, as the sandbox
+build tries its apt steps: a connection cut short or a mirror caught mid-sync
+then costs half a minute rather than the run. That covers `apt-get update` and
+`apt-get install` of `root` and of `clock`, and the release archives and files
+`user` fetches by checksum: Node, jq, tsc, Bun, `rustup-init` and the
+codebase-memory installer. The same holds for `npm ci` of each pinned npm
+tree, `cargo install` of `vipune` and `oo`, the codebase-memory installer's
+own download of its archive, for which the checked installer is run again, and
+the fetches of the pi-rukas clone: its tags, and the commit it is moved to when
+the clone does not hold it yet. The retry is said on a line of its own, naming the file's address
+or what the step fetches:
+
+```
+bootstrap: the download of the package lists failed, trying once more in 30 seconds
+```
+
+A second failure stops the step as before. A download cut short leaves nothing
+behind that a later run could take for a kept one. A file that arrives whole
+but does not match its SHA-256 in `versions.env` is never tried again: `user`
+stops with `checksum mismatch`.
+
 ## Running it again
 
 It is safe to run again. A tool already at its version is skipped. A tool it
