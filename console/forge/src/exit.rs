@@ -107,7 +107,7 @@ pub const NATIVE: &[(u8, &str)] = &[
     ),
     (
         USAGE,
-        "wrong usage, or an input that cannot be read or is too large; nothing was sent",
+        "wrong usage, or an input that cannot be read, is too large or does not end in time; nothing was sent",
     ),
     (SIGNED_OUT, "the credential is no longer good"),
     (

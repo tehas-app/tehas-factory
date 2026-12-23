@@ -3149,9 +3149,10 @@ fn a_second_give_while_the_stub_container_runs_keeps_the_new_token_in_the_login_
     d.w.ends_job("dev");
     let r = d.w.sh(&format!(
         "rm -f \"$T/calls/give.rc\"\n\
-         ( i=0; while [ $i -lt 7500 ]; do \
+         set -m\n\
+         ( i=0; while [ $i -lt 7500 ] && [ -d \"$T/calls\" ]; do \
            if [ -d {dir} ] && [ ! -e {dir}/token ]; then \
-             k=0; while [ $k -lt 200 ]; do {giving}; \
+             k=0; while [ $k -lt 200 ] && [ -d \"$T/calls\" ]; do {giving}; \
                [ \"$(cat \"$T/calls/give.rc\")\" = 0 ] && break; sleep 0.05; k=$((k+1)); done; \
              break; \
            fi; sleep 0.02; i=$((i+1)); \
@@ -3160,6 +3161,7 @@ fn a_second_give_while_the_stub_container_runs_keeps_the_new_token_in_the_login_
             echo $? >\"$T/calls/dev.rc.w\"; \
             mv \"$T/calls/dev.rc.w\" \"$T/calls/dev.rc\"; }} \
             </dev/null >\"$T/calls/dev.out\" 2>&1 &\n\
+         echo $! >\"$T/calls/dev.pid\"\n\
          n=0; while [ $n -lt 7500 ]; do \
            grep -qs -- '/run/tehas/adapter' \"$T\"/calls/docker.args.* && \
              [ \"$(cat \"$T/calls/give.rc\" 2>/dev/null)\" = 0 ] && break; \

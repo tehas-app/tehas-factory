@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use tehas_core::testdir::TestDir;
 
-/// What the listener does once a frame came whole.
+/// What the listener does once a frame came whole, or, for the last two, once
+/// its first bytes came.
 pub enum Then {
     /// Writes these bytes, and waits for the next frame.
     Say(Vec<u8>),
@@ -19,6 +20,10 @@ pub enum Then {
     Hang,
     /// Writes these bytes one at a time, slowly, without an end.
     Drip(Vec<u8>),
+    /// Takes no more of the frame, and closes.
+    Part,
+    /// Takes no more of the frame, and keeps the connection a while.
+    Stall,
 }
 
 /// What came on the one connection.
@@ -64,6 +69,14 @@ pub fn listen(script: Vec<Then>) -> Listener {
 fn follow(mut stream: UnixStream, script: Vec<Then>) -> Came {
     let mut frames = Vec::new();
     for then in script {
+        if matches!(then, Then::Part | Then::Stall) {
+            let mut after = vec![0; 4096];
+            stream.read_exact(&mut after).expect("a part");
+            if matches!(then, Then::Stall) {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            return Came { frames, after };
+        }
         let mut frame = vec![0; 4];
         stream.read_exact(&mut frame).expect("a head");
         let len = u32::from_be_bytes([frame[0], frame[1], frame[2], frame[3]]);
@@ -81,7 +94,7 @@ fn follow(mut stream: UnixStream, script: Vec<Then>) -> Came {
                     after: Vec::new(),
                 };
             }
-            Then::Hang => {}
+            Then::Hang | Then::Part | Then::Stall => {}
             Then::Drip(bytes) => {
                 for byte in bytes {
                     if stream.write_all(&[byte]).is_err() {

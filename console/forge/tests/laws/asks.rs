@@ -134,6 +134,16 @@ fn each_read_sends_its_one_frame_and_prints_its_answer() {
     one(&["blueprint", "comments", "7"], of(100), all.clone());
     one(&["blueprint", "comments", "--limit", "3", "7"], of(3), all);
 
+    // A word with a dash is no flag where a space stands before it.
+    let first = std::num::NonZeroU32::new(100).unwrap();
+    let sent = (" -draft", Within::Everything, Some(true), first);
+    let none = Took::<p::BlueprintHit>::default();
+    one(
+        &["blueprint", "search", " -draft"],
+        (Port::Blueprints, "search", sent),
+        none,
+    );
+
     let mut hits = Took::default();
     hits.items = vec![p::BlueprintHit::new(bp(7))];
     hits.more = true;
@@ -392,6 +402,31 @@ fn a_reply_that_is_no_answer_ends_a_read_5_and_a_write_7() {
             let want = if args.contains(&"-") { 7 } else { 5 };
             assert_eq!((status, out.as_str()), (want, ""), "{what}: {args:?}");
             assert_eq!(at.came().frames.len(), 1, "{what}: asked once");
+        }
+    }
+}
+
+/// A write whose own frame does not go out whole, for it is larger than what
+/// the socket holds: a part of it left, so it is told as one that may be made,
+/// and never as one that was not sent.
+#[test]
+fn a_write_whose_frame_goes_out_in_part_ends_7() {
+    let body = "x".repeat(900_000);
+    for (args, call) in commands().into_iter().filter(|(a, _)| a.contains(&"-")) {
+        let late = End::Outcome {
+            outcome: Outcome::Unavailable {
+                why: Passing::Timeout,
+                sent: p::Sent::Maybe,
+            },
+            cause: None,
+            form: Form::Frame,
+        };
+        for (then, wait, end) in [(Then::Part, WAIT, End::NoReply), (Then::Stall, SHORT, late)] {
+            let at = listen(vec![then]);
+            let (status, out, err) = run_at(&at.sock, wait, &body, &args);
+            assert_eq!(err, line(&args[..2].join(" "), &call, &end), "{args:?}");
+            assert_eq!((status, out.as_str()), (7, ""), "{args:?}");
+            at.came();
         }
     }
 }

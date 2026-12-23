@@ -405,10 +405,11 @@ seconds, such as a pipe nobody writes to, ends with 2 and nothing is sent. A
 flag never takes a next word that begins with a dash as its value, `-` alone
 apart: a flag before it whose value was forgotten would swallow it. So
 `--title --json` ends with 2, and a value that does begin with a dash is given
-as `--title=--x`. (gh itself takes the next word whatever it is.) `--limit` is 100
-without the flag. More comments than the limit are `unread cut`, never a
-shortened list; a search answers its first hits, with `more` true where there
-are others.
+as `--title=--x`. (gh itself takes the next word whatever it is.) The words of
+a search are no flag's value: where they begin with a dash, a space goes before
+it, as in `blueprint search " -draft"`. `--limit` is 100 without the flag. More
+comments than the limit are `unread cut`, never a shortened list; a search
+answers its first hits, with `more` true where there are others.
 
 An answer is one line of JSON on standard output, with `--json` or without
 it: `forge`, the version of the answers, `port` and `method`, the call that
@@ -432,7 +433,7 @@ has its own, `tehas-forge <noun> <verb>`. Its statuses are not those of the
 | --- | --- |
 | 0 | done |
 | 1 | the host said no: not found, a conflict, or a refusal; or standard output could not be written, and no write was made |
-| 2 | wrong usage, or an input that cannot be read or is too large; nothing was sent |
+| 2 | wrong usage, or an input that cannot be read, is too large or does not end in time; nothing was sent |
 | 4 | the credential is no longer good |
 | 5 | the answer could not be read whole: never read it as empty, and after a write read before you ask again, for it may have been made |
 | 6 | unavailable, and not sent: ask again later |
@@ -450,7 +451,8 @@ a pipe is gone with 141. Both times one line on standard error says that the
 write is made and to read before asking again. A read says nothing at 141. A
 standard output that is closed before the program starts (`>&-`) is neither:
 the program has `/dev/null` in its place, so the call is made, nothing is
-printed and the status is 0.
+printed and the status is 0. One that is open but not for writing
+(`1</dev/null`) ends with 0 and nothing printed too.
 
 Run as `gh` it stands in for gh 2.107.0 for the lines a cycle's driver runs.
 `gh --version` answers in one line, with the program's own name beside the
