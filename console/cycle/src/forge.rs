@@ -1,6 +1,9 @@
 //! A cycle's forge.sock: the supervisor its container asks port methods
 //! through (tehas_forge_supervise), bound in the cycle's state at
 //! `<state>/forge/forge.sock` and mounted read-only at /run/tehas/forge.
+//! The pieces a planning turn's and a dev session's supervisors share with
+//! it, the held row, the entry's addresses, the upstream's refusal and the
+//! edge served on the cycles' socket ([`serve`]), are the ones here.
 //!
 //! It is served on the direct path alone. Where the host names an upstream
 //! it is not started, and a line says so: the container's connect fails,
@@ -20,9 +23,10 @@
 //! the home (#3437), confirmed on the host before the first write of each
 //! of its connections, a project made again under its name refused.
 
+use std::io;
 use std::net::IpAddr;
 use std::num::NonZeroU64;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -41,13 +45,31 @@ pub const DIR: &str = "forge";
 /// The holder of one row's whole token, asked of this host's token
 /// command: kept in memory, asked again only when it must be.
 pub fn held(row: Row, lookup: &dyn Fn(&str) -> Option<String>) -> Arc<dyn site::Lender> {
+    held_by("tehas-cycle", row, lookup)
+}
+
+/// [`held`], its line of a failed ask said as the program `by`.
+pub fn held_by(
+    by: &'static str,
+    row: Row,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Arc<dyn site::Lender> {
     let program = Program::of_this_host(lookup);
     let ask = token_ask::whole_token_ask(program, row, None, lookup);
     tehas_adapter_api::holder::lender(
         Box::new(ask),
-        Box::new(|why| eprintln!("tehas-cycle: {why}, so this call carries no token")),
+        Box::new(move |why| eprintln!("{by}: {why}, so this call carries no token")),
         Box::new(Instant::now),
     )
+}
+
+/// The release entry's hosts, resolved for each call on the direct path,
+/// said as the program `by` where the entry cannot be read; None then, and
+/// the host holds the call.
+pub fn names(by: &'static str) -> Option<Arc<dyn site::Lender>> {
+    tehas_adapter_api::direct::lender(tehas_core::features::release_entry_hosts(), None, &|why| {
+        eprintln!("{by}: {why}, so forge.sock's calls name no address")
+    })
 }
 
 /// The lender of a cycle's supervisor on the direct path.
@@ -83,12 +105,14 @@ pub fn lender(lookup: &dyn Fn(&str) -> Option<String>) -> CycleLender {
     CycleLender {
         app: held(Row::Host, lookup),
         cycle: held(Row::Cycle, lookup),
-        names: tehas_adapter_api::direct::lender(
-            tehas_core::features::release_entry_hosts(),
-            None,
-            &|why| eprintln!("tehas-cycle: {why}, so forge.sock's calls name no address"),
-        ),
+        names: names("tehas-cycle"),
     }
+}
+
+/// Whether the host names an upstream: forge.sock is served on the direct
+/// path alone.
+pub fn upstream(lookup: &dyn Fn(&str) -> Option<String>) -> bool {
+    tehas_adapter_api::stamp::lender(Socket::Cycle, lookup).is_some()
 }
 
 /// Why no supervisor is started where the host names an upstream.
@@ -103,12 +127,44 @@ impl Supervisor {
         self.0.stop();
     }
 
-    /// Ended by `by` at the latest, its socket unlinked.
-    pub fn end(self, by: Instant) {
-        if !self.0.end(by) {
-            eprintln!("tehas work: forge.sock did not stop in time; its socket is gone");
-        }
+    /// Ended by `by` at the latest, its socket unlinked. False where its
+    /// accept loop had not stopped by then.
+    pub fn end(self, by: Instant) -> bool {
+        self.0.end(by)
     }
+}
+
+/// forge.sock bound in `dir` and served for `who`: its calls ride the
+/// cycles' socket of the adapter host's folder `sock_dir` by the caller
+/// name `forge`, its tokens lent by `lender`, its writes held to `rules`
+/// where it has some and to the project's id on record under `home`.
+/// Err is why the socket could not be bound.
+pub fn serve(
+    dir: &Path,
+    sock_dir: PathBuf,
+    home: &Path,
+    who: Who,
+    rules: Option<Arc<Rules>>,
+    lender: Arc<dyn Lender>,
+) -> io::Result<Supervisor> {
+    let listener = start::bind(dir)?;
+    let edge = Edge {
+        sock_dir,
+        socket: RIDES,
+        who,
+        lender,
+        caller: Caller::new("forge"),
+        bot: tehas_core::accounts::bot(home).1.and_then(NonZeroU64::new),
+        bound: CALL_BOUND,
+        held: Arc::new(Held::default()),
+        rules,
+        pin: tehas_core::call::project_pin(home),
+    };
+    Ok(Supervisor(start::serve(
+        listener,
+        edge,
+        dir.join(start::SOCKET),
+    )))
 }
 
 /// The supervisor of the cycle of `rules`, its socket in the folder
@@ -123,7 +179,7 @@ pub fn start(
     lender: Arc<dyn Lender>,
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Option<Supervisor> {
-    if tehas_adapter_api::stamp::lender(Socket::Cycle, lookup).is_some() {
+    if upstream(lookup) {
         eprintln!("{UPSTREAM}");
         return None;
     }
@@ -134,33 +190,22 @@ pub fn start(
             return None;
         }
     };
-    let dir = state.join(DIR);
-    let listener = match start::bind(&dir) {
-        Ok(listener) => listener,
+    match serve(
+        &state.join(DIR),
+        sock_dir,
+        home,
+        Who::Cycle,
+        Some(rules),
+        lender,
+    ) {
+        Ok(supervisor) => Some(supervisor),
         Err(why) => {
             eprintln!(
                 "tehas work: forge.sock is not served, the cycle runs without it and the relay serves its issue writes: {why}"
             );
-            return None;
+            None
         }
-    };
-    let edge = Edge {
-        sock_dir,
-        socket: RIDES,
-        who: Who::Cycle,
-        lender,
-        caller: Caller::new("forge"),
-        bot: tehas_core::accounts::bot(home).1.and_then(NonZeroU64::new),
-        bound: CALL_BOUND,
-        held: Arc::new(Held::default()),
-        rules: Some(rules),
-        pin: tehas_core::call::project_pin(home),
-    };
-    Some(Supervisor(start::serve(
-        listener,
-        edge,
-        dir.join(start::SOCKET),
-    )))
+    }
 }
 
 #[cfg(test)]
