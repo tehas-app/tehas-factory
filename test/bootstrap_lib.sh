@@ -49,6 +49,8 @@ all_present() {
   for tool in jq openssl flock minisign shellcheck unzip; do t_stub "$tool" 'echo "1.2.3"'; done
   t_stub jq "[ \"\${1:-}\" = --version ] && { echo jq-$JQ_VERSION; exit 0; }; exec $jq_real \"\$@\""
   t_stub tsc "echo 'Version $TSC_VERSION'"
+  # A download tried again waits for nothing here.
+  t_stub sleep
   mkdir -p "$T/home/.pi/agent/extensions"
   ln -sfn "$T" "$T/home/.pi/agent/extensions/pi-rukas"
   mkdir -p "$T/home/tehas/libexec"
@@ -94,6 +96,21 @@ ci)
   chmod 755 "$cmd"
   ;;
 esac'
+}
+
+# A line of a stub's body that ends the call as a download cut short does, as
+# many times as $T/left-<key> says, and leaves part of the file -o names.
+cut_short() { # <key>
+  printf '%s' "left=\$(cat '$T/left-$1'); if [ \"\$left\" -gt 0 ]; then echo \$((left - 1)) >'$T/left-$1'; p=; for a; do [ \"\$p\" != -o ] || echo part >\"\$a\"; p=\$a; done; echo 'fatal: the connection broke' >&2; exit 56; fi"
+}
+
+# The run that just ended, whose <what> broke <n> times, 1 or 2, and was tried
+# <tries> times: tried once more after 30 seconds and said so once; the second
+# break stopped it.
+# shellcheck disable=SC2154  # t_out and t_rc are set by t_run (test/lib.sh)
+said_again() { # <n> <what> <tries>
+  t_eq "$(grep -cxF "bootstrap: the download of $2 failed, trying once more in 30 seconds" <<<"$t_out"):$(t_calls sleep):$3" "1:30:2"
+  t_eq "$([ "$t_rc" = 0 ] && echo 1 || echo 2)" "$1"
 }
 
 # A scratch copy of bootstrap.sh and what it reads, so a case can break a pin

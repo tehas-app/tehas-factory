@@ -98,6 +98,20 @@ packages=(docker.io docker-compose-v2 docker-buildx git jq curl openssl rsync ut
 
 die() { echo "bootstrap: $*" >&2; exit 1; }
 
+# A download breaks in transit now and then: a TLS read cut short, a mirror
+# caught mid-sync. Each download of this script is tried once more after a
+# pause, as the sandbox build tries its apt steps, and a second failure is the
+# step's failure as before. The retry is said on a line of its own.
+again_wait=30
+again() { # <what> <command> [<arg>...]
+  local what=$1
+  shift
+  "$@" && return 0
+  echo "bootstrap: the download of $what failed, trying once more in $again_wait seconds" >&2
+  sleep "$again_wait"
+  "$@"
+}
+
 supported() {
   local id="" version="" arch
   # shellcheck source=/etc/os-release  # $os_release holds this unless a test names a stand-in
@@ -1685,12 +1699,19 @@ EOF
 
 # --- user ---------------------------------------------------------------------
 # fetch <url> <sha256> <file>: download and verify; a kept download is reused.
+# A download that breaks is tried again; one that does not match its sum is not.
 fetch() {
   local url=$1 sha=$2 to=$3
   if [ ! -f "$to" ] || ! echo "$sha  $to" | sha256sum -c --status; then
-    curl -fsSL "$url" -o "$to"
+    again "$url" download "$url" "$to" || die "could not download $url"
   fi
   echo "$sha  $to" | sha256sum -c --status || die "checksum mismatch for $(basename "$to")"
+}
+# <url> <file>: a download cut short leaves nothing at <file>.
+download() {
+  curl -fsSL "$1" -o "$2.part" && mv -f "$2.part" "$2" && return 0
+  rm -f "$2.part"
+  return 1
 }
 
 # step <name> <found function> <expected> <install function>

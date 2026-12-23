@@ -729,6 +729,23 @@ comparing what is under `/etc` with the file in the checkout. They do not change
 the exit status, and they compare files: a limit that did not move is on
 `systemctl show tehas.slice -p MemoryMax`.
 
+## A download that breaks
+
+A download that fails is tried once more, after 30 seconds, as the sandbox
+build tries its apt steps: a connection cut short or a mirror caught mid-sync
+then costs half a minute rather than the run. That covers the release archives
+and files `user` fetches by checksum: Node, jq, tsc, Bun, `rustup-init` and the
+codebase-memory installer. The retry is said on a line of its own:
+
+```
+bootstrap: the download of <url> failed, trying once more in 30 seconds
+```
+
+A second failure stops the step as before. A download cut short leaves nothing
+behind that a later run could take for a kept one. A file that arrives whole
+but does not match its SHA-256 in `versions.env` is never tried again: `user`
+stops with `checksum mismatch`.
+
 ## Running it again
 
 It is safe to run again. A tool already at its version is skipped. A tool it
