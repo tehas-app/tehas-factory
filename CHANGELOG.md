@@ -19,7 +19,7 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
-The second patch of tehas 2.2. It gives each waiting issue its own reason, says when the limit line of `tehas status` is out of date, and no longer tells a refused plugin run as a crash of the operator. A factory behind an industry pairs with industry v2.2.2-rc.1 or later.
+The second patch of tehas 2.2. It reads the open issues of larger projects, gives each waiting issue its own reason, says when the limit line of `tehas status` is out of date, and no longer tells a refused plugin run as a crash of the operator. A factory behind an industry pairs with industry v2.2.2-rc.1 or later.
 
 ### Changes
 
@@ -28,10 +28,25 @@ The second patch of tehas 2.2. It gives each waiting issue its own reason, says 
 - `tehas status` says when its limit line is out of date. The line shows the limit the last poll read; when the limit was set, changed or cleared after that poll and no poll has run since, the line now starts `read before the last change of the limit, made at <time>:`, also where the last poll read no limit and there was no line before. A cleared limit gives no time. The same limit set again is no change, also with another end, so a program that renews its limit every minute marks nothing; only a limit the last poll read as expired is marked, with no time, once it is in force again. `tehas status --json` carries it as `outdated` and `changedAt` in `limit`; both are new and are left out while the limit shown is the one in force. `tehas limit` prints the limit in force, as before (tehas-app/tehas-factory#5759).
 - When the operator's door refused a plugin's run and closed the connection before the whole request had been sent, the hold said that the plugin operator stopped during the run. It now says that the plugin operator is not running, as for every other refusal. The act was held either way (tehas-app/tehas-factory#5813).
 - The operating page says what a shutdown without a drain leaves: a cycle that ends in time waits for a person too, as a killed one does, and its pushed branch and its pull request stay on the code host (tehas-app/tehas-factory#5688).
+- A factory works on a project with about 300 open issues; before, one poll could
+  read fewer. How many it can read also depends on how fast the site answers,
+  since one read has half a minute.
+- When the open issues are too many for one read, the line in
+  `~/tehas/logs/dispatch.log` says so, and what to do: close the ones that are
+  done with.
+- While the polls cannot read the queue, `tehas status` says since when, that
+  nothing starts, and the last failure.
 
 ### Known issues
 
 - The known issues of v2.2.1 hold for this release too, but for one: that an issue is said to be held by the limit although it would not start with room either is cured (tehas-app/tehas-factory#5714).
+- Only for a host that ran tehas v2.3.0-alpha.2 and has not put its store back since. Its state store lacks a column that 2.2 writes, and no 2.2 release refuses it. You see it by the line `WARN: the cost of the poll was not recorded` in `~/tehas/logs/dispatch.log` after the polls. That line can have another cause, so where `sqlite3` is installed, ask the store: `sqlite3 -readonly ~/tehas/state/tehas.db "SELECT count(*) FROM pragma_table_info('poll_cost') WHERE name='adapter'"` answers 0 for such a store and 1 for a good one. Put back the copy from before the update to that alpha. What was recorded since then is lost.
+  1. In `~/tehas/state/backup`, find the `tehas-35-<time>.db` that has a `tehas-36-<time>.db` with the same `<time>`. With more than one such pair, ask before you go on. Do not use a daily copy, a `tehas-36-` or a `tehas-37-` file.
+  2. Follow "Backups and restore" in the operating page as far as `tehas state check`, with that file in the `cp` line. The check must say `schema      35` and `integrity   ok`.
+  3. Run `tehas update --to v2.2.2-rc.2`, also when the host is on v2.2.2-rc.2 already. `tehas state check` must now say `schema      37`.
+  4. Run the last three lines of the same block: the two that start the units, and `tehas limit clear`.
+
+  A host first installed at v2.3.0-alpha.2 has no such copy. These steps are not for it. A host that follows git (`TEHAS_UPDATE_FROM=git`) runs `tehas update` without `--to`.
 
 ### Adopter action
 
@@ -45,7 +60,7 @@ From v2.2.1, as the tehas user:
 
   ```
   tehas drain --wait 3600
-  tehas update --to v2.2.2-rc.1
+  tehas update --to v2.2.2-rc.2
   tehas adapter check
   tehas limit clear
   ```
@@ -53,7 +68,9 @@ From v2.2.1, as the tehas user:
   Root has no step to run: no unit changed, and neither did the sandbox. There is no setting to change. If you have not run root's step of v2.2.1 yet, the update prints it again.
 - A program of yours that reads `tehas order --json` meets more reasons in a poll with no room: an issue that was `held` there may now say `running`, `planning`, `not-ready`, `unreadable` or another reason it already had in a poll with room. In any poll, an issue that was `not-ready` may now say one of these too (tehas-app/tehas-factory#5714).
 
-From v2.2.0 or 2.1: follow the Adopter action of v2.2.1 in this changelog, with `v2.2.2-rc.1` in place of `v2.2.1` in its commands.
+From v2.2.2-rc.1: the same steps.
+
+From v2.2.0 or 2.1: follow the Adopter action of v2.2.1 in this changelog, with `v2.2.2-rc.2` in place of `v2.2.1` in its commands.
 
 The way back to v2.2.1, as the tehas user, on the same data. End your development sessions first, and any `tehas plan` you started by hand:
 
