@@ -629,10 +629,22 @@ fn no_byte_of_an_overlapping_chain_of_held_values_prints_on_a_sums_path() {
     }
 }
 
+/// The processor time this thread has used so far. A thread that waits for a
+/// processor uses none, so a busy machine adds nothing to what a law reads.
+fn processor_time() -> std::time::Duration {
+    let stat = std::fs::read_to_string("/proc/thread-self/schedstat").expect("the thread's time");
+    let nanos = stat.split(' ').next().and_then(|n| n.parse().ok());
+    let nanos = nanos.expect("a count of nanoseconds");
+    // A kernel that keeps no such count says 0, and a law would hold nothing.
+    assert!(nanos > 0, "this kernel counts no processor time");
+    std::time::Duration::from_nanos(nanos)
+}
+
 /// Times `run` on an entry of `n` lines and one of `4 * n`, `n` doubling
 /// from 10000 until the short run takes 50 ms or reaches 1280000 lines,
-/// and holds the long run under ten times the short. `run` times only the
-/// write and returns its text; the long entry's text is returned.
+/// and holds the long run under five times the short. `run` times only the
+/// write, by [`processor_time`], and returns its text; the long entry's text
+/// is returned.
 fn grows_at_its_length(what: &str, run: impl Fn(usize) -> (String, std::time::Duration)) -> String {
     let mut n = 10_000;
     let mut quarter = run(n).1;
@@ -642,7 +654,7 @@ fn grows_at_its_length(what: &str, run: impl Fn(usize) -> (String, std::time::Du
     }
     let (text, whole) = run(4 * n);
     assert!(
-        whole.as_secs_f64() < quarter.as_secs_f64() * 10.0,
+        whole.as_secs_f64() < quarter.as_secs_f64() * 5.0,
         "{} lines {what} took {whole:?}, the {n}-line entry {quarter:?}",
         4 * n
     );
@@ -673,9 +685,9 @@ fn a_held_value_over_a_whole_entry_is_written_at_its_length() {
             .into_iter(),
             &[],
         );
-        let start = std::time::Instant::now();
+        let start = processor_time();
         let text = KeyState::new().mask_entry_by(&values, None, &body);
-        (text, start.elapsed())
+        (text, processor_time() - start)
     });
     assert!(!text.contains(short), "a held value printed");
     assert!(
@@ -698,9 +710,9 @@ fn a_long_entry_of_held_values_is_written_at_its_length() {
             .map(|i| format!("pull {i}% Qz9plainValue4242 ok"))
             .collect::<Vec<String>>()
             .join("\n");
-        let start = std::time::Instant::now();
+        let start = processor_time();
         let text = KeyState::new().mask_entry_by(&s.masks.whole, None, &entry);
-        (text, start.elapsed())
+        (text, processor_time() - start)
     });
     assert!(!text.contains("Qz9plainValue4242"), "a held value printed");
 }

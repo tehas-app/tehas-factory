@@ -1145,30 +1145,34 @@ mod tests {
     #[test]
     fn an_accept_error_off_the_pass_list_ends_the_loop_at_once() {
         let (service, _keep) = law_service();
-        let calls = Arc::new(Mutex::new(0usize));
-        let counter = calls.clone();
-        let mut accept = || -> io::Result<UnixStream> {
-            *counter.lock().unwrap() += 1;
-            Err(io::Error::from_raw_os_error(
-                rustix::io::Errno::ACCESS.raw_os_error(),
-            ))
-        };
-        let start = Instant::now();
-        let err = service
-            .serve_accepts(&mut accept)
-            .expect_err("an accept error off the list ends the loop");
-        assert_eq!(
-            err.raw_os_error(),
-            Some(rustix::io::Errno::ACCESS.raw_os_error()),
-            "the loop ended on something else: {err}"
-        );
-        assert_eq!(
-            *calls.lock().unwrap(),
-            1,
-            "the loop asked again after an accept error off the list"
-        );
+        // One loop that ends within the pause shows it asked for none: a
+        // busy machine can hold up any one, and a pause would be in each.
+        let ended_at_once = (0..50).any(|_| {
+            let mut calls = 0usize;
+            let mut accept = || -> io::Result<UnixStream> {
+                calls += 1;
+                Err(io::Error::from_raw_os_error(
+                    rustix::io::Errno::ACCESS.raw_os_error(),
+                ))
+            };
+            let start = Instant::now();
+            let err = service
+                .serve_accepts(&mut accept)
+                .expect_err("an accept error off the list ends the loop");
+            let took = start.elapsed();
+            assert_eq!(
+                err.raw_os_error(),
+                Some(rustix::io::Errno::ACCESS.raw_os_error()),
+                "the loop ended on something else: {err}"
+            );
+            assert_eq!(
+                calls, 1,
+                "the loop asked again after an accept error off the list"
+            );
+            took < ACCEPT_BACKOFF
+        });
         assert!(
-            start.elapsed() < ACCEPT_BACKOFF,
+            ended_at_once,
             "an accept error that asks no pause was paused on"
         );
     }

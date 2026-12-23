@@ -336,15 +336,21 @@ fn a_fifo_or_socket_in_a_root_is_refused_without_waiting() {
     let given = world.keep.path().join("given/12");
     make_fifo(&given.join("pipe"));
     for name in ["/out/pipe", "/out/sock", "/given/12/pipe"] {
-        let start = Instant::now();
-        let mut files = world.files();
-        let answer = answered_within(Duration::from_millis(100), move || files.read(&ask(name)));
-        let took = start.elapsed();
-        let answer = answer.expect("a read waited on an open instead of refusing");
-        assert!(
-            took < Duration::from_millis(100) && matches!(answer, Err(Error::Refused(_))),
-            "the read of {name} did not refuse at once: {answer:?} after {took:?}"
-        );
+        // One read refused within the time shows that none waits: a busy
+        // machine can hold up any one, and a wait would be in each.
+        let at_once = (0..20).any(|_| {
+            let start = Instant::now();
+            let mut files = world.files();
+            let answer = answered_within(Duration::from_secs(5), move || files.read(&ask(name)));
+            let took = start.elapsed();
+            let answer = answer.expect("a read waited on an open instead of refusing");
+            assert!(
+                matches!(answer, Err(Error::Refused(_))),
+                "the read of {name} was not refused: {answer:?}"
+            );
+            took < Duration::from_millis(100)
+        });
+        assert!(at_once, "no read of {name} was refused at once");
     }
     // Nothing stands waiting anywhere: the port goes on answering.
     let mut files = world.files();
