@@ -112,6 +112,45 @@ fn none_waits(listener: &UnixListener) {
     assert_eq!(next, Err(ErrorKind::WouldBlock), "a connection waits");
 }
 
+/// A listener nobody accepts from, its queue full, so that a connect waits:
+/// each connection in it is closed already.
+pub struct Full {
+    pub sock: PathBuf,
+    listener: UnixListener,
+    queued: usize,
+    _dir: TestDir,
+}
+
+pub fn full() -> Full {
+    let (dir, sock, listener) = bound();
+    // std asks for the largest queue there is, and one more goes in.
+    let most = std::fs::read_to_string("/proc/sys/net/core/somaxconn").expect("read");
+    let queued = most.trim().parse::<usize>().expect("a number") + 1;
+    for _ in 0..queued {
+        UnixStream::connect(&sock).expect("a place in the queue");
+    }
+    Full {
+        sock,
+        listener,
+        queued,
+        _dir: dir,
+    }
+}
+
+impl Full {
+    /// The bytes that came on every connection, `late` of them made once the
+    /// queue has room.
+    pub fn came(self, late: usize) -> Vec<u8> {
+        let mut all = Vec::new();
+        for _ in 0..self.queued + late {
+            let (mut stream, _) = self.listener.accept().expect("a connection");
+            stream.read_to_end(&mut all).expect("read to its end");
+        }
+        none_waits(&self.listener);
+        all
+    }
+}
+
 /// Runs `with` on a socket that is listened on, and holds it to have made
 /// no connection.
 pub fn unasked(with: impl FnOnce(&Path)) {

@@ -3,7 +3,7 @@
 //! arrive.
 
 use std::fs::File;
-use std::io::Read;
+use std::io::{self, Read};
 use std::num::NonZeroU32;
 
 use serde::de::DeserializeOwned;
@@ -12,10 +12,11 @@ use tehas_adapter_api::VERSION as ADAPTER;
 use tehas_forge_supervise::wire::FORGE_MAX;
 use tehas_ports::{Account, BlueprintNo, Bound, ChangeNo};
 
-use super::{Flag, Given, Stop, Verb};
+use super::{Answer, Flag, Given, Stop, Verb};
 use crate::calls::{self, Made};
 use crate::client::{too_large, Ask, Client};
-use crate::words::Call;
+use crate::limit::within;
+use crate::words::{unseen, Call};
 use crate::{Io, FORGE};
 
 const BODY: Flag = Flag::must("body-file", "FILE");
@@ -114,13 +115,13 @@ pub const VERBS: &[Verb] = &[
     ),
 ];
 
-fn blueprint_view(given: &Given<'_>, io: &mut Io<'_>) -> Result<String, Stop> {
+fn blueprint_view(given: &Given<'_>, io: &mut Io<'_>) -> Result<Answer, Stop> {
     one(&ready(calls::blueprint(blueprint(given)?))?, io)
 }
 
 /// With `mine`, who this container is and then the comments, two calls on
 /// one connection.
-fn blueprint_comments(given: &Given<'_>, io: &mut Io<'_>) -> Result<String, Stop> {
+fn blueprint_comments(given: &Given<'_>, io: &mut Io<'_>) -> Result<Answer, Stop> {
     let comments = ready(calls::comments(
         blueprint(given)?,
         Bound::from(limit(given)?),
@@ -136,7 +137,7 @@ fn blueprint_comments(given: &Given<'_>, io: &mut Io<'_>) -> Result<String, Stop
     Ok(answer(&comments.call, &mine))
 }
 
-fn blueprint_search(given: &Given<'_>, io: &mut Io<'_>) -> Result<String, Stop> {
+fn blueprint_search(given: &Given<'_>, io: &mut Io<'_>) -> Result<Answer, Stop> {
     let open = match given.value(STATE) {
         None | Some("open") => Some(true),
         Some("closed") => Some(false),
@@ -150,41 +151,45 @@ fn blueprint_search(given: &Given<'_>, io: &mut Io<'_>) -> Result<String, Stop> 
     one(&ready(calls::search(given.about, open, limit(given)?))?, io)
 }
 
-fn blueprint_create(given: &Given<'_>, io: &mut Io<'_>) -> Result<String, Stop> {
+fn blueprint_create(given: &Given<'_>, io: &mut Io<'_>) -> Result<Answer, Stop> {
     let title = given.value(TITLE).unwrap_or_default();
     one(&ready(calls::open_blueprint(title, body(given, io)?))?, io)
 }
 
-fn blueprint_edit(given: &Given<'_>, io: &mut Io<'_>) -> Result<String, Stop> {
+fn blueprint_edit(given: &Given<'_>, io: &mut Io<'_>) -> Result<Answer, Stop> {
     let no = blueprint(given)?;
     one(&ready(calls::edit(no, &body(given, io)?))?, io)
 }
 
-fn blueprint_comment(given: &Given<'_>, io: &mut Io<'_>) -> Result<String, Stop> {
+fn blueprint_comment(given: &Given<'_>, io: &mut Io<'_>) -> Result<Answer, Stop> {
     let no = blueprint(given)?;
     one(&ready(calls::comment(no, &body(given, io)?))?, io)
 }
 
-fn change_comment(given: &Given<'_>, io: &mut Io<'_>) -> Result<String, Stop> {
+fn change_comment(given: &Given<'_>, io: &mut Io<'_>) -> Result<Answer, Stop> {
     let no = number(given)
         .and_then(ChangeNo::new)
         .ok_or_else(|| no_number(given))?;
     one(&ready(calls::comment_change(no, &body(given, io)?))?, io)
 }
 
-fn site_version(given: &Given<'_>, _: &mut Io<'_>) -> Result<String, Stop> {
+fn site_version(given: &Given<'_>, _: &mut Io<'_>) -> Result<Answer, Stop> {
     let own = env!("CARGO_PKG_VERSION");
     if !given.has(JSON) {
-        return Ok(format!(
-            "tehas-forge {own}\nforge {FORGE}\nadapter {ADAPTER}\n"
-        ));
+        return Ok(Answer {
+            text: format!("tehas-forge {own}\nforge {FORGE}\nadapter {ADAPTER}\n"),
+            call: None,
+        });
     }
     let answer = serde_json::json!({
         "forge": FORGE,
         "ok": true,
         "data": {"tehas-forge": own, "forge": FORGE, "adapter": ADAPTER},
     });
-    Ok(format!("{answer}\n"))
+    Ok(Answer {
+        text: format!("{answer}\n"),
+        call: None,
+    })
 }
 
 /// The call, or why its frame cannot be sent.
@@ -201,7 +206,7 @@ fn asked<T: DeserializeOwned>(client: &mut Client, ask: &Ask<T>) -> Result<T, St
 }
 
 /// A command of one call.
-fn one<T: DeserializeOwned + Serialize>(ask: &Ask<T>, io: &Io<'_>) -> Result<String, Stop> {
+fn one<T: DeserializeOwned + Serialize>(ask: &Ask<T>, io: &Io<'_>) -> Result<Answer, Stop> {
     let mut client = connect(&ask.call, io)?;
     Ok(answer(&ask.call, &asked(&mut client, ask)?))
 }
@@ -216,9 +221,10 @@ struct Envelope<'a, T> {
 }
 
 /// The line on standard output for the answer `data` of `call`. JSON may
-/// hold a DEL or a C1 control as it is; here each is escaped, so no byte of
-/// a site's text moves a terminal.
-fn answer(call: &Call, data: &impl Serialize) -> String {
+/// hold a DEL, a C1 control or a character that is [`unseen`] as it is; here
+/// each is escaped as JSON has it, so a site's text moves no terminal, turns
+/// no line and hides nothing, and its value is the same.
+fn answer(call: &Call, data: &impl Serialize) -> Answer {
     let envelope = Envelope {
         forge: FORGE,
         port: call.port.name(),
@@ -230,14 +236,19 @@ fn answer(call: &Call, data: &impl Serialize) -> String {
     let json = serde_json::to_string(&envelope).expect("the ports' types are JSON");
     let mut out = String::with_capacity(json.len() + 1);
     for c in json.chars() {
-        if c.is_control() {
-            out += &format!("\\u{:04x}", u32::from(c));
+        if unseen(c) {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                out += &format!("\\u{unit:04x}");
+            }
         } else {
             out.push(c);
         }
     }
     out.push('\n');
-    out
+    Answer {
+        text: out,
+        call: Some(*call),
+    }
 }
 
 /// Whether two accounts are one: by their ids where both have one, for a
@@ -274,21 +285,36 @@ fn limit(given: &Given<'_>) -> Result<NonZeroU32, Stop> {
 }
 
 /// The text of the body file, `-` for standard input, read to its end but
-/// no further than one byte past what a frame can hold.
-fn body(given: &Given<'_>, io: &mut Io<'_>) -> Result<String, Stop> {
+/// no further than one byte past what a frame can hold, and within the time
+/// a run waits.
+fn body(given: &Given<'_>, io: &mut Io<'_>) -> Result<Answer, Stop> {
     let path = given.value(BODY).unwrap_or_default();
     let most = u64::try_from(FORGE_MAX).unwrap_or(u64::MAX);
-    let mut bytes = Vec::new();
-    let read = if path == "-" {
-        (&mut *io.stdin).take(most + 1).read_to_end(&mut bytes)
-    } else {
-        File::open(path).and_then(|f| f.take(most + 1).read_to_end(&mut bytes))
+    let stdin = (path == "-").then(|| std::mem::replace(&mut io.stdin, Box::new(io::empty())));
+    let file = path.to_string();
+    let read = within(io.wait, move || {
+        let from: Box<dyn Read + Send> = match stdin {
+            Some(stdin) => stdin,
+            None => Box::new(File::open(file)?),
+        };
+        let mut bytes = Vec::new();
+        from.take(most + 1).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    });
+    let bytes = match read {
+        Some(Ok(bytes)) => bytes,
+        Some(Err(why)) => {
+            return Err(Stop::Usage(format!(
+                "cannot read the body file '{path}': {why}"
+            )))
+        }
+        None => {
+            return Err(Stop::Usage(format!(
+                "the body file '{path}' did not end within {:?}; nothing was sent",
+                io.wait
+            )))
+        }
     };
-    if let Err(why) = read {
-        return Err(Stop::Usage(format!(
-            "cannot read the body file '{path}': {why}"
-        )));
-    }
     if bytes.len() > FORGE_MAX {
         return Err(Stop::Usage(too_large(bytes.len())));
     }

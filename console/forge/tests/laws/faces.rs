@@ -221,6 +221,24 @@ fn a_closed_standard_output_ends_141_and_says_nothing() {
     assert!(text(&out.stderr).starts_with("tehas-forge: cannot write standard output"));
 }
 
+/// A descriptor 1 that is closed at the start is not a closed pipe: the
+/// program's start puts /dev/null in its place, so all is printed to nobody.
+#[test]
+fn a_standard_output_closed_at_the_start_ends_0_with_nothing_printed() {
+    let out = Command::new("sh")
+        .args(["-c", "exec \"$0\" --version >&-", PROGRAM])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
+}
+
+/// The help says how a value that begins with a dash is given.
+#[test]
+fn the_help_says_how_a_value_with_a_dash_is_given() {
+    assert!(tehas_forge::native::help().contains("--title=--x"));
+}
+
 #[test]
 fn nothing_printed_has_an_escape_byte() {
     for args in [

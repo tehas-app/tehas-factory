@@ -18,6 +18,7 @@ use tehas_forge_supervise::wire::{self, Reply, FORGE_MAX};
 use tehas_ports::{Got, Outcome, Passing, Sent};
 
 use crate::exit::{End, Form, Kind, NoForge};
+use crate::limit::within;
 use crate::words::Call;
 
 /// A call ready to send, and the type its answer is read as.
@@ -60,17 +61,26 @@ pub struct Client {
 }
 
 impl Client {
-    /// Connects to `socket`, to wait at most `wait` for each frame.
+    /// Connects to `socket`, to wait at most `wait` for that and for each
+    /// frame. A connection that comes too late is closed with nothing sent:
+    /// the thread that waits for it holds no frame.
     pub fn connect(socket: &Path, wait: Duration) -> Result<Client, End> {
-        match UnixStream::connect(socket) {
-            Ok(stream) => Ok(Client { stream, wait }),
-            Err(why) => Err(End::NoForge {
+        let socket = socket.to_path_buf();
+        let at = socket.clone();
+        match within(wait, move || UnixStream::connect(at)) {
+            Some(Ok(stream)) => Ok(Client { stream, wait }),
+            None => Err(End::NotConnected { socket }),
+            // No thread to wait with, or no room in the queue.
+            Some(Err(why)) if why.kind() == ErrorKind::WouldBlock => {
+                Err(End::NotConnected { socket })
+            }
+            Some(Err(why)) => Err(End::NoForge {
                 why: match why.kind() {
                     ErrorKind::NotFound | ErrorKind::NotADirectory => NoForge::Missing,
                     ErrorKind::PermissionDenied => NoForge::NoRight,
                     _ => NoForge::Silent,
                 },
-                socket: socket.to_path_buf(),
+                socket,
             }),
         }
     }

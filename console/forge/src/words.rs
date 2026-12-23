@@ -245,6 +245,12 @@ pub const ROWS: &[Row] = &[
         &["no-forge no-right"],
         "no right to open {path}",
     ),
+    row(
+        On::Any,
+        None,
+        &["not-connected"],
+        "nothing was sent: {path} took no connection in time. Ask again later",
+    ),
     row(On::Any, None, &[], "{line}"),
 ];
 
@@ -264,6 +270,7 @@ pub fn name(end: &End) -> String {
             }
         }
         End::NoReply => "no-reply".to_string(),
+        End::NotConnected { .. } => "not-connected".to_string(),
         End::NoForge { why, .. } => format!(
             "no-forge {}",
             match why {
@@ -385,7 +392,9 @@ pub fn words(call: &Call, end: &End) -> String {
         _ => ("", String::new()),
     };
     let path = match end {
-        End::NoForge { socket, .. } => echoed(&socket.to_string_lossy()),
+        End::NoForge { socket, .. } | End::NotConnected { socket } => {
+            echoed(&socket.to_string_lossy())
+        }
         _ => String::new(),
     };
     words
@@ -396,12 +405,41 @@ pub fn words(call: &Call, end: &End) -> String {
         .replace("{path}", &path)
 }
 
-/// What a caller typed, fit for one line of ours: control characters
+/// Whether `c` may stand in no line of ours as it is: a control character,
+/// one that turns the order of a line, or one that is not seen. The last are
+/// Unicode's Default_Ignorable_Code_Point, the separators of lines and
+/// paragraphs, and the controls of notes between lines and of hieroglyphs.
+pub fn unseen(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{ad}'
+                | '\u{34f}'
+                | '\u{61c}'
+                | '\u{115f}'..='\u{1160}'
+                | '\u{17b4}'..='\u{17b5}'
+                | '\u{180b}'..='\u{180f}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{feff}'
+                | '\u{ffa0}'
+                | '\u{fff0}'..='\u{fffb}'
+                | '\u{13430}'..='\u{1343f}'
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}'
+                | '\u{e0000}'..='\u{e0fff}'
+        )
+}
+
+/// What a caller typed, fit for one line of ours: what is [`unseen`]
 /// escaped, and [`OLD`] never whole.
 pub fn echoed(typed: &str) -> String {
     let mut out = String::with_capacity(typed.len());
     for c in typed.chars() {
-        if c.is_control() {
+        if unseen(c) {
             out.extend(c.escape_default());
         } else {
             out.push(c);

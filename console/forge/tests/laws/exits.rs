@@ -86,6 +86,15 @@ fn no_forge_is_11_and_1() {
     }
 }
 
+#[test]
+fn no_connection_in_time_is_6_and_1() {
+    let socket = "/x".into();
+    let end = End::NotConnected { socket };
+    for kind in KINDS {
+        assert_eq!((native(&end, kind), gh(&end, kind)), (6, 1));
+    }
+}
+
 /// 3 is another word in tehas's own commands and 78 is for settings, which
 /// this program has none of.
 #[test]

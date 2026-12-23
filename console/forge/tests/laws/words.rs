@@ -266,4 +266,8 @@ fn a_line_is_one_line_with_its_kind_and_no_control_character() {
         "gh: issue\\tview 7: no-forge missing: no socket at /a\\n\\u{1b}[31m{it} (tehas-forge)\n"
     );
     assert_eq!(echoed("a\u{9b}b\u{7f}é"), "a\\u{9b}b\\u{7f}é");
+    assert_eq!(
+        echoed("a\u{202e}b\u{200b}\u{e0001}"),
+        "a\\u{202e}b\\u{200b}\\u{e0001}"
+    );
 }

@@ -399,18 +399,25 @@ them, and `tehas-forge <noun> <verb> --help` says what one does:
 | `site version [--json]` | nothing: the versions of the program, of its answers and of the adapter's world |
 
 `--body-file -` is standard input. A file is read whole before the program
-connects; one that cannot be read, is no UTF-8 text or does not fit a call
-(960 KiB, the names of the call and its title included) ends with 2 and
-nothing is sent. `--limit` is 100 without the flag. More comments than the
-limit are `unread cut`, never a shortened list; a search answers its first
-hits, with `more` true where there are others.
+connects; one that cannot be read, is no UTF-8 text, does not fit a call (960
+KiB, the names of the call and its title included) or does not end within 120
+seconds, such as a pipe nobody writes to, ends with 2 and nothing is sent. A
+flag never takes a next word that begins with a dash as its value, `-` alone
+apart: a flag before it whose value was forgotten would swallow it. So
+`--title --json` ends with 2, and a value that does begin with a dash is given
+as `--title=--x`. (gh itself takes the next word whatever it is.) `--limit` is 100
+without the flag. More comments than the limit are `unread cut`, never a
+shortened list; a search answers its first hits, with `more` true where there
+are others.
 
 An answer is one line of JSON on standard output, with `--json` or without
 it: `forge`, the version of the answers, `port` and `method`, the call that
 was made, `ok`, and `data`, what the port answered. (`site version` prints
-plain lines without `--json`.) A call that fails prints nothing there. The
-program uses one connection for a run and waits 120 seconds for each answer.
-It reads no variable of the environment.
+plain lines without `--json`.) A control character of an answer, and one that
+is not seen or turns the order of a line, stands there as a JSON escape: the
+value is the same. A call that fails prints nothing there. The program uses
+one connection for a run and waits at most 120 seconds for it, and 120 for
+each answer. It reads no variable of the environment.
 
 A call may post any file its container can read, a token's file too. The
 program holds none back, and what a cycle posts is masked by its supervisor;
@@ -423,23 +430,34 @@ has its own, `tehas-forge <noun> <verb>`. Its statuses are not those of the
 | Status | When |
 | --- | --- |
 | 0 | done |
-| 1 | the host said no: not found, a conflict, or a refusal; or standard output could not be written |
+| 1 | the host said no: not found, a conflict, or a refusal; or standard output could not be written, and no write was made |
 | 2 | wrong usage, or an input that cannot be read or is too large; nothing was sent |
 | 4 | the credential is no longer good |
 | 5 | the answer could not be read whole: never read it as empty, and after a write read before you ask again, for it may have been made |
 | 6 | unavailable, and not sent: ask again later |
-| 7 | unavailable, and maybe sent, or a write whose answer did not come whole: read before you ask again |
+| 7 | unavailable, and maybe sent, or a write whose answer did not come whole, or that is made and whose answer could not be printed: read before you ask again |
 | 8 | the budget is spent; the line says until when |
 | 9 | forbidden, or the host is read-only |
 | 10 | not served by this host's adapter |
 | 11 | no forge here: no socket, nothing listens on it, or no right to open it |
 | 130 | interrupted, as a shell reports it |
-| 141 | standard output closed before all was printed |
+| 141 | standard output closed before all was printed; after a write, a line says that it is made |
+
+A write is made before its answer is printed. Where standard output then takes
+nothing, a full disk for one, the program ends with 7, and where the reader of
+a pipe is gone with 141. Both times one line on standard error says that the
+write is made and to read before asking again. A read says nothing at 141. A
+standard output that is closed before the program starts (`>&-`) is neither:
+the program has `/dev/null` in its place, so the call is made, nothing is
+printed and the status is 0.
 
 Run as `gh` it stands in for gh 2.107.0 for the lines a cycle's driver runs.
 `gh --version` answers in one line, with the program's own name beside the
 version. Every other line is refused with 64 today, a status gh itself does
-not have.
+not have. So it makes no write yet. gh itself, which it is to follow, does not
+say that a write is made when it cannot print the answer: on a full standard
+output it ends with 0 and prints no address, and on a closed pipe the signal
+ends it, 141 in a shell, with no line. After either, read before you ask again.
 
 | Status | When |
 | --- | --- |
@@ -493,6 +511,7 @@ of the program's own face and of `gh`.
 | any | either | `no-forge missing` | no socket at {path} | 11 | 1 |
 | any | either | `no-forge silent` | nothing listens at {path} | 11 | 1 |
 | any | either | `no-forge no-right` | no right to open {path} | 11 | 1 |
+| any | either | `not-connected` | nothing was sent: {path} took no connection in time. Ask again later | 6 | 1 |
 | any | either | every other | {line} | 1, 4, 5, 6, 7, 9 | 1, 4 |
 
 A text is held to its size twice: when it is sent, and again as it is posted,
@@ -501,7 +520,8 @@ still end `unread too-large`.
 
 On a read-only instance a cycle's writes are refused by its supervisor. A
 session's are asked of the code host, which refuses them because the session's
-token may not write: they end `forbidden`, not `refused read-only`.
+token may not write: they end `forbidden`. On a project that is archived they
+end `refused read-only`, on any instance. Both are 9.
 
 ## tehas github writes
 

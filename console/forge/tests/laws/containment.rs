@@ -1,6 +1,7 @@
 //! Guards on what the program can reach: one socket, connected to in one
-//! place, no network, no environment, no process, no token's folder, no
-//! file written, and the dependencies it says it has.
+//! place, one file opened to be read, no network, no environment, no
+//! process, no token's folder, no file written, and the dependencies it says
+//! it has.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -25,48 +26,209 @@ fn source() -> Vec<(String, String)> {
     all
 }
 
-#[test]
-fn the_program_reaches_nothing_it_should_not() {
-    let never = [
-        "std::net",
-        "TcpStream",
-        "UdpSocket",
-        "ToSocketAddrs",
-        "env::var",
-        "var_os(",
-        "option_env!",
-        "Command::new",
-        "std::process::Command",
-        "process::exit",
-        "ADAPTER_DIR",
-        "/run/tehas",
-        "println!",
-        "command held",
-        "UnixListener",
-        "UnixDatagram",
-        "File::create",
-        "OpenOptions",
-        "fs::write",
-        "fs::read",
-    ];
-    for (path, text) in source() {
-        for word in never {
-            assert!(!text.contains(word), "{path} has {word}");
+/// Words that stand nowhere in the source: names of what the program must
+/// not touch, and reaches that need no path of std.
+const NEVER: &[&str] = &[
+    "std::net",
+    "TcpStream",
+    "UdpSocket",
+    "ToSocketAddrs",
+    "env::var",
+    "var_os(",
+    "option_env!",
+    "Command::new",
+    "std::process::Command",
+    "process::exit",
+    "ADAPTER_DIR",
+    "/run/tehas",
+    "print!",
+    "println!",
+    "command held",
+    "UnixListener",
+    "UnixDatagram",
+    "File::create",
+    "OpenOptions",
+    "fs::write",
+    "fs::read",
+    "extern crate",
+];
+
+/// All that the program takes of std, in full: a module here is taken whole.
+/// `File` and `UnixStream` reach further than their one use, see [`USES`].
+const STD: &[&str] = &[
+    "std::env::args_os",
+    "std::ffi::OsStr",
+    "std::ffi::OsString",
+    "std::fs::File",
+    "std::io",
+    "std::io::Error",
+    "std::io::ErrorKind",
+    "std::io::Read",
+    "std::io::Write",
+    "std::marker::PhantomData",
+    "std::mem::replace",
+    "std::num::NonZeroU32",
+    "std::os::unix::net::UnixStream",
+    "std::path::Path",
+    "std::path::PathBuf",
+    "std::process::ExitCode",
+    "std::sync::mpsc",
+    "std::thread::Builder",
+    "std::time::Duration",
+    "std::time::Instant",
+];
+
+/// The two types with effects, and the one function called of each, once.
+const USES: [(&str, &str); 2] = [("File", "open"), ("UnixStream", "connect")];
+
+/// The words and signs of the code, its comments left out.
+fn tokens(text: &str) -> Vec<String> {
+    let mut all: Vec<String> = Vec::new();
+    for line in text.lines() {
+        if line.trim_start().starts_with("//") {
+            continue;
+        }
+        let mut word = false;
+        for c in line.chars() {
+            let part = c.is_alphanumeric() || c == '_';
+            match all.last_mut() {
+                Some(last) if part && word => last.push(c),
+                Some(last) if c == ':' && last.as_str() == ":" => last.push(c),
+                _ if c.is_whitespace() => {}
+                _ => all.push(c.to_string()),
+            }
+            word = part;
         }
     }
+    all
+}
+
+/// Every path into std, each group taken apart and each other name kept
+/// with its path.
+fn std_paths(text: &str) -> BTreeSet<String> {
+    /// The paths from `at` on, which `before` leads to; gives where they end.
+    fn walk(all: &[String], mut at: usize, before: &str, out: &mut BTreeSet<String>) -> usize {
+        let token = |at: usize| all.get(at).map_or("", String::as_str);
+        if token(at) == "{" {
+            at += 1;
+            while !["}", ""].contains(&token(at)) {
+                at = walk(all, at, before, out);
+                if token(at) == "," {
+                    at += 1;
+                }
+            }
+            return at + 1;
+        }
+        let path = match (before, token(at)) {
+            ("", name) => name.to_string(),
+            (_, "self") => before.to_string(),
+            (_, name) => format!("{before}::{name}"),
+        };
+        match token(at + 1) {
+            "::" => walk(all, at + 2, &path, out),
+            "as" => {
+                out.insert(format!("{path} as {}", token(at + 2)));
+                at + 3
+            }
+            _ => {
+                out.insert(path);
+                at + 1
+            }
+        }
+    }
+    let all = tokens(text);
+    let mut out = BTreeSet::new();
+    for at in 0..all.len() {
+        if all[at] == "std" {
+            walk(&all, at, "", &mut out);
+        }
+    }
+    out
+}
+
+/// What is done with the type `name` where the code says it: the function
+/// called of it, `=` where it is given another name, else nothing.
+fn uses(text: &str, name: &str) -> Vec<String> {
+    let all = tokens(text);
+    let named = (0..all.len()).filter(|at| all[*at] == name);
+    named
+        .filter_map(|at| match (all.get(at + 1)?.as_str(), at.checked_sub(1)) {
+            ("::", _) => all.get(at + 2).cloned(),
+            (_, Some(before)) if all[before] == "=" => Some("=".to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What `text` reaches that the program may not.
+fn outside(text: &str) -> Vec<String> {
+    let words = NEVER.iter().filter(|word| text.contains(**word));
+    let mut all: Vec<String> = words.map(|w| w.to_string()).collect();
+    let paths = std_paths(text);
+    all.extend(paths.into_iter().filter(|p| !STD.contains(&p.as_str())));
+    for (name, one) in USES {
+        let other = uses(text, name).into_iter().filter(|did| did != one);
+        all.extend(other.map(|did| format!("{name} {did}")));
+    }
+    all
 }
 
 #[test]
-fn the_program_connects_in_one_place() {
-    let named: Vec<(String, usize)> = source()
-        .into_iter()
-        .filter(|(_, text)| text.contains("UnixStream"))
-        .map(|(path, text)| (path, text.matches("UnixStream::connect").count()))
-        .collect();
-    let [(path, 1)] = &named[..] else {
-        panic!("not one place: {named:?}")
-    };
-    assert!(path.ends_with("src/client.rs"), "{path}");
+fn the_program_reaches_nothing_it_should_not() {
+    let mut taken = BTreeSet::new();
+    for (path, text) in source() {
+        assert_eq!(outside(&text), [""; 0], "{path}");
+        taken.extend(std_paths(&text));
+    }
+    let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
+    assert_eq!(taken, STD, "the list holds what is taken and no more");
+}
+
+/// The check sees what it is there for.
+#[test]
+fn a_reach_in_other_words_is_seen() {
+    for text in [
+        "use std::{net, process};",
+        "use std::{io, net::{self, TcpStream as T}};",
+        "use std::net as n;",
+        "use std::process as p;",
+        "use std as s;",
+        "extern crate std as s;",
+        "use std::{fs::File as F, io};",
+        "use std::fs::{self};",
+        "use std::fs::*;",
+        "fn f() { std::fs::copy(a, b); }",
+        "fn f() { std::fs::rename(a, b); }",
+        "fn f() { std::fs::remove_file(a); }",
+        "use std::\n    fs::{copy, rename, remove_file};",
+        "fn f() { File::options().write(true).open(a); }",
+        "fn f() { File::create_new(a); }",
+        "type F = File;",
+        "type S = UnixStream;",
+        "fn f() { UnixStream::pair(); }",
+        "fn f() { print!(\"x\"); }",
+    ] {
+        assert!(!outside(text).is_empty(), "{text}");
+    }
+    let good = "use std::{fs::File, io::{self, Read}};\nfn f() { File::open(a); }";
+    assert_eq!(outside(good), [""; 0]);
+    let twice = "fn f() { File::open(a); File::open(b); }";
+    assert_eq!(uses(twice, "File"), ["open", "open"]);
+}
+
+#[test]
+fn the_program_connects_and_opens_a_file_in_one_place_each() {
+    for ((name, one), file) in USES.into_iter().zip(["native/verbs.rs", "client.rs"]) {
+        let mut places = Vec::new();
+        for (path, text) in source() {
+            places.extend(uses(&text, name).into_iter().map(|did| (path.clone(), did)));
+        }
+        let [(path, did)] = &places[..] else {
+            panic!("not one place: {places:?}")
+        };
+        assert!(path.ends_with(&format!("src/{file}")), "{path}");
+        assert_eq!(did, one);
+    }
 }
 
 /// Each path into another crate of the workspace: up to its end, or to the
