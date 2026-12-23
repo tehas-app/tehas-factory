@@ -29,29 +29,25 @@ impl Tag {
     }
 }
 
-/// The ref that every repository with a commit lists.
-const HEAD: &str = "HEAD";
-
 /// The arguments of `git ls-remote` for the tag: the ref, the commit behind
-/// an annotated one, and HEAD, by which a repository's answer is told from
-/// a blank page.
+/// an annotated one, and HEAD, so that a repository without the tag has
+/// something to list.
 pub fn refs(tag: &str) -> [String; 3] {
     [
         format!("refs/tags/{tag}"),
         format!("refs/tags/{tag}^{{}}"),
-        HEAD.to_string(),
+        "HEAD".to_string(),
     ]
 }
 
 /// What `git ls-remote` printed for [`refs`], when it ended well. A ref is
 /// taken by its whole name, as git also lists one that only ends like it.
-/// A line that is no ref's is no answer, and neither is a list without
-/// HEAD: git ends well with an empty one when the address gives an empty
-/// page, as a host under repair may.
+/// A line that is no ref's is no answer, and neither is an empty list: git
+/// ends well with one when the address gives an empty page, as a host under
+/// repair may.
 pub fn answer(out: &str, tag: &str) -> Tag {
     let [plain, behind, _] = refs(tag);
     let mut at = (None, None);
-    let mut head = false;
     for line in out.lines() {
         let Some((commit, name)) = line.split_once('\t').filter(|(c, _)| commit_id(c)) else {
             return Tag::Silent("its answer is no list of refs".to_string());
@@ -61,13 +57,10 @@ pub fn answer(out: &str, tag: &str) -> Tag {
         } else if name == plain {
             at.1 = Some(commit);
         }
-        head |= name == HEAD;
-    }
-    if !head {
-        return Tag::Silent("its answer is not that of a repository with a commit".to_string());
     }
     match at.0.or(at.1) {
         Some(commit) => Tag::At(commit.to_string()),
+        None if out.is_empty() => Tag::Silent("its answer lists nothing".to_string()),
         None => Tag::Gone,
     }
 }
@@ -158,7 +151,7 @@ impl Record {
                 )
             })),
             None => Err(format!(
-                "the tag {version} was never seen at the granted commit {commit} on this host"
+                "the tag {version} is not known on this host to be at the granted commit {commit}"
             )),
         }
     }
@@ -219,18 +212,21 @@ mod tests {
         assert_eq!(answer(&plain, V), at(A));
         let behind = format!("{plain}{B}\trefs/tags/{V}^{{}}\n");
         assert_eq!(answer(&behind, V), at(B), "an annotated tag");
+        // A repository whose default branch is missing lists no HEAD.
+        let tag = format!("{A}\trefs/tags/{V}\n");
+        assert_eq!(answer(&tag, V), at(A));
         assert_eq!(answer(&head, V), Tag::Gone);
+        let far = format!("{A}\trefs/remotes/x/HEAD\n");
+        assert_eq!(answer(&far, V), Tag::Gone, "any ref is an answer");
         let other = format!("{head}{A}\trefs/heads/refs/tags/{V}\n");
         assert_eq!(answer(&other, V), Tag::Gone, "a ref that ends like it");
     }
 
     #[test]
     fn what_is_no_repositorys_list_is_no_answer() {
-        let tag = format!("{A}\trefs/tags/{V}\n");
-        let far = format!("{tag}{A}\trefs/remotes/x/HEAD\n");
         let page = format!("{A}\tHEAD\n<html>");
         let short = format!("{A}\tHEAD\n0123abc\trefs/tags/{V}");
-        for bad in ["", "<html>", &tag, &far, &page, &short] {
+        for bad in ["", "<html>", "\n", &page, &short] {
             assert!(matches!(answer(bad, V), Tag::Silent(_)), "{bad}");
         }
     }
@@ -261,7 +257,9 @@ mod tests {
         decide(&mut r, PIN, A, &at(A), 10).unwrap();
         let why = decide(&mut r, PIN, A, &Tag::Gone, 20).unwrap_err();
         assert!(why.contains("has no tag v1.2.0"), "{why}");
-        assert!(decide(&mut r, PIN, A, &silent(), 30).is_err());
+        // It was seen there once, so the reason does not say never.
+        let why = decide(&mut r, PIN, A, &silent(), 30).unwrap_err();
+        assert!(why.contains("is not known on this host"), "{why}");
     }
 
     #[test]
