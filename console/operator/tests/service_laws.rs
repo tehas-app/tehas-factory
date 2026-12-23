@@ -245,13 +245,8 @@ fn a_wrong_user_is_refused_before_the_run() {
         );
     }
     // The door itself: a peer of another uid gets the refusal, and no
-    // run starts, thread or slot. A refused door answers and closes its
-    // connection, and the close can beat the asker's own writes: the ask
-    // then reads as `Crashed` before the refusal does. The refusal the
-    // door sent stands on the connection all the same, so the law reads
-    // the wire itself when the ask ends crashed: only the door's own
-    // peer refusal, answered keyed at zero, is the refusal, and an
-    // ending that left no refusal on the wire is no refusal.
+    // run starts, thread or slot. The door closes on its refusal, which
+    // can beat the asker's own writes: the ask ends refused all the same.
     let keep = tempfile::tempdir().expect("the instance's place");
     let service = Arc::new(Service::new(
         Operator::new(4).expect("an operator"),
@@ -271,22 +266,8 @@ fn a_wrong_user_is_refused_before_the_run() {
     let handle = thread::spawn(move || door.handle(&mut door_end));
     let answer = ask(&mut asker, &a, &ours, Duration::from_secs(10));
     handle.join().expect("the door answered");
-    let why = match answer {
-        Err(Stopped::Peer(why)) => why,
-        // The close won the race with the asker's writes. What the door
-        // left on the connection decides: its own peer refusal keyed at
-        // zero, or no law at all. A crash for another reason left no
-        // refusal there and still fails here.
-        Err(Stopped::Crashed) => {
-            let (key, id, answer) = service::read_answer(&mut asker)
-                .expect("the door ended crashed and left no refusal on the connection");
-            assert_eq!((key, id), (0, 0), "the refusal came with a key");
-            match answer {
-                DoorAnswer::Peer(why) => why,
-                other => panic!("the door left {other:?} on the connection, not a peer refusal"),
-            }
-        }
-        other => panic!("the wrong user got further: {other:?}"),
+    let Err(Stopped::Peer(why)) = answer else {
+        panic!("the wrong user got further: {answer:?}");
     };
     assert_eq!(why, REFUSALS[1], "{why}");
     let stopped = Stopped::Peer(why);
@@ -361,13 +342,8 @@ fn a_peer_without_the_instance_group_is_refused() {
     );
     drop(asker);
     drop(door_end);
-    // The door itself. A refused door answers and closes its connection,
-    // and the close can beat the asker's own writes: the ask then reads
-    // as `Crashed` before the refusal does. The refusal the door sent
-    // stands on the connection all the same, so the law reads the wire
-    // itself when the ask ends crashed: only the door's own peer refusal,
-    // answered keyed at zero, is the refusal, and an ending that left no
-    // refusal on the wire is no refusal.
+    // The door itself. It closes on its refusal, which can beat the
+    // asker's own writes: the ask ends refused all the same.
     let keep = tempfile::tempdir().expect("the instance's place");
     let service = Arc::new(Service::new(
         Operator::new(4).expect("an operator"),
@@ -382,22 +358,8 @@ fn a_peer_without_the_instance_group_is_refused() {
     let handle = thread::spawn(move || door.handle(&mut door_end));
     let answer = ask(&mut asker, &a, &ours, Duration::from_secs(10));
     handle.join().expect("the door answered");
-    let why = match answer {
-        Err(Stopped::Peer(why)) => why,
-        // The close won the race with the asker's writes. What the door
-        // left on the connection decides: its own peer refusal keyed at
-        // zero, or no law at all. A crash for another reason left no
-        // refusal there and still fails here.
-        Err(Stopped::Crashed) => {
-            let (key, id, answer) = service::read_answer(&mut asker)
-                .expect("the door ended crashed and left no refusal on the connection");
-            assert_eq!((key, id), (0, 0), "the refusal came with a key");
-            match answer {
-                DoorAnswer::Peer(why) => why,
-                other => panic!("the door left {other:?} on the connection, not a peer refusal"),
-            }
-        }
-        other => panic!("a peer without the group got further: {other:?}"),
+    let Err(Stopped::Peer(why)) = answer else {
+        panic!("a peer without the group got further: {answer:?}");
     };
     assert_eq!(why, REFUSALS[2], "{why}");
     let stopped = Stopped::Peer(why);

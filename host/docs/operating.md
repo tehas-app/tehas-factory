@@ -1567,11 +1567,16 @@ A shutdown without a drain stops the cycles that run. The adapter host stops
 after them, so a cycle can still report its end, but only within the time the
 system gives the user's manager: 5 seconds on Ubuntu (`systemctl show
 user@<uid>.service -p TimeoutStopUSec` says it). What has not ended by then is
-killed, and stopping the cycle's container alone may take 10 seconds. The next
-poll then finds the issue marked `tehas:running` with no cycle behind it and
-marks it `needs-human-attention`. So drain first: that is the safe way, since
-the system gives the user's services only those few seconds, and no setting of
-tehas makes them more.
+killed, and stopping the cycle's container alone may take 10 seconds.
+
+Either way the issue waits for you with `needs-human-attention`, and the
+factory starts nothing for it by itself: a cycle that ends in time says so in
+its report, and for one that was killed the next poll finds the issue marked
+`tehas:running` with no cycle behind it. More time at the shutdown would not
+change that. A branch the cycle had pushed stays on the code host, and so does
+a pull request it had opened: look for them, then apply `tehas:ready` to
+retry. So drain first: that is the safe way, and no setting of tehas starts
+such a cycle again.
 
 Most of the time you do not need it. The machine's CPUs and memory change while
 it runs, and a hypervisor restart saves the virtual machine with its cycles in

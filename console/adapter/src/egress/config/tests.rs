@@ -1868,6 +1868,14 @@ fn answered_by(act: Act, answer: u32, wait: Duration) -> (Result<Incoming, Fault
     (send(&mut up, &s), f)
 }
 
+/// The processor time this thread has used so far. A thread that waits for a
+/// processor uses none, so a busy machine adds nothing to what a law reads.
+fn processor_time() -> Duration {
+    let stat = std::fs::read_to_string("/proc/thread-self/schedstat").expect("the thread's time");
+    let nanos = stat.split(' ').next().and_then(|n| n.parse().ok());
+    Duration::from_nanos(nanos.expect("a count of nanoseconds"))
+}
+
 /// The fake upstream that will answer by `act`, and the upstream on it,
 /// both ready before a law starts its clock.
 fn ready(act: Act) -> (Upstream, Fake) {
@@ -2209,7 +2217,8 @@ fn a_gzip_answer_with_no_body_returns_empty() {
 
 /// A gzip bomb is cut at the answer's cap, and soon: the inflated bytes
 /// are counted as they come, so the wire inflates no more than the cap,
-/// never the GiB the bomb holds.
+/// never the GiB the bomb holds. The call uses the processor for no more
+/// than a second.
 #[test]
 fn a_gzip_bomb_is_cut_at_the_cap() {
     // Members of a MiB of zeros each, 1024 of them: a GiB inflated, under
@@ -2219,14 +2228,17 @@ fn a_gzip_bomb_is_cut_at_the_cap() {
     let bomb = z.finish().expect("compressed").repeat(1024);
     assert!(bomb.len() < 2 << 20, "{}", bomb.len());
     let act = Act::Answer(answer_bytes(FINE, &[("content-encoding", "gzip")], &bomb));
-    let began = Instant::now();
+    let began = processor_time();
     let (got, _) = answered_by(act, 2 << 20, Duration::from_secs(10));
+    let used = processor_time() - began;
     assert_eq!(got.map(|_| ()), Err(Fault::TooLarge));
+    // A kernel that keeps no such count says 0, and the bound would hold
+    // nothing.
     assert!(
-        began.elapsed() < Duration::from_secs(1),
-        "{:?}",
-        began.elapsed()
+        used > Duration::ZERO,
+        "this kernel counts no processor time"
     );
+    assert!(used < Duration::from_secs(1), "{used:?}");
 }
 
 /// Only gzip, or identity, is taken, once, in one header.
@@ -3478,28 +3490,33 @@ fn a_down_upstream_mints_nothing_unsent() {
 /// no fault.
 #[test]
 fn a_slow_mint_answer_ends_at_the_deadline() {
-    let f = fake(
-        A,
-        vec![Act::Slow(
-            answer_bytes(FINE, &[], good_body(false).as_bytes()),
-            Duration::from_millis(50),
-        )],
-    );
+    let answer = answer_bytes(FINE, &[], good_body(false).as_bytes());
+    let gap = Duration::from_millis(50);
+    let whole = gap * answer.len() as u32;
+    let f = fake(A, vec![Act::Slow(answer, gap)]);
     let up = upstream_on(f.port, &["upstream-a"], "client-long", today);
     let resolved = vec![(NAME.to_string(), vec![IpAddr::V4(HERE)])];
+    let began = Instant::now();
     let ask = mint::Mint {
         request: Some([9; 16]),
         bound: &cycle_bound(false),
         resolved: &resolved,
         until: UNIX_EPOCH + Duration::from_secs(UNTIL),
-        deadline: Instant::now() + Duration::from_millis(200),
+        // Room for a loaded machine to connect and ask; the answer takes far
+        // longer than this.
+        deadline: began + Duration::from_secs(3),
         answer: 1 << 20,
         repository: Some(REPO),
     };
     let got = up.mint(&ask);
+    let took = began.elapsed();
     assert!(
         matches!(got, Err(Fault::Timeout(Sent::Maybe))),
         "{got:?}: the half answer mints nothing"
+    );
+    assert!(
+        took >= Duration::from_secs(3) && took < whole,
+        "the call ended after {took:?}, the whole answer takes {whole:?}"
     );
     assert!(!format!("{got:?}").contains("PLANTED"), "{got:?}");
 }

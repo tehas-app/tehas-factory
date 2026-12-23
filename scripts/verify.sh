@@ -195,16 +195,25 @@ reaped() {
 # before they are ended too, since that can take longer than a cancelled CI
 # job waits before it kills.
 keep_log() {
-  local f again=${log:+1}
+  local f again=${log:+1} whole=1
   logs=${TEHAS_VERIFY_LOGS:-${TMPDIR:-/tmp}/tehas-verify}
   log=${log:-$logs/${mode:-plain}-$(date -u +%Y%m%dT%H%M%SZ)-$$.log}
-  mkdir -p "$logs" && {
-    cat "$tmp/log" 2>/dev/null
+  mkdir -p "$logs" || return
+  {
+    [ ! -e "$tmp/log" ] || cat "$tmp/log" || whole=
     [ -z "${signalled:-}" ] || for f in shell cargo doc; do
-      [ ! -e "$tmp/$f" ] || { echo "== $f: so far, ended by a signal" && cat "$tmp/$f"; }
+      [ ! -e "$tmp/$f" ] || { echo "== $f: so far, ended by a signal" && cat "$tmp/$f"; } || whole=
     done
-  } >"$log" || return
-  find "$logs" -maxdepth 1 -name '*.log' -printf '%T@ %p\n' | sort -rn | tail -n +21 | cut -d' ' -f2- | xargs -r rm -f
+  } >"$log.new" || return
+  # Moved into place whole, so a reader never finds the log empty between two
+  # writings. One cut short, by a full disk say, takes no earlier log's place.
+  if [ -z "$whole" ] && [ -s "$log" ]; then
+    rm -f "$log.new"
+    echo "the second writing of the log failed; the first stays: $log" >&2
+    return 1
+  fi
+  mv -f "$log.new" "$log" || return
+  find "$logs" -maxdepth 1 \( -name '*.log' -o -name '*.log.new' \) -printf '%T@ %p\n' | sort -rn | tail -n +21 | cut -d' ' -f2- | xargs -r rm -f
   [ -n "$again" ] || [ "$failed${signalled:-}" = 0 ] || echo "log: $log"
 }
 memory='' log=''
