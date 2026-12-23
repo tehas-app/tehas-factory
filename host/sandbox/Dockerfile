@@ -87,9 +87,11 @@ RUN mkdir -p /usr/local/cargo/registry && chown -R vscode:vscode /usr/local/carg
 # neither, an agent writes its own PNG decoder to measure a screenshot. They
 # are distribution packages, taken at whatever version the distribution carries,
 # and they are in the container only: bootstrap.sh installs neither and its
-# check does not look for them. A mirror caught mid-sync answers with a hash
-# mismatch that a retry seconds later does not fix, so after apt's own retries
-# the whole step is tried once more after a pause.
+# check does not look for them. apt fetches over https, as the base set it (its
+# stage ubuntu-https), so a body changed on the way fails TLS and is fetched
+# again. A mirror caught mid-sync still answers with a hash mismatch that a
+# retry seconds later does not fix, so after apt's own retries the whole step
+# is tried once more after a pause.
 RUN for try in 1 2; do \
       apt-get update -qq -o Acquire::Retries=5 \
       && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq -o Acquire::Retries=5 --no-install-recommends file python3-pil \
@@ -252,8 +254,9 @@ USER root
 # the install; the browsers are fetched by the command below, not by a package's
 # postinstall hook. Only the headless shell: a container has no display, so a
 # cycle's browser runs headless, and the full Chromium beside it was 594M.
-# --with-deps installs the browsers' system packages with apt, so a mirror
-# mid-sync fails it as it fails an apt step: it is tried once more after a pause.
+# --with-deps installs the browsers' system packages with apt, over https as
+# every apt step here, so a mirror mid-sync fails it as it fails an apt step: it
+# is tried once more after a pause.
 COPY npm/playwright/package.json npm/playwright/package-lock.json /opt/pin/playwright/
 # Browsers live outside any home directory so every user can read them.
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright

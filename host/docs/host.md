@@ -1874,8 +1874,9 @@ That stage runs vipune and oo, so a binary that does
 not start stops the base build.
 
 The base is built from pinned inputs only. Both stages start from `ubuntu:24.04`
-by digest. node, bun and rustup are the versions `versions.env` names, each
-download checked against its `_SHA256` there before it runs; the first stage
+by digest, through one stage that moves apt to https. node, bun and rustup are
+the versions `versions.env` names, each download checked against its
+`_SHA256` there before it runs; the stage that builds vipune and oo
 builds with `RUST_VERSION`. pi, ctx7 and parallel-cli are installed from their
 npm trees in `npm/` beside `versions.env`, as `bootstrap.sh` installs them on
 the host: `build.sh` hands that directory to the build as a context named `npm`,
@@ -1885,12 +1886,19 @@ version pi-rukas's own recipe pins. The base sets `PI_ENSEMBLE_PI_BIN` to that
 pi, `/usr/local/bin/pi`, so pi-rukas runs it by name: without the setting it
 takes pi from `PATH` and writes a `pi-binary-resolve: WARNING` that it did so
 in every cycle's log. To move the ubuntu digest, take the index
-digest from `docker buildx imagetools inspect ubuntu:24.04` and change both
-`FROM` lines. Each apt step, of the base and of the sandbox layer, has apt
-retry its fetches and, when the step still fails, runs it once more after 30
-seconds: a mirror caught mid-sync answers with a hash mismatch that a quick
-retry does not fix. Playwright's install of its browsers' system packages
-runs apt too, and is tried once more after 30 seconds the same way. The
+digest from `docker buildx imagetools inspect ubuntu:24.04` and change the
+`FROM` line of the stage `ubuntu-https`. That stage installs `ca-certificates`
+alone over http, which the archive's signed index checks by hash, then
+rewrites the archive and security sources of
+`/etc/apt/sources.list.d/ubuntu.sources` to https, and the build stops if a
+source still names `http://`. Every later apt step, of the base, of the
+sandbox layer and of an instance's `sandbox.Dockerfile`, fetches over https:
+a body changed on the way fails TLS and is fetched again, where over plain
+http it reached apt as a hash mismatch. Each apt step has apt retry its
+fetches and, when the step still fails, runs it once more after 30 seconds: a
+mirror caught mid-sync answers with a hash mismatch that a quick retry does
+not fix. Playwright's install of its browsers' system packages runs apt too,
+and is tried once more after 30 seconds the same way. The
 user `vscode` is made at the tehas user's uid in the first layer, so the remap
 of the sandbox layer finds nothing to copy: it used to store every file twice.
 Playwright brings only its headless shell, since a container has no display.
