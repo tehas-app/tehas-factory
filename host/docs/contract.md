@@ -2181,7 +2181,9 @@ and no `building` mark.
   saying the host could not be asked, or a bare 503 to a call of the
   view, and 403 to a press, whose access check failed. So however much
   the web asks, the gate leaves 3 shared places, and a cycle and the
-  agent are each served beside it.
+  agent are each served beside it. The gate's one held connection and
+  one sign-in fit in the 2; a second sign-in at the same moment gets
+  the 503 page and is tried again by the person.
 - The dispatcher's poll holds the dispatcher's place with its own
   connection, and lets go of it before each run of its own it starts:
   `tehasbot status`, `console tidy run` and health. It sets the
