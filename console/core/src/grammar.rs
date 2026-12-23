@@ -1,5 +1,7 @@
 //! Argument grammars more than one program takes.
 
+pub use tehas_plugin_manifest::shapes::{all_digits, commit_id, is_hex};
+
 /// A number of at most `max` digits with no leading zero; "0" only when
 /// `zero` allows it.
 pub fn digits(s: &str, max: usize, zero: bool) -> Option<i64> {
@@ -18,24 +20,9 @@ pub fn digits(s: &str, max: usize, zero: bool) -> Option<i64> {
     }
 }
 
-/// A word of one or more ASCII digits.
-pub fn all_digits(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
-}
-
 /// A count or an exit status.
 pub fn count(s: &str) -> Option<i64> {
     digits(s, 9, true)
-}
-
-/// Lower-case hex of `min` to `max` digits.
-pub fn is_hex(s: &str, min: usize, max: usize) -> bool {
-    (min..=max).contains(&s.len()) && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-/// A full commit id as git writes it: 40 lower-case hex digits.
-pub fn commit_id(s: &str) -> bool {
-    is_hex(s, 40, 40)
 }
 
 /// An image id: sha256: and 64 hex digits.

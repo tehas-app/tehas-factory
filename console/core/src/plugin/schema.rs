@@ -3,13 +3,8 @@
 
 use serde_json::{json, Value};
 
+include!("schema/api.rs");
 include!("schema/fits.rs");
-
-/// A file of api/, read as JSON.
-pub fn api(name: &str) -> Value {
-    let file = format!("{}/../../api/{name}", env!("CARGO_MANIFEST_DIR"));
-    serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap()
-}
 
 /// Every object of a schema is closed: an unknown field is refused, at
 /// every level. A map (`additionalProperties` a schema) is open in its

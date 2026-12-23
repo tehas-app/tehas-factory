@@ -210,7 +210,7 @@ mod tests {
 
     #[test]
     fn the_manual_holds_the_table_as_review_prints_it() {
-        let page = include_str!("../../../../host/docs/plugins.md");
+        let page = include_str!("../../../host/docs/plugins.md");
         assert!(
             page.contains(&markdown()),
             "host/docs/plugins.md: replace its capability table with\n{}",
@@ -295,10 +295,7 @@ mod tests {
         let old = json!({"asks": [long.clone()], long.clone(): 1});
         let new = json!({"asks": [format!("view{long}")], format!("k{long}"): 1});
         let said = changes(&old, &new);
-        let mut bad: Vec<String> = said
-            .iter()
-            .filter_map(|w| crate::plugin::unruly(w))
-            .collect();
+        let mut bad: Vec<String> = said.iter().filter_map(|w| crate::unruly(w)).collect();
         if said.len() != 4 {
             bad.push(format!("{said:?}"));
         }

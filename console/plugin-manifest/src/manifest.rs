@@ -22,7 +22,7 @@ use tehas_ports::Realm;
 
 // The shapes of an adapter's declared fields, owned by the vetted
 // entry's reader so the manifest and the entry hold them once.
-use super::vetted::{git_host, is_container_host, is_docs, is_git_root, is_token_prefix};
+use super::shapes::{git_host, is_container_host, is_docs, is_git_root, is_token_prefix};
 
 /// The largest manifest read.
 pub const BYTES_MAX: usize = 65536;
@@ -369,7 +369,7 @@ pub struct Adapter {
     /// The names of the kit's programs and tools, no more and no fewer.
     pub kit_names: Option<Vec<String>>,
     /// The shapes of the adapter's tokens.
-    pub token_shapes: Option<Vec<crate::plugin::vetted::TokenShape>>,
+    pub token_shapes: Option<Vec<crate::shapes::TokenShape>>,
 }
 
 /// A tool: a run of the plugin's image the chats it names may call. 1.x
@@ -444,7 +444,7 @@ pub struct Manifest {
     pub groups: Vec<Group>,
     /// The skill files, each a path under `skills/`. A skill's about and its
     /// chats are in the file's own frontmatter (#3371), read by
-    /// [`super::skill::read`].
+    /// tehas-core's `plugin::skill::read`.
     pub skills: Vec<String>,
     pub hooks: Vec<Hook>,
     pub wasm: Vec<Module>,
@@ -674,7 +674,7 @@ fn numbers_rule() -> String {
 /// annex of a name is on the host is answered where the need runs, in
 /// industry (#4479). The vetted module reads the annex names of industry's
 /// vouched set with it, so the two hold one grammar.
-pub(crate) fn is_annex_name(word: &str) -> bool {
+pub fn is_annex_name(word: &str) -> bool {
     word != ANNEX
         && word.len() <= ANNEX_NAME_MAX
         && word.starts_with(|c: char| c.is_ascii_lowercase())
@@ -705,7 +705,7 @@ fn area(s: &str) -> Option<Area> {
 /// The rule of 10.1's vetting an origin breaks, or None for an exact origin:
 /// https, a lowercase A-label host, and nothing else (5.1). The first rule
 /// broken is named, reading the URL from its scheme to its end.
-pub(crate) fn origin_fault(s: &str) -> Option<&'static str> {
+pub fn origin_fault(s: &str) -> Option<&'static str> {
     let Some(rest) = s.strip_prefix("https://") else {
         return Some("not https");
     };
@@ -2291,7 +2291,7 @@ fn adapter(v: &Value, out: &mut Refusals) -> Option<Adapter> {
             }
             for v in list {
                 match v.as_str() {
-                    Some(s) if crate::plugin::vetted::is_kit_name(s) => got.push(s.to_string()),
+                    Some(s) if crate::shapes::is_kit_name(s) => got.push(s.to_string()),
                     _ => {
                         out.say("adapter.kit_names: expected a kit name");
                         whole = false;
@@ -2325,28 +2325,26 @@ fn adapter(v: &Value, out: &mut Refusals) -> Option<Adapter> {
     }
     let token_shapes = match o.get("token_shapes") {
         None => None,
-        Some(v) => {
-            match serde_json::from_value::<Vec<crate::plugin::vetted::TokenShape>>(v.clone()) {
-                Err(e) => {
-                    out.say(format!(
-                        "adapter.token_shapes: they do not read: {}",
-                        shown(&e.to_string(), false)
-                    ));
-                    None
-                }
-                Ok(shapes) => {
-                    let ok = !shapes.is_empty()
-                        && shapes.len() <= 16
-                        && shapes
-                            .iter()
-                            .all(|s| is_token_prefix(&s.prefix) && (10..=64).contains(&s.least));
-                    if !ok {
-                        out.say("adapter.token_shapes: a shape is out of its bounds");
-                    }
-                    ok.then_some(shapes)
-                }
+        Some(v) => match serde_json::from_value::<Vec<crate::shapes::TokenShape>>(v.clone()) {
+            Err(e) => {
+                out.say(format!(
+                    "adapter.token_shapes: they do not read: {}",
+                    shown(&e.to_string(), false)
+                ));
+                None
             }
-        }
+            Ok(shapes) => {
+                let ok = !shapes.is_empty()
+                    && shapes.len() <= 16
+                    && shapes
+                        .iter()
+                        .all(|s| is_token_prefix(&s.prefix) && (10..=64).contains(&s.least));
+                if !ok {
+                    out.say("adapter.token_shapes: a shape is out of its bounds");
+                }
+                ok.then_some(shapes)
+            }
+        },
     };
     Some(Adapter {
         world: world?,
@@ -2427,7 +2425,7 @@ fn words(v: Option<&Value>, field: &str, out: &mut Refusals) -> Option<Vec<Strin
 mod tests {
     use super::{read, read_embedded, world, WORLD_LOCAL, WORLD_SCHEME};
     use super::{Adapter, Body, Embedded, Kind, Manifest, Module, Open, Runtime, V1};
-    use crate::plugin::schema::{api, fits};
+    use crate::schema::{api, fits};
     use serde_json::{json, Map, Value};
     use std::fmt::Display;
     use tehas_ports::Realm;
@@ -2463,7 +2461,7 @@ mod tests {
             super::upstream_url(
                 &super::upstream("npm:pad@1.0.0").unwrap(),
                 "lib/pad.js",
-                crate::plugin::hosts::shipped()
+                crate::hosts::shipped()
             )
             .unwrap(),
             "https://registry.npmjs.org/pad/-/pad-1.0.0.tgz#lib/pad.js"
@@ -2472,7 +2470,7 @@ mod tests {
             super::upstream_url(
                 &super::upstream(&format!("git:github.com/o/r@{commit}")).unwrap(),
                 "x.js",
-                crate::plugin::hosts::shipped()
+                crate::hosts::shipped()
             )
             .unwrap(),
             format!("https://raw.githubusercontent.com/o/r/{commit}/x.js")
@@ -2497,20 +2495,20 @@ mod tests {
         assert!(super::upstream_url(
             &super::upstream("npm:pad@1.0.0").unwrap(),
             "../x.js",
-            crate::plugin::hosts::shipped()
+            crate::hosts::shipped()
         )
         .is_err());
         assert!(super::upstream_url(
             &super::upstream("npm:pad@1.0.0").unwrap(),
             "",
-            crate::plugin::hosts::shipped()
+            crate::hosts::shipped()
         )
         .is_err());
         assert_eq!(
             super::upstream_url(
                 &super::upstream(&format!("git:git.example/o/r@{commit}")).unwrap(),
                 "x.js",
-                crate::plugin::hosts::shipped()
+                crate::hosts::shipped()
             )
             .unwrap_err(),
             "no address to build for the host git.example"
@@ -2524,7 +2522,7 @@ mod tests {
     #[test]
     fn the_fetch_builds_from_the_list_it_is_given_and_not_one_it_keeps() {
         let commit = "0123456789abcdef0123456789abcdef01234567";
-        let two = crate::plugin::hosts::parse(
+        let two = crate::hosts::parse(
             br#"{"api":1,"git":[
                 {"host":"example.org","file":"https://raw.example.org/{owner}/{repo}/{commit}/{file}"},
                 {"host":"example.net","file":"https://raw.example.net/{owner}/{repo}/{commit}/{file}"}
@@ -4527,9 +4525,9 @@ mod tests {
         assert_eq!(a.container_hosts, Some(vec!["depot.example".to_string()]));
         assert_eq!(
             a.token_shapes,
-            Some(vec![crate::plugin::vetted::TokenShape {
+            Some(vec![crate::shapes::TokenShape {
                 prefix: "fix_".to_string(),
-                rest: crate::plugin::vetted::TokenRest::Base64Url,
+                rest: crate::shapes::TokenRest::Base64Url,
                 least: 20,
                 person: false,
             }])
@@ -6429,12 +6427,10 @@ mod tests {
                 true,
                 Box::new(|t| {
                     let npm = super::upstream("npm:pad@1.0.0").unwrap();
-                    vec![super::upstream_url(
-                        &npm,
-                        &format!("{t}/.."),
-                        crate::plugin::hosts::shipped(),
-                    )
-                    .unwrap_err()]
+                    vec![
+                        super::upstream_url(&npm, &format!("{t}/.."), crate::hosts::shipped())
+                            .unwrap_err(),
+                    ]
                 }),
             ),
             (
@@ -6442,10 +6438,7 @@ mod tests {
                 false,
                 Box::new(move |t| {
                     let git = super::upstream(&format!("git:{t}/o/r@{commit}")).unwrap();
-                    vec![
-                        super::upstream_url(&git, "x.js", crate::plugin::hosts::shipped())
-                            .unwrap_err(),
-                    ]
+                    vec![super::upstream_url(&git, "x.js", crate::hosts::shipped()).unwrap_err()]
                 }),
             ),
         ];

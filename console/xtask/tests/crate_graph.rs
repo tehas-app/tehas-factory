@@ -16,7 +16,8 @@ use std::sync::OnceLock;
 // tehas-testkit, a dev edge of every crate.
 const LAYERS: &[&[&str]] = &[
     &["tehas-ports"],
-    &["tehas-core", "tehas-adapter-api"],
+    &["tehas-plugin-manifest", "tehas-adapter-api"],
+    &["tehas-core"],
     &["attach", "tehas-forge-supervise", "tehas-plugin-api"],
     &[
         "store",
@@ -35,7 +36,7 @@ const LAYERS: &[&[&str]] = &[
 /// The pure crates, and the only outside crates they may use.
 // TODO(T6 step 3): tehas-core joins (its one libc use, the reader of a
 // plugin's /out, is gone); step 4: tehas-decide joins.
-const PURE: &[&str] = &["tehas-ports"];
+const PURE: &[&str] = &["tehas-ports", "tehas-plugin-manifest"];
 const PURE_MAY_USE: &[&str] = &["serde", "serde_json", "regex", "sha2"];
 
 const HEADER: &str = "| Crate | Depends on | Its tests also use |\n| --- | --- | --- |";

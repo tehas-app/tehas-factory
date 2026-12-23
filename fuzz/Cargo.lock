@@ -1892,6 +1892,7 @@ dependencies = [
  "serde_json",
  "sha1dc",
  "sha2 0.10.9",
+ "tehas-plugin-manifest",
  "tehas-ports",
  "toml",
  "url",
@@ -1985,6 +1986,15 @@ dependencies = [
  "tehas-core",
  "tehas-ports",
  "wasmtime",
+]
+
+[[package]]
+name = "tehas-plugin-manifest"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tehas-ports",
 ]
 
 [[package]]

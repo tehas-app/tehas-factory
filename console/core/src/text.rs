@@ -10,6 +10,7 @@
 //! foreign part is, before it is wrapped.
 
 use std::borrow::Cow;
+pub use tehas_plugin_manifest::unseen::hidden;
 
 /// A line from outside, cut for a log as the bash cuts it: the control
 /// characters of anything a container wrote are no part of a log line, and a
@@ -54,16 +55,6 @@ pub fn disarm(text: &str) -> Cow<'_, str> {
     }
     out.push_str(&text[from..]);
     Cow::Owned(out)
-}
-
-/// A character a reader does not see: a control character other than a tab
-/// or a line end, a line or paragraph separator, or a format character. The
-/// zero width space and the two joiners are kept: the host puts the space
-/// after an `@` itself, and the joiners are part of emoji.
-pub fn hidden(c: char) -> bool {
-    (c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
-        || matches!(c, '\u{2028}' | '\u{2029}')
-        || (crate::textcheck::invisible(c) && !matches!(c, '\u{200b}'..='\u{200d}'))
 }
 
 /// Whether a one-line rendering replaces this character with a space: the

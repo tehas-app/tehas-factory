@@ -90,6 +90,11 @@
 use crate::time;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+pub use tehas_plugin_manifest::held;
+pub(crate) use tehas_plugin_manifest::shapes::{
+    git_host, is_container_host, is_docs, is_git_root, is_kit_name, is_token_prefix,
+};
+pub use tehas_plugin_manifest::shapes::{TokenRest, TokenShape};
 
 #[cfg(feature = "mask")]
 pub mod embedded;
@@ -593,58 +598,6 @@ pub struct Origin {
     pub credential: bool,
 }
 
-/// One shape of the adapter's tokens: what a token begins with, what it
-/// goes on with, and how long it is at the least. The gateway reads a
-/// token's shape to tell the adapter's own from the host's.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TokenShape {
-    /// The token's first characters, three to sixteen of them.
-    pub prefix: String,
-    /// What follows the prefix.
-    pub rest: TokenRest,
-    /// The token's least length, the prefix among them.
-    pub least: u8,
-    /// True where the shape is a user token of an App that expires: the
-    /// one kind a person may bring to a development session. The list of
-    /// shapes tells tokens apart; this mark says what a person may bring.
-    /// A plain bool: absent and false are one thing, no; a null is
-    /// refused, as the schema says.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub person: bool,
-}
-
-/// A plain no is left out on the way back out: what read as absent
-/// stays absent, and only a true is written.
-fn is_false(v: &bool) -> bool {
-    !*v
-}
-
-/// What follows a token's prefix.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum TokenRest {
-    /// Letters and digits.
-    Alnum,
-    /// Letters, digits, hyphen and underscore.
-    Word,
-    /// Base64url: letters, digits, hyphen and underscore, in the
-    /// alphabet a link may carry.
-    Base64Url,
-}
-
-impl TokenRest {
-    /// Whether `b` may stand after the prefix.
-    pub fn holds(self, b: u8) -> bool {
-        match self {
-            TokenRest::Alnum => b.is_ascii_alphanumeric(),
-            TokenRest::Word | TokenRest::Base64Url => {
-                b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')
-            }
-        }
-    }
-}
-
 /// One row of the list: a plugin and its entry.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -917,80 +870,6 @@ pub(crate) fn is_operation(s: &str) -> bool {
     let mut chars = s.chars();
     matches!(chars.next(), Some(c) if c.is_ascii_alphabetic())
         && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
-/// The address of a manual page: https, its host onward plain of any
-/// query, fragment or user info, to 256 characters.
-pub(crate) fn is_docs(s: &str) -> bool {
-    s.strip_prefix("https://").is_some_and(|rest| {
-        !rest.is_empty() && !rest.contains(['?', '#', '@']) && s.chars().count() <= 256
-    })
-}
-
-/// The one address git may reach: an https host of lowercase letters,
-/// digits, dots and hyphens, each end a letter or a digit, ending on a
-/// `/` a shell reads as the end of the line. Nothing else a shell knows
-/// may stand in it.
-pub(crate) fn is_git_root(s: &str) -> bool {
-    git_host(s).is_some_and(|body| {
-        !body.is_empty()
-            && s.chars().count() <= 128
-            && body
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-'))
-            && body
-                .as_bytes()
-                .first()
-                .is_some_and(|b| b.is_ascii_alphanumeric())
-            && body
-                .as_bytes()
-                .last()
-                .is_some_and(|b| b.is_ascii_alphanumeric())
-    })
-}
-
-/// The host of a git root, the `https://` and the trailing `/` apart.
-pub(crate) fn git_host(s: &str) -> Option<&str> {
-    s.strip_prefix("https://")?.strip_suffix('/')
-}
-
-/// A container's host: lowercase labels of letters, digits and hyphens,
-/// each end a letter or a digit, and a last label that begins as a
-/// letter and is at least two.
-pub(crate) fn is_container_host(s: &str) -> bool {
-    let labels: Vec<&str> = s.split('.').collect();
-    labels.len() >= 2
-        && labels.iter().enumerate().all(|(n, label)| {
-            let last = n + 1 == labels.len();
-            !label.is_empty()
-                && label
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-                && label
-                    .as_bytes()
-                    .first()
-                    .is_some_and(|b| b.is_ascii_alphanumeric())
-                && label
-                    .as_bytes()
-                    .last()
-                    .is_some_and(|b| b.is_ascii_alphanumeric())
-                && (!last || (label.len() >= 2 && label.as_bytes()[0].is_ascii_lowercase()))
-        })
-}
-
-/// A kit's name: a lowercase word to 32 characters.
-pub(crate) fn is_kit_name(s: &str) -> bool {
-    (1..=32).contains(&s.chars().count())
-        && s.as_bytes().first().is_some_and(|b| b.is_ascii_lowercase())
-        && s.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-}
-
-/// A token's prefix: 3 to 16 of letters, digits, hyphen and underscore.
-pub(crate) fn is_token_prefix(s: &str) -> bool {
-    (3..=16).contains(&s.chars().count())
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
 /// The most container hosts and kit names an entry may name, and the
@@ -3426,35 +3305,6 @@ pub fn which_entry(
             .cloned()
             .collect(),
     ))
-}
-
-/// Whether the turning-on click never gives `word`, of the narrowing of
-/// decision 28 (operator spec part 4, "Except grants on a person's
-/// path"). The held families are the gate grant `hook:before:<event>`,
-/// whose policy the admin chooses; the phase grant `phase:<id>`, whose
-/// policy is pass or hold; and the answer grant `answer:<kind>`. Each
-/// needs the admin's own grant and is listed apart under "needs your
-/// grant". A `hook:after:` grant is ordinary and not held. The shape of
-/// each family is `grant::check`'s own arms: the word must read as that
-/// family's grant there before its front and, for a hook, its when
-/// decide. So the two read one grammar by that call. A word that
-/// `grant::check` refuses is no grant: this holds nothing for it, and
-/// [`grants_at_turn_on`] refuses it at its own edge, so it is neither
-/// given by the click nor listed under "needs your grant". The load
-/// keeps the entry whatever its grant words are; this edge is what
-/// refuses them.
-pub fn held(word: &str) -> bool {
-    let Some((front, _)) = word.split_once(':') else {
-        return false;
-    };
-    if super::grant::check(word).is_err() {
-        return false;
-    }
-    match front {
-        "phase" | "answer" => true,
-        "hook" => word.starts_with("hook:before:"),
-        _ => false,
-    }
 }
 
 /// The grants the turning-on click gives of `entry`: its grant words
