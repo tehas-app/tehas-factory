@@ -113,18 +113,28 @@ pub fn calls() -> Vec<Call> {
     ]
 }
 
-/// The library run on `args`: its status, standard output and standard
-/// error.
+/// The library run on `args`, where no socket is: its status, standard
+/// output and standard error.
 pub fn run(args: &[&str]) -> (u8, String, String) {
+    let nowhere = Path::new("/nowhere/forge.sock");
+    run_with(nowhere, Duration::from_millis(1), "", args)
+}
+
+/// The program's own face run on `args`, its first word left out.
+pub fn run_at(sock: &Path, wait: Duration, stdin: &str, args: &[&str]) -> (u8, String, String) {
+    run_with(sock, wait, stdin, &[&["tehas-forge"], args].concat())
+}
+
+fn run_with(sock: &Path, wait: Duration, stdin: &str, args: &[&str]) -> (u8, String, String) {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let status = tehas_forge::run(
         args.iter().map(OsString::from),
         &mut Io {
-            stdin: &mut std::io::empty(),
+            stdin: &mut stdin.as_bytes(),
             stdout: &mut out,
             stderr: &mut err,
-            socket: Path::new("/nowhere/forge.sock"),
-            wait: Duration::from_millis(1),
+            socket: sock,
+            wait,
         },
     )
     .expect("a vector takes every write");

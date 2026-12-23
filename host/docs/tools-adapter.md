@@ -362,13 +362,38 @@ time-out or a reset beats the limit's words, because the code host may have take
 
 ## tehas-forge
 
-tehas-forge is the program a container is to ask forge.sock with. No host and
-no image has it yet, and it asks nothing yet: it prints its help
-(`tehas-forge help`), its own version (`tehas-forge --version`), and the
-versions of itself, of its answers and of the adapter's world
-(`tehas-forge site version`, as JSON with `--json`). The statuses and the
-words below are what it will answer a call with. It reads no variable of the
-environment.
+tehas-forge is the program a container asks forge.sock with. No host and no
+image has it yet, and its commands may still change. `tehas-forge help` lists
+them, and `tehas-forge <noun> <verb> --help` says what one does:
+
+| Command | What it asks |
+| --- | --- |
+| `blueprint comment N --body-file FILE [--json]` | a comment on an issue |
+| `blueprint comments N [--json] [--limit COUNT] [--mine]` | an issue's comments; with `--mine` the ones the container's own account wrote, for which it asks first who that is |
+| `blueprint create --body-file FILE --title TITLE [--json]` | an issue to be opened |
+| `blueprint edit N --body-file FILE [--json]` | an issue's new body |
+| `blueprint search WORDS [--json] [--limit COUNT] [--state open\|closed\|all]` | the first issues with these words, open ones without a state |
+| `blueprint view N [--json]` | an issue, without its comments |
+| `change comment N --body-file FILE [--json]` | a comment on a pull request |
+| `site version [--json]` | nothing: the versions of the program, of its answers and of the adapter's world |
+
+`--body-file -` is standard input. A file is read whole before the program
+connects; one that cannot be read, is no UTF-8 text or does not fit a call
+(960 KiB, the names of the call and its title included) ends with 2 and
+nothing is sent. `--limit` is 100 without the flag. More comments than the
+limit are `unread cut`, never a shortened list; a search answers its first
+hits, with `more` true where there are others.
+
+An answer is one line of JSON on standard output, with `--json` or without
+it: `forge`, the version of the answers, `port` and `method`, the call that
+was made, `ok`, and `data`, what the port answered. (`site version` prints
+plain lines without `--json`.) A call that fails prints nothing there. The
+program uses one connection for a run and waits 120 seconds for each answer.
+It reads no variable of the environment.
+
+A call may post any file its container can read, a token's file too. The
+program holds none back, and what a cycle posts is masked by its supervisor;
+what a session posts is not.
 
 It has two faces, chosen by the name it is run as. Run as anything but `gh` it
 has its own, `tehas-forge <noun> <verb>`. Its statuses are not those of the
@@ -378,9 +403,9 @@ has its own, `tehas-forge <noun> <verb>`. Its statuses are not those of the
 | --- | --- |
 | 0 | done |
 | 1 | the host said no: not found, a conflict, or a refusal; or standard output could not be written |
-| 2 | wrong usage |
+| 2 | wrong usage, or an input that cannot be read or is too large; nothing was sent |
 | 4 | the credential is no longer good |
-| 5 | the answer could not be read whole; never read it as empty |
+| 5 | the answer could not be read whole: never read it as empty, and after a write read before you ask again, for it may have been made |
 | 6 | unavailable, and not sent: ask again later |
 | 7 | unavailable, and maybe sent, or a write whose answer did not come whole: read before you ask again |
 | 8 | the budget is spent; the line says until when |
@@ -407,12 +432,14 @@ not have.
 A call that fails prints one line on standard error: what was asked, the end
 by its name, and the words for it. The host's refusals reach a container in
 two forms. A `frame` is the outcome alone: a refusal before anything was
-written, or a call the host did not serve. It does not carry the kind of a
+written, a call the host did not serve, or one that went out and whose end did
+not come back, which may have written. It does not carry the kind of a
 conflict, nor which budget is spent, and a refusal it does not know reads as
 `unread inconsistent`. A `typed` outcome is inside an answer: what the site
 said, or a write that a cycle's rules let through. The first row that fits is
 the one. In the words, `{it}` is the number the call names, `{method}` its
-method, `{line}` tehas's own line for the outcome, `{until}` the time a budget
+method, `{line}` tehas's own line for the outcome (of a write whose connection
+broke, that `the connection to the adapter host broke`), `{until}` the time a budget
 is whole again and `{path}` the socket. The last two columns are the statuses
 of the program's own face and of `gh`.
 
@@ -423,24 +450,24 @@ of the program's own face and of `gh`.
 | a write | frame | `forbidden edit-scope` | edits only issues this cycle created, never its own or another | 9 | 1 |
 | any | frame | `forbidden` | this container may not ask this, or this actor may not do it | 9 | 1 |
 | a write | either | `refused read-only` | read-only: nothing was written | 9 | 0 |
-| a write | frame | `refused invalid` | refused: an input is not valid (a tehas marker, a used approval mark, or an edit with no title or body) | 1 | 1 |
+| a write | frame | `refused invalid` | refused: an input is not valid, for example a tehas marker, a used approval mark, or an edit with no title or body | 1 | 1 |
 | a write | frame | `unavailable not-sent timeout` | did not run this: its time went while it waited. Nothing was written; ask again | 6 | 1 |
+| a read | frame | `unavailable not-sent timeout` | no answer came in time. A read changes nothing: ask again | 6 | 1 |
 | any | frame | `unavailable not-sent unreachable` | not sent: the adapter host or the site could not be reached, or the host's places are all taken. Ask again | 6 | 1 |
-| a write | frame | `unavailable not-sent broken` | not sent: the connection to the adapter host changed before the write. Ask again | 6 | 1 |
+| a write | either | `unavailable not-sent broken` | not sent: the connection to the adapter host changed before the write. Ask again | 6 | 1 |
 | `blueprint-writes.edit` | either | `not-found` | did not edit {it}: it is not there, or not visible to this actor | 1 | 1 |
 | `blueprint-writes.open-blueprint` | typed | `refused exists` | did not open it: an earlier open of this title may have opened the issue, and its end is not known. Look through the open issues for its title before you ask again | 1 | 1 |
 | `blueprint-writes.open-blueprint` | typed | `unavailable maybe-sent`, `unread` | may have opened the issue, and its end is not known: {line}. Look through the open issues for its title before you ask again | 5, 7 | 1 |
 | `blueprint-writes.edit`, `blueprint-writes.comment` | typed | `unavailable maybe-sent`, `unread` | may have made the {method} of {it}, and its end is not known: {line}. Read {it} before you ask again | 5, 7 | 1 |
 | `blueprint-writes.edit` | typed | `conflict changed` | did not edit {it}: another account changed its title or body after it was read. Read it again | 1 | 1 |
-| any | frame | `unavailable maybe-sent broken` | the connection to the adapter host broke before the answer came. Read before you ask again | 7 | 1 |
+| a read | frame | `unavailable maybe-sent broken` | the connection to the adapter host broke before the answer came. Read before you ask again | 7 | 1 |
 | a write | either | `unavailable maybe-sent` | may have been written, and its end is not known: {line}. Read before you ask again | 7 | 1 |
-| a write | frame | `unread too-large` | too large: the text, which grows as its mentions are broken, or the answer. Nothing is known to be written. Read before you ask again with a shorter text | 5 | 1 |
-| a write | frame | `unread` | {line}; nothing is known to be written. Read it before you ask again | 5 | 1 |
-| a write | typed | `unread` | may have been written, and its end is not known: {line}. Read before you ask again | 5 | 1 |
+| a write | frame | `unread too-large` | too large: the text, which grows as its mentions are broken, or the answer. It may have been written, and its end is not known. Read before you ask again with a shorter text | 5 | 1 |
+| a write | either | `unread` | may have been written, and its end is not known: {line}. Read before you ask again | 5 | 1 |
 | any | frame | `conflict` | a conflict, and the answer does not say of what. Read it again | 1 | 1 |
 | any | either | `refused unsupported` | not served by this host's adapter yet | 10 | 1 |
 | any | either | `spent` | the budget is spent until {until} | 8 | 1 |
-| a write | either | `no-reply` | may have been written: the answer did not come whole. Read before you ask again | 7 | 1 |
+| a write | either | `no-reply` | may have been written, and its end is not known: the answer did not come whole. Read before you ask again | 7 | 1 |
 | a read | either | `no-reply` | the answer did not come whole. It is not known, and it is not empty | 5 | 1 |
 | any | either | `no-forge missing` | no socket at {path} | 11 | 1 |
 | any | either | `no-forge silent` | nothing listens at {path} | 11 | 1 |
@@ -450,6 +477,10 @@ of the program's own face and of `gh`.
 A text is held to its size twice: when it is sent, and again as it is posted,
 where each broken mention adds to it. So a text just under the bound can
 still end `unread too-large`.
+
+On a read-only instance a cycle's writes are refused by its supervisor. A
+session's are asked of the code host, which refuses them because the session's
+token may not write: they end `forbidden`, not `refused read-only`.
 
 ## tehas github writes
 

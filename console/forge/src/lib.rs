@@ -4,6 +4,8 @@
 //! - `native`: the face of `tehas-forge <noun> <verb>`, and its verb table.
 //! - `gh`: the compatible face, chosen by the name the program is run as.
 //!   The one module that knows that command's words.
+//! - `calls`: the calls the commands make, each with the type of its answer.
+//! - `client`: the connection to forge.sock, and the one reader of replies.
 //! - `exit`: how a call ended, and each face's exit status for it.
 //! - `words`: the words for how a call ended.
 //!
@@ -15,6 +17,8 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::time::Duration;
 
+mod calls;
+mod client;
 pub mod exit;
 pub mod gh;
 pub mod native;
@@ -44,8 +48,15 @@ pub struct Io<'a> {
 pub fn run(args: impl IntoIterator<Item = OsString>, io: &mut Io<'_>) -> io::Result<u8> {
     let mut args = args.into_iter();
     let compatible = args.next().is_some_and(|name| gh::is_face(&name));
-    let args: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
-    let status = if compatible {
+    let args: Vec<OsString> = args.collect();
+    let text = args.iter().all(|a| a.to_str().is_some());
+    let args: Vec<String> = args
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let status = if !compatible && !text {
+        Ok(native::no_text(io))
+    } else if compatible {
         gh::run(&args, io)
     } else {
         native::run(&args, io)

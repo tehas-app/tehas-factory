@@ -385,6 +385,7 @@ dependencies = [
  "tehas-core",
  "tehas-cycle",
  "tehas-dispatch",
+ "tehas-forge",
  "tehas-forge-supervise",
  "tehas-mcp",
  "tehas-ops",
@@ -4293,6 +4294,7 @@ dependencies = [
  "signal-hook",
  "tehas-adapter-api",
  "tehas-core",
+ "tehas-forge",
  "tehas-forge-supervise",
  "tehas-ports",
 ]
@@ -4315,6 +4317,7 @@ dependencies = [
 name = "tehas-forge"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "serde_json",
  "tehas-adapter-api",
  "tehas-core",

@@ -18,6 +18,11 @@ use tehas_ports::{self as p, Actor, Scope};
 
 use crate::common::World;
 
+#[path = "../../cycle/tests/forge_client/mod.rs"]
+mod forge_client;
+
+pub use forge_client::{data, forge};
+
 /// The text of #7 in the world the laws serve.
 pub const TEXT: &str = "Fix it.";
 

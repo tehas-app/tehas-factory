@@ -70,6 +70,7 @@ rustix = { version = "1", default-features = false, features = ["fs"] }
 tehas-ops = { path = "ops", features = ["testing"] }
 # The dispatcher's read of a refresh request, which a test holds to the console's.
 tehas-dispatch = { path = "dispatch" }
+tehas-forge = { path = "forge" }
 # The events' names, payloads and samples, which the files of api/ are
 # written from (tests/events_contract.rs).
 tehas-ports = { path = "ports" }

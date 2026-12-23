@@ -1,8 +1,10 @@
-//! The manual's three tables of tehas-forge are the program's own.
+//! The manual's three tables of tehas-forge are the program's own, and its
+//! list of commands has the lines of the program's help.
 
 use std::collections::BTreeSet;
 
 use tehas_forge::exit::{gh, native, Form, GH, NATIVE};
+use tehas_forge::native::help;
 use tehas_forge::words::{place, On, Row, ROWS};
 
 use crate::common::{calls, failures, read};
@@ -82,4 +84,26 @@ fn the_manual_has_the_programs_own_tables() {
         "host/docs/tools-adapter.md has no such table:\n{}",
         missing.join("\n")
     );
+}
+
+#[test]
+fn the_manual_lists_the_commands_as_the_help_does() {
+    let page = read("host/docs/tools-adapter.md");
+    let (_, table) = page
+        .split_once("| Command | What it asks |\n| --- | --- |\n")
+        .unwrap();
+    let listed: Vec<String> = table
+        .lines()
+        .take_while(|l| l.starts_with("| `"))
+        .map(|l| l[3..].split_once("` | ").unwrap().0.replace("\\|", "|"))
+        .collect();
+    let help = help();
+    let (_, commands) = help.split_once("Commands:\n").unwrap();
+    let (commands, _) = commands.split_once("\n\n").unwrap();
+    let helped: Vec<&str> = commands
+        .lines()
+        .filter(|l| !l.starts_with("      "))
+        .map(str::trim)
+        .collect();
+    assert_eq!(listed, helped);
 }

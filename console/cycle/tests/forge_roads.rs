@@ -1,7 +1,11 @@
 //! The two roads of a cycle's issue writes, the relay's directory and
 //! forge.sock, on the cycle's one state of the write rules: one count of
 //! 50 across both, one dedupe of an open whose end is not known, and one
-//! set of the issues the cycle created.
+//! set of the issues the cycle created. And tehas-forge, the container's
+//! client, on the second road: its words are the relay's where the relay has
+//! words for the same end.
+
+mod forge_client;
 
 use std::io::Write;
 use std::os::unix::fs::DirBuilderExt;
@@ -11,6 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use forge_client::{data, forge};
 use tehas_adapter_api::frame::Item;
 use tehas_adapter_api::serve::Served;
 use tehas_adapter_api::sockets::{Port, Serve, Socket};
@@ -457,5 +462,151 @@ fn with_no_id_on_record_both_roads_write_and_with_an_unread_record_neither() {
         Err("Unread(Inconsistent)".to_string()),
         "{end:?}"
     );
+    assert!(w.wrote().is_empty(), "{:?}", w.wrote());
+}
+
+/// What a run of tehas-forge or the relay said after its own name, with its
+/// status.
+fn words(said: &str, before: &str) -> String {
+    // The relay's file of a refusal has no line end of its own.
+    let line = said.strip_suffix('\n').unwrap_or(said);
+    assert_eq!(line.lines().count(), 1, "{said:?}");
+    let words = line.strip_prefix(before);
+    words
+        .unwrap_or_else(|| panic!("{line:?} does not begin {before:?}"))
+        .to_string()
+}
+
+const RELAY: &str = "tehas: the relay ";
+
+/// The site whose first call of `op` runs out of time, maybe sent.
+fn maybe(w: &World, op: BlueprintsOp) -> Arc<dyn p::Site> {
+    let fault = Fault::TimeoutMaybe { applied: false };
+    Arc::new(
+        Faulty::new(FakeSite::new(w))
+            .on(Op::Blueprints(op), fault)
+            .times(1),
+    )
+}
+
+const OPEN: &str = "blueprint create --title A --body-file -";
+
+/// An open whose end is not known, and a second one held: tehas-forge's
+/// status for each, and the relay's own words.
+#[test]
+fn tehas_forge_says_an_unknown_open_and_a_held_one_in_the_relays_words() {
+    let w = world();
+    let roads = Roads::on(maybe(&w, BlueprintsOp::Open), maybe(&w, BlueprintsOp::Open));
+    let (status, out, err) = forge(&roads.sock, OPEN, &[], "b");
+    assert_eq!((status, out.as_str()), (7, ""), "{err}");
+    let unknown = words(
+        &err,
+        "tehas-forge: blueprint create: unavailable maybe-sent timeout: ",
+    );
+    let (status, out, err) = forge(&roads.sock, OPEN, &[], "b");
+    assert_eq!((status, out.as_str()), (1, ""), "{err}");
+    let held = words(&err, "tehas-forge: blueprint create: refused exists: ");
+
+    // The relay's, of another title on the same state and then of A.
+    let open = |pid, title| {
+        let (_, err, rc) = roads.relay(pid, &[("op", "open"), ("title", title), ("body", "b")]);
+        assert_eq!(rc, "1\n");
+        words(&err, RELAY)
+    };
+    assert_eq!(open("1", "B"), unknown);
+    assert_eq!(open("2", "A"), held);
+    assert_eq!(opens(&w), 0);
+}
+
+/// A comment and an edit whose ends are not known, and what the cycle's
+/// scope refuses, in the relay's words. The relay names the cycle's issue,
+/// which no reply on forge.sock carries.
+#[test]
+fn tehas_forge_says_an_unknown_comment_and_the_scope_in_the_relays_words() {
+    let w = world();
+    for (op, verb) in [
+        (BlueprintsOp::Comment, "comment"),
+        (BlueprintsOp::Edit, "edit"),
+    ] {
+        let roads = Roads::on(maybe(&w, op), maybe(&w, op));
+        let made = data(forge(&roads.sock, OPEN, &[], "b"));
+        let n = made["id"].as_u64().expect("its number").to_string();
+        let line = format!("blueprint {verb} {n} --body-file -");
+        let (status, out, err) = forge(&roads.sock, &line, &[], "x");
+        assert_eq!((status, out.as_str()), (7, ""), "{err}");
+        let ours = words(
+            &err,
+            &format!("tehas-forge: blueprint {verb}: unavailable maybe-sent timeout: "),
+        );
+        let (_, err, rc) = roads.relay("1", &[("op", verb), ("no", &n), ("body", "x")]);
+        assert_eq!(rc, "1\n");
+        assert_eq!(ours, words(&err, RELAY));
+
+        let line = format!("blueprint {verb} 99 --body-file -");
+        let (status, _, err) = forge(&roads.sock, &line, &[], "x");
+        assert_eq!(status, 9, "{err}");
+        let ours = words(
+            &err,
+            &format!("tehas-forge: blueprint {verb}: forbidden {verb}-scope: "),
+        );
+        let (_, err, rc) = roads.relay("2", &[("op", verb), ("no", "99"), ("body", "x")]);
+        assert_eq!(rc, "1\n");
+        let relays = words(&err, RELAY).replace("issue #3", "own issue");
+        assert_eq!(ours, relays);
+    }
+}
+
+/// The rest of the relay's words: a write whose time went, which no test
+/// can wait for, and a read-only run. The spent count's are ours: it counts
+/// a change's writes on this road, where the relay's words name issues.
+#[test]
+fn tehas_forge_has_the_relays_words_for_a_late_and_a_read_only_write() {
+    use tehas_forge::exit::{End, Form};
+    use tehas_forge::words::{words, Call};
+    use tehas_forge_supervise::rules::Why;
+    let relay = include_str!("../src/relay.rs");
+    for why in [Why::Late, Why::ReadOnly] {
+        for method in ["open-blueprint", "edit", "comment"] {
+            let call = Call {
+                port: Port::BlueprintWrites,
+                method,
+                no: Some(3),
+            };
+            let end = End::Outcome {
+                outcome: why.outcome(),
+                cause: why.cause(),
+                form: Form::Frame,
+            };
+            let ours = words(&call, &end);
+            assert!(relay.contains(&format!("no(\"{ours}\")")), "{ours}");
+        }
+    }
+    let w = world();
+    let roads = Roads::on(site(&w), site(&w));
+    roads.rules.hold().expect("held").run = MAX_WRITES;
+    let (status, _, err) = forge(&roads.sock, OPEN, &[], "b");
+    assert_eq!(status, 9);
+    assert_eq!(
+        err,
+        "tehas-forge: blueprint create: forbidden spent: this cycle has made its 50 writes, its limit; nothing was written\n"
+    );
+    assert_eq!(opens(&w), 0);
+}
+
+/// The pin's refusal of a cycle's open comes typed in an answer, as an open
+/// whose end is not known; a second one is held. Nothing is written.
+#[test]
+fn tehas_forge_opens_nothing_in_a_project_made_again() {
+    let w = world();
+    let roads = Roads::pinned(&w, Ok(Some(w.project_id())));
+    w.made_again();
+    let (status, out, err) = forge(&roads.sock, OPEN, &[], "b");
+    assert_eq!((status, out.as_str()), (5, ""));
+    assert_eq!(
+        err,
+        "tehas-forge: blueprint create: unread inconsistent: may have opened the issue, and its end is not known: the answer does not agree with itself. Look through the open issues for its title before you ask again\n"
+    );
+    let (status, _, err) = forge(&roads.sock, OPEN, &[], "b");
+    assert_eq!(status, 1, "{err}");
     assert!(w.wrote().is_empty(), "{:?}", w.wrote());
 }

@@ -1,7 +1,12 @@
 //! The words for how a call ended: one table, keyed by the call, by the
 //! outcome with its cause, and by the form it was answered in. A form that
 //! does not carry a detail gets words that claim none. The words that
-//! cycle's relay has for the same end are the relay's own.
+//! cycle's relay has for the same end are the relay's own, and
+//! console/cycle/tests/forge_roads.rs holds them to it. Ours are the spent
+//! count's, which holds more than issue writes here, and those of an edit
+//! that another account's came before; a comment's scope is the relay's but
+//! for the cycle's number, which no reply carries. A `{line}` differs for a
+//! broken connection alone.
 
 use tehas_adapter_api::caller::HOST_NOT_MERGEABLE;
 use tehas_adapter_api::sockets::Port;
@@ -9,6 +14,7 @@ use tehas_core::time::iso;
 use tehas_ports::{Lost, Outcome, Passing, Pool, Refusal, Sent, Unread};
 
 use crate::exit::{End, Form, Kind, NoForge};
+use crate::gh::OLD;
 
 /// A port call a command makes, and the number of what it is about, where
 /// it names one.
@@ -39,7 +45,7 @@ impl On {
         match self {
             On::Any => true,
             On::Reads => call.kind() == Kind::Read,
-            On::Writes => call.kind() == Kind::Write,
+            On::Writes => call.kind() != Kind::Read,
             On::Methods(port, methods) => port == call.port && methods.contains(&call.method),
         }
     }
@@ -55,7 +61,7 @@ pub struct Row {
     /// every end.
     pub what: &'static [&'static str],
     /// The words. `{it}` is the number the call names, `{method}` its
-    /// method, `{line}` the ports' own line for the outcome, `{until}` when
+    /// method, `{line}` the outcome's own [`line`], `{until}` when
     /// a spent budget is whole again, and `{path}` the socket.
     pub words: &'static str,
 }
@@ -115,13 +121,19 @@ pub const ROWS: &[Row] = &[
         On::Writes,
         Some(Form::Frame),
         &["refused invalid"],
-        "refused: an input is not valid (a tehas marker, a used approval mark, or an edit with no title or body)",
+        "refused: an input is not valid, for example a tehas marker, a used approval mark, or an edit with no title or body",
     ),
     row(
         On::Writes,
         Some(Form::Frame),
         &["unavailable not-sent timeout"],
         "did not run this: its time went while it waited. Nothing was written; ask again",
+    ),
+    row(
+        On::Reads,
+        Some(Form::Frame),
+        &["unavailable not-sent timeout"],
+        "no answer came in time. A read changes nothing: ask again",
     ),
     row(
         On::Any,
@@ -131,7 +143,7 @@ pub const ROWS: &[Row] = &[
     ),
     row(
         On::Writes,
-        Some(Form::Frame),
+        None,
         &["unavailable not-sent broken"],
         "not sent: the connection to the adapter host changed before the write. Ask again",
     ),
@@ -168,7 +180,7 @@ pub const ROWS: &[Row] = &[
     ),
     // Every other write whose end is not known.
     row(
-        On::Any,
+        On::Reads,
         Some(Form::Frame),
         &["unavailable maybe-sent broken"],
         "the connection to the adapter host broke before the answer came. Read before you ask again",
@@ -183,17 +195,13 @@ pub const ROWS: &[Row] = &[
         On::Writes,
         Some(Form::Frame),
         &["unread too-large"],
-        "too large: the text, which grows as its mentions are broken, or the answer. Nothing is known to be written. Read before you ask again with a shorter text",
+        "too large: the text, which grows as its mentions are broken, or the answer. It may have been written, and its end is not known. Read before you ask again with a shorter text",
     ),
+    // A bare one is the project pin's refusal, with nothing written, and
+    // also a maybe-sent word its reader does not know: the two read alike.
     row(
         On::Writes,
-        Some(Form::Frame),
-        &["unread"],
-        "{line}; nothing is known to be written. Read it before you ask again",
-    ),
-    row(
-        On::Writes,
-        Some(Form::Typed),
+        None,
         &["unread"],
         "may have been written, and its end is not known: {line}. Read before you ask again",
     ),
@@ -216,7 +224,7 @@ pub const ROWS: &[Row] = &[
         On::Writes,
         None,
         &["no-reply"],
-        "may have been written: the answer did not come whole. Read before you ask again",
+        "may have been written, and its end is not known: the answer did not come whole. Read before you ask again",
     ),
     row(
         On::Reads,
@@ -350,13 +358,25 @@ pub fn place(call: &Call, end: &End) -> Option<usize> {
     })
 }
 
+/// The ports' own line for `outcome`. Of a write, `broken` is the connection
+/// to the adapter host; the ports' line is for work that a read asked about.
+fn line(call: &Call, outcome: &Outcome) -> &'static str {
+    match outcome {
+        Outcome::Unavailable {
+            why: Passing::Broken,
+            ..
+        } if call.kind() != Kind::Read => "the connection to the adapter host broke",
+        _ => outcome.line(),
+    }
+}
+
 /// The words for `end` of `call`.
 pub fn words(call: &Call, end: &End) -> String {
     let words = place(call, end).map_or("{line}", |n| ROWS[n].words);
     let it = call.no.map_or("it".to_string(), |n| format!("#{n}"));
     let (line, until) = match end {
         End::Outcome { outcome, .. } => (
-            outcome.line(),
+            line(call, outcome),
             match outcome {
                 Outcome::Spent { until, .. } => iso(until.secs()),
                 _ => String::new(),
@@ -376,11 +396,8 @@ pub fn words(call: &Call, end: &End) -> String {
         .replace("{path}", &path)
 }
 
-/// A line that pi-rukas takes for one of an old gh, which it then probes.
-const OLD_GH: (&str, &str) = ("unknown flag:", concat!("--", "json"));
-
 /// What a caller typed, fit for one line of ours: control characters
-/// escaped, and [`OLD_GH`] never whole.
+/// escaped, and [`OLD`] never whole.
 pub fn echoed(typed: &str) -> String {
     let mut out = String::with_capacity(typed.len());
     for c in typed.chars() {
@@ -390,6 +407,6 @@ pub fn echoed(typed: &str) -> String {
             out.push(c);
         }
     }
-    let (head, tail) = OLD_GH;
+    let (head, tail) = OLD;
     out.replace(&format!("{head} {tail}"), &format!("{head}\\u{{20}}{tail}"))
 }

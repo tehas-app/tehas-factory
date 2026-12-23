@@ -5,6 +5,7 @@
 //! name `forge`, and the cycle's tokens reach no argument, variable, file
 //! or log.
 
+mod forge_client;
 mod work;
 
 use std::io::Write;
@@ -13,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::time::{Duration, Instant};
 
+use forge_client::{data, forge};
 use tehas_adapter_api::frame::Item;
 use tehas_adapter_api::sockets::Port;
 use tehas_adapter_api::typed::{decode, encode};
@@ -250,6 +252,76 @@ fn a_cycle_opens_edits_and_comments_through_forge_sock_and_its_tokens_stay_in_me
         ] {
             assert!(!text.contains(secret), "{dir:?} in {what}");
         }
+    }
+}
+
+/// The same through tehas-forge, the client the container runs: a blueprint
+/// opened, edited, commented on and read, each as the cycle; and an edit of
+/// the cycle's own issue refused by its scope.
+#[test]
+fn a_cycles_container_asks_with_tehas_forge() {
+    let (w, stand, run, sock) = running();
+    let seen = data(forge(&sock, "blueprint view 7", &[], ""));
+    assert_eq!(seen["body"].as_str().map(str::trim_end), Some(TEXT));
+
+    let body = w.path("body.md");
+    std::fs::write(&body, "The body.").expect("written");
+    let body = body.to_str().expect("UTF-8");
+    let title = ["A follow-up"];
+    let made = data(forge(
+        &sock,
+        &format!("blueprint create --body-file {body} --title"),
+        &title,
+        "",
+    ));
+    let n = made["id"].as_u64().expect("its number");
+    let edit = format!("blueprint edit {n} --body-file -");
+    let link = data(forge(&sock, &edit, &[], "The new body."));
+    assert_eq!(link, made["link"]);
+    let comment = format!("blueprint comment {n} --body-file -");
+    let posted = data(forge(&sock, &comment, &[], "Done."));
+
+    let seen = data(forge(&sock, &format!("blueprint view {n}"), &[], ""));
+    assert_eq!(seen["title"], "A follow-up");
+    assert_eq!(seen["body"], "The new body.");
+    let found = data(forge(&sock, "blueprint search", &title, ""));
+    assert_eq!(found["items"][0]["no"], n);
+    let mine = format!("blueprint comments {n} --mine");
+    let mine = data(forge(&sock, &mine, &[], ""));
+    assert_eq!(mine.as_array().map(Vec::len), Some(1), "{mine}");
+    assert_eq!(mine[0]["id"], posted["id"]);
+
+    // The cycle's own issue, which it did not create, it may not edit.
+    let (status, out, err) = forge(&sock, "blueprint edit 7 --body-file -", &[], "x");
+    assert_eq!((status, out.as_str()), (9, ""));
+    assert_eq!(
+        err,
+        "tehas-forge: blueprint edit: forbidden edit-scope: edits only issues this cycle created, never its own or another\n"
+    );
+    finish(&w, run);
+    assert_eq!(forge(&sock, "blueprint view 7", &[], "").0, 11, "no forge");
+
+    let wrote: Vec<String> = stand
+        .world
+        .wrote()
+        .into_iter()
+        .filter_map(|w| match w.what {
+            p::Write::OpenBlueprint(_) => Some("open".to_string()),
+            p::Write::EditBlueprint { no, .. } => Some(format!("edit {}", no.get())),
+            p::Write::Comment { on, .. } if on.get() == n => Some(format!("comment {n}")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        wrote,
+        [
+            "open".to_string(),
+            format!("edit {n}"),
+            format!("comment {n}")
+        ]
+    );
+    for call in &forge_calls(&stand) {
+        assert_eq!(call.by, Actor::Ours(Scope::Cycle), "{call:?}");
     }
 }
 

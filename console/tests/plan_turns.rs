@@ -1756,6 +1756,31 @@ fn a_planning_turn_is_answered_on_forge_sock_as_the_session() {
     }
 }
 
+/// tehas-forge in a turn's container reads as the session. A session writes
+/// no blueprint: its scope refuses that before the site is asked.
+#[test]
+fn a_planning_turns_container_reads_with_tehas_forge_and_writes_no_blueprint() {
+    let p = Plan::short();
+    let (stand, _) = p.served_turn_behind();
+    let sock = p.forge_sock();
+    let seen = forge::data(forge::forge(&sock, "blueprint view 7", &[], ""));
+    assert_eq!(seen["body"].as_str().map(str::trim_end), Some(forge::TEXT));
+    for line in [
+        "blueprint create --title x --body-file -",
+        "blueprint edit 7 --body-file -",
+        "blueprint comment 7 --body-file -",
+    ] {
+        let (status, out, err) = forge::forge(&sock, line, &[], "x");
+        assert_eq!((status, out.as_str()), (9, ""), "{line}");
+        has("line", &err, ": forbidden: this container may not ask this");
+    }
+    write(p.t().join("fx/letgo"), "go\n");
+    p.turn_ended();
+    let calls = forge::forge_calls(&stand.site);
+    forge::all_as_the_session(&calls);
+    assert!(calls.iter().all(|c| c.write.is_none()), "{calls:?}");
+}
+
 /// Ctrl-C while the turn's container runs ends its supervisor with it:
 /// the socket is gone once the command has ended.
 #[test]
