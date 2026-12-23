@@ -154,8 +154,8 @@ do_root() {
     echo "bootstrap: made the user $user"
   fi
   export DEBIAN_FRONTEND=noninteractive
-  apt-get update -qq
-  apt-get install -y -qq "${packages[@]}"
+  again "the package lists" apt-get update -qq
+  again "the system packages" apt-get install -y -qq "${packages[@]}"
   usermod -aG docker "$user"
   loginctl enable-linger "$user"
   systemctl enable --now docker >/dev/null
@@ -455,8 +455,8 @@ do_clock() {
   machine=${virtual:-bare metal}
   if [ -n "$virtual" ]; then
     export DEBIAN_FRONTEND=noninteractive
-    apt-get update -qq || die "apt-get update failed; nothing was installed"
-    apt-get install -y -qq qemu-guest-agent || die "could not install qemu-guest-agent"
+    again "the package lists" apt-get update -qq || die "apt-get update failed; nothing was installed"
+    again qemu-guest-agent apt-get install -y -qq qemu-guest-agent || die "could not install qemu-guest-agent"
     # The unit is what a person looks at with systemctl, so the status line names
     # it: "none" is this part's own word for a host that is no VM and was never
     # asked for the agent. A unit that will not start is a failure of the part.

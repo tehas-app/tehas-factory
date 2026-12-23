@@ -306,7 +306,7 @@ clock_stubs() { # <uid> <what systemd-detect-virt --vm answers> [<the units that
     none) units='' ;;
     *) units=${*:3} ;;
   esac
-  for clock_tool in id systemd-detect-virt apt-get systemctl; do
+  for clock_tool in id systemd-detect-virt apt-get systemctl sleep; do
     clock_tools+="$clock_tool "
   done
   t_stub id "case \"\$*\" in -u) echo $1 ;; boss) ;; *) exit 1 ;; esac"
@@ -325,6 +325,7 @@ clock_stubs() { # <uid> <what systemd-detect-virt --vm answers> [<the units that
   *) exit 3 ;;
 esac"
   t_stub apt-get
+  t_stub sleep
 }
 fresh_clock() { rm -rf "$etc/chrony" "$T"/calls/*; }
 T_ENV=(BOOTSTRAP_ETC="$etc" BOOTSTRAP_OS_RELEASE="$T/os-ubuntu" PATH="$T_PATH")
@@ -511,6 +512,25 @@ t_contains "$t_out" "could not install qemu-guest-agent"
 t_eq "$([ -e "$conf" ] && echo there)" ""
 t_eq "$(t_calls systemctl | grep -v '^is-active --quiet ')" ""
 
+# apt-get breaks as often as $T/left-update and $T/left-install say.
+apt_breaks() { # <update|install> <breaks>
+  echo 0 >"$T/left-update" && echo 0 >"$T/left-install" && echo "$2" >"$T/left-$1"
+  t_stub apt-get "case \"\$1\" in update) $(cut_short update) ;; install) $(cut_short install) ;; esac"
+}
+for apt_step in "update|the package lists|apt-get update failed; nothing was installed" \
+  "install|qemu-guest-agent|could not install qemu-guest-agent"; do
+  IFS='|' read -r apt_verb apt_what apt_stop <<<"$apt_step"
+  for n in 1 2; do
+    t_case "clock tries apt-get $apt_verb that breaks $n times once more after 30 seconds"
+    fresh_clock
+    clock_stubs 0 kvm
+    apt_breaks "$apt_verb" "$n"
+    t_run "$bootstrap clock"
+    said_again "$n" "$apt_what" "$(t_calls apt-get | grep -c "^$apt_verb ")"
+    [ "$n" = 1 ] || t_contains "$t_out" "bootstrap: $apt_stop"
+  done
+done
+
 t_case "clock whose agent will not start still writes the drop-in and exits 1"
 fresh_clock
 clock_stubs 0 kvm
@@ -638,7 +658,7 @@ T_ENV=(BOOTSTRAP_ETC="$etc" BOOTSTRAP_OS_RELEASE="$T/os-ubuntu" PATH="$T_PATH")
 # The root part's own stubs: apt-get, usermod and loginctl record, useradd
 # makes the account, runuser runs nothing and records how it was asked.
 root_stubs() {
-  for tool in apt-get usermod loginctl; do t_stub "$tool"; done
+  for tool in apt-get usermod loginctl sleep; do t_stub "$tool"; done
   t_stub useradd ': >"$T/user-made"'
   t_stub id "case \"\$*\" in -u) echo 0 ;; boss) ;; carol) [ -e \"\$T/user-made\" ] ;; *) exit 1 ;; esac"
   t_stub runuser
@@ -688,6 +708,19 @@ t_eq "$t_rc" 0
 t_eq "$(t_calls useradd)" "-m -s /bin/bash carol"
 t_contains "$t_out" "made the user carol"
 t_contains "$(t_calls usermod)" "-aG docker carol"
+
+for apt_step in "update|the package lists" "install|the system packages"; do
+  IFS='|' read -r apt_verb apt_what <<<"$apt_step"
+  for n in 1 2; do
+    t_case "root tries apt-get $apt_verb that breaks $n times once more after 30 seconds"
+    fresh_slice
+    slice_stubs 0
+    root_stubs
+    apt_breaks "$apt_verb" "$n"
+    t_run "$bootstrap root boss --root-only"
+    said_again "$n" "$apt_what" "$(t_calls apt-get | grep -c "^$apt_verb ")"
+  done
+done
 
 t_case "root refuses a name that is not a plain account name and changes nothing"
 fresh_slice

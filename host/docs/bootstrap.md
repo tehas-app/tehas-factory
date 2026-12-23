@@ -733,8 +733,9 @@ the exit status, and they compare files: a limit that did not move is on
 
 A download that fails is tried once more, after 30 seconds, as the sandbox
 build tries its apt steps: a connection cut short or a mirror caught mid-sync
-then costs half a minute rather than the run. That covers the release archives
-and files `user` fetches by checksum: Node, jq, tsc, Bun, `rustup-init` and the
+then costs half a minute rather than the run. That covers `apt-get update` and
+`apt-get install` of `root` and of `clock`, and the release archives and files
+`user` fetches by checksum: Node, jq, tsc, Bun, `rustup-init` and the
 codebase-memory installer. The retry is said on a line of its own:
 
 ```
