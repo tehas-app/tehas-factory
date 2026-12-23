@@ -419,7 +419,11 @@ Run `tehas dispatch --dry-run` and read what it prints.
   EOF`); nothing else of gh's error is logged, since an agent can write it.
   A 5xx was tried once more already, and the line ends `(tried 2 times)`.
   The poll ends there on purpose: the pause switch, the limit and the
-  labeller check are never decided on an answer that did not come. When it
+  labeller check are never decided on an answer that did not come. Where the
+  read is `the open work of the queue` and there are too many open issues
+  for one read, the line says so and what to do: close the ones that are done
+  with. A project of about 300 open issues is normally read whole where the
+  site answers in time. When it
   repeats, `tehas status` shows an `adapter` line with the count of the last
   ten minutes; github.com's status page is often green through these.
 - `ERROR: unreadable comments of #N` (or `edit record of #N`, `pull requests

@@ -171,7 +171,13 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
         let board = src.board.as_mut().ok_or_else(|| GhFail {
             line: "ERROR: the poll has no board handle to read the queue by".to_string(),
         })?;
-        let work = again(|| board.open_work(&ask, bound)).map_err(|o| fail("open work", o))?;
+        let work = again(|| board.open_work(&ask, bound)).map_err(|o| {
+            let more = unread_queue(&o, tehas_adapter_api::caller::too_long());
+            let failed = fail("open work", o);
+            GhFail {
+                line: failed.line + &more,
+            }
+        })?;
         let work = from_labels(board.as_mut(), work, ask.changes, &mut src.said);
         board_met(board.as_mut(), &mut src.said);
         work
@@ -362,6 +368,30 @@ fn board_met(board: &mut dyn Board, said: &mut Vec<String>) {
         if !said.contains(&l) {
             said.push(l);
         }
+    }
+}
+
+/// What a person can do about an open work that is too much for one read, as
+/// the end of the poll's line: longer than its call takes, with `long` where
+/// the host said how long it was, or not whole within its call's time, which
+/// a slow site brings about too.
+/// Nothing of any other failure.
+fn unread_queue(o: &Outcome, long: Option<tehas_adapter_api::caller::TooLong>) -> String {
+    use tehas_ports::{Passing, Unread};
+    let act = "close the ones that are done with";
+    match o {
+        Outcome::Unread(Unread::Cut) => {
+            let long = long.map_or(String::new(), |l| {
+                let mib = |n: u64| n.div_ceil(1 << 20);
+                format!(" ({} MiB, the bound is {} MiB)", mib(l.bytes), mib(l.most))
+            });
+            format!("{long}: the open issues are too much for one read, {act}")
+        }
+        Outcome::Unavailable {
+            why: Passing::Timeout,
+            ..
+        } => format!("; where this comes at every poll, the site is slow, or the open issues are too many for the time of one read: {act}"),
+        _ => String::new(),
     }
 }
 
@@ -2589,6 +2619,59 @@ esac"#,
             );
             assert_eq!(src.faults, [kind]);
         }
+    }
+
+    /// An open work too much for one read ends the poll, and its line says
+    /// what a person can do: where the answer is too long and where its time
+    /// is over. Any other failure says its own words alone.
+    #[test]
+    fn a_queue_too_large_for_one_read_says_what_to_do() {
+        use tehas_ports::fake::{BoardOp, FakeSite, Fault, Faulty, Op};
+        use tehas_ports::{Actor, Caller, Scope, Site};
+        let _clock = crate::read::run::no_case_clock();
+        let dir = host(&world());
+        let (by, caller) = (Actor::Ours(Scope::Full), Caller::new("test"));
+        let read = "ERROR: the open work of the queue could not be read: ";
+        for (fault, line, kind) in [
+            (
+                Fault::Cut,
+                "the answer is longer than its bound: the open issues are too much for one read, close the ones that are done with",
+                "the adapter's answer could not be read",
+            ),
+            (
+                Fault::Timeout,
+                "timed out before sending; where this comes at every poll, the site is slow, or the open issues are too many for the time of one read: close the ones that are done with",
+                "the adapter did not answer in time",
+            ),
+            (
+                Fault::Unreachable,
+                "the site could not be reached",
+                "the adapter could not be reached",
+            ),
+        ] {
+            let mut src = sources(&dir);
+            src.board = Some(
+                Faulty::new(FakeSite::new(&blocked()))
+                    .on(Op::Board(BoardOp::OpenWork), fault)
+                    .board(&by, caller)
+                    .unwrap(),
+            );
+            let Err(f) = snapshot(&mut src, &settings()) else {
+                panic!("an open work that is not read must end the poll");
+            };
+            assert_eq!(f.line, format!("{read}{line}"));
+            assert_eq!(src.faults, [kind]);
+        }
+        let long = tehas_adapter_api::caller::TooLong {
+            bytes: (17 << 20) + 1,
+            most: 16 << 20,
+        };
+        let cut = Outcome::Unread(tehas_ports::Unread::Cut);
+        let said = unread_queue(&cut, Some(long));
+        assert!(
+            said.starts_with(" (18 MiB, the bound is 16 MiB): "),
+            "{said}"
+        );
     }
 
     /// The states of the blockers a case expects, as `Issue::blockers` holds

@@ -38,6 +38,7 @@ use crate::update::release::{older, prerelease, tag_ok};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use tehas_core::adapter_fails;
 use tehas_core::exit;
 use tehas_core::hold::{KEY_CEILING_BYTES, KEY_MAX_CYCLES, KEY_SLICE_CONTAINERS};
 use tehas_core::home::{Home, Live, State};
@@ -79,7 +80,7 @@ pub fn main(given: &[String]) -> u8 {
             file,
             now,
             limit.as_deref(),
-            Some((&poll, product.as_deref())),
+            Some((&poll, product.as_deref(), &Default::default())),
             &[],
         ),
         "json" => answer(file, now, limit.as_deref(), None, &[]),
@@ -123,7 +124,7 @@ pub fn print(given: &[String]) -> u8 {
         &file,
         now,
         Some(&limit),
-        Some((&poll, product.to_str())),
+        Some((&poll, product.to_str(), &Failing::of(&home, now, every))),
         &ends,
     )
 }
@@ -228,12 +229,12 @@ fn with_interval(poll: String, every: Option<u64>) -> String {
 }
 
 /// Print the health file: the object, or with `lines` (the poll line and the
-/// file of the product's check) the lines. `limit` is the limit's own file.
+/// file of the product's check, and the adapter's failed calls) the lines. `limit` is the limit's own file.
 fn answer(
     file: &str,
     now: i64,
     limit: Option<&Path>,
-    lines: Option<(&str, Option<&str>)>,
+    lines: Option<(&str, Option<&str>, &Failing)>,
     ends: &[String],
 ) -> u8 {
     let mut health = match fs::read_to_string(file).ok().and_then(|t| J::parse(&t)) {
@@ -248,8 +249,11 @@ fn answer(
     }
     let stale = stale(&health, now);
     match lines {
-        Some((poll, product)) => {
+        Some((poll, product, failed)) => {
             let mut lines = state_lines(&health, now, stale, poll);
+            if let Some(line) = unread_line(&health, now, stale, failed) {
+                lines[0] = line;
+            }
             lines.extend(cycles(&health).iter().map(|c| cycle_line(c, now)));
             lines.extend(ends.iter().cloned());
             lines.extend(plan_lines(&health, now));
@@ -407,6 +411,57 @@ fn oneline_of(v: &J) -> String {
         J::Null | J::Bool(false) => String::new(),
         v => oneline(&v.text()),
     }
+}
+
+/// The adapter's failed calls, and the time in which two polls are due.
+#[derive(Default)]
+struct Failing {
+    calls: adapter_fails::Recent,
+    two_polls: i64,
+}
+
+impl Failing {
+    /// What the record of `home` holds, for a timer of `every` seconds.
+    fn of(home: &Path, now: i64, every: Option<u64>) -> Failing {
+        let every = every.and_then(|n| i64::try_from(n).ok()).unwrap_or(0);
+        Failing {
+            calls: adapter_fails::recent(home, now),
+            two_polls: every.saturating_mul(2).max(300),
+        }
+    }
+}
+
+/// The factory line while no poll reads the queue. A poll that cannot read
+/// it writes no health file, so the file is as old as the last one that did.
+/// Calls of the adapter that failed since then say what may be wrong: enough
+/// of them to warn of, or any where the file is stale, and none before two
+/// polls were due. The record names no caller, and other commands note their
+/// calls too: on a stale file the timer may stand as well, so the line asks
+/// for it where the log is silent. The poll that reads the queue again writes
+/// the file, and its own line is back.
+fn unread_line(h: &J, now: i64, stale: bool, failing: &Failing) -> Option<String> {
+    let read = h.get("time").as_str().and_then(from_iso_jq)?;
+    let calls = &failing.calls;
+    let (at, last) = calls.last.as_ref()?;
+    if *at <= read || now - read < failing.two_polls || !(stale || calls.outage()) {
+        return None;
+    }
+    let (word, timer) = match stale {
+        true => (
+            "stale",
+            "; where that log has no line of a poll since then, is the timer running?",
+        ),
+        false => ("warn", "."),
+    };
+    Some(format!(
+        "factory   {word}: no poll has read the queue since {}, {}, and nothing starts. The reason is in logs/dispatch.log{timer} Failed calls of the adapter in the last {} min: {}, the last: {last}. Before that it said {}: {}",
+        h.get("time").text(),
+        ago(read, now),
+        adapter_fails::WINDOW / 60,
+        calls.count,
+        h.get("status").text(),
+        h.get("output").text_or_empty(),
+    ))
 }
 
 /// The factory line, the poll line, the queue, each switch that holds the
@@ -1802,6 +1857,41 @@ mod tests {
             lines.last().unwrap(),
             "push      the sandbox cannot push: denied [31mred (tehas-bot)"
         );
+    }
+
+    #[test]
+    fn polls_that_fail_to_read_the_queue_say_since_when() {
+        // 380 s old.
+        let health = h(r#"{"status":"pass","output":"Idle.","time":"2026-10-17T13:54:00Z"}"#);
+        let line = |stale, count, after, two_polls| {
+            let calls = adapter_fails::Recent {
+                count,
+                last: Some((NOW + after, "the adapter did not answer in time".into())),
+            };
+            unread_line(&health, NOW, stale, &Failing { calls, two_polls })
+        };
+        let says = |word: &str, timer: &str, count: usize| {
+            Some(format!("factory   {word}: no poll has read the queue since 2026-10-17T13:54:00Z, 6 min ago, and nothing starts. The reason is in logs/dispatch.log{timer} Failed calls of the adapter in the last 10 min: {count}, the last: the adapter did not answer in time. Before that it said pass: Idle."))
+        };
+        let timer = "; where that log has no line of a poll since then, is the timer running?";
+        assert_eq!(line(false, 3, 0, 300), says("warn", ".", 3));
+        assert_eq!(line(false, 2, 0, 300), None);
+        // A stale file: any call says it, whoever made it, and the timer is
+        // asked for as well.
+        assert_eq!(line(true, 3, 0, 300), says("stale", timer, 3));
+        assert_eq!(line(true, 1, 0, 300), says("stale", timer, 1));
+        for stale in [false, true] {
+            // No two polls were due since, or every call failed before the
+            // last poll that read the queue.
+            assert_eq!(line(stale, 3, 0, 400), None);
+            assert_eq!(line(stale, 3, -380, 300), None);
+            let none = Failing::default();
+            assert_eq!(unread_line(&health, NOW, stale, &none), None);
+        }
+        let home = Path::new("/nonexistent");
+        for (every, two) in [(None, 300), (Some(60), 300), (Some(900), 1800)] {
+            assert_eq!(Failing::of(home, NOW, every).two_polls, two);
+        }
     }
 
     #[test]

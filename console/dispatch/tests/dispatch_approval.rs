@@ -368,6 +368,23 @@ fn a_ready_issue_past_the_history_read_starts_nothing_and_is_not_held() {
     assert_eq!(approval_current(&w), json!([null, null]));
 }
 
+/// The poll reads the whole queue of a large project over the host's own
+/// socket, and the ready issue starts beside its other open ones.
+#[test]
+fn a_ready_issue_starts_beside_many_open_ones() {
+    let words: String = "Some words. ".chars().cycle().take(2500).collect();
+    let mut site = ready_site(Some("alice"));
+    for n in 100..850 {
+        site = site.ticket(n, |t| t.title("Other").text(&words));
+    }
+    let (w, served) = host(&site, "ap-many", &[]);
+    let r = w.poll();
+    drop(served);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    lacks(&r.out, "could not be read");
+    assert_eq!(w.started(), "7 ", "{}", r.out);
+}
+
 // --- Label identity ----------------------------------------------------------
 // A grant by label counts only for the label pinned in state/labels: with no
 // file no label grants, and the poll pins nothing.
