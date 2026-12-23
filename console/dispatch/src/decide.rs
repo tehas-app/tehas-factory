@@ -23,6 +23,7 @@ use tehas_core::label_pins::{BLOCKED_BY, BLOCKED_MARKER};
 
 mod action;
 mod clean;
+mod covered;
 mod ended;
 mod epic;
 mod flow;
@@ -2580,7 +2581,7 @@ impl<'a> Poll<'a> {
             Some(Events::Read(_))
         ) && matches!(self.standing(n, ask), Credit::Credited(_));
         if ask == "tehas:ready" && self.c.millwright_epics && !self.c.millwright.is_empty() && by {
-            "Its open sub-issues are approved for the millwright, which plans each one that needs it and applies `tehas:ready` to it. To take that back, close this issue or put `needs-human-attention` on it."
+            "Its open sub-issues are approved for the millwright as their titles and texts stand at this approval: it applies `tehas:ready` to each one that is ready to build. It may plan the others, but a sub-issue written, changed or opened again after this approval starts only when a person applies `tehas:ready` to it, or to this issue again. To take that back, close this issue or put `needs-human-attention` on it."
         } else {
             "Apply `tehas:ready` to one of its sub-issues instead."
         }
@@ -2618,7 +2619,8 @@ impl<'a> Poll<'a> {
     /// epic_part: whether the millwright's label on `n` stands on a person's
     /// tehas:ready on its epic. The issue's text must be written and last
     /// changed by an allowed account or by tehas itself, whose planner writes
-    /// a sub-issue's plan.
+    /// a sub-issue's plan. That is enough to plan it; a start asks
+    /// `covered::uncovered` too.
     fn epic_part(&mut self, n: u64) -> Step<EpicPart> {
         if !self.c.millwright_epics || self.c.millwright.is_empty() {
             return Ok(EpicPart::None);
@@ -2692,7 +2694,8 @@ impl<'a> Poll<'a> {
     }
 
     /// epic_ready: the millwright's tehas:ready, applied at `at`, on the
-    /// first cycle of an approved epic's sub-issue. None when no epic stands
+    /// first cycle of an approved epic's sub-issue, which the approval covers
+    /// only as it stood when it was given (`covered::uncovered`). None when no epic stands
     /// over it or a cycle of it was approved before; Some(None) with the label
     /// off and the reason said, or kept while its approvals are not read.
     fn epic_ready(&mut self, n: u64, who: &str, at: &str) -> Step<Option<Option<EpicGrant>>> {
@@ -2713,10 +2716,18 @@ impl<'a> Poll<'a> {
         match self.epic_part(n)? {
             EpicPart::None => Ok(None),
             EpicPart::Refused(why) => {
-                self.millwright_refused(n, &why);
+                self.millwright_refused(n, &why, None);
                 Ok(Some(None))
             }
             EpicPart::Granted(g) => {
+                let ev = self.events(n)?;
+                if let Some(why) = covered::uncovered(&self.text(n), &ev, &g.at) {
+                    let why = format!("its epic #{} is approved, but {why}", g.epic);
+                    self.millwright_refused(n, &why, Some(g.epic));
+                    return Ok(Some(None));
+                }
+                // Left to find: a change between the millwright's label and a
+                // newer approval of the epic. The label goes, so it is said once.
                 if !self.unchanged_since(
                     n,
                     at,
@@ -2724,6 +2735,8 @@ impl<'a> Poll<'a> {
                     "the millwright applied tehas:ready",
                     "the millwright or a person applies it again",
                 )? {
+                    let why = "its text was changed after the millwright applied the label";
+                    self.millwright_refused(n, why, None);
                     return Ok(Some(None));
                 }
                 Ok(Some(Some(g)))
@@ -3035,17 +3048,25 @@ impl<'a> Poll<'a> {
         });
     }
 
-    /// The millwright's tehas:ready comes off, and the issue says why.
-    fn millwright_refused(&mut self, n: u64, why: &str) {
+    /// The millwright's tehas:ready comes off, and the issue says why. `epic`
+    /// is the approved epic whose approval does not cover the issue's text.
+    fn millwright_refused(&mut self, n: u64, why: &str, epic: Option<u64>) {
         self.log(format!(
             "skip #{n}: tehas:ready from the millwright starts nothing: {why}"
         ));
         if self.dry {
             self.log(format!("would take tehas:ready off #{n}"));
         } else {
+            let (covers, again) = match epic {
+                None => ("", String::new()),
+                Some(p) => (
+                    " The approval of an epic covers the sub-issues that were open at that moment, with the titles and texts they had.",
+                    format!(" On epic #{p} the same label, applied again, covers the text as it stands then, and the millwright may start this issue."),
+                ),
+            };
             self.act(Action::Label(
                 LabelChange::new(n, &["tehas:ready"], Self::label_fail(n, &["tehas:ready"], &[]))
-                    .say(format!("Tehas took `tehas:ready` off this issue and started nothing. The millwright applied it, and the millwright may not start this issue: {why}. A person decides now: an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:ready` to start a cycle.")),
+                    .say(format!("Tehas took `tehas:ready` off this issue and started nothing. The millwright applied it, and the millwright may not start this issue: {why}.{covers} A person decides now: an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:ready` to start a cycle.{again}")),
             ));
         }
     }

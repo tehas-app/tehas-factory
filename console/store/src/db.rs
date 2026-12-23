@@ -1219,6 +1219,13 @@ thread_local! {
 fn prepare(conn: &mut Connection, purpose: Purpose, check: bool) -> Result<(), DbError> {
     conn.busy_handler(Some(handler(purpose)))
         .map_err(classify)?;
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(classify)?;
+    // Before the journal mode, which may write.
+    if of_alpha_2(conn, version).map_err(classify)? {
+        return Err(DbError::Unreadable(alpha_2()));
+    }
     let mode: String = conn
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
         .map_err(classify)?;
@@ -1242,9 +1249,6 @@ fn prepare(conn: &mut Connection, purpose: Purpose, check: bool) -> Result<(), D
             )));
         }
     }
-    let version: i64 = conn
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .map_err(classify)?;
     // Anything above the version this binary writes is a database this
     // command must not touch. A file made but not yet written has 0 and is the
     // store's own to fill; one below is `migrate`'s to bring forward.
@@ -1479,6 +1483,29 @@ pub fn too_old(file: &Path, from: i64) -> DbError {
         "{} is at schema {from}, older than v1.4 wrote: update to a v1.4 release first, then to this one",
         file.display()
     ))
+}
+
+/// What a person reads of a store that [`of_alpha_2`] knows. One line, short
+/// enough for a log that keeps 300 bytes of it.
+pub fn alpha_2() -> String {
+    format!(
+        "its schema is the one 2.3.0-alpha.2 made, which this release cannot bring forward: follow \"A host that ran 2.3.0-alpha.2\" in the manual, back to the copy from before that update, ~/tehas/{}/tehas-35-<time>.db; what was recorded since then is lost",
+        State::Backups.relative()
+    )
+}
+
+/// Whether 2.3.0-alpha.2 made this store's schema 36. That alpha gave the
+/// number to another step, so its `poll_cost` has no `adapter`, and `STEP_37`
+/// run after it leaves a 37 that lacks the column too.
+pub fn of_alpha_2(conn: &Connection, version: i64) -> rusqlite::Result<bool> {
+    if !(36..=37).contains(&version) {
+        return Ok(false);
+    }
+    conn.query_row(
+        "SELECT count(*) > 0 AND NOT max(name = 'adapter') FROM pragma_table_info('poll_cost')",
+        [],
+        |r| r.get(0),
+    )
 }
 
 /// What a step does to the connection: the same answer `step` gives.

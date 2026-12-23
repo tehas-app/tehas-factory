@@ -216,13 +216,16 @@ pub enum Write {
         /// True for a draft.
         draft: bool,
     },
-    /// Merge a change, if its head is still `head`, with the subject of
-    /// the commit it makes and the drop of its branch after.
+    /// Merge a change, if its head is still `head` and it still merges
+    /// into `base`, with the subject of the commit it makes and the drop
+    /// of its branch after.
     MergeAs {
         /// The change.
         no: ChangeNo,
         /// The head it must still be at.
         head: CommitId,
+        /// The branch it must still merge into.
+        base: Branch,
         /// How it merges.
         how: MergeHow,
         /// The subject of the commit the merge makes, if given.
@@ -563,11 +566,12 @@ impl Writes for Writer {
             Write::MergeAs {
                 no,
                 head,
+                base,
                 how,
                 subject,
                 drop_head,
             } => c
-                .merge_as(*no, head, *how, subject.as_deref(), *drop_head)
+                .merge_as(*no, head, base, *how, subject.as_deref(), *drop_head)
                 .map(Receipt::Merged),
             Write::Propose(p) => match c.propose(p, files) {
                 Ok(proposed) => Ok(Receipt::Proposed(proposed)),

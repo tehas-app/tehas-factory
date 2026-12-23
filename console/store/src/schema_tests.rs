@@ -1761,3 +1761,163 @@ fn the_dropped_tables_stay_dropped_after_a_migrate() {
         );
     }
 }
+
+/// The step to 36 as v2.3.0-alpha.2 ran it, its `STEP_36` written out: that
+/// alpha gave the number 36 to other words of `cycles.how`, and its poll_cost
+/// has no `adapter`.
+const STEP_36_OF_ALPHA_2: &str = "
+CREATE TABLE cycles_new (
+  issue          INTEGER PRIMARY KEY REFERENCES issues (issue) ON DELETE CASCADE,
+  attempt        INTEGER NOT NULL DEFAULT 1,
+  started_at     INTEGER NOT NULL,
+  started_by     TEXT,
+  how            TEXT NOT NULL CHECK (how IN ('approved','refresh','outage-retry','millwright','hand','host','answer','reply','lean-fallback')),
+  requeued       INTEGER NOT NULL DEFAULT 0,
+  rukas_commit   TEXT,
+  image          TEXT,
+  branch         TEXT,
+  end_reason     TEXT CHECK (end_reason IN ('closed','merged','handoff','parked','failed','stopped','timeout','killed','lost','interrupted','stalled','unknown')),
+  ended_at       INTEGER,
+  oom_kills      INTEGER,
+  forks_refused  INTEGER,
+  stalled_seconds INTEGER,
+  timed_out      INTEGER NOT NULL DEFAULT 0,
+  runner_exit    INTEGER,
+  watched        INTEGER NOT NULL DEFAULT 0,
+  host_saw       TEXT CHECK (host_saw IN ('killed')),
+  stop_asked_at  INTEGER,
+  stop_said_times INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO cycles_new SELECT * FROM cycles;
+DROP TABLE cycles;
+ALTER TABLE cycles_new RENAME TO cycles;
+CREATE INDEX cycles_running ON cycles (ended_at, started_at);
+";
+
+/// A store as v2.3.0-alpha.2 left it: 2.1's at 35, that alpha's own step and
+/// a cycle it started again on classic. At 37 it went through this release's
+/// last step after it, as a release without the refusal took it.
+fn of_alpha_2(name: &str, schema: i64) -> TestDir {
+    let home = at(name, 35);
+    let c = conn(&home);
+    c.execute_batch(&format!(
+        "PRAGMA foreign_keys = OFF; BEGIN; {STEP_36_OF_ALPHA_2}
+         UPDATE meta SET value = '36' WHERE key = 'schema';
+         PRAGMA user_version = 36; COMMIT; VACUUM;"
+    ))
+    .unwrap();
+    let fell_back = c
+        .execute(
+            "UPDATE cycles SET how = 'lean-fallback' WHERE issue = (SELECT min(issue) FROM cycles)",
+            [],
+        )
+        .unwrap();
+    assert_eq!(fell_back, 1);
+    if schema == 37 {
+        c.execute_batch(&format!(
+            "BEGIN; {} UPDATE meta SET value = '37' WHERE key = 'schema';
+             PRAGMA user_version = 37; COMMIT;",
+            db::STEP_37
+        ))
+        .unwrap();
+    }
+    c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+        .unwrap();
+    drop(c);
+    assert_eq!(one::<i64>(&home, "PRAGMA user_version"), schema);
+    home
+}
+
+/// The refusal, and what a person does about it, in one line a log keeps whole.
+fn says_the_way_back(line: &str) {
+    assert!(line.contains("2.3.0-alpha.2"), "{line}");
+    let copy = format!("~/tehas/{}/tehas-35-<time>.db", State::Backups.relative());
+    assert!(line.contains(&copy), "{line}");
+    assert!(
+        line.contains("\"A host that ran 2.3.0-alpha.2\" in the manual"),
+        "{line}"
+    );
+    assert!(line.contains("recorded since then is lost"), "{line}");
+    assert!(!line.contains('\n') && line.len() < 290, "{line}");
+}
+
+#[test]
+fn the_store_of_2_3_0_alpha_2_is_refused_on_every_road_and_left_as_it_was() {
+    for schema in [36, 37] {
+        let home = of_alpha_2(&format!("alpha-2-{schema}"), schema);
+        let file = db::path(&home);
+        let backups = Home::new(home.path()).state(State::Backups);
+        let before = fs::read(&file).unwrap();
+        let copy = home.join("copy.db");
+        let mut said = vec![
+            migrate(&home).unwrap_err(),
+            rehearse(&home, &backups).unwrap_err(),
+            execute(&home, &Verb::MigrateDry { backup: None }, NOW).unwrap_err(),
+            execute(&home, &Verb::Check, NOW).unwrap_err(),
+        ];
+        for args in [
+            &["plan-show", "7"][..],
+            &["project-pin", "--show"],
+            &["project-pin", "4001"],
+            &["poll-begin"],
+            &["backup"],
+            &["copy", "--to", copy.to_str().unwrap()],
+        ] {
+            said.push(call(&home, args).unwrap_err());
+        }
+        for (code, line) in &said {
+            assert_eq!(*code, 78, "{line}");
+            assert!(line.starts_with("unreadable the database: "), "{line}");
+            says_the_way_back(line);
+        }
+        assert_eq!(fs::read(&file).unwrap(), before, "schema {schema}");
+        assert!(!copy.exists());
+        let copies = fs::read_dir(&backups).map_or(0, |found| found.count());
+        assert_eq!(copies, 0, "schema {schema}");
+    }
+}
+
+/// A copy a person made with `sqlite3` is not in WAL mode, and the refusal
+/// comes before the open that would put it there.
+#[test]
+fn the_store_of_2_3_0_alpha_2_is_refused_before_its_journal_mode_is_set() {
+    let home = of_alpha_2("alpha-2-delete", 36);
+    conn(&home)
+        .query_row("PRAGMA journal_mode = DELETE", [], |_| Ok(()))
+        .unwrap();
+    let before = fs::read(db::path(&home)).unwrap();
+    says_the_way_back(&migrate(&home).unwrap_err().1);
+    assert_eq!(fs::read(db::path(&home)).unwrap(), before);
+}
+
+#[test]
+fn a_copy_of_the_store_of_2_3_0_alpha_2_is_not_loaded() {
+    for schema in [36, 37] {
+        let from = of_alpha_2(&format!("alpha-2-load-from-{schema}"), schema);
+        let into = home(&format!("alpha-2-load-{schema}"));
+        let copy = db::path(&from);
+        let (code, line) = call(&into, &["load", "--from", copy.to_str().unwrap()]).unwrap_err();
+        assert_eq!(code, 1, "{line}");
+        assert!(line.starts_with("bad-copy: "), "{line}");
+        assert!(line.contains("2.3.0-alpha.2"), "{line}");
+        assert_eq!(count(&into, "cycles"), 0);
+    }
+}
+
+/// The copy put back is an ordinary 35, and so are the 36 and 37 of a store
+/// that never met that alpha.
+#[test]
+fn an_ordinary_35_36_and_37_come_to_this_schema_as_before() {
+    let made = home("ordinary-made");
+    for schema in [35, 36, 37] {
+        let home = at(&format!("ordinary-{schema}"), schema);
+        let before = rows(&conn(&home));
+        execute(&home, &Verb::Check, NOW).unwrap();
+        rehearse(&home, &Home::new(home.path()).state(State::Backups)).unwrap();
+        let said: serde_json::Value = serde_json::from_str(&migrate(&home).unwrap()).unwrap();
+        assert_eq!((&said["from"], &said["to"]), (&schema.into(), &37.into()));
+        assert_eq!(rows(&conn(&home)), before);
+        assert!(columns(&conn(&home), "poll_cost").contains(&"adapter".to_string()));
+        same_shape_as_init(&home, &conn(&made), &format!("schema {schema}"));
+    }
+}

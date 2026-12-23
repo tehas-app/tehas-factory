@@ -430,6 +430,7 @@ mod tests {
         let merge = Write::MergeAs {
             no: tehas_ports::ChangeNo::new(50).unwrap(),
             head: tehas_ports::CommitId::new("a".repeat(40)).unwrap(),
+            base: tehas_ports::Branch::new("main").unwrap(),
             how: tehas_ports::MergeHow::Squash,
             subject: None,
             drop_head: true,

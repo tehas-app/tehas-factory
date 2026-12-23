@@ -151,12 +151,14 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
     let bound = Bound::new(u32::MAX).expect("u32::MAX is a bound");
     // The ask the queue makes of the board: no notes, every mark's events
     // whole beside the newest retitle, and the open changes that close each
-    // issue.
+    // issue. The reopenings are whole too: a window that drops one says the
+    // history goes on, and each such issue would cost a read of its own.
     let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
     ask.history_by_kind = vec![
         (HappenedKind::Marked, Window::Whole(ALL_MAX)),
         (HappenedKind::Unmarked, Window::Whole(ALL_MAX)),
         (HappenedKind::Retitled, Window::Last(NonZeroU32::MIN)),
+        (HappenedKind::Reopened, Window::Whole(ALL_MAX)),
     ];
     ask.changes = Some((
         ChangeStates::Open,

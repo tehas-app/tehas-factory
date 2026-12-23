@@ -113,7 +113,8 @@ fn the_rules_and_the_merges_refusal_hold_on_the_upstream_path() {
     let commit = p::CommitId::new("0123456789abcdef0123456789abcdef01234567").expect("a commit");
     let how = p::MergeHow::Squash;
     let merge = encode(&(ch(4), &commit, how)).expect("encodes");
-    let merge_as = encode(&(ch(4), &commit, how, Some("a subject"), true)).expect("encodes");
+    let merge_as =
+        encode(&(ch(4), &commit, "main", how, Some("a subject"), true)).expect("encodes");
     for who in [Who::Cycle, Who::Turn] {
         for (method, args) in [("merge", &merge), ("merge-as", &merge_as)] {
             let mut c = Container::on(upstream(&host, who.clone(), false));

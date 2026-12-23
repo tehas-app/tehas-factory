@@ -20,7 +20,7 @@ use tehas_adapter_api::serve::{self, Served};
 use tehas_adapter_api::site::{AdapterSite, Lender};
 use tehas_adapter_api::sockets::{self, Port, Serve, Socket};
 use tehas_adapter_api::typed::encode;
-use tehas_ports::fake::{FakeSite, World};
+use tehas_ports::fake::{FakeSite, World, OPERATOR};
 use tehas_ports::{laws, *};
 use wit_parser::Resolve;
 
@@ -693,6 +693,31 @@ fn the_laws_of_the_scopes_hold_on_every_socket() {
             (no(51), &other),
             &v2,
         ));
+    }
+}
+
+/// A merge held to another base is a conflict with its kind over each
+/// socket that serves writes, before a merge and after one, and nothing is
+/// merged or deleted for it.
+#[test]
+fn a_merge_as_is_held_to_its_base_on_every_socket() {
+    use laws::code_host as l;
+    let next = Branch::new("next").expect("a branch");
+    for socket in WRITERS {
+        for ended in [false, true] {
+            let w = scope_world();
+            w.push("next", "the next minor", OPERATOR);
+            let served = wide(&w);
+            let mut h = served
+                .site(socket)
+                .code_host_writes(&Actor::Ours(Scope::CycleMerge), C)
+                .expect("the handle opens");
+            ok(if ended {
+                l::merge_as_of_one_merged_into_another_base_is_a_conflict(h.as_mut(), no(50), &next)
+            } else {
+                l::merge_as_into_another_base_is_a_conflict(h.as_mut(), no(50), &next)
+            });
+        }
     }
 }
 

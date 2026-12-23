@@ -646,8 +646,15 @@ fn through_the_host_an_edit_lands_and_the_hosts_own_merge_check_holds() {
 
     let mut c = Container::on(edge(served.dir().to_path_buf(), Who::CycleMerge));
     let head = world.head("theirs").expect("a head");
-    let merge =
-        encode(&(ch(51), &head, p::MergeHow::Squash, None::<String>, false)).expect("encodes");
+    let merge = encode(&(
+        ch(51),
+        &head,
+        "main",
+        p::MergeHow::Squash,
+        None::<String>,
+        false,
+    ))
+    .expect("encodes");
     c.ask(Port::CodeHostWrites, "merge-as", merge);
     let end = c.until_end();
     let forbidden = end
@@ -662,6 +669,37 @@ fn through_the_host_an_edit_lands_and_the_hosts_own_merge_check_holds() {
     c.close();
 }
 
+/// A `merge-as` whose arguments are not the six of the interface is
+/// refused with nothing sent, not even an open: the five of the shape
+/// before it, which name no base, one too many, and a base that is no
+/// branch's name. The six are sent.
+#[test]
+fn a_merge_as_of_other_arguments_is_refused_and_nothing_is_sent() {
+    let host = Host::start();
+    let mut c = Container::on(edge(host.dir.clone(), Who::CycleMerge));
+    let head = p::CommitId::new("a".repeat(40)).expect("a commit");
+    let (no, how, line) = (ch(50), p::MergeHow::Squash, None::<String>);
+    let five = encode(&(no, &head, how, &line, true));
+    let seven = encode(&(no, &head, "main", how, &line, true, true));
+    let unnamed = encode(&(no, &head, "a branch", how, &line, true));
+    for (args, what) in [
+        (five, "no base"),
+        (seven, "one too many"),
+        (unnamed, "no branch's name"),
+    ] {
+        c.ask(Port::CodeHostWrites, "merge-as", args.expect("encodes"));
+        let end = c.until_end();
+        assert_eq!(end.len(), 1, "{what}: {end:?}");
+        assert_eq!(end[0].text("outcome"), Some("refused"), "{what}: {end:?}");
+        assert_eq!(host.seen().len(), 0, "{what}: the host was sent a frame");
+    }
+    let six = encode(&(no, &head, "main", how, &line, true));
+    c.ask(Port::CodeHostWrites, "merge-as", six.expect("encodes"));
+    c.until_end();
+    assert_eq!(host.calls("merge-as").len(), 1, "the six are sent");
+    c.close();
+}
+
 /// A merge whose answer did not read may be done. The container hears it
 /// as unread, neither done nor refused, and the supervisor sends the merge
 /// no second time on it: what is asked next is the container's, and a read
@@ -671,7 +709,14 @@ fn an_unread_merge_as_is_sent_once_and_told_as_unread() {
     let host = Host::start();
     let mut c = Container::on(edge(host.dir.clone(), Who::CycleMerge));
     let head = p::CommitId::new("a".repeat(40)).expect("a commit");
-    let args = encode(&(ch(50), head, p::MergeHow::Squash, None::<String>, true));
+    let args = encode(&(
+        ch(50),
+        head,
+        "main",
+        p::MergeHow::Squash,
+        None::<String>,
+        true,
+    ));
     c.ask(Port::CodeHostWrites, "merge-as", args.expect("encodes"));
     let end = c.until_end();
     assert_eq!(end.len(), 1, "{end:?}");
@@ -686,7 +731,8 @@ fn an_unread_merge_as_is_sent_once_and_told_as_unread() {
 
 /// Through the host's own socket over the ports' fake: a merge that names
 /// the change's branch, still standing, reaches the container as the
-/// host's answer, the branch with it, on the first ask and on the next.
+/// host's answer, the branch with it, on the first ask and on the next. So
+/// does the conflict of a merge held to another base, with its kind.
 #[test]
 fn the_changes_branch_a_merge_as_names_reaches_the_container() {
     let world = World::new().change(50, "work", |c| c.title("work"));
@@ -694,10 +740,11 @@ fn the_changes_branch_a_merge_as_names_reaches_the_container() {
     let served = Served::temp(site).expect("served");
     let head = world.head("work").expect("a head");
     let mut c = Container::on(edge(served.dir().to_path_buf(), Who::CycleMerge));
-    let mut asked = |drop_head: bool| {
+    let mut asked = |base: &str, drop_head: bool| {
         let args = encode(&(
             ch(50),
             &head,
+            base,
             p::MergeHow::Squash,
             None::<String>,
             drop_head,
@@ -710,12 +757,16 @@ fn the_changes_branch_a_merge_as_names_reaches_the_container() {
         end[0].get("ok").expect("an answer")
     };
     type Left = p::Got<Option<p::Branch>>;
-    assert_eq!(decode::<Left>(&asked(false)), Ok(Ok(None)));
+    let changed: Left = Err(p::Outcome::Conflict(p::Lost::Changed));
+    assert_eq!(decode::<Left>(&asked("next", true)), Ok(changed.clone()));
+    assert_eq!(world.head("work"), Some(head.clone()), "nothing is deleted");
+    assert_eq!(decode::<Left>(&asked("main", false)), Ok(Ok(None)));
+    assert_eq!(decode::<Left>(&asked("next", true)), Ok(changed));
     world.push("work", "more work", tehas_ports::fake::OPERATOR);
     let work: Left = Ok(Some(p::Branch::new("work").expect("a branch")));
     let whole = encode(&work).expect("encodes");
     for _ in 0..2 {
-        assert_eq!(asked(true), whole, "the host's answer, unchanged");
+        assert_eq!(asked("main", true), whole, "the host's answer, unchanged");
     }
     c.close();
 }

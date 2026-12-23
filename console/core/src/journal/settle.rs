@@ -41,20 +41,21 @@ pub fn by_marks(row: &Write, marks: &[tehas_ports::Mark]) -> Option<Found> {
 }
 
 /// `MergeAs`: the row's change as read now, `change`, is merged at the
-/// row's head. Whose merge it was is not asked: merged there is what the
-/// write asks for. Open, closed unmerged or merged at another head, it is
-/// not there, and the caller decides afresh from the same read. A branch
-/// the site named is not in the row; the caller that wants it reads the
-/// branch.
+/// row's head into the row's base. Whose merge it was is not asked: merged
+/// there is what the write asks for. Open, closed unmerged, merged at
+/// another head or into another branch, it is not the merge the row asks
+/// for, and the caller decides afresh from the same read. A branch the site
+/// named is not in the row; the caller that wants it reads the branch.
 pub fn by_merge(row: &Write, change: &ChangeDigest) -> Option<Found> {
-    let Write::MergeAs { no, head, .. } = row else {
+    let Write::MergeAs { no, head, base, .. } = row else {
         return None;
     };
     if change.no != *no {
         return None;
     }
     let merged = matches!(change.state, ChangeState::Merged { .. });
-    Some(found(merged && change.head_commit == *head))
+    let there = change.head_commit == *head && change.base == *base;
+    Some(found(merged && there))
 }
 
 /// `TicketNote` and `CommentChange`: a comment made at or after `at`, the
@@ -190,8 +191,8 @@ mod tests {
     use std::num::NonZeroU64;
     use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World, FACTORY};
     use tehas_ports::{
-        AccountKind, Actor, BlueprintNo, Bound, Caller, ChangeNo, CommitId, Mark, Marker, MergeHow,
-        NoBlobs, Sha256, Site, Standing, State, Sum, TicketKey,
+        AccountKind, Actor, BlueprintNo, Bound, Branch, Caller, ChangeNo, CommitId, Mark, Marker,
+        MergeHow, NoBlobs, Sha256, Site, Standing, State, Sum, TicketKey,
     };
 
     fn ticket() -> TicketKey {
@@ -471,10 +472,36 @@ mod tests {
         Write::MergeAs {
             no: change(),
             head: head.clone(),
+            base: Branch::new("main").unwrap(),
             how: MergeHow::Squash,
             subject: None,
             drop_head: true,
         }
+    }
+
+    /// A change merged at the row's head into another branch than the row
+    /// names is not the merge the row asks for: it never settles as landed.
+    /// For the row that names the branch it was merged into, it does.
+    #[test]
+    fn a_merge_into_another_base_is_not_the_merge_the_row_asks_for() {
+        let world = World::new().change(9, "work", |c| c.title("work"));
+        world.push("next", "the next minor", FACTORY);
+        let head = world.head("work").unwrap();
+        let row = merge(&head);
+        world.move_base(9, "next");
+        let mut h = handles(&world);
+        let (since, bound) = (world.now(), Bound::new(50).unwrap());
+        assert_eq!(read(&row, &mut h, since, bound), Some(Found::NotSent));
+        world.merge_change(9, FACTORY);
+        let merged = digest(change(), &mut h, bound).unwrap();
+        assert!(matches!(merged.state, ChangeState::Merged { .. }));
+        assert_eq!(merged.head_commit, head);
+        assert_eq!(read(&row, &mut h, since, bound), Some(Found::NotSent));
+        let mut into_next = row;
+        if let Write::MergeAs { base, .. } = &mut into_next {
+            *base = Branch::new("next").unwrap();
+        }
+        assert_eq!(read(&into_next, &mut h, since, bound), Some(Found::Landed));
     }
 
     /// A merge is there when its change is merged at its head, and not
@@ -497,6 +524,7 @@ mod tests {
         let of_8 = Write::MergeAs {
             no: ChangeNo::new(8).unwrap(),
             head,
+            base: Branch::new("main").unwrap(),
             how: MergeHow::Squash,
             subject: None,
             drop_head: true,
