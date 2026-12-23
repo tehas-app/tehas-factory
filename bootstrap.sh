@@ -99,9 +99,12 @@ packages=(docker.io docker-compose-v2 docker-buildx git jq curl openssl rsync ut
 die() { echo "bootstrap: $*" >&2; exit 1; }
 
 # A download breaks in transit now and then: a TLS read cut short, a mirror
-# caught mid-sync. Each download of this script is tried once more after a
-# pause, as the sandbox build tries its apt steps, and a second failure is the
-# step's failure as before. The retry is said on a line of its own.
+# caught mid-sync. A step run through here is tried once more after a pause, as
+# the sandbox build tries its apt steps, and a second failure is the step's
+# failure as before: the apt steps, the files checked against versions.env,
+# npm ci, cargo install, the codebase-memory installer and the fetches of the
+# pi-rukas clone. The clone itself, the Rust toolchain and ls-remote are tried
+# once. The retry is said on a line of its own.
 again_wait=30
 again() { # <what> <command> [<arg>...]
   local what=$1

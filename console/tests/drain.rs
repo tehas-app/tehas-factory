@@ -124,6 +124,23 @@ fn with_nothing_running_the_limit_is_set_and_drain_is_done_at_once() {
     wrote_nothing(&s);
 }
 
+/// A drain that wrote its limit asks for a poll, so `tehas status` says
+/// the drain at once and not at the next timer; the same drain again asks
+/// for none (tehas-app/tehas-factory#5735).
+#[test]
+fn a_drain_that_wrote_its_limit_asks_for_a_poll() {
+    let (w, s) = host("asks");
+    let again = w.at().state(State::DispatchAgain);
+    let r = drain(&w, &[]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert!(again.exists(), "the drain waits for the timer");
+    fs::remove_file(&again).unwrap();
+    let r = drain(&w, &[]);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert!(!again.exists(), "the same drain asked for a poll");
+    wrote_nothing(&s);
+}
+
 #[test]
 fn a_cycle_still_running_is_exit_3_and_named() {
     let (w, s) = host("running");
