@@ -147,6 +147,14 @@ pub fn conflicts(tree: &str, branch: &str, head: &str) -> Judged {
     read("timeout", tree, branch, head)
 }
 
+/// git under a bound of time, with nothing to read: `wait` is `timeout`, or what
+/// a test puts in its place.
+pub(crate) fn bounded_git(wait: &str) -> Command {
+    let mut cmd = Command::new(wait);
+    cmd.args(["-k", "10", WAIT, "git"]).stdin(Stdio::null());
+    cmd
+}
+
 /// Start `wait` in front of the `merge-tree` of `tree`, and give back what it
 /// answered, or the fault of the start. A script the loader has not finished
 /// taking into page cache is still `Text file busy` (os error 26) to an `exec`
@@ -162,11 +170,10 @@ fn started(
 ) -> std::io::Result<std::process::Output> {
     let mut tries = 0;
     loop {
-        let started = Command::new(wait)
-            .args(["-k", "10", WAIT, "git", "-C", tree, "merge-tree"])
+        let started = bounded_git(wait)
+            .args(["-C", tree, "merge-tree"])
             .args(["--write-tree", "--name-only", "--no-messages", "-z"])
             .args([base, head])
-            .stdin(Stdio::null())
             .output();
         match started {
             Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 200 => {

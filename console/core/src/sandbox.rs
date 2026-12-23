@@ -620,9 +620,7 @@ pub fn push_check(
     at: &CheckMounts,
     image: &str,
 ) -> Vec<String> {
-    let mut w = words(&["docker", "run", NEVER_PULL, "--rm"]);
-    w.extend_from_slice(security);
-    w.extend(words(&["--user", user, "-e", "HOME=/home/vscode"]));
+    let mut w = short_run(security, user);
     w.extend_from_slice(env);
     w.extend_from_slice(network);
     w.extend(words(&[
@@ -666,9 +664,7 @@ pub fn install_run(
     image: &str,
     script: &str,
 ) -> Vec<String> {
-    let mut w = words(&["docker", "run", NEVER_PULL, "--rm"]);
-    w.extend_from_slice(held);
-    w.extend(words(&["--user", user, "-e", "HOME=/home/vscode"]));
+    let mut w = short_run(held, user);
     w.extend_from_slice(network);
     w.extend(words(&["-w", tree, "-v", &format!("{host}:{tree}")]));
     w.extend(words(&["--entrypoint", "bash", image]));
@@ -895,6 +891,15 @@ pub fn caps_wait() -> Result<u64, &'static str> {
     } else {
         Err(CAPS_WAIT_SHAPE)
     }
+}
+
+/// The start of a container that does one thing and is gone: what holds it, and
+/// the user it runs as.
+fn short_run(held: &[String], user: &str) -> Vec<String> {
+    let mut w = words(&["docker", "run", NEVER_PULL, "--rm"]);
+    w.extend_from_slice(held);
+    w.extend(words(&["--user", user, "-e", "HOME=/home/vscode"]));
+    w
 }
 
 fn words(list: &[&str]) -> Vec<String> {

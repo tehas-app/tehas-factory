@@ -37,7 +37,7 @@
 "console/cycle/src/host.rs" = { count = 1, why = "timeout bounds a host's call" }
 "console/cycle/src/index.rs" = { count = 7, why = "mktemp and git keep a cycle's index" }
 "console/cycle/src/main.rs" = { count = 1, why = "the cycle's entry execs a program of the instance's root" }
-"console/cycle/src/merge.rs" = { count = 2, why = "timeout bounds the git that makes and reads the merge, and the one run of the coding agent that resolves it" }
+"console/cycle/src/merge.rs" = { count = 1, why = "timeout bounds the one run of the coding agent that resolves a conflict; its git starts in conflict.rs" }
 "console/cycle/src/prepare.rs" = { count = 9, why = "git and timeout ready a work tree" }
 "console/cycle/src/renew.rs" = { count = 1, why = "the cycle's token renewer runs its token program again for the life of a cycle, so the token a container reads never runs out" }
 "console/cycle/src/sandbox.rs" = { count = 1, why = "timeout and sh run a cycle's steps confined" }

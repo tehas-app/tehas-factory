@@ -17,9 +17,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use tehas_core::sandbox::{self, ResolveRun};
 
-/// The seconds of one git command, and of the agent's run: the longest of the
-/// thirty measured took under six minutes.
-const GIT_WAIT: &str = "120";
+/// The seconds of the agent's run: the longest of the thirty measured took under
+/// six minutes.
 pub const RUN_WAIT: u64 = 900;
 
 /// The most subjects of one side the agent is shown, and their length.
@@ -67,11 +66,8 @@ fn verb<'a>(args: &[&'a str]) -> &'a str {
 /// its exit status, which the caller judges.
 fn git(repo: &Path, index: Option<&Path>, args: &[&str]) -> Result<(i32, Vec<u8>), No> {
     let verb = verb(args);
-    let mut cmd = Command::new("timeout");
-    cmd.args(["-k", "10", GIT_WAIT, "git", "--literal-pathspecs", "-C"])
-        .arg(repo)
-        .args(args)
-        .stdin(Stdio::null());
+    let mut cmd = crate::conflict::bounded_git("timeout");
+    cmd.args(["--literal-pathspecs", "-C"]).arg(repo).args(args);
     if let Some(index) = index {
         cmd.env("GIT_INDEX_FILE", index);
     }
