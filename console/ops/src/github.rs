@@ -1280,7 +1280,7 @@ fn lend_refused(app: &App, narrowing: &Narrowing, why: &Outcome) -> u8 {
         .then(|| app.jwt())
         .flatten()
         .and_then(|jwt| installation_answer(&jwt, repo))
-        .filter(|answer| answer["permissions"].is_object());
+        .filter(|answer| answer.permissions.is_some());
     let lacking = answer
         .as_ref()
         .map_or_else(Vec::new, |answer| lacking(answer, table));
@@ -1302,23 +1302,34 @@ fn lend_refused(app: &App, narrowing: &Narrowing, why: &Outcome) -> u8 {
     tehas_core::token_ask::NOT_GRANTED
 }
 
+/// The App's installation on a repository, as the code host answers it.
+#[derive(serde::Deserialize)]
+struct Installation {
+    id: Option<u64>,
+    /// The level held of each permission, by its name.
+    permissions: Option<std::collections::BTreeMap<String, String>>,
+}
+
 /// The code host's answer for the App's installation on `repo`, read with
 /// the App's own credential; None where it could not be had.
-fn installation_answer(jwt: &str, repo: &str) -> Option<Value> {
+fn installation_answer(jwt: &str, repo: &str) -> Option<Installation> {
     let answer = curl(jwt, &[], &installation_place(repo))?;
     serde_json::from_slice(&answer).ok()
 }
 
-/// The permissions of `table` the installation of `answer` holds less of:
+/// The permissions of `table` the `installation` holds less of:
 /// each by its name, the level asked and the level held.
 fn lacking<'a>(
-    answer: &'a Value,
+    installation: &'a Installation,
     table: &[(&'static str, &'static str)],
 ) -> Vec<(&'static str, &'static str, &'a str)> {
+    let held = installation.permissions.as_ref();
     table
         .iter()
         .map(|&(what, level)| {
-            let have = answer["permissions"][what].as_str().unwrap_or("none");
+            let have = held
+                .and_then(|p| p.get(what))
+                .map_or("none", String::as_str);
             (what, level, have)
         })
         .filter(|(_, level, have)| level_rank(have) < level_rank(level))
@@ -2738,7 +2749,7 @@ fn installation_check(
         eprintln!("tehas adapter-token: the app's installation could not be looked up on {repo}");
         return 1;
     };
-    if !answer["id"].is_number() {
+    if answer.id.is_none() {
         eprintln!(
             "tehas adapter-token: the app is not installed here on {repo}; install the app on it"
         );

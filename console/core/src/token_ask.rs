@@ -606,7 +606,7 @@ mod tests {
     #[test]
     fn the_lends_folder_is_no_other_rows() {
         assert_eq!(Row::Lend.word(), Some("--lend"));
-        assert_eq!(Row::Lend.kept_dir().relative(), "state/adapter-lend");
+        assert_eq!(Row::Lend.kept_dir(), TokenDir::Lend);
         for row in [Row::Host, Row::Cycle, Row::Session, Row::Read, Row::Release] {
             assert_ne!(row.kept_dir(), Row::Lend.kept_dir(), "{row:?}");
             assert_ne!(row.word(), Row::Lend.word(), "{row:?}");
@@ -618,8 +618,8 @@ mod tests {
     /// are read by the second value.
     fn lending(house: &House, lend: &str) -> (Program, impl Fn() -> Vec<String>) {
         let home = house.0.join("home");
-        for (dir, token) in [("adapter-lend", "ghs_lend"), ("adapter-cycle", "ghs_cycle")] {
-            let dir = home.join("state").join(dir);
+        for (dir, token) in [(TokenDir::Lend, "ghs_lend"), (TokenDir::Cycle, "ghs_cycle")] {
+            let dir = Home::new(&home).token_dir(dir);
             std::fs::create_dir_all(&dir).expect("the folder stands");
             std::fs::write(dir.join("token"), format!("{token}\n")).expect("kept");
             std::fs::write(dir.join("token.expires"), "4102444800\n").expect("kept");
