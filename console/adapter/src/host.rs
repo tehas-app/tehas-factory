@@ -1655,6 +1655,11 @@ impl Data {
         }
         // The person's plan stands over the call the table named.
         let carried = planned.is_some();
+        if planned.as_ref().is_some_and(|plan| plan.routes.is_empty()) {
+            // Refused whole: the desk keeps it, so the end can say that a
+            // person is not served this.
+            self.desk.refused_person();
+        }
         call = planned.unwrap_or(call);
         #[cfg(test)]
         {
@@ -3476,6 +3481,9 @@ mod tests {
             begun.routes.is_empty() && begun.writes == 0,
             "a route naming an account from the adapter is no route of a person's call"
         );
+        // The call is no method a person is served, so the refusal is the
+        // component's to word, as before.
+        assert!(!d.desk.person_refused());
         assert!(d.lent_person.is_none(), "nothing of the call was sent");
     }
 
@@ -3625,6 +3633,11 @@ mod tests {
     /// repository and one planned write method, its route as the law
     /// names it.
     fn person_law_data(route: tehas_adapter_api::http::grant::Route) -> Data {
+        person_law_data_of("tickets.file", route)
+    }
+
+    /// [`person_law_data`], the route's method named `method`.
+    fn person_law_data_of(method: &str, route: tehas_adapter_api::http::grant::Route) -> Data {
         let reach = tehas_ports::Reach {
             roots: vec![tehas_ports::Root {
                 origin: "up".to_string(),
@@ -3643,7 +3656,7 @@ mod tests {
         let fills = vec![Fill::Loaded; route.vars.len()];
         let mut methods = BTreeMap::new();
         methods.insert(
-            "tickets.file".to_string(),
+            method.to_string(),
             Routed {
                 credential: Credential::Factory,
                 writes: 1,
@@ -3724,27 +3737,27 @@ mod tests {
         );
     }
 
-    /// An `owner` from the wire refuses the whole method, wherever else
-    /// the route stands with the instance.
-    #[test]
-    fn an_owner_from_the_wire_refuses_the_whole_method() {
+    /// The route that files an issue, its owner filled by `owner` and its
+    /// repository by the instance's word.
+    fn filing_route(
+        owner: tehas_adapter_api::http::grant::Var,
+    ) -> tehas_adapter_api::http::grant::Route {
         let mut route = plain_route("/repos/{owner}/{repo}/issues");
         route.method = "POST".to_string();
         route.write = true;
         route.idempotent = false;
         route.body = Some(1024);
-        route.vars = vec![
-            (
-                "owner".to_string(),
-                tehas_adapter_api::http::grant::Var::Adapter(
-                    tehas_adapter_api::http::grant::Type::Login,
-                ),
-            ),
-            (
-                "repo".to_string(),
-                tehas_adapter_api::http::grant::Var::Instance("tehas-factory".to_string()),
-            ),
-        ];
+        let repo = tehas_adapter_api::http::grant::Var::Instance("tehas-factory".to_string());
+        route.vars = vec![("owner".to_string(), owner), ("repo".to_string(), repo)];
+        route
+    }
+
+    /// An `owner` from the wire refuses the whole method, wherever else
+    /// the route stands with the instance.
+    #[test]
+    fn an_owner_from_the_wire_refuses_the_whole_method() {
+        use tehas_adapter_api::http::grant::{Type, Var};
+        let route = filing_route(Var::Adapter(Type::Login));
         let none = |_name: &str| None;
         let call = person_law_data(route).person_call("tickets.file", &none);
         let call = call.expect("the plan is made and refused");
@@ -3752,6 +3765,34 @@ mod tests {
             call.routes.is_empty() && call.writes == 0,
             "an owner from the wire is no word of the instance"
         );
+    }
+
+    /// A served method the plan refuses whole begins with no route, no
+    /// write and nothing sent, as it did, and the desk is told so; one the
+    /// plan lets go is not told of.
+    #[test]
+    fn a_served_call_the_plan_refuses_is_told_to_the_desk() {
+        let none = |_name: &str| None;
+        use tehas_adapter_api::http::grant::{Type, Var};
+        for refused in [true, false] {
+            // An owner from the wire is no word of the instance.
+            let owner = if refused {
+                Var::Adapter(Type::Login)
+            } else {
+                Var::Instance("tehas-app".to_string())
+            };
+            // A method of the list a person is served, by the table's word.
+            let mut d = person_law_data_of("ticket-writes.mark", filing_route(owner));
+            d.test_person = Some(law_person_token());
+            d.enter(
+                Some(("ticket-writes.mark", &none)),
+                At::new(now_secs() + 30),
+            );
+            let begun = d.last.clone().expect("a call began");
+            assert_eq!(begun.routes.is_empty(), refused);
+            assert_eq!(begun.writes == 0, refused);
+            assert_eq!(d.desk.person_refused(), refused);
+        }
     }
 
     /// The label route of the writers goes whole under the person: a

@@ -95,6 +95,8 @@ pub enum State {
     PluginDayLock,
     /// The files of the plugins' tickets, kept for the cycles given them.
     PluginFiles,
+    /// The writes dev sessions sent on a person's own token.
+    PersonWrites,
     /// When the platform was last fetched.
     PlatformFetch,
     /// The newest release, as last fetched.
@@ -183,6 +185,7 @@ impl State {
             State::PluginDay => "state/plugin-day.json",
             State::PluginDayLock => "state/plugin-day.lock",
             State::PluginFiles => "state/plugin-files",
+            State::PersonWrites => "state/person-writes.log",
             State::PlatformFetch => "state/platform-fetch",
             State::PlatformNewest => "state/platform-newest",
             State::PublishLock => "state/publish.lock",
@@ -565,6 +568,7 @@ mod tests {
             (State::PluginDay, "/h/state/plugin-day.json"),
             (State::PluginDayLock, "/h/state/plugin-day.lock"),
             (State::PluginFiles, "/h/state/plugin-files"),
+            (State::PersonWrites, "/h/state/person-writes.log"),
             (State::PlatformFetch, "/h/state/platform-fetch"),
             (State::PlatformNewest, "/h/state/platform-newest"),
             (State::PublishLock, "/h/state/publish.lock"),

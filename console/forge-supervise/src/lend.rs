@@ -10,6 +10,13 @@
 //! | a planning turn | every port | the turn's own | `Ours(Session)` |
 //! | a dev session on a person's token | the person's methods | the person's own | `Person` |
 //!
+//! On the upstream path no token of the factory's is lent and none crosses
+//! the socket, a person's own aside, which is lent on either path: the lender
+//! names the scope word of each call instead ([`Upstream`]), and
+//! the host reads what the word may do on the call's port
+//! (`tehas_adapter_api::stamp::bound`), never more than the token of the
+//! table above.
+//!
 //! The app token writes as the cycle, never as `Full`, so the host checks
 //! the text of a blueprint or ticket write a second time. A person's
 //! session admits only the methods a person's token serves
@@ -17,11 +24,13 @@
 //! the list, before a token is chosen.
 
 use std::net::IpAddr;
+use std::sync::Arc;
 
 use tehas_adapter_api::lend::serves_person;
 use tehas_adapter_api::may;
+use tehas_adapter_api::site;
 use tehas_adapter_api::sockets::Port;
-use tehas_ports::{Actor, PersonKey, PersonToken, Scope, Token};
+use tehas_ports::{Actor, Outcome, PersonKey, PersonToken, Scope, Token};
 
 use crate::allow;
 
@@ -85,7 +94,14 @@ pub trait Lender: Send + Sync {
     /// A token of `from` (never [`Source::Person`]) for one call or one
     /// renewal; None when there is none to give.
     fn token(&self, from: Source) -> Option<Token>;
-    /// The person's own token and account; None when there is none.
+    /// On the upstream path, the scope word every call of `who` carries in
+    /// place of a token; None on the direct path, and for a person's
+    /// session, whose own token is lent on either.
+    fn stamped(&self, _who: &Who) -> Option<Scope> {
+        None
+    }
+    /// The person's own token and account, asked at each call and kept past
+    /// none; None when there is none to lend, and the call is signed-out.
     fn person(&self) -> Option<PersonToken> {
         None
     }
@@ -95,7 +111,33 @@ pub trait Lender: Send + Sync {
     }
 }
 
-/// Why a call is not admitted. Each answers the container `Forbidden`.
+/// The lender of the upstream path, for every session on the factory's own
+/// credential: a scope word and the upstream's addresses, and no token.
+pub struct Upstream {
+    /// The upstream's addresses, resolved for each call. Where they give
+    /// none the host holds the call.
+    pub names: Arc<dyn site::Lender>,
+    /// The instance's own setting: its calls name the read scope alone. The
+    /// host does not know the setting, so it is said here.
+    pub read_only: bool,
+}
+
+impl Lender for Upstream {
+    fn token(&self, _from: Source) -> Option<Token> {
+        None
+    }
+
+    fn stamped(&self, who: &Who) -> Option<Scope> {
+        who.scope()
+            .map(|own| if self.read_only { Scope::Read } else { own })
+    }
+
+    fn resolved(&self) -> Vec<(String, Vec<IpAddr>)> {
+        self.names.resolved(None)
+    }
+}
+
+/// Why a call is not admitted: before anything is sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     /// No row of the list names it.
@@ -107,6 +149,18 @@ pub enum Refusal {
     Person,
     /// The scope does not allow it (`tehas_adapter_api::may`).
     Scope,
+}
+
+impl Refusal {
+    /// What the container is answered: `forbidden`, and for a row of the
+    /// list that no person's token serves yet `refused` of `unsupported`,
+    /// which its client says as not served.
+    pub fn outcome(self) -> Outcome {
+        match self {
+            Refusal::Person => Outcome::Refused(tehas_ports::Refusal::Unsupported),
+            Refusal::Unlisted | Refusal::Grant | Refusal::Scope => Outcome::Forbidden,
+        }
+    }
 }
 
 /// The lend of an admitted call on `port`: total, one row for each

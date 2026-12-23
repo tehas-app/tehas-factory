@@ -388,7 +388,8 @@ fn unsettled_host() -> Host {
             });
         }
     });
-    Host { dir, seen }
+    let named = Arc::default();
+    Host { dir, seen, named }
 }
 
 /// Two connections of one cycle open one title at once, and the host may

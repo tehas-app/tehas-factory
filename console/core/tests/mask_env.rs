@@ -9,6 +9,7 @@
 //! inside a LazyLock, and a panic
 //! there poisons it, so every later mask of the process would panic with
 //! it. The test sets variables, so it stands alone in its own binary.
+#![cfg(feature = "mask")]
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;

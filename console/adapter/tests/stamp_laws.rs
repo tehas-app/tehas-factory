@@ -12,6 +12,8 @@
 //! through an upstream.
 
 pub mod common;
+#[path = "stamp_laws/forge.rs"]
+mod forge;
 
 use std::collections::VecDeque;
 use std::fs;
@@ -485,6 +487,7 @@ fn the_frames_stamp_reaches_the_gate_on_its_thread_alone_and_is_gone_at_the_next
         looks[0].stamp,
         Stamp {
             request: Some([3; 16]),
+            port: Some(Port::Tickets),
             scope: Some(p::Scope::Cycle),
             resolved: resolved.clone(),
         }
@@ -502,7 +505,13 @@ fn the_frames_stamp_reaches_the_gate_on_its_thread_alone_and_is_gone_at_the_next
     );
     // The next call brought none: nothing of the last is left, and its
     // request is held for want of an address.
-    assert_eq!(looks[1].stamp, Stamp::default());
+    assert_eq!(
+        looks[1].stamp,
+        Stamp {
+            port: Some(Port::Tickets),
+            ..Stamp::default()
+        }
+    );
     assert!(looks[1].wire.is_empty());
     assert_eq!(
         looks[1].sent,
@@ -522,7 +531,7 @@ fn the_frames_stamp_reaches_the_gate_on_its_thread_alone_and_is_gone_at_the_next
 #[test]
 fn a_writing_scope_on_a_read_socket_is_forbidden_before_anything_runs() {
     let rig = Rig::start();
-    let write = || vec![("scope", text("full"))];
+    let write = |word: &str| vec![("scope", text(word))];
     let read = || vec![("scope", text("read"))];
     let files = || vec![("scope", text("files"))];
     for (socket, port) in [
@@ -531,12 +540,14 @@ fn a_writing_scope_on_a_read_socket_is_forbidden_before_anything_runs() {
     ] {
         let mut conn = rig.connect(socket);
         let before = rig.looks().len();
-        let end = open(&mut conn, port, write());
-        assert_eq!(
-            end,
-            End::Outcome(p::Outcome::Forbidden, None),
-            "{socket:?}: a writing scope on a socket of reads"
-        );
+        for word in ["full", "agent", "session", "cycle", "cycle-merge"] {
+            let end = open(&mut conn, port, write(word));
+            assert_eq!(
+                end,
+                End::Outcome(p::Outcome::Forbidden, None),
+                "{socket:?}: the writing scope {word} on a socket of reads"
+            );
+        }
         assert_eq!(rig.looks().len(), before, "{socket:?}: nothing ran");
         let end = open(&mut conn, port, read());
         assert!(opened(&end), "{socket:?}: reads are taken: {end:?}");
@@ -547,7 +558,7 @@ fn a_writing_scope_on_a_read_socket_is_forbidden_before_anything_runs() {
     }
     for socket in [Socket::Dispatch, Socket::Cycle, Socket::Console] {
         let mut conn = rig.connect(socket);
-        let end = open(&mut conn, Port::Tickets, write());
+        let end = open(&mut conn, Port::Tickets, write("full"));
         assert!(
             opened(&end),
             "{socket:?}: a socket of writes takes it: {end:?}"
@@ -1054,6 +1065,13 @@ mod loopback {
     /// The client and the server together: the client the settings of a
     /// host name, and the loopback that reads its requests.
     pub(super) fn pair() -> (Upstream, Arc<Mutex<Vec<String>>>) {
+        pair_answering(&[OK])
+    }
+
+    /// As [`pair`], each request answered with `answer`.
+    pub(super) fn pair_answering(
+        answers: &'static [&'static [u8]],
+    ) -> (Upstream, Arc<Mutex<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("loopback listens");
         let port = listener.local_addr().expect("a port").port();
         let creds = temp();
@@ -1069,7 +1087,7 @@ mod loopback {
                     Ok(conn) => StreamOwned::new(conn, tcp),
                     Err(_) => return,
                 };
-                serve_one(stream, &reading);
+                serve_one(stream, &reading, answers);
             }
         });
         let up = tehas_adapter::egress::config::load(&|name| match name {
@@ -1083,10 +1101,13 @@ mod loopback {
         (up, seen)
     }
 
-    /// One connection: read the request, answer, let go.
+    /// One connection: read the request, answer it with the answer of its
+    /// place, the last one from there on, and let go. An empty answer is a
+    /// request read and never answered.
     fn serve_one(
         mut stream: StreamOwned<ServerConnection, TcpStream>,
         seen: &Arc<Mutex<Vec<String>>>,
+        answers: &[&[u8]],
     ) {
         let mut plain: Vec<u8> = Vec::new();
         let mut buf = [0u8; 16 << 10];
@@ -1099,10 +1120,12 @@ mod loopback {
                 Ok(n) => plain.extend_from_slice(&buf[..n]),
             }
         }
-        seen.lock()
-            .expect("one lock")
-            .push(String::from_utf8_lossy(&plain).to_lowercase());
-        let _ = stream.write_all(OK);
+        let place = {
+            let mut seen = seen.lock().expect("one lock");
+            seen.push(String::from_utf8_lossy(&plain).to_lowercase());
+            seen.len().min(answers.len()) - 1
+        };
+        let _ = stream.write_all(answers[place]);
         stream.conn.send_close_notify();
         let _ = stream.flush();
     }

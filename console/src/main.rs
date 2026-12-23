@@ -500,8 +500,7 @@ mod wiring {
                 &p::Actor::Person(p::PersonKey::new(login)),
                 p::Caller::new("dev.token"),
             )?;
-            let account = identity.me()?;
-            Ok(account.login.as_str().to_string())
+            identity.me()
         }))
     }
 

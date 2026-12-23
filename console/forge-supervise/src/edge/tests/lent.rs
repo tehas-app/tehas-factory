@@ -56,10 +56,14 @@ fn the_reads_of_checks_and_runs_carry_the_lend_and_an_issue_write_the_apps() {
 fn no_merge_of_a_container_is_sent() {
     let host = Host::start();
     let commit = p::CommitId::new("0123456789abcdef0123456789abcdef01234567").expect("a commit");
-    let args = encode(&(ch(4), commit, p::MergeHow::Squash)).expect("encodes");
+    let how = p::MergeHow::Squash;
+    let merge = encode(&(ch(4), &commit, how)).expect("encodes");
+    let merge_as = encode(&(ch(4), &commit, how, Some("a subject"), true)).expect("encodes");
     let mut asked = 0;
     for who in CONTAINERS {
-        for method in ["merge", "merge-as"] {
+        for (method, args) in [("merge", &merge), ("merge-as", &merge_as)] {
+            let taken = crate::args::retyped(Port::CodeHostWrites, method, args);
+            assert!(taken.is_ok(), "{method}: the host would take these");
             for args in [args.clone(), Item::Null] {
                 let mut c = Container::on(edge(host.dir.clone(), who.clone()));
                 c.ask(Port::CodeHostWrites, method, args);

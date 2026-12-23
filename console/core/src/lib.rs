@@ -7,6 +7,8 @@ pub mod accounts;
 pub mod adapter_fails;
 #[cfg(feature = "mask")]
 pub mod approval;
+#[cfg(feature = "mask")]
+pub mod asks;
 pub mod attach_env;
 pub mod blockers;
 #[cfg(feature = "mask")]
@@ -57,6 +59,7 @@ pub mod outcome;
 pub mod outside;
 pub mod parts;
 pub mod pause;
+pub mod person_log;
 pub mod plan;
 pub mod plugin;
 pub mod poll_cost;

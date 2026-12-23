@@ -169,11 +169,12 @@ pub fn edit_at(
     encode(&(no, title, body, p::MarkerEdit::default(), since)).map_err(|_| Unsent::Unread)
 }
 
-/// The revision a blueprint read answered, or None where the answer is
-/// none.
-pub fn revision_of(answer: &Item) -> Option<p::Revision> {
-    let read: p::Got<p::Blueprint> = decode(answer).ok()?;
-    read.ok().map(|b| b.revision)
+/// The revision a blueprint read answered, or the outcome the read ended
+/// with: a read that failed is never told as an issue that is not there.
+pub fn revision_of(answer: &Item) -> p::Got<p::Revision> {
+    let read: p::Got<p::Blueprint> =
+        decode(answer).map_err(|_| p::Outcome::Unread(p::Unread::Malformed))?;
+    read.map(|b| b.revision)
 }
 
 #[cfg(test)]

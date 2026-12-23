@@ -61,8 +61,9 @@ Amended 2026-12-23. [Cycle inputs](#cycle-inputs) freezes what is mounted in
 a cycle's container. For 2.3 it is given one mount more: the folder of its
 supervisor's socket, `<workspace>.state/forge`, at `/run/tehas/forge`,
 read-only. The folder holds one socket, `forge.sock`, bound by `tehas work`
-on the host with mode 0600 in a folder of mode 0700, and no token: the
-supervisor keeps its tokens in its own memory and lends each call its own.
+on the host with mode 0600 in a folder of mode 0700, and no token: on the
+direct path the supervisor keeps its tokens in its own memory and lends each
+call its own.
 No variable is added, and no other mount changes. The relay's mount stays
 until the relay goes; its removal joins this entry then.
 
@@ -77,6 +78,58 @@ ends, or when the command stops before. They set no mark of their own: the
 supervisor rides the cycles' socket, and the command's own calls keep the
 console's.
 
+Where the host names an upstream (`TEHAS_ADAPTER_UPSTREAM`) the socket is
+served the same way, and for these containers no token is made, held or lent.
+Each call carries a scope word, and the adapter host itself writes what the
+upstream may lend that one call, by the word and the port, as one of three
+words: a cycle's calls on the ports `blueprint-writes` and `ticket-writes` go
+as `cycle-issues` (Issues write, Metadata read), a read on such a port, as the
+one inside an edit, among them; every other call of a cycle, a turn or a
+session on the App's token goes as `cycle-lend` (the permissions of `tehasbot
+adapter-token --lend`), and every call of theirs on a read-only instance as
+`read`. A container's frame that names a scope is refused. A merge that one of
+them asks is refused before anything is sent, as on the direct path.
+
+A dev session on a person's token (`--login`) has it too, served as that
+person. Each call is asked with the person's own token and no other. The
+command reads it from the login's folder at that call, with its end and the
+account the provider said it is, and keeps it past none. A token that is
+gone, past its end or of another account answers `signed-out`, and nothing
+is sent. The token is in no frame and no reply of the container's. Behind an
+upstream it is the same: the call goes there with the person's token, as the
+login check's does, and with no scope word. Its supervisor rides the
+console's socket, the one that serves a person's token, with one connection
+at most and only while a call waits. The methods it is served are those a
+person's token serves ([the adapter host](#adapter)), `merge-as` among them
+where the person may merge, but for an issue's `edit` and the workflow runs,
+which answer `refused` of `unsupported` with nothing sent. What it writes is
+the person's own and is never marked as the factory's. On a
+[read-only](/operating#read-only) instance it writes nothing.
+
+The dispatcher takes some labels and comments of an allowed account as that
+person's word to start work, and cannot tell the person from a session that
+writes in their name. So the supervisor refuses these from a person's
+session before anything of them is sent, as `forbidden` with a `rule` of one
+word:
+
+- `person-mark`: `mark`, `unmark` and `ensure-mark` of a label of tehas's
+  own, by the names the instance gives them, in any case, and of any name
+  that begins with `tehas:`. Only `tehas:refine` and `tehas:finish` pass,
+  which start no cycle by themselves. Labels that are not tehas's pass.
+- `person-start`: a comment, on an issue or a pull request, that has the
+  form of [an approval](/operating#approving-with-a-comment), whether or not
+  that setting is on, or that holds the opening of a `tehas:blocked` marker.
+- `person-retry`: a comment whose whole text is `retry`, `retry-text` or the
+  label of one of the two.
+
+Each write of a person's session that was sent leaves one line in
+`~/tehas/state/person-writes.log`: the time, the login, the method, the
+number and how it ended, `maybe-sent` where that is not known. No title,
+text or token is in it. The file is of mode 600, no container is given it,
+no link is followed at its name, and past 1 MiB its older half goes. A line
+that cannot be written stops no write and is said once on the session's
+terminal. A command killed during a call leaves no line of that call.
+
 Its writes are held to the project's id on record as the relay's are: the
 first write on each of its connections to the adapter host asks the
 project's id there, and a project deleted and made again under its name, or
@@ -84,33 +137,70 @@ a record that cannot be read, is written on through neither road.
 
 Known limits of forge.sock in 2.3:
 
-- It is served on the direct path alone. Where the host names an upstream
-  (`TEHAS_ADAPTER_UPSTREAM`), `tehas work`, `tehas plan` and `tehas dev`
-  start no supervisor and say so in one line, and the relay serves the
-  cycle's issue writes.
-- `tehas plan` and `tehas dev` start none either where the console finds
-  no adapter host.
-- The supervisor keeps the App's token in its memory for the cycle's life,
-  renewed as it ages, where the relay asks for it at each write.
-- Its calls but a cycle's issue writes are lent the token of
-  `tehasbot adapter-token --lend`: the container's own permissions with
+- An upstream that does not know the words `cycle-lend` and `cycle-issues`
+  refuses the call. The container is answered `forbidden` with the word
+  `not-served`: the upstream does not serve this call yet. The call is not
+  asked again, and never under a wider word. A write refused so is none of the
+  cycle's 50. The relay serves a cycle's issue writes there as before, and a
+  read-only instance's calls are served. So are those of a session on a
+  person's token, which carry no word: what is not served to it is told
+  `refused` of `unsupported`.
+- Behind an upstream an App installation without read on Actions, Checks or
+  Statuses has every call that goes as `cycle-lend` refused, and where a
+  project's id is on record a cycle's issue writes through the socket too, for
+  the id is asked first. The direct path lends the container's own token there;
+  the upstream path has no such fallback. Grant the App read on Actions, Checks
+  and Commit statuses, and accept the new permissions on its installation.
+- [Read-only](/operating#read-only) is read when a session starts. Behind an
+  upstream a cycle, a turn or a dev session that is open when
+  `TEHAS_READ_ONLY=on` is set keeps the word it began with, and on either path
+  a cycle's rules and a person's session keep what they began with: they may
+  write until they end.
+- `tehas plan` and `tehas dev` start none where the console finds
+  no adapter host. For a session on a person's token one line says that the
+  container has no code host command.
+- On the direct path the supervisor keeps the App's token in its memory for
+  the cycle's life, renewed as it ages, where the relay asks for it at each
+  write.
+- On the direct path its calls but a cycle's issue writes and a person's are
+  lent the token of `tehasbot adapter-token --lend`: the container's own permissions with
   Actions, Checks and Statuses read, kept in `state/adapter-lend` (mode 700)
   and given to no container. Where the installation lacks one of those reads
   the container's own token is lent, a line says so, and the code host
   refuses the reads of checks and runs.
 - A supervisor holds at most 2 of the cycles' socket's 4 places, and a
-  planning turn's and a dev session's ride the same socket as a cycle's.
-  Any two busy supervisors, of cycles, turns or sessions, fill the 4, and a
-  further call of any of them, a cycle's status pass and its attachment
-  checker included, is refused unsent until a place frees
+  planning turn's and a dev session's on the App's token ride the same
+  socket as a cycle's. Any two busy supervisors, of cycles, turns or
+  sessions, fill the 4, and a further call of any of them, a cycle's status
+  pass and its attachment checker included, is refused unsent until a place
+  frees
   ([the cycles' socket](#adapter)).
 - A planning turn's and a dev session's writes through it are not held to
   the relay's rules, which bind a cycle's writes alone: no count of 50, no
   mask, and their mentions are not broken. The session's scope still
-  holds them to the writes of changes; it writes no issue.
-- A dev session on a person's token (`--login`) is not served forge.sock:
-  the host serves a person's token on the console's socket alone, which a
-  supervisor never rides. The folder is mounted, and nothing listens.
+  holds them to the writes of changes; it writes no issue. A session on a
+  person's token has no such scope: it writes what the methods it is served
+  and the person's own rights allow, issues too.
+- A method served to a person's token may still be refused whole, with
+  nothing sent: the adapter host refuses a person's call whose routes in the
+  adapter hold a GraphQL document or a search. With the GitHub adapter of
+  this release these are `blueprint`, `comments` and `search` of issues,
+  `ticket`, `recent` and `marks` of tickets, and `change`, `changes` and
+  `conversation` of pull requests. A session on a person's token hears each
+  as `refused` of `unsupported`: not served yet.
+- What a person's session can still do to work the person approved: where the
+  person set `tehas:plan`, a comment of the session steers that plan, and
+  [a plan without open points](/operating#a-plan-with-no-open-points) is then
+  built. A merge, or an edit of a pull request that no longer names an issue
+  it closes, can end what held a start the person had approved. So can
+  `tehas:refine`: where its plan is filed as a new issue and the old one is
+  closed, an approved issue that waited for the old one starts. And with
+  `TEHAS_MILLWRIGHT_EPICS=on` and a millwright app of its own, a part of an
+  epic the person approved can start with the text a refine wrote, once the
+  millwright sets `tehas:ready` on it.
+- A call of a person's session holds one place of the console's socket while
+  it runs, the kept one where that is free. A person's command that asks in
+  that moment takes a shared place, and is refused where all 13 are taken.
 - A socket path past 107 bytes, which a long `TEHAS_WORK_DIR`, a long
   project name or a long session name makes, cannot be bound: the cycle,
   turn or session runs without it and says so in one line, and a cycle's
@@ -2194,7 +2284,13 @@ and no `building` mark.
   change first and deletes only its own branch, never a branch of another
   project or the default branch; the answer names a branch that was kept.
   A person's own token is served both
-  reads and both writes. The host serves a component of 3.1.0 its `runs`
+  reads and both writes. For the forge.sock of a session on a person's token
+  it is served twenty methods more: an issue read, its comments and the
+  search of issues; a ticket, the recent ones and their labels; an issue
+  opened, edited and commented on; a label set, taken off and made; a change
+  and the list of changes, its reviews, conversation and checks; and a
+  change opened, edited and commented on. The console's socket alone serves
+  them to it. The host serves a component of 3.1.0 its `runs`
   too, a read: a page of the newest runs a filter takes, with `more`, and
   one run by its number. The dispatcher's, the cycle's, the console's, the
   MCP server's and the agent's sockets serve them; the plugin gate's does
@@ -2238,9 +2334,11 @@ and no `building` mark.
   no port the console's does not. The mark passes on to what those
   programs start in turn; the closed start of an attachment checker
   drops it, and a cycle sets it again on the checker it starts. A forge
-  supervisor, a cycle's, a planning turn's or a dev session's, rides the
-  cycles' socket alone, never the console's, and holds at most 2 of the 4
-  places: any two busy supervisors fill them, and a further call of any of
+  supervisor, a cycle's, a planning turn's or a dev session's on the App's
+  token, rides the cycles' socket alone, never the console's, and holds at
+  most 2 of the 4 places. That of a session on a person's token rides the
+  console's alone, with one connection and only while a call waits. On the
+  cycles' socket any two busy supervisors fill them, and a further call of any of
   them, a cycle's status pass and checker included, is refused unsent
   until a place frees. So no more than 4 cycles'
   host connections, checkers and status passes included, run at once

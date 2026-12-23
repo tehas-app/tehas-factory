@@ -97,17 +97,21 @@ pub fn was_held<T>(answer: &Result<T, Outcome>) -> bool {
     matches!(answer, Err(Outcome::Refused(Refusal::ReadOnly)))
 }
 
+/// Keep the line of `what` in the log of `home` and say nothing: for a
+/// writer whose answer already says that it is read-only.
+pub fn keep(home: &Path, what: &str) -> io::Result<()> {
+    append(
+        &log_path(home),
+        &format!("{}\t{}\n", crate::time::iso(crate::time::now()), line(what)),
+    )
+}
+
 fn tell_in(home: Option<&Path>, what: &str) {
     let l = line(what);
     let mut err = io::stderr();
     let _ = writeln!(err, "{l}");
     if let Some(h) = home {
-        if append(
-            &log_path(h),
-            &format!("{}\t{l}\n", crate::time::iso(crate::time::now())),
-        )
-        .is_err()
-        {
+        if keep(h, what).is_err() {
             let _ = writeln!(
                 err,
                 "read-only: the log {} could not be written",

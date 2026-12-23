@@ -375,8 +375,7 @@ pub fn answer_of(
 /// the case and a closing full stop aside. None for a reply in other words.
 /// The choice a reply's text names among `labels`, for a question of `kind`.
 pub fn choice_of(text: &str, kind: &str, labels: &[String]) -> Option<usize> {
-    let t = text.trim().trim_end_matches('.').trim();
-    let lower = t.to_lowercase();
+    let lower = tehas_core::question::reply_word(text);
     if kind == "plan" {
         // The end of the session is named by `end` or by its words. It is
         // the last line unless an answer stands after it: the answer that
@@ -425,7 +424,7 @@ fn park_named(text: &str, labels: &[String]) -> Option<Option<usize>> {
         return Some(Some(i));
     }
     use tehas_core::question::{park_label, Choice, CHOICES};
-    let lower = text.trim().trim_end_matches('.').trim().to_lowercase();
+    let lower = tehas_core::question::reply_word(text);
     let named = Choice::of(&lower).is_some()
         || CHOICES
             .iter()
@@ -446,6 +445,55 @@ mod tests {
 
     fn nodes(list: Value) -> Value {
         json!({"data": {"repository": {"issue": {"comments": {"nodes": list}}}}})
+    }
+
+    /// Whatever reply starts a cycle on a park's question asks a retry of
+    /// forge.sock's supervisor, which refuses it from a session on a
+    /// person's own login (tehas_core::asks), and no other reply does. A
+    /// number chooses nothing there.
+    #[test]
+    fn every_reply_that_retries_a_park_asks_a_retry() {
+        use tehas_core::asks::{of_comment, Asks};
+        use tehas_core::question::{park_label, retry_of, CHOICES, RETRY_LABELS};
+        let mut said: Vec<String> = RETRY_LABELS.map(String::from).to_vec();
+        for c in CHOICES {
+            said.push(c.word().to_string());
+            said.push(park_label(c).to_string());
+        }
+        for n in 0..=20 {
+            said.push(n.to_string());
+            said.push(format!("option:{n}"));
+        }
+        let mut lists: Vec<Vec<String>> = vec![
+            vec![BOX_COMMENTS.into(), BOX_ALONE.into(), BOX_PARKED.into()],
+            vec![BOX_ALONE.into(), BOX_PARKED.into()],
+            vec![BOX_PARKED.into()],
+        ];
+        lists.push(RETRY_LABELS.map(String::from).to_vec());
+        let mut retried = 0;
+        for word in &said {
+            for text in [
+                word.clone(),
+                word.to_uppercase(),
+                format!(" \n{word}. \n"),
+                format!("{word}..."),
+                format!("> {word}"),
+                format!("{word} please"),
+            ] {
+                for labels in &lists {
+                    let chosen = choice_of(&text, "park", labels);
+                    let starts = chosen.is_some_and(|i| retry_of(&labels[i]).is_some());
+                    if starts {
+                        retried += 1;
+                        assert_eq!(of_comment(&text), Some(Asks::Retry), "{text:?}");
+                    }
+                    if word.ends_with(|c: char| c.is_ascii_digit()) {
+                        assert_eq!(chosen, None, "a number chose: {text:?}");
+                    }
+                }
+            }
+        }
+        assert!(retried > 20, "only {retried} replies retried");
     }
 
     const BOT: &str = "tehas-bot";

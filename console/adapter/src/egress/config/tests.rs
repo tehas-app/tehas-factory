@@ -1005,6 +1005,7 @@ fn gate_on(up: Upstream) -> Gate<Upstream, FakeKeys> {
     let keys = FakeKeys {
         stamp: Stamp {
             request: Some([7; 16]),
+            port: None,
             scope: None,
             resolved: vec![(NAME.to_string(), vec![IpAddr::V4(HERE)])],
         },
@@ -3985,6 +3986,108 @@ fn the_scope_words_are_the_mints_own_permissions() {
     let contents = |level: &str| vec![("contents".to_string(), level.to_string())];
     assert_eq!(send::scope_of(Some(&contents("read"))), Some("files"));
     assert_eq!(send::scope_of(Some(&contents("write"))), None);
+}
+
+/// Every scope word with its list, spelled out: the gateway's own test spells
+/// its lists too, so neither side changes a word or a list alone. They are the
+/// same but for `agent`, for which the gateway lends less: Pull requests read.
+/// The reads stand in their two orders, one word for both.
+#[test]
+fn every_scope_word_and_its_list_is_spelled_here() {
+    let want: [(&str, &[(&str, &str)]); 8] = [
+        (
+            "full",
+            &[
+                ("contents", "write"),
+                ("issues", "write"),
+                ("pull_requests", "write"),
+                ("metadata", "read"),
+                ("actions", "read"),
+                ("checks", "read"),
+                ("statuses", "read"),
+            ],
+        ),
+        (
+            "agent",
+            &[
+                ("contents", "read"),
+                ("issues", "write"),
+                ("pull_requests", "write"),
+                ("metadata", "read"),
+                ("actions", "read"),
+                ("checks", "read"),
+                ("statuses", "read"),
+            ],
+        ),
+        (
+            "session",
+            &[
+                ("contents", "write"),
+                ("pull_requests", "write"),
+                ("issues", "read"),
+            ],
+        ),
+        (
+            "cycle-lend",
+            &[
+                ("contents", "write"),
+                ("pull_requests", "write"),
+                ("issues", "read"),
+                ("actions", "read"),
+                ("checks", "read"),
+                ("statuses", "read"),
+            ],
+        ),
+        ("cycle-issues", &[("issues", "write"), ("metadata", "read")]),
+        (
+            "read",
+            &[
+                ("contents", "read"),
+                ("pull_requests", "read"),
+                ("issues", "read"),
+            ],
+        ),
+        (
+            "read",
+            &[
+                ("contents", "read"),
+                ("issues", "read"),
+                ("pull_requests", "read"),
+            ],
+        ),
+        ("files", &[("contents", "read")]),
+    ];
+    assert_eq!(send::SCOPES, want);
+}
+
+/// The word of a container's port call, by its scope and port: a cycle's
+/// issue writes under `cycle-issues`, every other under `cycle-lend`.
+#[test]
+fn a_containers_calls_leave_under_the_words_of_their_ports() {
+    use tehas_adapter_api::sockets::Port;
+    let word = |scope, port| {
+        let bound: Vec<(String, String)> = tehas_adapter_api::stamp::bound(scope, Some(port))
+            .iter()
+            .map(|(name, level)| (name.to_string(), level.to_string()))
+            .collect();
+        send::scope_of(Some(&bound))
+    };
+    for scope in [Scope::Cycle, Scope::CycleMerge] {
+        for port in [Port::BlueprintWrites, Port::TicketWrites] {
+            assert_eq!(
+                word(scope, port),
+                Some("cycle-issues"),
+                "{scope:?} {port:?}"
+            );
+        }
+        for port in [Port::CodeHost, Port::CodeHostWrites, Port::Runs] {
+            assert_eq!(word(scope, port), Some("cycle-lend"), "{scope:?} {port:?}");
+        }
+    }
+    for port in [Port::CodeHostWrites, Port::Runs, Port::Blueprints] {
+        assert_eq!(word(Scope::Session, port), Some("cycle-lend"), "{port:?}");
+        assert_eq!(word(Scope::Read, port), Some("read"), "{port:?}");
+    }
 }
 
 /// The agent's permissions are the writer's, pair for pair and in order,

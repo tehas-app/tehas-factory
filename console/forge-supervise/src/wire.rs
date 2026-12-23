@@ -173,9 +173,10 @@ pub fn encode(ask: &Ask) -> Vec<u8> {
 /// [`Cause`].
 pub const RULE: &str = "rule";
 
-/// Which of a cycle's rules forbade a write, where `forbidden` alone would
-/// not tell a client the relay's line for it: a closed set, the
-/// supervisor's own, never the host's text.
+/// Which of the supervisor's rules forbade a write, a cycle's or a person's
+/// session's, or that the upstream does not serve the call yet, where
+/// `forbidden` alone would not tell a client the line for it: a closed set,
+/// the supervisor's own, never the host's text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cause {
     /// The cycle has made its writes.
@@ -184,11 +185,28 @@ pub enum Cause {
     CommentScope,
     /// An edit of an issue the cycle did not create.
     EditScope,
+    /// The upstream does not know the call's scope word yet: no grant is
+    /// missing, and no other word is tried in its place.
+    NotServed,
+    /// A label of the factory's, from a person's session.
+    PersonMark,
+    /// A comment that approves or starts work, from a person's session.
+    PersonStart,
+    /// A comment that asks a park's retry, from a person's session.
+    PersonRetry,
 }
 
 impl Cause {
     /// Every cause, in order.
-    pub const ALL: [Cause; 3] = [Cause::Spent, Cause::CommentScope, Cause::EditScope];
+    pub const ALL: [Cause; 7] = [
+        Cause::Spent,
+        Cause::CommentScope,
+        Cause::EditScope,
+        Cause::NotServed,
+        Cause::PersonMark,
+        Cause::PersonStart,
+        Cause::PersonRetry,
+    ];
 
     /// The one word of the cause on the wire.
     pub fn word(self) -> &'static str {
@@ -196,6 +214,10 @@ impl Cause {
             Cause::Spent => "spent",
             Cause::CommentScope => "comment-scope",
             Cause::EditScope => "edit-scope",
+            Cause::NotServed => "not-served",
+            Cause::PersonMark => "person-mark",
+            Cause::PersonStart => "person-start",
+            Cause::PersonRetry => "person-retry",
         }
     }
 
@@ -216,8 +238,9 @@ pub enum Reply {
     /// hold an outcome, so it is decoded before anything counts it as one.
     Answer(Item),
     /// One of the ports' outcomes: the host's, or the supervisor's own
-    /// refusal, with the supervisor's own [`Cause`] where a rule of the
-    /// cycle forbade it. The host's diagnostic cause never rides with it.
+    /// refusal, with the supervisor's own [`Cause`] where a rule of its own
+    /// forbade it, or the upstream does not serve the call yet. The host's
+    /// diagnostic cause never rides with it.
     Outcome(Outcome, Option<Cause>),
 }
 

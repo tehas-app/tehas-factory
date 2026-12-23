@@ -174,7 +174,9 @@ owner's (T4). Where each sits against the ports is in
   forge.sock, on the same one state of the relay's rules;
 - a planning turn's and a dev session's forge supervisor, started by
   `console/src/forge.rs` from the cycle's pieces, held to the session's
-  scope and the project pin, and to no rule of the relay's.
+  scope and the project pin, and to no rule of the relay's; that of a
+  session on a person's token is held to the methods a person's token serves
+  (`PERSON_METHODS`), and writes nothing on a read-only instance.
 
 tehas-forge (`console/forge`) is the container's client of forge.sock. It
 guards nothing: what it checks, a container could skip. No image and no host
@@ -210,7 +212,7 @@ of a manifest changes the table in the same commit.
 | tehas-plugin | tehas-core, tehas-ops, tehas-ports | tehas-adapter-api |
 | tehas-xtask | tehas-adapter-api, tehas-core, tehas-ops, tehas-ports | tehas-core |
 | console | attach, store, tehas-adapter-api, tehas-core, tehas-cycle, tehas-forge-supervise, tehas-ops, tehas-ports | tehas-adapter-api, tehas-core, tehas-dispatch, tehas-forge, tehas-mcp, tehas-ops, tehas-ports |
-| tehas-adapter | tehas-adapter-api, tehas-core, tehas-ports | attach, tehas-adapter-api |
+| tehas-adapter | tehas-adapter-api, tehas-core, tehas-ports | attach, tehas-adapter-api, tehas-forge-supervise |
 | tehas-plugin-gate | tehas-adapter-api, tehas-core, tehas-ops, tehas-plugin, tehas-ports | tehas-adapter-api, tehas-core |
 
 The same test checks the direction (R8). Each crate has a layer, inner

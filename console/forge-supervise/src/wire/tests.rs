@@ -282,7 +282,7 @@ fn a_reply_says_a_chunk_an_answer_or_an_outcome() {
     assert!(!passes(Kind::Chunk, false));
 }
 
-/// A forbidden write says which of the cycle's rules forbade it, in one
+/// A forbidden write says which of the supervisor's rules forbade it, in one
 /// word of a closed set: the outcome's words stay the host's, and the cause
 /// is the one member more.
 #[test]
@@ -292,7 +292,16 @@ fn a_forbidden_reply_names_its_rule_in_one_word_of_a_closed_set() {
         body
     };
     let words: Vec<&str> = Cause::ALL.iter().map(|c| c.word()).collect();
-    assert_eq!(words, ["spent", "comment-scope", "edit-scope"]);
+    let want = [
+        "spent",
+        "comment-scope",
+        "edit-scope",
+        "not-served",
+        "person-mark",
+        "person-start",
+        "person-retry",
+    ];
+    assert_eq!(words, want);
     for cause in Cause::ALL {
         assert_eq!(Cause::of(cause.word()), Some(cause));
         let body = decoded(reply(&Reply::Outcome(

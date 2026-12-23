@@ -50,10 +50,10 @@ host with no instance and a mistyped argument makes no clone.
 
 The container is the one `tehas work` starts, with a terminal: the same image,
 the same limits in `tehas.slice`, mounts, token and settings, and a cargo target
-directory of its own besides (see below). On the App's token `tehas dev`
+directory of its own besides (see below). `tehas dev`
 serves the container's forge.sock itself, in `~/tehas/dev/<name>.state/forge`
 (`/run/tehas/forge` inside, read-only), from just before the container starts
-until it ends, as the session; a session with `--login` is served none
+until it ends, as the session, and with `--login` as that person
 ([its known limits](/contract#amended-for-23)). It is named
 `tehas-dev-<name>`, so a clone has one session at a time. Before the clone is
 made or the container started, the command takes the lock
@@ -188,12 +188,13 @@ having nowhere to be kept. It asks one question, as the person, whose token
 this is: `me` of the identity port on a handle opened as that person, the
 brought token lent to that call alone and the factory's own credential never
 with it. It keeps the token in `~/tehas/state/adapter-logins/<login>/token`,
-mode 600, beside its end `token.expires` and the name git signs it with,
-`user`, the one word the App's token carries beside its own: each file is
-put in place in its own rename, the end first, then the name and the
-token itself last, so a keep that cannot write the end changes nothing,
-and one that cannot write the name leaves the token as it was beside the
-new end,
+mode 600, beside its end `token.expires`, the name git signs it with,
+`user`, the one word the App's token carries beside its own, and `account`,
+the id of the account the answer gave, which is no secret: each file is
+put in place in its own rename, the end first, then the name, the account
+and the token itself last, so a keep that cannot write the end changes
+nothing, and one that cannot write the name or the account leaves the token
+as it was beside the new end,
 in the directory of mode 700 the session made. That directory is the one
 place of the login's token: the record and what the session's container
 mounts are the same files, and the image's git helper answers the name and
@@ -227,8 +228,45 @@ for the entry's origin) read the files each time. It is given no
 `GH_TOKEN`: the token is in no environment and on no command line. Nothing
 else changes: the same mounts, limits and variables, and the commits carry
 `--author` or the bot's name. On a [read-only](/operating#read-only) instance
-the container's `gh` and git are held, and a request made by other means with
+the container's `gh`, its git and the writes of its forge.sock are held, and a request made by other means with
 the person's token is not.
+
+The session's forge.sock answers as the person too. For each call
+`tehas dev` reads the token from the same directory, asks the adapter host
+with it and forgets it: the token never goes through the socket. A token the
+caller gives again is used from the next call on. One that is gone, past its
+end or of another account than the first answers `signed-out`, and nothing is
+sent. It holds one connection to
+the adapter host and only while a call waits. Where the host has no adapter
+host the session starts without it, and one line says that the container has
+no code host command.
+
+Through it the session acts in your name. It can open issues and pull
+requests, comment on them, set and take off your project's labels, edit a
+pull request's title and text, make it a draft or ready, and merge it where
+you may. It cannot yet read issues or pull requests, search them, edit an
+issue or read workflow runs; it is told that these are not served yet
+([the list](/contract#amended-for-23)).
+
+It cannot approve or start work through it. You do these in the browser:
+
+- setting or taking off one of tehas's own labels, `tehas:refine` and
+  `tehas:finish` aside, which start no work by themselves;
+- a comment that approves a start, one that names what a `tehas:blocked`
+  issue waits for, and one that says only `retry` or `retry-text`.
+
+This holds for forge.sock alone. While the image has `gh`, the session also
+holds your token, and with it an agent can still do all of the above in your
+name, approving included. And where you set `tehas:plan` yourself, a comment
+of the session steers that plan: one without open points is then built.
+A `tehas:refine` that closes an issue lets an approved one that waited for
+it start, and what a refine writes on a part of an epic you approved can be
+built once the millwright sets `tehas:ready` there
+([the known limits](/contract#amended-for-23)).
+
+Each write it sent is one line in `~/tehas/state/person-writes.log` on the
+host, which the container cannot read or change: when, who, what, on which
+number and how it ended. No title, text or token is in it.
 
 One session acts as a login at a time: it holds
 `~/tehas/state/adapter-logins/<login>.lock` for its life, and a second stops

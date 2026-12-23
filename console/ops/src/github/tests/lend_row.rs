@@ -99,11 +99,14 @@ fn the_lend_is_minted_on_the_port_and_kept_to_its_owner_alone() {
         for name in ["token", "token.expires", "user"] {
             assert_eq!(mode(&tokens.join(name)), 0o600, "{name}");
         }
-        // The kept one answers next, and no mint is asked for it.
+        // The kept one answers next, and no mint is asked for it: a folder
+        // opened since is its owner's alone again all the same.
+        fs::set_permissions(&tokens, fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(
             ask(&f, &app, &d, &tokens, false),
             Ok("ghs_lend".to_string())
         );
+        assert_eq!(mode(&tokens), 0o700, "a kept token's folder");
     }
     assert_eq!(port.asked(), [Scope::CycleMerge, Scope::CycleMerge]);
     assert_eq!(f.count(MINT), 0, "the App minted nothing");

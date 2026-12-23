@@ -5,10 +5,11 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use tehas_adapter_api::sockets::Port;
-use tehas_forge::exit::{End, Form, Kind, NoForge};
+use tehas_forge::exit::{self, End, Form, Kind, NoForge};
 use tehas_forge::words::{echoed, name, place, words, ROWS};
 use tehas_forge::{gh, native};
 use tehas_forge_supervise::rules::{Why, MAX_WRITES};
+use tehas_forge_supervise::wire::Cause;
 use tehas_ports::{At, Lost, Outcome, Passing, Pool, Refusal, Sent, Unread};
 
 use crate::common::{call, calls, failures, run};
@@ -101,6 +102,26 @@ fn a_cycles_rules_have_their_own_words() {
         "did not run this: its time went while it waited. Nothing was written; ask again"
     );
     assert!(said(Why::Marker).contains("for example a tehas marker, a used approval mark"));
+}
+
+/// An upstream that does not know the call's scope word: a read and a write
+/// say so in the same words, with the status of any other `forbidden`.
+#[test]
+fn a_call_the_upstream_does_not_serve_yet_says_so() {
+    let end = End::Outcome {
+        outcome: Outcome::Forbidden,
+        cause: Some(Cause::NotServed),
+        form: Form::Frame,
+    };
+    assert_eq!(name(&end), "forbidden not-served");
+    for call in calls() {
+        assert_eq!(
+            words(&call, &end),
+            "the upstream does not serve this call yet; nothing was sent to the code host"
+        );
+        assert_eq!(exit::native(&end, call.kind()), 9);
+        assert_eq!(exit::gh(&end, call.kind()), 1);
+    }
 }
 
 #[test]
