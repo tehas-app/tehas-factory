@@ -172,6 +172,36 @@ pub fn pinned_of(get: &dyn Fn(&str) -> String, max: usize) -> Result<Vec<Pinned>
     Ok(entries.into_iter().map(with_pin).collect())
 }
 
+/// The address to write in place of `url`, an address by [`is_url`], when
+/// its path has a `.`, `..` or empty part: git asks the host for another
+/// path than the one read for the first two, and the host says what the last
+/// names. None: the path is plain. One slash at the end is, as git drops it.
+/// Some(None): nothing is left of the path, so it names no repository.
+fn plain_url(url: &str) -> Option<Option<String>> {
+    let (host, path) = url.strip_prefix("https://")?.split_once('/')?;
+    if path.is_empty() {
+        return None;
+    }
+    let path = path.strip_suffix('/').unwrap_or(path);
+    let odd = |part: &str| matches!(part, "" | "." | "..");
+    if !path.split('/').any(odd) {
+        return None;
+    }
+    // An empty part counts for a `..` after it, as it does for git.
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "." => {}
+            ".." => {
+                parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+    parts.retain(|part| !part.is_empty());
+    Some((!parts.is_empty()).then(|| format!("https://{host}/{}", parts.join("/"))))
+}
+
 /// TEHAS_PLUGINS: `<name>=<url>@<commit>` entries one space apart, or with a
 /// version's tag in place of the commit, `v<major>.<minor>.<patch>` and an
 /// optional pre-release part (tehas-app/tehas-factory#5803). At `max` of
@@ -206,6 +236,15 @@ pub fn entries_of(value: &str, max: usize) -> Result<Vec<Entry>, String> {
             return Err(format!(
                 "{name}: expected an https:// address with no user, password, query or fragment"
             ));
+        }
+        if let Some(plain) = plain_url(url) {
+            let odd = format!("{name}: the path of {url} has an empty, . or .. part");
+            return Err(match plain {
+                Some(plain) => format!(
+                    "{odd}, so it can name another repository than it reads as: write {plain}"
+                ),
+                None => format!("{odd} and names no repository"),
+            });
         }
         let at = if crate::grammar::commit_id(pinned) {
             At::Commit(pinned.to_string())
@@ -575,6 +614,56 @@ mod tests {
             pins(&many.join(" ")).unwrap_err(),
             format!("at most {MAX_DEFAULT} plugins")
         );
+    }
+
+    #[test]
+    fn an_address_that_can_name_another_repository_is_refused_with_the_one_to_write() {
+        for (path, plain) in [
+            ("one/../two/plugin", "two/plugin"),
+            ("./two/plugin", "two/plugin"),
+            ("two/plugin/.", "two/plugin"),
+            ("two/plugin/x/..", "two/plugin"),
+            ("two/../../../one", "one"),
+            ("two//plugin", "two/plugin"),
+            ("/two/plugin", "two/plugin"),
+            ("two/plugin//", "two/plugin"),
+            ("one//../two", "one/two"),
+        ] {
+            let at = format!("https://h.example:8443/{path}");
+            let why = entries_of(&format!("a={at}@{C}"), 1).unwrap_err();
+            assert!(
+                why.starts_with(&format!("a: the path of {at} has ")),
+                "{why}"
+            );
+            let end = format!(": write https://h.example:8443/{plain}");
+            assert!(why.ends_with(&end), "{path}: {why}");
+            let plain = format!("a=https://h.example:8443/{plain}@{C}");
+            assert!(entries_of(&plain, 1).is_ok(), "{plain}");
+        }
+        for path in ["/", "//", ".", "..", "one/..", "./"] {
+            let why = entries_of(&format!("a=https://h.example/{path}@{C}"), 1).unwrap_err();
+            assert!(
+                why.ends_with(" part and names no repository"),
+                "{path}: {why}"
+            );
+        }
+        for path in [
+            "",
+            "two/plugin",
+            "two/plugin/",
+            "two/plugin.git",
+            "two/...",
+            "two/.git",
+            "two/.plugin",
+            "two/..x",
+            "two/x..",
+            "~two/a...b",
+        ] {
+            let url = format!("https://h.example/{path}");
+            let got = entries_of(&format!("a={url}@{C}"), 1).unwrap();
+            assert_eq!(got[0].url, url, "it stays as it is written");
+        }
+        assert!(entries_of(&format!("a=https://h.example@{C}"), 1).is_ok());
     }
 
     #[test]
