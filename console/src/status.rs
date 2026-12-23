@@ -38,10 +38,10 @@ use crate::update::release::{older, prerelease, tag_ok};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 use tehas_core::exit;
 use tehas_core::hold::{KEY_CEILING_BYTES, KEY_MAX_CYCLES, KEY_SLICE_CONTAINERS};
 use tehas_core::home::{Home, Live, State};
+use tehas_core::limit::Limit;
 use tehas_core::queue_lists;
 use tehas_core::text::to_space;
 use tehas_core::time::from_iso_jq;
@@ -303,21 +303,8 @@ fn beside(file: &str, name: &str) -> String {
 /// Marks the limit of the health file when `file`, the limit's own, holds
 /// another one by now (`limit_marks`).
 fn mark_limit(health: &mut J, file: &Path, now: i64) {
-    let written = health.get("time").as_str().and_then(from_iso_jq);
-    // Read as of the health file's time: a limit that has run out since is
-    // still the one the file shows.
-    let there = tehas_core::limit::read(file, written.unwrap_or(now)).json();
-    let changed = fs::metadata(file)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64);
-    let marks = limit_marks(
-        health.at(&["checks", "limit"]),
-        &J::parse(&there).unwrap_or(J::Null),
-        written,
-        changed,
-    );
+    let there = tehas_core::limit::read(file, now);
+    let marks = limit_marks(health.at(&["checks", "limit"]), &there);
     let J::Obj(top) = health else { return };
     let checks = top.iter_mut().find(|(k, _)| k == "checks");
     let Some((_, J::Obj(checks))) = checks else {
@@ -328,27 +315,28 @@ fn mark_limit(health: &mut J, file: &Path, now: i64) {
     }
 }
 
-/// `outdated` when the limit `there` is not the one `shown`, which a health
-/// file written at `written` holds, and `changedAt` when the file of the limit
-/// was `changed`. The limits are compared, not the times: a clock set back or
-/// a change within the second hides nothing, and the same limit written again
-/// is no change. A time before the health file's own is not the change's, and
-/// a cleared limit has none; both leave `changedAt` out.
-fn limit_marks(
-    shown: &J,
-    there: &J,
-    written: Option<i64>,
-    changed: Option<i64>,
-) -> Vec<(String, J)> {
-    let same = ["state", "cycles", "plan", "until", "reason"]
-        .iter()
-        .all(|k| shown.get(k) == there.get(k));
-    if !shown.truthy() || same {
+/// `outdated` when the limit `there` is not the one `shown`, and `changedAt`
+/// when it was set. `Limit::same` says which limits are one, so one renewed
+/// or run out since is no change, and no clock is asked. A cleared limit, one
+/// that cannot be read and a file that keeps no `set` give no time.
+fn limit_marks(shown: &J, there: &Limit) -> Vec<(String, J)> {
+    if !shown.truthy() {
+        return Vec::new();
+    }
+    let same = match shown.get("state").as_str() {
+        Some("ok" | "expired") => there.same(
+            &shown.get("cycles").dump(),
+            shown.get("plan").is_true(),
+            shown.get("reason").as_str().unwrap_or(""),
+        ),
+        state => state == Some(there.state),
+    };
+    if same {
         return Vec::new();
     }
     let mut marks = vec![("outdated".to_string(), J::Bool(true))];
-    if let Some(at) = changed.filter(|at| written.is_some_and(|w| *at >= w)) {
-        marks.push(("changedAt".to_string(), J::Str(tehas_core::time::iso(at))));
+    if let Some(set) = &there.set {
+        marks.push(("changedAt".to_string(), J::Str(set.clone())));
     }
     marks
 }
@@ -2268,61 +2256,67 @@ mod tests {
         }
     }
 
-    /// #5759: the limits decide the mark, the clocks only its time.
+    /// #5759: another limit is marked with the time it was set. The end of a
+    /// limit is no part of the question: moved or passed, it is the same one.
     #[test]
     fn a_limit_is_marked_when_the_one_in_force_is_another() {
-        let limit = |t: &str| J::parse(t).unwrap();
-        let one = r#"{"state":"ok","cycles":1,"plan":false,"reason":"night"}"#;
-        let (none, two) = (
-            r#"{"state":"none"}"#,
-            r#"{"state":"ok","cycles":2,"plan":false}"#,
-        );
-        let marks = |shown: &str, there: &str, written, changed| {
-            J::Obj(limit_marks(&limit(shown), &limit(there), written, changed)).dump()
+        const SET: &str = "2026-10-17T14:00:10Z";
+        let file = |cycles: u8, plan: bool, until: &str, reason: &str| {
+            format!(
+                r#"{{"v":1,"cycles":{cycles},"plan":{plan},"until":{until},"reason":{reason},"set":"{SET}"}}"#
+            )
         };
-        let at = r#"{"outdated":true,"changedAt":"1970-01-01T00:01:40Z"}"#;
-        let bare = r#"{"outdated":true}"#;
-        for (shown, there, written, changed, want) in [
-            // The health file shows the limit, whatever the clocks say.
-            (one, one, Some(90), Some(100), "{}"),
-            (one, one, Some(110), Some(100), "{}"),
-            (none, none, Some(90), None, "{}"),
-            // Another limit, set after the file and in its own second.
-            (one, two, Some(90), Some(100), at),
-            (one, two, Some(100), Some(100), at),
-            (none, one, Some(90), Some(100), at),
-            (one, r#"{"state":"unreadable"}"#, Some(90), Some(100), at),
-            // A clock set back, a file with no time and a cleared limit.
-            (one, two, Some(110), Some(100), bare),
-            (one, two, None, Some(100), bare),
-            (one, none, Some(90), None, bare),
+        let (end, later) = (r#""2026-10-17T14:05:00Z""#, r#""2026-10-17T15:00:00Z""#);
+        let night = r#""night""#;
+        let one = file(1, false, end, night);
+        let marked = format!(r#"{{"outdated":true,"changedAt":"{SET}"}}"#);
+        let (marked, bare) = (marked.as_str(), r#"{"outdated":true}"#);
+        let shown = r#"{"state":"ok","cycles":1,"plan":false,"until":"2026-10-17T14:05:00Z","reason":"night"}"#;
+        let expired = &shown.replace("ok", "expired");
+        let bare_of_reason = &shown.replace(r#","reason":"night""#, "");
+        let (none, unreadable) = (r#"{"state":"none"}"#, r#"{"state":"unreadable"}"#);
+        for (shown, there, want) in [
+            // The same limit: as it was, renewed, with no end, and run out.
+            (shown, one.clone(), "{}"),
+            (shown, file(1, false, later, night), "{}"),
+            (shown, file(1, false, "null", night), "{}"),
+            (expired, file(1, false, later, night), "{}"),
+            (
+                shown,
+                file(1, false, r#""2026-10-17T13:00:00Z""#, night),
+                "{}",
+            ),
+            (bare_of_reason, file(1, false, end, "null"), "{}"),
+            // Another limit, by each of its parts.
+            (shown, file(2, false, end, night), marked),
+            (shown, file(1, true, end, night), marked),
+            (shown, file(1, false, end, r#""day""#), marked),
+            (shown, file(1, false, end, "null"), marked),
+            (bare_of_reason, one.clone(), marked),
+            (none, one.clone(), marked),
+            (unreadable, one.clone(), marked),
+            // One written before tehas kept the time, or by hand.
+            (shown, r#"{"v":1,"cycles":2,"plan":false}"#.into(), bare),
+            (
+                shown,
+                r#"{"v":1,"cycles":1,"plan":false,"reason":"night"}"#.into(),
+                "{}",
+            ),
+            // A file that is no limit, and one that stays none.
+            (shown, "cut off".into(), bare),
+            (unreadable, "cut off".into(), "{}"),
             // A health file of a release that wrote no limit says nothing.
-            ("null", one, Some(90), Some(100), "{}"),
+            ("null", one.clone(), "{}"),
         ] {
-            assert_eq!(
-                marks(shown, there, written, changed),
-                want,
-                "{shown} {there}"
-            );
+            let read = tehas_core::limit::parse(there.as_bytes(), NOW);
+            let marks = limit_marks(&J::parse(shown).unwrap(), &read);
+            assert_eq!(J::Obj(marks).dump(), want, "{shown} {there}");
         }
-    }
-
-    #[test]
-    fn a_limit_that_ran_out_after_the_health_file_is_no_change() {
-        let dir = tehas_core::testdir::TestDir::new("status-limit-ran-out");
-        let file = dir.join("limit.json");
-        fs::write(
-            &file,
-            r#"{"v":1,"cycles":1,"plan":true,"until":"2026-10-17T14:00:00Z","reason":null}"#,
-        )
-        .unwrap();
-        let mut health = J::parse(
-            r#"{"time":"2026-10-17T13:59:40Z","checks":{"limit":{"state":"ok","cycles":1,"plan":true,"until":"2026-10-17T14:00:00Z"}}}"#,
-        )
-        .unwrap();
-        let before = health.dump();
-        mark_limit(&mut health, &file, NOW + 3600);
-        assert_eq!(health.dump(), before);
+        // A cleared limit leaves no file.
+        for (shown, want) in [(shown, bare), (none, "{}")] {
+            let marks = limit_marks(&J::parse(shown).unwrap(), &Limit::of("none"));
+            assert_eq!(J::Obj(marks).dump(), want, "{shown}");
+        }
     }
 
     #[test]

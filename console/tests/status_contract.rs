@@ -20,11 +20,10 @@ use common::*;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Once;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 use tehas_core::home::{Live, State};
 use tehas_core::testdir::TestDir;
 
@@ -61,18 +60,13 @@ fn json(text: &str) -> Value {
     serde_json::from_str(text).unwrap()
 }
 
-/// The limit's file of a sample at `to`, last changed ten seconds before NOW;
-/// none for a sample without one.
+/// The limit's file of a sample at `to`; none for a sample without one.
 fn put_limit(name: &str, to: &Path) {
     let _ = fs::remove_file(to);
-    let Ok(text) = fs::read(fixtures().join(format!("{name}.limit.json"))) else {
-        return;
-    };
-    let at = NOW.parse::<u64>().unwrap() - 10;
-    let mut file = fs::File::create(to).unwrap();
-    file.write_all(&text).unwrap();
-    file.set_modified(UNIX_EPOCH + Duration::from_secs(at))
-        .unwrap();
+    let from = fixtures().join(format!("{name}.limit.json"));
+    if from.exists() {
+        fs::copy(from, to).unwrap();
+    }
 }
 
 /// The sample as the console makes it, as committed.
@@ -365,13 +359,10 @@ fn limit_changed_after_the_health_file_is_marked_until_the_next_poll() {
         let r = w.tehas("limit", words);
         assert_eq!(r.rc, 0, "{}", r.out);
     };
-    let changed_at = || {
-        let file = fs::metadata(w.at().state(State::Limit)).unwrap();
-        let since = file
-            .modified()
-            .unwrap()
-            .duration_since(std::time::UNIX_EPOCH);
-        tehas_core::time::iso(since.unwrap().as_secs() as i64)
+    let file = w.at().state(State::Limit);
+    let set_at = || {
+        let set = &json(&read(&file))["set"];
+        set.as_str().unwrap().to_string()
     };
     let polled = |w: &World| {
         assert_eq!(w.status().rc, 0);
@@ -385,7 +376,7 @@ fn limit_changed_after_the_health_file_is_marked_until_the_next_poll() {
 
     // Set after a health file that shows none.
     limit(&["set", "--cycles", "2", "--reason", "held for alpha"]);
-    let at = changed_at();
+    let at = set_at();
     assert_eq!(
         line(&w.summary(&[]).out),
         format!("limit     read before the last change of the limit, made at {at}: none")
@@ -408,10 +399,29 @@ fn limit_changed_after_the_health_file_is_marked_until_the_next_poll() {
 
     // Another limit over it.
     limit(&["set", "--cycles", "1", "--reason", "held for alpha"]);
-    let at = changed_at();
+    let at = set_at();
     assert_eq!(
         line(&w.summary(&[]).out),
         format!("limit     read before the last change of the limit, made at {at}: 2 cycles at once, planning on, until cleared: held for alpha")
+    );
+
+    // Another program renews that limit every minute: the change keeps its
+    // time, whatever the file's own is.
+    limit(&[
+        "set",
+        "--cycles",
+        "1",
+        "--for",
+        "300",
+        "--reason",
+        "held for alpha",
+    ]);
+    let touched = SystemTime::now() + Duration::from_secs(3600);
+    let held = fs::File::options().append(true).open(&file).unwrap();
+    held.set_modified(touched).unwrap();
+    assert_eq!(
+        json_of(&w.summary(&["--json"]))["limit"],
+        json!({"state": "ok", "cycles": 2, "plan": true, "outdated": true, "changedAt": at})
     );
 
     // A cleared limit leaves no file, and so no time.
@@ -430,6 +440,33 @@ fn limit_changed_after_the_health_file_is_marked_until_the_next_poll() {
         json_of(&w.summary(&["--json"]))["limit"],
         json!({"state": "none"})
     );
+}
+
+/// An industry sets the same limit each minute with a later end, and a poll
+/// runs every other: nobody changed the limit, so nothing says it.
+#[test]
+fn a_limit_renewed_between_two_polls_is_not_marked() {
+    let w = World::new("status-limit-renewed");
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
+    let renew = |seconds: &str| {
+        let words = ["--cycles", "2", "--for", seconds, "--reason", "shared"];
+        let r = w.tehas("limit", &[&["set"][..], &words].concat());
+        assert_eq!(r.rc, 0, "{}", r.out);
+    };
+    let line = || {
+        let out = w.summary(&[]).out;
+        let own = out.lines().find(|l| l.starts_with("limit "));
+        own.unwrap_or("").to_string()
+    };
+    renew("300");
+    assert_eq!(w.status().rc, 0);
+    let (shown, object) = (line(), json_of(&w.summary(&["--json"]))["limit"].clone());
+    assert!(shown.starts_with("limit     2 cycles at once"), "{shown}");
+    for seconds in ["360", "420", "480"] {
+        renew(seconds);
+        assert_eq!(line(), shown);
+        assert_eq!(json_of(&w.summary(&["--json"]))["limit"], object);
+    }
 }
 
 #[test]
