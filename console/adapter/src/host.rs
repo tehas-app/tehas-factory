@@ -127,7 +127,9 @@ const INSTANCES: usize = 64;
 // The host's places, owned by the socket table: the whole, the place
 // kept for each of the dispatcher, the console and MCP, the shared
 // places, and the bounds of the cycle's socket and the agent's.
-pub use tehas_adapter_api::sockets::{KEPT, KEPT_EACH, MAX_AGENT, MAX_CYCLE, MAX_LIVE, MAX_SHARED};
+pub use tehas_adapter_api::sockets::{
+    KEPT, KEPT_EACH, MAX_AGENT, MAX_CYCLE, MAX_GATE, MAX_LIVE, MAX_SHARED,
+};
 
 /// What one pass's log may hold before the rest of it is dropped (the
 /// caps of part 1.4, kept small until the settings name it).
@@ -2823,7 +2825,7 @@ struct Slot(Arc<AtomicUsize>);
 /// One count a connection takes a place of: the host's whole
 /// ([`MAX_LIVE`]), the shared places ([`MAX_SHARED`]), a kept socket's
 /// own place ([`KEPT_EACH`]), or a socket's own bound ([`MAX_CYCLE`],
-/// [`MAX_AGENT`]). `what` names it in the line of a refusal.
+/// [`MAX_AGENT`], [`MAX_GATE`]). `what` names it in the line of a refusal.
 #[derive(Clone)]
 struct Count {
     held: Arc<AtomicUsize>,
@@ -2840,6 +2842,9 @@ struct Counts {
     kept: [Count; 3],
     cycle: Count,
     agent: Count,
+    /// The plugin gate's own bound: it answers the web, and without one
+    /// the web would take every shared place.
+    gate: Count,
 }
 
 /// What a connection on one socket takes a place of: its socket's own
@@ -2868,6 +2873,7 @@ impl Counts {
             ],
             cycle: count(MAX_CYCLE, "connections of the cycles"),
             agent: count(MAX_AGENT, "connections of the agent"),
+            gate: count(MAX_GATE, "connections of the plugin gate"),
         }
     }
 
@@ -2887,6 +2893,7 @@ impl Counts {
         match socket {
             sockets::Serve::Agent => past.push(self.agent.clone()),
             sockets::Serve::Caller(sockets::Socket::Cycle) => past.push(self.cycle.clone()),
+            sockets::Serve::Caller(sockets::Socket::PluginGate) => past.push(self.gate.clone()),
             sockets::Serve::Caller(_) => {}
         }
         past.push(self.shared.clone());
@@ -2972,7 +2979,8 @@ pub fn bind_and_serve_credentialled(
     // what the host holds at once, whatever socket they came from. The
     // dispatcher's, the console's and MCP's sockets hold a place of it
     // each that no other takes; every socket shares the rest, the
-    // cycle's and the agent's under a bound of their own beside.
+    // cycle's, the agent's and the plugin gate's under a bound of their
+    // own beside.
     let counts = Counts::new();
     let mut threads = Vec::new();
     for (socket, listener) in sockets::bind(&cfg.sock_dir)?.into_bound() {

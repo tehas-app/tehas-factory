@@ -1612,6 +1612,136 @@ mod signin {
         );
     }
 
+    /// The adapter host refuses the gate past its bound: it closes each
+    /// new connection of the gate's socket unread. The gate's ports ride
+    /// the host's own site, whose link was given up, so the next access
+    /// question connects anew and is refused, at once and unsent. The
+    /// web caller is answered as when the host is away: the page of a
+    /// signed-in person whose access is due a check is the gate's 503
+    /// saying the host could not be asked, a call of the view is a bare
+    /// 503, and a press, whose access is checked on the press itself, is
+    /// the 403 the spec gives a check that failed. No session is ended,
+    /// and nothing hangs.
+    #[test]
+    fn a_host_that_refuses_the_gate_answers_its_web_callers_cleanly() {
+        use std::os::unix::fs::DirBuilderExt as _;
+        use std::os::unix::net::UnixListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+        use tehas_adapter_api::sockets::Socket;
+        use tehas_ports::fake::{FakeSite, World};
+
+        let world = World::new().with_account("alice", AccountKind::Person, Standing::Write);
+        let dir = TestDir::new("gate-refused");
+        let sock = dir.join("s");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&sock)
+            .expect("the socket folder");
+        let listener =
+            UnixListener::bind(sock.join(Socket::PluginGate.name())).expect("the socket binds");
+        let taken = Arc::new(AtomicUsize::new(0));
+        let count = taken.clone();
+        let served = world.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                // The first connection is the site's own, served; every
+                // later one finds the gate's places taken.
+                if count.fetch_add(1, Ordering::SeqCst) > 0 {
+                    drop(stream);
+                    continue;
+                }
+                let served = served.clone();
+                std::thread::spawn(move || {
+                    let site = FakeSite::new(&served);
+                    let desk = tehas_adapter_api::lend::Desk::new(tehas_adapter_api::lend::RENEW);
+                    tehas_adapter_api::serve::answer(stream, Socket::PluginGate, &site, &desk);
+                });
+            }
+        });
+        let site = Arc::new(
+            tehas_adapter_api::site::AdapterSite::connect(&sock, Socket::PluginGate, Ok(None))
+                .expect("the host answers the gate's preflight"),
+        );
+        site.let_go_of_link();
+        let mut books = HashMap::new();
+        books.insert(
+            "floorplan".to_string(),
+            Facts {
+                view: true,
+                kit: false,
+                actions: vec!["refresh".to_string()],
+                paths: vec![("/".to_string(), true)],
+                keep: false,
+                version: None,
+            },
+        );
+        // The gate's own wiring: its questions ride the host's site.
+        let f = Fix {
+            gate: Gate::wired(
+                Settings {
+                    domain: DOMAIN.to_string(),
+                    one_level: false,
+                    plugins: vec!["floorplan".into()],
+                    access: Level::Write,
+                    home: dir.to_path_buf(),
+                },
+                Box::new(ports::Ports::new(site.clone())),
+                Box::new(Books(books)),
+                Box::new(Runner),
+                Box::new(Trader::default()),
+            ),
+            trader: Trader::default(),
+            _dir: dir,
+        };
+        let mut alice = Account::new(Realm::CodeHost, Login::new("alice"), AccountKind::Person);
+        alice.id = Some(AccountId::new("7"));
+        let id = lock(&f.gate.memory)
+            .open(Site::Plugin("floorplan".to_string()), alice, T0, T0, T0)
+            .expect("a session");
+        let session = format!("{}={id}", auth::SESSION);
+        let due = T0 + auth::CHECK + 1;
+        let origin = format!("https://{P}");
+        let view = |method: &str, target: &str| {
+            let mut h = vec![
+                ("Host", P),
+                ("Sec-Fetch-Mode", "cors"),
+                ("Sec-Fetch-Site", "same-origin"),
+                ("Cookie", session.as_str()),
+            ];
+            if method == "POST" {
+                h.push(("Origin", origin.as_str()));
+            }
+            Request::new(method, target, &h)
+        };
+        let asked = Instant::now();
+        let mut page = f.gate.answer(&nav(P, "/sub/", &session), due);
+        assert_eq!(page.status, 503, "the page of a due check");
+        let text = String::from_utf8(page.bytes()).unwrap_or_default();
+        assert!(text.contains("could not be asked"), "{text}");
+        let call = f.gate.answer(&view("GET", "/_session"), due);
+        assert_eq!(call.status, 503, "a call of the view");
+        assert!(call.body.is_empty());
+        let press = f.gate.answer(&view("POST", "/_actions/refresh"), T0 + 1);
+        assert_eq!(press.status, 403, "a press whose check failed");
+        assert!(
+            asked.elapsed() < Duration::from_secs(8),
+            "each refusal comes at once: {:?}",
+            asked.elapsed()
+        );
+        assert!(
+            taken.load(Ordering::SeqCst) >= 4,
+            "each question asked the host anew and was refused"
+        );
+        assert!(
+            lock(&f.gate.memory)
+                .session(&id, &Site::Plugin("floorplan".to_string()), T0 + 2)
+                .is_some(),
+            "the session is kept: a host that could not be asked ends none"
+        );
+        assert!(world.wrote().is_empty(), "nothing was written");
+    }
+
     #[test]
     fn a_refused_exchange_lets_no_one_in() {
         let f = fixture_of(Stub::default(), Trader::new(None, true));
