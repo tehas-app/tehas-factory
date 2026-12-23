@@ -512,7 +512,9 @@ as many as a cycle does. The slowest files start first, from a short fixed list
 in the script, so none of them starts last and holds the run; the rest follow
 in name order and the lint of each file after them. While the host's load
 average is at least its CPUs, as when other runners share the machine, the
-next task waits for one to end, and one task always runs. The timeouts below
+next task waits for one to end, and one task always runs. Both numbers are the
+whole machine's, also in a container that may use only some of its CPUs: that
+share sizes the pool, and the load is held against the machine. The timeouts below
 then measure a file's own time, not a queue.
 
 Before the pool starts, it builds the state store (`console/store`) once,
