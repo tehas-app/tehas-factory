@@ -3,7 +3,7 @@
 //! 50 across both, one dedupe of an open whose end is not known, and one
 //! set of the issues the cycle created.
 
-use std::io::{Read, Write};
+use std::io::Write;
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tehas_adapter_api::frame::{Body, Item};
+use tehas_adapter_api::frame::Item;
 use tehas_adapter_api::serve::Served;
 use tehas_adapter_api::sockets::{Port, Serve, Socket};
 use tehas_adapter_api::typed::{decode, encode};
@@ -21,7 +21,7 @@ use tehas_forge_supervise::edge::{Edge, Held};
 use tehas_forge_supervise::lend::{Lender, Source, Who};
 use tehas_forge_supervise::rules::{Rules, MAX_WRITES};
 use tehas_forge_supervise::start::{self, Running};
-use tehas_forge_supervise::wire::{self, Ask};
+use tehas_forge_supervise::wire::{self, Ask, Reply};
 use tehas_ports::fake::{BlueprintsOp, FakeSite, Fault, Faulty, Op, World};
 use tehas_ports::{self as p, Actor, At, BlueprintWrites, Caller, Secret, Token};
 
@@ -183,21 +183,17 @@ impl Client {
         Client(stream)
     }
 
-    fn ask(&mut self, method: &str, args: Item) -> Body {
+    fn ask(&mut self, method: &str, args: Item) -> Reply {
         let ask = Ask {
             port: Port::BlueprintWrites,
             method: method.to_string(),
             args,
         };
         self.0.write_all(&wire::encode(&ask)).expect("written");
-        let mut head = [0u8; 4];
-        self.0.read_exact(&mut head).expect("a reply");
-        let mut bytes = vec![0u8; u32::from_be_bytes(head) as usize];
-        self.0.read_exact(&mut bytes).expect("a whole reply");
-        Body::read(&bytes, 0, 0).expect("a body").0
+        wire::read_reply(&mut self.0).expect("a reply")
     }
 
-    fn open(&mut self, title: &str) -> Body {
+    fn open(&mut self, title: &str) -> Reply {
         let new = p::NewBlueprint {
             title: title.to_string(),
             body: p::Body::Text("b".to_string()),
@@ -206,7 +202,7 @@ impl Client {
         self.ask("open-blueprint", encode(&(new,)).expect("encodes"))
     }
 
-    fn edit(&mut self, n: u64, title: &str) -> Body {
+    fn edit(&mut self, n: u64, title: &str) -> Reply {
         let args = encode(&(
             p::BlueprintNo::new(n).expect("no zero"),
             Some(title),
@@ -219,18 +215,14 @@ impl Client {
     }
 }
 
-fn opened(end: &Body) -> Result<u64, String> {
-    match end.get("ok") {
-        Some(item) => {
+fn opened(end: &Reply) -> Result<u64, String> {
+    match end {
+        Reply::Answer(item) => {
             let got: p::Got<p::Posted<p::BlueprintNo>> =
-                decode(&item).map_err(|e| format!("{e:?}"))?;
+                decode(item).map_err(|e| format!("{e:?}"))?;
             got.map(|p| p.id.get()).map_err(|o| format!("{o:?}"))
         }
-        None => Err(format!(
-            "{} {}",
-            end.text("outcome").unwrap_or("none"),
-            end.text(wire::RULE).unwrap_or("")
-        )),
+        other => Err(format!("{other:?}")),
     }
 }
 
@@ -269,7 +261,7 @@ fn thirty_opens_on_each_road_make_fifty() {
         match opened(&c.open(&format!("forge {i}"))) {
             Ok(_) => made += 1,
             Err(why) => {
-                assert_eq!(why, "forbidden spent");
+                assert_eq!(why, "Outcome(Forbidden, Some(Spent))");
                 spent += 1;
             }
         }
@@ -370,10 +362,13 @@ fn an_issue_one_road_created_the_other_may_edit() {
         .and_then(|n| n.parse().ok())
         .expect("the link names its number");
     let end = c.edit(m, "edited too");
-    assert!(end.get("ok").is_some(), "{end:?}");
+    assert!(matches!(end, Reply::Answer(_)), "{end:?}");
     // Neither road may edit an issue the cycle did not create.
     let end = c.edit(99, "x");
-    assert_eq!(end.text("outcome"), Some("forbidden"));
+    assert!(
+        matches!(end, Reply::Outcome(p::Outcome::Forbidden, _)),
+        "{end:?}"
+    );
     let (_, err, rc) = roads.relay("4", &[("op", "edit"), ("no", "99"), ("title", "x")]);
     assert_eq!(rc, "1\n");
     assert!(
@@ -428,7 +423,7 @@ fn the_project_on_record_is_written_on_both_roads() {
     let mut c = roads.client();
     let n = opened(&c.open("via forge")).expect("opened");
     let end = c.edit(n, "edited");
-    assert!(end.get("ok").is_some(), "{end:?}");
+    assert!(matches!(end, Reply::Answer(_)), "{end:?}");
     assert_eq!(opens(&w), 2);
 }
 

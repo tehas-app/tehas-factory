@@ -7,19 +7,19 @@
 
 mod work;
 
-use std::io::{Read, Write};
+use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::time::{Duration, Instant};
 
-use tehas_adapter_api::frame::{Body, Item};
+use tehas_adapter_api::frame::Item;
 use tehas_adapter_api::sockets::Port;
 use tehas_adapter_api::typed::{decode, encode};
 use tehas_core::home::{Home, TokenDir};
 use tehas_core::testdir::TestDir;
 use tehas_forge_supervise::start;
-use tehas_forge_supervise::wire::{self, Ask};
+use tehas_forge_supervise::wire::{self, Ask, Reply};
 use tehas_ports::fake::{BlueprintsOp, Op, World as FakeWorld};
 use tehas_ports::{self as p, Actor, Scope};
 use work::{Stand, World};
@@ -39,8 +39,8 @@ impl Client {
         Client(stream)
     }
 
-    /// The end of one call: its `{ok}` or its outcome's words.
-    fn ask(&mut self, port: Port, method: &str, args: Item) -> Body {
+    /// The end of one call.
+    fn ask(&mut self, port: Port, method: &str, args: Item) -> Reply {
         let ask = Ask {
             port,
             method: method.to_string(),
@@ -48,26 +48,22 @@ impl Client {
         };
         self.0.write_all(&wire::encode(&ask)).expect("written");
         loop {
-            let mut head = [0u8; 4];
-            self.0.read_exact(&mut head).expect("a reply");
-            let mut bytes = vec![0u8; u32::from_be_bytes(head) as usize];
-            self.0.read_exact(&mut bytes).expect("a whole reply");
-            let (body, _) = Body::read(&bytes, 0, 0).expect("a body");
-            if !body.has("chunk") {
-                return body;
+            match wire::read_reply(&mut self.0).expect("a reply") {
+                Reply::Chunk(_) => {}
+                end => return end,
             }
         }
     }
 }
 
-/// The typed answer of an end, or its outcome word.
-fn answered<T: serde::de::DeserializeOwned>(end: &Body) -> Result<T, String> {
-    match end.get("ok") {
-        Some(item) => {
-            let got: p::Got<T> = decode(&item).map_err(|e| format!("{e:?}"))?;
+/// The typed answer of an end, or the end in words.
+fn answered<T: serde::de::DeserializeOwned>(end: &Reply) -> Result<T, String> {
+    match end {
+        Reply::Answer(item) => {
+            let got: p::Got<T> = decode(item).map_err(|e| format!("{e:?}"))?;
             got.map_err(|o| format!("{o:?}"))
         }
-        None => Err(end.text("outcome").unwrap_or("none").to_string()),
+        other => Err(format!("{other:?}")),
     }
 }
 
@@ -208,7 +204,10 @@ fn a_cycle_opens_edits_and_comments_through_forge_sock_and_its_tokens_stay_in_me
     ))
     .expect("encodes");
     let end = c.ask(Port::BlueprintWrites, "edit", edit);
-    assert_eq!(end.text("outcome"), Some("forbidden"));
+    assert!(
+        matches!(end, Reply::Outcome(p::Outcome::Forbidden, _)),
+        "{end:?}"
+    );
     drop(c);
     finish(&w, run);
     let wrote: Vec<String> = stand
