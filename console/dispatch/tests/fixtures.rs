@@ -630,87 +630,101 @@ fn credits(case: &str, snap: &str, settings: &Settings) -> Credits {
     )
 }
 
-/// The settings and the snapshot of case `c` of `suite`.
-fn world_of(suite: &Value, c: &Value) -> (Value, Value) {
-    let (mut settings, mut snap) = base();
-    // A suite's own settings, under each case's.
-    if let Some(s) = suite.get("settings") {
-        merge(&mut settings, s);
-    }
-    if let Some(s) = c.get("settings") {
-        merge(&mut settings, s);
-    }
-    if let Some(s) = c.get("snapshot") {
-        merge(&mut snap, s);
-    }
-    expand(c, &mut snap);
-    if let Some(s) = c.get("after") {
-        merge(&mut snap, s);
-    }
-    // `rawBody` is the issue's text as GitHub gives it. A record that a
-    // case gives none has its body as it is, or the empty text.
-    let issues = snap["issues"].as_object_mut().into_iter().flatten();
-    for (_, i) in issues {
-        for k in ["edit", "work", "view"] {
-            let Some(r) = i.get_mut(k).and_then(Value::as_object_mut) else {
-                continue;
-            };
-            if r.is_empty() || r.get("failed") == Some(&json!(true)) {
-                continue;
-            }
-            let body = r.get("body").filter(|b| !b.is_null());
-            let body = body.cloned().unwrap_or_else(|| json!(""));
-            r.entry("rawBody").or_insert(body);
-            // The site's word on the files of the text, as the queue
-            // read stamps it: the fixture world lists what its text
-            // links. A case may stamp its own, null included.
-            if k == "work" && !r.contains_key("attachments") {
-                let raw = r.get("rawBody").and_then(Value::as_str).unwrap_or("");
-                r.insert(
-                    "attachments".into(),
-                    json!(tehas_dispatch::text::link_list(raw)),
-                );
-            }
+/// A case of a suite of the fixtures.
+struct Case<'a> {
+    suite: &'a Value,
+    own: &'a Value,
+}
+
+/// What a case starts from.
+struct Start {
+    settings: Value,
+    snap: Value,
+}
+
+impl Case<'_> {
+    fn start(&self) -> Start {
+        let (suite, c) = (self.suite, self.own);
+        let (mut settings, mut snap) = base();
+        // A suite's own settings, under each case's.
+        if let Some(s) = suite.get("settings") {
+            merge(&mut settings, s);
         }
-    }
-    // drop: facts the snapshot lacks, as dotted paths.
-    for path in c
-        .get("drop")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let keys: Vec<&str> = path.as_str().unwrap().split('.').collect();
-        let (last, up) = keys.split_last().unwrap();
-        let mut at = &mut snap;
-        for k in up {
-            at = &mut at[*k];
+        if let Some(s) = c.get("settings") {
+            merge(&mut settings, s);
         }
-        at.as_object_mut().unwrap().remove(*last);
-    }
-    // A row an issue carries as its approval is a row the claim put
-    // into the store: it holds the proof of the event that credited its
-    // account, and a row of the host holds the host's proof. A case that
-    // means a row of no proof says so with `"proof": null`. Rows the
-    // `approved` shorthand writes already carry their proof. The root a
-    // derived row rests on reads with its own proof.
-    if let Some(issues) = snap.get_mut("issues").and_then(Value::as_object_mut) {
-        for (_, i) in issues.iter_mut() {
-            if let Some(a) = i.get_mut("approval").and_then(Value::as_object_mut) {
-                if !a.contains_key("proof") {
-                    let host = a.get("how").and_then(Value::as_str) == Some("host");
-                    a.insert("proof".into(), json!(if host { "host" } else { "event" }));
+        if let Some(s) = c.get("snapshot") {
+            merge(&mut snap, s);
+        }
+        expand(c, &mut snap);
+        if let Some(s) = c.get("after") {
+            merge(&mut snap, s);
+        }
+        // `rawBody` is the issue's text as GitHub gives it. A record that a
+        // case gives none has its body as it is, or the empty text.
+        let issues = snap["issues"].as_object_mut().into_iter().flatten();
+        for (_, i) in issues {
+            for k in ["edit", "work", "view"] {
+                let Some(r) = i.get_mut(k).and_then(Value::as_object_mut) else {
+                    continue;
+                };
+                if r.is_empty() || r.get("failed") == Some(&json!(true)) {
+                    continue;
                 }
-                if let Some(r) = a.get_mut("rests_on").and_then(Value::as_object_mut) {
-                    if !r.contains_key("proof") {
-                        let host = r.get("how").and_then(Value::as_str) == Some("host");
-                        r.insert("proof".into(), json!(if host { "host" } else { "event" }));
+                let body = r.get("body").filter(|b| !b.is_null());
+                let body = body.cloned().unwrap_or_else(|| json!(""));
+                r.entry("rawBody").or_insert(body);
+                // The site's word on the files of the text, as the queue
+                // read stamps it: the fixture world lists what its text
+                // links. A case may stamp its own, null included.
+                if k == "work" && !r.contains_key("attachments") {
+                    let raw = r.get("rawBody").and_then(Value::as_str).unwrap_or("");
+                    r.insert(
+                        "attachments".into(),
+                        json!(tehas_dispatch::text::link_list(raw)),
+                    );
+                }
+            }
+        }
+        // drop: facts the snapshot lacks, as dotted paths.
+        for path in c
+            .get("drop")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let keys: Vec<&str> = path.as_str().unwrap().split('.').collect();
+            let (last, up) = keys.split_last().unwrap();
+            let mut at = &mut snap;
+            for k in up {
+                at = &mut at[*k];
+            }
+            at.as_object_mut().unwrap().remove(*last);
+        }
+        // A row an issue carries as its approval is a row the claim put
+        // into the store: it holds the proof of the event that credited its
+        // account, and a row of the host holds the host's proof. A case that
+        // means a row of no proof says so with `"proof": null`. Rows the
+        // `approved` shorthand writes already carry their proof. The root a
+        // derived row rests on reads with its own proof.
+        if let Some(issues) = snap.get_mut("issues").and_then(Value::as_object_mut) {
+            for (_, i) in issues.iter_mut() {
+                if let Some(a) = i.get_mut("approval").and_then(Value::as_object_mut) {
+                    if !a.contains_key("proof") {
+                        let host = a.get("how").and_then(Value::as_str) == Some("host");
+                        a.insert("proof".into(), json!(if host { "host" } else { "event" }));
+                    }
+                    if let Some(r) = a.get_mut("rests_on").and_then(Value::as_object_mut) {
+                        if !r.contains_key("proof") {
+                            let host = r.get("how").and_then(Value::as_str) == Some("host");
+                            r.insert("proof".into(), json!(if host { "host" } else { "event" }));
+                        }
                     }
                 }
             }
         }
+        Start { settings, snap }
     }
-    (settings, snap)
 }
 
 fn run_suite(name: &str) {
@@ -720,7 +734,11 @@ fn run_suite(name: &str) {
     let mut failures = Vec::new();
     for c in suite["cases"].as_array().unwrap() {
         let name = c["case"].as_str().unwrap();
-        let (settings, snap) = world_of(&suite, c);
+        let case = Case {
+            suite: &suite,
+            own: c,
+        };
+        let Start { settings, snap } = case.start();
         let dry = c.get("dry") == Some(&json!(true));
         let settings = Settings::parse(&settings);
         let credited = credits(&c.to_string(), &snap.to_string(), &settings);
@@ -1304,7 +1322,14 @@ fn a_poll_with_no_room_gives_each_issue_the_reason_a_poll_with_room_gives() {
         }
         let suite: Value = serde_json::from_str(&fs::read_to_string(e.path()).unwrap()).unwrap();
         for c in suite["cases"].as_array().into_iter().flatten() {
-            let (mut settings, mut snap) = world_of(&suite, c);
+            let case = Case {
+                suite: &suite,
+                own: c,
+            };
+            let Start {
+                mut settings,
+                mut snap,
+            } = case.start();
             settings["TEHAS_MAX_CYCLES"] = json!(50);
             settings["TEHAS_MAX_AWAITING"] = json!(500);
             let mut issues: Vec<u64> = ["ready", "blocked", "host_starts"]
@@ -1365,22 +1390,23 @@ fn a_poll_with_no_room_gives_each_issue_the_reason_a_poll_with_room_gives() {
         wrong.join("\n")
     );
     // The law is only as good as the checks the cases reach.
+    use tehas_core::starts::code;
     for code in [
-        "held",
-        "planning",
-        "blocked",
-        "blocked-link",
-        "open-pr",
-        "epic",
-        "too-large",
-        "parked",
-        "text-changed",
-        "not-allowed",
-        "label-off",
-        "millwright",
-        "driver",
-        "attachment",
-        "no-approval",
+        code::HELD,
+        code::PLANNING,
+        code::BLOCKED,
+        code::BLOCKED_LINK,
+        code::OPEN_PR,
+        code::EPIC,
+        code::TOO_LARGE,
+        code::PARKED,
+        code::TEXT_CHANGED,
+        code::NOT_ALLOWED,
+        code::LABEL_OFF,
+        code::MILLWRIGHT,
+        code::DRIVER,
+        code::ATTACHMENT,
+        code::NO_APPROVAL,
     ] {
         assert!(judged.contains(code), "no case reaches {code}: {judged:?}");
     }

@@ -17,7 +17,7 @@
 mod common;
 
 use common::*;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
@@ -352,6 +352,83 @@ fn tehas_status_json_gives_a_preview_s_address_only_while_it_serves() {
     assert_eq!(
         jq(".previews", &r.out),
         r#"[{"number":31,"state":"serving","url":"https://uat-31.example.org/"},{"number":26,"state":"build-failed"},{"number":25,"state":"removing"}]"#
+    );
+}
+
+/// The law of #5759: a limit changed after the health file was written is
+/// marked, in the line and in JSON, until a poll has written health again.
+#[test]
+fn limit_changed_after_the_health_file_is_marked_until_the_next_poll() {
+    let w = World::new("status-limit-changed");
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
+    let limit = |words: &[&str]| {
+        let r = w.tehas("limit", words);
+        assert_eq!(r.rc, 0, "{}", r.out);
+    };
+    let changed_at = || {
+        let file = fs::metadata(w.at().state(State::Limit)).unwrap();
+        let since = file
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH);
+        tehas_core::time::iso(since.unwrap().as_secs() as i64)
+    };
+    let polled = |w: &World| {
+        assert_eq!(w.status().rc, 0);
+        w.summary(&[])
+    };
+    let line = |out: &str| {
+        let own = out.lines().find(|l| l.starts_with("limit "));
+        own.unwrap_or("").to_string()
+    };
+    assert_eq!(line(&polled(&w).out), "");
+
+    // Set after a health file that shows none.
+    limit(&["set", "--cycles", "2", "--reason", "held for alpha"]);
+    let at = changed_at();
+    assert_eq!(
+        line(&w.summary(&[]).out),
+        format!("limit     read before the last change of the limit, made at {at}: none")
+    );
+    assert_eq!(
+        json_of(&w.summary(&["--json"]))["limit"],
+        json!({"state": "none", "outdated": true, "changedAt": at})
+    );
+
+    // The next health file shows it, with no mark, and the same limit set
+    // again is no change.
+    let now = "limit     2 cycles at once, planning on, until cleared: held for alpha";
+    assert_eq!(line(&polled(&w).out), now);
+    limit(&["set", "--cycles", "2", "--reason", "held for alpha"]);
+    assert_eq!(line(&w.summary(&[]).out), now);
+    assert_eq!(
+        json_of(&w.summary(&["--json"]))["limit"],
+        json!({"state": "ok", "cycles": 2, "plan": true})
+    );
+
+    // Another limit over it.
+    limit(&["set", "--cycles", "1", "--reason", "held for alpha"]);
+    let at = changed_at();
+    assert_eq!(
+        line(&w.summary(&[]).out),
+        format!("limit     read before the last change of the limit, made at {at}: 2 cycles at once, planning on, until cleared: held for alpha")
+    );
+
+    // A cleared limit leaves no file, and so no time.
+    limit(&["clear"]);
+    assert_eq!(
+        line(&w.summary(&[]).out),
+        "limit     read before the last change of the limit: 2 cycles at once, planning on, until cleared: held for alpha"
+    );
+    assert_eq!(
+        json_of(&w.summary(&["--json"]))["limit"],
+        json!({"state": "ok", "cycles": 2, "plan": true, "outdated": true})
+    );
+    let r = polled(&w);
+    assert_eq!(line(&r.out), "");
+    assert_eq!(
+        json_of(&w.summary(&["--json"]))["limit"],
+        json!({"state": "none"})
     );
 }
 
