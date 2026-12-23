@@ -106,5 +106,11 @@ opt-level = 2
 [profile.dev.package.wasmtime-internal-cranelift]
 opt-level = 2
 
+# Some of tehas-core's tests check millions of cases on many cores. Optimised,
+# the longest takes about one minute in place of eight, and a full build a few
+# seconds more. The cases, the overflow checks and the debug assertions stay.
+[profile.dev.package.tehas-core]
+opt-level = 2
+
 [profile.release]
 strip = true

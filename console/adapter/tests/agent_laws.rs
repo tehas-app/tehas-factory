@@ -359,22 +359,17 @@ fn past_every_cycle_the_dispatcher_the_console_and_mcp_are_each_served() {
     let mut gate = connect(&sock.join(Socket::PluginGate.name()), MAX_LIVE);
     let others = held(&mut cycles) + held(&mut agents) + held(&mut gate);
     assert_eq!(others, FREE, "the three sockets hold their share");
-    let mut kept: Vec<UnixStream> = [Socket::Dispatch, Socket::Console, Socket::Mcp]
-        .iter()
-        .flat_map(|s| connect(&sock.join(s.name()), 1))
+    // Each asks its first question and keeps its connection, so all three
+    // are served at once and none counts on a place another gave back.
+    let _served: Vec<AdapterSite> = [Socket::Dispatch, Socket::Console, Socket::Mcp]
+        .into_iter()
+        .map(|socket| {
+            AdapterSite::connect(&sock, socket, Ok(None)).unwrap_or_else(|down| {
+                let name = socket.name();
+                panic!("{name} is served beside the full cycles: {down:?}")
+            })
+        })
         .collect();
-    for (stream, name) in kept.iter_mut().zip(["dispatch", "console", "mcp"]) {
-        assert!(
-            admitted(stream),
-            "{name} is admitted beside the full cycles"
-        );
-    }
-    drop(kept);
-    std::thread::sleep(Duration::from_millis(200));
-    for socket in [Socket::Dispatch, Socket::Console, Socket::Mcp] {
-        let site = AdapterSite::connect(&sock, socket, Ok(None));
-        assert!(site.is_ok(), "{} is served", socket.name());
-    }
     let late = tehas_adapter_api::operator::site_at(&sock, Socket::Cycle, Ok(None));
     let refused = late.identity(&full(), p::Caller::new("cycle")).map(|_| ());
     assert!(

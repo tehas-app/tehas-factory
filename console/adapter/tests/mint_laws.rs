@@ -400,11 +400,26 @@ impl Rig {
     }
 }
 
-/// One call of the mint port: `method` with the read-only ask, `extra`
-/// beside the stamp entries, and the frame's own deadline.
+/// One call of the mint port on a connection of its own: `method` with the
+/// read-only ask, `extra` beside the stamp entries, and the frame's own
+/// deadline.
 fn mint_call(
     sock: &std::path::Path,
     socket: Socket,
+    method: &str,
+    read_only: bool,
+    extra: Vec<(String, Item)>,
+    until: Option<i64>,
+) -> Result<End, p::Outcome> {
+    let mut conn = Connection::connect(sock, socket).expect("the host is up");
+    mint_call_on(&mut conn, method, read_only, extra, until)
+}
+
+/// As [`mint_call`], on a connection that is open. A law that asks one
+/// socket more often than it holds places at once asks on one connection:
+/// the host frees the place of a dropped one in its own time.
+fn mint_call_on(
+    conn: &mut Connection,
     method: &str,
     read_only: bool,
     extra: Vec<(String, Item)>,
@@ -420,7 +435,6 @@ fn mint_call(
         }
     }
     args.extend(extra);
-    let mut conn = Connection::connect(sock, socket).expect("the host is up");
     conn.call(
         Port::Mint,
         method,
@@ -538,15 +552,8 @@ fn the_mint_is_no_site_method_and_no_handle() {
         );
     }
     for method in ["open", "token", "close", "cycle ", ""] {
-        let end = mint_call(
-            &rig.sock,
-            Socket::Cycle,
-            method,
-            false,
-            Vec::new(),
-            Some(UNTIL),
-        )
-        .expect("the frame is answered");
+        let end = mint_call_on(&mut conn, method, false, Vec::new(), Some(UNTIL))
+            .expect("the frame is answered");
         assert_eq!(
             end,
             End::Outcome(p::Outcome::Refused(p::Refusal::Unsupported), None),
@@ -1322,8 +1329,9 @@ fn no_frame_reaches_the_lend() {
         Socket::Mcp,
         Socket::PluginGate,
     ] {
+        let mut conn = Connection::connect(&rig.sock, socket).expect("the host is up");
         for method in ["lend", "cycle-lend", "lent"] {
-            let end = mint_call(&rig.sock, socket, method, false, Vec::new(), Some(UNTIL))
+            let end = mint_call_on(&mut conn, method, false, Vec::new(), Some(UNTIL))
                 .expect("the frame is answered");
             assert!(
                 matches!(

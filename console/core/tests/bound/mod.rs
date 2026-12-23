@@ -44,9 +44,11 @@ static COUNTED: Counted = Counted;
 pub const CAP: usize = 512 * 1024;
 /// The bound of the work on one plugin's pages, done once: vetting them
 /// at install, or working out their policies when a refresh swaps its
-/// view in.
+/// view in. A dev build has tehas-core optimised, but not the parsers it
+/// uses, so it is slower than a release build: 0.6 seconds for the slowest
+/// page, and 1.8 with tehas-core unoptimised too.
 pub const TIME: Duration = if cfg!(debug_assertions) {
-    Duration::from_secs(20)
+    Duration::from_secs(7)
 } else {
     Duration::from_secs(1)
 };
