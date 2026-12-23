@@ -3,16 +3,16 @@
 //! the frames `wire::encode` makes, the bytes the container's own client
 //! writes, and the waits around a command that serves it.
 
-use std::io::{Read, Write};
+use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use tehas_adapter_api::frame::{Body, Item};
+use tehas_adapter_api::frame::Item;
 use tehas_adapter_api::sockets::Port;
 use tehas_adapter_api::typed::{decode, encode};
 use tehas_core::home::TokenDir;
-use tehas_forge_supervise::wire::{self, Ask};
+use tehas_forge_supervise::wire::{self, Ask, Reply};
 use tehas_ports::fake::{Call, FakeSite, Faulty, World as FakeWorld};
 use tehas_ports::{self as p, Actor, Scope};
 
@@ -64,8 +64,8 @@ impl Client {
         Client(stream)
     }
 
-    /// The end of one call: its `{ok}` or its outcome's words.
-    pub fn ask(&mut self, port: Port, method: &str, args: Item) -> Body {
+    /// The end of one call.
+    pub fn ask(&mut self, port: Port, method: &str, args: Item) -> Reply {
         let ask = Ask {
             port,
             method: method.to_string(),
@@ -73,13 +73,9 @@ impl Client {
         };
         self.0.write_all(&wire::encode(&ask)).expect("written");
         loop {
-            let mut head = [0u8; 4];
-            self.0.read_exact(&mut head).expect("a reply");
-            let mut bytes = vec![0u8; u32::from_be_bytes(head) as usize];
-            self.0.read_exact(&mut bytes).expect("a whole reply");
-            let (body, _) = Body::read(&bytes, 0, 0).expect("a body");
-            if !body.has("chunk") {
-                return body;
+            match wire::read_reply(&mut self.0).expect("a reply") {
+                Reply::Chunk(_) => {}
+                end => return end,
             }
         }
     }
@@ -88,14 +84,13 @@ impl Client {
     pub fn read_7(&mut self) -> Result<String, String> {
         let n = p::BlueprintNo::new(7).expect("no zero");
         let args = encode(&(n, p::Depth::Cut { notes: 0 })).expect("encodes");
-        let end = self.ask(Port::Blueprints, "blueprint", args);
-        match end.get("ok") {
-            Some(item) => {
+        match self.ask(Port::Blueprints, "blueprint", args) {
+            Reply::Answer(item) => {
                 let got: p::Got<p::Blueprint> = decode(&item).map_err(|e| format!("{e:?}"))?;
                 got.map(|b| b.body.trim_end().to_string())
                     .map_err(|o| format!("{o:?}"))
             }
-            None => Err(end.text("outcome").unwrap_or("none").to_string()),
+            other => Err(format!("{other:?}")),
         }
     }
 }
