@@ -336,18 +336,18 @@ mod tests {
         let found = read(&[
             exec(10, "/t/deps/status-0123456789abcdef", &["/t/deps/status-0123456789abcdef", "--exact", "a_case", "--nocapture"]),
             "10 clone3({flags=CLONE_VM|CLONE_VFORK, exit_signal=SIGCHLD}, 88) = 11".to_string(),
-            exec(11, "/h/console-bin", &["/h/console-bin", "status", "--json"]),
+            exec(11, "/h/console-bin", &["/h/console-bin", "status", "7"]),
             "11 clone(child_stack=0x7f, flags=CLONE_VM|CLONE_THREAD) = 12".to_string(),
             "12 connect(5, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr(\"\\x31\\x32\\x37\\x2e\\x30\\x2e\\x30\\x2e\\x35\\x33\")}, 16) = 0".to_string(),
-            format!("12 sendmmsg(5, [{{msg_hdr={{msg_name=NULL, msg_namelen=0, msg_iov=[{{iov_base={}, iov_len=32}}], msg_iovlen=1}}, msg_len=32}}], 1, MSG_NOSIGNAL) = 1", x(&ask("api.github.com"))),
+            format!("12 sendmmsg(5, [{{msg_hdr={{msg_name=NULL, msg_namelen=0, msg_iov=[{{iov_base={}, iov_len=32}}], msg_iovlen=1}}, msg_len=32}}], 1, MSG_NOSIGNAL) = 1", x(&ask("api.example.com"))),
         ]);
         assert_eq!(
             found,
             [(
                 (
                     Some("status a_case".to_string()),
-                    "console-bin status --json".to_string(),
-                    "asks api.github.com A".to_string()
+                    "console-bin status 7".to_string(),
+                    "asks api.example.com A".to_string()
                 ),
                 1
             )]
@@ -407,7 +407,7 @@ mod tests {
     #[test]
     fn bytes_that_are_no_question_ask_nothing() {
         assert_eq!(question(b"{\"api\":1}"), None);
-        let mut answer = ask("api.github.com");
+        let mut answer = ask("api.example.com");
         answer[2] |= 0x80;
         assert_eq!(question(&answer), None);
         let found = read(&[
