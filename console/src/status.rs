@@ -38,9 +38,11 @@ use crate::update::release::{older, prerelease, tag_ok};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use tehas_core::adapter_fails;
 use tehas_core::exit;
 use tehas_core::hold::{KEY_CEILING_BYTES, KEY_MAX_CYCLES, KEY_SLICE_CONTAINERS};
 use tehas_core::home::{Home, Live, State};
+use tehas_core::limit::Limit;
 use tehas_core::queue_lists;
 use tehas_core::text::to_space;
 use tehas_core::time::from_iso_jq;
@@ -52,7 +54,7 @@ pub const MAX_AGE: i64 = 600;
 pub fn main(given: &[String]) -> u8 {
     let usage = || {
         eprintln!(
-            "console status: usage: show <health file> <now> [--poll <line>] [--product <file>] | json <health file> <now>"
+            "console status: usage: show <health file> <now> [--poll <line>] [--product <file>] [--limit <file>] | json <health file> <now> [--limit <file>]"
         );
         2
     };
@@ -63,18 +65,25 @@ pub fn main(given: &[String]) -> u8 {
         },
         _ => return usage(),
     };
-    let (mut poll, mut product) = (String::new(), None);
+    let (mut poll, mut product, mut limit) = (String::new(), None, None);
     let mut it = rest.iter();
     while let Some(flag) = it.next() {
         match (verb, flag.as_str(), it.next()) {
             ("show", "--poll", Some(v)) => poll = v.clone(),
             ("show", "--product", Some(v)) => product = Some(v.clone()),
+            (_, "--limit", Some(v)) => limit = Some(PathBuf::from(v)),
             _ => return usage(),
         }
     }
     match verb {
-        "show" => answer(file, now, Some((&poll, product.as_deref())), &[]),
-        "json" => answer(file, now, None, &[]),
+        "show" => answer(
+            file,
+            now,
+            limit.as_deref(),
+            Some((&poll, product.as_deref(), &Default::default())),
+            &[],
+        ),
+        "json" => answer(file, now, limit.as_deref(), None, &[]),
         _ => usage(),
     }
 }
@@ -101,8 +110,9 @@ pub fn print(given: &[String]) -> u8 {
             return 64;
         }
     };
+    let limit = Home::new(&home).state(State::Limit);
     if json {
-        return answer(&file, now, None, &[]);
+        return answer(&file, now, Some(&limit), None, &[]);
     }
     let every = tehas_ops::poll_timer::user_units()
         .and_then(|units| tehas_ops::poll_timer::written(&units));
@@ -111,7 +121,13 @@ pub fn print(given: &[String]) -> u8 {
     let mut ends = host_lines(&home, now);
     ends.extend(end_lines(&tehas_core::end_fault::all(&home), now));
     ends.extend(owed_lines(&home));
-    answer(&file, now, Some((&poll, product.to_str())), &ends)
+    answer(
+        &file,
+        now,
+        Some(&limit),
+        Some((&poll, product.to_str(), &Failing::of(&home, now, every))),
+        &ends,
+    )
 }
 
 /// The starts `tehas start` asked for (#1967): each cycle one started that
@@ -234,19 +250,31 @@ fn with_interval(poll: String, every: Option<u64>) -> String {
 }
 
 /// Print the health file: the object, or with `lines` (the poll line and the
-/// file of the product's check) the lines.
-fn answer(file: &str, now: i64, lines: Option<(&str, Option<&str>)>, ends: &[String]) -> u8 {
-    let health = match fs::read_to_string(file).ok().and_then(|t| J::parse(&t)) {
+/// file of the product's check, and the adapter's failed calls) the lines. `limit` is the limit's own file.
+fn answer(
+    file: &str,
+    now: i64,
+    limit: Option<&Path>,
+    lines: Option<(&str, Option<&str>, &Failing)>,
+    ends: &[String],
+) -> u8 {
+    let mut health = match fs::read_to_string(file).ok().and_then(|t| J::parse(&t)) {
         Some(h) if h.get("status").as_str().is_some() => h,
         _ => {
             eprintln!("tehas status: no health file at {file} yet: the dispatcher has not run");
             return exit::NO;
         }
     };
+    if let Some(limit) = limit {
+        mark_limit(&mut health, limit, now);
+    }
     let stale = stale(&health, now);
     match lines {
-        Some((poll, product)) => {
+        Some((poll, product, failed)) => {
             let mut lines = state_lines(&health, now, stale, poll);
+            if let Some(line) = unread_line(&health, now, stale, failed) {
+                lines[0] = line;
+            }
             lines.extend(cycles(&health).iter().map(|c| cycle_line(c, now)));
             lines.extend(ends.iter().cloned());
             lines.extend(plan_lines(&health, now));
@@ -295,6 +323,50 @@ fn beside(file: &str, name: &str) -> String {
         Some(stem) => format!("{stem}{name}"),
         None => Path::new(file).with_file_name(name).display().to_string(),
     }
+}
+
+/// Marks the limit of the health file when `file`, the limit's own, holds
+/// another one by now (`limit_marks`).
+fn mark_limit(health: &mut J, file: &Path, now: i64) {
+    let there = tehas_core::limit::read(file, now);
+    let marks = limit_marks(health.at(&["checks", "limit"]), &there);
+    let J::Obj(top) = health else { return };
+    let checks = top.iter_mut().find(|(k, _)| k == "checks");
+    let Some((_, J::Obj(checks))) = checks else {
+        return;
+    };
+    if let Some((_, J::Obj(limit))) = checks.iter_mut().find(|(k, _)| k == "limit") {
+        limit.extend(marks);
+    }
+}
+
+/// `outdated` when the limit `there` is not the one `shown`, and `changedAt`
+/// when it was set. `Limit::same` says which limits are one, so a renewed one
+/// is no change, save one shown as expired that is in force again: what the
+/// line says of it is untrue. One that ran out since keeps a true line, which
+/// names its end. A cleared limit, one that cannot be read, a file that keeps
+/// no `set` and a limit in force again, whose `set` is of before, give no time.
+fn limit_marks(shown: &J, there: &Limit) -> Vec<(String, J)> {
+    if !shown.truthy() {
+        return Vec::new();
+    }
+    let same = match shown.get("state").as_str() {
+        Some("ok" | "expired") => there.same(
+            &shown.get("cycles").dump(),
+            shown.get("plan").is_true(),
+            shown.get("reason").as_str().unwrap_or(""),
+        ),
+        state => state == Some(there.state),
+    };
+    let again = shown.get("state").as_str() == Some("expired") && there.state == "ok";
+    if same && !again {
+        return Vec::new();
+    }
+    let mut marks = vec![("outdated".to_string(), J::Bool(true))];
+    if let Some(set) = there.set.as_ref().filter(|_| !same) {
+        marks.push(("changedAt".to_string(), J::Str(set.clone())));
+    }
+    marks
 }
 
 /// Older than the rule, or written at a time that cannot be read.
@@ -360,6 +432,57 @@ fn oneline_of(v: &J) -> String {
         J::Null | J::Bool(false) => String::new(),
         v => oneline(&v.text()),
     }
+}
+
+/// The adapter's failed calls, and the time in which two polls are due.
+#[derive(Default)]
+struct Failing {
+    calls: adapter_fails::Recent,
+    two_polls: i64,
+}
+
+impl Failing {
+    /// What the record of `home` holds, for a timer of `every` seconds.
+    fn of(home: &Path, now: i64, every: Option<u64>) -> Failing {
+        let every = every.and_then(|n| i64::try_from(n).ok()).unwrap_or(0);
+        Failing {
+            calls: adapter_fails::recent(home, now),
+            two_polls: every.saturating_mul(2).max(300),
+        }
+    }
+}
+
+/// The factory line while no poll reads the queue. A poll that cannot read
+/// it writes no health file, so the file is as old as the last one that did.
+/// Calls of the adapter that failed since then say what may be wrong: enough
+/// of them to warn of, or any where the file is stale, and none before two
+/// polls were due. The record names no caller, and other commands note their
+/// calls too: on a stale file the timer may stand as well, so the line asks
+/// for it where the log is silent. The poll that reads the queue again writes
+/// the file, and its own line is back.
+fn unread_line(h: &J, now: i64, stale: bool, failing: &Failing) -> Option<String> {
+    let read = h.get("time").as_str().and_then(from_iso_jq)?;
+    let calls = &failing.calls;
+    let (at, last) = calls.last.as_ref()?;
+    if *at <= read || now - read < failing.two_polls || !(stale || calls.outage()) {
+        return None;
+    }
+    let (word, timer) = match stale {
+        true => (
+            "stale",
+            "; where that log has no line of a poll since then, is the timer running?",
+        ),
+        false => ("warn", "."),
+    };
+    Some(format!(
+        "factory   {word}: no poll has read the queue since {}, {}, and nothing starts. The reason is in logs/dispatch.log{timer} Failed calls of the adapter in the last {} min: {}, the last: {last}. Before that it said {}: {}",
+        h.get("time").text(),
+        ago(read, now),
+        adapter_fails::WINDOW / 60,
+        calls.count,
+        h.get("status").text(),
+        h.get("output").text_or_empty(),
+    ))
 }
 
 /// The factory line, the poll line, the queue, each switch that holds the
@@ -469,7 +592,8 @@ pub fn state_lines(h: &J, now: i64, stale: bool, poll: &str) -> Vec<String> {
         });
     }
     let limit = checks.get("limit");
-    if limit.truthy() && limit.get("state").as_str() != Some("none") {
+    let outdated = limit.get("outdated").is_true();
+    if limit.truthy() && (outdated || limit.get("state").as_str() != Some("none")) {
         lines.push(limit_line(limit));
     }
     for m in checks.at(&["hostMessages", "list"]).items() {
@@ -584,7 +708,8 @@ fn order_line(o: &J, state: &str) -> String {
     format!("order     {words}")
 }
 
-/// The limit tehas limit sets, as the health file holds it.
+/// The limit tehas limit sets, as the health file holds it, marked when that
+/// is no longer the limit in force (`mark_limit`).
 fn limit_line(l: &J) -> String {
     let words = match l.get("state").as_str() {
         Some("none") => "none".to_string(),
@@ -617,7 +742,12 @@ fn limit_line(l: &J) -> String {
             )
         }
     };
-    format!("limit     {words}")
+    let mark = match (l.get("outdated").is_true(), l.get("changedAt").as_str()) {
+        (false, _) => String::new(),
+        (true, None) => "read before the last change of the limit: ".to_string(),
+        (true, Some(at)) => format!("read before the last change of the limit, made at {at}: "),
+    };
+    format!("limit     {mark}{words}")
 }
 
 /// The cycles of the health file: each one when it lists more than one,
@@ -1779,6 +1909,41 @@ mod tests {
     }
 
     #[test]
+    fn polls_that_fail_to_read_the_queue_say_since_when() {
+        // 380 s old.
+        let health = h(r#"{"status":"pass","output":"Idle.","time":"2026-10-17T13:54:00Z"}"#);
+        let line = |stale, count, after, two_polls| {
+            let calls = adapter_fails::Recent {
+                count,
+                last: Some((NOW + after, "the adapter did not answer in time".into())),
+            };
+            unread_line(&health, NOW, stale, &Failing { calls, two_polls })
+        };
+        let says = |word: &str, timer: &str, count: usize| {
+            Some(format!("factory   {word}: no poll has read the queue since 2026-10-17T13:54:00Z, 6 min ago, and nothing starts. The reason is in logs/dispatch.log{timer} Failed calls of the adapter in the last 10 min: {count}, the last: the adapter did not answer in time. Before that it said pass: Idle."))
+        };
+        let timer = "; where that log has no line of a poll since then, is the timer running?";
+        assert_eq!(line(false, 3, 0, 300), says("warn", ".", 3));
+        assert_eq!(line(false, 2, 0, 300), None);
+        // A stale file: any call says it, whoever made it, and the timer is
+        // asked for as well.
+        assert_eq!(line(true, 3, 0, 300), says("stale", timer, 3));
+        assert_eq!(line(true, 1, 0, 300), says("stale", timer, 1));
+        for stale in [false, true] {
+            // No two polls were due since, or every call failed before the
+            // last poll that read the queue.
+            assert_eq!(line(stale, 3, 0, 400), None);
+            assert_eq!(line(stale, 3, -380, 300), None);
+            let none = Failing::default();
+            assert_eq!(unread_line(&health, NOW, stale, &none), None);
+        }
+        let home = Path::new("/nonexistent");
+        for (every, two) in [(None, 300), (Some(60), 300), (Some(900), 1800)] {
+            assert_eq!(Failing::of(home, NOW, every).two_polls, two);
+        }
+    }
+
+    #[test]
     fn the_factory_the_queue_and_what_holds_it() {
         let health = h(
             r#"{"status":"warn","output":"Paused.","time":"2026-10-17T14:00:00Z",
@@ -2230,6 +2395,77 @@ mod tests {
             assert!(!state_lines(&other, NOW, false, "")
                 .iter()
                 .any(|l| l.starts_with("features")));
+        }
+    }
+
+    /// #5759: another limit is marked with the time it was set. The end of a
+    /// limit is no part of the question: moved or passed, it is the same one.
+    #[test]
+    fn a_limit_is_marked_when_the_one_in_force_is_another() {
+        const SET: &str = "2026-10-17T14:00:10Z";
+        let file = |cycles: u8, plan: bool, until: &str, reason: &str| {
+            format!(
+                r#"{{"v":1,"cycles":{cycles},"plan":{plan},"until":{until},"reason":{reason},"set":"{SET}"}}"#
+            )
+        };
+        let (end, later) = (r#""2026-10-17T14:05:00Z""#, r#""2026-10-17T15:00:00Z""#);
+        let night = r#""night""#;
+        let one = file(1, false, end, night);
+        let marked = format!(r#"{{"outdated":true,"changedAt":"{SET}"}}"#);
+        let (marked, bare) = (marked.as_str(), r#"{"outdated":true}"#);
+        let shown = r#"{"state":"ok","cycles":1,"plan":false,"until":"2026-10-17T14:05:00Z","reason":"night"}"#;
+        let expired = &shown.replace("ok", "expired");
+        let bare_of_reason = &shown.replace(r#","reason":"night""#, "");
+        let (none, unreadable) = (r#"{"state":"none"}"#, r#"{"state":"unreadable"}"#);
+        for (shown, there, want) in [
+            // The same limit: as it was, renewed, with no end, and run out.
+            (shown, one.clone(), "{}"),
+            (shown, file(1, false, later, night), "{}"),
+            (shown, file(1, false, "null", night), "{}"),
+            (
+                shown,
+                file(1, false, r#""2026-10-17T13:00:00Z""#, night),
+                "{}",
+            ),
+            (bare_of_reason, file(1, false, end, "null"), "{}"),
+            // Read as expired: still so, and in force again by a renewal.
+            (
+                expired,
+                file(1, false, r#""2026-10-17T13:00:00Z""#, night),
+                "{}",
+            ),
+            (expired, file(1, false, later, night), bare),
+            (expired, file(1, false, "null", night), bare),
+            (expired, file(2, false, later, night), marked),
+            // Another limit, by each of its parts.
+            (shown, file(2, false, end, night), marked),
+            (shown, file(1, true, end, night), marked),
+            (shown, file(1, false, end, r#""day""#), marked),
+            (shown, file(1, false, end, "null"), marked),
+            (bare_of_reason, one.clone(), marked),
+            (none, one.clone(), marked),
+            (unreadable, one.clone(), marked),
+            // One written before tehas kept the time, or by hand.
+            (shown, r#"{"v":1,"cycles":2,"plan":false}"#.into(), bare),
+            (
+                shown,
+                r#"{"v":1,"cycles":1,"plan":false,"reason":"night"}"#.into(),
+                "{}",
+            ),
+            // A file that is no limit, and one that stays none.
+            (shown, "cut off".into(), bare),
+            (unreadable, "cut off".into(), "{}"),
+            // A health file of a release that wrote no limit says nothing.
+            ("null", one.clone(), "{}"),
+        ] {
+            let read = tehas_core::limit::parse(there.as_bytes(), NOW);
+            let marks = limit_marks(&J::parse(shown).unwrap(), &read);
+            assert_eq!(J::Obj(marks).dump(), want, "{shown} {there}");
+        }
+        // A cleared limit leaves no file.
+        for (shown, want) in [(shown, bare), (none, "{}")] {
+            let marks = limit_marks(&J::parse(shown).unwrap(), &Limit::of("none"));
+            assert_eq!(J::Obj(marks).dump(), want, "{shown}");
         }
     }
 

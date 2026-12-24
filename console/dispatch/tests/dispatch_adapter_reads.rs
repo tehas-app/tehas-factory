@@ -124,6 +124,48 @@ fn no_gh_ran(w: &World) {
     assert!(!ran, "gh ran: {runs}");
 }
 
+/// Polls that cannot read the queue leave the health file as the last good
+/// one wrote it: `tehas status` says since when none read it, with nobody
+/// running health by hand, and the first poll that reads it again takes the
+/// line away.
+#[test]
+fn status_says_since_when_no_poll_has_read_the_queue() {
+    let world = tehas_ports::fake::World::new();
+    let site = Faulty::new(FakeSite::new(&world))
+        .on(Op::Board(BoardOp::OpenWork), Fault::Cut)
+        .after(1)
+        .times(3);
+    let site = Arc::new(common::CleanIds::new(Arc::new(site))) as Arc<dyn Site>;
+    let served = Served::temp(site).expect("the sockets bind");
+    let w = world_on(served.dir(), PROJECT, |w| w.real_health());
+    let factory = || {
+        let out = w.sh("\"$T/front/bin/tehas\" status").out;
+        let line = out.lines().find(|l| l.starts_with("factory "));
+        line.unwrap_or_else(|| panic!("no factory line: {out}"))
+            .to_string()
+    };
+    assert_eq!(w.poll().rc, 0);
+    let good = factory();
+    lacks(&good, "no poll has read the queue");
+    // That poll is six minutes old.
+    let file = Home::new(&w.home).live(tehas_core::home::Live::Health);
+    let text = std::fs::read_to_string(&file).unwrap();
+    let mut health: serde_json::Value = serde_json::from_str(&text).unwrap();
+    health["time"] = tehas_core::time::iso(tehas_core::time::now() - 360).into();
+    std::fs::write(&file, health.to_string()).unwrap();
+    for _ in 0..3 {
+        lacks(&factory(), "no poll has read the queue");
+        let r = w.poll();
+        assert_eq!(r.rc, 1, "{}", r.out);
+        has(&r.out, "close the ones that are done with");
+    }
+    let said = factory();
+    has(&said, "factory   warn: no poll has read the queue since ");
+    has(&said, "The reason is in logs/dispatch.log. Failed calls of the adapter in the last 10 min: 3, the last: the adapter's answer could not be read.");
+    assert_eq!(w.poll().rc, 0);
+    lacks(&factory(), "no poll has read the queue");
+}
+
 /// The times the poll asked this host's token command: one ask serves all.
 fn token_asks(w: &World) -> usize {
     w.calls("tehasbot")

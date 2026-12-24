@@ -34,6 +34,33 @@ of its arguments, loads the settings, and stops with 78 without an instance or
 1 when the file could not be written. Exit 0; 64 on a bad
 argument, which writes nothing; 78 without an instance.
 
+`tehas status` prints the limit the last poll read. When another limit was set
+after that poll, or the limit was cleared, and no poll has run since, the line
+says so before the old words, also where the last poll read none:
+
+```
+limit     read before the last change of the limit, made at 2026-10-17T14:00:10Z: 2 cycles at once, planning on, until cleared
+```
+
+`tehas limit` prints the limit in force now, and the next poll acts on it. The
+mark goes when that poll has written its health file. If it stays, no poll
+runs: see that the timer does, as
+[Nothing happens after I label an issue](/troubleshooting#nothing-happens-after-i-label-an-issue)
+says.
+
+The time is when the limit in force was set, the `set` of `tehas limit --json`.
+There is none for a limit that was cleared, for a file that cannot be read, and
+for one written by hand or by a tehas that kept no `set`.
+
+The same limit set again is no change, also with another end: a program that
+renews its limit every minute marks nothing. One case is marked, with no time:
+the last poll read the limit as expired, and it is in force again. A limit that
+ran out after the last poll is not marked. Its line names the end, and the next
+poll says that it expired.
+
+`tehas status --json` has `outdated` and `changedAt` in `limit` for all this
+([the factory API](/api#tehas-status---json)).
+
 ## tehas config
 
 ```
