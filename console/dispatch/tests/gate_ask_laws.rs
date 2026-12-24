@@ -441,7 +441,7 @@ fn all_held_for(step: &GateStep, issues: &[u64], setting: &str, why: &str) {
 }
 
 /// A hold for a plugin that cannot be asked names, once, the command that
-/// lets every start go: a lift is of one issue alone.
+/// ends it for every issue: a lift is of one alone.
 fn names_the_way_out(text: &str) {
     let off = format!("tehas plugin disable {PLUGIN}");
     assert_eq!(text.matches(&off).count(), 1, "{text}");

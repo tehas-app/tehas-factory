@@ -224,8 +224,8 @@ fn held_all(
 }
 
 /// [`held_all`] for a plugin that cannot be asked: the hold names the command
-/// that lets every start go, unless the why has it already. A lift is of one
-/// issue alone.
+/// that ends it for every issue, unless the why has it already: a lift is of
+/// one alone. Another plugin can hold the starts after it.
 fn held_plugin(
     starts: &[(usize, u64)],
     what: &str,
@@ -239,7 +239,7 @@ fn held_plugin(
     let why = if why.contains(&off) {
         why.to_string()
     } else {
-        format!("{why}; to let every start go, turn the plugin off: {off}")
+        format!("{why}; to end this hold for every issue, turn the plugin off: {off}")
     };
     held_all(starts, what, plugin, &why, skipped, home, entries)
 }
