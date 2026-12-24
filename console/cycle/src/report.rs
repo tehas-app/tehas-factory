@@ -170,7 +170,7 @@ const OWN_CAPS: [&str; 5] = [
 
 /// What a label that could not be changed adds to a comment.
 pub const STUCK: &str =
-    " The label of this issue could not be changed. The next poll of the dispatcher hands it to a human.";
+    " The label of this issue could not be changed. The next poll of the dispatcher puts it right or hands it to a human.";
 
 /// A park: the label, the record, then the question or the comment.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1700,7 +1700,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     } else if (rc == 10 || rc == 11)
         && status == "handoff"
         && !pr.is_empty()
-        && waits_only_for_a_merge(&cap)
+        && tehas_core::outcome::waits_only_for_a_merge(&cap)
         && review_held == "false"
         && !(lean && (pr_draft || pr_state != "ready"))
         && {
@@ -1736,9 +1736,9 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         });
         r.actions.push(tidy);
     } else if (rc == 10 || rc == 11) && status == "handoff" && !pr.is_empty() {
-        let held = if review_held == "true" && waits_only_for_a_merge(&cap) {
+        let held = if review_held == "true" && tehas_core::outcome::waits_only_for_a_merge(&cap) {
             " Its review ran out of rounds with findings still open, so it is not waiting only for a merge."
-        } else if review_held.is_empty() && waits_only_for_a_merge(&cap) {
+        } else if review_held.is_empty() && tehas_core::outcome::waits_only_for_a_merge(&cap) {
             let s = " Its progress does not say whether its review left findings open, so it is not taken for a pull request that waits only for a merge.";
             warn(&mut r, format!("the progress of #{issue} does not say whether its review held findings, so its pull request is not said to wait only for a merge"));
             s
@@ -2158,15 +2158,6 @@ fn approved_driver(f: &Facts) -> Option<Driver> {
         .filter(|c| c.get("used_by").and_then(Value::as_u64) == Some(f.attempt))
         .and_then(|c| c.get("input"))
         .and_then(Driver::of_record)
-}
-
-/// The caps of a handoff whose open pull request waits only for a merge.
-/// `lens-fix-reposition` is a second review round whose fix could not be laid
-/// on the branch: the branch already holds the first round's fix, reviewed and
-/// pushed, so a park there threw a finished pull request back to a person. It
-/// was the top cap from 2026-10-31, 32 parks, all with the pull request open.
-fn waits_only_for_a_merge(cap: &str) -> bool {
-    matches!(cap, "awaiting-human-merge" | "lens-fix-reposition")
 }
 
 /// pi-rukas's handoff names its interactive `/work <n> --restart` command,

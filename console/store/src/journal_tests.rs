@@ -236,7 +236,15 @@ fn an_unknown_write_stays_open_until_a_read_settles_it() {
     let u = ok_at(
         &home,
         8002,
-        &["journal-settle", "--action", &id, "--result", "unknown"],
+        &[
+            "journal-settle",
+            "--action",
+            &id,
+            "--result",
+            "unknown",
+            "--evidence",
+            r#"{"ended":8031}"#,
+        ],
     );
     assert_eq!(u["state"], "unknown");
     assert_eq!(u["result"], json!(null));
@@ -250,6 +258,8 @@ fn an_unknown_write_stays_open_until_a_read_settles_it() {
     let open = ok(&home, &["journal-open"]);
     assert_eq!(open["actions"][0]["state"], "unknown");
     assert_eq!(open["actions"][0]["attempted_at"], 8001);
+    // When its call ended is given back: the settle counts from it.
+    assert_eq!(open["actions"][0]["evidence"], json!({"ended": 8031}));
     // Unknown is said once; the next answer is a read's.
     assert_eq!(
         refused(
@@ -547,6 +557,101 @@ fn a_write_row_takes_no_kind_no_issue_and_no_body_in_text() {
     assert!(rec(&[], &close, r#"{"write":{}}"#).contains("--args holds a write already"));
 }
 
+/// A merge held to its base and a change made a draft or ready are recorded
+/// on their change, and given back as they were recorded.
+#[test]
+fn a_merge_as_and_a_draft_are_rows_of_their_change() {
+    let home = home("journal-merge-as");
+    ok_at(&home, 8000, &["poll-begin"]);
+    let no = tehas_ports::ChangeNo::new(9).unwrap();
+    let merge = tehas_ports::Write::MergeAs {
+        no,
+        head: tehas_ports::CommitId::new("a".repeat(40)).unwrap(),
+        base: tehas_ports::Branch::new("main").unwrap(),
+        how: tehas_ports::MergeHow::Squash,
+        subject: None,
+        drop_head: true,
+    };
+    let draft = tehas_ports::Write::SetDraft { no, draft: true };
+    for (write, kind) in [(merge, "change-merge-as"), (draft, "change-draft")] {
+        let write = serde_json::to_string(&write).unwrap();
+        ok_at(
+            &home,
+            8000,
+            &[
+                "journal-record",
+                "--poll",
+                "8000",
+                "--write",
+                &write,
+                "--args",
+                r#"{"repo":"a/b"}"#,
+                "--before",
+                "7999",
+            ],
+        );
+        let open = ok(&home, &["journal-open"]);
+        let row = open["actions"].as_array().unwrap().last().unwrap();
+        assert_eq!((&row["kind"], &row["issue"]), (&json!(kind), &json!(9)));
+        assert_eq!(
+            row["args"]["write"],
+            serde_json::from_str::<serde_json::Value>(&write).unwrap()
+        );
+    }
+}
+
+/// An open row says when the same write went again: after it, though that
+/// one is settled, or beside it. One of before it that is settled, and
+/// another write of the issue, are not the same.
+#[test]
+fn an_open_row_says_that_its_write_went_again() {
+    let home = home("journal-again");
+    ok_at(&home, 8000, &["poll-begin"]);
+    let sent = |at: i64, state: tehas_ports::State, result: &str| {
+        let write = serde_json::to_string(&tehas_ports::Write::Mark {
+            ticket: tehas_ports::TicketKey::Number(std::num::NonZeroU64::new(7).unwrap()),
+            mark: tehas_ports::Mark::State(state),
+        })
+        .unwrap();
+        let r = ok_at(
+            &home,
+            at,
+            &[
+                "journal-record",
+                "--poll",
+                "8000",
+                "--write",
+                &write,
+                "--args",
+                r#"{"repo":"a/b"}"#,
+                "--before",
+                "7999",
+            ],
+        );
+        let id = r["action"].to_string();
+        ok_at(&home, at, &["journal-attempt", "--action", &id]);
+        ok_at(
+            &home,
+            at,
+            &["journal-settle", "--action", &id, "--result", result],
+        );
+    };
+    let again = || -> Vec<bool> {
+        let open = ok(&home, &["journal-open"]);
+        let rows = open["actions"].as_array().unwrap().iter();
+        rows.map(|r| r["again"] == json!(true)).collect()
+    };
+    use tehas_ports::State::{Planning, Running};
+    sent(8001, Running, "ok");
+    sent(8002, Running, "unknown");
+    sent(8003, Planning, "ok");
+    assert_eq!(again(), [false]);
+    sent(8004, Running, "ok");
+    assert_eq!(again(), [true]);
+    sent(8005, Running, "unknown");
+    assert_eq!(again(), [true, true]);
+}
+
 /// Every word a write is recorded by is one of `KINDS`, and no two kinds
 /// share one but the two notes and the two edits, as 1.x wrote them. A
 /// change's edit has no word, so it is not here.
@@ -580,6 +685,8 @@ fn each_write_kind_has_its_own_word_in_kinds() {
         K::UnmarkChange,
         K::CloseChange,
         K::Merge,
+        K::MergeAs,
+        K::SetDraft,
         K::Propose,
         K::Tag,
     ];

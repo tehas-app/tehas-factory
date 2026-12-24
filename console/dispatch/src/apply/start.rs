@@ -548,7 +548,11 @@ impl Writer {
             };
             let why = match wrote {
                 Wrote::Done(_) => None,
-                Wrote::Failed(why) | Wrote::Unknown(why) => Some(why),
+                Wrote::Failed(why) | Wrote::Unknown(why, _) => Some(why),
+                Wrote::Held(hold) => {
+                    self.held(pr, "the start of its refresh", &hold, log);
+                    return Then::Skipped;
+                }
                 Wrote::Unrecorded => {
                     log.push(Writer::unrecorded(pr));
                     Some(String::new())
@@ -662,8 +666,17 @@ impl Writer {
                 }
                 self.withdraw(n, a, recorded, log);
                 self.park_reask(n, unasked.as_deref(), log);
+                // It waits by design, and nothing is wrong: no failed poll.
+                if let Wrote::Held(hold) = other {
+                    self.held(n, "its start", &hold, log);
+                    return Then::Skipped;
+                }
+                let why = match other {
+                    Wrote::Failed(why) | Wrote::Unknown(why, _) => why,
+                    _ => String::new(),
+                };
                 log.push(format!(
-                    "ERROR: could not mark #{n} as running, not starting a cycle"
+                    "ERROR: could not mark #{n} as running, not starting a cycle{why}"
                 ));
                 return Then::Failed;
             }
@@ -1412,17 +1425,25 @@ impl Writer {
 
     /// The claim's running mark, as a write of the tickets port. A mark the
     /// site did not answer is read back by its settle rule: one that landed
-    /// is not undone.
+    /// is not undone, and its own row is settled: left open, it would hold the
+    /// cycle's own take-off of the mark. Not while the same mark's earlier
+    /// row is open: the read may have seen that one.
     fn claim_mark(&mut self, n: u64, log: &mut Vec<String>) -> Wrote {
         let (Some(key), Some(mark)) = (super::ticket(n), (self.mark_of)("tehas:running")) else {
             return Wrote::Failed(String::new());
         };
         let write = Write::Mark { ticket: key, mark };
+        let twice = self.may_go_again(n, &write);
         match self.send(n, &write) {
-            Wrote::Unknown(_) if self.landed(&write) => {
+            Wrote::Unknown(_, row) if self.landed(&write) => {
                 log.push(format!(
                     "#{n} is marked tehas:running: the mark the adapter did not answer was made"
                 ));
+                if let Some(row) = row.filter(|_| !twice) {
+                    use tehas_core::journal::{Found, Journal};
+                    let calls = &mut self.calls;
+                    Journal::settle(&mut |a: &[&str]| calls.store_words(a), row, Found::Landed);
+                }
                 Wrote::Done(String::new())
             }
             wrote => wrote,
@@ -1462,7 +1483,8 @@ impl Writer {
             Wrote::Failed(_) => log.push(format!(
                 "WARN: could not assign #{n} to {owner}, marking it running without an assignee"
             )),
-            Wrote::Unknown(why) => log.push(Writer::unknown(n, "assignee", &why)),
+            Wrote::Unknown(why, _) => log.extend(Writer::unknown(n, "assignee", &why)),
+            Wrote::Held(hold) => self.held(n, "its assignee", &hold, log),
             Wrote::Unrecorded => log.push(Writer::unrecorded(n)),
         }
     }

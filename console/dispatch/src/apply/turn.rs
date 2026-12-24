@@ -228,6 +228,14 @@ impl Writer {
             let _ = std::fs::remove_file(self.st(n, ".rc"));
             let _ = std::fs::remove_dir_all(&keep);
             self.plan_start_drop(n);
+            if !self.plan_over_keep(n, text(a, "title"), text(a, "body")) {
+                self.put_back(n, &Verb::PlanBeginUndo { issue: n }, log);
+                let _ = std::fs::remove_file(&file);
+                log.push(format!(
+                    "ERROR: could not keep which text the plan of #{n} is made from, not starting a turn"
+                ));
+                return Then::End(1);
+            }
             undo = Verb::PlanBeginUndo { issue: n };
             input = file;
         } else {

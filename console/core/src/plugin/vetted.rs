@@ -93,6 +93,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub use tehas_plugin_manifest::held;
 pub(crate) use tehas_plugin_manifest::shapes::{
     git_host, is_container_host, is_docs, is_git_root, is_kit_name, is_token_prefix,
+    SETTLE_SECONDS_MOST,
 };
 pub use tehas_plugin_manifest::shapes::{TokenRest, TokenShape};
 
@@ -487,6 +488,11 @@ pub struct Entry {
     /// The shapes of the adapter's tokens: what a token begins with,
     /// what it goes on with, and how long it is at the least.
     pub token_shapes: Option<Vec<TokenShape>>,
+    /// The adapter's settle time in whole seconds, copied from the
+    /// manifest: how long after the end of its call a write may still land
+    /// or stay out of the site's reads. None where the manifest says none.
+    #[serde(default)]
+    pub settle_seconds: Option<u64>,
     /// The grants the vetted commit asks.
     pub grants: Vec<String>,
     /// The policy world and version, the plugin's or the adapter's,
@@ -1037,6 +1043,7 @@ fn validate_entry(plugin: &str, e: &Entry) -> Result<(), String> {
         ("kit hash", e.kit_sha256.is_some()),
         ("kit names", e.kit_names.is_some()),
         ("token shapes", e.token_shapes.is_some()),
+        ("settle time", e.settle_seconds.is_some()),
     ] {
         if had && !adapter {
             return Err(format!(
@@ -1131,6 +1138,13 @@ fn validate_entry(plugin: &str, e: &Entry) -> Result<(), String> {
         {
             return Err(format!(
                 "the plugin {plugin}'s entry names a token shape it cannot hold"
+            ));
+        }
+    }
+    if let Some(n) = e.settle_seconds {
+        if !(1..=SETTLE_SECONDS_MOST).contains(&n) {
+            return Err(format!(
+                "the plugin {plugin}'s entry names a settle time of {n} seconds, not 1 to {SETTLE_SECONDS_MOST}"
             ));
         }
     }

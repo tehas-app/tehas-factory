@@ -1179,6 +1179,10 @@ outcome is decided by `kind`, from a fresh read, never from the row alone:
 | `sub-issue-add` | the issue's sub-issues. The one named is there: `done`. Not: `abandoned`; a missing link is a warning, never a reason to stop |
 | `issue-close` | the issue's state. Closed: `done`. Open: `abandoned`, and the next poll that ends the session closes it again |
 
+A write to the code host whose answer was lost is `abandoned` only by a read
+that began after the site's settle time, counted from the end of the call
+that `evidence_json` keeps as `ended`. Until then its row stays open.
+
 Two rules hold throughout. An action is never replayed blindly: the read decides
 whether it happened. And an action that cannot be settled is said, not swallowed:
 one log line naming the action id, its kind and its age, and `polls.settled=0`

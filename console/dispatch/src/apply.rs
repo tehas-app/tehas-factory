@@ -93,6 +93,16 @@ pub struct Writer {
     /// (`looked_key`): one found done is not sent again, and one no read
     /// could settle is not sent at all (#1754).
     pub looked: HashMap<String, Looked>,
+    /// The site's settle time in seconds: a write whose answer was lost was
+    /// not made only by a read that began later than that after its call.
+    pub settle_seconds: u64,
+    /// The journal's open rows could not be read, so this poll makes no
+    /// write: any of them may be one whose answer was lost.
+    pub open_unread: bool,
+    /// What `state/journal-waits` held as this poll began, and what it holds
+    /// of this poll: each row that waits, and what was said of it, a line each.
+    pub waited: String,
+    pub waits: String,
     /// Writes a line of the poll's log at once. A start's lines go through it
     /// before its unit runs, so they come before the lines of the cycle itself,
     /// which writes to the same log. None keeps them with the rest.
@@ -236,6 +246,9 @@ pub enum Looked {
     Done(String),
     /// The read failed: the write stays open and is not sent.
     Unread(String),
+    /// It is not there, may still land, and may go again at once: the row
+    /// that is open stays so.
+    Again,
 }
 
 /// One write of the ports as the journal keeps it: its issue and its write.
@@ -619,7 +632,17 @@ impl Writer {
         let Ok(kept) = tehas_core::journal::kept(write) else {
             return false;
         };
-        self.looked.contains_key(&looked_key(n, &json!(kept)))
+        let looked = self.looked.get(&looked_key(n, &json!(kept)));
+        matches!(looked, Some(Looked::Done(_)))
+    }
+
+    /// Whether the same write of an earlier poll may still land.
+    fn may_go_again(&self, n: u64, write: &Write) -> bool {
+        let Ok(kept) = tehas_core::journal::kept(write) else {
+            return false;
+        };
+        let looked = self.looked.get(&looked_key(n, &json!(kept)));
+        matches!(looked, Some(Looked::Again))
     }
 
     /// A write of the ports, journaled: one this poll's settle found done is not sent again, one it could not
@@ -629,6 +652,9 @@ impl Writer {
         let Ok(kept) = tehas_core::journal::kept(write) else {
             return Wrote::Failed(": its body could not be summed".into());
         };
+        if self.open_unread {
+            return Wrote::Unrecorded;
+        }
         let key = looked_key(n, &json!(kept));
         match self.looked.get(&key) {
             Some(Looked::Done(out)) => {
@@ -636,8 +662,8 @@ impl Writer {
                 self.looked.remove(&key);
                 return Wrote::Done(out);
             }
-            Some(Looked::Unread(why)) => return Wrote::Unknown(format!(": {why}")),
-            None => {}
+            Some(Looked::Unread(why)) => return Wrote::Unknown(format!(": {why}"), None),
+            Some(Looked::Again) | None => {}
         }
         let Some(ports) = self.ports.as_mut() else {
             return Wrote::Failed(": the poll has no handles of the code host".into());
@@ -663,6 +689,7 @@ impl Writer {
         ) {
             self.wrote.add(write.kind());
         }
+        let held = matches!(sent, Journaled::Held(_));
         let wrote = match sent {
             Journaled::Answered(Ok(Receipt::Comment(posted))) => {
                 Wrote::Done(posted.id.as_str().to_string())
@@ -691,14 +718,19 @@ impl Writer {
             // the same case done (src/apply.rs).
             Journaled::AnsweredUnrecorded(Receipt::Closed(_)) => Wrote::Unknown(
                 ": the site answered and the settle did not reach the store".to_string(),
+                None,
             ),
             Journaled::AnsweredUnrecorded(_) => Wrote::Done(String::new()),
-            Journaled::Unknown { answer, .. } => Wrote::Unknown(format!(": {}", answer.line())),
-            Journaled::Unrecorded => Wrote::Unrecorded,
+            Journaled::Unknown { answer, row, .. } => {
+                Wrote::Unknown(format!(": {}", answer.line()), Some(row))
+            }
+            // Not made, and decided again by a later poll.
+            Journaled::Held(hold) => Wrote::Held(hold),
+            Journaled::Unasked | Journaled::Unrecorded => Wrote::Unrecorded,
         };
         // The queue changes here: the poll's end owes a status and a sample.
         // Its calls of gh are counted by the handles' runner.
-        if !matches!(wrote, Wrote::Unrecorded) {
+        if !held && !matches!(wrote, Wrote::Unrecorded) {
             self.changed = true;
         }
         wrote
@@ -758,8 +790,35 @@ impl Writer {
     }
 
     /// A write GitHub may have taken: it is read before it is sent again.
-    fn unknown(n: u64, what: &str, why: &str) -> String {
-        format!("WARN: the {what} on #{n} may have been posted{why}; the next poll reads it before it is sent again")
+    /// The line of a write that may have been made. None while its row waits
+    /// for the settle time: the settle said that row once.
+    fn unknown(n: u64, what: &str, why: &str) -> Option<String> {
+        (!why.ends_with(settle::MAY_LAND)).then(|| format!("WARN: the {what} on #{n} may have been made{why}; the next poll reads it before it is sent again"))
+    }
+
+    /// The line of a write that an earlier one holds, once for each row that
+    /// holds `what`: why, and until when.
+    fn held(
+        &mut self,
+        n: u64,
+        what: &str,
+        hold: &tehas_core::journal::Hold,
+        log: &mut Vec<String>,
+    ) {
+        let key = format!("{} holds {what} of #{n}", hold.row);
+        if self.waits.lines().any(|l| l == key) {
+            return;
+        }
+        self.waits.push_str(&format!("{key}\n"));
+        self.waits_kept(log);
+        let most = tehas_core::time::now() + tehas_core::journal::settle::CALL_WHOLE;
+        let ended = hold.ended.min(most);
+        let from = tehas_core::journal::settle::Settles::of(ended, self.settle_seconds).from();
+        log.push(format!(
+            "#{n}: {what} waits: an earlier write that sets it otherwise (action {}) got no answer and may still land until {}; a later poll makes it",
+            hold.row,
+            tehas_core::time::iso(from)
+        ));
     }
 
     fn unrecorded(n: u64) -> String {
@@ -822,8 +881,12 @@ impl Writer {
                 log.push(format!("WARN: comment on #{n} failed"));
                 false
             }
-            Wrote::Unknown(why) => {
-                log.push(Self::unknown(n, "comment", &why));
+            Wrote::Unknown(why, _) => {
+                log.extend(Self::unknown(n, "comment", &why));
+                false
+            }
+            Wrote::Held(hold) => {
+                self.held(n, "a comment", &hold, log);
                 false
             }
             Wrote::Unrecorded => {
@@ -958,20 +1021,24 @@ impl Writer {
             Write::Unmark { ticket, mark }
         };
         let wrote = self.send(n, &write);
-        Self::label_landed(n, wrote, fail, log)
+        self.label_landed(n, wrote, fail, log)
     }
 
     /// Whether a part of a label change went: true when done, else false with
     /// its line said, after `fail` when it failed.
-    fn label_landed(n: u64, wrote: Wrote, fail: &str, log: &mut Vec<String>) -> bool {
+    fn label_landed(&mut self, n: u64, wrote: Wrote, fail: &str, log: &mut Vec<String>) -> bool {
         match wrote {
             Wrote::Done(_) => true,
             Wrote::Failed(why) => {
                 log.push(format!("{fail}{why}"));
                 false
             }
-            Wrote::Unknown(why) => {
-                log.push(Self::unknown(n, "label change", &why));
+            Wrote::Unknown(why, _) => {
+                log.extend(Self::unknown(n, "label change", &why));
+                false
+            }
+            Wrote::Held(hold) => {
+                self.held(n, "a label change", &hold, log);
                 false
             }
             Wrote::Unrecorded => {
@@ -1186,7 +1253,8 @@ impl Writer {
         let wrote = self.send(n, &edit);
         match wrote {
             Wrote::Done(_) => Ok(()),
-            Wrote::Failed(why) | Wrote::Unknown(why) => Err(why),
+            Wrote::Failed(why) | Wrote::Unknown(why, _) => Err(why),
+            Wrote::Held(_) => Err(tehas_core::journal::HELD.to_string()),
             Wrote::Unrecorded => {
                 Err(": the journal could not record it, so it was not made".into())
             }
@@ -1224,8 +1292,12 @@ impl Writer {
         let worked = match wrote {
             Wrote::Done(_) => true,
             Wrote::Failed(_) => false,
-            Wrote::Unknown(why) => {
-                log.push(Self::unknown(pr, "label change", &why));
+            Wrote::Unknown(why, _) => {
+                log.extend(Self::unknown(pr, "label change", &why));
+                return;
+            }
+            Wrote::Held(hold) => {
+                self.held(pr, &format!("taking {word} off"), &hold, log);
                 return;
             }
             Wrote::Unrecorded => {

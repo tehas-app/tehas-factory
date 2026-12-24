@@ -1343,6 +1343,15 @@
                   }
                 }
               },
+              "settle_seconds": {
+                "description": "The adapter's settle time in whole seconds, copied from the manifest. A reader takes 600 where it is absent or null.",
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 1,
+                "maximum": 600
+              },
               "grants": {
                 "type": "array",
                 "items": {

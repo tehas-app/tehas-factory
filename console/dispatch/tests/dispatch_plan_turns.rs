@@ -487,7 +487,6 @@ fn served_turns(
     name: &str,
     fault: Option<(Op, Fault)>,
 ) -> (World, tehas_adapter_api::serve::Served) {
-    let w = World::new(name);
     // The fault answers below the record snapshot, so the mark is seen at
     // the moment it is refused; the ids are cleaned where the store can
     // keep them.
@@ -496,6 +495,16 @@ fn served_turns(
         Some((op, f)) => Arc::new(Faulty::new(fake).on(op, f)),
         None => Arc::new(fake),
     };
+    served_on(world, name, inner)
+}
+
+/// The same host on `inner`, a site of `world`.
+fn served_on(
+    world: &tehas_ports::fake::World,
+    name: &str,
+    inner: Arc<dyn tehas_ports::Site>,
+) -> (World, tehas_adapter_api::serve::Served) {
+    let w = World::new(name);
     let site: Arc<dyn tehas_ports::Site> = Arc::new(common::CleanIds::new(inner));
     let at = AtMark {
         inner: site,
@@ -883,6 +892,52 @@ fn a_first_turn_that_fails_parks_the_issue_and_leaves_no_session_open() {
     assert_eq!(w.rec_open(), "none");
     assert!(!keep7(&w, &world).exists());
     no_pinned_tool_ran(&w);
+}
+
+/// The whole way of a text edited while its plan was made: the plan is not
+/// written, the note says which label brings one, and with that label set the
+/// next session plans the edited text and writes over it.
+#[test]
+fn an_edited_text_gets_its_plan_by_the_label_the_note_names() {
+    const MINE: &str = "Make it fast. And keep it small.";
+    let world = to_plan_site();
+    let key = TicketKey::Number(std::num::NonZeroU64::new(7).unwrap());
+    let (site, on) = (world.clone(), key.clone());
+    let edited =
+        Faulty::new(FakeSite::new(&world)).when(Op::Tickets(TicketsOp::Mark), 1, move |_| {
+            site.edit_elsewhere(&on, MINE, "alice");
+        });
+    let (w, served) = served_on(&world, "plan-turns", Arc::new(edited));
+    w.fx_json(
+        "plan-result.json",
+        &json!({"session": "abc-123", "text": "This issue now holds the plan.", "question": null,
+            "update": {"title": "feat: search is fast",
+                "body": "## Outcome\n\nThe p95 is under 100 ms.\n\nThe gate is green."}}),
+    );
+    let r = w.poll();
+    drop(served);
+    assert!(patched_of(&world, 7).is_empty(), "{}", r.out);
+    let notes = said_of(&world, 7);
+    assert!(
+        notes.iter().any(|b| b.contains(&format!(
+            "apply the label `{}` to this issue",
+            common::PLAN_MARK
+        ))),
+        "{notes:?}\n{}",
+        r.out
+    );
+    assert_eq!(w.rec_open(), "none", "{}", r.out);
+
+    // Alice reads it and sets the label.
+    let world = to_plan_site();
+    world.edit_elsewhere(&key, MINE, "alice");
+    let served = re_serve(&w, &world);
+    let r = w.poll();
+    drop(served);
+    assert!(w.rec_brief().contains(MINE), "{}\n{}", w.rec_brief(), r.out);
+    let wrote = patched_of(&world, 7);
+    assert_eq!(wrote.len(), 1, "{}", r.out);
+    assert_eq!(wrote[0].title.as_deref(), Some("feat: search is fast"));
 }
 
 // The session ends, but stays readable until the next tehas:plan of the

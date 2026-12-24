@@ -31,7 +31,9 @@
 # and the edit, the close and the open of a change on a token of issues write
 # alone and of pull requests write (tehas-app/tehas-factory#5661). So is the
 # law of a project named like .github, whose token rides the shipped entry
-# (tehas-app/tehas-plugin-github#310).
+# (tehas-app/tehas-plugin-github#310). The law of the memory a ready host
+# keeps starts the program itself on the staged release, asked for by its
+# name too (tehas-app/tehas-factory#5897).
 set -u
 stage=${1:?usage: scripts/pinworld-laws.sh <staged release dir>}
 # The script stands among the tools of the head and names its own root,
@@ -42,6 +44,7 @@ trap 'rm -f "$laws"' EXIT
 # The laws of the person rule run beside the rig laws, each by name.
 person=host::person_laws::laws
 road=host::agent_road_laws
+memory=a_staged_child_keeps_no_memory_of_the_compiler
 agent=$road::an_agents_write_leaves_the_pinned_component_under_its_own_word
 # The laws of the readers stand on the staged component alone, so they run
 # alone: no other law's fall may cancel them before they speak.
@@ -72,7 +75,7 @@ for law in \
 done
 TEHAS_PINWORLD_DIR="$stage" cargo nextest run --locked \
   --manifest-path console/Cargo.toml -p tehas-adapter --no-tests fail \
-  --run-ignored all "$road::" host::pinworld_laws the_published \
+  --run-ignored all "$memory" "$road::" host::pinworld_laws the_published \
   the_direct_path_still_answers_the_app_from_the_component \
   the_typed_client_walks_the_upstream_row_end_to_end \
   "$person::the_added_part_goes_whole_under_the_person" \
@@ -102,7 +105,7 @@ if [ "$rc" != 0 ]; then
   exit "$rc"
 fi
 missing=0
-for law in "$agent" \
+for law in "$agent" "$memory" \
   "$road::an_agents_edit_of_a_change_goes_by_the_issues_route_with_issues_write_alone" \
   "$road::an_agents_close_of_a_change_goes_by_the_issues_route_with_issues_write_alone" \
   "$road::with_pull_requests_write_an_agents_edit_and_close_take_the_pull_route_alone" \
@@ -147,4 +150,4 @@ done
 if [ "$missing" != 0 ]; then
   exit 1
 fi
-echo "the five laws of the readers, the nine laws of the rig, the two laws of a foreign node, the law of a limit, the twenty laws of the person rule and the five laws of the agent's road ran green on the staged release"
+echo "the five laws of the readers, the nine laws of the rig, the two laws of a foreign node, the law of a limit, the twenty laws of the person rule, the five laws of the agent's road and the law of the host's memory ran green on the staged release"

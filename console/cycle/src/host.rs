@@ -104,6 +104,8 @@ pub struct Start {
     pub console: String,
     pub status_cmd: String,
     pub status_args: Vec<String>,
+    /// Set by a stop that comes while the report runs.
+    pub stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 /// A file of the protocol as the host saw it: [`File`]'s text, link or
@@ -535,6 +537,7 @@ mod tests {
             console: String::new(),
             status_cmd: String::new(),
             status_args: vec![],
+            stop: None,
         };
         let f = facts_with(d.path(), &s, &env("acme/widget"));
         assert_eq!(

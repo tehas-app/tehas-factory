@@ -2474,6 +2474,7 @@ impl Runtime {
                 }
             }
         };
+        give_back();
         Ok(Runtime {
             engine,
             component: made,
@@ -2491,6 +2492,19 @@ impl Runtime {
     /// Why there is no component, where there is none.
     pub fn held(&self) -> Option<&str> {
         self.why.as_deref()
+    }
+}
+
+/// Gives the memory the compiler freed back to the system, once: glibc
+/// keeps it for the process, about 60 MB with the pinned component
+/// (tehas-app/tehas-factory#5897). No dependency of the host has a safe
+/// call for it. Another libc has no such call and goes on without.
+fn give_back() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: malloc_trim may be called at any time, from any thread. It
+    // takes each arena's own lock and moves or frees nothing in use.
+    unsafe {
+        libc::malloc_trim(0);
     }
 }
 

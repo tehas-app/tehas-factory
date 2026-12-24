@@ -91,7 +91,8 @@ adapter-token --lend`), and every call of theirs on a read-only instance as
 them asks is refused before anything is sent, as on the direct path.
 
 A dev session on a person's token (`--login`) has it too, served as that
-person. Each call is asked with the person's own token and no other. The
+person. Each call but the two addresses below is asked with the person's own
+token and no other. The
 command reads it from the login's folder at that call, with its end and the
 account the provider said it is, and keeps it past none. A token that is
 gone, past its end or of another account answers `signed-out`, and nothing
@@ -2392,7 +2393,8 @@ and no `building` mark.
   the default branch; the answer names a branch that was kept. On a site
   that cannot hold a merge to a base, the base can change in the moment
   between the adapter's read of the change and its merge, and the merge
-  then goes through.
+  then goes through. A merge whose answer was lost, its change then found
+  merged into another base, is `unavailable` of `maybe`, not a `conflict`.
   A person's own token is served both
   reads and both writes. For the forge.sock of a session on a person's token
   it is served twenty-two methods more: an issue read, its comments and the
@@ -2407,6 +2409,11 @@ and no `building` mark.
   MCP server's and the agent's sockets serve them; the plugin gate's does
   not. Every scope that reads opens them, and so does a person's lent token;
   `files` does not.
+- `adapter.settle_seconds` in an adapter's manifest says how long, from the
+  end of a call whose answer was lost, a write of its site may still land or
+  stay out of its reads: 1 to 600, and 600 where it is absent. The factory
+  reads it from the release's list of vetted plugins. Only a whole read that
+  began after it says that such a write was not made.
 - A release installs its program `tehas-adapter` beside the console; an
   install from a checkout leaves it out. The health file's `checks.adapter`
   is `{on, installed}`, with `reason` when it is not installed. The

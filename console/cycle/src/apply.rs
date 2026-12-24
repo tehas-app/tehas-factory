@@ -18,12 +18,14 @@ use std::fs;
 use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tehas_core::call::{store_try, SITE_BOUND};
 use tehas_core::cycle_notes::Note;
 use tehas_core::end_fault;
 use tehas_core::home::Home;
-use tehas_core::journal::{settle as rules, Found, Journal, Journaled, RowId};
+use tehas_core::journal::settle::{self as rules, Settles, Told};
+use tehas_core::journal::{Found, Journal, Journaled, RowId, HELD};
 use tehas_core::question::is_handoff_marker;
 use tehas_core::verb::Verb;
 use tehas_ports::{
@@ -78,6 +80,85 @@ impl Gh<'_> {
             bound: Duration::from_secs(stop_wait()),
             again: None,
         }
+    }
+}
+
+/// The most a whole report waits until a read can tell of its lost writes. The
+/// cycle's lock is held and its end not on record in that time.
+const SETTLE_WAIT: Duration = Duration::from_secs(120);
+
+/// The clock a report waits by.
+pub trait Clock {
+    fn now(&self) -> i64;
+    fn sleep(&self, d: Duration);
+}
+
+/// The host's.
+pub struct HostClock;
+
+impl Clock for HostClock {
+    fn now(&self) -> i64 {
+        tehas_core::time::now()
+    }
+    fn sleep(&self, d: Duration) {
+        std::thread::sleep(d);
+    }
+}
+
+/// How a report waits for the settle time of a write whose answer was lost.
+#[derive(Clone, Copy)]
+pub struct Settling<'a> {
+    /// The site's settle time in seconds.
+    pub seconds: u64,
+    /// The most the report still waits. A wait it does not cover is not
+    /// begun: the row is left to the poll.
+    pub most: Duration,
+    /// Set by a stop, which ends a wait.
+    pub stop: Option<&'a AtomicBool>,
+    pub clock: &'a dyn Clock,
+}
+
+impl<'a> Settling<'a> {
+    /// A report's on this host: one of a stopped cycle waits for nothing.
+    fn of(signalled: bool, stop: Option<&'a AtomicBool>) -> Settling<'a> {
+        Settling {
+            seconds: tehas_core::sandbox::settle_seconds(),
+            most: if signalled {
+                Duration::ZERO
+            } else {
+                SETTLE_WAIT
+            },
+            stop,
+            clock: &HostClock,
+        }
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.is_some_and(|s| s.load(Ordering::Relaxed))
+    }
+
+    /// Waits until the second `until`: false when that is more than is left,
+    /// or a stop came.
+    fn wait_until(&mut self, n: u64, until: i64) -> bool {
+        let need = until.saturating_sub(self.clock.now());
+        let mut left = Duration::from_secs(u64::try_from(need).unwrap_or(0));
+        if left > self.most || self.stopped() {
+            return false;
+        }
+        log(&format!(
+            "a write to #{n} got no answer: waiting {} s until a read can tell whether it was made",
+            left.as_secs()
+        ));
+        while !left.is_zero() {
+            let step = left.min(Duration::from_secs(1));
+            self.clock.sleep(step);
+            left -= step;
+            self.most -= step;
+            if self.stopped() {
+                return false;
+            }
+        }
+        true
     }
 }
 
@@ -148,11 +229,20 @@ fn numbered(id: &str) -> bool {
 }
 
 /// A write GitHub may have taken and no read could settle: not sent again.
-fn maybe_posted(n: u64, why: &str) {
+/// `alone`: it went with no row, the store being down.
+fn maybe_made(n: u64, why: &str, alone: bool) {
+    let then = match alone {
+        true => "the state store was down, so it was sent without a record: it is not sent again, and no poll looks for it",
+        false => "no read could tell, so it is not sent again, and the next poll reads it",
+    };
     log(&format!(
-        "WARN: a write on #{n} may have been posted{why}; no read could tell, so it is not sent again, and the next poll reads it"
+        "WARN: a write on #{n} may have been made{why}; {then}"
     ));
 }
+
+/// Why a label or an edit is not sent whose journal could not say what is
+/// still open: an earlier write could undo it.
+const UNASKED: &str = ": the journal's open actions could not be read, and one of them may still land and undo it, so it was not made; the next poll puts the labels right";
 
 /// Whether `body` carries the handoff of pi-rukas for `issue`: its first line
 /// is the marker, and the marker of this issue alone. Every body tehas posts
@@ -290,8 +380,15 @@ pub fn merge_time(ch: &mut dyn tehas_ports::CodeHost, no: ChangeNo) -> Option<te
 enum Sent {
     Done(Receipt),
     Failed(Outcome),
-    /// The site may have taken it; its row, unless it went with none.
-    Unknown(Outcome, Option<RowId>),
+    /// Not sent: it waits for an open write that sets the same otherwise, or
+    /// nobody could say whether there is one. Why, as the log's line ends.
+    Held(&'static str),
+    /// Not sent: a merge the journal cannot record. Its answer lost, no row
+    /// would hold it, and nothing would settle it.
+    Unrecorded,
+    /// The site may have taken it; its row, unless it went with none, and
+    /// when its call ends.
+    Unknown(Outcome, Option<RowId>, i64),
 }
 
 /// The site may have taken a write that did not answer as made.
@@ -302,6 +399,21 @@ fn maybe(e: &Outcome) -> bool {
             sent: Passed::Maybe,
             ..
         } | Outcome::Unread(_)
+    )
+}
+
+fn merges(w: &Write) -> bool {
+    matches!(w, Write::Merge { .. } | Write::MergeAs { .. })
+}
+
+/// The site's word that a merge cannot be as the change stands now. After a
+/// merge whose answer was lost it may speak of a change that one merged.
+fn as_it_stands(e: &Outcome) -> bool {
+    use tehas_ports::Lost;
+    matches!(
+        e,
+        Outcome::Refused(Refusal::NotMergeable)
+            | Outcome::Conflict(Lost::HeadMoved | Lost::Changed)
     )
 }
 
@@ -329,12 +441,15 @@ struct Writer<'a> {
     issue: u64,
     attempt: u64,
     gh: Gh<'a>,
+    settling: Settling<'a>,
     before: i64,
     poll_at: i64,
     no_row: bool,
     /// The journal failed a write. The rest go with no row: a hung store
     /// must not spend the time a stop leaves.
     unjournaled: bool,
+    /// How many writes an open row held.
+    held: u32,
     /// The label stayed: the next comment says so.
     stuck: bool,
     /// A comment that carries the handoff of pi-rukas was posted.
@@ -401,72 +516,178 @@ impl Writer<'_> {
                     return Sent::Done(Receipt::Done)
                 }
                 Journaled::Answered(Err(e)) => return Sent::Failed(e),
-                Journaled::Unknown { answer, row } => return Sent::Unknown(answer, Some(row)),
+                Journaled::Unknown { answer, row, ended } => {
+                    return Sent::Unknown(answer, Some(row), ended)
+                }
+                Journaled::Held(_) => return Sent::Held(HELD),
+                // The journal is not off: a note still goes with its row.
+                Journaled::Unasked => return Sent::Held(UNASKED),
                 Journaled::Unrecorded => {}
             }
             self.unjournaled = true;
             log(&format!(
-                "WARN: the journal will not record the report of #{}: its writes go to the code host with no row",
+                "WARN: the journal will not record the report of #{}: its writes go to the code host with no row, each once, and no poll looks for one whose answer is lost",
                 self.issue
             ));
+        }
+        if merges(write) {
+            return Sent::Unrecorded;
         }
         match Afresh(self.gh, &mut self.ports).send(write, &NoBlobs) {
             Ok(r) => Sent::Done(r),
             Err(Outcome::Refused(Refusal::ReadOnly)) => Sent::Done(Receipt::Done),
-            Err(e) if maybe(&e) => Sent::Unknown(e, None),
+            Err(e) if maybe(&e) => {
+                let ended = rules::ended(&e, tehas_core::time::now());
+                Sent::Unknown(e, None, ended)
+            }
             Err(e) => Sent::Failed(e),
         }
     }
 
-    /// Whether a write the site may have taken is there, read after the
-    /// wait between tries by the rule of its kind in core. None: no read
-    /// could tell.
-    fn found(&mut self, write: &Write, since: i64) -> Option<Found> {
+    /// What `look` tells of a write to `n` whose call ended at `ended`: a
+    /// read after the wait between tries, and when that came too early to say
+    /// that the write was not made and `wait` allows it, one more after the
+    /// settle time. `twice`: the write may be under way twice. None: a read
+    /// could not tell.
+    fn told<T>(
+        &mut self,
+        n: u64,
+        ended: i64,
+        twice: bool,
+        wait: bool,
+        mut look: impl FnMut(&mut Self) -> Option<(Found, T)>,
+    ) -> Option<(Told, T)> {
         std::thread::sleep(self.gh.retry_wait);
+        let settles = Settles::of(ended, self.settling.seconds);
+        loop {
+            // Before the read: what lands while it runs may be missing in it.
+            let began = self.settling.clock.now();
+            let (found, more) = look(self)?;
+            match settles.told(found, began, twice) {
+                Told::Early(_) if wait && self.settling.wait_until(n, settles.from()) => {}
+                told => return Some((told, more)),
+            }
+        }
+    }
+
+    /// What a read finds of `write`, by the rule of its kind in core.
+    fn read(&mut self, write: &Write, since: i64) -> Option<Found> {
         let bound = Bound::new(100).expect("100 is a bound");
         rules::read(write, self.ports(), At::new(since), bound)
+    }
+
+    /// Settles a lost write's row, if it has one, by what a read found.
+    fn settle(&self, row: Option<RowId>, found: Found) {
+        let Some(row) = row else {
+            return;
+        };
+        let home = self.home;
+        let mut store =
+            |a: &[&str]| store_try(3, Duration::from_secs(1), || host::store_value(home, a));
+        let _ = Journal::settle(&mut store, row, found);
     }
 
     /// A write of the ports tried as the bash tried it, `warn` logged with
     /// why the last try failed when all of them do. One the site may have
     /// taken is read before it is sent again, and its row settled by what the
     /// read found: Some(true) when it is there, None when no read could tell
-    /// (#1754). `n` is the item it writes to, for the log.
+    /// (#1754). It counts as not made only after the site's settle time
+    /// (tehas-app/tehas-factory#5844): the report waits for that as far as it
+    /// may, and else leaves the row to the poll and sends nothing more. A
+    /// write that only sets a state goes again at once, its first row left
+    /// open. `n` is the item it writes to, for the log.
     fn tried_send(&mut self, warn: &str, n: u64, write: &Write) -> (Option<bool>, Option<Receipt>) {
-        let home = self.home;
         let mut last = "";
+        // A write that went with no row.
+        let mut alone = false;
+        // An earlier try's end is unknown: what it left may still land.
+        let mut lost: Option<String> = None;
         for t in 1..=self.gh.tries {
             let since = tehas_core::time::now();
             match self.send(write) {
                 Sent::Done(r) => return (Some(true), Some(r)),
+                // No wait here ends it: the poll settles that row, and until
+                // then the state stays as the site has it.
+                Sent::Held(why) => {
+                    self.held += 1;
+                    log(&format!("{warn}{why}"));
+                    return (Some(false), None);
+                }
+                Sent::Unrecorded => {
+                    log(&format!(
+                        "{warn}: the journal could not record it, so it was not made"
+                    ));
+                    return (Some(false), None);
+                }
+                // One more read before that word counts against a merge whose
+                // first answer was lost.
+                Sent::Failed(why) if t > 1 && merges(write) && as_it_stands(&why) => {
+                    let said = format!(": {}", why.line());
+                    self.last_failed = Some(Failure::Answered(why));
+                    match self.read(write, since) {
+                        Some(Found::Landed) => return (Some(true), None),
+                        Some(_) => {
+                            log(&format!("{warn}{said}"));
+                            return (Some(false), None);
+                        }
+                        None => {
+                            maybe_made(n, &said, alone);
+                            return (None, None);
+                        }
+                    }
+                }
                 Sent::Failed(why) => {
                     last = why.line();
                     self.last_failed = Some(Failure::Answered(why));
                 }
-                Sent::Unknown(why, row) => {
+                Sent::Unknown(why, row, ended) => {
                     let said = format!(": {}", why.line());
                     self.last_failed = Some(Failure::Answered(why));
-                    let Some(found) = self.found(write, since) else {
-                        maybe_posted(n, &said);
-                        return (None, None);
-                    };
-                    let landed = matches!(found, Found::Landed | Found::Closed { .. });
-                    if let Some(row) = row {
-                        let mut store = |a: &[&str]| {
-                            store_try(3, Duration::from_secs(1), || host::store_value(home, a))
-                        };
-                        let _ = Journal::settle(&mut store, row, found);
+                    let state = write.sets_state();
+                    alone = row.is_none();
+                    let told = self.told(n, ended, lost.is_some(), !state && !alone, |w| {
+                        Some((w.read(write, since)?, ()))
+                    });
+                    let there = |f: &Found| matches!(f, Found::Landed | Found::Closed { .. });
+                    // No poll looks for one with no row, so its text goes once.
+                    let told = told.filter(|(told, ())| match told {
+                        Told::Settled(found) | Told::Early(found) => {
+                            !alone || state || there(found)
+                        }
+                    });
+                    match told {
+                        Some((Told::Settled(found), ())) => {
+                            let landed = there(&found);
+                            self.settle(row, found);
+                            if landed {
+                                return (Some(true), None);
+                            }
+                            last = "a read shows that it was not made";
+                            continue;
+                        }
+                        // One of the two is there and the other sets the same:
+                        // both rows stay open until neither can land.
+                        Some((Told::Early(found), ())) if there(&found) => {
+                            return (Some(true), None)
+                        }
+                        Some((Told::Early(_), ())) if state && t < self.gh.tries => {
+                            lost = Some(said);
+                            continue;
+                        }
+                        _ => {
+                            maybe_made(n, &said, alone);
+                            return (None, None);
+                        }
                     }
-                    if landed {
-                        return (Some(true), None);
-                    }
-                    last = "a read shows that it was not made";
-                    continue;
                 }
             }
             if t < self.gh.tries {
                 std::thread::sleep(self.gh.retry_wait);
             }
+        }
+        if let Some(said) = lost {
+            maybe_made(n, &said, alone);
+            return (None, None);
         }
         log(&format!("{warn}: {last}"));
         (Some(false), None)
@@ -476,12 +697,14 @@ impl Writer<'_> {
         TicketKey::Number(std::num::NonZeroU64::new(self.issue).expect("an issue is no zero"))
     }
 
-    /// The issue's marks, each taken off then each put on, a row each. One
-    /// that fails all its tries stops the rest. The person's mark goes on
-    /// before the running one comes off: a stop between, or a write whose end
-    /// no read can tell, leaves the issue with one of the two. The poll
-    /// parks one that still says running, and `tehas stop` puts the person's
-    /// mark on a parked one before it takes the running mark off.
+    /// The issue's marks, each put on then each taken off, a row each. One
+    /// that does not go on stops the rest. The new mark goes on before the
+    /// running one comes off: a stop between, a write whose end no read can
+    /// tell, or a take-off an earlier write holds, leaves the issue with both,
+    /// and the poll takes the running one off by the end on record. `tehas
+    /// stop` puts the person's mark on a parked one before it takes the
+    /// running mark off. True too where the take-off is only held: the poll
+    /// owes it.
     fn relabel(&mut self, remove: &[Mark], add: &[Mark]) -> bool {
         let warn = format!(
             "WARN: label change on #{} failed: {}",
@@ -497,13 +720,14 @@ impl Writer<'_> {
             ticket: ticket.clone(),
             mark: m.clone(),
         });
-        let writes: Vec<Write> = if add.contains(&Mark::State(State::NeedsPerson)) {
-            on.chain(off).collect()
-        } else {
-            off.chain(on).collect()
-        };
+        let writes: Vec<Write> = on.chain(off).collect();
         for w in writes {
-            if self.tried_send(&warn, self.issue, &w).0 != Some(true) {
+            let held = self.held;
+            if self.tried_send(&warn, self.issue, &w).0 == Some(true) {
+                continue;
+            }
+            let owed = self.held > held && matches!(w, Write::Unmark { .. });
+            if !(owed && !add.is_empty()) {
                 return false;
             }
         }
@@ -594,6 +818,7 @@ impl Writer<'_> {
         }
         let n = self.issue;
         let key = self.ticket();
+        let mut why = "";
         // The ticket's revision moves with a comment or a mark too: an edit
         // that lost to one reads again and tries once more.
         for _ in 0..2 {
@@ -635,11 +860,15 @@ impl Writer<'_> {
             match self.send(&edit) {
                 Sent::Done(_) => return,
                 Sent::Failed(Outcome::Conflict(tehas_ports::Lost::Changed)) => continue,
+                Sent::Held(said) => {
+                    why = said;
+                    break;
+                }
                 _ => break,
             }
         }
         log(&format!(
-            "WARN: could not leave the last attempt's note in the body of #{n}"
+            "WARN: could not leave the last attempt's note in the body of #{n}{why}"
         ));
     }
 
@@ -657,31 +886,37 @@ impl Writer<'_> {
         let id = match self.send(&note) {
             Sent::Done(Receipt::Comment(p)) => p.id.as_str().to_string(),
             Sent::Done(_) => String::new(),
+            // A note sets no state and merges nothing.
+            Sent::Held(_) | Sent::Unrecorded => return Posted::No,
             Sent::Failed(why) => {
                 self.last_failed = Some(Failure::Answered(why));
                 return Posted::No;
             }
-            Sent::Unknown(why, row) => {
-                std::thread::sleep(self.gh.retry_wait);
-                let found = self.landed_note(&note, since);
-                if let (Some(row), Some(f)) = (row, &found) {
-                    let home = self.home;
-                    let mut store = |a: &[&str]| {
-                        store_try(3, Duration::from_secs(1), || host::store_value(home, a))
+            Sent::Unknown(why, row, ended) => {
+                let alone = row.is_none();
+                let told = self.told(n, ended, false, !alone, |w| {
+                    let id = w.landed_note(&note, since)?;
+                    let found = match id {
+                        Some(_) => Found::Landed,
+                        None => Found::NotSent,
                     };
-                    let landed = if f.is_some() {
-                        Found::Landed
-                    } else {
-                        Found::NotSent
-                    };
-                    let _ = Journal::settle(&mut store, row, landed);
-                }
-                match found {
-                    Some(Some(id)) => id,
-                    // Not there: the plain comment, as a refused post gets.
-                    Some(None) => return Posted::No,
-                    None => {
-                        maybe_posted(n, &format!(": {}", why.line()));
+                    Some((found, id))
+                });
+                let told = told.filter(|(_, id)| !alone || id.is_some());
+                match told {
+                    Some((Told::Settled(found), id)) => {
+                        self.settle(row, found);
+                        match id {
+                            Some(id) => id,
+                            // Not there: the plain comment, as a refused
+                            // post gets.
+                            None => return Posted::No,
+                        }
+                    }
+                    // It may still land, and a plain comment would then say
+                    // the park twice.
+                    _ => {
+                        maybe_made(n, &format!(": {}", why.line()), alone);
                         self.last_failed = Some(Failure::Answered(why));
                         self.handed(None, text);
                         return Posted::Maybe;
@@ -1009,6 +1244,7 @@ pub struct How<'a> {
     pub retry_wait: Duration,
     pub bound: Duration,
     pub again: Again<'a>,
+    pub settling: Settling<'a>,
     /// The workspace a tidy removes.
     pub workdir: String,
 }
@@ -1039,10 +1275,12 @@ pub fn write(home: &Path, how: &How, r: &mut Report, facts: &Facts, ports: Handl
             bound: how.bound,
             again: how.again,
         },
+        settling: how.settling,
         before: how.now,
         poll_at: 0,
         no_row: false,
         unjournaled: false,
+        held: 0,
         stuck: true,
         handed_off: false,
         last_failed: None,
@@ -1204,6 +1442,7 @@ pub fn reported(home: &Path, s: &Start, handles: HandlesOf) -> Reported {
         retry_wait: gh.retry_wait,
         bound: gh.bound,
         again: gh.again,
+        settling: Settling::of(s.signalled, s.stop.as_deref()),
         workdir: workdir.clone(),
     };
     let w = match ports {
@@ -1441,7 +1680,7 @@ mod tests {
         fs::create_dir_all(home.state_dir()).unwrap();
         tehas_core::testing::write_exe(
             d.join("libexec/store"),
-            "#!/bin/sh\ncase $1 in\n  poll-begin) echo '{\"api\":1,\"ok\":true,\"at\":100}' ;;\n  cycle-show) echo '{\"api\":1,\"ok\":true,\"cycle\":null}' ;;\n  approval-current) echo '{\"api\":1,\"ok\":true,\"current\":null}' ;;\n  history-show) echo '{\"api\":1,\"ok\":true,\"rows\":[]}' ;;\n  *) echo \"{\\\"api\\\":1,\\\"verb\\\":\\\"$1\\\",\\\"ok\\\":true}\" ;;\nesac\n",
+            "#!/bin/sh\ncase $1 in\n  poll-begin) echo '{\"api\":1,\"ok\":true,\"at\":100}' ;;\n  journal-open) echo '{\"api\":1,\"ok\":true,\"actions\":[]}' ;;\n  cycle-show) echo '{\"api\":1,\"ok\":true,\"cycle\":null}' ;;\n  approval-current) echo '{\"api\":1,\"ok\":true,\"current\":null}' ;;\n  history-show) echo '{\"api\":1,\"ok\":true,\"rows\":[]}' ;;\n  *) echo \"{\\\"api\\\":1,\\\"verb\\\":\\\"$1\\\",\\\"ok\\\":true}\" ;;\nesac\n",
         )
         .unwrap();
         for (name, text) in [
@@ -1486,6 +1725,7 @@ mod tests {
             console: "true".into(),
             status_cmd: "true".into(),
             status_args: vec![],
+            stop: None,
         };
         let r = reported(d.path(), &s, timed);
         for k in [
@@ -1618,11 +1858,11 @@ mod ports_tests {
     use super::*;
     use crate::report::report;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
     use std::sync::Arc;
     use tehas_core::testdir::TestDir;
     use tehas_ports::fake::{
-        BlueprintsOp, Clock, CodeHostOp, FakeSite, Fault, Faulty, Op, TicketsOp, World,
+        BlueprintsOp, Clock, CodeHostOp, FakeSite, Fault, Faulty, Op, TicketsOp, World, FACTORY,
     };
     use tehas_ports::{Actor, Blobs, Caller, Got, Refusal, Scope, Site, Writes};
 
@@ -1636,6 +1876,7 @@ if [ -f "$d/../store-fail" ] && [[ "$*" == $(cat "$d/../store-fail")* ]]; then
 fi
 case $1 in
   poll-begin) echo '{"api":1,"verb":"poll-begin","ok":true,"at":100}' ;;
+  journal-open) cat "$d/../open" 2>/dev/null || echo '{"api":1,"verb":"journal-open","ok":true,"actions":[]}' ;;
   journal-record) n=$(($(cat "$d/../n" 2>/dev/null || echo 0) + 1)); echo "$n" >"$d/../n"
     echo "{\"api\":1,\"verb\":\"journal-record\",\"ok\":true,\"action\":$n}" ;;
   *) echo "{\"api\":1,\"verb\":\"$1\",\"ok\":true}" ;;
@@ -1696,8 +1937,30 @@ esac
         }
     }
 
+    /// The host's clock and the seconds slept on it, which pass at once. A
+    /// stop comes after `stop_at` of them.
+    #[derive(Default)]
+    struct Skips {
+        slept: std::cell::Cell<u64>,
+        stop_at: std::cell::Cell<Option<u64>>,
+        stop: AtomicBool,
+    }
+
+    impl super::Clock for Skips {
+        fn now(&self) -> i64 {
+            tehas_core::time::now() + self.slept.get() as i64
+        }
+        fn sleep(&self, d: Duration) {
+            self.slept.set(self.slept.get() + d.as_secs());
+            if self.stop_at.get().is_some_and(|at| self.slept.get() >= at) {
+                self.stop.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
     struct Host {
         dir: TestDir,
+        clock: Skips,
     }
 
     impl Host {
@@ -1705,7 +1968,18 @@ esac
             let dir = TestDir::new(&format!("apply-ports-{name}"));
             fs::create_dir_all(dir.join("libexec")).unwrap();
             tehas_core::testing::write_exe(dir.join("libexec/store"), STORE).unwrap();
-            Host { dir }
+            let clock = Skips::default();
+            Host { dir, clock }
+        }
+
+        /// A site whose settle time is 60 seconds, and a report not stopped.
+        fn settling(&self) -> Settling<'_> {
+            Settling {
+                seconds: 60,
+                most: super::SETTLE_WAIT,
+                stop: Some(&self.clock.stop),
+                clock: &self.clock,
+            }
         }
 
         fn calls(&self) -> Vec<String> {
@@ -1714,6 +1988,12 @@ esac
                 .lines()
                 .map(str::to_string)
                 .collect()
+        }
+
+        fn settles(&self) -> Vec<String> {
+            let mut calls = self.calls();
+            calls.retain(|c| c.starts_with("store journal-settle"));
+            calls
         }
 
         fn count(&self, what: &str) -> usize {
@@ -1763,10 +2043,12 @@ esac
                     bound: Duration::from_secs(10),
                     again: None,
                 },
+                settling: self.settling(),
                 before: 5,
                 poll_at: 0,
                 no_row: false,
                 unjournaled: false,
+                held: 0,
                 stuck: true,
                 handed_off: false,
                 last_failed: None,
@@ -1861,15 +2143,15 @@ esac
         );
         let mut writer = h.writer(&site);
         let merge = Mark::State(State::AwaitingMerge);
-        assert!(!writer.relabel(&[running()], &[merge]));
+        assert!(!writer.relabel(&[running()], std::slice::from_ref(&merge)));
         assert_eq!(h.count("write unmark"), 3);
-        assert_eq!(h.count("store journal-record"), 3);
-        assert_eq!(h.count("write mark"), 0);
+        assert_eq!(h.count("store journal-record"), 4);
+        assert_eq!(h.count("write mark"), 1);
         assert_eq!(
             writer.last_failed,
             Some(Failure::Answered(Outcome::Refused(Refusal::Invalid)))
         );
-        assert_eq!(marks_of_7(&w), vec![running()]);
+        assert_eq!(marks_of_7(&w), vec![running(), merge]);
     }
 
     #[test]
@@ -1886,20 +2168,261 @@ esac
         writer.comment("Tehas cycle stopped.");
         assert_eq!(h.count("write note"), 1);
         assert_eq!(notes_of_7(&w), 1);
-        let settles: Vec<String> = h
-            .calls()
-            .into_iter()
-            .filter(|c| c.starts_with("store journal-settle"))
-            .collect();
-        assert_eq!(
-            settles,
-            [
-                "store journal-settle --action 1 --result unknown",
-                "store journal-settle --action 1 --result ok",
-            ]
-        );
+        let settles = h.settles();
+        assert_eq!(settles.len(), 2, "{settles:?}");
+        assert!(settles[0].starts_with("store journal-settle --action 1 --result unknown"));
+        assert_eq!(settles[1], "store journal-settle --action 1 --result ok");
     }
 
+    /// The first note's answer is lost and the site makes it only after the
+    /// read that looks for it at once: the read after the settle time finds
+    /// it, so no second is sent.
+    #[test]
+    fn a_note_the_site_makes_after_the_settle_read_is_there_once() {
+        let h = Host::new("note-late");
+        let w = world();
+        let site = Faulty::new(FakeSite::new(&w))
+            .on(
+                Op::Tickets(TicketsOp::Note),
+                Fault::TimeoutMaybe { applied: false },
+            )
+            .times(1)
+            .when(Op::Blueprints(BlueprintsOp::Comments), 2, |w| {
+                w.add_comment(7, FACTORY, "Tehas cycle stopped.")
+                    .expect("issue 7 takes a comment");
+            });
+        let mut writer = h.writer(&site);
+        writer.comment("Tehas cycle stopped.");
+        assert_eq!(notes_of_7(&w), 1);
+        assert_eq!(h.count("write note"), 1);
+        let settles = h.settles();
+        assert_eq!(settles.len(), 2, "{settles:?}");
+        assert!(settles[1].ends_with("--action 1 --result ok"));
+    }
+
+    /// A report that cannot wait leaves the row open for the poll and sends
+    /// nothing more: one of a stopped cycle, one on a site that names no
+    /// settle time, and one stopped while it waits. It does not say that the
+    /// note was not made, and a late landing stands alone.
+    #[test]
+    fn a_lost_note_a_report_cannot_wait_for_is_left_to_the_poll() {
+        let whole = super::SETTLE_WAIT;
+        for (name, seconds, most, stop_at, slept) in [
+            ("stopped", 60, Duration::ZERO, None, 0),
+            ("no-number", 600, whole, None, 0),
+            ("stopped-in-wait", 60, whole, Some(5), 5),
+        ] {
+            let h = Host::new(&format!("note-left-{name}"));
+            h.clock.stop_at.set(stop_at);
+            let w = world();
+            let site = Faulty::new(FakeSite::new(&w))
+                .on(
+                    Op::Tickets(TicketsOp::Note),
+                    Fault::TimeoutMaybe { applied: false },
+                )
+                .times(1);
+            let mut writer = h.writer(&site);
+            writer.settling.seconds = seconds;
+            writer.settling.most = most;
+            let ((), said) = crate::after::holding(|| writer.comment("Tehas cycle stopped."));
+            assert_eq!(h.clock.slept.get(), slept, "{name}");
+            assert_eq!(h.count("write note"), 1, "{name}");
+            let settles = h.settles();
+            assert_eq!(settles.len(), 1, "{name}: {settles:?}");
+            assert!(settles[0].contains("--result unknown"), "{settles:?}");
+            let said = format!("{said:?}");
+            assert!(!said.contains("not made"), "{name}: {said}");
+            w.add_comment(7, FACTORY, "Tehas cycle stopped.").unwrap();
+            assert_eq!(notes_of_7(&w), 1, "{name}");
+        }
+    }
+
+    /// The waits of one report share its bound: the first lost note waits
+    /// out the settle time, the second is left.
+    #[test]
+    fn the_waits_of_a_report_share_one_bound() {
+        let h = Host::new("note-shared-wait");
+        let w = world();
+        let site = Faulty::new(FakeSite::new(&w))
+            .on(
+                Op::Tickets(TicketsOp::Note),
+                Fault::TimeoutMaybe { applied: false },
+            )
+            .times(3);
+        let mut writer = h.writer(&site);
+        writer.gh.tries = 1;
+        writer.comment("One.");
+        let first = h.clock.slept.get();
+        assert!((60..=61).contains(&first), "{first}");
+        writer.comment("Two.");
+        assert_eq!(h.clock.slept.get(), first);
+        assert_eq!(h.count("write note"), 2);
+    }
+
+    /// A park question lost after a stop may still land: no plain comment
+    /// says the park beside it.
+    #[test]
+    fn a_question_lost_after_a_stop_gets_no_second_comment() {
+        let h = Host::new("question-stopped");
+        let w = world();
+        let site = Faulty::new(FakeSite::new(&w)).on(
+            Op::Tickets(TicketsOp::Note),
+            Fault::TimeoutMaybe { applied: false },
+        );
+        let mut writer = h.writer(&site);
+        writer.settling.most = Duration::ZERO;
+        assert!(matches!(
+            writer.post_question("What now?", vec![]),
+            super::Posted::Maybe
+        ));
+        writer.settling.most = super::SETTLE_WAIT;
+        assert!(matches!(
+            writer.post_question("What now?", vec![]),
+            super::Posted::No
+        ));
+    }
+
+    /// A mark whose answer was lost goes again at once: made twice, it is
+    /// there once. The first row stays open, as that one may still land.
+    #[test]
+    fn a_lost_mark_goes_again_at_once_and_its_first_row_stays_open() {
+        let mark = Op::Tickets(TicketsOp::Mark);
+        for (name, open) in [("once", 1), ("twice", 2)] {
+            let h = Host::new(&format!("mark-lost-{name}"));
+            let w = world();
+            let mut site = Faulty::new(FakeSite::new(&w))
+                .on(mark, Fault::TimeoutMaybe { applied: false })
+                .times(1);
+            if name == "twice" {
+                // The second is made, and its answer lost too.
+                site = site
+                    .on(mark, Fault::TimeoutMaybe { applied: true })
+                    .times(2);
+            }
+            let mut writer = h.writer(&site);
+            assert!(writer.relabel(&[], &[attention()]), "{name}");
+            assert_eq!(h.clock.slept.get(), 0, "{name}");
+            assert_eq!(h.count("write mark"), 2, "{name}");
+            let settles = h.settles();
+            let left = settles.iter().filter(|s| s.contains("unknown")).count();
+            assert_eq!((left, settles.len()), (open, 2), "{settles:?}");
+        }
+    }
+
+    /// The take-off of a mark whose put-on may still land is not sent.
+    #[test]
+    fn a_mark_is_not_taken_off_while_its_putting_on_may_land() {
+        let h = Host::new("mark-held");
+        let open = serde_json::json!({"api": 1, "verb": "journal-open", "ok": true, "actions": [{
+            "id": 3, "state": "unknown", "args": {"repo": "a/b", "write": Write::Mark {
+                ticket: TicketKey::Number(std::num::NonZeroU64::new(7).unwrap()),
+                mark: running(),
+            }},
+        }]});
+        fs::write(h.dir.join("open"), open.to_string()).unwrap();
+        let w = world();
+        let mut writer = h.writer(&FakeSite::new(&w));
+        assert!(!writer.relabel(&[running()], &[]));
+        assert_eq!(h.count("write"), 0);
+        assert!(!writer.unjournaled);
+
+        // A finished cycle still says that its pull request waits: the
+        // take-off alone is owed.
+        let merge = Mark::State(State::AwaitingMerge);
+        assert!(writer.relabel(&[running()], std::slice::from_ref(&merge)));
+        assert_eq!(h.count("write unmark"), 0);
+        let marks = marks_of_7(&w);
+        assert!(marks.contains(&merge) && marks.contains(&running()));
+    }
+
+    /// The journal answers, but not what is open: no label goes, for an open
+    /// write could undo it, and the journal is not switched off. A note goes
+    /// with its row.
+    #[test]
+    fn no_label_goes_while_the_open_rows_cannot_be_read() {
+        let h = Host::new("open-unread");
+        fs::write(h.dir.join("store-fail"), "journal-open").unwrap();
+        let w = world();
+        let mut writer = h.writer(&FakeSite::new(&w));
+        let ((), said) = crate::after::holding(|| {
+            assert!(!writer.relabel(&[running()], &[attention()]));
+            writer.comment("Tehas cycle stopped.");
+        });
+        let said = format!("{said:?}");
+        assert!(said.contains("open actions could not be read"), "{said}");
+        assert_eq!((h.count("write mark"), h.count("write unmark")), (0, 0));
+        assert_eq!(h.count("write note"), 1);
+        assert_eq!(h.count("store journal-record"), 1);
+        assert!(!writer.unjournaled);
+        assert_eq!(marks_of_7(&w), vec![running()]);
+    }
+
+    /// The store down altogether at a cycle's end: each text goes once, its
+    /// answer lost or not, no merge goes, and the log says that nobody looks
+    /// for them.
+    #[test]
+    fn with_the_store_down_each_text_goes_once_and_no_merge() {
+        let h = Host::new("store-down");
+        fs::write(h.dir.join("store-fail"), "poll-begin").unwrap();
+        let w = world();
+        let site = Faulty::new(FakeSite::new(&w)).on(
+            Op::Tickets(TicketsOp::Note),
+            Fault::TimeoutMaybe { applied: false },
+        );
+        let mut writer = h.writer(&site);
+        let ((), said) = crate::after::holding(|| {
+            writer.comment("Tehas cycle stopped.");
+            let asked = writer.post_question("Retry?", vec![]);
+            assert!(matches!(asked, super::Posted::Maybe));
+            let merge = Write::MergeAs {
+                no: ChangeNo::new(9).unwrap(),
+                head: tehas_ports::CommitId::new("a".repeat(40)).unwrap(),
+                base: tehas_ports::Branch::new("main").unwrap(),
+                how: tehas_ports::MergeHow::Squash,
+                subject: None,
+                drop_head: false,
+            };
+            assert_eq!(writer.tried_send("merge", 9, &merge).0, Some(false));
+        });
+        let said = format!("{said:?}");
+        assert_eq!(h.count("write note"), 2);
+        assert_eq!(h.count("write"), 2);
+        assert_eq!(h.count("store journal-record"), 0);
+        assert_eq!(said.matches("no poll looks for it").count(), 2, "{said}");
+        assert!(!said.contains("the next poll reads it"), "{said}");
+    }
+
+    /// A read that began before the settle time and ended after it tells
+    /// nothing of a write that is not there: what landed while it ran may be
+    /// missing in it. A second read says it.
+    #[test]
+    fn a_read_counts_from_its_begin() {
+        let h = Host::new("read-begin");
+        let w = world();
+        let read_again = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let again = read_again.clone();
+        let site = Faulty::new(FakeSite::new(&w))
+            .on(
+                Op::Tickets(TicketsOp::Note),
+                Fault::TimeoutMaybe { applied: false },
+            )
+            .times(1)
+            .when(Op::Blueprints(BlueprintsOp::Comments), 1, |_| {
+                std::thread::sleep(Duration::from_secs(3));
+            })
+            .when(Op::Blueprints(BlueprintsOp::Comments), 2, move |_| {
+                again.store(true, std::sync::atomic::Ordering::Relaxed);
+            });
+        let mut writer = h.writer(&site);
+        writer.settling.seconds = 1;
+        writer.settling.most = Duration::ZERO;
+        writer.comment("Tehas cycle stopped.");
+        assert!(read_again.load(std::sync::atomic::Ordering::Relaxed));
+        assert_eq!(h.count("write note"), 2);
+    }
+
+    /// The site did not take the note: said so by the read after the settle
+    /// time, and sent again only then.
     #[test]
     fn a_note_the_site_did_not_take_is_closed_as_not_sent_and_sent_again() {
         let h = Host::new("note-lost");
@@ -1914,12 +2437,102 @@ esac
         writer.comment("Tehas cycle stopped.");
         assert_eq!(h.count("write note"), 2);
         assert_eq!(notes_of_7(&w), 1);
+        let slept = h.clock.slept.get();
+        assert!((60..=61).contains(&slept), "{slept}");
         assert!(h
             .calls()
             .contains(&"store journal-settle --action 1 --abandoned".to_string()));
         assert!(h
             .calls()
             .contains(&"store journal-settle --action 2 --result ok".to_string()));
+    }
+
+    fn merge_9(w: &World) -> Write {
+        Write::MergeAs {
+            no: ChangeNo::new(9).unwrap(),
+            head: w.head("feature/issue-7-a").unwrap(),
+            base: tehas_ports::Branch::new("main").unwrap(),
+            how: tehas_ports::MergeHow::Squash,
+            subject: None,
+            drop_head: true,
+        }
+    }
+
+    /// A merge whose answer was lost and that the site makes after the read
+    /// at once is found by the next one. Where the report cannot wait, on
+    /// its last try or after a stop, it is unknown and never failed.
+    #[test]
+    fn a_merge_the_site_makes_after_the_first_read_never_reads_as_failed() {
+        for (name, tries, most, want) in [
+            ("waits", 3, super::SETTLE_WAIT, Some(true)),
+            ("last-try", 1, Duration::from_secs(10), None),
+            ("stopped", 1, Duration::ZERO, None),
+        ] {
+            let h = Host::new(&format!("merge-late-{name}"));
+            let w = world();
+            let merge = merge_9(&w);
+            let site = Faulty::new(FakeSite::new(&w))
+                .on(
+                    Op::CodeHost(CodeHostOp::MergeAs),
+                    Fault::TimeoutMaybe { applied: false },
+                )
+                .when(Op::CodeHost(CodeHostOp::Changes), 2, |w| {
+                    w.merge_change(9, FACTORY);
+                });
+            let mut writer = h.writer(&site);
+            writer.gh.tries = tries;
+            writer.settling.most = most;
+            let (got, said) = crate::after::holding(|| writer.tried_send("WARN: merge", 9, &merge));
+            assert_eq!(got.0, want, "{name}: {said}");
+            assert!(!said.contains("not made"), "{name}: {said}");
+            assert_eq!(h.count("write MergeAs"), 1, "{name}");
+            let open = h.settles().iter().all(|s| s.contains("unknown"));
+            assert_eq!(open, want.is_none(), "{name}");
+        }
+    }
+
+    /// A second merge that meets the first, landed after the settle time or
+    /// into another base: the site's refusal counts only after one more read
+    /// of the change.
+    #[test]
+    fn a_refused_second_merge_is_read_before_it_counts() {
+        for (name, landed, want) in [("landed", true, Some(true)), ("open", false, Some(false))] {
+            let h = Host::new(&format!("merge-second-{name}"));
+            let w = world();
+            let merge = merge_9(&w);
+            let asks = Op::CodeHost(CodeHostOp::MergeAs);
+            let site = Faulty::new(FakeSite::new(&w))
+                .on(asks, Fault::TimeoutMaybe { applied: false })
+                .times(1)
+                .on(asks, Fault::Refused(Refusal::NotMergeable))
+                .when(asks, 2, move |w| {
+                    if landed {
+                        w.merge_change(9, FACTORY);
+                    }
+                });
+            let mut writer = h.writer(&site);
+            assert_eq!(
+                writer.tried_send("WARN: merge", 9, &merge).0,
+                want,
+                "{name}"
+            );
+            assert_eq!(h.count("write MergeAs"), 2, "{name}");
+        }
+    }
+
+    /// A merge the journal cannot record is not sent: no row would hold it.
+    #[test]
+    fn a_merge_goes_with_a_row_or_not_at_all() {
+        let h = Host::new("merge-unrecorded");
+        fs::write(h.dir.join("store-fail"), "journal-record").unwrap();
+        let w = world();
+        let mut writer = h.writer(&FakeSite::new(&w));
+        let merge = merge_9(&w);
+        for _ in 0..2 {
+            let got = writer.tried_send("WARN: merge", 9, &merge);
+            assert_eq!(got, (Some(false), None));
+        }
+        assert_eq!(h.count("write"), 0);
     }
 
     /// Writes whose first merge is made, or not, and answered unread. A
@@ -1949,7 +2562,8 @@ esac
     /// change is read first. Merged at the row's head, the write is done
     /// and sent once. Not told by a read, it is sent once and left
     /// unknown. Only a change the read shows unmerged is merged again, its
-    /// first row closed before.
+    /// first row closed before, after the settle time and the rest of its
+    /// call.
     #[test]
     fn an_unread_merge_is_settled_by_a_read_of_its_change_before_any_second() {
         let site_answers = Receipt::Merged(None);
@@ -1981,6 +2595,8 @@ esac
             };
             assert_eq!(writer.tried_send("WARN: merge", 9, &merge), want, "{name}");
             assert_eq!(asked.load(Ordering::SeqCst), sent, "{name}");
+            let slept = h.clock.slept.get();
+            assert_eq!(slept >= 88, name == "unmerged", "{name}: {slept}");
             let settles: Vec<String> = h
                 .calls()
                 .into_iter()
@@ -2119,6 +2735,7 @@ esac
             retry_wait: Duration::ZERO,
             bound: Duration::from_secs(10),
             again: None,
+            settling: h.settling(),
             workdir: h.dir.join("work").to_string_lossy().into_owned(),
         };
         let w = write(
@@ -2189,8 +2806,8 @@ esac
         assert_eq!(
             order(&h, &["write"]),
             [
-                "write unmark State(Running)",
                 "write mark State(AwaitingMerge)",
+                "write unmark State(Running)",
                 "write note",
                 "write change-comment 9",
             ]
@@ -2412,10 +3029,11 @@ esac
             late.contains(&format!("{head}: timed out before sending")),
             "{late}"
         );
-        // One that went out, and that the read after it did not find.
+        // One that went out, and that the read after it did not find, may
+        // still land.
         let lost = said(TicketsOp::Unmark, Fault::TimeoutMaybe { applied: false });
         assert!(
-            lost.contains(&format!("{head}: a read shows that it was not made")),
+            lost.contains("a write on #7 may have been made") && !lost.contains("not made"),
             "{lost}"
         );
     }
@@ -2644,12 +3262,10 @@ esac
                 writer.comment("Tehas cycle stopped.");
                 assert_eq!(h.count("write note"), 1, "{read:?}");
                 assert_eq!(notes_of_7(site.inner().world()), 1, "{read:?}");
-                assert_eq!(
-                    h.calls()
-                        .into_iter()
-                        .filter(|c| c.starts_with("store journal-settle"))
-                        .collect::<Vec<_>>(),
-                    ["store journal-settle --action 1 --result unknown"],
+                let settles = h.settles();
+                assert_eq!(settles.len(), 1, "{read:?}: {settles:?}");
+                assert!(
+                    settles[0].starts_with("store journal-settle --action 1 --result unknown"),
                     "{read:?}"
                 );
             }

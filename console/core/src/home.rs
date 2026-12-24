@@ -68,6 +68,8 @@ pub enum State {
     AdapterWrites,
     /// The messages `tehas host-message` keeps.
     HostMessages,
+    /// The open actions of the journal the last poll said it waits for.
+    JournalWaits,
     /// The pins of the state labels to their node ids.
     LabelPins,
     /// The budgets, health states and failed calls of the code host's
@@ -174,6 +176,7 @@ impl State {
             State::AdapterFailures => "state/adapter-failures",
             State::AdapterWrites => "state/adapter-writes.log",
             State::HostMessages => "state/host-messages.json",
+            State::JournalWaits => "state/journal-waits",
             State::LabelPins => "state/labels",
             State::Ledger => "state/ledger.json",
             State::LedgerLock => "state/ledger.lock",
@@ -559,6 +562,7 @@ mod tests {
             (State::AdapterFailures, "/h/state/adapter-failures"),
             (State::AdapterWrites, "/h/state/adapter-writes.log"),
             (State::HostMessages, "/h/state/host-messages.json"),
+            (State::JournalWaits, "/h/state/journal-waits"),
             (State::LabelPins, "/h/state/labels"),
             (State::Ledger, "/h/state/ledger.json"),
             (State::LedgerLock, "/h/state/ledger.lock"),

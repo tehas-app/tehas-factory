@@ -120,11 +120,11 @@ impl Writer {
         }
         match self.send(n, &note) {
             Wrote::Done(said) => id(&said),
-            Wrote::Unknown(why) => {
-                log.push(Self::unknown(n, "question of the park", &why));
+            Wrote::Unknown(why, _) => {
+                log.extend(Self::unknown(n, "question of the park", &why));
                 Asked::Owed
             }
-            Wrote::Failed(_) => {
+            Wrote::Failed(_) | Wrote::Held(_) => {
                 log.push(owed);
                 Asked::Owed
             }
@@ -150,6 +150,6 @@ impl Writer {
             Write::Unmark { ticket, mark }
         };
         let wrote = self.send(n, &write);
-        Self::label_landed(n, wrote, &fail, log)
+        self.label_landed(n, wrote, &fail, log)
     }
 }

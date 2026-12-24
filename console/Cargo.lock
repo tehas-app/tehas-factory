@@ -4212,6 +4212,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "landlock",
+ "libc",
  "rustix",
  "rustls",
  "seccompiler",

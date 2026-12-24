@@ -652,27 +652,41 @@ it. A host without `libexec/tehas-cycle` starts no cycle: `tehasbot cycle`
 stops with 78. There is no way back to the bash report short of installing a
 release that still has it.
 
-The report makes the writes the bash report made, in the same order, with the
-same tries: three, and one bounded try after a stop. What it does that the
-bash did not:
+The report makes the writes the bash report made, in the same order but for the
+new label, with the same tries: three, and one bounded try after a stop. What
+it does that the bash did not:
 
 - Every write to the code host goes through the action journal, as a poll's does, and
   each try is a row of its own. The row names the cycle. A poll leaves the open
   rows of a cycle whose lock is held, and settles the rows of one that is gone.
+  When the store answers but cannot say which writes are open, after three
+  tries, no label and no edit goes, for an open write could undo it: the next
+  poll puts the labels right by the end on record, and the note of a develop
+  timeout is not written, which the log says.
   A store that will not record a write, after three tries, does not stop it:
   the report logs `WARN: the journal will not record the report of #N` once, and
   that write and the rest of the report's writes go to the code host with no
   row. A poll's write in that case is not made, as its next read decides again;
-  nothing decides a report again.
+  nothing decides a report again. That is as it was before the settle time.
+  Such a text goes once: when its answer is lost it is not sent again and no
+  poll looks for it, and the log says so. A merge never goes without a row.
 - A write that timed out, that the adapter answered with a 5xx, or whose connection
   broke after it was made (a reset, an EOF) may have reached the code host, so the report reads it back before it tries again: a comment by its
-  text, a label by name. Found, it is done. Not found, it is sent again with
-  the tries it has left; a park question that was not found gets the plain
-  park comment, as a refused one does. Only when that read fails too does the
-  write stay as it is: its row stays open as `unknown`, the report logs
-  `WARN: a write on #N may have been posted`, a park question is not followed
+  text, a label by name. Found, it is done. Not found, it may still land
+  until the adapter's settle time is over: `settle_seconds` in the adapter's
+  manifest, ten minutes where it names none, counted from the end of the
+  call. The report waits for that, at most two minutes in all, and reads once
+  more. Still not found, it is sent again with the tries it has left; a park
+  question gets the plain park comment, as a refused one does. A write that
+  only sets a state, such as a label, is sent again at once. When the time is
+  too long to wait for, the cycle is stopped, or the read fails, the
+  write stays as it is: its row stays open as `unknown`, the report logs
+  `WARN: a write on #N may have been made`, a park question is not followed
   by the plain park comment, and a handoff comment is not recorded as a failed
   end. The first poll after the cycle reads the row and settles it.
+- The new label goes on before `tehas:running` comes off, so the issue is never
+  without one of the two. When only the take-off fails, `tehas:awaiting-merge`
+  is there and the next poll takes `tehas:running` off.
 - Bodies go to gh on standard input, not as an argument.
 - A call to the adapter has a bound of two minutes.
 
@@ -1371,8 +1385,23 @@ before it left open there: each is read again on the code host and recorded as d
 or as not done, and never made again. A write that timed out, that the adapter
 answered with a 5xx, or whose connection broke after it was made, may have
 reached the code host: its row is left open as
-`unknown`, the log says `may have been posted`, and the next poll reads it the
-same way before anything is sent again. Each row names its write by a kind,
+`unknown`, the log says `may have been made`, and the next poll reads it the
+same way before anything is sent again. A write that read does not find may
+still land until the adapter's settle time is over, ten minutes where its
+manifest names no `settle_seconds`: the row stays open, one `journal:` line
+says so once, and a comment, an edit or a merge is not sent again until a
+later poll settles it. A label may be sent again at once, and one that would
+undo a lost change waits until that is settled: the poll says once what waits
+and until when, such as a start, and does not count that as a failure. Two
+edits of one item wait for each other too. A plan is written only over the text
+it was made from: when the title or the text was changed since the session read
+it, the session ends, and a note on the issue says so and what to do: apply
+`tehas:plan`, and a new session plans the text as it is. A session begun before
+the update to this release ends the same way, for no record says which text it
+read. A poll that cannot read which writes are open writes nothing to the code host and
+says so. A pull request that waits for its merge keeps `tehas:running` beside
+`tehas:awaiting-merge` while the running label's own lost write is open; the
+poll takes it off then, and parks nothing. Each row names its write by a kind,
 which the poll's `journal:` lines quote: the refreshing mark on and off a pull
 request is `change-mark` and `change-unmark`, which 1.x wrote as
 `refresh-begin` and `refresh-end`; a row of the old words left open by the

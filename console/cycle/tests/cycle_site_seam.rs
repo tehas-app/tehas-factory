@@ -44,7 +44,7 @@ fn a_handoff_reports_the_same_writes_through_the_socket() {
     let (_, direct, _) = through("seam-handoff-direct", handed_off, |f| f);
     let (_, served, sent) = through("seam-handoff-served", handed_off, on_the_socket);
     assert_eq!(served, direct);
-    has(&served, "unmark State(Running)\nmark State(AwaitingMerge)");
+    has(&served, "mark State(AwaitingMerge)\nunmark State(Running)");
     has(&served, "Pull request waiting for a human");
     assert_eq!(count_lines(&sent, "unmark State(Running)"), 1);
 }
@@ -55,7 +55,7 @@ fn a_label_change_refused_once_is_made_again_through_the_socket() {
         on_the_socket(refuse_unmark(f, Some(1)))
     });
     assert_eq!(count_lines(&sent, "unmark State(Running)"), 2);
-    has(&applied, "unmark State(Running)\nmark State(AwaitingMerge)");
+    has(&applied, "mark State(AwaitingMerge)\nunmark State(Running)");
     lacks(&applied, "could not be changed");
 }
 
@@ -69,6 +69,7 @@ fn after_three_refusals_it_gives_up_and_still_reports_through_the_socket() {
         &w.report_log(),
         "WARN: label change on #7 failed: off State(Running), on State(AwaitingMerge)",
     );
-    lacks(&sent, "mark State(AwaitingMerge)");
+    // The mark that says what waits is on: the poll takes the other off.
+    has(&applied, "mark State(AwaitingMerge)");
     has(&applied, "Pull request waiting for a human");
 }

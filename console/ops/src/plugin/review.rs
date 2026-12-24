@@ -1239,6 +1239,7 @@ mod tests {
             kit_sha256: None,
             kit_names: None,
             token_shapes: None,
+            settle_seconds: None,
             grants: grants.iter().map(|w| w.to_string()).collect(),
             // The world word from `concat`, as the vetted module writes
             // its own: the state labels keep their one owner.
