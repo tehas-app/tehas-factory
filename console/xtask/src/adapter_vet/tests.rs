@@ -1220,14 +1220,29 @@ fn a_document_the_host_would_not_send_is_refused() {
             .any(|l| l.contains("below its operation's own text")),
         "{whole:?}"
     );
-    // `"owner":"<44>","name":"<50>"`: the longest login and label.
-    let filled = 8 + 46 + 1 + 7 + 52;
+    // `"owner":"<255>","name":"<255>"`: the route declares a login and a
+    // label, and the host sends both words with no look at either type.
+    let filled = 8 + 257 + 1 + 7 + 257;
     assert_eq!(vetted(&padded(room - filled)), Vec::<String>::new());
     let sent = vetted(&padded(room - filled + 1));
     assert!(
         sent.iter()
             .any(|l| l.contains("Keep: its question may take 20481 bytes")),
         "{sent:?}"
+    );
+}
+
+/// A manifest may name no reach. The host then refuses the plugin, and so
+/// does the tool, in the host's words.
+#[test]
+fn a_plugin_with_no_reach_is_refused_as_the_host_refuses_it() {
+    let mut m = manifest(None);
+    m["adapter"].as_object_mut().unwrap().remove("reach");
+    let a = files(&m, &routes(true), &operations(KEEP), None);
+    let said = laws::check(&derive::entry(&a, &pin()).expect("it derives"));
+    assert_eq!(
+        said,
+        ["the host refuses the table: the vetted entry holds no reach to fit the table under"]
     );
 }
 

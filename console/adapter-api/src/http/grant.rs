@@ -1020,25 +1020,41 @@ fn longest(ty: Type) -> usize {
         }
 }
 
+/// The most bytes of a repository's owner, and of its name. The gate sends
+/// both as the settings give them and holds neither to a declared type, and
+/// the settings hold their characters and not their length. 255 bytes is the
+/// longest name of a file, and more than the code hosts served today allow.
+const INSTANCE_WORD: usize = 255;
+
+/// What bounds the value a send fills a variable with.
+#[derive(Debug)]
+pub enum Bound<'a> {
+    /// One value the gate holds to its declared type.
+    Typed(Type),
+    /// The repository's owner or name, sent as it is whatever its declared
+    /// type: the longer of the two bounds counts.
+    Instance(Type),
+    /// A list, whose only values are these words.
+    Words(Vec<&'a str>),
+}
+
 /// The most bytes the body that asks the document `name`, of the text
-/// `text`, takes with `variables` filled, by their declared types: the gate
+/// `text`, takes with `variables` filled, each to its bound: the gate
 /// holds the whole body to its cap at each send, and the load the text
-/// alone. A list's bytes are those of `words`, the only values it can hold,
-/// each once, or `null`; a list of no such words has no longest value, so it
-/// counts as `null` and the answer is the least of the most.
-pub fn longest_body(
-    name: &str,
-    text: &str,
-    variables: &[(&str, Type, Option<Vec<&str>>)],
-) -> usize {
+/// alone. A list's bytes are those of its words, each once, or `null`; a
+/// list of no such words has no longest value, so it counts as `null` and
+/// the answer is the least of the most.
+pub fn longest_body(name: &str, text: &str, variables: &[(&str, Bound<'_>)]) -> usize {
     let bytes = |v: serde_json::Value| v.to_string().len();
     let filled: usize = variables
         .iter()
-        .map(|(name, ty, words)| {
+        .map(|(name, bound)| {
             // The name in quotes, the colon and the comma.
-            let value = match words {
-                Some(words) => bytes(serde_json::json!(words)).max("null".len()),
-                None => longest(*ty),
+            let value = match bound {
+                Bound::Words(words) => bytes(serde_json::json!(words)).max("null".len()),
+                Bound::Typed(ty) => longest(*ty),
+                // Its characters are none that JSON escapes.
+                Bound::Instance(ty) => longest(*ty).max(2 + INSTANCE_WORD),
             };
             bytes(serde_json::json!(name)) + 1 + value + 1
         })
@@ -1180,23 +1196,27 @@ mod tests {
     #[test]
     fn the_longest_body_is_the_one_sent_with_the_longest_values() {
         let asked = [
-            ("owner", Type::Text(3), None),
-            ("n", Type::Number, None),
-            ("use", Type::Bool, None),
-            ("after", Type::Cursor, None),
-            ("states", Type::Text(9), Some(vec!["OPEN", "CLOSED"])),
-            ("labels", Type::Text(9), Some(Vec::new())),
+            ("title", Bound::Typed(Type::Text(3))),
+            ("n", Bound::Typed(Type::Number)),
+            ("use", Bound::Typed(Type::Bool)),
+            ("after", Bound::Typed(Type::Cursor)),
+            ("states", Bound::Words(vec!["OPEN", "CLOSED"])),
+            ("labels", Bound::Words(Vec::new())),
+            ("owner", Bound::Instance(Type::Login)),
+            ("name", Bound::Instance(Type::Text(255))),
         ];
         let sent = serde_json::json!({
             "query": "query Q { a(b: \"c\") }",
             "operationName": "Q",
             "variables": {
-                "owner": "\"\"\"",
+                "title": "\"\"\"",
                 "n": 9_999_999_999_u64,
                 "use": false,
                 "after": "x".repeat(256),
                 "states": ["OPEN", "CLOSED"],
                 "labels": null,
+                "owner": "o".repeat(255),
+                "name": "\"".repeat(255),
             }
         });
         let text = "query Q { a(b: \"c\") }";

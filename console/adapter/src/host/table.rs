@@ -24,7 +24,7 @@
 
 use std::collections::BTreeMap;
 
-use tehas_adapter_api::http::grant::{longest_body, Kind, Operation, Route, Type, Var};
+use tehas_adapter_api::http::grant::{longest_body, Bound, Kind, Operation, Route, Type, Var};
 use tehas_adapter_api::sockets::{Port, Socket};
 use tehas_core::features::{release_routes_sha256, AdapterPin};
 use tehas_core::plugin::dist::{self, operations, routes};
@@ -157,8 +157,12 @@ pub fn refuses_table(
             let mut variables = Vec::new();
             for v in &r.variables {
                 let (ty, _, list) = typed(&v.ty)?;
-                let words = list.then(|| v.words.iter().map(|w| w.word.as_str()).collect());
-                variables.push((v.name.as_str(), ty, words));
+                let bound = match v.source {
+                    _ if list => Bound::Words(v.words.iter().map(|w| w.word.as_str()).collect()),
+                    routes::Source::Instance => Bound::Instance(ty),
+                    _ => Bound::Typed(ty),
+                };
+                variables.push((v.name.as_str(), bound));
             }
             let most = longest_body(&o.name, &o.text, &variables);
             if most > PERSISTED_BODY as usize {

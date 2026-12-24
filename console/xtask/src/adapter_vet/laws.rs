@@ -22,11 +22,15 @@ pub fn check(derived: &Derived) -> Vec<String> {
         Ok(a) => a,
         Err(why) => return vec![format!("the table is refused: {why}")],
     };
+    let host = || {
+        let (routes, operations) = (&derived.routes, derived.operations.as_deref());
+        let why = tehas_adapter::host::refuses_table(routes, operations, &derived.entry);
+        why.map(|why| format!("the host refuses the table: {why}"))
+    };
     let Some(reach) = reach else {
-        // No reach: the host loads no table and sends nothing. The
-        // package still has to read as the host reads it, with nothing
-        // fitted inside, and that is all the load above asked.
-        return Vec::new();
+        // No reach: there is no law of one to ask, and the host's own word
+        // stands alone.
+        return host().into_iter().collect();
     };
     if let Err(why) = reach.check() {
         // Say it once, from the reach: the load above would refuse the
@@ -40,13 +44,7 @@ pub fn check(derived: &Derived) -> Vec<String> {
     if let Some(answers) = &reach.answers {
         out.extend(corpus(derived, reach, answers, &adapter));
     }
-    if let Some(why) = tehas_adapter::host::refuses_table(
-        &derived.routes,
-        derived.operations.as_deref(),
-        &derived.entry,
-    ) {
-        out.push(format!("the host refuses the table: {why}"));
-    }
+    out.extend(host());
     out
 }
 
