@@ -140,6 +140,15 @@ fn a_credential_that_a_row_or_git_sends_is_shown_at_its_address() {
     assert_eq!(shown(&three, &[row("person")], None), sent);
     assert_eq!(shown(&three, &[filled("holder")], None), sent);
     assert_eq!(shown(&three, &[filled("taken")], None), sent);
+    // The code of a sign-in or of a new app; a group's name is no secret.
+    let argument = |name: &str, ty: &str| {
+        json!({"origin": "web", "method": "POST", "path": format!("/setups/{{{name}}}"),
+            "vars": {name: {"ty": ty, "source": "argument"}}, "keys": {}, "body": null,
+            "credential": "none", "methods": ["credentials.app_created"],
+            "answer": {"take": {"token": ["t"]}, "show": []}})
+    };
+    assert_eq!(shown(&three, &[argument("code", "code")], None), sent);
+    assert_eq!(shown(&three, &[argument("group", "login")], None), none);
     let git = Some("https://example.com/");
     assert_eq!(shown(&three, &[row("none")], git), sent);
     // Two origins of one address with opposite words.

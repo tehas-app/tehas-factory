@@ -199,11 +199,11 @@ fn face(m: &Manifest) -> Face {
 /// Whether a credential may go to the address of `o`, whichever origin of the
 /// manifest names it: an origin says so; git signs in there; or a row of the
 /// reach sends one, by its class, whatever its origin says (#5515), or in its
-/// path or body, where the host fills in what it holds or took from an
-/// answer, and the row's class is `none`.
+/// path or body, where the host fills in a secret ([`secret`]) and the row's
+/// class is `none`.
 fn signed(m: &Manifest, o: &manifest::Origin) -> bool {
-    let filled = |v: &Var| matches!(v.source, Source::Holder | Source::Taken);
-    let sends = |r: &&Exact| r.credential != Class::None || r.vars.values().any(filled);
+    let sends =
+        |r: &&Exact| r.credential != Class::None || r.vars.iter().any(|(name, v)| secret(name, v));
     let reach = m.adapter.iter().flat_map(|a| &a.reach);
     let sent: Vec<&str> = reach
         .flat_map(|r| &r.exact)
@@ -216,6 +216,19 @@ fn signed(m: &Manifest, o: &manifest::Origin) -> bool {
         .filter(|x| x.url == o.url)
         .any(|x| x.credential || sent.contains(&x.id.as_str()))
         || git.and_then(git_host) == o.url.strip_prefix("https://")
+}
+
+/// Whether the host fills the variable `name` of a row with a secret: what it
+/// holds, what it took from an answer, or the one-time code of a sign-in or of
+/// a new app, which stands for the credential it is traded for. Its other
+/// arguments are a callback, an account's id and a group's name.
+fn secret(name: &str, v: &Var) -> bool {
+    // Each source by its name, so that a new one is decided here.
+    match v.source {
+        Source::Holder | Source::Taken => true,
+        Source::Argument => name == "code",
+        Source::Instance | Source::Intent | Source::Adapter => false,
+    }
 }
 
 /// `words` as the factory's own reader of a grants line takes them. Err:
