@@ -2,7 +2,7 @@ tehas plugin: the plugins of this factory, as its settings set them.
 
 With the feature off the list, tehas plugin and its --json form, still
 answers: each plugin is off with the reason that the feature needs
-TEHAS_PLUGIN=on, and the adapter has its own row. The four verbs that
+TEHAS_PLUGIN=on, and the adapter has its own row. The six verbs that
 need the feature exit 78, and check works. With TEHAS_PLUGIN=on the
 verbs run their real work and the list shows what tehas update left.
 
@@ -10,6 +10,8 @@ Usage: tehas plugin [--json]
        tehas plugin review <name> [<commit>|<version>] [--json]
        tehas plugin skills [--chat <chat>] [--json]
        tehas plugin check <dir> [--json]
+       tehas plugin disable <name> [--yes <commit>]
+       tehas plugin remove <name> [--yes <commit>]
        tehas plugin take <name> <commit>  < <pack>
        tehas plugin test <dir> [--filter <text>] [--json]
        tehas plugin -h|--help    print this text and exit 0
@@ -96,6 +98,18 @@ check reads a plugin's folder on this machine as review reads a commit: the
 manifest and its skills' text, each ask known and not reserved. It needs no
 settings, runs no git or docker, reaches no network and works with the
 feature off. It reads only regular files of the folder, through no link.
+
+disable turns a plugin off at once: it adds the name to TEHAS_PLUGINS_OFF in
+instance.env, takes its views off the menu and restarts the gate. Its pin,
+its grants, its folder and its runs stay. remove takes its pin, its grants
+and its name on TEHAS_PLUGINS_OFF out of instance.env, and its folder off
+this host; its runs stay. Both show the lines first and ask for one yes.
+--yes <commit> stands in for it, with the whole commit that runs. Neither
+asks a network. A plugin that needs the one turned off is weighed again at
+the next tehas update. Exit 0 written, or off already; 1 the host failed;
+3 --yes names another commit; 64 no such plugin; 75 no yes, an update runs,
+or instance.env changed meanwhile; 78 the settings are refused, or another
+program writes them. With any status but 0 and 1 nothing is written.
 
 take reads the code of a plugin from standard input in place of the network:
 a git pack of the one commit the settings run the plugin at, whole, with no

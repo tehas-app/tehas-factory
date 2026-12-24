@@ -78,7 +78,7 @@
 //! argument; 75 nothing written, try again later (step 7 or 8); 78 a setting
 //! refused, nothing written.
 
-use crate::instance_file::{self, Refused};
+use crate::instance_file::{self, Change, Refused};
 use crate::{holds, settings};
 use std::fs::File;
 use tehas_core::exit;
@@ -167,7 +167,11 @@ fn set(
     host: &mut dyn Host,
     probe: &impl Probe,
 ) -> Result<Done, Refused> {
-    let edit = instance_file::checked("tehas config set", pairs, start, uid, bash, host)?;
+    let changes: Vec<Change> = pairs
+        .iter()
+        .map(|(name, value)| (name.clone(), Some(value.clone())))
+        .collect();
+    let edit = instance_file::checked("tehas config set", &changes, start, uid, bash, host)?;
     let (now, next) = (&edit.now, &edit.next);
     let containers = next.text("TEHAS_SLICE_CONTAINERS");
     let usable =
@@ -752,7 +756,7 @@ mod tests {
         let old = v(&[("A", "1"), ("B", "2"), ("C", "3"), ("N", "x")]);
         let new = v(&[("A", "9"), ("B", "2"), ("D", "4"), ("N", "y")]);
         assert_eq!(
-            others_changed(&old, &new, &pairs(&[("N", "y")])),
+            others_changed(&old, &new, &[("N".to_string(), Some("y".to_string()))]),
             ["A", "C", "D"]
         );
         assert!(others_changed(&old, &old, &[]).is_empty());

@@ -19,7 +19,7 @@ upstream.
 `plugins` has shipped, and the release that held it off has lifted it. Its
 word is in `features`, `flags.plugins` follows `TEHAS_PLUGIN`, and its
 settings are public. `TEHAS_PLUGIN=on` or `1` turns the feature on:
-`tehas update` fetches and checks each pinned plugin, the four verbs
+`tehas update` fetches and checks each pinned plugin, the six verbs
 that need the feature run their work, and install.sh installs the
 gate with its unit. The feature's six own settings, `TEHAS_PLUGINS`,
 `TEHAS_PLUGINS_MAX`, `TEHAS_PLUGINS_OFF`, `TEHAS_PLUGIN_GRANTS_<NAME>`,
@@ -33,7 +33,7 @@ With the switch off `tehas plugin` and `tehas plugin --json` still
 answer: each plugin is listed `off`, with the reason that the feature
 needs `TEHAS_PLUGIN=on`, and the adapter the release pins has a row of its
 own with its tag, commit and digests, `ready` when its host and the pinned
-component are installed. The four verbs that need the feature exit
+component are installed. The six verbs that need the feature exit
 78; `tehas plugin check`
 works. With the switch off nothing of the feature is installed and no
 plugin is fetched on a host. There is
@@ -133,6 +133,30 @@ plugin review <name> <commit>` on it first: it says what changed since the
 pin. A grant taken away applies at the next `tehas update`. A plugin taken
 out of `TEHAS_PLUGINS` loses its view, its menu entry and its directory at
 the next update; its rows in the state store stay.
+
+### Turn one off
+
+`tehas plugin disable <name>` turns a plugin off at once. It shows the line
+it writes to `TEHAS_PLUGINS_OFF`, asks for one yes, takes the plugin's views
+off the menu and restarts the gate. The pin, the grants, the folder and the
+runs stay. To turn it on again, take the name out of `TEHAS_PLUGINS_OFF` and
+run `tehas update`.
+
+`tehas plugin remove <name>` takes the pin, the grants and the folder away.
+The runs stay in the state store.
+
+Neither asks a repository, so a slow network does not hold them up. A plugin
+that needs the one you turn off is weighed again at the next `tehas update`.
+In a script, `--yes <commit>` stands in for the question: it names the whole
+commit that runs, and is refused when another one does.
+
+Where another program writes this factory's settings, as industry does, both
+end with 78 and write nothing: change the plugin there. The mark is
+`TEHAS_MANAGER_VERSION` or `TEHAS_MANAGER_NAME` in `~/.config/tehas/env`.
+There is no switch on such a host for one plugin alone. To stop the views of
+every plugin there now, run `systemctl --user stop
+tehas-plugin-gate.service`. A start that a plugin's hook holds goes on with
+`tehas phase lift <issue>`.
 
 ### Pin a version
 

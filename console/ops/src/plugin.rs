@@ -14,6 +14,7 @@ mod annexes;
 #[cfg(test)]
 #[path = "plugin/annexes/tests.rs"]
 mod annexes_tests;
+mod change;
 mod check;
 /// The command seam lives in the core crate, beside the core's answers to
 /// a run's channel that run git through it.
@@ -46,7 +47,7 @@ use tehas_core::plugin::{self, Pin};
 use tehas_core::verb::Verb;
 use tehas_core::{exit, features, outln};
 
-const USAGE: &str = "usage: tehas plugin [--json] | tehas plugin review <name> [<commit>|<version>] [--json] | tehas plugin skills [--chat <chat>] [--json] | tehas plugin check <dir> [--json] | tehas plugin take <name> <commit> | tehas plugin test <dir> [--filter <text>] [--json]";
+const USAGE: &str = "usage: tehas plugin [--json] | tehas plugin review <name> [<commit>|<version>] [--json] | tehas plugin skills [--chat <chat>] [--json] | tehas plugin check <dir> [--json] | tehas plugin disable <name> [--yes <commit>] | tehas plugin remove <name> [--yes <commit>] | tehas plugin take <name> <commit> | tehas plugin test <dir> [--filter <text>] [--json]";
 
 /// The flag that asks for one JSON object.
 const JSON: &str = "--json";
@@ -78,6 +79,12 @@ pub enum Words {
         dir: String,
         filter: Option<String>,
         json: bool,
+    },
+    Change {
+        verb: change::Verb,
+        name: String,
+        /// The commit that `--yes` names.
+        yes: Option<String>,
     },
 }
 
@@ -143,6 +150,20 @@ pub fn words(given: &[String]) -> Result<Words, u8> {
                 name: name.to_string(),
                 commit: commit.to_string(),
             })
+        }
+        [verb, name, yes @ ..]
+            if !json && plugin::is_name(name) && change::Verb::of(verb).is_some() =>
+        {
+            let yes = match yes {
+                [] => None,
+                [flag, commit] if *flag == "--yes" && tehas_core::grammar::commit_id(commit) => {
+                    Some(commit.to_string())
+                }
+                _ => return Err(usage()),
+            };
+            let verb = change::Verb::of(verb).ok_or_else(usage)?;
+            let name = name.to_string();
+            Ok(Words::Change { verb, name, yes })
         }
         [verb, dir] if *verb == "test" && !dir.is_empty() => Ok(Words::Test {
             dir: dir.to_string(),
@@ -1129,7 +1150,7 @@ fn review_main(
 }
 
 /// `tehas plugin`.
-pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
+pub fn main(given: &[String], operator: Option<&Path>, uid: &str, bash: &str) -> u8 {
     let asked = match words(given) {
         Ok(w) => w,
         Err(rc) => return rc,
@@ -1149,6 +1170,10 @@ pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
         Words::Review { .. } => "tehas plugin review",
         Words::Skills { .. } => "tehas plugin skills",
         Words::Take { .. } => "tehas plugin take",
+        Words::Change { verb, .. } => match verb {
+            change::Verb::Disable => "tehas plugin disable",
+            change::Verb::Remove => "tehas plugin remove",
+        },
         Words::Check { .. } | Words::Test { .. } => return exit::USAGE,
     };
     // The list reads and answers while the feature is off; every other
@@ -1201,6 +1226,15 @@ pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
             review_main(&home, &get, &name, commit.as_deref(), json, operator)
         }
         Words::Take { name, commit } => take::main(&home, &get, &name, &commit),
+        Words::Change { verb, name, yes } => {
+            let given = change::Given {
+                home: &home,
+                start: &crate::settings::this_environment(),
+                uid,
+                bash,
+            };
+            change::main(&given, &get, (verb, &name, yes.as_deref()))
+        }
         // Answered above, before the settings.
         Words::Check { dir, json } => check_main(&dir, json, operator),
         Words::Test { dir, filter, json } => {

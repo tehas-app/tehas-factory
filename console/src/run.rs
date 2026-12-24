@@ -299,6 +299,9 @@ fn command(libexec: &str, uid: &str, bash: &str, words: &[String]) -> Result<u8,
             beside(libexec, "tehas-plugin-gate", "tehasbot plugin-gate", &[])
         }
         ["tehas", "config"] => tehas_ops::config::main(rest, uid, bash),
+        ["tehas", "plugin"] => {
+            tehas_ops::plugin::main(rest, commands::plugin_operator().as_deref(), uid, bash)
+        }
         ["tehas", _] => commands::tehas(&words[1..]),
         ["tehasbot", "clean"] => clean_run(rest)?,
         ["tehasbot", "dispatch"] => dispatch(bash, libexec, rest)?,

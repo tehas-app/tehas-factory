@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{root, MINIMAL};
+use common::{root, MINIMAL, SYSTEMCTL_BIN};
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use tehas_core::home::{Home, State};
 use tehas_core::testdir::TestDir;
+use tehas_core::testing::write_exe;
 
 /// The flag that asks the list for one JSON object.
 const JSON: &str = "--json";
@@ -31,6 +32,9 @@ impl Fresh {
         fs::create_dir_all(t.join("home/tehas")).unwrap();
         fs::create_dir_all(t.join("instance")).unwrap();
         fs::create_dir_all(t.join("tmp")).unwrap();
+        // No run here reaches the units of the machine.
+        fs::create_dir_all(t.join("bin")).unwrap();
+        write_exe(t.join("bin").join(SYSTEMCTL_BIN), "#!/bin/sh\nexit 0\n").unwrap();
         let mut lines: Vec<&str> = MINIMAL.to_vec();
         lines.extend_from_slice(more);
         fs::write(
@@ -56,7 +60,14 @@ impl Fresh {
         let out = Command::new(root().join("bin/tehas"))
             .args(words)
             .env_clear()
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    self.t.join("bin").display(),
+                    std::env::var("PATH").unwrap_or_default()
+                ),
+            )
             .env("HOME", self.t.join("home"))
             .env("TEHAS_HOME", self.home())
             .env("TEHAS_INSTANCE_DIR", self.t.join("instance"))
@@ -436,6 +447,58 @@ const PACK: &[&str] = &[
     "789c333430303331514864a89821a99468adf53b419545ffdbdef6ae8333fd5a017c690a6632789c",
     "4be4020000ce006cd51031fd651f82e1b85c9b1dd81c5aaa1bfbf554",
 ];
+
+/// `tehas plugin disable` and `remove` from the program's words to the file:
+/// each status that needs no failing host, and a refusal that writes nothing.
+#[test]
+fn disable_and_remove_write_the_settings_after_a_yes() {
+    let plugins = format!("TEHAS_PLUGINS=floorplan=https://github.com/acme/floorplan@{PIN}");
+    let grants = format!("TEHAS_PLUGIN_GRANTS_FLOORPLAN='{PIN} product'");
+    let h = Fresh::new("change", &["TEHAS_PLUGIN=on", &plugins, &grants]);
+    let file = h.t.join("instance/instance.env");
+    let text = || fs::read_to_string(&file).unwrap();
+    let was = text();
+    let refused = |words: &[&str], want: i32, says: &str| {
+        let (rc, out, err) = h.tehas(&[&["plugin"], words].concat());
+        assert_eq!((rc, out.as_str()), (want, ""), "{words:?}: {err}");
+        assert!(err.contains(says), "{words:?}: {err}");
+        assert_eq!(text(), was, "{words:?}");
+    };
+    for verb in ["disable", "remove"] {
+        refused(&[verb], 64, "usage");
+        refused(&[verb, "floorplan", "--yes"], 64, "usage");
+        refused(&[verb, "floorplan", "--yes", "0123"], 64, "usage");
+        refused(&[verb, "guard"], 64, "names no such plugin");
+        refused(&[verb, "floorplan"], 75, "nobody can be asked here");
+        refused(
+            &[verb, "floorplan", "--yes", TAKEN],
+            3,
+            "nothing is written",
+        );
+    }
+    let marks = h.t.join("home/.config/tehas");
+    fs::create_dir_all(&marks).unwrap();
+    fs::write(marks.join("env"), "TEHAS_MANAGER_VERSION=v1.0.0\n").unwrap();
+    refused(
+        &["disable", "floorplan", "--yes", PIN],
+        78,
+        "TEHAS_MANAGER_VERSION",
+    );
+    fs::remove_file(marks.join("env")).unwrap();
+    let done = |verb: &str| {
+        let (rc, out, err) = h.tehas(&["plugin", verb, "floorplan", "--yes", PIN]);
+        assert_eq!(rc, 0, "{err}");
+        out
+    };
+    assert_eq!(done("disable"), "floorplan is off\n");
+    assert_eq!(text(), format!("{was}TEHAS_PLUGINS_OFF=floorplan\n"));
+    let (_, list, _) = h.tehas(&["plugin"]);
+    assert!(list.contains("off: named in TEHAS_PLUGINS_OFF"), "{list}");
+    assert!(done("disable").contains("off already"));
+    assert_eq!(done("remove"), "floorplan is removed\n");
+    assert!(!text().contains("floorplan"), "{}", text());
+    assert_eq!(h.tehas(&["plugin"]).0, 0);
+}
 
 /// Each status of `tehas plugin take` that needs no failing host, one line
 /// that names the plugin with each but 0, and nothing on standard output.

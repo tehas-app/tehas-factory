@@ -1,0 +1,536 @@
+//! `tehas plugin disable <name>` and `tehas plugin remove <name>`: the lines
+//! of instance.env written after one yes, and what they turn off turned off
+//! at once. Neither asks a network: a plugin that misbehaves is not to wait
+//! for the repositories of the others.
+
+use super::exec::Exec;
+use super::{prepare, update};
+use crate::instance_file::{self, Change, Refused};
+use crate::update::lock::Held;
+use std::fs;
+use std::io::{self, BufRead, IsTerminal, Write};
+use std::path::Path;
+use tehas_core::env_file;
+use tehas_core::exit;
+use tehas_core::plugin::enablement::Enablement;
+use tehas_core::plugin::{self, Pinned};
+use tehas_core::settings::load::{Host, Vars};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verb {
+    Disable,
+    Remove,
+}
+
+impl Verb {
+    pub fn of(word: &str) -> Option<Verb> {
+        [Verb::Disable, Verb::Remove]
+            .into_iter()
+            .find(|v| v.word() == word)
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Verb::Disable => "disable",
+            Verb::Remove => "remove",
+        }
+    }
+}
+
+const PLUGINS: &str = "TEHAS_PLUGINS";
+const OFF: &str = "TEHAS_PLUGINS_OFF";
+
+/// The marks of a program that writes this factory's settings, in
+/// `~/.config/tehas/env`.
+const MANAGED: [&str; 2] = ["TEHAS_MANAGER_VERSION", "TEHAS_MANAGER_NAME"];
+
+/// Why the settings are not this command's to write, when another program
+/// writes them. The file is read here too: a shell that started before the
+/// marks were written, or that is no login shell, does not have them.
+fn managed(get: &dyn Fn(&str) -> String, person: &Path, verb: Verb) -> Result<(), String> {
+    let text = match fs::read(person.join(".config/tehas/env")) {
+        Ok(text) => String::from_utf8_lossy(&text).into_owned(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(e) => {
+            return Err(format!(
+                "~/.config/tehas/env, which says whether another program writes this factory's settings, cannot be read: {e}"
+            ))
+        }
+    };
+    let filed = |m: &&str| env_file::value(&text, m).is_some();
+    let says = match MANAGED.into_iter().find(filed) {
+        Some(mark) => format!("{mark} in ~/.config/tehas/env says so; take the line out if the factory is no longer managed."),
+        None => match MANAGED.into_iter().find(|m| !get(m).is_empty()) {
+            Some(mark) => format!("{mark} in this shell's environment says so, and ~/.config/tehas/env does not: if the factory is no longer managed, run it from a new login shell."),
+            None => return Ok(()),
+        },
+    };
+    let now = match verb {
+        Verb::Disable => format!(
+            " To stop the views of every plugin here now, run `systemctl --user stop {}`: tehas update does not start it again. A start that a plugin's hook holds goes on with `tehas phase lift <issue>`.",
+            update::GATE
+        ),
+        Verb::Remove => String::new(),
+    };
+    Err(format!(
+        "another program writes this factory's settings, so a line written here would be lost: change the plugin there. {says}{now}"
+    ))
+}
+
+/// What a verb changes, and what it tells a person of it.
+#[derive(Debug, PartialEq, Eq)]
+struct Plan {
+    changes: Vec<Change>,
+    /// The commit that runs, which `--yes` names.
+    commit: Option<String>,
+    tells: Vec<String>,
+}
+
+/// The names of `list`, one space apart, without `name`; None when it was
+/// the last.
+fn less(list: &str, is: &dyn Fn(&str) -> bool) -> Option<String> {
+    let left: Vec<&str> = list.split_ascii_whitespace().filter(|w| !is(w)).collect();
+    (!left.is_empty()).then(|| left.join(" "))
+}
+
+/// The plan of `verb` for the plugin `name`; None when the settings say so
+/// already. Err: they name no such plugin.
+fn plan(get: &dyn Fn(&str) -> String, verb: Verb, name: &str) -> Result<Option<Plan>, String> {
+    let pinned = plugin::pinned_of(get, super::allowed(get))?;
+    let of = pinned.iter().find(|p| p.entry.name == name);
+    let of: &Pinned = of.ok_or("TEHAS_PLUGINS names no such plugin")?;
+    let off = plugin::off_list(&get(OFF))?;
+    let is_off = off.iter().any(|n| n == name);
+    let folder = format!("~/tehas/plugins/{name}");
+    let (changes, tells) = match verb {
+        Verb::Disable if is_off => return Ok(None),
+        Verb::Disable => {
+            let all: Vec<&str> = off.iter().map(String::as_str).chain([name]).collect();
+            (
+                vec![(OFF.to_string(), Some(all.join(" ")))],
+                vec![
+                    format!("Off: this host serves nothing of {name}: no view, no skill, no hook."),
+                    format!("Stays: its pin, its grants, {folder} and its runs. To turn it on again, take its name out of {OFF} and run tehas update."),
+                ],
+            )
+        }
+        Verb::Remove => {
+            let grants = plugin::grants_setting(name);
+            let entry = format!("{name}=");
+            let mut changes = vec![(
+                PLUGINS.to_string(),
+                less(&get(PLUGINS), &|w| w.starts_with(&entry)),
+            )];
+            if !get(&grants).is_empty() {
+                changes.push((grants, None));
+            }
+            if is_off {
+                changes.push((OFF.to_string(), less(&get(OFF), &|w| w == name)));
+            }
+            (
+                changes,
+                vec![
+                    format!("Goes: its pin, its grants and {folder}, with its code and what its last run made."),
+                    "Stays: its runs in the state store.".to_string(),
+                ],
+            )
+        }
+    };
+    Ok(Some(Plan {
+        changes,
+        commit: of.pin.as_ref().map(|p| p.commit.clone()),
+        tells,
+    }))
+}
+
+/// The lines a person says yes to.
+fn shown(verb: Verb, name: &str, plan: &Plan) -> Vec<String> {
+    let mut out = vec![format!("{} {name}. In instance.env:", verb.word())];
+    out.extend(plan.changes.iter().map(|(n, v)| match v {
+        Some(v) => format!("  {}", instance_file::line(n, v)),
+        None => format!("  the line of {n} is taken out"),
+    }));
+    out.extend(plan.tells.iter().cloned());
+    out
+}
+
+/// Whether the change is agreed to: by `--yes` with the commit that runs, or
+/// by a person who is asked.
+fn agreed(
+    plan: &Plan,
+    yes: Option<&str>,
+    ask: &mut dyn FnMut() -> Option<String>,
+) -> Result<(), Refused> {
+    if let Some(yes) = yes {
+        return match plan.commit.as_deref() {
+            Some(runs) if runs == yes => Ok(()),
+            Some(runs) => Err(Refused(
+                exit::NO,
+                format!("--yes names {yes}, and the settings run it at {runs}; nothing is written"),
+            )),
+            None => Err(Refused(
+                exit::NO,
+                "its grants name no commit for --yes to name; nothing is written: run it without --yes"
+                    .to_string(),
+            )),
+        };
+    }
+    let no = |why: &str| Refused(exit::change::NO_YES, format!("{why}; nothing is written"));
+    match ask() {
+        Some(answer) if ["y", "yes"].contains(&answer.trim().to_lowercase().as_str()) => Ok(()),
+        Some(_) => Err(no("no yes")),
+        None => Err(no(
+            "nobody can be asked here: name the commit that runs with --yes <commit>",
+        )),
+    }
+}
+
+/// The one question, on a terminal. None where there is none.
+fn ask() -> Option<String> {
+    if !io::stdin().is_terminal() {
+        return None;
+    }
+    eprint!("Write this? [y/N] ");
+    let _shown = io::stderr().flush();
+    let mut answer = String::new();
+    io::stdin().lock().read_line(&mut answer).ok()?;
+    Some(answer)
+}
+
+/// What the settings no longer say, turned off here: the record the hosts
+/// read first, the menu, and the gate that serves the views.
+fn apply(x: &mut dyn Exec, home: &Path, verb: Verb, name: &str) -> Result<(), String> {
+    let why = "named in TEHAS_PLUGINS_OFF";
+    let kept = prepare::dir(home, name).is_dir();
+    if verb == Verb::Disable || kept {
+        prepare::write_enablement(home, name, &Enablement::off(why))
+            .map_err(|e| format!("its enablement.json was not written: {e}"))?;
+    }
+    let menu = update::unlisted(home, name);
+    let gate = update::regate(x);
+    let gone = match verb {
+        Verb::Disable => Ok(()),
+        Verb::Remove => prepare::remove(home, name),
+    };
+    menu.and(gate).and(gone)
+}
+
+/// What the command is given of the process, so a law gives its own.
+pub struct Given<'a> {
+    pub home: &'a Path,
+    pub start: &'a Vars,
+    pub uid: &'a str,
+    pub bash: &'a str,
+}
+
+/// The verb, run. Ok is what is said at the end.
+fn run(
+    x: &mut dyn Exec,
+    host: &mut dyn Host,
+    g: &Given,
+    get: &dyn Fn(&str) -> String,
+    (verb, name, yes): (Verb, &str, Option<&str>),
+    ask: &mut dyn FnMut() -> Option<String>,
+    tell: &mut dyn FnMut(&str),
+) -> Result<String, Refused> {
+    let person = g.start.text("HOME");
+    managed(get, Path::new(&person), verb).map_err(|why| Refused(exit::SETTINGS, why))?;
+    let Some(plan) = plan(get, verb, name).map_err(|why| Refused(exit::USAGE, why))? else {
+        return Ok(format!("{name} is off already; nothing is written"));
+    };
+    let who = format!("tehas plugin {}", verb.word());
+    let edit = instance_file::checked(&who, &plan.changes, g.start, g.uid, g.bash, host)?;
+    // The plan is of the settings this process started with.
+    let named = plan.changes.iter().map(|(n, _)| n.as_str());
+    if named.chain([PLUGINS]).any(|n| edit.now.text(n) != get(n)) {
+        return Err(Refused(
+            exit::change::NO_YES,
+            "instance.env changed while this command ran; nothing is written, run it again"
+                .to_string(),
+        ));
+    }
+    shown(verb, name, &plan).iter().for_each(|l| tell(l));
+    agreed(&plan, yes, ask)?;
+    // Taken once the answer is there: an update does not wait for a person.
+    let _held = match Held::free(g.home) {
+        Ok(Some(held)) => held,
+        Ok(None) => {
+            return Err(Refused(
+                exit::change::NO_YES,
+                "an update is running; nothing is written, run it again".to_string(),
+            ))
+        }
+        Err(e) => return Err(Refused(exit::FAILED, format!("the update lock: {e}"))),
+    };
+    edit.write()?;
+    apply(x, g.home, verb, name).map_err(|why| {
+        Refused(
+            exit::FAILED,
+            format!("the settings are written, but {why}; run tehas update"),
+        )
+    })?;
+    Ok(match verb {
+        Verb::Disable => format!("{name} is off"),
+        Verb::Remove => format!("{name} is removed"),
+    })
+}
+
+/// `tehas plugin disable` and `tehas plugin remove`.
+pub fn main(given: &Given, get: &dyn Fn(&str) -> String, what: (Verb, &str, Option<&str>)) -> u8 {
+    let (verb, name, _) = what;
+    let mut host = crate::settings::quiet_host(given.bash);
+    let tell = &mut |line: &str| eprintln!("{line}");
+    let x = &mut super::exec::Host;
+    match run(x, &mut host, given, get, what, &mut ask, tell) {
+        Ok(done) => {
+            tehas_core::outln!("{done}");
+            exit::OK
+        }
+        Err(Refused(rc, why)) => {
+            eprintln!("tehas plugin {}: {name}: {why}", verb.word());
+            rc
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::exec::fake::{ok, Fake};
+    use super::*;
+    use tehas_core::home::{Home, Live, State};
+    use tehas_core::testdir::TestDir;
+    use tehas_core::testing::SYSTEMCTL_BIN;
+
+    const A: &str = "0123456789abcdef0123456789abcdef01234567";
+    const B: &str = "89abcdef0123456789abcdef0123456789abcdef";
+
+    /// A factory with the plugins `a` and `b`, both on, and `more` lines.
+    struct Factory {
+        d: TestDir,
+        text: String,
+        x: Fake,
+    }
+
+    impl Factory {
+        fn new(more: &str) -> Factory {
+            let d = TestDir::new("plugin-change");
+            let text = format!("TEHAS_REPO=acme/widget\nTEHAS_ADAPTER_APP_ID=1\nTEHAS_PLUGIN=on\nTEHAS_PLUGINS='a=https://github.com/acme/a@{A} b=https://github.com/acme/b@{B}'\nTEHAS_PLUGIN_GRANTS_A='{A} product'\n{more}");
+            let home = d.join("tehas");
+            fs::create_dir_all(d.join("instance")).unwrap();
+            fs::write(d.join("instance/instance.env"), &text).unwrap();
+            for name in ["a", "b"] {
+                fs::create_dir_all(prepare::dir(&home, name).join("repo.git")).unwrap();
+                prepare::write_enablement(&home, name, &Enablement::on()).unwrap();
+            }
+            let live = Home::new(&home).live(Live::Plugins);
+            fs::create_dir_all(live.parent().unwrap()).unwrap();
+            fs::write(live, r#"{"api":1,"plugins":[{"name":"a"},{"name":"b"}]}"#).unwrap();
+            let mut x = Fake::default();
+            x.on(SYSTEMCTL_BIN, ok(""));
+            Factory { d, text, x }
+        }
+
+        fn home(&self) -> std::path::PathBuf {
+            self.d.join("tehas")
+        }
+
+        fn file(&self) -> String {
+            fs::read_to_string(self.d.join("instance/instance.env")).unwrap()
+        }
+
+        fn menu(&self) -> String {
+            fs::read_to_string(Home::new(self.home()).live(Live::Plugins)).unwrap_or_default()
+        }
+
+        /// The verb with the settings of the file and `marks` of the host,
+        /// and an `answer` where someone is asked.
+        fn go(
+            &mut self,
+            what: (Verb, &str, Option<&str>),
+            marks: &[(&str, &str)],
+            answer: &mut dyn FnMut() -> Option<String>,
+        ) -> (Result<String, (u8, String)>, String) {
+            let home = self.home();
+            let mut start = Vars::new([(b"PATH".to_vec(), b"/usr/bin:/bin".to_vec())]);
+            let at = |p: &str| self.d.join(p).to_string_lossy().into_owned();
+            start.set("HOME", at("person").as_bytes());
+            start.set("TEHAS_HOME", at("tehas").as_bytes());
+            start.set("TEHAS_INSTANCE_DIR", at("instance").as_bytes());
+            let text = self.text.clone();
+            let get = |n: &str| {
+                let mark = marks.iter().find(|(m, _)| *m == n);
+                let mark = mark.map(|(_, v)| v.to_string());
+                mark.or_else(|| tehas_core::env_file::value(&text, n))
+                    .unwrap_or_default()
+            };
+            let given = Given {
+                home: &home,
+                start: &start,
+                uid: "1000",
+                bash: "bash",
+            };
+            let mut host = crate::settings::quiet_host("bash");
+            let mut told = String::new();
+            let tell = &mut |l: &str| told = format!("{told}{l}\n");
+            let got = run(&mut self.x, &mut host, &given, &get, what, answer, tell);
+            (got.map_err(|Refused(rc, why)| (rc, why)), told)
+        }
+    }
+
+    fn yes() -> Option<String> {
+        Some("y\n".to_string())
+    }
+
+    fn unasked() -> Option<String> {
+        panic!("nobody is to be asked")
+    }
+
+    #[test]
+    fn a_disabled_plugin_is_off_at_once_and_keeps_its_folder() {
+        let mut f = Factory::new("");
+        let (got, told) = f.go((Verb::Disable, "a", None), &[], &mut yes);
+        assert_eq!(got, Ok("a is off".to_string()));
+        assert!(told.contains("  TEHAS_PLUGINS_OFF=a\n"), "{told}");
+        assert_eq!(f.file(), format!("{}TEHAS_PLUGINS_OFF=a\n", f.text));
+        let home = f.home();
+        let on = |n: &str| prepare::read_enablement(&home, n).unwrap().enabled;
+        assert_eq!((on("a"), on("b")), (false, true));
+        assert!(prepare::dir(&home, "a").join("repo.git").is_dir());
+        assert!(!f.menu().contains(r#""a""#) && f.menu().contains(r#""b""#));
+        assert!(f.x.ran_any(&format!(
+            "{SYSTEMCTL_BIN} --user try-restart {}",
+            update::GATE
+        )));
+        assert!(!f.x.ran_any("git"), "no repository is asked");
+    }
+
+    #[test]
+    fn a_removed_plugin_leaves_no_line_and_no_folder() {
+        let mut f = Factory::new("TEHAS_PLUGINS_OFF='a b'\n");
+        let (got, _) = f.go((Verb::Remove, "a", None), &[], &mut yes);
+        assert_eq!(got, Ok("a is removed".to_string()));
+        let want = format!("TEHAS_REPO=acme/widget\nTEHAS_ADAPTER_APP_ID=1\nTEHAS_PLUGIN=on\nTEHAS_PLUGINS=b=https://github.com/acme/b@{B}\nTEHAS_PLUGINS_OFF=b\n");
+        assert_eq!(f.file(), want);
+        assert!(!prepare::dir(&f.home(), "a").exists());
+        assert!(prepare::dir(&f.home(), "b").is_dir());
+        // The last one takes its lines with it.
+        f.text = want;
+        let (got, _) = f.go((Verb::Remove, "b", None), &[], &mut yes);
+        assert_eq!(got, Ok("b is removed".to_string()));
+        assert_eq!(
+            f.file(),
+            "TEHAS_REPO=acme/widget\nTEHAS_ADAPTER_APP_ID=1\nTEHAS_PLUGIN=on\n"
+        );
+        assert_eq!(f.menu(), "");
+    }
+
+    #[test]
+    fn without_a_yes_nothing_is_written() {
+        let mut f = Factory::new("");
+        let cases: [(Option<&str>, Option<&str>, u8, &str); 5] = [
+            (None, Some("n\n"), 75, "no yes"),
+            (None, Some(""), 75, "no yes"),
+            (None, None, 75, "nobody can be asked here"),
+            (Some(B), None, 3, "the settings run it at 0123"),
+            (Some(A), None, 0, ""),
+        ];
+        for (flag, answer, rc, says) in cases {
+            for verb in [Verb::Disable, Verb::Remove] {
+                if rc == 0 && verb == Verb::Remove {
+                    continue;
+                }
+                let mut ask = || match flag {
+                    Some(_) => unasked(),
+                    None => answer.map(str::to_string),
+                };
+                let (got, _) = f.go((verb, "a", flag), &[], &mut ask);
+                match got {
+                    Ok(_) => assert_eq!(rc, 0, "{says}"),
+                    Err((got, why)) => {
+                        assert_eq!(got, rc, "{why}");
+                        assert!(why.contains(says), "{why}");
+                        assert_eq!(f.file(), f.text);
+                        assert!(prepare::read_enablement(&f.home(), "a").unwrap().enabled);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_not_pinned_is_a_bad_argument_and_one_off_already_is_left() {
+        let mut f = Factory::new("TEHAS_PLUGINS_OFF=a\n");
+        for verb in [Verb::Disable, Verb::Remove] {
+            let (got, _) = f.go((verb, "guard", None), &[], &mut unasked);
+            assert_eq!(got.unwrap_err().0, 64);
+        }
+        let (got, _) = f.go((Verb::Disable, "a", None), &[], &mut unasked);
+        assert!(got.unwrap().contains("off already"));
+        assert_eq!(f.file(), f.text);
+    }
+
+    #[test]
+    fn a_factory_whose_settings_another_program_writes_is_refused() {
+        for mark in MANAGED {
+            for verb in [Verb::Disable, Verb::Remove] {
+                for filed in [true, false] {
+                    let mut f = Factory::new("");
+                    if filed {
+                        let dir = f.d.join("person/.config/tehas");
+                        fs::create_dir_all(&dir).unwrap();
+                        fs::write(dir.join("env"), format!("export {mark}='v1'\n")).unwrap();
+                    }
+                    let marks = [(mark, "v1")];
+                    let marks = if filed { &[][..] } else { &marks[..] };
+                    let (got, _) = f.go((verb, "a", Some(A)), marks, &mut unasked);
+                    let (rc, why) = got.unwrap_err();
+                    assert_eq!(rc, 78);
+                    assert!(
+                        why.contains("change the plugin there") && why.contains(mark),
+                        "{why}"
+                    );
+                    assert_eq!(why.contains("new login shell"), !filed, "{why}");
+                    assert_eq!(why.contains(update::GATE), verb == Verb::Disable);
+                    assert_eq!(f.file(), f.text);
+                }
+            }
+        }
+        // A file that does not read is not taken for one with no mark.
+        let mut f = Factory::new("");
+        fs::create_dir_all(f.d.join("person/.config/tehas/env")).unwrap();
+        let (got, _) = f.go((Verb::Disable, "a", Some(A)), &[], &mut unasked);
+        let (rc, why) = got.unwrap_err();
+        assert!(rc == 78 && why.contains("cannot be read"), "{why}");
+        assert_eq!(f.file(), f.text);
+    }
+
+    #[test]
+    fn a_change_beside_the_question_is_not_written_over() {
+        // The file, while the person thinks.
+        let mut f = Factory::new("");
+        let at = f.d.join("instance/instance.env");
+        let other = format!("{}TEHAS_SITE_INDEXING=1\n", f.text);
+        let (got, _) = f.go((Verb::Disable, "a", None), &[], &mut || {
+            fs::write(&at, &other).unwrap();
+            yes()
+        });
+        assert_eq!(got.unwrap_err().0, 75);
+        assert_eq!(f.file(), other);
+        // The file, before the command had read it.
+        let mut f = Factory::new("");
+        let at = f.d.join("instance/instance.env");
+        fs::write(&at, format!("{}TEHAS_PLUGINS_OFF=b\n", f.text)).unwrap();
+        let (got, _) = f.go((Verb::Disable, "a", None), &[], &mut unasked);
+        assert_eq!(got.unwrap_err().0, 75);
+        // An update.
+        let mut f = Factory::new("");
+        let home = f.home();
+        fs::create_dir_all(Home::new(&home).state_dir()).unwrap();
+        let lock = fs::File::create(Home::new(&home).state(State::UpdateLock)).unwrap();
+        lock.lock().unwrap();
+        let (got, _) = f.go((Verb::Disable, "a", None), &[], &mut yes);
+        let (rc, why) = got.unwrap_err();
+        assert!(rc == 75 && why.contains("an update is running"), "{why}");
+        assert_eq!(f.file(), f.text);
+    }
+}

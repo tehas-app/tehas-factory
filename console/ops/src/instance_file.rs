@@ -124,13 +124,16 @@ impl Host for Candidate<'_> {
     }
 }
 
+/// A setting's name and its new value, or None to take its line out.
+pub type Change = (String, Option<String>);
+
 /// The names other than those of `set` that the source of the old file and
 /// that of the new one export with other values, or one exports and the
 /// other not. Names only: a value may be a token.
 pub fn others_changed(
     old: &[(Vec<u8>, Vec<u8>)],
     new: &[(Vec<u8>, Vec<u8>)],
-    set: &[(String, String)],
+    set: &[Change],
 ) -> Vec<String> {
     use std::collections::{BTreeMap, BTreeSet};
     let old: BTreeMap<_, _> = old.iter().map(|(n, v)| (n, v)).collect();
@@ -155,11 +158,17 @@ pub struct Edit {
     pub next: Vars,
 }
 
+/// The line that gives `name` the value: one of blanks stands in quotes.
+pub fn line(name: &str, value: &str) -> String {
+    let quote = if value.contains([' ', '\t']) { "'" } else { "" };
+    format!("{name}={quote}{value}{quote}")
+}
+
 /// The file with `pairs` set in it, from the environment `start`, or why
 /// not. `who` is the command a refusal names.
 pub fn checked(
     who: &str,
-    pairs: &[(String, String)],
+    pairs: &[Change],
     start: &Vars,
     uid: &str,
     bash: &str,
@@ -187,7 +196,9 @@ pub fn checked(
         return Err(refused(format!("{file} is not UTF-8 text")));
     };
     for (name, value) in pairs {
-        rules::check(name, value).map_err(|why| refused(format!("{name}={value}: {why}")))?;
+        if let Some(value) = value {
+            rules::check(name, value).map_err(|why| refused(format!("{name}={value}: {why}")))?;
+        }
         if !env_file::plain(&text, name) {
             return Err(refused(format!(
                 "{file} sets {name} in a line this command does not rewrite; edit instance.env and run tehas setup"
@@ -220,8 +231,9 @@ pub fn checked(
             )));
         }
     }
-    let after = pairs.iter().fold(text, |text, (name, value)| {
-        env_file::with_line(&text, name, &format!("{name}={value}"))
+    let after = pairs.iter().fold(text, |text, (name, value)| match value {
+        Some(value) => env_file::with_line(&text, name, &line(name, value)),
+        None => env_file::without(&text, name),
     });
     let mut next = start.clone();
     let mut candidate = Candidate {
@@ -238,15 +250,15 @@ pub fn checked(
         });
     }
     for (name, value) in pairs {
-        let got = candidate
-            .yielded
-            .iter()
-            .find(|(n, _)| n == name.as_bytes())
-            .map_or(&b""[..], |(_, v)| v);
-        if got != value.as_bytes() {
+        let got = candidate.yielded.iter().find(|(n, _)| n == name.as_bytes());
+        let got = got.map(|(_, v)| String::from_utf8_lossy(v));
+        let want = value.as_deref();
+        // A value of nothing and no value are one to every reader.
+        if got.as_deref().unwrap_or_default() != want.unwrap_or_default() {
             return Err(refused(format!(
-                "{file} with {name}={value} gives {name}={}: another line sets it; edit instance.env and run tehas setup",
-                String::from_utf8_lossy(got)
+                "{file} with {} gives {name}={}: another line sets it; edit instance.env and run tehas setup",
+                want.map_or(format!("no line of {name}"), |v| line(name, v)),
+                got.unwrap_or_default()
             )));
         }
     }
@@ -283,5 +295,73 @@ impl Edit {
         write_atomic(Path::new(file), after, 0o600, &Temp::Unique)
             .map_err(|e| Refused(exit::FAILED, format!("could not write {file}: {e}")))?;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings;
+    use tehas_core::testdir::TestDir;
+
+    const PLUGINS: &str = "TEHAS_REPO=acme/widget\nTEHAS_ADAPTER_APP_ID=1\n# kept\nTEHAS_PLUGIN=on\nTEHAS_PLUGINS='a=https://github.com/acme/a@0123456789abcdef0123456789abcdef01234567 b=https://github.com/acme/b@89abcdef0123456789abcdef0123456789abcdef'\nTEHAS_PLUGIN_GRANTS_A='0123456789abcdef0123456789abcdef01234567 product'\nTEHAS_PLUGINS_OFF=a\n";
+
+    fn edit(text: &str, pairs: &[(&str, Option<&str>)]) -> (TestDir, Result<Edit, Refused>) {
+        let d = TestDir::new("instance-file");
+        let at = d.join("instance");
+        fs::create_dir_all(&at).unwrap();
+        fs::write(at.join("instance.env"), text).unwrap();
+        let mut start = Vars::new([(b"PATH".to_vec(), b"/usr/bin:/bin".to_vec())]);
+        start.set("HOME", d.join("home").to_string_lossy().as_bytes());
+        start.set("TEHAS_INSTANCE_DIR", at.to_string_lossy().as_bytes());
+        let pairs: Vec<Change> = pairs
+            .iter()
+            .map(|(n, v)| (n.to_string(), v.map(str::to_string)))
+            .collect();
+        let mut host = settings::quiet_host("bash");
+        let got = checked("test", &pairs, &start, "1000", "bash", &mut host);
+        (d, got)
+    }
+
+    #[test]
+    fn a_line_is_taken_out_and_a_value_of_blanks_is_quoted() {
+        let b = "b=https://github.com/acme/b@89abcdef0123456789abcdef0123456789abcdef";
+        let (d, got) = edit(
+            PLUGINS,
+            &[
+                ("TEHAS_PLUGINS", Some(b)),
+                ("TEHAS_PLUGIN_GRANTS_A", None),
+                (
+                    "TEHAS_PLUGIN_GRANTS_B",
+                    Some("89abcdef0123456789abcdef0123456789abcdef product model:1000"),
+                ),
+                ("TEHAS_PLUGINS_OFF", None),
+            ],
+        );
+        let got = got.map_err(|e| e.1).unwrap();
+        assert_eq!(got.next.text("TEHAS_PLUGINS"), b);
+        assert_eq!(got.write(), Ok(true));
+        assert_eq!(
+            fs::read_to_string(d.join("instance/instance.env")).unwrap(),
+            format!("TEHAS_REPO=acme/widget\nTEHAS_ADAPTER_APP_ID=1\n# kept\nTEHAS_PLUGIN=on\nTEHAS_PLUGINS={b}\nTEHAS_PLUGIN_GRANTS_B='89abcdef0123456789abcdef0123456789abcdef product model:1000'\n")
+        );
+    }
+
+    #[test]
+    fn a_line_that_another_one_sets_again_is_not_taken_out() {
+        let text = format!("{PLUGINS}true; TEHAS_PLUGINS_OFF=b\n");
+        let (_d, got) = edit(&text, &[("TEHAS_PLUGINS_OFF", None)]);
+        let Err(Refused(rc, why)) = got else {
+            panic!("it was taken")
+        };
+        assert_eq!(rc, exit::SETTINGS);
+        assert!(why.contains("another line sets it"), "{why}");
+    }
+
+    #[test]
+    fn what_the_settings_refuse_together_is_not_written() {
+        // A plugin off that is not pinned.
+        let (_d, got) = edit(PLUGINS, &[("TEHAS_PLUGINS", None)]);
+        assert!(got.is_err_and(|e| e.0 == exit::SETTINGS));
     }
 }

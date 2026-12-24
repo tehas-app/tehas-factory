@@ -122,6 +122,14 @@ pub fn with_line(text: &str, name: &str, line: &str) -> String {
     out
 }
 
+/// `text` with no line that [`with_line`] takes for `name`, every other line
+/// as it was, under the checks named there.
+pub fn without(text: &str, name: &str) -> String {
+    let prefix = format!("{name}=");
+    let lines = text.split_inclusive('\n');
+    lines.filter(|l| !assigns(l, &prefix)).collect()
+}
+
 /// How many lines of `text` [`with_line`] takes for `name`: each that, read
 /// alone, blanks and `export ` taken off, starts `NAME=`.
 pub fn assignments(text: &str, name: &str) -> usize {

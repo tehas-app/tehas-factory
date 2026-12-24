@@ -376,6 +376,8 @@ cannot be used, which changes nothing.
 tehas plugin [--json]
 tehas plugin review <name> [<commit>|<version>] [--json]
 tehas plugin check <dir> [--json]
+tehas plugin disable <name> [--yes <commit>]
+tehas plugin remove <name> [--yes <commit>]
 tehas plugin take <name> <commit> < <pack>
 tehas plugin test <dir> [--filter <text>] [--json]
 ```
@@ -389,6 +391,10 @@ checks its manifest, skills and `dist/`, then prunes the repository to the
 pin's commit. It builds no image and runs no container. A plugin that
 breaks a rule is refused and left off, and the update exits 1 at the end. A
 plugin taken out of `TEHAS_PLUGINS` loses its directory.
+
+`disable` and `remove` write `instance.env` after one yes and turn the plugin
+off at once ([Turn one off](/plugins#turn-one-off)); [their
+statuses](/contract#tehas-plugin).
 
 `take` reads the code of a plugin from standard input in place of the
 network: a git pack of the one commit the settings run it at, whole, with
@@ -586,7 +592,7 @@ that the engine parses the code and the plugin's tests pass, each library
 against its upstream, the audit of each module, and each import of
 `solid-js` and `@solidjs/web` against the kit's exports.
 
-With the feature off the four verbs that need it exit 78. The
+With the feature off the six verbs that need it exit 78. The
 list, `tehas plugin [--json]`, still answers with 0: it shows each plugin
 `off`, with the reason that the feature needs `TEHAS_PLUGIN=on`, and the
 adapter's row. It reads no state, no enablement record and no runs for

@@ -402,7 +402,9 @@ first plugin that needs it, in the next open minor. Each only adds.
   - A private repository fails the same fetch, so no factory can fetch the
     other plugins today.
   - For private repositories, a lent read token, as the plugins lead proposed on
-    2026-11-24 and the owner accepted (decision 29):
+    2026-11-24 and the owner accepted (decision 29). Not built:
+    tehas-app/tehas-factory#5861 went another way, a token of the adapter's
+    app for the plugin's repository alone.
     - a lent read token in `TEHAS_PLUGIN_FETCH_TOKEN_FILE`, outside the
       instance directory, read only at fetch time;
     - sent as a header through `GIT_CONFIG_*`, never on a command line, in a

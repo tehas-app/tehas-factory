@@ -171,18 +171,34 @@ pub fn step(
     said.lines
         .extend(super::annexes::read(instance, &blessing, uid, gid).lines);
     vetted(home, fetch, check, &mut said);
+    said.lines
+        .extend(regate(x).err().map(|why| format!("plugins: {why}")));
+    said
+}
+
+/// The gate restarted, where it runs, so that it reads the settings again.
+pub fn regate(x: &mut dyn Exec) -> Result<(), String> {
     let args = ["--user", "try-restart", GATE];
     let d = x.run(&Cmd::new(
         "systemctl",
         args.iter().map(|a| a.to_string()).collect(),
     ));
-    if !d.ok {
-        said.lines.push(format!(
-            "plugins: systemctl could not restart {GATE}: {}",
-            d.err
-        ));
+    if d.ok {
+        return Ok(());
     }
-    said
+    Err(format!("systemctl could not restart {GATE}: {}", d.err))
+}
+
+/// The menu without the plugin `name`. One that does not read is taken away:
+/// the next update writes it again.
+pub fn unlisted(home: &Path, name: &str) -> Result<(), String> {
+    let text = fs::read(Home::new(home).live(Live::Plugins)).unwrap_or_default();
+    let menu: serde_json::Value = serde_json::from_slice(&text).unwrap_or_default();
+    let menu = menu["plugins"].as_array().cloned().unwrap_or_default();
+    let left: Vec<_> = menu.into_iter().filter(|p| p["name"] != name).collect();
+    let mut said = Said::default();
+    menued(home, &left, &mut said);
+    said.lines.pop().map_or(Ok(()), Err)
 }
 
 /// The list and its bundle, as the signing repository's release carries
