@@ -355,7 +355,10 @@ pub fn main(given: &Given, get: &dyn Fn(&str) -> String, what: (Verb, &str, Opti
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(super) use tests::Factory;
+
+#[cfg(test)]
+mod tests {
     use super::super::exec::fake::{fails, ok, Fake};
     use super::*;
     use tehas_core::home::{Home, Live, State};

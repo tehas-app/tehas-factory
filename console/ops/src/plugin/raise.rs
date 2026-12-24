@@ -452,7 +452,7 @@ pub fn main(g: &Given, look: &review::Given, vetted: &Vetted, asked: Asked, step
 
 #[cfg(test)]
 mod tests {
-    use super::super::change::tests::Factory;
+    use super::super::change::Factory;
     use super::super::exec::fake::{fails, ok, Fake};
     use super::super::prepare::tests::{commit_files, manifest};
     use super::*;
