@@ -496,7 +496,8 @@ impl Poll<'_> {
     /// record as that person's, as the start of a cycle on the epic's
     /// approval is, so the millwright answers its questions within its
     /// grant. The person, what the log says of the label and the epic, or
-    /// None with the label off and the reason said.
+    /// None with the label off and the reason said, or with the label kept
+    /// while its epic is not read.
     fn epic_plan(
         &mut self,
         n: u64,
@@ -530,6 +531,10 @@ impl Poll<'_> {
                     "skip #{n}: {label} from the millwright starts nothing: {why}"
                 ));
                 self.clear_unauthorised(n, label, millwright);
+                Ok(None)
+            }
+            super::EpicPart::Unread(p) => {
+                self.epic_waits(n, label, p);
                 Ok(None)
             }
             super::EpicPart::None => {

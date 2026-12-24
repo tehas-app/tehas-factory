@@ -3416,7 +3416,7 @@
    }
   },
   {
-   "case": "a sub-issue whose epic's parts were not read gets no epic start",
+   "case": "the parts of an epic were not read: its sub-issue waits with the millwright's label on, and nothing is said on it",
    "settings": {
     "TEHAS_MILLWRIGHT_LOGIN": "tehas-millwright",
     "TEHAS_MILLWRIGHT_EPICS": "1"
@@ -3521,17 +3521,14 @@
     }
    },
    "expect": {
+    "exit": 0,
     "picked": [],
+    "nothing": true,
     "log": [
-     "skip #7: tehas:ready from the millwright starts nothing: its epic #5 is approved, but the parts of #5 could not be read"
+     "skip #7: tehas:ready from the millwright waits: its epic #5 could not be read this poll"
     ],
-    "actions": [
-     {
-      "issue": 7,
-      "remove": [
-       "tehas:ready"
-      ]
-     }
+    "log_lacks": [
+     "not an allowed account"
     ]
    }
   },
@@ -5043,7 +5040,7 @@
    ]
   },
   {
-   "case": "an epic whose label events were not read grants no part",
+   "case": "the label events of an epic were not read: its sub-issue waits with the millwright's label on, and nothing is said on it",
    "settings": {
     "TEHAS_MILLWRIGHT_LOGIN": "tehas-millwright",
     "TEHAS_MILLWRIGHT_EPICS": "1"
@@ -5132,10 +5129,428 @@
     }
    },
    "expect": {
+    "exit": 0,
     "picked": [],
-    "no_actions": [
+    "nothing": true,
+    "log": [
+     "skip #7: tehas:ready from the millwright waits: its epic #5 could not be read this poll"
+    ],
+    "log_lacks": [
+     "not an allowed account"
+    ]
+   }
+  },
+  {
+   "case": "an epic that could not be read this poll holds its sub-issue: the millwright's label stays and nothing is said on it",
+   "settings": {
+    "TEHAS_MILLWRIGHT_LOGIN": "tehas-millwright",
+    "TEHAS_MILLWRIGHT_EPICS": "1"
+   },
+   "snapshot": {
+    "ready": [
      {
-      "start": 7
+      "number": 7,
+      "labels": [
+       {
+        "name": "tehas:ready"
+       }
+      ]
+     }
+    ],
+    "issues": {
+     "7": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "tehas-millwright"
+        },
+        "created_at": "2026-10-02T00:00:00Z"
+       }
+      ]
+     }
+    },
+    "unread": {
+     "5": "the site cut its answer short"
+    }
+   },
+   "work": {
+    "7": {
+     "parent": 5,
+     "labels": [
+      {
+       "name": "tehas:ready"
+      }
+     ]
+    }
+   },
+   "body": {
+    "7": "## Plan"
+   },
+   "after": {
+    "issues": {
+     "7": {
+      "edit": {
+       "createdAt": "2026-09-30T02:00:00Z",
+       "author": {
+        "login": "tehas-bot"
+       },
+       "lastEditedAt": "2026-09-30T03:00:00Z",
+       "editor": {
+        "login": "tehas-bot"
+       },
+       "userContentEdits": {
+        "totalCount": 1,
+        "nodes": [
+         {
+          "editedAt": "2026-09-30T03:00:00Z",
+          "editor": {
+           "login": "tehas-bot"
+          }
+         }
+        ]
+       }
+      }
+     }
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "nothing": true,
+    "log": [
+     "skip #7: tehas:ready from the millwright waits: its epic #5 could not be read this poll"
+    ],
+    "log_lacks": [
+     "not an allowed account"
+    ]
+   }
+  },
+  {
+   "case": "an epic that could not be read this poll holds the planning of its sub-issue: the millwright's label stays",
+   "settings": {
+    "TEHAS_MILLWRIGHT_LOGIN": "tehas-millwright",
+    "TEHAS_MILLWRIGHT_EPICS": "1"
+   },
+   "snapshot": {
+    "ready": [],
+    "endpoint": {
+     "end": "main"
+    },
+    "plans": [
+     {
+      "number": 7,
+      "labels": [
+       {
+        "name": "tehas:plan"
+       }
+      ]
+     }
+    ],
+    "issues": {
+     "7": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:plan"
+        },
+        "actor": {
+         "login": "tehas-millwright"
+        },
+        "created_at": "2026-10-02T00:00:00Z"
+       }
+      ],
+      "view": {
+       "title": "Faster search",
+       "body": "Make it fast."
+      }
+     }
+    },
+    "unread": {
+     "5": "the site cut its answer short"
+    }
+   },
+   "work": {
+    "7": {
+     "parent": 5,
+     "labels": [
+      {
+       "name": "tehas:plan"
+      }
+     ]
+    }
+   },
+   "body": {
+    "7": "Make it fast."
+   },
+   "after": {
+    "issues": {
+     "7": {
+      "edit": {
+       "createdAt": "2026-10-01T02:00:00Z",
+       "author": {
+        "login": "alice"
+       }
+      }
+     }
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "nothing": true,
+    "log": [
+     "skip #7: tehas:plan from the millwright waits: its epic #5 could not be read this poll"
+    ],
+    "log_lacks": [
+     "not an allowed account"
+    ]
+   }
+  },
+  {
+   "case": "an epic read as closed approves nothing: the millwright's label comes off its sub-issue as before",
+   "settings": {
+    "TEHAS_MILLWRIGHT_LOGIN": "tehas-millwright",
+    "TEHAS_MILLWRIGHT_EPICS": "1"
+   },
+   "snapshot": {
+    "ready": [
+     {
+      "number": 7,
+      "labels": [
+       {
+        "name": "tehas:ready"
+       }
+      ]
+     }
+    ],
+    "issues": {
+     "7": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "tehas-millwright"
+        },
+        "created_at": "2026-10-02T00:00:00Z"
+       }
+      ]
+     },
+     "5": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "alice"
+        },
+        "created_at": "2026-10-01T00:00:00Z"
+       },
+       {
+        "event": "unlabeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "tehas-bot"
+        },
+        "created_at": "2026-10-01T00:01:00Z"
+       }
+      ]
+     }
+    }
+   },
+   "work": {
+    "7": {
+     "parent": 5,
+     "labels": [
+      {
+       "name": "tehas:ready"
+      }
+     ]
+    },
+    "5": {
+     "labels": [],
+     "sub_issues_summary": {
+      "total": 3,
+      "completed": 0
+     },
+     "parts": [
+      7
+     ],
+     "state": "closed"
+    }
+   },
+   "body": {
+    "7": "## Plan"
+   },
+   "after": {
+    "issues": {
+     "7": {
+      "edit": {
+       "createdAt": "2026-09-30T02:00:00Z",
+       "author": {
+        "login": "tehas-bot"
+       },
+       "lastEditedAt": "2026-09-30T03:00:00Z",
+       "editor": {
+        "login": "tehas-bot"
+       },
+       "userContentEdits": {
+        "totalCount": 1,
+        "nodes": [
+         {
+          "editedAt": "2026-09-30T03:00:00Z",
+          "editor": {
+           "login": "tehas-bot"
+          }
+         }
+        ]
+       }
+      }
+     }
+    }
+   },
+   "expect": {
+    "picked": [],
+    "log": [
+     "skip #7: tehas:ready was applied by 'tehas-millwright', not an allowed account"
+    ],
+    "actions": [
+     {
+      "issue": 7,
+      "remove": [
+       "tehas:ready"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "case": "an epic that was read and lists no part of its own grants no part: the label comes off and the issue says why",
+   "settings": {
+    "TEHAS_MILLWRIGHT_LOGIN": "tehas-millwright",
+    "TEHAS_MILLWRIGHT_EPICS": "1"
+   },
+   "snapshot": {
+    "ready": [
+     {
+      "number": 7,
+      "labels": [
+       {
+        "name": "tehas:ready"
+       }
+      ]
+     }
+    ],
+    "issues": {
+     "7": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "tehas-millwright"
+        },
+        "created_at": "2026-10-02T00:00:00Z"
+       }
+      ]
+     },
+     "5": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "alice"
+        },
+        "created_at": "2026-10-01T00:00:00Z"
+       },
+       {
+        "event": "unlabeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "tehas-bot"
+        },
+        "created_at": "2026-10-01T00:01:00Z"
+       }
+      ]
+     }
+    }
+   },
+   "work": {
+    "7": {
+     "parent": 5,
+     "labels": [
+      {
+       "name": "tehas:ready"
+      }
+     ]
+    },
+    "5": {
+     "labels": [],
+     "sub_issues_summary": {
+      "total": 3,
+      "completed": 0
+     },
+     "parts": []
+    }
+   },
+   "body": {
+    "7": "## Plan"
+   },
+   "after": {
+    "issues": {
+     "7": {
+      "edit": {
+       "createdAt": "2026-09-30T02:00:00Z",
+       "author": {
+        "login": "tehas-bot"
+       },
+       "lastEditedAt": "2026-09-30T03:00:00Z",
+       "editor": {
+        "login": "tehas-bot"
+       },
+       "userContentEdits": {
+        "totalCount": 1,
+        "nodes": [
+         {
+          "editedAt": "2026-09-30T03:00:00Z",
+          "editor": {
+           "login": "tehas-bot"
+          }
+         }
+        ]
+       }
+      }
+     }
+    }
+   },
+   "expect": {
+    "picked": [],
+    "log": [
+     "skip #7: tehas:ready from the millwright starts nothing: its epic #5 is approved, but #5 does not list it as a part"
+    ],
+    "actions": [
+     {
+      "issue": 7,
+      "remove": [
+       "tehas:ready"
+      ]
      }
     ]
    }

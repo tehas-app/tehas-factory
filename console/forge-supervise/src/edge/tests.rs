@@ -131,7 +131,7 @@ impl Host {
     }
 
     /// As [`Host::start`], a call of a method `ends` names ended as it says,
-    /// `*` any method but an open and a drop.
+    /// an open by its name alone and `*` any other method but a drop.
     fn ending(ends: Vec<(&'static str, Body)>) -> Host {
         let dir = short_dir();
         let seen: Arc<Mutex<Vec<Frame>>> = Arc::default();
@@ -195,6 +195,7 @@ fn answer(mut line: Line, kept: &Mutex<Vec<Frame>>, named: &AtomicBool, ends: &[
         let method = f.body.text("method").unwrap_or_default();
         let told = ends.iter().find(|(m, _)| *m == method || *m == "*");
         match (method, told) {
+            ("open", Some(("open", end))) => line.send(Kind::End, f.call, end.clone()),
             ("open", _) => {
                 line.send(Kind::End, f.call, ok(Item::Int(next)));
                 next += 1;

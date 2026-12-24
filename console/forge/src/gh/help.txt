@@ -1,6 +1,36 @@
-usage: gh --version
+usage: gh <line>
 
 Run as gh, tehas-forge stands in for gh 2.107.0 in a container. It serves
---version today. Every other line is refused with 64, and nothing is asked.
+these lines, with these flags and fields and no others:
+
+  issue view N
+  issue view N --json FIELDS
+      author, body, createdAt, labels, number, state, title, updatedAt, url
+  issue view N --json comments
+  issue list [--state open|closed|all] --limit N --json FIELDS
+      number, state, title, url; the issue that changed last comes first
+  issue list --search WORDS [--state open|closed|all] --limit N --json FIELDS
+      number, state, title, url; words alone, no qualifier such as in:title
+  repo view --json FIELDS [--jq .defaultBranchRef.name]
+      defaultBranchRef, mergeCommitAllowed, nameWithOwner, rebaseMergeAllowed,
+      squashMergeAllowed
+  api repos/OWNER/NAME --jq .private
+  --version
+
+label list --limit N --json name ends 10 and asks nothing: the adapter's
+interface does not give the labels' own names yet. Every other line is refused
+with 64, and nothing is asked. The answers are of this container's project:
+GH_REPO and the current folder are not looked at.
+
+What the code host's adapter does not give is left out and never made up:
+  issue view          the lines projects: and blocking:, and the names of
+                      people beside their logins
+  --json author       name, id; is_bot too where it is not known
+  --json labels       id, description, color
+  --json comments     id, authorAssociation, includesCreatedEdit, isMinimized,
+                      minimizedReason, reactionGroups, viewerDidAuthor
+  repo view           url, which may be asked for beside other fields
+Logins, and the project's name, may be in lower case. --search looks in titles
+and texts, not in comments. A list that may be cut ends 1 with one line.
 
 Exit statuses:

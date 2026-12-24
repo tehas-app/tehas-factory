@@ -8,6 +8,7 @@
 //! for the cycle's number, which no reply carries. A `{line}` differs for a
 //! broken connection alone.
 
+use serde::Serialize;
 use tehas_adapter_api::caller::HOST_NOT_MERGEABLE;
 use tehas_adapter_api::sockets::Port;
 use tehas_core::text::hidden;
@@ -438,17 +439,60 @@ pub fn unseen(c: char) -> bool {
     c.is_control() || hidden(c) || matches!(c, '\u{200b}'..='\u{200d}')
 }
 
-/// What a caller typed, fit for one line of ours: what is [`unseen`]
-/// escaped, and [`OLD`] never whole.
-pub fn echoed(typed: &str) -> String {
-    let mut out = String::with_capacity(typed.len());
-    for c in typed.chars() {
+/// `value` as one line of JSON. JSON may hold a DEL, a C1 control or a
+/// character that is [`unseen`] as it is; here each is escaped as JSON has
+/// it, so a site's text moves no terminal, turns no line and hides nothing,
+/// and its value is the same.
+pub(crate) fn json_line(value: &impl Serialize) -> String {
+    // Only a map with a key that is no text fails, and nothing here has one.
+    let json = serde_json::to_string(value).expect("an answer is JSON");
+    let mut out = String::with_capacity(json.len() + 1);
+    for c in json.chars() {
+        if unseen(c) {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                out += &format!("\\u{unit:04x}");
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out.push('\n');
+    out
+}
+
+/// A site's text for one line of plain text: what is [`unseen`] escaped, a
+/// line's end among it.
+pub(crate) fn one_line(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
         if unseen(c) {
             out.extend(c.escape_default());
         } else {
             out.push(c);
         }
     }
+    out
+}
+
+/// A site's text of several lines: as [`one_line`], but tabs and the ends of
+/// its lines stay.
+pub(crate) fn lines(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.chars().peekable();
+    while let Some(c) = rest.next() {
+        let stays = matches!(c, '\n' | '\t') || (c == '\r' && rest.peek() == Some(&'\n'));
+        if unseen(c) && !stays {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// What a caller typed, fit for one line of ours: what is [`unseen`]
+/// escaped, and [`OLD`] never whole.
+pub fn echoed(typed: &str) -> String {
     let (head, tail) = OLD;
-    out.replace(&format!("{head} {tail}"), &format!("{head}\\u{{20}}{tail}"))
+    one_line(typed).replace(&format!("{head} {tail}"), &format!("{head}\\u{{20}}{tail}"))
 }

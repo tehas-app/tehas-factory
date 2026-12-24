@@ -151,23 +151,20 @@ fn a_persons_session_admits_the_persons_methods_alone_on_the_persons_token() {
         }
     }
     admitted.sort();
-    // Every row of the supervisor's list but the runs, on its own port.
+    // Every row of the supervisor's list, on its own port.
     let mut rows: Vec<(&str, &str)> = ROWS
         .iter()
-        .filter(|row| row.port != Port::Runs)
         .map(|row| (row.port.name(), row.method))
         .collect();
     rows.sort();
     assert_eq!(admitted, rows);
-    assert_eq!(admitted.len(), 28);
     // Each admitted method is on the list a person's token serves.
     for (port, method) in &admitted {
         assert!(PERSON_METHODS.contains(&(*port, *method)));
     }
-    // The two reads of runs are rows of the list, and no person's yet.
-    for method in ["list-runs", "run"] {
-        assert_eq!(decide(&who, Port::Runs, method), Err(Refusal::Person));
-    }
+    // A row added later that no person's token serves is told as not served.
+    let unsupported = tehas_ports::Outcome::Refused(tehas_ports::Refusal::Unsupported);
+    assert_eq!(Refusal::Person.outcome(), unsupported);
 }
 
 /// The permissions of the token the direct path lends a call from `source`:

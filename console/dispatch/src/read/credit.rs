@@ -200,6 +200,20 @@ pub fn approvers(home: &Path, c: &Settings) -> Approvers {
     }
 }
 
+/// A history past what its read holds, as a cut history: a port says so by
+/// its answer or by the outcome `Cut`. The next poll meets the same cut, so
+/// it is not a read that failed.
+fn cut_said(got: History) -> History {
+    match got {
+        Err(Outcome::Unread(Unread::Cut)) => {
+            let mut cut = Took::default();
+            cut.more = true;
+            Ok(cut)
+        }
+        other => other,
+    }
+}
+
 /// The credits of a poll that read nothing to judge: none.
 pub fn nothing(pins: &PinState, approvers: &Approvers) -> Credits {
     let unread: Got<Whole<MarkHeld>> = Err(Outcome::Unread(Unread::Cut));
@@ -265,7 +279,7 @@ pub fn judge<R: Reads + ?Sized>(
                     o.line()
                 ));
             }
-            got
+            cut_said(got)
         } else if own == OWN_READS_MAX {
             lines.push(format!(
                 "tehas: #{n} waits: its label history was cut, and this poll read {OWN_READS_MAX} issues' histories already"
@@ -280,7 +294,7 @@ pub fn judge<R: Reads + ?Sized>(
                     o.line()
                 ));
             }
-            got
+            cut_said(got)
         };
         items.push((
             n.get(),
@@ -521,7 +535,7 @@ mod tests {
         );
         assert_eq!(
             why(j.credits.standing(8, GrantLabel::Ready)),
-            Some(Why::HistoryUnread),
+            Some(Why::HistoryCut),
             "#8 waits unread"
         );
     }

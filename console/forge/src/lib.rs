@@ -58,12 +58,11 @@ pub fn run(args: impl IntoIterator<Item = OsString>, io: &mut Io<'_>) -> u8 {
         .iter()
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
-    if !compatible && !text {
-        native::no_text(io)
-    } else if compatible {
-        gh::run(&args, io)
-    } else {
-        native::run(&args, io)
+    match (compatible, text) {
+        (true, true) => gh::run(&args, io),
+        (true, false) => gh::refuse(&args, io),
+        (false, true) => native::run(&args, io),
+        (false, false) => native::no_text(io),
     }
 }
 

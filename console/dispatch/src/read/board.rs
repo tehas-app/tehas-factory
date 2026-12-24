@@ -160,7 +160,9 @@ fn ticket(t: &Ticket, words: &Words) -> Got<Open> {
         _ => json!(null),
     };
     // Its parts of this repository, by number: the list is whole at every
-    // depth, so a part it does not name is none of its own.
+    // depth, so a part it does not name is none of its own, and an empty
+    // list says it has none. The rules wait on a missing list, as on one
+    // that was not read.
     let own_parts: Vec<u64> = (t.parts.iter())
         .filter_map(|p| match &p.key {
             Ref::Here(TicketKey::Number(n)) => Some(n.get()),
@@ -168,6 +170,7 @@ fn ticket(t: &Ticket, words: &Words) -> Got<Open> {
         })
         .collect();
     let mut node = json!({
+        "parts": own_parts,
         "number": number.get(), "title": d.title, "body": t.text,
         CREATED: stamp(d.created), "author": account!(&d.author),
         "lastEditedAt": null, "editor": null,
@@ -177,12 +180,6 @@ fn ticket(t: &Ticket, words: &Words) -> Got<Open> {
         "parent": parent,
         "closedByPullRequestsReferences": {"nodes": []},
     });
-    // An issue with no part of this repository names none: the rules read
-    // a missing list as one not read, and refuse on it as on one without
-    // the part they look for.
-    if !own_parts.is_empty() {
-        node["parts"] = json!(own_parts);
-    }
     // A history the port says may be cut is left out, as a page that dropped
     // it: the guard then reads it whole by name.
     if !t.history.more {
@@ -712,6 +709,7 @@ mod tests {
             json!({"number": 21, "state": "open", "title": "issue 21", "body": "a body",
                 "rawBody": "a body",
                 "labels": [{"name": "act:block"}],
+                "parts": [],
                 "sub_issues_summary": {"total": 0, "completed": 0},
                 "issue_dependencies_summary": {"blocked_by": 0}})
         );
@@ -987,7 +985,8 @@ mod tests {
             queue_shapes::issue(o)["work"]["parts"].clone()
         };
         assert_eq!(of(7), json!([13, 14]));
-        assert_eq!(of(13), json!(null));
+        // Read, and none: not the same as a list nobody read.
+        assert_eq!(of(13), json!([]));
     }
 
     #[test]

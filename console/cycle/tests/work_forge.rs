@@ -308,6 +308,51 @@ fn a_cycle_behind_an_upstream_writes_through_forge_sock_with_no_token_lent() {
     assert!(!all_files(&w.path("calls")).contains("--lend"), "{out}");
 }
 
+/// On a host that names an upstream a cycle's pull request goes through
+/// forge.sock too: opened once, as the cycle, with no token of the
+/// supervisor's lend asked. A second open of its branch is refused and
+/// writes nothing. The word the call leaves under, and what the container
+/// hears where the upstream does not know it, are the laws of
+/// `console/adapter/tests/stamp_laws/forge.rs`.
+#[test]
+fn a_cycle_behind_an_upstream_opens_one_pull_request_through_forge_sock() {
+    let (w, stand, run, sock) = running_on(behind_an_upstream);
+    stand.world.push("follow-up", "a commit", "alice");
+    let branch = |name: &str| p::Branch::new(name).expect("a branch");
+    let new = p::NewChange {
+        head: branch("follow-up"),
+        base: branch("main"),
+        title: "A change".to_string(),
+        body: p::Body::Text("The change.".to_string()),
+        draft: false,
+        closes: vec![],
+    };
+    let mut c = Client::connect(&sock);
+    let mut open = || {
+        let args = encode(&(&new,)).expect("encodes");
+        let end = c.ask(Port::CodeHostWrites, "open-change", args);
+        answered::<p::Posted<p::ChangeNo>>(&end)
+    };
+    let opened = open().expect("opened");
+    assert_eq!(open(), Err("Refused(Exists)".to_string()));
+    drop(c);
+    finish(&w, run);
+    let wrote = stand.world.wrote();
+    let changes: Vec<_> = wrote
+        .iter()
+        .filter(|w| matches!(w.what, p::Write::OpenChange(_)))
+        .collect();
+    assert_eq!(changes.len(), 1, "{changes:?} beside {opened:?}");
+    let calls = forge_calls(&stand);
+    assert!(calls.iter().any(|c| c.write.is_some()), "{calls:?}");
+    for call in &calls {
+        assert_eq!(call.by, Actor::Ours(Scope::Cycle), "{call:?}");
+    }
+    let out = w.read("work.out");
+    assert!(!out.contains("forge.sock is not served"), "{out}");
+    assert!(!all_files(&w.path("calls")).contains("--lend"), "{out}");
+}
+
 /// The same through tehas-forge, the client the container runs: a blueprint
 /// opened, edited, commented on and read, each as the cycle; and an edit of
 /// the cycle's own issue refused by its scope.

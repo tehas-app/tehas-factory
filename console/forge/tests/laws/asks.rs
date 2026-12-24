@@ -27,7 +27,7 @@ use tehas_ports::{
 };
 
 use crate::common::{answered, run_at, run_on};
-use crate::listener::{full, listen, unasked, Then};
+use crate::listener::{full, listen, unasked, Came, Then};
 
 const WAIT: Duration = Duration::from_secs(20);
 const SHORT: Duration = Duration::from_millis(200);
@@ -60,7 +60,7 @@ fn comment(id: &str, by: Option<Account>) -> Comment {
 }
 
 /// The frame of an answer, as the host types it.
-fn good<T: Serialize>(answer: T) -> Vec<u8> {
+pub fn good<T: Serialize>(answer: T) -> Vec<u8> {
     wire::reply(&Reply::Answer(encode(&Got::Ok(answer)).unwrap()))
 }
 
@@ -82,14 +82,19 @@ fn asked(args: &[&str], stdin: &str, answers: Vec<Vec<u8>>) -> (Vec<Ask>, String
     let (status, out, err) = run_at(&at.sock, WAIT, stdin, args);
     assert_eq!((status, err.as_str()), (0, ""), "{args:?}");
     let came = at.came();
-    assert!(came.after.is_empty(), "{args:?} wrote on after its frames");
+    (asks(&came), out)
+}
+
+/// The calls that came, each read as the supervisor reads it.
+pub fn asks(came: &Came) -> Vec<Ask> {
+    assert!(came.after.is_empty(), "wrote on after its frames");
     let asks = came.frames.iter().map(|bytes| {
         let ask = wire::decode(bytes).expect("a frame");
         assert_eq!(&wire::encode(&ask), bytes);
         assert!(row_of(ask.port, &ask.method).is_some(), "{ask:?}");
         ask
     });
-    (asks.collect(), out)
+    asks.collect()
 }
 
 /// One call with exactly these arguments, which the supervisor sends on as
@@ -158,6 +163,77 @@ fn each_read_sends_its_one_frame_and_prints_its_answer() {
         args.extend(flags);
         let sent = ("two words", Within::Everything, open, first(n));
         one(&args, (Port::Blueprints, "search", sent), hits.clone());
+    }
+}
+
+#[test]
+fn each_read_of_a_ticket_and_of_the_project_sends_its_one_frame() {
+    let n = |n| std::num::NonZeroU32::new(n).unwrap();
+    let digest = |key: p::TicketKey| {
+        p::TicketDigest::new(
+            key,
+            p::TicketState::Open,
+            At::new(1),
+            At::new(2),
+            Revision::new("r"),
+            web(),
+        )
+    };
+    let seven = p::TicketKey::Number(std::num::NonZeroU64::new(7).unwrap());
+    let word = p::TicketKey::Key(p::KeyText::new("PROJ-7").unwrap());
+    for (said, key) in [("7", seven.clone()), ("PROJ-7", word)] {
+        let sent = (key.clone(), Depth::Cut { notes: 0 }, None::<p::Window>);
+        one(
+            &["ticket", "view", said],
+            (Port::Tickets, "ticket", sent),
+            p::Ticket::new(digest(key)),
+        );
+    }
+    let mut took = Took::default();
+    took.items = vec![digest(seven)];
+    for (flags, open, first) in [
+        (&[][..], Some(true), 100),
+        (&["--state", "all", "--limit", "2"], None, 2),
+    ] {
+        let filter = p::Filter {
+            open,
+            ..p::Filter::default()
+        };
+        let sent = (filter, n(first));
+        one(
+            &[&["ticket", "recent"], flags].concat(),
+            (Port::Tickets, "recent", sent),
+            took.clone(),
+        );
+    }
+    let name = p::Mark::Project(p::MarkName::new("bug").unwrap());
+    let marks = Whole::new(vec![p::MarkHeld::new(name, p::MarkId::new("1"))]);
+    let bound = p::Bound::new(3).unwrap();
+    one(
+        &["ticket", "marks", "--limit", "3"],
+        (Port::Tickets, "marks", (bound,)),
+        marks,
+    );
+    one(
+        &["code", "facts"],
+        (Port::CodeHost, "facts", ()),
+        p::Facts::new(p::ProjectName::new("a/b"), p::Branch::new("main").unwrap()),
+    );
+    one(
+        &["code", "merge-ways", "--json"],
+        (Port::CodeHost, "merge-ways", ()),
+        p::MergeWays::new(),
+    );
+    for args in [
+        &["ticket", "view", "0"][..],
+        &["ticket", "view", ""],
+        &["ticket", "marks", "--limit", "0"],
+        &["code", "facts", "a/b"],
+    ] {
+        unasked(|sock| {
+            let (status, out, err) = run_at(sock, WAIT, "", args);
+            assert_eq!((status, out.as_str()), (2, ""), "{args:?}: {err}");
+        });
     }
 }
 

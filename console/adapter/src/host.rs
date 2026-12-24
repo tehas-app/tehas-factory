@@ -3795,6 +3795,51 @@ mod tests {
         }
     }
 
+    /// The runs go under the person by a REST route of the instance; a plan
+    /// of a stored document is refused whole and the desk is told so.
+    #[test]
+    fn the_runs_go_under_the_person_by_rest_and_never_by_a_document() {
+        use sha2::Digest as _;
+        use tehas_adapter_api::http::grant::{Kind, Operation, Var};
+        let search = tehas_ports::Search {
+            scope: "repo".to_string(),
+            plain: Vec::new(),
+            dated: Vec::new(),
+            refused: Vec::new(),
+            field: Some("search".to_string()),
+            argument: Some("query".to_string()),
+            key: None,
+            order: None,
+        };
+        let text = "query Runs { viewer { login } }";
+        let sum: String = sha2::Sha256::digest(text)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let none = |_name: &str| None;
+        for method in ["runs.list_runs", "runs.run"] {
+            for document in [false, true] {
+                // Whose words fill the path is all the rule reads of it.
+                let mut route = filing_route(Var::Instance("tehas-app".to_string()));
+                route.method = "GET".to_string();
+                route.write = false;
+                route.idempotent = true;
+                route.body = None;
+                if document {
+                    let stored = Operation::new("Runs", Kind::Query, &sum, text, &search);
+                    route.persisted = Some(stored.expect("the operation is its own"));
+                }
+                let mut d = person_law_data_of(method, route);
+                d.test_person = Some(law_person_token());
+                d.enter(Some((method, &none)), At::new(now_secs() + 30));
+                let begun = d.last.clone().expect("a call began");
+                assert_eq!(begun.credential, Credential::Person, "{method}");
+                assert_eq!(begun.routes.is_empty(), document, "{method}");
+                assert_eq!(d.desk.person_refused(), document, "{method}");
+            }
+        }
+    }
+
     /// The label route of the writers goes whole under the person: a
     /// `name` past the root's length, its braces elsewhere held by the
     /// instance, is the label's own and rides.

@@ -2294,6 +2294,10 @@ api`](/api#tehas-api) names it `millwright`.
   to time while the approval stands, and close the epic or put
   `needs-human-attention` on it to stop its parts.
 
+  An epic that tehas could not read at a poll decides nothing. The millwright's
+  label stays on the sub-issue, the log names the epic it waits for, and the
+  next poll asks again.
+
   The start is recorded as the person's label on the epic, `how:
   "approved"` by that person, and the session as theirs, so the millwright
   answers its questions as in any session a person started. The other checks

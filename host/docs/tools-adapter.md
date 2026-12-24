@@ -407,7 +407,12 @@ them, and `tehas-forge <noun> <verb> --help` says what one does:
 | `blueprint search WORDS [--json] [--limit COUNT] [--state open\|closed\|all]` | the first issues with these words, open ones without a state |
 | `blueprint view N [--json]` | an issue, without its comments |
 | `change comment N --body-file FILE [--json]` | a comment on a pull request |
+| `code facts [--json]` | the project: its name, its default branch, and whether it is public and archived |
+| `code merge-ways [--json]` | the ways the project's settings let a pull request merge |
 | `site version [--json]` | nothing: the versions of the program, of its answers and of the adapter's world |
+| `ticket marks [--json] [--limit COUNT]` | the project's labels, tehas's own by what they mean; one with a name tehas does not take is left out, and nothing says so |
+| `ticket recent [--json] [--limit COUNT] [--state open\|closed\|all]` | the issues that changed last, open ones without a state |
+| `ticket view KEY [--json]` | an issue as a ticket: its labels, type, milestone, parts and blockers |
 
 `--body-file -` is standard input. A file is read whole before the program
 connects; one that cannot be read, is no UTF-8 text, does not fit a call (960
@@ -419,8 +424,9 @@ apart: a flag before it whose value was forgotten would swallow it. So
 as `--title=--x`. (gh itself takes the next word whatever it is.) The words of
 a search are no flag's value: where they begin with a dash, a space goes before
 it, as in `blueprint search " -draft"`. `--limit` is 100 without the flag. More
-comments than the limit are `unread cut`, never a shortened list; a search
-answers its first hits, with `more` true where there are others.
+comments or labels than the limit are `unread cut`, never a shortened list; a
+search and `ticket recent` answer the first ones, with `more` true where there
+are others.
 
 An answer is one line of JSON on standard output, with `--json` or without
 it: `forge`, the version of the answers, `port` and `method`, the call that
@@ -466,9 +472,50 @@ printed and the status is 0. One that is open but not for writing
 (`1</dev/null`) ends with 0 and nothing printed too.
 
 Run as `gh` it stands in for gh 2.107.0 for the lines a cycle's driver runs.
-`gh --version` answers in one line, with the program's own name beside the
-version. Every other line is refused with 64 today, a status gh itself does
-not have. So it makes no write yet. gh itself, which it is to follow, does not
+Today it serves the reads of issues and of the project:
+
+| Line | Fields |
+| --- | --- |
+| `issue view N` | none: the plain text |
+| `issue view N --json FIELDS` | `author`, `body`, `createdAt`, `labels`, `number`, `state`, `title`, `updatedAt`, `url`; or `comments` alone |
+| `issue list [--state S] --limit N --json FIELDS` | `number`, `state`, `title`, `url` |
+| `issue list --search WORDS [--state S] --limit N --json FIELDS` | the same |
+| `label list --limit N --json name` | none yet: it ends with 10 and asks nothing |
+| `repo view --json FIELDS [--jq .defaultBranchRef.name]` | `defaultBranchRef`, `mergeCommitAllowed`, `nameWithOwner`, `rebaseMergeAllowed`, `squashMergeAllowed` |
+| `api repos/OWNER/NAME --jq .private` | none: `true` or `false`, for the container's own project alone |
+| `--version` | none: one line, with the program's own name beside the version |
+
+The fields and their forms are gh's. What the adapter does not give is left
+out, never made up; `tehas-forge help gh` lists it. So `repo view` prints no
+`url` where it is asked for beside other fields, and the plain view of an issue
+has no `projects:` and no `blocking:` line, for an empty one would say that
+there are none. These differ from gh too:
+
+- `issue list` without `--search` has the issue that changed last first, where
+  gh has the newest.
+- `--search` takes words alone. A line with a qualifier (`in:title`), a word
+  left out (`-word`), a phrase in quotes, `AND`, `OR` or `NOT` is refused with
+  64. Where `url` is asked for, each issue found is read once more for it, one
+  after the other: with `--limit 100` up to 101 reads for one line. pi-rukas
+  stops a line after 60 seconds, so such a search can fail there. It looks in
+  titles and texts, where gh looks in comments too, and the adapter leaves out
+  a word it cannot send and cuts a long search, which finds more.
+- `label list` is not answered yet. The adapter gives tehas's own labels by
+  what they mean and leaves out a label with a name tehas does not take, so a
+  list could be short and look whole. `ticket marks` has the same gaps.
+- `--json author` has no `id`: the adapter's is another number than gh's.
+- An author whose account is deleted may be shown as the person `ghost`, where
+  gh shows a program without a name.
+- Logins are in lower case, and `nameWithOwner` is as the instance's settings
+  spell it, or in lower case.
+- The answers are of the container's own project. `GH_REPO` and the current
+  folder are not looked at.
+- A number of a pull request is no issue: `issue view` ends with 1.
+- A control character or an invisible one stands in the plain text as an
+  escape such as `\u{1b}`, and in `--json` as a JSON escape.
+
+Every other line, one with another flag or field too, is refused with 64, a
+status gh itself does not have, and nothing is asked. So it makes no write yet. gh itself, which it is to follow, does not
 say that a write is made when it cannot print the answer: on a full standard
 output it ends with 0 and prints no address, and on a closed pipe the signal
 ends it, 141 in a shell, with no line. After either, read before you ask again.
@@ -479,6 +526,7 @@ ends it, 141 in a shell, with no line. After either, read before you ask again.
 | 1 | every other failure |
 | 4 | the credential is no longer good |
 | 8 | checks that have not ended |
+| 10 | a line of the subset that the adapter's interface has no answer to yet; nothing was asked |
 | 64 | a line outside the subset |
 | 141 | standard output closed before all was printed |
 

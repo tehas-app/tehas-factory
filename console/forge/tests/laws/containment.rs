@@ -56,6 +56,7 @@ const NEVER: &[&str] = &[
 /// All that the program takes of std, in full: a module here is taken whole.
 /// `File` and `UnixStream` reach further than their one use, see [`USES`].
 const STD: &[&str] = &[
+    "std::collections::BTreeMap",
     "std::env::args_os",
     "std::ffi::OsStr",
     "std::ffi::OsString",
@@ -68,6 +69,7 @@ const STD: &[&str] = &[
     "std::marker::PhantomData",
     "std::mem::replace",
     "std::num::NonZeroU32",
+    "std::num::NonZeroU64",
     "std::os::unix::net::UnixStream",
     "std::path::Path",
     "std::path::PathBuf",

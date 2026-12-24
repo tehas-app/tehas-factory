@@ -101,8 +101,8 @@ login check's does, and with no scope word. Its supervisor rides the
 console's socket, the one that serves a person's token, with one connection
 at most and only while a call waits. The methods it is served are those a
 person's token serves ([the adapter host](#adapter)), `merge-as` among them
-where the person may merge, but for an issue's `edit` and the workflow runs,
-which answer `refused` of `unsupported` with nothing sent. What it writes is
+where the person may merge, but for an issue's `edit`, which answers
+`refused` of `unsupported` with nothing sent. What it writes is
 the person's own and is never marked as the factory's. On a
 [read-only](/operating#read-only) instance it writes nothing.
 
@@ -186,8 +186,9 @@ Known limits of forge.sock in 2.3:
   adapter hold a GraphQL document or a search. With the GitHub adapter of
   this release these are `blueprint`, `comments` and `search` of issues,
   `ticket`, `recent` and `marks` of tickets, and `change`, `changes` and
-  `conversation` of pull requests. A session on a person's token hears each
-  as `refused` of `unsupported`: not served yet.
+  `conversation` of pull requests. That adapter has no `runs` either. A
+  session on a person's token hears each of these as `refused` of
+  `unsupported`: not served yet, and never as an empty list.
 - What a person's session can still do to work the person approved: where the
   person set `tehas:plan`, a comment of the session steers that plan, and
   [a plan without open points](/operating#a-plan-with-no-open-points) is then
@@ -2350,17 +2351,18 @@ and no `building` mark.
   then goes through.
   A person's own token is served both
   reads and both writes. For the forge.sock of a session on a person's token
-  it is served twenty methods more: an issue read, its comments and the
+  it is served twenty-two methods more: an issue read, its comments and the
   search of issues; a ticket, the recent ones and their labels; an issue
   opened, edited and commented on; a label set, taken off and made; a change
-  and the list of changes, its reviews, conversation and checks; and a
-  change opened, edited and commented on. The console's socket alone serves
+  and the list of changes, its reviews, conversation and checks; a change
+  opened, edited and commented on; and the newest workflow runs and one run
+  by its number. The console's socket alone serves
   them to it. The host serves a component of 3.1.0 its `runs`
   too, a read: a page of the newest runs a filter takes, with `more`, and
   one run by its number. The dispatcher's, the cycle's, the console's, the
   MCP server's and the agent's sockets serve them; the plugin gate's does
-  not. Every scope that reads opens them, `files` does not, and a person's
-  lent token does not.
+  not. Every scope that reads opens them, and so does a person's lent token;
+  `files` does not.
 - A release installs its program `tehas-adapter` beside the console; an
   install from a checkout leaves it out. The health file's `checks.adapter`
   is `{on, installed}`, with `reason` when it is not installed. The

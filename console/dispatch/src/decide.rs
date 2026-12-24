@@ -461,11 +461,21 @@ struct Start {
     extra: StartExtra,
 }
 
+/// The person's approval of an epic, as `epic_stands` reads it.
+enum EpicStands {
+    No,
+    Unread,
+    /// Who gave it, and when.
+    By(String, String),
+}
+
 /// What an issue's epic says of the millwright's label on the issue, under
 /// TEHAS_MILLWRIGHT_EPICS.
 enum EpicPart {
     /// No epic a person made ready stands over it.
     None,
+    /// This epic of it could not be read this poll, so nothing is decided.
+    Unread(u64),
     /// One stands, and the issue may not run on it: why.
     Refused(String),
     /// It stands: the person's approval of the epic.
@@ -2589,30 +2599,40 @@ impl<'a> Poll<'a> {
 
     /// epic_stands: the person's tehas:ready on epic `p`, open with open
     /// sub-issues and without needs-human-attention. The poll's page has
-    /// every open issue, so a closed epic is not in it.
-    fn epic_stands(&self, p: u64) -> Option<(String, String)> {
-        let i = self.s.issues.get(&p)?;
-        let w = self.work(p)?;
-        if w.state.as_deref() != Some("open") {
-            return None;
+    /// every open issue and names each one it could not read, so an epic
+    /// that is in neither is closed.
+    fn epic_stands(&self, p: u64) -> EpicStands {
+        if self.unread(p) {
+            return EpicStands::Unread;
         }
-        let sum = w.sub_issues.as_ref()?;
-        if sum.total.u? <= sum.completed.u? {
-            return None;
+        let Some(i) = self.s.issues.get(&p) else {
+            return EpicStands::No;
+        };
+        let w = match &i.work {
+            Some(Work::Issue(w)) => w,
+            Some(Work::Unreadable) => return EpicStands::Unread,
+            None => return EpicStands::No,
+        };
+        if w.state.as_deref() != Some("open") {
+            return EpicStands::No;
+        }
+        let counts = (w.sub_issues.as_ref()).and_then(|s| Some((s.total.u?, s.completed.u?)));
+        if !counts.is_some_and(|(total, completed)| total > completed) {
+            return EpicStands::No;
         }
         let Labels::Names(names) = &w.labels else {
-            return None;
+            return EpicStands::Unread;
         };
-        let held = has(names, ATTENTION);
-        if held {
-            return None;
+        if has(names, ATTENTION) {
+            return EpicStands::No;
         }
-        let Events::Read(_) = &i.events else {
-            return None;
-        };
+        // A history past what a read holds is cut at every poll: it approves
+        // nothing, and waiting for it would never end.
+        let read = matches!(i.events, Events::Read(_));
         match self.credits.standing_past_bot(p, GrantLabel::Ready) {
-            Credit::Credited(c) => Some((c.by().to_string(), when(&c))),
-            Credit::Not(_) => None,
+            Credit::Credited(c) if read => EpicStands::By(c.by().to_string(), when(&c)),
+            Credit::Credited(_) | Credit::Not(Refused::HistoryUnread) => EpicStands::Unread,
+            Credit::Not(_) => EpicStands::No,
         }
     }
 
@@ -2628,8 +2648,10 @@ impl<'a> Poll<'a> {
         let Some(p) = self.work(n).and_then(|w| w.parent) else {
             return Ok(EpicPart::None);
         };
-        let Some((by, at)) = self.epic_stands(p) else {
-            return Ok(EpicPart::None);
+        let (by, at) = match self.epic_stands(p) {
+            EpicStands::By(by, at) => (by, at),
+            EpicStands::Unread => return Ok(EpicPart::Unread(p)),
+            EpicStands::No => return Ok(EpicPart::None),
         };
         let refuse = |why: String| {
             Ok(EpicPart::Refused(format!(
@@ -2641,7 +2663,7 @@ impl<'a> Poll<'a> {
         match self.work(p).map(|w| &w.parts) {
             Some(Parts::Listed(parts)) if parts.contains(&n) => {}
             Some(Parts::Listed(_)) => return refuse(format!("#{p} does not list it as a part")),
-            _ => return refuse(format!("the parts of #{p} could not be read")),
+            _ => return Ok(EpicPart::Unread(p)),
         }
         let labels: Vec<String> = match self.work(n).map(|w| &w.labels) {
             Some(Labels::Names(names)) => names.clone(),
@@ -2693,11 +2715,20 @@ impl<'a> Poll<'a> {
         Ok(EpicPart::Granted(EpicGrant { by, at, epic: p }))
     }
 
+    /// A read of the epic that failed takes nothing off and starts nothing:
+    /// the issue keeps the millwright's label, and the next poll asks again.
+    fn epic_waits(&mut self, n: u64, label: &str, epic: u64) {
+        self.log(format!(
+            "skip #{n}: {label} from the millwright waits: its epic #{epic} could not be read this poll"
+        ));
+    }
+
     /// epic_ready: the millwright's tehas:ready, applied at `at`, on the
     /// first cycle of an approved epic's sub-issue, which the approval covers
     /// only as it stood when it was given (`covered::uncovered`). None when no epic stands
     /// over it or a cycle of it was approved before; Some(None) with the label
-    /// off and the reason said, or kept while its approvals are not read.
+    /// off and the reason said, or kept while its approvals or its epic are
+    /// not read.
     fn epic_ready(&mut self, n: u64, who: &str, at: &str) -> Step<Option<Option<EpicGrant>>> {
         match self.s.issues.get(&n).map(|i| &i.approval) {
             Some(Some(Ok(None))) => {}
@@ -2715,6 +2746,10 @@ impl<'a> Poll<'a> {
         }
         match self.epic_part(n)? {
             EpicPart::None => Ok(None),
+            EpicPart::Unread(p) => {
+                self.epic_waits(n, READY, p);
+                Ok(Some(None))
+            }
             EpicPart::Refused(why) => {
                 self.millwright_refused(n, &why, None);
                 Ok(Some(None))

@@ -208,6 +208,10 @@ enum Since {
     Renamed,
     /// It was closed before the approval, and the millwright opened it again.
     Reopened,
+    /// The poll could not read the epic.
+    EpicUnread,
+    /// She closed the epic, and it stays closed.
+    EpicClosed,
 }
 
 const EPICS: &[&str] = &[
@@ -269,6 +273,11 @@ fn epic_part(since: Since, again: bool) -> (String, String, Vec<String>) {
     let world = world.ticket(5, |t| {
         let t = t.title("Five").text("The epic.").part(part.clone());
         let t = t.seeded(approved).seeded(off);
+        let t = match since {
+            Since::EpicUnread => t.mark(Mark::Unknown),
+            Since::EpicClosed => t.closed(tehas_ports::CloseReason::Done),
+            _ => t,
+        };
         if again {
             t.seeded(anew)
         } else {
@@ -340,4 +349,24 @@ fn an_epic_approved_again_after_the_change_starts_its_part() {
         let (started, out, _) = epic_part(since, true);
         assert_eq!(started, "7 ", "{since:?}: {out}");
     }
+}
+
+/// A read of the epic that failed decides nothing: the part keeps the label
+/// and waits, the log names both, and the part is told nothing.
+#[test]
+fn a_part_waits_with_its_label_on_while_its_epic_cannot_be_read() {
+    let (started, out, said) = epic_part(Since::EpicUnread, false);
+    assert_eq!(started, "", "{out}");
+    let ready = word(Act::Approve);
+    let line = "from the millwright waits: its epic #5 could not be read this poll";
+    has(&out, &format!("skip #7: {ready} {line}"));
+    assert_eq!(said, Vec::<String>::new(), "{out}");
+}
+
+/// A closed epic was read, and it approves nothing: the label comes off.
+#[test]
+fn a_part_of_a_closed_epic_loses_the_millwright_s_label() {
+    let (started, out, said) = epic_part(Since::EpicClosed, false);
+    assert_eq!(started, "", "{out}");
+    assert_eq!(said.len(), 1, "{said:?}");
 }
