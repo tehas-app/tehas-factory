@@ -48,7 +48,7 @@ use tehas_core::plugin::{self, Pin};
 use tehas_core::verb::Verb;
 use tehas_core::{exit, features, outln};
 
-const USAGE: &str = "usage: tehas plugin [--json] | tehas plugin review <name> [<commit>|<version>] [--json] | tehas plugin skills [--chat <chat>] [--json] | tehas plugin check <dir> [--json] | tehas plugin disable <name> [--yes <commit>] | tehas plugin remove <name> [--yes <commit>] | tehas plugin update <name> [<version>|<commit>] [--yes <commit>] | tehas plugin take <name> <commit> | tehas plugin test <dir> [--filter <text>] [--json]";
+const USAGE: &str = "usage: tehas plugin [--json] | tehas plugin review <name> [<commit>|<version>] [--json] | tehas plugin skills [--chat <chat>] [--json] | tehas plugin check <dir> [--json] | tehas plugin disable <name> [--yes <commit>] | tehas plugin remove <name> [--yes <commit>] | tehas plugin update <name> [<version>|<commit>] [--tokens <number>] [--yes <commit>] | tehas plugin take <name> <commit> | tehas plugin test <dir> [--filter <text>] [--json]";
 
 /// The flag that asks for one JSON object.
 const JSON: &str = "--json";
@@ -87,6 +87,8 @@ pub enum Words {
         to: Option<String>,
         /// The commit that `--yes` names.
         yes: Option<String>,
+        /// The tokens a run may spend.
+        tokens: Option<u64>,
     },
     Change {
         verb: change::Verb,
@@ -160,23 +162,30 @@ pub fn words(given: &[String]) -> Result<Words, u8> {
             })
         }
         [verb, name, rest @ ..] if *verb == "update" && !json && plugin::is_name(name) => {
-            let (to, yes) = match rest {
-                [] => (None, None),
-                [flag, commit] if *flag == "--yes" => (None, Some(*commit)),
-                [to] => (Some(*to), None),
-                [to, flag, commit] if *flag == "--yes" => (Some(*to), Some(*commit)),
-                _ => return Err(usage()),
-            };
             let commit = tehas_core::grammar::commit_id;
-            if !to.is_none_or(|t| commit(t) || version_pin::is_tag(t))
-                || !yes.is_none_or(|c| commit(c))
-            {
-                return Err(usage());
+            let (to, flags) = match rest {
+                [to, flags @ ..] if commit(to) || version_pin::is_tag(to) => {
+                    (Some(to.to_string()), flags)
+                }
+                flags => (None, flags),
+            };
+            let (mut yes, mut tokens) = (None, None);
+            for pair in flags.chunks(2) {
+                match pair {
+                    [flag, c] if *flag == "--yes" && yes.is_none() && commit(c) => {
+                        yes = Some(c.to_string());
+                    }
+                    [flag, n] if *flag == "--tokens" && tokens.is_none() => {
+                        tokens = Some(plugin::review::tokens(n).ok_or_else(usage)?);
+                    }
+                    _ => return Err(usage()),
+                }
             }
             Ok(Words::Update {
                 name: name.to_string(),
-                to: to.map(|t| t.to_string()),
-                yes: yes.map(|c| c.to_string()),
+                to,
+                yes,
+                tokens,
             })
         }
         [verb, name, yes @ ..]
@@ -1296,7 +1305,12 @@ pub fn main(given: &[String], by: &Caller) -> u8 {
             review_main(&home, &get, &name, commit.as_deref(), json, operator)
         }
         Words::Take { name, commit } => take::main(&home, &get, &name, &commit),
-        Words::Update { name, to, yes } => {
+        Words::Update {
+            name,
+            to,
+            yes,
+            tokens,
+        } => {
             let given = change::Given {
                 home: &home,
                 start: &crate::settings::this_environment(),
@@ -1307,6 +1321,7 @@ pub fn main(given: &[String], by: &Caller) -> u8 {
                 name: &name,
                 to: to.as_deref(),
                 yes: yes.as_deref(),
+                tokens,
             };
             update_main(&given, &get, asked, by)
         }
@@ -1373,6 +1388,7 @@ fn step_now(
                     "plugins: the settings are refused when read again, so no plugin was touched: {why}"
                 )],
                 refused: true,
+                ..update::Said::default()
             }
         }
     };

@@ -12,7 +12,7 @@ Usage: tehas plugin [--json]
        tehas plugin check <dir> [--json]
        tehas plugin disable <name> [--yes <commit>]
        tehas plugin remove <name> [--yes <commit>]
-       tehas plugin update <name> [<version>|<commit>] [--yes <commit>]
+       tehas plugin update <name> [<version>|<commit>] [--tokens <number>] [--yes <commit>]
        tehas plugin take <name> <commit>  < <pack>
        tehas plugin test <dir> [--filter <text>] [--json]
        tehas plugin -h|--help    print this text and exit 0
@@ -122,14 +122,21 @@ the version set. Of a plugin pinned at a commit it says that it cannot tell.
 It shows what review shows of that commit and what is asked beyond the
 grants, asks for one yes, writes the two lines review names and runs the
 plugins' step of tehas update, for every plugin. What is written is the
-commit that was shown, also when the tag moves meanwhile. --yes <commit>
-stands in for the question, with the whole commit the version is at, and not
-when an ask is added. An ask that is not grantable, or the first
-model:<tokens> grant, whose number is yours to choose, is refused: write
-those lines yourself. Exit 0 written, or there already; 1 the repository did
-not answer or has no such tag, the host failed, or the step refused this
-plugin; 3 refused, with why, or --yes does not answer for it; 64, 75 and 78
-as disable. Nothing is written with 3, 64, 75 and 78.
+commit that was shown, also when the tag moves meanwhile. When the settings
+say so already and the plugin is not on, it runs the step without a question
+and writes nothing.
+
+The model's tokens are the lower of what the plugin asks for and what it
+had: the yes to the grants is the yes to the number shown. --tokens <number>
+gives less, or lifts what it had as far as the ask; it is needed when the
+plugin names no number. --yes <commit> stands in for the question, with the
+whole commit the version is at, and not when an ask is added or the tokens
+go up. An ask that is not grantable is refused.
+
+Exit 0 written, or there already; 1 the repository did not answer or has no
+such tag, the host failed, or the step refused this plugin; 3 refused, with
+why, or --yes does not answer for it; 64, 75 and 78 as disable. Nothing is
+written with 3, 64, 75 and 78.
 
 take reads the code of a plugin from standard input in place of the network:
 a git pack of the one commit the settings run the plugin at, whole, with no

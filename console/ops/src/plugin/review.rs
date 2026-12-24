@@ -851,7 +851,7 @@ mod tests {
             "  TEHAS_PLUGINS: floorplan=https://github.com/tehas-app/tehas-plugin-floorplan@{D}"
         )));
         assert!(text.contains(&format!(
-            "  TEHAS_PLUGIN_GRANTS_FLOORPLAN=\"{D} product model:<tokens>\""
+            "  TEHAS_PLUGIN_GRANTS_FLOORPLAN=\"{D} product model:2000000\""
         )));
         assert!(r.answer().asks.iter().all(|a| !a.granted));
         let j: Value = serde_json::from_str(&r.json().unwrap()).unwrap();

@@ -269,13 +269,17 @@ person says yes on a terminal, or `--yes` names the whole commit that runs.
 With `TEHAS_MANAGER_VERSION` or `TEHAS_MANAGER_NAME` set in
 `~/.config/tehas/env` they write nothing and exit 78, with no flag past it.
 
-`tehas plugin update <name> [<version>|<commit>]`, with `--yes <commit>`,
-writes the lines `TEHAS_PLUGINS` and `TEHAS_PLUGIN_GRANTS_<NAME>` that
-`tehas plugin review` names for the commit it showed, and runs the plugins'
-step of `tehas update`. With no version named it goes to the newest final
-release, a tag of `v` and three numbers alone, and not to an older one than the
-version set; the order against a commit cannot be told, and it says so. The
-same marks stop it with 78. Adopter action: none.
+`tehas plugin update <name> [<version>|<commit>]`, with `--yes <commit>` and
+`--tokens <number>`, asks for one yes, writes the lines `TEHAS_PLUGINS` and
+`TEHAS_PLUGIN_GRANTS_<NAME>` that `tehas plugin review` names for the commit it
+showed, and runs the plugins' step of `tehas update`. With no version named it
+goes to the newest final release, a tag of `v` and three numbers alone, and not
+to an older one than the version set; the order against a commit cannot be
+told, and it says so. The tokens of a `model` grant are the lower of the
+plugin's ask and the grant there is; `--tokens` names less, or more up to the
+ask, which `--yes` does not answer for. Settings that name the version already
+are not written again: the step runs without a question when the plugin is not
+on. The same marks stop it with 78. Adopter action: none.
 
 ## Public and internal
 

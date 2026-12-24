@@ -37,6 +37,27 @@ use tehas_core::settings::rules::switch;
 pub struct Said {
     pub lines: Vec<String>,
     pub refused: bool,
+    /// Each plugin that this step built, and how it came out.
+    pub came: Vec<Came>,
+    /// What stands between a ready plugin and its being served, each with
+    /// why: its enablement, the menu or the gate's restart.
+    pub unapplied: Vec<String>,
+}
+
+/// How a plugin came out of the step: ready, or refused with why.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Came {
+    pub name: String,
+    pub commit: String,
+    pub refusal: Option<String>,
+}
+
+impl Said {
+    /// A failure that leaves the host on what it had, said and kept.
+    fn unapplied(&mut self, why: String) {
+        self.lines.push(why.clone());
+        self.unapplied.push(why);
+    }
 }
 
 /// A plugin as `needs::resolve` reads it: the needs of its manifest at the
@@ -171,8 +192,9 @@ pub fn step(
     said.lines
         .extend(super::annexes::read(instance, &blessing, uid, gid).lines);
     vetted(home, fetch, check, &mut said);
-    said.lines
-        .extend(regate(x).err().map(|why| format!("plugins: {why}")));
+    if let Err(why) = regate(x) {
+        said.unapplied(format!("plugins: {why}"));
+    }
     said
 }
 
@@ -378,8 +400,7 @@ fn plugins(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String, said: &m
         };
         if prepare::read_enablement(home, name).as_ref() != Some(&want) {
             if let Err(e) = prepare::write_enablement(home, name, &want) {
-                said.lines
-                    .push(format!("plugin {name}: enablement.json: {e}"));
+                said.unapplied(format!("plugin {name}: enablement.json: {e}"));
             }
         }
         if is_off(name) {
@@ -497,6 +518,14 @@ fn plugins(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String, said: &m
                 menu.push(entry);
             }
         }
+        said.came.push(Came {
+            name: pin.name.clone(),
+            commit: pin.commit.clone(),
+            refusal: (s.state != Word::Ready).then(|| {
+                let why = s.refusal.clone();
+                why.unwrap_or_else(|| "no reason was kept".to_string())
+            }),
+        });
         let line = match (s.state, &s.refusal) {
             (Word::Ready, _) => format!("plugin {}: ready", pin.name),
             (_, why) => {
@@ -590,8 +619,7 @@ fn menued(home: &Path, menu: &[serde_json::Value], said: &mut Said) {
             .and_then(|()| fs::rename(&new, &file))
     };
     if let Err(e) = written {
-        said.lines
-            .push(format!("plugins: live/plugins.json was not written: {e}"));
+        said.unapplied(format!("plugins: live/plugins.json was not written: {e}"));
     }
 }
 
@@ -1118,7 +1146,12 @@ mod tests {
             step(&mut x, &home, &home, &get),
             Said {
                 lines: vec!["plugin floorplan: ready".to_string()],
-                refused: false
+                came: vec![Came {
+                    name: "floorplan".to_string(),
+                    commit: C.to_string(),
+                    refusal: None,
+                }],
+                ..Said::default()
             }
         );
         assert!(x.ran_any(&format!("update-ref -d refs/tehas/{}", "f".repeat(40))));
@@ -1130,6 +1163,16 @@ mod tests {
             said.lines,
             ["plugin floorplan: refused and left off: product is asked and not granted"]
         );
+        let why = said.came[0].refusal.as_deref();
+        assert_eq!(why, Some("product is asked and not granted"));
+        assert_eq!(said.unapplied, [""; 0]);
+        // A gate that keeps running on the old settings is no refusal, and
+        // it is kept apart from the lines.
+        x.rules.retain(|(what, _, _)| what != SYSTEMCTL_BIN);
+        x.on(SYSTEMCTL_BIN, fails("test-bus"));
+        let said = step(&mut x, &home, &home, &get);
+        assert_eq!(said.unapplied.len(), 1);
+        assert!(said.lines.contains(&said.unapplied[0]));
     }
 
     /// The step over floorplan pinned at v1.2.0 and granted at C, with a

@@ -474,6 +474,19 @@ fn disable_and_remove_write_the_settings_after_a_yes() {
         64,
         "usage",
     );
+    for bad in [
+        &["0"][..],
+        &["1e6"],
+        &["1000000000"],
+        &[],
+        &["5", "--tokens", "6"],
+        &["5", "v1.0.0"],
+    ] {
+        let words = [&["update", "floorplan", "--tokens"], bad].concat();
+        refused(&words, 64, "usage");
+    }
+    let both = ["update", "guard", "--yes", PIN, "--tokens", "5"];
+    refused(&both, 64, "names no such plugin");
     refused(&["update", "guard"], 64, "names no such plugin");
     for verb in ["disable", "remove"] {
         refused(&[verb], 64, "usage");

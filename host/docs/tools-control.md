@@ -378,7 +378,7 @@ tehas plugin review <name> [<commit>|<version>] [--json]
 tehas plugin check <dir> [--json]
 tehas plugin disable <name> [--yes <commit>]
 tehas plugin remove <name> [--yes <commit>]
-tehas plugin update <name> [<version>|<commit>] [--yes <commit>]
+tehas plugin update <name> [<version>|<commit>] [--tokens <number>] [--yes <commit>]
 tehas plugin take <name> <commit> < <pack>
 tehas plugin test <dir> [--filter <text>] [--json]
 ```

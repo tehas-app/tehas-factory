@@ -139,8 +139,9 @@ the next update; its rows in the state store stay.
 
 `tehas plugin update <name>` moves a plugin to the newest final release of its
 repository, and not to an older one than the version set. For a plugin that is
-pinned at a commit it says that it cannot tell which is newer. `tehas plugin update <name> <version>` moves it to
-that version, and a whole commit in its place to that commit.
+pinned at a commit it says that it cannot tell which is newer. `tehas plugin
+update <name> <version>` moves it to that version, and a whole commit in its
+place to that commit.
 
 It shows what `tehas plugin review` shows of the new commit: what changed,
 each ask and the two lines to write. It names what is asked beyond the grants
@@ -149,12 +150,21 @@ of `tehas update`, for every plugin. The commit you were shown is the commit
 that is written: when the tag moves meanwhile, the step refuses the plugin and
 uses nothing of the other commit.
 
+A plugin that asks for the model names how many tokens one run may spend, and
+the yes to the grants is the yes to that number. What is written is the lower
+of the ask and what you gave before, never more: when the new version asks for
+more, the command says so and names the command that gives it. `--tokens
+<number>` gives less, or lifts what you gave as far as the ask. It is needed
+when the plugin names no number.
+
 `--yes <commit>` stands in for the question: the whole commit the version is
-at. It does not answer for an ask that is added; run the command without it
-then. Refused before the question are a version with an ask this release
-cannot grant, one that requires another tehas, and the first `model:<tokens>`
-grant: how many tokens one run may spend is yours to say, so write those two
-lines yourself.
+at. It does not answer for an ask that is added or for more tokens; run the
+command without it then. Refused before the question are a version with an ask
+this release cannot grant and one that requires another tehas.
+
+When the settings name that version already and the plugin is not on, after a
+run that was cut short for one, the command runs the plugins' step without a
+question and writes nothing.
 
 ### Turn one off
 
