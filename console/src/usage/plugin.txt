@@ -107,14 +107,16 @@ the plugin's name from the manifest, shows what review shows and the lines
 it writes to instance.env, asks for one yes and runs the plugins' step of
 tehas update. A plugin on TEHAS_PLUGINS_OFF comes back at the version it is
 pinned at when none is named. With plugins off in this factory it turns them
-on, names each other plugin that starts with it, and says that nothing runs
-until tehas update. A no leaves nothing of the plugin on the host.
+on, names each other plugin that starts with it, and says so of one that was
+built here before: its hooks and skills act at once, everything else after
+tehas update. A no leaves nothing of the plugin on the host.
 
 --tokens and --yes are as for update: --yes answers for no ask that was not
 granted before, so a new plugin that asks for something needs a person, and
 for no other plugin that starts too. Exit 0 written, or on in the settings
-already; 64 no address that the settings take, or the plugin is there at
-another version, which update moves; 1, 3, 75 and 78 as update.
+already; 64 no address that the settings take, or the plugin is on already
+at another version, with other tokens or not granted yet, which is for
+update; 1, 3, 75 and 78 as update.
 
 disable turns a plugin off at once: it adds the name to TEHAS_PLUGINS_OFF in
 instance.env, takes its views off the menu and restarts the gate. Its pin,

@@ -146,9 +146,11 @@ name is the one its manifest gives. Until the yes nothing of the plugin is
 kept on the host.
 
 With plugins off in the factory the lines have `TEHAS_PLUGIN=on` among them,
-and the question names every other plugin that this starts. The end then says
-that the plugin is not running yet: run `tehas update`, which installs the
-gate.
+and the question names every other plugin that this starts. A plugin that was
+built here before acts with its hooks and skills once the lines are written;
+the rest waits for `tehas update`, which installs the gate. The gate needs
+`TEHAS_DOMAIN` and `TEHAS_PLUGIN_ACCESS`, view or not, and the command says
+when one is missing.
 
 `--tokens` and `--yes` are those of [`update`](#move-one-to-another-version).
 `--yes` answers for no ask that nobody has granted, so a new plugin that asks
@@ -189,13 +191,14 @@ question and writes nothing.
 
 ### Turn one off
 
-`tehas plugin disable <name>` turns a plugin off at once. It shows the line
-it writes to `TEHAS_PLUGINS_OFF`, asks for one yes, takes the plugin's views
-off the menu and restarts the gate, so everyone signed in to a plugin's view
-signs in again. The pin, the grants, the folder and the runs stay. For a name
-that is on the list already it writes nothing and asks nothing, and turns the
+`tehas plugin disable <name>` turns a plugin off at once. It shows the line it
+writes to `TEHAS_PLUGINS_OFF`, asks for one yes, takes the plugin's views off
+the menu and restarts the gate, so everyone signed in to a plugin's view signs
+in again. The pin, the grants, the folder and the runs stay. For a name that
+is on the list already it writes nothing and asks nothing, and turns the
 plugin off if the host still serves it. To turn a plugin on again, run `tehas
-plugin enable` with its address: it comes back at the version it is pinned at.
+plugin enable` with its address: it comes back at the version it is pinned at,
+from the host's own copy, so its repository need not answer.
 
 `tehas plugin remove <name>` takes the pin, the grants and the folder away.
 The runs stay in the state store.

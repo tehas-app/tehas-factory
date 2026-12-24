@@ -10,6 +10,7 @@ use super::{prepare, review, versions};
 use crate::instance_file::{self, Change, Refused};
 use std::fs;
 use std::path::{Path, PathBuf};
+use tehas_core::plugin::state::Word;
 use tehas_core::plugin::{self, version_pin, At, Entry, Pin, Pinned};
 use tehas_core::settings::load::Host;
 use tehas_core::{exit, features, grammar};
@@ -37,6 +38,12 @@ pub fn address(word: &str) -> Result<(String, Option<String>), String> {
     let is_at = |at: &str| grammar::commit_id(at) || version_pin::is_tag(at);
     let (url, at) = match word.rsplit_once('@') {
         Some((url, at)) if is_at(at) => (url, Some(at)),
+        Some((url, _)) if url.trim_start_matches("https://").contains('/') => {
+            return Err(
+                "after the @ comes a version's tag, v<major>.<minor>.<patch>, or the whole commit"
+                    .to_string(),
+            );
+        }
         _ => (word, None),
     };
     if url.contains(char::is_whitespace) {
@@ -107,6 +114,9 @@ fn name(x: &mut dyn Exec, work: &Path, url: &str, commit: &str) -> Result<String
     prepare::fetched(x, work, &pin, commit).map_err(failed)?;
     let read = prepare::read(x, work, UNNAMED, commit).map_err(failed)?;
     let name = read.raw["name"].as_str().filter(|n| plugin::is_name(n));
+    if read.raw.is_null() {
+        return Err(no("its tehas-plugin.json is no JSON".to_string()));
+    }
     let name = name.ok_or_else(|| {
         no("its tehas-plugin.json gives no plugin name: 1 to 12 characters of a-z and 0-9, a letter first".to_string())
     })?;
@@ -142,6 +152,43 @@ fn on_already(of: &Pinned, asked: &Asked, person: &mut Person) -> Result<String,
     ))
 }
 
+/// Whether the host built the plugin at the commit its settings name. Its
+/// hooks and skills are taken as soon as the settings turn plugins on; only a
+/// view waits for the menu and the gate.
+fn built(home: &Path, of: &Pinned) -> bool {
+    let state = prepare::read_state(home, &of.entry.name);
+    let commit = of.pin.as_ref().map(|p| p.commit.as_str());
+    state.is_some_and(|s| s.state == Word::Ready && Some(s.commit.as_str()) == commit)
+}
+
+/// What a person reads of a factory whose plugins the lines turn on.
+fn switched(get: &dyn Fn(&str) -> String, home: &Path, others: &[&Pinned], person: &mut Person) {
+    (person.tell)("Plugins are off in this factory: TEHAS_PLUGIN=on turns all of them on.");
+    if !others.is_empty() {
+        let named = |p: &&Pinned| {
+            let before = if built(home, p) {
+                ", built here before: its hooks and skills act once the lines are written"
+            } else {
+                ""
+            };
+            format!(
+                "It starts {} too ({}@{}){before}",
+                p.entry.name,
+                p.entry.url,
+                at_of(&p.entry)
+            )
+        };
+        others.iter().map(named).for_each(|l| (person.tell)(&l));
+    }
+    for needs in ["TEHAS_DOMAIN", "TEHAS_PLUGIN_ACCESS"] {
+        if get(needs).is_empty() {
+            (person.tell)(&format!(
+                "{needs} is not set: the gate of the views, which tehas update installs, does not start without it"
+            ));
+        }
+    }
+}
+
 /// The verb, run. Ok is what is said at the end.
 pub fn run(
     x: &mut dyn Exec,
@@ -165,10 +212,25 @@ pub fn run(
         return on_already(of, &asked, person);
     }
     let work = Scratch(review::scratch_dir().map_err(failed)?);
-    // One that is there and off comes back as it was, unless a version is named.
-    let at = asked.at.or(here.map(|p| at_of(&p.entry)));
-    let goal = goal(x, &work.0, url, at)?;
-    let name = name(x, &work.0, url, &goal.commit)?;
+    // One that is there and off comes back as it was, unless a version is
+    // named: from the host's own store, so a silent repository is no matter.
+    let stored = here.filter(|_| asked.at.is_none());
+    let stored = stored.and_then(|p| Some((p, p.pin.as_ref()?)));
+    let (from, goal, name) = match stored {
+        Some((of, pin)) => {
+            let goal = Goal {
+                commit: pin.commit.clone(),
+                tag: of.version().map(str::to_string),
+            };
+            (g.home, goal, pin.name.clone())
+        }
+        None => {
+            let at = asked.at.or(here.map(|p| at_of(&p.entry)));
+            let goal = goal(x, &work.0, url, at)?;
+            let name = name(x, &work.0, url, &goal.commit)?;
+            (work.0.as_path(), goal, name)
+        }
+    };
     let of = pinned.iter().find(|p| p.entry.name == name);
     if let Some(of) = of.filter(|p| p.entry.url != url) {
         return Err(no(format!(
@@ -188,12 +250,14 @@ pub fn run(
         commit: goal.commit.clone(),
     });
     let look = review::Given {
-        home: &work.0,
+        home: from,
         vetted: vetted(&name, &goal.commit),
         ..*look
     };
     let set = of.is_some_and(|p| at_of(&p.entry) == goal.at());
     let mut r = raise::judged(x, g.home, &look, (&pin, &goal, set), person)?;
+    // Before the question: Ctrl-C at it is a no, and ends without a drop.
+    drop(work);
     let added = raise::added(&r);
     let tokens = (r.grants.as_ref().and_then(|g| g.tokens), asked.tokens);
     let budget = raise::budget(&r, asked.tokens, &goal)?;
@@ -232,16 +296,10 @@ pub fn run(
     for line in instance_file::shown(&changes) {
         (person.tell)(&line);
     }
-    let others = pinned.iter().map(|p| &p.entry);
-    let others: Vec<String> = others
-        .filter(|e| !on && e.name != name && !is_off(&e.name))
-        .map(|e| format!("{} ({}@{})", e.name, e.url, at_of(e)))
-        .collect();
+    let others = pinned.iter().filter(|p| !on && p.entry.name != name);
+    let others: Vec<&Pinned> = others.filter(|p| !is_off(&p.entry.name)).collect();
     if !on {
-        (person.tell)("Plugins are off in this factory: TEHAS_PLUGIN=on turns all of them on.");
-    }
-    if !others.is_empty() {
-        (person.tell)(&format!("It starts these too: {}", others.join(", ")));
+        switched(get, g.home, &others, person);
     }
     let yes = asked.yes == Some(goal.commit.as_str());
     raise::beyond_yes(yes, &added, tokens)?;
@@ -256,13 +314,18 @@ pub fn run(
     agreed(is, asked.yes, person.ask)?;
     let _held = hold(g.home)?;
     edit.write().map_err(unwritten)?;
-    if let Some(tag) = &goal.tag {
+    if let (Some(tag), None) = (&goal.tag, stored) {
         // Only for a repository that is silent when the step asks it again.
         let at = (name.as_str(), url, tag.as_str());
         let now = tehas_core::time::now();
         if let Err(why) = versions::remember(g.home, at, &goal.commit, now) {
             (person.tell)(&why);
         }
+    }
+    if !on && set && of.is_some_and(|p| built(g.home, p)) {
+        return Ok(format!(
+            "{name} was built here before, so its hooks and skills act from now on. Its views do NOT run yet: run tehas update"
+        ));
     }
     if !on {
         return Ok(format!(
@@ -282,6 +345,7 @@ mod tests {
     use super::*;
     use tehas_core::env_file;
     use tehas_core::models::ModelFile;
+    use tehas_core::plugin::state::State;
 
     const A: &str = "0123456789abcdef0123456789abcdef01234567";
     const C: &str = "cccccccccccccccccccccccccccccccccccccccc";
@@ -418,6 +482,11 @@ mod tests {
         assert_eq!(f.file(), f.text);
         assert!(!prepare::dir(&f.home(), "c").exists());
         assert!(!prepare::dir(&f.home(), UNNAMED).exists());
+        let work = Scratch(review::scratch_dir().unwrap());
+        let at = work.0.clone();
+        assert!(at.is_dir());
+        drop(work);
+        assert!(!at.exists());
     }
 
     #[test]
@@ -440,6 +509,18 @@ mod tests {
             let (rc, why) = got.unwrap_err();
             assert!(rc == 3 && why.contains(says), "{name}: {why}");
             assert_eq!(f.file(), f.text);
+        }
+        for (tokens, says) in [(9001, "more than that"), (400, "")] {
+            let mut f = factory(r#""model:9000""#, AS_IT_IS);
+            let less = Asked {
+                tokens: Some(tokens),
+                ..asked(v1, None)
+            };
+            let (got, told, _) = go(&mut f, less, &mut yes);
+            match got {
+                Ok(_) => assert!(told.contains("model:400'") && f.file().contains("model:400'")),
+                Err((rc, why)) => assert!(rc == 3 && !says.is_empty() && why.contains(says)),
+            }
         }
         let mut f = factory(r#""product""#, AS_IT_IS);
         f.x.rules.retain(|(what, _, _)| what != "ls-remote");
@@ -495,17 +576,37 @@ mod tests {
         let (got, told, steps) = go(&mut f, asked(None, None), &mut yes);
         assert!(got.unwrap().starts_with("c is NOT running yet"));
         assert_eq!(steps, 0);
-        let others = format!("starts these too: a (https://github.com/acme/a@{A}), b (");
+        let others = format!("It starts a too (https://github.com/acme/a@{A})\nIt starts b too (");
         assert!(
             told.contains(&others) && told.contains("  TEHAS_PLUGIN=on\n"),
             "{told}"
         );
         assert!(f.file().contains("\nTEHAS_PLUGIN=on\n"));
+        for needs in ["TEHAS_DOMAIN is not set", "TEHAS_PLUGIN_ACCESS is not set"] {
+            assert!(told.contains(needs), "{told}");
+        }
+        // One that was built before acts at once, and that is said.
+        let mut f = factory("", off);
+        prepare::write_state(&f.home(), "a", &State::new(Word::Ready, A)).unwrap();
+        let (_, told, _) = go(&mut f, asked(None, None), &mut yes);
+        assert!(
+            told.contains(&format!("a@{A}), built here before")),
+            "{told}"
+        );
+        let url = "https://github.com/acme/a";
+        let a = Asked {
+            url,
+            ..asked(None, None)
+        };
+        let mut f = factory("", off);
+        prepare::write_state(&f.home(), "a", &State::new(Word::Ready, A)).unwrap();
+        let (got, _, _) = go(&mut f, a, &mut yes);
+        assert!(got.unwrap().contains("hooks and skills act from now on"));
         // One that the off-list names does not start.
         let off = ("TEHAS_PLUGIN=on\n", "TEHAS_PLUGINS_OFF='a b'\n");
         let mut f = factory("", off);
         let (got, told, _) = go(&mut f, asked(None, Some(C)), &mut unasked);
-        assert!(got.is_ok() && !told.contains("starts these too"), "{got:?}");
+        assert!(got.is_ok() && !told.contains("It starts"), "{got:?}");
     }
 
     #[test]
@@ -522,6 +623,13 @@ mod tests {
                 "TEHAS_PLUGIN=on\nTEHAS_PLUGINS_OFF='a b'\n",
             ),
         );
+        // From the host's own store: nobody asks its repository.
+        for net in ["ls-remote", "fetch --quiet"] {
+            f.x.rules.retain(|(what, _, _)| what != net);
+            f.x.on(net, fails("could not resolve host"));
+        }
+        let repo = prepare::dir(&f.home(), "a").join("repo.git");
+        fs::write(repo.join("HEAD"), "ref: refs/heads/main\n").unwrap();
         let (got, _, _) = go(&mut f, a(None, Some(A)), &mut unasked);
         assert_eq!(got, Ok(format!("a is on at {A}")));
         let on = f
@@ -565,6 +673,11 @@ mod tests {
         ] {
             let why = address(bad).unwrap_err();
             assert!(!why.contains("new"), "{bad}: {why}");
+            assert_eq!(
+                why.starts_with("after the @"),
+                bad.contains("/c@"),
+                "{bad}: {why}"
+            );
         }
     }
 }
