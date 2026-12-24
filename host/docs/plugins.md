@@ -152,9 +152,10 @@ gate.
 
 `--tokens` and `--yes` are those of [`update`](#move-one-to-another-version).
 `--yes` answers for no ask that nobody has granted, so a new plugin that asks
-for something needs a person at a terminal. A view still needs `TEHAS_DOMAIN`
-and `TEHAS_PLUGIN_ACCESS` first: without them the command writes nothing and
-says which is missing.
+for something needs a person at a terminal. Where a script sets a host up,
+write the lines by hand: the refusal shows them. A view still needs
+`TEHAS_DOMAIN` and `TEHAS_PLUGIN_ACCESS` first: without them the command
+writes nothing and says which is missing.
 
 ### Move one to another version
 

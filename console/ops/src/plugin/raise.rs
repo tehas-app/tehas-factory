@@ -307,6 +307,11 @@ pub(super) fn told(
     (person.tell)("Everyone signed in to a plugin's view signs in again.");
 }
 
+/// What is left where `--yes` does not answer, a host that a script sets up
+/// among them. The lines are told before each refusal that says so.
+pub(super) const BY_HAND: &str =
+    "run it without --yes, or write the lines above to instance.env yourself and run tehas update";
+
 /// What `--yes` with the goal's own commit still does not answer for: an ask
 /// that was not granted, and more tokens. One with another commit is refused
 /// by [`agreed`].
@@ -318,7 +323,7 @@ pub(super) fn beyond_yes(
     let no = |why: String| {
         Err(Refused(
             exit::NO,
-            format!("{why}; nothing is written: run it without --yes"),
+            format!("{why}; nothing is written: {BY_HAND}"),
         ))
     };
     if yes && !added.is_empty() {

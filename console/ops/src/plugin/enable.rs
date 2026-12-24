@@ -246,9 +246,10 @@ pub fn run(
     let yes = asked.yes == Some(goal.commit.as_str());
     raise::beyond_yes(yes, &added, tokens)?;
     if yes && !others.is_empty() {
-        return Err(no(
-            "it starts other plugins too, and --yes does not answer for them: run it without --yes"
-                .to_string(),
+        let why = "it starts other plugins too, and --yes does not answer for them";
+        return Err(Refused(
+            exit::NO,
+            format!("{why}; nothing is written: {}", raise::BY_HAND),
         ));
     }
     let is = (Some(goal.commit.as_str()), "the version asked for is at");
@@ -468,6 +469,17 @@ mod tests {
             assert!(rc == 3 && why.contains(says), "{why}");
         }
         assert_eq!(f.file(), f.text);
+        // A script's way: the refusal points at the lines, all of them told.
+        let (got, told, _) = go(&mut f, asked(None, Some(C)), &mut unasked);
+        assert!(got
+            .unwrap_err()
+            .1
+            .contains("write the lines above to instance.env"));
+        assert!(
+            told.contains(&format!("  TEHAS_PLUGIN_GRANTS_C='{C} product'\n")),
+            "{told}"
+        );
+        assert!(told.contains(&format!(" c={URL}@v1.0.0'\n")), "{told}");
         let mut f = factory("", AS_IT_IS);
         let (got, _, _) = go(&mut f, asked(None, Some(C)), &mut unasked);
         assert!(got.is_ok(), "{got:?}");
