@@ -97,6 +97,46 @@ fn an_adapter_that_asks_for_nothing_is_shown_as_one_with_where_it_wants_to_go() 
     assert_eq!((f.kind, f.origins.len()), (Kind::Plugin, 1));
 }
 
+/// An origin that says no credential goes there is shown with one where a row
+/// of the reach sends one there all the same, or git signs in there. A person
+/// decides by this word.
+#[test]
+fn a_credential_that_a_row_or_git_sends_is_shown_at_its_origin() {
+    let two = [
+        ("web", "https://example.com", false),
+        ("files", "https://files.example.com", false),
+    ];
+    let shown = |rows: &[&str], git: Option<&str>| -> Vec<bool> {
+        let mut m: Value = serde_json::from_slice(&adapter(&two)).unwrap();
+        let row = |class: &&str| {
+            json!({"origin": "web", "method": "GET", "path": format!("/{class}"), "vars": {},
+                "keys": {}, "body": null, "credential": class, "methods": ["depot.seek"]})
+        };
+        m["adapter"]["reach"] = json!({
+            "roots": [{"origin": "web", "path": "/yards/{owner}/{name}", "barred": []}],
+            "exact": rows.iter().map(row).collect::<Vec<_>>(),
+            "persisted": null, "search": null,
+            "answers": {"data": "note", "roots": {}, "identity": {"at": ["at"], "number": "no",
+                "name": "who"}, "references": [], "accounts": [], "account_keys": [],
+                "self_keys": [], "stub_keys": [], "bare_keys": [], "connection": [],
+                "items": "nodes", "linked": []}});
+        if let Some(git) = git {
+            m["adapter"]["git_root"] = json!(git);
+        }
+        let f = read(m.to_string().as_bytes(), "demo").unwrap_or_else(|w| panic!("{w:?}"));
+        f.origins.iter().map(|o| o.credential).collect()
+    };
+    // The origins stand in the order of their ids: files, then web.
+    assert_eq!(shown(&[], None), [false, false]);
+    assert_eq!(shown(&["none"], None), [false, false]);
+    assert_eq!(shown(&["none", "factory"], None), [false, true]);
+    assert_eq!(shown(&["person"], None), [false, true]);
+    assert_eq!(
+        shown(&["none"], Some("https://example.com/")),
+        [false, true]
+    );
+}
+
 /// A caller that knows the face from before its kind and its origins: this
 /// has to compile as it stands.
 #[test]

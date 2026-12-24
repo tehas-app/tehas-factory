@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 use crate::grant::check;
 use crate::manifest::{self, Manifest};
 use crate::review::{self, does, Said};
+use crate::shapes::git_host;
 use crate::shown::{printed, shown};
 use crate::{ask_v2, grants, held, is_name, Cap, Grants};
 
@@ -54,7 +55,8 @@ pub struct Origin {
     /// `https://` and the host, as a grant names it: lowercase ASCII, so a
     /// name of other letters stands in its `xn--` form.
     pub url: String,
-    /// Whether what goes there carries a credential.
+    /// Whether a credential goes there: with the origin itself, with a row
+    /// of the adapter's reach alone, or with git.
     pub credential: bool,
 }
 
@@ -185,10 +187,24 @@ fn face(m: &Manifest) -> Face {
             .map(|o| Origin {
                 id: plain(&o.id),
                 url: plain(&o.url),
-                credential: o.credential,
+                credential: o.credential || signed(m, o),
             })
             .collect(),
     }
+}
+
+/// Whether a credential goes to `o` though the origin says none does: a row
+/// of the reach names one for a call there (#5515), or it is where git signs
+/// in.
+fn signed(m: &Manifest, o: &manifest::Origin) -> bool {
+    let Some(a) = &m.adapter else {
+        return false;
+    };
+    let rows = a.reach.iter().flat_map(|r| &r.exact);
+    let git = a.git_root.as_deref().and_then(git_host);
+    rows.filter(|r| r.origin == o.id)
+        .any(|r| r.credential != tehas_ports::Class::None)
+        || git.is_some_and(|host| o.url.strip_prefix("https://") == Some(host))
 }
 
 /// `words` as the factory's own reader of a grants line takes them. Err:
