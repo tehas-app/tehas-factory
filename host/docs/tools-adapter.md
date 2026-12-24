@@ -130,9 +130,9 @@ in 2.1, with the project's id held, as the rest of this section says. Two
 roads lead here: a host updated from 2.1 before its adapter host is set up,
 which in 2.2 keeps it, and a first `tehas setup`, which always runs before
 root's `bootstrap.sh plugins` step. One line on standard error says why, and for what the
-app mints: over every repository it is installed on, with every permission it
-holds, for the host's own token, and for `TEHAS_REPO` alone for every other
-token. While a host token minted that way is kept, each command that is handed
+app mints: always for `TEHAS_REPO` alone, and for the host's own token with
+every permission the app holds. While a host token minted that way is kept,
+each command that is handed
 it asks the adapter host once first, where a socket directory is set. When the
 host answers, its token replaces the kept one and nothing more is said of it.
 Where no host takes the call, the kept token is handed out and the command says
@@ -146,9 +146,9 @@ not be reached, or it refused) ends the command with exit 1 and the host's
 line: nothing is kept and the app mints nothing in this process. Only a
 refusal, or an answer the host could not read, is followed by the question of
 which write the app lacks; a time out or an unreachable code host is not. On that road the
-host's own token asks nothing at the mint: its body is empty and the code host gives it
-the permissions the installation holds, over every repository the app is
-installed on, and an app that holds fewer permissions than the manifest asks
+host's own token names `TEHAS_REPO` at the mint and no permission: the code
+host gives it the permissions the installation holds, on that repository
+alone, and an app that holds fewer permissions than the manifest asks
 still gets it. On both roads the tokens given to containers are narrowed: their
 ask names one repository and the container's own permissions and nothing else,
 and the adapter refuses a mint that names a permission the installation does not
@@ -171,7 +171,11 @@ again when fewer than 10 minutes are left; one command makes it at a time.
 Until then the kept token is used without asking the code host: when the app loses
 `TEHAS_REPO`, or is installed again, commands fail with the old token for up
 to 50 minutes. Removing `~/tehas/state/github/token` and
-`~/tehas/state/adapter-cycle/token` makes the next command make a new one.
+`~/tehas/state/adapter-cycle/token` makes the next command make a new one. Do
+so too after you change `TEHAS_REPO` by hand, with the `token` file of each
+`adapter-*` folder there and of `git-read` and `git-push`: a kept token is for
+the old repository.
+`tehas setup --force` drops them itself.
 The web token and the token go to curl on its standard input, never on its
 command line. Without `--check` it prints the token and nothing else. `--check`
 is [tehas adapter check](#tehas-adapter-check); it mints nothing and prints

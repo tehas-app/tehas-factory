@@ -319,6 +319,30 @@ fn used_in(file: &Path, key: &str) -> Result<String, Fail> {
         .map_err(|why| Bad(format!("{why} (see {})", file.display())))
 }
 
+/// Drops the tokens kept for the repository `was` once the factory works in
+/// `now`: each is for one repository (#5882), and so is the installation.
+/// The login is the App's and stays.
+fn drop_the_tokens_of(was: &str, now: &str, tehas_home: &Path) {
+    if was.is_empty() || was == now {
+        return;
+    }
+    for dir in [
+        TokenDir::App,
+        TokenDir::Access,
+        TokenDir::Release,
+        TokenDir::Cycle,
+        TokenDir::Session,
+        TokenDir::Lend,
+        TokenDir::GitRead,
+        TokenDir::GitPush,
+    ] {
+        let kept = Home::new(tehas_home).token_dir(dir);
+        for name in ["token", "token.expires", "token.app", "installation"] {
+            let _ = fs::remove_file(kept.join(name));
+        }
+    }
+}
+
 fn all(s: &str, ok: impl Fn(char) -> bool) -> bool {
     !s.is_empty() && s.chars().all(ok)
 }
@@ -1395,6 +1419,7 @@ fn files_in(
         }
         Ok(())
     };
+    let kept_repo = value_in(&inst, "TEHAS_REPO");
     fill(&mut g.repo, "TEHAS_REPO")?;
     fill(&mut g.labelers, "TEHAS_ALLOWED_LABELERS")?;
     fill(&mut g.provider, "PI_ENSEMBLE_SUBAGENT_PROVIDER")?;
@@ -1783,6 +1808,7 @@ fn files_in(
         Ok(())
     };
     set(&inst, "TEHAS_REPO", &g.repo, false)?;
+    drop_the_tokens_of(&kept_repo, &g.repo, &tehas_home);
     set(&inst, "TEHAS_ALLOWED_LABELERS", &g.labelers, true)?;
     set(&inst, "PI_ENSEMBLE_SUBAGENT_PROVIDER", &g.provider, false)?;
     set(&inst, "PI_ENSEMBLE_SUBAGENT_MODEL", &g.model, false)?;
@@ -8333,6 +8359,33 @@ mod tests {
             !said.iter().any(|l| l.contains("swept")),
             "no kept App, no sweep word: {said:?}"
         );
+    }
+
+    /// Another repository drops every token kept for the old one, on a host
+    /// with no App of its own too, and a line that reads as no plain value is
+    /// replaced as before. The same repository drops nothing.
+    #[test]
+    fn a_run_for_another_repository_drops_the_tokens_of_the_old_one() {
+        let pins = format!("{PIN_A} {PIN_B}");
+        let endpoint = models_endpoint();
+        let mut args: Vec<String> = up_law_args(&endpoint, &pins)
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        args.push("--force".to_string());
+        for (was, stays) in [("a/b", true), ("a/old", false), ("$ORG/b", false)] {
+            let d = scratch("another-repository");
+            let tehas = kept_app(&d);
+            fs::write(d.join("instance.env"), format!("TEHAS_REPO={was}\n")).unwrap();
+            assert!(files_law(d.path(), &args, d.path()).is_ok(), "{was}");
+            for dir in [TokenDir::App, TokenDir::Cycle, TokenDir::Session] {
+                let kept = Home::new(&tehas).token_dir(dir);
+                for name in ["token", "token.expires", "token.app", "installation"] {
+                    assert_eq!(kept.join(name).exists(), stays, "{was}: {name}");
+                }
+                assert!(kept.join("login").exists(), "{was}");
+            }
+        }
     }
 
     /// The files run resolves its tehas home by the load's rule, not by
