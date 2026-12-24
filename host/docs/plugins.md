@@ -92,8 +92,9 @@ lines. `TEHAS_PLUGINS` also takes [a version](#pin-a-version) in its place.
 setting.
 
 1. **Pin it.** Add `<name>=<url>@<commit>` to `TEHAS_PLUGINS`: at most
-   `TEHAS_PLUGINS_MAX` plugins (42 by default), each an `https://` address. A private repository works only when
-   the adapter's app is installed on it.
+   `TEHAS_PLUGINS_MAX` plugins (42 by default), each an `https://` address. One in
+   [a private repository](#a-plugin-in-a-private-repository) needs the
+   adapter's app installed on it.
 2. **Read what it asks.** `tehas plugin review <name>` fetches the pin and
    prints each ask with the line of [the capability
    table](#what-each-capability-gives), whether the model runs on this host
@@ -183,15 +184,37 @@ and the update says so.
 A commit pin asks for no tag and compares no version. It is the way to run a
 commit whose tag and manifest differ.
 
-The tag is asked for without an account and without this host's git
-settings, its proxy and its own certificates included. A private repository
-does not answer that. A commit pin works there only where this host's git
-files can fetch the repository. A repository with neither a default branch
+The tag is asked for without this host's git settings, its proxy and its own
+certificates included, and with no account but the one of [a private
+repository](#a-plugin-in-a-private-repository). A repository with neither a default branch
 nor the tag answers with an empty list, so a tag deleted there is not
 noticed. A repository that names its commits by SHA-256 cannot be pinned.
 
 A tehas before 2.3 stops with 78 on a version. Before you go back to one,
 write the commit of the grants line in place of the tag.
+
+### A plugin in a private repository
+
+Install the adapter's app on the plugin's repository. Its permission to read
+contents is enough. `tehas update` and `tehas plugin review` then ask the code
+host for a token of the app that reads that repository and nothing else, one
+for each question for a tag and one for each fetch. git gets it by its
+environment and sends it to the repository's address alone. It is on no
+command line and in no file.
+
+- This holds for a repository on the app's own code host, a public one
+  included. Any other is asked without it.
+- Where the app is installed, its account is the only one tried.
+- Where it is not, the repository is fetched as before: a credential helper
+  that you set in this host's git files goes on working for the fetch. The
+  tag of a version is then asked for without an account, so pin a commit.
+- An address that this host's git settings change (`insteadOf`) gets no
+  token.
+- An instance with `TEHAS_ADAPTER_UPSTREAM` set holds no key of the app and
+  cannot fetch a private plugin this way.
+
+A refusal says what is missing. Where the code host hides a repository, it
+does not tell one that is private from one that is not there.
 
 ### What the model costs
 

@@ -7,6 +7,7 @@
 //! fetches a commit and reads it for a person to grant. `test` runs a
 //! plugin's built tests on the operator against the fakes (test.rs).
 
+mod account;
 mod annexes;
 // The laws of the annex folders, declared here rather than inside annexes
 // so that the listing's and the update's laws reach the world they build
@@ -1062,6 +1063,7 @@ fn review_main(
         return exit::USAGE;
     };
     let mut x = exec::Host;
+    let mut x = account::WithAccount::of_the_app(&mut x);
     let now = tehas_core::time::now();
     let Target {
         pin,
@@ -1236,7 +1238,7 @@ pub fn update_step(
     let get = |name: &str| env::var(name).unwrap_or_default();
     let instance = crate::settings::instance_dir(&crate::settings::this_environment());
     update::step(
-        &mut exec::Host,
+        &mut account::WithAccount::of_the_app(&mut exec::Host),
         home,
         Path::new(&instance),
         &get,
@@ -2629,7 +2631,7 @@ mod tests {
         );
         for (answer, says) in [
             (ok(&format!("{PIN}\tHEAD\n")), "has no tag v1.2.0"),
-            (fails("no route"), "asked without an account"),
+            (fails("no route"), "no route"),
         ] {
             let mut x = Fake::new();
             x.on("ls-remote", answer);

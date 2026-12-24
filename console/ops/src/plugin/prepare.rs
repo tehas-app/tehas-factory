@@ -122,13 +122,12 @@ pub fn fetched(x: &mut dyn Exec, home: &Path, pin: &Pin, commit: &str) -> Result
     // `timeout` runs git, so the command is given git's environment.
     let f = x.run(&Cmd {
         git: Git::Fetch,
+        asks: Some(pin.url.clone()),
         ..Cmd::new("timeout", fetch::fetch(&repo, &pin.url, commit))
     });
     if !f.ok {
-        return Err(format!(
-            "the fetch of {commit} failed: {}",
-            super::quoted(&f.err)
-        ));
+        let why = f.why.unwrap_or_else(|| super::quoted(&f.err));
+        return Err(format!("the fetch of {commit} failed: {why}"));
     }
     if !has(x) {
         return Err(format!("the fetch did not bring the commit {commit}"));

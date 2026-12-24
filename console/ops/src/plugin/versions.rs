@@ -62,12 +62,13 @@ fn keep(
 }
 
 /// What each tag names, `asked` being the addresses with their tags: all
-/// asked side by side, as nobody.
+/// asked side by side, with no account of the host's own.
 pub fn ask(x: &mut dyn Exec, asked: &[(&str, &str)]) -> Vec<Tag> {
     let cmds: Vec<Cmd> = asked
         .iter()
         .map(|(url, tag)| Cmd {
             git: Git::Stranger,
+            asks: Some(url.to_string()),
             ..Cmd::new("timeout", fetch::tag(url, tag))
         })
         .collect();
@@ -145,7 +146,7 @@ pub fn named(
         Tag::At(commit) => Ok(commit),
         Tag::Gone => Err(format!("{name}: {url} has no tag {version}")),
         Tag::Silent(why) => Err(format!(
-            "{name}: {url} did not say which commit the tag {version} is at, asked without an account: {why}; a commit in place of the version works only where this host's git files can fetch it"
+            "{name}: {url} did not say which commit the tag {version} is at: {why}; a commit in place of the version works only where this host can fetch it"
         )),
     }
 }
@@ -154,6 +155,7 @@ pub fn named(
 fn told(done: &Done, tag: &str) -> Tag {
     match done.exit {
         Some(0) => answer(&done.text(), tag),
+        _ if done.why.is_some() => Tag::Silent(done.why.clone().unwrap_or_default()),
         Some(TIMED_OUT) => Tag::Silent(format!("nothing came in {} seconds", fetch::TAG_LIMIT)),
         _ => Tag::unanswered(&done.err),
     }

@@ -9,6 +9,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use tehas_ports::Secret;
 
 /// How a command's git is given the host's settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,11 +30,49 @@ pub enum Git {
     Stranger,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// An account for one repository, lent to the git of one command. It goes by
+/// the environment, never by the argv, and git sends it to that address
+/// alone.
+#[derive(Clone, Debug)]
+pub struct Lent {
+    /// The repository's address, as the command's git is given it.
+    url: String,
+    /// The header git sends.
+    header: Secret,
+}
+
+impl Lent {
+    pub fn new(url: &str, user: &str, token: &Secret) -> Lent {
+        let pair = format!("{user}:{}", token.expose());
+        let pair = crate::file::base64(pair.as_bytes());
+        Lent {
+            url: url.to_string(),
+            header: Secret::new(format!("Authorization: Basic {pair}")),
+        }
+    }
+
+    /// git's settings for it, over the host's own: no credential helper, so
+    /// nothing else is tried when the repository refuses it, and no header
+    /// but this one.
+    fn settings(&self) -> [(String, &str); 3] {
+        let header = format!("http.{}.extraHeader", self.url);
+        [
+            ("credential.helper".to_string(), ""),
+            (header.clone(), ""),
+            (header, self.header.expose()),
+        ]
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct Cmd {
     pub program: String,
     pub args: Vec<String>,
     pub git: Git,
+    /// The repository a git that goes out asks.
+    pub asks: Option<String>,
+    /// The account it goes with, for [`Git::Fetch`] and [`Git::Stranger`].
+    pub lent: Option<Lent>,
 }
 
 impl Cmd {
@@ -42,6 +81,8 @@ impl Cmd {
             program: program.to_string(),
             args,
             git: Git::No,
+            asks: None,
+            lent: None,
         }
     }
 
@@ -71,6 +112,9 @@ pub struct Done {
     pub out: Vec<u8>,
     /// What it said on standard error, cut to its last lines.
     pub err: String,
+    /// Why it failed, in the host's own words, where the host knows: shown
+    /// whole, in place of `err`.
+    pub why: Option<String>,
 }
 
 impl Done {
@@ -159,7 +203,8 @@ pub fn command(cmd: &Cmd) -> Command {
                 c.env_remove(&k);
             }
         }
-        c.env("GIT_TERMINAL_PROMPT", "0");
+        // Its words are read, so they are the ones it is written with.
+        c.env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C");
     }
     if cmd.git == Git::Stranger {
         // git reads `.netrc` under HOME with every config off, asks
@@ -171,6 +216,14 @@ pub fn command(cmd: &Cmd) -> Command {
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_DIR", "/dev/null")
             .env("HOME", "/dev/null");
+    }
+    if let (Git::Fetch | Git::Stranger, Some(lent)) = (cmd.git, &cmd.lent) {
+        let settings = lent.settings();
+        c.env("GIT_CONFIG_COUNT", settings.len().to_string());
+        for (i, (key, value)) in settings.iter().enumerate() {
+            c.env(format!("GIT_CONFIG_KEY_{i}"), key)
+                .env(format!("GIT_CONFIG_VALUE_{i}"), value);
+        }
     }
     if cmd.git == Git::Local {
         c.env("GIT_CONFIG_NOSYSTEM", "1")
@@ -234,6 +287,7 @@ impl Exec for Host {
                 ok: status.success(),
                 exit: status.code(),
                 signal: status.signal(),
+                why: None,
                 out,
                 err: last_of(&err),
             },
@@ -241,6 +295,7 @@ impl Exec for Host {
                 ok: false,
                 exit: None,
                 signal: None,
+                why: None,
                 out: Vec::new(),
                 err: format!("{}: {e}", cmd.program),
             },
@@ -379,6 +434,7 @@ pub mod fake {
             ok: true,
             exit: Some(0),
             signal: None,
+            why: None,
             out: out.as_bytes().to_vec(),
             err: String::new(),
         }
@@ -389,6 +445,7 @@ pub mod fake {
             ok: false,
             exit: None,
             signal: None,
+            why: None,
             out: Vec::new(),
             err: err.to_string(),
         }
@@ -402,6 +459,7 @@ pub mod fake {
             ok: exit == 0,
             exit: Some(exit),
             signal: None,
+            why: None,
             out: out.as_bytes().to_vec(),
             err: err.to_string(),
         }
@@ -572,6 +630,47 @@ mod tests {
         // The fetch keeps the host's home, with its config and its account.
         let fetch = command(&Cmd::git(Git::Fetch, vec!["version".into()]));
         assert!(!fetch.get_envs().any(|(k, _)| k == "HOME"));
+    }
+
+    #[test]
+    fn an_account_goes_by_the_environment_to_its_address_alone_and_is_never_shown() {
+        let token = Secret::new("test-token");
+        let url = "https://h.example/a/b";
+        for (git, given) in [(Git::Fetch, 3), (Git::Stranger, 3), (Git::Local, 0)] {
+            let cmd = Cmd {
+                lent: Some(Lent::new(url, "test-u", &token)),
+                ..Cmd::git(git, vec!["version".into()])
+            };
+            let made = command(&cmd);
+            let env = |key: &str| {
+                let mut all = made.get_envs();
+                let got = all.find(|(k, _)| *k == key).and_then(|(_, v)| v);
+                got.map(|v| v.to_string_lossy().into_owned())
+            };
+            let header = "Authorization: Basic dGVzdC11OnRlc3QtdG9rZW4=";
+            if given == 3 {
+                assert_eq!(env("GIT_CONFIG_COUNT").as_deref(), Some("3"));
+                for (n, key, value) in [
+                    (0, "credential.helper", ""),
+                    (1, "http.https://h.example/a/b.extraHeader", ""),
+                    (2, "http.https://h.example/a/b.extraHeader", header),
+                ] {
+                    assert_eq!(env(&format!("GIT_CONFIG_KEY_{n}")).as_deref(), Some(key));
+                    let got = env(&format!("GIT_CONFIG_VALUE_{n}"));
+                    assert_eq!(got.as_deref(), Some(value));
+                }
+            } else {
+                assert!(!made.get_envs().any(|(_, v)| v == Some(header.as_ref())));
+            }
+            assert!(!made
+                .get_args()
+                .any(|a| a.to_string_lossy().contains("dGVzd")));
+            let shown = format!("{cmd:?} {}", cmd.line());
+            assert!(
+                !shown.contains("test-token") && !shown.contains("dGVzd"),
+                "{shown}"
+            );
+        }
     }
 
     #[test]

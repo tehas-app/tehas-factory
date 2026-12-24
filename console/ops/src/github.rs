@@ -121,7 +121,7 @@ use tehas_core::home::{Home, TokenDir};
 use tehas_core::lock::Held;
 use tehas_core::{read_only, settings, time};
 use tehas_cycle::renew;
-use tehas_ports::{Outcome, Passing, Sent, Unread};
+use tehas_ports::{Outcome, Passing, Secret, Sent, Unread};
 
 const USAGE: &str =
     "usage: tehasbot adapter-token [--cycle | --session | --lend | --read | --release] [--check]";
@@ -325,21 +325,39 @@ impl App {
     /// [`App::mint`], with what stopped it.
     fn mint_why(&self, installation: &str, narrowing: &Narrowing) -> Result<Vec<u8>, Outcome> {
         let jwt = self.jwt().ok_or(Outcome::SignedOut)?;
-        let url = format!("{}/app/installations/{installation}/access_tokens", api());
-        let body = narrowing.body();
-        let flags = [
-            "-X",
-            "POST",
-            "-H",
-            "Content-Type: application/json",
-            "--data",
-            &body,
-        ];
-        let answer = curl_why(&jwt, &flags, &url);
+        let answer = mint_quiet(&jwt, installation, narrowing);
         if answer.is_err() {
             eprintln!("{}", mint_refused(installation, narrowing));
         }
         answer
+    }
+
+    /// A token that reads the files of `repo` and does nothing else, minted
+    /// for one use: nothing of it is kept, and nothing is said.
+    fn reader_of(&self, repo: &str) -> Result<Secret, NoReader> {
+        let failed = NoReader::Failed;
+        let narrowing = Narrowing::of(repo, tehas_ports::Scope::Files, true)
+            .ok_or(failed("its name is not one the code host gives"))?;
+        if !self.key_readable() {
+            return Err(failed("the app's key is not readable"));
+        }
+        let jwt = self.jwt().ok_or(failed("the app's key does not sign"))?;
+        let installation = match curl_why(&jwt, &[], &installation_place(repo)) {
+            Ok(answer) => serde_json::from_slice::<Value>(&answer)
+                .ok()
+                .and_then(|answer| answer["id"].as_u64())
+                .ok_or(failed("the app's installation could not be read"))?,
+            Err(Outcome::NotFound) => return Err(NoReader::NotInstalled),
+            Err(_) => return Err(failed("the app's installation could not be looked up")),
+        };
+        let answer = mint_quiet(&jwt, &installation.to_string(), &narrowing)
+            .map_err(|_| failed("the code host gave the app no token for it"))?;
+        let token = exchanged(&answer, time::now()).map(|(token, _)| token);
+        match token.filter(|t| is_token(t)) {
+            Some(token) if reads_alone(&answer, repo) => Ok(Secret::new(token)),
+            Some(_) => Err(NoReader::Dropped),
+            None => Err(failed("the code host's answer held no token")),
+        }
     }
 
     /// The id of the app's installation on `repo`, asked of GitHub when the
@@ -1083,6 +1101,57 @@ fn minted_name(answer: &[u8]) -> Option<String> {
     let answer: Value = serde_json::from_slice(answer).ok()?;
     let name = answer["repositories"].get(0)?.get("full_name")?.as_str()?;
     Some(name.to_string())
+}
+
+/// [`App::mint_why`] with the app's JWT, a refusal not said.
+fn mint_quiet(jwt: &str, installation: &str, narrowing: &Narrowing) -> Result<Vec<u8>, Outcome> {
+    let url = format!("{}/app/installations/{installation}/access_tokens", api());
+    let body = narrowing.body();
+    let flags = [
+        "-X",
+        "POST",
+        "-H",
+        "Content-Type: application/json",
+        "--data",
+        &body,
+    ];
+    curl_why(jwt, &flags, &url)
+}
+
+/// Whether the answer of a mint is for the repository `named` and no other,
+/// and gives reading and nothing more.
+fn reads_alone(answer: &[u8], named: &str) -> bool {
+    let Ok(answer) = serde_json::from_slice::<Value>(answer) else {
+        return false;
+    };
+    let one = match answer["repositories"].as_array().map(Vec::as_slice) {
+        Some([one]) => one["full_name"].as_str(),
+        _ => None,
+    };
+    let reads = |all: &serde_json::Map<String, Value>| all.values().all(|level| level == "read");
+    one.is_some_and(|name| name.eq_ignore_ascii_case(named))
+        && answer["permissions"].as_object().is_some_and(reads)
+}
+
+/// Why the app gives no token to read a repository with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NoReader {
+    /// The instance's tokens come from an upstream: it holds no app.
+    Upstream,
+    /// The app is not installed on it, or there is no such repository.
+    NotInstalled,
+    /// The answer was for another repository or gave more than reading.
+    Dropped,
+    Failed(&'static str),
+}
+
+/// A token of the app's that reads the files of `repo` alone, and the name
+/// git sends with it.
+pub(crate) fn reader_of(repo: &str) -> Result<(String, Secret), NoReader> {
+    if names_upstream() {
+        return Err(NoReader::Upstream);
+    }
+    Ok((mint_user(), App::loaded().reader_of(repo)?))
 }
 
 /// What a fresh mint is held to: the project on record of a home's state
@@ -5089,6 +5158,64 @@ mod tests {
             token(&app, &tokens, d.path(), &release(), None, d.path())
         });
         assert_eq!(got, Err(1));
+    }
+
+    /// The reader of one repository (#5861): the mint names it alone and
+    /// asks for reading its contents, and what comes back is held to both.
+    #[test]
+    fn a_reader_is_a_token_for_reading_its_one_repository_or_none() {
+        const PLACE: &str = "GET /repos/acme/tool/installation";
+        const MINT: &str = "POST /app/installations/77/access_tokens";
+        let d = dir("reader");
+        let app = app_of(&d);
+        let answered = |rest: &str| {
+            format!(r#"{{"token":"ghs_test","expires_at":"2099-01-01T00:00:00Z"{rest}}}"#)
+        };
+        let one = r#""repositories":[{"full_name":"Acme/tool"}]"#;
+        let reads = r#""permissions":{"contents":"read","metadata":"read"}"#;
+        let writes = r#""permissions":{"contents":"write","metadata":"read"}"#;
+        let two = r#""repositories":[{"full_name":"acme/tool"},{"full_name":"acme/b"}]"#;
+        let other = r#""repositories":[{"full_name":"acme/b"}]"#;
+        for (rest, want) in [
+            (format!(",{one},{reads}"), Ok("ghs_test")),
+            (format!(",{one},{writes}"), Err(NoReader::Dropped)),
+            (format!(",{two},{reads}"), Err(NoReader::Dropped)),
+            (format!(",{other},{reads}"), Err(NoReader::Dropped)),
+            (format!(",{one}"), Err(NoReader::Dropped)),
+            (format!(",{reads}"), Err(NoReader::Dropped)),
+        ] {
+            let answer = answered(&rest);
+            let f = fake(&[(PLACE, 200, r#"{"id":77}"#), (MINT, 201, &answer)]);
+            let got = against(&f, || app.reader_of("acme/tool"));
+            let got = got.as_ref().map(|t| t.expose()).map_err(|why| *why);
+            assert_eq!(got, want, "{rest}");
+            let bodies = f.bodies.lock().unwrap();
+            let sent = bodies
+                .iter()
+                .map(|(_, b)| b.as_str())
+                .find(|b| b.contains("tool"));
+            let asked = r#"{"repositories":["tool"],"permissions":{"contents":"read"}}"#;
+            assert_eq!(sent, Some(asked));
+        }
+        // Nothing of it is kept.
+        let left = fs::read_dir(d.path()).unwrap().flatten();
+        let left: Vec<_> = left.map(|e| e.path()).filter(|p| *p != app.key).collect();
+        assert!(left.is_empty(), "{left:?}");
+
+        let f = fake(&[]);
+        let got = against(&f, || app.reader_of("acme/tool"));
+        assert_eq!(got.map(|_| ()), Err(NoReader::NotInstalled));
+        let f = fake(&[(PLACE, 502, "")]);
+        let got = against(&f, || app.reader_of("acme/tool"));
+        assert!(matches!(got, Err(NoReader::Failed(_))));
+        let bare = App {
+            id: "5".to_string(),
+            key: d.join("none.pem"),
+        };
+        assert!(matches!(
+            bare.reader_of("acme/tool"),
+            Err(NoReader::Failed(_))
+        ));
     }
 
     /// The release row's mint is held to the repository the instance
