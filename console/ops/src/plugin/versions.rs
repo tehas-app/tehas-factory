@@ -15,7 +15,7 @@ use tehas_core::plugin::Pinned;
 const VERSIONS: &str = "versions.json";
 
 /// The exit of `timeout` when the time ran out.
-const TIMED_OUT: i32 = 124;
+pub(super) const TIMED_OUT: i32 = 124;
 
 /// What the host keeps of a plugin's versions. A file that is not there, or
 /// that does not read, confirms nothing.
@@ -153,9 +153,11 @@ pub fn named(
 
 /// One question's end. Only what git ended well is an answer.
 fn told(done: &Done, tag: &str) -> Tag {
+    if let Some(why) = &done.why {
+        return Tag::Silent(why.clone());
+    }
     match done.exit {
         Some(0) => answer(&done.text(), tag),
-        _ if done.why.is_some() => Tag::Silent(done.why.clone().unwrap_or_default()),
         Some(TIMED_OUT) => Tag::Silent(format!("nothing came in {} seconds", fetch::TAG_LIMIT)),
         _ => Tag::unanswered(&done.err),
     }

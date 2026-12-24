@@ -410,7 +410,8 @@ dispatcher does not take a label's name as proof of what it is: it pins each
 granting label, as the next section says. The host token, the app's own, is
 not narrowed like these container tokens. Where the app mints it in this
 process, it also reaches every repository the app is installed on, so
-install the app only where the factory works.
+install the app only where the factory works. A plugin in a private repository
+is the one exception, with [what it costs](/plugins#a-plugin-in-a-private-repository).
 
 ## Label pins
 

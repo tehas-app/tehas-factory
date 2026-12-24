@@ -1062,8 +1062,8 @@ fn review_main(
         eprintln!("tehas plugin review: TEHAS_PLUGINS names no plugin {name}");
         return exit::USAGE;
     };
-    let mut x = exec::Host;
-    let mut x = account::WithAccount::of_the_app(&mut x);
+    let mut host = exec::Host;
+    let mut x = account::WithAccount::of_the_app(&mut host);
     let now = tehas_core::time::now();
     let Target {
         pin,

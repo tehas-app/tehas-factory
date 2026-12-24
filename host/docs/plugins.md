@@ -155,7 +155,8 @@ name it: `tehas plugin review <name> v1.3.0` prints both lines. Without a
 grants line the plugin is off, and `tehas plugin` says to review it.
 
 Each `tehas update` asks again, all repositories at once and for 10 seconds
-at most, before it fetches anything:
+at most, before it fetches anything. The tokens for repositories the app may
+read come first and take 10 seconds more at most:
 
 | The repository says | The plugin |
 | --- | --- |
@@ -186,9 +187,10 @@ commit whose tag and manifest differ.
 
 The tag is asked for without this host's git settings, its proxy and its own
 certificates included, and with no account but the one of [a private
-repository](#a-plugin-in-a-private-repository). A repository with neither a default branch
-nor the tag answers with an empty list, so a tag deleted there is not
-noticed. A repository that names its commits by SHA-256 cannot be pinned.
+repository](#a-plugin-in-a-private-repository). A repository with neither a
+default branch nor the tag answers with an empty list, so a tag deleted there
+is not noticed. A repository that names its commits by SHA-256 cannot be
+pinned.
 
 A tehas before 2.3 stops with 78 on a version. Before you go back to one,
 write the commit of the grants line in place of the tag.
@@ -202,14 +204,28 @@ for each question for a tag and one for each fetch. git gets it by its
 environment and sends it to the repository's address alone. It is on no
 command line and in no file.
 
-- This holds for a repository on the app's own code host, a public one
-  included. Any other is asked without it.
-- Where the app is installed, its account is the only one tried.
-- Where it is not, the repository is fetched as before: a credential helper
-  that you set in this host's git files goes on working for the fetch. The
-  tag of a version is then asked for without an account, so pin a commit.
-- An address that this host's git settings change (`insteadOf`) gets no
-  token.
+**What it costs.** The app's own token, which the factory works with, can
+reach every repository the app is installed on, with all the app may do there
+([the app's page](/adapter-app)). With the app on a plugin's repository, that
+can include writing the plugin's source. The commit you grant still decides
+what runs.
+
+An app that `tehas setup --new-app` made can be installed only on the account
+that owns it. For a private plugin of another account, set a credential helper
+in this host's git files and pin a commit, or hand over the code with `tehas
+plugin take`.
+
+- A repository on the app's own code host is asked this way, a public one
+  too. Any other is asked without a token.
+- Where the app is installed, its account is the only one tried: no credential
+  helper and no other program of this host is asked.
+- Where it is not, the repository is fetched as before, with a helper that you
+  set. The tag of a version is then asked for without an account, so pin a
+  commit.
+- An address that this host's git settings send to another one (`insteadOf`)
+  gets no token, and no helper is asked for it either.
+- The code host's certificate is always checked when a token goes out, and no
+  redirect is followed: name a repository that moved by its new address.
 - An instance with `TEHAS_ADAPTER_UPSTREAM` set holds no key of the app and
   cannot fetch a private plugin this way.
 

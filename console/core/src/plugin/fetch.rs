@@ -8,7 +8,8 @@ pub const MANIFEST: &str = "tehas-plugin.json";
 pub const FETCH_LIMIT: u32 = 600;
 
 /// The seconds the question for a version's tag may take. All of an update's
-/// are asked side by side, so it is the time of them together.
+/// are asked side by side, so it is the time of them together. An account for
+/// a question is made before it, in a time of its own.
 pub const TAG_LIMIT: u32 = 10;
 
 /// What every git command of a plugin's repository is given: https only, no

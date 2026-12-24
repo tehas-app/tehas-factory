@@ -325,7 +325,7 @@ impl App {
     /// [`App::mint`], with what stopped it.
     fn mint_why(&self, installation: &str, narrowing: &Narrowing) -> Result<Vec<u8>, Outcome> {
         let jwt = self.jwt().ok_or(Outcome::SignedOut)?;
-        let answer = mint_quiet(&jwt, installation, narrowing);
+        let answer = mint_quiet(&jwt, installation, narrowing, "30");
         if answer.is_err() {
             eprintln!("{}", mint_refused(installation, narrowing));
         }
@@ -333,7 +333,7 @@ impl App {
     }
 
     /// A token that reads the files of `repo` and does nothing else, minted
-    /// for one use: nothing of it is kept, and nothing is said.
+    /// for one use: nothing of it is kept, and a refusal is the caller's to say.
     fn reader_of(&self, repo: &str) -> Result<Secret, NoReader> {
         let failed = NoReader::Failed;
         let narrowing = Narrowing::of(repo, tehas_ports::Scope::Files, true)
@@ -342,7 +342,11 @@ impl App {
             return Err(failed("the app's key is not readable"));
         }
         let jwt = self.jwt().ok_or(failed("the app's key does not sign"))?;
-        let installation = match curl_why(&jwt, &[], &installation_place(repo)) {
+        let installation = match curl_why(
+            &jwt,
+            &["--max-time", READER_LIMIT],
+            &installation_place(repo),
+        ) {
             Ok(answer) => serde_json::from_slice::<Value>(&answer)
                 .ok()
                 .and_then(|answer| answer["id"].as_u64())
@@ -350,7 +354,7 @@ impl App {
             Err(Outcome::NotFound) => return Err(NoReader::NotInstalled),
             Err(_) => return Err(failed("the app's installation could not be looked up")),
         };
-        let answer = mint_quiet(&jwt, &installation.to_string(), &narrowing)
+        let answer = mint_quiet(&jwt, &installation.to_string(), &narrowing, READER_LIMIT)
             .map_err(|_| failed("the code host gave the app no token for it"))?;
         let token = exchanged(&answer, time::now()).map(|(token, _)| token);
         match token.filter(|t| is_token(t)) {
@@ -1103,11 +1107,19 @@ fn minted_name(answer: &[u8]) -> Option<String> {
     Some(name.to_string())
 }
 
-/// [`App::mint_why`] with the app's JWT, a refusal not said.
-fn mint_quiet(jwt: &str, installation: &str, narrowing: &Narrowing) -> Result<Vec<u8>, Outcome> {
+/// [`App::mint_why`] with the app's JWT, in `seconds` at most and a refusal
+/// not said.
+fn mint_quiet(
+    jwt: &str,
+    installation: &str,
+    narrowing: &Narrowing,
+    seconds: &str,
+) -> Result<Vec<u8>, Outcome> {
     let url = format!("{}/app/installations/{installation}/access_tokens", api());
     let body = narrowing.body();
     let flags = [
+        "--max-time",
+        seconds,
         "-X",
         "POST",
         "-H",
@@ -1117,6 +1129,10 @@ fn mint_quiet(jwt: &str, installation: &str, narrowing: &Narrowing) -> Result<Ve
     ];
     curl_why(jwt, &flags, &url)
 }
+
+/// The seconds each of a reader's two calls may take: an update asks for its
+/// readers before its questions for the tags, which have ten.
+const READER_LIMIT: &str = "5";
 
 /// Whether the answer of a mint is for the repository `named` and no other,
 /// and gives reading and nothing more.
@@ -1128,7 +1144,13 @@ fn reads_alone(answer: &[u8], named: &str) -> bool {
         Some([one]) => one["full_name"].as_str(),
         _ => None,
     };
-    let reads = |all: &serde_json::Map<String, Value>| all.values().all(|level| level == "read");
+    // GitHub gives `metadata` with every token.
+    let reads = |all: &serde_json::Map<String, Value>| {
+        all.contains_key("contents")
+            && all
+                .iter()
+                .all(|(what, level)| level == "read" && (what == "contents" || what == "metadata"))
+    };
     one.is_some_and(|name| name.eq_ignore_ascii_case(named))
         && answer["permissions"].as_object().is_some_and(reads)
 }
@@ -5174,11 +5196,17 @@ mod tests {
         let one = r#""repositories":[{"full_name":"Acme/tool"}]"#;
         let reads = r#""permissions":{"contents":"read","metadata":"read"}"#;
         let writes = r#""permissions":{"contents":"write","metadata":"read"}"#;
+        let more = r#""permissions":{"contents":"read","issues":"read"}"#;
         let two = r#""repositories":[{"full_name":"acme/tool"},{"full_name":"acme/b"}]"#;
         let other = r#""repositories":[{"full_name":"acme/b"}]"#;
         for (rest, want) in [
             (format!(",{one},{reads}"), Ok("ghs_test")),
             (format!(",{one},{writes}"), Err(NoReader::Dropped)),
+            (format!(",{one},{more}"), Err(NoReader::Dropped)),
+            (
+                format!(",{one},\"permissions\":{{}}"),
+                Err(NoReader::Dropped),
+            ),
             (format!(",{two},{reads}"), Err(NoReader::Dropped)),
             (format!(",{other},{reads}"), Err(NoReader::Dropped)),
             (format!(",{one}"), Err(NoReader::Dropped)),
@@ -5208,6 +5236,16 @@ mod tests {
         let f = fake(&[(PLACE, 502, "")]);
         let got = against(&f, || app.reader_of("acme/tool"));
         assert!(matches!(got, Err(NoReader::Failed(_))));
+        // An instance on an upstream asks nobody.
+        let f = fake(&[]);
+        let got = against(&f, || {
+            env::set_var("TEHAS_ADAPTER_UPSTREAM", "https://adapter.example.org");
+            let got = reader_of("acme/tool");
+            env::remove_var("TEHAS_ADAPTER_UPSTREAM");
+            got
+        });
+        assert_eq!(got.map(|_| ()), Err(NoReader::Upstream));
+        assert!(f.hits.lock().unwrap().is_empty());
         let bare = App {
             id: "5".to_string(),
             key: d.join("none.pem"),

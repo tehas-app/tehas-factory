@@ -5,11 +5,9 @@
 //! commit and the question for a tag go out the same way.
 
 use super::exec::{Cmd, Done, Exec, Lent};
+use super::versions::TIMED_OUT;
 use crate::github::NoReader;
 use tehas_ports::Secret;
-
-/// The exit of `timeout` when the time ran out.
-const TIMED_OUT: i32 = 124;
 
 type Reader = Result<(String, Secret), NoReader>;
 
@@ -40,13 +38,15 @@ impl<'a> WithAccount<'a> {
 
 /// The repository `<owner>/<name>` at `url`, when `origin` holds it: the
 /// host whole, in any case of its letters, and nothing after the name but
-/// `.git`.
+/// `.git` and one slash.
 fn held_by<'u>(origin: &str, url: &'u str) -> Option<&'u str> {
     let host = url.get(..origin.len())?;
     let path = url[origin.len()..].strip_prefix('/')?;
+    let path = path.strip_suffix('/').unwrap_or(path);
     let path = path.strip_suffix(".git").unwrap_or(path);
     let (owner, name) = path.split_once('/')?;
-    let whole = !owner.is_empty() && !name.is_empty() && !name.contains('/');
+    let word = |w: &str| !["", ".", ".."].contains(&w) && !w.contains('/');
+    let whole = word(owner) && word(name);
     (origin.starts_with("https://") && host.eq_ignore_ascii_case(origin) && whole).then_some(path)
 }
 
@@ -70,31 +70,75 @@ fn out(origin: Option<&str>, reader: &(dyn Fn(&str) -> Reader + Sync), cmd: &Cmd
         }
         Err(why) => Some(why),
     };
-    if without == Some(NoReader::Dropped) {
-        eprintln!("tehas: the token the code host gave for {repo} was not for reading it alone, and is dropped");
+    match without {
+        Some(NoReader::Dropped) => eprintln!(
+            "tehas: the token the code host gave for {repo} was not for reading it alone, and is dropped"
+        ),
+        Some(NoReader::Failed(why)) => {
+            eprintln!("tehas: {repo} is asked without the account of the adapter's app: {why}");
+        }
+        _ => {}
     }
     let asked = Some((repo.to_string(), without));
     Out { cmd, asked }
 }
 
-/// The end of a command that asked a repository of the app's code host: what
-/// git said is told in our words, as its own can hold what the code host
-/// answered.
+/// The end of a command that asked a repository of the app's code host. What
+/// git said is told in our words where we know them. The rest is git's own,
+/// as for any other host, but never of a run that had the account.
 fn told(mut done: Done, asked: Option<(String, Option<NoReader>)>) -> Done {
-    if let (false, Some((repo, without))) = (done.ok, asked) {
-        done.why = Some(why(&done, &repo, without));
+    let Some((repo, without)) = asked.filter(|_| !done.ok) else {
+        return done;
+    };
+    done.why = why(&done, &repo, without);
+    if done.why.is_none() && without.is_none() {
+        let end = done.exit.map_or("a signal".to_string(), |n| n.to_string());
+        done.why = Some(format!(
+            "git ended with {end}, asked with the account of the adapter's app"
+        ));
+    }
+    if done.why.is_some() {
         done.err = String::new();
     }
     done
 }
 
-fn why(done: &Done, repo: &str, without: Option<NoReader>) -> String {
-    let said = |all: &[&str]| all.iter().any(|w| done.err.contains(w));
+fn why(done: &Done, repo: &str, without: Option<NoReader>) -> Option<String> {
     if done.exit == Some(TIMED_OUT) {
-        return "it did not end in its time".to_string();
+        return Some("the code host gave no answer in time".to_string());
     }
+    // The repository's own name is none of git's words.
+    let words = done.err.replace(repo, "");
+    let said = |all: &[&str]| all.iter().any(|w| words.contains(w));
     if said(&["not our ref", "couldn't find remote ref"]) {
-        return format!("{repo} has no such commit");
+        return Some(format!("{repo} has no such commit"));
+    }
+    if said(&["returned error: 30", "url base from redirection"]) {
+        return Some(format!("the code host sends {repo} elsewhere, and no redirect is followed: name its address of today"));
+    }
+    if said(&["certificate"]) {
+        return Some("the code host's certificate could not be checked".to_string());
+    }
+    if said(&["No space left on device"]) {
+        return Some("no space is left on this host".to_string());
+    }
+    if said(&["returned error: 407", "from proxy after CONNECT"]) {
+        return Some("this host's proxy refused it".to_string());
+    }
+    if said(&["returned error: 429"]) {
+        return Some("the code host takes no more questions for now".to_string());
+    }
+    if said(&[
+        "Could not resolve",
+        "Failed to connect",
+        "Couldn't connect",
+        "Connection refused",
+        "Connection reset",
+        "Connection timed out",
+        "Operation timed out",
+        "returned error: 5",
+    ]) {
+        return Some("the code host was not reached, or has a fault of its own".to_string());
     }
     let refused = [
         "could not read Username",
@@ -105,30 +149,16 @@ fn why(done: &Done, repo: &str, without: Option<NoReader>) -> String {
         "returned error: 404",
     ];
     if !said(&refused) {
-        let unreached = [
-            "Could not resolve",
-            "Failed to connect",
-            "Couldn't connect",
-            "onnection",
-            "timed out",
-            "returned error: 5",
-        ];
-        return match done.exit {
-            _ if said(&unreached) => {
-                "the code host was not reached, or has a fault of its own".to_string()
-            }
-            Some(n) => format!("git ended with {n}"),
-            None => "git did not end by itself".to_string(),
-        };
+        return None;
     }
     let private = format!("{repo} is private or is not there");
-    match without {
+    Some(match without {
         None => format!("the account of the adapter's app may not read {repo}, there is none, or git's settings here change its address"),
         Some(NoReader::NotInstalled) => format!("{private}, and the adapter's app is not installed on it: install the app on it"),
         Some(NoReader::Upstream) => format!("{private}, and an instance with TEHAS_ADAPTER_UPSTREAM set has no account to fetch a private plugin with"),
         Some(NoReader::Dropped) => format!("{private}, and the token the code host gave was not for reading it alone"),
         Some(NoReader::Failed(why)) => format!("{private}, and the adapter's app has no account for it: {why}"),
-    }
+    })
 }
 
 impl Exec for WithAccount<'_> {
@@ -139,18 +169,19 @@ impl Exec for WithAccount<'_> {
 
     fn run_all(&mut self, cmds: &[Cmd]) -> Vec<Done> {
         let (origin, reader) = (self.origin.as_deref(), self.reader);
+        let bare = |c: &Cmd| Out {
+            cmd: c.clone(),
+            asked: None,
+        };
+        // All at once, as the questions themselves: together they take as long
+        // as the slowest.
         let outs: Vec<Out> = std::thread::scope(|s| {
             let made: Vec<_> = cmds
                 .iter()
                 .map(|c| s.spawn(move || out(origin, reader, c)))
                 .collect();
-            let bare = |c: &Cmd| Out {
-                cmd: c.clone(),
-                asked: None,
-            };
-            made.into_iter()
-                .zip(cmds)
-                .map(|(m, c)| m.join().unwrap_or_else(|_| bare(c)))
+            let ends = made.into_iter().zip(cmds);
+            ends.map(|(m, c)| m.join().unwrap_or_else(|_| bare(c)))
                 .collect()
         });
         let (cmds, asked): (Vec<_>, Vec<_>) = outs.into_iter().map(|o| (o.cmd, o.asked)).unzip();
@@ -206,7 +237,10 @@ mod tests {
             ("https://code.example@evil.example/a/b", None),
             ("http://code.example/a/b", None),
             ("https://code.example/a/b/c", None),
-            ("https://code.example/a/b/", None),
+            ("https://code.example/a/b/", Some("a/b")),
+            ("https://code.example/a/b//", None),
+            ("https://code.example/a/...git", None),
+            ("https://code.example/../b", None),
             ("https://code.example/a", None),
             ("https://code.example/a/.git", None),
             ("https://code.example", None),
@@ -237,6 +271,24 @@ mod tests {
         with.run(&cmds[0]);
         let lent: Vec<bool> = x.0.iter().map(|c| c.lent.is_some()).collect();
         assert_eq!(lent, [true, false, true, false, true]);
+        for cmd in x.0.iter().filter(|c| c.lent.is_some()) {
+            let url = cmd.asks.as_deref().unwrap();
+            let token = format!(
+                "test-u:test-{}",
+                url.trim_start_matches("https://code.example/")
+            );
+            let header = tehas_core::file::base64(token.as_bytes());
+            let made = super::super::exec::command(cmd);
+            let env: Vec<String> = made
+                .get_envs()
+                .filter_map(|(_, v)| Some(v?.to_string_lossy().into_owned()))
+                .collect();
+            assert!(
+                env.contains(&format!("Authorization: Basic {header}")),
+                "{url}"
+            );
+            assert!(env.contains(&format!("http.{url}.extraHeader")), "{url}");
+        }
         let mut minted = minted.into_inner().unwrap();
         minted.sort();
         assert_eq!(minted, ["a/b", "a/b", "a/c"]);
@@ -284,8 +336,26 @@ mod tests {
                 "SECRET upload-pack: not our ref 01",
                 "has no such commit",
             ),
+            (
+                token("a/b"),
+                128,
+                "SECRET returned error: 301",
+                "its address of today",
+            ),
+            (
+                Err(NoReader::NotInstalled),
+                128,
+                "SECRET server certificate",
+                "certificate",
+            ),
+            (
+                token("a/b"),
+                128,
+                "SECRET returned error: 503",
+                "not reached",
+            ),
             (token("a/b"), 3, "SECRET", "git ended with 3"),
-            (token("a/b"), 124, "SECRET", "in its time"),
+            (token("a/b"), 124, "SECRET", "no answer in time"),
         ] {
             let reader = move |_: &str| match &reader {
                 Ok((user, token)) => Ok((user.clone(), token.clone())),
@@ -299,6 +369,17 @@ mod tests {
             assert!(!why.contains("SECRET") && done.err.is_empty(), "{why}");
             // Another host's words stay as they are.
             assert_eq!(with.run(&asks("https://h.example/a/b")).err, err);
+        }
+    }
+
+    #[test]
+    fn a_failure_without_an_account_that_we_have_no_words_for_keeps_gits() {
+        let none = |_: &str| -> Reader { Err(NoReader::NotInstalled) };
+        for err in ["fatal: early EOF", "fatal: connection-pool: odd"] {
+            let mut x = Seen(Vec::new(), exited(128, "", err));
+            let mut with = WithAccount::new(&mut x, Some(ORIGIN.to_string()), &none);
+            let done = with.run(&asks("https://code.example/a/connection-pool"));
+            assert_eq!((done.err.as_str(), done.why), (err, None));
         }
     }
 
@@ -373,7 +454,17 @@ mod tests {
         for git in [Git::Fetch, Git::Stranger] {
             let got = heard(&|at| {
                 let lent = |of: &str, asked: &str| {
-                    let words = ["-c", "http.followRedirects=false", "ls-remote"];
+                    // What a host's own git config may hold: a redirect allowed
+                    // for the code host, and a program that is asked.
+                    let words = [
+                        "-c",
+                        "http.followRedirects=false",
+                        "-c",
+                        &format!("http.{at}/.followRedirects=true"),
+                        "-c",
+                        "core.askPass=echo",
+                        "ls-remote",
+                    ];
                     let mut words = words.map(str::to_string).to_vec();
                     words.push(format!("{at}{asked}"));
                     let token = Secret::new("test-token");

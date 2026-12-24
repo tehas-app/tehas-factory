@@ -17,14 +17,16 @@ pub enum Git {
     /// Not git: the environment as it is.
     No,
     /// The fetch: no `GIT_*` of the environment, and no prompt, so only the
-    /// host's own config, with its credential helper, speaks for it.
+    /// host's own config, with its credential helper, speaks for it, unless
+    /// the command is lent an account.
     Fetch,
     /// A read of the repository: no config of the host or the system
     /// but a file the repository's own includes, and the settings of
     /// [`PINNED`] over the repository's own, so no program those settings
     /// name runs, and nothing is fetched.
     Local,
-    /// A question to a repository as nobody: no config of the host, the
+    /// A question to a repository as nobody, or with the account the command
+    /// is lent alone: no config of the host, the
     /// system or a repository, no account from a `.netrc` or a program that
     /// is asked for one, and no prompt.
     Stranger,
@@ -51,15 +53,21 @@ impl Lent {
         }
     }
 
-    /// git's settings for it, over the host's own: no credential helper, so
-    /// nothing else is tried when the repository refuses it, and no header
-    /// but this one.
-    fn settings(&self) -> [(String, &str); 3] {
-        let header = format!("http.{}.extraHeader", self.url);
+    /// git's settings for it, over the host's own. Those of `http` name the
+    /// address, as git takes the closer name before the later setting: a
+    /// redirect the host allows for the code host would carry the header on.
+    /// Nothing else is tried when the repository refuses it, and nothing of
+    /// git's runs on with it when the fetch has ended.
+    fn settings(&self) -> [(String, &str); 7] {
+        let http = |key: &str| format!("http.{}.{key}", self.url);
         [
             ("credential.helper".to_string(), ""),
-            (header.clone(), ""),
-            (header, self.header.expose()),
+            ("maintenance.auto".to_string(), "false"),
+            (http("followRedirects"), "false"),
+            (http("sslVerify"), "true"),
+            (http("proactiveAuth"), "none"),
+            (http("extraHeader"), ""),
+            (http("extraHeader"), self.header.expose()),
         ]
     }
 }
@@ -218,6 +226,12 @@ pub fn command(cmd: &Cmd) -> Command {
             .env("HOME", "/dev/null");
     }
     if let (Git::Fetch | Git::Stranger, Some(lent)) = (cmd.git, &cmd.lent) {
+        // No program is asked for an account in its place, and no trace that
+        // the host's config names writes it down.
+        c.env_remove("SSH_ASKPASS").env("GIT_ASKPASS", "");
+        for trace in ["GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_PERF"] {
+            c.env(trace, "0");
+        }
         let settings = lent.settings();
         c.env("GIT_CONFIG_COUNT", settings.len().to_string());
         for (i, (key, value)) in settings.iter().enumerate() {
@@ -636,7 +650,11 @@ mod tests {
     fn an_account_goes_by_the_environment_to_its_address_alone_and_is_never_shown() {
         let token = Secret::new("test-token");
         let url = "https://h.example/a/b";
-        for (git, given) in [(Git::Fetch, 3), (Git::Stranger, 3), (Git::Local, 0)] {
+        for (git, given) in [
+            (Git::Fetch, true),
+            (Git::Stranger, true),
+            (Git::Local, false),
+        ] {
             let cmd = Cmd {
                 lent: Some(Lent::new(url, "test-u", &token)),
                 ..Cmd::git(git, vec!["version".into()])
@@ -648,12 +666,12 @@ mod tests {
                 got.map(|v| v.to_string_lossy().into_owned())
             };
             let header = "Authorization: Basic dGVzdC11OnRlc3QtdG9rZW4=";
-            if given == 3 {
-                assert_eq!(env("GIT_CONFIG_COUNT").as_deref(), Some("3"));
+            if given {
+                assert_eq!(env("GIT_CONFIG_COUNT").as_deref(), Some("7"));
                 for (n, key, value) in [
                     (0, "credential.helper", ""),
-                    (1, "http.https://h.example/a/b.extraHeader", ""),
-                    (2, "http.https://h.example/a/b.extraHeader", header),
+                    (5, "http.https://h.example/a/b.extraHeader", ""),
+                    (6, "http.https://h.example/a/b.extraHeader", header),
                 ] {
                     assert_eq!(env(&format!("GIT_CONFIG_KEY_{n}")).as_deref(), Some(key));
                     let got = env(&format!("GIT_CONFIG_VALUE_{n}"));
