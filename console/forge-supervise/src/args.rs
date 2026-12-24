@@ -41,6 +41,8 @@ pub enum Unsent {
     Unread,
     /// A body given as a sum: a write takes the text.
     Summed,
+    /// They name what is not an item or the page of this project.
+    Outside,
     /// No row of the list names the method.
     Unlisted,
 }
@@ -69,6 +71,26 @@ fn text(body: &p::Body) -> Result<(), Unsent> {
     }
 }
 
+/// An item of this project by its number. Another project's, an account, a
+/// marker and a mark have no address here, and nor has a ticket's key: its
+/// text may spell another project's (`owner/name:7`).
+fn own_item(what: &p::Cite) -> Result<(), Unsent> {
+    match what {
+        p::Cite::Ticket(p::Ref::Here(p::TicketKey::Number(_)))
+        | p::Cite::Blueprint(p::Ref::Here(_))
+        | p::Cite::Change(p::Ref::Here(_)) => Ok(()),
+        _ => Err(Unsent::Outside),
+    }
+}
+
+/// The project's own page, and no list of its tickets.
+fn own_page(page: &p::SitePage) -> Result<(), Unsent> {
+    match page {
+        p::SitePage::Project => Ok(()),
+        _ => Err(Unsent::Outside),
+    }
+}
+
 /// The arguments of `method` of `port` as they go upstream.
 pub fn retyped(port: Port, method: &str, args: &Item) -> Result<Call, Unsent> {
     let row = allow::row_of(port, method).ok_or(Unsent::Unlisted)?;
@@ -81,6 +103,8 @@ pub fn retyped(port: Port, method: &str, args: &Item) -> Result<Call, Unsent> {
         (Port::Tickets, "ticket") => again::<(p::TicketKey, p::Depth, Option<p::Window>)>(args),
         (Port::Tickets, "recent") => again::<(p::Filter, NonZeroU32)>(args),
         (Port::Tickets, "marks") => again::<(p::Bound,)>(args),
+        (Port::Tickets, "link") => kept(args, |(what,): &mut (p::Cite,)| own_item(what)),
+        (Port::Site, "read-page") => kept(args, |(page,): &mut (p::SitePage,)| own_page(page)),
         (Port::BlueprintWrites, "open-blueprint") => {
             kept(args, |(new,): &mut (p::NewBlueprint,)| {
                 text(&new.body)?;

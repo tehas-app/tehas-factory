@@ -138,8 +138,8 @@ pub const STREAM_MAX: u64 = 64 << 20;
 /// not keep to [`wire::OWN_MAX`].
 pub const SECRET_MAX: usize = 4 << 10;
 
-/// How long the instance's name of one mark is waited for, in seconds.
-const NAME_BOUND: i64 = 10;
+/// How long an answer of the site itself is waited for, in seconds.
+const SITE_BOUND: i64 = 10;
 
 /// How often a wait looks whether the supervisor was told to stop.
 const LOOK: Duration = Duration::from_millis(100);
@@ -509,6 +509,9 @@ impl<'e> Upstream<'e> {
         if sent_len(&sent) > wire::FORGE_MAX {
             return Err(Outcome::Unread(Unread::TooLarge).into());
         }
+        if ask.port == Port::Site {
+            return Ok(self.ask_site(&ask.method, sent)?);
+        }
         let handle = self.handle(ask.port, &lent)?;
         let stream = crate::allow::streams(ask.port, &ask.method);
         let mut chunks = Chunks { out };
@@ -602,33 +605,41 @@ impl<'e> Upstream<'e> {
     /// with no credential, and nothing is sent to the code host for it.
     fn mark_name(&mut self, mark: &Mark) -> Result<String, Outcome> {
         let args = encode(&(mark,)).map_err(|_| invalid())?;
-        let deadline = Some(At::new(now_secs().saturating_add(NAME_BOUND)));
+        match self.ask_site("mark-name", args).map_err(unwritten)? {
+            // An adapter that cannot name the approval names nothing: no
+            // label is judged on that.
+            End::Answer(Item::Text(name))
+                if name.trim().is_empty() && *mark == Mark::Act(Act::Approve) =>
+            {
+                Err(unsent(Passing::Unreachable))
+            }
+            End::Answer(Item::Text(name)) => Ok(name),
+            End::Outcome(outcome, _) => Err(unwritten(outcome)),
+            _ => Err(unsent(Passing::Unreachable)),
+        }
+    }
+
+    /// A question to the site itself, which has no handle: asked with no
+    /// credential and no scope, for nothing of it leaves the host.
+    fn ask_site(&mut self, method: &str, args: Item) -> Result<End, Outcome> {
+        let deadline = Some(At::new(now_secs().saturating_add(SITE_BOUND)));
         let members = vec![("args".to_string(), args)];
-        let conn = self.conn()?;
         let bound = StreamBound {
             max_bytes: 0,
             into: None,
         };
-        let asked = conn.stream(
+        let got = self.conn()?.stream(
             Port::Site,
-            "mark-name",
+            method,
             members,
             (None, deadline),
             &mut |_| None,
             Some(bound),
         );
-        match asked.map_err(unwritten)? {
-            // An adapter that cannot name the approval names nothing: no
-            // label is judged on that.
-            (End::Answer(Item::Text(name)), _)
-                if name.trim().is_empty() && *mark == Mark::Act(Act::Approve) =>
-            {
-                Err(unsent(Passing::Unreachable))
-            }
-            (End::Answer(Item::Text(name)), _) => Ok(name),
-            (End::Outcome(outcome, _), _) => Err(unwritten(outcome)),
-            _ => Err(unsent(Passing::Unreachable)),
+        if let Some(live) = self.conn.as_mut() {
+            live.last = Instant::now();
         }
+        got.map(|(end, _)| end)
     }
 
     /// A cycle's write, held to its rules: planned, then, with the cycle's
@@ -841,7 +852,10 @@ impl<'e> Upstream<'e> {
     /// request id, the addresses, the scope, the token or the person's
     /// credential, the deadline), the host's renewal answered from the
     /// same source for the token of this call alone. On the upstream path
-    /// the lender's scope word goes in place of the token.
+    /// the lender's scope word goes in place of the token. A call that is
+    /// lent nothing sends nothing, so it carries none of these but the
+    /// deadline, and the lender is not asked: a token or an address asked
+    /// for it could cost a request.
     fn ride(
         &mut self,
         port: Port,
@@ -851,15 +865,18 @@ impl<'e> Upstream<'e> {
         bound: Option<StreamBound<'_>>,
     ) -> Result<End, Outcome> {
         let lender = self.edge.lender.clone();
-        members.extend(stamp_args(lender.resolved()));
-        let stamped = lender.stamped(&self.edge.who);
-        let scope = stamped.or_else(|| self.edge.who.scope());
-        if let Some(word) = scope.and_then(scope_word) {
-            members.push(("scope".to_string(), Item::Text(word.to_string())));
-        }
         let from = lent.from;
+        let mut stamped = None;
+        if from.is_some() {
+            members.extend(stamp_args(lender.resolved()));
+            stamped = lender.stamped(&self.edge.who);
+            let scope = stamped.or_else(|| self.edge.who.scope());
+            if let Some(word) = scope.and_then(scope_word) {
+                members.push(("scope".to_string(), Item::Text(word.to_string())));
+            }
+        }
         let mut current = None;
-        if from == Source::Person {
+        if from == Some(Source::Person) {
             let person = lender.person().ok_or(Outcome::SignedOut)?;
             if person.token.secret.expose().len() > SECRET_MAX {
                 return Err(Outcome::SignedOut);
@@ -869,7 +886,7 @@ impl<'e> Upstream<'e> {
                 "person".to_string(),
                 person_item(id, &person.token, &person.who),
             ));
-        } else if stamped.is_none() {
+        } else if let (Some(from), None) = (from, stamped) {
             let token = lender.token(from).ok_or(Outcome::SignedOut)?;
             if token.secret.expose().len() > SECRET_MAX {
                 return Err(Outcome::SignedOut);
@@ -885,7 +902,7 @@ impl<'e> Upstream<'e> {
             if current != Some(asked) {
                 return None;
             }
-            let token = lender.token(from)?;
+            let token = lender.token(from?)?;
             if token.secret.expose().len() > SECRET_MAX {
                 return None;
             }

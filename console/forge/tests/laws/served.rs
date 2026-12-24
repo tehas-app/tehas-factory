@@ -176,21 +176,32 @@ fn every_served_row_is_answered_through_a_supervisor() {
 
     let words = &["--search", "cycle's issue"];
     let args: Vec<&str> = list.split(' ').chain(words.iter().copied()).collect();
+    let before = world.sent();
     let found: serde_json::Value = serde_json::from_str(&forge.gh(&args)).unwrap();
     assert_eq!(found[0]["number"], 3);
     assert_eq!(found[0]["url"], url);
+    // The search and no more: the address of a hit costs no read.
+    assert_eq!(world.sent() - before, 1);
 
     let repo = "repo view --json nameWithOwner,url,defaultBranchRef,squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed";
     assert_eq!(
         json(repo),
         serde_json::json!({
             "nameWithOwner": "acme/widget",
+            "url": "https://fake.test/acme/widget",
             "defaultBranchRef": {"name": "trunk"},
             "squashMergeAllowed": true,
             "mergeCommitAllowed": false,
             "rebaseMergeAllowed": false,
         })
     );
+    let before = world.sent();
+    let address = json("repo view --json url");
+    assert_eq!(
+        address,
+        serde_json::json!({"url": "https://fake.test/acme/widget"})
+    );
+    assert_eq!(world.sent(), before, "the project's address was read");
     let branch = "repo view --json defaultBranchRef --jq .defaultBranchRef.name";
     let branch: Vec<&str> = branch.split(' ').collect();
     assert_eq!(forge.gh(&branch), "trunk\n");

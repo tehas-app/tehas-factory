@@ -25,6 +25,8 @@ use crate::words::Call;
 pub struct Ask<T> {
     pub call: Call,
     frame: Vec<u8>,
+    /// Whether the port answers `T` itself, with no outcome of its own.
+    bare: bool,
     answer: PhantomData<T>,
 }
 
@@ -44,8 +46,14 @@ impl<T> Ask<T> {
         Ok(Ask {
             call,
             frame,
+            bare: false,
             answer: PhantomData,
         })
+    }
+
+    /// The same of a method that answers `T` and no outcome of its own.
+    pub fn bare(self) -> Ask<T> {
+        Ask { bare: true, ..self }
     }
 }
 
@@ -93,14 +101,20 @@ impl Client {
         }
         let mut timed = Timed::new(&self.stream, self.wait);
         match wire::read_reply(&mut timed) {
-            Ok(Reply::Answer(item)) => match decode::<Got<T>>(&item) {
-                Ok(got) => got.map_err(|outcome| End::Outcome {
-                    outcome,
-                    cause: None,
-                    form: Form::Typed,
-                }),
-                Err(_) => Err(End::NoReply),
-            },
+            Ok(Reply::Answer(item)) => {
+                let read = match ask.bare {
+                    true => decode::<T>(&item).map(Ok),
+                    false => decode::<Got<T>>(&item),
+                };
+                match read {
+                    Ok(got) => got.map_err(|outcome| End::Outcome {
+                        outcome,
+                        cause: None,
+                        form: Form::Typed,
+                    }),
+                    Err(_) => Err(End::NoReply),
+                }
+            }
             Ok(Reply::Outcome(outcome, cause)) => Err(End::Outcome {
                 outcome,
                 cause,

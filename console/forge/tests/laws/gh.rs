@@ -12,7 +12,7 @@ use tehas_ports::{
     WebLink, Whole, Within,
 };
 
-use crate::asks::{asks, good};
+use crate::asks::{asks, bare, good};
 use crate::common::{run, run_gh};
 use crate::listener::{listen, unasked, Then};
 
@@ -498,7 +498,7 @@ fn a_list_is_the_first_rows_or_none() {
 }
 
 #[test]
-fn a_search_reads_each_hit_where_its_address_is_asked_for() {
+fn a_search_asks_for_the_address_of_each_hit_and_reads_none() {
     let hit = |n, open| {
         let mut hit = p::BlueprintHit::new(bp(n));
         (hit.title, hit.open) = (format!("Hit {n}"), open);
@@ -508,8 +508,8 @@ fn a_search_reads_each_hit_where_its_address_is_asked_for() {
     let search = "blueprints.search";
     prints(
         "issue list --search words --state all --limit 2 --json number,title,state,url",
-        vec![hits(), good(blueprint(7)), good(blueprint(3))],
-        &[search, "blueprints.blueprint", "blueprints.blueprint"],
+        vec![hits(), bare(Some(web(7))), bare(Some(web(3)))],
+        &[search, "tickets.link", "tickets.link"],
         concat!(
             r#"[{"number":7,"state":"OPEN","title":"Hit 7","url":"https://example.test/7"},"#,
             r#"{"number":3,"state":"CLOSED","title":"Hit 3","url":"https://example.test/3"}]"#,
@@ -527,12 +527,65 @@ fn a_search_reads_each_hit_where_its_address_is_asked_for() {
         vec![hits()],
         "unread inconsistent: the answer does not agree with itself",
     );
-    let gone = wire::reply(&Reply::Outcome(Outcome::NotFound, None));
+    let no = wire::reply(&Reply::Outcome(Outcome::Forbidden, None));
     stops(
         "issue list --search words --limit 2 --json url",
-        vec![hits(), gone],
-        "not-found: not found, or not visible to this actor",
+        vec![hits(), no],
+        "forbidden: this container may not ask this, or this actor may not do it",
     );
+    // What is no address is no answer, and is not printed.
+    let line = ["issue", "list", "--search", "words", "--limit", "2"];
+    let line = [&line[..], &["--json", "url"]].concat();
+    let (_, status, out, err) = told(&line, vec![hits(), bare("javascript:alert(1)")]);
+    assert_eq!((status, out.as_str()), (1, ""), "{err}");
+}
+
+/// The cite a search sends for a hit, and the page `repo view` asks for.
+#[test]
+fn an_address_is_asked_by_the_hits_own_number() {
+    let hit = took(vec![p::BlueprintHit::new(bp(7))], false);
+    let at = listen(vec![Then::Say(good(hit)), Then::Say(bare(Some(web(7))))]);
+    let line = "issue list --search words --limit 2 --json url";
+    let line: Vec<&str> = line.split(' ').collect();
+    let (status, out, err) = run_gh(&at.sock, &line);
+    let want = "[{\"url\":\"https://example.test/7\"}]\n";
+    assert_eq!((status, out.as_str(), err.as_str()), (0, want, ""));
+    let sent = &asks(&at.came())[1];
+    let cite = (p::Cite::Blueprint(Ref::Here(bp(7))),);
+    assert_eq!(sent.args, encode(&cite).unwrap());
+    first(
+        &["repo", "view", "--json", "url"],
+        bare(Some(web(1))),
+        (Port::Site, "read-page", (p::SitePage::Project,)),
+    );
+}
+
+/// An adapter with no address for a thing: the field is left out and one
+/// line says so, however many there are.
+#[test]
+fn an_address_that_is_not_given_is_left_out_and_said() {
+    let none = || bare(None::<WebLink>);
+    let said = |line: &str, answers, text: &str, why: &str| {
+        let args: Vec<&str> = line.split(' ').collect();
+        let (_, status, out, err) = told(&args, answers);
+        assert_eq!((status, out.as_str()), (0, text), "{line}");
+        assert_eq!(err, format!("gh: {line}: left out: {why} (tehas-forge)\n"));
+    };
+    let hits = [7, 3, 4].map(|n| p::BlueprintHit::new(bp(n))).to_vec();
+    said(
+        "issue list --search words --limit 3 --json number,url",
+        vec![good(took(hits, false)), none(), bare(Some(web(3))), none()],
+        "[{\"number\":7},{\"number\":3,\"url\":\"https://example.test/3\"},{\"number\":4}]\n",
+        "url, where the adapter gives no address of an issue",
+    );
+    let why = "url, for the adapter gives no address of the project";
+    said(
+        "repo view --json url,nameWithOwner",
+        vec![good(facts()), none()],
+        "{\"nameWithOwner\":\"Acme/widget\"}\n",
+        why,
+    );
+    said("repo view --json url", vec![none()], "{}\n", why);
 }
 
 /// The port gives no list of every label by its name, and does not say what
@@ -551,27 +604,33 @@ fn a_list_of_labels_is_not_served_yet() {
 }
 
 #[test]
-fn a_repo_view_leaves_out_the_address_alone() {
+fn a_repo_view_asks_for_what_its_fields_need() {
     let mut ways = p::MergeWays::new();
     (ways.merge, ways.squash) = (true, true);
-    let both = &["code-host.facts", "code-host.merge-ways"];
+    let calls = &["code-host.facts", "code-host.merge-ways", "site.read-page"];
     let (facts, ways) = (|| good(facts()), || good(ways));
     let all = "nameWithOwner,url,defaultBranchRef,squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed";
     prints(
         &format!("repo view --json {all}"),
-        vec![facts(), ways()],
-        both,
+        vec![facts(), ways(), bare(Some(web(1)))],
+        calls,
         concat!(
             r#"{"defaultBranchRef":{"name":"main"},"mergeCommitAllowed":true,"#,
             r#""nameWithOwner":"Acme/widget","rebaseMergeAllowed":false,"#,
-            r#""squashMergeAllowed":true}"#,
+            r#""squashMergeAllowed":true,"url":"https://example.test/1"}"#,
             "\n"
         ),
     );
     prints(
+        "repo view --json url",
+        vec![bare(Some(web(1)))],
+        &calls[2..],
+        "{\"url\":\"https://example.test/1\"}\n",
+    );
+    prints(
         "repo view --json squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed",
         vec![ways()],
-        &both[1..],
+        &calls[1..2],
         concat!(
             r#"{"mergeCommitAllowed":true,"rebaseMergeAllowed":false,"#,
             r#""squashMergeAllowed":true}"#,
@@ -581,7 +640,7 @@ fn a_repo_view_leaves_out_the_address_alone() {
     prints(
         "repo view --json defaultBranchRef --jq .defaultBranchRef.name",
         vec![facts()],
-        &both[..1],
+        &calls[..1],
         "main\n",
     );
 }
@@ -688,7 +747,6 @@ fn a_line_that_no_row_takes_is_refused_and_asks_nothing() {
         "label list --limit 5 --json name,color",
         "repo view",
         "repo view acme/widget --json url",
-        "repo view --json url",
         "repo view --json id",
         "repo view --json defaultBranchRef --jq .",
         "repo view --json nameWithOwner --jq .defaultBranchRef.name",

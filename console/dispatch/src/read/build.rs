@@ -117,6 +117,25 @@ fn listed<'a>(open: impl IntoIterator<Item = &'a queue_shapes::Open>, label: &st
     )
 }
 
+/// What the queue asks of each open issue's history: every mark's events
+/// whole beside the newest retitle. The reopenings are whole too: a window
+/// that drops one says the history goes on, and each such issue would cost a
+/// read of its own. It does not ask for the kind `Unknown`, which a move of
+/// the issue would come as: an adapter that does not serve that kind refuses
+/// the whole read, and no issue would start.
+fn queue_history() -> Vec<(tehas_ports::HappenedKind, tehas_ports::Window)> {
+    use tehas_ports::{HappenedKind, Window, ALL_MAX};
+    vec![
+        (HappenedKind::Marked, Window::Whole(ALL_MAX)),
+        (HappenedKind::Unmarked, Window::Whole(ALL_MAX)),
+        (
+            HappenedKind::Retitled,
+            Window::Last(std::num::NonZeroU32::MIN),
+        ),
+        (HappenedKind::Reopened, Window::Whole(ALL_MAX)),
+    ]
+}
+
 /// The queue as the ports answer it: the open work, with the history of its
 /// marks and retitles and the changes that close each issue, on
 /// `Board::open_work`; the open pull requests with their bodies
@@ -132,8 +151,8 @@ fn listed<'a>(open: impl IntoIterator<Item = &'a queue_shapes::Open>, label: &st
 fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
     use std::num::NonZeroU32;
     use tehas_ports::{
-        BoardAsk, Bound, ChangeFilter, ChangeStates, Depth, Filter, HappenedKind, Mark, Outcome,
-        State, TicketKey, Window, ALL_MAX,
+        BoardAsk, Bound, ChangeFilter, ChangeStates, Depth, Filter, Mark, Outcome, State,
+        TicketKey, Window,
     };
     let faults = &mut src.faults;
     let mut fail = |what: &str, o: Outcome| {
@@ -149,17 +168,10 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
     // queue takes them all, and one past the bound ends the poll as a
     // failed read would.
     let bound = Bound::new(u32::MAX).expect("u32::MAX is a bound");
-    // The ask the queue makes of the board: no notes, every mark's events
-    // whole beside the newest retitle, and the open changes that close each
-    // issue. The reopenings are whole too: a window that drops one says the
-    // history goes on, and each such issue would cost a read of its own.
+    // The ask the queue makes of the board: no notes, the history the rules
+    // read, and the open changes that close each issue.
     let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
-    ask.history_by_kind = vec![
-        (HappenedKind::Marked, Window::Whole(ALL_MAX)),
-        (HappenedKind::Unmarked, Window::Whole(ALL_MAX)),
-        (HappenedKind::Retitled, Window::Last(NonZeroU32::MIN)),
-        (HappenedKind::Reopened, Window::Whole(ALL_MAX)),
-    ];
+    ask.history_by_kind = queue_history();
     ask.changes = Some((
         ChangeStates::Open,
         Window::Last(NonZeroU32::new(20).expect("20 is a window")),
@@ -1666,6 +1678,28 @@ mod tests {
             said[0],
             "the label history of #1 is past what the board's read holds: it is read from its labels, and none of them is credited unless its own history reads whole"
         );
+    }
+
+    /// No read of a poll asks for the kind a move comes as yet: an adapter
+    /// that does not serve it refuses the read, and the queue is one read of
+    /// every open issue.
+    #[test]
+    fn no_history_the_poll_asks_for_names_the_unknown_kind() {
+        use tehas_ports::HappenedKind;
+        let queue = queue_history();
+        assert!(!queue.is_empty());
+        assert!(queue.iter().all(|(k, _)| *k != HappenedKind::Unknown));
+        assert!(!super::super::credit::HISTORY_KINDS.contains(&HappenedKind::Unknown));
+    }
+
+    /// Both reads of a history ask for its reopenings: without them an epic
+    /// that was closed and opened again would keep its approval.
+    #[test]
+    fn every_history_the_poll_asks_for_names_the_reopenings() {
+        use tehas_ports::HappenedKind;
+        let queue = queue_history();
+        assert!(queue.iter().any(|(k, _)| *k == HappenedKind::Reopened));
+        assert!(super::super::credit::HISTORY_KINDS.contains(&HappenedKind::Reopened));
     }
 
     /// The page shows a whole history it read, refuses one that failed,

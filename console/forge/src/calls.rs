@@ -7,9 +7,9 @@ use std::num::NonZeroU32;
 use serde::Serialize;
 use tehas_adapter_api::sockets::Port;
 use tehas_ports::{
-    Account, Blueprint, BlueprintHit, BlueprintNo, Body, Bound, ChangeNo, Comment, CommentId,
-    Depth, Facts, Filter, MarkHeld, Marker, MarkerEdit, MergeWays, NewBlueprint, Posted, Revision,
-    Ticket, TicketDigest, TicketKey, Took, WebLink, Whole, Window, Within,
+    Account, Blueprint, BlueprintHit, BlueprintNo, Body, Bound, ChangeNo, Cite, Comment, CommentId,
+    Depth, Facts, Filter, MarkHeld, Marker, MarkerEdit, MergeWays, NewBlueprint, Posted, Ref,
+    Revision, SitePage, Ticket, TicketDigest, TicketKey, Took, WebLink, Whole, Window, Within,
 };
 
 use crate::client::Ask;
@@ -67,6 +67,20 @@ pub fn recent(open: Option<bool>, first: NonZeroU32) -> Made<Took<TicketDigest>>
 /// Every mark the project has; past `bound` they are unread, never cut.
 pub fn marks(bound: Bound) -> Made<Whole<MarkHeld>> {
     made(Port::Tickets, "marks", None, &(bound,))
+}
+
+/// Where a person opens a blueprint of this project, whether or not it is
+/// there: nothing is asked of the code host. None where the site has no such
+/// address.
+pub fn link(no: BlueprintNo) -> Made<Option<WebLink>> {
+    let args = (Cite::Blueprint(Ref::Here(no)),);
+    made(Port::Tickets, "link", Some(no.get()), &args).map(Ask::bare)
+}
+
+/// Where a person opens the project, as [`link`] is asked and answered.
+pub fn project_page() -> Made<Option<WebLink>> {
+    let args = (SitePage::Project,);
+    made(Port::Site, "read-page", None, &args).map(Ask::bare)
 }
 
 /// What the code host says of the project.

@@ -180,10 +180,15 @@ pub fn of_snapshot(snap: &str, who: &Who, short: &Short) -> Credits {
         let mut seeded = Vec::new();
         for (k, e) in events.iter().enumerate() {
             let kind = e.get("event").and_then(Value::as_str);
-            let Some(name) = e.pointer("/label/name").and_then(Value::as_str) else {
+            // `moved` is an event the site words as unknown, as a move of
+            // the issue is. It carries no label.
+            let moved = kind == Some("moved");
+            let name = e.pointer("/label/name").and_then(Value::as_str);
+            let Some(name) = name.or(moved.then_some("")) else {
                 continue;
             };
             let what = match kind {
+                Some("moved") => Happened::Unknown,
                 Some("labeled") => Happened::Marked(mark_of(name)),
                 Some("unlabeled") => Happened::Unmarked(mark_of(name)),
                 _ => continue,
@@ -210,7 +215,7 @@ pub fn of_snapshot(snap: &str, who: &Who, short: &Short) -> Credits {
                 .map(str::to_string)
                 .or_else(|| ids.get(name).cloned())
                 .unwrap_or_else(|| label_id(name));
-            t.mark_id = Some(MarkId::new(id));
+            t.mark_id = (!moved).then(|| MarkId::new(id));
             t.by = e
                 .pointer("/actor/login")
                 .and_then(Value::as_str)
@@ -252,7 +257,11 @@ pub fn of_snapshot(snap: &str, who: &Who, short: &Short) -> Credits {
                     .history(
                         &TicketKey::Number(k),
                         Window::Whole(ALL_MAX),
-                        Some(&[HappenedKind::Marked, HappenedKind::Unmarked]),
+                        Some(&[
+                            HappenedKind::Marked,
+                            HappenedKind::Unmarked,
+                            HappenedKind::Unknown,
+                        ]),
                     )
                     .map(|mut took| {
                         took.more |= short.cut.contains(n);

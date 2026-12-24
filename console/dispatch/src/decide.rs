@@ -128,7 +128,9 @@ pub(crate) fn refusal_words(why: Refused) -> &'static str {
         Refused::TakenOff => "it was taken off since it was applied",
         Refused::Unordered => "an event of the label has no time",
         Refused::Ambiguous => "two events of the label share its newest second",
-        Refused::Transferred => "the issue was moved here since the label was applied",
+        Refused::Transferred => {
+            "the issue was moved here, or changed in a way tehas does not know, since the label was applied"
+        }
         Refused::NotCarried => "the issue does not carry it",
         Refused::NotJudged => "its label events were not judged this poll",
         Refused::CarriedUnknown => "its labels were not read whole",
@@ -2208,6 +2210,9 @@ impl<'a> Poll<'a> {
                         "skip #{n}: {label} grants nothing: {}",
                         refusal_words(why)
                     ));
+                    if why == Refused::Transferred {
+                        self.moved_off(n, label);
+                    }
                     return Ok(Err(None));
                 }
                 // The millwright's labels are answered on the epic path alone.
@@ -2231,6 +2236,22 @@ impl<'a> Poll<'a> {
         } else {
             Ok(Err(None))
         }
+    }
+
+    /// The label of a moved issue comes off, and the issue says why once.
+    /// Left on, it would read as a request for a cycle, and be refused at
+    /// every poll. The poll asks no history for a move yet, so no label
+    /// comes off this way today.
+    fn moved_off(&mut self, n: u64, label: &str) {
+        if self.dry {
+            self.log(format!("would take {label} off #{n}"));
+            return;
+        }
+        let why = refusal_words(Refused::Transferred);
+        self.act(Action::Label(
+            LabelChange::new(n, &[label], Self::label_fail(n, &[label], &[]))
+                .say(format!("Tehas took `{label}` off this issue and started nothing: {why}. Read it as it stands now, and an account named in `TEHAS_ALLOWED_LABELERS` applies `{label}` again to approve it.")),
+        ));
     }
 
     /// The bot applied `tehas:ready` here, and the issue has the record of a
@@ -2584,14 +2605,21 @@ impl<'a> Poll<'a> {
 
     /// What the comment on an epic's taken label says to do next: with
     /// TEHAS_MILLWRIGHT_EPICS and a person's tehas:ready, the millwright
-    /// takes the sub-issues.
+    /// takes the sub-issues, unless the epic was opened again since.
     fn epic_next(&self, n: u64, ask: &str) -> &'static str {
-        let by = matches!(
+        let since = match (
             self.s.issues.get(&n).map(|i| &i.events),
-            Some(Events::Read(_))
-        ) && matches!(self.standing(n, ask), Credit::Credited(_));
-        if ask == "tehas:ready" && self.c.millwright_epics && !self.c.millwright.is_empty() && by {
-            "Its open sub-issues are approved for the millwright as their titles and texts stand at this approval: it applies `tehas:ready` to each one that is ready to build. It may plan the others, but a sub-issue written, changed or opened again after this approval starts only when a person applies `tehas:ready` to it, or to this issue again. To take that back, close this issue or put `needs-human-attention` on it."
+            self.standing(n, ask),
+        ) {
+            (Some(Events::Read(_)), Credit::Credited(c)) => Some(when(&c)),
+            _ => None,
+        };
+        let millwright = self.c.millwright_epics && !self.c.millwright.is_empty();
+        let since = since.filter(|_| ask == "tehas:ready" && millwright);
+        if since.as_deref().is_some_and(|at| self.epic_reopened(n, at)) {
+            "This issue was opened again after the label went on, so the label no longer approves its sub-issues for the millwright. Apply the label to this issue again, or to one of its sub-issues."
+        } else if since.is_some() {
+            "Its open sub-issues are approved for the millwright as their titles and texts stand at this approval: it applies `tehas:ready` to each one that is ready to build. It may plan the others, but a sub-issue written, changed or opened again after this approval starts only when a person applies `tehas:ready` to it, or to this issue again. To take that back, close this issue: opening it again does not bring the approval back. `needs-human-attention` on it holds its sub-issues only while it is on."
         } else {
             "Apply `tehas:ready` to one of its sub-issues instead."
         }
@@ -2636,6 +2664,16 @@ impl<'a> Poll<'a> {
         }
     }
 
+    /// epic_reopened: epic `p` was opened again since its approval at
+    /// `since`. A person closes an epic to take the approval back, so whoever
+    /// opens it again brings no approval back.
+    fn epic_reopened(&self, p: u64, since: &str) -> bool {
+        match self.s.issues.get(&p).map(|i| &i.events) {
+            Some(Events::Read(ev)) => covered::reopened_since(ev, since),
+            _ => true,
+        }
+    }
+
     /// epic_part: whether the millwright's label on `n` stands on a person's
     /// tehas:ready on its epic. The issue's text must be written and last
     /// changed by an allowed account or by tehas itself, whose planner writes
@@ -2653,6 +2691,11 @@ impl<'a> Poll<'a> {
             EpicStands::Unread => return Ok(EpicPart::Unread(p)),
             EpicStands::No => return Ok(EpicPart::None),
         };
+        if self.epic_reopened(p, &at) {
+            return Ok(EpicPart::Refused(format!(
+                "its epic #{p} was opened again after its approval, which ended that approval; `{READY}` on the epic again approves its sub-issues as they stand then"
+            )));
+        }
         let refuse = |why: String| {
             Ok(EpicPart::Refused(format!(
                 "its epic #{p} is approved, but {why}"

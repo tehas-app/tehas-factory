@@ -68,7 +68,7 @@ fn script(which: &str, command: &str) -> Option<&'static str> {
 
 /// The verbs of `tehas`. work and index are tehas-cycle's, which takes their
 /// lock (src/run.rs).
-const VERBS: [&str; 40] = [
+const VERBS: [&str; 41] = [
     "work",
     "index",
     "dispatch",
@@ -109,6 +109,7 @@ const VERBS: [&str; 40] = [
     "question",
     "preview",
     "epics",
+    "version",
 ];
 
 fn tehas(words: &[String]) -> Go {
@@ -120,6 +121,7 @@ fn tehas(words: &[String]) -> Go {
                 Some(c) => Go::Text(c.to_string()),
             }
         }
+        Some("--version") => return Go::Verb,
         // `github` is 2.1's name of the adapter group: its arms follow below.
         Some(c) if c != "github" && !VERBS.contains(&c) && script("tehas", c).is_none() => {
             return Go::Unknown(c.to_string())
@@ -131,7 +133,7 @@ fn tehas(words: &[String]) -> Go {
         return Go::Text(command.to_string());
     }
     match command {
-        "status" | "disk" | "top" | "console" | "preview" | "dev" => Go::Verb,
+        "status" | "disk" | "top" | "console" | "preview" | "dev" | "version" => Go::Verb,
         // The person's lift of a gate hold: one file of the home, no
         // settings and no call to the door (src/phase.rs).
         "phase" => Go::Verb,
@@ -383,6 +385,8 @@ mod tests {
             &["dev"],
             &["preview"],
             &["preview", JSON_FLAG],
+            &["version"],
+            &["--version"],
         ] {
             assert_eq!(t(w), Go::Verb, "{w:?}");
         }

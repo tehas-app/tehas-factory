@@ -88,8 +88,17 @@ pub(crate) fn refuse(args: &[String], io: &mut Io<'_>) -> u8 {
 }
 
 fn answer(said: &str, job: Job, io: &mut Io<'_>) -> u8 {
-    let (line, status) = match job(&mut Asks::new(io)) {
-        Ok(text) => return print(io, &text, None),
+    let mut asks = Asks::new(io);
+    let done = job(&mut asks);
+    let left_out = asks.left_out;
+    let (line, status) = match done {
+        Ok(text) => {
+            if let Some(what) = left_out {
+                let line = format!("gh: {}: left out: {what} (tehas-forge)\n", echoed(said));
+                let _ = io.stderr.write_all(line.as_bytes());
+            }
+            return print(io, &text, None);
+        }
         Err(Stop::Ended(call, end)) => (line(said, &call, &end), exit::gh(&end, call.kind())),
         Err(Stop::Cannot(name, why)) => (
             format!("gh: {}: {name}: {why} (tehas-forge)\n", echoed(said)),
