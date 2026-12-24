@@ -172,8 +172,9 @@ Until then the kept token is used without asking the code host: when the app los
 `TEHAS_REPO`, or is installed again, commands fail with the old token for up
 to 50 minutes. Removing `~/tehas/state/github/token` and
 `~/tehas/state/adapter-cycle/token` makes the next command make a new one. Do
-so too after you change `TEHAS_REPO` by hand, with the `token` file of every
-`~/tehas/state/adapter-*` folder: a kept token is for the old repository.
+so too after you change `TEHAS_REPO` by hand, with the `token` file of each
+`adapter-*` folder there and of `git-read` and `git-push`: a kept token is for
+the old repository.
 `tehas setup --force` drops them itself.
 The web token and the token go to curl on its standard input, never on its
 command line. Without `--check` it prints the token and nothing else. `--check`
