@@ -300,21 +300,25 @@ fn a_forbidden_reply_names_its_rule_in_one_word_of_a_closed_set() {
         "person-mark",
         "person-start",
         "person-retry",
+        "not-recorded",
+        "earlier-merge",
     ];
     assert_eq!(words, want);
     for cause in Cause::ALL {
         assert_eq!(Cause::of(cause.word()), Some(cause));
-        let body = decoded(reply(&Reply::Outcome(
-            tehas_ports::Outcome::Forbidden,
-            Some(cause),
-        )));
-        assert_eq!(body.text("outcome"), Some("forbidden"));
+        let outcome = beside(cause);
+        let body = decoded(reply(&Reply::Outcome(outcome.clone(), Some(cause))));
+        let word = match outcome {
+            Outcome::Forbidden => "forbidden",
+            _ => "unavailable",
+        };
+        assert_eq!(body.text("outcome"), Some(word));
         assert_eq!(body.text(RULE), Some(cause.word()));
         let Item::Map(entries) = body.item_of() else {
             panic!("a map");
         };
         let keys: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
-        assert_eq!(keys, ["outcome", RULE]);
+        assert_eq!((keys[0], keys.last()), ("outcome", Some(&RULE)));
     }
     assert_eq!(Cause::of("anything else"), None);
     // With no cause, no member: the host's own end words alone.
@@ -418,9 +422,9 @@ fn every_reply_reads_back() {
         want.push(Reply::Outcome(back, None));
     }
     for cause in Cause::ALL {
-        let forbidden = Reply::Outcome(Outcome::Forbidden, Some(cause));
-        sent.push(forbidden.clone());
-        want.push(forbidden);
+        let ruled = Reply::Outcome(beside(cause), Some(cause));
+        sent.push(ruled.clone());
+        want.push(ruled);
     }
     let bytes: Vec<u8> = sent.iter().flat_map(reply).collect();
     let mut stream: &[u8] = &bytes;
@@ -456,20 +460,38 @@ fn a_replys_length_is_judged_by_the_profiles_bound_before_the_body() {
     assert_eq!(read_back(&past), Err(Refused::Length));
 }
 
-/// The rule is read beside `forbidden` alone and by its closed set, and
+/// The outcome `cause` stands beside.
+fn beside(cause: Cause) -> Outcome {
+    let sent = match cause {
+        Cause::NotRecorded => Sent::No,
+        Cause::EarlierMerge => Sent::Maybe,
+        _ => return Outcome::Forbidden,
+    };
+    Outcome::Unavailable {
+        why: Passing::Timeout,
+        sent,
+    }
+}
+
+/// The rule is read beside its own outcome alone and by its closed set, and
 /// never changes what the end is.
 #[test]
-fn a_rule_counts_only_beside_forbidden() {
+fn a_rule_counts_only_beside_its_own_outcome() {
+    for cause in Cause::ALL {
+        for of in Cause::ALL {
+            let outcome = beside(of);
+            let sent = Reply::Outcome(outcome.clone(), Some(cause));
+            let fits = beside(cause) == outcome;
+            let want = Reply::Outcome(outcome, fits.then_some(cause));
+            assert_eq!(read_back(&reply(&sent)), Ok(want), "{cause:?} {of:?}");
+        }
+    }
     let forbidden = |rule: Item| replied(&[("outcome", text("forbidden")), (RULE, rule)]);
     let bare = Ok(Reply::Outcome(Outcome::Forbidden, None));
     assert_eq!(forbidden(text("anything else")), bare);
     assert_eq!(forbidden(Item::Int(1)), bare);
     for cause in Cause::ALL {
         let rule = text(cause.word());
-        assert_eq!(
-            forbidden(rule.clone()),
-            Ok(Reply::Outcome(Outcome::Forbidden, Some(cause)))
-        );
         assert_eq!(
             replied(&[("outcome", text("not-found")), (RULE, rule.clone())]),
             Ok(Reply::Outcome(Outcome::NotFound, None))

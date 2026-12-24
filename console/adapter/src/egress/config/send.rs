@@ -218,15 +218,17 @@ impl Wire for Upstream {
         if !inner.in_dates() {
             return Err(Fault::Upstream(Sent::No, Cause::CertificateExpired));
         }
-        let request = head(inner, out, (inner.clock)(), false)?;
-        let addresses = resolved_addresses(inner, out.resolved)?;
-        answered(
-            &Dial::from(inner),
-            request,
-            out.deadline,
-            out.answer,
-            addresses,
-        )
+        inner.narrow.sent(out, |out| {
+            let request = head(inner, out, (inner.clock)(), false)?;
+            let addresses = resolved_addresses(inner, out.resolved)?;
+            answered(
+                &Dial::from(inner),
+                request,
+                out.deadline,
+                out.answer,
+                addresses,
+            )
+        })
     }
 
     /// A sink's request: as `send`, save that the body of a 200 answer
@@ -251,17 +253,19 @@ impl Wire for Upstream {
         if !inner.in_dates() {
             return Err(Fault::Upstream(Sent::No, Cause::CertificateExpired));
         }
-        let request = head(inner, out, (inner.clock)(), true)?;
-        let addresses = resolved_addresses(inner, out.resolved)?;
-        streamed_to(
-            &Dial::from(inner),
-            request,
-            out.deadline,
-            out.answer,
-            limit,
-            addresses,
-            into,
-        )
+        inner.narrow.sent(out, |out| {
+            let request = head(inner, out, (inner.clock)(), true)?;
+            let addresses = resolved_addresses(inner, out.resolved)?;
+            streamed_to(
+                &Dial::from(inner),
+                request,
+                out.deadline,
+                out.answer,
+                limit,
+                addresses,
+                &mut *into,
+            )
+        })
     }
 
     fn upstream(&self) -> bool {

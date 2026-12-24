@@ -73,6 +73,8 @@ pub struct Row {
 const EDIT_COMMENT: On = On::Methods(Port::BlueprintWrites, &["edit", "comment"]);
 const EDIT: On = On::Methods(Port::BlueprintWrites, &["edit"]);
 const MERGE: On = On::Methods(Port::CodeHostWrites, &["merge-as"]);
+/// The merges of a change, both of which go through the factory's journal.
+const MERGES: On = On::Methods(Port::CodeHostWrites, &["merge", "merge-as"]);
 const OPEN: On = On::Methods(Port::BlueprintWrites, &["open-blueprint"]);
 
 const fn row(
@@ -151,6 +153,18 @@ pub const ROWS: &[Row] = &[
         Some(Form::Frame),
         &["refused invalid"],
         "refused: an input is not valid, for example a tehas marker, a used approval mark, or an edit with no title or body",
+    ),
+    row(
+        MERGES,
+        Some(Form::Frame),
+        &["unavailable not-sent timeout not-recorded"],
+        "not merged: the factory could not first keep a record of this merge, so nothing was sent. Ask again",
+    ),
+    row(
+        MERGES,
+        Some(Form::Frame),
+        &["unavailable maybe-sent timeout earlier-merge"],
+        "an earlier merge of this pull request may have been made, and its end is not known, so this one was not sent. Read {it} before you ask again",
     ),
     row(
         On::Writes,
@@ -320,7 +334,9 @@ pub fn name(end: &End) -> String {
         } => {
             let name = outcome_name(outcome, *form);
             match (outcome, cause) {
-                (Outcome::Forbidden, Some(cause)) => format!("{name} {}", cause.word()),
+                (outcome, Some(cause)) if cause.rides(outcome) => {
+                    format!("{name} {}", cause.word())
+                }
                 _ => name,
             }
         }

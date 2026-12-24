@@ -1793,16 +1793,12 @@ impl<W: Wire, K: Keys> Gate<W, K> {
             // is the one table beside the stamp, read here by the scope and
             // the call's port, so the wire never makes a header from frame
             // text.
-            let bound: Option<Vec<(String, String)>> = f
-                .stamp
-                .scope
-                .filter(|_| kind == Credential::Factory)
-                .map(|scope| {
-                    crate::stamp::bound(scope, f.stamp.port)
-                        .iter()
-                        .map(|(name, level)| (name.to_string(), level.to_string()))
-                        .collect()
-                });
+            let scope = f.stamp.scope.filter(|_| kind == Credential::Factory);
+            let bound = scope.map(|scope| owned(crate::stamp::bound(scope, f.stamp.port)));
+            let narrower = scope
+                .filter(|_| upstream)
+                .and_then(|scope| crate::stamp::narrower(scope, f.stamp.port))
+                .map(owned);
             // The row of the credential ports is rendered from the
             // call's values and what its answers have taken: path and
             // body are the gate's, filled from the row's template. A
@@ -1890,6 +1886,7 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 until: SystemTime::now() + end.saturating_duration_since(Instant::now()),
                 request: f.stamp.request.as_ref(),
                 bound: bound.as_deref(),
+                narrower: narrower.as_deref(),
                 resolved: &f.stamp.resolved,
             };
             let sent = body.as_ref().map_or(0, |b| b.len() as u64);
@@ -2542,6 +2539,14 @@ fn stream_hop<W: Wire, K: Keys>(
     let mut held = HeldBack::new(into, keys, secrets);
     let got = wire.send_into(out, limit, &mut held);
     (got, held.finish())
+}
+
+/// A table of the stamp's as a request carries it.
+fn owned(table: &[(&str, &str)]) -> Vec<(String, String)> {
+    table
+        .iter()
+        .map(|(name, level)| (name.to_string(), level.to_string()))
+        .collect()
 }
 
 fn secs() -> i64 {

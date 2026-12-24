@@ -23,6 +23,8 @@
 //!   xtask adapter-component --root <dir> --component <file>
 //!   xtask adapter-fetch [--root <dir>]
 //!   xtask adapter-vet --package <tgz> [--write] [--base <ref>] [--root <dir>]
+//!   xtask vetted-lists --lists <dir> (--last <dir> | --first)
+//!   xtask api-changes <tag> [--published <file>]
 //!   xtask gen-text-fixtures --out <fixtures dir>
 //!   xtask engine-check --wit <dir> --listing <file> --engine <file>
 //!   xtask resolver-check [nextest argument...]
@@ -57,6 +59,11 @@
 //! adapter-vet recomputes the adapter's vetted entry from the released
 //! asset and answers `same` or `wider`: src/adapter_vet.rs; the verify
 //! workflow's pin job calls it.
+//! vetted-lists holds the two files of a release of the signed plugin list
+//! to each other before they are signed: src/vetted_lists.rs; the signing
+//! job of the plugins' repository calls it.
+//! api-changes compares the public names of a tag with the release before:
+//! src/api_changes.rs; the release workflow calls it.
 //! gen-text-fixtures renders
 //! the dispatcher's text fixtures from tests/fixtures/text-spec.json:
 //! src/gen.rs. engine-check is the check
@@ -75,6 +82,7 @@ mod adapter_component;
 mod adapter_fetch;
 mod adapter_vet;
 mod adapter_wit;
+mod api_changes;
 mod changelog;
 mod deploy;
 mod engine;
@@ -91,6 +99,7 @@ mod run;
 mod select;
 mod shapes;
 mod tag;
+mod vetted_lists;
 
 fn main() -> ExitCode {
     // A task's arguments are paths, taken as bytes.
@@ -121,6 +130,8 @@ fn main() -> ExitCode {
         Some("adapter-component") => adapter_component::run(&args[1..]),
         Some("adapter-fetch") => adapter_fetch::run(&args[1..]),
         Some("adapter-vet") => adapter_vet::run(&args[1..]),
+        Some("vetted-lists") => vetted_lists::run(&args[1..]),
+        Some("api-changes") => api_changes::run(&args[1..]),
         Some("gen-text-fixtures") => gen::run(&args[1..]),
         Some("engine-check") => engine_check(&args[1..]),
         Some("resolver-check") => resolver::run(&args[1..]),
@@ -149,6 +160,8 @@ fn main() -> ExitCode {
             eprintln!(
                 "       xtask adapter-vet --package <tgz> [--write] [--base <ref>] [--root <dir>]"
             );
+            eprintln!("       xtask vetted-lists --lists <dir> (--last <dir> | --first)");
+            eprintln!("       xtask api-changes <tag> [--published <file>]");
             eprintln!("       xtask gen-text-fixtures --out <fixtures dir>");
             eprintln!("       xtask engine-check --wit <dir> --listing <file> --engine <file>");
             eprintln!("       xtask resolver-check [nextest argument...]");

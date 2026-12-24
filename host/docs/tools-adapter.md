@@ -235,7 +235,8 @@ refused until the installation is given the permission. A rate limit, or any
 other failure, ends 1 and nothing is lent for that call.
 With an upstream named the command refuses `--lend` with 78, for the
 supervisor needs no token there: its calls carry a scope word, and the
-upstream lends each one what the word stands for. `--lend --check` names the permissions the installation lacks.
+upstream lends each one what the word stands for, or the less of `session`
+where it refuses the word ([its known limits](/contract#amended-for-23)). `--lend --check` names the permissions the installation lacks.
 
 `--read` makes a token of Contents, Issues and Pull requests read on
 `TEHAS_REPO` alone, for the plugin gate's reads, kept in
@@ -328,7 +329,8 @@ project's address is refused. A write the rules forbid says which rule in one wo
 factory's is lent: every other call of a cycle, a planning turn or a session on the
 app's token carries a scope word, and the adapter host bounds it, a cycle's
 calls on the issue write ports to Issues write and every other call to the
-permissions of `--lend`. An upstream that does not know the words refuses the call, and the container is
+permissions of `--lend`, or to those of `session` where the upstream refuses that word. An upstream that
+does not know the words refuses a cycle's issue writes and every call of a session that may merge, and the container is
 told `not-served` ([its known limits](/contract#amended-for-23)). A planning turn's and
 a dev session's containers have one of their own, served by `tehas plan` and
 `tehas dev` as the session, on the direct path with the `--lend` token too: the writes of
@@ -670,6 +672,8 @@ of the program's own face and of `gh`.
 | any | frame | `forbidden` | this container may not ask this, or this actor may not do it | 9 | 1 |
 | a write | either | `refused read-only` | read-only: nothing was written | 9 | 0 |
 | a write | frame | `refused invalid` | refused: an input is not valid, for example a tehas marker, a used approval mark, or an edit with no title or body | 1 | 1 |
+| `code-host-writes.merge`, `code-host-writes.merge-as` | frame | `unavailable not-sent timeout not-recorded` | not merged: the factory could not first keep a record of this merge, so nothing was sent. Ask again | 6 | 1 |
+| `code-host-writes.merge`, `code-host-writes.merge-as` | frame | `unavailable maybe-sent timeout earlier-merge` | an earlier merge of this pull request may have been made, and its end is not known, so this one was not sent. Read {it} before you ask again | 7 | 1 |
 | a write | frame | `unavailable not-sent timeout` | did not run this: its time went while it waited. Nothing was written; ask again | 6 | 1 |
 | a read | frame | `unavailable not-sent timeout` | no answer came in time. A read changes nothing: ask again | 6 | 1 |
 | any | frame | `unavailable not-sent unreachable` | not sent: the adapter host or the site could not be reached, or the host's places are all taken. Ask again | 6 | 1 |

@@ -90,8 +90,9 @@ words: a cycle's calls on the ports `blueprint-writes` and `ticket-writes` go
 as `cycle-issues` (Issues write, Metadata read), a read on such a port, as the
 one inside an edit, among them; every other call of a cycle, a turn or a
 session on the App's token goes as `cycle-lend` (the permissions of `tehasbot
-adapter-token --lend`), and every call of theirs on a read-only instance as
-`read`. A container's frame that names a scope is refused. A merge that one of
+adapter-token --lend`), or as `session` where the upstream refuses that word
+(see the known limits below), and every call of theirs on a read-only instance
+as `read`. A container's frame that names a scope is refused. A merge that one of
 them asks is refused before anything is sent, as on the direct path.
 
 A dev session on a person's token (`--login`) has it too, served as that
@@ -140,6 +141,24 @@ first write on each of its connections to the adapter host asks the
 project's id there, and a project deleted and made again under its name, or
 a record that cannot be read, is written on through neither road.
 
+A merge, `merge` or `merge-as`, of any session goes through the factory's
+journal: its row is on record before the code host is asked. Two ends of a
+merge are the supervisor's own, with nothing sent, each `unavailable` of
+`timeout` with a `rule` of one word:
+
+- `not-recorded`, not sent: the journal could not record it, or not in time.
+  So ends also the second of two merges a session asks for at once, whichever
+  pull requests they are of. Ask again.
+- `earlier-merge`, maybe sent: an earlier merge of the same pull request, by
+  either method and at any commit, has an end that is not known. It may have
+  been made; this one was not sent. Read the pull request. It is held until
+  that row is settled, which a poll does by a read; a cycle's own rows are
+  settled once the cycle has ended.
+
+A merge that was sent is answered as the code host answered it, also where the
+journal could not close its row. A client that does not know a word reads the
+outcome alone.
+
 Through forge.sock every session may also ask two addresses, that of an
 issue, ticket or pull request of its own project by its number and that of
 the project's page. Both send nothing to the code host and are lent no token
@@ -147,20 +166,34 @@ and no scope word; another project's is refused.
 
 Known limits of forge.sock in 2.3:
 
-- An upstream that does not know the words `cycle-lend` and `cycle-issues`
-  refuses the call. The container is answered `forbidden` with the word
+- An upstream may refuse the word `cycle-lend` itself: the App's installation
+  lacks read on Actions, Checks or Commit statuses, or the upstream is older
+  than the word. The same call then goes once more as `session`, the same
+  permissions without those three reads. The upstream refuses the word before
+  it sends anything of the call to the code host, so a write is made once and
+  counted once.
+  No other refusal is asked again: not the code host's own, and not a write
+  whose answer was lost. What needs a missing read is answered `forbidden`, as
+  the checks of a change are, and the runs where the adapter reads them. An
+  adapter without `runs` answers them `refused` of `unsupported`, with or
+  without the right.
+- The adapter host remembers that refusal for an hour, in its memory alone, and
+  asks `session` at once. Then one call tries `cycle-lend` again. A restart of
+  the host asks anew. Its log has one line when calls begin to go as `session`,
+  which names the three reads, for the upstream does not say which one is
+  missing, and one when `cycle-lend` is taken again. To end it, grant the App
+  read on Actions, Checks and Commit statuses and accept the new permissions on
+  its installation, or upgrade the industry that does not know the word.
+- The calls of a session with the grant `cycle-merge` never go as `session`,
+  its reads included: there the App needs read on Actions, Checks and Commit
+  statuses, and the upstream has to know `cycle-lend`.
+- An upstream that does not know the word `cycle-issues` refuses a cycle's
+  issue writes. The container is answered `forbidden` with the word
   `not-served`: the upstream does not serve this call yet. The call is not
-  asked again, and never under a wider word. A write refused so is none of the
-  cycle's 50. The relay serves a cycle's issue writes there as before, and a
-  read-only instance's calls are served. So are those of a session on a
-  person's token, which carry no word: what is not served to it is told
-  `refused` of `unsupported`.
-- Behind an upstream an App installation without read on Actions, Checks or
-  Statuses has every call that goes as `cycle-lend` refused, and where a
-  project's id is on record a cycle's issue writes through the socket too, for
-  the id is asked first. The direct path lends the container's own token there;
-  the upstream path has no such fallback. Grant the App read on Actions, Checks
-  and Commit statuses, and accept the new permissions on its installation.
+  asked again under any word, and is none of the cycle's 50. The relay serves a
+  cycle's issue writes there as before, and a read-only instance's calls are
+  served. So are those of a session on a person's token, which carry no word:
+  what is not served to it is told `refused` of `unsupported`.
 - [Read-only](/operating#read-only) is read when a session starts. Behind an
   upstream a cycle, a turn or a dev session that is open when
   `TEHAS_READ_ONLY=on` is set keeps the word it began with, and on either path
@@ -2276,15 +2309,38 @@ above.
   - `api/vetted-list.schema.json`: the same in a vetted entry's `reach`. A
     host reads it, from the signed list: a host of 2.1 or 2.2 refuses the
     whole list for one such entry, as for one with a field it does not know,
-    `external` and `settle_seconds` among them. It then goes on with the
-    list it had, or with its release's own entries. So a signed list that
-    hosts before 2.3 read holds no entry of this form.
+    even if that field is null. It then goes on with the list it had, or
+    with its release's own entries. A host of 2.2 does not know `external`
+    and `settle_seconds`; a host of 2.1 does not know these two, nor
+    `label`, `operations`, `reach`, `docs`, `git_root`, `container_hosts`,
+    `kit_sha256`, `kit_names` and `token_shapes`, which 2.2 added. So a
+    signed list that hosts before 2.3 read holds no entry with any of these.
   - `api/plugin-skills.schema.json`: the pattern and the length of a skill's
     `id`, words with digits up to 64 characters. Programs that read
     `tehas plugin skills --json` read it.
   - `api/plugin.schema.json`: the pattern and the length of a `skill:` word
     in `grants`, for the same ids. Programs that read `tehas plugin --json`
     read it, the industry among them.
+- The signed list is two files from 2.3 on, in the same release of the signing
+  repository, each with its `.sig`. This release accepts no fetched list, as it
+  has no signature check; what stands here on accepting one holds from the
+  release that has the check:
+  - `plugins-v2.json` is what a host fetches from 2.3 on. It never takes
+    `plugins.json` in its place.
+  - `plugins.json` stays for hosts of 2.1 and 2.2, in the form that 2.1 reads.
+  - The number is the form's, not tehas'. Whoever adds a field or a value that
+    a released reader refuses gives the file the next number.
+  - Both files have one serial and name the same plugins. What is taken off or
+    blocked in one is taken off or blocked in the other in the same release. A
+    plugin whose entry 2.1 cannot read stands in `plugins.json` at an earlier
+    commit, or as `building` with no entry: there that word also says that
+    this file cannot hold the entry.
+  - A host keeps the two apart, `state/vetted/plugins-v2.json` beside the
+    `state/vetted/plugins.json` that 2.2 stored, and never writes the older
+    one. It accepts no list with a serial below the higher of the two. Until
+    it has a `plugins-v2.json` the older list is in force. If the older one
+    has the higher serial, because the host was back on 2.2, what either of
+    them blocks or does not name is held until a new list is accepted.
 - The state store has the table `plugin_runs` from schema 19, empty.
 - `live/plugins.json`, the plugins menu, is written only while the feature
   is on and a ready plugin is granted `menu` or the bare v1 word `view`, so
@@ -3198,7 +3254,7 @@ folder, the command exits 3 and prints no answer, even with `--json`.
 | 75 | `--pending`, behind an adapter upstream, when the ids of the accounts are still owed and no adapter host answered to mint a token through the upstream: nothing was recorded and no follow-up ran; run it again once the adapter host answers |
 | 78 | The settings are missing or malformed (a setting 2.0 refuses among them), a login cannot be resolved or its id changed, the adapter host refused the mint through the upstream, git's identity of the bot could not be written or is half set, or there is no console or no platform to update from. When an upstream is named and the ids of the accounts are owed, `--pending` first records them and the pin through the upstream's mint and gives git the bot's identity, keeping one that stands; it can then end 78 as `tehas update` does, a refused mint among them |
 
-The update's plugins step asks each signing repository the release names for the signed vetted list and its signature. Nothing of it changes these statuses: a list that does not arrive is said nothing of, one that arrives and fails a check is discarded and said with its reason, and the update exits as above.
+The update's plugins step asks each signing repository the release names for the signed vetted list and its signature. Nothing of it changes these statuses: a list that does not arrive is said nothing of, unless the release has `plugins.json` alone, which is said, one that arrives and fails a check is discarded and said with its reason, and the update exits as above. This release accepts no fetched list, as it has no signature check: it discards each one that arrives, and a list can be accepted only from the release that has the check.
 
 ### tehas labels
 

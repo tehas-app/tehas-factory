@@ -496,8 +496,11 @@ impl Writer<'_> {
     /// journal failed: a hung store must not spend the time a stop leaves.
     fn send(&mut self, write: &Write) -> Sent {
         let home = self.home;
-        let mut store =
-            |a: &[&str]| store_try(3, Duration::from_secs(1), || host::store_value(home, a));
+        let mut store = |a: &[&str]| {
+            store_try(3, Duration::from_secs(1), || {
+                host::store_value(home, a, host::STORE_BOUND)
+            })
+        };
         if !self.unjournaled {
             let mut journal = Journal {
                 repo: &self.repo,
@@ -505,6 +508,7 @@ impl Writer<'_> {
                 poll_at: &mut self.poll_at,
                 row_not_begun: &mut self.no_row,
                 cycle: Some((self.issue, self.attempt)),
+                person: None,
             };
             let mut writes = Afresh(self.gh, &mut self.ports);
             match journal.send(&mut store, write, &mut writes, &NoBlobs) {
@@ -587,8 +591,11 @@ impl Writer<'_> {
             return;
         };
         let home = self.home;
-        let mut store =
-            |a: &[&str]| store_try(3, Duration::from_secs(1), || host::store_value(home, a));
+        let mut store = |a: &[&str]| {
+            store_try(3, Duration::from_secs(1), || {
+                host::store_value(home, a, host::STORE_BOUND)
+            })
+        };
         let _ = Journal::settle(&mut store, row, found);
     }
 

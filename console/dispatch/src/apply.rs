@@ -682,6 +682,7 @@ impl Writer {
             poll_at: &mut self.poll_at,
             row_not_begun: &mut self.row_not_begun,
             cycle: None,
+            person: None,
         };
         let calls = &mut self.calls;
         let sent = journal.send_on(

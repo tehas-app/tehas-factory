@@ -171,7 +171,9 @@ owner's (T4). Where each sits against the ports is in
   the host;
 - the cycle's forge supervisor (`console/forge-supervise`, started by
   `console/cycle/src/forge.rs`), between the container and the host on
-  forge.sock, on the same one state of the relay's rules;
+  forge.sock, on the same one state of the relay's rules. A merge of any
+  session's goes through the journal behind its trait `Merges`, which
+  `console/cycle/src/merges.rs` fills on the host's store;
 - a planning turn's and a dev session's forge supervisor, started by
   `console/src/forge.rs` from the cycle's pieces, held to the session's
   scope and the project pin, and to no rule of the relay's; that of a

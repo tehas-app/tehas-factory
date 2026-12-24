@@ -2,8 +2,9 @@
 //! 4.1: what a host keeps, when a candidate is accepted, and which entry
 //! runs (plugin spec 2.0.0 parts 4 and 4.1; tehas-app/tehas-factory#3302).
 //!
-//! The list is `plugins.json` beside its Sigstore bundle `plugins.json.sig`.
-//! A host trusts it only through the signature, never through where it was
+//! The list is `plugins-v2.json` beside its Sigstore bundle
+//! `plugins-v2.json.sig`; hosts before 2.3 read `plugins.json`, and
+//! `vetted/pair.rs` says what the two owe each other. A host trusts it only through the signature, never through where it was
 //! fetched from. The bytes go to the port below, which answers bytes in and
 //! a typed verdict out; the rules beside it keep the accepted state. The
 //! signature check itself is the adapter of `vetted/verify.rs`, behind the
@@ -99,6 +100,7 @@ pub use tehas_plugin_manifest::shapes::{TokenRest, TokenShape};
 
 #[cfg(feature = "mask")]
 pub mod embedded;
+pub mod pair;
 #[cfg(feature = "vetted-list")]
 pub mod verify;
 
@@ -632,7 +634,7 @@ pub struct Needs {
     pub tehas: String,
 }
 
-/// The signed list itself: `plugins.json`.
+/// The signed list itself, either file of a release.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VettedList {

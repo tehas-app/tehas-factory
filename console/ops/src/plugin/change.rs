@@ -671,7 +671,7 @@ mod tests {
         start.set("TEHAS_PLUGINS_OFF", "");
         let home = f.home();
         let step = |x: &mut Fake| {
-            let no = |_: &str, _: &str| Err("test-".to_string());
+            let no = |_: &str, _: &str| Err(crate::NoAsset::Failed("test-".to_string()));
             super::super::step_now(x, &start, &home, &no, &|_, _, _| Ok(()))
         };
         let said = step(&mut f.x);

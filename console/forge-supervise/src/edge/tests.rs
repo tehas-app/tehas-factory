@@ -63,9 +63,56 @@ fn edge(dir: PathBuf, who: Who) -> Edge {
         bound: Duration::from_secs(30),
         held: Arc::default(),
         rules: Some(Arc::new(Rules::new(3, false))),
+        merges: Some(Book::new(Kept::Asked)),
         pin: Ok(None),
         own: Arc::default(),
         read_only: false,
+    }
+}
+
+/// A journal of the tests: it keeps each merge it was asked and what its send
+/// answered, sends where it is `Asked`, and says what it is set to say.
+struct Book {
+    does: Kept,
+    says: Kept,
+    /// How long it takes before the send.
+    slow: Duration,
+    seen: Mutex<Vec<(p::Write, Option<p::Got<p::Receipt>>)>>,
+}
+
+impl Book {
+    fn new(does: Kept) -> Arc<Book> {
+        Book::saying(does, does, Duration::ZERO)
+    }
+
+    fn saying(does: Kept, says: Kept, slow: Duration) -> Arc<Book> {
+        Arc::new(Book {
+            does,
+            says,
+            slow,
+            seen: Mutex::default(),
+        })
+    }
+
+    fn seen(&self) -> Vec<(p::Write, Option<p::Got<p::Receipt>>)> {
+        self.seen.lock().expect("one lock").clone()
+    }
+}
+
+impl Merges for Book {
+    fn merge(&self, write: &p::Write, _: Instant, send: merges::Sending<'_>) -> Kept {
+        std::thread::sleep(self.slow);
+        // Kept before the send, as a row is.
+        self.seen
+            .lock()
+            .expect("one lock")
+            .push((write.clone(), None));
+        if self.does == Kept::Asked {
+            let got = send();
+            let mut seen = self.seen.lock().expect("one lock");
+            seen.last_mut().expect("its own").1 = Some(got);
+        }
+        self.says
     }
 }
 
@@ -1253,6 +1300,7 @@ fn an_edge_rides_the_cycles_socket_and_no_other() {
 
 mod lent;
 mod links;
+mod merged;
 mod person;
 mod ruled;
 mod upstream;

@@ -1008,12 +1008,13 @@ takes them up when it is built.
 
 ## Our own plugins: the vetted list
 
-No list is published yet, so no plugin comes this way now. This is what a host
-does once there is one.
+No list is published yet, and this release accepts none, because it cannot
+check a signature yet. So no plugin comes this way now. This is what a host
+does once there is a list and its release can check the signature.
 
 Our own plugins, the core plugins of tehas-app/tehas-plugins, are trusted
 through a signed list rather than a person's approval. A host fetches the
-list, `plugins.json`, with its Sigstore signature and trusts it only
+list, `plugins-v2.json`, with its Sigstore signature and trusts it only
 through that signature. `tehas update` asks each signing repository the
 release's `api/plugins-signers` names for both, at its newest release,
 and lets a candidate take the stored pair's place only when it parses,
@@ -1023,7 +1024,35 @@ candidate must be the stored list's own bytes again, for one serial
 never signs two lists. A candidate that fails one of
 these is discarded and said with its reason, the last known good stays in
 force, and nothing of the update is held by it: a host off the network
-runs on what it has. The listing and the approval question read the
+runs on what it has.
+
+Hosts of 2.1 and 2.2 fetch `plugins.json` from the same release, because they
+refuse a whole list for one field they do not know. Both files have the same
+serial, and a plugin that is taken off or blocked is so in both. A host that
+comes from 2.2 goes on with the list it has until it accepts its first
+`plugins-v2.json`, whose serial may not be below that list's. The old file
+stays as it is, for a host that goes back. If such a host takes a newer list
+on 2.2 and then comes forward again, what that list blocks or no longer names
+stays held until a new `plugins-v2.json` is accepted. A release that has
+`plugins.json` alone gives no list to a host of 2.3, and `tehas update` says
+so.
+
+If one of the two stored files, `plugins-v2.json` and `plugins.json` in
+`~/tehas/state/vetted/`, is there but cannot be read, or its content is
+damaged, the host has no signed list. It also takes no new one, because it no
+longer knows below which serial a list is too old. Plugins that run go on, and
+so does the update. `tehas update` names the file and says what to do, and the
+`tehas plugin` commands name it too:
+
+1. Make the file readable, for example by its owner or mode, and run
+   `tehas update` again. Nothing is lost.
+2. Only if the content is lost, move the file away yourself and run
+   `tehas update` again. The host then forgets what the lost list withdrew
+   until it takes a new list. The serial of the other file still holds: no
+   list below it is taken. If no other file is left, the floor begins anew
+   with the next signed list, whatever its serial.
+
+The listing and the approval question read the
 stored list, through the same reader that let it in. This release builds
 no signature verifier: until one ships with a pinned trust root nothing
 verifies and no fetched list is accepted, and the host runs on the

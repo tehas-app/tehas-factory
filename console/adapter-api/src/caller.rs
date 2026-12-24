@@ -62,7 +62,7 @@ pub const SINK_QUIET: Duration = Duration::from_secs(30);
 
 /// What a caller waits past the host's own bound, so the host's word of a
 /// call it cut arrives before the caller gives the host up.
-const GRACE: Duration = Duration::from_secs(2);
+pub const GRACE: Duration = Duration::from_secs(2);
 
 /// How often a wait looks whether the program was told to stop.
 const LOOK: Duration = Duration::from_millis(100);
