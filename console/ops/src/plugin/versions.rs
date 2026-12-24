@@ -125,6 +125,20 @@ pub fn settle<'a>(
         .collect()
 }
 
+/// Keep that the tag `version` names `commit`, as its repository just said in
+/// a list of its releases: an update that meets a silent one goes by it.
+pub fn remember(
+    home: &Path,
+    (name, url, version): (&str, &str, &str),
+    commit: &str,
+    now: i64,
+) -> Result<(), String> {
+    let was = read(home, name);
+    let mut record = was.clone();
+    record.keep(url, version, &Tag::At(commit.to_string()), now);
+    keep(home, name, &was, &record, true).map_err(|why| format!("{name}: {why}"))
+}
+
 /// The commit the tag `version` names now, for a person who reviews it: the
 /// answer is kept as an update's is, and without one there is nothing to
 /// review.

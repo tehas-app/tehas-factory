@@ -116,18 +116,20 @@ no such plugin; 75 no yes, an update, a take or another change runs, or
 instance.env changed meanwhile; 78 the settings are refused, or another
 program writes them. With any status but 0 and 1 nothing is written.
 
-update moves a plugin to another version, or to a commit: with none named, to
-the newest final release its repository has, and never back. It shows what
-review shows of that commit and what is asked beyond the grants, asks for one
-yes, writes the two lines review names and runs the plugins' step of tehas
-update, for every plugin. What is written is the commit that was shown, also
-when the tag moves meanwhile. --yes <commit> stands in for the question, with
-the whole commit the version is at, and not when an ask is added. An ask that
-is not grantable, or the first model:<tokens> grant, whose number is yours to
-choose, is refused: write those lines yourself. Exit 0 written, or there
-already; 1 the repository did not answer, the host failed, or the step
-refused a plugin; 3 refused, with why, or --yes does not answer for it; 64,
-75 and 78 as disable. Nothing is written with 3, 64, 75 and 78.
+update moves a plugin to another version, or to a commit: with none named,
+to the newest final release its repository has, and not to an older one than
+the version set. Of a plugin pinned at a commit it says that it cannot tell.
+It shows what review shows of that commit and what is asked beyond the
+grants, asks for one yes, writes the two lines review names and runs the
+plugins' step of tehas update, for every plugin. What is written is the
+commit that was shown, also when the tag moves meanwhile. --yes <commit>
+stands in for the question, with the whole commit the version is at, and not
+when an ask is added. An ask that is not grantable, or the first
+model:<tokens> grant, whose number is yours to choose, is refused: write
+those lines yourself. Exit 0 written, or there already; 1 the repository did
+not answer or has no such tag, the host failed, or the step refused this
+plugin; 3 refused, with why, or --yes does not answer for it; 64, 75 and 78
+as disable. Nothing is written with 3, 64, 75 and 78.
 
 take reads the code of a plugin from standard input in place of the network:
 a git pack of the one commit the settings run the plugin at, whole, with no

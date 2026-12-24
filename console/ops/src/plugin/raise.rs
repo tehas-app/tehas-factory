@@ -5,10 +5,11 @@
 
 use super::change::{agreed, hold, managed, still, undone, unwritten, Given};
 use super::exec::{Cmd, Exec, Git};
-use super::{review, update, versions};
+use super::{prepare, review, update, versions};
 use crate::instance_file::{self, Change, Refused};
 use std::path::Path;
 use tehas_core::plugin::review::{grants_line, left_out};
+use tehas_core::plugin::state::Word;
 use tehas_core::plugin::version_pin::{self, newer};
 use tehas_core::plugin::{self, ask_v2, fetch, vetted, At, Pin, Pinned};
 use tehas_core::settings::load::Host;
@@ -81,7 +82,7 @@ fn goal(
                 return Err(Refused(
                     exit::NO,
                     format!(
-                        "{} has no final release: name a version or a commit; nothing is written",
+                        "{} names no final release: name a version or a commit; nothing is written",
                         e.url
                     ),
                 ));
@@ -94,6 +95,8 @@ fn goal(
                     of.version().unwrap_or_default()
                 )));
             }
+            let at = (e.name.as_str(), e.url.as_str(), tag.as_str());
+            versions::remember(g.home, at, &commit, now).map_err(failed)?;
             Ok(Ok(Goal {
                 commit,
                 tag: Some(tag),
@@ -111,6 +114,34 @@ fn added(r: &review::Review) -> Vec<String> {
     };
     let asks = r.asks().iter();
     asks.filter(|a| !has(a)).cloned().collect()
+}
+
+/// The step, and what became of the plugin `name` at `commit`: Ok is the
+/// state it is in. A step that refused another plugin alone is told.
+fn applied(
+    x: &mut dyn Exec,
+    home: &Path,
+    (name, commit): (&str, &str),
+    person: &mut Person,
+    step: &mut Step,
+) -> Result<(), Refused> {
+    let said = step(x);
+    said.lines.iter().for_each(|l| (person.tell)(l));
+    let state = prepare::read_state(home, name).filter(|s| s.commit == commit);
+    match state {
+        Some(s) if s.state == Word::Ready => {
+            if said.refused {
+                (person.tell)("another plugin was refused, as said above");
+            }
+            Ok(())
+        }
+        Some(s) => Err(undone(format!(
+            "{name} is refused at {commit}: {}",
+            s.refusal
+                .unwrap_or_else(|| "no reason was kept".to_string())
+        ))),
+        None => Err(undone(format!("{name} is not built at {commit}"))),
+    }
 }
 
 /// The two lines the review says to write, as changes of the settings.
@@ -195,6 +226,11 @@ pub fn run(
         _ => false,
     };
     r.set = same;
+    let off = plugin::off_list(&get("TEHAS_PLUGINS_OFF")).map_err(usage)?;
+    // The plugins' step asks this too, but a review does not look at it.
+    let manifest = r.reading.manifest.as_ref();
+    let unmet = manifest.and_then(|m| prepare::tehas_unmet(g.home, m));
+    r.reading.refusals.extend(unmet);
     let refusals = r.refusals();
     if !refusals.is_empty() {
         r.text().iter().for_each(|l| (person.tell)(l));
@@ -207,8 +243,28 @@ pub fn run(
         ));
     }
     let added = added(&r);
-    if same && added.is_empty() && pin.commit == goal.commit && of.pin.is_some() {
-        return Ok(format!("{name} is at {to} already; nothing is written"));
+    let is = (Some(goal.commit.as_str()), "the version asked for is at");
+    let is_off = off.iter().any(|n| n == name);
+    let granted = match &r.grants {
+        Some(grants) => grants.commit == goal.commit,
+        None => r.asks().is_empty() && of.pin.is_some(),
+    };
+    if same && granted && added.is_empty() {
+        // The settings are not the host: a run cut short leaves the lines
+        // written and the plugin not built. They stand, so nobody is asked.
+        if asked.yes.is_some() {
+            agreed(is, asked.yes, person.ask)?;
+        }
+        let state = prepare::read_state(g.home, name);
+        let ready = state.is_some_and(|s| s.state == Word::Ready && s.commit == goal.commit);
+        if ready || is_off {
+            return Ok(format!("{name} is at {to} already; nothing is written"));
+        }
+        let _held = hold(g.home)?;
+        applied(x, g.home, (name, &goal.commit), person, step)?;
+        return Ok(format!(
+            "{name} is at {to}; the settings said so already, and it was not built"
+        ));
     }
     let changes = plan(&r, &get("TEHAS_PLUGINS"), name, &goal)?;
     let edit = instance_file::checked(
@@ -228,6 +284,15 @@ pub fn run(
             added.join(", ")
         ));
     }
+    if asked.to.is_none() && of.version().is_none() {
+        (person.tell)(&format!(
+            "{name} is pinned at a commit now, so whether {to} is newer cannot be told"
+        ));
+    }
+    (person.tell)("Everyone signed in to a plugin's view signs in again.");
+    for (line, why) in &r.left {
+        (person.tell)(&format!("not checked here: {line}: {why}"));
+    }
     if asked.yes == Some(goal.commit.as_str()) && !added.is_empty() {
         return Err(Refused(
             exit::NO,
@@ -237,17 +302,17 @@ pub fn run(
             ),
         ));
     }
-    let is = (Some(goal.commit.as_str()), "the version asked for is at");
     agreed(is, asked.yes, person.ask)?;
     let _held = hold(g.home)?;
     edit.write().map_err(unwritten)?;
-    let said = step(x);
-    said.lines.iter().for_each(|l| (person.tell)(l));
-    if said.refused {
-        return Err(undone(
-            "the plugins' step refused one, as said above".to_string(),
+    if is_off {
+        let said = step(x);
+        said.lines.iter().for_each(|l| (person.tell)(l));
+        return Ok(format!(
+            "{name} is set to {to} and stays off: TEHAS_PLUGINS_OFF names it"
         ));
     }
+    applied(x, g.home, (name, &goal.commit), person, step)?;
     Ok(format!("{name} is at {to}"))
 }
 
@@ -275,13 +340,14 @@ pub fn main(g: &Given, look: &review::Given, vetted: &Vetted, asked: Asked, step
 mod tests {
     use super::super::change::tests::Factory;
     use super::super::exec::fake::{fails, ok, Fake};
-    use super::super::prepare;
     use super::super::prepare::tests::{commit_files, manifest};
     use super::*;
     use std::fs;
     use tehas_core::models::ModelFile;
+    use tehas_core::plugin::state::State;
 
     const A: &str = "0123456789abcdef0123456789abcdef01234567";
+    const B: &str = "89abcdef0123456789abcdef0123456789abcdef";
     const C: &str = "cccccccccccccccccccccccccccccccccccccccc";
     const D: &str = "dddddddddddddddddddddddddddddddddddddddd";
     const URL: &str = "https://github.com/acme/a";
@@ -294,6 +360,8 @@ mod tests {
         fs::write(f.d.join("instance/instance.env"), &f.text).unwrap();
         let repo = prepare::dir(&f.home(), "a").join("repo.git");
         fs::write(repo.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        let ready = State::new(Word::Ready, A);
+        prepare::write_state(&f.home(), "a", &ready).unwrap();
         f.x.on("cat-file -e", ok(""));
         f.x.on("update-ref refs/tehas/", ok(""));
         f.x.on("ls-tree", ok(""));
@@ -324,9 +392,20 @@ mod tests {
 
     fn go(
         f: &mut Factory,
+        what: (Option<&str>, Option<&str>),
+        ask: &mut dyn FnMut() -> Option<String>,
+        steps: &mut u32,
+    ) -> Got {
+        with(f, what, ask, steps, None)
+    }
+
+    /// [`go`] where the step refuses the plugin named.
+    fn with(
+        f: &mut Factory,
         (to, yes): (Option<&str>, Option<&str>),
         ask: &mut dyn FnMut() -> Option<String>,
         steps: &mut u32,
+        refuses: Option<&str>,
     ) -> Got {
         let (home, start, text) = (f.home(), f.start(), f.text.clone());
         let get = |n: &str| tehas_core::env_file::value(&text, n).unwrap_or_default();
@@ -356,7 +435,20 @@ mod tests {
         let mut host = crate::settings::quiet_host("bash");
         let step = &mut |_: &mut dyn Exec| {
             *steps += 1;
-            update::Said::default()
+            // What the step leaves: the state of `a` at the commit now set,
+            // refused where the test's own list says so.
+            let text = fs::read_to_string(home.join("../instance/instance.env")).unwrap();
+            let line = tehas_core::env_file::value(&text, "TEHAS_PLUGIN_GRANTS_A").unwrap();
+            let commit = &line[..40];
+            let state = match refuses {
+                Some("a") => State::refused(commit, "test-why"),
+                _ => State::new(Word::Ready, commit),
+            };
+            prepare::write_state(&home, "a", &state).unwrap();
+            update::Said {
+                lines: Vec::new(),
+                refused: refuses.is_some(),
+            }
         };
         let got = run(
             &mut f.x,
@@ -385,7 +477,8 @@ mod tests {
             let (got, told) = go(&mut f, (to, None), &mut yes, &mut 0);
             assert_eq!(got, Ok(format!("a is at v1.1.0 ({C})")));
             let file = f.file();
-            assert!(file.contains(&format!("a={URL}@v1.1.0 b=")), "{file}");
+            let both = format!("'a={URL}@v1.1.0 b=https://github.com/acme/b@{B}'\n");
+            assert!(file.contains(&both), "{file}");
             assert!(file.contains(&format!("TEHAS_PLUGIN_GRANTS_A='{C} product'\n")));
             assert!(
                 told.contains(&format!("  TEHAS_PLUGINS: a={URL}@v1.1.0\n")),
@@ -397,7 +490,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tag_that_moves_after_the_question_changes_nothing_written() {
+    fn the_tag_is_asked_once_and_the_commit_shown_is_written() {
         let mut f = factory(r#""product""#);
         let mut steps = 0;
         // The repository answers for the tag once, before the question.
@@ -484,5 +577,120 @@ mod tests {
         let (rc, why) = got.unwrap_err();
         assert!(rc == 1 && why.contains("could not resolve host"), "{why}");
         assert_eq!(f.file(), f.text);
+    }
+
+    /// The file's text with `was` in place of `is`, there and in the factory.
+    fn set(f: &mut Factory, was: &str, is: &str) {
+        assert!(f.text.contains(was), "{was}");
+        f.text = f.text.replace(was, is);
+        fs::write(f.d.join("instance/instance.env"), &f.text).unwrap();
+    }
+
+    #[test]
+    fn a_version_for_another_tehas_is_refused_before_the_question() {
+        let m = r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "a", "label": "A",
+            "requires": {"tehas": "9.9"}, "asks": ["product"]}"#;
+        let mut f = factory(r#""product""#);
+        commit_files(&mut f.x, C, &[("tehas-plugin.json", m)]);
+        let (got, _) = go(&mut f, (None, None), &mut unasked, &mut 0);
+        let (rc, why) = got.unwrap_err();
+        assert!(rc == 3 && why.contains("it requires tehas 9.9"), "{why}");
+        assert_eq!(f.file(), f.text);
+    }
+
+    #[test]
+    fn already_is_said_of_a_plugin_that_is_built_there_alone() {
+        let to = Some("v1.0.0");
+        let mut f = factory(r#""product""#);
+        let refused = State::refused(A, "test-why");
+        prepare::write_state(&f.home(), "a", &refused).unwrap();
+        let mut steps = 0;
+        let (got, _) = go(&mut f, (to, Some(C)), &mut unasked, &mut steps);
+        assert_eq!((got.unwrap_err().0, steps), (3, 0));
+        let (got, _) = go(&mut f, (to, None), &mut unasked, &mut steps);
+        assert!(got.unwrap().contains("it was not built"));
+        let (got, _) = go(&mut f, (to, None), &mut unasked, &mut steps);
+        assert!(got.unwrap().contains("already; nothing is written"));
+        assert_eq!((f.file(), steps), (f.text.clone(), 1));
+        // Pinned by the commit, and the grants still for another one.
+        let mut f = factory(r#""product""#);
+        set(&mut f, "a@v1.0.0", &format!("a@{C}"));
+        let (got, _) = go(&mut f, (Some(C), Some(C)), &mut unasked, &mut 0);
+        assert_eq!(got, Ok(format!("a is at {C}")));
+        assert!(f
+            .file()
+            .contains(&format!("TEHAS_PLUGIN_GRANTS_A='{C} product'")));
+    }
+
+    #[test]
+    fn a_plugin_pinned_at_a_commit_or_not_granted_yet_is_moved_too() {
+        let mut f = factory(r#""product""#);
+        set(&mut f, "a@v1.0.0", &format!("a@{A}"));
+        let (got, told) = go(&mut f, (None, None), &mut yes, &mut 0);
+        assert!(got.is_ok(), "{got:?}");
+        assert!(told.contains("is newer cannot be told"), "{told}");
+        assert!(f.file().contains(&format!("a={URL}@v1.1.0 ")));
+        let mut f = factory(r#""product""#);
+        set(
+            &mut f,
+            &format!("TEHAS_PLUGIN_GRANTS_A='{A} product'\n"),
+            "",
+        );
+        let (got, _) = go(&mut f, (None, Some(C)), &mut unasked, &mut 0);
+        assert_eq!(got.unwrap_err().0, 3);
+        let (got, _) = go(&mut f, (None, None), &mut yes, &mut 0);
+        assert!(got.is_ok(), "{got:?}");
+        assert!(f
+            .file()
+            .contains(&format!("TEHAS_PLUGIN_GRANTS_A='{C} product'")));
+    }
+
+    #[test]
+    fn the_end_is_that_of_the_plugin_asked_for() {
+        let mut f = factory(r#""product""#);
+        let (got, _) = with(&mut f, (None, None), &mut yes, &mut 0, Some("a"));
+        let (rc, why) = got.unwrap_err();
+        assert_eq!(rc, 1);
+        assert!(
+            why.starts_with("the settings are written, but ") && why.contains("test-why"),
+            "{why}"
+        );
+        let mut f = factory(r#""product""#);
+        let (got, told) = with(&mut f, (None, None), &mut yes, &mut 0, Some("b"));
+        assert_eq!(got, Ok(format!("a is at v1.1.0 ({C})")));
+        assert!(told.contains("another plugin was refused"), "{told}");
+        let mut f = factory(r#""product""#);
+        set(
+            &mut f,
+            "TEHAS_PLUGIN=on\n",
+            "TEHAS_PLUGIN=on\nTEHAS_PLUGINS_OFF=a\n",
+        );
+        let (got, _) = go(&mut f, (None, None), &mut yes, &mut 0);
+        assert!(got.unwrap().contains("and stays off"));
+    }
+
+    #[test]
+    fn a_number_of_tokens_is_kept_and_a_running_update_waited_for() {
+        let mut f = factory(r#""product", "model:9""#);
+        set(
+            &mut f,
+            &format!("{A} product"),
+            &format!("{A} product model:5000"),
+        );
+        let home = tehas_core::home::Home::new(f.home());
+        fs::create_dir_all(home.state_dir()).unwrap();
+        let lock = fs::File::create(home.state(tehas_core::home::State::UpdateLock)).unwrap();
+        lock.lock().unwrap();
+        let mut steps = 0;
+        let (got, _) = go(&mut f, (None, Some(C)), &mut unasked, &mut steps);
+        assert_eq!((got.unwrap_err().0, steps), (75, 0));
+        assert_eq!(f.file(), f.text);
+        lock.unlock().unwrap();
+        let (got, _) = go(&mut f, (None, Some(C)), &mut unasked, &mut steps);
+        assert!(got.is_ok(), "{got:?}");
+        assert!(f.file().contains(&format!("'{C} product model:5000'")));
+        // Kept for the step, should the repository be silent by then.
+        let kept = versions::read(&f.home(), "a");
+        assert_eq!(kept.stands(URL, "v1.1.0", C), Ok(None));
     }
 }

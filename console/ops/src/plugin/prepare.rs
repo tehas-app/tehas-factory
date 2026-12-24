@@ -463,7 +463,7 @@ fn prepared(
 /// #4145: what the manifest requires of tehas, held to the release this
 /// home runs, as `docs/version.txt` names it. Fails closed: no release
 /// named leaves a plugin that requires tehas off.
-fn tehas_unmet(home: &Path, m: &Manifest) -> Option<String> {
+pub fn tehas_unmet(home: &Path, m: &Manifest) -> Option<String> {
     let text = fs::read_to_string(home.join("docs/version.txt")).unwrap_or_default();
     requires::tehas_unmet(&m.requires, requires::line_of(&text))
 }

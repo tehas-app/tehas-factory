@@ -138,7 +138,8 @@ the next update; its rows in the state store stay.
 ### Move one to another version
 
 `tehas plugin update <name>` moves a plugin to the newest final release of its
-repository, and never back. `tehas plugin update <name> <version>` moves it to
+repository, and not to an older one than the version set. For a plugin that is
+pinned at a commit it says that it cannot tell which is newer. `tehas plugin update <name> <version>` moves it to
 that version, and a whole commit in its place to that commit.
 
 It shows what `tehas plugin review` shows of the new commit: what changed,
@@ -150,9 +151,10 @@ uses nothing of the other commit.
 
 `--yes <commit>` stands in for the question: the whole commit the version is
 at. It does not answer for an ask that is added; run the command without it
-then. A version with an ask this release cannot grant is refused, and so is
-the first `model:<tokens>` grant: how many tokens one run may spend is yours to
-say, so write those two lines yourself.
+then. Refused before the question are a version with an ask this release
+cannot grant, one that requires another tehas, and the first `model:<tokens>`
+grant: how many tokens one run may spend is yours to say, so write those two
+lines yourself.
 
 ### Turn one off
 
@@ -174,8 +176,9 @@ commit that runs, and is refused when another one does or when no grants line
 names one.
 
 Where another program writes this factory's settings, as industry does, these
-and `tehas plugin update` end with 78 and write nothing: change the plugin there. The mark is
-`TEHAS_MANAGER_VERSION` or `TEHAS_MANAGER_NAME` in `~/.config/tehas/env`.
+and `tehas plugin update` end with 78 and write nothing: change the plugin
+there. The mark is `TEHAS_MANAGER_VERSION` or `TEHAS_MANAGER_NAME` in
+`~/.config/tehas/env`.
 There is no switch on such a host for one plugin alone. To stop the views of
 every plugin there now, run `systemctl --user stop
 tehas-plugin-gate.service`. A start that a plugin's hook holds goes on with
