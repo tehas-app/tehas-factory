@@ -128,10 +128,9 @@ and writes nothing.
 
 The model's tokens are the lower of what the plugin asks for and what it
 had: the yes to the grants is the yes to the number shown. --tokens <number>
-gives less, or lifts what it had as far as the ask; it is needed when the
-plugin names no number. --yes <commit> stands in for the question, with the
-whole commit the version is at, and not when an ask is added or the tokens
-go up. An ask that is not grantable is refused.
+gives less, or lifts what it had as far as the ask. --yes <commit> stands in
+for the question, with the whole commit the version is at, and not when an
+ask is added or the tokens go up. An ask that is not grantable is refused.
 
 Exit 0 written, or there already; 1 the repository did not answer or has no
 such tag, the host failed, or the step refused this plugin; 3 refused, with

@@ -138,6 +138,9 @@ const TOKENS_MAX: u64 = 999_999_999;
 /// A number of tokens as a grants line takes it: whole, from 1 to
 /// 999999999.
 pub fn tokens(word: &str) -> Option<u64> {
+    if !word.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
     let line = format!("{} model:{word}", "0".repeat(40));
     crate::grants(&line).ok()?.tokens
 }
@@ -153,8 +156,8 @@ pub fn tokens_asked(asks: &[String]) -> Option<Option<u64>> {
     of_model.peek()?;
     let named = of_model.filter_map(|a| a.strip_prefix("model:"));
     // One too long for a number is more than any grant holds.
-    let lowest = named.map(|n| n.parse().unwrap_or(u64::MAX)).min();
-    Some(lowest.filter(|n| *n > 0).map(|n| n.min(TOKENS_MAX)))
+    let numbers = named.map(|n| n.parse().unwrap_or(TOKENS_MAX).min(TOKENS_MAX));
+    Some(numbers.filter(|n| *n > 0).min())
 }
 
 /// The grants line that grants every ask of a manifest at `commit`. The
@@ -394,6 +397,7 @@ mod tests {
             (&["model:9"], Some(5), "model:5"),
             (&["model:9"], Some(12), "model:9"),
             (&["model:9", "model:7"], None, "model:7"),
+            (&["model:0", "model:7"], Some(12), "model:7"),
             (&["model"], Some(12), "model:12"),
             (&["model"], None, "model:<tokens>"),
             (&["model:0"], None, "model:<tokens>"),
@@ -405,6 +409,10 @@ mod tests {
         }
         assert_eq!(tokens_asked(&words(&["product", "model:images"])), None);
         assert_eq!(tokens_asked(&words(&["model"])), Some(None));
+        assert_eq!(tokens("5"), Some(5));
+        for bad in ["", "0", "05", "+5", "5 product", "1000000000"] {
+            assert_eq!(tokens(bad), None, "{bad}");
+        }
         assert_eq!(tokens_asked(&words(&["model:9"])), Some(Some(9)));
     }
 

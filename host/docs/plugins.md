@@ -154,8 +154,7 @@ A plugin that asks for the model names how many tokens one run may spend, and
 the yes to the grants is the yes to that number. What is written is the lower
 of the ask and what you gave before, never more: when the new version asks for
 more, the command says so and names the command that gives it. `--tokens
-<number>` gives less, or lifts what you gave as far as the ask. It is needed
-when the plugin names no number.
+<number>` gives less, or lifts what you gave as far as the ask.
 
 `--yes <commit>` stands in for the question: the whole commit the version is
 at. It does not answer for an ask that is added or for more tokens; run the

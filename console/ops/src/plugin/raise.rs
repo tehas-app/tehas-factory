@@ -98,6 +98,16 @@ fn goal(
             };
             // Without a version named, nothing goes back.
             if of.version().is_some_and(|at| at != tag && !newer(&tag, at)) {
+                if asked.tokens.is_some() {
+                    return Err(Refused(
+                        exit::NO,
+                        format!(
+                            "{} is pinned at {}, and the newest final release is {tag}: name the version that --tokens is for; nothing is written",
+                            e.name,
+                            of.version().unwrap_or_default()
+                        ),
+                    ));
+                }
                 return Ok(Err(format!(
                     "{} is pinned at {}, and the newest final release is {tag}; nothing is written",
                     e.name,
@@ -125,6 +135,8 @@ fn added(r: &review::Review) -> Vec<String> {
     asks.filter(|a| !has(a)).cloned().collect()
 }
 
+const ANOTHER: &str = "another plugin was refused, as said above";
+
 /// The step, and what became of the plugin `name` at `commit`: Ok when it is
 /// served there. The step is asked and not `state.json`, which can be an
 /// older one. A step that refused another plugin alone is told.
@@ -139,7 +151,7 @@ fn applied(
     let came = said.came.iter().find(|c| c.name == name);
     match came.filter(|c| c.commit == commit) {
         None => return Err(undone(format!("{name} is not built at {commit}"))),
-        // Another update would come out the same.
+        // The reason says what to do: mostly another update ends the same.
         Some(update::Came {
             refusal: Some(why), ..
         }) => {
@@ -154,30 +166,49 @@ fn applied(
         return Err(undone(said.unapplied.join("; ")));
     }
     if said.refused {
-        (person.tell)("another plugin was refused, as said above");
+        (person.tell)(ANOTHER);
     }
     Ok(())
 }
 
 /// The step for a plugin that TEHAS_PLUGINS_OFF names, which builds nothing
 /// of it.
-fn kept_off(x: &mut dyn Exec, person: &mut Person, step: &mut Step) -> Result<(), Refused> {
-    let said = step(x);
+fn kept_off(
+    x: &mut dyn Exec,
+    home: &Path,
+    name: &str,
+    person: &mut Person,
+    step: &mut Step,
+) -> Result<(), Refused> {
+    let mut said = step(x);
     said.lines.iter().for_each(|l| (person.tell)(l));
-    if said.unapplied.is_empty() {
-        return Ok(());
+    if update::serves(home, name) {
+        said.unapplied.push(format!("{name} is still served"));
     }
-    Err(undone(said.unapplied.join("; ")))
+    if !said.unapplied.is_empty() {
+        return Err(undone(said.unapplied.join("; ")));
+    }
+    if said.refused {
+        (person.tell)(ANOTHER);
+    }
+    Ok(())
 }
 
 /// The grants whose tokens the new line goes by: the ones there are, with the
 /// number the person names in place of theirs.
 fn budget(r: &review::Review, tokens: Option<u64>, goal: &Goal) -> Result<Option<Grants>, Refused> {
     let no = |why: String| Err(Refused(exit::NO, format!("{why}; nothing is written")));
+    let most = tokens_asked(r.asks());
+    if most == Some(None) {
+        return no(
+            "it asks for the model with no number of tokens that a grant can hold, 1 to 999999999"
+                .to_string(),
+        );
+    }
     let Some(n) = tokens else {
         return Ok(r.grants.clone());
     };
-    match tokens_asked(r.asks()) {
+    match most {
         None => no("it does not ask for the model, so --tokens gives nothing".to_string()),
         Some(Some(most)) if n > most => no(format!(
             "it asks for model:{most}, and --tokens {n} is more than that"
@@ -207,12 +238,6 @@ fn plan(
         return Err(no(why));
     }
     let line = grants_line(name, &goal.commit, r.asks(), budget);
-    if line.contains('<') {
-        return Err(no(format!(
-            "it asks for the model and names no number, so how many tokens one run may spend is yours to say: tehas plugin update {name} {} --tokens <number>",
-            goal.at()
-        )));
-    }
     let (setting, value) = line.split_once('=').unwrap_or((&line, ""));
     let entry = format!("{name}=");
     let at = goal.at();
@@ -302,7 +327,6 @@ pub fn run(
         None => r.asks().is_empty() && of.pin.is_some(),
     };
     let had = r.grants.as_ref().and_then(|g| g.tokens);
-    let budget = budget(&r, asked.tokens, &goal)?;
     let as_given = asked.tokens.is_none() || asked.tokens == had;
     if same && granted && added.is_empty() && as_given {
         // The settings are not the host: a run cut short leaves the lines
@@ -313,7 +337,7 @@ pub fn run(
         if is_off {
             if update::serves(g.home, name) {
                 let _held = hold(g.home)?;
-                kept_off(x, person, step)?;
+                kept_off(x, g.home, name, person, step)?;
             }
             return Ok(format!(
                 "{name} is at {to} already and stays off: TEHAS_PLUGINS_OFF names it; nothing is written"
@@ -330,6 +354,7 @@ pub fn run(
             "{name} is at {to}; the settings said so already, and it was not on"
         ));
     }
+    let budget = budget(&r, asked.tokens, &goal)?;
     let changes = plan(&r, &get("TEHAS_PLUGINS"), name, &goal, budget.as_ref())?;
     let edit = instance_file::checked(
         "tehas plugin update",
@@ -341,6 +366,9 @@ pub fn run(
     )
     .map_err(unwritten)?;
     still(&edit, &changes, get)?;
+    // The review names the lines by the grants it holds: these are the ones
+    // that are written.
+    r.grants = budget;
     r.text().iter().for_each(|l| (person.tell)(l));
     if !added.is_empty() {
         (person.tell)(&format!(
@@ -348,8 +376,11 @@ pub fn run(
             added.join(", ")
         ));
     }
-    let gets = asked.tokens.or(had);
-    if let (Some(Some(most)), Some(gets)) = (tokens_asked(r.asks()), gets) {
+    if let Some(Some(most)) = tokens_asked(r.asks()) {
+        let gets = asked.tokens.or(had).unwrap_or(most).min(most);
+        if let Some(had) = had.filter(|had| *had != gets) {
+            (person.tell)(&format!("it had model:{had}; it gets model:{gets}"));
+        }
         if gets < most {
             (person.tell)(&format!(
                 "it asks for model:{most}; it gets model:{gets}. To give it more: tehas plugin update {name} {} --tokens <number>",
@@ -390,7 +421,7 @@ pub fn run(
     let _held = hold(g.home)?;
     edit.write().map_err(unwritten)?;
     if is_off {
-        kept_off(x, person, step)?;
+        kept_off(x, g.home, name, person, step)?;
         return Ok(format!(
             "{name} is set to {to} and stays off: TEHAS_PLUGINS_OFF names it"
         ));
@@ -549,6 +580,12 @@ mod tests {
             if ends == Some("gate") {
                 said.unapplied.push("test-gate".to_string());
             }
+            let off = tehas_core::env_file::value(&text, "TEHAS_PLUGINS_OFF");
+            if off.as_deref() == Some("a") {
+                prepare::write_enablement(&home, "a", &Enablement::off("test-off")).unwrap();
+                update::unlisted(&home, "a").unwrap();
+                return said;
+            }
             if refusal.is_none() {
                 on(&home, commit);
             }
@@ -655,7 +692,7 @@ mod tests {
     fn what_cannot_run_is_refused_before_the_question() {
         for (asks, says) in [
             (r#""product", "every:1h""#, "leaves out every:1h"),
-            (r#""product", "model:0""#, "--tokens <number>"),
+            (r#""product", "model:0""#, "no number of tokens"),
             (r#""no-such-ask""#, "is refused"),
         ] {
             let mut f = factory(asks);
@@ -677,6 +714,12 @@ mod tests {
         tags(&mut f.x, &[(C, "v0.9.0")]);
         let (got, _) = go(&mut f, (None, None), &mut unasked, &mut 0);
         assert!(got.unwrap().contains("the newest final release is v0.9.0"));
+        let less = Asked {
+            tokens: Some(5),
+            ..asked((None, None))
+        };
+        let (got, _) = with(&mut f, less, &mut unasked, &mut 0, None);
+        assert_eq!(got.unwrap_err().0, 3);
         let mut f = factory(r#""product""#);
         tags(&mut f.x, &[(C, "v2.0.0-rc.1")]);
         let (got, _) = go(&mut f, (None, None), &mut unasked, &mut 0);
@@ -830,6 +873,8 @@ mod tests {
             assert!(f.file().contains(&line), "{}", f.file());
             let less = format!("it asks for model:9000; it gets model:{written}.");
             assert_eq!(told.contains(&less), written < 9000, "{told}");
+            let shown = format!("TEHAS_PLUGIN_GRANTS_A=\"{C} product model:{written}\"");
+            assert!(told.contains(&shown), "{told}");
         }
         // Less needs no new yes; more does, and more than the ask is no.
         let mut f = had(" model:5000");
@@ -900,5 +945,10 @@ mod tests {
         let (got, _) = go(&mut f, (Some("v1.0.0"), None), &mut unasked, &mut steps);
         assert!(got.unwrap().contains("stays off"));
         assert_eq!((steps, f.file()), (2, f.text.clone()));
+        on(&f.home(), A);
+        let to = asked((Some("v1.0.0"), None));
+        let (got, _) = with(&mut f, to, &mut unasked, &mut steps, Some("none"));
+        let (rc, why) = got.unwrap_err();
+        assert!(rc == 1 && why.contains("still served"), "{why}");
     }
 }
