@@ -684,6 +684,15 @@ it does that the bash did not:
   `WARN: a write on #N may have been made`, a park question is not followed
   by the plain park comment, and a handoff comment is not recorded as a failed
   end. The first poll after the cycle reads the row and settles it.
+- A comment the report leaves so, its closing note or a park question, is kept
+  with its text in `~/tehas/state/cycles/<n>.owed.json`, for the factory's
+  account alone. The polls look for it on the issue or pull request. It is
+  there: done, and a park question goes on record, so that a reply to it
+  counts. Not there after the settle time: the poll sends it again. The log
+  says when a note is dropped instead: a newer cycle of the issue has started,
+  the issue is closed, a question's issue is no longer parked, or the code
+  host refused the note for a day. Until then `tehas status` has the line
+  `owed      #N: a note of its cycle got no answer; ...`.
 - The new label goes on before `tehas:running` comes off, so the issue is never
   without one of the two. When only the take-off fails, `tehas:awaiting-merge`
   is there and the next poll takes `tehas:running` off.
@@ -1397,10 +1406,13 @@ edits of one item wait for each other too. A plan is written only over the text
 it was made from: when the title or the text was changed since the session read
 it, the session ends, and a note on the issue says so and what to do: apply
 `tehas:plan`, and a new session plans the text as it is. A session begun before
-the update to this release ends the same way, for no record says which text it
-read. A poll that cannot read which writes are open writes nothing to the code host and
-says so. A pull request that waits for its merge keeps `tehas:running` beside
-`tehas:awaiting-merge` while the running label's own lost write is open; the
+the update to this release, or by a poll that died as it began one, ends the
+same way, for no record says which text it read. Where the write of the plan
+got no answer and the text was changed before a poll looked, the note says that
+it is not known whether the plan was written. A poll that cannot read which
+writes are open writes nothing to the code host and says so. A pull request
+that waits for its merge keeps `tehas:running` beside `tehas:awaiting-merge`
+while the running label's own lost write is open; the
 poll takes it off then, and parks nothing. Each row names its write by a kind,
 which the poll's `journal:` lines quote: the refreshing mark on and off a pull
 request is `change-mark` and `change-unmark`, which 1.x wrote as
@@ -1442,6 +1454,78 @@ What follows from that shape:
   cycle does. The adapter can make a label change and still answer it as failed:
   the poll then takes its turn back, and the mark would stay with nothing
   behind it. The issue is read again first.
+
+### A write that waits for a person
+
+The poll settles a write whose answer was lost by a read of the code host. Some
+it cannot settle, though the read did not fail and began after the settle time:
+
+- a merge whose pull request was then merged at the same commit into another
+  base branch than the merge named: it may be that merge or somebody else's;
+- a comment, when one with the same text is there by an account the code host
+  does not vouch for as the factory's. Anybody can post such a copy;
+- a comment on an issue or a pull request with more than 100 comments, which is
+  more than a read takes;
+- a write to an issue, a pull request or a comment that is not there any more;
+- a write of a kind, or in a form, that this release cannot read, and a write
+  a 1.x release left open.
+
+Each poll then says so in `~/tehas/logs/dispatch.log`:
+
+`WARN: the journal's action 12 (change-merge-as on #9, 700s old) waits for a person: ... Look at https://github.com/acme/widget/pull/9 first. ...`
+
+12 is the action's number. The number of the pull request or the issue is the
+one after `on #`, here 9, and the line gives the address of its page. The polls
+go on reading, and settle the write themselves when they can.
+
+Look at that page first. For a merge: whether it is merged, into which branch,
+at which commit and by whom. It is made only if it was this merge: the
+factory's account merged it, at the time of the lost call. For a comment: which
+account wrote it. It is made only if that is the factory's own account. Then
+type one of the two, or nothing:
+
+| What you saw | Type |
+| --- | --- |
+| The write is there | `TEHAS_HOME=~/tehas ~/tehas/libexec/store journal-settle --action 12 --made` |
+| You looked, and the write is not there. **The poll may then send it again** | `TEHAS_HOME=~/tehas ~/tehas/libexec/store journal-settle --action 12 --not-made` |
+| You are not sure | Nothing |
+
+The poll's line prints both commands with this host's paths. Neither command
+writes to the code host: the issue and the pull request stay as they are. The
+next poll closes the action by what you typed. After `--made` it does not send
+the write again. After `--not-made` it decides the write anew from what it
+reads, and sends it if it still wants it.
+
+A wrong `--made` loses the write: the text of a closing note is then gone for
+good, because the factory keeps it only while the note may have to be sent
+again. Until the next poll, about a minute, you can take either word back: type
+the other command, and the last one stands. Once a poll has acted on your word,
+the command refuses. An action a 1.x release left open is closed as you type,
+and that cannot be taken back.
+
+An action you leave open costs the line in the log, and the poll does not send
+that same write again. Nothing else waits for it: starts, approvals and other
+writes go on. One case costs more. While it is the question of a park, the
+issue stays parked without that question and keeps its `tehas:running` label.
+After `--made` the park goes on, but a reply to the question does not count,
+because the factory does not know its comment. To start the issue again, apply
+`tehas:ready`, or run `tehas start <issue>` on the host. Both work while the
+action is still open, too, and need no change of the text. `tehas answer` finds
+no question then and ends with 3. The same holds when a wrong `--made` for such
+a question is past taking back.
+
+A closing note or a park's question that no read can tell of, and that has no
+open action, is tried for a day. Each poll says so in the log, and then drops
+it with a line. `tehas status` shows it as `owed` until then. Where it was a
+park's question, `tehas:ready` or `tehas start` starts the issue again.
+
+The command refuses what the factory can still settle, says which it is and
+when to come back, and changes nothing: a number that is not on record, an
+action that is settled or was never sent, one whose cycle runs, one while a
+poll runs, one that may still land, and one that no whole read has judged yet.
+A second command typed at the same time waits for the first, ten seconds at
+the most. It ends with 0 when your answer is on record, 1 when it refuses, 64
+when the line is typed wrong and 78 when the state store cannot be used.
 
 ### Refining a request
 
@@ -2840,16 +2924,17 @@ Three things run there:
   check, with `TEHAS_PROPERTY_RUNS=larger`, on a GitHub-hosted runner.
   `proofs` runs the Kani proofs beside the code (`#[cfg(kani)]` modules),
   with Kani at the version it pins, on a runner of its own,
-  `[self-hosted, kani]`, and it needs every other job of the run before it
+  `[self-hosted, kani-shard-N]`, and it needs every other job of the run before it
   starts: std4 §7 runs the proofs last, so a quicker failure is reported
   first and no proof minute goes to a commit that fails anyway. It is
-  three jobs, `proofs (1)` to `proofs (3)`: each takes every third harness
-  and checks four at a time, so with three `kani` runners they run side by
-  side, and with fewer they queue. The proofs run only here, not in
+  two jobs, `proofs (1)` and `proofs (2)`, each on the runner of its own
+  label, side by side, four proofs at a time. The heavy proofs run together
+  on the first, which has the memory for it, and all others on the second.
+  The proofs run only here, not in
   `scripts/verify.sh` or on pull requests; the property tests run their
   pull request number of 100 cases there, and their larger number only in
-  this run. With no `kani` runner online the jobs wait, and the run is not
-  green until all three have run. The run's title is
+  this run. With no runner of its label online a job waits, and the run is not
+  green until both have run. The run's title is
   `release-gate <commit> with proofs and property tests`. An alpha or a
   beta skips the proofs and the property tests: `tag-release` starts its
   run with `proofs=false`, titled `release-gate <commit> without proofs`,
@@ -2926,13 +3011,14 @@ its pi-rukas clone in `~/.cache/tehas-speedlane/repos/pi-rukas` between runs.
 
 ### Registering a kani runner
 
-The release gate's proofs jobs ask for `[self-hosted, kani]`. Up to three
-runners are used at once, so register one on each of up to three machines.
-Give each a machine with 8 or more cores, 16 GB or more free for the job,
-and network access to github.com and the Rust
-toolchain servers, and an account of its own that holds nothing else: no
-tehas settings, no SSH keys, no gh login. The job runs the gated commit's
-code as that account.
+The release gate has two proofs jobs. They ask for `[self-hosted,
+kani-shard-1]` and `[self-hosted, kani-shard-2]`, so register one runner for
+each, on a machine of its own. The heavy proofs run together on shard 1,
+which has the memory for it: give it 100 GB or more free for the job, and
+shard 2 30 GB or more. Each needs 8 or more cores, network access to
+github.com and the Rust toolchain servers, and an account of its own that
+holds nothing else: no tehas settings, no SSH keys, no gh login. The job
+runs the gated commit's code as that account.
 
 1. Make the account and give it rustup and cargo at the `RUST_VERSION` of
    `host/versions.env`.
@@ -2940,9 +3026,10 @@ code as that account.
    settings, Actions, Runners, New self-hosted runner, or
    `gh api -X POST repos/<org>/<repo>/actions/runners/registration-token`.
 3. As the account, unpack the runner and run `./config.sh --url
-   https://github.com/<org>/<repo> --token <token> --labels kani`. It
-   carries `self-hosted` and `kani`, and not `tehas` or `speedlane`, so no
-   other job takes it. Write the account's cargo directory first in the
+   https://github.com/<org>/<repo> --token <token> --labels kani-shard-1`,
+   or `kani-shard-2` on the second. It carries `self-hosted` and its shard's
+   label, and not `tehas` or `speedlane`, so no other job takes it. Write the
+   account's cargo directory first in the
    runner's `.path` file, since a service does not read a login shell.
 4. Run one runner on the machine and start it as a service
    (`sudo ./svc.sh install <account> && sudo ./svc.sh start`).

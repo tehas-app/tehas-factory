@@ -66,7 +66,7 @@ use crate::runner;
 ///   disk          `cap <held> <max>` or `floor <held> <free> <floor>`, in
 ///                 bytes, then the step in flight: tehas work stopped the
 ///                 cycle for its scratch's disk (src/scratch.rs).
-pub const FILES: [&str; 18] = [
+pub const FILES: [&str; 19] = [
     "result.json",
     "progress.json",
     "runner_exit",
@@ -76,6 +76,7 @@ pub const FILES: [&str; 18] = [
     "refused",
     "plugin-files-changed",
     "refresh-conflict",
+    "opens-unknown.json",
     "comments",
     "oom",
     "forks",

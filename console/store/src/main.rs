@@ -173,6 +173,8 @@
 //!   store journal-attempt --action N
 //!   store journal-settle --action N (--result <result> | --abandoned)
 //!                [--evidence <json>]
+//!   store journal-settle --action N (--made | --not-made)
+//!                (a person's own settle: src/by_hand.rs)
 //!   store journal-open
 //!                (the action journal: src/journal.rs)
 //!   store batch  (reads a JSON array of calls on standard input, one element

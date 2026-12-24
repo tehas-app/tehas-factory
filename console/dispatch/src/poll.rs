@@ -457,10 +457,13 @@ fn writer(
         one_start: None,
         fetched: false,
         looked: HashMap::new(),
+        unclosed: Default::default(),
+        turned_down: false,
         settle_seconds: tehas_core::sandbox::settle_seconds(),
         open_unread: false,
         waited: String::new(),
         waits: String::new(),
+        was_held: false,
         say_now: Some(say),
         plans_ended: Vec::new(),
         asked_again: false,
@@ -860,6 +863,13 @@ fn body(
             for l in &lines {
                 say(l);
             }
+        }
+    }
+    if !dry {
+        let mut lines = Vec::new();
+        w.owed_notes(&mut lines);
+        for l in &lines {
+            say(l);
         }
     }
     if !dry && status_due(home, w.before) {

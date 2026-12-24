@@ -51,6 +51,8 @@ pub enum State {
     DispatchAgain,
     /// Held while a poll reads.
     DispatchLock,
+    /// Held while a person's `journal-settle` runs.
+    ByHandLock,
     /// The start of the lock's hold a hanging poll was last said for.
     DispatchStuck,
     /// When the poll that holds the lock took it.
@@ -168,6 +170,7 @@ impl State {
             State::CodeIndexState => "state/index.json",
             State::DispatchAgain => "state/dispatch.again",
             State::DispatchLock => "state/dispatch.lock",
+            State::ByHandLock => "state/by-hand.lock",
             State::DispatchStuck => "state/dispatch.stuck",
             State::DispatchTaken => "state/dispatch.taken",
             State::EgressLock => "state/egress.lock",
@@ -554,6 +557,7 @@ mod tests {
             (State::CodeIndexState, "/h/state/index.json"),
             (State::DispatchAgain, "/h/state/dispatch.again"),
             (State::DispatchLock, "/h/state/dispatch.lock"),
+            (State::ByHandLock, "/h/state/by-hand.lock"),
             (State::DispatchStuck, "/h/state/dispatch.stuck"),
             (State::DispatchTaken, "/h/state/dispatch.taken"),
             (State::EgressLock, "/h/state/egress.lock"),

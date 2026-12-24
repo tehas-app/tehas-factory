@@ -608,6 +608,33 @@ impl Relay {
     }
 }
 
+/// The titles of the opens whose end this cycle never knew, beside its other
+/// notes: the report names them on the issue. No titles, `null`, where a write
+/// that did not end holds them: the cycle's end does not wait for it.
+fn keep_opens(home: &Path, issue: u64, rules: &tehas_forge_supervise::rules::Rules) {
+    let state = rules.free();
+    let kept = match &state {
+        Some(state) => {
+            let mut titles: Vec<&String> = state.unknown.keys().collect();
+            if titles.is_empty() {
+                return;
+            }
+            titles.sort();
+            serde_json::json!(titles)
+        }
+        None => {
+            eprintln!(
+                "tehas work: a write of the relay has not ended, so it is not known whether the cycle opened an issue at its end"
+            );
+            serde_json::Value::Null
+        }
+    };
+    let to = Home::new(home).cycle_note(issue, Note::OpensUnknown);
+    if fs::write(&to, kept.to_string()).is_err() {
+        eprintln!("tehas work: could not write {}", to.display());
+    }
+}
+
 /// The relay and the forge supervisor ended together: both told to stop,
 /// then waited for once, [`RELAY_END_WAIT`] at the most.
 fn end_both(relay: Relay, forge: Option<forge::Supervisor>) {
@@ -1232,7 +1259,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
     let forge = g.served.then(|| {
         let lookup = tehas_core::features::env_lookup;
         let lender = forge::lender(&lookup);
-        forge::start(&state_dir, home, rules, lender, &lookup)
+        forge::start(&state_dir, home, rules.clone(), lender, &lookup)
     });
     let given = watch::Given {
         issue: n,
@@ -1255,6 +1282,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
     };
     let rc = watch::run(home, &given, stop.flag());
     end_both(relay, forge.flatten());
+    keep_opens(home, n, &rules);
     reap(renew);
     rc
 }
@@ -1263,6 +1291,60 @@ pub fn run(home: &Path, g: &Given) -> i32 {
 pub(crate) mod tests {
     use super::*;
     use tehas_core::text::has_marker;
+
+    /// A relay inside a write the site does not answer holds the cycle's state:
+    /// the end goes on, and leaves word that an open may be under way.
+    #[test]
+    fn a_relay_held_up_by_a_write_does_not_hold_the_cycles_end() {
+        let d = tehas_core::testdir::TestDir::new("work-opens-held");
+        fs::create_dir_all(Home::new(d.path()).cycles_dir()).unwrap();
+        fs::create_dir_all(d.join("relay")).unwrap();
+        let rules = Arc::new(tehas_forge_supervise::rules::Rules::new(7, false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (go, end) = std::sync::mpsc::channel::<()>();
+        let of = rules.clone();
+        let thread = std::thread::spawn(move || {
+            let _state = of.hold().unwrap();
+            tx.send(()).unwrap();
+            let _ = end.recv_timeout(Duration::from_secs(12));
+        });
+        rx.recv().unwrap();
+        let relay = Relay {
+            dir: d.join("relay"),
+            stop: Arc::new(AtomicBool::new(false)),
+            thread,
+            wait: Duration::from_millis(100),
+        };
+        let began = std::time::Instant::now();
+        end_both(relay, None);
+        keep_opens(d.path(), 7, &rules);
+        assert!(began.elapsed() < Duration::from_secs(6));
+        drop(go);
+        let note = Home::new(d.path()).cycle_note(7, Note::OpensUnknown);
+        assert_eq!(fs::read_to_string(note).unwrap(), "null");
+    }
+
+    /// The titles a cycle's end leaves unknown are kept for its report, and
+    /// a cycle with none leaves no note.
+    #[test]
+    fn the_opens_of_unknown_end_are_kept_for_the_report() {
+        let d = tehas_core::testdir::TestDir::new("work-opens");
+        let home = Home::new(d.path());
+        fs::create_dir_all(home.cycles_dir()).unwrap();
+        let rules = tehas_forge_supervise::rules::Rules::new(7, false);
+        let note = home.cycle_note(7, Note::OpensUnknown);
+        keep_opens(d.path(), 7, &rules);
+        assert!(!note.exists());
+        for title in ["B", "A"] {
+            let first = tehas_forge_supervise::rules::Unknown {
+                body: String::new(),
+                since: 1,
+            };
+            rules.hold().unwrap().unknown.insert(title.into(), first);
+        }
+        keep_opens(d.path(), 7, &rules);
+        assert_eq!(fs::read_to_string(note).unwrap(), r#"["A","B"]"#);
+    }
 
     #[test]
     fn the_refusals_of_a_start_disarm_agent_text() {

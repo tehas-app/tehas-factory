@@ -60,7 +60,7 @@ moved from the lines the brief names.
 | Read-only: nothing written, nothing counted (586-589) | `State::admit` | `rules::tests::a_read_only_run_writes_nothing_and_counts_nothing`, `edge::tests::ruled::a_read_only_cycle_writes_nothing_through_the_edge` |
 | LEAST 60 s (590-595) | `in_time` | `rules::tests::a_write_ends_inside_the_wait_of_its_client`; Kani K9 |
 | Counted after the permit and the time (596) | `State::admit` | `rules::tests::a_write_the_scope_does_not_permit_is_not_counted` |
-| Dedupe of a second open (615-633, 645-668) | `make`, `settle` | the eight open tests below; Kani K10 |
+| Dedupe of a second open (615-633, 645-668) | `make`, `settle` | the seven open tests below; Kani K10 |
 | The search of an open (749-787) | `opened` | `rules::tests::an_open_whose_match_the_site_does_not_vouch_for_as_ours_is_not_made_again` and the open tests below |
 | Conditional edit, no marker set or dropped (673-704) | `make` | `rules::tests::an_edit_of_an_issue_another_account_changed_after_the_read_is_not_made` |
 | A new blueprint has no marker, text body (635-639); a comment none (672) | `make`, `Writer` | `edge::tests::ruled::a_cycles_comment_answers_the_link_of_what_it_wrote` |
@@ -103,8 +103,7 @@ moved from the lines the brief names.
 | `an_open_no_read_can_settle_says_to_look_before_trying_again` (1949) | `rules::tests::an_open_no_read_can_settle_says_to_look_before_trying_again` |
 | `a_second_open_of_a_title_whose_end_is_not_known_is_refused` (2013) | `rules::tests::a_second_open_of_a_title_whose_end_is_not_known_is_refused` |
 | `a_second_open_finds_the_first_made_and_answers_its_link` (2025) | `rules::tests::a_second_open_finds_the_first_made_and_answers_its_link` |
-| `a_second_open_goes_through_once_the_first_is_known_not_made` (2060) | `rules::tests::a_second_open_goes_through_once_the_first_is_known_not_made` |
-| `a_list_without_the_first_open_settles_it_only_after_a_minute` (2079) | `rules::tests::a_list_without_the_first_open_settles_it_only_after_a_minute` |
+| `an_open_not_found_is_never_opened_again_in_its_cycle` (in place of two tests that opened a title again after a minute) | `rules::tests::an_open_not_found_is_never_opened_again_in_its_cycle` |
 | `an_open_of_another_title_goes_through_while_one_is_unknown` (2100) | `rules::tests::an_open_of_another_title_goes_through_while_one_is_unknown` |
 | `an_edit_refused_of_a_body_with_a_marker_says_why` (2117) | `rules::tests::an_edit_refused_of_a_body_with_a_marker_is_answered_with_the_refusal` |
 | `a_write_the_site_refuses_is_answered_in_our_words` (2148) | `rules::tests::a_write_the_site_refuses_is_answered_with_its_outcome` |
