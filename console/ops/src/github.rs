@@ -316,7 +316,7 @@ impl App {
     /// expiry and its permissions. Keeps nothing. `narrowing` is the body
     /// that limits the token to one repository and the caller's
     /// permissions: there is no mint without one. Only the host's own
-    /// narrowing asks nothing, and GitHub then gives it what the
+    /// narrowing names no permission, and GitHub then gives it what the
     /// installation holds.
     pub fn mint(&self, installation: &str, narrowing: &Narrowing) -> Option<Vec<u8>> {
         self.mint_why(installation, narrowing).ok()
@@ -622,14 +622,15 @@ const READ_ONLY_MARK: &str = "token.read-only";
 const UPSTREAM_MARK: &str = "token.upstream";
 
 /// Beside a token the App minted in this process with the host's bare
-/// ask, because no adapter host took the call: a token over every
-/// repository the App is installed on, with every permission it holds.
+/// ask, because no adapter host took the call: a token with every
+/// permission the App's installation holds. One kept from before #5882
+/// also reaches every repository the App is installed on.
 /// Each hand-out of the kept token says so on standard error, for as
 /// long as it is kept (tehas-app/tehas-factory#5638).
 const WIDE_MARK: &str = "token.wide";
 
 /// The line each hand-out of a kept token under [`WIDE_MARK`] says.
-const WIDE_LINE: &str = "tehas: the kept token was minted by the adapter's app in this process when no adapter host took the call: it reaches every repository the app is installed on, with every permission it holds, until it ends";
+const WIDE_LINE: &str = "tehas: the kept token was minted by the adapter's app in this process when no adapter host took the call: it has every permission the app holds, until it ends";
 
 /// Beside an upstream token, the time the mint was last refused. While that
 /// time is within [`FAILED_WAIT`] of now no mint is asked again, the
@@ -976,10 +977,10 @@ const PUSH_WRITE: &[(&str, &str)] = &[("contents", "write")];
 /// What a token is minted with: exactly one repository, `<owner>/<name>`,
 /// and the permissions of one ask. Made only by `Narrowing::of`,
 /// `Narrowing::lend` and `Narrowing::push`, and `App::mint` takes nothing
-/// else: no ask but the host's own can ask for more than one repository or a permission of
-/// another ask. The host's own ask is empty and GitHub then gives what
-/// the installation holds, which the app's manifest and its acceptance
-/// bound (#5118).
+/// else: no ask can ask for more than one repository or a permission of
+/// another ask. The host's own ask names no permission and GitHub then
+/// gives what the installation holds, which the app's manifest and its
+/// acceptance bound (#5118).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Narrowing {
     repo: String,
@@ -1013,12 +1014,19 @@ impl Narrowing {
         &self.repo
     }
 
+    /// Whether this is the host's own ask, which names no permission: its
+    /// token has every permission the installation holds.
+    fn bare(&self) -> bool {
+        self.ask == Narrow::Scope(tehas_ports::Scope::Full)
+    }
+
     /// The JSON body of the mint: the repository's name alone in
     /// `repositories`, the ask's permissions in their order. Each string
     /// is written by serde_json, so no name can end its own.
     ///
-    /// The host's own token asks nothing: the empty object, so GitHub
-    /// answers it with the permissions the installation holds (#5118).
+    /// The host's own token names its repository and no permission, so
+    /// GitHub answers it with the permissions the installation holds
+    /// (#5118) on that repository alone (#5882).
     /// GitHub refuses a mint that names a permission the installation was
     /// never given, so an ask pinned to the table would leave an App made
     /// by the setup wizard with fewer permissions without any host token
@@ -1026,8 +1034,10 @@ impl Narrowing {
     /// token. The ask still travels as the `--data` argument of the mint,
     /// never on the standard input the curl config is read from.
     pub fn body(&self) -> String {
-        if self.ask == Narrow::Scope(tehas_ports::Scope::Full) {
-            return "{}".to_string();
+        let quote = |w: &str| Value::String(w.to_string()).to_string();
+        let name = quote(self.repo.split_once('/').map_or("", |(_, name)| name));
+        if self.bare() {
+            return format!(r#"{{"repositories":[{name}]}}"#);
         }
         let pairs: &[(&str, &str)] = match self.ask {
             Narrow::Scope(scope) => tehas_adapter_api::stamp::permissions(scope, self.read_only),
@@ -1035,15 +1045,12 @@ impl Narrowing {
             #[cfg(test)]
             Narrow::Push => PUSH_WRITE,
         };
-        let quote = |w: &str| Value::String(w.to_string()).to_string();
-        let name = self.repo.split_once('/').map_or("", |(_, name)| name);
         let permissions: Vec<String> = pairs
             .iter()
             .map(|(what, level)| format!("{}:{}", quote(what), quote(level)))
             .collect();
         format!(
-            r#"{{"repositories":[{}],"permissions":{{{}}}}}"#,
-            quote(name),
+            r#"{{"repositories":[{name}],"permissions":{{{}}}}}"#,
             permissions.join(",")
         )
     }
@@ -1313,13 +1320,14 @@ fn tell(line: &str) {
 }
 
 /// The line of a fallback: why no host minted, and that the App mints in
-/// this process, over every repository where the ask names none.
+/// this process, with every permission where the ask names none.
 fn tell_in_process(why: &str, narrowing: &Narrowing) {
-    let reach = if narrowing.body() == "{}" {
-        "over every repository it is installed on, with every permission it holds".to_string()
+    let more = if narrowing.bare() {
+        ", with every permission it holds"
     } else {
-        format!("for {} alone", narrowing.repo())
+        ""
     };
+    let reach = format!("for {} alone{more}", narrowing.repo());
     tell(&format!(
         "tehas: {why}, so the adapter's app mints the token in this process {reach}"
     ));
@@ -1766,7 +1774,7 @@ fn token_held(
     // for the project alone: that row is minted by the App in this
     // process, held to the repository it names (#5622).
     // Only the host's bare ask minted by the App here is wide: every
-    // other mint names its repository and its permissions.
+    // other mint names its permissions.
     let in_process = || app_mint(app, lookup, narrowing, held);
     let ((token, until), wide) = match (replaced, held) {
         (Some(minted), _) => (minted, false),
@@ -1778,7 +1786,7 @@ fn token_held(
                 if let Some(why) = why {
                     tell_in_process(&why, narrowing);
                 }
-                (in_process()?, narrowing.body() == "{}")
+                (in_process()?, narrowing.bare())
             }
         },
         (None, HeldTo::Repository(_)) => (in_process()?, false),
@@ -1839,7 +1847,7 @@ fn token_held(
     // other: no reader finds a wide token without its mark.
     if wide && !keep_line(dir, WIDE_MARK, "1") {
         eprintln!(
-            "tehas: the mark of a token minted over every repository could not be kept in {}",
+            "tehas: the mark of a token minted with every permission could not be kept in {}",
             dir.display()
         );
         return Err(1);
@@ -1920,9 +1928,9 @@ fn app_mint(
     // the repository the token is minted on, and it must be the id on
     // record. A foreign id drops the token before anything is kept; a
     // folder's kept token goes out unchecked, it was held at its mint.
-    // GitHub names a repository only where the ask named one, so an
-    // answer that names none is judged by the ask that made it (#5226):
-    // the narrowing that named one and got no id answers as the foreign
+    // Every ask names its repository, so the answer should too. One that
+    // names none is judged by the ask that made it (#5226): the
+    // narrowing with its permissions answers as the foreign
     // id does, kept by no hand; and the bare ask of a home whose record
     // stands reads the id of the repository with the token itself,
     // before any keep or print. The bare ask with nothing on record
@@ -1933,7 +1941,7 @@ fn app_mint(
         HeldTo::Repository(named) => holds_the_named_repository(&answer, named)?,
         HeldTo::Project(pin_home) => match minted_id(&answer) {
             Some(id) => holds_the_recorded_project(pin_home, &id)?,
-            None if narrowing.body() != "{}" => {
+            None if !narrowing.bare() => {
                 eprintln!(
                     "tehas: the code host's answer for the narrowed mint named no repository: the token is kept by no hand"
                 );
@@ -5709,8 +5717,11 @@ mod tests {
 
     // #3338: one law per caller. Each caller's token names exactly one
     // repository and exactly its permissions; the table is the one place
-    // they are written. The host's own token asks nothing (#5118): what
+    // they are written. The host's own token asks no permission (#5118): what
     // the installation holds is its bound, the table only the manifest's.
+
+    /// The body of the host's own ask.
+    const HOST_ASK: &str = r#"{"repositories":["widget"]}"#;
 
     /// The words given, as `words` reads them.
     fn asked(given: &[&str]) -> Ask {
@@ -5725,22 +5736,22 @@ mod tests {
     }
 
     #[test]
-    fn the_hosts_own_token_asks_nothing_and_is_kept_in_the_apps_directory() {
+    fn the_hosts_own_token_asks_no_permission_and_is_kept_in_the_apps_directory() {
         // The dispatcher, the cycle supervisor and the console ask with no
         // flag, through the gh shim, `token_env` and `access`'s console.
-        // The ask names no repository and no permission: GitHub hands the
-        // token what the installation holds, so an App made without
+        // The ask names its repository (#5882) and no permission: GitHub
+        // hands the token what the installation holds, so an App made without
         // Actions, Checks or commit statuses still gets its token (#5118).
         for read_only in [false, true] {
             let (body, dir, lookup) = chosen_of(&[], read_only);
-            assert_eq!(body, "{}", "read only: {read_only}");
+            assert_eq!(body, HOST_ASK, "read only: {read_only}");
             assert_eq!((dir, lookup), (TokenDir::App, TokenDir::App));
         }
-        assert_eq!(writer().body(), "{}");
+        assert_eq!(writer().body(), HOST_ASK);
     }
 
     #[test]
-    fn the_manifest_keeps_the_whole_table_while_the_hosts_own_token_asks_nothing() {
+    fn the_manifest_keeps_the_whole_table_while_the_hosts_own_token_asks_none() {
         // The app's bound is the manifest and the installation's acceptance
         // of it, not the host's mint: the manifest still names every
         // permission the factory was made for, and the host's own ask
@@ -5754,7 +5765,7 @@ mod tests {
                 .collect();
         assert_eq!(manifest["default_permissions"], Value::Object(table));
         let (body, _, _) = chosen_of(&[], false);
-        assert_eq!(body, "{}");
+        assert_eq!(body, HOST_ASK);
     }
 
     #[test]
@@ -5765,7 +5776,7 @@ mod tests {
     }
 
     #[test]
-    fn every_narrowing_but_the_hosts_own_names_one_repository_and_no_more_than_the_manifest() {
+    fn every_ask_names_one_repository_and_no_more_than_the_manifest() {
         let manifest: Value =
             serde_json::from_str(&crate::setup::manifest::json("f", "u", "r", None)).unwrap();
         let rank = |level: &str| match level {
@@ -5783,11 +5794,11 @@ mod tests {
                 let n = narrowing("acme/widget", ask, read_only).unwrap();
                 let body: Value = serde_json::from_str(&n.body()).unwrap();
                 if ask == Narrow::Scope(tehas_ports::Scope::Full) {
-                    // The host's own token asks nothing: the manifest and
+                    // The host's own token asks no permission: the manifest and
                     // the installation's acceptance of it are its bound,
                     // and a list pinned at the mint would refuse the token
                     // on an App the wizard made with fewer permissions.
-                    assert_eq!(body, serde_json::json!({}), "{ask:?}");
+                    assert_eq!(body.to_string(), HOST_ASK, "{ask:?}");
                     continue;
                 }
                 let keys: Vec<_> = body.as_object().unwrap().keys().cloned().collect();
@@ -5916,7 +5927,7 @@ mod tests {
                 &[],
                 false,
                 Narrow::Scope(Scope::Full),
-                "{}",
+                HOST_ASK,
                 TokenDir::App,
                 TokenDir::App,
             ),
@@ -6213,10 +6224,10 @@ mod tests {
             assert_eq!(body, &n.body());
             let body: Value = serde_json::from_str(body).unwrap();
             if n.ask == Narrow::Scope(tehas_ports::Scope::Full) {
-                // The host's own mint asks nothing: the empty object, so
-                // an installation made with fewer permissions is not
-                // refused for a permission it was never given (#5118).
-                assert_eq!(body, serde_json::json!({}), "{:?}", n.ask);
+                // The host's own mint asks no permission, so an
+                // installation made with fewer is not refused for one it
+                // was never given (#5118).
+                assert_eq!(body.to_string(), HOST_ASK, "{:?}", n.ask);
                 continue;
             }
             assert_eq!(body["repositories"], serde_json::json!(["widget"]));
@@ -6601,7 +6612,7 @@ mod tests {
             assert_eq!(port.asked(), vec![tehas_ports::Scope::Full], "case {n}");
             assert_eq!(
                 take_told(),
-                vec![format!("tehas: {said}, so the adapter's app mints the token in this process over every repository it is installed on, with every permission it holds")],
+                vec![format!("tehas: {said}, so the adapter's app mints the token in this process for acme/widget alone, with every permission it holds")],
                 "case {n}: the fallback says so"
             );
         }
@@ -6623,7 +6634,7 @@ mod tests {
         assert_eq!(f.count(MINTED_WITH_ID.0), 1, "the App minted");
         assert_eq!(
             take_told(),
-            vec!["tehas: TEHAS_ADAPTER_SOCK_DIR is not set: no adapter host is asked, so the adapter's app mints the token in this process over every repository it is installed on, with every permission it holds".to_string()],
+            vec!["tehas: TEHAS_ADAPTER_SOCK_DIR is not set: no adapter host is asked, so the adapter's app mints the token in this process for acme/widget alone, with every permission it holds".to_string()],
         );
     }
 
@@ -7090,7 +7101,7 @@ mod tests {
         assert_eq!(got, Ok("ghs_new".to_string()), "the App's, in this process");
         assert_eq!(
             take_told(),
-            vec!["tehas: no adapter host took the call on its socket, so the adapter's app mints the token in this process over every repository it is installed on, with every permission it holds".to_string()],
+            vec!["tehas: no adapter host took the call on its socket, so the adapter's app mints the token in this process for acme/widget alone, with every permission it holds".to_string()],
         );
         assert_eq!(f.count(MINTED_WITH_ID.0), 1, "the App minted once");
         // A socket that stands and refuses this user: a root that opens

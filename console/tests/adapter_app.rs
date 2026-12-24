@@ -24,9 +24,8 @@ esac"#;
 /// `calls/auth`, apart from the arguments the stub records. The token
 /// exchange answers a token that runs out in an hour, its word counted in
 /// `$T/mints`, unless CURL_FAILS or CURL_ANSWER says otherwise; an answer
-/// to a narrowed ask also names the repository the token was given, with
-/// that repository's own id (acme/widget 123456, acme/releases 654321), as
-/// GitHub's does, and the host's own empty ask is answered with none; the
+/// also names the repository the token was given, with that repository's
+/// own id (acme/widget 123456, acme/releases 654321), as GitHub's does; the
 /// repository list names acme/widget, or a full page of others first when
 /// REPOS_PAGED; the URL of a later page of it is kept in `calls/pages`.
 /// With INSTALL_404 the installation lookup answers GitHub's 404, an App
@@ -56,11 +55,10 @@ case "$*" in
   fi
   if [ -n "${CURL_ANSWER:-}" ]; then printf "%s" "$CURL_ANSWER"; else
   n=$(($(cat "$T/mints" 2>/dev/null || echo 0) + 1)); echo "$n" >"$T/mints"
-  # A narrowed answer names the repository the token was given, each with
-  # its own id, as GitHub's does; the host's own asks nothing and is
-  # answered with none.
+  # The answer names the repository the token was given, each with its own
+  # id, as GitHub's does.
   repos=
-  case "$*" in *'"permissions":{'*)
+  case "$*" in *'"repositories":['*)
     all=$*
     name=${all#*\"repositories\":\[\"}
     name=${name%%\"*}
@@ -250,7 +248,7 @@ fn with_no_token_kept_one_is_made_kept_with_mode_600_and_printed() {
     // line on standard error says so before the token (#5226).
     has(
         &r.out,
-        "no adapter host is asked, so the adapter's app mints the token in this process over every repository it is installed on",
+        "no adapter host is asked, so the adapter's app mints the token in this process for acme/widget alone, with every permission it holds",
     );
     assert_eq!(kept(&w), r.out.lines().last().unwrap_or_default());
     let mode = fs::metadata(kept_file(&w)).unwrap().permissions().mode();
@@ -564,23 +562,20 @@ fn ids_record_with_no_adapter_program_refuses_with_78_naming_the_cure_and_asks_g
     assert!(!w.at().state(State::AccountIds).exists());
 }
 
+/// The body of the host's own ask: its repository, no permission.
+const HOST_ASK: &str = r#"{"repositories":["widget"]}"#;
+
 /// The body of each mint curl was asked for, in order: the word after
-/// `--data` on its line, or the empty word for a mint that asked
-/// nothing — the host's own, whose body is the empty object (#5118).
+/// `--data` on its line.
 fn mint_bodies(w: &World) -> Vec<String> {
     w.calls("curl")
         .lines()
         .filter(|l| l.contains("access_tokens"))
         .map(|l| {
-            let word = l
-                .split_once("--data ")
+            l.split_once("--data ")
                 .and_then(|(_, rest)| rest.split(' ').next())
-                .unwrap_or("");
-            if word == "{}" {
-                String::new()
-            } else {
-                word.to_string()
-            }
+                .unwrap_or("")
+                .to_string()
         })
         .collect()
 }
@@ -588,11 +583,11 @@ fn mint_bodies(w: &World) -> Vec<String> {
 // #3338 and #5118: the tokens that may not get what the installation
 // holds are narrowed. The host's own token — the one the gh shim, the
 // dispatcher, the cycle supervisor and the console ask for with no flag,
-// and the setup check mints — asks nothing: the App's permissions are
+// and the setup check mints — asks no permission: the App's own are
 // its bound, and an ask naming more would leave an App made with fewer
 // without any token at all.
 #[test]
-fn the_hosts_own_token_is_minted_with_an_empty_ask() {
+fn the_hosts_own_token_names_its_repository_and_no_permission() {
     let w = host("asks-nothing");
     // The mint of the host is held to the record too: the store must
     // answer, and a fresh one answers none, which refuses nothing
@@ -600,7 +595,7 @@ fn the_hosts_own_token_is_minted_with_an_empty_ask() {
     w.store_home();
     let r = token(&w, "");
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(mint_bodies(&w), [""]);
+    assert_eq!(mint_bodies(&w), [HOST_ASK]);
 }
 
 #[test]
@@ -619,11 +614,11 @@ fn the_hosts_own_token_mints_on_an_app_that_holds_less_than_the_table() {
     w.set_env(&["APP_HELD=contents issues pull_requests metadata"]);
     let r = token(&w, "");
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(mint_bodies(&w), [""]);
+    assert_eq!(mint_bodies(&w), [HOST_ASK]);
 }
 
 #[test]
-fn each_flag_mints_its_callers_body_and_the_hosts_own_mints_nothing() {
+fn each_flag_mints_its_callers_body_and_the_hosts_own_names_no_permission() {
     let w = host("each-flag");
     // A narrowed mint is held to the project's id on record: a home with
     // no record yet holds the token of a narrowed ask.
@@ -635,7 +630,7 @@ fn each_flag_mints_its_callers_body_and_the_hosts_own_mints_nothing() {
     assert_eq!(
         mint_bodies(&w),
         [
-            "",
+            HOST_ASK,
             r#"{"repositories":["widget"],"permissions":{"contents":"write","pull_requests":"write","issues":"read"}}"#,
             r#"{"repositories":["widget"],"permissions":{"contents":"write","pull_requests":"write","issues":"read"}}"#,
             r#"{"repositories":["widget"],"permissions":{"contents":"read","issues":"read","pull_requests":"read"}}"#,

@@ -438,7 +438,9 @@ Run `tehas dispatch --dry-run` and read what it prints.
   checkout's `origin` at it as well, or `tehas update` pulls from the old
   name. Previews follow the product checkout on their next run. The
   dispatcher checks this at every poll because the adapter answers a list call
-  under the old name with an empty list, not an error.
+  under the old name with an empty list, not an error. Where the adapter's app
+  makes the factory's token itself, commands can stop earlier, with `the code
+  host did not give the app a token` and the old name: the cure is the same.
 - `tehas: ... is a checkout of ..., not of ...` or `no product checkout at ...`:
   the product checkout is missing or is a clone of another repository than
   `TEHAS_REPO`. Nothing is polled until that is put right.

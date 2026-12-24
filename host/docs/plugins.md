@@ -290,10 +290,10 @@ alone. It is on no command line and in no file. A token takes 10 seconds at
 most. They are made one after another, but those for the tags of an update
 together.
 
-**What it costs.** Where the adapter host makes the factory's own token, it
-reaches the product's repository alone. On a host where no adapter host takes
-the call, it reaches every repository the app is installed on, with all the
-app may do there ([which tokens are
+**What it costs.** The factory's own token reaches the product's repository
+alone. The app's key, which stands on the host, can make a token for every
+repository the app is installed on, with all the app may do there ([which
+tokens are
 narrowed](/adapter-app#which-tokens-are-narrowed-and-which-are-not)). With the
 app on a plugin's repository, that can include writing the plugin's source.
 The commit you grant still decides what runs.
