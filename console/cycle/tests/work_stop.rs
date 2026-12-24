@@ -547,8 +547,8 @@ fn an_image_without_the_helper_stops_the_start_with_78_names_the_build_and_recor
 }
 
 // A sandbox that cannot push is a fault of the factory: the host records it,
-// the start ends as push-fault, and the issue gets the short comment of a
-// start that began nothing, with its labels left alone.
+// the start ends as push-fault, and the report says the rest
+// (tests/push_refused.rs).
 
 /// A start under tehasbot cycle whose push check git refuses (`PUSH_RC`).
 fn refused(name: &str, store_rc: i32, line: &str, push_rc: &str) -> World {
@@ -561,11 +561,8 @@ fn refused(name: &str, store_rc: i32, line: &str, push_rc: &str) -> World {
 }
 
 #[test]
-fn a_push_check_the_sandbox_refused_records_the_fault_ends_the_start_as_push_fault_and_posts_no_retry_boxes(
-) {
+fn a_push_check_the_sandbox_refused_records_the_fault_and_ends_the_start_as_push_fault() {
     let w = refused("stop-push-fault", 0, "", "1");
-    // The said of the start goes through the site: the issue stands on it
-    // and the runs write their notes there, as on a served host.
     w.issue_is("Body.", "", "");
     w.writes_to_site();
     let r = w.work7();
@@ -591,28 +588,8 @@ fn a_push_check_the_sandbox_refused_records_the_fault_ends_the_start_as_push_fau
     let mut keys: Vec<&String> = v.as_object().unwrap().keys().collect();
     keys.sort();
     assert_eq!(keys, ["at", "line", "login"]);
-    // No park: no retry box, no question and no label change. The said of
-    // the start is a note the site took.
-    has(
-        &w.notes(),
-        "Tehas started no cycle: the sandbox cannot push to the repository, which is a fault of this host. To retry, apply `tehas:ready`.",
-    );
-    let kinds: Vec<&str> = w
-        .writes()
-        .iter()
-        .map(|wr| match wr.what {
-            tehas_ports::Write::TicketNote { .. } => "note",
-            _ => "other",
-        })
-        .collect();
-    assert!(
-        kinds.iter().all(|k| *k == "note"),
-        "the site took only the start's note: {kinds:?}"
-    );
-    let notes = w.notes();
-    lacks(&notes, "Retry with the issue");
-    lacks(&notes, "tehas:question");
-    lacks(&notes, "needs-human-attention");
+    // The report tells the issue and sets its labels: tehas work writes nothing.
+    assert!(w.writes().is_empty(), "{:?}", w.writes());
 }
 
 #[test]
@@ -623,17 +600,13 @@ fn a_push_fault_is_recorded_even_when_the_store_will_not_take_the_end_of_the_sta
         "store: busy #7: the database is locked",
         "1",
     );
-    // The said of the start is a note on the site, as on a served host.
     w.issue_is("Body.", "", "");
     w.writes_to_site();
     let r = w.work7();
     assert_eq!(r.rc, 3, "{}", r.out);
     assert_eq!(w.push_fault_parts().lines().nth(2), Some(PUSH_SAYS));
     has(&r.out, "the push fault of #7 is not on its record");
-    has(
-        &w.notes(),
-        "Tehas started no cycle: the sandbox cannot push to the repository",
-    );
+    assert!(w.writes().is_empty(), "{:?}", w.writes());
 }
 
 #[test]

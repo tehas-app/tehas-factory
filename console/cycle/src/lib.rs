@@ -44,6 +44,7 @@ pub mod loose;
 pub mod pin;
 pub mod prepare;
 pub mod progress;
+pub mod push_probe;
 pub mod ran_with;
 pub mod relay;
 pub mod renew;

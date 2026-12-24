@@ -2081,7 +2081,13 @@ building, and a shipped feature's word in `features`.
 `"building": true`. `api/commands.txt` marks a command of a building feature
 `building=<feature>` at the end of its row, and a flag of one that a public
 command gains `--flag:building=<feature>`: neither is on the surface until
-the feature ships. Promoting a feature to shipped only adds. A lab host
+the feature ships. The rows marked `building=tehas-forge` are no commands of
+tehas and no feature with a switch: they are `TEHAS_GH`, the variable that says
+which program `gh` is in a container, and the `gh` commands that `tehas-forge`
+is to answer under that name; one that is not built yet is refused. No container
+is given the variable yet. Until one is, none of these names is public, and
+`tehas api --json` does not list them.
+Promoting a feature to shipped only adds. A lab host
 proves a building feature on a build that reads `TEHAS_TEST_FEATURES`, which
 no release does: see [proving a building feature on a lab
 host](/tools-update#proving-a-building-feature-on-a-lab-host).

@@ -1813,30 +1813,29 @@ exits 78.
   nor does its backup where there is one. The
   dispatcher asks it at every poll. `tehas status` says `warn: No resources`
   and the dashboard says `no resources` until it is back.
-- No new cycle while the sandbox cannot push. A start whose push check is
+- No new cycle and no refresh while the sandbox cannot push. A start whose push check is
   refused leaves `~/tehas/state/push-fault.json` (see
   [the sandbox cannot push](/troubleshooting#the-sandbox-cannot-push)), and
-  while that file stands the poll starts no cycle and logs
+  while that file stands the poll starts neither and logs
   `holding: the sandbox cannot push: <git's line> (<login>)` once, so every
   ready issue does not fail the same check in turn. `tehas status` says
   `push      the sandbox cannot push: <git's line> (<login>)` and
   `tehasbot health` fails the page with it, so the host says it without anyone
   reading the log.
-  Once the file is ten minutes old the poll asks the sandbox itself, before
-  it reads the queue, with no cycle spent on it. It runs the dry-run push a
-  start runs, with the cycle token of the adapter's app, in a fresh copy of the product
-  checkout under `~/tehas/state/push-probe` that it removes after, bounded
-  like a start's check. No container is given the checkout itself, and the
-  image is not pulled inside the poll (`--pull=never`). It asks only when the
-  poll could start a cycle: not while the factory is paused or nothing is
-  ready or approved. A check that passes takes the file off and the
-  queue starts. One that is refused writes the fault fresh, and the hold starts
-  again from that moment. When the poll cannot ask at all (no sandbox image,
-  no cycle token, docker or its daemon not there), it records nothing, logs
-  `WARN: the sandbox could not be asked whether it can push: ...`, and starts
-  as it would with no fault: the start's own check decides. Running cycles,
-  planning turns and refreshes are not held by it: what a refresh pushes
-  already stands on the remote.
+  Once the file is ten minutes old the poll starts a push probe,
+  `tehasbot push-probe`, as `tehas-push-probe.service`. It belongs to no issue
+  and spends no cycle. It runs the dry-run push a start runs: it asks for the
+  cycle token of the adapter's app as a start does, and pushes from a fresh copy
+  of the product checkout under `~/tehas/state/push-probe`, which it removes
+  after. The poll never holds that token. A probe is started only when something
+  waits for it: not while the factory is paused, or nothing is ready or approved
+  and no refresh is asked for. A probe that passes takes the file off and asks
+  for a poll, and the queue and the refreshes go on. One that is refused writes
+  the fault fresh, and the ten minutes begin again. When the host cannot ask at
+  all (no sandbox image, no cycle token, docker or its daemon not there), the
+  file stays as it is, the poll logs `WARN: the sandbox could not be asked
+  whether it can push, see ~/tehas/logs/dispatch-push-probe.log`, and the next
+  poll asks again. Running cycles and planning turns are not held.
 - With `TEHAS_WORK_IMAGES=on`, no cycle for an issue whose text links an
   attachment while the model does not read images. The dispatcher asks the
   model with a one-pixel image only when such an issue could start now, at
@@ -2532,8 +2531,9 @@ rests on (the `by` of the approval of the issue's last start, or the person's
 approval it rests on after the millwright):
 
 - the issue is open, carries `tehas:awaiting-merge` or `needs-human-attention`
-  and none of `tehas:running`, `tehas:millwright-escalated`,
-  `tehas:plan`, and no cycle or planning session is open on it. A handed-off
+  and none of `tehas:millwright-escalated` and
+  `tehas:plan`, and no planning session is open on it. While a cycle runs on
+  it, or it carries `tehas:running`, the request waits. A handed-off
   issue that carries `tehas:ready` gets the fresh cycle a person asked for,
   not a refresh; a `tehas:question` the handoff left behind is no bar, and the
   start takes it off;
@@ -2546,8 +2546,10 @@ approval it rests on after the millwright):
   the instance says otherwise), and none that parked. A start that failed
   counts as none: where the mark of a refresh could not be put on the pull
   request, or the cycle never ran, the dispatcher writes the record back as it
-  found it and asks again on the next run. The count is what the bot itself saw
-  start.
+  found it and asks again on the next run. A refresh whose sandbox
+  [cannot push](/troubleshooting#the-sandbox-cannot-push) ran nothing either:
+  it writes its request again and is not counted. The count is what the bot
+  itself saw start.
 
 A request that fails a check goes, and the dispatcher's log says why. At the
 cap or after a parked refresh the bot says so on the issue, once: a person

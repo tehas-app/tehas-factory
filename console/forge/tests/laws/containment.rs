@@ -1,5 +1,5 @@
 //! Guards on what the program can reach: one socket, connected to in one
-//! place, one file opened to be read, no network, no environment, no
+//! place, files opened in one place and to be read, no network, no environment, no
 //! process, no token's folder, no file written, and the dependencies it says
 //! it has.
 
@@ -58,6 +58,7 @@ const NEVER: &[&str] = &[
 const STD: &[&str] = &[
     "std::collections::BTreeMap",
     "std::env::args_os",
+    "std::env::current_dir",
     "std::ffi::OsStr",
     "std::ffi::OsString",
     "std::fs::File",
@@ -230,7 +231,7 @@ fn a_reach_in_other_words_is_seen() {
 
 #[test]
 fn the_program_connects_and_opens_a_file_in_one_place_each() {
-    for ((name, one), file) in USES.into_iter().zip(["native/verbs.rs", "client.rs"]) {
+    for ((name, one), file) in USES.into_iter().zip(["file.rs", "client.rs"]) {
         let mut places = Vec::new();
         for (path, text) in source() {
             places.extend(uses(&text, name).into_iter().map(|did| (path.clone(), did)));

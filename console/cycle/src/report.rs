@@ -734,7 +734,10 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     let no_result = !matches!(&result, File::Text(t) if !t.is_empty());
     // tehas work refused the start before its runner ran: there is no result
     // and no progress to miss, and one line below names the refusal.
-    let before_runner = matches!(f.rc, 4 | 78) && f.file("runner_exit").text().is_none();
+    let before_runner = matches!(f.rc, 3 | 4 | 78) && f.file("runner_exit").text().is_none();
+    // Its sandbox cannot push: the host's fault, so the issue has no question
+    // to answer and nothing is parked.
+    let no_push = before_runner && f.rc == i64::from(tehas_core::exit::work::NO_PUSH);
     if no_result {
         result = File::Absent;
     }
@@ -1623,9 +1626,11 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
             // which.
             _ if rc == 4 => "the comment tehas work posted on the issue says why",
             _ if lean_refused => "the sandbox image cannot run lean as this start asks",
+            _ if no_push => "the sandbox cannot push",
             _ => "",
         };
-        if !why.is_empty() {
+        // A push fault has its own word on the record of the end.
+        if !why.is_empty() && !no_push {
             r.refused_why = why.to_string();
         }
         let said = if why.is_empty() {
@@ -1678,7 +1683,35 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         status = "merged".into();
         rc = 0;
         pr = merged_pr.clone();
-    } else if unread {
+    } else if no_push && done_why != "closed" {
+        r.arm = "push-fault";
+        end_status = "push-fault".into();
+        let fault = format!(
+            "the sandbox on `{}` cannot push to the repository, which is a fault of this host. Nothing is wrong with this issue",
+            f.hostname
+        );
+        if f.start_how == "refresh" {
+            // The label it came with, so that its next refresh may start.
+            r.actions.push(to(if f.attention {
+                State::NeedsPerson
+            } else {
+                State::AwaitingMerge
+            }));
+            let its = if refreshed.is_empty() {
+                "Its pull request".to_string()
+            } else {
+                format!("Pull request #{refreshed}")
+            };
+            r.actions.push(comment(&|s| {
+                format!("Tehas started no refresh: {fault}. {its} is still open, as it was, and its refresh starts by itself once the push works again; {log_where}.{s}")
+            }));
+        } else {
+            r.actions.push(to(State::NeedsPerson));
+            r.actions.push(comment(&|s| {
+                format!("Tehas started no cycle: {fault}, and nothing of it ran. Once the push works again, a person applies `tehas:ready` to this issue once more; {log_where}.{s}")
+            }));
+        }
+    } else if unread && !no_push {
         r.arm = "prs-unread";
         parked_now = true;
         r.actions.push(park(park_args("", &cap, &status, &step, &pr), format!(
@@ -1958,7 +1991,12 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     r.done = format!(
         "done #{issue} rc={rc} status={said_status} step={step} minutes={mins} pr={pr_said} oom_kills={kills} forks_refused={forks}"
     );
-    if !closed_pr.is_empty() && pr.is_empty() && merged_pr.is_empty() && status != "closed" {
+    if !closed_pr.is_empty()
+        && pr.is_empty()
+        && merged_pr.is_empty()
+        && status != "closed"
+        && !no_push
+    {
         parked_now = true;
     }
     // The end on the cycle's record. The paths of the result and the progress

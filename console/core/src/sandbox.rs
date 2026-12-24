@@ -250,10 +250,15 @@ pub const CYCLE_TOKEN: &str = "GH_CYCLE_TOKEN";
 
 /// The record of a sandbox that cannot push: `<home>/state/push-fault.json`,
 /// one host fact with no issue in its name. The cycle supervisor writes it when
-/// its push check is refused (Part 1), the poll holds starts while it is young
-/// (Part 2), and the poll's own re-probe and `tehasbot health` read it (Part 3).
+/// its push check is refused, the poll starts no cycle and no refresh while it
+/// stands, the push probe takes it off or writes it fresh, and `tehasbot health`
+/// reads it.
 /// Every reader and writer of the file names it here.
 pub const PUSH_FAULT: &str = crate::home::State::PushFault.relative();
+
+/// The name of the push probe's container, and of the unit the poll runs it
+/// in: one probe at a time, and a killed one leaves nothing without a name.
+pub const PUSH_PROBE: &str = "tehas-push-probe";
 
 /// A line of git's with the host's secrets replaced. The mask is a feature of
 /// `tehas_core`: a build without it masks nothing.
@@ -791,9 +796,8 @@ fn program_present(image: &str, path: &str) -> Vec<String> {
 /// that signs with it begins. An image of an older release carries no
 /// [`CREDENTIAL_HELPER`]: the push check's git then prints not found and
 /// `could not read Username`, a start takes that for a refused push and
-/// writes `state/push-fault.json`, which then holds starts off for its ten
-/// minutes and frees one to be tried again when it ages out
-/// (tehas-app/tehas-factory#5087). Ok is the image's own
+/// writes `state/push-fault.json`, which then holds every start until a push
+/// probe passes (tehas-app/tehas-factory#5087). Ok is the image's own
 /// answer, the word of `test -x`: true when the file stands, false when
 /// it does not. Err is the host failing to ask at all, its own words and
 /// not the image's absence: every start that cannot reach its docker has

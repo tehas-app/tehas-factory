@@ -64,6 +64,11 @@ pub fn good<T: Serialize>(answer: T) -> Vec<u8> {
     wire::reply(&Reply::Answer(encode(&Got::Ok(answer)).unwrap()))
 }
 
+/// The frame of an answer that is none, as the host types it.
+pub fn bad(why: Outcome) -> Vec<u8> {
+    wire::reply(&Reply::Answer(encode(&Got::<()>::Err(why)).unwrap()))
+}
+
 /// The frame of an answer of a method that has no outcome of its own.
 pub fn bare<T: Serialize>(answer: T) -> Vec<u8> {
     wire::reply(&Reply::Answer(encode(&answer).unwrap()))

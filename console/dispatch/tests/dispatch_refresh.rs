@@ -104,6 +104,35 @@ fn a_refresh_starts_the_pull_request_is_marked_first_then_the_issue_and_the_requ
     assert_eq!(requests(&c.w), 0);
 }
 
+/// A refresh pushes as a start does, so while the sandbox cannot push its
+/// request waits, and it alone is reason enough to ask. It goes on by itself
+/// once the fault is off.
+#[test]
+fn a_refresh_waits_while_the_sandbox_cannot_push_and_goes_on_by_itself() {
+    let c = refresh_world("push-fault", &[]);
+    let fault = Home::new(&c.w.home).state(home::State::PushFault);
+    let at = tehas_core::time::iso(tehas_core::time::now() - 3600);
+    fs::write(
+        &fault,
+        json!({"at": at, "login": "tehas-bot", "line": "denied"}).to_string(),
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let r = c.w.poll();
+        assert_eq!(r.rc, 0, "{}", r.out);
+        assert_eq!(c.w.started(), "", "{}", r.out);
+        has(&r.out, "push probe: asking the sandbox");
+        assert_eq!(requests(&c.w), 1);
+    }
+    assert!(c.world.wrote().is_empty(), "{:?}", c.world.wrote());
+    fs::remove_file(&fault).unwrap();
+    let r = c.w.poll();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(c.w.started(), "7 ", "{}", r.out);
+    assert_eq!(requests(&c.w), 0);
+    assert_eq!(record_refreshes(&c.w), "1");
+}
+
 #[test]
 fn the_start_comment_says_it_is_a_refresh_names_the_pull_request_and_whose_approval_it_rests_on() {
     let c = started_refresh("start-comment");

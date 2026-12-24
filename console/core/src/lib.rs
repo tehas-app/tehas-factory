@@ -70,6 +70,7 @@ pub mod queue_lists;
 #[cfg(feature = "mask")]
 pub mod raise;
 pub mod read_only;
+pub mod refresh;
 pub mod release;
 #[cfg(feature = "mask")]
 pub mod retry;

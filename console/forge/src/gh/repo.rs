@@ -58,7 +58,7 @@ fn json(fields: &[&str], asks: &mut Asks<'_, '_>) -> Result<String, Stop> {
             Some(link) => {
                 all.insert(URL, json!(link.as_str()));
             }
-            None => asks.left_out = Some("url, for the adapter gives no address of the project"),
+            None => asks.leave_out("url, for the adapter gives no address of the project"),
         }
     }
     all.retain(|name, _| fields.contains(name));

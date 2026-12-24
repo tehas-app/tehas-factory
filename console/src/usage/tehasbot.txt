@@ -3,6 +3,10 @@ tehasbot: what the timers and services run. The command for a person is tehas.
 Usage:
   tehasbot dispatch             one poll of the issue queue (the timer)
   tehasbot cycle <issue>        one cycle and its report (tehas-cycle@<issue>.service)
+  tehasbot push-probe [--clean]
+                                ask the sandbox whether it can push, for no issue
+                                (tehas-push-probe.service, which the poll starts);
+                                --clean removes what a killed one left
   tehasbot status               write the queue snapshot, live/status.json
   tehasbot health               write the health file, live/health.json
   tehasbot preview [--sweep]    keep the previews of pull requests (the timers)

@@ -8,16 +8,18 @@ use std::path::Path;
 
 use crate::exit::{self, End};
 use crate::words::{echoed, name, words, Call};
-use crate::{print, Io, FORGE};
+use crate::{print_raw, Io, FORGE};
 
 use line::{Asks, Job, Line, Stop};
 
 mod api;
+mod change;
 mod issue;
 mod issue_writes;
 mod label;
 mod label_writes;
 mod line;
+mod merge;
 mod own_comments;
 mod pr;
 mod pr_writes;
@@ -90,14 +92,15 @@ pub(crate) fn refuse(args: &[String], io: &mut Io<'_>) -> u8 {
 fn answer(said: &str, job: Job, io: &mut Io<'_>) -> u8 {
     let mut asks = Asks::new(io);
     let done = job(&mut asks);
-    let left_out = asks.left_out;
+    let (left_out, raw) = (asks.left_out, asks.raw);
     let (line, status) = match done {
         Ok(text) => {
-            if let Some(what) = left_out {
+            if !left_out.is_empty() {
+                let what = left_out.join("; ");
                 let line = format!("gh: {}: left out: {what} (tehas-forge)\n", echoed(said));
                 let _ = io.stderr.write_all(line.as_bytes());
             }
-            return print(io, &text, None);
+            return print_raw(io, &[text.as_bytes(), &raw].concat(), None);
         }
         Err(Stop::Ended(call, end)) => (line(said, &call, &end), exit::gh(&end, call.kind())),
         Err(Stop::Cannot(name, why)) => (

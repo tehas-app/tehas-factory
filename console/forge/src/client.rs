@@ -95,12 +95,38 @@ impl Client {
 
     /// The answer of one call, or how else it ended.
     pub fn ask<T: DeserializeOwned>(&mut self, ask: &Ask<T>) -> Result<T, End> {
+        self.end(ask, None)
+    }
+
+    /// What one call streams, at most `most` bytes, once it ended well: of a
+    /// stream that broke off or was too long there is nothing.
+    pub fn stream(&mut self, ask: &Ask<()>, most: usize) -> Result<Vec<u8>, End> {
+        let mut bytes = Vec::new();
+        self.end(ask, Some((&mut bytes, most)))?;
+        Ok(bytes)
+    }
+
+    fn end<T: DeserializeOwned>(
+        &mut self,
+        ask: &Ask<T>,
+        mut into: Option<(&mut Vec<u8>, usize)>,
+    ) -> Result<T, End> {
         let mut timed = Timed::new(&self.stream, self.wait);
         if timed.write_all(&ask.frame).is_err() {
             return Err(timed.failed(ask.call.kind()));
         }
-        let mut timed = Timed::new(&self.stream, self.wait);
-        match wire::read_reply(&mut timed) {
+        let (reply, timed) = loop {
+            let mut timed = Timed::new(&self.stream, self.wait);
+            match (wire::read_reply(&mut timed), &mut into) {
+                (Ok(Reply::Chunk(part)), Some((bytes, most)))
+                    if part.len() <= most.saturating_sub(bytes.len()) =>
+                {
+                    bytes.extend_from_slice(&part);
+                }
+                (reply, _) => break (reply, timed),
+            }
+        };
+        match reply {
             Ok(Reply::Answer(item)) => {
                 let read = match ask.bare {
                     true => decode::<T>(&item).map(Ok),
@@ -120,7 +146,7 @@ impl Client {
                 cause,
                 form: Form::Frame,
             }),
-            // No call here has a stream.
+            // More than was asked for, or of a call that has no stream.
             Ok(Reply::Chunk(_)) => Err(End::NoReply),
             Err(_) => Err(timed.failed(ask.call.kind())),
         }

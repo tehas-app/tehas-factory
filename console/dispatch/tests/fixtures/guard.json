@@ -732,7 +732,7 @@
    }
   },
   {
-   "case": "a fresh push fault holds no refresh: what it would push already stands",
+   "case": "a fresh push fault holds a refresh too: its request waits",
    "settings": {
     "TEHAS_SIZE_MAX_FILES": "3"
    },
@@ -834,13 +834,13 @@
    },
    "expect": {
     "exit": 0,
-    "picked": [
-     7
-    ],
-    "actions": [
+    "picked": [],
+    "no_actions": [
      {
-      "start": 7,
-      "given": "refresh"
+      "start": 7
+     },
+     {
+      "refresh_drop": 7
      }
     ],
     "report": {
@@ -850,7 +850,7 @@
    }
   },
   {
-   "case": "a refresh a person asked for by number starts under the fault with no lane kept",
+   "case": "a refresh a person asked for by number waits under the fault with no lane kept",
    "settings": {
     "TEHAS_REFRESH_SLOTS": "0"
    },
@@ -953,13 +953,13 @@
    },
    "expect": {
     "exit": 0,
-    "picked": [
-     7
-    ],
-    "actions": [
+    "picked": [],
+    "no_actions": [
      {
-      "start": 7,
-      "given": "refresh"
+      "start": 7
+     },
+     {
+      "refresh_drop": 7
      }
     ],
     "report": {

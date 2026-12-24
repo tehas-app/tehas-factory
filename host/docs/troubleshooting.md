@@ -1031,20 +1031,42 @@ tehas work <issue>      # exits 3 at once, with git's message, if it cannot push
 
 While the sandbox cannot push, `tehas work` records the fault in
 `~/tehas/state/push-fault.json` with the time, the bot's login and git's line,
-and the poll holds every start while the file stands. The log has one line,
+and the poll holds every start and every refresh while the file stands. The log has one line,
 `holding: the sandbox cannot push: <git's line> (<login>)`, and `tehas status`
 prints `push      the sandbox cannot push: <git's line> (<login>)` while the
-file stands. Nothing is parked and no issue loses `tehas:ready`. Once the file
-is ten minutes old, and only when the poll could start a cycle (not while the
-factory is paused or nothing is ready), the poll lets one start go and holds
-the rest: the poll itself asks the sandbox nothing, and the freed start asks
-again with its own push check, the same dry-run push every start runs. The
-poll's log says `starting #<issue> alone: the sandbox could not push at <the
-fault's time>, and this start asks again`. A check that passes takes the file
-off and the queue starts as usual; one that is refused writes the fault fresh
-and the hold begins again from that moment. A start refused before it begins
-uses up itself and nothing more: the next poll frees one start again when the
-file is ten minutes old. Planning turns and refreshes run through the hold.
+file stands.
+
+The start that found it out parks nothing and asks nothing. Its issue gets one
+comment: this host cannot push, and nothing is wrong with the issue.
+
+- **A start.** `tehas:running` comes off and `needs-human-attention` goes on.
+  The start is not taken up by itself, since only a person authorises one:
+  apply `tehas:ready` to the issue again once the push works. That start takes
+  `needs-human-attention` off.
+- **A refresh of a pull request.** `tehas:refreshing` comes off the pull
+  request, which stays open, and the issue gets back the label it came with.
+  Its request stands again, so it goes on by itself, and it does not count
+  against `TEHAS_REFRESH_MAX_PER_PR`. Only where the state store took the end
+  of the refresh neither from `tehas work` nor from the report is it counted.
+
+The other ready issues keep `tehas:ready` and wait, and so do the requests for
+refreshes. No issue is spent to find out that the push works again. Once the
+file is ten minutes old, and something waits, the poll starts a check that
+belongs to no issue: `tehas-push-probe.service`, the same dry-run push every
+start runs. The log says `push probe: asking the sandbox whether it can push`.
+
+- **It can push.** The file goes, and the queue and the refreshes go on at once.
+- **It cannot.** The fault is written fresh, and the next check is in ten
+  minutes.
+- **The host could not ask**, for example with no cycle token or with Docker
+  down. The file stays, the log has a `WARN` line, and the next poll asks again.
+
+`~/tehas/logs/dispatch-push-probe.log` says what the last check found. Running
+cycles and planning turns go on. To check at once, after a fix:
+
+```
+~/tehas/bin/tehasbot push-probe   # 0 can push, 3 cannot, 78 could not ask
+```
 
 The fix is nearly always the install of the adapter's app rather than the host's git: the
 install whose token the sandbox is given needs **Contents: Read and write** on

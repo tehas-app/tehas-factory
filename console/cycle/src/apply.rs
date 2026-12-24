@@ -1805,6 +1805,7 @@ mod tests {
             how: "approved".into(),
             approval_at: "900".into(),
             requeued: false,
+            attention: false,
             now: Some(1060),
             console: "true".into(),
             status_cmd: "true".into(),

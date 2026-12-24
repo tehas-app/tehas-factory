@@ -505,7 +505,6 @@ pub(super) fn world() -> World {
         wrote: Default::default(),
         unposted: 0,
         starts: 0,
-        one_start: None,
         fetched: false,
         looked: Default::default(),
         unclosed: Default::default(),
@@ -633,77 +632,40 @@ fn runs_host_commands(w: &mut Writer, dry: bool, printed: &mut Vec<String>) {
     End::host_of(dry).runs_host_commands(w, printed);
 }
 
-/// The fault of a start whose push check was refused, as the cycle writes it.
-fn push_fault_file(t: &World, at: &str) {
+/// The units are asked of the stub that reads `activestate`.
+fn real_units(t: &mut World) {
+    t.w.host.systemctl = t.dir.join("systemctl").to_string_lossy().into_owned();
+}
+
+/// One push probe at a time: neither while one holds its lock nor while its
+/// unit starts does the poll start another. A unit systemd refuses is said.
+#[test]
+fn a_push_probe_is_started_unless_one_runs() {
+    let mut t = world();
+    real_units(&mut t);
     fs::create_dir_all(Home::new(&t.w.home).state_dir()).unwrap();
-    fs::write(
-        Home::new(&t.w.home).state(State::PushFault),
-        format!(
-            "{{\"at\":\"{at}\",\"login\":\"tehas-bot\",\"line\":\"remote: Permission to acme/widget denied to tehas-bot\"}}\n"
-        ),
-    )
-    .unwrap();
-}
-
-/// What the fault says now, or None when the file is off.
-fn push_fault_of(t: &World) -> Option<Value> {
-    let text = fs::read_to_string(Home::new(&t.w.home).state(State::PushFault)).ok()?;
-    serde_json::from_str(text.trim_end()).ok()
-}
-
-/// A fault of a long-ago hour: past the ten minutes the poll holds on.
-const OLD: &str = "2026-10-30T23:40:00Z";
-
-/// The poll freed one start of this writer: it goes, says why it goes
-/// alone, and the rest of the run stays held by the record, which the poll
-/// touched nowhere. The law that frees it is the passing check's: a start's
-/// check that passes removes the file (`cycle`'s `record_fault` with an
-/// empty line, at its push check's pass), and its refusal writes it fresh.
-#[test]
-fn the_released_start_goes_alone_says_so_and_leaves_the_record_standing() {
-    let mut t = world();
-    push_fault_file(&t, OLD);
-    t.w.one_start = Some(OLD.into());
-    let a = t.apply(json!([start_of(7, "approved"), start_of(8, "approved")]));
-    assert_eq!(a.exit, None, "{:?}", a.log);
-    let calls = t.calls();
-    assert!(calls.iter().any(|c| c.starts_with("start 7")), "{calls:?}");
-    assert!(
-        !calls.iter().any(|c| c.starts_with("start 8")),
-        "the second start stays held by the standing record: {calls:?}"
+    let started = |t: &World| {
+        let calls = fs::read_to_string(t.dir.join("calls.log")).unwrap_or_default();
+        calls.matches("--unit tehas-push-probe").count()
+    };
+    assert_eq!(
+        t.w.push_probe(),
+        "push probe: asking the sandbox whether it can push, as tehas-push-probe.service"
     );
-    assert!(
-        a.log.iter().any(|l| l
-            == &format!(
-            "starting #{n} alone: the sandbox could not push at {OLD}, and this start asks again",
-            n = 7
-        )),
-        "{:?}",
-        a.log
+    assert_eq!(started(&t), 1);
+    let lock = fs::File::create(Home::new(&t.w.home).state(State::PushProbeLock)).unwrap();
+    lock.lock().unwrap();
+    assert_eq!(t.w.push_probe(), "push probe: one runs");
+    drop(lock);
+    fs::write(t.dir.join("activestate"), "activating\n").unwrap();
+    assert_eq!(t.w.push_probe(), "push probe: one runs");
+    assert_eq!(started(&t), 1);
+    fs::write(t.dir.join("activestate"), "inactive\n").unwrap();
+    t.w.host.systemd_run = "/nonexistent/systemd-run".into();
+    assert_eq!(
+        t.w.push_probe(),
+        "WARN: the sandbox could not be asked whether it can push: tehas-push-probe.service did not start"
     );
-    let kept = push_fault_of(&t).expect("the poll touches no file: the record stands");
-    assert_eq!(kept["at"], OLD);
-}
-
-/// The released one was refused before it began: it used up itself and
-/// nothing more. No second start goes this poll, and the record still
-/// stands to hold the next one until it ages out again.
-#[test]
-fn a_first_start_refused_before_it_begins_uses_up_itself_and_no_more() {
-    let mut t = world();
-    push_fault_file(&t, OLD);
-    t.w.one_start = Some(OLD.into());
-    t.fail("start", "7");
-    let a = t.apply(json!([start_of(7, "approved"), start_of(8, "approved")]));
-    let calls = t.calls();
-    assert!(calls.iter().any(|c| c.starts_with("start 7")), "{calls:?}");
-    assert!(
-        !calls.iter().any(|c| c.starts_with("start 8")),
-        "the refused one used up itself and nothing more: {calls:?}"
-    );
-    assert_eq!(a.exit, Some(1), "{:?}", a.log);
-    let kept = push_fault_of(&t).expect("a refused start records nothing anew here");
-    assert_eq!(kept["at"], OLD);
 }
 
 // The words of the tests' label change, named once each; the running
@@ -7779,7 +7741,7 @@ fn a_dirty_checkout_keeps_its_branch_and_a_failed_fetch_is_said() {
 #[test]
 fn a_busy_index_holds_the_starts_with_0() {
     let mut t = world();
-    t.w.host.systemctl = t.dir.join("systemctl").to_string_lossy().into_owned();
+    real_units(&mut t);
     fs::write(t.dir.join("activestate"), "activating\n").unwrap();
     let a = t.apply(gates(7, json!([])));
     assert_eq!(a.exit, Some(0));

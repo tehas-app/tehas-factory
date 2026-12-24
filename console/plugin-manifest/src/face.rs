@@ -9,9 +9,12 @@
 
 use std::collections::BTreeSet;
 
+use tehas_ports::{Class, Exact, Source, Var};
+
 use crate::grant::check;
 use crate::manifest::{self, Manifest};
 use crate::review::{self, does, Said};
+use crate::shapes::git_host;
 use crate::shown::{printed, shown};
 use crate::{ask_v2, grants, held, is_name, Cap, Grants};
 
@@ -34,6 +37,32 @@ pub struct Ask {
     pub grantable: bool,
 }
 
+/// What a manifest is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Kind {
+    Plugin,
+    /// What a factory reaches a code host or a tracker through. It comes
+    /// with a release or an entry of its own, not with a grants line.
+    Adapter,
+}
+
+/// A place in the network that a manifest declares. It gives nothing: an
+/// origin is granted by its name, never by these bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Origin {
+    /// The manifest's own word for it.
+    pub id: String,
+    /// `https://` and the host, as a grant names it: lowercase ASCII, so a
+    /// name of other letters stands in its `xn--` form.
+    pub url: String,
+    /// Whether a credential may go there: with the origin itself, with a row
+    /// of the adapter's reach alone, or with git. Of two origins with one
+    /// address both say the same.
+    pub credential: bool,
+}
+
 /// What a manifest asks and is, to show a person before a yes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -44,6 +73,9 @@ pub struct Face {
     pub version: Option<String>,
     pub asks: Vec<Ask>,
     pub warnings: Vec<String>,
+    pub kind: Kind,
+    /// Each origin that it declares, asked for or not.
+    pub origins: Vec<Origin>,
 }
 
 /// What changed from one manifest to the next.
@@ -83,8 +115,12 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Face, Vec<String>> {
         _ => (name.to_string(), Vec::new()),
     };
     match manifest::read(bytes, &own) {
-        Ok(m) if why.is_empty() => return Ok(face(&m)),
-        Ok(_) => {}
+        Ok(m) => {
+            why.extend(m.origins.iter().filter_map(too_long));
+            if why.is_empty() {
+                return Ok(face(&m));
+            }
+        }
         Err(more) => why.extend(more.iter().map(|w| line(w))),
     }
     let mut why = once(why);
@@ -94,6 +130,21 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Face, Vec<String>> {
         why.push(format!("and {rest} more"));
     }
     Err(why)
+}
+
+/// The longest a host's name can be.
+const HOST_MAX: usize = 253;
+
+/// Why an origin is not shown: the manifest's reader holds each label of its
+/// host and not the whole, and no name of the network is longer than this.
+fn too_long(o: &manifest::Origin) -> Option<String> {
+    let host = o.url.strip_prefix("https://").unwrap_or(&o.url);
+    (host.len() > HOST_MAX).then(|| {
+        line(&format!(
+            "origins[{}].url: its host is over {HOST_MAX} characters, longer than a name can be",
+            shown(&o.id, true)
+        ))
+    })
 }
 
 /// The most lines of one refusal.
@@ -129,6 +180,54 @@ fn face(m: &Manifest) -> Face {
         version: m.version.map(|v| v.to_string()),
         asks,
         warnings: review::warnings(&m.asks),
+        kind: match m.kind {
+            manifest::Kind::Plugin => Kind::Plugin,
+            manifest::Kind::Adapter => Kind::Adapter,
+        },
+        origins: m
+            .origins
+            .iter()
+            .map(|o| Origin {
+                id: plain(&o.id),
+                url: plain(&o.url),
+                credential: signed(m, o),
+            })
+            .collect(),
+    }
+}
+
+/// Whether a credential may go to the address of `o`, whichever origin of the
+/// manifest names it: an origin says so; git signs in there; or a row of the
+/// reach sends one, by its class, whatever its origin says (#5515), or in its
+/// path or body, where the host fills in a secret ([`secret`]) and the row's
+/// class is `none`.
+fn signed(m: &Manifest, o: &manifest::Origin) -> bool {
+    let sends =
+        |r: &&Exact| r.credential != Class::None || r.vars.iter().any(|(name, v)| secret(name, v));
+    let reach = m.adapter.iter().flat_map(|a| &a.reach);
+    let sent: Vec<&str> = reach
+        .flat_map(|r| &r.exact)
+        .filter(sends)
+        .map(|r| r.origin.as_str())
+        .collect();
+    let git = m.adapter.as_ref().and_then(|a| a.git_root.as_deref());
+    m.origins
+        .iter()
+        .filter(|x| x.url == o.url)
+        .any(|x| x.credential || sent.contains(&x.id.as_str()))
+        || git.and_then(git_host) == o.url.strip_prefix("https://")
+}
+
+/// Whether the host fills the variable `name` of a row with a secret: what it
+/// holds, what it took from an answer, or the one-time code of a sign-in or of
+/// a new app, which stands for the credential it is traded for. Its other
+/// arguments are a callback, an account's id and a group's name.
+fn secret(name: &str, v: &Var) -> bool {
+    // Each source by its name, so that a new one is decided here.
+    match v.source {
+        Source::Holder | Source::Taken => true,
+        Source::Argument => name == "code",
+        Source::Instance | Source::Intent | Source::Adapter => false,
     }
 }
 

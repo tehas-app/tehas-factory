@@ -286,6 +286,8 @@ pub struct Facts {
     pub start_how: String,
     pub approval_at: String,
     pub requeued: bool,
+    /// The issue carried `needs-human-attention` when it was started.
+    pub attention: bool,
     /// TEHAS_DRIVER: the driver of a start no label chose.
     pub driver_default: Driver,
     pub(crate) files: HashMap<String, File>,
@@ -390,6 +392,7 @@ impl Facts {
             start_how: st(&start, "how"),
             approval_at: st(&start, "approval_at"),
             requeued: start.get("requeued") == Some(&Value::Bool(true)),
+            attention: start.get("attention") == Some(&Value::Bool(true)),
             driver_default: Driver::default_of(
                 v.get("driver_default")
                     .and_then(Value::as_str)

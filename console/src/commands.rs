@@ -418,6 +418,14 @@ pub fn check(given: &[String]) -> u8 {
             [n] => issue_words(Some(n), "usage: tehasbot cycle <issue>"),
             _ => issue_words(None, "usage: tehasbot cycle <issue>"),
         },
+        ["tehasbot", "push-probe"] => match rest {
+            [] => Ok(()),
+            [w] if w == "--clean" => Ok(()),
+            _ => {
+                eprintln!("usage: tehasbot push-probe [--clean]");
+                Err(64)
+            }
+        },
         ["tehasbot", "clean"] => clean_words(rest),
         ["tehasbot", "dispatch"] => dispatch_words(rest),
         ["tehasbot", "adapter-token"] => github::words(rest).map(|_| ()),
@@ -452,7 +460,7 @@ pub fn required(given: &[String]) -> &'static [&'static str] {
     match words[..] {
         ["tehas", "api" | "check-product" | "epics" | "export" | "history" | "index" | "init-product"
         | "labels" | "question"]
-        | ["tehasbot", "cycle" | "preview"] => &["TEHAS_REPO"],
+        | ["tehasbot", "cycle" | "preview" | "push-probe"] => &["TEHAS_REPO"],
         // What writes or calls GitHub stops on the two before it does.
         ["tehas", "resume"]
         | ["tehasbot", "status"]
@@ -1111,6 +1119,8 @@ mod tests {
             &["tehas", "index"],
             &["tehas", "index", "--before-cycle"],
             &["tehasbot", "cycle", "12"],
+            &["tehasbot", "push-probe"],
+            &["tehasbot", "push-probe", "--clean"],
         ] {
             assert_eq!(check(&words(ok)), 0, "{ok:?}");
         }
@@ -1128,6 +1138,9 @@ mod tests {
             &["tehasbot", "cycle", "7", "8"],
             &["tehasbot", "cycle", "7x"],
             &["tehasbot", "cycle", "-7"],
+            &["tehasbot", "push-probe", "7"],
+            &["tehasbot", "push-probe", "--clean", "7"],
+            &["tehasbot", "push-probe", "--help"],
         ] {
             assert_eq!(check(&words(bad)), 64, "{bad:?}");
         }

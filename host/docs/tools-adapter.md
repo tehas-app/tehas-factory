@@ -418,7 +418,9 @@ plugin's `gh`, and tehas-forge under the name `gh` only where `TEHAS_GH` is
 `forge`; any other word is the plugin's. No container is given the variable, so
 `gh` is the plugin's in all of them. A dev session keeps the plugin's `gh`
 through 2.3; that changes in 2.4. An image without tehas-forge, or without a
-kit, has no switch.
+kit, has no switch. `api/commands.txt` lists `TEHAS_GH` and the `gh` commands
+tehas-forge is to answer under that name, marked `building=tehas-forge`: neither
+is public yet, and both may change.
 
 `tehas-forge help` lists the commands, and `tehas-forge <noun> <verb> --help` says what one does:
 
@@ -496,7 +498,7 @@ printed and the status is 0. One that is open but not for writing
 (`1</dev/null`) ends with 0 and nothing printed too.
 
 Run as `gh` it stands in for gh 2.107.0 for the lines a cycle's driver runs.
-Today it serves the reads of issues and of the project:
+Today it serves the reads of issues, of pull requests and of the project:
 
 | Line | Fields |
 | --- | --- |
@@ -504,6 +506,10 @@ Today it serves the reads of issues and of the project:
 | `issue view N --json FIELDS` | `author`, `body`, `createdAt`, `labels`, `number`, `state`, `title`, `updatedAt`, `url`; or `comments` alone |
 | `issue list [--state S] --limit N --json FIELDS` | `number`, `state`, `title`, `url` |
 | `issue list --search WORDS [--state S] --limit N --json FIELDS` | the same |
+| `pr view N [-R OWNER/NAME] --json FIELDS [--jq .state]` | `author`, `baseRefName`, `body`, `createdAt`, `headRefName`, `headRefOid`, `isCrossRepository`, `isDraft`, `labels`, `mergeStateStatus`, `mergeable`, `number`, `state`, `title`, `updatedAt`, `url`; or `comments` or `reviews` alone; `--jq .title` too |
+| `pr view --json number` | `number`, of the pull request of the branch that is checked out |
+| `pr list [--state S] [--head BRANCH] --limit N --json FIELDS` | `baseRefName`, `body`, `headRefName`, `headRefOid`, `headRepository`, `isCrossRepository`, `labels`, `number`, `state`, `title`, `url` |
+| `pr diff N` | none: the diff, byte for byte |
 | `label list --limit N --json name` | none yet: it ends with 10 and asks nothing |
 | `repo view --json FIELDS [--jq .defaultBranchRef.name]` | `defaultBranchRef`, `mergeCommitAllowed`, `nameWithOwner`, `rebaseMergeAllowed`, `squashMergeAllowed`, `url` |
 | `api repos/OWNER/NAME --jq .private` | none: `true` or `false`, for the container's own project alone |
@@ -531,8 +537,29 @@ says so, and the status stays 0. These differ from gh too:
   gh shows a program without a name.
 - Logins are in lower case, and `nameWithOwner` is as the instance's settings
   spell it, or in lower case.
-- The answers are of the container's own project. `GH_REPO` and the current
-  folder are not looked at.
+- The answers are of the container's own project. `GH_REPO` is not looked at,
+  and `-R` (`--repo`) with another project ends with 1.
+- The current folder only says which branch is checked out, from git's own
+  files. The branch's name is taken for its name at the code host; gh reads an
+  upstream of another name from git's settings too.
+- `mergeStateStatus` is `CLEAN` only where the checks of the very commit that
+  `headRefOid` prints passed, or it has none. Checks that run, failed or were
+  cancelled are `UNSTABLE`, required or not. The pull request is read again
+  after its checks: where its head moved, the checks of the new head are read.
+  A read that failed, or a head that keeps moving, is `UNKNOWN`. gh's
+  `HAS_HOOKS` is not told apart.
+- `pr list` reads every pull request that fits and prints the newest. Where
+  more than 1000 fit it ends with 1.
+- `pr diff` prints nothing of a diff that did not come whole, or that is
+  larger than 64 MiB.
+- The state of a review is left out where the adapter has no word for it, as
+  for a dismissed one, and so is the `headRepository` of a pull request from a
+  fork. One line on standard error says so.
+- A `body` of a pull request is without the lines tehas keeps in it for
+  itself, and nothing says that there were any.
+- `labels` of a pull request are left out, and one line on standard error says
+  so. They were not asked for, as the adapter does not give them by name: a
+  missing `labels` does not say that there are none.
 - A number of a pull request is no issue: `issue view` ends with 1.
 - A control character or an invisible one stands in the plain text as an
   escape such as `\u{1b}`, and in `--json` as a JSON escape.

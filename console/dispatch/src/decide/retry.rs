@@ -32,15 +32,10 @@ fn refresh_labels_why(have: &[String]) -> Option<String> {
     if has(have, "needs-human-attention") && has(have, "tehas:ready") {
         return Some("it was handed off and carries tehas:ready".into());
     }
-    [
-        "tehas:running",
-        "tehas:millwright-escalated",
-        "tehas:plan",
-        "tehas:planning",
-    ]
-    .into_iter()
-    .find(|l| has(have, l))
-    .map(|l| format!("it carries {l}"))
+    ["tehas:millwright-escalated", "tehas:plan", "tehas:planning"]
+        .into_iter()
+        .find(|l| has(have, l))
+        .map(|l| format!("it carries {l}"))
 }
 
 /// tehas_refresh_rule's refresh_why: what keeps a pull request from being
@@ -880,6 +875,12 @@ impl Poll<'_> {
         Ok(None)
     }
 
+    /// A refresh request that stays for a later poll.
+    fn refresh_later(&mut self, n: u64, why: &str) -> Step<Option<Start>> {
+        self.log(format!("wait #{n}: its refresh waits: {why}"));
+        Ok(None)
+    }
+
     /// Rule 4b, refresh_ok: the start of a refresh request, or None when it
     /// waits or goes.
     pub(super) fn refresh_ok(&mut self, n: u64, bot: &str) -> Step<Option<Start>> {
@@ -902,7 +903,8 @@ impl Poll<'_> {
         };
         let pr = req.pr;
         if self.running(n) {
-            return self.refresh_drop(n, "a cycle runs on it");
+            // A refresh that ran nothing writes its request before it ends.
+            return self.refresh_later(n, "a cycle runs on it");
         }
         if self.plan_open(n) {
             return self.refresh_drop(n, "a planning session is open on it");
@@ -928,6 +930,11 @@ impl Poll<'_> {
             .work(n)
             .map(|w| w.labels.names().to_vec())
             .unwrap_or_default();
+        // The labels are read before the cycles, so one that ended between
+        // the two reads is seen here only.
+        if has(&have, "tehas:running") {
+            return self.refresh_later(n, "it carries tehas:running");
+        }
         if let Some(why) = refresh_labels_why(&have) {
             return self.refresh_drop(n, &why);
         }
@@ -1088,6 +1095,9 @@ impl Poll<'_> {
                     branch
                 },
             }),
+            // A lean refresh takes the label off as it starts: the cycle that
+            // puts it back is told it was there.
+            attention: has(&have, "needs-human-attention"),
             ..StartExtra::default()
         };
         driver.bind(&mut extra, &mut remove, &have);
@@ -1115,7 +1125,10 @@ mod tests {
         assert_eq!(refresh_count(&json!({"how": "approved"}), &base), Some(0));
         let other = json!({"how": "refresh", "refreshes": 2, "rests_on": {"at": "2026-09-01T00:00:00Z", "by": "alice"}});
         assert_eq!(refresh_count(&other, &base), Some(0));
-        let bad = json!({"how": "refresh", "refreshes": 0, "rests_on": base});
+        // The last start was a refresh whose push check was refused.
+        let none = json!({"how": "refresh", "refreshes": 0, "rests_on": base});
+        assert_eq!(refresh_count(&none, &base), Some(0));
+        let bad = json!({"how": "refresh", "refreshes": -1, "rests_on": base});
         assert_eq!(refresh_count(&bad, &base), None);
     }
 

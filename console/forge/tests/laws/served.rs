@@ -28,15 +28,15 @@ impl Lender for Lends {
 }
 
 /// forge.sock of the cycle of issue 3, over a host of `world`.
-struct Forge {
-    sock: PathBuf,
+pub struct Forge {
+    pub sock: PathBuf,
     running: Option<Running>,
     _served: Served,
     _dir: TestDir,
 }
 
 impl Forge {
-    fn on(world: &World) -> Forge {
+    pub fn on(world: &World) -> Forge {
         use std::os::unix::fs::DirBuilderExt;
         let served = Served::temp(Arc::new(FakeSite::new(world))).expect("served");
         let dir = TestDir::short();
@@ -72,7 +72,7 @@ impl Forge {
 
     /// What a line of the compatible face prints.
     #[track_caller]
-    fn gh(&self, line: &[&str]) -> String {
+    pub fn gh(&self, line: &[&str]) -> String {
         let (status, out, err) = run_gh(&self.sock, line);
         assert_eq!((status, err.as_str()), (0, ""), "{line:?}");
         out
