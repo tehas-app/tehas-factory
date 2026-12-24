@@ -2258,6 +2258,23 @@ above.
   in a later prerelease. Both schemas ship in 2.1 on the same terms:
   frozen at 2.1.0 and only added to after it, their objects closed, and
   their fields in `api/surface-2.1.txt` from v2.1.0-beta.3.
+- 2.3 takes wider values in six places. None of them refuses what 2.2
+  wrote; who reads the file decides what an older reader does with the new.
+  - `api/plugin-manifest.schema.json`: a route of `adapter.reach.exact` may
+    name eight `grants`, one more. The host reads it, from a plugin: a 2.2
+    host refuses that plugin and no other.
+  - `api/vetted-list.schema.json`: the same in a vetted entry's `reach`. A
+    host reads it, from the signed list: a host of 2.1 or 2.2 refuses the
+    whole list for one such entry, as for one with a field it does not know,
+    `external` and `settle_seconds` among them. It then goes on with the
+    list it had, or with its release's own entries. So a signed list that
+    hosts before 2.3 read holds no entry of this form.
+  - `api/plugin-skills.schema.json`: the pattern and the length of a skill's
+    `id`, words with digits up to 64 characters. Programs that read
+    `tehas plugin skills --json` read it.
+  - `api/plugin.schema.json`: the pattern and the length of a `skill:` word
+    in `grants`, for the same ids. Programs that read `tehas plugin --json`
+    read it, the industry among them.
 - The state store has the table `plugin_runs` from schema 19, empty.
 - `live/plugins.json`, the plugins menu, is written only while the feature
   is on and a ready plugin is granted `menu` or the bare v1 word `view`, so
@@ -3097,6 +3114,7 @@ its result, and has statuses of its own beside them. Here 3 is tehas's own
 | 2 | The runner failed, ran out of time, refused the turn, said and asked nothing, or its outcome could not be written down |
 | 4 | An image or file the issue links could not be fetched; nothing ran |
 | 64 | A bad argument, no bot token or no git identity; nothing ran |
+| 75 | Another planning turn of the issue is running; nothing ran, and the same command may pass later |
 | 78 | The settings are invalid, or the host or the image cannot run a planning turn; nothing ran |
 
 ### tehas dev

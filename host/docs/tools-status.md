@@ -181,6 +181,7 @@ One line: the release this host runs and its commit.
 ```
 tehas v2.3.0 (cb6912a)
 tehas v2.3.0 (cb6912a), from a checkout on branch main with no changes of its own
+tehas v2.3.0 (cb6912a), tehas setup has not run yet
 ```
 
 The first is a host that runs a release, the second one that runs from a
@@ -189,6 +190,12 @@ checkout, where the release is the newest version tag the checkout held when
 [`tehas api`](#tehas-api) and the foot of every page of this manual name, from
 the same file, `~/tehas/docs/version.txt`. A release has its commit from its own
 `COMMIT` file.
+
+The third is a host where the release's installer has run and `tehas setup` has
+not. `setup` writes that file, so until then the line is read from the
+`VERSION` and `COMMIT` of the installed tree, `~/tehas/current`. A file that is
+there and cannot be read is said as `docs/version.txt of this host cannot be
+read` in the same place.
 
 The branch or tag, and whether there are changes, new files among them, are
 those of `~/tehas/platform` now. When that checkout is no longer at the commit

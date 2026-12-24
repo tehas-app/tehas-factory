@@ -344,6 +344,7 @@ impl Writer {
         let _ = std::fs::remove_file(self.st(n, ".rc"));
         let _ = std::fs::remove_file(self.st(n, ".image"));
         let _ = std::fs::remove_file(self.st(n, ".over"));
+        let _ = std::fs::remove_file(self.st(n, ".refused"));
         let _ = std::fs::remove_dir_all(self.keep(n));
         self.plan_brief_rm(n);
     }
@@ -490,13 +491,125 @@ impl Writer {
         if self.st(n, ".rc").is_file() {
             self.plan_collect(n, log);
         } else {
+            // Under the turn's lock: one begun by hand since the poll looked
+            // has its container under the same name.
+            let lock = self.st(n, ".lock");
+            let Ok(Some(mine)) = tehas_core::lock::try_lock(&lock) else {
+                if !self.said_refused(n, log) {
+                    log.push(format!("skip #{n}: a planning turn holds its lock now, so the container tehas-plan-{n} was kept; the turn that was cut off is finished after it"));
+                }
+                return;
+            };
+            if let Some(args) = self.refused_turn(n) {
+                self.plan_again(n, args, mine, log);
+                return;
+            }
             self.reap(
                 &format!("tehas-plan-{n}"),
                 &format!("the planning turn of #{n} was cut off"),
                 log,
             );
+            drop(mine);
             self.plan_recover(n, log);
         }
+    }
+
+    /// Whether the unit of a turn was refused its lock, which is said.
+    pub(super) fn said_refused(&self, n: u64, log: &mut Vec<String>) -> bool {
+        let refused = self.st(n, ".refused").exists();
+        if refused {
+            let since = tehas_core::lock::since(&self.st(n, ".lock")).unwrap_or_default();
+            log.push(crate::decide::waits_behind(n, &since));
+        }
+        refused
+    }
+
+    /// What a turn whose unit was refused the lock was given, from the
+    /// command it left: the program and the places in that command are of the
+    /// release that wrote it, so they are not taken from it. That turn never
+    /// began.
+    fn refused_turn(&self, n: u64) -> Option<Vec<String>> {
+        let text = std::fs::read_to_string(self.st(n, ".refused")).ok()?;
+        let cmd: Vec<&str> = text.split_terminator('\0').collect();
+        let mut args = Vec::new();
+        for flag in ["--brief", "--session", "--answer", "--comment", "--kind"] {
+            let at = cmd.iter().position(|w| *w == flag);
+            if let Some(value) = at.and_then(|i| cmd.get(i + 1)) {
+                args.extend([flag.to_string(), value.to_string()]);
+            }
+        }
+        (!args.is_empty()).then_some(args)
+    }
+
+    /// The turn that was refused the lock, started now that it is free: the
+    /// same turn, so nothing is counted, no label moves and nothing is said.
+    /// It ends the poll, as every start of a turn does. A turn nobody wants
+    /// any more ends its session instead, and one that cannot be read or
+    /// started now waits for the next poll and holds up nothing else.
+    fn plan_again(
+        &mut self,
+        n: u64,
+        args: Vec<String>,
+        mine: tehas_core::lock::Held,
+        log: &mut Vec<String>,
+    ) {
+        let left = self.st(n, ".refused");
+        let Some((show, _)) = self.plan_show(n, log) else {
+            return;
+        };
+        if show.pointer("/planning/running") != Some(&json!(true)) {
+            let _ = std::fs::remove_file(&left);
+            log.push(format!(
+                "planning #{n}: its session is over, so the turn that waited does not run"
+            ));
+            return;
+        }
+        let Some(now) = self.issue_digest(n) else {
+            log.push(format!(
+                "WARN: #{n} could not be read, so its planning turn still waits; the next poll tries again"
+            ));
+            return;
+        };
+        let word = crate::read::queue_shapes::PLANNING;
+        // A read-only host puts no mark on, so its absence says nothing there.
+        let off =
+            !self.host.read_only && (self.mark_of)(word).is_some_and(|m| !now.marks.contains(&m));
+        let why = match now.state {
+            tehas_ports::TicketState::Closed(_) => Some("its issue was closed".to_string()),
+            tehas_ports::TicketState::Open if off => Some(format!("{word} was taken off by hand")),
+            tehas_ports::TicketState::Open => None,
+        };
+        if let Some(why) = why {
+            if self.plan_close(n, log) {
+                self.plans_ended.push(n);
+                log.push(format!(
+                    "planning #{n} ended: {why} while its turn waited, so the turn does not run"
+                ));
+            }
+            return;
+        }
+        self.note_image(n);
+        let kept = std::fs::read(&left);
+        let _ = std::fs::remove_file(&left);
+        let cmd = self.turn_cmd(n, args);
+        let started = self.plan_launch(n, &cmd, mine);
+        if started && self.said_refused(n, log) {
+            return;
+        }
+        if started {
+            self.status_due = true;
+            self.ended = Some(0);
+            log.push(format!(
+                "planning #{n}: a turn run by hand came first; its own turn runs now as tehas-plan-{n}.service"
+            ));
+            return;
+        }
+        if let Ok(kept) = kept {
+            let _ = std::fs::write(&left, kept);
+        }
+        log.push(format!(
+            "ERROR: could not start the planning turn of #{n} that waits; the next poll tries again"
+        ));
     }
 
     pub(super) fn plan_collect(&mut self, n: u64, log: &mut Vec<String>) {
@@ -1979,14 +2092,13 @@ impl Writer {
     /// The issue's state as the tickets port answers it, None when it did
     /// not answer.
     pub(super) fn issue_state(&mut self, n: u64) -> Option<tehas_ports::TicketState> {
+        self.issue_digest(n).map(|d| d.state)
+    }
+
+    fn issue_digest(&mut self, n: u64) -> Option<tehas_ports::TicketDigest> {
         let key = super::ticket(n)?;
         let h = self.ports.as_mut()?;
-        h.tickets
-            .several(std::slice::from_ref(&key))
-            .pop()?
-            .1
-            .ok()
-            .map(|d| d.state)
+        h.tickets.several(std::slice::from_ref(&key)).pop()?.1.ok()
     }
 
     /// Whether issue `n`, read closed by the poll, still reads closed now.

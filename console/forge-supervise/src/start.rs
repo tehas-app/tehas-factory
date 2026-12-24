@@ -60,10 +60,8 @@ fn refused(kind: ErrorKind, why: String) -> io::Error {
 /// The parent of `dir` must belong to this supervisor alone: the stage has
 /// a fixed name there, and one left there is removed, so of two that bind at
 /// once under one parent the one can remove the other's. A caller gives the
-/// folder `forge` of its session's state. A cycle and a dev session hold
-/// their state by their lock. A planning turn takes none: its state is its
-/// own because the dispatcher runs one turn at a time, and a turn run by hand
-/// beside it is the exception `host/docs/tools-plan.md` warns of.
+/// folder `forge` of its session's state. A cycle, a planning turn and a dev
+/// session each hold their state by their lock.
 pub fn bind(dir: &Path) -> io::Result<UnixListener> {
     let path = path_in(dir).map_err(|why| refused(ErrorKind::InvalidInput, why))?;
     let meta = std::fs::symlink_metadata(dir)?;

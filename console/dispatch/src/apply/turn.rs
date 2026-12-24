@@ -17,10 +17,14 @@ use tehas_core::home::{Home, State};
 use tehas_core::verb::{Plans, Verb};
 
 /// The script the turn's unit runs, plan_launch's: the turn's lock held
-/// for its length, its exit status kept, and a poll asked for at its end.
+/// for its length and passed on to the program, which so knows its own unit's
+/// lock from another turn's; its exit status kept, and a poll asked for at
+/// its end. One that finds the lock taken leaves its command beside it, for
+/// the poll that starts the same turn once the lock is free.
 const TURN: &str = r#"log=$1 rc=$2 again=$3 lock=$4; shift 4
-    exec 9>>"$lock" && flock -n 9 || { echo "a planning turn of this issue is already running" >>"$log"; exit 75; }
-    "$@" 9>&- >>"$log" 2>&1; echo "$?" >"$rc.new" && mv "$rc.new" "$rc"; : >"$again""#;
+    exec 9>>"$lock" && flock -n 9 || { printf '%s\0' "$@" >"${lock%.lock}.refused"; echo "a planning turn of this issue is already running" >>"$log"; exit 75; }
+    rm -f -- "${lock%.lock}.refused"
+    "$@" >>"$log" 2>&1; echo "$?" >"$rc.new" && mv "$rc.new" "$rc"; : >"$again""#;
 
 /// How a turn's start ended: the poll goes on, or ends with a status.
 pub(super) enum Then {
@@ -132,6 +136,30 @@ impl Writer {
     /// The plan_turn action, first or next; the status command after a turn
     /// that was started or waits.
     pub(super) fn plan_turn(&mut self, n: u64, a: &Value, log: &mut Vec<String>) -> Then {
+        // Before the first write: a turn run by hand is waited for by the
+        // next poll, with everything as it was. The lock is kept until the
+        // unit is started, so none begins while this one is prepared.
+        let lock = self.st(n, ".lock");
+        let mine = match tehas_core::lock::try_lock(&lock) {
+            Ok(Some(mine)) => mine,
+            other => {
+                self.spend = None;
+                log.push(match other {
+                    Err(e) => {
+                        format!("ERROR: planning #{n} waits: its lock could not be taken ({e})")
+                    }
+                    _ => crate::decide::held_by_hand(
+                        n,
+                        &tehas_core::lock::since(&lock).unwrap_or_default(),
+                    ),
+                });
+                return self.go(Then::Go);
+            }
+        };
+        tehas_core::lock::stamp(&lock);
+        // A turn begins, so none that was refused is owed any more: a poll
+        // that ends before this one's unit starts leaves no older command.
+        let _ = std::fs::remove_file(self.st(n, ".refused"));
         let first = text(a, "kind") == "first";
         let label = match text(a, "label") {
             "" => "tehas:plan".to_string(),
@@ -419,31 +447,12 @@ impl Writer {
         self.refresh_checkout(log);
         let _ = std::fs::remove_file(&out);
         let _ = std::fs::remove_file(self.st(n, ".rc"));
-        // The install's `tehas plan` is run from the turn's own copy of the
-        // code, so an update during the turn leaves its code as it started.
-        let mut cmd = match &self.host.pin_cmd {
-            Some(pin) => vec![
-                pin.clone(),
-                "pin".into(),
-                "plan".into(),
-                n.to_string(),
-                "plan".into(),
-            ],
-            None => self.host.plan_cmd.clone(),
-        };
-        cmd.extend([
-            n.to_string(),
-            "--out".into(),
-            out.to_string_lossy().into_owned(),
-            "--keep".into(),
-            keep.to_string_lossy().into_owned(),
-        ]);
-        cmd.append(&mut args);
         if refine {
-            cmd.extend(["--kind".into(), "refine".into()]);
+            args.extend(["--kind".into(), "refine".into()]);
         }
+        let cmd = self.turn_cmd(n, args);
         self.note_image(n);
-        if !self.plan_launch(n, &cmd) {
+        if !self.plan_launch(n, &cmd, mine) {
             log.push(format!("ERROR: could not start the planning turn of #{n}"));
             self.plan_finish(n, "not started", turns, &sid, log);
             return self.go(Then::Go);
@@ -463,13 +472,39 @@ impl Writer {
         }
         if self.st(n, ".rc").is_file() {
             self.plan_collect(n, log);
-        } else {
+        } else if !self.said_refused(n, log) {
             log.push(format!(
                 "planning #{n}: turn {} runs as tehas-plan-{n}.service",
                 turns + 1
             ));
         }
         self.go(Then::Go)
+    }
+
+    /// The command of a turn: the program and the places of this release,
+    /// then `args`, what the turn is given.
+    pub(super) fn turn_cmd(&self, n: u64, args: Vec<String>) -> Vec<String> {
+        // The install's `tehas plan` is run from the turn's own copy of the
+        // code, so an update during the turn leaves its code as it started.
+        let mut cmd = match &self.host.pin_cmd {
+            Some(pin) => vec![
+                pin.clone(),
+                "pin".into(),
+                "plan".into(),
+                n.to_string(),
+                "plan".into(),
+            ],
+            None => self.host.plan_cmd.clone(),
+        };
+        cmd.extend([
+            n.to_string(),
+            "--out".into(),
+            self.st(n, ".out").to_string_lossy().into_owned(),
+            "--keep".into(),
+            self.keep(n).to_string_lossy().into_owned(),
+        ]);
+        cmd.extend(args);
+        cmd
     }
 
     /// A turn that did not end the poll: the status command runs after it.
@@ -491,8 +526,15 @@ impl Writer {
 
     /// plan_launch: the turn as its own unit, which outlives the poll. A
     /// moment for the unit to take its lock, so the status after shows it;
-    /// true only once the turn holds its lock or has ended.
-    fn plan_launch(&mut self, n: u64, cmd: &[String]) -> bool {
+    /// true only once the turn holds its lock, was refused it or has ended.
+    /// `mine` is the
+    /// poll's hold of that lock, given up as the unit starts.
+    pub(super) fn plan_launch(
+        &mut self,
+        n: u64,
+        cmd: &[String],
+        mine: tehas_core::lock::Held,
+    ) -> bool {
         let st = self.st(n, "");
         let mut turn: Vec<String> = vec![
             "/bin/bash".into(),
@@ -511,6 +553,7 @@ impl Writer {
             format!("{}.lock", st.display()),
         ];
         turn.extend(cmd.iter().cloned());
+        drop(mine);
         if let Some(start) = &self.host.plan_start_cmd {
             let mut args = vec![n.to_string()];
             args.extend(turn);
@@ -534,9 +577,9 @@ impl Writer {
             return false;
         }
         let lock = PathBuf::from(format!("{}.lock", st.display()));
-        let rc = self.st(n, ".rc");
+        let (rc, refused) = (self.st(n, ".rc"), self.st(n, ".refused"));
         for _ in 0..10 {
-            if rc.exists() || held(&lock) {
+            if rc.exists() || refused.exists() || held(&lock) {
                 return true;
             }
             std::thread::sleep(self.host.launch_poll);

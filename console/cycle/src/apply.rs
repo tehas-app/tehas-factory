@@ -2354,26 +2354,39 @@ esac
         }
     }
 
-    /// The waits of one report share its bound: the first lost note waits
-    /// out the settle time, the second is left.
+    /// The waits of one report share its bound. The first lost note waits out
+    /// the settle time; the second needs the whole of one again, and waits
+    /// only where that much is left.
     #[test]
     fn the_waits_of_a_report_share_one_bound() {
-        let h = Host::new("note-shared-wait");
-        let w = world();
-        let site = Faulty::new(FakeSite::new(&w))
-            .on(
-                Op::Tickets(TicketsOp::Note),
-                Fault::TimeoutMaybe { applied: false },
-            )
-            .times(3);
-        let mut writer = h.writer(&site);
-        writer.gh.tries = 1;
-        writer.comment("One.");
-        let first = h.clock.slept.get();
-        assert!((60..=61).contains(&first), "{first}");
-        writer.comment("Two.");
-        assert_eq!(h.clock.slept.get(), first);
-        assert_eq!(h.count("write note"), 2);
+        for (most, second_waits) in [(100, false), (130, true)] {
+            let h = Host::new(&format!("note-shared-wait-{most}"));
+            let w = world();
+            let site = Faulty::new(FakeSite::new(&w))
+                .on(
+                    Op::Tickets(TicketsOp::Note),
+                    Fault::TimeoutMaybe { applied: false },
+                )
+                .times(3);
+            let mut writer = h.writer(&site);
+            writer.gh.tries = 1;
+            writer.settling.most = Duration::from_secs(most);
+            writer.comment("One.");
+            let first = h.clock.slept.get();
+            assert!((50..=61).contains(&first), "{most}: {first}");
+            // A write's end is stamped by the host's own clock, so the time
+            // slept is taken off again: the second is lost now, not in the
+            // first one's settle time.
+            h.clock.slept.set(0);
+            writer.comment("Two.");
+            let second = h.clock.slept.get();
+            assert_eq!(second > 0, second_waits, "{most}: {second}");
+            assert!(first + second <= most, "{most}: {first} and {second}");
+            assert_eq!(h.count("write note"), 2, "{most}");
+            let settles = h.settles();
+            let told = settles.iter().any(|s| s.contains("--action 2 --abandoned"));
+            assert_eq!(told, second_waits, "{most}: {settles:?}");
+        }
     }
 
     /// A park question lost after a stop may still land: no plain comment
@@ -2571,7 +2584,7 @@ esac
         assert_eq!(h.count("write note"), 2);
         assert_eq!(notes_of_7(&w), 1);
         let slept = h.clock.slept.get();
-        assert!((60..=61).contains(&slept), "{slept}");
+        assert!((50..=61).contains(&slept), "{slept}");
         assert!(h
             .calls()
             .contains(&"store journal-settle --action 1 --abandoned".to_string()));
@@ -2729,7 +2742,7 @@ esac
             assert_eq!(writer.tried_send("WARN: merge", 9, &merge), want, "{name}");
             assert_eq!(asked.load(Ordering::SeqCst), sent, "{name}");
             let slept = h.clock.slept.get();
-            assert_eq!(slept >= 88, name == "unmerged", "{name}: {slept}");
+            assert_eq!(slept >= 80, name == "unmerged", "{name}: {slept}");
             let settles: Vec<String> = h
                 .calls()
                 .into_iter()

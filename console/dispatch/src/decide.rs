@@ -42,6 +42,7 @@ pub use action::{
 pub(crate) use clean::{iso, quiet_due, quiet_why, Due, QUIET_ASKS};
 pub(crate) use flow::in_flow;
 pub(crate) use note::{in_window, window_order};
+pub(crate) use plan::{held_by_hand, waits_behind};
 pub(crate) use retry::refresh_why;
 
 /// The numbers every blocker comment names.

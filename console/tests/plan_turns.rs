@@ -1538,9 +1538,10 @@ fn turn_2_resumes_the_session_turn_1_kept_in_the_keep_of_the_dispatcher() {
         under_state
             .iter()
             .filter(|n| n.rsplit('/').next().unwrap().starts_with("plan-"))
+            .filter(|n| !n.ends_with("plan-7.json.lock"))
             .count(),
         0,
-        "no state of the turn is left"
+        "no state of the turn is left but the file of its lock"
     );
     let _ = fs::remove_dir_all(&keep);
 }
@@ -1763,6 +1764,74 @@ fn a_planning_turn_is_answered_on_forge_sock_as_the_session() {
         for secret in &secrets {
             assert!(!text.contains(secret), "the token in {what}");
         }
+    }
+}
+
+/// A second turn of the issue is refused in one line with 75 and touches
+/// nothing of the first: its keep directory, workspace, state, container and
+/// forge.sock stand, and it ends as if nothing had been. Then the lock is free.
+#[test]
+fn a_turn_beside_a_running_one_is_refused_and_the_running_one_ends_as_ever() {
+    let p = Plan::short();
+    let (_stand, _) = p.served_turn_behind();
+    let calls = |p: &Plan| {
+        let mut names: Vec<_> = fs::read_dir(p.t().join("calls"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .filter(|n| n.to_string_lossy().contains(".args."))
+            .collect();
+        names.sort();
+        names
+    };
+    let state = p.w.home.join("work/widget-plan-7.state");
+    let files = |p: &Plan| [&p.t().join("keep"), &p.tree, &state].map(|d| forge::all_files(d));
+    // Its container has written what it writes before it waits.
+    assert!(forge::stands_within(&p.t().join("calls/forge.seen"), 120));
+    // A container after it waits for nothing: a second turn that is let in
+    // ends, and is seen here as one.
+    p.w.rm_fx("fx/live");
+    let was = (calls(&p), files(&p));
+    assert!(!was.0.is_empty() && !was.1.iter().any(String::is_empty));
+    let mut second = p.first_words();
+    second[2] = p.t().join("second.json").to_string_lossy().into_owned();
+    let r = p.plan(&second);
+    assert_eq!(r.rc, 75, "{}", r.out);
+    let line = r.out.trim();
+    let since = line
+        .strip_prefix("tehas plan: a planning turn of #7 is running since ")
+        .and_then(|l| l.strip_suffix(", not starting another"))
+        .unwrap_or_else(|| panic!("{line}"));
+    assert!(tehas_core::time::from_iso(since).is_some(), "{line}");
+    assert!(!p.t().join("second.json").exists());
+    assert_eq!((calls(&p), files(&p)), was);
+    let mut client = forge::Client::connect(&p.forge_sock());
+    assert_eq!(client.read_7().as_deref(), Ok(forge::TEXT));
+    drop(client);
+    write(p.t().join("fx/letgo"), "go\n");
+    assert_eq!(p.turn_ended(), "0");
+    assert!(p.t().join("out.json").is_file());
+    let r = p.plan(&second);
+    assert_eq!(r.rc, 0, "{}", r.out);
+}
+
+/// The dispatcher's unit holds the lock and passes it on: its program runs.
+/// One whose lock is not passed on is another turn's.
+#[test]
+fn a_turn_under_the_lock_its_own_unit_holds_is_no_second_one() {
+    let p = Plan::new("own-lock");
+    let lock = tehas_core::home::Home::new(&p.w.home).plan_file(7, ".lock");
+    fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    let words: Vec<String> = p.first_words().iter().map(|w| quote(w)).collect();
+    let cmd = p.t().join("tree/bin/tehas");
+    for (kept, want) in [("", 0), ("9>&-", 75)] {
+        let r = p.w.sh(&format!(
+            "exec 9>>'{}'; flock -n 9 || exit 99; '{}' plan {} {kept}",
+            lock.display(),
+            cmd.display(),
+            words.join(" ")
+        ));
+        assert_eq!(r.rc, want, "{kept:?}: {}", r.out);
     }
 }
 

@@ -168,7 +168,7 @@ pub fn start_person(
     };
     let who = Who::Person(PersonKey::new(login));
     let lender = Arc::new(PersonLender { own, names });
-    match forge::serve(&state.join(forge::DIR), sock_dir, home, who, None, lender) {
+    match forge::serve(state, sock_dir, home, who, None, lender) {
         Ok(supervisor) => Some(Serving {
             by,
             supervisor: Some(supervisor),
@@ -220,14 +220,7 @@ pub fn start(
             return None;
         }
     };
-    match forge::serve(
-        &state.join(forge::DIR),
-        sock_dir,
-        home,
-        Who::Turn,
-        None,
-        lender(),
-    ) {
+    match forge::serve(state, sock_dir, home, Who::Turn, None, lender()) {
         Ok(supervisor) => Some(Serving {
             by,
             supervisor: Some(supervisor),

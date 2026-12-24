@@ -55,7 +55,7 @@ pub fn write(home: &Path, live: &Path) {
 
 /// The version current points at: the first line of its VERSION, empty when
 /// current is no link to a version, and None when that file cannot be read.
-fn installed(home: &Path) -> Option<String> {
+pub fn installed(home: &Path) -> Option<String> {
     let link = home.join("current");
     let version = link.join("VERSION");
     let is_link = fs::symlink_metadata(&link).is_ok_and(|m| m.file_type().is_symlink());

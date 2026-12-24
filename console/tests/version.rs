@@ -95,6 +95,32 @@ fn a_release_says_its_tag_and_its_commit_or_that_one_is_not_known() {
     assert_eq!(says(&home), unknown, "no COMMIT");
 }
 
+/// The tree as host/release/install leaves it: `current` at the version, which
+/// holds VERSION and COMMIT, and no docs/version.txt.
+#[test]
+fn a_release_installed_and_not_set_up_says_so_from_its_own_files() {
+    let home = TestDir::new("version-installed");
+    put(&home, "versions/v2.3.0-alpha.3/bin/tehas", "");
+    std::os::unix::fs::symlink("versions/v2.3.0-alpha.3", home.join("current")).unwrap();
+    assert_eq!(
+        says(&home),
+        "tehas release not known (commit not known)",
+        "neither file"
+    );
+    put(&home, "current/VERSION", "v2.3.0-alpha.3\n");
+    assert_eq!(
+        says(&home),
+        "tehas v2.3.0-alpha.3 (commit not known), tehas setup has not run yet"
+    );
+    put(&home, "current/COMMIT", &format!("{SHA}\n"));
+    assert_eq!(
+        says(&home),
+        "tehas v2.3.0-alpha.3 (0123456), tehas setup has not run yet"
+    );
+    put(&home, "docs/version.txt", "v2.3.0-alpha.3\n");
+    assert_eq!(says(&home), "tehas v2.3.0-alpha.3 (0123456)", "set up");
+}
+
 #[test]
 fn a_checkout_says_its_branch_or_tag_its_commit_and_its_changes() {
     let home = TestDir::new("version-checkout");
@@ -182,4 +208,27 @@ fn a_repository_the_environment_names_is_not_the_checkout() {
     let out = c.env("GIT_DIR", other.join(".git")).output().unwrap();
     let said = String::from_utf8(out.stdout).unwrap();
     assert!(said.contains(" from a checkout on branch main "), "{said}");
+}
+
+/// Set up, and the docs folder cannot be read: the release of the installed
+/// tree is named, and no setup is said to be missing.
+#[test]
+fn a_host_whose_docs_cannot_be_read_is_not_said_to_lack_the_setup() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = TestDir::new("version-unread");
+    put(&home, "versions/v2.3.0-alpha.3/VERSION", "v2.3.0-alpha.3\n");
+    put(&home, "versions/v2.3.0-alpha.3/COMMIT", &format!("{SHA}\n"));
+    std::os::unix::fs::symlink("versions/v2.3.0-alpha.3", home.join("current")).unwrap();
+    put(&home, "docs/version.txt", "v2.3.0-alpha.3\n");
+    let mode = |m| {
+        std::fs::set_permissions(home.join("docs"), std::fs::Permissions::from_mode(m)).unwrap()
+    };
+    mode(0o000);
+    let said = says(&home);
+    mode(0o755);
+    let line = format!(
+        "tehas v2.3.0-alpha.3 ({}), docs/version.txt of this host cannot be read",
+        &SHA[..7]
+    );
+    assert_eq!(said.trim(), line);
 }

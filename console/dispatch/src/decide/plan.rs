@@ -70,15 +70,67 @@ fn listed(ids: &Option<Vec<u64>>, id: &str) -> bool {
         .is_none_or(|a| a.iter().any(|v| v.to_string() == id))
 }
 
+/// The words that say since when a lock is held, none where it is not known.
+fn since_words(at: &str) -> String {
+    match at {
+        "" => String::new(),
+        at => format!(" since {at}"),
+    }
+}
+
+/// The line of a poll that begins no turn of issue `n` now.
+pub(crate) fn held_by_hand(n: u64, since: &str) -> String {
+    let since = since_words(since);
+    format!("planning #{n} waits: a turn run by hand holds its lock{since}")
+}
+
+/// The line of a poll whose turn of issue `n` was refused the lock of
+/// another one, which still holds it: said at every such poll, so one that
+/// hangs is seen.
+pub(crate) fn waits_behind(n: u64, since: &str) -> String {
+    let since = since_words(since);
+    format!("planning #{n} waits: its own turn stands behind another planning turn of the issue, which holds the lock{since}")
+}
+
 impl Poll<'_> {
     /// The open sessions whose turn is running or waits to be posted, before
-    /// any question is read. Returns the sessions this step took.
-    pub(super) fn plan_turns(&mut self) -> Vec<u64> {
+    /// any question is read. Returns the sessions this step took. A turn that
+    /// waits behind another one of its issue is said and keeps no other
+    /// issue's turn waiting.
+    pub(super) fn plan_turns(&mut self, room: &Room) -> Vec<u64> {
         let mut fresh = Vec::new();
-        for s in self.s.sessions.clone().iter().filter(|s| s.running) {
+        let running: Vec<_> = self
+            .s
+            .sessions
+            .iter()
+            .filter(|s| s.running)
+            .cloned()
+            .collect();
+        self.plan_busy = running
+            .iter()
+            .rfind(|s| s.in_flight && !s.refused)
+            .map(|s| s.issue);
+        for s in running {
             let n = s.issue;
             if s.in_flight {
-                self.plan_busy = Some(n);
+                if s.refused {
+                    let since = self
+                        .s
+                        .plan_locks
+                        .get(&n)
+                        .cloned()
+                        .flatten()
+                        .unwrap_or_default();
+                    self.log(waits_behind(n, &since));
+                }
+            } else if s.refused && !s.rc {
+                if let Some(why) = self.waited_turn_held(room) {
+                    self.log(format!("planning #{n} waits: its own turn was refused beside another one, and now {why}"));
+                } else if self.dry {
+                    self.log(format!("would run the planning turn of #{n} that waited"));
+                } else {
+                    self.act(Action::PlanCollect(n));
+                }
             } else if self.dry {
                 if s.rc {
                     self.log(format!("would post the planning turn of #{n} that ended"));
@@ -103,6 +155,46 @@ impl Poll<'_> {
             fresh.push(n);
         }
         fresh
+    }
+
+    /// What holds the start of a turn that waited, as it holds an answer's.
+    fn waited_turn_held(&self, room: &Room) -> Option<String> {
+        if let Some(busy) = self.plan_busy {
+            return Some(format!("the turn of #{busy} is still running"));
+        }
+        let held = if !room.limit_ok {
+            "the limit holds every start"
+        } else if !room.slice_ok {
+            "the slice holds every start"
+        } else if !self.s.endpoint_hold.is_empty() {
+            "a model endpoint does not answer"
+        } else {
+            return None;
+        };
+        Some(held.to_string())
+    }
+
+    /// The one road to a turn of issue `n`, and the poll ends there; `would`
+    /// is the line of a dry run. A turn whose lock another one holds waits:
+    /// it says so, and the poll goes on to the other issues.
+    fn begin_turn(&mut self, n: u64, would: String, first: Option<Action>, turn: Turn) -> Step {
+        if let Some(lock) = self.s.plan_locks.get(&n) {
+            let line = match lock.as_deref() {
+                Some(at) => held_by_hand(n, at),
+                None => format!("ERROR: planning #{n} waits: its lock could not be read"),
+            };
+            self.log(line);
+            return Ok(());
+        }
+        if self.dry {
+            self.log(would);
+            return Err(End(0));
+        }
+        if let Some(first) = first {
+            self.act(first);
+        }
+        self.act(Action::PlanTurn { issue: n, turn });
+        Err(End(0))
     }
 
     /// A session whose issue was read closed this poll, or read open with
@@ -303,23 +395,15 @@ impl Poll<'_> {
         } else {
             format!("{by}, the millwright")
         };
-        if self.dry {
-            self.log(format!(
-                "would run a planning turn for #{n} (answer from {from})"
-            ));
-            return Err(End(0));
-        }
         // Its line is logged once the answer is written, as the bash does.
-        self.act(Action::PlanTurn {
-            issue: n,
-            turn: Turn::Next {
-                answer: text,
-                by,
-                log: format!("planning #{n} continues (answer from {from})"),
-                reply: (!reply_id.is_empty()).then_some(reply_id),
-            },
-        });
-        Err(End(0))
+        let turn = Turn::Next {
+            answer: text,
+            by,
+            log: format!("planning #{n} continues (answer from {from})"),
+            reply: (!reply_id.is_empty()).then_some(reply_id),
+        };
+        let would = format!("would run a planning turn for #{n} (answer from {from})");
+        self.begin_turn(n, would, None, turn)
     }
 
     /// The title and the text as the site holds it of the view the poll
@@ -464,29 +548,20 @@ impl Poll<'_> {
                 self.text_waits(n, None);
                 continue;
             };
-            if self.dry {
-                self.log(format!(
-                    "would start a planning session for #{n} (labelled by {who}{to})"
-                ));
-                return Err(End(0));
-            }
-            let log = format!("start planning #{n} (labelled by {who}{to})");
-            self.act(Action::PlanTurn {
-                issue: n,
-                turn: Turn::First {
-                    label: label.to_string(),
-                    by: who,
-                    refine,
-                    title,
-                    body: Some(body),
-                    log,
-                    brief_extra: refine.then(|| self.refine_path()),
-                    epic,
-                    auto: None,
-                    at,
-                },
-            });
-            return Err(End(0));
+            let would = format!("would start a planning session for #{n} (labelled by {who}{to})");
+            let turn = Turn::First {
+                label: label.to_string(),
+                log: format!("start planning #{n} (labelled by {who}{to})"),
+                by: who,
+                refine,
+                title,
+                body: Some(body),
+                brief_extra: refine.then(|| self.refine_path()),
+                epic,
+                auto: None,
+                at,
+            };
+            self.begin_turn(n, would, None, turn)?;
         }
         Ok(())
     }
@@ -770,38 +845,33 @@ impl Poll<'_> {
                 break;
             }
             let line = format!("refining #{n} (its cycle parked as {reason}, started by {by})");
-            if self.dry {
-                self.log(format!("would start {line}"));
-                return Err(End(0));
-            }
-            // Spent once its brief is written, before the session begins: a
-            // poll that fails after it never starts a second session.
-            let Some((title, body)) = self.brief_text(n) else {
+            let text = self.brief_text(n);
+            if text.is_none() && !self.dry {
                 self.text_waits(n, None);
                 continue;
-            };
-            self.act(Action::ParkRetry {
+            }
+            let (title, body) = text.unwrap_or_default();
+            // Spent once its brief is written, before the session begins: a
+            // poll that fails after it never starts a second session.
+            let spend = Action::ParkRetry {
                 issue: n,
                 how: Spend::Refine,
-            });
-            self.act(Action::PlanTurn {
-                issue: n,
-                turn: Turn::First {
-                    label: "tehas:refine".into(),
-                    by,
-                    refine: true,
-                    title,
-                    body: Some(body),
-                    log: format!("start {line}"),
-                    brief_extra: Some(self.refine_path()),
-                    epic: None,
-                    auto: Some(reason),
-                    // The poll's own refine: no label event stands behind it,
-                    // so the turn records no act of a person.
-                    at: None,
-                },
-            });
-            return Err(End(0));
+            };
+            let turn = Turn::First {
+                label: "tehas:refine".into(),
+                by,
+                refine: true,
+                title,
+                body: Some(body),
+                log: format!("start {line}"),
+                brief_extra: Some(self.refine_path()),
+                epic: None,
+                auto: Some(reason),
+                // The poll's own refine: no label event stands behind it, so
+                // the turn records no act of a person.
+                at: None,
+            };
+            self.begin_turn(n, format!("would start {line}"), Some(spend), turn)?;
         }
         Ok(())
     }

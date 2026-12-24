@@ -1073,3 +1073,223 @@ fn and_a_reply_runs_the_turn_again_in_that_session() {
     );
     no_pinned_tool_ran(&w);
 }
+
+#[test]
+fn a_turn_refused_behind_another_one_says_so_at_every_poll_and_counts_nothing() {
+    let world = question_site(1);
+    let (w, served) = served_turns(&world, "plan-turns", None);
+    planning(&w);
+    w.t_plan(
+        7,
+        json!({"turns": 1, "options": ["Adopt all", "Change some"], "running": true}),
+    );
+    let beside = |ext: &str| beside(&w, ext);
+    let left = "fake-plan\x007\x00--session\x00abc-123\x00--answer\x00/a\x00";
+    std::fs::write(beside(".refused"), left).unwrap();
+    // The other turn hangs: its lock stays held from poll to poll.
+    let lock = std::fs::File::create(beside(".lock")).unwrap();
+    std::fs::write(beside(".lock"), "2026-12-24T09:56:54Z\n").unwrap();
+    lock.try_lock().unwrap();
+    let seen = || {
+        let rows = w.row(&["history-show", "7", "--kind", "plan"])["rows"].clone();
+        (w.rec(), rows, said_of(&world, 7), w.writes_of(7).len())
+    };
+    let before = seen();
+    for poll in 1..=3 {
+        let r = w.poll();
+        assert_eq!(r.rc, 0, "{}", r.out);
+        assert!(
+            r.out.contains("planning #7 waits: its own turn stands behind another planning turn of the issue, which holds the lock since 2026-12-24T09:56:54Z"),
+            "poll {poll}: {}",
+            r.out
+        );
+        assert_eq!(seen(), before, "poll {poll}");
+        assert_eq!(w.plan_calls(), "");
+        assert_eq!(std::fs::read_to_string(beside(".refused")).unwrap(), left);
+    }
+    drop(served);
+}
+
+/// How issue 7's turn waits.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Road {
+    First,
+    Answer,
+    Refine,
+    Behind,
+    RefusedAgain,
+    NotStarted,
+}
+
+/// #7 as `road` needs it on the site.
+fn waiting_site(road: Road) -> tehas_ports::fake::World {
+    match road {
+        Road::First => to_plan_site(),
+        Road::Answer => question_site(1),
+        Road::Refine => tehas_ports::fake::World::new().ticket(7, |t| {
+            t.title("Faster search")
+                .text(PARKED_TEXT)
+                .mark(Mark::State(State::NeedsPerson))
+                .mark(Mark::State(State::Question))
+                .note(
+                    4001,
+                    "tehas-bot",
+                    At::new(tehas_core::time::now() - 60),
+                    &common::park_body(&[" ", " "]),
+                )
+        }),
+        _ => tehas_ports::fake::World::new().ticket(7, |t| {
+            t.title("Faster search")
+                .text("Make it fast.")
+                .mark(Mark::State(State::Planning))
+        }),
+    }
+}
+
+const PARKED_TEXT: &str = "Make it good.";
+
+/// #7's turn as `road` leaves it on record.
+fn waiting_record(w: &World, road: Road) {
+    match road {
+        Road::First => {}
+        Road::Answer => planning(w),
+        Road::Refine => {
+            use sha2::Digest as _;
+            let sum = format!("{:x}", sha2::Sha256::digest(PARKED_TEXT.as_bytes()));
+            w.t_approve(7, "alice", "approved", 1_700_000_001, &["--body-sha", &sum]);
+            w.t_started(7, None, &[]);
+            let ended = w.sh(
+                "flock -w 5 \"$T_CYCLES/7.lock\" \"$T/store-bin\" cycle-end 7 --attempt 1 --status parked \
+                 --cap intent-park --park-reason underspecified --parked",
+            );
+            assert_eq!(ended.rc, 0, "{}", ended.out);
+            w.t_park(7, "intent-park", "4001", &[]);
+        }
+        _ => {
+            w.t_plan(
+                7,
+                json!({"turns": 1, "options": ["Adopt all", "Change some"], "running": true}),
+            );
+            fs::write(beside(w, ".refused"), LEFT).unwrap();
+        }
+    }
+}
+
+const LEFT: &str = "fake-plan\x007\x00--session\x00abc-123\x00--answer\x00/a\x00";
+
+fn beside(w: &World, ext: &str) -> PathBuf {
+    let mut p = w.record().into_os_string();
+    p.push(ext);
+    PathBuf::from(p)
+}
+
+/// The law, over every road on which a turn of #7 waits: at each poll its line
+/// is said, the planning turn of #9 and the cycle of #8 start, and once
+/// nothing holds #7 its turn runs, once.
+#[test]
+fn a_turn_that_waits_never_ends_the_poll_for_the_other_issues() {
+    for road in [
+        Road::First,
+        Road::Answer,
+        Road::Refine,
+        Road::Behind,
+        Road::RefusedAgain,
+        Road::NotStarted,
+    ] {
+        let site = waiting_site(road);
+        let (ready, plan) = (common::ready_mark(&site), common::plan_mark(&site));
+        let at = tehas_core::time::now() - 60;
+        let ask_8 = common::credited_mark(&site, ready.clone(), "alice", at, common::READY_PIN);
+        let ask_9 = common::credited_mark(&site, plan.clone(), "alice", at, PLAN_PIN);
+        let site = site
+            .ticket(8, |t| {
+                t.title("Another").text("Do it.").mark(ready).seeded(ask_8)
+            })
+            .ticket(9, |t| {
+                t.title("A third").text("Plan it.").mark(plan).seeded(ask_9)
+            });
+        let (w, served) = served_turns(&site, "plan-turns", None);
+        let pins = [
+            (common::READY_MARK, common::READY_PIN),
+            (tehas_core::label_pins::GRANTING[1], PLAN_PIN),
+        ];
+        pins_saved(&w, &pins);
+        waiting_record(&w, road);
+        let lock = File::create(beside(&w, ".lock")).unwrap();
+        let line = match road {
+            Road::First | Road::Answer | Road::Refine => {
+                "planning #7 waits: a turn run by hand holds its lock"
+            }
+            Road::Behind | Road::RefusedAgain => {
+                "planning #7 waits: its own turn stands behind another planning turn of the issue"
+            }
+            Road::NotStarted => "could not start the planning turn of #7 that waits",
+        };
+        match road {
+            Road::RefusedAgain | Road::NotStarted => {
+                let start = w.t().join("start-held");
+                let held = match road {
+                    Road::NotStarted => "exit 1".to_string(),
+                    _ => format!(
+                        "printf '{LEFT}' >'{}'; exit 0",
+                        beside(&w, ".refused").display()
+                    )
+                    .replace('\0', "\\0"),
+                };
+                tehas_core::testing::write_exe(
+                    &start,
+                    format!("#!/bin/bash\nif [ \"$1\" = 7 ] && [ ! -e \"$T/fx/letgo\" ]; then {held}; fi\nexec fake-plan-start \"$@\"\n"),
+                )
+                .unwrap();
+                w.env("TEHAS_PLAN_START_CMD", &start.to_string_lossy());
+            }
+            _ => lock.try_lock().unwrap(),
+        }
+        let turns = |n: u64| {
+            let begins = format!("{n} --out ");
+            w.plan_calls()
+                .lines()
+                .filter(|l| l.starts_with(&begins))
+                .count()
+        };
+        let mut out = String::new();
+        for poll in 1..=4 {
+            let r = w.poll();
+            assert_eq!(r.rc, 0, "{road:?}: {}", r.out);
+            // The rule of the refines comes after the one that plans #9, whose
+            // start ends the first poll.
+            let said = r.out.contains(line) || (road == Road::Refine && poll == 1);
+            assert!(said, "{road:?}, poll {poll}: {}", r.out);
+            out += &r.out;
+        }
+        assert_eq!(turns(9), 1, "{road:?}: {out}");
+        assert_eq!(w.started(), "8 ", "{road:?}: {out}");
+        assert_eq!(turns(7), 0, "{road:?}: {out}");
+        lock.unlock().unwrap();
+        w.touch("letgo");
+        let mut out = String::new();
+        for _ in 0..3 {
+            out += &w.poll().out;
+        }
+        assert_eq!(turns(7), 1, "{road:?}: {out}");
+        drop(served);
+    }
+}
+
+/// A turn that waited is held by what holds an answer's, and says so.
+#[test]
+fn a_waiting_turn_does_not_start_under_an_expired_limit() {
+    let site = waiting_site(Road::Behind);
+    let (w, served) = served_turns(&site, "plan-turns", None);
+    waiting_record(&w, Road::Behind);
+    w.limit(3, true, "2020-01-01T00:00:00Z", "");
+    let r = w.poll();
+    assert_eq!(w.plan_calls(), "", "{}", r.out);
+    has(&r.out, "planning #7 waits: its own turn was refused beside another one, and now the limit holds every start");
+    assert!(beside(&w, ".refused").exists());
+    w.limit(3, true, "", "");
+    let r = w.poll();
+    drop(served);
+    has(&w.plan_calls(), "7 --out ");
+    assert!(!beside(&w, ".refused").exists(), "{}", r.out);
+}
