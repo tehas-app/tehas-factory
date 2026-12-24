@@ -2119,20 +2119,35 @@ and say nothing. This release refuses it, and `tehas update` to it stops with 78
 and installs nothing. A host that has put its store back since then, as below,
 needs none of this.
 
-Every such host goes by v2.2.2, whatever it runs now. The alpha's own update may
-not take the copy these steps put back, and v2.2.2 takes the alpha's store as it
-is.
+Every such host goes to v2.2.2 first, which takes the alpha's store as it is, and
+puts the copy back there. The alpha's own update may not take that copy.
 
-First run `tehas update --to v2.2.2`, unless the host is on v2.2.2 already. A
-host that updates from its checkout ends that with 64: move it to releases, see
-[Move a checkout host to releases](/host#move-a-checkout-host-to-releases). Then
-put back the copy from before the update to the alpha. What was recorded since
-then is lost.
+**A host that runs from a checkout** has no `~/tehas/current`, and
+`tehas update --to` ends with 64 there. The alpha was a tag and never a published
+release, so expect this on a host still on it. The step to v2.2.2 is then also
+the move to releases. Do steps 1 and 2 of
+[Move a checkout host to releases](/host#move-a-checkout-host-to-releases), and
+in place of its step 3 read the Adopter action in the release notes of v2.2.0
+and do what it asks for before the update: `--check` does not list it here,
+since v2.2.2 counts as older than the alpha. Then run `tehas update --to v2.2.2`.
+Always name the version: without it the update changes nothing, or can go for a
+release that refuses the store.
+
+**A host with a `~/tehas/current`** runs `tehas update --to v2.2.2`, unless it is
+on v2.2.2 already.
+
+Do what that update asks for at its end, such as root's step of 2.2. It has
+moved the alpha's store to schema 37, still without the column. So put back the
+copy from before the update to the alpha. What was recorded since then is lost.
+A host has that copy when it came to the alpha from schema 35, which is 2.0, 2.1
+or 2.3.0-alpha.1. The alpha refused the store of a 2.2 release as newer. For a
+host that began with the alpha, see the next heading.
 
 1. In `~/tehas/state/backup`, find the `tehas-35-<time>.db` that has a
-   `tehas-36-<time>.db` with the same `<time>`. With more than one such pair, ask
-   before you go on. Do not use a daily copy, a `tehas-36-` or a `tehas-37-`
-   file: each can hold the alpha's store.
+   `tehas-36-<time>.db` with the same `<time>`. With more than one such pair, or
+   none on a host that did not begin with the alpha, ask before you go on. Do
+   not use a daily copy, a `tehas-36-` or a `tehas-37-` file: each can hold the
+   alpha's store.
 2. Follow [Backups and restore](#backups-and-restore) as far as `tehas state
    check`, with that file in the `cp` line. The check must say `schema      35`
    and `integrity   ok`.
