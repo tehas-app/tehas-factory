@@ -289,6 +289,36 @@ mod tests {
         assert!(text.last().unwrap().starts_with("not checked here:"));
     }
 
+    /// #5728: a skill as std5 writes it passes, and one that names no chat
+    /// is said to show in none.
+    #[test]
+    fn a_skill_of_std5_passes_with_a_note_that_no_chat_shows_it() {
+        let with_skill = manifest(r#""skill:greet2""#)
+            .replace("\"asks\"", "\"skills\": [\"skills/greet2\"], \"asks\"");
+        let skill = "---\nname: greet2\ndescription: Greet\nlicense: MIT\n---\n### Greet\n";
+        let files = [
+            ("tehas-plugin.json", with_skill.as_str()),
+            ("skills/greet2/SKILL.md", skill),
+        ];
+        let c = check(&folder("std5-skill", &files), None).unwrap();
+        assert!(c.refusals().is_empty(), "{:?}", c.refusals());
+        let text = c.text();
+        let notes: Vec<&String> = text.iter().filter(|l| l.starts_with("note:")).collect();
+        assert_eq!(
+            notes,
+            ["note: skill \"skills/greet2/SKILL.md\": no chat shows it: it names none the host has"]
+        );
+        let other = skill.replace("greet2", "greet");
+        let files = [files[0], ("skills/greet2/SKILL.md", other.as_str())];
+        let c = check(&folder("std5-skill-name", &files), None).unwrap();
+        let why = c.refusals();
+        assert!(
+            why.iter()
+                .any(|w| w.contains("is not the name of its folder, greet2")),
+            "{why:?}"
+        );
+    }
+
     /// An upgrade from 2.0 keeps a plugin whose skill still lists the
     /// wizard's chat, which 2.1 drops (tehas-app/tehas-factory#4886): the
     /// plugin is not refused, the skill shows in its other chats, and the

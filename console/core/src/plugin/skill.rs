@@ -53,7 +53,7 @@ impl File {
             out.push("its frontmatter has no name, which std5 asks for".to_string());
         }
         if self.chats.is_empty() {
-            out.push("it names no chat, so no chat shows it".to_string());
+            out.push("no chat shows it: it names none the host has".to_string());
         }
         out
     }
@@ -142,10 +142,10 @@ fn fields(front: &str, id: &str) -> Result<Front, String> {
             "name" => {
                 let v = valued(key, value, ID_MAX)?;
                 if v != id {
+                    // The id passed the manifest's grammar: said whole.
                     return Err(format!(
-                        "frontmatter.name: {} is not the name of its folder, {}",
-                        super::shown(v, false),
-                        super::shown(id, false)
+                        "frontmatter.name: {} is not the name of its folder, {id}",
+                        super::shown(v, false)
                     ));
                 }
                 got.named = true;
@@ -165,23 +165,16 @@ fn fields(front: &str, id: &str) -> Result<Front, String> {
                 valued(key, value, BYTES_MAX)?;
             }
             "metadata" => {
-                let mut keys: Vec<&str> = Vec::new();
+                let mut under: Vec<&str> = Vec::new();
                 while let Some(item) = lines.next_if(|l| l.starts_with(' ')) {
-                    let (key, value) = pair(item.trim_start_matches(' '))?;
-                    if keys.contains(&key) {
-                        return Err(format!(
-                            "frontmatter.metadata: {} is there twice",
-                            super::shown(key, false)
-                        ));
-                    }
-                    scalar(value).map_err(|why| format!("frontmatter.metadata: {why}"))?;
-                    keys.push(key);
+                    under.push(item);
                 }
-                if keys.is_empty() || !value.is_empty() {
+                if under.is_empty() || !value.is_empty() {
                     return Err(
                         "frontmatter.metadata: expected key: value lines under it".to_string()
                     );
                 }
+                texts(&under).map_err(|why| format!("frontmatter.metadata: {why}"))?;
             }
             "chats" => {
                 let items: Vec<&str> = if value.is_empty() {
@@ -225,6 +218,38 @@ fn fields(front: &str, id: &str) -> Result<Front, String> {
         seen.push(key);
     }
     Ok(got)
+}
+
+/// The lines of a map of texts, each `key: value` with the first line's
+/// indentation, so that YAML reads the same keys and the same texts.
+fn texts(lines: &[&str]) -> Result<(), String> {
+    let depth = |l: &str| l.len() - l.trim_start_matches(' ').len();
+    let mut keys: Vec<&str> = Vec::new();
+    for line in lines {
+        let (key, value) = pair(line.trim_start_matches(' '))?;
+        if depth(line) != depth(lines[0]) {
+            return Err("its lines are not indented alike".to_string());
+        }
+        let plain = key.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+        if !plain || not_text(key) {
+            return Err(format!(
+                "{} is not a key of letters, digits and ._-",
+                super::shown(key, false)
+            ));
+        }
+        if keys.contains(&key) {
+            return Err(format!("{} is there twice", super::shown(key, false)));
+        }
+        if value.is_empty() {
+            return Err(format!("{} has no text", super::shown(key, false)));
+        }
+        scalar(value)?;
+        keys.push(key);
+    }
+    Ok(())
 }
 
 /// A line's key and value. YAML reads `key:value` as one plain scalar, not
@@ -1574,7 +1599,7 @@ mod tests {
             (f.about.as_str(), f.text.as_str()),
             (long.as_str(), "Ask.\n")
         );
-        assert_eq!(f.notes(), ["it names no chat, so no chat shows it"]);
+        assert_eq!(f.notes(), ["no chat shows it: it names none the host has"]);
         let f = read(b"---\nname: grill\ndescription: x\nchats: [obeya]\n---\nAsk.\n").unwrap();
         assert_eq!((f.chats.len(), f.notes().len()), (1, 0));
         let f = read(b"---\ndescription: x\nchats: [obeya]\n---\nAsk.\n").unwrap();
@@ -1582,6 +1607,40 @@ mod tests {
             f.notes(),
             ["its frontmatter has no name, which std5 asks for"]
         );
+    }
+
+    /// `metadata` is read only where YAML reads the same map of texts.
+    #[test]
+    fn metadata_is_a_map_of_texts_as_yaml_reads_it() {
+        let of = |under: &str| {
+            let file = format!("---\ndescription: x\nmetadata:\n{under}\n---\nAsk.\n");
+            read(file.as_bytes()).map(|_| ())
+        };
+        for good in [
+            "  a: b",
+            "    a: b\n    c.d-e_1: \"\"",
+            " a: 'true'\n b: v1",
+        ] {
+            assert_eq!(of(good), Ok(()), "{good}");
+        }
+        for (bad, why) in [
+            ("  a: x\n    b: c", "its lines are not indented alike"),
+            ("    a: b\n  c: d", "its lines are not indented alike"),
+            ("  a:\n    b: c", "\"a\" has no text"),
+            ("  a:", "\"a\" has no text"),
+            ("  - a: b", "\"- a\" is not a key"),
+            ("  # a: b", "\"# a\" is not a key"),
+            ("  \"a\": x\n  a: y", "is not a key"),
+            ("  a : x", "\"a \" is not a key"),
+            ("  [a]: b", "\"[a]\" is not a key"),
+            ("  true: x", "\"true\" is not a key"),
+            ("  1: x", "\"1\" is not a key"),
+            ("  &x: b", "\"&x\" is not a key"),
+        ] {
+            let got = of(bad).unwrap_err();
+            assert!(got.starts_with("frontmatter.metadata: "), "{got}");
+            assert!(got.contains(why), "{bad}: {got}");
+        }
     }
 
     /// #3371's fallback: a frontmatter with no `chats` is read, and the
@@ -1622,7 +1681,7 @@ mod tests {
             ("---\ndescription: Ask:\n---\nAsk.\n", "frontmatter.description: quote a value with \": \" or \" #\" in it, or that starts with a YAML sign or ends with \":\""),
             ("---\ndescription: >\n---\nAsk.\n", "frontmatter.description: quote a value with \": \" or \" #\" in it, or that starts with a YAML sign or ends with \":\""),
             ("---\ndescription: \"a\\nb\"\n---\nAsk.\n", "frontmatter.description: a quoted value holds no escape and no inner quote"),
-            ("---\ndescription: x\nname: other\n---\nAsk.\n", "frontmatter.name: \"other\" is not the name of its folder, \"grill\""),
+            ("---\ndescription: x\nname: other\n---\nAsk.\n", "frontmatter.name: \"other\" is not the name of its folder, grill"),
             ("---\ndescription: x\nname:\n---\nAsk.\n", "frontmatter.name: expected 1 to 64 characters"),
             ("---\ndescription: x\nname: grill\nname: grill\n---\nAsk.\n", "frontmatter.name: there twice"),
             ("---\ndescription: x\nversion: v1\n---\nAsk.\n", "frontmatter.version: not read: a skill's frontmatter holds name, description, license, compatibility, metadata, allowed-tools and chats"),

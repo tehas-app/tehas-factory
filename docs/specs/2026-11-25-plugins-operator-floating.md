@@ -379,6 +379,10 @@ first plugin that needs it, in the next open minor. Each only adds.
     none and the plugin is not refused, #3371's fallback until `tehas
     plugin review` prints each skill's chat set and a signed entry may
     only narrow it. An unknown id is refused at vetting.
+
+  Since #5728 it also reads `name`, which is the folder's, takes the
+  specification's optional fields unused, and takes the skill named by its
+  folder, `skills/<name>`, as std5 has it.
 - **Labels a plugin declares** (#3410). A field `labels`, a list of
   `{name, color, description}`, like `views`: data the plugin declares, not
   a grant.

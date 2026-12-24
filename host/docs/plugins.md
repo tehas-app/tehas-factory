@@ -272,7 +272,7 @@ chats: [obeya, assistant]
   still taken, and `tehas plugin check` says in a `note:` line that std5
   asks for it.
 - `description` is one line of at most 1024 characters, not blank. A chat
-  shows its first 120. Quote it
+  gets a longer one than 120 cut, with an ellipsis. Quote it
   with `"` or `'` when it holds `: ` or ` #`, starts with a YAML sign such
   as `-`, `[`, `{`, `>`, `|`, `*`, `&`, `!`, `#` or `?`, or ends with `:`.
   A quoted value holds no backslash and no inner quote of its own kind.
@@ -294,7 +294,7 @@ chats: [obeya, assistant]
 - `description` holds no HTML, by the same rule as the text below: a
   `<` with a letter, `/`, `!` or `?` right after it is refused.
 - `license`, `compatibility` (at most 500 characters), `allowed-tools` and
-  `metadata` (`key: value` lines, indented, each value a string) are the
+  `metadata` (`key: value` lines indented alike, each value a string) are the
   specification's optional fields. They are taken and not used.
 - Any other key, a missing `description`, or a chat name off the grammar
   refuses the plugin at `tehas update`, and the reason names the field. A

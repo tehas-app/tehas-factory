@@ -59,8 +59,8 @@ well-meant. None of them adds a step to the path above.
 
 | Field | Rule |
 | --- | --- |
-| `id` | `a-z` and `-`, 1 to 16, unique in the plugin |
-| `about` | One line, 1 to 120 characters, control characters refused |
+| `id` | The name of the skill's folder: `a-z`, `0-9` and single hyphens, 1 to 64, unique in the plugin (#5728; before it `a-z` and `-`, 1 to 16) |
+| `about` | One line, 1 to 1,024 characters, control characters refused; a chat gets at most 120 (#5728) |
 | `path` | A Markdown file in the repository at the pinned commit, no `..`, at most 8 KiB (1.7.1) |
 | `chats` | 1 or more of `obeya`, `wizard`, `assistant` |
 | `entry` | Optional (1.6.0). A label of 1 to 32 characters, one line, control characters refused. A skill with an entry reaches only a chat the person opened from that entry. Skills of one plugin with the same `entry` are one entry |

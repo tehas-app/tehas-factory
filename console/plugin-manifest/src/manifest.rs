@@ -1877,21 +1877,32 @@ fn skills(v: &Value, asks: &[String], out: &mut Refusals) -> Vec<String> {
         out.say(format!("skills: at most {SKILLS_MAX}"));
     }
     let mut got: Vec<String> = Vec::new();
+    // The ids of the skills named by their folder, each then its only skill.
+    let folder = |s: &&str| !s.ends_with(".md");
+    let folders = list.iter().filter_map(Value::as_str).filter(folder);
+    let folders: Vec<&str> = folders.filter_map(|s| s.strip_prefix("skills/")).collect();
     for (i, v) in list.iter().enumerate() {
         let at = format!("skills[{i}]");
         let Some(s) = skill_path(v, &at, out) else {
             continue;
         };
-        if got.contains(&s) {
+        let id = skill_id(&s);
+        let mut same = got.iter().filter(|g| skill_id(g) == id);
+        if got.contains(&s) || id.is_some_and(|id| folders.contains(&id)) && same.next().is_some() {
             out.say(format!("{at}: {} is there twice", shown(&s, true)));
         }
-        if let Some(id) = skill_id(&s) {
+        if let Some(id) = id {
             let ask = format!("skill:{id}");
             if !asks.contains(&ask) {
                 out.say(format!(
                     "{at}: the skill {} needs the ask {}",
                     shown(id, true),
-                    shown(&ask, true)
+                    // An ask to copy is said whole.
+                    if is_skill_id(id) {
+                        ask.clone()
+                    } else {
+                        shown(&ask, true)
+                    }
                 ));
             }
         }
@@ -4208,18 +4219,35 @@ mod tests {
         // std5 names a skill by its folder: the same skill, read as its file.
         let asked = |id: &str, skills: Value| {
             let m = set(&full(), "skills", skills);
-            set(&m, "asks", json!([format!("skill:{id}")]))
+            set(
+                &m,
+                "asks",
+                json!([
+                    format!("skill:{id}"),
+                    "action:refresh",
+                    "view:map",
+                    "view:notes"
+                ]),
+            )
         };
         for id in ["grill", "greet2", "a-name-of-more-than-16"] {
-            let m = read(
-                asked(id, json!([format!("skills/{id}")])).as_bytes(),
-                "specs",
-            );
-            let why = m.err().unwrap_or_default();
-            assert!(!why.iter().any(|w| w.starts_with("skills")), "{why:?}");
+            let m = asked(id, json!([format!("skills/{id}")]));
+            let m = reads(&set(&m, "hooks", json!([])));
+            assert_eq!(m.skills, [format!("skills/{id}/SKILL.md")]);
         }
-        let two = json!(["skills/grill", "skills/grill/SKILL.md"]);
-        refuses(&asked("grill", two), "is there twice");
+        for other in ["skills/grill/SKILL.md", "skills/grill/GRILL.md"] {
+            refuses(
+                &asked("grill", json!(["skills/grill", other])),
+                "is there twice",
+            );
+            refuses(
+                &asked("grill", json!([other, "skills/grill"])),
+                "is there twice",
+            );
+        }
+        let long = "a".repeat(64);
+        let ask = format!("needs the ask skill:{long}");
+        refuses(&asked("grill", json!([format!("skills/{long}")])), &ask);
         refuses(
             &asked("grill", json!(["skills/greet2"])),
             "needs the ask skill:greet2",

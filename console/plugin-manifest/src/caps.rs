@@ -26,7 +26,7 @@ pub fn is_name(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
-/// An action's, a skill's or a tool's id: `a-z` and `-`, 1 to 16 characters.
+/// An action's, a view's or a tool's id: `a-z` and `-`, 1 to 16 characters.
 pub fn is_action_id(s: &str) -> bool {
     (1..=ACTION_MAX).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
 }

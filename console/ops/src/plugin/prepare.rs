@@ -214,9 +214,10 @@ pub struct Reading {
     pub dist_files: Vec<(String, Vec<u8>)>,
     /// Each rule the commit breaks.
     pub refusals: Vec<String>,
-    /// What the commit still names that the host ignores, each a line to
-    /// show: a skill's chat that 2.1 drops. Deprecated for removal in v3.0,
-    /// when such a name is a refusal.
+    /// What is said of a commit that is not refused, each a line to show: a
+    /// skill with no name or that no chat shows, and a skill's chat that 2.1
+    /// drops. The last is deprecated for removal in v3.0, when such a name
+    /// is a refusal.
     pub notes: Vec<String>,
 }
 
