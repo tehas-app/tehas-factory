@@ -233,7 +233,10 @@ the person's token is not.
 
 The session's forge.sock answers as the person too. For each call
 `tehas dev` reads the token from the same directory, asks the adapter host
-with it and forgets it: the token never goes through the socket. A token the
+with it and forgets it: the token never goes through the socket. Two calls
+send nothing to the code host and are lent no token: the address of an issue
+or a pull request of the project by its number, and the address of the
+project itself. A token the
 caller gives again is used from the next call on. One that is gone, past its
 end or of another account than the first answers `signed-out`, and nothing is
 sent. It holds one connection to

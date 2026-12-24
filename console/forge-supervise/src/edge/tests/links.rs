@@ -83,6 +83,32 @@ fn an_address_is_asked_with_nothing_lent() {
     }
 }
 
+/// A question to the site itself counts as a call on the host connection:
+/// asked when the connection was nearly quiet for [`HOLD`], it leaves it
+/// fresh, so the next call goes on it and none is given up under use.
+#[test]
+fn a_question_to_the_site_keeps_the_host_connection() {
+    let host = Host::start();
+    let edge = edge(host.dir.clone(), Who::Cycle);
+    let mut up = Upstream::new(&edge);
+    let ask = Ask {
+        port: Port::Site,
+        method: "read-page".into(),
+        args: page(p::SitePage::Project),
+    };
+    let first = up.ask(&ask, now_secs(), &mut Vec::new());
+    assert!(matches!(first, Reply::Answer(_)), "{first:?}");
+    let live = up.conn.as_mut().expect("a connection");
+    live.last = Instant::now()
+        .checked_sub(HOLD - Duration::from_secs(2))
+        .expect("a time before now");
+    let second = up.ask(&ask, now_secs(), &mut Vec::new());
+    assert!(matches!(second, Reply::Answer(_)), "{second:?}");
+    assert_eq!(up.generation, 1, "both rode one connection");
+    let quiet = up.conn.as_ref().expect("still held").last.elapsed();
+    assert!(quiet < HOLD / 2, "quiet for {quiet:?} after a call");
+}
+
 /// Through an adapter host: the address is the one the item's own read gives,
 /// no request is made for it, whether the item is there or not, and the
 /// connection's later reads are lent their own credential as before.

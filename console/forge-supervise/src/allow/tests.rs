@@ -57,14 +57,11 @@ fn every_row_is_of_the_subset_or_the_rulings() {
             words(f).any(|w| w == format!("{port}{}", row.method))
                 || (words(f).any(|w| w.starts_with(&port)) && words(f).any(|w| w == row.method))
         });
-        // merge stands beside merge-as under the grant, propose is a
-        // cycle's push, and the two addresses are `url` of a search and of
-        // the project, by ruling.
+        // merge stands beside merge-as under the grant, and propose is a
+        // cycle's push, by ruling.
         let ruled = matches!(
             (row.port, row.method),
             (Port::CodeHostWrites, "merge" | "propose")
-                | (Port::Tickets, "link")
-                | (Port::Site, "read-page")
         );
         assert!(
             named || ruled,
