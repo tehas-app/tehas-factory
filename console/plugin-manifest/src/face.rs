@@ -9,6 +9,8 @@
 
 use std::collections::BTreeSet;
 
+use tehas_ports::{Class, Exact, Source, Var};
+
 use crate::grant::check;
 use crate::manifest::{self, Manifest};
 use crate::review::{self, does, Said};
@@ -55,8 +57,9 @@ pub struct Origin {
     /// `https://` and the host, as a grant names it: lowercase ASCII, so a
     /// name of other letters stands in its `xn--` form.
     pub url: String,
-    /// Whether a credential goes there: with the origin itself, with a row
-    /// of the adapter's reach alone, or with git.
+    /// Whether a credential may go there: with the origin itself, with a row
+    /// of the adapter's reach alone, or with git. Of two origins with one
+    /// address both say the same.
     pub credential: bool,
 }
 
@@ -187,24 +190,32 @@ fn face(m: &Manifest) -> Face {
             .map(|o| Origin {
                 id: plain(&o.id),
                 url: plain(&o.url),
-                credential: o.credential || signed(m, o),
+                credential: signed(m, o),
             })
             .collect(),
     }
 }
 
-/// Whether a credential goes to `o` though the origin says none does: a row
-/// of the reach names one for a call there (#5515), or it is where git signs
-/// in.
+/// Whether a credential may go to the address of `o`, whichever origin of the
+/// manifest names it: an origin says so; git signs in there; or a row of the
+/// reach sends one, by its class, whatever its origin says (#5515), or in its
+/// path or body, where the host fills in what it holds or took from an
+/// answer, and the row's class is `none`.
 fn signed(m: &Manifest, o: &manifest::Origin) -> bool {
-    let Some(a) = &m.adapter else {
-        return false;
-    };
-    let rows = a.reach.iter().flat_map(|r| &r.exact);
-    let git = a.git_root.as_deref().and_then(git_host);
-    rows.filter(|r| r.origin == o.id)
-        .any(|r| r.credential != tehas_ports::Class::None)
-        || git.is_some_and(|host| o.url.strip_prefix("https://") == Some(host))
+    let filled = |v: &Var| matches!(v.source, Source::Holder | Source::Taken);
+    let sends = |r: &&Exact| r.credential != Class::None || r.vars.values().any(filled);
+    let reach = m.adapter.iter().flat_map(|a| &a.reach);
+    let sent: Vec<&str> = reach
+        .flat_map(|r| &r.exact)
+        .filter(sends)
+        .map(|r| r.origin.as_str())
+        .collect();
+    let git = m.adapter.as_ref().and_then(|a| a.git_root.as_deref());
+    m.origins
+        .iter()
+        .filter(|x| x.url == o.url)
+        .any(|x| x.credential || sent.contains(&x.id.as_str()))
+        || git.and_then(git_host) == o.url.strip_prefix("https://")
 }
 
 /// `words` as the factory's own reader of a grants line takes them. Err:

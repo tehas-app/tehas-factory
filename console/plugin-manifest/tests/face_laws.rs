@@ -97,25 +97,32 @@ fn an_adapter_that_asks_for_nothing_is_shown_as_one_with_where_it_wants_to_go() 
     assert_eq!((f.kind, f.origins.len()), (Kind::Plugin, 1));
 }
 
-/// An origin that says no credential goes there is shown with one where a row
-/// of the reach sends one there all the same, or git signs in there. A person
-/// decides by this word.
+/// An origin that says no credential goes there is shown with one where the
+/// host sends one there all the same: by the class of a row, in the body of a
+/// row that says `none`, or with git. A person decides by this word.
 #[test]
-fn a_credential_that_a_row_or_git_sends_is_shown_at_its_origin() {
-    let two = [
-        ("web", "https://example.com", false),
+fn a_credential_that_a_row_or_git_sends_is_shown_at_its_address() {
+    let three = [
         ("files", "https://files.example.com", false),
+        ("twin", "https://example.com", false),
+        ("web", "https://example.com", false),
     ];
-    let shown = |rows: &[&str], git: Option<&str>| -> Vec<bool> {
-        let mut m: Value = serde_json::from_slice(&adapter(&two)).unwrap();
-        let row = |class: &&str| {
-            json!({"origin": "web", "method": "GET", "path": format!("/{class}"), "vars": {},
-                "keys": {}, "body": null, "credential": class, "methods": ["depot.seek"]})
-        };
+    let row = |class: &str| {
+        json!({"origin": "web", "method": "GET", "path": format!("/{class}"), "vars": {},
+            "keys": {}, "body": null, "credential": class, "methods": ["depot.seek"]})
+    };
+    // An app's sign-in: the host fills the secret into the body.
+    let filled = |source: &str| {
+        json!({"origin": "web", "method": "POST", "path": "/login",
+            "vars": {"secret": {"ty": "client", "source": source}}, "keys": {},
+            "body": {"client_secret": "{secret}"}, "credential": "none",
+            "methods": ["credentials.signed_in"], "answer": {"take": {"token": ["t"]}, "show": []}})
+    };
+    let shown = |origins: &[(&str, &str, bool)], rows: &[Value], git: Option<&str>| {
+        let mut m: Value = serde_json::from_slice(&adapter(origins)).unwrap();
         m["adapter"]["reach"] = json!({
             "roots": [{"origin": "web", "path": "/yards/{owner}/{name}", "barred": []}],
-            "exact": rows.iter().map(row).collect::<Vec<_>>(),
-            "persisted": null, "search": null,
+            "exact": rows, "persisted": null, "search": null,
             "answers": {"data": "note", "roots": {}, "identity": {"at": ["at"], "number": "no",
                 "name": "who"}, "references": [], "accounts": [], "account_keys": [],
                 "self_keys": [], "stub_keys": [], "bare_keys": [], "connection": [],
@@ -124,17 +131,21 @@ fn a_credential_that_a_row_or_git_sends_is_shown_at_its_origin() {
             m["adapter"]["git_root"] = json!(git);
         }
         let f = read(m.to_string().as_bytes(), "demo").unwrap_or_else(|w| panic!("{w:?}"));
-        f.origins.iter().map(|o| o.credential).collect()
+        f.origins.iter().map(|o| o.credential).collect::<Vec<_>>()
     };
-    // The origins stand in the order of their ids: files, then web.
-    assert_eq!(shown(&[], None), [false, false]);
-    assert_eq!(shown(&["none"], None), [false, false]);
-    assert_eq!(shown(&["none", "factory"], None), [false, true]);
-    assert_eq!(shown(&["person"], None), [false, true]);
-    assert_eq!(
-        shown(&["none"], Some("https://example.com/")),
-        [false, true]
-    );
+    let (none, sent) = ([false; 3], [false, true, true]);
+    assert_eq!(shown(&three, &[], None), none);
+    assert_eq!(shown(&three, &[row("none")], None), none);
+    assert_eq!(shown(&three, &[row("none"), row("factory")], None), sent);
+    assert_eq!(shown(&three, &[row("person")], None), sent);
+    assert_eq!(shown(&three, &[filled("holder")], None), sent);
+    assert_eq!(shown(&three, &[filled("taken")], None), sent);
+    let git = Some("https://example.com/");
+    assert_eq!(shown(&three, &[row("none")], git), sent);
+    // Two origins of one address with opposite words.
+    let mut twins = three;
+    twins[1].2 = true;
+    assert_eq!(shown(&twins, &[], None), sent);
 }
 
 /// A caller that knows the face from before its kind and its origins: this
