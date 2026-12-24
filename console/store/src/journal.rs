@@ -28,7 +28,10 @@
 //!     The actions intended, attempted or unknown, oldest first. A row
 //!     whose stored args do not read as a JSON object carries
 //!     `"args_unreadable": true` and no `args`, so a reader cannot take the
-//!     absent arguments for empty ones.
+//!     absent arguments for empty ones. `evidence` is what the sender said
+//!     of a lost call, when it ended among it. `"again": true` where the same
+//!     write was attempted after the row, or is open beside it: a read that
+//!     finds it may see either.
 
 use crate::verbs::{self, j, line, list, obj, refuse, Args, Fail, Kind, Q};
 use rusqlite::{params, OptionalExtension};
@@ -42,7 +45,7 @@ use tehas_ports::{TicketKey, Write, WriteKind};
 /// `refresh-begin` and `refresh-end` are its 1.x words, still read in the
 /// rows written before the update. Then the words of the writes of the
 /// ports that 1.x had none for (T4.4).
-pub const KINDS: [&str; 39] = [
+pub const KINDS: [&str; 41] = [
     "label-add",
     "label-remove",
     "label-remove-only",
@@ -76,6 +79,8 @@ pub const KINDS: [&str; 39] = [
     "change-comment",
     "change-close",
     "change-merge",
+    "change-merge-as",
+    "change-draft",
     "change-propose",
     "tag-make",
     "status-set",
@@ -113,6 +118,8 @@ pub fn word(kind: WriteKind) -> Option<&'static str> {
         K::CommentChange => "change-comment",
         K::CloseChange => "change-close",
         K::Merge => "change-merge",
+        K::MergeAs => "change-merge-as",
+        K::SetDraft => "change-draft",
         K::Propose => "change-propose",
         K::Tag => "tag-make",
         K::MarkChange => "change-mark",
@@ -156,7 +163,9 @@ fn issue_of(w: &Write) -> Option<i64> {
         | Write::UnmarkChange { no, .. }
         | Write::CommentChange { no, .. }
         | Write::CloseChange { no }
-        | Write::Merge { no, .. } => no.get(),
+        | Write::Merge { no, .. }
+        | Write::MergeAs { no, .. }
+        | Write::SetDraft { no, .. } => no.get(),
         Write::FileTicket(_)
         | Write::NewTarget { .. }
         | Write::EditTarget { .. }
@@ -508,7 +517,17 @@ fn open(home: &Path) -> Result<String, Fail> {
         let mut q = c
             .prepare(
                 "SELECT id, poll_at, kind, issue, args_json, before_snapshot, state,
-                        intended_at, attempted_at
+                        intended_at, attempted_at, evidence_json,
+                        CASE WHEN json_valid(args_json) THEN EXISTS (
+                          SELECT 1 FROM actions b
+                          WHERE b.id <> actions.id AND b.kind = actions.kind
+                            AND b.issue = actions.issue AND b.attempted_at IS NOT NULL
+                            AND (b.id > actions.id OR b.state IN ('attempted','unknown'))
+                            AND CASE WHEN json_valid(b.args_json)
+                              THEN json_extract(b.args_json, '$.write')
+                                 = json_extract(actions.args_json, '$.write')
+                              ELSE 0 END)
+                        ELSE 0 END
                  FROM actions WHERE state IN ('intended','attempted','unknown')
                  ORDER BY intended_at, id",
             )
@@ -535,6 +554,17 @@ fn open(home: &Path) -> Result<String, Fail> {
                     ("intended_at", j(r.get::<_, i64>(7)?)),
                     ("attempted_at", j(r.get::<_, Option<i64>>(8)?)),
                 ]);
+                // What its sender said of a call whose end is unknown.
+                let evidence = r.get::<_, Option<String>>(9)?;
+                if let Some(Ok(v @ Value::Object(_))) =
+                    evidence.as_deref().map(serde_json::from_str::<Value>)
+                {
+                    row.push(("evidence", v.to_string()));
+                }
+                // The same write is under way beside this one, or went after.
+                if r.get::<_, bool>(10)? {
+                    row.push(("again", "true".to_string()));
+                }
                 Ok(obj(&row))
             })
             .q()?

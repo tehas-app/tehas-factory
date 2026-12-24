@@ -103,7 +103,8 @@ fn manifest(extra: Option<(&str, Value)>) -> Value {
         "docs": "https://depot.example/manual",
         "git_root": "https://depot.example/",
         "container_hosts": ["depot.example"],
-        "token_shapes": [{"prefix": "dpt", "rest": "alnum", "least": 20}]
+        "token_shapes": [{"prefix": "dpt", "rest": "alnum", "least": 20}],
+        "settle_seconds": 60
     });
     if let Some((field, value)) = extra {
         adapter
@@ -358,6 +359,7 @@ fn the_fixture_derives_the_entry_the_asset_gives_and_keeps_every_law() {
     );
     assert!(d.entry.wasm["dist/wasm/adapter.wasm"].rebuilt);
     assert_eq!(d.entry.tests, "passed");
+    assert_eq!(d.entry.settle_seconds, Some(60));
     // The entry reads as the list's reader holds an entry, once the list
     // has filled its own two words.
     let list = parse_defaults(&defaults_of(&standing(&d.entry))).expect("the derived entry stands");

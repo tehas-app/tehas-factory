@@ -207,6 +207,12 @@ From then on the record counts, not the hash. For each instance it makes:
   2.2.0-beta.1 or before, works on as it did and gets it from the next
   `plugins` run, which `tehas update` and `./install.sh` name;
   [Limit and drain](/operating#limit-and-drain) says what a shutdown leaves.
+  An idle adapter host holds about 14 MB of memory of its own, measured with
+  version 2.0.2 of the plugin. The figure is `Anonymous` in
+  `/proc/<pid>/smaps_rollup`, which root can read. It leaves out the pages of
+  the program's file, about 17 MB. The host compiles the plugin at its start,
+  for some 4 seconds, and its resident memory then peaks at about 117 MB, with
+  the file's pages: `VmHWM` in `/proc/<pid>/status`.
   The operator has no network. The timer is enabled only where the
   instance names an upstream: the fetch it starts has a job only there,
   a run that names none takes out a timer an earlier run enabled, and

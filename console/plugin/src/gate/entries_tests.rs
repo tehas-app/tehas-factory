@@ -56,6 +56,7 @@ fn entry(blessed: bool) -> Entry {
         kit_sha256: None,
         kit_names: None,
         token_shapes: None,
+        settle_seconds: None,
         grants: ["view", "menu"].iter().map(|w| w.to_string()).collect(),
         // The world word as the vetted module writes its own.
         policy: concat!("tehas", ":plugin@2.0.0").to_string(),

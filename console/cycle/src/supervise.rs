@@ -643,6 +643,7 @@ pub fn run(home: &Path, g: &Given, events: &Dispatcher) -> i32 {
         console: g.console.clone(),
         status_cmd: g.status_cmd.clone(),
         status_args: g.status_args.clone(),
+        stop: Some(Arc::clone(&stop)),
     };
     let reported = apply::reported(home, &start, g.handles);
     let attempt = u32::try_from(start.attempt).unwrap_or(0);

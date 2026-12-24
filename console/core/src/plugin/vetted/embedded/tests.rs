@@ -672,6 +672,7 @@ fn a_digest_collision_outside_the_package_path_gets_nothing() {
         kit_sha256: None,
         kit_names: None,
         token_shapes: None,
+        settle_seconds: None,
         grants: vec!["product".into()],
         policy: format!("{}@2.0.0", super::super::WORLD_PLUGIN),
         tests: "passed".into(),

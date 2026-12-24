@@ -398,11 +398,11 @@
     ],
     [
      "question",
-     "Tehas cycle stopped, and its pull request could not be looked up: the adapter did not list the pull requests of the branch `feature/x` (status `running`, last step `develop`, 0 min, runner exit 2). Look for one on the code host before you retry. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. The label of this issue could not be changed. The next poll of the dispatcher hands it to a human.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=develop kind= provider=0 sig=f25ff331a7f9960c458526d7b95b14f9fedd00ddfe504a1800921c36c4c7908c -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle stopped, and its pull request could not be looked up: the adapter did not list the pull requests of the branch `feature/x` (status `running`, last step `develop`, 0 min, runner exit 2). Look for one on the code host before you retry. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. The label of this issue could not be changed. The next poll of the dispatcher puts it right or hands it to a human.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step=develop kind= provider=0 sig=f25ff331a7f9960c458526d7b95b14f9fedd00ddfe504a1800921c36c4c7908c -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "comment",
-     "Tehas cycle stopped, and its pull request could not be looked up: the adapter did not list the pull requests of the branch `feature/x` (status `running`, last step `develop`, 0 min, runner exit 2). Look for one on the code host before you retry. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. The label of this issue could not be changed. The next poll of the dispatcher hands it to a human. To retry, apply `tehas:ready`.\n\n<!-- tehas:park issue=7 step=develop kind= provider=0 sig=f25ff331a7f9960c458526d7b95b14f9fedd00ddfe504a1800921c36c4c7908c -->"
+     "Tehas cycle stopped, and its pull request could not be looked up: the adapter did not list the pull requests of the branch `feature/x` (status `running`, last step `develop`, 0 min, runner exit 2). Look for one on the code host before you retry. The workspace is kept at `~/tehas/work/widget-7`; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. The label of this issue could not be changed. The next poll of the dispatcher puts it right or hands it to a human. To retry, apply `tehas:ready`.\n\n<!-- tehas:park issue=7 step=develop kind= provider=0 sig=f25ff331a7f9960c458526d7b95b14f9fedd00ddfe504a1800921c36c4c7908c -->"
     ]
    ]
   }
@@ -532,7 +532,7 @@
     ],
     [
      "question",
-     "Tehas cycle stopped without a pull request: status `unknown`, last step `-`, 0 min (runner exit 0). This cycle left no workspace on this host; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. The label of this issue could not be changed. The next poll of the dispatcher hands it to a human.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step= kind= provider=0 sig=7e45afdeccfc3eb5505b1de691f6392e508199ca4275e92c42fdb17d51ad87ec -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
+     "Tehas cycle stopped without a pull request: status `unknown`, last step `-`, 0 min (runner exit 0). This cycle left no workspace on this host; the run log is `~/tehas/logs/dispatch-work-7.log` on `tehas-test`. The label of this issue could not be changed. The next poll of the dispatcher puts it right or hands it to a human.\n\nReply in a comment with the word of one of these:\n\n- retry-text: Retry with the issue text only. A new cycle starts over in a new workspace, given the title and body and nothing else.\n- park: Leave it parked. Nothing more happens until someone answers.\n\nOnly an answer from an account that may authorise work counts.\n\n<!-- tehas:park issue=7 step= kind= provider=0 sig=7e45afdeccfc3eb5505b1de691f6392e508199ca4275e92c42fdb17d51ad87ec -->\n<!-- tehas:question kind=park issue=7 turn=1 -->"
     ],
     [
      "relabel",
@@ -937,7 +937,7 @@
     ],
     [
      "comment",
-     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://fake.test/acme/widget/c/9 The label of this issue could not be changed. The next poll of the dispatcher hands it to a human."
+     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://fake.test/acme/widget/c/9 The label of this issue could not be changed. The next poll of the dispatcher puts it right or hands it to a human."
     ],
     [
      "pr_comment",
@@ -2671,7 +2671,7 @@
     ],
     [
      "comment",
-     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://fake.test/acme/widget/c/9 The label of this issue could not be changed. The next poll of the dispatcher hands it to a human."
+     "Tehas cycle finished: status `handoff`, last step `commit-pr`, 0 min. Pull request waiting for a human: https://fake.test/acme/widget/c/9 The label of this issue could not be changed. The next poll of the dispatcher puts it right or hands it to a human."
     ],
     [
      "pr_comment",

@@ -44,9 +44,10 @@ fn today() -> String {
 
 /// The writer of the fixture proof of measure 4a. The digest is the
 /// digest of the bytes that ran, never typed by hand: a change of the
-/// WIT under `api/adapter` or of the test generator before the tag day
-/// falls the digest law and asks for a new gated run, and the tag tool
-/// refuses a proof whose day is not before the tag day.
+/// WIT under `api/adapter` or of the test generator falls the digest law
+/// and asks for a new gated run. The tag tool compares the tag's day with
+/// nothing: from a beta on it refuses a proof dated later than today, and
+/// of an alpha it asks nothing.
 #[test]
 fn the_proof_writer_writes_the_digest_of_the_bytes_that_ran() {
     if std::env::var_os("TEHAS_NEUTRAL_PROOF").is_none() {

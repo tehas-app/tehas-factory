@@ -190,6 +190,26 @@ pub fn adapter_origin() -> Result<String, String> {
     origin_of(ADAPTER_PIN, DEFAULT_ENTRIES)
 }
 
+/// The settle time of the release's adapter in seconds
+/// (`adapter.settle_seconds` of its manifest, as its vetted entry carries
+/// it): how long after the end of its call a write whose answer was lost
+/// may still land or stay out of the site's reads. An entry that names
+/// none, and one that does not read, give the longest: a write that waits
+/// too long is late, one that waits too short is made twice.
+pub fn settle_seconds() -> u64 {
+    settle_seconds_of(ADAPTER_PIN, DEFAULT_ENTRIES)
+}
+
+fn settle_seconds_of(pin: &str, defaults: &[u8]) -> u64 {
+    let entry = || {
+        let pinned = crate::features::AdapterPin::parse(pin).ok()?;
+        let read = crate::plugin::vetted::parse_defaults(defaults).ok()?;
+        let one = crate::plugin::vetted::default_adapter(&read, &pinned).ok()?;
+        one.entry.settle_seconds
+    };
+    entry().unwrap_or(tehas_plugin_manifest::shapes::SETTLE_SECONDS_MOST)
+}
+
 /// [`adapter_origin`] over given pin text and entries: the one reading,
 /// asked of whatever bytes a law puts under it.
 fn origin_of(pin: &str, defaults: &[u8]) -> Result<String, String> {
@@ -1992,6 +2012,25 @@ mod tests {
         adapter["entry"]["git_root"] = serde_json::Value::Null;
         let why = origin_of(ADAPTER_PIN, &serde_json::to_vec(&doc).unwrap()).unwrap_err();
         assert!(why.contains("names no git root"), "{why}");
+    }
+
+    /// The settle time is the vetted entry's. One that names none, as the
+    /// release's own today, and entries or a pin that do not read give the
+    /// longest: too short a time makes a write twice.
+    #[test]
+    fn the_settle_time_is_the_entrys_and_the_longest_where_none_is_said() {
+        let mut doc: serde_json::Value = serde_json::from_slice(DEFAULT_ENTRIES).unwrap();
+        let mut with = |n: serde_json::Value| {
+            for e in doc["entries"].as_array_mut().unwrap() {
+                e["entry"]["settle_seconds"] = n.clone();
+            }
+            settle_seconds_of(ADAPTER_PIN, &serde_json::to_vec(&doc).unwrap())
+        };
+        assert_eq!(with(60.into()), 60);
+        assert_eq!(with(serde_json::Value::Null), 600);
+        assert_eq!(with(601.into()), 600, "an entry that is refused");
+        assert_eq!(settle_seconds_of("not a pin", DEFAULT_ENTRIES), 600);
+        assert_eq!(settle_seconds_of(ADAPTER_PIN, b"not entries"), 600);
     }
 
     #[test]

@@ -395,7 +395,9 @@ that the adapter answered with a 5xx, or whose connection broke after it was mad
 (a reset, an EOF, a GOAWAY, a closed connection), is kept as `unknown`, not as
 failed: it may have reached the code host, so it is read again (a comment by its body, a label by
 name) before it is ever sent again. Found there, it is done and not sent; not
-found, it is sent once; a read that failed sends nothing until a later read.
+found by a read that began after the adapter's settle time, it is sent once; a
+read before that, or one that failed, sends nothing until a later read. Only a
+write that sets a state, such as a label, may go again at once.
 Such a write stays `unknown` when gh's error also says `rate limit`: a 5xx, a
 time-out or a reset beats the limit's words, because the code host may have taken it.
 

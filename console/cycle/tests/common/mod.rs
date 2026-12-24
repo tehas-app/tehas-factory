@@ -769,6 +769,7 @@ impl World {
             console: "fake-console".to_string(),
             status_cmd: "fake-status".to_string(),
             status_args: vec![],
+            stop: None,
         };
         // The store the report reads and calls answers as a run's store
         // does, unless the case took it away.
@@ -811,6 +812,9 @@ impl World {
             code_host: fake.code_host(&by, c).unwrap(),
             board: fake.board(&by, c).unwrap(),
         };
+        // A report that waits out every settle time: what follows a lost
+        // write is asked here, the bound of the waits in src/apply.rs.
+        let clock = Skips::default();
         let how = tehas_cycle::apply::How {
             repo: facts.repo.clone(),
             issue: 7,
@@ -820,6 +824,12 @@ impl World {
             retry_wait: std::time::Duration::ZERO,
             bound: std::time::Duration::from_secs(10),
             again: None,
+            settling: tehas_cycle::apply::Settling {
+                seconds: 60,
+                most: std::time::Duration::from_secs(3600),
+                stop: None,
+                clock: &clock,
+            },
             workdir: tehas_cycle::host::workdir_with(&start, &env),
         };
         let (written, logged) = tehas_cycle::after::holding(|| {
@@ -1659,4 +1669,17 @@ pub fn said(writes: &[tehas_ports::Write]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// The host's clock, on which a wait passes at once.
+#[derive(Default)]
+struct Skips(std::cell::Cell<u64>);
+
+impl tehas_cycle::apply::Clock for Skips {
+    fn now(&self) -> i64 {
+        tehas_core::time::now() + self.0.get() as i64
+    }
+    fn sleep(&self, d: std::time::Duration) {
+        self.0.set(self.0.get() + d.as_secs());
+    }
 }

@@ -856,6 +856,7 @@ fn start(n: u64, args: &[String], rest: &[&str]) -> Start {
         console: String::new(),
         status_cmd: String::new(),
         status_args: Vec::new(),
+        stop: None,
     };
     let mut it = rest.iter();
     while let Some(flag) = it.next() {
