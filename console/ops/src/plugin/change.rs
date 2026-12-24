@@ -77,7 +77,8 @@ fn managed(get: &dyn Fn(&str) -> String, person: &Path, verb: Verb) -> Result<()
     ))
 }
 
-/// What a verb changes, and what it tells a person of it.
+/// What a verb changes, nothing when the settings say so already, and what
+/// it tells a person of it.
 #[derive(Debug, PartialEq, Eq)]
 struct Plan {
     changes: Vec<Change>,
@@ -93,9 +94,9 @@ fn less(list: &str, is: &dyn Fn(&str) -> bool) -> Option<String> {
     (!left.is_empty()).then(|| left.join(" "))
 }
 
-/// The plan of `verb` for the plugin `name`; None when the settings say so
-/// already. Err: they name no such plugin.
-fn plan(get: &dyn Fn(&str) -> String, verb: Verb, name: &str) -> Result<Option<Plan>, String> {
+/// The plan of `verb` for the plugin `name`. Err: the settings name no such
+/// plugin.
+fn plan(get: &dyn Fn(&str) -> String, verb: Verb, name: &str) -> Result<Plan, String> {
     let pinned = plugin::pinned_of(get, super::allowed(get))?;
     let of = pinned.iter().find(|p| p.entry.name == name);
     let of: &Pinned = of.ok_or("TEHAS_PLUGINS names no such plugin")?;
@@ -103,7 +104,7 @@ fn plan(get: &dyn Fn(&str) -> String, verb: Verb, name: &str) -> Result<Option<P
     let is_off = off.iter().any(|n| n == name);
     let folder = format!("~/tehas/plugins/{name}");
     let (changes, tells) = match verb {
-        Verb::Disable if is_off => return Ok(None),
+        Verb::Disable if is_off => (Vec::new(), Vec::new()),
         Verb::Disable => {
             let all: Vec<&str> = off.iter().map(String::as_str).chain([name]).collect();
             (
@@ -136,11 +137,11 @@ fn plan(get: &dyn Fn(&str) -> String, verb: Verb, name: &str) -> Result<Option<P
             )
         }
     };
-    Ok(Some(Plan {
+    Ok(Plan {
         changes,
         commit: of.pin.as_ref().map(|p| p.commit.clone()),
         tells,
-    }))
+    })
 }
 
 /// The lines a person says yes to.
@@ -274,9 +275,14 @@ fn run(
             format!("the settings are written, but {why}; run tehas update"),
         )
     };
-    let Some(plan) = plan(get, verb, name).map_err(|why| Refused(exit::USAGE, why))? else {
+    let plan = plan(get, verb, name).map_err(|why| Refused(exit::USAGE, why))?;
+    if plan.changes.is_empty() {
         // The settings are not the host: a run cut short, or a line written by
-        // hand, leaves the plugin served until this or an update.
+        // hand, leaves the plugin served until this or an update. The line
+        // stands, so nobody is asked; a commit that is named is held to it.
+        if yes.is_some() {
+            agreed(&plan, yes, ask)?;
+        }
         if !update::serves(g.home, name) {
             return Ok(format!("{name} is off already; nothing is written"));
         }
@@ -285,7 +291,7 @@ fn run(
         return Ok(format!(
             "{name} is off; TEHAS_PLUGINS_OFF named it already, and the host still served it"
         ));
-    };
+    }
     let who = format!("tehas plugin {}", verb.word());
     let edit = instance_file::checked(&who, &plan.changes, g.start, g.uid, g.bash, host)
         .map_err(unwritten)?;
@@ -581,6 +587,9 @@ mod tests {
     #[test]
     fn a_name_on_the_list_that_the_host_still_serves_is_turned_off() {
         let mut f = Factory::new("TEHAS_PLUGINS_OFF=a\n");
+        let (got, _) = f.go((Verb::Disable, "a", Some(B)), &[], &mut unasked);
+        assert_eq!(got.unwrap_err().0, 3);
+        assert!(update::serves(&f.home(), "a"));
         let (got, _) = f.go((Verb::Disable, "a", None), &[], &mut unasked);
         assert!(got.unwrap().contains("the host still served it"));
         assert_eq!(f.file(), f.text);
@@ -627,16 +636,34 @@ mod tests {
 
     #[test]
     fn an_update_that_waited_reads_what_was_written_meanwhile() {
-        let f = Factory::new("TEHAS_PLUGINS_OFF=a\n");
+        let mut f = Factory::new("TEHAS_PLUGINS_OFF='a b'\n");
         let mut start = Vars::new([(b"PATH".to_vec(), b"/usr/bin:/bin".to_vec())]);
         let at = |p: &str| f.d.join(p).to_string_lossy().into_owned();
         start.set("HOME", at("person").as_bytes());
         start.set("TEHAS_INSTANCE_DIR", at("instance").as_bytes());
         // What it had loaded before.
-        start.set("TEHAS_PLUGINS_OFF", "b");
-        start.set("TEHAS_PLUGINS_MAX", "7");
-        let now = crate::settings::read_again(&start).unwrap();
-        assert_eq!(now.text("TEHAS_PLUGINS_OFF"), "a");
-        assert_eq!(now.text("TEHAS_PLUGINS_MAX"), "42");
+        start.set("TEHAS_PLUGINS_OFF", "");
+        let home = f.home();
+        let step = |x: &mut Fake| {
+            let no = |_: &str, _: &str| Err("test-".to_string());
+            super::super::step_now(x, &start, &home, &no, &|_, _, _| Ok(()))
+        };
+        let said = step(&mut f.x);
+        assert!(!said.refused, "{:?}", said.lines);
+        for name in ["a", "b"] {
+            assert!(!update::serves(&f.home(), name), "{:?}", said.lines);
+        }
+        // Settings refused by then: the plugins stay as they are.
+        prepare::write_enablement(&home, "a", &Enablement::on()).unwrap();
+        fs::write(f.d.join("instance/instance.env"), "TEHAS_PLUGINS=a\n").unwrap();
+        let mut x = Fake::default();
+        let said = step(&mut x);
+        assert!(said.refused);
+        assert!(
+            said.lines.concat().contains("no plugin was touched"),
+            "{:?}",
+            said.lines
+        );
+        assert!(update::serves(&home, "a") && !x.ran_any(SYSTEMCTL_BIN));
     }
 }

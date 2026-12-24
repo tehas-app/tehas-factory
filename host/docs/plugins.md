@@ -123,10 +123,11 @@ setting.
    the rest of the update goes on, and it exits 1 at the end. `tehas
    plugin` shows each plugin's state: `unbuilt`, `ready`, `refused` with
    why, or `off` with the reason its enablement record keeps, for a plugin
-   named on `TEHAS_PLUGINS_OFF`. Once `tehas update` or `tehas plugin disable` has applied the
-   setting the host serves nothing of the plugin. Until then the listing
-   says the setting is not applied yet. The update says each plugin named
-   there off with that reason, and builds nothing of it.
+   named on `TEHAS_PLUGINS_OFF`. Once `tehas update` or `tehas
+   plugin disable` has applied the setting the host serves nothing of the
+   plugin. Until then the listing says the setting is not applied yet. The
+   update says each plugin named there off with that reason, and builds
+   nothing of it.
 
 A new commit grants nothing until both lines name it again. Run `tehas
 plugin review <name> <commit>` on it first: it says what changed since the
@@ -140,8 +141,8 @@ the next update; its rows in the state store stay.
 it writes to `TEHAS_PLUGINS_OFF`, asks for one yes, takes the plugin's views
 off the menu and restarts the gate, so everyone signed in to a plugin's view
 signs in again. The pin, the grants, the folder and the runs stay. For a name
-that is on the list already it writes nothing, and turns the plugin off if the
-host still serves it. To turn a plugin on again, take its name out of
+that is on the list already it writes nothing and asks nothing, and turns the
+plugin off if the host still serves it. To turn a plugin on again, take its name out of
 `TEHAS_PLUGINS_OFF` and run `tehas update`.
 
 `tehas plugin remove <name>` takes the pin, the grants and the folder away.

@@ -106,7 +106,8 @@ and its name on TEHAS_PLUGINS_OFF out of instance.env, and its folder off
 this host; its runs stay. Both show the lines first and ask for one yes.
 --yes <commit> stands in for it, with the whole commit that runs. Everyone
 signed in to a plugin's view signs in again. A name on the list already is
-not written again, and is turned off if the host still serves it. Neither
+not written again, and is turned off without a question if the host still
+serves it. Neither
 asks a network. A plugin that needs the one turned off is weighed again at
 the next tehas update. Exit 0 written, or off already; 1 the host failed;
 3 --yes names another commit, or no grants line names the one that runs; 64

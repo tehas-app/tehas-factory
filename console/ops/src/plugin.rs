@@ -1269,12 +1269,24 @@ pub fn update_step(
     fetch: &crate::ListFetch,
     check: &crate::ListCheck,
 ) -> update::Said {
-    let vars = match crate::settings::read_again(&crate::settings::this_environment()) {
+    let start = crate::settings::this_environment();
+    step_now(&mut exec::Host, &start, home, fetch, check)
+}
+
+/// [`update_step`] of a process that had loaded `start`.
+fn step_now(
+    x: &mut dyn exec::Exec,
+    start: &tehas_core::settings::load::Vars,
+    home: &Path,
+    fetch: &crate::ListFetch,
+    check: &crate::ListCheck,
+) -> update::Said {
+    let vars = match crate::settings::read_again(start) {
         Ok(vars) => vars,
         Err(why) => {
             return update::Said {
                 lines: vec![format!(
-                    "plugins: the settings changed and are refused, so no plugin was touched: {why}"
+                    "plugins: the settings are refused when read again, so no plugin was touched: {why}"
                 )],
                 refused: true,
             }
@@ -1282,14 +1294,7 @@ pub fn update_step(
     };
     let get = |name: &str| vars.text(name);
     let instance = crate::settings::instance_dir(&vars);
-    update::step(
-        &mut exec::Host,
-        home,
-        Path::new(&instance),
-        &get,
-        fetch,
-        check,
-    )
+    update::step(x, home, Path::new(&instance), &get, fetch, check)
 }
 
 /// The most characters a text a reason copies prints as between its
