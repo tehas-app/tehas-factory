@@ -18,6 +18,7 @@ use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path};
 use tehas_core::plugin::fetch::MANIFEST;
+use tehas_core::plugin::manifest::Kind;
 use tehas_core::plugin::{dist, is_name};
 
 #[derive(Debug)]
@@ -203,6 +204,16 @@ pub fn check(dir: &Path, operator: Option<&Path>) -> Result<Checked, String> {
     paths.retain(|p| !fs::symlink_metadata(dir.join(p)).is_ok_and(|m| m.is_dir()));
     let mut file = |path: &str, max: u64| file_of(dir, path, max);
     prepare::vet_dist(&mut reading, &mut file, &paths);
+    // An adapter comes with the release, which reads its package.
+    let own = reading.manifest.as_ref();
+    if own.is_some_and(|m| m.kind == Kind::Plugin)
+        && paths.iter().any(|p| p.starts_with(dist::DIST))
+    {
+        let no = prepare::NO_PACKAGE;
+        reading
+            .notes
+            .push(format!("no host runs its dist/ from a release yet: {no}"));
+    }
     // The two checks of part 3 that run on the operator, asked the way
     // tehas plugin test asks its test mode, and the two no local command
     // can do: the fetch is a person's act in review, and the tests run
@@ -287,6 +298,44 @@ mod tests {
         let text = c.text();
         assert!(text.iter().any(|l| l.starts_with("ok:")), "{text:?}");
         assert!(text.last().unwrap().starts_with("not checked here:"));
+    }
+
+    /// An author learns before a release that no host turns built code on.
+    #[test]
+    fn a_folder_with_dist_is_told_that_packages_are_not_read() {
+        let m = manifest("");
+        let files = [
+            ("tehas-plugin.json", m.as_str()),
+            ("dist/view/a.css", "a{}"),
+        ];
+        for (n, said) in [(1, false), (2, true)] {
+            let c = check(&folder("package", &files[..n]), None).unwrap();
+            let note = format!(
+                "note: no host runs its dist/ from a release yet: {}",
+                prepare::NO_PACKAGE
+            );
+            assert_eq!(c.text().contains(&note), said, "{:?}", c.text());
+        }
+    }
+
+    /// The two files that the page tells an author to write keep the rules.
+    #[test]
+    fn the_plugin_that_the_page_writes_passes_with_no_note() {
+        let page = concat!(env!("CARGO_MANIFEST_DIR"), "/../../host/docs/plugins.md");
+        let page = fs::read_to_string(page).unwrap();
+        let block = |open: &str| {
+            let (_, rest) = page.split_once(open).unwrap();
+            rest.split_once("```\n").unwrap().0.to_string()
+        };
+        let (manifest, skill) = (block("\n```json\n"), block("\n```markdown\n"));
+        let files = [
+            ("tehas-plugin.json", manifest.as_str()),
+            ("skills/greet/SKILL.md", skill.as_str()),
+        ];
+        let c = check(&folder("page", &files), None).unwrap();
+        assert!(c.refusals().is_empty(), "{:?}", c.refusals());
+        let text = c.text();
+        assert!(!text.iter().any(|l| l.starts_with("note:")), "{text:?}");
     }
 
     /// #5728: a skill as std5 writes it passes, and one that names no chat

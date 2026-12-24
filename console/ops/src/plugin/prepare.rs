@@ -255,6 +255,13 @@ pub fn read(x: &mut dyn Exec, home: &Path, name: &str, commit: &str) -> Result<R
     if listed.ok {
         r.refusals.extend(attributes_refusals(&paths));
         vet_dist(&mut r, &mut file, &paths);
+        // The standard ships dist/ in the release package alone (#4206).
+        let built = paths.iter().any(|p| p.starts_with(dist::DIST));
+        if !built && r.refusals.iter().any(|w| w.ends_with(", not in dist/")) {
+            r.refusals.push(format!(
+                "the commit has no dist/, which is no fault of the plugin: {NO_PACKAGE}"
+            ));
+        }
     } else {
         r.refusals.push(format!(
             "the commit's files could not be listed: {}",
@@ -306,6 +313,8 @@ pub fn attributes_refusals<S: AsRef<str>>(paths: &[S]) -> Vec<String> {
 }
 
 const ATTRIBUTES: &str = ".gitattributes";
+
+pub const NO_PACKAGE: &str = "this tehas does not read release packages yet (tehas-app/tehas-factory#4206), and the plugin standard keeps built code out of a commit";
 
 /// A file of a plugin by its path, at most `max` bytes: Ok(None) when it is
 /// not there, Err when it is there and cannot be read or is too large.
@@ -445,6 +454,13 @@ fn prepared(
         refusals.extend(compared.refusals());
     }
     if !refusals.is_empty() {
+        // The dispatcher asks a refused plugin's start hook too, and holds.
+        if !manifest::cycle_started_hooks(m).is_empty() {
+            refusals.push(format!(
+                "its start hook holds each cycle start while TEHAS_PLUGINS names it: tehas plugin disable {} lets them go",
+                pin.name
+            ));
+        }
         return refused(c, &r, refusals);
     }
     let mut s = State::new(Word::Ready, c);
@@ -454,8 +470,30 @@ fn prepared(
         views: m.views.clone(),
     });
     s.manifest_sha256 = Some(r.sha256.clone());
+    s.waits = waits(m);
+    s.idle = s.waits.is_some() && m.skills.is_empty();
     s
 }
+
+/// The parts of a plugin that only a run makes work: no tehas of this line
+/// runs one yet. Its skills need none.
+fn waits(m: &Manifest) -> Option<String> {
+    let driver = m.driver.is_some().then_some("driver");
+    let views = (!m.views.is_empty() || m.v1.view.is_some()).then_some("views");
+    let hooks = (!m.hooks.is_empty()).then_some("hooks");
+    let parts: Vec<&str> = [driver, views, hooks].into_iter().flatten().collect();
+    let (last, before) = parts.split_last()?;
+    Some(match before {
+        [] => last.to_string(),
+        _ => format!("{} and {last}", before.join(", ")),
+    })
+}
+
+/// What does not work of the plugin `name`, as it is kept.
+pub fn waiting(home: &Path, name: &str) -> String {
+    read_state(home, name).map_or(String::new(), |s| s.waiting())
+}
+
 /// #4145: what the manifest requires of tehas, held to the release this
 /// home runs, as `docs/version.txt` names it. Fails closed: no release
 /// named leaves a plugin that requires tehas off.
@@ -578,6 +616,78 @@ pub(super) mod tests {
         }
         let names: String = files.iter().map(|(p, _)| format!("{p}\0")).collect();
         x.on(&format!("ls-tree -r -z --name-only {commit}"), ok(&names));
+    }
+
+    /// What this tehas does not run is named beside the state, and kept for
+    /// the list.
+    #[test]
+    fn a_plugin_whose_code_does_not_run_is_not_told_as_ready_alone() {
+        let driver = "\"driver\": \"dist/driver/main.js\", \"timeout\": 60, \"asks\"";
+        let with = |m: &str| m.replace("\"asks\"", driver);
+        let (bare, skills) = (manifest(""), skills_manifest());
+        for (m, skill, starts) in [
+            (&bare, false, "ready"),
+            (&with(&bare), false, "on, but not working: "),
+            (&skills, true, "ready"),
+            (&with(&skills), true, "ready, except its driver: "),
+        ] {
+            let mut files = vec![("tehas-plugin.json", m.as_str())];
+            if m.contains("driver") {
+                files.push((
+                    "dist/driver/main.js",
+                    "export function run(c) { return c; }\n",
+                ));
+            }
+            let mut grants = C.to_string();
+            if skill {
+                files.push(("skills/grill/SKILL.md", GRILL));
+                grants.push_str(" skill:grill");
+            }
+            let grants = tehas_core::plugin::grants(&grants).unwrap();
+            let (home, mut x) = good("plugin-waits", &files);
+            let s = prepare(&mut x, &home, &pin(C), Some(&grants));
+            assert_eq!(s.state, Word::Ready, "{s:?}");
+            assert!(s.told().starts_with(starts), "{}", s.told());
+            assert_eq!(starts == "ready", s.told() == "ready");
+            assert_eq!(read_state(&home, "floorplan").unwrap().told(), s.told());
+        }
+    }
+
+    /// A start hook cannot be granted, so its plugin is refused; one that the
+    /// settings name all the same holds every start, and the refusal says it.
+    #[test]
+    fn a_refused_plugin_with_a_start_hook_is_told_to_hold_the_starts() {
+        for (at, starts) in [
+            ("hook:before:cycle.started", true),
+            ("hook:after:change.offered", false),
+        ] {
+            let hooks =
+                format!(r#""hooks": [{{"at": "{at}", "entry": "dist/hook/a.js"}}], "asks""#);
+            let m = manifest(&format!("\"{at}\"")).replace("\"asks\"", &hooks);
+            let files = [
+                ("tehas-plugin.json", &*m),
+                ("dist/hook/a.js", "export {};\n"),
+            ];
+            let (home, mut x) = good("plugin-hook", &files);
+            let none = tehas_core::plugin::grants(C).unwrap();
+            let s = prepare(&mut x, &home, &pin(C), Some(&none));
+            assert_eq!(s.state, Word::Refused, "{s:?}");
+            let why = s.refusal.unwrap();
+            assert_eq!(
+                why.contains("its start hook holds each cycle start"),
+                starts,
+                "{why}"
+            );
+            if !starts {
+                let all = tehas_core::plugin::grants(&format!("{C} {at}")).unwrap();
+                let s = prepare(&mut x, &home, &pin(C), Some(&all));
+                assert!(
+                    s.told().starts_with("on, but not working: "),
+                    "{}",
+                    s.told()
+                );
+            }
+        }
     }
 
     fn granted(words: &str) -> Grants {

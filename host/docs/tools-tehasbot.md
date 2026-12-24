@@ -49,7 +49,7 @@ by a person), `tehas-mcp.service` (installed, and enabled by a person; it runs
 the gate of the plugins' views, `tehas-plugin-gate.service`, which runs
 `tehasbot plugin-gate`
 ([the plugins' gate](/tools-control#the-gate-of-the-views)), installed only while
-`TEHAS_PLUGIN` is on, which no release allows yet: [tehas plugin](/tools-control#tehas-plugin)), and one
+`TEHAS_PLUGIN` is on: [tehas plugin](/tools-control#tehas-plugin)), and one
 `tehas-cycle@<issue>.service` per running
 cycle. A cycle's container is `tehas-work-<issue>`.
 

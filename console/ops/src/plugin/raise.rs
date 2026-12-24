@@ -102,7 +102,7 @@ fn goal(
                 return Err(Refused(
                     exit::NO,
                     format!(
-                        "{} names no final release: name a version or a commit; nothing is written",
+                        "{} names no final release: name a version or a commit, or push a tag such as v0.1.0; nothing is written",
                         e.url
                     ),
                 ));
@@ -146,6 +146,8 @@ pub(super) fn added(r: &review::Review) -> Vec<String> {
     asks.filter(|a| !has(a)).cloned().collect()
 }
 
+/// `tehas plugin` lists the names; `enable` takes an address.
+pub(super) const NONE_SUCH: &str = "TEHAS_PLUGINS names no such plugin: tehas plugin lists them, and tehas plugin enable <address> turns a new one on";
 const ANOTHER: &str = "another plugin was refused, as said above";
 
 /// The step, and what became of the plugin `name` at `commit`: Ok when it is
@@ -403,7 +405,7 @@ pub fn run(
     managed(get, Path::new(&home), false).map_err(|why| Refused(exit::SETTINGS, why))?;
     let pinned = plugin::pinned_of(get, super::allowed(get)).map_err(usage)?;
     let of = pinned.iter().find(|p| p.entry.name == name);
-    let of = of.ok_or_else(|| usage("TEHAS_PLUGINS names no such plugin".to_string()))?;
+    let of = of.ok_or_else(|| usage(NONE_SUCH.to_string()))?;
     let goal = match goal(x, g, of, &asked, tehas_core::time::now())? {
         Ok(goal) => goal,
         Err(done) => return Ok(done),
@@ -495,7 +497,8 @@ pub fn run(
         ));
     }
     applied(x, (name, &goal.commit), person, step)?;
-    Ok(format!("{name} is at {to}"))
+    let waits = prepare::waiting(g.home, name);
+    Ok(format!("{name} is at {to}{waits}"))
 }
 
 #[cfg(test)]

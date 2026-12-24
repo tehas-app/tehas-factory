@@ -94,7 +94,7 @@ fn goal(x: &mut dyn Exec, work: &Path, url: &str, at: Option<&str>) -> Result<Go
             let newest = raise::newest(x, url).map_err(failed)?;
             let (tag, commit) = newest.ok_or_else(|| {
                 no(format!(
-                    "{url} names no final release: name a version or a commit after an @"
+                    "{url} names no final release: name a version or a commit after an @, or push a tag such as v0.1.0"
                 ))
             })?;
             Ok(Goal {
@@ -341,7 +341,8 @@ pub fn run(
         ));
     }
     raise::applied(x, (&name, &goal.commit), person, step)?;
-    Ok(format!("{name} is on at {}", goal.shown()))
+    let waits = prepare::waiting(g.home, &name);
+    Ok(format!("{name} is on at {}{waits}", goal.shown()))
 }
 
 #[cfg(test)]
@@ -495,6 +496,26 @@ mod tests {
             told.contains("no chat shows it: its author names"),
             "{told}"
         );
+    }
+
+    /// A plugin whose hook would hold every start is never turned on here.
+    #[test]
+    fn a_start_hook_is_refused_before_the_question() {
+        const HOOK: &str = "hook:before:cycle.started";
+        let mut f = factory(r#""product""#, AS_IT_IS);
+        let hooks = format!(r#""hooks": [{{"at": "{HOOK}", "entry": "dist/hook/b.js"}}], "asks""#);
+        let m = manifest(&format!("\"{HOOK}\"")).replace("floorplan", "c");
+        let m = m.replace("\"asks\"", &hooks);
+        let files = [
+            ("tehas-plugin.json", &*m),
+            ("dist/hook/b.js", "export {};\n"),
+        ];
+        commit_files(&mut f.x, C, &files);
+        let ask = &mut || panic!("it was asked");
+        let (got, _, steps) = go(&mut f, asked(None, None), ask);
+        let no = got.unwrap_err();
+        assert!(no.0 == exit::NO && no.1.contains("not grantable in this release"));
+        assert_eq!((steps, f.file()), (0, f.text.clone()));
     }
 
     #[test]

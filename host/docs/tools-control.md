@@ -375,6 +375,7 @@ cannot be used, which changes nothing.
 ```
 tehas plugin [--json]
 tehas plugin review <name> [<commit>|<version>] [--json]
+tehas plugin skills [--chat <chat>] [--json]
 tehas plugin check <dir> [--json]
 tehas plugin enable <address>[@<version>|@<commit>] [--tokens <number>] [--yes <commit>]
 tehas plugin disable <name> [--yes <commit>]
@@ -386,7 +387,7 @@ tehas plugin test <dir> [--filter <text>] [--json]
 
 The plugins of this factory, as its settings set them: each one's pin, with
 the commit beside [a version](/plugins#pin-a-version), what
-is granted at the pin, its state: `unbuilt`, `ready` or `refused` with why, as the last `tehas update` left it, or `off` with the reason its enablement record keeps for a plugin named on `TEHAS_PLUGINS_OFF`, and its last run and the
+is granted at the pin, its state: `unbuilt`, `ready` (with the parts that do not work yet, or `on, but not working` where nothing does) or `refused` with why, as the last `tehas update` left it, or `off` with the reason its enablement record keeps for a plugin named on `TEHAS_PLUGINS_OFF`, and its last run and the
 model tokens its runs used today, from the state store. With the feature on,
 `tehas update` fetches each pin into `~/tehas/plugins/<name>/repo.git`,
 checks its manifest, skills and `dist/`, then prunes the repository to the

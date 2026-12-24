@@ -158,7 +158,7 @@ pub fn named(
     keep(home, name, &was, &record, answered).map_err(|why| format!("{name}: {why}"))?;
     match tag {
         Tag::At(commit) => Ok(commit),
-        Tag::Gone => Err(format!("{name}: {url} has no tag {version}")),
+        Tag::Gone => Err(format!("{name}: {url} has no tag {version}: push the tag, or name a version it has")),
         Tag::Silent(why) => Err(format!(
             "{name}: {url} did not say which commit the tag {version} is at: {why}; a commit in place of the version works only where this host can fetch it"
         )),
