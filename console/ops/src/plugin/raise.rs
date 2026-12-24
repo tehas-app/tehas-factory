@@ -36,15 +36,23 @@ pub struct Asked<'a> {
 }
 
 /// Where the plugin goes: the commit, and the tag when a version names it.
-struct Goal {
-    commit: String,
-    tag: Option<String>,
+pub(super) struct Goal {
+    pub commit: String,
+    pub tag: Option<String>,
 }
 
 impl Goal {
     /// The word that names it in the settings and on the command line.
-    fn at(&self) -> &str {
+    pub fn at(&self) -> &str {
         self.tag.as_ref().unwrap_or(&self.commit)
+    }
+
+    /// How a person is told of it: the tag with its commit.
+    pub fn shown(&self) -> String {
+        match &self.tag {
+            Some(tag) => format!("{tag} ({})", self.commit),
+            None => self.commit.clone(),
+        }
     }
 }
 
@@ -126,7 +134,7 @@ fn goal(
 
 /// The asks of `r` that the grants the plugin has now do not hold, whatever
 /// commit they are for.
-fn added(r: &review::Review) -> Vec<String> {
+pub(super) fn added(r: &review::Review) -> Vec<String> {
     let has = |ask: &str| {
         let cap = ask_v2(ask).ok();
         cap.is_some_and(|c| r.grants.as_ref().is_some_and(|g| g.caps.contains(&c)))
@@ -140,7 +148,7 @@ const ANOTHER: &str = "another plugin was refused, as said above";
 /// The step, and what became of the plugin `name` at `commit`: Ok when it is
 /// served there. The step is asked and not `state.json`, which can be an
 /// older one. A step that refused another plugin alone is told.
-fn applied(
+pub(super) fn applied(
     x: &mut dyn Exec,
     (name, commit): (&str, &str),
     person: &mut Person,
@@ -196,7 +204,11 @@ fn kept_off(
 
 /// The grants whose tokens the new line goes by: the ones there are, with the
 /// number the person names in place of theirs.
-fn budget(r: &review::Review, tokens: Option<u64>, goal: &Goal) -> Result<Option<Grants>, Refused> {
+pub(super) fn budget(
+    r: &review::Review,
+    tokens: Option<u64>,
+    goal: &Goal,
+) -> Result<Option<Grants>, Refused> {
     let no = |why: String| Err(Refused(exit::NO, format!("{why}; nothing is written")));
     let most = tokens_asked(r.asks());
     if most == Some(None) {
@@ -225,6 +237,120 @@ fn budget(r: &review::Review, tokens: Option<u64>, goal: &Goal) -> Result<Option
     }
 }
 
+/// The review of the `goal` of `pin`, which the settings name already when
+/// `set`. One that would not run in this factory, whose home is `home`, is
+/// told and refused.
+pub(super) fn judged(
+    x: &mut dyn Exec,
+    home: &Path,
+    look: &review::Given,
+    (pin, goal, set): (&Pin, &Goal, bool),
+    person: &mut Person,
+) -> Result<review::Review, Refused> {
+    let mut r = review::review(x, look, pin, &goal.commit)
+        .map_err(|why| Refused(exit::FAILED, format!("{why}; nothing is written")))?;
+    if let Some(tag) = &goal.tag {
+        r = r.of_version(tag);
+    }
+    r.set = set;
+    // The plugins' step asks this too, after the lines are written.
+    let manifest = r.reading.manifest.as_ref();
+    let unmet = manifest.and_then(|m| prepare::tehas_unmet(home, m));
+    r.reading.refusals.extend(unmet);
+    let refusals = r.refusals();
+    if refusals.is_empty() {
+        return Ok(r);
+    }
+    r.text().iter().for_each(|l| (person.tell)(l));
+    Err(Refused(
+        exit::NO,
+        format!(
+            "{} is refused: {}; nothing is written",
+            goal.shown(),
+            refusals.join("; ")
+        ),
+    ))
+}
+
+/// What a person reads before the question: the review, what is asked beyond
+/// the grants, the model's tokens and what was not checked. `had` is the
+/// number the plugin had, `tokens` the one named now, and `how` the command
+/// that gives another.
+pub(super) fn told(
+    r: &review::Review,
+    added: &[String],
+    (had, tokens): (Option<u64>, Option<u64>),
+    how: &str,
+    person: &mut Person,
+) {
+    r.text().iter().for_each(|l| (person.tell)(l));
+    if !added.is_empty() {
+        (person.tell)(&format!(
+            "asked for and not granted before: {}",
+            added.join(", ")
+        ));
+    }
+    if let Some(Some(most)) = tokens_asked(r.asks()) {
+        let gets = tokens.or(had).unwrap_or(most).min(most);
+        if let Some(had) = had.filter(|had| *had != gets) {
+            (person.tell)(&format!("it had model:{had}; it gets model:{gets}"));
+        }
+        if gets < most {
+            (person.tell)(&format!(
+                "it asks for model:{most}; it gets model:{gets}. To give it more: {how} --tokens <number>"
+            ));
+        }
+    }
+    for (line, why) in &r.left {
+        (person.tell)(&format!("not checked here: {line}: {why}"));
+    }
+    (person.tell)("Everyone signed in to a plugin's view signs in again.");
+}
+
+/// What `--yes` with the goal's own commit still does not answer for: an ask
+/// that was not granted, and more tokens. One with another commit is refused
+/// by [`agreed`].
+pub(super) fn beyond_yes(
+    yes: bool,
+    added: &[String],
+    (had, tokens): (Option<u64>, Option<u64>),
+) -> Result<(), Refused> {
+    let no = |why: String| {
+        Err(Refused(
+            exit::NO,
+            format!("{why}; nothing is written: run it without --yes"),
+        ))
+    };
+    if yes && !added.is_empty() {
+        return no(format!(
+            "it asks for more than it was granted ({}), and --yes does not answer for that",
+            added.join(", ")
+        ));
+    }
+    match (had, tokens) {
+        (Some(had), Some(n)) if yes && n > had => no(format!(
+            "it had model:{had}, and --yes does not answer for more"
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The grants line the review says to write, as a change of the settings.
+pub(super) fn granted(
+    r: &review::Review,
+    name: &str,
+    goal: &Goal,
+    budget: Option<&Grants>,
+) -> Result<Change, Refused> {
+    if let Some(why) = left_out(r.asks()) {
+        return Err(Refused(exit::NO, format!("{why}; nothing is written")));
+    }
+    let line = grants_line(name, &goal.commit, r.asks(), budget);
+    let (setting, value) = line.split_once('=').unwrap_or((&line, ""));
+    let value = value.trim_matches('"').to_string();
+    Ok((setting.to_string(), Some(value)))
+}
+
 /// The two lines the review says to write, as changes of the settings.
 fn plan(
     r: &review::Review,
@@ -233,12 +359,7 @@ fn plan(
     goal: &Goal,
     budget: Option<&Grants>,
 ) -> Result<Vec<Change>, Refused> {
-    let no = |why: String| Refused(exit::NO, format!("{why}; nothing is written"));
-    if let Some(why) = left_out(r.asks()) {
-        return Err(no(why));
-    }
-    let line = grants_line(name, &goal.commit, r.asks(), budget);
-    let (setting, value) = line.split_once('=').unwrap_or((&line, ""));
+    let grants = granted(r, name, goal, budget)?;
     let entry = format!("{name}=");
     let at = goal.at();
     let entries: Vec<String> = entries
@@ -248,15 +369,14 @@ fn plan(
             None => w.to_string(),
         })
         .collect();
-    let grants = value.trim_matches('"').to_string();
     Ok(vec![
         ("TEHAS_PLUGINS".to_string(), Some(entries.join(" "))),
-        (setting.to_string(), Some(grants)),
+        grants,
     ])
 }
 
-/// The entry of the accepted signed list for the plugin at a commit.
-pub type Vetted<'a> = dyn Fn(&str) -> Option<&'a vetted::Entry> + 'a;
+/// The entry of the accepted signed list for the plugin named, at a commit.
+pub type Vetted<'a> = dyn Fn(&str, &str) -> Option<&'a vetted::Entry> + 'a;
 
 /// The verb, run. Ok is what is said at the end.
 pub fn run(
@@ -279,46 +399,23 @@ pub fn run(
         Ok(goal) => goal,
         Err(done) => return Ok(done),
     };
-    let to = match &goal.tag {
-        Some(tag) => format!("{tag} ({})", goal.commit),
-        None => goal.commit.clone(),
-    };
+    let to = goal.shown();
     let pin = of.pin.clone().unwrap_or_else(|| Pin {
         name: of.entry.name.clone(),
         url: of.entry.url.clone(),
         commit: goal.commit.clone(),
     });
-    let look = review::Given {
-        vetted: vetted(&goal.commit),
-        ..*look
-    };
-    let mut r = review::review(x, &look, &pin, &goal.commit)
-        .map_err(|why| Refused(exit::FAILED, format!("{why}; nothing is written")))?;
-    if let Some(tag) = &goal.tag {
-        r = r.of_version(tag);
-    }
     let same = match (&of.entry.at, &goal.tag) {
         (At::Version(at), Some(tag)) => at == tag,
         (At::Commit(at), None) => *at == goal.commit,
         _ => false,
     };
-    r.set = same;
+    let look = review::Given {
+        vetted: vetted(name, &goal.commit),
+        ..*look
+    };
+    let mut r = judged(x, g.home, &look, (&pin, &goal, same), person)?;
     let off = plugin::off_list(&get("TEHAS_PLUGINS_OFF")).map_err(usage)?;
-    // The plugins' step asks this too, after the lines are written.
-    let manifest = r.reading.manifest.as_ref();
-    let unmet = manifest.and_then(|m| prepare::tehas_unmet(g.home, m));
-    r.reading.refusals.extend(unmet);
-    let refusals = r.refusals();
-    if !refusals.is_empty() {
-        r.text().iter().for_each(|l| (person.tell)(l));
-        return Err(Refused(
-            exit::NO,
-            format!(
-                "{to} is refused: {}; nothing is written",
-                refusals.join("; ")
-            ),
-        ));
-    }
     let added = added(&r);
     let is = (Some(goal.commit.as_str()), "the version asked for is at");
     let is_off = off.iter().any(|n| n == name);
@@ -369,54 +466,16 @@ pub fn run(
     // The review names the lines by the grants it holds: these are the ones
     // that are written.
     r.grants = budget;
-    r.text().iter().for_each(|l| (person.tell)(l));
-    if !added.is_empty() {
-        (person.tell)(&format!(
-            "asked for and not granted before: {}",
-            added.join(", ")
-        ));
-    }
-    if let Some(Some(most)) = tokens_asked(r.asks()) {
-        let gets = asked.tokens.or(had).unwrap_or(most).min(most);
-        if let Some(had) = had.filter(|had| *had != gets) {
-            (person.tell)(&format!("it had model:{had}; it gets model:{gets}"));
-        }
-        if gets < most {
-            (person.tell)(&format!(
-                "it asks for model:{most}; it gets model:{gets}. To give it more: tehas plugin update {name} {} --tokens <number>",
-                goal.at()
-            ));
-        }
-    }
+    let tokens = (had, asked.tokens);
+    let how = format!("tehas plugin update {name} {}", goal.at());
+    told(&r, &added, tokens, &how, person);
     if asked.to.is_none() && of.version().is_none() {
         (person.tell)(&format!(
             "{name} is pinned at a commit now, so whether {to} is newer cannot be told"
         ));
     }
-    (person.tell)("Everyone signed in to a plugin's view signs in again.");
-    for (line, why) in &r.left {
-        (person.tell)(&format!("not checked here: {line}: {why}"));
-    }
-    if asked.yes == Some(goal.commit.as_str()) && !added.is_empty() {
-        return Err(Refused(
-            exit::NO,
-            format!(
-                "it asks for more than it was granted ({}), and --yes does not answer for that; nothing is written: run it without --yes",
-                added.join(", ")
-            ),
-        ));
-    }
-    // A first number is an ask that was not granted, which is told above.
-    if let (Some(_), Some(had), Some(n)) = (asked.yes, had, asked.tokens) {
-        if n > had {
-            return Err(Refused(
-                exit::NO,
-                format!(
-                    "it had model:{had}, and --yes does not answer for more; nothing is written: run it without --yes"
-                ),
-            ));
-        }
-    }
+    let yes = asked.yes == Some(goal.commit.as_str());
+    beyond_yes(yes, &added, tokens)?;
     agreed(is, asked.yes, person.ask)?;
     let _held = hold(g.home)?;
     edit.write().map_err(unwritten)?;
@@ -428,26 +487,6 @@ pub fn run(
     }
     applied(x, (name, &goal.commit), person, step)?;
     Ok(format!("{name} is at {to}"))
-}
-
-/// `tehas plugin update`.
-pub fn main(g: &Given, look: &review::Given, vetted: &Vetted, asked: Asked, step: &mut Step) -> u8 {
-    let mut host = crate::settings::quiet_host(g.bash);
-    let person = &mut Person {
-        ask: &mut super::change::ask,
-        tell: &mut |line| eprintln!("{line}"),
-    };
-    let x = &mut super::exec::Host;
-    match run(x, &mut host, g, (look, vetted), asked, person, step) {
-        Ok(done) => {
-            tehas_core::outln!("{done}");
-            exit::OK
-        }
-        Err(Refused(rc, why)) => {
-            eprintln!("tehas plugin update: {}: {why}", asked.name);
-            rc
-        }
-    }
 }
 
 #[cfg(test)]
@@ -600,7 +639,7 @@ mod tests {
             &mut f.x,
             &mut host,
             &given,
-            (&look, &|_| None),
+            (&look, &|_, _| None),
             asked,
             person,
             step,

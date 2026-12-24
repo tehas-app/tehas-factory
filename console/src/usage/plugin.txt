@@ -3,13 +3,14 @@ tehas plugin: the plugins of this factory, as its settings set them.
 With the feature off the list, tehas plugin and its --json form, still
 answers: each plugin is off with the reason that the feature needs
 TEHAS_PLUGIN=on, and the adapter has its own row. The seven verbs that
-need the feature exit 78, and check works. With TEHAS_PLUGIN=on the
+need the feature exit 78, and check and enable work. With TEHAS_PLUGIN=on the
 verbs run their real work and the list shows what tehas update left.
 
 Usage: tehas plugin [--json]
        tehas plugin review <name> [<commit>|<version>] [--json]
        tehas plugin skills [--chat <chat>] [--json]
        tehas plugin check <dir> [--json]
+       tehas plugin enable <address>[@<version>|@<commit>] [--tokens <number>] [--yes <commit>]
        tehas plugin disable <name> [--yes <commit>]
        tehas plugin remove <name> [--yes <commit>]
        tehas plugin update <name> [<version>|<commit>] [--tokens <number>] [--yes <commit>]
@@ -99,6 +100,21 @@ check reads a plugin's folder on this machine as review reads a commit: the
 manifest and its skills' text, each ask known and not reserved. It needs no
 settings, runs no git or docker, reaches no network and works with the
 feature off. It reads only regular files of the folder, through no link.
+
+enable turns a plugin on from the https address of its repository, at a
+version, a commit or, with none named, the newest final release. It takes
+the plugin's name from the manifest, shows what review shows and the lines
+it writes to instance.env, asks for one yes and runs the plugins' step of
+tehas update. A plugin on TEHAS_PLUGINS_OFF comes back at the version it is
+pinned at when none is named. With plugins off in this factory it turns them
+on, names each other plugin that starts with it, and says that nothing runs
+until tehas update. A no leaves nothing of the plugin on the host.
+
+--tokens and --yes are as for update: --yes answers for no ask that was not
+granted before, so a new plugin that asks for something needs a person, and
+for no other plugin that starts too. Exit 0 written, or on in the settings
+already; 64 no address that the settings take, or the plugin is there at
+another version, which update moves; 1, 3, 75 and 78 as update.
 
 disable turns a plugin off at once: it adds the name to TEHAS_PLUGINS_OFF in
 instance.env, takes its views off the menu and restarts the gate. Its pin,

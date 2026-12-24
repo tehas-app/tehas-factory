@@ -366,7 +366,7 @@ impl Review {
 /// whole so the operator can read it, and the tarballs an upstream check
 /// fetches. The folder is the account's alone and removed when the review
 /// ends.
-fn scratch_dir() -> Result<PathBuf, String> {
+pub(super) fn scratch_dir() -> Result<PathBuf, String> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static N: AtomicUsize = AtomicUsize::new(0);
     let base = std::env::temp_dir().join(format!(

@@ -164,6 +164,15 @@ pub fn line(name: &str, value: &str) -> String {
     format!("{name}={quote}{value}{quote}")
 }
 
+/// The `changes` as a person is told of them, a line each.
+pub fn shown(changes: &[Change]) -> Vec<String> {
+    let of = changes.iter().map(|(name, value)| match value {
+        Some(value) => format!("  {}", line(name, value)),
+        None => format!("  the line of {name} is taken out"),
+    });
+    of.collect()
+}
+
 /// The file with `pairs` set in it, from the environment `start`, or why
 /// not. `who` is the command a refusal names.
 pub fn checked(

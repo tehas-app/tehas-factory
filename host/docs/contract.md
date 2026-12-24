@@ -279,7 +279,16 @@ told, and it says so. The tokens of a `model` grant are the lower of the
 plugin's ask and the grant there is; `--tokens` names less, or more up to the
 ask, which `--yes` does not answer for. Settings that name the version already
 are not written again: the step runs without a question when the plugin is not
-on. The same marks stop it with 78. Adopter action: none.
+on. The same marks stop it with 78.
+
+`tehas plugin enable <address>[@<version>|@<commit>]`, with the same two flags,
+asks for one yes and writes the same two lines for a plugin that is not there,
+under the name its manifest gives, or for one that `TEHAS_PLUGINS_OFF` names,
+whose name it takes off that line. With `TEHAS_PLUGIN` off it writes
+`TEHAS_PLUGIN=on` too, names each other plugin that starts, and runs nothing:
+`tehas update` does. Its `--yes` does not answer for those other plugins, nor
+for an ask that was not granted before. The same marks stop it with 78. Adopter
+action: none.
 
 ## Public and internal
 
@@ -3082,12 +3091,12 @@ its result, and has statuses of its own beside them. Here 3 is tehas's own
 
 | Status | When |
 | --- | --- |
-| 0 | The list was answered, or `check` found the folder keeping the rules. `take`: the commit is in the plugin's store whole, taken now or there already. `disable` and `remove`: done, or `disable` of a plugin that is on the off-list already, which it turns off where the host still serves it. `update`: written and applied, there already, or nothing newer to go to. A plugin on the off-list is moved and stays off. While a release holds the feature the list shows the adapter's row and each plugin `off` with the reason, and runs no plugin |
-| 1 | `check` could not write its answer. `take`: the host failed, such as a full disk or git not starting; the pack was not judged, and nothing of it was kept. `disable` and `remove`: the host failed; the line on standard error says whether the settings are written. `update`: the same, or the repository did not answer or has no such tag, or the plugins' step refused this plugin; another plugin refused is told and no failure |
-| 3 | `check` refused the folder: a rule of the manifest, a skill's text or `dist/` broken, or the folder holds no manifest that can be read. `take` refused the pack, git stopped by its memory limit among the reasons, and kept nothing of it: the same pack is refused again. `disable` and `remove`: `--yes` names another commit than the one that runs, or no grants line names that one; nothing was written. `update`: the version is refused, `--yes` names another commit, or an ask is added or the model's tokens go up with it, `--tokens` names more than the plugin asks for or a plugin that does not ask for the model, or the repository has no final release to go to; nothing was written |
-| 64 | An argument it does not know. `take`: a name or a commit of another shape. `disable`, `remove` and `update`: the same, or a name `TEHAS_PLUGINS` does not hold |
-| 75 | `take`: an update, another `take`, or one of the other verbs that write is running, or the 120 seconds were over; nothing of the pack was kept, and the same command may pass later. `disable`, `remove` and `update`: nobody said yes, an update, a `take` or another of the three is running, or `instance.env` changed meanwhile; nothing was written |
-| 78 | The feature is held off and the verb needs it: `review`, `skills`, `take`, `disable`, `remove`, `update` and `test`; `disable`, `remove` and `update`: another program writes this factory's settings, or the settings they would leave are refused; nothing was written; `take`: the settings pin no plugin of that name, or pin it at another commit; the settings are missing or malformed, `TEHAS_PLUGIN=on` among them; or `TEHAS_HOME` is not set and the verb reads it |
+| 0 | The list was answered, or `check` found the folder keeping the rules. `take`: the commit is in the plugin's store whole, taken now or there already. `disable` and `remove`: done, or `disable` of a plugin that is on the off-list already, which it turns off where the host still serves it. `update`: written and applied, there already, or nothing newer to go to. A plugin on the off-list is moved and stays off. `enable`: written and applied, written with plugins off until now, which the answer says, or on in the settings already. While a release holds the feature the list shows the adapter's row and each plugin `off` with the reason, and runs no plugin |
+| 1 | `check` could not write its answer. `take`: the host failed, such as a full disk or git not starting; the pack was not judged, and nothing of it was kept. `disable` and `remove`: the host failed; the line on standard error says whether the settings are written. `update`: the same, or the repository did not answer or has no such tag, or the plugins' step refused this plugin; another plugin refused is told and no failure. `enable`: as `update` |
+| 3 | `check` refused the folder: a rule of the manifest, a skill's text or `dist/` broken, or the folder holds no manifest that can be read. `take` refused the pack, git stopped by its memory limit among the reasons, and kept nothing of it: the same pack is refused again. `disable` and `remove`: `--yes` names another commit than the one that runs, or no grants line names that one; nothing was written. `update`: the version is refused, `--yes` names another commit, or an ask is added or the model's tokens go up with it, `--tokens` names more than the plugin asks for or a plugin that does not ask for the model, or the repository has no final release to go to; nothing was written. `enable`: the same, its manifest gives no name that can be used or one that another plugin has, or `--yes` and other plugins would start |
+| 64 | An argument it does not know. `take`: a name or a commit of another shape. `disable`, `remove` and `update`: the same, or a name `TEHAS_PLUGINS` does not hold. `enable`: an address that `TEHAS_PLUGINS` does not take, or a plugin that is on at another version |
+| 75 | `take`: an update, another `take`, or one of the other verbs that write is running, or the 120 seconds were over; nothing of the pack was kept, and the same command may pass later. `enable`, `disable`, `remove` and `update`: nobody said yes, an update, a `take` or another of the four is running, or `instance.env` changed meanwhile; nothing was written |
+| 78 | The feature is held off and the verb needs it: `review`, `skills`, `take`, `disable`, `remove`, `update` and `test`; `enable` where this release does not turn plugins on; `enable`, `disable`, `remove` and `update`: another program writes this factory's settings, or the settings they would leave are refused; nothing was written; `take`: the settings pin no plugin of that name, or pin it at another commit; the settings are missing or malformed, `TEHAS_PLUGIN=on` among them; or `TEHAS_HOME` is not set and the verb reads it |
 
 `tehas plugin check <dir> --json` answers with one object,
 `api/plugin-check.schema.json`:

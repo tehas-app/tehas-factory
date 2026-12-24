@@ -95,7 +95,7 @@ struct Plan {
 
 /// The names of `list`, one space apart, without `name`; None when it was
 /// the last.
-fn less(list: &str, is: &dyn Fn(&str) -> bool) -> Option<String> {
+pub(super) fn less(list: &str, is: &dyn Fn(&str) -> bool) -> Option<String> {
     let left: Vec<&str> = list.split_ascii_whitespace().filter(|w| !is(w)).collect();
     (!left.is_empty()).then(|| left.join(" "))
 }
@@ -117,7 +117,7 @@ fn plan(get: &dyn Fn(&str) -> String, verb: Verb, name: &str) -> Result<Plan, St
                 vec![(OFF.to_string(), Some(all.join(" ")))],
                 vec![
                     format!("Off: this host serves nothing of {name}: no view, no skill, no hook."),
-                    format!("Stays: its pin, its grants, {folder} and its runs. To turn it on again, take its name out of {OFF} and run tehas update."),
+                    format!("Stays: its pin, its grants, {folder} and its runs. To turn it on again: tehas plugin enable {}", of.entry.url),
                 ],
             )
         }
@@ -153,10 +153,7 @@ fn plan(get: &dyn Fn(&str) -> String, verb: Verb, name: &str) -> Result<Plan, St
 /// The lines a person says yes to.
 fn shown(verb: Verb, name: &str, plan: &Plan) -> Vec<String> {
     let mut out = vec![format!("{} {name}. In instance.env:", verb.word())];
-    out.extend(plan.changes.iter().map(|(n, v)| match v {
-        Some(v) => format!("  {}", instance_file::line(n, v)),
-        None => format!("  the line of {n} is taken out"),
-    }));
+    out.extend(instance_file::shown(&plan.changes));
     out.extend(plan.tells.iter().cloned());
     out.push("Everyone signed in to a plugin's view signs in again.".to_string());
     out

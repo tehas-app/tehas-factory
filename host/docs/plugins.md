@@ -135,6 +135,27 @@ pin. A grant taken away applies at the next `tehas update`. A plugin taken
 out of `TEHAS_PLUGINS` loses its view, its menu entry and its directory at
 the next update; its rows in the state store stay.
 
+### Turn one on
+
+`tehas plugin enable <address>` does the steps above that write: it takes the
+https address of the plugin's repository, with `@<version>` or `@<commit>`
+after it, or the newest final release when none is named. It shows what `tehas
+plugin review` shows and the lines it writes to `instance.env`, asks for one
+yes, writes them and runs the plugins' step of `tehas update`. The plugin's
+name is the one its manifest gives. Until the yes nothing of the plugin is
+kept on the host.
+
+With plugins off in the factory the lines have `TEHAS_PLUGIN=on` among them,
+and the question names every other plugin that this starts. The end then says
+that the plugin is not running yet: run `tehas update`, which installs the
+gate.
+
+`--tokens` and `--yes` are those of [`update`](#move-one-to-another-version).
+`--yes` answers for no ask that nobody has granted, so a new plugin that asks
+for something needs a person at a terminal. A view still needs `TEHAS_DOMAIN`
+and `TEHAS_PLUGIN_ACCESS` first: without them the command writes nothing and
+says which is missing.
+
 ### Move one to another version
 
 `tehas plugin update <name>` moves a plugin to the newest final release of its
@@ -172,8 +193,8 @@ it writes to `TEHAS_PLUGINS_OFF`, asks for one yes, takes the plugin's views
 off the menu and restarts the gate, so everyone signed in to a plugin's view
 signs in again. The pin, the grants, the folder and the runs stay. For a name
 that is on the list already it writes nothing and asks nothing, and turns the
-plugin off if the host still serves it. To turn a plugin on again, take its name out of
-`TEHAS_PLUGINS_OFF` and run `tehas update`.
+plugin off if the host still serves it. To turn a plugin on again, run `tehas
+plugin enable` with its address: it comes back at the version it is pinned at.
 
 `tehas plugin remove <name>` takes the pin, the grants and the folder away.
 The runs stay in the state store.

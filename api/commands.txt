@@ -52,6 +52,8 @@ plan --answer --brief --comment --keep --kind --out --session internal=--answer,
 plugin --json
 plugin check --json
 plugin disable --yes
+plugin enable --tokens
+plugin enable --yes
 plugin remove --yes
 plugin review --json
 plugin skills --chat --json

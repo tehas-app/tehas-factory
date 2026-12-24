@@ -223,6 +223,11 @@ fn every_other_verb_stops_while_the_feature_is_off() {
             "{words:?}: {err}"
         );
     }
+    // `enable` turns the feature on, so it goes on to ask the repository.
+    let gone = "https://127.0.0.1:1/acme/guard@v1.0.0";
+    let (rc, out, err) = h.tehas(&["plugin", "enable", gone]);
+    assert_eq!((rc, out.as_str()), (1, ""), "{err}");
+    assert!(err.contains("nothing is written"), "{err}");
 }
 
 /// TEHAS_PLUGIN=on loads, and the list answers with the plugin of the
@@ -488,6 +493,17 @@ fn disable_and_remove_write_the_settings_after_a_yes() {
     let both = ["update", "guard", "--yes", PIN, "--tokens", "5"];
     refused(&both, 64, "names no such plugin");
     refused(&["update", "guard"], 64, "names no such plugin");
+    let gone = "https://127.0.0.1:1/acme/guard";
+    refused(&["enable"], 64, "usage");
+    refused(&["enable", gone, "v1.0.0"], 64, "usage");
+    refused(&["enable", "guard"], 64, "expected an https:// address");
+    refused(&["enable", gone], 1, "nothing is written");
+    let there = "https://github.com/acme/floorplan@v9.0.0";
+    refused(
+        &["enable", there],
+        64,
+        "tehas plugin update floorplan v9.0.0",
+    );
     for verb in ["disable", "remove"] {
         refused(&[verb], 64, "usage");
         refused(&[verb, "floorplan", "--yes"], 64, "usage");
@@ -509,6 +525,7 @@ fn disable_and_remove_write_the_settings_after_a_yes() {
         "TEHAS_MANAGER_VERSION",
     );
     refused(&["update", "floorplan"], 78, "TEHAS_MANAGER_VERSION");
+    refused(&["enable", gone], 78, "TEHAS_MANAGER_VERSION");
     fs::remove_file(marks.join("env")).unwrap();
     let done = |verb: &str| {
         let (rc, out, err) = h.tehas(&["plugin", verb, "floorplan", "--yes", PIN]);
