@@ -1302,7 +1302,7 @@ mod tests {
     #[test]
     fn a_running_gate_is_restarted_and_a_failure_said() {
         let (home, mut x) = good("plugin-update-gate", &[]);
-        x.on("systemctl", ok(""));
+        x.on(SYSTEMCTL_BIN, ok(""));
         let get = on(&[]);
         step(&mut x, &home, &home, &get);
         assert!(x.ran_any("systemctl --user try-restart tehas-plugin-gate.service"));

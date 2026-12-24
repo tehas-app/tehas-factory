@@ -299,7 +299,7 @@ mod tests {
     use super::*;
     use tehas_core::home::{Home, Live, State};
     use tehas_core::testdir::TestDir;
-    use tehas_core::testing::SYSTEMCTL_BIN;
+    use tehas_core::testing::{GIT_BIN, SYSTEMCTL_BIN};
 
     const A: &str = "0123456789abcdef0123456789abcdef01234567";
     const B: &str = "89abcdef0123456789abcdef0123456789abcdef";
@@ -401,7 +401,7 @@ mod tests {
             "{SYSTEMCTL_BIN} --user try-restart {}",
             update::GATE
         )));
-        assert!(!f.x.ran_any("git"), "no repository is asked");
+        assert!(!f.x.ran_any(GIT_BIN), "no repository is asked");
     }
 
     #[test]
