@@ -325,26 +325,28 @@ pub(crate) fn person_of(item: &Item) -> Option<(u64, Token, tehas_ports::Account
 /// method word the call frame names: these alone are answered under a
 /// lent person credential, on the console socket alone. They are what an
 /// industry's workshop asks as a person: the person's own identity, the
-/// project's facts, one work item read, what a ticket is and who filed
-/// the recent ones, the ticket writes and change writes the press makes
+/// project's facts, what a ticket is and who filed the recent ones, the ticket writes and change writes the press makes
 /// under the person's own name, the three ticket writes a person asks of
 /// their own hand: a part added, a target set, a target edited, and what
 /// a person's own session asks of a change as a cycle does: its diff, the
 /// ways the project lets it merge, a draft made or undone, and a merge
-/// that sets its subject or drops its head. The last twenty-two are what the
+/// that sets its subject or drops its head. The last twenty-five are what the
 /// container of a person's dev session asks through its forge.sock: an
 /// issue read, found, opened, edited, answered and labelled, a change
-/// listed, read, opened, edited and answered, and the workflow runs listed
-/// and read.
+/// listed, read, opened, edited and answered, the workflow runs listed
+/// and read, the names of the labels, and what the reads of an issue and of
+/// a change do not tell.
+/// No method of the board stands here: its records hold the fields
+/// `untold` names, and a board's handle has no `untold` to say that a
+/// person's reads do not tell them.
 /// Any other method of a person's handle is `Forbidden` before anything
 /// is sent; I-P14 checks this list. A method here is allowed to be asked,
 /// not promised an answer: the adapter host's own rule of a person's call
 /// refuses whole one whose routes leave the instance or send a stored
 /// document.
-pub const PERSON_METHODS: [(&str, &str); 39] = [
+pub const PERSON_METHODS: [(&str, &str); 41] = [
     ("identity", "me"),
     ("code-host", "facts"),
-    ("board", "work-item"),
     ("tickets", "what-is"),
     ("tickets", "filed-by"),
     ("ticket-writes", "file"),
@@ -379,8 +381,11 @@ pub const PERSON_METHODS: [(&str, &str); 39] = [
     ("code-host-writes", "open-change"),
     ("code-host-writes", "edit-change"),
     ("code-host-writes", "comment-change"),
-    ("runs", "list-runs"),
+    ("runs", "recent"),
     ("runs", "run"),
+    ("tickets", "label-names"),
+    ("blueprints", "untold"),
+    ("code-host", "untold"),
 ];
 
 /// The one method that is no port method's own: a handle's open, which
@@ -1285,7 +1290,7 @@ mod tests {
 
     /// The methods a person's dev session joined for its forge.sock: each
     /// for one line of the container's code host command.
-    const OF_A_SESSION: [(&str, &str); 22] = [
+    const OF_A_SESSION: [(&str, &str); 25] = [
         ("blueprints", "blueprint"),
         ("blueprints", "comments"),
         ("blueprints", "search"),
@@ -1306,8 +1311,11 @@ mod tests {
         ("code-host-writes", "open-change"),
         ("code-host-writes", "edit-change"),
         ("code-host-writes", "comment-change"),
-        ("runs", "list-runs"),
+        ("runs", "recent"),
         ("runs", "run"),
+        ("tickets", "label-names"),
+        ("blueprints", "untold"),
+        ("code-host", "untold"),
     ];
 
     /// The list is served and nothing else is: a frame's method
@@ -1323,7 +1331,7 @@ mod tests {
         for (port, method) in OF_A_SESSION {
             assert!(serves_person(port, method), "{port}.{method}");
         }
-        assert_eq!(PERSON_METHODS.len(), 17 + OF_A_SESSION.len(), "no more");
+        assert_eq!(PERSON_METHODS.len(), 16 + OF_A_SESSION.len(), "no more");
         for (port, method) in [
             ("tickets", "list"),
             ("tickets", "search"),
@@ -1346,8 +1354,11 @@ mod tests {
             ("code-host-writes", "close-change"),
             ("code-host-writes", "tag"),
             ("identity", "standing"),
+            ("board", "work-item"),
+            ("board", "work_item"),
+            ("board", "work-items"),
             ("board", "open-work"),
-            ("board", "open_work"),
+            ("board", "open"),
             ("runs", "runs"),
             ("runs", "take-reports"),
             ("site", "meter"),
@@ -1366,12 +1377,22 @@ mod tests {
         }
         // A handle's open stands where its port does: no port off the
         // list opens at all.
-        for port in ["tickets", "ticket-writes", "board", "blueprints", "runs"] {
+        for port in ["tickets", "ticket-writes", "blueprints", "runs"] {
             assert!(opens_person(port), "a person opens {port}");
         }
-        for port in ["site", "mint", "credential", ""] {
+        for port in ["site", "board", "mint", "credential", ""] {
             assert!(!opens_person(port), "a port of none: {port}");
         }
+    }
+
+    /// No method of the board is a person's: its records hold a text's last
+    /// edit and what a change closes, which a person's reads may not tell,
+    /// and its handle has no `untold` to say so.
+    #[test]
+    fn no_method_of_the_board_is_a_persons() {
+        let board: Vec<_> = PERSON_METHODS.iter().filter(|r| r.0 == "board").collect();
+        assert!(board.is_empty(), "{board:?}");
+        assert!(!opens_person("board"));
     }
 
     /// The table's `blueprint-writes.open` is a blueprint's open by another

@@ -102,7 +102,7 @@ pub fn retyped(port: Port, method: &str, args: &Item) -> Result<Call, Unsent> {
         }
         (Port::Tickets, "ticket") => again::<(p::TicketKey, p::Depth, Option<p::Window>)>(args),
         (Port::Tickets, "recent") => again::<(p::Filter, NonZeroU32)>(args),
-        (Port::Tickets, "marks") => again::<(p::Bound,)>(args),
+        (Port::Tickets, "marks" | "label-names") => again::<(p::Bound,)>(args),
         (Port::Tickets, "link") => kept(args, |(what,): &mut (p::Cite,)| own_item(what)),
         (Port::Site, "read-page") => kept(args, |(page,): &mut (p::SitePage,)| own_page(page)),
         (Port::BlueprintWrites, "open-blueprint") => {
@@ -132,7 +132,9 @@ pub fn retyped(port: Port, method: &str, args: &Item) -> Result<Call, Unsent> {
         ),
         (Port::TicketWrites, "mark" | "unmark") => again::<(p::TicketKey, p::Mark)>(args),
         (Port::TicketWrites, "ensure-mark") => again::<(p::MarkSpec,)>(args),
-        (Port::CodeHost, "facts" | "merge-ways") | (Port::Identity, "me") => again::<()>(args),
+        (Port::CodeHost, "facts" | "merge-ways" | "untold")
+        | (Port::Blueprints, "untold")
+        | (Port::Identity, "me") => again::<()>(args),
         (Port::CodeHost, "change" | "reviews" | "conversation") => {
             again::<(p::ChangeNo, p::Bound)>(args)
         }
@@ -174,7 +176,7 @@ pub fn retyped(port: Port, method: &str, args: &Item) -> Result<Call, Unsent> {
             Option<String>,
             bool,
         )>(args),
-        (Port::Runs, "list-runs") => again::<(p::RunFilter, NonZeroU32)>(args),
+        (Port::Runs, "recent") => again::<(p::RunFilter, NonZeroU32)>(args),
         (Port::Runs, "run") => again::<(p::RunId,)>(args),
         _ => Err(Unsent::Unlisted),
     };

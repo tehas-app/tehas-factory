@@ -4,20 +4,17 @@
 
 use std::io;
 use std::num::NonZeroU32;
-use std::path::Path;
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use tehas_adapter_api::VERSION as ADAPTER;
-use tehas_forge_supervise::wire::FORGE_MAX;
 use tehas_ports::{Account, BlueprintNo, Bound};
 
 use super::{change, change_writes, code, run, ticket, ticket_writes};
 use super::{Answer, Flag, Given, Stop, Verb};
 use crate::calls::{self, Made};
-use crate::client::{too_large, Ask, Client};
+use crate::client::{Ask, Client};
 use crate::file;
-use crate::limit::within;
 use crate::words::{json_line, unseen, Call};
 use crate::{Io, FORGE};
 
@@ -249,7 +246,7 @@ fn answer(call: &Call, data: &impl Serialize) -> Answer {
 
 /// Whether two accounts are one: by their ids where both have one, for a
 /// login can be renamed and taken.
-fn same(a: &Account, b: &Account) -> bool {
+pub(crate) fn same(a: &Account, b: &Account) -> bool {
     a.realm == b.realm
         && match (&a.id, &b.id) {
             (Some(a), Some(b)) => a == b,
@@ -292,35 +289,9 @@ pub(super) fn state(given: &Given<'_>) -> Result<Option<bool>, Stop> {
     }
 }
 
-/// The text of the body file, `-` for standard input, read to its end but
-/// no further than one byte past what a frame can hold, and within the time
-/// a run waits.
+/// The text of the body file, `-` for standard input.
 pub(super) fn body(given: &Given<'_>, io: &mut Io<'_>) -> Result<String, Stop> {
     let path = given.value(BODY).unwrap_or_default();
-    let most = u64::try_from(FORGE_MAX).unwrap_or(u64::MAX);
-    let stdin = (path == "-").then(|| std::mem::replace(&mut io.stdin, Box::new(io::empty())));
-    let named = path.to_string();
-    let read = within(io.wait, move || match stdin {
-        Some(stdin) => file::taken(stdin, most),
-        None => file::read(Path::new(&named), most),
-    });
-    let bytes = match read {
-        Some(Ok(bytes)) => bytes,
-        Some(Err(why)) => {
-            return Err(Stop::Usage(format!(
-                "cannot read the body file '{path}': {why}"
-            )))
-        }
-        None => {
-            return Err(Stop::Usage(format!(
-                "the body file '{path}' did not end within {:?}; nothing was sent",
-                io.wait
-            )))
-        }
-    };
-    if bytes.len() > FORGE_MAX {
-        return Err(Stop::Usage(too_large(bytes.len())));
-    }
-    String::from_utf8(bytes)
-        .map_err(|_| Stop::Usage(format!("the body file '{path}' is not UTF-8 text")))
+    let stdin = std::mem::replace(&mut io.stdin, Box::new(io::empty()));
+    file::body(path, stdin, io.wait).map_err(Stop::Usage)
 }

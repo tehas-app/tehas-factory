@@ -43,7 +43,7 @@ fn a_cycle_writes_blueprints_and_tickets_on_the_app_token_as_the_cycle() {
             (Port::CodeHostWrites, "set-draft"),
             (Port::CodeHostWrites, "change"),
             (Port::Blueprints, "search"),
-            (Port::Runs, "list-runs"),
+            (Port::Runs, "recent"),
             (Port::Identity, "me"),
         ] {
             assert_eq!(
@@ -135,10 +135,12 @@ fn a_persons_session_admits_the_persons_methods_alone_on_the_persons_token() {
         for method in WORDS {
             match decide(&who, port, method) {
                 Ok(l) => {
-                    // An address sends nothing, so it is lent nothing and
-                    // needs no place on the list of the person's token.
+                    // A row that sends nothing is lent nothing, and an
+                    // address needs no place on the list of the person's
+                    // token.
                     let address = ["link", "read-page"].contains(&method);
-                    let from = (!address).then_some(Source::Person);
+                    let unsent = address || method == "untold";
+                    let from = (!unsent).then_some(Source::Person);
                     let by = by.clone();
                     assert_eq!(l, Lent { from, by });
                     assert_eq!(serves_person(port.name(), method), !address, "{method}");

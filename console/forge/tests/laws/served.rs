@@ -37,6 +37,20 @@ pub struct Forge {
 
 impl Forge {
     pub fn on(world: &World) -> Forge {
+        Forge::with(world, false, Who::Cycle)
+    }
+
+    /// The same where the project lets a cycle merge.
+    pub fn merging(world: &World) -> Forge {
+        Forge::with(world, false, Who::CycleMerge)
+    }
+
+    /// The same on an instance that writes nothing.
+    pub fn read_only(world: &World) -> Forge {
+        Forge::with(world, true, Who::Cycle)
+    }
+
+    fn with(world: &World, read_only: bool, who: Who) -> Forge {
         use std::os::unix::fs::DirBuilderExt;
         let served = Served::temp(Arc::new(FakeSite::new(world))).expect("served");
         let dir = TestDir::short();
@@ -49,16 +63,16 @@ impl Forge {
         let edge = Edge {
             sock_dir: served.dir().to_path_buf(),
             socket: Serve::Caller(Socket::Cycle),
-            who: Who::Cycle,
+            who,
             lender: Arc::new(Lends),
             caller: Caller::new("forge"),
             bot: None,
             bound: Duration::from_secs(30),
             held: Arc::new(Held::default()),
-            rules: Some(Arc::new(Rules::new(3, false))),
+            rules: Some(Arc::new(Rules::new(3, read_only))),
             pin: Ok(None),
             own: Arc::default(),
-            read_only: false,
+            read_only,
         };
         let listener = start::bind(&at).expect("binds");
         let sock = at.join(start::SOCKET);
@@ -217,9 +231,10 @@ fn every_served_row_is_answered_through_a_supervisor() {
 }
 
 #[test]
-fn what_is_not_there_and_a_list_of_labels_print_nothing() {
-    let world = world();
-    // A label no mark can name, which the port's list of marks leaves out.
+fn what_is_not_there_prints_nothing_and_every_label_has_its_name() {
+    let world = world().project_label("wont fix");
+    // A label no mark can name, which the port's list of marks leaves out,
+    // and one no ticket carries.
     world.label(&p::TicketKey::Number(3.try_into().unwrap()), "c++");
     let forge = Forge::on(&world);
     let (status, out, err) = run_gh(&forge.sock, &["issue", "view", "99", "--json", "body"]);
@@ -230,8 +245,11 @@ fn what_is_not_there_and_a_list_of_labels_print_nothing() {
         "{\"labels\":[{\"name\":\"area:docs\"},{\"name\":\"c++\"}]}\n"
     );
     let line = ["label", "list", "--limit", "1000", "--json", "name"];
-    let (status, out, err) = run_gh(&forge.sock, &line);
-    assert_eq!((status, out.as_str()), (10, ""), "{err}");
+    let names: serde_json::Value = serde_json::from_str(&forge.gh(&line)).unwrap();
+    for name in ["area:docs", "c++", "wont fix"] {
+        let row = serde_json::json!({ "name": name });
+        assert!(names.as_array().unwrap().contains(&row), "{name}: {names}");
+    }
 }
 
 #[test]

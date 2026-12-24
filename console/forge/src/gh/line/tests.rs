@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use super::*;
 
 const ROW: Line = Line {
@@ -70,4 +72,31 @@ fn a_field_that_is_not_known_takes_the_line_out_of_the_row() {
     for said in ["", "a,", "a,c", "a, b", "A"] {
         assert_eq!(fields(said), None, "{said:?}");
     }
+}
+
+/// Each command of api/commands.txt that is a container's, with its flags,
+/// is what the rows take.
+#[test]
+fn the_rows_take_the_flags_of_the_list_of_commands() {
+    let list = include_str!("../../../../../api/commands.txt");
+    let mut listed = BTreeMap::<String, BTreeSet<&str>>::new();
+    for line in list.lines().filter_map(|l| l.strip_prefix("gh ")) {
+        let words = line.split(' ').filter(|w| !w.starts_with("building="));
+        let (flags, name): (Vec<_>, Vec<_>) = words.partition(|w| w.starts_with('-'));
+        listed.insert(name.join(" "), flags.into_iter().collect());
+    }
+    let mut taken = BTreeMap::<String, BTreeSet<&str>>::new();
+    for row in crate::gh::rows().filter(|row| row.served()) {
+        let words = row.words.iter().copied();
+        let (flags, name): (Vec<_>, Vec<_>) = words.partition(|w| w.starts_with('-'));
+        let all = taken.entry(name.join(" ")).or_default();
+        all.extend(flags);
+        all.extend(
+            row.flags
+                .iter()
+                .flat_map(|f| [Some(f.name), f.also])
+                .flatten(),
+        );
+    }
+    assert_eq!(taken, listed);
 }

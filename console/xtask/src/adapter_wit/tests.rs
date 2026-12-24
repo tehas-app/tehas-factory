@@ -462,6 +462,7 @@ fn the_ports_board_holds_its_joined_reads_and_the_provided_as_blockers() {
             "take-reports: func() -> list<report>;",
             "open-work: func(ask: board-ask, bound: bound) -> result<open-work, outcome>;",
             "work-item: func(key: ticket-key, ask: board-ask) -> result<work-item, outcome>;",
+            "work-items: func(keys: list<ticket-key>, ask: board-ask) -> list<tuple<ticket-key, result<work-item, outcome>>>;",
             "closed-work: func(ask: board-ask, since: at, bound: bound) -> result<whole-tuple-ticket-key-result-work-item-outcome, outcome>;",
             "target-work: func(ask: board-ask, target: target-id, bound: bound) -> result<whole-tuple-ticket-key-result-work-item-outcome, outcome>;",
             "open-changes: func(ask: change-ask, bound: bound) -> result<whole-change-item, outcome>;",
@@ -1176,7 +1177,7 @@ fn the_world_holds_the_runs_handle_and_its_port_name_waits() {
     for line in [
         "open: static func(by: actor, caller: caller) -> result<runs, outcome>;",
         "take-reports: func() -> list<report>;",
-        "list-runs: func(filter: run-filter, first: u32) -> result<took-run, outcome>;",
+        "recent: func(filter: run-filter, first: u32) -> result<took-run, outcome>;",
         "run: func(id: run-id) -> result<run, outcome>;",
     ] {
         assert!(runs.contains(line), "{line} in {runs}");

@@ -240,7 +240,7 @@ fn the_runs_are_read_through_the_socket_as_the_person() {
         ..p::RunFilter::default()
     };
     for (n, want, more) in [(1, vec![13], true), (5, vec![13, 11], false)] {
-        let read: p::Took<p::Run> = got(c, Port::Runs, "list-runs", page(&main, n));
+        let read: p::Took<p::Run> = got(c, Port::Runs, "recent", page(&main, n));
         let ids: Vec<u64> = read.items.iter().map(|r| r.id.get()).collect();
         assert_eq!((ids, read.more), (want, more));
     }
@@ -262,7 +262,7 @@ fn the_runs_of_an_adapter_without_them_are_told_as_not_served() {
     let mut c = Container::on(edge(host.dir.clone(), pat()));
     let one = encode(&(p::RunId::new(1).expect("a number"),)).expect("encodes");
     let list = page(&p::RunFilter::default(), 5).expect("encodes");
-    for (method, args) in [("list-runs", list), ("run", one)] {
+    for (method, args) in [("recent", list), ("run", one)] {
         c.ask(Port::Runs, method, args);
         let end = c.until_end();
         assert_eq!(end.len(), 1, "{end:?}");

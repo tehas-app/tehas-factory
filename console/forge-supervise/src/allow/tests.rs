@@ -127,15 +127,23 @@ fn the_code_hosts_writes_are_the_rulings_and_the_merges_need_the_grant() {
 }
 
 /// Of the site the project's page alone, and nothing but the two addresses
-/// is on a row that sends nothing.
+/// and what a read does not tell is on a row that sends nothing.
 #[test]
-fn the_two_addresses_alone_send_nothing() {
+fn the_addresses_and_what_is_not_told_alone_send_nothing() {
     let unsent: Vec<(Port, &str)> = ROWS
         .iter()
         .filter(|r| !r.sends)
         .map(|r| (r.port, r.method))
         .collect();
-    assert_eq!(unsent, [(Port::Tickets, "link"), (Port::Site, "read-page")]);
+    assert_eq!(
+        unsent,
+        [
+            (Port::Blueprints, "untold"),
+            (Port::Tickets, "link"),
+            (Port::Site, "read-page"),
+            (Port::CodeHost, "untold"),
+        ]
+    );
     let of_site = ROWS.iter().filter(|r| r.port == Port::Site).count();
     assert_eq!(of_site, 1);
     for method in ["page", "meter", "names-in", "project-of", "commit-email"] {

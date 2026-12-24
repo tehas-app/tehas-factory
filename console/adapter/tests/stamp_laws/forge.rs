@@ -63,7 +63,7 @@ const OPEN: Op = Op::Blueprints(BlueprintsOp::Open);
 const EDIT: Op = Op::Blueprints(BlueprintsOp::Edit);
 const COMMENT: Op = Op::Blueprints(BlueprintsOp::Comment);
 const CHANGE: Op = Op::CodeHost(CodeHostOp::OpenChange);
-const RUNS: Op = Op::Runs(RunsOp::Runs);
+const RUNS: Op = Op::Runs(RunsOp::Recent);
 
 /// A host with an upstream, and the requests that upstream read.
 struct Road {
@@ -200,7 +200,7 @@ fn change() -> (Port, &'static str, Item) {
 fn runs() -> (Port, &'static str, Item) {
     let one = std::num::NonZeroU32::new(1).expect("one");
     let args = tehas_adapter_api::typed::encode(&(p::RunFilter::default(), one)).expect("encodes");
-    (Port::Runs, "list-runs", args)
+    (Port::Runs, "recent", args)
 }
 
 /// The scope word of each request the upstream read, in order; no request

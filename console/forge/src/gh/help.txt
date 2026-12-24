@@ -11,6 +11,7 @@ these lines, with these flags and fields and no others:
       number, state, title, url; the issue that changed last comes first
   issue list --search WORDS [--state open|closed|all] --limit N --json FIELDS
       number, state, title, url; words alone, no qualifier such as in:title
+  label list --limit N --json name
   pr view N [-R OWNER/NAME] --json FIELDS [--jq .state|.title]
       author, baseRefName, body, createdAt, headRefName, headRefOid,
       isCrossRepository, isDraft, labels, mergeStateStatus, mergeable,
@@ -23,15 +24,41 @@ these lines, with these flags and fields and no others:
       baseRefName, body, headRefName, headRefOid, headRepository,
       isCrossRepository, labels, number, state, title, url
   pr diff N
+  pr checks N [-R OWNER/NAME] [--json FIELDS]
+      bucket, name, state; without --json a line for each check, and the
+      status is 1 where one failed and 8 where one has not ended
+  run list --branch BRANCH --limit 1 --json FIELDS
+      conclusion, databaseId, status, url
+  run view N --json FIELDS
+      conclusion, status
   repo view --json FIELDS [--jq .defaultBranchRef.name]
       defaultBranchRef, mergeCommitAllowed, nameWithOwner, rebaseMergeAllowed,
       squashMergeAllowed, url
   api repos/OWNER/NAME --jq .private
+  api graphql [--hostname HOST] -f NAME=VALUE... [-F number=N] -f query=TEXT
+      the two questions pi-rukas asks for its own comments on an issue, in
+      its own text to the letter, and no other
+  issue create --title TITLE --body-file FILE
+  issue comment N --body-file FILE
+  issue edit N (--body-file FILE | --add-label NAME | --remove-label NAME)
+      one change a line; these and the first three of pr print an address
+  pr create --title TITLE [--head [BASE...]BRANCH] [--base BASE]
+      (--body-file FILE | --body TEXT) [--draft]
+  pr comment N --body-file FILE
+  pr edit N --body-file FILE
+  pr merge N (--squash | --merge | --rebase) --match-head-commit COMMIT
+      [--delete-branch] [--subject TEXT]
+      only at that commit, its whole id; prints nothing
+  label create NAME --color HEX [--description TEXT] --force
   --version
 
-label list --limit N --json name ends 10 and asks nothing: the adapter's
-interface does not give the labels' own names yet. Every other line is refused
-with 64, and nothing is asked. The answers are of this container's project:
+These end 10, and nothing is asked: issue create with --label, label create
+without --force, a label's name with another character than letters, digits,
+spaces and - _ : . / or with more than 50, pr ready N [--undo], and pr edit N
+with --add-label or --remove-label. So does a line whose call this host's
+adapter does not serve, once it was asked, as label list with an adapter made
+for an older interface. Every other line is refused with 64, and nothing is
+asked. The answers are of this container's project:
 GH_REPO is not looked at, -R (--repo) with another project ends 1, and the
 current folder only says which branch is checked out. That branch's name is
 taken for its name at the code host: an upstream of another name in git's
@@ -52,9 +79,18 @@ What the code host's adapter does not give is left out and never made up:
                       stays 0
   --json reviews      id, authorAssociation, includesCreatedEdit,
                       reactionGroups, commit
+  pr checks           the time, the address and the description of a check;
+                      the state of one with a conclusion the adapter has no
+                      word for, whose bucket is pending
+  run list, run view  a conclusion the adapter has no word for, and an url it
+                      has none of
   repo view and --search
                       url, where the adapter has no address for it: one line on
                       standard error says so, and the status stays 0
+  label list          a label with no name, or with a name that is too long or
+                      has a control character: the others are printed, one
+                      line on standard error counts what is left out, and the
+                      status is 5
 Logins, and the project's name, may be in lower case. --search looks in titles
 and texts, not in comments. A list that may be cut ends 1 with one line,
 as pr list does where more than 1000 pull requests fit.
@@ -62,6 +98,15 @@ as pr list does where more than 1000 pull requests fit.
 mergeStateStatus is CLEAN only where the checks of the very commit that
 headRefOid prints passed, or it has none. Checks that run, failed or were
 cancelled are UNSTABLE. Where they cannot be read, or the head moves while
-they are, it is UNKNOWN.
+they are, it is UNKNOWN, and one line on standard error says why.
+
+pr merge takes no --subject for a pull request that another account opened. A
+merge that leaves its branch says so on standard error and ends 0.
+
+A write is sent once and never again by this program. One whose answer is lost
+ends 1, and its line says that it may have been made: look before you ask
+again. On a read-only instance a write changes nothing, says so on standard
+error and ends 0. In a cycle, labels are changed by nobody but its host: these
+lines end 1 there.
 
 Exit statuses:
