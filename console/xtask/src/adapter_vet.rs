@@ -80,7 +80,10 @@ pub struct Effects<'a> {
 /// The finished run: what the reader should see, and the verdict the
 /// pass ends on.
 pub struct Report {
-    /// Every line the tool prints, in order, plugin text escaped.
+    /// What the tool did not judge and tells its reader, printed first:
+    /// no difference and no verdict, plugin text escaped.
+    pub notes: Vec<String>,
+    /// Every line of the verdict, in order, plugin text escaped.
     pub lines: Vec<String>,
     /// The tool's own last line.
     pub last: &'static str,
@@ -97,7 +100,7 @@ pub fn run(args: &[String]) -> ExitCode {
     };
     match vet(&opts, &effects) {
         Ok(report) => {
-            for line in &report.lines {
+            for line in report.notes.iter().chain(&report.lines) {
                 outln!("{line}");
             }
             outln!("{}", report.last);
@@ -166,6 +169,8 @@ pub fn vet(opts: &Options, effects: &Effects<'_>) -> Result<Report, (u8, Vec<Str
             vec![format!("{} at {} cannot be read", DEFAULTS, opts.base)],
         )
     })?;
+    let mut notes = laws::unmeasured(&derived);
+    notes.extend(laws::answers_otherwise(&derived));
     let mut said = Vec::new();
     match lend::held(&current.entry, &derived.entry) {
         lend::Held::AsLent(with)
@@ -193,6 +198,7 @@ pub fn vet(opts: &Options, effects: &Effects<'_>) -> Result<Report, (u8, Vec<Str
         )?;
         said.append(&mut report.lines);
         report.lines = said;
+        report.notes = notes;
         return Ok(report);
     }
     let mut lines = Vec::new();
@@ -207,6 +213,7 @@ pub fn vet(opts: &Options, effects: &Effects<'_>) -> Result<Report, (u8, Vec<Str
     let verdicts = compare(effects, &pin, &opts.base, &derived, &base_bytes);
     said.extend(report_lines(&verdicts));
     Ok(Report {
+        notes,
         lines: said,
         last: verdicts.last_line(),
     })
@@ -400,6 +407,7 @@ fn write(
     std::fs::write(opts.root.join(PIN), pin_text).map_err(|e| (1, vec![format!("{PIN}: {e}")]))?;
     let verdicts = compare(effects, pin, &opts.base, &derived, base_bytes);
     Ok(Report {
+        notes: Vec::new(),
         lines: report_lines(&verdicts),
         last: verdicts.last_line(),
     })

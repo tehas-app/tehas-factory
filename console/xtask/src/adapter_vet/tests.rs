@@ -65,9 +65,9 @@ fn reach() -> Value {
         "locators": [],
         "exact": [{
             "origin": "api", "method": "GET", "path": "/v9/wardens/{keeper}",
-            "vars": {"keeper": {"ty": "login", "source": "argument"}},
+            "vars": {"keeper": {"ty": "login", "source": "adapter"}},
             "keys": {}, "body": null, "credential": "factory",
-            "methods": ["account.read"]
+            "methods": ["identity.account_by_login"]
         }],
         "persisted": {"origin": "api", "path": "/v9/ask"},
         "search": {
@@ -145,7 +145,7 @@ fn routes(with_items: bool) -> Value {
                 "operation": "Account", "kind": "rest", "method": "GET",
                 "path": "/v9/wardens/{keeper}", "origin": "api",
                 "pools": ["calls"], "credential": "factory",
-                "variables": [{"name": "keeper", "ty": "login", "source": "argument"}]
+                "variables": [{"name": "keeper", "ty": "login", "source": "adapter"}]
             },
             {
                 "operation": "Keep", "kind": "graphql", "type": "query", "method": "POST",
@@ -158,7 +158,7 @@ fn routes(with_items: bool) -> Value {
         ],
         "methods": {
             "board.read": {"credential": "factory", "writes": 0, "operations": ["Keep"]},
-            "account.read": {"credential": "factory", "writes": 0, "operations": ["Account"]}
+            "identity.account_by_login": {"credential": "factory", "writes": 0, "operations": ["Account"]}
         }
     });
     if with_items {
@@ -568,24 +568,24 @@ fn two_rows_of_one_place_each_used_by_one_route_are_both_read_used() {
     // use is asked at the place, on the credential and through a
     // shared method now, and both rows stand.
     let mut r = reach();
-    for (word, method) in [("one", "place.first"), ("two", "place.second")] {
+    for (word, method) in [("one", "code-host.first"), ("two", "code-host.second")] {
         r["exact"].as_array_mut().unwrap().push(json!({
             "origin": "api", "method": "GET", "path": format!("/v9/many/{{{word}}}"),
-            "vars": {word: {"ty": "login", "source": "argument"}},
+            "vars": {word: {"ty": "login", "source": "adapter"}},
             "keys": {}, "body": null, "credential": "factory",
             "methods": [method]
         }));
     }
     let mut table = routes(true);
     for (word, op, method) in [
-        ("one", "ManyOne", "place.first"),
-        ("two", "ManyTwo", "place.second"),
+        ("one", "ManyOne", "code-host.first"),
+        ("two", "ManyTwo", "code-host.second"),
     ] {
         table["routes"].as_array_mut().unwrap().push(json!({
             "operation": op, "kind": "rest", "method": "GET",
             "path": format!("/v9/many/{{{word}}}"), "origin": "api",
             "pools": ["calls"], "credential": "factory",
-            "variables": [{ "name": word, "ty": "login", "source": "argument" }]
+            "variables": [{ "name": word, "ty": "login", "source": "adapter" }]
         }));
         table["methods"][method] =
             json!({"credential": "factory", "writes": 0, "operations": [op]});
@@ -676,7 +676,7 @@ fn a_component_row_is_still_refused_without_a_shared_method() {
 /// The vet's words over one place: a row, a route and their shared
 /// method, each of the credential the spec names; the path's braces
 /// fill themselves, the owner and the name from the instance and
-/// every other word from the argument.
+/// every other word from the adapter.
 fn place_check(path: &str, row: &str, route: &str, method: (&str, &str), op: &str) -> Vec<String> {
     let (word, worn) = method;
     let (mut vars, mut variables) = (serde_json::Map::new(), Vec::new());
@@ -685,7 +685,7 @@ fn place_check(path: &str, row: &str, route: &str, method: (&str, &str), op: &st
         let (ty, source) = match name {
             "owner" => ("login", "instance"),
             "name" => ("label", "instance"),
-            _ => ("label", "argument"),
+            _ => ("label", "adapter"),
         };
         vars.insert(name.to_string(), json!({"ty": ty, "source": source}));
         variables.push(json!({"name": name, "ty": ty, "source": source}));
@@ -724,7 +724,7 @@ fn a_none_row_over_a_none_route_under_a_factory_method_is_read_used() {
         "/v9/pics/{key}",
         "none",
         "none",
-        ("pics.fetch", "factory"),
+        ("code-host.pics", "factory"),
         "Pics",
     );
     assert!(
@@ -912,15 +912,15 @@ fn a_write_variable_that_leaves_the_intent_is_wider() {
     // filled it before: the reach says so, and a reach difference lies
     // outside the closed list whole.
     let mut r = reach();
-    r["exact"][0]["vars"]["keeper"]["source"] = json!("adapter");
+    r["exact"][0]["vars"]["keeper"]["source"] = json!("argument");
     let a = files(
         &m_with_reach(&manifest(None), r),
         &routes(true),
         &operations(KEEP),
         None,
     );
-    let d = derive::entry(&a, &pin()).expect("it derives");
-    let base = derived(&fixture());
+    let base = derive::entry(&a, &pin()).expect("it derives");
+    let d = derived(&fixture());
     let lines = diff::entry_differences(&base.entry, &d.entry);
     assert!(
         lines
@@ -1154,6 +1154,98 @@ fn no_printed_line_reads_as_the_tools_own() {
     }
 }
 
+/// A list the table gives no fixed words for has no longest value. The
+/// tool says so by its name, and says nothing of a list whose words the
+/// table names or of a single value.
+#[test]
+fn a_list_of_no_fixed_words_is_named_as_not_measured() {
+    let listed = |words: Value| {
+        let text = "query Keep($owner: String!, $name: String!, $tags: [String!]) {\n shed(owner: $owner, name: $name) {\n shedId\n shedPath\n ledgers(tags: $tags) {\n nodes {\n yard {\n shedId\n shedPath\n }\n }\n }\n }\n}";
+        let mut table = routes(true);
+        let mut tags = json!({"name": "tags", "ty": "list(text(20))?", "source": "argument"});
+        if !words.is_null() {
+            tags["words"] = words;
+        }
+        table["routes"][1]["variables"]
+            .as_array_mut()
+            .unwrap()
+            .push(tags);
+        let a = files(&manifest(None), &table, &operations(text), None);
+        laws::unmeasured(&derive::entry(&a, &pin()).expect("the document reads"))
+    };
+    assert_eq!(
+        listed(Value::Null),
+        ["not measured: Keep: the list tags has no longest value and counted as null"]
+    );
+    let words = json!([{"kind": "marked", "word": "TAGGED"}]);
+    assert_eq!(listed(words), Vec::<String>::new());
+}
+
+/// The laws of the documents read by the entry's answer words and the
+/// running host by its own. The fixture names its provider's words, so each
+/// set it holds otherwise is said, with the words either side has alone.
+#[test]
+fn answer_words_the_host_does_not_share_are_named() {
+    let a = files(&manifest(None), &routes(true), &operations(KEEP), None);
+    let derived = derive::entry(&a, &pin()).expect("the document reads");
+    let said = laws::answers_otherwise(&derived);
+    assert!(
+        said.iter().any(|l| l.contains(
+            ": identity.at: the host alone has repository, baseRepository, the entry alone "
+        )),
+        "{said:?}"
+    );
+}
+
+/// The host sends at most 20480 bytes for one question. A document whose
+/// text alone is more takes the whole table with it at the host's load, and
+/// one that fits only until its variables are filled would load and then
+/// fail for the projects with a long name. The tool refuses both.
+#[test]
+fn a_document_the_host_would_not_send_is_refused() {
+    let vetted = |text: &str| {
+        let a = files(&manifest(None), &routes(true), &operations(text), None);
+        laws::check(&derive::entry(&a, &pin()).expect("the document reads"))
+    };
+    let padded = |n: usize| format!("{KEEP}{}", " ".repeat(n));
+    let bare = |text: &str| {
+        let body = json!({"query": text, "operationName": "Keep", "variables": {}});
+        body.to_string().len()
+    };
+    let room = 20480 - bare(&padded(0));
+    let whole = vetted(&padded(room + 1));
+    assert!(
+        whole
+            .iter()
+            .any(|l| l.contains("below its operation's own text")),
+        "{whole:?}"
+    );
+    // `"owner":"<255>","name":"<255>"`: the route declares a login and a
+    // label, and the host sends both words with no look at either type.
+    let filled = 8 + 257 + 1 + 7 + 257;
+    assert_eq!(vetted(&padded(room - filled)), Vec::<String>::new());
+    let sent = vetted(&padded(room - filled + 1));
+    assert!(
+        sent.iter()
+            .any(|l| l.contains("Keep: its question may take 20481 bytes")),
+        "{sent:?}"
+    );
+}
+
+/// A manifest may name no reach. The host then refuses the plugin, and so
+/// does the tool, in the host's words.
+#[test]
+fn a_plugin_with_no_reach_is_refused_as_the_host_refuses_it() {
+    let mut m = manifest(None);
+    m["adapter"].as_object_mut().unwrap().remove("reach");
+    let a = files(&m, &routes(true), &operations(KEEP), None);
+    let said = laws::check(&derive::entry(&a, &pin()).expect("it derives"));
+    assert_eq!(
+        said,
+        ["the host refuses the table: the vetted entry holds no reach to fit the table under"]
+    );
+}
+
 #[test]
 fn a_document_that_breaks_a_corpus_law_is_refused() {
     let broken: [(&str, &str); 6] = [
@@ -1262,6 +1354,14 @@ fn the_vet_over_a_package_answers_its_verdict_and_refuses_a_typed_entry() {
     let report = vet(&opts, &effects).expect("the entry is the asset's own");
     assert_eq!(report.last, "same", "{:?}", report.lines);
     assert!(report.lines.is_empty(), "nothing changed to print");
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|l| l.starts_with("the host reads answers by its own words: ")),
+        "{:?}",
+        report.notes
+    );
 
     // An entry typed by a hand: the vet refuses it by the field's name.
     let mut typed = standing(&d.entry);

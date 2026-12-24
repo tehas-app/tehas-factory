@@ -2872,6 +2872,48 @@ mod tests {
         }
     }
 
+    /// The gate fills the repository's owner and name as the settings give
+    /// them, past the types a table declares for them. The count of the
+    /// longest question is never below what is sent.
+    #[test]
+    fn a_long_owner_and_name_are_sent_within_the_count() {
+        let text = "query Keep($owner: String!, $name: String!) { shed(owner: $owner, name: $name) { shedId } }";
+        let word = "n".repeat(255);
+        let var = |name: &str| (name.to_string(), Var::Instance(word.clone()));
+        let asks = |name: &str| (name.to_string(), "String!".to_string());
+        let route = Route {
+            origin: "api".to_string(),
+            method: "POST".to_string(),
+            path: "/operations".to_string(),
+            vars: vec![var("owner"), var("name")],
+            query: vec![],
+            body: Some(20480),
+            write: false,
+            idempotent: false,
+            persisted: Some(grant::Operation {
+                name: "Keep".to_string(),
+                kind: grant::Kind::Query,
+                text: text.to_string(),
+                searches: Some(Vec::new()),
+                variables: vec![asks("owner"), asks("name")],
+            }),
+        };
+        let body = br#"{"operation":"Keep","variables":{}}"#;
+        let repo = format!("{word}/{word}");
+        let sent = operation_body(
+            [&route].into_iter(),
+            Some(body),
+            Some(&repo),
+            Some(&reach()),
+        );
+        let (_, sent) = sent.expect("the gate fills it");
+        let declared = [
+            ("owner", grant::Bound::Instance(Type::Login)),
+            ("name", grant::Bound::Instance(Type::Label)),
+        ];
+        assert_eq!(sent.len(), grant::longest_body("Keep", text, &declared));
+    }
+
     #[test]
     fn end_never_passes_the_bounds_of_its_counts() {
         let limits = Limits {

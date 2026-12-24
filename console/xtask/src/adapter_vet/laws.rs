@@ -2,8 +2,8 @@
 //! the host's own table load, the exact row no route uses, and the
 //! corpus laws over every document (tehas-app/tehas-factory#5177). The
 //! reach keeps its laws through [`tehas_ports::Reach::check`]; the table
-//! and its documents through the same reader the host reads through,
-//! [`tehas_core::plugin::dist::read_adapter`], so vetting and the host
+//! and its documents through the host's own load,
+//! [`tehas_adapter::host::refuses_table`], so vetting and the host
 //! never hold two rules for one file. The words of the corpus laws come
 //! from the entry's own `reach.answers`, never from a table the factory
 //! keeps beside them.
@@ -22,11 +22,15 @@ pub fn check(derived: &Derived) -> Vec<String> {
         Ok(a) => a,
         Err(why) => return vec![format!("the table is refused: {why}")],
     };
+    let host = || {
+        let (routes, operations) = (&derived.routes, derived.operations.as_deref());
+        let why = tehas_adapter::host::refuses_table(routes, operations, &derived.entry);
+        why.map(|why| format!("the host refuses the table: {why}"))
+    };
     let Some(reach) = reach else {
-        // No reach: the host loads no table and sends nothing. The
-        // package still has to read as the host reads it, with nothing
-        // fitted inside, and that is all the load above asked.
-        return Vec::new();
+        // No reach: there is no law of one to ask, and the host's own word
+        // stands alone.
+        return host().into_iter().collect();
     };
     if let Err(why) = reach.check() {
         // Say it once, from the reach: the load above would refuse the
@@ -40,7 +44,49 @@ pub fn check(derived: &Derived) -> Vec<String> {
     if let Some(answers) = &reach.answers {
         out.extend(corpus(derived, reach, answers, &adapter));
     }
+    out.extend(host());
     out
+}
+
+/// One line for each list a question sends whose longest value the table
+/// does not say: it names no fixed words for it, so the size of the
+/// question counted the list as null and a long one may still go past the
+/// host's cap. No refusal: the reader of the entry is told.
+pub fn unmeasured(derived: &Derived) -> Vec<String> {
+    let reach = derived.entry.reach.as_ref();
+    let read = dist::read_adapter(&derived.routes, derived.operations.as_deref(), reach);
+    let Ok(adapter) = read else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for r in &adapter.routes().routes {
+        for v in &r.variables {
+            if r.kind == dist::routes::RouteKind::Graphql
+                && v.ty.starts_with("list(")
+                && v.words.is_empty()
+            {
+                out.push(format!(
+                    "not measured: {}: the list {} has no longest value and counted as null",
+                    super::escaped(&r.operation),
+                    super::escaped(&v.name)
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// One line for each set of answer words the running host holds otherwise
+/// than the entry, whose words the laws of the documents read by. No
+/// refusal: the two may differ in a word no document asks, and the reader
+/// of the entry is told which.
+pub fn answers_otherwise(derived: &Derived) -> Vec<String> {
+    let reach = derived.entry.reach.as_ref();
+    let Some(answers) = reach.and_then(|r| r.answers.as_ref()) else {
+        return Vec::new();
+    };
+    let lines = tehas_adapter::host::answers_otherwise(answers);
+    lines.iter().map(|l| super::escaped(l)).collect()
 }
 
 /// An exact row no route of the table uses: a reach that lies idle is
