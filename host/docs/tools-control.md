@@ -378,6 +378,7 @@ tehas plugin review <name> [<commit>|<version>] [--json]
 tehas plugin check <dir> [--json]
 tehas plugin disable <name> [--yes <commit>]
 tehas plugin remove <name> [--yes <commit>]
+tehas plugin update <name> [<version>|<commit>] [--yes <commit>]
 tehas plugin take <name> <commit> < <pack>
 tehas plugin test <dir> [--filter <text>] [--json]
 ```
@@ -393,7 +394,9 @@ breaks a rule is refused and left off, and the update exits 1 at the end. A
 plugin taken out of `TEHAS_PLUGINS` loses its directory.
 
 `disable` and `remove` write `instance.env` after one yes and turn the plugin
-off at once ([Turn one off](/plugins#turn-one-off)); [their
+off at once ([Turn one off](/plugins#turn-one-off)). `update` writes it after
+one yes and moves a plugin to another version ([Move one to another
+version](/plugins#move-one-to-another-version)). [Their
 statuses](/contract#tehas-plugin).
 
 `take` reads the code of a plugin from standard input in place of the
@@ -592,7 +595,7 @@ that the engine parses the code and the plugin's tests pass, each library
 against its upstream, the audit of each module, and each import of
 `solid-js` and `@solidjs/web` against the kit's exports.
 
-With the feature off the six verbs that need it exit 78. The
+With the feature off the seven verbs that need it exit 78. The
 list, `tehas plugin [--json]`, still answers with 0: it shows each plugin
 `off`, with the reason that the feature needs `TEHAS_PLUGIN=on`, and the
 adapter's row. It reads no state, no enablement record and no runs for

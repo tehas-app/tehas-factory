@@ -2,7 +2,7 @@ tehas plugin: the plugins of this factory, as its settings set them.
 
 With the feature off the list, tehas plugin and its --json form, still
 answers: each plugin is off with the reason that the feature needs
-TEHAS_PLUGIN=on, and the adapter has its own row. The six verbs that
+TEHAS_PLUGIN=on, and the adapter has its own row. The seven verbs that
 need the feature exit 78, and check works. With TEHAS_PLUGIN=on the
 verbs run their real work and the list shows what tehas update left.
 
@@ -12,6 +12,7 @@ Usage: tehas plugin [--json]
        tehas plugin check <dir> [--json]
        tehas plugin disable <name> [--yes <commit>]
        tehas plugin remove <name> [--yes <commit>]
+       tehas plugin update <name> [<version>|<commit>] [--yes <commit>]
        tehas plugin take <name> <commit>  < <pack>
        tehas plugin test <dir> [--filter <text>] [--json]
        tehas plugin -h|--help    print this text and exit 0
@@ -114,6 +115,19 @@ the next tehas update. Exit 0 written, or off already; 1 the host failed;
 no such plugin; 75 no yes, an update, a take or another change runs, or
 instance.env changed meanwhile; 78 the settings are refused, or another
 program writes them. With any status but 0 and 1 nothing is written.
+
+update moves a plugin to another version, or to a commit: with none named, to
+the newest final release its repository has, and never back. It shows what
+review shows of that commit and what is asked beyond the grants, asks for one
+yes, writes the two lines review names and runs the plugins' step of tehas
+update, for every plugin. What is written is the commit that was shown, also
+when the tag moves meanwhile. --yes <commit> stands in for the question, with
+the whole commit the version is at, and not when an ask is added. An ask that
+is not grantable, or the first model:<tokens> grant, whose number is yours to
+choose, is refused: write those lines yourself. Exit 0 written, or there
+already; 1 the repository did not answer, the host failed, or the step
+refused a plugin; 3 refused, with why, or --yes does not answer for it; 64,
+75 and 78 as disable. Nothing is written with 3, 64, 75 and 78.
 
 take reads the code of a plugin from standard input in place of the network:
 a git pack of the one commit the settings run the plugin at, whole, with no

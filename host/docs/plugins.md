@@ -19,7 +19,7 @@ upstream.
 `plugins` has shipped, and the release that held it off has lifted it. Its
 word is in `features`, `flags.plugins` follows `TEHAS_PLUGIN`, and its
 settings are public. `TEHAS_PLUGIN=on` or `1` turns the feature on:
-`tehas update` fetches and checks each pinned plugin, the six verbs
+`tehas update` fetches and checks each pinned plugin, the seven verbs
 that need the feature run their work, and install.sh installs the
 gate with its unit. The feature's six own settings, `TEHAS_PLUGINS`,
 `TEHAS_PLUGINS_MAX`, `TEHAS_PLUGINS_OFF`, `TEHAS_PLUGIN_GRANTS_<NAME>`,
@@ -33,7 +33,7 @@ With the switch off `tehas plugin` and `tehas plugin --json` still
 answer: each plugin is listed `off`, with the reason that the feature
 needs `TEHAS_PLUGIN=on`, and the adapter the release pins has a row of its
 own with its tag, commit and digests, `ready` when its host and the pinned
-component are installed. The six verbs that need the feature exit
+component are installed. The seven verbs that need the feature exit
 78; `tehas plugin check`
 works. With the switch off nothing of the feature is installed and no
 plugin is fetched on a host. There is
@@ -135,6 +135,25 @@ pin. A grant taken away applies at the next `tehas update`. A plugin taken
 out of `TEHAS_PLUGINS` loses its view, its menu entry and its directory at
 the next update; its rows in the state store stay.
 
+### Move one to another version
+
+`tehas plugin update <name>` moves a plugin to the newest final release of its
+repository, and never back. `tehas plugin update <name> <version>` moves it to
+that version, and a whole commit in its place to that commit.
+
+It shows what `tehas plugin review` shows of the new commit: what changed,
+each ask and the two lines to write. It names what is asked beyond the grants
+you gave before. After one yes it writes the lines and runs the plugins' step
+of `tehas update`, for every plugin. The commit you were shown is the commit
+that is written: when the tag moves meanwhile, the step refuses the plugin and
+uses nothing of the other commit.
+
+`--yes <commit>` stands in for the question: the whole commit the version is
+at. It does not answer for an ask that is added; run the command without it
+then. A version with an ask this release cannot grant is refused, and so is
+the first `model:<tokens>` grant: how many tokens one run may spend is yours to
+say, so write those two lines yourself.
+
 ### Turn one off
 
 `tehas plugin disable <name>` turns a plugin off at once. It shows the line
@@ -154,8 +173,8 @@ In a script, `--yes <commit>` stands in for the question: it names the whole
 commit that runs, and is refused when another one does or when no grants line
 names one.
 
-Where another program writes this factory's settings, as industry does, both
-end with 78 and write nothing: change the plugin there. The mark is
+Where another program writes this factory's settings, as industry does, these
+and `tehas plugin update` end with 78 and write nothing: change the plugin there. The mark is
 `TEHAS_MANAGER_VERSION` or `TEHAS_MANAGER_NAME` in `~/.config/tehas/env`.
 There is no switch on such a host for one plugin alone. To stop the views of
 every plugin there now, run `systemctl --user stop

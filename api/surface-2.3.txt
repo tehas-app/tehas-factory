@@ -34,3 +34,5 @@ command plugin disable
 flag plugin disable --yes
 command plugin remove
 flag plugin remove --yes
+command plugin update
+flag plugin update --yes

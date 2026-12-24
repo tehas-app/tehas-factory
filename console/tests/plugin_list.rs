@@ -193,7 +193,7 @@ fn the_list_with_the_feature_off_fits_its_schema_with_many_plugins() {
     }
 }
 
-/// The six verbs that need the feature still stop: 78 while it is off.
+/// The seven verbs that need the feature still stop: 78 while it is off.
 #[test]
 fn every_other_verb_stops_while_the_feature_is_off() {
     let h = Fresh::new(
@@ -213,6 +213,7 @@ fn every_other_verb_stops_while_the_feature_is_off() {
         &["plugin", "take", "floorplan", PIN],
         &["plugin", "disable", "floorplan", "--yes", PIN],
         &["plugin", "remove", "floorplan", "--yes", PIN],
+        &["plugin", "update", "floorplan"],
         &["plugin", "test", folder],
     ] {
         let (rc, out, err) = h.tehas(words);
@@ -466,6 +467,14 @@ fn disable_and_remove_write_the_settings_after_a_yes() {
         assert!(err.contains(says), "{words:?}: {err}");
         assert_eq!(text(), was, "{words:?}");
     };
+    refused(&["update"], 64, "usage");
+    refused(&["update", "floorplan", "main"], 64, "usage");
+    refused(
+        &["update", "floorplan", "v1.0.0", "--yes", "0123"],
+        64,
+        "usage",
+    );
+    refused(&["update", "guard"], 64, "names no such plugin");
     for verb in ["disable", "remove"] {
         refused(&[verb], 64, "usage");
         refused(&[verb, "floorplan", "--yes"], 64, "usage");
@@ -486,6 +495,7 @@ fn disable_and_remove_write_the_settings_after_a_yes() {
         78,
         "TEHAS_MANAGER_VERSION",
     );
+    refused(&["update", "floorplan"], 78, "TEHAS_MANAGER_VERSION");
     fs::remove_file(marks.join("env")).unwrap();
     let done = |verb: &str| {
         let (rc, out, err) = h.tehas(&["plugin", verb, "floorplan", "--yes", PIN]);
