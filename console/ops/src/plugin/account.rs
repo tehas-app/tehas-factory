@@ -92,8 +92,17 @@ fn out(origin: Option<&str>, reader: &(dyn Fn(&str) -> Reader + Sync), cmd: &Cmd
 /// The end of a command that asked a repository of the app's code host. What
 /// git said is told in our words where we know them. The rest is git's own,
 /// as for any other host, but never of a run that had the account.
-fn told(mut done: Done, asked: Option<(String, Option<NoReader>)>) -> Done {
-    let Some((repo, without)) = asked.filter(|_| !done.ok) else {
+fn told(mut done: Done, asked: Option<(String, Option<NoReader>)>, cmd: &Cmd) -> Done {
+    if done.ok {
+        return done;
+    }
+    let Some((repo, without)) = asked else {
+        // Another host's words stay git's own, but for the one end that has a
+        // cure and that a cut would hide.
+        if let Some(url) = cmd.asks.as_deref().filter(|_| moved(&done.err)) {
+            done.why = Some(elsewhere(url));
+            done.err = String::new();
+        }
         return done;
     };
     done.why = why(&done, &repo, without);
@@ -111,6 +120,17 @@ fn told(mut done: Done, asked: Option<(String, Option<NoReader>)>) -> Done {
     done
 }
 
+/// Whether git ended at a redirect it does not follow.
+fn moved(words: &str) -> bool {
+    ["returned error: 30", "url base from redirection"]
+        .iter()
+        .any(|w| words.contains(w))
+}
+
+fn elsewhere(repo: &str) -> String {
+    format!("the code host sends {repo} elsewhere, and no redirect is followed: name its address of today")
+}
+
 fn why(done: &Done, repo: &str, without: Option<NoReader>) -> Option<String> {
     if done.exit == Some(TIMED_OUT) {
         return Some("it did not end in its time".to_string());
@@ -121,8 +141,8 @@ fn why(done: &Done, repo: &str, without: Option<NoReader>) -> Option<String> {
     if said(&["not our ref", "couldn't find remote ref"]) {
         return Some(format!("{repo} has no such commit"));
     }
-    if said(&["returned error: 30", "url base from redirection"]) {
-        return Some(format!("the code host sends {repo} elsewhere, and no redirect is followed: name its address of today"));
+    if moved(&words) {
+        return Some(elsewhere(repo));
     }
     if said(&["certificate"]) {
         return Some("the code host's certificate could not be checked".to_string());
@@ -176,7 +196,7 @@ fn why(done: &Done, repo: &str, without: Option<NoReader>) -> Option<String> {
 impl Exec for WithAccount<'_> {
     fn run(&mut self, cmd: &Cmd) -> Done {
         let Out { cmd, asked } = out(self.origin.as_deref(), self.reader, cmd);
-        told(self.x.run(&cmd), asked)
+        told(self.x.run(&cmd), asked, &cmd)
     }
 
     fn run_all(&mut self, cmds: &[Cmd]) -> Vec<Done> {
@@ -201,7 +221,8 @@ impl Exec for WithAccount<'_> {
             .run_all(&cmds)
             .into_iter()
             .zip(asked)
-            .map(|(d, a)| told(d, a))
+            .zip(&cmds)
+            .map(|((d, a), c)| told(d, a, c))
             .collect()
     }
 }
@@ -380,8 +401,17 @@ mod tests {
             let why = done.why.unwrap_or_default();
             assert!(why.contains(want), "{want}: {why}");
             assert!(!why.contains("SECRET") && done.err.is_empty(), "{why}");
-            // Another host's words stay as they are.
-            assert_eq!(with.run(&asks("https://h.example/a/b")).err, err);
+            // Another host's words stay as they are, but for a redirect.
+            let other = with.run(&asks("https://h.example/a/b"));
+            if err.contains("error: 301") {
+                let why = other.why.unwrap_or_default();
+                assert!(
+                    why.contains("sends https://h.example/a/b elsewhere"),
+                    "{why}"
+                );
+            } else {
+                assert_eq!((other.err.as_str(), other.why), (err, None));
+            }
         }
     }
 
@@ -460,6 +490,41 @@ mod tests {
         let mut end = std::net::TcpStream::connect(at.trim_start_matches("http://")).unwrap();
         end.write_all(b"END\r\n").unwrap();
         heard.join().unwrap()
+    }
+
+    #[test]
+    fn a_fetch_without_an_account_follows_no_redirect_that_the_hosts_git_allows() {
+        let home = tehas_core::testdir::TestDir::new("account-redirect");
+        let got = heard(&|at| {
+            let url = format!("{at}/a/moved");
+            let allows = format!("[http \"{url}\"]\n\tfollowRedirects = true\n");
+            std::fs::write(home.join(".gitconfig"), allows).unwrap();
+            let words = [
+                &format!("HOME={}", home.display()),
+                "XDG_CONFIG_HOME=/dev/null",
+                // No helper of this machine answers for an account.
+                "SSH_ASKPASS=",
+                "GIT_CONFIG_NOSYSTEM=1",
+                tehas_core::testing::GIT_BIN,
+                "-c",
+                "http.followRedirects=false",
+                "ls-remote",
+                &url,
+            ];
+            let bare = Cmd {
+                git: Git::Fetch,
+                ..Cmd::new("env", words.map(str::to_string).to_vec())
+            };
+            let named = Cmd {
+                asks: Some(url.clone()),
+                ..bare.clone()
+            };
+            vec![bare, named]
+        });
+        let paths: Vec<&str> = got.iter().map(|(path, _)| path.as_str()).collect();
+        // The first names no repository: it shows that the setting is read.
+        let moved = "/a/moved/info/refs";
+        assert_eq!(paths, [moved, "/a/other/info/refs", moved]);
     }
 
     #[test]
