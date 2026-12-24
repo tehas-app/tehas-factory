@@ -180,7 +180,11 @@ fn a_write_that_may_be_made_says_so() {
     for call in calls() {
         let said = words(&call, &End::NoReply);
         let write = call.kind() == Kind::Write;
-        assert_eq!(said.starts_with("may have been written"), write, "{said}");
+        let maybe = match call.method {
+            "merge-as" => "the merge of #7 may have been made, and its end is not known",
+            _ => "may have been written, and its end is not known",
+        };
+        assert_eq!(said.starts_with(maybe), write, "{said}");
     }
 }
 

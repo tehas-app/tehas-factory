@@ -4,14 +4,15 @@ use serde::Serialize;
 use serde_json::json;
 use tehas_core::time::iso;
 use tehas_ports::{
-    Branch, ChangeDigest, ChangeFilter, ChangeNo, ChangeState, ChangeStates, Mergeable,
-    NotMergeable, Verdict, ALL_MAX,
+    Branch, ChangeDigest, ChangeFilter, ChangeNo, ChangeState, ChangeStates, CheckStatus,
+    Conclusion, Mergeable, NotMergeable, Verdict, ALL_MAX,
 };
 
 use super::issue::{comments_json, Author, Login};
-use super::line::{later, Asks, Flag, Given, Job, Line, Object, Stop};
+use super::line::{Asks, Flag, Given, Job, Line, Object, Stop};
 use super::{change, merge};
 use crate::calls;
+use crate::exit;
 use crate::words::{json_line, one_line};
 
 pub(super) const LINES: &[Line] = &[
@@ -48,7 +49,13 @@ pub(super) const LINES: &[Line] = &[
         flags: &[],
         read: Some(diff),
     },
-    later("pr-checks"),
+    Line {
+        id: "pr-checks",
+        words: &["pr", "checks"],
+        about: true,
+        flags: &[Flag::REPO, Flag::with("--json")],
+        read: Some(checks),
+    },
 ];
 
 const VIEW: &[&str] = &[
@@ -281,6 +288,76 @@ fn diff(given: &Given<'_>) -> Option<Job> {
         asks.raw = bytes;
         Ok(String::new())
     }))
+}
+
+/// The checks of the pull request's head. As gh's, the status is 1 where one
+/// failed and 8 where none did and one has not ended, but with `--json` it is
+/// 0: gh prints the rows and leaves them to the reader.
+fn checks(given: &Given<'_>) -> Option<Job> {
+    let (no, repo) = (change::number(given)?, given.repo()?);
+    let fields = match given.value("--json") {
+        None => None,
+        Some(_) => Some(given.fields(&["bucket", "name", "state"])?),
+    };
+    Some(Box::new(move |asks| {
+        asks.here(repo.as_deref())?;
+        let (c, checks) = merge::checks(no, asks)?;
+        if checks.runs.is_empty() {
+            let branch = one_line(c.head.as_str());
+            return Err(Stop::Cannot(
+                "not-found",
+                format!("no checks reported on the '{branch}' branch"),
+            ));
+        }
+        let mut rows: Vec<_> = checks.runs.iter().map(|r| (r, graded(r.status))).collect();
+        if let Some(fields) = fields {
+            let rows: Vec<Object> = rows
+                .into_iter()
+                .map(|(run, (bucket, state))| {
+                    let mut row =
+                        Object::from([("bucket", json!(bucket)), ("name", json!(run.name))]);
+                    match state {
+                        Some(state) => drop(row.insert("state", json!(state))),
+                        None if fields.contains(&"state") => asks.leave_out(
+                            "the state of a check whose conclusion the adapter has no word for",
+                        ),
+                        None => (),
+                    }
+                    row.retain(|name, _| fields.contains(name));
+                    row
+                })
+                .collect();
+            return Ok(json_line(&rows));
+        }
+        asks.leave_out("the time, the address and the description of each check");
+        rows.sort_by_key(|(run, (bucket, _))| (*bucket != "fail", *bucket != "pending", &run.name));
+        let mut out = String::new();
+        for (run, (bucket, _)) in &rows {
+            let said = if *bucket == "cancel" { "fail" } else { bucket };
+            out.push_str(&format!("{}\t{said}\n", one_line(&run.name)));
+        }
+        let has = |what: &str| rows.iter().any(|(_, (bucket, _))| *bucket == what);
+        asks.ends = match (has("fail"), has("pending")) {
+            (true, _) => exit::FAILED,
+            (false, true) => exit::PENDING,
+            (false, false) => exit::OK,
+        };
+        Ok(out)
+    }))
+}
+
+/// gh's bucket of a check and its state. A conclusion without a word is
+/// pending, as gh has one it does not know, and never a pass.
+fn graded(status: CheckStatus) -> (&'static str, Option<&'static str>) {
+    match status {
+        CheckStatus::Queued => ("pending", Some("QUEUED")),
+        CheckStatus::Running => ("pending", Some("IN_PROGRESS")),
+        CheckStatus::Done(Conclusion::Passed) => ("pass", Some("SUCCESS")),
+        CheckStatus::Done(Conclusion::Failed) => ("fail", Some("FAILURE")),
+        CheckStatus::Done(Conclusion::Cancelled) => ("cancel", Some("CANCELLED")),
+        CheckStatus::Done(Conclusion::Skipped) => ("skipping", Some("SKIPPED")),
+        CheckStatus::Done(_) => ("pending", None),
+    }
 }
 
 /// The members of a change that a line asks for. What the adapter does not

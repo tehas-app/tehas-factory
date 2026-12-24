@@ -279,10 +279,9 @@ impl Login {
 
 impl Said {
     fn of(c: &Comment, call: Call) -> Result<Said, Stop> {
-        let raw = c.raw.as_deref();
         Ok(Said {
             author: Login::of(c.author.as_ref()),
-            body: whole(raw, &c.body, c.markers.is_empty(), call)?.to_string(),
+            body: written(c, call)?.to_string(),
             created_at: iso(c.created.secs()),
             url: c.link.as_str().to_string(),
         })
@@ -388,7 +387,7 @@ fn full(rows: usize, more: bool, limit: u32, call: Call) -> Result<(), Stop> {
     }
 }
 
-fn key(no: BlueprintNo) -> TicketKey {
+pub(super) fn key(no: BlueprintNo) -> TicketKey {
     TicketKey::Number(NonZeroU64::new(no.get()).expect("a blueprint's number is not 0"))
 }
 
@@ -412,6 +411,11 @@ fn labels(digest: &TicketDigest, call: Call) -> Result<&[String], Stop> {
 
 fn body(b: &Blueprint, call: Call) -> Result<&str, Stop> {
     whole(b.raw.as_deref(), &b.body, b.markers.is_empty(), call)
+}
+
+/// The text of a comment.
+pub(super) fn written(c: &Comment, call: Call) -> Result<&str, Stop> {
+    whole(c.raw.as_deref(), &c.body, c.markers.is_empty(), call)
 }
 
 /// A text as the site holds it. The port's own text has our markers taken

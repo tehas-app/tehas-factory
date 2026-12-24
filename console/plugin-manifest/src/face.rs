@@ -2,7 +2,7 @@
 //! each text of the manifest already safe to print. No network, no files.
 //!
 //! [`Ask::grantable`] speaks for the release this crate comes from. A
-//! factory on an older release may grant less: ask that factory, or refuse.
+//! factory on an older release may take fewer words: ask [`taken_since`].
 //!
 //! This module is the one a caller outside this repository builds on. Its
 //! types may grow: a [`Fit`] the caller does not know is to be refused.
@@ -16,7 +16,7 @@ use crate::manifest::{self, Manifest};
 use crate::review::{self, does, Said};
 use crate::shapes::git_host;
 use crate::shown::{printed, shown};
-use crate::{ask_v2, grants, held, is_name, Cap, Grants};
+use crate::{ask_v2, grants, held, is_action_id, is_name, Cap, Grants};
 
 /// One ask of a manifest.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -236,6 +236,45 @@ fn secret(name: &str, v: &Var) -> bool {
 fn grant_line(words: &[&str]) -> Result<Grants, String> {
     let line = [&["0".repeat(40).as_str()], words].concat().join(" ");
     grants(&line)
+}
+
+/// The first tehas release whose plugins run. Earlier betas read a grants line
+/// too, but refuse `TEHAS_PLUGIN=on`.
+const FIRST: &str = "2.1.0-beta.5";
+/// The first that takes a skill's id by the Agent Skills specification.
+const LONG_SKILL_IDS: &str = "2.3.0-alpha.3";
+
+/// The first release of tehas whose plugins run and whose grants line takes
+/// `word`. An older one refuses its settings, and with them every command.
+/// None: no release is known to take it, so none may be given it.
+///
+/// It says nothing of a line as a whole, which may be refused for more than
+/// one word: one given twice, or one that wants another setting beside it.
+///
+/// It stands beside the grammar it tells of. A change of what a grants line
+/// takes is a change here, with a word of that form in the test.
+#[must_use]
+pub fn taken_since(word: &str) -> Option<&'static str> {
+    // Each kind by its name, so that a new one is not taken for an old one.
+    let line = grant_line(&[word]).ok()?;
+    let [cap] = line.caps.as_slice() else {
+        return None;
+    };
+    match cap {
+        Cap::Skill(id) if !is_action_id(id) => Some(LONG_SKILL_IDS),
+        Cap::View
+        | Cap::Product
+        | Cap::Model
+        | Cap::Action(_)
+        | Cap::Skill(_)
+        | Cap::Needs(_)
+        | Cap::ViewOf(_)
+        | Cap::Menu
+        | Cap::ModelImages
+        | Cap::Tool(_) => Some(FIRST),
+        // The one event there is. A new one gets its own release.
+        Cap::Hook { .. } => (*cap == Cap::HOOK).then_some(FIRST),
+    }
 }
 
 /// The longest granted word, as it prints: over any a grants line takes, and

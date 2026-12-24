@@ -10,9 +10,10 @@
 //! nor are a handle's `open` and `drop`, which the supervisor makes itself,
 //! or a comment's edit.
 //!
-//! Two rows send nothing to the code host: the address of an item of the
-//! project, and the site's own reading of the project's page. `args` holds
-//! both to this project, and `lend` lends them nothing.
+//! Four rows send nothing to the code host: the address of an item of the
+//! project, the site's own reading of the project's page, and what the reads
+//! of an issue and of a change do not tell. `args` holds the two addresses
+//! to this project, and `lend` lends the four nothing.
 //!
 //! A write port's handle answers its read port's words too, as the host
 //! asks them (`tehas_adapter_api::may`): a change is read on the write
@@ -61,15 +62,17 @@ const fn granted(port: Port, method: &'static str) -> Row {
 }
 
 /// The rows, port by port.
-pub const ROWS: [Row; 32] = [
+pub const ROWS: [Row; 35] = [
     // issue view, issue view --json comments, issue list --search
     row(Port::Blueprints, "blueprint"),
     row(Port::Blueprints, "comments"),
     row(Port::Blueprints, "search"),
+    unsent(Port::Blueprints, "untold"),
     // issue view's labels, issue list, label list
     row(Port::Tickets, "ticket"),
     row(Port::Tickets, "recent"),
     row(Port::Tickets, "marks"),
+    row(Port::Tickets, "label-names"),
     // issue list --search's url, repo view's url
     unsent(Port::Tickets, "link"),
     unsent(Port::Site, "read-page"),
@@ -90,6 +93,7 @@ pub const ROWS: [Row; 32] = [
     row(Port::CodeHost, "checks"),
     row(Port::CodeHost, "diff"),
     row(Port::CodeHost, "merge-ways"),
+    unsent(Port::CodeHost, "untold"),
     // a cycle's push, pr create, pr edit, pr comment, pr ready, pr merge
     row(Port::CodeHostWrites, "propose"),
     row(Port::CodeHostWrites, "open-change"),
@@ -99,7 +103,7 @@ pub const ROWS: [Row; 32] = [
     granted(Port::CodeHostWrites, "merge"),
     granted(Port::CodeHostWrites, "merge-as"),
     // run list, run view
-    row(Port::Runs, "list-runs"),
+    row(Port::Runs, "recent"),
     row(Port::Runs, "run"),
     // the dated graphql exception's viewer
     row(Port::Identity, "me"),

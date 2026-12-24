@@ -1,14 +1,16 @@
 //! The compatible face: tehas-forge run as `gh`, for the lines of
 //! api/forge/subset.toml. It answers as gh 2.107.0 does, but for 64 on a
-//! line it does not serve, 10 on one the adapter's interface has no answer to
-//! yet and 0 on a write that a read-only host did not make, which are its own. The one module that writes that command's words.
+//! line it does not serve, 10 on one that is not served here, 5 on a list
+//! that lacks rows and 0 on a write that a read-only host did not make, which
+//! are its own. The one module that writes that command's words.
 
 use std::ffi::OsStr;
+use std::io;
 use std::path::Path;
 
 use crate::exit::{self, End};
-use crate::words::{echoed, name, words, Call};
-use crate::{print_raw, Io, FORGE};
+use crate::words::{echoed, name, unprinted, words, Call};
+use crate::{print_raw, put, Io, FORGE};
 
 use line::{Asks, Job, Line, Stop};
 
@@ -90,9 +92,11 @@ pub(crate) fn refuse(args: &[String], io: &mut Io<'_>) -> u8 {
 }
 
 fn answer(said: &str, job: Job, io: &mut Io<'_>) -> u8 {
-    let mut asks = Asks::new(io);
+    let stdin = std::mem::replace(&mut io.stdin, Box::new(io::empty()));
+    let mut asks = Asks::new(io, stdin);
     let done = job(&mut asks);
-    let (left_out, raw) = (asks.left_out, asks.raw);
+    let (left_out, notes) = (asks.left_out, asks.notes);
+    let (raw, made, ends) = (asks.raw, asks.made, asks.ends);
     let (line, status) = match done {
         Ok(text) => {
             if !left_out.is_empty() {
@@ -100,7 +104,19 @@ fn answer(said: &str, job: Job, io: &mut Io<'_>) -> u8 {
                 let line = format!("gh: {}: left out: {what} (tehas-forge)\n", echoed(said));
                 let _ = io.stderr.write_all(line.as_bytes());
             }
-            return print_raw(io, &[text.as_bytes(), &raw].concat(), None);
+            for note in notes {
+                let line = format!("gh: {}: {note} (tehas-forge)\n", echoed(said));
+                let _ = io.stderr.write_all(line.as_bytes());
+            }
+            let bytes = [text.as_bytes(), &raw].concat();
+            let printed = match made {
+                Some(call) => print_made(said, &call, &bytes, io),
+                None => print_raw(io, &bytes, None),
+            };
+            return match printed {
+                exit::OK => ends,
+                unprinted => unprinted,
+            };
         }
         Err(Stop::Ended(call, end)) => (line(said, &call, &end), exit::gh(&end, call.kind())),
         Err(Stop::Cannot(name, why)) => (
@@ -117,6 +133,18 @@ fn answer(said: &str, job: Job, io: &mut Io<'_>) -> u8 {
     };
     let _ = io.stderr.write_all(line.as_bytes());
     status
+}
+
+/// Prints `bytes`, the answer of the write `call`, which is made whether or
+/// not its answer goes out. gh does not say so.
+fn print_made(said: &str, call: &Call, bytes: &[u8], io: &mut Io<'_>) -> u8 {
+    let Err(why) = put(io, bytes) else {
+        return exit::OK;
+    };
+    let words = unprinted(call, &why);
+    let line = format!("gh: {}: {words} (tehas-forge)\n", echoed(said));
+    let _ = io.stderr.write_all(line.as_bytes());
+    exit::unprinted(&why, false)
 }
 
 /// The line for the words `said` that this face does not serve.

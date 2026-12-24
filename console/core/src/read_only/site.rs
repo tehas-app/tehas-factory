@@ -156,6 +156,8 @@ impl Tickets for Reads<dyn Tickets + Send> {
         fn marks(&mut self, bound: Bound) -> Got<Whole<MarkHeld>>;
         fn targets(&mut self, bound: Bound) -> Got<Whole<Target>>;
         fn delta(&mut self, from: Option<&Cursor>, bound: Bound) -> Got<TicketDelta>;
+        fn parts_since(&mut self, keys: &[TicketKey]) -> Vec<(TicketKey, Got<PartSince>)>;
+        fn label_names(&mut self, bound: Bound) -> Got<LabelNames>;
     }
     pass! {
         fn new_ticket_link(&self, title: &str, text: &str) -> WebLink;
@@ -196,6 +198,7 @@ impl Blueprints for Reads<dyn Blueprints + Send> {
     }
     pass! {
         fn attachments_in(&self, text: &str) -> Got<Vec<Attachment>>;
+        fn untold(&self) -> Vec<Untold>;
     }
 }
 
@@ -237,6 +240,9 @@ impl CodeHost for Reads<dyn CodeHost + Send> {
         fn remote(&mut self, access: Access) -> Got<Remote>;
         fn diff(&mut self, no: ChangeNo, limit: u64, into: &mut dyn std::io::Write) -> Did;
         fn merge_ways(&mut self) -> Got<MergeWays>;
+    }
+    pass! {
+        fn untold(&self) -> Vec<Untold>;
     }
 }
 
@@ -376,6 +382,23 @@ mod tests {
     }
 
     #[test]
+    fn a_read_only_site_passes_the_reads_of_the_minor() {
+        let w = World::same_item()
+            .ticket(1, |t| t.title("one"))
+            .untold(&[Untold::Closes])
+            .person("p", "alice");
+        let site = held(&w);
+        let mut t = site.ticket_writes(&Actor::Ours(Scope::Full), C).unwrap();
+        assert!(t.parts_since(&[w.key(1)])[0].1.is_ok());
+        assert!(t.label_names(ALL_MAX).is_ok());
+        let person = Actor::Person(PersonKey::new("p"));
+        let b = site.blueprint_writes(&person, C).unwrap();
+        let c = site.code_host_writes(&person, C).unwrap();
+        assert_eq!(b.untold(), [Untold::Closes]);
+        assert_eq!(c.untold(), [Untold::Closes]);
+    }
+
+    #[test]
     fn a_read_only_site_passes_the_runs() {
         let mut run = Run::new(
             RunId::new(7).unwrap(),
@@ -386,7 +409,7 @@ mod tests {
         let w = World::new().workflow_run(run.clone());
         let mut h = held(&w).runs(&Actor::Ours(Scope::Read), C).unwrap();
         let page = h
-            .runs(&RunFilter::default(), std::num::NonZeroU32::MIN)
+            .recent(&RunFilter::default(), std::num::NonZeroU32::MIN)
             .unwrap();
         assert_eq!(page.items, [run.clone()]);
         assert_eq!(h.run(run.id), Ok(run));

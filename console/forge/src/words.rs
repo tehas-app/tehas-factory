@@ -8,6 +8,8 @@
 //! for the cycle's number, which no reply carries. A `{line}` differs for a
 //! broken connection alone.
 
+use std::io::Error;
+
 use serde::Serialize;
 use tehas_adapter_api::caller::HOST_NOT_MERGEABLE;
 use tehas_adapter_api::sockets::Port;
@@ -70,6 +72,7 @@ pub struct Row {
 
 const EDIT_COMMENT: On = On::Methods(Port::BlueprintWrites, &["edit", "comment"]);
 const EDIT: On = On::Methods(Port::BlueprintWrites, &["edit"]);
+const MERGE: On = On::Methods(Port::CodeHostWrites, &["merge-as"]);
 const OPEN: On = On::Methods(Port::BlueprintWrites, &["open-blueprint"]);
 
 const fn row(
@@ -204,6 +207,32 @@ pub const ROWS: &[Row] = &[
         &["conflict changed"],
         "did not edit {it}: another account changed its title or body after it was read. Read it again",
     ),
+    // A change's merge. Its pin is told by the name of gh's flag, which a
+    // caller of that face looks for.
+    row(
+        MERGE,
+        None,
+        &["conflict head-moved"],
+        "did not merge {it}: its head does not match --match-head-commit, so nothing was merged",
+    ),
+    row(
+        MERGE,
+        Some(Form::Typed),
+        &["conflict changed"],
+        "did not merge {it}: it merges into another branch than when it was read. Read it again",
+    ),
+    row(
+        MERGE,
+        None,
+        &["unavailable maybe-sent", "unread"],
+        "the merge of {it} may have been made, and its end is not known: {line}. Look at {it} before you ask again",
+    ),
+    row(
+        MERGE,
+        None,
+        &["no-reply"],
+        "the merge of {it} may have been made, and its end is not known: the answer did not come whole. Look at {it} before you ask again",
+    ),
     // Every other write whose end is not known.
     row(
         On::Reads,
@@ -242,7 +271,7 @@ pub const ROWS: &[Row] = &[
         On::Any,
         None,
         &["refused unsupported"],
-        "not served by this host's adapter yet",
+        "not served by this host's adapter; nothing was changed, and asking again does not help",
     ),
     row(On::Any, None, &["spent"], "the budget is spent until {until}"),
     // The client's own ends.
@@ -429,6 +458,13 @@ pub fn words(call: &Call, end: &End) -> String {
         .replace("{method}", call.method)
         .replace("{it}", &it)
         .replace("{path}", &path)
+}
+
+/// The words for a write that is made, `call`, and whose answer was not
+/// printed.
+pub(crate) fn unprinted(call: &Call, why: &Error) -> String {
+    let it = call.no.map(|n| format!(" #{n}")).unwrap_or_default();
+    format!("answered, and the write is made, but its answer could not be printed: {why}. Read{it} before you ask again")
 }
 
 /// Whether `c` may stand in no line of ours as it is: a control character, a

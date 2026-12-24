@@ -4915,7 +4915,7 @@ fn a_runs_method_with_a_write_refuses_the_table() {
             .replace("{%METHOD%}", method)
             .replace("{%WRITES%}", &writes.to_string())
     };
-    for method in ["runs.list_runs", "runs.run"] {
+    for method in ["runs.recent", "runs.run"] {
         let why = load(&write(method, 1), None, &corpus_reach(), Some(REPO))
             .expect_err("a runs method writes");
         assert!(
@@ -4944,8 +4944,8 @@ fn a_method_of_no_port_refuses_the_table() {
             .replace("{%WRITES%}", &writes.to_string())
     };
     for method in [
-        "run.list_runs",
-        "runs-writes.list_runs",
+        "run.recent",
+        "runs-writes.recent",
         "runs-reads.run",
         "ticket.create",
         "codehost.facts",

@@ -2,6 +2,7 @@
 //! words, the calls of a run, and how a run stops.
 
 use std::collections::BTreeMap;
+use std::io;
 use std::num::NonZeroU32;
 
 use serde::de::DeserializeOwned;
@@ -10,11 +11,11 @@ use tehas_ports::{Branch, Facts, Outcome, Unread};
 
 use crate::calls::{self, Made};
 use crate::client::Client;
-use crate::exit::{End, Form};
-use crate::head;
+use crate::exit::{self, End, Form, Kind};
 use crate::limit::within;
-use crate::words::Call;
+use crate::words::{name, words, Call};
 use crate::Io;
+use crate::{file, head};
 
 /// One row of api/forge/subset.toml.
 pub struct Line {
@@ -85,6 +86,14 @@ impl Flag {
             ..Flag::with(name)
         }
     }
+
+    /// A flag without a value.
+    pub(super) const fn bare(name: &'static str) -> Flag {
+        Flag {
+            value: false,
+            ..Flag::with(name)
+        }
+    }
 }
 
 /// The words given to a row.
@@ -151,6 +160,12 @@ impl<'a> Given<'a> {
         flags.find(|(said, _)| *said == name).map(|(_, v)| *v)
     }
 
+    /// Every value of a flag that may stand more than once.
+    pub(super) fn values(&self, name: &'static str) -> impl Iterator<Item = &'a str> + '_ {
+        let flags = self.flags.iter().filter(move |(said, _)| *said == name);
+        flags.map(|(_, v)| *v)
+    }
+
     /// The fields of `--json`, or None where one of them is not in `known`.
     pub(super) fn fields(&self, known: &[&'static str]) -> Option<Vec<&'static str>> {
         let said = self.value("--json")?.split(',');
@@ -186,7 +201,7 @@ pub(super) fn project(said: &str) -> Option<&str> {
     whole.then_some(said)
 }
 
-fn digits(said: &str) -> Option<u64> {
+pub(super) fn digits(said: &str) -> Option<u64> {
     let digits = said.bytes().all(|b| b.is_ascii_digit());
     digits.then(|| said.parse().ok()).flatten()
 }
@@ -198,8 +213,8 @@ pub(super) enum Stop {
     /// What came is not enough for what gh prints, or a call cannot be made:
     /// the end by its name, and why.
     Cannot(&'static str, String),
-    /// The adapter's interface has no answer to the line yet, and nothing was
-    /// asked.
+    /// The adapter, or its interface, has no answer to the line yet, and
+    /// nothing was asked of the code host.
     Unsupported(&'static str),
 }
 
@@ -221,6 +236,23 @@ impl Stop {
         )
     }
 
+    /// Whether the host said that this may not be done here.
+    pub(super) fn forbidden(&self) -> bool {
+        let Stop::Ended(_, End::Outcome { outcome, .. }) = self else {
+            return false;
+        };
+        *outcome == Outcome::Forbidden
+    }
+
+    /// The end by its name, and the words for it.
+    pub(super) fn said(&self) -> String {
+        match self {
+            Stop::Ended(call, end) => format!("{}: {}", name(end), words(call, end)),
+            Stop::Cannot(name, why) => format!("{name}: {why}"),
+            Stop::Unsupported(why) => format!("refused unsupported: {why}"),
+        }
+    }
+
     /// The answer came whole, and what gh prints of it is not known.
     pub(super) fn unread(why: &str) -> Stop {
         Stop::Cannot("unread", why.to_string())
@@ -231,20 +263,33 @@ impl Stop {
 pub(super) struct Asks<'r, 'io> {
     io: &'r Io<'io>,
     client: Option<Client>,
+    /// Standard input, until a body is read from it.
+    stdin: Box<dyn io::Read + Send>,
+    /// The write that was answered as made.
+    pub made: Option<Call>,
     /// What the answer lacks because the adapter gave none, each once: said
     /// on standard error beside it.
     pub left_out: Vec<&'static str>,
+    /// What else a reader has to know of a line that ends 0, each a line on
+    /// standard error.
+    pub notes: Vec<String>,
     /// An answer that need not be text, printed after the job's own.
     pub raw: Vec<u8>,
+    /// The status once the answer is printed.
+    pub ends: u8,
 }
 
 impl<'r, 'io> Asks<'r, 'io> {
-    pub(super) fn new(io: &'r Io<'io>) -> Self {
+    pub(super) fn new(io: &'r Io<'io>, stdin: Box<dyn io::Read + Send>) -> Self {
         Asks {
             io,
             client: None,
+            stdin,
+            made: None,
             left_out: Vec::new(),
+            notes: Vec::new(),
             raw: Vec::new(),
+            ends: exit::OK,
         }
     }
 
@@ -253,7 +298,11 @@ impl<'r, 'io> Asks<'r, 'io> {
         let ask = made.map_err(|why| Stop::Cannot("usage", why))?;
         let ended = |end| Stop::Ended(ask.call, end);
         let answer = self.client().and_then(|client| client.ask(&ask));
-        Ok((answer.map_err(ended)?, ask.call))
+        let answer = answer.map_err(ended)?;
+        if ask.call.kind() != Kind::Read {
+            self.made = Some(ask.call);
+        }
+        Ok((answer, ask.call))
     }
 
     /// What one call streams, at most `most` bytes and whole.
@@ -270,8 +319,22 @@ impl<'r, 'io> Asks<'r, 'io> {
         })
     }
 
+    /// The text of the body file `path`, `-` for standard input. It is read
+    /// whole before the first call: the supervisor gives a frame seconds to
+    /// arrive.
+    pub(super) fn body(&mut self, path: &str) -> Result<String, Stop> {
+        let stdin = std::mem::replace(&mut self.stdin, Box::new(io::empty()));
+        file::body(path, stdin, self.io.wait).map_err(|why| Stop::Cannot("usage", why))
+    }
+
     pub(super) fn ask<T: DeserializeOwned>(&mut self, made: Made<T>) -> Result<T, Stop> {
         self.told(made).map(|(answer, _)| answer)
+    }
+
+    /// Leaves the connection: the next call makes a new one. After a lost
+    /// answer the old one may be shut, or still hold that answer.
+    pub(super) fn again(&mut self) {
+        self.client = None;
     }
 
     pub(super) fn leave_out(&mut self, what: &'static str) {

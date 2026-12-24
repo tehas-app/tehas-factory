@@ -639,6 +639,14 @@ fn tickets(h: &mut dyn p::Tickets, method: &str, a: &Item) -> Answer {
             out(&h.find_marked(&mark, &kind, &key, open))
         }
         "kinds" => out(&h.kinds()),
+        "parts-since" => {
+            let (keys,): (Vec<p::TicketKey>,) = arg(a)?;
+            out(&h.parts_since(&keys))
+        }
+        "label-names" => {
+            let (bound,): (p::Bound,) = arg(a)?;
+            out(&h.label_names(bound))
+        }
         "marks" => {
             let (bound,) = arg(a)?;
             out(&h.marks(bound))
@@ -754,6 +762,7 @@ fn blueprints(
     stream: Option<&mut StreamOut<'_, '_>>,
 ) -> Answer {
     match method {
+        "untold" => out(&h.untold()),
         "blueprint" => {
             let (no, depth): (p::BlueprintNo, p::Depth) = arg(a)?;
             out(&h.blueprint(no, depth))
@@ -850,6 +859,7 @@ fn code_host(
     stream: Option<&mut StreamOut<'_, '_>>,
 ) -> Answer {
     match method {
+        "untold" => out(&h.untold()),
         "facts" => out(&h.facts()),
         "branch" => {
             let (name,): (p::Branch,) = arg(a)?;
@@ -1045,9 +1055,9 @@ fn identity(h: &mut dyn p::Identity, method: &str, a: &Item) -> Answer {
 /// at least one, and one run by its number. Nothing here writes.
 fn runs(h: &mut dyn p::Runs, method: &str, a: &Item) -> Answer {
     match method {
-        "list-runs" => {
+        "recent" => {
             let (filter, first): (p::RunFilter, std::num::NonZeroU32) = arg(a)?;
-            out(&h.runs(&filter, first))
+            out(&h.recent(&filter, first))
         }
         "run" => {
             let (id,): (p::RunId,) = arg(a)?;
@@ -1066,6 +1076,10 @@ fn board(h: &mut dyn p::Board, method: &str, a: &Item) -> Answer {
         "work-item" => {
             let (key, ask): (p::TicketKey, p::BoardAsk) = arg(a)?;
             out(&h.work_item(&key, &ask))
+        }
+        "work-items" => {
+            let (keys, ask): (Vec<p::TicketKey>, p::BoardAsk) = arg(a)?;
+            out(&h.work_items(&keys, &ask))
         }
         "closed-work" => {
             let (ask, since, bound): (p::BoardAsk, p::At, p::Bound) = arg(a)?;
@@ -3509,8 +3523,7 @@ mod tests {
     /// Every word of the world on every port: under a person's credential
     /// it is served exactly when the pair is on the list, or opens a
     /// port of it, and anything else is refused before the site is asked:
-    /// the mint, the credentials, the site and the board's other reads
-    /// among them.
+    /// the mint, the credentials, the site and the board among them.
     #[test]
     fn every_port_and_method_is_served_to_a_person_exactly_when_listed() {
         let world = person_world();
@@ -3532,9 +3545,9 @@ mod tests {
             Port::Mint,
             Port::Credential,
         ] {
-            // The three with no handle are asked on another port's.
+            // The four a person has no handle of are asked on another's.
             let on = match port {
-                Port::Site | Port::Mint | Port::Credential => Port::Identity,
+                Port::Site | Port::Board | Port::Mint | Port::Credential => Port::Identity,
                 port => port,
             };
             for &method in &words {
@@ -3556,6 +3569,63 @@ mod tests {
             }
         }
         assert_eq!(served, crate::lend::PERSON_METHODS.len());
+    }
+
+    /// No read of the board is a person's: the open and the read of one item
+    /// are forbidden, with their credential on the frame and without it, and
+    /// the site is never asked, so it is the same where the component
+    /// leaves the board to the host. The operator reads the board on the
+    /// same socket.
+    #[test]
+    fn a_person_reads_no_board_and_the_operator_does() {
+        let world = person_world().ticket(1, |t| t.title("one"));
+        let site = FakeSite::new(&world);
+        let desk = Desk::new(RENEW);
+        let (mut peer, own) = person_peer(&site, &desk, Socket::Console, Port::Tickets);
+        let open = |by: p::Actor, person: bool| {
+            let mut members = vec![
+                ("port".to_string(), Item::Text("board".to_string())),
+                ("method".to_string(), Item::Text("open".to_string())),
+                (
+                    "by".to_string(),
+                    crate::typed::encode(&by).expect("the actor crosses"),
+                ),
+                ("caller".to_string(), Item::Text("test.serve".to_string())),
+            ];
+            if person {
+                members.push(("person".to_string(), person_member("no-board")));
+            }
+            Body::map(members)
+        };
+        let ask = p::BoardAsk::new(p::Depth::All);
+        let args = crate::typed::encode(&(world.key(1), ask)).expect("the ask crosses");
+        let read = |handle: u64, person: bool| {
+            let mut members = vec![("args".to_string(), args.clone())];
+            if person {
+                members.push(("person".to_string(), person_member("no-board")));
+            }
+            call_body("board", "work-item", handle, members)
+        };
+        let person = p::Actor::Person(p::PersonKey::new("law-person"));
+        let (asked, sent) = (site.meter().len(), world.sent());
+        for frame in [
+            open(person.clone(), true),
+            open(person, false),
+            read(own, true),
+            read(own, false),
+        ] {
+            let (answer, _) = peer.lent(1, &frame);
+            assert_eq!(answer.map(|(i, _)| i), Err(p::Outcome::Forbidden));
+        }
+        assert_eq!((site.meter().len(), world.sent()), (asked, sent));
+        let handle = match peer.lent(2, &open(p::Actor::Operator, false)).0 {
+            Ok((Item::Int(n), _)) => u64::try_from(n).expect("a handle's number"),
+            other => panic!("the operator's open answered {other:?}"),
+        };
+        let (answer, _) = peer.lent(3, &read(handle, false));
+        let (item, _) = answer.expect("the operator reads the item");
+        assert!(failed(&item).is_none(), "{item:?}");
+        assert!(world.sent() > sent, "the site was asked");
     }
 
     #[test]

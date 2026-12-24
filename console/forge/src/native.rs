@@ -4,7 +4,7 @@
 use std::io::Error;
 
 use crate::exit::{self, End, Kind};
-use crate::words::{echoed, name, words, Call};
+use crate::words::{self, echoed, name, words, Call};
 use crate::{gh, print, Io};
 
 mod change;
@@ -15,6 +15,7 @@ mod ticket;
 mod ticket_writes;
 mod verbs;
 
+pub(crate) use verbs::same;
 pub use verbs::verbs;
 
 /// One command.
@@ -270,8 +271,7 @@ pub fn line(said: &str, call: &Call, end: &End) -> String {
 /// The line on standard error for a write that is made, `call`, which the
 /// command `said` asked, and whose answer was not printed.
 pub(crate) fn unprinted(said: &str, call: &Call, why: &Error) -> String {
-    let it = call.no.map(|n| format!(" #{n}")).unwrap_or_default();
-    format!("tehas-forge: {said}: answered, and the write is made, but its answer could not be printed: {why}. Read{it} before you ask again\n")
+    format!("tehas-forge: {said}: {}\n", words::unprinted(call, why))
 }
 
 /// What `tehas-forge help` prints.

@@ -207,7 +207,7 @@ fn an_ask_round_trips() {
         let ask = Ask {
             port: *seed.pick(&PORTS),
             method: seed
-                .pick(&["change", "merge-as", "x", "é", "list-runs"])
+                .pick(&["change", "merge-as", "x", "é", "recent"])
                 .to_string(),
             args: seed.item(4),
         };

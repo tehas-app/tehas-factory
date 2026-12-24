@@ -588,19 +588,59 @@ fn an_address_that_is_not_given_is_left_out_and_said() {
     said("repo view --json url", vec![none()], "{}\n", why);
 }
 
-/// The port gives no list of every label by its name, and does not say what
-/// it leaves out, so nothing is asked and nothing is printed.
+/// The names `held`, read as an adapter reads its site's list.
+fn names(held: &[&str]) -> Vec<u8> {
+    good(p::LabelNames::read_list(held.iter().copied()))
+}
+
+/// Every name is asked for, whatever the line's limit: the port says of the
+/// whole list alone what it leaves out.
 #[test]
-fn a_list_of_labels_is_not_served_yet() {
-    unasked(|sock| {
-        let args = ["label", "list", "--limit", "1000", "--json", "name"];
-        let (status, out, err) = run_gh(sock, &args);
-        assert_eq!((status, out.as_str()), (10, ""));
+fn a_list_of_labels_is_their_own_names() {
+    let line = "label list --limit 1000 --json name";
+    let asked = &["tickets.label-names"];
+    prints(
+        line,
+        vec![names(&["status:ready", "c++", "it's \"new\""])],
+        asked,
+        "[{\"name\":\"status:ready\"},{\"name\":\"c++\"},{\"name\":\"it's \\\"new\\\"\"}]\n",
+    );
+    prints(line, vec![names(&[])], asked, "[]\n");
+    prints(
+        "label list --limit 1 --json name",
+        vec![names(&["a", "b"])],
+        asked,
+        "[{\"name\":\"a\"}]\n",
+    );
+    first(
+        &["label", "list", "--limit", "1", "--json", "name"],
+        names(&["a", "b"]),
+        (Port::Tickets, "label-names", (p::ALL_MAX,)),
+    );
+    let cut = wire::reply(&Reply::Outcome(Outcome::Unread(Unread::Cut), None));
+    let (_, status, out, err) = told(&line.split(' ').collect::<Vec<_>>(), vec![cut]);
+    assert_eq!((status, out.as_str()), (1, ""), "{err}");
+}
+
+/// A short list never looks whole: the names are printed, what is left out is
+/// counted by reason, and the status is no other line's. It is said of a
+/// list cut at its limit too.
+#[test]
+fn a_list_of_labels_says_what_it_leaves_out() {
+    let long = "x".repeat(257);
+    let held = ["a", "", &long, "b\nc", "", "d"];
+    for (limit, text) in [
+        ("1000", "[{\"name\":\"a\"},{\"name\":\"d\"}]\n"),
+        ("1", "[{\"name\":\"a\"}]\n"),
+    ] {
+        let args = ["label", "list", "--limit", limit, "--json", "name"];
+        let (_, status, out, err) = told(&args, vec![names(&held)]);
+        assert_eq!((status, out.as_str()), (5, text));
         assert_eq!(
             err,
-            "gh: label list --limit 1000 --json name: refused unsupported: the adapter's interface does not give the labels' own names yet (tehas-forge)\n"
+            format!("gh: label list --limit {limit} --json name: left out: 2 labels with no name, 1 label with a name that is too long, 1 label with a control character in the name (tehas-forge)\n")
         );
-    });
+    }
 }
 
 #[test]
@@ -677,8 +717,8 @@ fn an_end_that_is_no_answer_has_its_status() {
         ),
         (
             Outcome::Refused(Refusal::Unsupported),
-            1,
-            "refused unsupported: not served by this host's adapter yet",
+            10,
+            "refused unsupported: not served by this host's adapter; nothing was changed, and asking again does not help",
         ),
         (
             Outcome::Unavailable {
@@ -703,8 +743,8 @@ fn an_end_that_is_no_answer_has_its_status() {
 }
 
 /// Every line that is not served whole ends 64 with one line, and nothing is
-/// asked: the subset's rows of later units, the deferred ones, and lines
-/// beside the rows that are served.
+/// asked: the subset's deferred rows, and lines beside the rows that are
+/// served.
 #[test]
 fn a_line_that_no_row_takes_is_refused_and_asks_nothing() {
     let long = format!("issue view 7 --json {ALL},id");
@@ -756,18 +796,50 @@ fn a_line_that_no_row_takes_is_refused_and_asks_nothing() {
         "api repos/acme/widget/issues --jq .private",
         "api repos/acme --jq .private",
         "api repos/acme/widget --jq .private --method DELETE",
-        "issue create --title t --body-file f",
-        "issue edit 7 --body-file f",
-        "issue comment 7 --body-file f",
-        "label create x --color ededed --force",
-        "pr create --title t --body b",
-        "pr edit 7 --body-file f",
-        "pr ready 7",
+        "issue create --title t",
+        "issue create --body-file f",
+        "issue create --title t --body b",
+        "issue create --title t --body-file f --assignee bob",
+        "issue create -t t -F f",
+        "issue create 7 --title t --body-file f",
+        "issue edit 7",
+        "issue edit --body-file f",
+        "issue edit 7 8 --add-label x",
+        "issue edit 7 --title t",
+        "issue edit 7 --body-file f --add-label x",
+        "issue edit 7 --add-label x --add-label y",
+        "issue edit 7 --add-label x --remove-label y",
+        "issue edit #7 --body-file f",
+        "issue comment 7",
+        "issue comment 7 --body b",
+        "issue comment 7 --body-file f --edit-last",
+        "issue comment 0 --body-file f",
+        "issue close 7",
+        "issue delete 7 --yes",
+        "label create --color ededed --force",
+        "label create x --force",
+        "label create x --color ededed --force=true",
+        "label delete x --yes",
+        "label edit x --color ededed",
+        "pr create --title t",
+        "pr create --body b",
+        "pr create --title t --body b --body-file f",
+        "pr create --title t --body b --fill",
+        "pr create --title t --body b --label x",
+        "pr edit 7",
+        "pr edit 7 --title t",
+        "pr edit 7 --body-file f --add-label x",
+        "pr edit 7 --add-label x --remove-label y",
+        "pr edit fix/x --body-file f",
+        "pr ready",
+        "pr ready fix/x",
+        "pr ready 7 --undo=true",
         "pr merge 7 --squash --delete-branch --match-head-commit x",
-        "pr checks 7",
-        "pr comment 7 --body-file f",
-        "run list --branch b --limit 1 --json status",
-        "run view 7 --json status",
+        "pr close 7",
+        "pr review 7 --approve",
+        "pr comment 7",
+        "pr comment 7 --body b",
+        "pr comment 7 --body-file f --edit-last",
         "run view 7 --log-failed",
         "api graphql -f query=x",
         "api /repos/acme/widget/actions/runs/7",

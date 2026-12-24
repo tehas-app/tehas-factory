@@ -338,6 +338,9 @@ fn the_shim_names_a_historys_number_and_holds_what_no_word_carries() {
             // beside it: an entry of the store like every open, with
             // no port method's name and no request of its own.
             None,
+            // What the code host's reads do not tell, asked before the
+            // first of them: no port method's call either.
+            None,
             None,
         ]
     );
@@ -463,8 +466,9 @@ fn a_sink_tells_the_store_its_handles_bound_before_it_sends() {
         panic!("the sink was not armed between the adapter's request and its own: {seen:?}");
     };
     assert!(
-        matches!(seen.first(), Some(Seen::Armed(_))) && seen.len() == 4,
-        "the fetch armed the store, asked one request, and the sink armed it again: {seen:?}"
+        matches!(seen.first(), Some(Seen::Armed(_))) && seen.len() == 5,
+        "what the handle does not tell and the fetch each armed the store, the fetch asked one \
+         request, and the sink armed it again: {seen:?}"
     );
     assert_eq!(
         *armed, until,

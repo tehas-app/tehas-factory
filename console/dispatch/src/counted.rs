@@ -88,6 +88,8 @@ impl<T: ?Sized + Tickets> Tickets for Counted<T> {
         marks(bound: Bound) -> Got<Whole<MarkHeld>>;
         targets(bound: Bound) -> Got<Whole<Target>>;
         delta(from: Option<&Cursor>, bound: Bound) -> Got<TicketDelta>;
+        parts_since(keys: &[TicketKey]) -> Vec<(TicketKey, Got<PartSince>)>;
+        label_names(bound: Bound) -> Got<LabelNames>;
     );
     fn new_ticket_link(&self, title: &str, text: &str) -> WebLink {
         self.inner.new_ticket_link(title, text)
@@ -110,6 +112,9 @@ impl<T: ?Sized + Blueprints> Blueprints for Counted<T> {
     );
     fn attachments_in(&self, text: &str) -> Got<Vec<Attachment>> {
         self.inner.attachments_in(text)
+    }
+    fn untold(&self) -> Vec<Untold> {
+        self.inner.untold()
     }
 }
 
@@ -142,12 +147,16 @@ impl<T: ?Sized + CodeHost> CodeHost for Counted<T> {
         diff(no: ChangeNo, limit: u64, into: &mut dyn std::io::Write) -> Did;
         merge_ways() -> Got<MergeWays>;
     );
+    fn untold(&self) -> Vec<Untold> {
+        self.inner.untold()
+    }
 }
 
 impl<T: ?Sized + Board> Board for Counted<T> {
     pass!(
         open_work(ask: &BoardAsk, bound: Bound) -> Got<OpenWork>;
         work_item(key: &TicketKey, ask: &BoardAsk) -> Got<WorkItem>;
+        work_items(keys: &[TicketKey], ask: &BoardAsk) -> Vec<(TicketKey, Got<WorkItem>)>;
         closed_work(ask: &BoardAsk, since: At, bound: Bound) -> Got<Whole<(TicketKey, Got<WorkItem>)>>;
         target_work(ask: &BoardAsk, target: &TargetId, bound: Bound) -> Got<Whole<(TicketKey, Got<WorkItem>)>>;
         open_changes(ask: &ChangeAsk, bound: Bound) -> Got<Whole<ChangeItem>>;
@@ -178,5 +187,33 @@ mod tests {
         assert!(!diff.is_empty(), "the diff was written");
         assert!(h.merge_ways().is_ok(), "the merge ways are read");
         assert_eq!(calls.load(Ordering::Relaxed), 2, "each call is counted");
+    }
+
+    /// The reads the world's minor 3.1.0 added reach the site through the
+    /// counted handles, each call counted once, and what a handle does not
+    /// tell is the site's word, counted as no call: it makes none.
+    #[test]
+    fn the_reads_of_the_minor_pass_and_are_counted() {
+        let w = World::same_item().ticket(1, |t| t.title("one"));
+        let site = FakeSite::new(&w);
+        let (by, c) = (Actor::Ours(Scope::Full), Caller::new("test.counted"));
+        let calls = Arc::new(AtomicU64::new(0));
+        let keys = [w.key(1)];
+        let mut t = count(site.tickets(&by, c).unwrap(), &calls);
+        assert!(t.parts_since(&keys)[0].1.is_ok());
+        assert!(t.label_names(ALL_MAX).is_ok());
+        let mut b = count(site.board(&by, c).unwrap(), &calls);
+        assert!(b.work_items(&keys, &BoardAsk::new(Depth::All))[0].1.is_ok());
+        assert_eq!(calls.load(Ordering::Relaxed), 3);
+        let told: [Untold; 0] = [];
+        assert_eq!(
+            count(site.blueprints(&by, c).unwrap(), &calls).untold(),
+            told
+        );
+        assert_eq!(
+            count(site.code_host(&by, c).unwrap(), &calls).untold(),
+            told
+        );
+        assert_eq!(calls.load(Ordering::Relaxed), 3);
     }
 }

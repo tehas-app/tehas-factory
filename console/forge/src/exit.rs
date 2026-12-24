@@ -138,10 +138,14 @@ pub const GH: &[(u8, &str)] = &[
     (OK, "done; also a write that a read-only host did not make"),
     (FAILED, "every other failure"),
     (SIGNED_OUT, "the credential is no longer good"),
+    (
+        UNREAD,
+        "a list that is printed and lacks rows; the line on standard error counts them",
+    ),
     (PENDING, "checks that have not ended"),
     (
         UNSUPPORTED,
-        "a line of the subset that the adapter's interface has no answer to yet; nothing was asked",
+        "a line that is not served here: nothing was changed, and asking again does not help",
     ),
     (OUTSIDE, "a line outside the subset"),
     (CLOSED, "standard output closed before all was printed"),
@@ -192,6 +196,7 @@ pub fn gh(end: &End, kind: Kind) -> u8 {
         End::Ok => OK,
         End::Outcome { outcome, .. } => match (outcome, kind) {
             (Outcome::Refused(Refusal::ReadOnly), Kind::Write) => OK,
+            (Outcome::Refused(Refusal::Unsupported), _) => UNSUPPORTED,
             (Outcome::SignedOut, _) => SIGNED_OUT,
             _ => FAILED,
         },
