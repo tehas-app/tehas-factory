@@ -2,7 +2,7 @@
 //! the supervisor of a cycle and an adapter host over the ports' own fake
 //! site. The answers are composed: the world below, not a recording.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -37,10 +37,15 @@ struct Forge {
 
 impl Forge {
     fn on(world: &World) -> Forge {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::DirBuilderExt;
         let served = Served::temp(Arc::new(FakeSite::new(world))).expect("served");
         let dir = TestDir::short();
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("0700");
+        // Inside the test's folder: the bind stages beside the folder it gets.
+        let at = dir.join("forge");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&at)
+            .expect("made");
         let edge = Edge {
             sock_dir: served.dir().to_path_buf(),
             socket: Serve::Caller(Socket::Cycle),
@@ -55,8 +60,7 @@ impl Forge {
             own: Arc::default(),
             read_only: false,
         };
-        let at: &Path = &dir;
-        let listener = start::bind(at).expect("binds");
+        let listener = start::bind(&at).expect("binds");
         let sock = at.join(start::SOCKET);
         Forge {
             running: Some(start::serve(listener, edge, sock.clone())),

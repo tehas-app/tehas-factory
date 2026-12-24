@@ -110,80 +110,61 @@ fn a_version_row_fits_the_schema_and_only_an_ungranted_one_has_no_commit() {
     assert!(!fits(&plain, &s), "a commit pin always has its commit");
 }
 
-/// `external`, beside `vetted_serial` in every row: a required boolean.
-/// The schema refuses a row without it and a row where it is no boolean.
-/// The schema as it stood, this one with the field taken out of a copy,
-/// refuses the new output: a script that checks against 2.1 and refuses
-/// unknown fields must take the new schema with the field.
+/// `external` is a boolean a row may leave out: without it the plugin is
+/// not external. A row that says false fits too.
 #[test]
-fn the_schema_holds_external_and_the_old_one_refuses_the_new_output() {
+fn a_row_may_leave_external_out_and_a_false_fits_too() {
     let s = api("plugin.schema.json");
-    let items = &s["properties"]["plugins"]["items"];
-    assert_eq!(
-        items["properties"]["external"],
-        json!({ "type": "boolean" })
-    );
-    let required = items["required"].as_array().unwrap();
-    assert!(
-        required.contains(&json!("external")),
-        "required: {required:?}"
-    );
-    let serial = required
-        .iter()
-        .position(|f| f == &json!("vetted_serial"))
-        .unwrap();
-    assert_eq!(
-        required[serial + 1],
-        json!("external"),
-        "beside vetted_serial"
-    );
-    let mut missing = api("plugin.sample.json");
-    missing["plugins"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("external")
-        .expect("the sample prints the field");
-    assert!(!fits(&missing, &s), "a row without the field");
-    let mut word = api("plugin.sample.json");
-    word["plugins"][0]["external"] = json!("yes");
-    assert!(!fits(&word, &s), "a field that is no boolean");
-    let mut num = api("plugin.sample.json");
-    num["plugins"][0]["external"] = json!(0);
-    assert!(!fits(&num, &s), "a field that is no boolean");
-    // One row of the samples says true: a plugin an accepted external
-    // entry covers, and no other row does.
-    let ready = api("plugin.ready.json");
-    assert_eq!(
-        ready["plugins"][0]["external"],
-        json!(true),
-        "the external row"
-    );
-    for (i, p) in ready["plugins"].as_array().unwrap()[1..].iter().enumerate() {
-        assert_eq!(
-            p["external"],
-            json!(false),
-            "row {} of the ready sample",
-            i + 1
-        );
+    let with = |v: Option<Value>| {
+        let mut d = api("plugin.sample.json");
+        let row = d["plugins"][0].as_object_mut().unwrap();
+        row.remove("external");
+        row.extend(v.map(|v| ("external".to_string(), v)));
+        fits(&d, &s)
+    };
+    assert!(with(None), "a row without the field");
+    assert!(with(Some(json!(true))));
+    assert!(with(Some(json!(false))), "a row that says false");
+    for other in [json!("yes"), json!(0), Value::Null] {
+        assert!(!with(Some(other.clone())), "{other} is no boolean");
     }
-    // The schema as it stood: a copy with the field taken out. Every
-    // sample now fails it, so the changelog's warning is true.
-    let mut old = s;
-    let items = &mut old["properties"]["plugins"]["items"];
-    items["required"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|f| f != &json!("external"));
-    items["properties"]
-        .as_object_mut()
-        .unwrap()
-        .remove("external");
+}
+
+/// The released industry 2.1.0 and 2.2.0 read the adapter's row with its
+/// fields closed and refuse the whole row for one they do not know. So no
+/// row of the samples has a field the schema of 2.2 does not know, whatever
+/// its name, and each fits that schema: all but the one that says external.
+#[test]
+fn only_an_external_row_has_a_field_the_schema_of_2_2_does_not_know() {
+    let new = api("plugin.schema.json");
+    // `api/plugin.schema.json` of the tag v2.2.1, byte for byte (blob
+    // d6e2a64ac19e): a copy kept to test against, never changed.
+    let old: Value = serde_json::from_str(include_str!("schema/plugin.schema.2.2.json")).unwrap();
+    let known = &old["properties"]["plugins"]["items"]["properties"];
+    let mut external = Vec::new();
     for name in ["sample", "empty", "refused", "ready", "off", "adapter"] {
-        assert!(
-            !fits(&api(&format!("plugin.{name}.json")), &old),
-            "{name} against the old schema: the new output must not fit it"
-        );
+        let doc = api(&format!("plugin.{name}.json"));
+        for (i, p) in doc["plugins"].as_array().unwrap().iter().enumerate() {
+            let mut one = doc.clone();
+            one["plugins"] = json!([p]);
+            assert!(fits(&one, &new), "{name} {i}");
+            if p.get("external") == Some(&json!(true)) {
+                assert!(!fits(&one, &old), "{name} {i}: 2.2 knows no external");
+                external.push((name, i));
+                continue;
+            }
+            let row = p.as_object().unwrap();
+            let unknown: Vec<_> = row.keys().filter(|k| known.get(k).is_none()).collect();
+            assert!(
+                unknown.is_empty(),
+                "plugin.{name}.json, row {i}: 2.2 does not know {unknown:?}. A released \
+                 industry (2.1.0, 2.2.0) refuses the adapter's row for one unknown field: \
+                 leave it out of the row of a plugin that is not external"
+            );
+            assert!(fits(&one, &old), "{name} {i} against the schema of 2.2");
+        }
     }
+    assert_eq!(external, [("ready", 0)]);
 }
 
 /// The adapter's row: the kind adapter, the pin's tag, commit and digests,
