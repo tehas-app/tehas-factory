@@ -436,7 +436,15 @@ fn all_held_for(step: &GateStep, issues: &[u64], setting: &str, why: &str) {
             "the hold tells the why of the reading: {}",
             h.text
         );
+        assert!(!h.text.contains("tehas plugin disable"), "{}", h.text);
     }
+}
+
+/// A hold for a plugin that cannot be asked names, once, the command that
+/// lets every start go: a lift is of one issue alone.
+fn names_the_way_out(text: &str) {
+    let off = format!("tehas plugin disable {PLUGIN}");
+    assert_eq!(text.matches(&off).count(), 1, "{text}");
 }
 
 /// A plugin that holds the point before a cycle starts is asked once, at
@@ -1152,6 +1160,7 @@ fn a_fetched_check_that_cannot_be_made_holds_with_its_reason_and_never_skips() {
         0,
         "a blind check asks the door nothing"
     );
+    names_the_way_out(&step.held[0].text);
 }
 
 /// The state file of the fetch is one of the two reads every other run of
@@ -1258,6 +1267,7 @@ fn a_plugin_unbuilt_at_its_pin_holds_the_start() {
         step.held[0].text
     );
     assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+    names_the_way_out(&step.held[0].text);
 }
 
 /// A refused plugin says so at the pin: the hold carries the refusal the
@@ -1291,7 +1301,28 @@ fn a_refused_plugin_names_its_refusal_in_the_hold() {
         "the hold carries the refusal's own why: {}",
         step.held[0].text
     );
+    names_the_way_out(&step.held[0].text);
     assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+}
+
+/// The refusal of a plugin with a start hook has the command itself: the
+/// hold does not say it twice.
+#[test]
+fn a_refusal_that_names_the_way_out_is_held_with_it_once() {
+    let door = a_door("state-refused-hook", Script::Bytes(ALLOW));
+    let mut x = a_fake(&manifest_timed(true, 30));
+    let home = TestDir::new("state-refused-hook");
+    served(home.path(), PLUGIN);
+    let why = format!("until it is turned off: tehas plugin disable {PLUGIN}");
+    fs::write(
+        home.path().join("plugins").join(PLUGIN).join("state.json"),
+        State::refused(COMMIT, why).json(),
+    )
+    .expect("the refused state stands");
+    let starts = vec![start(7)];
+    let step = the_gate_env(starts, home.path(), &door, true, &[], &mut x, &no_elapsed);
+    assert_eq!(step.held.len(), 1);
+    names_the_way_out(&step.held[0].text);
 }
 
 /// The host's grants for the pin are the second of the two reads: grants
@@ -1393,6 +1424,7 @@ fn a_version_is_asked_at_its_granted_commit_and_holds_without_one() {
         assert!(step.proceed.is_empty(), "{line:?}");
         let text = &step.held[0].text;
         assert!(text.contains(&cure), "{text}");
+        names_the_way_out(text);
         fs::remove_file(home.path().join("plugins").join(PLUGIN).join("state.json"))
             .expect("nothing of it was made here");
         let step = ask(&mut x);
@@ -1446,6 +1478,7 @@ fn a_version_refused_before_its_fetch_holds_where_the_plugin_was_here() {
                 text.contains("the tag v1.3.0 is at another commit"),
                 "{text}"
             );
+            names_the_way_out(text);
         }
         assert_eq!(door.connects.load(Ordering::SeqCst), 0);
     }
@@ -2649,6 +2682,7 @@ fn a_gated_hook_entry_of_no_known_shape_holds_the_start() {
         "the unreadable shape is never even read: {:?}",
         x.ran
     );
+    names_the_way_out(&step.held[0].text);
 }
 
 /// Listing the extension is not enough: a `.wasm` entry the manifest does

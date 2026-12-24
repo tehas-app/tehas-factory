@@ -457,7 +457,7 @@ fn prepared(
         // The dispatcher asks a refused plugin's start hook too, and holds.
         if !manifest::cycle_started_hooks(m).is_empty() {
             refusals.push(format!(
-                "its start hook holds each cycle start while TEHAS_PLUGINS names it: tehas plugin disable {} lets them go",
+                "its start hook holds each cycle start until it is turned off: tehas plugin disable {}",
                 pin.name
             ));
         }
