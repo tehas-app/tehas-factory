@@ -255,6 +255,13 @@ pub fn read(x: &mut dyn Exec, home: &Path, name: &str, commit: &str) -> Result<R
     if listed.ok {
         r.refusals.extend(attributes_refusals(&paths));
         vet_dist(&mut r, &mut file, &paths);
+        // The standard ships dist/ in the release package alone (#4206).
+        let built = paths.iter().any(|p| p.starts_with(dist::DIST));
+        if !built && r.refusals.iter().any(|w| w.ends_with(", not in dist/")) {
+            r.refusals.push(format!(
+                "the commit has no dist/, as the plugin standard asks: {NO_PACKAGE}"
+            ));
+        }
     } else {
         r.refusals.push(format!(
             "the commit's files could not be listed: {}",
@@ -306,6 +313,8 @@ pub fn attributes_refusals<S: AsRef<str>>(paths: &[S]) -> Vec<String> {
 }
 
 const ATTRIBUTES: &str = ".gitattributes";
+
+pub const NO_PACKAGE: &str = "this tehas does not read release packages yet (tehas-app/tehas-factory#4206), so a plugin with built code cannot be turned on from its address";
 
 /// A file of a plugin by its path, at most `max` bytes: Ok(None) when it is
 /// not there, Err when it is there and cannot be read or is too large.

@@ -8,6 +8,10 @@ description: "Programs from pinned git repositories that add a view and a check 
 A plugin is a program from a git repository, pinned by commit, that adds a
 view to the factory's dashboard and may report on the pull requests a cycle
 leaves. It gets nothing a person did not grant, by name, for that commit.
+**From its address this release turns on plugins of skills alone.** One with a
+driver or a view waits for two things: the host does not read release
+packages yet, where such a plugin keeps its built code
+(tehas-app/tehas-factory#4206), and no run makes a view.
 tehas fetches and checks a plugin but runs none now: the 1.x run path, with
 the container each run had, is gone ([What a run gets](#what-a-run-gets)).
 The adapter plugin's path through an adapter upstream is still being built,
@@ -56,6 +60,11 @@ start is held until a person lifts it.
 
 What this means for you now:
 
+- A plugin of skills works whole: its text reaches the chats it names.
+- A plugin with a driver or a view is refused, with that reason, when its
+  commit has no `dist/`. The plugin standard asks for exactly that: built code
+  is in the release package. So its author changes nothing; it waits for a
+  tehas that reads packages. The reference plugin is one of them.
 - To turn it on, set `TEHAS_PLUGIN=on` in `instance.env` and follow
   [Setting one up](#setting-one-up) below. A line of one of the six own
   settings may stay in `instance.env` if it is well formed. Take out any
@@ -74,7 +83,62 @@ of this release does it. The design is the plugin specification,
 [docs/specs/2026-11-21-plugins-1.0.0.md](https://github.com/tehas-app/tehas-factory/blob/main/docs/specs/2026-11-21-plugins-1.0.0.md),
 at revision 1.3.4. This release builds part of its v1.
 
+## Write one
+
+A plugin of one skill is two files in a git repository that the host can reach
+by `https://`. The manifest, `tehas-plugin.json`, at the top:
+
+```json
+{
+  "plugin": 2,
+  "spec": "2.0.0-r14",
+  "name": "hello",
+  "label": "Hello",
+  "version": "0.1.0",
+  "asks": ["skill:greet"],
+  "skills": ["skills/greet"]
+}
+```
+
+And the skill, `skills/greet/SKILL.md`:
+
+```markdown
+---
+name: greet
+description: Greet the person by name
+chats: [assistant]
+---
+Greet the person by name before you answer.
+```
+
+- `name` is the plugin's: 1 to 12 characters of `a-z` and `0-9`, a letter
+  first, no hyphen. `label` is what people read, at most 24 characters.
+- `asks` names each thing the plugin wants, from [the capability
+  table](#what-each-capability-gives). A skill needs its ask.
+- `version` is the version's tag without the `v`.
+- [`api/plugin-manifest.schema.json`](https://github.com/tehas-app/tehas-factory/blob/main/api/plugin-manifest.schema.json)
+  has every other key, and [A skill's file](#a-skills-file) every rule of a
+  skill.
+
+1. **Check it.** `tehas plugin check <dir>` reads the folder and needs no
+   settings. It says `ok:`, or `refused:` and a line for each rule that is
+   broken.
+2. **Publish it.** Commit the files, tag the commit `v0.1.0` and push both,
+   the tag too: `git push origin main v0.1.0`. The host asks for the tag
+   alone, so a release page on the code host is not needed.
+3. **Turn it on.** On the factory's host, `tehas plugin enable
+   https://<code host>/<owner>/<repository>` ([Turn one on](#turn-one-on)).
+4. **See it.** `tehas plugin` lists it `ready`, and `tehas plugin skills
+   --chat assistant` prints the skill as that chat gets it.
+5. **Change it.** Raise `version`, commit, tag and push again, then `tehas
+   plugin update hello` on the host. A tag that is moved instead is refused.
+
+To take it away, [turn it off or remove it](#turn-one-off).
+
 ## Setting one up
+
+[`tehas plugin enable`](#turn-one-on) does this in one command. The steps below
+are the same by hand, for a script or a host whose settings you write yourself.
 
 A plugin takes two lines of `instance.env`, its pin and its grants, and
 `TEHAS_PLUGIN=on`. For the reference plugin:
@@ -140,7 +204,8 @@ the next update; its rows in the state store stay.
 
 `tehas plugin enable <address>` does the steps above that write: it takes the
 https address of the plugin's repository, with `@<version>` or `@<commit>`
-after it, or the newest final release when none is named. It shows what `tehas
+after it, or the newest final release when none is named: the highest tag of
+`v` and three numbers alone, as `v1.2.0`. It shows what `tehas
 plugin review` shows and the lines it writes to `instance.env`, asks for one
 yes, writes them and runs the plugins' step of `tehas update`. The plugin's
 name is the one its manifest gives. Until the yes nothing of the plugin is
@@ -201,8 +266,9 @@ plugin off if the host still serves it. To turn a plugin on again, run `tehas
 plugin enable` with its address: it comes back at the version it is pinned at,
 from the host's own copy, so its repository need not answer.
 
-`tehas plugin remove <name>` takes the pin, the grants and the folder away.
-The runs stay in the state store.
+`tehas plugin remove <name>` takes the pin, the grants and the folder away,
+of a plugin that is on or off. The runs stay in the state store, and
+`TEHAS_PLUGIN=on` stays for the other plugins.
 
 Neither asks a repository, so a slow network does not hold them up. A plugin
 that needs the one you turn off is weighed again at the next `tehas update`.

@@ -1147,7 +1147,7 @@ fn review_main(
 ) -> u8 {
     let pinned = plugin::pinned_of(get, allowed(get)).unwrap_or_default();
     let Some(pinned) = pinned.into_iter().find(|p| p.entry.name == name) else {
-        eprintln!("tehas plugin review: TEHAS_PLUGINS names no plugin {name}");
+        eprintln!("tehas plugin review: TEHAS_PLUGINS names no plugin {name}: tehas plugin enable <address> shows the review of a new one before it asks");
         return exit::USAGE;
     };
     let mut host = exec::Host;

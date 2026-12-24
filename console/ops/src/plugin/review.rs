@@ -670,6 +670,32 @@ mod tests {
         assert!(line.ends_with(" product\""), "{line}");
     }
 
+    /// A plugin kept to the standard has its dist/ in a package that this
+    /// host does not read: the refusal says that, not only which file.
+    #[test]
+    fn a_commit_without_dist_is_refused_with_why() {
+        let bare = manifest("");
+        let driver = bare.replace(
+            "\"asks\"",
+            "\"driver\": \"dist/driver/main.js\", \"timeout\": 60, \"asks\"",
+        );
+        let models = models();
+        for (m, said) in [(&driver, true), (&bare, false)] {
+            let (home, mut x) = good("review-no-dist", &[("tehas-plugin.json", m)]);
+            let g = Given {
+                home: &home,
+                get: &vars(&[]),
+                models: &models,
+                names: &[],
+                operator: None,
+                vetted: None,
+            };
+            let why = review(&mut x, &g, &pin(C), C).unwrap().refusals();
+            let found = why.iter().any(|w| w.starts_with("the commit has no dist/"));
+            assert_eq!(found, said, "{why:?}");
+        }
+    }
+
     /// #5728: a skill that no chat shows is taken, and the person who may
     /// grant it is told so.
     #[test]

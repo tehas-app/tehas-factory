@@ -375,6 +375,7 @@ cannot be used, which changes nothing.
 ```
 tehas plugin [--json]
 tehas plugin review <name> [<commit>|<version>] [--json]
+tehas plugin skills [--chat <chat>] [--json]
 tehas plugin check <dir> [--json]
 tehas plugin enable <address>[@<version>|@<commit>] [--tokens <number>] [--yes <commit>]
 tehas plugin disable <name> [--yes <commit>]
