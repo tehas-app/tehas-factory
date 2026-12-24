@@ -96,6 +96,12 @@ pub fn tag(url: &str, tag: &str) -> Vec<String> {
     timed(TAG_LIMIT, config().chain(ask).chain(refs))
 }
 
+/// The question which releases a repository has: every tag of it.
+pub fn tags(url: &str) -> Vec<String> {
+    let ask = ["ls-remote", "--quiet", "--tags", url].map(str::to_string);
+    timed(TAG_LIMIT, config().chain(ask))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
