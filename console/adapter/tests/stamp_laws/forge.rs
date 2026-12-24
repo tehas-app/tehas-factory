@@ -428,11 +428,11 @@ fn carried_pats(road: &Road, n: usize) {
 #[test]
 fn a_persons_call_leaves_with_their_token_and_no_scope_word() {
     let road = road(&[FINE_ANSWER], false);
-    let ends = pats(&road, vec![issue(), change()]);
+    let ends = pats(&road, vec![issue(), change(), runs()]);
     for end in &ends {
         assert!(matches!(end, Reply::Answer(_)), "{end:?}");
     }
-    carried_pats(&road, 2);
+    carried_pats(&road, 3);
     let wrote = road.world.wrote();
     assert_eq!(wrote.len(), 2);
     for w in &wrote {
@@ -452,13 +452,13 @@ fn a_persons_call_an_upstream_refuses_is_never_told_as_not_served() {
         &[PERMISSIONS_ANSWER],
     ] {
         let road = road(answers, true);
-        for end in pats(&road, vec![issue(), change()]) {
+        for end in pats(&road, vec![issue(), change(), runs()]) {
             assert!(
                 end == plain || end == typed(p::Outcome::Forbidden),
                 "{end:?}"
             );
         }
-        carried_pats(&road, 2);
+        carried_pats(&road, 3);
         assert!(road.world.wrote().is_empty());
     }
 }

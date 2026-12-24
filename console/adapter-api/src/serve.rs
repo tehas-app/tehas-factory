@@ -3509,8 +3509,8 @@ mod tests {
     /// Every word of the world on every port: under a person's credential
     /// it is served exactly when the pair is on the list, or opens a
     /// port of it, and anything else is refused before the site is asked:
-    /// the runs, the mint, the credentials, the site and the board's
-    /// other reads among them.
+    /// the mint, the credentials, the site and the board's other reads
+    /// among them.
     #[test]
     fn every_port_and_method_is_served_to_a_person_exactly_when_listed() {
         let world = person_world();

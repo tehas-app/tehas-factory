@@ -1,4 +1,4 @@
-//! The commands and what each asks. A command makes its frames, its input
+//! The commands and what they share. A command makes its frames, its input
 //! read whole, before it connects: the supervisor gives a frame seconds to
 //! arrive.
 
@@ -10,26 +10,27 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use tehas_adapter_api::VERSION as ADAPTER;
 use tehas_forge_supervise::wire::FORGE_MAX;
-use tehas_ports::{Account, BlueprintNo, Bound, ChangeNo};
+use tehas_ports::{Account, BlueprintNo, Bound};
 
+use super::{change, change_writes, code, run, ticket, ticket_writes};
 use super::{Answer, Flag, Given, Stop, Verb};
 use crate::calls::{self, Made};
 use crate::client::{too_large, Ask, Client};
 use crate::limit::within;
-use crate::words::{unseen, Call};
+use crate::words::{json_line, Call};
 use crate::{Io, FORGE};
 
-const BODY: Flag = Flag::must("body-file", "FILE");
-const JSON: Flag = Flag::bare("json");
-const LIMIT: Flag = Flag::with("limit", "COUNT");
+pub(super) const BODY: Flag = Flag::must("body-file", "FILE");
+pub(super) const JSON: Flag = Flag::bare("json");
+pub(super) const LIMIT: Flag = Flag::with("limit", "COUNT");
 const MINE: Flag = Flag::bare("mine");
-const STATE: Flag = Flag::with("state", "open|closed|all");
+pub(super) const STATE: Flag = Flag::with("state", "open|closed|all");
 const TITLE: Flag = Flag::must("title", "TITLE");
 
 /// The rows a list takes where the line gives no limit.
 const ROWS: NonZeroU32 = NonZeroU32::new(100).unwrap();
 
-const fn verb(
+pub(super) const fn verb(
     noun: &'static str,
     verb: &'static str,
     about: Option<&'static str>,
@@ -47,8 +48,18 @@ const fn verb(
     }
 }
 
-/// Every command there is, in the order of api/forge/commands.txt.
-pub const VERBS: &[Verb] = &[
+/// Every command there is, in the order of api/forge/commands.txt. A noun's
+/// commands stand in the file of its name, its writes in one of their own;
+/// those of the blueprint and the site stand here.
+pub fn verbs() -> Vec<&'static Verb> {
+    let tables = [HERE, change::VERBS, change_writes::VERBS, code::VERBS];
+    let more = [run::VERBS, ticket::VERBS, ticket_writes::VERBS];
+    let mut all: Vec<&Verb> = tables.iter().chain(&more).copied().flatten().collect();
+    all.sort_by_key(|v| (v.noun, v.verb));
+    all
+}
+
+const HERE: &[Verb] = &[
     verb(
         "blueprint",
         "comment",
@@ -98,14 +109,6 @@ pub const VERBS: &[Verb] = &[
         blueprint_view,
     ),
     verb(
-        "change",
-        "comment",
-        Some("N"),
-        &[BODY, JSON],
-        "write a comment on a change",
-        change_comment,
-    ),
-    verb(
         "site",
         "version",
         None,
@@ -138,16 +141,7 @@ fn blueprint_comments(given: &Given<'_>, io: &mut Io<'_>) -> Result<Answer, Stop
 }
 
 fn blueprint_search(given: &Given<'_>, io: &mut Io<'_>) -> Result<Answer, Stop> {
-    let open = match given.value(STATE) {
-        None | Some("open") => Some(true),
-        Some("closed") => Some(false),
-        Some("all") => None,
-        Some(other) => {
-            return Err(Stop::Usage(format!(
-                "'{other}' is no state: open, closed or all"
-            )))
-        }
-    };
+    let open = state(given)?;
     one(&ready(calls::search(given.about, open, limit(given)?))?, io)
 }
 
@@ -164,13 +158,6 @@ fn blueprint_edit(given: &Given<'_>, io: &mut Io<'_>) -> Result<Answer, Stop> {
 fn blueprint_comment(given: &Given<'_>, io: &mut Io<'_>) -> Result<Answer, Stop> {
     let no = blueprint(given)?;
     one(&ready(calls::comment(no, &body(given, io)?))?, io)
-}
-
-fn change_comment(given: &Given<'_>, io: &mut Io<'_>) -> Result<Answer, Stop> {
-    let no = number(given)
-        .and_then(ChangeNo::new)
-        .ok_or_else(|| no_number(given))?;
-    one(&ready(calls::comment_change(no, &body(given, io)?))?, io)
 }
 
 fn site_version(given: &Given<'_>, _: &mut Io<'_>) -> Result<Answer, Stop> {
@@ -193,7 +180,7 @@ fn site_version(given: &Given<'_>, _: &mut Io<'_>) -> Result<Answer, Stop> {
 }
 
 /// The call, or why its frame cannot be sent.
-fn ready<T>(made: Made<T>) -> Result<Ask<T>, Stop> {
+pub(super) fn ready<T>(made: Made<T>) -> Result<Ask<T>, Stop> {
     made.map_err(Stop::Usage)
 }
 
@@ -206,7 +193,10 @@ fn asked<T: DeserializeOwned>(client: &mut Client, ask: &Ask<T>) -> Result<T, St
 }
 
 /// A command of one call.
-fn one<T: DeserializeOwned + Serialize>(ask: &Ask<T>, io: &Io<'_>) -> Result<Answer, Stop> {
+pub(super) fn one<T: DeserializeOwned + Serialize>(
+    ask: &Ask<T>,
+    io: &Io<'_>,
+) -> Result<Answer, Stop> {
     let mut client = connect(&ask.call, io)?;
     Ok(answer(&ask.call, &asked(&mut client, ask)?))
 }
@@ -220,10 +210,7 @@ struct Envelope<'a, T> {
     data: &'a T,
 }
 
-/// The line on standard output for the answer `data` of `call`. JSON may
-/// hold a DEL, a C1 control or a character that is [`unseen`] as it is; here
-/// each is escaped as JSON has it, so a site's text moves no terminal, turns
-/// no line and hides nothing, and its value is the same.
+/// The line on standard output for the answer `data` of `call`.
 fn answer(call: &Call, data: &impl Serialize) -> Answer {
     let envelope = Envelope {
         forge: FORGE,
@@ -232,21 +219,8 @@ fn answer(call: &Call, data: &impl Serialize) -> Answer {
         ok: true,
         data,
     };
-    // Only a map with a key that is no text fails, and no port has one.
-    let json = serde_json::to_string(&envelope).expect("the ports' types are JSON");
-    let mut out = String::with_capacity(json.len() + 1);
-    for c in json.chars() {
-        if unseen(c) {
-            for unit in c.encode_utf16(&mut [0; 2]) {
-                out += &format!("\\u{unit:04x}");
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out.push('\n');
     Answer {
-        text: out,
+        text: json_line(&envelope),
         call: Some(*call),
     }
 }
@@ -261,11 +235,11 @@ fn same(a: &Account, b: &Account) -> bool {
         }
 }
 
-fn number(given: &Given<'_>) -> Option<u64> {
+pub(super) fn number(given: &Given<'_>) -> Option<u64> {
     given.about.parse().ok()
 }
 
-fn no_number(given: &Given<'_>) -> Stop {
+pub(super) fn no_number(given: &Given<'_>) -> Stop {
     Stop::Usage(format!("'{}' is no number", given.about))
 }
 
@@ -275,7 +249,7 @@ fn blueprint(given: &Given<'_>) -> Result<BlueprintNo, Stop> {
         .ok_or_else(|| no_number(given))
 }
 
-fn limit(given: &Given<'_>) -> Result<NonZeroU32, Stop> {
+pub(super) fn limit(given: &Given<'_>) -> Result<NonZeroU32, Stop> {
     match given.value(LIMIT) {
         None => Ok(ROWS),
         Some(n) => n
@@ -284,10 +258,22 @@ fn limit(given: &Given<'_>) -> Result<NonZeroU32, Stop> {
     }
 }
 
+/// Open ones alone without the flag, None for both.
+pub(super) fn state(given: &Given<'_>) -> Result<Option<bool>, Stop> {
+    match given.value(STATE) {
+        None | Some("open") => Ok(Some(true)),
+        Some("closed") => Ok(Some(false)),
+        Some("all") => Ok(None),
+        Some(other) => Err(Stop::Usage(format!(
+            "'{other}' is no state: open, closed or all"
+        ))),
+    }
+}
+
 /// The text of the body file, `-` for standard input, read to its end but
 /// no further than one byte past what a frame can hold, and within the time
 /// a run waits.
-fn body(given: &Given<'_>, io: &mut Io<'_>) -> Result<String, Stop> {
+pub(super) fn body(given: &Given<'_>, io: &mut Io<'_>) -> Result<String, Stop> {
     let path = given.value(BODY).unwrap_or_default();
     let most = u64::try_from(FORGE_MAX).unwrap_or(u64::MAX);
     let stdin = (path == "-").then(|| std::mem::replace(&mut io.stdin, Box::new(io::empty())));

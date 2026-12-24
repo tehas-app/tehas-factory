@@ -102,7 +102,7 @@ fn each_table_lists_its_statuses_once_and_every_status_is_listed() {
     let codes = |table: &[(u8, &str)]| -> Vec<u8> { table.iter().map(|(c, _)| *c).collect() };
     let (own, compatible) = (codes(NATIVE), codes(GH));
     assert_eq!(own, [0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 130, 141]);
-    assert_eq!(compatible, [0, 1, 4, 8, 64, 141]);
+    assert_eq!(compatible, [0, 1, 4, 8, 10, 64, 141]);
     for kind in KINDS {
         for end in failures() {
             assert!(own.contains(&native(&end, kind)));

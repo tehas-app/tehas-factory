@@ -211,20 +211,67 @@ fn the_persons_token_is_read_at_each_call_and_kept_past_none() {
     c.close();
 }
 
-/// Runs are not served to a person yet: the container is told that they
-/// are not served, not that this person may not, and nothing is sent.
+/// The arguments of a page of `n` runs that `filter` takes.
+fn page(filter: &p::RunFilter, n: u32) -> Result<Item, String> {
+    let first = std::num::NonZeroU32::new(n).expect("one or more");
+    encode(&(filter, first))
+}
+
+/// The workflow runs are read through the socket as the person: the page a
+/// filter takes, with whether there are more, and one run by its number.
 #[test]
-fn runs_are_not_served_to_a_person_and_nothing_is_sent() {
-    let host = Host::start();
+fn the_runs_are_read_through_the_socket_as_the_person() {
+    let id = |n| p::RunId::new(n).expect("a number");
+    let run = |n: u64, branch: &str| {
+        let commit = p::CommitId::new("c".repeat(40)).expect("a commit");
+        let mut run = p::Run::new(id(n), p::CheckStatus::Queued, commit);
+        run.branch = Some(p::Branch::new(branch).expect("a branch"));
+        run
+    };
+    let world = world()
+        .workflow_run(run(11, "main"))
+        .workflow_run(run(12, "feat"))
+        .workflow_run(run(13, "main"));
+    let served = served(&world);
+    let mut c = Container::on(edge(served.dir().to_path_buf(), pat()));
+    let c = &mut c;
+    let main = p::RunFilter {
+        branch: p::Branch::new("main").ok(),
+        ..p::RunFilter::default()
+    };
+    for (n, want, more) in [(1, vec![13], true), (5, vec![13, 11], false)] {
+        let read: p::Took<p::Run> = got(c, Port::Runs, "list-runs", page(&main, n));
+        let ids: Vec<u64> = read.items.iter().map(|r| r.id.get()).collect();
+        assert_eq!((ids, read.more), (want, more));
+    }
+    let read: p::Run = got(c, Port::Runs, "run", encode(&(id(12),)));
+    assert_eq!(read, run(12, "feat"));
+    let by = p::Actor::Person(p::PersonKey::new("pat"));
+    assert!(world.sent() > 0);
+    assert_eq!(world.sent(), world.sent_by(&by), "all as the person");
+}
+
+/// An adapter that has no runs refuses their handle: the container hears
+/// that they are not served, never a page of none, and the read itself is
+/// not asked.
+#[test]
+fn the_runs_of_an_adapter_without_them_are_told_as_not_served() {
+    let unsupported = p::Outcome::Refused(p::Refusal::Unsupported);
+    let end = tehas_adapter_api::caller::end_of(&unsupported, None);
+    let host = Host::ending(vec![("open", end)]);
     let mut c = Container::on(edge(host.dir.clone(), pat()));
-    for method in ["list-runs", "run"] {
-        c.ask(Port::Runs, method, Item::Null);
+    let one = encode(&(p::RunId::new(1).expect("a number"),)).expect("encodes");
+    let list = page(&p::RunFilter::default(), 5).expect("encodes");
+    for (method, args) in [("list-runs", list), ("run", one)] {
+        c.ask(Port::Runs, method, args);
         let end = c.until_end();
+        assert_eq!(end.len(), 1, "{end:?}");
         assert_eq!(end[0].text("outcome"), Some("refused"), "{end:?}");
         assert_eq!(end[0].text("why"), Some("unsupported"), "{end:?}");
+        assert!(host.calls(method).is_empty(), "{method} was asked");
     }
+    assert_eq!(host.calls("open").len(), 2);
     c.close();
-    assert!(host.seen().is_empty(), "the host was asked");
 }
 
 /// A text that stands in a marker's form, the fake's and a comment tag's.

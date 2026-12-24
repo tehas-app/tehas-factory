@@ -129,6 +129,11 @@ pub fn run_at(sock: &Path, wait: Duration, stdin: &str, args: &[&str]) -> (u8, S
     run_with(sock, wait, stdin, &[&["tehas-forge"], args].concat())
 }
 
+/// The compatible face run on `args`, its first word left out.
+pub fn run_gh(sock: &Path, args: &[&str]) -> (u8, String, String) {
+    run_with(sock, Duration::from_secs(20), "", &[&["gh"], args].concat())
+}
+
 fn run_with(sock: &Path, wait: Duration, stdin: &str, args: &[&str]) -> (u8, String, String) {
     let mut out = Vec::new();
     let stdin = Box::new(Cursor::new(stdin.to_string()));

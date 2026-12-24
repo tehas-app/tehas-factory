@@ -169,30 +169,52 @@ fn site_version_says_the_three_versions() {
     assert!(out.starts_with("usage: tehas-forge site version [--json]\n"));
 }
 
+/// The rows are the subset's, in both directions, and a row of a later phase
+/// is not served.
 #[test]
-fn the_compatible_face_refuses_every_line_but_its_version() {
+fn the_compatible_face_knows_the_rows_of_the_subset() {
     let subset = read("api/forge/subset.toml");
-    let mut lines: Vec<&str> = subset
-        .lines()
-        .filter_map(|l| l.strip_prefix("line = \"")?.strip_suffix('"'))
-        .filter(|l| *l != "--version")
-        .collect();
-    assert!(lines.len() > 20, "{lines:?}");
-    lines.extend(["", "--help", "version", "--version x", "secret list"]);
-    for line in lines {
-        let mut args = vec!["gh"];
-        args.extend(line.split_whitespace());
-        let said = args[1..].join(" ");
-        let (status, out, err) = run(&args);
-        assert_eq!((status, out.as_str()), (64, ""), "{line}");
-        assert_eq!(
-            err,
-            format!("gh: '{said}' is not in tehas-forge's gh subset; this gh is tehas-forge (see: tehas-forge help gh)\n")
-        );
+    let of = |name: &str| -> Vec<String> {
+        let begin = format!("{name} = ");
+        let values = subset.lines().filter_map(|l| l.strip_prefix(&begin));
+        values.map(|v| v.trim_matches('"').to_string()).collect()
+    };
+    let (mut listed, phases) = (of("id"), of("phase"));
+    assert!(listed.len() > 20 && listed.len() == phases.len());
+    for row in tehas_forge::gh::rows().filter(|row| row.served()) {
+        let at = listed.iter().position(|id| id == row.id).unwrap();
+        assert_eq!(phases[at], "1", "{}", row.id);
     }
+    let mut rows: Vec<&str> = tehas_forge::gh::rows().map(|row| row.id).collect();
+    listed.sort();
+    rows.sort();
+    assert_eq!(rows, listed);
+}
+
+#[test]
+fn the_compatible_face_says_what_it_serves() {
     let (status, out, _) = run(&["tehas-forge", "help", "gh"]);
     assert_eq!(status, 0);
-    assert!(out.starts_with("usage: gh --version\n"));
+    assert!(out.starts_with("usage: gh <line>\n"));
+    for row in tehas_forge::gh::rows().filter(|row| row.served()) {
+        let words = row.id.split('-').next().unwrap();
+        assert!(out.contains(words), "{}", row.id);
+    }
+}
+
+/// A word that is no text is not mended here either.
+#[test]
+fn a_word_that_is_no_text_is_no_line_of_the_compatible_face() {
+    use std::os::unix::ffi::OsStrExt;
+    let args = ["issue", "list", "--limit", "1", "--json", "url", "--search"];
+    let out = Command::new(PROGRAM)
+        .arg0("gh")
+        .args(args)
+        .arg(std::ffi::OsStr::from_bytes(b"a\xff"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(64));
+    assert!(out.stdout.is_empty());
 }
 
 #[test]

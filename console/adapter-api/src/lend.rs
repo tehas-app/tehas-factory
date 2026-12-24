@@ -331,16 +331,17 @@ pub(crate) fn person_of(item: &Item) -> Option<(u64, Token, tehas_ports::Account
 /// their own hand: a part added, a target set, a target edited, and what
 /// a person's own session asks of a change as a cycle does: its diff, the
 /// ways the project lets it merge, a draft made or undone, and a merge
-/// that sets its subject or drops its head. The last twenty are what the
+/// that sets its subject or drops its head. The last twenty-two are what the
 /// container of a person's dev session asks through its forge.sock: an
-/// issue read, found, opened, edited, answered and labelled, and a change
-/// listed, read, opened, edited and answered. A run is not among them.
+/// issue read, found, opened, edited, answered and labelled, a change
+/// listed, read, opened, edited and answered, and the workflow runs listed
+/// and read.
 /// Any other method of a person's handle is `Forbidden` before anything
 /// is sent; I-P14 checks this list. A method here is allowed to be asked,
 /// not promised an answer: the adapter host's own rule of a person's call
 /// refuses whole one whose routes leave the instance or send a stored
 /// document.
-pub const PERSON_METHODS: [(&str, &str); 37] = [
+pub const PERSON_METHODS: [(&str, &str); 39] = [
     ("identity", "me"),
     ("code-host", "facts"),
     ("board", "work-item"),
@@ -378,6 +379,8 @@ pub const PERSON_METHODS: [(&str, &str); 37] = [
     ("code-host-writes", "open-change"),
     ("code-host-writes", "edit-change"),
     ("code-host-writes", "comment-change"),
+    ("runs", "list-runs"),
+    ("runs", "run"),
 ];
 
 /// The one method that is no port method's own: a handle's open, which
@@ -1282,7 +1285,7 @@ mod tests {
 
     /// The methods a person's dev session joined for its forge.sock: each
     /// for one line of the container's code host command.
-    const OF_A_SESSION: [(&str, &str); 20] = [
+    const OF_A_SESSION: [(&str, &str); 22] = [
         ("blueprints", "blueprint"),
         ("blueprints", "comments"),
         ("blueprints", "search"),
@@ -1303,6 +1306,8 @@ mod tests {
         ("code-host-writes", "open-change"),
         ("code-host-writes", "edit-change"),
         ("code-host-writes", "comment-change"),
+        ("runs", "list-runs"),
+        ("runs", "run"),
     ];
 
     /// The list is served and nothing else is: a frame's method
@@ -1343,6 +1348,8 @@ mod tests {
             ("identity", "standing"),
             ("board", "open-work"),
             ("board", "open_work"),
+            ("runs", "runs"),
+            ("runs", "take-reports"),
             ("site", "meter"),
             ("credential", "mint"),
             ("mint", "cycle"),
@@ -1359,10 +1366,10 @@ mod tests {
         }
         // A handle's open stands where its port does: no port off the
         // list opens at all.
-        for port in ["tickets", "ticket-writes", "board", "blueprints"] {
+        for port in ["tickets", "ticket-writes", "board", "blueprints", "runs"] {
             assert!(opens_person(port), "a person opens {port}");
         }
-        for port in ["runs", "site", "mint", "credential", ""] {
+        for port in ["site", "mint", "credential", ""] {
             assert!(!opens_person(port), "a port of none: {port}");
         }
     }
@@ -1420,18 +1427,6 @@ mod tests {
                 "still no {method} of their own"
             );
         }
-    }
-
-    /// A person's token reads no runs: the gh lines of runs the forge
-    /// subset measured are taught to a cycle's agent, none is a dev
-    /// session's on a person's own token, so the runs open under no
-    /// person's handle and neither read is answered, by either spelling.
-    #[test]
-    fn a_person_reads_no_runs() {
-        for method in [PERSON_OPEN, "list-runs", "list_runs", "run", "take-reports"] {
-            assert!(!serves_person("runs", method), "runs.{method}");
-        }
-        assert!(!opens_person("runs"));
     }
 
     /// A person's token is the call's alone: outside a call and on

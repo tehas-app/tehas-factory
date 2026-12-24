@@ -7,9 +7,15 @@ use crate::exit::{self, End, Kind};
 use crate::words::{echoed, name, words, Call};
 use crate::{gh, print, Io};
 
+mod change;
+mod change_writes;
+mod code;
+mod run;
+mod ticket;
+mod ticket_writes;
 mod verbs;
 
-pub use verbs::VERBS;
+pub use verbs::verbs;
 
 /// One command.
 pub struct Verb {
@@ -203,7 +209,8 @@ pub(crate) fn run(args: &[String], io: &mut Io<'_>) -> u8 {
         ),
         [] => wrong(io, "no command", USAGE),
         [noun, verb, ref rest @ ..] => {
-            match VERBS.iter().find(|v| v.noun == noun && v.verb == verb) {
+            let found = |v: &&Verb| v.noun == noun && v.verb == verb;
+            match verbs().into_iter().find(found) {
                 Some(found) => one(found, rest, io),
                 None => unknown(io, &format!("{noun} {verb}")),
             }
@@ -267,7 +274,7 @@ pub(crate) fn unprinted(said: &str, call: &Call, why: &Error) -> String {
 /// What `tehas-forge help` prints.
 pub fn help() -> String {
     let mut out = format!("{USAGE}\n\nCommands:\n");
-    for verb in VERBS {
+    for verb in verbs() {
         out += &format!("  {}\n      {}\n", verb.line(), verb.does);
     }
     out += &format!(

@@ -5,7 +5,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tehas_core::testdir::TestDir;
 
@@ -52,7 +52,7 @@ fn bound() -> (TestDir, PathBuf, UnixListener) {
 pub fn listen(script: Vec<Then>) -> Listener {
     let (dir, sock, listener) = bound();
     let thread = std::thread::spawn(move || {
-        let (stream, _) = listener.accept().expect("a connection");
+        let stream = accepted(&listener);
         stream
             .set_read_timeout(Some(Duration::from_secs(30)))
             .expect("a timeout");
@@ -63,6 +63,22 @@ pub fn listen(script: Vec<Then>) -> Listener {
         sock,
         thread,
         _dir: dir,
+    }
+}
+
+/// The connection that comes. One that never does fails the test, which would
+/// else wait for it without an end.
+fn accepted(listener: &UnixListener) -> UnixStream {
+    listener.set_nonblocking(true).expect("set");
+    let by = Instant::now() + Duration::from_secs(10);
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => return stream,
+            Err(e) if e.kind() == ErrorKind::WouldBlock && Instant::now() < by => {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(e) => panic!("no connection came: {e}"),
+        }
     }
 }
 

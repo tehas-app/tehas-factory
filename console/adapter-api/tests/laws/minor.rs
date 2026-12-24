@@ -141,12 +141,16 @@ fn code_host_writes_answer(adapter: &Adapter<probe::Host>, w: &World, no: Change
     assert_eq!(w.head("work"), None, "its head was dropped");
 }
 
-/// The runs handle 3.1.0 added, refused as unsupported.
+/// The runs handle 3.1.0 added, refused as unsupported, to a person too:
+/// never opened to answer a page of none.
 fn runs_refuse(adapter: &Adapter<probe::Host>) {
-    assert_eq!(
-        adapter.runs(&full(), C).err(),
-        Some(Outcome::Refused(Refusal::Unsupported))
-    );
+    for by in [full(), Actor::Person(PersonKey::new("pat"))] {
+        assert_eq!(
+            adapter.runs(&by, C).err(),
+            Some(Outcome::Refused(Refusal::Unsupported)),
+            "{by:?}"
+        );
+    }
 }
 
 #[test]

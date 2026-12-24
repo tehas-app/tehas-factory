@@ -139,6 +139,10 @@ pub const GH: &[(u8, &str)] = &[
     (FAILED, "every other failure"),
     (SIGNED_OUT, "the credential is no longer good"),
     (PENDING, "checks that have not ended"),
+    (
+        UNSUPPORTED,
+        "a line of the subset that the adapter's interface has no answer to yet; nothing was asked",
+    ),
     (OUTSIDE, "a line outside the subset"),
     (CLOSED, "standard output closed before all was printed"),
 ];

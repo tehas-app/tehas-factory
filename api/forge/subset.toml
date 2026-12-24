@@ -4,7 +4,8 @@
 #
 # Frozen for release 1. The gh face serves the rows of phase 1 and nothing
 # else; a row of phase 4 is refused with exit 64 until phase 4 serves it. Any
-# line outside this file is refused with exit 64 too.
+# line outside this file is refused with exit 64 too. The row label-list ends
+# 10 and asks nothing until the adapter's interface gives the labels' names.
 #
 # The lines are measured in three groups:
 #   builders  the forge adapter's command builders and the guards' own reads,

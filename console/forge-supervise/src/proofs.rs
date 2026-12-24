@@ -262,8 +262,8 @@ mod harnesses {
     // K3 asks it only through `decide`, and asserts nothing of it, so
     // the same equality carries K3 over to `serves_person`.
     //
-    // Unwind 38: the longest loop these calls run is a person's search of
-    // the 37 of `PERSON_METHODS`, which needs 37 passes and the exit test.
+    // Unwind 40: the longest loop these calls run is a person's search of
+    // the 39 of `PERSON_METHODS`, which needs 39 passes and the exit test.
     // The others are shorter: a search of the 30 rows of `ROWS`, `row_of`'s
     // and, in K3, `k3`'s own `find`, the 19 ticket write
     // words of `may`, and the byte compares of words of at most 16 bytes
@@ -283,21 +283,21 @@ mod harnesses {
         ($($k3:ident $k4:ident $k5:ident = $w:literal, $p:literal;)*) => {
             $(
                 #[kani::proof]
-                #[kani::unwind(38)]
+                #[kani::unwind(40)]
                 #[kani::stub(tehas_adapter_api::lend::serves_person, super::serves_person_model)]
                 fn $k3() {
                     super::k3($w, $p, any_word());
                 }
 
                 #[kani::proof]
-                #[kani::unwind(38)]
+                #[kani::unwind(40)]
                 #[kani::stub(tehas_adapter_api::lend::serves_person, super::serves_person_model)]
                 fn $k4() {
                     super::k4($w, $p, any_word());
                 }
 
                 #[kani::proof]
-                #[kani::unwind(38)]
+                #[kani::unwind(40)]
                 #[kani::stub(tehas_adapter_api::lend::serves_person, super::serves_person_model)]
                 fn $k5() {
                     super::k5($w, $p, any_word());

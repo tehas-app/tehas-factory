@@ -8,7 +8,8 @@ use serde::Serialize;
 use tehas_adapter_api::sockets::Port;
 use tehas_ports::{
     Account, Blueprint, BlueprintHit, BlueprintNo, Body, Bound, ChangeNo, Comment, CommentId,
-    Depth, Marker, MarkerEdit, NewBlueprint, Posted, Revision, Took, WebLink, Whole, Within,
+    Depth, Facts, Filter, MarkHeld, Marker, MarkerEdit, MergeWays, NewBlueprint, Posted, Revision,
+    Ticket, TicketDigest, TicketKey, Took, WebLink, Whole, Window, Within,
 };
 
 use crate::client::Ask;
@@ -42,6 +43,40 @@ pub fn comments(no: BlueprintNo, bound: Bound) -> Made<Whole<Comment>> {
 pub fn search(words: &str, open: Option<bool>, first: NonZeroU32) -> Made<Took<BlueprintHit>> {
     let args = (words, Within::Everything, open, first);
     made(Port::Blueprints, "search", None, &args)
+}
+
+/// One ticket, with none of its history.
+pub fn ticket(key: &TicketKey) -> Made<Ticket> {
+    let no = match key {
+        TicketKey::Number(n) => Some(n.get()),
+        TicketKey::Key(_) => None,
+    };
+    let args = (key, Depth::Cut { notes: 0 }, None::<Window>);
+    made(Port::Tickets, "ticket", no, &args)
+}
+
+/// The first `first` tickets, the one that changed last before the others.
+pub fn recent(open: Option<bool>, first: NonZeroU32) -> Made<Took<TicketDigest>> {
+    let filter = Filter {
+        open,
+        ..Filter::default()
+    };
+    made(Port::Tickets, "recent", None, &(filter, first))
+}
+
+/// Every mark the project has; past `bound` they are unread, never cut.
+pub fn marks(bound: Bound) -> Made<Whole<MarkHeld>> {
+    made(Port::Tickets, "marks", None, &(bound,))
+}
+
+/// What the code host says of the project.
+pub fn facts() -> Made<Facts> {
+    made(Port::CodeHost, "facts", None, &())
+}
+
+/// The ways the project's settings let a change merge.
+pub fn merge_ways() -> Made<MergeWays> {
+    made(Port::CodeHost, "merge-ways", None, &())
 }
 
 pub fn open_blueprint(title: &str, body: String) -> Made<Posted<BlueprintNo>> {
