@@ -491,7 +491,7 @@ pub fn run(
 
 #[cfg(test)]
 mod tests {
-    use super::super::change::tests::Factory;
+    use super::super::change::Factory;
     use super::super::exec::fake::{fails, ok, Fake};
     use super::super::prepare::tests::{commit_files, manifest};
     use super::*;
