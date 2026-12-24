@@ -472,7 +472,8 @@ jobs:
     # between runs (host/docs/operating.md, Registering a kani runner).
     # The harnesses are dealt over SHARDS jobs, one runner each when there
     # are enough runners; `xtask kani-shard` gives every harness to exactly
-    # one of them. KANI_JOBS harnesses run at once on a runner.
+    # one of them. The heavy proofs run together on shard 1, which has the
+    # memory for it. KANI_JOBS harnesses run at once on a runner.
     # std4 §7 runs the proofs last: they need every other job of the run, so
     # a quicker failure is reported first and no proof minute is spent on a
     # commit that fails anyway.

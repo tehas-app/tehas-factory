@@ -353,6 +353,7 @@ impl Writer {
             input = answer;
         }
         // The turn runs only once the issue is marked as taken.
+        self.was_held = false;
         let marked = self.edit_labels(
             n,
             &[
@@ -367,6 +368,10 @@ impl Writer {
             self.put_back(n, &undo, log);
             if first {
                 let _ = std::fs::remove_file(&input);
+            }
+            // It waits by design, and nothing is wrong: the poll goes on.
+            if self.was_held {
+                return Then::Go;
             }
             log.push(format!(
                 "ERROR: could not mark #{n} as planning, not starting a turn"

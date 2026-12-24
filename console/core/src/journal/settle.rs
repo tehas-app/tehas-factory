@@ -5,7 +5,8 @@
 //! so the poll's settle and the cycle's give the same answer. None: the rule
 //! cannot tell from this read, because the row is of another kind or its
 //! body's sum cannot be had. A read that failed is never given to a rule:
-//! the row stays unknown.
+//! the row stays unknown. What a whole read cannot settle is an answer of its
+//! own ([`Found::for_person`]).
 //!
 //! What a read did not find settles a row only after the site's settle time
 //! ([`Settles`], tehas-app/tehas-factory#5844): before that the write may
@@ -20,7 +21,7 @@ use tehas_ports::{
     AccountKind, At, Body, ChangeDigest, ChangeNo, ChangeState, Comment, Depth, TicketState, Write,
 };
 use tehas_ports::{
-    Bound, Marker, MarkerEdit, Outcome, Passing, Ref, Revision, Ticket, TicketKey, Window,
+    Bound, Got, Marker, MarkerEdit, Outcome, Passing, Ref, Revision, Ticket, TicketKey, Window,
 };
 
 /// A comment made this long before the row still counts: the host's clock
@@ -132,8 +133,8 @@ pub fn by_marks(row: &Write, marks: &[tehas_ports::Mark]) -> Option<Found> {
 /// `MergeAs`: the row's change as read now, `change`, is merged at the
 /// row's head into the row's base. Whose merge it was is not asked: merged
 /// there is what the write asks for. Merged at that head into another branch
-/// it may be the row's own merge, made as somebody changed the base: None,
-/// so the write stays maybe and is never sent again. Open, closed unmerged or
+/// it may be the row's own merge, made as somebody changed the base: the
+/// write stays maybe and is never sent again. Open, closed unmerged or
 /// merged at another head, it is not the merge the row asks for, and the
 /// caller decides afresh from the same read. A branch the site
 /// named is not in the row; the caller that wants it reads the branch.
@@ -148,7 +149,10 @@ pub fn by_merge(row: &Write, change: &ChangeDigest) -> Option<Found> {
     if !merged || change.head_commit != *head {
         return Some(Found::NotSent);
     }
-    (change.base == *base).then_some(Found::Landed)
+    Some(match change.base == *base {
+        true => Found::Landed,
+        false => Found::Elsewhere,
+    })
 }
 
 /// `SetDraft`: the row's change as read now, `change`, is a draft, or ready,
@@ -167,7 +171,7 @@ pub fn by_draft(row: &Write, change: &ChangeDigest) -> Option<Found> {
 /// the row's: landed. One by an account that could be ours but is not
 /// vouched for as ours (a bot, an account the site does not type, or none),
 /// as a site answers while it is not told the factory's id, cannot tell:
-/// None, so the write stays maybe and is never sent again. NotSent only when
+/// `Unvouched`, so the write stays maybe and is never sent again. NotSent only when
 /// no comment matches, or only a person's does: a person's copy is not our
 /// post.
 pub fn by_comments(row: &Write, comments: &[Comment], at: At) -> Option<Found> {
@@ -196,7 +200,7 @@ pub fn by_comments(row: &Write, comments: &[Comment], at: At) -> Option<Found> {
         .iter()
         .any(|c| kind(c) != Some(AccountKind::Person))
     {
-        return None;
+        return Some(Found::Unvouched);
     }
     Some(Found::NotSent)
 }
@@ -277,7 +281,9 @@ pub fn by_edited_comment(row: &Write, now: &Comment) -> Option<Found> {
 /// The id of the comment among `comments` that is `row`'s by
 /// [`by_comments`]: Some(None) when none is, None when the rule cannot tell.
 pub fn landed_id(row: &Write, comments: &[Comment], at: At) -> Option<Option<String>> {
-    by_comments(row, comments, at)?;
+    if by_comments(row, comments, at)?.for_person().is_some() {
+        return None;
+    }
     Some(
         comments
             .iter()
@@ -289,36 +295,66 @@ pub fn landed_id(row: &Write, comments: &[Comment], at: At) -> Option<Option<Str
 /// The notes of `ticket` as the rules read them: where a ticket is its own
 /// blueprint, its blueprint's comments. None when the read failed.
 pub fn notes(ticket: &TicketKey, h: &mut Handles, bound: Bound) -> Option<Vec<Comment>> {
-    Some(match ticket.same_item() {
-        Some(no) => h.blueprints.comments(no, bound).ok()?.items().to_vec(),
+    notes_of(ticket, h, bound).ok()
+}
+
+fn notes_of(ticket: &TicketKey, h: &mut Handles, bound: Bound) -> Got<Vec<Comment>> {
+    Ok(match ticket.same_item() {
+        Some(no) => h.blueprints.comments(no, bound)?.items().to_vec(),
         None => {
             let last = std::num::NonZeroU32::new(100).expect("100 is no zero");
-            h.tickets.notes(ticket, Window::Last(last)).ok()?.items
+            h.tickets.notes(ticket, Window::Last(last))?.items
         }
     })
 }
 
 /// The digest of change `no` as read now. Its digest alone: the whole
 /// change answers Cut past its bound of files or comments, and its row
-/// would never settle. None when the read failed or names no such change.
-fn digest(no: ChangeNo, h: &mut Handles, bound: Bound) -> Option<ChangeDigest> {
+/// would never settle.
+fn digest(no: ChangeNo, h: &mut Handles, bound: Bound) -> Got<ChangeDigest> {
     let filter = tehas_ports::ChangeFilter {
         states: tehas_ports::ChangeStates::All,
         numbers: vec![no],
         ..Default::default()
     };
-    let changes = h.code_host.changes(&filter, bound).ok()?;
-    changes.into_items().into_iter().find(|d| d.no == no)
+    let changes = h.code_host.changes(&filter, bound)?;
+    let one = changes.into_items().into_iter().find(|d| d.no == no);
+    one.ok_or(Outcome::NotFound)
+}
+
+/// The one answer of a batch read of one item.
+fn only<K, T>(mut answers: Vec<(K, Got<T>)>) -> Got<T> {
+    let none = Err(Outcome::Unread(tehas_ports::Unread::Inconsistent));
+    answers.pop().map_or(none, |(_, answer)| answer)
 }
 
 /// Whether `write` is there, read through `h` by the rule of its kind,
 /// counting what was made at or after `since` (less the rule's slack).
-/// `bound`: how many comments a read of a blueprint or change takes.
+/// `bound`: how many comments a read of a blueprint or change takes. None
+/// when the read failed; what no read can settle is
+/// [`Found::for_person`].
 pub fn read(write: &Write, h: &mut Handles, since: At, bound: Bound) -> Option<Found> {
-    match write {
+    match look(write, h, since, bound) {
+        Ok(found) => found,
+        Err(Outcome::NotFound) => Some(Found::Gone),
+        // Its comments past the bound: no later read takes them all either.
+        Err(Outcome::Unread(tehas_ports::Unread::Cut))
+            if matches!(
+                write,
+                Write::TicketNote { .. } | Write::CommentChange { .. }
+            ) =>
+        {
+            Some(Found::Crowded)
+        }
+        Err(_) => None,
+    }
+}
+
+fn look(write: &Write, h: &mut Handles, since: At, bound: Bound) -> Got<Option<Found>> {
+    Ok(match write {
         Write::Mark { ticket, .. } | Write::Unmark { ticket, .. } => {
-            let (_, digest) = h.tickets.several(std::slice::from_ref(ticket)).pop()?;
-            by_marks(write, &digest.ok()?.marks)
+            let now = only(h.tickets.several(std::slice::from_ref(ticket)))?;
+            by_marks(write, &now.marks)
         }
         Write::Close { ticket, .. } => {
             // Closed is the state this write asks for; whose hand moved it
@@ -327,10 +363,7 @@ pub fn read(write: &Write, h: &mut Handles, since: At, bound: Bound) -> Option<F
             // ours to call landed than a mark put back by hand. One read
             // carries the state, the site's time of the close and its
             // reason: the raiser of `ticket.closed` keys on all three.
-            let t = h
-                .tickets
-                .ticket(ticket, Depth::Cut { notes: 0 }, None)
-                .ok()?;
+            let t = h.tickets.ticket(ticket, Depth::Cut { notes: 0 }, None)?;
             Some(match t.digest.state {
                 TicketState::Closed(reason) => Found::Closed {
                     at: t.closed,
@@ -339,36 +372,31 @@ pub fn read(write: &Write, h: &mut Handles, since: At, bound: Bound) -> Option<F
                 TicketState::Open => Found::NotSent,
             })
         }
-        Write::TicketNote { ticket, .. } => by_comments(write, &notes(ticket, h, bound)?, since),
+        Write::TicketNote { ticket, .. } => by_comments(write, &notes_of(ticket, h, bound)?, since),
         Write::MarkChange { no, .. } | Write::UnmarkChange { no, .. } => {
             by_marks(write, &digest(*no, h, bound)?.marks)
         }
         Write::MergeAs { no, .. } => by_merge(write, &digest(*no, h, bound)?),
         Write::SetDraft { no, .. } => by_draft(write, &digest(*no, h, bound)?),
         Write::CommentChange { no, .. } => {
-            let change = h.code_host.change(*no, bound).ok()?;
+            let change = h.code_host.change(*no, bound)?;
             by_comments(write, &change.comments, since)
         }
         Write::EditTicket { ticket, .. } | Write::Assign { ticket, .. } => {
             let one = std::num::NonZeroU32::new(1).expect("1 is no zero");
             let depth = Depth::Last { notes: one };
-            by_ticket(write, &h.tickets.ticket(ticket, depth, None).ok()?)
+            by_ticket(write, &h.tickets.ticket(ticket, depth, None)?)
         }
         Write::EditComment { id, .. } => {
-            let (_, comment) = h
-                .blueprints
-                .comments_by_id(std::slice::from_ref(id))
-                .pop()?;
-            by_edited_comment(write, &comment.ok()?)
+            let now = only(h.blueprints.comments_by_id(std::slice::from_ref(id)))?;
+            by_edited_comment(write, &now)
         }
         Write::AddPart { parent, child } => {
-            let (_, digest) = h.tickets.several(std::slice::from_ref(child)).pop()?;
-            Some(found(
-                digest.ok()?.parent == Some(Ref::Here(parent.clone())),
-            ))
+            let now = only(h.tickets.several(std::slice::from_ref(child)))?;
+            Some(found(now.parent == Some(Ref::Here(parent.clone()))))
         }
-        _ => None,
-    }
+        _ => Some(Found::NoRule),
+    })
 }
 
 /// The sum of a row's body, as sent or as the store keeps it.
@@ -645,7 +673,9 @@ mod tests {
     #[test]
     fn a_note_with_the_rows_text_that_could_be_ours_cannot_tell() {
         let (read, at) = noted("other-bot", "Hello.", 0);
-        assert_eq!(by_comments(&note("Hello."), &read, at), None);
+        let unvouched = Some(Found::Unvouched);
+        assert_eq!(by_comments(&note("Hello."), &read, at), unvouched);
+        assert_eq!(landed_id(&note("Hello."), &read, at), None);
         // No match at all is still not sent, whoever wrote other notes.
         assert_eq!(by_comments(&note("Bye."), &read, at), Some(Found::NotSent));
         // An account the site does not type, or none at all.
@@ -668,7 +698,7 @@ mod tests {
         for c in [built(Some(unknown)), built(None)] {
             assert_eq!(
                 by_comments(&note("Hello."), std::slice::from_ref(&c), at),
-                None,
+                unvouched,
                 "{c:?}"
             );
         }
@@ -780,6 +810,9 @@ mod tests {
             read(&note("Stopped."), &mut h, since, bound),
             Some(Found::NotSent)
         );
+        let few = Bound::new(1).unwrap();
+        h.writes.send(&note("More."), &NoBlobs).unwrap();
+        assert_eq!(read(&kept, &mut h, since, few), Some(Found::Crowded));
 
         // A close is read by the ticket's state: closed is landed, whoever
         // closed it, with the site's time and reason of it in the answer,
@@ -801,8 +834,14 @@ mod tests {
             "the close reads landed with the site's reason"
         );
 
-        // A kind no rule reads yet stays unknown.
-        assert_eq!(read(&Write::Prepare, &mut h, since, bound), None);
+        // A kind no rule reads, and an item that is gone, wait for a person.
+        let no_rule = read(&Write::Prepare, &mut h, since, bound);
+        assert_eq!(no_rule, Some(Found::NoRule));
+        let of_8 = Write::Close {
+            ticket: TicketKey::Number(NonZeroU64::new(8).unwrap()),
+            reason: tehas_ports::CloseReason::Done,
+        };
+        assert_eq!(read(&of_8, &mut h, since, bound), Some(Found::Gone));
     }
 
     /// A merge of change 9 at `head`.
@@ -835,7 +874,7 @@ mod tests {
         let merged = digest(change(), &mut h, bound).unwrap();
         assert!(matches!(merged.state, ChangeState::Merged { .. }));
         assert_eq!(merged.head_commit, head);
-        assert_eq!(read(&row, &mut h, since, bound), None);
+        assert_eq!(read(&row, &mut h, since, bound), Some(Found::Elsewhere));
         let mut into_next = row;
         if let Write::MergeAs { base, .. } = &mut into_next {
             *base = Branch::new("next").unwrap();

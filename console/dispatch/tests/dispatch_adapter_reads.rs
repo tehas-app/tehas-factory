@@ -219,10 +219,7 @@ fn a_journal_row_of_no_write_is_left_open_with_its_line() {
         &r.out,
         "could not be settled: it was written by 1.x and no read of 2.2 tells whether it landed",
     );
-    has(
-        &r.out,
-        "settle it with store journal-settle --action 1 --result ok, or --abandoned",
-    );
+    has(&r.out, "journal-settle --action 1 --made`");
     // The row asks the site nothing: no read is made for it.
     lacks(&r.out, "would read");
     lacks(&r.out, "issues/7 failed");
@@ -916,4 +913,94 @@ fn a_write_the_site_refuses_is_said_as_the_refusal_it_is_today() {
         "one ask serves the lends: {}",
         w.calls("tehasbot")
     );
+}
+
+/// A write no read can settle waits for a person: a lost merge whose change
+/// was merged into another base, and a lost comment an outsider copied.
+/// Either command of the poll's own line, typed as it is printed, settles
+/// the row, and the next poll says nothing of it.
+#[test]
+fn a_person_settles_a_row_with_the_command_the_poll_prints() {
+    use tehas_ports::fake;
+    let merge = || {
+        let site = fake::World::new()
+            .named("acme/widget")
+            .change(9, "work", |c| c.title("work"));
+        site.push("next", "the next minor", fake::FACTORY);
+        let head = site.head("work").unwrap();
+        site.move_base(9, "next");
+        site.merge_change(9, fake::FACTORY);
+        let write = tehas_ports::Write::MergeAs {
+            no: tehas_ports::ChangeNo::new(9).unwrap(),
+            head,
+            base: tehas_ports::Branch::new("main").unwrap(),
+            how: tehas_ports::MergeHow::Squash,
+            subject: None,
+            drop_head: false,
+        };
+        (site, write, "change-merge-as on #9")
+    };
+    let copy = || {
+        let site = fake::World::new()
+            .named("acme/widget")
+            .with_account(
+                "outsider",
+                tehas_ports::AccountKind::Bot,
+                tehas_ports::Standing::None,
+            )
+            .ticket(7, |t| t.title("work"));
+        site.set_now(tehas_ports::At::new(tehas_core::time::now()));
+        site.add_comment(7, "outsider", "One.").unwrap();
+        let note = tehas_ports::Write::TicketNote {
+            ticket: tehas_ports::TicketKey::Number(std::num::NonZeroU64::new(7).unwrap()),
+            body: tehas_ports::Body::Text("One.".into()),
+            markers: vec![],
+        };
+        let kept = tehas_core::journal::kept(&note).unwrap();
+        (site, kept, "comment-post on #7")
+    };
+    let cases: [&dyn Fn() -> (fake::World, tehas_ports::Write, &'static str); 2] = [&merge, &copy];
+    for (case, how) in cases
+        .iter()
+        .flat_map(|c| [(c, "--made"), (c, "--not-made")])
+    {
+        let (site, write, names) = case();
+        let (w, served) = common::served_world(&site, "row-by-hand", 1);
+        let at = tehas_core::time::now() - 2000;
+        let write = serde_json::to_string(&write).unwrap();
+        let (poll, args) = (at.to_string(), r#"{"repo":"acme/widget"}"#);
+        for call in [
+            &["poll-begin"][..],
+            &[
+                "journal-record",
+                "--poll",
+                &poll,
+                "--write",
+                &write,
+                "--args",
+                args,
+                "--before",
+                &poll,
+            ],
+            &["journal-attempt", "--action", "1"],
+            &["journal-settle", "--action", "1", "--result", "unknown"],
+        ] {
+            assert_eq!(w.store_at(at, call).rc, 0, "{call:?}");
+        }
+        let r = w.poll();
+        has(&r.out, &format!("the journal's action 1 ({names}"));
+        has(&r.out, "waits for a person");
+        let typed = r.out.split('`').find(|c| c.ends_with(&format!(" {how}")));
+        let ran = std::process::Command::new("bash")
+            .args(["-c", typed.expect("the command")])
+            .env_remove("TEHAS_HOME")
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+        let r = w.poll();
+        lacks(&r.out, "action 1 (");
+        let open = w.store_ok(&["journal-open"]);
+        assert_eq!(open["actions"], serde_json::json!([]));
+        drop(served);
+    }
 }

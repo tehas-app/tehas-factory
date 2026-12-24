@@ -10,9 +10,64 @@ pub mod settle;
 use crate::read_only;
 use serde_json::{json, Value};
 use tehas_ports::{
-    At, Blobs, Blueprints, Board, CodeHost, Got, Outcome, Passing, Receipt, Sent, Sha256, Tickets,
-    Write, Writes,
+    At, Blobs, Blueprints, Board, CodeHost, Got, Outcome, Passing, Receipt, Sent, Sha256,
+    TicketKey, Tickets, Write, Writes,
 };
+
+/// The most the issue column holds, as `--issue` takes it: ten digits.
+pub const ISSUE_MAX: i64 = 9_999_999_999;
+
+/// The number of the ticket, blueprint or change a write is on, as the
+/// issue column holds it and a settle reads it: above 0, at most ten
+/// digits. None for a write on no number (a ticket keyed by text, a new
+/// item, a mark, target, commit or release): the store refuses its row, so
+/// it is not sent, until a settle reads a row by its write (T4.7); a
+/// comment's edit is keyed by the `--issue` its caller gives (`row_issue`).
+/// Every variant is named, so a new one is decided here.
+pub fn issue_of(w: &Write) -> Option<i64> {
+    let n = match w {
+        Write::Mark { ticket, .. }
+        | Write::Unmark { ticket, .. }
+        | Write::Close { ticket, .. }
+        | Write::TicketNote { ticket, .. }
+        | Write::EditTicket { ticket, .. }
+        | Write::SetKind { ticket, .. }
+        | Write::WaitOn { ticket, .. }
+        | Write::StopWaiting { ticket, .. }
+        | Write::Assign { ticket, .. }
+        | Write::SetTarget { ticket, .. }
+        | Write::AddPart { parent: ticket, .. } => match ticket {
+            TicketKey::Number(n) => n.get(),
+            TicketKey::Key(_) => return None,
+        },
+        Write::EditBlueprint { no, .. } | Write::Comment { on: no, .. } => no.get(),
+        Write::EditChange { no, .. }
+        | Write::MarkChange { no, .. }
+        | Write::UnmarkChange { no, .. }
+        | Write::CommentChange { no, .. }
+        | Write::CloseChange { no }
+        | Write::Merge { no, .. }
+        | Write::MergeAs { no, .. }
+        | Write::SetDraft { no, .. } => no.get(),
+        Write::FileTicket(_)
+        | Write::NewTarget { .. }
+        | Write::EditTarget { .. }
+        | Write::Prepare
+        | Write::EnsureMark(_)
+        | Write::OpenBlueprint(_)
+        | Write::EditComment { .. }
+        | Write::OpenChange(_)
+        | Write::Propose(_)
+        | Write::Tag { .. }
+        | Write::Unknown => return None,
+        // The ports may add a write (`non_exhaustive`): refused until it
+        // is named above.
+        _ => return None,
+    };
+    i64::try_from(n)
+        .ok()
+        .filter(|n| (1..=ISSUE_MAX).contains(n))
+}
 
 /// How a poll's journaled write ended, as its caller logs it.
 #[derive(Debug, PartialEq)]
@@ -101,6 +156,34 @@ pub enum Found {
     /// was sent: somebody changed it. The row is closed as not sent, and the
     /// edit is never sent again over them.
     Changed,
+    /// The change was merged at the row's head into another base than the row
+    /// names. It may be the row's own merge.
+    Elsewhere,
+    /// A comment with the row's text is there, by an account that could be
+    /// the factory's and that the site does not vouch for.
+    Unvouched,
+    /// The site has no item of the row's number, or shows it no more.
+    Gone,
+    /// A comment's item has more comments than a read takes.
+    Crowded,
+    /// No rule reads a write of the row's kind.
+    NoRule,
+}
+
+impl Found {
+    /// Why a whole read cannot settle the write, so that its row waits for a
+    /// person: such a row is never closed on a guess, and its write not sent
+    /// again. None for what settles it.
+    pub fn for_person(&self) -> Option<&'static str> {
+        match self {
+            Found::Landed | Found::Closed { .. } | Found::NotSent | Found::Changed => None,
+            Found::Elsewhere => Some("its change was merged into another base than it named"),
+            Found::Unvouched => Some("a comment with the same text is there, by an account the site does not vouch for; look whether it is the factory's"),
+            Found::Gone => Some("the site shows no item of that number"),
+            Found::Crowded => Some("its item has more comments than a read takes"),
+            Found::NoRule => Some("no read of this release tells of a write of its kind"),
+        }
+    }
 }
 
 /// The ports a journal's writes go through, and the reads that settle a
@@ -294,6 +377,9 @@ impl Journal<'_> {
         let end: &[&str] = match found {
             Found::Landed | Found::Closed { .. } => &["--result", "ok"],
             Found::NotSent | Found::Changed => &["--abandoned"],
+            Found::Elsewhere | Found::Unvouched | Found::Gone | Found::Crowded | Found::NoRule => {
+                return false
+            }
         };
         let mut asked = vec!["journal-settle", "--action", &id];
         asked.extend_from_slice(end);

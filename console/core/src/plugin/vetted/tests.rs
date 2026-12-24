@@ -7166,6 +7166,15 @@ fn the_default_adapter_is_the_pins_entry_and_one() {
     lean.container_hosts = None;
     lean.token_shapes = None;
     lean.settle_seconds = None;
+    // Neither key stands as a null: a 2.2 host refuses a list that has one.
+    let bare = super::Entry {
+        external: None,
+        ..lean.clone()
+    };
+    let wrote = serde_json::to_string(&bare).expect("an entry writes");
+    for key in ["settle_seconds", "external"] {
+        assert!(!wrote.contains(&format!("\"{key}\":")), "{key} in {wrote}");
+    }
     assert!(
         super::default_adapter(
             &defaults_of(vec![default_of("fixture", lean)]),

@@ -459,7 +459,8 @@ pub struct Entry {
     /// hashed, never rebuilt, and an entry carrying it is never blessed
     /// (the decision of 2026-12-16). None: every module of the entry is
     /// rebuilt.
-    #[serde(default)]
+    // Absent, never null: a host of 2.1 or 2.2 refuses a key it does not know.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external: Option<External>,
     /// The network origins, with their credential flags: an adapter's
     /// entry has them, an ordinary plugin's has none.
@@ -491,7 +492,7 @@ pub struct Entry {
     /// The adapter's settle time in whole seconds, copied from the
     /// manifest: how long after the end of its call a write may still land
     /// or stay out of the site's reads. None where the manifest says none.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settle_seconds: Option<u64>,
     /// The grants the vetted commit asks.
     pub grants: Vec<String>,

@@ -134,6 +134,9 @@ enum Planned {
     Held(tehas_core::journal::Hold),
     /// Somebody changed the text the plan was made from.
     Changed,
+    /// The same, and an earlier write of the plan got no answer: it may have
+    /// been there before the change.
+    Maybe,
     /// No sum of that text was kept.
     Unknown,
 }
@@ -142,9 +145,14 @@ enum Planned {
 /// it, before the turn or during it.
 const NOT_OVER: &str = "Tehas did not write its plan onto this issue. The title or the text was changed after the planning session had read it, and a plan never goes over a person's edit.";
 
+/// What the issue is told whose text was changed while nobody knew whether the
+/// plan was on it.
+const NOT_SURE: &str = "It is not known whether Tehas wrote its plan onto this issue: the write got no answer, and the title or the text was changed before Tehas could look. The text as it stands is the person's, and a plan never goes over it.";
+
 /// What the issue is told whose plan was made from a text nobody kept a sum
-/// of: a session of a release before this one.
-const NOT_KNOWN: &str = "Tehas did not write its plan onto this issue. The planning session began before an update of the factory, so there is no record of the text the plan was made from, and Tehas cannot tell whether somebody changed it since.";
+/// of: a session of a release before this one, or a poll that died between
+/// the session's record and the sum.
+const NOT_KNOWN: &str = "Tehas did not write its plan onto this issue. There is no record of the text the plan was made from: the factory was updated or stopped as the planning session began. So Tehas cannot tell whether somebody changed the text since.";
 
 /// How the text gets its plan after either.
 fn plan_anew(why: &str) -> String {
@@ -408,12 +416,25 @@ impl Writer {
         }
         // The brief holds the text as the site has it, our markers in it.
         let raw = now.raw.as_deref().unwrap_or(&now.text);
-        match std::fs::read_to_string(self.st(n, ".over")) {
-            Ok(over) if over == plan => return Planned::There,
-            Ok(over) if over != text_sum(&now.digest.title, raw) => return Planned::Changed,
-            Ok(_) => {}
+        let kept = match std::fs::read_to_string(self.st(n, ".over")) {
+            Ok(kept) => kept,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Planned::Unknown,
             Err(_) => return Planned::Not,
+        };
+        // A second line says that a write of the plan was begun, and no answer
+        // took the line off again.
+        let over = kept.lines().next().unwrap_or_default();
+        if over == plan {
+            return Planned::There;
+        }
+        if over != text_sum(&now.digest.title, raw) {
+            return match kept.lines().count() {
+                2 => Planned::Maybe,
+                _ => Planned::Changed,
+            };
+        }
+        if std::fs::write(self.st(n, ".over"), format!("{over}\nsent")).is_err() {
+            return Planned::Not;
         }
         let edit = tehas_ports::Write::EditTicket {
             ticket: now.digest.key.clone(),
@@ -424,8 +445,14 @@ impl Writer {
         };
         match self.send(n, &edit) {
             Wrote::Done(_) => landed(self),
-            Wrote::Held(hold) => Planned::Held(hold),
-            _ => Planned::Not,
+            Wrote::Unknown(..) => Planned::Not,
+            unsent => {
+                let _ = std::fs::write(self.st(n, ".over"), &kept);
+                match unsent {
+                    Wrote::Held(hold) => Planned::Held(hold),
+                    _ => Planned::Not,
+                }
+            }
         }
     }
 
@@ -1515,15 +1542,19 @@ impl Writer {
                 ));
                 return false;
             }
-            changed @ (Planned::Changed | Planned::Unknown) => {
+            changed @ (Planned::Changed | Planned::Maybe | Planned::Unknown) => {
                 self.plan_start_drop(n);
                 let (why, said) = match changed {
                     Planned::Changed => (
                         "its text was changed after the plan's session read it",
                         NOT_OVER,
                     ),
+                    Planned::Maybe => (
+                        "its text was changed after a write of the plan that got no answer",
+                        NOT_SURE,
+                    ),
                     _ => (
-                        "no record says which text the plan was made from, as of a session begun before an update",
+                        "no record says which text the plan was made from (the factory was updated or stopped as the session began)",
                         NOT_KNOWN,
                     ),
                 };

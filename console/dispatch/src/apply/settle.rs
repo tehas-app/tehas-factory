@@ -5,7 +5,8 @@
 //! anything is still owed. A write never attempted made no call, and is
 //! abandoned. A row that does not describe itself is left open with one
 //! WARN, as is a row of the ports no read can tell of: those rows are read
-//! by their write, through the ports. A row written by 1.x has no write to
+//! by their write, through the ports. Where a whole read after the settle time
+//! cannot tell, the row is marked and a person may settle it. A row written by 1.x has no write to
 //! read: no read of 2.2 tells whether it landed, so it is left open with its
 //! line, which says so each poll and gates nothing. A write that is not there
 //! was not made only by a read that began after the site's settle time
@@ -20,6 +21,7 @@ use tehas_core::home::{Home, State};
 use tehas_core::journal::settle::{self as rules, Settles, Told};
 use tehas_core::journal::Found as Settled;
 use tehas_core::lock::{probe, Probe};
+use tehas_core::owed::{self, Known};
 use tehas_core::verb::Verb;
 use tehas_ports::{At, Bound, Write};
 
@@ -38,6 +40,13 @@ enum Found {
         there: bool,
         again: bool,
         left: i64,
+    },
+    /// A whole read after the settle time, and it cannot tell: why. A person
+    /// may settle it, and later polls go on reading.
+    ForPerson(&'static str),
+    /// A person said that it is there, or that it is not.
+    ByHand {
+        made: bool,
     },
 }
 
@@ -100,6 +109,24 @@ impl Row {
 /// ports is read, a 1.x row is left open with its line.
 fn intended(a: &Value) -> bool {
     text(a, "state") == "intended"
+}
+
+/// Whether `w` is a comment.
+fn is_note(w: &Write) -> bool {
+    matches!(
+        w,
+        Write::TicketNote { .. } | Write::Comment { .. } | Write::CommentChange { .. }
+    )
+}
+
+/// `path` as it is typed in a shell.
+fn typed(path: &std::path::Path) -> String {
+    let p = path.display().to_string();
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+:@%,".contains(c);
+    match p.chars().all(plain) {
+        true => p,
+        false => format!("'{}'", p.replace('\'', r"'\''")),
+    }
 }
 
 /// Whether an action names a cycle that is still running. A lock no reader
@@ -168,6 +195,10 @@ impl Writer {
             .map(|l| format!("{l}\n"))
             .collect();
         for a in open {
+            let marked = a.pointer("/evidence/person").is_some_and(|p| !p.is_null());
+            let sent: Option<Write> = a
+                .pointer("/args/write")
+                .and_then(|w| serde_json::from_value(w.clone()).ok());
             let state = word_of(text(&a, "state"));
             let kind = word_of(text(&a, "kind"));
             let row = match Row::of(&a) {
@@ -181,9 +212,17 @@ impl Writer {
                         (None, Some(issue)) => format!("#{issue}"),
                         (None, None) => "no number".into(),
                     };
-                    log.push(format!(
-                        "WARN: the journal's {state} action {kind} is malformed ({field} is not a positive integer; {known}); it is left open for a person to settle with store journal-settle --action N"
-                    ));
+                    let bad = format!(
+                        "{state} action {kind} is malformed ({field} is not a positive integer; {known})"
+                    );
+                    log.push(match positive(&a, "id") {
+                        Some(id) => {
+                            let note = sent.as_ref().is_some_and(is_note);
+                            let page = positive(&a, "issue").and_then(|n| self.page(n, sent));
+                            self.waits(id, marked, (page, note), &bad)
+                        }
+                        None => format!("WARN: the journal's {bad}; it is left open"),
+                    });
                     continue;
                 }
             };
@@ -203,12 +242,21 @@ impl Writer {
             // is left open with its line, said each poll, gating nothing;
             // the rules decide from the issue as it is now.
             let write = a.pointer("/args/write");
+            let said = match a.pointer("/evidence/person").and_then(Value::as_str) {
+                Some("made") => Some(true),
+                Some("not-made") => Some(false),
+                _ => None,
+            };
             let found = match (intended(&a), write) {
                 (true, _) => Found::Abandoned("it was never attempted"),
+                (false, Some(_)) if said.is_some() => Found::ByHand {
+                    made: said == Some(true),
+                },
                 (false, Some(write)) => self.found(write, &a, row.attempted_at),
                 (false, None) => {
                     log.push(format!(
-                        "WARN: the journal's {what} could not be settled: it was written by 1.x and no read of 2.2 tells whether it landed; settle it with store journal-settle --action {id} --result ok, or --abandoned"
+                        "WARN: the journal's {what} could not be settled: it was written by 1.x and no read of 2.2 tells whether it landed. {}",
+                        self.by_hand(row.id, (self.page(n, None), kind.starts_with("comment")))
                     ));
                     continue;
                 }
@@ -240,7 +288,35 @@ impl Writer {
                     Found::Early { .. } => {
                         self.looked.insert(key, Looked::Unread(MAY_LAND.into()));
                     }
-                    Found::Abandoned(_) | Found::Changed => {}
+                    Found::ForPerson(why) => {
+                        self.looked.insert(key, Looked::Unread(why.to_string()));
+                    }
+                    Found::ByHand { made: true } => {
+                        self.looked.insert(key, Looked::Done(String::new()));
+                    }
+                    Found::ByHand { made: false } | Found::Abandoned(_) | Found::Changed => {}
+                }
+            }
+            let end = match &found {
+                Found::Done(_) => Some((true, false)),
+                Found::ByHand { made } => Some((*made, true)),
+                Found::Abandoned(_) => Some((false, false)),
+                _ => None,
+            };
+            let mut unclosed = write.map(|w| looked_key(n, w));
+            if let (Some((made, person)), Some(write)) = (end, &sent) {
+                let known = Known {
+                    row: row.id,
+                    made,
+                    id: String::new(),
+                    person,
+                };
+                if let Err(why) = self.known(write, row.attempted_at as i64, &known) {
+                    log.push(format!(
+                        "WARN: the journal's {what} stays open, for its end could not be kept with the note a cycle left: {why}; the next poll tries again"
+                    ));
+                    self.unclosed.extend(unclosed);
+                    continue;
                 }
             }
             let settled = match &found {
@@ -253,14 +329,32 @@ impl Writer {
                         abandoned: false,
                     })
                 }
-                Found::Abandoned(_) | Found::Changed => self.calls.store(&Verb::JournalSettle {
+                Found::ByHand { made: true } => self.calls.store(&Verb::JournalSettle {
                     action: id.clone(),
-                    result: None,
+                    result: Some("ok".into()),
                     evidence: None,
-                    abandoned: true,
+                    abandoned: false,
                 }),
+                Found::Abandoned(_) | Found::Changed | Found::ByHand { made: false } => {
+                    self.calls.store(&Verb::JournalSettle {
+                        action: id.clone(),
+                        result: None,
+                        evidence: None,
+                        abandoned: true,
+                    })
+                }
                 Found::Unread(why) => {
                     log.push(format!("WARN: the journal's {what} could not be settled: {why}; the next poll tries again"));
+                    continue;
+                }
+                Found::ForPerson(why) => {
+                    let note = sent.as_ref().is_some_and(is_note);
+                    log.push(self.waits(
+                        row.id,
+                        marked,
+                        (self.page(n, sent), note),
+                        &format!("{what} waits for a person: {why}"),
+                    ));
                     continue;
                 }
                 Found::Early { left, .. } => {
@@ -274,10 +368,13 @@ impl Writer {
                 }
             };
             match (found, settled) {
-                (_, Err(f)) => log.push(format!(
-                    "WARN: the journal's {what} could not be settled ({}); the next poll tries again",
-                    word(&f)
-                )),
+                (_, Err(f)) => {
+                    self.unclosed.extend(unclosed.take());
+                    log.push(format!(
+                        "WARN: the journal's {what} could not be settled ({}); the next poll tries again",
+                        word(&f)
+                    ));
+                }
                 (Found::Done(evidence), Ok(_)) => {
                     // A close this host sent and never saw answered: this
                     // settle is the process that read it landed, so it
@@ -308,7 +405,9 @@ impl Writer {
                 (Found::Abandoned(why), Ok(_)) => log.push(format!(
                     "journal: {what} did not happen ({why}); this poll decides it again"
                 )),
-                (Found::Unread(_) | Found::Early { .. }, Ok(_)) => {}
+                // The person knows.
+                (Found::ByHand { .. }, Ok(_)) => {}
+                (Found::Unread(_) | Found::Early { .. } | Found::ForPerson(_), Ok(_)) => {}
             }
         }
         if self.waits != self.waited {
@@ -355,6 +454,90 @@ impl Writer {
         now + rules::CALL_WHOLE
     }
 
+    /// The line of an open action a person may settle, which `bad` names. The
+    /// store takes a person's settle of a marked action alone, so it is
+    /// marked first.
+    fn waits(&mut self, id: u64, marked: bool, at: (Option<String>, bool), bad: &str) -> String {
+        let marked = marked
+            || self
+                .calls
+                .store(&Verb::JournalForPerson {
+                    action: id.to_string(),
+                })
+                .is_ok();
+        if !marked {
+            return format!("WARN: the journal's {bad}. It could not be marked for a person to settle; the next poll tries again");
+        }
+        format!("WARN: the journal's {bad}. {}", self.by_hand(id, at))
+    }
+
+    /// The page of what a row of item `n` wrote to, by the site's own link: no
+    /// request.
+    fn page(&self, n: u64, write: Option<Write>) -> Option<String> {
+        use tehas_ports::{Cite, Ref};
+        let what = match write {
+            Some(
+                Write::MergeAs { no, .. }
+                | Write::SetDraft { no, .. }
+                | Write::CommentChange { no, .. }
+                | Write::MarkChange { no, .. }
+                | Write::UnmarkChange { no, .. },
+            ) => Cite::Change(Ref::Here(no)),
+            _ => Cite::Ticket(Ref::Here(super::ticket(n)?)),
+        };
+        let link = self.ports.as_ref()?.tickets.link(&what)?;
+        Some(link.as_str().to_string())
+    }
+
+    /// The two commands by which a person settles action `id`, as they are
+    /// typed on this host, and where to look first; `note`: a comment, which
+    /// others can copy.
+    fn by_hand(&self, id: u64, (page, note): (Option<String>, bool)) -> String {
+        let home = std::path::Path::new(&self.home);
+        let typed = format!(
+            "TEHAS_HOME={} {} journal-settle --action {id}",
+            typed(home),
+            typed(&home.join("libexec/store"))
+        );
+        let page = page.unwrap_or_else(|| "the code host".into());
+        let there = match note {
+            true => "It is there, written by the factory's own account",
+            false => "It is there",
+        };
+        format!("Look at {page} first. {there}: `{typed} --made`. You looked and it is not there: `{typed} --not-made`, and the poll may send it again. Not sure: type nothing")
+    }
+
+    /// Keeps what is `known` of the lost `write` with the note a cycle left
+    /// owed, before its row is closed (`tehas_core::owed`): a poll may end
+    /// between the two. A word on a row stands until that row says another;
+    /// one row's "made" outlives another row's "not made".
+    fn known(&self, write: &Write, attempted: i64, known: &Known) -> Result<(), String> {
+        let home = std::path::Path::new(&self.home);
+        for n in owed::issues(home) {
+            let Ok(mut notes) = owed::read(home, n) else {
+                continue;
+            };
+            let of = notes.iter_mut().filter(|o| {
+                // The time a call takes, for a clock put back between the two.
+                attempted + rules::CALL_WHOLE >= o.since
+                    && tehas_core::journal::kept(&o.note).is_ok_and(|kept| kept == *write)
+                    && !o
+                        .known
+                        .as_ref()
+                        .is_some_and(|k| k.made && k.row != known.row)
+            });
+            let mut told = false;
+            for o in of {
+                told |= o.known.as_ref() != Some(known);
+                o.known = Some(known.clone());
+            }
+            if told {
+                owed::keep(home, n, &notes)?;
+            }
+        }
+        Ok(())
+    }
+
     /// What the site says now of a write of the ports attempted at
     /// `attempted`: the read its kind names, decided by core's rule
     /// (`journal::settle::read`). A row no read can tell of stays open: the
@@ -387,6 +570,9 @@ impl Writer {
             },
             None => None,
         };
+        if let Some(why) = found.as_ref().and_then(Settled::for_person) {
+            return Found::ForPerson(why);
+        }
         match found {
             Some(Settled::Landed) => Found::Done(json!({"landed": true})),
             Some(Settled::Closed { at, reason }) => {
@@ -402,7 +588,8 @@ impl Writer {
             }
             Some(Settled::NotSent) => Found::Abandoned("it is not there"),
             Some(Settled::Changed) => Found::Changed,
-            None => Found::Unread("no read could tell whether it landed".into()),
+            // The others are `for_person`'s.
+            _ => Found::Unread("no read could tell whether it landed".into()),
         }
     }
 
@@ -418,8 +605,10 @@ impl Writer {
         let settles = Settles::of(ended, self.settle_seconds);
         let again = row.get("again") == Some(&Value::Bool(true));
         match serde_json::from_value::<Write>(write.clone()) {
-            Ok(Write::Unknown) => Found::Unread("its write is of no kind this poll knows".into()),
             Ok(write) => self.found_write(&write, attempted, settles, again && write.sets_state()),
+            Err(_) if tehas_core::time::now() >= settles.from() => {
+                Found::ForPerson("its write could not be read")
+            }
             Err(_) => Found::Unread("its write could not be read".into()),
         }
     }

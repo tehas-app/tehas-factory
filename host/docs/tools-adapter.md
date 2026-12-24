@@ -317,7 +317,8 @@ writes are held to the relay's rules, and the two roads keep one state: the
 50 count every write of the cycle on both, a pull request's writes through
 forge.sock among them; an issue one road opened may be edited through the
 other; and a second open of a title whose first open's end is not known is
-held on both. Both hold each write to the project's id on record, so a
+held on both, for the rest of the cycle, unless a search finds the first. The
+issue is told the titles of such opens when the cycle ends. Both hold each write to the project's id on record, so a
 project deleted and made again under its name is written on through
 neither. Two of the calls send nothing to the code host, the address of an
 issue or a pull request of the project by its number and the address of the

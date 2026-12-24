@@ -295,6 +295,7 @@ fn samples() -> Vec<Verb> {
             evidence: None,
             abandoned: true,
         },
+        Verb::JournalForPerson { action: s("1") },
         Verb::CycleNote {
             issue: 5,
             said_for: s("1700000000"),
@@ -436,7 +437,7 @@ fn samples() -> Vec<Verb> {
 /// The arms of `Verb`, numbered 0 to `ARMS - 1`. The match has no wildcard,
 /// so a new variant does not build until it has an arm; numbered `ARMS`, with
 /// `ARMS` raised, the test below fails until a sample covers it.
-const ARMS: usize = 70;
+const ARMS: usize = 71;
 
 fn arm(v: &Verb) -> usize {
     match v {
@@ -510,6 +511,7 @@ fn arm(v: &Verb) -> usize {
         Verb::ProjectPin { .. } => 67,
         Verb::ProjectPinShow => 68,
         Verb::PlanWait { .. } => 69,
+        Verb::JournalForPerson { .. } => 70,
     }
 }
 

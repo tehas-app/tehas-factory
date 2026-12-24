@@ -110,6 +110,7 @@ pub fn print(given: &[String]) -> u8 {
     let product = Home::new(&home).state(State::CheckProduct);
     let mut ends = host_lines(&home, now);
     ends.extend(end_lines(&tehas_core::end_fault::all(&home), now));
+    ends.extend(owed_lines(&home));
     answer(&file, now, Some((&poll, product.to_str())), &ends)
 }
 
@@ -171,6 +172,26 @@ pub fn end_lines(records: &[tehas_core::end_fault::EndFault], now: i64) -> Vec<S
                 Due::Never(why) => format!("waits for tehas:finish: {why}"),
             };
             format!("finish    #{}: {}; {state}", r.issue, r.failure())
+        })
+        .collect()
+}
+
+/// The issues whose cycle's closing note got no answer
+/// (tehas-app/tehas-factory#5844).
+fn owed_lines(home: &Path) -> Vec<String> {
+    tehas_core::owed::issues(home)
+        .iter()
+        .map(|n| {
+            let notes = tehas_core::owed::read(home, *n).unwrap_or_default();
+            let since = notes.iter().filter_map(|o| o.tried_since).min();
+            let then = match since {
+                Some(t) => format!(
+                    "since {} the poll could neither send it nor tell whether it is there; it is dropped a day after that",
+                    tehas_core::time::iso(t)
+                ),
+                None => "the poll looks for it, and sends it again once a read shows that it is not there".into(),
+            };
+            format!("owed      #{n}: a note of its cycle got no answer; {then}")
         })
         .collect()
 }
@@ -1588,6 +1609,34 @@ mod tests {
             "poll      every 600 s"
         );
         assert_eq!(with_interval(String::new(), None), "");
+    }
+
+    #[test]
+    fn a_note_owed_has_its_line() {
+        let d = tehas_core::testdir::TestDir::new("status-owed");
+        assert!(super::owed_lines(d.path()).is_empty());
+        let p = tehas_core::owed::path(d.path(), 7);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, "[]").unwrap();
+        let said = super::owed_lines(d.path());
+        assert_eq!(said.len(), 1);
+        assert!(said[0].starts_with("owed      #7: "), "{said:?}");
+        let stuck = tehas_core::owed::Owed {
+            attempt: 1,
+            note: tehas_ports::Write::Prepare,
+            since: 1,
+            ended: 1,
+            offers: None,
+            known: None,
+            tried_since: Some(0),
+        };
+        tehas_core::owed::keep(d.path(), 7, &[stuck]).unwrap();
+        let said = super::owed_lines(d.path());
+        assert!(
+            said[0].contains("since 1970-01-01T00:00:00Z the poll could neither"),
+            "{said:?}"
+        );
+        assert!(!said[0].contains("sends it again"), "{said:?}");
     }
 
     #[test]

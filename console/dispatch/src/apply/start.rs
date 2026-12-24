@@ -665,7 +665,10 @@ impl Writer {
                     log.push(Writer::unrecorded(n));
                 }
                 self.withdraw(n, a, recorded, log);
-                self.park_reask(n, unasked.as_deref(), log);
+                // A held start neither went nor was given up: its question is
+                // asked of nobody again.
+                let held = matches!(other, Wrote::Held(_));
+                self.park_reask(n, unasked.as_deref(), !held, log);
                 // It waits by design, and nothing is wrong: no failed poll.
                 if let Wrote::Held(hold) = other {
                     self.held(n, "its start", &hold, log);
@@ -1373,15 +1376,16 @@ impl Writer {
                 // A withdraw that timed out may have been done all the same:
                 // the question goes back.
                 if word(&f) == "timeout" {
-                    self.park_reask(n, Some(&q), log);
+                    self.park_reask(n, Some(&q), true, log);
                 }
                 Err(word(&f))
             }
         }
     }
 
-    /// park_reask: the question a start took off the record, put back.
-    fn park_reask(&mut self, n: u64, q: Option<&str>, log: &mut Vec<String>) -> bool {
+    /// park_reask: the question a start took off the record, put back, and
+    /// told as asked again where `tell` says so.
+    fn park_reask(&mut self, n: u64, q: Option<&str>, tell: bool, log: &mut Vec<String>) -> bool {
         let Some(q) = q else {
             return true;
         };
@@ -1395,7 +1399,9 @@ impl Writer {
             },
         ) {
             Ok(v) => {
-                self.raise_asked(n, &v.to_string(), log);
+                if tell {
+                    self.raise_asked(n, &v.to_string(), log);
+                }
                 true
             }
             Err(f) => {
