@@ -250,12 +250,17 @@ What to weigh:
 
 ### A skill's file
 
-A skill is a Markdown file under `skills/`, at most 8192 bytes. It opens
-with a frontmatter that says the line a chat shows for it and the chats it
-shows in:
+A skill is a folder `skills/<name>/` with a Markdown file `SKILL.md`, of at
+most 8192 bytes. The manifest names it by the folder, `skills/<name>`, and
+asks `skill:<name>`. A path to a `.md` file under `skills/` is still taken.
+A name is 1 to 64 characters of `a-z`, `0-9` and single hyphens, with none
+first or last. The file opens with a frontmatter of the
+[Agent Skills specification](https://agentskills.io/specification), and says
+the chats the skill shows in:
 
 ```
 ---
+name: interview
 description: Interview the person, one question at a time
 chats: [obeya, assistant]
 ---
@@ -263,7 +268,11 @@ chats: [obeya, assistant]
 
 - Each line is `key: value`, with a space after the colon. `key:value`
   is not read as a key.
-- `description` is one line of at most 120 characters, not blank. Quote it
+- `name` is the folder's name; another is refused. A file without it is
+  still taken, and `tehas plugin check` says in a `note:` line that std5
+  asks for it.
+- `description` is one line of at most 1024 characters, not blank. A chat
+  shows its first 120. Quote it
   with `"` or `'` when it holds `: ` or ` #`, starts with a YAML sign such
   as `-`, `[`, `{`, `>`, `|`, `*`, `&`, `!`, `#` or `?`, or ends with `:`.
   A quoted value holds no backslash and no inner quote of its own kind.
@@ -275,7 +284,7 @@ chats: [obeya, assistant]
   the plugin standard's grammar: lowercase letters, digits and single
   hyphens, a letter first and no hyphen last, at most 64 characters; the
   word `annex` is reserved. A skill with no `chats` shows in no chat; the
-  plugin is not refused. An empty list, `chats: []`, is refused.
+  plugin is not refused, and `tehas plugin check` says so in a `note:` line. An empty list, `chats: []`, is refused.
 - Changed in 2.1: `wizard` is no chat, as 2.1 drops industry's ticket
   wizard (tehas-app/tehas-factory#4886). A skill that still lists it is
   not refused: the name is ignored, the skill shows in its other chats,
@@ -284,6 +293,9 @@ chats: [obeya, assistant]
   are deprecated for removal in v3.0: take `wizard` out of `chats`.
 - `description` holds no HTML, by the same rule as the text below: a
   `<` with a letter, `/`, `!` or `?` right after it is refused.
+- `license`, `compatibility` (at most 500 characters), `allowed-tools` and
+  `metadata` (`key: value` lines, indented, each value a string) are the
+  specification's optional fields. They are taken and not used.
 - Any other key, a missing `description`, or a chat name off the grammar
   refuses the plugin at `tehas update`, and the reason names the field. A
   name on the grammar is accepted even when the host has no annex of it:

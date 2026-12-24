@@ -112,7 +112,8 @@ pub fn check(word: &str) -> Result<(), String> {
         "model" if is_number(value) => Ok(()),
         // :221 and 6.3, and this reader's pairing of an entry to its id.
         // `skill:` and `view:` are the host's own, from its v2 specs.
-        "action" | "tool" | "view" | "skill" if super::is_action_id(value) => Ok(()),
+        "action" | "tool" | "view" if super::is_action_id(value) => Ok(()),
+        "skill" if super::is_skill_id(value) => Ok(()),
         // :218. Which feeds exist is the host's and the vetted entry's, so
         // only that the name is a word is checked here.
         "feed" if is_value(value) => Ok(()),
@@ -582,6 +583,7 @@ mod tests {
         ok("feed:notes");
         ok("model:1000");
         ok("skill:notes");
+        ok("skill:make-a-longer-name-2");
     }
 
     /// The value of each parameterised name keeps to its shape, so a stray
@@ -592,6 +594,8 @@ mod tests {
             "model:many",
             "action:Refresh",
             "skill:grill/me",
+            "skill:a_b",
+            "skill:greet2-",
             "feed:MEsh",
             "phase:1",
         ];

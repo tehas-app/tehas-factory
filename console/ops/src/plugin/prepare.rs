@@ -196,7 +196,7 @@ pub fn skill_file(
 ) -> Result<skill::File, String> {
     let bytes = blob(x, &repo(home, name), commit, path, skill::BYTES_MAX as u64)?
         .ok_or_else(|| format!("{}: not in the commit", super::quoted(path)))?;
-    skill::read(&bytes).map_err(|why| format!("{}: {why}", super::quoted(path)))
+    skill::read(&bytes, path).map_err(|why| format!("{}: {why}", super::quoted(path)))
 }
 
 /// A commit's manifest as read.
@@ -335,14 +335,10 @@ pub fn reading(file: &mut File, name: &str, whole: &str, place: &str) -> Result<
     };
     for path in &m.skills {
         let said = match file(path, skill::BYTES_MAX as u64) {
-            Ok(Some(b)) => match skill::read(&b) {
+            Ok(Some(b)) => match skill::read(&b, path) {
                 Ok(f) => {
-                    r.notes.extend(f.ignored.iter().map(|c| {
-                        format!(
-                            "skill {}: the {c} chat is gone from 2.1 and is ignored",
-                            super::quoted(path)
-                        )
-                    }));
+                    let of = |n| format!("skill {}: {n}", super::quoted(path));
+                    r.notes.extend(f.notes().into_iter().map(of));
                     None
                 }
                 Err(why) => Some(why),

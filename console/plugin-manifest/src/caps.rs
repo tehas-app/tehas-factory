@@ -12,6 +12,8 @@ pub const GRANTS: &str = "TEHAS_PLUGIN_GRANTS_";
 pub const NAME_MAX: usize = 12;
 /// The longest action id.
 pub const ACTION_MAX: usize = 16;
+/// The longest a skill's id may be.
+pub const SKILL_MAX: usize = 64;
 
 /// Why a grant or an ask of a later tehas is refused.
 const V2: &str = "is reserved for plugins v2";
@@ -27,6 +29,19 @@ pub fn is_name(s: &str) -> bool {
 /// An action's, a skill's or a tool's id: `a-z` and `-`, 1 to 16 characters.
 pub fn is_action_id(s: &str) -> bool {
     (1..=ACTION_MAX).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+}
+
+/// A skill's id, the name of its folder: a name of the Agent Skills
+/// specification (#5728), 1 to 64 characters of `a-z`, `0-9` and `-`, with
+/// no hyphen first, last or beside another. An id of the form read before,
+/// [`is_action_id`], is still one.
+pub fn is_skill_id(s: &str) -> bool {
+    let word = |w: &str| {
+        !w.is_empty()
+            && w.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    };
+    is_action_id(s) || (s.len() <= SKILL_MAX && s.split('-').all(word))
 }
 
 /// The grants setting of the plugin `name`.
@@ -184,11 +199,11 @@ fn cap(word: &str, granted: bool) -> Result<(Cap, Option<u64>), String> {
         };
     }
     if let Some(id) = word.strip_prefix("skill:") {
-        return if is_action_id(id) {
+        return if is_skill_id(id) {
             Ok((Cap::Skill(id.to_string()), None))
         } else {
             Err(format!(
-                "{word}: a skill's id is 1 to 16 characters of a-z and -"
+                "{word}: a skill's id is 1 to {SKILL_MAX} characters of a-z, 0-9 and single hyphens, none first or last"
             ))
         };
     }
@@ -515,12 +530,26 @@ mod tests {
             "skill:",
             "skill:Grill",
             "skill:a_b",
-            "skill:abcdefghijklmnopq",
+            "skill:grill--with-every-word",
+            "skill:-2",
+            "skill:greet2-",
+            &format!("skill:{}", "a".repeat(65)),
         ] {
             assert_eq!(
                 ask(bad).unwrap_err(),
-                format!("{bad}: a skill's id is 1 to 16 characters of a-z and -")
+                format!("{bad}: a skill's id is 1 to 64 characters of a-z, 0-9 and single hyphens, none first or last")
             );
+        }
+        // The names of the Agent Skills specification, and the ids before it.
+        for id in [
+            "greet2",
+            "2",
+            "a-skill-of-17-char",
+            &"a".repeat(64),
+            "-a",
+            "a--b",
+        ] {
+            assert_eq!(ask(&format!("skill:{id}")), Ok(Cap::Skill(id.into())));
         }
         assert!(!Cap::Skill("grill".into()).needs_run());
         for cap in [

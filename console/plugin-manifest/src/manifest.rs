@@ -16,7 +16,7 @@
 
 use super::grant::{self, Schedule};
 use super::needs::Need;
-use super::{is_action_id, is_ask_shape, is_key, is_name, json_shown, params, shown};
+use super::{is_action_id, is_ask_shape, is_key, is_name, is_skill_id, json_shown, params, shown};
 use serde_json::{Map, Value};
 use tehas_ports::Realm;
 
@@ -86,7 +86,9 @@ pub const SOLID_MAX: usize = 32;
 pub const WORD_MAX: usize = 64;
 /// The longest a version may be, of a vendored library or of `solid`.
 pub const VERSION_MAX: usize = 32;
-/// The longest line a chat shows for a skill.
+/// The file of a skill that the manifest names by its folder.
+pub const SKILL_FILE: &str = "SKILL.md";
+/// The longest line a chat gets for a skill.
 pub const ABOUT_MAX: usize = 120;
 /// The chat hosts of the host's own parts a skill may go to. An annex's
 /// chat is named by the annex's name, by [`is_chat`] (#4479).
@@ -442,7 +444,8 @@ pub struct Manifest {
     pub actions: Vec<Action>,
     pub views: Vec<View>,
     pub groups: Vec<Group>,
-    /// The skill files, each a path under `skills/`. A skill's about and its
+    /// The skill files, each a path under `skills/`; one named by its
+    /// folder is here as its [`SKILL_FILE`]. A skill's about and its
     /// chats are in the file's own frontmatter (#3371), read by
     /// tehas-core's `plugin::skill::read`.
     pub skills: Vec<String>,
@@ -609,7 +612,8 @@ fn view_page(s: String, field: &str, out: &mut Refusals) -> Option<String> {
     None
 }
 
-/// A skill's file: a `.md` under `skills/`. Its id is the folder it is in.
+/// A skill's file: the `SKILL.md` of the folder `skills/<name>` that std5
+/// names a skill by, or a `.md` under `skills/`. Its id is its folder.
 fn skill_path(v: &Value, field: &str, out: &mut Refusals) -> Option<String> {
     let s = file_path(v, field, "skills/", out)?;
     if s.rsplit('/')
@@ -618,8 +622,11 @@ fn skill_path(v: &Value, field: &str, out: &mut Refusals) -> Option<String> {
     {
         return Some(s);
     }
+    if s.strip_prefix("skills/").is_some_and(is_skill_id) {
+        return Some(format!("{s}/{SKILL_FILE}"));
+    }
     out.say(format!(
-        "{field} {}: expected a .md file under skills/",
+        "{field} {}: expected a skill's folder, skills/<name>, or a .md file under skills/",
         json_shown(v.to_string())
     ));
     None
@@ -1858,7 +1865,8 @@ fn groups(v: &Value, out: &mut Refusals) -> Vec<Group> {
     got.into_iter().map(|(_, g)| g).collect()
 }
 
-/// `skills`: each a `.md` under `skills/` (spec 2.2 :426). Each is asked as
+/// `skills`: each a folder of `skills/` (std5 §3c), or a `.md` under
+/// `skills/` (spec 2.2 :426). Each is asked as
 /// `skill:<id>`, by the folder the file is in.
 fn skills(v: &Value, asks: &[String], out: &mut Refusals) -> Vec<String> {
     let Some(list) = v.as_array() else {
@@ -4195,8 +4203,35 @@ mod tests {
         reads(&set(&full(), "skills", json!(["skills/grill/GRILL.md"])));
         refuses(
             &set(&full(), "skills", json!(["skills/grill/GRILL.txt"])),
-            "expected a .md file under skills/",
+            "or a .md file under skills/",
         );
+        // std5 names a skill by its folder: the same skill, read as its file.
+        let asked = |id: &str, skills: Value| {
+            let m = set(&full(), "skills", skills);
+            set(&m, "asks", json!([format!("skill:{id}")]))
+        };
+        for id in ["grill", "greet2", "a-name-of-more-than-16"] {
+            let m = read(
+                asked(id, json!([format!("skills/{id}")])).as_bytes(),
+                "specs",
+            );
+            let why = m.err().unwrap_or_default();
+            assert!(!why.iter().any(|w| w.starts_with("skills")), "{why:?}");
+        }
+        let two = json!(["skills/grill", "skills/grill/SKILL.md"]);
+        refuses(&asked("grill", two), "is there twice");
+        refuses(
+            &asked("grill", json!(["skills/greet2"])),
+            "needs the ask skill:greet2",
+        );
+        for not in [
+            "skills/Grill",
+            "skills/a/b",
+            "skills/grill.txt",
+            "skills/a_b",
+        ] {
+            refuses(&asked("grill", json!([not])), "expected a skill's folder");
+        }
         // The id is the folder the file is in: a file straight under
         // skills/ would be the skill "skills", and must be asked as that.
         refuses(
@@ -6227,7 +6262,7 @@ mod tests {
                 }),
             ),
             (
-                "expected a .md file under skills/",
+                "or a .md file under skills/",
                 false,
                 Box::new(|t| {
                     let p = format!("skills/x/{}", &t[..200]);

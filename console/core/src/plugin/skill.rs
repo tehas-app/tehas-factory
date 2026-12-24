@@ -10,7 +10,8 @@
 
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
-use super::manifest::{is_chat, ABOUT_MAX, CHATS, GONE_CHAT};
+use super::manifest::{is_chat, skill_id, CHATS, GONE_CHAT};
+use super::SKILL_MAX as ID_MAX;
 
 /// The most bytes of one skill's file, its frontmatter included, and of
 /// the text a chat gets of it. The same as the chats' total of 8192 bytes,
@@ -19,11 +20,18 @@ use super::manifest::{is_chat, ABOUT_MAX, CHATS, GONE_CHAT};
 /// leaves out a plugin whose skills pass it, as for any plugin.
 pub const BYTES_MAX: usize = 8192;
 
+/// The most characters of a `description` and of a `compatibility`, the
+/// Agent Skills specification's.
+pub const DESCRIPTION_MAX: usize = 1024;
+const COMPATIBILITY_MAX: usize = 500;
+
 /// A skill's file as read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct File {
-    /// The frontmatter's `description`: the line a chat shows for it.
+    /// The frontmatter's `description`.
     pub about: String,
+    /// Whether the frontmatter has a `name`, which is then the folder's.
+    pub named: bool,
     /// The frontmatter's `chats`: one or more, or none when it has no
     /// `chats`, and then the skill shows in no chat.
     pub chats: Vec<String>,
@@ -36,12 +44,27 @@ pub struct File {
     pub text: String,
 }
 
-/// A skill's file, or why it is refused. The whole file is UTF-8, at most
+impl File {
+    /// What the check says of a skill that it takes.
+    pub fn notes(&self) -> Vec<String> {
+        let gone = |c: &String| format!("the {c} chat is gone from 2.1 and is ignored");
+        let mut out: Vec<String> = self.ignored.iter().map(gone).collect();
+        if !self.named {
+            out.push("its frontmatter has no name, which std5 asks for".to_string());
+        }
+        if self.chats.is_empty() {
+            out.push("it names no chat, so no chat shows it".to_string());
+        }
+        out
+    }
+}
+
+/// The skill's file at `path`, or why it is refused. The whole file is UTF-8, at most
 /// [`BYTES_MAX`] bytes, with no control character but a newline. It opens
 /// with a frontmatter (see [`fields`]), and the text after it is held to
 /// [`text`]'s rules, the same rules a whole file was held to before a
 /// frontmatter was read: a frontmatter loosens nothing a chat gets.
-pub fn read(bytes: &[u8]) -> Result<File, String> {
+pub fn read(bytes: &[u8], path: &str) -> Result<File, String> {
     if bytes.len() > BYTES_MAX {
         return Err(format!("over {BYTES_MAX} bytes"));
     }
@@ -53,7 +76,8 @@ pub fn read(bytes: &[u8]) -> Result<File, String> {
         return Err("a control character other than a newline".to_string());
     }
     let (front, body) = split(s)?;
-    let (about, chats, ignored) = fields(front)?;
+    let front = fields(front, skill_id(path).unwrap_or_default())?;
+    let about = front.about.ok_or("frontmatter.description is missing")?;
     let text = text(body)?;
     if text.len() > BYTES_MAX {
         return Err(format!(
@@ -62,8 +86,9 @@ pub fn read(bytes: &[u8]) -> Result<File, String> {
     }
     Ok(File {
         about,
-        chats,
-        ignored,
+        named: front.named,
+        chats: front.chats,
+        ignored: front.ignored,
         text,
     })
 }
@@ -84,48 +109,80 @@ fn split(s: &str) -> Result<(&str, &str), String> {
     Err("frontmatter: no closing --- line".to_string())
 }
 
-/// The frontmatter's `description` and `chats`, in the small part of YAML
-/// a person reads as written: `key: value` lines, a value plain or quoted
-/// with no escape, and `chats` as `[a, b]` or as `- a` lines under it. A key
-/// the host does not read is refused, as a manifest's unknown field is.
+/// The frontmatter as read.
+#[derive(Default)]
+struct Front {
+    about: Option<String>,
+    named: bool,
+    chats: Vec<String>,
+    ignored: Vec<String>,
+}
+
+/// The frontmatter's fields, in the small part of YAML a person reads as
+/// written: `key: value` lines, a value plain or quoted with no escape.
+/// `name` and `description` are the Agent Skills specification's, which std5
+/// takes (#5728); a file without `name` is still read. Its optional fields
+/// are held to its rules and not used. `chats`, as `[a, b]` or as `- a` lines
+/// under it, is the host's own. A key the host does not read is refused, as
+/// a manifest's unknown field is.
 /// No `chats` is no chat: the skill shows in none and the plugin is not
 /// refused. This is #3371's fallback until its two conditions for "no chats
 /// means every chat" are built: `tehas plugin review` printing each skill's
 /// chat set, and a signed entry that may only narrow it.
-fn fields(front: &str) -> Result<(String, Vec<String>, Vec<String>), String> {
-    let mut about: Option<String> = None;
-    let mut chats: Option<(Vec<String>, Vec<String>)> = None;
+fn fields(front: &str, id: &str) -> Result<Front, String> {
+    let mut got = Front::default();
+    let mut seen: Vec<&str> = Vec::new();
     let mut lines = front.lines().peekable();
     while let Some(line) = lines.next() {
-        // YAML reads `key:value` as one plain scalar, not a key.
-        let Some((key, value)) = line
-            .split_once(": ")
-            .or_else(|| line.strip_suffix(':').map(|k| (k, "")))
-        else {
-            return Err(format!(
-                "frontmatter: {} is not a key: value line",
-                super::shown(line, false)
-            ));
-        };
-        let value = value.trim_matches(' ');
+        let (key, value) = pair(line)?;
+        if seen.contains(&key) {
+            return Err(format!("frontmatter.{key}: there twice"));
+        }
         match key {
-            "description" if about.is_some() => {
-                return Err("frontmatter.description: there twice".to_string())
-            }
-            "description" => {
-                let v = scalar(value).map_err(|why| format!("frontmatter.description: {why}"))?;
-                if v.trim().is_empty() || v.chars().count() > ABOUT_MAX {
+            "name" => {
+                let v = valued(key, value, ID_MAX)?;
+                if v != id {
                     return Err(format!(
-                        "frontmatter.description: expected 1 to {ABOUT_MAX} characters"
+                        "frontmatter.name: {} is not the name of its folder, {}",
+                        super::shown(v, false),
+                        super::shown(id, false)
                     ));
                 }
+                got.named = true;
+            }
+            "description" => {
+                let v = valued(key, value, DESCRIPTION_MAX)?;
                 // A chat shows the description too.
                 if html(v) {
                     return Err(format!("frontmatter.description: {HTML_WHY}"));
                 }
-                about = Some(v.to_string());
+                got.about = Some(v.to_string());
             }
-            "chats" if chats.is_some() => return Err("frontmatter.chats: there twice".to_string()),
+            "compatibility" => {
+                valued(key, value, COMPATIBILITY_MAX)?;
+            }
+            "license" | "allowed-tools" => {
+                valued(key, value, BYTES_MAX)?;
+            }
+            "metadata" => {
+                let mut keys: Vec<&str> = Vec::new();
+                while let Some(item) = lines.next_if(|l| l.starts_with(' ')) {
+                    let (key, value) = pair(item.trim_start_matches(' '))?;
+                    if keys.contains(&key) {
+                        return Err(format!(
+                            "frontmatter.metadata: {} is there twice",
+                            super::shown(key, false)
+                        ));
+                    }
+                    scalar(value).map_err(|why| format!("frontmatter.metadata: {why}"))?;
+                    keys.push(key);
+                }
+                if keys.is_empty() || !value.is_empty() {
+                    return Err(
+                        "frontmatter.metadata: expected key: value lines under it".to_string()
+                    );
+                }
+            }
             "chats" => {
                 let items: Vec<&str> = if value.is_empty() {
                     let mut items = Vec::new();
@@ -156,19 +213,41 @@ fn fields(front: &str) -> Result<(String, Vec<String>, Vec<String>), String> {
                             .to_string(),
                     );
                 };
-                chats = Some(chat_list(&items)?);
+                (got.chats, got.ignored) = chat_list(&items)?;
             }
             _ => {
                 return Err(format!(
-                    "frontmatter.{}: not read: a skill's frontmatter holds description and chats",
+                    "frontmatter.{}: not read: a skill's frontmatter holds name, description, license, compatibility, metadata, allowed-tools and chats",
                     super::shown(key, super::is_key(key))
                 ))
             }
         }
+        seen.push(key);
     }
-    let about = about.ok_or("frontmatter.description is missing")?;
-    let (chats, ignored) = chats.unwrap_or_default();
-    Ok((about, chats, ignored))
+    Ok(got)
+}
+
+/// A line's key and value. YAML reads `key:value` as one plain scalar, not
+/// a key.
+fn pair(line: &str) -> Result<(&str, &str), String> {
+    line.split_once(": ")
+        .or_else(|| line.strip_suffix(':').map(|k| (k, "")))
+        .map(|(key, value)| (key, value.trim_matches(' ')))
+        .ok_or_else(|| {
+            format!(
+                "frontmatter: {} is not a key: value line",
+                super::shown(line, false)
+            )
+        })
+}
+
+/// A field's text, not blank and of at most `max` characters.
+fn valued<'a>(key: &str, value: &'a str, max: usize) -> Result<&'a str, String> {
+    let v = scalar(value).map_err(|why| format!("frontmatter.{key}: {why}"))?;
+    if v.trim().is_empty() || v.chars().count() > max {
+        return Err(format!("frontmatter.{key}: expected 1 to {max} characters"));
+    }
+    Ok(v)
 }
 
 /// One or more chat hosts ([`is_chat`]), each once, and apart from them
@@ -531,6 +610,10 @@ fn atx(t: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn read(bytes: &[u8]) -> Result<File, String> {
+        super::read(bytes, "skills/grill/SKILL.md")
+    }
 
     const FRONT: &str = "---\ndescription: Interview the person\nchats: [obeya]\n---\n";
 
@@ -1456,6 +1539,7 @@ mod tests {
             f,
             File {
                 about: "Interview the person".into(),
+                named: false,
                 chats: vec!["obeya".into(), "assistant".into()],
                 ignored: Vec::new(),
                 text: "### Grill\n".into(),
@@ -1477,6 +1561,29 @@ mod tests {
         assert_eq!(f.chats, ["obeya", "bodyshop"]);
     }
 
+    /// #5728: the frontmatter that std5 asks for, with every field of the
+    /// Agent Skills specification, is read, and its text is as before.
+    #[test]
+    fn a_frontmatter_of_std5_is_read() {
+        let long = "x".repeat(DESCRIPTION_MAX);
+        let file = format!(
+            "---\nname: grill\ndescription: {long}\nlicense: MIT\ncompatibility: Needs git\nmetadata:\n  author: test-org\n  version: \"1.0\"\nallowed-tools: Bash(git:*) Read\n---\nAsk.\n"
+        );
+        let f = read(file.as_bytes()).unwrap();
+        assert_eq!(
+            (f.about.as_str(), f.text.as_str()),
+            (long.as_str(), "Ask.\n")
+        );
+        assert_eq!(f.notes(), ["it names no chat, so no chat shows it"]);
+        let f = read(b"---\nname: grill\ndescription: x\nchats: [obeya]\n---\nAsk.\n").unwrap();
+        assert_eq!((f.chats.len(), f.notes().len()), (1, 0));
+        let f = read(b"---\ndescription: x\nchats: [obeya]\n---\nAsk.\n").unwrap();
+        assert_eq!(
+            f.notes(),
+            ["its frontmatter has no name, which std5 asks for"]
+        );
+    }
+
     /// #3371's fallback: a frontmatter with no `chats` is read, and the
     /// skill shows in no chat. An empty list is still refused.
     #[test]
@@ -1496,7 +1603,7 @@ mod tests {
     fn a_frontmatter_the_host_cannot_read_as_written_is_refused() {
         let long = format!(
             "---\ndescription: {}\n---\nAsk.\n",
-            "x".repeat(ABOUT_MAX + 1)
+            "x".repeat(DESCRIPTION_MAX + 1)
         );
         let cases: Vec<(&str, &str)> = vec![
             ("### Grill\n", "frontmatter is missing: the file opens with a --- line"),
@@ -1505,17 +1612,26 @@ mod tests {
             ("---\n---\nAsk.\n", "frontmatter.description is missing"),
             ("---\nchats: [obeya]\n---\nAsk.\n", "frontmatter.description is missing"),
             ("---\ndescription:x\nchats: [obeya]\n---\nAsk.\n", "frontmatter: \"description:x\" is not a key: value line"),
-            ("---\ndescription: \"   \"\nchats: [obeya]\n---\nAsk.\n", "frontmatter.description: expected 1 to 120 characters"),
+            ("---\ndescription: \"   \"\nchats: [obeya]\n---\nAsk.\n", "frontmatter.description: expected 1 to 1024 characters"),
             ("---\ndescription: 'it''s'\nchats: [obeya]\n---\nAsk.\n", "frontmatter.description: a quoted value holds no escape and no inner quote"),
-            ("---\ndescription:\n---\nAsk.\n", "frontmatter.description: expected 1 to 120 characters"),
-            (&long, "frontmatter.description: expected 1 to 120 characters"),
+            ("---\ndescription:\n---\nAsk.\n", "frontmatter.description: expected 1 to 1024 characters"),
+            (&long, "frontmatter.description: expected 1 to 1024 characters"),
             ("---\ndescription: a\ndescription: b\n---\nAsk.\n", "frontmatter.description: there twice"),
             ("---\ndescription: Ask: why\n---\nAsk.\n", "frontmatter.description: quote a value with \": \" or \" #\" in it, or that starts with a YAML sign or ends with \":\""),
             ("---\ndescription: Ask # why\n---\nAsk.\n", "frontmatter.description: quote a value with \": \" or \" #\" in it, or that starts with a YAML sign or ends with \":\""),
             ("---\ndescription: Ask:\n---\nAsk.\n", "frontmatter.description: quote a value with \": \" or \" #\" in it, or that starts with a YAML sign or ends with \":\""),
             ("---\ndescription: >\n---\nAsk.\n", "frontmatter.description: quote a value with \": \" or \" #\" in it, or that starts with a YAML sign or ends with \":\""),
             ("---\ndescription: \"a\\nb\"\n---\nAsk.\n", "frontmatter.description: a quoted value holds no escape and no inner quote"),
-            ("---\ndescription: x\nname: grill\n---\nAsk.\n", "frontmatter.name: not read: a skill's frontmatter holds description and chats"),
+            ("---\ndescription: x\nname: other\n---\nAsk.\n", "frontmatter.name: \"other\" is not the name of its folder, \"grill\""),
+            ("---\ndescription: x\nname:\n---\nAsk.\n", "frontmatter.name: expected 1 to 64 characters"),
+            ("---\ndescription: x\nname: grill\nname: grill\n---\nAsk.\n", "frontmatter.name: there twice"),
+            ("---\ndescription: x\nversion: v1\n---\nAsk.\n", "frontmatter.version: not read: a skill's frontmatter holds name, description, license, compatibility, metadata, allowed-tools and chats"),
+            ("---\ndescription: x\nlicense:\n---\nAsk.\n", "frontmatter.license: expected 1 to 8192 characters"),
+            ("---\ndescription: x\nmetadata:\n---\nAsk.\n", "frontmatter.metadata: expected key: value lines under it"),
+            ("---\ndescription: x\nmetadata: a\n  b: c\n---\nAsk.\n", "frontmatter.metadata: expected key: value lines under it"),
+            ("---\ndescription: x\nmetadata:\n  a: b\n  a: c\n---\nAsk.\n", "frontmatter.metadata: \"a\" is there twice"),
+            ("---\ndescription: x\nmetadata:\n  v: 1.0\n---\nAsk.\n", "frontmatter.metadata: quote a value YAML reads as a null, a bool, a number or a date"),
+            ("---\ndescription: x\n  license: MIT\n---\nAsk.\n", "frontmatter.\"  license\": not read: a skill's frontmatter holds name, description, license, compatibility, metadata, allowed-tools and chats"),
             ("---\ndescription: x\n# note\n---\nAsk.\n", "frontmatter: \"# note\" is not a key: value line"),
             ("---\ndescription: x\nchats: [Slack]\n---\nAsk.\n", "frontmatter.chats: \"Slack\" is not a chat: one of assistant, plugin or an annex name"),
             ("---\ndescription: x\nchats: [slack_]\n---\nAsk.\n", "frontmatter.chats: \"slack_\" is not a chat: one of assistant, plugin or an annex name"),

@@ -320,9 +320,11 @@ mod tests {
             ),
             "{text:?}"
         );
-        let f =
-            tehas_core::plugin::skill::read(&fs::read(d.join("skills/grill/SKILL.md")).unwrap())
-                .unwrap();
+        let f = tehas_core::plugin::skill::read(
+            &fs::read(d.join("skills/grill/SKILL.md")).unwrap(),
+            "skills/grill/SKILL.md",
+        )
+        .unwrap();
         assert_eq!(
             (f.chats, f.ignored),
             (vec!["obeya".to_string()], vec!["wizard".to_string()])
