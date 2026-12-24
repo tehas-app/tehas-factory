@@ -176,7 +176,8 @@ owner's (T4). Where each sits against the ports is in
   `console/src/forge.rs` from the cycle's pieces, held to the session's
   scope and the project pin, and to no rule of the relay's; that of a
   session on a person's token is held to the methods a person's token serves
-  (`PERSON_METHODS`), and writes nothing on a read-only instance.
+  (`PERSON_METHODS`) and the two that send nothing and are lent nothing
+  (`Row::sends`), and writes nothing on a read-only instance.
 
 tehas-forge (`console/forge`) is the container's client of forge.sock. It
 guards nothing: what it checks, a container could skip. No image and no host

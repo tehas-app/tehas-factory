@@ -30,13 +30,15 @@ pub(crate) const PORTS: [Port; 12] = [
 ];
 
 /// Every method word of the list, and words beside it that no row names.
-pub(crate) const WORDS: [&str; 40] = [
+pub(crate) const WORDS: [&str; 42] = [
     "blueprint",
     "comments",
     "search",
     "ticket",
     "recent",
     "marks",
+    "link",
+    "read-page",
     "open-blueprint",
     "edit",
     "comment",
@@ -142,25 +144,38 @@ pub(crate) fn k3(w: u8, p: u8, m: u8) {
 }
 
 /// K4: an admitted call is one the host's scope rule allows its actor,
-/// the session's own; and a person's is one of a person's methods.
+/// the session's own; and a person's is one of a person's methods, or
+/// a row that sends nothing, asked on its own port.
 pub(crate) fn k4(w: u8, p: u8, m: u8) {
     let (who, port, method) = (who(w), port(p), word(m));
     if let Ok(lent) = decide(&who, port, method) {
         assert_eq!(lent.by, who.actor());
         assert!(may(&lent.by, port, method));
         if matches!(who, Who::Person(_)) {
-            assert!(serves_person(port.name(), method));
+            let unsent = ROWS
+                .iter()
+                .any(|r| r.port == port && r.method == method && !r.sends);
+            assert!(unsent || serves_person(port.name(), method));
         }
     }
 }
 
 /// K5: the lend is total: every admitted call has its row, and the row is
-/// the table's for the session and the port.
+/// the table's for the session and the port, or none for a call that sends
+/// nothing.
 pub(crate) fn k5(w: u8, p: u8, m: u8) {
     let (who, port, method) = (who(w), port(p), word(m));
     let Ok(lent) = decide(&who, port, method) else {
         return;
     };
+    let sends = ROWS
+        .iter()
+        .find(|r| (r.port == port || Some(r.port) == reads_of(port)) && r.method == method)
+        .is_none_or(|r| r.sends);
+    if !sends {
+        assert_eq!(lent.from, None);
+        return;
+    }
     assert_eq!(lent, choose(&who, port));
     let want = match who {
         Who::Cycle | Who::CycleMerge => {
@@ -173,7 +188,7 @@ pub(crate) fn k5(w: u8, p: u8, m: u8) {
         Who::Turn => Source::Turn,
         Who::Person(_) => Source::Person,
     };
-    assert_eq!(lent.from, want);
+    assert_eq!(lent.from, Some(want));
 }
 
 /// K6: only the end, and a chunk of a call asked as a stream, gives the
@@ -230,8 +245,8 @@ mod harnesses {
 
     // K3, K4 and K5, split. The original harness of each handed `k3`,
     // `k4` or `k5` three `kani::any()` u8 that `who`, `port` and `word`
-    // take modulo 4, 12 and 40: their domain is every (session, port,
-    // word) of `who(0..4)` x `PORTS` x `WORDS`, 1920 calls, and no Kani
+    // take modulo 4, 12 and 42: their domain is every (session, port,
+    // word) of `who(0..4)` x `PORTS` x `WORDS`, 2016 calls, and no Kani
     // run of it ended (K3: 42 minutes at 43 GB; K4 and K5: over 35 minutes
     // at 20 to 40 GB). Here each of the 48 pairs (session, port) has a
     // harness of its own for K3, one for K4 and one for K5,
@@ -240,9 +255,9 @@ mod harnesses {
     // itself, so the harness asks every word of the list. The 48 pairs
     // are all of `0..4` x `0..PORTS.len()`, each once, and `SPLIT` below
     // fails to build if one is missing or named twice; so the 48 harnesses
-    // of a property ask exactly the 1920 calls the original did, no fewer
+    // of a property ask exactly the 2016 calls the original did, no fewer
     // and none outside them, and assert all it asserted. A u8 of the
-    // original at or above 4, 12 or 40 asks the same call as its residue,
+    // original at or above 4, 12 or 42 asks the same call as its residue,
     // since `who`, `port` and `word` read nothing but the residue; and
     // `any_word()` assumes only that the index is below `WORDS.len()`,
     // which leaves out no word. For K3 that is: on every session, port and
@@ -264,8 +279,8 @@ mod harnesses {
     //
     // Unwind 40: the longest loop these calls run is a person's search of
     // the 39 of `PERSON_METHODS`, which needs 39 passes and the exit test.
-    // The others are shorter: a search of the 30 rows of `ROWS`, `row_of`'s
-    // and, in K3, `k3`'s own `find`, the 19 ticket write
+    // The others are shorter: a search of the 32 rows of `ROWS`, `row_of`'s
+    // and the ones K3, K4 and K5 make themselves, the 19 ticket write
     // words of `may`, and the byte compares of words of at most 16 bytes
     // (`code-host-writes`). Kani checks the bound (unwinding assertions),
     // so one too small fails the proof rather than passing it.

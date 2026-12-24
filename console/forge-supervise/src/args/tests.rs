@@ -224,3 +224,47 @@ fn a_revision_is_read_from_the_blueprints_answer() {
     let (no, depth): (p::BlueprintNo, p::Depth) = decode(&read).expect("reads");
     assert_eq!((no, depth), (bp(2), p::Depth::Cut { notes: 0 }));
 }
+
+/// An address is asked for an item of this project by its number, and for
+/// the project's own page: nothing else a cite or a page can name.
+#[test]
+fn an_address_is_of_this_project_alone() {
+    let link = |what: p::Cite| retyped(Port::Tickets, "link", &encode(&(what,)).expect("encodes"));
+    let key = |k: &str| p::TicketKey::Key(p::KeyText::new(k).expect("a key"));
+    let number = p::TicketKey::Number(7.try_into().expect("a number"));
+    for own in [
+        p::Cite::Ticket(p::Ref::Here(number)),
+        p::Cite::Blueprint(p::Ref::Here(bp(7))),
+        p::Cite::Change(p::Ref::Here(ch(7))),
+    ] {
+        let asked = encode(&(own.clone(),)).expect("encodes");
+        assert_eq!(link(own), Ok(Call::Args(asked)));
+    }
+    fn away<T>() -> p::Ref<T> {
+        p::Ref::Elsewhere {
+            project: p::ProjectName::new("acme/other"),
+            item: p::ItemName::new("7"),
+        }
+    }
+    for other in [
+        p::Cite::Ticket(away()),
+        p::Cite::Blueprint(away()),
+        p::Cite::Change(away()),
+        p::Cite::Ticket(p::Ref::Here(key("acme/other:7"))),
+        p::Cite::Ticket(p::Ref::Here(key("../../other/issues/7"))),
+        p::Cite::Ticket(p::Ref::Here(key("7"))),
+        p::Cite::Account(p::Login::new("mallory")),
+        p::Cite::Marker(p::Marker::HoldCleared),
+        p::Cite::Mark(p::Mark::Epic),
+    ] {
+        assert_eq!(link(other.clone()), Err(Unsent::Outside), "{other:?}");
+    }
+    let page = |page: p::SitePage| {
+        let asked = encode(&(page,)).expect("encodes");
+        (retyped(Port::Site, "read-page", &asked), asked)
+    };
+    let (own, asked) = page(p::SitePage::Project);
+    assert_eq!(own, Ok(Call::Args(asked)));
+    let tickets = p::SitePage::Tickets(p::Filter::default());
+    assert_eq!(page(tickets).0, Err(Unsent::Outside));
+}

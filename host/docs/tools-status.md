@@ -170,6 +170,35 @@ store that cannot answer being no poll on record; no network, no git, and it
 writes nothing. Exit 0, 64 on an argument it does not know, 78 when the
 settings are missing or malformed.
 
+## tehas version
+
+```
+tehas version            # or tehas --version
+```
+
+One line: the release this host runs and its commit.
+
+```
+tehas v2.3.0 (cb6912a)
+tehas v2.3.0 (cb6912a), from a checkout on branch main with no changes of its own
+```
+
+The first is a host that runs a release, the second one that runs from a
+checkout, where the release is the newest version tag the checkout held when
+`install.sh` last ran. The release is the one
+[`tehas api`](#tehas-api) and the foot of every page of this manual name, from
+the same file, `~/tehas/docs/version.txt`. A release has its commit from its own
+`COMMIT` file.
+
+The branch or tag, and whether there are changes, new files among them, are
+those of `~/tehas/platform` now. When that checkout is no longer at the commit
+that was installed, the line says `from a checkout now at` and the commit it
+is at. What cannot be read is written as `not known`.
+
+It needs no instance settings, no state store and no token, asks nothing over
+the network and writes nothing. Exit 0, also when something is not known; 1
+when neither `TEHAS_HOME` nor `HOME` is set; 64 on any argument.
+
 ## tehas disk
 
 ```

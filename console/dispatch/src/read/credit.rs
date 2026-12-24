@@ -30,24 +30,25 @@ pub trait Reads {
     fn marks(&mut self) -> Got<Whole<MarkHeld>>;
 }
 
+/// The kinds an issue's own history is read with. Retitled beside the
+/// marks: the read takes the timeline, whose events carry their ids.
+pub(super) const HISTORY_KINDS: [HappenedKind; 4] = [
+    HappenedKind::Marked,
+    HappenedKind::Unmarked,
+    HappenedKind::Retitled,
+    HappenedKind::Reopened,
+];
+
 /// An issue's history of marks, retitles and reopenings, read whole: the kinds and the
 /// bound the credit reads histories with, spelled once here. The page's read
 /// of an issue it does not trust whole asks this, so the judge's read and
 /// the page's answer are the one read of the port.
 pub(super) fn whole_history(t: &mut dyn Tickets, n: NonZeroU64) -> Got<Took<TicketEvent>> {
-    // Retitled beside the marks: the read takes the timeline, whose
-    // events carry their ids.
-    let kinds = [
-        HappenedKind::Marked,
-        HappenedKind::Unmarked,
-        HappenedKind::Retitled,
-        HappenedKind::Reopened,
-    ];
     Tickets::history(
         t,
         &TicketKey::Number(n),
         Window::Whole(ALL_MAX),
-        Some(&kinds),
+        Some(&HISTORY_KINDS),
     )
 }
 

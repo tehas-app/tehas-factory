@@ -212,6 +212,11 @@ enum Since {
     EpicUnread,
     /// She closed the epic, and it stays closed.
     EpicClosed,
+    /// She closed the epic to take her approval back, and the millwright
+    /// opened it again.
+    EpicReopened,
+    /// The same, both before she approved it.
+    EpicReopenedBefore,
 }
 
 const EPICS: &[&str] = &[
@@ -247,6 +252,18 @@ fn epic_part(since: Since, again: bool) -> (String, String, Vec<String>) {
     let mut reopened = on("mill[bot]", now - 400);
     reopened.what = tehas_ports::Happened::Reopened;
     reopened.mark_id = None;
+    let of_epic = |event: &tehas_ports::TicketEvent, at: i64| {
+        let mut e = event.clone();
+        e.at = Some(At::new(at));
+        e
+    };
+    let epic_events = match since {
+        Since::EpicReopened => vec![of_epic(&closed, now - 500), of_epic(&reopened, now - 400)],
+        Since::EpicReopenedBefore => {
+            vec![of_epic(&closed, now - 800), of_epic(&reopened, now - 700)]
+        }
+        _ => Vec::new(),
+    };
     let approved = on("alice", now - 600);
     let anew = on("alice", now - 200);
     let carried = on("mill[bot]", now - 100);
@@ -278,6 +295,7 @@ fn epic_part(since: Since, again: bool) -> (String, String, Vec<String>) {
             Since::EpicClosed => t.closed(tehas_ports::CloseReason::Done),
             _ => t,
         };
+        let t = epic_events.into_iter().fold(t, |t, e| t.seeded(e));
         if again {
             t.seeded(anew)
         } else {
@@ -345,6 +363,7 @@ fn an_epic_approved_again_after_the_change_starts_its_part() {
         Since::Filed,
         Since::Renamed,
         Since::Reopened,
+        Since::EpicReopened,
     ] {
         let (started, out, _) = epic_part(since, true);
         assert_eq!(started, "7 ", "{since:?}: {out}");
@@ -369,4 +388,23 @@ fn a_part_of_a_closed_epic_loses_the_millwright_s_label() {
     let (started, out, said) = epic_part(Since::EpicClosed, false);
     assert_eq!(started, "", "{out}");
     assert_eq!(said.len(), 1, "{said:?}");
+}
+
+/// Closing the epic takes her approval back for good: opened again, by
+/// whomever, it approves no part, and the part says so once.
+#[test]
+fn an_epic_opened_again_after_its_approval_starts_no_part_and_says_so_once() {
+    let (started, out, said) = epic_part(Since::EpicReopened, false);
+    assert_eq!(started, "", "{out}");
+    let why = "its epic #5 was opened again after its approval, which ended that approval";
+    has(&out, why);
+    assert_eq!(said.len(), 1, "{said:?}");
+    has(&said[0], why);
+}
+
+/// One closed and opened again before the approval was open when she gave it.
+#[test]
+fn an_epic_opened_again_before_its_approval_starts_its_part() {
+    let (started, out, _) = epic_part(Since::EpicReopenedBefore, false);
+    assert_eq!(started, "7 ", "{out}");
 }

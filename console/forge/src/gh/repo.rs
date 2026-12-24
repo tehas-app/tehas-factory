@@ -20,16 +20,13 @@ const OF_WAYS: &[&str] = &[
     "rebaseMergeAllowed",
     "squashMergeAllowed",
 ];
-/// The project's page. No port gives it, and an address made up here would
-/// be a guess, so the member is left out where the line asks for it.
+/// The project's page, as the site gives it: an address made up here would
+/// be a guess.
 const URL: &str = "url";
 
 fn view(given: &Given<'_>) -> Option<Job> {
     let known = [OF_FACTS, OF_WAYS, &[URL]].concat();
     let fields = given.fields(&known)?;
-    if fields.iter().all(|f| *f == URL) {
-        return None;
-    }
     match given.value("--jq") {
         None => Some(Box::new(move |asks| json(&fields, asks))),
         Some(".defaultBranchRef.name") if fields.contains(&"defaultBranchRef") => {
@@ -55,6 +52,14 @@ fn json(fields: &[&str], asks: &mut Asks<'_, '_>) -> Result<String, Stop> {
         all.insert("mergeCommitAllowed", json!(ways.merge));
         all.insert("rebaseMergeAllowed", json!(ways.rebase));
         all.insert("squashMergeAllowed", json!(ways.squash));
+    }
+    if fields.contains(&URL) {
+        match asks.ask(calls::project_page())? {
+            Some(link) => {
+                all.insert(URL, json!(link.as_str()));
+            }
+            None => asks.left_out = Some("url, for the adapter gives no address of the project"),
+        }
     }
     all.retain(|name, _| fields.contains(name));
     Ok(json_line(&all))

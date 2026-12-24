@@ -315,7 +315,10 @@ forge.sock among them; an issue one road opened may be edited through the
 other; and a second open of a title whose first open's end is not known is
 held on both. Both hold each write to the project's id on record, so a
 project deleted and made again under its name is written on through
-neither. A write the rules forbid says which rule in one word (`spent`,
+neither. Two of the calls send nothing to the code host, the address of an
+issue or a pull request of the project by its number and the address of the
+project itself: they are lent no token and carry no scope word, and another
+project's address is refused. A write the rules forbid says which rule in one word (`spent`,
 `comment-scope` or `edit-scope`). Behind an upstream no token of the
 factory's is lent: each call of a cycle, a planning turn or a session on the
 app's token carries a scope word, and the adapter host bounds it, a cycle's
@@ -481,24 +484,23 @@ Today it serves the reads of issues and of the project:
 | `issue list [--state S] --limit N --json FIELDS` | `number`, `state`, `title`, `url` |
 | `issue list --search WORDS [--state S] --limit N --json FIELDS` | the same |
 | `label list --limit N --json name` | none yet: it ends with 10 and asks nothing |
-| `repo view --json FIELDS [--jq .defaultBranchRef.name]` | `defaultBranchRef`, `mergeCommitAllowed`, `nameWithOwner`, `rebaseMergeAllowed`, `squashMergeAllowed` |
+| `repo view --json FIELDS [--jq .defaultBranchRef.name]` | `defaultBranchRef`, `mergeCommitAllowed`, `nameWithOwner`, `rebaseMergeAllowed`, `squashMergeAllowed`, `url` |
 | `api repos/OWNER/NAME --jq .private` | none: `true` or `false`, for the container's own project alone |
 | `--version` | none: one line, with the program's own name beside the version |
 
 The fields and their forms are gh's. What the adapter does not give is left
-out, never made up; `tehas-forge help gh` lists it. So `repo view` prints no
-`url` where it is asked for beside other fields, and the plain view of an issue
-has no `projects:` and no `blocking:` line, for an empty one would say that
-there are none. These differ from gh too:
+out, never made up; `tehas-forge help gh` lists it. So the plain view of an
+issue has no `projects:` and no `blocking:` line, for an empty one would say
+that there are none. The `url` of `repo view` and of `issue list --search` is
+the address the adapter gives, for which nothing is asked of the code host.
+Where the adapter has none the field is left out, one line on standard error
+says so, and the status stays 0. These differ from gh too:
 
 - `issue list` without `--search` has the issue that changed last first, where
   gh has the newest.
 - `--search` takes words alone. A line with a qualifier (`in:title`), a word
   left out (`-word`), a phrase in quotes, `AND`, `OR` or `NOT` is refused with
-  64. Where `url` is asked for, each issue found is read once more for it, one
-  after the other: with `--limit 100` up to 101 reads for one line. pi-rukas
-  stops a line after 60 seconds, so such a search can fail there. It looks in
-  titles and texts, where gh looks in comments too, and the adapter leaves out
+  64. It looks in titles and texts, where gh looks in comments too, and the adapter leaves out
   a word it cannot send and cuts a long search, which finds more.
 - `label list` is not answered yet. The adapter gives tehas's own labels by
   what they mean and leaves out a label with a name tehas does not take, so a

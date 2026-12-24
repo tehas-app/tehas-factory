@@ -21,6 +21,7 @@
 //!   console tehas stop <issue> [--keep-workspace]
 //!   console tehas freeze <issue> [--reason TEXT] [--json]
 //!   console tehas thaw <issue> [--json]
+//!   console tehas version
 //!   console tehas wake [--json]
 //!   console tehas epics [--json]
 //!   console tehas dev <arguments>
@@ -248,6 +249,7 @@ pub fn tehas(given: &[String]) -> u8 {
         "dev" => dev::start(rest),
         "dev-login" => dev::login(rest),
         "mcp" => mcp::main(rest),
+        "version" | "--version" => crate::version::main(rest),
         "wake" => wake::main(rest),
         "epics" => epics::command(rest),
         // The dead writes verb keeps its frozen answer under the old group:
@@ -514,6 +516,7 @@ pub fn text(command: &str) -> Option<&'static str> {
         "thaw" => freeze::THAW_USAGE,
         "top" => include_str!("usage/top.txt"),
         "update" => include_str!("usage/update.txt"),
+        "version" => include_str!("usage/version.txt"),
         "wake" => include_str!("usage/wake.txt"),
         "work" => include_str!("usage/work.txt"),
         _ => return None,
@@ -1161,6 +1164,7 @@ mod tests {
             "state",
             "status",
             "update",
+            "version",
             "work",
         ] {
             let text = text(command).unwrap();

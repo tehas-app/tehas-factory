@@ -37,12 +37,18 @@ pub(super) fn uncovered(edit: &EditRecord, events: &[Event], since: &str) -> Opt
         ));
     }
     // It was closed at the approval, or since: not one the person approved.
-    let reopened = events.iter().any(|e| {
+    reopened_since(events, since).then(|| "it was opened again after that approval".into())
+}
+
+/// Whether an issue of `events` was opened again after `since`, by any
+/// account. One in the second of `since` counts as after it, and so does one
+/// whose time was not read.
+pub(super) fn reopened_since(events: &[Event], since: &str) -> bool {
+    events.iter().any(|e| {
         e.event == "reopened"
             && !(e.at.as_deref())
                 .is_some_and(|at| from_iso(at).is_some() && !changed_after(at, "", since, ""))
-    });
-    reopened.then(|| "it was opened again after that approval".into())
+    })
 }
 
 #[cfg(test)]

@@ -367,7 +367,10 @@ the poll takes it off, as it does an outsider's.
 
 A person's approval of an epic covers the sub-issues that were open at that
 moment, with the titles and texts they had. One written, changed or opened
-again after it does not get its first start from it. A known limit in 2.3:
+again after it does not get its first start from it. An epic that is closed
+and opened again after the approval, by anyone, has lost it: no sub-issue gets
+its first start or a planning session from it until a person applies
+`tehas:ready` to the epic again. A known limit in 2.3:
 tehas does not see when an issue was linked to an epic. An issue written
 before the approval, and open and unchanged since, that is linked to the epic
 after it starts once the millwright sets `tehas:ready` on it. Such an issue
@@ -2783,6 +2786,16 @@ its own](/tools-adapter#tehas-forge).
 | 0 | Printed |
 | 64 | An argument it does not know |
 | 78 | The settings are missing or malformed |
+
+### tehas version
+
+| Status | When |
+| --- | --- |
+| 0 | Printed, also when the release or the commit is not known |
+| 1 | Neither `TEHAS_HOME` nor `HOME` is set |
+| 64 | An argument |
+
+The command loads no settings, so it has no 78.
 
 ### tehas disk
 
