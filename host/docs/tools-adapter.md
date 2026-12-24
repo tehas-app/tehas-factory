@@ -404,9 +404,23 @@ time-out or a reset beats the limit's words, because the code host may have take
 
 ## tehas-forge
 
-tehas-forge is the program a container asks forge.sock with. No host and no
-image has it yet, and its commands may still change. `tehas-forge help` lists
-them, and `tehas-forge <noun> <verb> --help` says what one does:
+tehas-forge is the program a container asks forge.sock with. The sandbox image
+has it at `/opt/tehas/forge/tehas-forge`, outside `PATH`, and its commands may
+still change. `/opt/tehas/forge/tehas-forge --version` names the release the
+image was built from. A host has the program in `~/tehas/libexec/` only for
+`sandbox/build.sh` to put it into the image: an update that brings another one
+builds the image again, and a host without one builds an image without it,
+which the build says. The program is static, so an instance's own layer may
+stand on any libc.
+
+`gh` in the image is a switch, `/opt/tehas/forge/switch`. It runs the
+plugin's `gh`, and tehas-forge under the name `gh` only where `TEHAS_GH` is
+`forge`; any other word is the plugin's. No container is given the variable, so
+`gh` is the plugin's in all of them. A dev session keeps the plugin's `gh`
+through 2.3; that changes in 2.4. An image without tehas-forge, or without a
+kit, has no switch.
+
+`tehas-forge help` lists the commands, and `tehas-forge <noun> <verb> --help` says what one does:
 
 | Command | What it asks |
 | --- | --- |
@@ -419,7 +433,7 @@ them, and `tehas-forge <noun> <verb> --help` says what one does:
 | `change comment N --body-file FILE [--json]` | a comment on a pull request |
 | `code facts [--json]` | the project: its name, its default branch, and whether it is public and archived |
 | `code merge-ways [--json]` | the ways the project's settings let a pull request merge |
-| `site version [--json]` | nothing: the versions of the program, of its answers and of the adapter's world |
+| `site version [--json]` | nothing: the release the program is of, and the versions of its answers and of the adapter's world |
 | `ticket marks [--json] [--limit COUNT]` | the project's labels, tehas's own by what they mean; one with a name tehas does not take is left out, and nothing says so |
 | `ticket recent [--json] [--limit COUNT] [--state open\|closed\|all]` | the issues that changed last, open ones without a state |
 | `ticket view KEY [--json]` | an issue as a ticket: its labels, type, milestone, parts and blockers |

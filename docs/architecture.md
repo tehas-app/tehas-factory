@@ -332,7 +332,7 @@ What is still bash, and why it stays bash in 2.0:
 | `lib/config.sh`, `lib/paths.sh`, `host/env.sh` | loading the instance's settings and the tool PATH into a login shell and a unit | a shell's environment is set by sourcing; the settings' names and rules are core's, which `lib/config.sh` asks through the console |
 | `lib/adapter-app.sh` | a login shell's git acting as the adapter's app | the environment of the shell, git's credential helper given as environment config; the token is made in Rust |
 | `bin/`, `libexec/` | finding the console and running it | 24 and 55 lines that exec the console; `libexec/setup` builds one where a new host has none |
-| `host/sandbox/build.sh`, `host/sandbox/kit-install` | the image build, and the plugin's kit put into it | they run before the image stands, and the kit is checked inside the build |
+| `host/sandbox/build.sh`, `host/sandbox/kit-install`, `host/sandbox/forge-install`, `host/sandbox/forge-switch` | the image build, the plugin's kit and tehas-forge put into it, and the choice between their two `gh` | they run before the image stands, and the kit is checked inside the build |
 | `scripts/` | the gate and the release | they run in a checkout and in CI, before anything is built |
 
 The lines of `bin/`, `lib/` and `libexec/` have their own ceiling,

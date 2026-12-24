@@ -1,0 +1,9 @@
+#!/bin/sh
+# gh in a container whose image has tehas-forge (host/sandbox/Dockerfile, at
+# /opt/tehas/forge/switch, where /usr/local/bin/gh leads): with TEHAS_GH=forge
+# it is tehas-forge, run under the name gh, and with any other word or none the
+# gh of the plugin's kit. A program that is missing is an error of exec, never
+# the other gh in its place. The variable chooses a program and gives no right.
+# Lint: shellcheck -s sh; console/forge/tests/laws/image.rs runs it.
+[ "${TEHAS_GH-}" != forge ] || exec /opt/tehas/forge/bin/gh "$@"
+exec /opt/tehas/kit/bin/gh "$@"

@@ -3029,13 +3029,18 @@ pub fn bind_and_serve_credentialled(
             }
         }));
     }
-    // The agent's socket stands where the unit named its uid and nowhere
-    // else: its folder is the host's own, its peer is the agent and root
+    // The agent's socket stands where the unit named its uids and nowhere
+    // else: its folder is the host's own, its peers are those uids and root
     // alone, and its places are counted against the host beside every
     // other caller's.
     if let Some(agent) = &cfg.agent {
         let listener = sockets::bind_agent(&agent.dir)?;
-        let want = peer::Peer::Own { uid: agent.uid };
+        let want = match agent.uids[..] {
+            [uid] => peer::Peer::Own { uid },
+            _ => peer::Peer::Agents {
+                uids: agent.uids.clone(),
+            },
+        };
         let ctx = Accept {
             make: make.clone(),
             answers: answers.clone(),
@@ -3128,7 +3133,7 @@ pub fn bind_and_serve(cfg: &Config, rt: Arc<Runtime>) -> std::io::Result<Vec<Joi
 
 /// One connection, seen from the listener: refused on sight if its peer
 /// is not the account its socket admits (the login user holding the
-/// instance's group, or the agent's uid and root alone on the agent's
+/// instance's group, or the agent's uids and root alone on the agent's
 /// socket), or if it finds no place: its socket's own kept place is
 /// taken and the shared places, its socket's own bound or the host's
 /// whole are full. Answered on a thread of its own else.

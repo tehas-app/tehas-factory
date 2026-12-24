@@ -10,7 +10,8 @@ use crate::common::{read, run};
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_tehas-forge");
 const OLD: &str = "gh version 2.107.0 (tehas-forge 0.1)\n";
-const OWN: &str = concat!("tehas-forge ", env!("CARGO_PKG_VERSION"), "\n");
+/// What the built program says of itself here, where no image names a release.
+const OWN: &str = "tehas-forge release not known\n";
 
 fn ask(command: &mut Command, args: &[&str]) -> Output {
     command
@@ -76,6 +77,48 @@ fn version_is_one_line_under_its_one_name() {
         let out = built(&[word]);
         assert_eq!(out.status.code(), Some(2), "{word}");
         assert!(out.stdout.is_empty(), "{word}");
+    }
+}
+
+/// The release is the one line of the file an image has beside the program, in
+/// both places that say it, and no word of the crate's own.
+#[test]
+fn the_release_is_the_one_the_image_names() {
+    let d = TestDir::new("forge-release");
+    let file = d.join("version.txt");
+    let says = |args: &[&str]| {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let status = tehas_forge::run(
+            args.iter().map(std::ffi::OsString::from),
+            &mut tehas_forge::Io {
+                stdin: Box::new(std::io::empty()),
+                stdout: &mut out,
+                stderr: &mut err,
+                socket: std::path::Path::new("/nonexistent/forge.sock"),
+                release: &file,
+                wait: tehas_forge::WAIT,
+            },
+        );
+        assert_eq!((status, text(&err)), (0, ""), "{args:?}");
+        text(&out).to_string()
+    };
+    for (held, named) in [
+        ("v2.3.0-beta.1\n", Some("v2.3.0-beta.1")),
+        ("v2.3.0 (cb6912a)\n", Some("v2.3.0 (cb6912a)")),
+        ("v2.3.0\nmore\n", Some("v2.3.0")),
+        ("", None),
+        ("\n", None),
+        ("v2\u{1b}[31m\n", None),
+    ] {
+        std::fs::write(&file, held).unwrap();
+        let line = format!("tehas-forge {}\n", named.unwrap_or("release not known"));
+        assert_eq!(says(&["tehas-forge", "--version"]), line, "{held:?}");
+        assert!(says(&["tehas-forge", "site", "version"]).starts_with(&line));
+        let json = says(&["tehas-forge", "site", "version", "--json"]);
+        let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(json["data"]["tehas-forge"], serde_json::json!(named));
+        // Programs read the compatible face's line: no release is in it.
+        assert_eq!(says(&["gh", "--version"]), OLD);
     }
 }
 
@@ -162,7 +205,7 @@ fn site_version_says_the_three_versions() {
     assert_eq!(
         answer,
         serde_json::json!({"forge": "0.1", "ok": true, "data": {
-            "tehas-forge": env!("CARGO_PKG_VERSION"), "forge": "0.1", "adapter": adapter}})
+            "tehas-forge": null, "forge": "0.1", "adapter": adapter}})
     );
     let (status, out, _) = run(&["tehas-forge", "site", "version", "--help"]);
     assert_eq!(status, 0);

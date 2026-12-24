@@ -29,7 +29,7 @@ pub mod native;
 pub mod words;
 
 /// The version of what the program prints and how it exits, apart from the
-/// version of the crate.
+/// release it is of.
 pub const FORGE: &str = "0.1";
 
 /// How long the program waits for each thing it waits for: the end of a body,
@@ -44,6 +44,8 @@ pub struct Io<'a> {
     pub stdout: &'a mut dyn Write,
     pub stderr: &'a mut dyn Write,
     pub socket: &'a Path,
+    /// The file that names the release this program is of.
+    pub release: &'a Path,
     pub wait: Duration,
 }
 

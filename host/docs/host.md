@@ -595,7 +595,8 @@ A real run builds each with `cargo` in the checkout and installs them as
 `~/tehas/libexec/console`, `~/tehas/libexec/analytics`,
 `~/tehas/libexec/tehas-mcp`, `~/tehas/libexec/store`,
 `~/tehas/libexec/attach`, `~/tehas/libexec/tehas-dispatch`,
-and `~/tehas/libexec/tehas-cycle`. The attachment checker fetches the files of an issue
+`~/tehas/libexec/tehas-cycle` and `~/tehas/libexec/tehas-forge`, the last for the
+sandbox image alone. The attachment checker fetches the files of an issue
 and of a planning reply, judges who may attach them and how much is given,
 reads their bytes, unpacks their zips, and composes what a cycle is told it was
 given (see [Tools](/tools)). It holds no token: what an issue is given is

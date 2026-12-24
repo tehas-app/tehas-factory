@@ -5,6 +5,7 @@
 use std::fs::File;
 use std::io::{self, Read};
 use std::num::NonZeroU32;
+use std::path::Path;
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -17,7 +18,7 @@ use super::{Answer, Flag, Given, Stop, Verb};
 use crate::calls::{self, Made};
 use crate::client::{too_large, Ask, Client};
 use crate::limit::within;
-use crate::words::{json_line, Call};
+use crate::words::{json_line, unseen, Call};
 use crate::{Io, FORGE};
 
 pub(super) const BODY: Flag = Flag::must("body-file", "FILE");
@@ -113,7 +114,7 @@ const HERE: &[Verb] = &[
         "version",
         None,
         &[JSON],
-        "the versions of this program, of its answers and of the adapter's world",
+        "the release of this program, and the versions of its answers and of the adapter's world",
         site_version,
     ),
 ];
@@ -160,11 +161,33 @@ fn blueprint_comment(given: &Given<'_>, io: &mut Io<'_>) -> Result<Answer, Stop>
     one(&ready(calls::comment(no, &body(given, io)?))?, io)
 }
 
-fn site_version(given: &Given<'_>, _: &mut Io<'_>) -> Result<Answer, Stop> {
-    let own = env!("CARGO_PKG_VERSION");
+/// The most bytes of the file that names the release that are read.
+const RELEASE_MAX: u64 = 200;
+
+/// The release this program is of, as the file beside it in the image names
+/// it: `v2.3.0`, or `v2.3.0 (cb6912a)` from a checkout. None where there is no
+/// such file, as on a host, or no line of text in it.
+pub(super) fn release(io: &Io<'_>) -> Option<String> {
+    let mut text = String::new();
+    let file = open(io.release).ok()?;
+    file.take(RELEASE_MAX).read_to_string(&mut text).ok()?;
+    let line = text.lines().next()?.trim();
+    (!line.is_empty() && !line.contains(unseen)).then(|| line.to_string())
+}
+
+/// The release in a line for people, in the words of `tehas version`.
+pub(super) fn said(release: &Option<String>) -> &str {
+    release.as_deref().unwrap_or("release not known")
+}
+
+fn site_version(given: &Given<'_>, io: &mut Io<'_>) -> Result<Answer, Stop> {
+    let own = release(io);
     if !given.has(JSON) {
         return Ok(Answer {
-            text: format!("tehas-forge {own}\nforge {FORGE}\nadapter {ADAPTER}\n"),
+            text: format!(
+                "tehas-forge {}\nforge {FORGE}\nadapter {ADAPTER}\n",
+                said(&own)
+            ),
             call: None,
         });
     }
@@ -270,6 +293,11 @@ pub(super) fn state(given: &Given<'_>) -> Result<Option<bool>, Stop> {
     }
 }
 
+/// The one place a file is opened, to be read.
+fn open(path: &Path) -> io::Result<File> {
+    File::open(path)
+}
+
 /// The text of the body file, `-` for standard input, read to its end but
 /// no further than one byte past what a frame can hold, and within the time
 /// a run waits.
@@ -281,7 +309,7 @@ pub(super) fn body(given: &Given<'_>, io: &mut Io<'_>) -> Result<String, Stop> {
     let read = within(io.wait, move || {
         let from: Box<dyn Read + Send> = match stdin {
             Some(stdin) => stdin,
-            None => Box::new(File::open(file)?),
+            None => Box::new(open(Path::new(&file))?),
         };
         let mut bytes = Vec::new();
         from.take(most + 1).read_to_end(&mut bytes)?;

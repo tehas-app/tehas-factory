@@ -158,6 +158,7 @@ pub fn run_on(
             stdout,
             stderr: &mut err,
             socket: sock,
+            release: Path::new("/nonexistent/version.txt"),
             wait,
         },
     );

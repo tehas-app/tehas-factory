@@ -67,13 +67,20 @@ fn serve_group(
     agent_dir: Option<std::path::PathBuf>,
     group: Option<u32>,
 ) -> Vec<std::thread::JoinHandle<()>> {
+    serve_uids(sock, agent_dir, group, vec![own_uid()])
+}
+
+/// As [`serve_group`], with the uids the unit named for the agent.
+fn serve_uids(
+    sock: &Path,
+    agent_dir: Option<std::path::PathBuf>,
+    group: Option<u32>,
+    uids: Vec<u32>,
+) -> Vec<std::thread::JoinHandle<()>> {
     let world = World::same_item();
     let fake = Arc::new(FakeSite::new(&world));
     let mut cfg = test_config("0a1b2c3d", sock, sock.join("absent.wasm"));
-    cfg.agent = agent_dir.map(|dir| Agent {
-        uid: own_uid(),
-        dir,
-    });
+    cfg.agent = agent_dir.map(|dir| Agent { uids, dir });
     if let (Some(gid), Peer::Login { group_gid, .. }) = (group, &mut cfg.peer) {
         *group_gid = gid;
     }
@@ -132,6 +139,34 @@ fn the_agents_socket_stands_in_the_folder_of_its_own_alone() {
         !run.join("agent").exists() && !sock.join(sockets::AGENT_NAME).exists(),
         "no unit named an agent: no folder and no file stand"
     );
+}
+
+/// Over the real socket, this process standing for one user: a list that
+/// names its uid, in any place, answers it, and one that names its
+/// neighbours alone closes it unread, though the file admits the connect.
+#[test]
+fn the_agents_socket_answers_each_uid_of_its_list_alone() {
+    let own = own_uid();
+    let (near, far) = (own.wrapping_add(1), own.wrapping_add(2));
+    for (uids, admits) in [
+        (vec![own, near], true),
+        (vec![near, own], true),
+        (vec![near, far, own], true),
+        (vec![near, far], false),
+        (vec![near], false),
+    ] {
+        let run = temp();
+        let sock = run.join("sock");
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&sock)
+            .expect("the socket folder");
+        let agent = run.join("agent");
+        let _threads = serve_uids(&sock, Some(agent.clone()), None, uids.clone());
+        let site = AdapterSite::connect(&agent, Serve::Agent, Ok(None));
+        // Root is a peer of every socket.
+        assert_eq!(site.is_ok(), admits || own == 0, "{uids:?}");
+    }
 }
 
 /// The folder is the host's: a link is not followed, a directory its
@@ -199,6 +234,11 @@ fn the_agent_holds_three_of_the_hosts_places_at_most() {
     }
     let extra = UnixStream::connect(&path).expect("the file admits the connect");
     closed(&extra);
+    // A caller past the bound does not wait: it is turned away, unsent.
+    let down = AdapterSite::connect(&agent, Serve::Agent, Ok(None))
+        .err()
+        .expect("no place is free");
+    assert!(down.turned_away, "{down:?}");
     // The other sockets keep their places: the host is not full, only
     // the agent is.
     let mut console =

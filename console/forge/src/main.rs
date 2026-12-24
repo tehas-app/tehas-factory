@@ -5,7 +5,7 @@ use std::io;
 use std::path::Path;
 use std::process::ExitCode;
 
-use tehas_core::sandbox::{FORGE_DIR, FORGE_SOCKET};
+use tehas_core::sandbox::{FORGE_DIR, FORGE_RELEASE, FORGE_SOCKET};
 use tehas_forge::{run, Io, WAIT};
 
 fn main() -> ExitCode {
@@ -16,6 +16,7 @@ fn main() -> ExitCode {
             stdout: &mut io::stdout().lock(),
             stderr: &mut io::stderr().lock(),
             socket: &Path::new(FORGE_DIR).join(FORGE_SOCKET),
+            release: Path::new(FORGE_RELEASE),
             wait: WAIT,
         },
     ))

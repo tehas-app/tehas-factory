@@ -27,6 +27,9 @@ and a tarball packed without one has none.
 `install.sh` makes and migrates the host's database with the store, so a
 tarball without it installs only on a host that has one.
 
+`--forge` is `tehas-forge`, packed as `libexec/tehas-forge`, for the sandbox
+image ([tehas-forge](/tools-adapter#tehas-forge)).
+
 `--arch` names the architecture the release is for, `x86_64` (the default) or
 `aarch64`, and nothing else is accepted: it is the middle of the tarball's name
 and it says which e_machine every program given has to have, so a console built
@@ -337,8 +340,8 @@ tagged tree it checks that the tagged commit is on the default branch `main`,
 or, for an alpha or a beta, on the branch its minor is made on, and that the account that pushed the tag is an admin of the repository, not a
 bot; a tag that fails either check publishes nothing. It builds the console, the
 analytics program, the store, the attachment checker, `tehas-dispatch`,
-`tehas-cycle` and the MCP
-server (static, musl) with `cargo build --release --locked`, all through
+`tehas-cycle`, and the MCP
+server and `tehas-forge` (both static, musl) with `cargo build --release --locked`, all through
 `scripts/build-programs.sh`, the build the release gate's job `build` also runs
 on the same kind of runner, so a commit the gate passed is one the release can
 build. It resolves the pins, runs

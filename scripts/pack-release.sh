@@ -33,7 +33,7 @@
 #                               [--analytics <path>] [--mcp <path>]
 #                               [--store <path>] [--attach <path>]
 #                               [--dispatch <path>] [--cycle <path>]
-#                               [--plugin-gate <path>]
+#                               [--plugin-gate <path>] [--forge <path>]
 #                               [--adapter <path> --component <path>
 #                                --routes <path> --operations <path>
 #                                [--kit <dir>]]
@@ -71,6 +71,10 @@
 #   --plugin-gate the built tehas-plugin-gate, copied to
 #                libexec/tehas-plugin-gate: the gate of the plugins' views.
 #                install.sh installs it only while TEHAS_PLUGIN is on
+#   --forge      the built tehas-forge, copied to libexec/tehas-forge: the
+#                client of forge.sock, which host/sandbox/build.sh puts into
+#                the sandbox image; nothing on the host runs it. An image a
+#                host builds without it has none, and the build says so
 #   --adapter    the built tehas-adapter, copied to libexec/tehas-adapter: the
 #                adapter host. install.sh installs it only while the adapter
 #                is on. It needs --component, and --component needs it
@@ -142,7 +146,7 @@
 #       and hash line on two lines;
 #       64 a bad argument (the tag is not vX.Y.Z or a prerelease, --arch names neither
 #       architecture, --console is missing, is not a file or is the tree's own
-#       build, --analytics, --mcp, --store, --attach, --dispatch, --cycle, --plugin-gate or --adapter names no program,
+#       build, --analytics, --mcp, --store, --attach, --dispatch, --cycle, --plugin-gate, --forge or --adapter names no program,
 #       --adapter or --component is given without the other, --component names no file,
 #       --kit is given without --component or names no standing folder with a kit.json,
 #       --front names no program, --engine or --engine-wit is given without the

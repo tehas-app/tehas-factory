@@ -305,17 +305,28 @@ if [ -z "$kit_hash" ] && [ ! -f "$kit_dir/kit.json" ]; then
   kit_left=$(mktemp -d)
   kit_dir=$kit_left
 fi
+# tehas-forge as install.sh put it on this host, from a release or built from a
+# checkout, with the release it is of beside it, as `tehas version` reads it. A
+# host with no such program builds an image without it, and says so.
+forge_dir=$(mktemp -d)
+if [ -x "$lib/../libexec/tehas-forge" ]; then
+  cp "$lib/../libexec/tehas-forge" "$forge_dir/"
+  [ ! -f "$lib/../docs/version.txt" ] || cp "$lib/../docs/version.txt" "$forge_dir/"
+else
+  echo "sandbox: no libexec/tehas-forge on this host, so the image is built without tehas-forge: install.sh puts it there"
+fi
 # The copy docker is handed, written from the tracked file just before the build
 # so the two cannot drift. Only once it stands does the name belong to this run:
 # the trap takes back what this run put there and nothing that stood before it.
 "$console" sandbox stage "$here" || exit 1
-trap 'rm -f -- "$uid_recipe"; rm -rf -- "${kit_left:-}"' EXIT HUP INT TERM
+trap 'rm -f -- "$uid_recipe"; rm -rf -- "${kit_left:-}" "$forge_dir"' EXIT HUP INT TERM
 docker build \
   --build-arg PI_RUKAS_IMAGE="$base" \
   --build-arg PI_RUKAS_COMMIT="$head" \
   --build-arg TEHAS_UID="$uid" \
   --build-arg KIT_SHA256="$kit_hash" \
   --build-context kit="$kit_dir" \
+  --build-context forge="$forge_dir" \
   --build-arg SHELLCHECK_VERSION="$SHELLCHECK_VERSION" \
   --build-arg SHELLCHECK_SHA256="$SHELLCHECK_SHA256" \
   --build-arg JQ_VERSION="$JQ_VERSION" \
