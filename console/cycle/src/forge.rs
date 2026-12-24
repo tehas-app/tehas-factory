@@ -163,21 +163,23 @@ impl Supervisor {
     }
 }
 
-/// forge.sock bound in `dir` and served for `who`: its calls ride the
+/// forge.sock bound in the folder [`DIR`] of `state`, the session's own state
+/// folder, and served for `who`: its calls ride the
 /// socket of that session ([`edge::rides`]) in the adapter host's folder
 /// `sock_dir` by the caller name `forge`, its tokens lent by `lender`, its
 /// writes held to `rules` where it has some and to the project's id on
 /// record under `home`, where a person's session keeps its logs too.
 /// Err is why the socket could not be bound.
 pub fn serve(
-    dir: &Path,
+    state: &Path,
     sock_dir: PathBuf,
     home: &Path,
     who: Who,
     rules: Option<Arc<Rules>>,
     lender: Arc<dyn Lender>,
 ) -> io::Result<Supervisor> {
-    let listener = start::bind(dir)?;
+    let dir = state.join(DIR);
+    let listener = start::bind(&dir)?;
     let own = match who {
         Who::Person(_) => Own::new(home.to_path_buf()),
         _ => Own::default(),
@@ -222,14 +224,7 @@ pub fn start(
             return None;
         }
     };
-    match serve(
-        &state.join(DIR),
-        sock_dir,
-        home,
-        Who::Cycle,
-        Some(rules),
-        lender,
-    ) {
+    match serve(state, sock_dir, home, Who::Cycle, Some(rules), lender) {
         Ok(supervisor) => Some(supervisor),
         Err(why) => {
             eprintln!(

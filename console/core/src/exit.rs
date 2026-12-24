@@ -54,6 +54,9 @@ pub mod plan {
     pub const FAILED: u8 = 2;
     /// An image or file the issue links could not be fetched; nothing ran.
     pub const NOT_FETCHED: u8 = 4;
+    /// Another planning turn of the issue is running; nothing ran, and the
+    /// same command may pass later.
+    pub const BUSY: u8 = 75;
 }
 
 /// `tehas config set`.

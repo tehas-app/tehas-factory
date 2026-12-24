@@ -808,6 +808,9 @@ pub struct Session {
     pub running: bool,
     pub pending: bool,
     pub in_flight: bool,
+    /// The session's own turn was refused its lock and waits: a turn in
+    /// flight is another one, run by hand.
+    pub refused: bool,
     pub rc: bool,
 }
 
@@ -1405,6 +1408,9 @@ pub struct Snapshot {
     /// its unit runs or holds the lock (in_flight), it left an exit status
     /// (rc).
     pub sessions: Vec<Session>,
+    /// The issues that may get a planning turn and whose lock is held, or
+    /// cannot be read (None), with since when: empty when not known.
+    pub plan_locks: BTreeMap<u64, Option<String>>,
     /// gh issue list --label tehas:plan and --label tehas:refine.
     pub plans: Option<PlanList>,
     pub refines: Option<PlanList>,
@@ -2032,12 +2038,20 @@ impl Snapshot {
                                 running: b("running"),
                                 pending: b("pending"),
                                 in_flight: b("in_flight"),
+                                refused: b("refused"),
                                 rc: b("rc"),
                             })
                         })
                         .collect()
                 })
                 .unwrap_or_default(),
+            plan_locks: v
+                .get("plan_locks")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                .filter_map(|(n, at)| Some((n.parse().ok()?, at.as_str().map(str::to_string))))
+                .collect(),
             plans: v.get("plans").map(plan_list),
             refines: v.get("refines").map(plan_list),
             refine_brief: v.get("refine_brief").and_then(Value::as_bool) != Some(false),

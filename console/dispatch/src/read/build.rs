@@ -16,6 +16,7 @@ use std::num::NonZeroU64;
 use std::path::Path;
 use tehas_core::events::Events;
 use tehas_core::home::{Home, State};
+use tehas_core::lock::Probe;
 use tehas_core::retry::{again, passing};
 use tehas_ports::{
     BlockerState, BlueprintNo, Board, Bound, Got, Outcome, TicketEvent, Took, Unread,
@@ -613,6 +614,7 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
                     let (flight, rc) = host::turn(home, n, &src.systemctl);
                     x["in_flight"] = json!(flight);
                     x["rc"] = json!(rc);
+                    x["refused"] = json!(host::refused(home, n));
                 }
                 x
             })
@@ -1007,6 +1009,19 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     // The parks owed a retry or a refine, and what they read of the issue.
     s["owed"] = store::owed(calls, false);
     s["refines_owed"] = store::owed(calls, true);
+    // The issues this poll may begin a planning turn of, or that hold one.
+    let may_plan = [
+        ("plans", "number"),
+        ("refines", "number"),
+        ("asking", "number"),
+        ("refines_owed", "issue"),
+        ("plan_open", "issue"),
+    ]
+    .iter()
+    .flat_map(|(list, key)| s[list].as_array().into_iter().flatten().map(|x| &x[*key]))
+    .filter_map(Value::as_u64)
+    .collect();
+    s["plan_locks"] = json!(plan_locks(home, may_plan));
 
     if !c.branch_check.is_empty() {
         let host = src
@@ -1625,6 +1640,23 @@ fn bot_prs(host: Option<&mut (dyn tehas_ports::CodeHost + '_)>, since: Option<u6
             json!({"url": d.link.as_str(), "state": board::state_word(&d.state),
                 "headRefName": d.head.as_str(), "createdAt": created})
         })
+        .collect()
+}
+
+/// The planning locks of `issues` no turn can take now, each with since when
+/// it is held, None where it cannot be read.
+fn plan_locks(home: &Path, issues: BTreeSet<u64>) -> BTreeMap<u64, Option<String>> {
+    let held = |n: u64| {
+        let lock = Home::new(home).plan_file(n, ".lock");
+        match tehas_core::lock::probe(&lock) {
+            Probe::Absent | Probe::Free => None,
+            Probe::Held => Some(Some(tehas_core::lock::since(&lock).unwrap_or_default())),
+            Probe::Unknown(_) => Some(None),
+        }
+    };
+    issues
+        .into_iter()
+        .filter_map(|n| Some((n, held(n)?)))
         .collect()
 }
 

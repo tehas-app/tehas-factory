@@ -1,12 +1,13 @@
 //! `tehas version`, or `tehas --version`: the release and the commit this host
 //! runs, on one line. The release is read as `tehas api` reads it, so the two
-//! agree. It loads no settings, so a host that is not set up can say it too.
+//! agree; before `tehas setup` has run there is none to read, and the
+//! installed tree says its own. It loads no settings, so a host that is not set up can say it too.
 //!
 //! Exit: 0 printed, also when something is not known; 1 neither TEHAS_HOME
 //! nor HOME is set; 64 an argument.
 
 use crate::api::{split_version, version_text};
-use crate::platform::{checkout_now, commit_of, Checkout};
+use crate::platform::{checkout_now, commit_of, installed, Checkout};
 use std::path::Path;
 use tehas_core::exit;
 
@@ -25,7 +26,25 @@ pub fn main(given: &[String]) -> u8 {
 
 /// install.sh writes a commit for a checkout and the bare tag for a release.
 fn line(home: &Path) -> String {
-    let (release, commit) = split_version(&version_text(&home.join("docs/version.txt")));
+    let file = home.join("docs/version.txt");
+    // The release's installer leaves its tree at `current`, which names its
+    // release and commit itself, and writes no version file. A file that is
+    // there and cannot be read is no missing setup.
+    let missing = match std::fs::File::open(&file) {
+        Ok(_) => None,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some("tehas setup has not run yet"),
+        Err(_) => Some("docs/version.txt of this host cannot be read"),
+    };
+    if let Some(why) = missing {
+        if let Some(release) = installed(home).filter(|v| tehas_core::version::is_tag(v)) {
+            let commit = commit_of(home, &release).map(|c| short(&c));
+            return format!(
+                "tehas {release} ({}), {why}",
+                commit.as_deref().unwrap_or("commit not known"),
+            );
+        }
+    }
+    let (release, commit) = split_version(&version_text(&file));
     let from = match &commit {
         Some(commit) => from_checkout(commit, checkout_now(home)),
         None => String::new(),

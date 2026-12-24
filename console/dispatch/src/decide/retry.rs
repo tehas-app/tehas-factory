@@ -284,7 +284,7 @@ impl Poll<'_> {
     /// is not reached, so an open session is not closed on a read the poll
     /// could not make.
     pub(super) fn questions(&mut self, room: &Room, bot: &str) -> Step {
-        let fresh = self.plan_turns();
+        let fresh = self.plan_turns(room);
         let Some(asking) = self.s.asking.clone() else {
             self.need("asking");
             return Ok(());

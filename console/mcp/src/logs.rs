@@ -281,9 +281,9 @@ pub fn masked(path: &Path) -> Result<String, ToolError> {
 /// a head of the file is the same bytes as the head of the whole masked
 /// text, and a footer below the cut retro-mutes its own segment into the
 /// head. The head keeps whole masked lines until it passes `upto` bytes,
-/// the line that passes it kept in full, and the second value says whether
-/// the head reaches the end of the file.
-pub fn masked_upto(path: &Path, upto: u64) -> Result<(String, bool), ToolError> {
+/// the line that passes it kept in full. The second value is the size of the
+/// whole masked text, whatever the head holds of it.
+pub fn masked_upto(path: &Path, upto: u64) -> Result<(String, u64), ToolError> {
     let err = |why: &str| file_error("log", why);
     let (f, len) = open_plain(path, LOG_MAX).map_err(|u| match u {
         Unopened::Gone => err("is gone"),
@@ -319,6 +319,8 @@ pub fn masked_upto(path: &Path, upto: u64) -> Result<(String, bool), ToolError> 
         }
     }
     let masked = tehas_core::mask::mask_lines(&lines).0;
+    let newlines = ends.iter().filter(|e| **e).count();
+    let size = (masked.iter().map(String::len).sum::<usize>() + newlines) as u64;
     let mut out = String::with_capacity(len.min(upto.saturating_add(1)) as usize);
     for (i, line) in masked.iter().enumerate() {
         out.push_str(line);
@@ -326,11 +328,10 @@ pub fn masked_upto(path: &Path, upto: u64) -> Result<(String, bool), ToolError> 
             out.push('\n');
         }
         if out.len() as u64 > upto {
-            // A head that ends where the file ends is the whole of it.
-            return Ok((out, i == masked.len() - 1));
+            break;
         }
     }
-    Ok((out, true))
+    Ok((out, size))
 }
 
 fn bad(why: &str) -> ToolError {
@@ -360,7 +361,7 @@ pub fn tool() -> Value {
             "api": int("The API version, 1."),
             "id": text("The session id, or of a running cycle work-<issue>-<startedAt>, which names it only while it runs."),
             "file": text("The word."),
-            "size": int("The masked file's size in bytes. Plain: given only when the read got to the end of the file; a read that gives next may leave it out."),
+            "size": int("The size in bytes of the whole masked file at this read, also when the answer is a piece of it."),
             "offset": int("Plain: where the text starts, at the start of a character."),
             "next": int("Plain: the offset of the rest. Left out at the end."),
             "text": text("Plain: the masked text."),
@@ -619,20 +620,16 @@ pub(crate) fn call(dirs: &Dirs, args: &LogArgs) -> Result<(Output, LogGuard), To
     } else {
         offset.saturating_add(bytes).saturating_add(8)
     };
-    let (text, whole) = masked_upto(&dirs.logs.join(name), upto).map_err(|e| match e {
+    let (text, size) = masked_upto(&dirs.logs.join(name), upto).map_err(|e| match e {
         ToolError::File { why, .. } => file_error(word, &why),
         e => e,
     })?;
-    let size = text.len() as u64;
 
     let mut out = Map::new();
     out.insert("api".into(), json!(1));
     out.insert("id".into(), json!(id));
     out.insert("file".into(), json!(word));
-    // The size of the masked file is known only of a read that got to its end.
-    if whole {
-        out.insert("size".into(), json!(size));
-    }
+    out.insert("size".into(), json!(size));
     if gzip {
         let mut z = GzEncoder::new(Vec::new(), Compression::default());
         z.write_all(text.as_bytes())
@@ -650,7 +647,7 @@ pub(crate) fn call(dirs: &Dirs, args: &LogArgs) -> Result<(Output, LogGuard), To
         };
         return Ok((blob, place));
     }
-    if whole && offset > size {
+    if offset > size {
         return Err(bad(&format!("offset is past the end; the size is {size}")));
     }
     let (start, end) = piece(&text, offset as usize, bytes as usize);
@@ -1410,17 +1407,14 @@ mod tests {
     fn a_head_is_masked_only_as_far_as_it_is_asked_for() {
         let (_dir, path) = a_log(10_000);
         let whole = masked(&path).unwrap();
-        let (head, to_end) = masked_upto(&path, 3).unwrap();
-        assert!(!to_end);
+        let (head, size) = masked_upto(&path, 3).unwrap();
+        assert_eq!(size, whole.len() as u64);
         // One line, the one that takes the text past three bytes.
         assert_eq!(head, "line 0\n");
         assert!(whole.starts_with(&head));
-        let (all, to_end) = masked_upto(&path, whole.len() as u64).unwrap();
-        assert!(to_end, "a head that ends where the file ends is the whole");
-        assert_eq!(all, whole);
-        let (all, to_end) = masked_upto(&path, whole.len() as u64 - 1).unwrap();
-        assert!(to_end);
-        assert_eq!(all, whole);
+        for upto in [whole.len() as u64, whole.len() as u64 - 1] {
+            assert_eq!(masked_upto(&path, upto).unwrap(), (whole.clone(), size));
+        }
     }
 
     // The three cases of the read-back at the interface: a key across
@@ -1474,8 +1468,8 @@ mod tests {
         );
         let whole = masked(&path).unwrap();
         let cut = whole.find("after").unwrap_or_else(|| panic!("{whole}"));
-        let (head, to_end) = masked_upto(&path, cut as u64 - 1).unwrap();
-        assert!(!to_end);
+        let (head, size) = masked_upto(&path, cut as u64 - 1).unwrap();
+        assert_eq!(size, whole.len() as u64);
         assert!(!head.contains("MHcCAQEE"), "{head}");
         assert!(!head.contains("dGVzdGluZ2xpbmVz"), "{head}");
         assert!(head.contains("***"), "{head}");
@@ -1497,19 +1491,17 @@ mod tests {
             .collect::<Vec<_>>()
             .join("");
         assert_eq!(masked(&path).unwrap(), expected_whole);
-        let (head, to_end) = masked_upto(&path, 42).unwrap();
+        let (head, size) = masked_upto(&path, 42).unwrap();
         let mut expected = String::new();
-        let mut lines = 0;
         for line in &each {
             expected.push_str(line);
             expected.push('\n');
-            lines += 1;
             if expected.len() as u64 > 42 {
                 break;
             }
         }
         assert_eq!(head, expected);
-        assert_eq!(to_end, lines == 500);
+        assert_eq!(size, expected_whole.len() as u64);
         let (_dir, one) = a_file_with(
             "work-7-261021-100000.jsonl",
             &format!("key {KEY_HEAD}{KEY_BODY1}{KEY_FOOT} after\n"),
@@ -1539,8 +1531,8 @@ mod tests {
         let whole = masked(&path).unwrap();
         // The head stops past the first body line: that line passes the
         // asked count and is kept in full, as the line rule keeps it.
-        let (head, to_end) = masked_upto(&path, 48).unwrap();
-        assert!(!to_end);
+        let (head, size) = masked_upto(&path, 48).unwrap();
+        assert_eq!(size, whole.len() as u64);
         assert_eq!(
             head,
             "before\n-----BEGIN OPENSSH PRIVATE KEY-----***\n***\n"

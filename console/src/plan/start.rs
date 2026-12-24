@@ -12,16 +12,21 @@ use crate::{account, attach, label, review};
 use std::env;
 use std::fs;
 use std::io::Read;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 use tehas_core::home::{Home, State};
 use tehas_core::models;
 use tehas_core::sandbox::{self, Identity, Kind, Misshaped, Paths};
 use tehas_core::text::disarm;
 use tehas_core::{settings, slice, time};
+use tehas_cycle::lock;
 
 const RUNNER: &str = "/opt/pi-rukas/bin/pi-rukas-headless";
 const USAGE: &str = "usage: tehas plan <issue-number> --out <file> --keep <dir> (--brief <file> | --session <id> --answer <file> [--comment <id>]) [--kind refine]";
+/// How long a turn asks for a lock that a reader may hold for a moment.
+const LOCK_WAIT: Duration = Duration::from_millis(500);
 const UNREAD: &str = "the issue's label events could not be read for its images";
 
 /// The words of one turn.
@@ -642,6 +647,63 @@ pub fn start(libexec: &str, given: &[String]) -> u8 {
     }
 }
 
+/// The unit of the dispatcher's turn of `issue`, asked of what this process's
+/// cgroup file says: that unit holds the turn's lock before it starts the
+/// program, and one started by a dispatcher of 2.2 does not pass it on.
+fn in_its_unit(cgroups: &str, issue: u64) -> bool {
+    let unit = format!("tehas-plan-{issue}.service");
+    cgroups
+        .lines()
+        .filter_map(|l| l.splitn(3, ':').nth(2))
+        .any(|path| path.split('/').any(|part| part == unit))
+}
+
+/// The lock of the turn of `issue`, held until this program ends:
+/// `state/plan-<n>.json.lock`, whoever starts the turn. The dispatcher's unit
+/// holds it already, and then there is nothing to keep here. No program this
+/// one starts is given a lock taken here, so nothing that outlives the turn
+/// keeps it. Err is the status of a turn refused, its line said.
+fn turn_lock(home: &str, issue: &str, cgroups: &str) -> Result<Option<fs::File>, u8> {
+    let Ok(n) = issue.parse::<u64>() else {
+        eprintln!("tehas plan: {issue} is no issue number, not starting a turn");
+        return Err(tehas_core::exit::USAGE);
+    };
+    let path = Home::of_text(home).plan_file(n, ".lock");
+    let own = lock::held_here(&path) || in_its_unit(cgroups, n);
+    let mine = if own {
+        None
+    } else {
+        let made = path.parent().map_or(Ok(()), |dir| {
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)
+        });
+        // A reader that asks whether the lock is held has it for a moment.
+        let taken = made
+            .map_err(|e| e.to_string())
+            .and_then(|()| lock::take(&path, LOCK_WAIT));
+        match taken {
+            Ok(Some(f)) => Some(f),
+            Ok(None) => {
+                let since = tehas_core::lock::since(&path)
+                    .map_or_else(String::new, |at| format!(" since {at}"));
+                eprintln!(
+                    "tehas plan: a planning turn of #{n} is running{since}, not starting another"
+                );
+                return Err(tehas_core::exit::plan::BUSY);
+            }
+            Err(why) => {
+                return Err(refuse(format!(
+                "tehas plan: the lock of the turn could not be taken ({why}), not starting a turn"
+            )))
+            }
+        }
+    };
+    tehas_core::lock::stamp(&path);
+    Ok(mine)
+}
+
 fn turn_of(libexec: &str, w: &Words) -> Result<u8, u8> {
     // The probe below waits by the setting, so one it cannot read is
     // refused before any call.
@@ -677,6 +739,11 @@ fn turn_of(libexec: &str, w: &Words) -> Result<u8, u8> {
     // no container sees the keep directory.
     let images_given = format!("{tree}.images");
     let images_inside = format!("{repo}.images");
+
+    // Before the token, the keep directory and the workspace: a turn beside
+    // another one of the issue touches nothing.
+    let cgroups = fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+    let _lock = turn_lock(&home, issue, &cgroups)?;
 
     // The session's token for the turn's container, had from the token
     // command: it stays in the kept folder on the host, which the
@@ -1012,6 +1079,36 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn a_turn_knows_its_own_unit_and_no_other() {
+        let unit =
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/tehas-plan-7.service\n";
+        assert!(in_its_unit(unit, 7));
+        assert!(!in_its_unit(unit, 70));
+        assert!(!in_its_unit("0::/user.slice/session-3.scope\n", 7));
+        assert!(!in_its_unit("0::/a/xtehas-plan-7.service\n", 7));
+        assert!(!in_its_unit("", 7));
+    }
+
+    /// A unit of a dispatcher before this release holds the lock and does not
+    /// pass it on: its turn is no second one.
+    #[test]
+    fn a_turn_in_its_own_unit_is_not_refused_by_the_units_lock() {
+        let d = tehas_core::testdir::TestDir::new("plan-own-unit");
+        let home = d.path().to_string_lossy().into_owned();
+        let first = turn_lock(&home, "7", "").unwrap();
+        // This process holds it: as handed down.
+        assert!(first.is_some());
+        assert!(turn_lock(&home, "7", "").unwrap().is_none());
+        assert!(turn_lock(&home, "8", "0::/x/tehas-plan-8.service")
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            turn_lock(&home, "99999999999999999999", "").unwrap_err(),
+            64
+        );
     }
 
     #[test]

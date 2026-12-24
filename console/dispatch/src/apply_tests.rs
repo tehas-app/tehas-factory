@@ -4572,6 +4572,32 @@ fn a_turn_cut_off_is_reaped_and_finished_as_interrupted() {
         .any(|c| c.starts_with("store plan-end 7 --turn 2 --outcome interrupted --session s-1")));
 }
 
+/// A turn by hand has its container under the name of the one that was cut
+/// off: while it holds the lock nothing is removed and nothing is finished,
+/// and the poll after it finishes the turn that was cut off.
+#[test]
+fn a_turn_cut_off_is_not_reaped_while_a_turn_by_hand_holds_the_lock() {
+    let mut t = world();
+    plan_row(
+        &t,
+        json!({"turns": 1, "session": "s-1", "label": crate::read::queue_shapes::PLAN}),
+    );
+    let by_hand = turn_holds_its_lock(&t, 7);
+    let a = t.apply(json!([{"plan_collect": 7}]));
+    assert_eq!(
+        a.log,
+        vec!["skip #7: a planning turn holds its lock now, so the container tehas-plan-7 was kept; the turn that was cut off is finished after it"]
+    );
+    assert!(!t.calls().iter().any(|c| c.contains(" rm -f ")));
+    assert_eq!(t.writes(), Vec::<String>::new());
+    drop(by_hand);
+    let a = t.apply(json!([{"plan_collect": 7}]));
+    assert_eq!(
+        a.log.last().unwrap(),
+        "done planning #7 turn=2 rc=interrupted"
+    );
+}
+
 #[test]
 fn a_session_pi_lost_is_ended_and_said_once() {
     let mut t = world();
@@ -7191,11 +7217,297 @@ fn a_session_at_its_limit_of_turns_is_ended() {
     assert!(!t.calls().iter().any(|c| c.starts_with("store plan-answer")));
 }
 
-/// The turn's lock of issue `n`, held as a unit's turn holds it while it runs.
+/// The world's systemd-run, whose unit takes the turn's lock of issue `n` as
+/// `TURN` does, once the poll gives it up, and holds it while the world stands.
+fn unit_takes_its_lock(t: &mut World, n: u64) {
+    let unit = t.dir.join("unit");
+    let lock = Home::new(&t.w.home).plan_file(n, ".lock");
+    tehas_core::testing::write_exe(
+        &unit,
+        format!(
+            "#!/bin/bash\nd=$(dirname \"$0\")\n\"$d/start\" \"$@\" || exit\n\
+             (flock -w 9 8 || exit; while [ -e \"$d/unit\" ]; do sleep 0.05; done) \\\n\
+             8>>'{}' </dev/null >/dev/null 2>&1 &\n",
+            lock.display()
+        ),
+    )
+    .unwrap();
+    t.w.host.plan_start_cmd = None;
+    t.w.host.systemd_run = unit.to_string_lossy().into_owned();
+}
+
+/// The turn's lock of issue `n`, held as a turn holds it while it runs.
 fn turn_holds_its_lock(t: &World, n: u64) -> fs::File {
     let f = fs::File::create(Home::new(&t.w.home).plan_file(n, ".lock")).unwrap();
     f.lock().unwrap();
     f
+}
+
+/// A turn by hand holds the lock: a first turn, a refine's and a next one each
+/// wait with nothing written, no label moved and nothing counted, and the
+/// first one starts at the poll after it.
+#[test]
+fn a_turn_waits_untouched_while_one_by_hand_holds_the_lock() {
+    let mut t = world();
+    plan_row(
+        &t,
+        json!({"turns": 1, "session": "s-1", "label": crate::read::queue_shapes::PLAN}),
+    );
+    let by_hand = turn_holds_its_lock(&t, 7);
+    for asked in [
+        json!([first_turn(7)]),
+        json!([{"park_retry": 7, "how": "refine"}, first_turn(7)]),
+        json!([{"plan_turn": 7, "kind": "next", "answer": "Do A.", "by": "alice"}]),
+    ] {
+        let a = t.apply(asked);
+        assert_eq!(a.exit, None);
+        assert_eq!(
+            a.log,
+            vec!["planning #7 waits: a turn run by hand holds its lock"]
+        );
+        assert!(t.writes().iter().all(|c| c.starts_with("status")));
+        assert!(!t.dir.join("brief").exists());
+    }
+    drop(by_hand);
+    let a = t.apply(json!([first_turn(7)]));
+    assert_eq!(
+        a.log.last().unwrap(),
+        "planning #7: turn 1 runs as tehas-plan-7.service"
+    );
+}
+
+/// A turn by hand takes the lock as the poll gives it up, before the unit
+/// has it. The unit is refused and that alone counts nothing, parks nothing
+/// and takes no label off; once the lock is free a later poll starts the
+/// same turn, of a first turn and of a next one.
+#[test]
+fn a_unit_refused_beside_a_turn_by_hand_runs_its_turn_at_a_later_poll() {
+    for first in [true, false] {
+        let mut t = world();
+        t.w.host.launch_poll = Duration::from_millis(200);
+        let row = if first {
+            json!({"turns": 0, "running": true, "label": crate::read::queue_shapes::PLAN})
+        } else {
+            json!({"turns": 1, "running": true, "session": "s-1", "label": crate::read::queue_shapes::PLAN})
+        };
+        plan_row(&t, row);
+        is_planning(&mut t);
+        fs::create_dir_all(t.w.home.join("logs")).unwrap();
+        fs::create_dir_all(t.dir.join("works")).unwrap();
+        fs::write(t.dir.join("works/.tehas-workspaces"), "").unwrap();
+        // systemd-run of this world: a turn by hand is there first, then the
+        // unit's own script runs as it is given.
+        unit_takes_its_lock(&mut t, 7);
+        let (by_hand, unit) = (t.w.host.systemd_run.clone(), t.dir.join("unit-refused"));
+        tehas_core::testing::write_exe(
+            &unit,
+            format!(
+                "#!/bin/bash\n'{by_hand}' \"$@\"\nwhile flock -n '{}' true; do sleep 0.01; done\n\
+                 while [ \"$1\" != env-sh ]; do shift; done\nshift\n\"$@\" </dev/null >/dev/null 2>&1\nexit 0\n",
+                Home::new(&t.w.home).plan_file(7, ".lock").display()
+            ),
+        )
+        .unwrap();
+        t.w.host.systemd_run = unit.to_string_lossy().into_owned();
+        let turn = if first {
+            first_turn(7)
+        } else {
+            json!({"plan_turn": 7, "kind": "next", "answer": "Do A.", "by": "alice"})
+        };
+        t.apply(json!([turn]));
+        let refused = Home::new(&t.w.home).plan_file(7, ".refused");
+        assert!(refused.exists(), "the unit was not refused");
+        let begun = t.calls();
+        assert!(!begun.iter().any(|c| c.starts_with("store plan-end")));
+
+        // The turn by hand ends: its holder goes with the file it waits on.
+        fs::rename(t.dir.join("unit"), t.dir.join("unit-later")).unwrap();
+        let lock = Home::new(&t.w.home).plan_file(7, ".lock");
+        while crate::read::host::held(&lock) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        fs::rename(t.dir.join("unit-later"), t.dir.join("unit")).unwrap();
+        t.w.host.systemd_run = by_hand;
+        let a = t.apply(json!([{"plan_collect": 7}]));
+        assert_eq!(a.exit, Some(0));
+        assert_eq!(
+            a.log,
+            vec!["planning #7: a turn run by hand came first; its own turn runs now as tehas-plan-7.service"]
+        );
+        assert!(!refused.exists());
+        // The record read, the same command whole in a unit of its own, and
+        // nothing else:
+        // no end on record, no label moved, no comment.
+        let (was, now) = (begun.join("\n"), t.calls()[begun.len()..].join("\n"));
+        let unit = &was[was.find("start --user").unwrap()..];
+        let unit = &unit[..unit.find("\nstatus").unwrap_or(unit.len())];
+        assert!(unit.contains("/opt/plan 7 --out "), "{unit}");
+        let rest = now
+            .strip_prefix("store plan-show 7\n")
+            .and_then(|now| now.strip_prefix(unit))
+            .unwrap_or_else(|| panic!("{now}\n--- is not ---\n{unit}"));
+        assert!(
+            rest.lines()
+                .all(|l| l.is_empty() || l.starts_with("status")),
+            "{rest}"
+        );
+    }
+}
+
+/// Issue 7 as the site has it while a turn of it is on record.
+fn is_planning(t: &mut World) {
+    reads_issue(t, 7, |i| i.mark(mark(crate::read::queue_shapes::PLANNING)));
+}
+
+/// A world whose first turn of issue 7 was refused the lock, under a release
+/// whose program and places are gone, with the file it left.
+fn a_turn_waits() -> (World, PathBuf) {
+    let mut t = world();
+    t.w.host.launch_poll = Duration::from_millis(200);
+    plan_row(
+        &t,
+        json!({"turns": 0, "running": true, "label": crate::read::queue_shapes::PLAN}),
+    );
+    is_planning(&mut t);
+    unit_takes_its_lock(&mut t, 7);
+    let left = Home::new(&t.w.home).plan_file(7, ".refused");
+    let cmd = "/gone/tehas-cycle pin plan 7 plan 7 --out /gone/out --keep /gone/keep --brief /b/7";
+    fs::write(&left, cmd.replace(' ', "\0") + "\0").unwrap();
+    (t, left)
+}
+
+#[test]
+fn a_turn_that_waited_runs_the_program_and_places_of_this_release() {
+    let (mut t, left) = a_turn_waits();
+    t.w.host.pin_cmd = Some("/new/tehas-cycle".into());
+    t.apply(json!([{"plan_collect": 7}]));
+    let calls = t.calls().join("\n");
+    let out = Home::new(&t.w.home).plan_file(7, ".out");
+    let begins = format!(
+        "/new/tehas-cycle pin plan 7 plan 7 --out {} --keep ",
+        out.display()
+    );
+    assert!(calls.contains(&begins), "{calls}");
+    assert!(calls.contains(" --brief /b/7"), "{calls}");
+    assert!(!calls.contains("/gone/"), "{calls}");
+    assert!(!left.exists());
+}
+
+/// A read-only host puts no mark on, so a missing one is no word of a person;
+/// a closed issue still is.
+#[test]
+fn a_turn_that_waited_on_a_read_only_host_still_runs() {
+    for closed in [false, true] {
+        let (mut t, left) = a_turn_waits();
+        t.w.host.read_only = true;
+        reads_issue(&mut t, 7, |i| {
+            if closed {
+                i.closed(tehas_ports::CloseReason::NotPlanned)
+            } else {
+                i
+            }
+        });
+        t.apply(json!([{"plan_collect": 7}]));
+        let runs = t.calls().iter().any(|c| c.starts_with("start "));
+        assert_eq!(runs, !closed);
+        assert!(!left.exists());
+    }
+}
+
+#[test]
+fn a_turn_that_waited_and_is_not_wanted_any_more_ends_its_session_and_does_not_run() {
+    for (closed, why) in [
+        (true, "its issue was closed".to_string()),
+        (
+            false,
+            format!(
+                "{} was taken off by hand",
+                crate::read::queue_shapes::PLANNING
+            ),
+        ),
+    ] {
+        let (mut t, left) = a_turn_waits();
+        reads_issue(&mut t, 7, |i| {
+            if closed {
+                i.closed(tehas_ports::CloseReason::NotPlanned)
+            } else {
+                i
+            }
+        });
+        let a = t.apply(json!([{"plan_collect": 7}]));
+        assert_eq!(
+            a.log,
+            vec![format!(
+                "planning #7 ended: {why} while its turn waited, so the turn does not run"
+            )]
+        );
+        assert_eq!(
+            t.writes(),
+            ["store plan-show 7", "store plan-end 7 --close"]
+        );
+        assert!(!t.calls().iter().any(|c| c.starts_with("start ")));
+        assert!(!left.exists());
+    }
+    // A session a person ended after the poll read it: nothing is owed.
+    let (mut t, left) = a_turn_waits();
+    plan_row(&t, json!({"turns": 0, "running": false, "ended_at": 5}));
+    t.apply(json!([{"plan_collect": 7}]));
+    assert_eq!(t.writes(), ["store plan-show 7"]);
+    assert!(!t.calls().iter().any(|c| c.starts_with("start ")));
+    assert!(!left.exists());
+}
+
+#[test]
+fn a_turn_that_waited_and_cannot_start_now_waits_for_the_next_poll() {
+    // Its issue cannot be read, then its unit cannot be started.
+    for unread in [true, false] {
+        let (mut t, left) = a_turn_waits();
+        let kept = fs::read(&left).unwrap();
+        let line = if unread {
+            reads_faulty(&mut t, tehas_ports::fake::TicketsOp::Several);
+            "WARN: #7 could not be read, so its planning turn still waits; the next poll tries again"
+        } else {
+            t.w.host.systemd_run = "/gone/systemd-run".into();
+            "ERROR: could not start the planning turn of #7 that waits; the next poll tries again"
+        };
+        let a = t.apply(json!([{"plan_collect": 7}]));
+        assert_eq!(a.log, vec![line]);
+        assert_eq!(t.writes(), ["store plan-show 7"]);
+        assert_eq!(fs::read(&left).unwrap(), kept);
+    }
+}
+
+/// While the poll prepares a turn it holds the lock itself: no turn by hand
+/// begins between its look and its unit. The command an older turn left is
+/// gone before the new one is on record.
+#[test]
+fn the_poll_holds_the_turns_lock_until_its_unit_starts() {
+    let mut t = world();
+    let lock = Home::new(&t.w.home).plan_file(7, ".lock");
+    let real = t.w.calls.store.clone();
+    let probe = t.dir.join("store-probe");
+    let old = Home::new(&t.w.home).plan_file(7, ".refused");
+    fs::write(&old, "/old\0--brief\0/old/brief\0").unwrap();
+    tehas_core::testing::write_exe(
+        &probe,
+        format!(
+            "#!/bin/bash\nflock -n '{0}' true && echo free >>'{1}'\n[ ! -e '{2}' ] || echo old >>'{1}'\nexec '{real}' \"$@\"\n",
+            lock.display(),
+            t.dir.join("free").display(),
+            old.display()
+        ),
+    )
+    .unwrap();
+    t.w.calls.store = probe.to_string_lossy().into_owned();
+    t.apply(json!([first_turn(7)]));
+    assert!(t.writes().iter().any(|c| c.starts_with("store plan-begin")));
+    let free = fs::read_to_string(t.dir.join("free")).unwrap_or_default();
+    assert_eq!(free, "");
+    // Started, the unit finds it free.
+    assert!(matches!(
+        tehas_core::lock::probe(&lock),
+        tehas_core::lock::Probe::Free
+    ));
 }
 
 #[test]
@@ -7203,8 +7515,7 @@ fn a_first_turns_brief_is_private_and_its_unit_goes_to_systemd_run() {
     let mut t = world();
     // The wait for the unit's lock is the thing under test, not its length.
     t.w.host.launch_poll = Duration::from_millis(200);
-    t.w.host.plan_start_cmd = None;
-    let _lock = turn_holds_its_lock(&t, 7);
+    unit_takes_its_lock(&mut t, 7);
     let a = t.apply(json!([first_turn(7)]));
     assert_eq!(
         a.log.last().unwrap(),
@@ -7239,10 +7550,9 @@ fn a_unit_whose_turn_never_begins_is_finished_as_not_started() {
 #[test]
 fn a_turn_runs_from_its_own_copy_of_the_code_when_the_host_has_one() {
     let mut t = world();
-    t.w.host.launch_poll = Duration::from_millis(1);
-    t.w.host.plan_start_cmd = None;
+    t.w.host.launch_poll = Duration::from_millis(200);
     t.w.host.pin_cmd = Some("/opt/tehas-cycle".into());
-    let _lock = turn_holds_its_lock(&t, 7);
+    unit_takes_its_lock(&mut t, 7);
     t.apply(json!([first_turn(7)]));
     let log = fs::read_to_string(t.dir.join("calls.log")).unwrap();
     assert!(

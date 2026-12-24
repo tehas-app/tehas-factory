@@ -10,9 +10,24 @@ description: "One turn of a planning session."
 Runs one turn of a planning session, headless, in the sandbox image. The
 dispatcher calls it. By hand it is useful to see what a turn does.
 
-Run by hand it removes and remakes the workspace that a planning turn of the
-same issue uses, and it does not take the dispatcher's lock, so do not run it
-for an issue whose session the factory is working on.
+A turn removes and remakes the workspace of its issue, so an issue has one
+turn at a time, whoever starts it: a turn holds
+`~/tehas/state/plan-<issue>.json.lock` until it has ended. A second one is
+refused with 75 and one line that says since when the first one runs. It
+touches nothing, and the same command may pass later. While a turn run by hand
+holds the lock the dispatcher starts none for that issue: the issue stays as it
+is, each poll says so, the other issues go on, and a later poll starts the
+turn. A turn on record that was refused the lock
+says `planning #<issue> waits` in the log at every poll until it starts; it does
+not start any more once the issue is closed or `tehas:planning` is taken off.
+The lock is free again when the turn ends, however it ends.
+
+The container of a turn is stopped at `TEHAS_PLAN_TIMEOUT`, whoever started it.
+Only the dispatcher's unit has a limit over the whole turn. To end a turn run
+by hand that hangs, press Ctrl-C in its terminal; from another one, `fuser -v
+~/tehas/state/plan-<issue>.json.lock` names the process and `kill <pid>` ends
+it, or `kill -9 <pid>` where it does not answer. A container left so is removed
+by the next turn.
 
 `tehas plan` has no script: the console runs the turn
 (`console/src/plan/start.rs`), after `console run` has loaded the settings. A

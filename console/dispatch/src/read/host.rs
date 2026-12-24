@@ -86,6 +86,11 @@ pub fn turn(home: &Path, n: u64, systemctl: &str) -> (bool, bool) {
     (active, false)
 }
 
+/// Whether the session's own turn was refused its lock and waits.
+pub fn refused(home: &Path, n: u64) -> bool {
+    Home::new(home).plan_file(n, ".refused").exists()
+}
+
 /// The pause flag, as `tehas pause` and the health page read it: the one
 /// reader in tehas_core. Null for none, "unreadable" for something at the name
 /// that is no flag.

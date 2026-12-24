@@ -2930,6 +2930,9 @@ Three things run there:
   two jobs, `proofs (1)` and `proofs (2)`, each on the runner of its own
   label, side by side, four proofs at a time. The heavy proofs run together
   on the first, which has the memory for it, and all others on the second.
+  Nothing measures a new proof by itself: one that takes more than 6 GB gets
+  a row with its memory in `MEASURED` in `console/xtask/src/kani.rs`, and the
+  test beside it fails until the proof is on the first runner.
   The proofs run only here, not in
   `scripts/verify.sh` or on pull requests; the property tests run their
   pull request number of 100 cases there, and their larger number only in

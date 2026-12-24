@@ -35,6 +35,8 @@ Exit status: 0 the turn ended with something to say or ask, or it filed,
                fetched, for a first turn or from a reply; said on the issue,
                nothing ran,
             64 a usage error, no bot token or no git identity; nothing ran,
+            75 another planning turn of the issue is running; nothing ran, and
+               the same command may pass later,
             78 the settings are invalid, the console is missing, tehas.slice
                is not usable on this host, or the image runs no planning
                turns (--capabilities has no features.planTurns); nothing ran.
