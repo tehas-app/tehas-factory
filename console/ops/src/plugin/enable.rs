@@ -491,7 +491,10 @@ mod tests {
         let no = &mut || Some("no\n".to_string());
         let (got, told, _) = go(&mut f, asked(None, None), no);
         assert_eq!(got.unwrap_err().0, 75);
-        assert!(told.contains("no chat shows it: its author adds"), "{told}");
+        assert!(
+            told.contains("no chat shows it: its author names"),
+            "{told}"
+        );
     }
 
     #[test]

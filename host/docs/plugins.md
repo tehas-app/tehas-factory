@@ -346,8 +346,9 @@ reader of `/out` and the hook. What a grant means for a plugin is below.
 
 `tehas plugin review <name>` prints, for each capability a plugin asks for,
 the line of this table. Read it before you write the grant. A `note:` line
-tells of a skill that no chat shows yet, so granting it gives nothing until its
-author adds its chats. `enable`, `update` and `check` print these lines too.
+tells of a skill's file that lacks something. One that no chat shows gives
+nothing until its author names its chats. `enable`, `update` and `check` print
+these lines too.
 
 | Capability | What it lets the plugin do |
 | --- | --- |
@@ -401,8 +402,7 @@ chats: [obeya, assistant]
 - Each line is `key: value`, with a space after the colon. `key:value`
   is not read as a key.
 - `name` is the folder's name; another is refused. A file without it is
-  still taken, and `tehas plugin check` says in a `note:` line that std5
-  asks for it.
+  still taken, and a `note:` line says that std5 asks for it.
 - `description` is one line of at most 1024 characters, not blank. A chat
   gets a longer one than 120 cut, with an ellipsis. Quote it
   with `"` or `'` when it holds `: ` or ` #`, starts with a YAML sign such
@@ -420,7 +420,7 @@ chats: [obeya, assistant]
 - Changed in 2.1: `wizard` is no chat, as 2.1 drops industry's ticket
   wizard (tehas-app/tehas-factory#4886). A skill that still lists it is
   not refused: the name is ignored, the skill shows in its other chats,
-  and `tehas plugin check` says so in a `note:` line. `tehas plugin skills
+  and a `note:` line says so. `tehas plugin skills
   --chat wizard` is a bad argument (64) that says the chat is gone. Both
   are deprecated for removal in v3.0: take `wizard` out of `chats`.
 - `description` holds no HTML, by the same rule as the text below: a

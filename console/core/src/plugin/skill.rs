@@ -36,7 +36,7 @@ pub struct File {
     /// `chats`, and then the skill shows in no chat.
     pub chats: Vec<String>,
     /// The names of `chats` left out because they name a chat 2.1 drops,
-    /// [`GONE_CHAT`]: the skill is read without them, and the check says
+    /// [`GONE_CHAT`]: the skill is read without them, and a note says
     /// they are ignored. Deprecated for removal in v3.0, with the name.
     pub ignored: Vec<String>,
     /// What a chat gets: the file after its frontmatter, its headings
@@ -54,7 +54,7 @@ impl File {
             out.push("its frontmatter has no name, which std5 asks for".to_string());
         }
         if self.chats.is_empty() {
-            out.push("no chat shows it: its author adds the chats it is for to its frontmatter, such as chats: [assistant]".to_string());
+            out.push("no chat shows it: its author names the chats it is for in its frontmatter, such as chats: [assistant]".to_string());
         }
         out
     }
@@ -1601,7 +1601,7 @@ mod tests {
             (f.about.as_str(), f.text.as_str()),
             (long.as_str(), "Ask.\n")
         );
-        assert_eq!(f.notes(), ["no chat shows it: its author adds the chats it is for to its frontmatter, such as chats: [assistant]"]);
+        assert_eq!(f.notes(), ["no chat shows it: its author names the chats it is for in its frontmatter, such as chats: [assistant]"]);
         let f = read(b"---\nname: grill\ndescription: x\nchats: [obeya]\n---\nAsk.\n").unwrap();
         assert_eq!((f.chats.len(), f.notes().len()), (1, 0));
         let f = read(b"---\ndescription: x\nchats: [obeya]\n---\nAsk.\n").unwrap();
