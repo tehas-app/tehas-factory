@@ -290,10 +290,10 @@ alone. It is on no command line and in no file. A token takes 10 seconds at
 most. They are made one after another, but those for the tags of an update
 together.
 
-**What it costs.** Where the adapter host makes the factory's own token, it
-reaches the product's repository alone. On a host where no adapter host takes
-the call, it reaches every repository the app is installed on, with all the
-app may do there ([which tokens are
+**What it costs.** The factory's own token reaches the product's repository
+alone. The app's key, which stands on the host, can make a token for every
+repository the app is installed on, with all the app may do there ([which
+tokens are
 narrowed](/adapter-app#which-tokens-are-narrowed-and-which-are-not)). With the
 app on a plugin's repository, that can include writing the plugin's source.
 The commit you grant still decides what runs.
@@ -345,7 +345,10 @@ reader of `/out` and the hook. What a grant means for a plugin is below.
 ### What each capability gives
 
 `tehas plugin review <name>` prints, for each capability a plugin asks for,
-the line of this table. Read it before you write the grant.
+the line of this table. Read it before you write the grant. A `note:` line
+tells of a skill's file that lacks something. One that no chat shows gives
+nothing until its author names its chats. `enable`, `update` and `check` print
+these lines too.
 
 | Capability | What it lets the plugin do |
 | --- | --- |
@@ -399,8 +402,7 @@ chats: [obeya, assistant]
 - Each line is `key: value`, with a space after the colon. `key:value`
   is not read as a key.
 - `name` is the folder's name; another is refused. A file without it is
-  still taken, and `tehas plugin check` says in a `note:` line that std5
-  asks for it.
+  still taken, and a `note:` line says that std5 asks for it.
 - `description` is one line of at most 1024 characters, not blank. A chat
   gets a longer one than 120 cut, with an ellipsis. Quote it
   with `"` or `'` when it holds `: ` or ` #`, starts with a YAML sign such
@@ -414,11 +416,11 @@ chats: [obeya, assistant]
   the plugin standard's grammar: lowercase letters, digits and single
   hyphens, a letter first and no hyphen last, at most 64 characters; the
   word `annex` is reserved. A skill with no `chats` shows in no chat; the
-  plugin is not refused, and `tehas plugin check` says so in a `note:` line. An empty list, `chats: []`, is refused.
+  plugin is not refused, and a `note:` line says so. An empty list, `chats: []`, is refused.
 - Changed in 2.1: `wizard` is no chat, as 2.1 drops industry's ticket
   wizard (tehas-app/tehas-factory#4886). A skill that still lists it is
   not refused: the name is ignored, the skill shows in its other chats,
-  and `tehas plugin check` says so in a `note:` line. `tehas plugin skills
+  and a `note:` line says so. `tehas plugin skills
   --chat wizard` is a bad argument (64) that says the chat is gone. Both
   are deprecated for removal in v3.0: take `wizard` out of `chats`.
 - `description` holds no HTML, by the same rule as the text below: a

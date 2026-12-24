@@ -430,6 +430,19 @@ Run `tehas dispatch --dry-run` and read what it prints.
   5xx tried once more ends the line `(tried 2 times)`. With nothing after
   the read, no gh call failed: the answer came without that issue or that
   field.
+- `remote: Repository not found.` and `fatal: repository
+  'https://github.com/<owner>/<name>/' not found`, for a repository that is
+  there, or `no pi-rukas commit for PI_RUKAS_FOLLOW=…`: the repository is
+  private and is not the one of `TEHAS_REPO`. The factory's token reads that one
+  alone, since 2.3 on every host, and its settings leave git no other credential
+  helper for github.com. This concerns a private fork in `PI_RUKAS_REPO`, a
+  private platform checkout over https and a private submodule. Give the
+  factory's user an SSH key that may read the repository, such as a deploy key,
+  and send git there by it:
+  `git config --global url."git@github.com:<owner>/<name>".insteadOf "https://github.com/<owner>/<name>"`.
+  Then `git ls-remote https://github.com/<owner>/<name>` answers, as that user.
+  A plugin's repository is another matter: see
+  [a plugin in a private repository](/plugins#a-plugin-in-a-private-repository).
 - `ERROR: <repo> is now <other> on the code host`: the repository was renamed or
   moved. Until it is put right the dashboard shows empty lists. Set
   `TEHAS_REPO` to the new name. Point the product checkout's `origin` at it, move the
@@ -438,7 +451,9 @@ Run `tehas dispatch --dry-run` and read what it prints.
   checkout's `origin` at it as well, or `tehas update` pulls from the old
   name. Previews follow the product checkout on their next run. The
   dispatcher checks this at every poll because the adapter answers a list call
-  under the old name with an empty list, not an error.
+  under the old name with an empty list, not an error. Where the adapter's app
+  makes the factory's token itself, commands can stop earlier, with `the code
+  host did not give the app a token` and the old name: the cure is the same.
 - `tehas: ... is a checkout of ..., not of ...` or `no product checkout at ...`:
   the product checkout is missing or is a clone of another repository than
   `TEHAS_REPO`. Nothing is polled until that is put right.

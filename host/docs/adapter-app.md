@@ -234,9 +234,8 @@ named stops every command with exit 78; take them out too.
   up, which in 2.2 keeps it, and a first `tehas setup`, which always runs
   before root's `bootstrap.sh plugins` step. Either way one line on
   standard error says why, and for what the app mints in this process:
-  over every repository it is installed on, with every permission it
-  holds, for the host's own token, and for the one repository asked for
-  every other token. While a host token minted that way is kept, each
+  always for the one repository asked, and for the host's own token with every
+  permission the app holds. While a host token minted that way is kept, each
   command that is handed it asks the adapter host once first, where a
   socket directory is set: when the host answers, its token replaces the
   kept one and nothing more is said of it. Where no host takes the call,
@@ -251,9 +250,10 @@ named stops every command with exit 78; take them out too.
   An app without Contents, Issues or Pull requests write is told so by
   name, after a refusal of the host. Each mint holds the
   project's id against the id on record in the state store: an answer that
-  names the token's repository is held by that id; a narrowing's answer
-  that names none is refused and kept by no hand; and the host's own bare
-  ask, where the answer names no repository, reads the repository's id with the
+  names the token's repository is held by that id; the answer to an ask with
+  its permissions that names none is refused and kept by no hand; and the
+  host's own ask, which names no permission, then reads the repository's id
+  with the
   new token itself before anything is kept, only where a record stands. A
   token answered for another project is dropped with exit 78 and the
   project-made-again words, and nothing is kept; with nothing on record a
@@ -380,14 +380,14 @@ When no adapter host takes the call, as
 [What tehas does with it](#what-tehas-does-with-it) says, on a host
 updated from 2.1 before its adapter host is set up or at a first
 `tehas setup` before root's `bootstrap.sh plugins` step, the app mints
-the token in this process, as in 2.1, and the host's own token asks
-nothing at the mint: its body is empty and the code host gives it the
-permissions the installation holds, over every repository the app is
-installed on. Its bound is the app itself: the manifest of
+the token in this process, as in 2.1, and the host's own token names the
+repository of `TEHAS_REPO` at the mint and no permission: the code host gives
+it the permissions the installation holds, on that repository alone. The bound
+of its permissions is the app itself: the manifest of
 `tehas setup --new-app` and the owner's acceptance of it, never a list
 pinned at the mint. A host token can still never reach more than the app
-holds, because the installation's own permissions are what answer an
-empty ask.
+holds, because the installation's own permissions are what answer an ask that
+names none.
 
 ## What a container's token may do
 
@@ -408,10 +408,13 @@ requests write for those calls. So a container can rename a label, though it
 cannot apply one to an issue or comment on one with this token. The
 dispatcher does not take a label's name as proof of what it is: it pins each
 granting label, as the next section says. The host token, the app's own, is
-not narrowed like these container tokens. Where the app mints it in this
-process, it also reaches every repository the app is installed on, so
-install the app only where the factory works. A plugin in a private repository
-is an exception, with [what it costs](/plugins#a-plugin-in-a-private-repository).
+not narrowed to a table like these container tokens. It reaches the product
+repository alone, whoever mints it. A 2.1 or 2.2 host's own token reaches
+every repository the app is installed on where no adapter host makes it, and
+one kept from such a host does so after its update until it ends, an hour at
+most. So install the app only where the factory works. A plugin in a private repository
+is an exception, with [what it
+costs](/plugins#a-plugin-in-a-private-repository).
 
 ## Label pins
 

@@ -993,14 +993,14 @@ fn the_direct_path_answers_every_ask_as_it_did() {
             assert_eq!(main(&words(&["--session"])), 0, "--session");
             assert_eq!(main(&words(&["--read"])), 0, "--read");
             assert_eq!(main(&words(&["--cycle", "--check"])), 0, "--check");
-            // The no flag ask is the host's own: it asks nothing, and
+            // The no flag ask is the host's own: it asks no permission, and
             // takes what the installation holds (#5118).
             let first = f
                 .sent(MINTED_WITH_ID.0)
                 .first()
                 .expect("the first mint body")
                 .clone();
-            assert_eq!(first, "{}", "the no flag ask minted with a body: {first}");
+            assert_eq!(first, r#"{"repositories":["widget"]}"#, "the no flag ask");
             assert_eq!(
                 f.count(MINTED_WITH_ID.0),
                 4,

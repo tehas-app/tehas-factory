@@ -340,6 +340,7 @@ impl Review {
         for w in self.warnings() {
             out.push(format!("warning: {w}"));
         }
+        out.extend(self.reading.notes.iter().map(|n| format!("note: {n}")));
         match &self.changes {
             Some(c) if c.is_empty() => out.push("since the pin: nothing changed".to_string()),
             Some(c) => {
@@ -603,7 +604,9 @@ pub fn review(x: &mut dyn Exec, g: &Given, pin: &Pin, commit: &str) -> Result<Re
 #[cfg(test)]
 mod tests {
     use super::super::exec::fake::{fails, ok};
-    use super::super::prepare::tests::{commit_files, good, manifest, pin, C, URL};
+    use super::super::prepare::tests::{
+        commit_files, good, manifest, pin, skills_manifest, C, URL,
+    };
     use super::*;
     use serde_json::{json, Value};
     use std::collections::BTreeMap;
@@ -665,6 +668,33 @@ mod tests {
         assert_eq!(j["warnings"].as_array().unwrap().len(), 1);
         let line = j["settings"][0].as_str().unwrap();
         assert!(line.ends_with(" product\""), "{line}");
+    }
+
+    /// #5728: a skill that no chat shows is taken, and the person who may
+    /// grant it is told so.
+    #[test]
+    fn a_review_says_that_no_chat_shows_a_skill() {
+        let models = models();
+        for (chats, notes) in [("", 1), ("chats: [obeya]\n", 0)] {
+            let skill = format!("---\nname: grill\ndescription: Grill\n{chats}---\nAsk.\n");
+            let files = [
+                ("tehas-plugin.json", &*skills_manifest()),
+                ("skills/grill/SKILL.md", &skill),
+            ];
+            let (home, mut x) = good("review-no-chat", &files);
+            let g = Given {
+                home: &home,
+                get: &vars(&[]),
+                models: &models,
+                names: &[],
+                operator: None,
+                vetted: None,
+            };
+            let text = review(&mut x, &g, &pin(C), C).unwrap().text();
+            let said = "note: skill \"skills/grill/SKILL.md\": no chat shows it: ";
+            let found = text.iter().filter(|l| l.starts_with(said)).count();
+            assert_eq!(found, notes, "{text:#?}");
+        }
     }
 
     #[test]

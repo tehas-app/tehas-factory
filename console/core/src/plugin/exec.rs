@@ -18,7 +18,8 @@ pub enum Git {
     No,
     /// The fetch: no `GIT_*` of the environment, and no prompt, so only the
     /// host's own config, with its credential helper, speaks for it, unless
-    /// the command is lent an account.
+    /// the command is lent an account. No redirect of the address it asks is
+    /// followed, whatever that config allows for it.
     Fetch,
     /// A read of the repository: no config of the host or the system
     /// but a file the repository's own includes, and the settings of
@@ -232,27 +233,31 @@ pub fn command(cmd: &Cmd) -> Command {
         for trace in ["GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_PERF"] {
             c.env(trace, "0");
         }
-        let settings = lent.settings();
-        c.env("GIT_CONFIG_COUNT", settings.len().to_string());
-        for (i, (key, value)) in settings.iter().enumerate() {
-            c.env(format!("GIT_CONFIG_KEY_{i}"), key)
-                .env(format!("GIT_CONFIG_VALUE_{i}"), value);
-        }
+        settings(&mut c, &lent.settings());
+    } else if let (Git::Fetch, Some(url)) = (cmd.git, &cmd.asks) {
+        // The general setting on the command line loses to one that the
+        // host's config has for the address.
+        settings(&mut c, &[(format!("http.{url}.followRedirects"), "false")]);
     }
     if cmd.git == Git::Local {
         c.env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_ALLOW_PROTOCOL", "")
-            .env("GIT_NO_LAZY_FETCH", "1")
-            .env("GIT_CONFIG_COUNT", PINNED.len().to_string());
-        for (i, (key, value)) in PINNED.iter().enumerate() {
-            c.env(format!("GIT_CONFIG_KEY_{i}"), key)
-                .env(format!("GIT_CONFIG_VALUE_{i}"), value);
-        }
+            .env("GIT_NO_LAZY_FETCH", "1");
+        settings(&mut c, &PINNED);
         #[cfg(test)]
         record(&c);
     }
     c
+}
+
+/// Gives git `all` by the environment, over every config file.
+fn settings(c: &mut Command, all: &[(impl AsRef<str>, &str)]) {
+    c.env("GIT_CONFIG_COUNT", all.len().to_string());
+    for (i, (key, value)) in all.iter().enumerate() {
+        c.env(format!("GIT_CONFIG_KEY_{i}"), key.as_ref())
+            .env(format!("GIT_CONFIG_VALUE_{i}"), value);
+    }
 }
 
 /// The end of what `from` gives, [`ERR_MAX`] bytes or more: a pack of a few
