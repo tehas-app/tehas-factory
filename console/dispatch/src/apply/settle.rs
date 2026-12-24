@@ -111,6 +111,38 @@ fn intended(a: &Value) -> bool {
     text(a, "state") == "intended"
 }
 
+/// What a person's line about a lost write turns on.
+#[derive(Clone, Copy)]
+enum Lost {
+    /// A comment, which others can copy.
+    Note,
+    /// A merge of a pull request. A container's session asked for it, and no
+    /// poll sends one.
+    Merge,
+    Other,
+}
+
+impl Lost {
+    /// Of a row of `kind`, `note` where it is a comment.
+    fn of(kind: &str, note: bool) -> Lost {
+        match kind {
+            "change-merge" | "change-merge-as" => Lost::Merge,
+            _ if note => Lost::Note,
+            _ => Lost::Other,
+        }
+    }
+
+    /// What follows once the write is known not to be there.
+    fn then(self) -> &'static str {
+        match self {
+            Lost::Merge => {
+                "it was not made and no poll sends it: the session that wants it must ask again"
+            }
+            _ => "this poll decides it again",
+        }
+    }
+}
+
 /// Whether `w` is a comment.
 fn is_note(w: &Write) -> bool {
     matches!(
@@ -219,7 +251,7 @@ impl Writer {
                         Some(id) => {
                             let note = sent.as_ref().is_some_and(is_note);
                             let page = positive(&a, "issue").and_then(|n| self.page(n, sent));
-                            self.waits(id, marked, (page, note), &bad)
+                            self.waits(id, marked, (page, Lost::of(&kind, note)), &bad)
                         }
                         None => format!("WARN: the journal's {bad}; it is left open"),
                     });
@@ -235,7 +267,11 @@ impl Writer {
                 Some(t) => format!("{}s old", now - t),
                 None => "of unknown age".into(),
             };
-            let what = format!("action {id} ({kind} on #{n}, {age})");
+            let asked = match a.pointer("/args/person").and_then(Value::as_str) {
+                Some(login) => format!(", asked in a session of {}", word_of(login)),
+                None => String::new(),
+            };
+            let what = format!("action {id} ({kind} on #{n}{asked}, {age})");
             // A row of `Journal::send` is read by its write, through the
             // ports, by the rule of its kind. A row with no write was
             // written by 1.x: no read of 2.2 tells whether it landed, so it
@@ -256,7 +292,7 @@ impl Writer {
                 (false, None) => {
                     log.push(format!(
                         "WARN: the journal's {what} could not be settled: it was written by 1.x and no read of 2.2 tells whether it landed. {}",
-                        self.by_hand(row.id, (self.page(n, None), kind.starts_with("comment")))
+                        self.by_hand(row.id, (self.page(n, None), Lost::of(&kind, kind.starts_with("comment"))))
                     ));
                     continue;
                 }
@@ -352,7 +388,7 @@ impl Writer {
                     log.push(self.waits(
                         row.id,
                         marked,
-                        (self.page(n, sent), note),
+                        (self.page(n, sent), Lost::of(&kind, note)),
                         &format!("{what} waits for a person: {why}"),
                     ));
                     continue;
@@ -400,10 +436,12 @@ impl Writer {
                     log.push(format!("journal: {what} was done"));
                 }
                 (Found::Changed, Ok(_)) => log.push(format!(
-                    "journal: {what} is not there now: the item was changed since, by this write or after it; this poll decides it again"
+                    "journal: {what} is not there now: the item was changed since, by this write or after it; {}",
+                    Lost::of(&kind, false).then()
                 )),
                 (Found::Abandoned(why), Ok(_)) => log.push(format!(
-                    "journal: {what} did not happen ({why}); this poll decides it again"
+                    "journal: {what} did not happen ({why}); {}",
+                    Lost::of(&kind, false).then()
                 )),
                 // The person knows.
                 (Found::ByHand { .. }, Ok(_)) => {}
@@ -457,7 +495,7 @@ impl Writer {
     /// The line of an open action a person may settle, which `bad` names. The
     /// store takes a person's settle of a marked action alone, so it is
     /// marked first.
-    fn waits(&mut self, id: u64, marked: bool, at: (Option<String>, bool), bad: &str) -> String {
+    fn waits(&mut self, id: u64, marked: bool, at: (Option<String>, Lost), bad: &str) -> String {
         let marked = marked
             || self
                 .calls
@@ -477,7 +515,8 @@ impl Writer {
         use tehas_ports::{Cite, Ref};
         let what = match write {
             Some(
-                Write::MergeAs { no, .. }
+                Write::Merge { no, .. }
+                | Write::MergeAs { no, .. }
                 | Write::SetDraft { no, .. }
                 | Write::CommentChange { no, .. }
                 | Write::MarkChange { no, .. }
@@ -490,9 +529,8 @@ impl Writer {
     }
 
     /// The two commands by which a person settles action `id`, as they are
-    /// typed on this host, and where to look first; `note`: a comment, which
-    /// others can copy.
-    fn by_hand(&self, id: u64, (page, note): (Option<String>, bool)) -> String {
+    /// typed on this host, and where to look first.
+    fn by_hand(&self, id: u64, (page, lost): (Option<String>, Lost)) -> String {
         let home = std::path::Path::new(&self.home);
         let typed = format!(
             "TEHAS_HOME={} {} journal-settle --action {id}",
@@ -500,11 +538,15 @@ impl Writer {
             typed(&home.join("libexec/store"))
         );
         let page = page.unwrap_or_else(|| "the code host".into());
-        let there = match note {
-            true => "It is there, written by the factory's own account",
-            false => "It is there",
+        let there = match lost {
+            Lost::Note => "It is there, written by the factory's own account",
+            _ => "It is there",
         };
-        format!("Look at {page} first. {there}: `{typed} --made`. You looked and it is not there: `{typed} --not-made`, and the poll may send it again. Not sure: type nothing")
+        let then = match lost {
+            Lost::Merge => "no poll sends a merge, so the session that wants it must ask again",
+            _ => "the poll may send it again",
+        };
+        format!("Look at {page} first. {there}: `{typed} --made`. You looked and it is not there: `{typed} --not-made`, and {then}. Not sure: type nothing")
     }
 
     /// Keeps what is `known` of the lost `write` with the note a cycle left

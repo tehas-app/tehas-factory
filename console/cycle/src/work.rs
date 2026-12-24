@@ -333,6 +333,7 @@
 
 use crate::forge;
 use crate::gives::{self, Gap, NoAnswer};
+use crate::merges;
 use crate::prepare::{self, Stop, STOPPED};
 use crate::relay;
 use crate::renew;
@@ -1247,7 +1248,13 @@ pub fn run(home: &Path, g: &Given) -> i32 {
     let forge = g.served.then(|| {
         let lookup = tehas_core::features::env_lookup;
         let lender = forge::lender(&lookup);
-        forge::start(&state_dir, home, rules.clone(), lender, &lookup)
+        // Its rows name the cycle, so the poll leaves them while it runs. An
+        // attempt that is no number names none, and no merge is sent.
+        let merges = attempt.parse().ok().and_then(|attempt| {
+            let by = merges::By::Cycle { issue: n, attempt };
+            merges::journal("tehas work", home, &env("TEHAS_REPO"), by)
+        });
+        forge::start(&state_dir, home, rules.clone(), merges, lender, &lookup)
     });
     let given = watch::Given {
         issue: n,
@@ -1581,8 +1588,15 @@ pub(crate) mod tests {
         let lookup = move |name: &str| {
             (name == tehas_adapter_api::operator::SOCK_DIR).then(|| host_dir.clone())
         };
-        let forge = forge::start(&state, d.path(), rules.clone(), Arc::new(Lends), &lookup)
-            .expect("served");
+        let forge = forge::start(
+            &state,
+            d.path(),
+            rules.clone(),
+            None,
+            Arc::new(Lends),
+            &lookup,
+        )
+        .expect("served");
         let sock = state.join("forge/forge.sock");
         let mut client = UnixStream::connect(&sock).unwrap();
         let ask = tehas_forge_supervise::wire::Ask {

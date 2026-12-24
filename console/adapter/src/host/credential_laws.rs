@@ -1224,7 +1224,13 @@ fn the_typed_client_walks_the_upstream_row_end_to_end() {
     let Some(dir) = staged_or_skip("the_typed_client_walks_the_upstream_row_end_to_end") else {
         return;
     };
-    let app_body = tehas_ports::APP_ANSWER.replace("acme/web", RIG_REPO);
+    let app_body = tehas_ports::APP_ANSWER
+        .replace("acme/web", RIG_REPO)
+        .replacen(
+            '{',
+            r#"{"adapter":{"release":"v2.1.0","operations":"ab12"},"#,
+            1,
+        );
     let mint_body = mint_body();
     let fake = fake(
         A,
@@ -1257,6 +1263,7 @@ fn the_typed_client_walks_the_upstream_row_end_to_end() {
         .expect("the App ends at its facts through the socket");
     assert_eq!(facts.account.login.as_str(), "tehas-factory[bot]");
     assert!(facts.here, "the gateway's answer says installed");
+    assert!(facts.container_words, "and that it knows their words");
     let saw = String::from_utf8_lossy(&fake.plain()).to_lowercase();
     assert!(
         saw.starts_with("get /v2/app http/1.1"),

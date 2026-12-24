@@ -144,6 +144,10 @@ pub enum State {
     UpdatePending,
     /// The cleaner's record of its last upkeep.
     Upkeep,
+    /// The signed vetted list a host before 2.3 accepted, its bytes as the
+    /// signing repository released them. Read, never written: a host that
+    /// goes back finds it as it left it.
+    OlderVettedList,
     /// The signed vetted list the host accepted at its last `tehas update`,
     /// its bytes as the signing repository released them.
     VettedList,
@@ -220,10 +224,11 @@ impl State {
             State::UpdateLock => "state/update.lock",
             State::UpdatePending => "state/update-pending",
             State::Upkeep => "state/upkeep.json",
-            State::VettedList => "state/vetted/plugins.json",
-            State::VettedBundle => "state/vetted/plugins.json.sig",
-            State::VettedListStaging => "state/vetted/plugins.json.new",
-            State::VettedBundleStaging => "state/vetted/plugins.json.sig.new",
+            State::OlderVettedList => "state/vetted/plugins.json",
+            State::VettedList => "state/vetted/plugins-v2.json",
+            State::VettedBundle => "state/vetted/plugins-v2.json.sig",
+            State::VettedListStaging => "state/vetted/plugins-v2.json.new",
+            State::VettedBundleStaging => "state/vetted/plugins-v2.json.sig.new",
         }
     }
 }
@@ -608,12 +613,16 @@ mod tests {
             (State::UpdateLock, "/h/state/update.lock"),
             (State::UpdatePending, "/h/state/update-pending"),
             (State::Upkeep, "/h/state/upkeep.json"),
-            (State::VettedList, "/h/state/vetted/plugins.json"),
-            (State::VettedBundle, "/h/state/vetted/plugins.json.sig"),
-            (State::VettedListStaging, "/h/state/vetted/plugins.json.new"),
+            (State::OlderVettedList, "/h/state/vetted/plugins.json"),
+            (State::VettedList, "/h/state/vetted/plugins-v2.json"),
+            (State::VettedBundle, "/h/state/vetted/plugins-v2.json.sig"),
+            (
+                State::VettedListStaging,
+                "/h/state/vetted/plugins-v2.json.new",
+            ),
             (
                 State::VettedBundleStaging,
-                "/h/state/vetted/plugins.json.sig.new",
+                "/h/state/vetted/plugins-v2.json.sig.new",
             ),
         ];
         for (s, want) in cases {

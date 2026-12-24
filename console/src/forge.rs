@@ -56,6 +56,7 @@ use tehas_adapter_api::site;
 use tehas_adapter_api::sockets::Socket;
 use tehas_core::token_ask::Row;
 use tehas_cycle::forge::{self, Supervisor};
+use tehas_cycle::merges;
 use tehas_forge_supervise::lend::{Lender, Source, Who};
 use tehas_ports::{PersonKey, PersonToken, Token};
 
@@ -167,8 +168,11 @@ pub fn start_person(
         }
     };
     let who = Who::Person(PersonKey::new(login));
+    // Its merges have rows as a cycle's have, which name the person.
+    let repo = lookup("TEHAS_REPO").unwrap_or_default();
+    let merges = merges::journal(by, home, &repo, merges::By::Person(login.to_string()));
     let lender = Arc::new(PersonLender { own, names });
-    match forge::serve(state, sock_dir, home, who, None, lender) {
+    match forge::serve(state, sock_dir, home, who, None, merges, lender) {
         Ok(supervisor) => Some(Serving {
             by,
             supervisor: Some(supervisor),
@@ -220,7 +224,7 @@ pub fn start(
             return None;
         }
     };
-    match forge::serve(state, sock_dir, home, Who::Turn, None, lender()) {
+    match forge::serve(state, sock_dir, home, Who::Turn, None, None, lender()) {
         Ok(supervisor) => Some(Serving {
             by,
             supervisor: Some(supervisor),

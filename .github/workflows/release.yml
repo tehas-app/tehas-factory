@@ -158,6 +158,32 @@ jobs:
           [[ $version == "cargo $RUST_VERSION "* ]] || { echo "not cargo $RUST_VERSION: $version" >&2; exit 1; }
           # scripts/pack-release.sh builds its task offline.
           "$CARGO_HOME/bin/cargo" fetch --locked --manifest-path console/Cargo.toml
+      - name: every public name of the release before is kept
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          # Against the nearest older published release of the same X.Y: a
+          # vX.Y.0 and its prereleases may add a public name, a patch may not,
+          # and none is removed or changed (console/xtask/src/api_changes.rs).
+          # It runs before the build, so a tag it stops publishes nothing, and
+          # a stopped tag is no release for the next one to be compared with.
+          # Every page is asked for until an empty one; one that cannot be
+          # read stops the step, so it never compares with less.
+          published=$RUNNER_TEMP/published
+          : >"$published"
+          page=0 n=1
+          while [ "$n" != 0 ]; do
+            page=$((page + 1))
+            got=$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/$REPO/releases?per_page=100&page=$page")
+            jq -e 'type == "array"' <<<"$got" >/dev/null
+            jq -r '.[] | select(.draft | not) | .tag_name' <<<"$got" >>"$published"
+            n=$(jq length <<<"$got")
+          done
+          # The build of the task and the task itself need no token.
+          unset GH_TOKEN
+          cargo xtask api-changes "$TAG" --published "$published" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: musl's C compiler
         run: |
           # The static MCP server reaches wasmtime, whose build compiles C, so

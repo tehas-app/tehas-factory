@@ -5,7 +5,8 @@
 //! factory on an older release may take fewer words: ask [`taken_since`].
 //!
 //! This module is the one a caller outside this repository builds on. Its
-//! types may grow: a [`Fit`] the caller does not know is to be refused.
+//! types may grow: a [`Fit`] or a [`Kind`] the caller does not know is to be
+//! refused, and a [`Body`] it does not know is never shown as none.
 
 use std::collections::BTreeSet;
 
@@ -47,6 +48,15 @@ pub enum Kind {
     Adapter,
 }
 
+/// The body that an origin declares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Body {
+    None,
+    /// At most so many bytes.
+    Bounded(u64),
+}
+
 /// A place in the network that a manifest declares. It gives nothing: an
 /// origin is granted by its name, never by these bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,6 +71,12 @@ pub struct Origin {
     /// of the adapter's reach alone, or with git. Of two origins with one
     /// address both say the same.
     pub credential: bool,
+    /// The methods that it declares, each once and in the order of the
+    /// alphabet, so two manifests can be held against each other. Its own
+    /// word alone, as its body is: a row of an adapter's reach, or git, may
+    /// send more there, and so may another origin with the same address.
+    pub methods: Vec<String>,
+    pub body: Body,
 }
 
 /// What a manifest asks and is, to show a person before a yes.
@@ -117,6 +133,7 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Face, Vec<String>> {
     match manifest::read(bytes, &own) {
         Ok(m) => {
             why.extend(m.origins.iter().filter_map(too_long));
+            why.extend(m.origins.iter().filter_map(odd_methods));
             if why.is_empty() {
                 return Ok(face(&m));
             }
@@ -145,6 +162,33 @@ fn too_long(o: &manifest::Origin) -> Option<String> {
             shown(&o.id, true)
         ))
     })
+}
+
+/// The longest method that is shown, and the most of one origin: over all that
+/// are registered for HTTP.
+const METHOD_MAX: usize = 32;
+const METHODS_MAX: usize = 64;
+
+/// Why the methods of an origin are not shown: the manifest's reader takes any
+/// word in capitals and any number of them.
+fn odd_methods(o: &manifest::Origin) -> Option<String> {
+    let why = if o.methods.iter().any(|m| m.len() > METHOD_MAX) {
+        format!("a method is over {METHOD_MAX} characters")
+    } else if methods(o).len() > METHODS_MAX {
+        format!("more than {METHODS_MAX} methods")
+    } else {
+        return None;
+    };
+    Some(line(&format!(
+        "origins[{}].methods: {why}",
+        shown(&o.id, true)
+    )))
+}
+
+/// The methods of an origin, each once and in order.
+fn methods(o: &manifest::Origin) -> Vec<String> {
+    let each: BTreeSet<&String> = o.methods.iter().collect();
+    each.into_iter().map(|m| plain(m)).collect()
 }
 
 /// The most lines of one refusal.
@@ -191,6 +235,11 @@ fn face(m: &Manifest) -> Face {
                 id: plain(&o.id),
                 url: plain(&o.url),
                 credential: signed(m, o),
+                methods: methods(o),
+                body: match o.body {
+                    manifest::Body::None => Body::None,
+                    manifest::Body::Bounded(most) => Body::Bounded(most),
+                },
             })
             .collect(),
     }

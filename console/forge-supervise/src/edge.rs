@@ -28,6 +28,10 @@
 //! write's permit through its make, and a write's calls end
 //! [`rules::ANSWER_BY`] after its frame arrived.
 //!
+//! A merge goes through the factory's journal ([`crate::merges`]): its row
+//! stands before the call, and the call's end is the container's answer
+//! whatever becomes of the row. With no journal no merge is sent.
+//!
 //! Every write is held to the project pin (#3437) as the caller's site
 //! holds the relay's (`tehas_adapter_api::site`): the adapter host pins
 //! nothing of its own, so the first write on a host connection asks the
@@ -59,6 +63,7 @@ use tehas_ports::{
 
 use crate::args::{self, Call};
 use crate::lend::{choose, decide, Lender, Lent, Source, Who};
+use crate::merges::{self, Kept, Merges};
 use crate::person::{self, Judged, Own};
 use crate::rules::{self, Rules, Writer};
 use crate::wire::{self, Ask, Cause, Reply};
@@ -168,6 +173,9 @@ pub struct Edge {
     /// A cycle's rules, one for every edge of the cycle. A cycle's session
     /// with none writes nothing.
     pub rules: Option<Arc<Rules>>,
+    /// The journal every merge of the session goes through; none, and no
+    /// merge is sent.
+    pub merges: Option<Arc<dyn Merges>>,
     /// The project's id on record (#3437) each write is held to, as the
     /// program read it: Ok(None) pins nothing, and Err, a record that
     /// could not be read, refuses every write.
@@ -495,7 +503,7 @@ impl<'e> Upstream<'e> {
             return self.ruled(ask, call, &lent, arrived);
         }
         if let (true, Who::Person(login)) = (write, &self.edge.who) {
-            return self.persons(ask, call, &lent, login.as_str());
+            return self.persons(ask, call, &lent, login.as_str(), arrived);
         }
         let sent = match call {
             Call::Args(item) => item,
@@ -555,7 +563,14 @@ impl<'e> Upstream<'e> {
     /// A write of a person's session, held to what such a session may send
     /// ([`crate::person`]) before anything of it is, and its line left once
     /// it was sent.
-    fn persons(&mut self, ask: &Ask, call: Call, lent: &Lent, login: &str) -> Result<End, Denied> {
+    fn persons(
+        &mut self,
+        ask: &Ask,
+        call: Call,
+        lent: &Lent,
+        login: &str,
+        arrived: i64,
+    ) -> Result<End, Denied> {
         // An issue's edit is not served to a person yet, by name and not
         // because the read before it happens to fail. The dispatcher takes
         // an edit in the person's name for the person's own, so on an issue
@@ -594,11 +609,84 @@ impl<'e> Upstream<'e> {
         }
         let handle = self.handle(ask.port, lent)?;
         self.rode = false;
+        if merges::is_merge(ask.port, &ask.method) {
+            let until = rules::ends_by(arrived, now_secs());
+            let (end, cause) = self.merge(ask, item.clone(), lent, until);
+            if self.rode {
+                own.sent(login, &ask.method, &item, &end);
+            }
+            return end.map_err(|outcome| Denied(outcome, cause));
+        }
         let end = self.call(ask.port, &ask.method, handle, item.clone(), lent, None);
         if self.rode {
             own.sent(login, &ask.method, &item, &end);
         }
         Ok(end?)
+    }
+
+    /// A merge whose calls end by `until`, through the journal: recorded,
+    /// sent, settled. The site's end of it is kept here, beside the journal,
+    /// and is the answer wherever there is one; only where there is none was
+    /// nothing sent, and then the cause says why. Whether a frame of the
+    /// merge was written is left in `rode`.
+    fn merge(
+        &mut self,
+        ask: &Ask,
+        args: Item,
+        lent: &Lent,
+        until: i64,
+    ) -> (Result<End, Outcome>, Option<Cause>) {
+        self.rode = false;
+        let Some(write) = merges::write_of(&ask.method, &args) else {
+            return (Err(invalid()), None);
+        };
+        let by = merges::record_by(until, now_secs());
+        let mut answered = None;
+        let kept = match self.edge.merges.clone() {
+            None => Kept::Unrecorded,
+            Some(journal) => journal.merge(
+                &write,
+                by,
+                Box::new(|| {
+                    // The journal was late: its row would take the time of
+                    // the send and the settle.
+                    if Instant::now() > by {
+                        return Err(unsent(Passing::Timeout));
+                    }
+                    // From here a failure is the call's own, never "not
+                    // recorded".
+                    let got = self.send_merge(ask, args, lent);
+                    let told = merges::receipt(&ask.method, &got, self.rode);
+                    answered = Some(got);
+                    told
+                }),
+            ),
+        };
+        match answered {
+            Some(got) => (got, None),
+            None => {
+                let (outcome, cause) = kept.refused();
+                (Err(outcome), Some(cause))
+            }
+        }
+    }
+
+    /// The merge's one call, its handle opened again where the journal took
+    /// so long that the host connection went.
+    fn send_merge(&mut self, ask: &Ask, args: Item, lent: &Lent) -> Result<End, Outcome> {
+        let until = self.until.replace(merges::send_by(now_secs()));
+        let got = match self.handle(ask.port, lent) {
+            Ok(handle) => {
+                self.rode = false;
+                self.call(ask.port, &ask.method, handle, args, lent, None)
+            }
+            Err(outcome) => {
+                self.rode = false;
+                Err(outcome)
+            }
+        };
+        self.until = until;
+        got
     }
 
     /// The name the instance gives `mark`, as its adapter spells it: asked
@@ -664,6 +752,7 @@ impl<'e> Upstream<'e> {
         let handle = self.handle(ask.port, lent)?;
         state.admit(op, held.read_only(), until, now_secs())?;
         self.until = Some(until);
+        let mut cause = None;
         let end = match planned {
             Ok(write) => {
                 let mut up = Upward {
@@ -679,6 +768,11 @@ impl<'e> Upstream<'e> {
                     _ => made.item().map(End::Answer).ok_or_else(unread),
                 }
             }
+            Err(item) if merges::is_merge(ask.port, &ask.method) => {
+                let (end, why) = self.merge(ask, item, lent, until);
+                cause = why;
+                end
+            }
             Err(item) => self.call(ask.port, &ask.method, handle, item, lent, None),
         };
         self.until = None;
@@ -691,7 +785,7 @@ impl<'e> Upstream<'e> {
         if self.unserved && refused {
             state.uncount();
         }
-        Ok(end?)
+        end.map_err(|outcome| Denied(outcome, cause))
     }
 
     /// The live connection, made anew where there is none, the last

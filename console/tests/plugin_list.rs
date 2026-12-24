@@ -404,6 +404,63 @@ fn an_accepted_external_entry_shows_in_the_listing_and_the_json() {
     }
 }
 
+/// A stored list that is there and does not read is no list and no failure:
+/// the listing answers as with none, on standard output alone, and names the
+/// file on standard error.
+#[test]
+fn a_stored_list_that_does_not_read_is_said_beside_the_listing() {
+    let h = Fresh::new("unread", &["TEHAS_PLUGIN=on"]);
+    let answers = || [h.tehas(&["plugin"]), h.tehas(&["plugin", JSON])];
+    let none = answers();
+    for file in [State::OlderVettedList, State::VettedList] {
+        let at = Home::new(h.home()).state(file);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        fs::write(&at, "{ not a list").unwrap();
+        for ((rc, out, err), was) in answers().iter().zip(&none) {
+            assert_eq!((rc, out), (&0, &was.1), "{err}");
+            let file = format!("tehas plugin: {} does not read: ", at.display());
+            assert!(err.contains(&file), "{err}");
+            assert!(err.contains("tehas update says the way out"), "{err}");
+        }
+        fs::remove_file(&at).unwrap();
+    }
+    assert_eq!(answers(), none);
+}
+
+/// Nothing that starts a host or runs a plugin reads the stored list, so one
+/// that does not read stops neither: the plugin commands and the update's
+/// plugins step are its only readers.
+#[test]
+fn only_the_plugin_commands_and_the_update_read_the_stored_list() {
+    let mut files = BTreeMap::new();
+    for e in fs::read_dir(root().join("console")).unwrap() {
+        let at = e.unwrap().path();
+        let src = if at.ends_with("src") {
+            at
+        } else {
+            at.join("src")
+        };
+        if src.is_dir() {
+            walk(&src, &mut files);
+        }
+    }
+    let mut readers: Vec<String> = files
+        .into_keys()
+        .filter(|f| f.extension().is_some_and(|e| e == "rs"))
+        .filter(|f| fs::read_to_string(f).unwrap().contains("State::VettedList"))
+        .map(|f| f.strip_prefix(root()).unwrap().display().to_string())
+        .collect();
+    readers.sort_unstable();
+    assert_eq!(
+        readers,
+        [
+            "console/core/src/home.rs",
+            "console/ops/src/plugin.rs",
+            "console/ops/src/plugin/update.rs",
+        ]
+    );
+}
+
 /// On a fresh home the list on a feature that is on answers with 0: the
 /// store is absent, and its absence reads as no runs, not a failure.
 #[test]

@@ -123,6 +123,7 @@ fn edge(road: &Road, who: Who, read_only: bool, to: Vec<IpAddr>) -> Edge {
         bound: CALL_BOUND,
         held: Arc::default(),
         rules: Some(Arc::new(Rules::new(3, false))),
+        merges: None,
         pin: Ok(None),
         own: Arc::default(),
         read_only: false,
@@ -269,11 +270,11 @@ fn a_turns_change_has_the_lend_and_a_read_only_instance_the_reads() {
     }
 }
 
-/// An upstream that does not know the word of a call answers `scope`: the
-/// container is told that the upstream does not serve the call yet, the
-/// upstream read one request a call, and none under a wider word.
+/// An upstream that answers `scope` to every word: the container is told that
+/// the upstream does not serve the call yet. An issue write goes once, a call
+/// of the lend once more as `session`, and the next as `session` alone.
 #[test]
-fn an_upstream_that_does_not_know_the_word_is_told_and_asked_once() {
+fn an_upstream_that_does_not_know_the_word_is_told() {
     let road = road(&[SCOPE_ANSWER], true);
     let ends = asked(
         edge(&road, Who::Cycle, false, here()),
@@ -285,14 +286,60 @@ fn an_upstream_that_does_not_know_the_word_is_told_and_asked_once() {
             Reply::Outcome(p::Outcome::Forbidden, Some(Rule::NotServed))
         );
     }
-    assert_eq!(words(&road), ["cycle-issues", "cycle-lend", "cycle-lend"]);
+    let want = ["cycle-issues", "cycle-lend", "session", "session"];
+    assert_eq!(words(&road), want);
 }
 
-/// An upstream that refuses the permissions: each call ends not allowed, in
-/// the method's typed answer and with no cause of the supervisor's, and is
-/// asked once.
+/// An upstream that refuses the lend alone, for its permissions or its word:
+/// a cycle's and a turn's calls are answered under `session`, a write is made
+/// and counted once, and the lend is asked once for them all.
 #[test]
-fn an_upstream_that_refuses_the_permissions_is_not_allowed_and_asked_once() {
+fn a_refused_lend_is_answered_as_the_session_and_counted_once() {
+    for refusal in [
+        &[PERMISSIONS_ANSWER, FINE_ANSWER] as &'static [&'static [u8]],
+        &[SCOPE_ANSWER, FINE_ANSWER],
+    ] {
+        for who in [Who::Cycle, Who::Turn] {
+            let cycle = who == Who::Cycle;
+            let road = road(refusal, false);
+            let edge = edge(&road, who, false, here());
+            let rules = edge.rules.clone().expect("rules");
+            for end in asked(edge, vec![change(), runs(), runs()]) {
+                assert!(matches!(end, Reply::Answer(_)), "{end:?}");
+            }
+            let want = ["cycle-lend", "session", "session", "session"];
+            assert_eq!(words(&road), want);
+            assert_eq!(road.world.wrote().len(), 1);
+            assert_eq!(rules.hold().expect("the state").run, usize::from(cycle));
+        }
+    }
+}
+
+/// A session with the merge grant goes under no other word, its reads
+/// included, and a cycle's issue write under none but its own.
+#[test]
+fn a_merge_grants_calls_and_an_issue_write_go_once() {
+    for refusal in [
+        &[PERMISSIONS_ANSWER, FINE_ANSWER] as &'static [&'static [u8]],
+        &[SCOPE_ANSWER, FINE_ANSWER],
+    ] {
+        for (who, ask, word) in [
+            (Who::CycleMerge, change(), "cycle-lend"),
+            (Who::CycleMerge, runs(), "cycle-lend"),
+            (Who::Cycle, issue(), "cycle-issues"),
+        ] {
+            let road = road(refusal, true);
+            asked(edge(&road, who, false, here()), vec![ask]);
+            assert_eq!(words(&road), [word]);
+        }
+    }
+}
+
+/// An upstream that refuses the permissions of every word: each call ends not
+/// allowed, in the method's typed answer and with no cause of the
+/// supervisor's.
+#[test]
+fn an_upstream_that_refuses_the_permissions_is_not_allowed() {
     let road = road(&[PERMISSIONS_ANSWER], true);
     let ends = asked(
         edge(&road, Who::Cycle, false, here()),
@@ -305,7 +352,7 @@ fn an_upstream_that_refuses_the_permissions_is_not_allowed_and_asked_once() {
         let want = tehas_adapter_api::typed::encode(&Err::<(), _>(p::Outcome::Forbidden));
         assert_eq!(item, want.expect("encodes"));
     }
-    assert_eq!(words(&road), ["cycle-issues", "cycle-lend"]);
+    assert_eq!(words(&road), ["cycle-issues", "cycle-lend", "session"]);
     assert!(road.world.wrote().is_empty());
 }
 
@@ -347,19 +394,40 @@ fn a_write_that_may_have_been_made_is_never_told_as_not_served() {
 /// A call of two requests, one of them refused for the word and the other
 /// taken, before it or after it: a part of the call may be done, so it ends
 /// as the plugin ended it, and its count stays. Where both are refused for
-/// the word nothing was done, and the container is told so.
+/// the word nothing was done, and the container is told so. A call of the
+/// lend is asked once more, as `session`, before any of it counts as refused.
 #[test]
 fn a_call_served_in_part_is_never_told_as_not_served() {
     let not_served = Reply::Outcome(p::Outcome::Forbidden, Some(Rule::NotServed));
     let plain = typed(p::Outcome::Forbidden);
-    let cases: [(&'static [&'static [u8]], &Reply, usize); 4] = [
-        (&[FINE_ANSWER, SCOPE_ANSWER], &plain, 1),
-        (&[SCOPE_ANSWER, FINE_ANSWER], &plain, 1),
-        (&[b"", SCOPE_ANSWER], &plain, 1),
-        (&[SCOPE_ANSWER, SCOPE_ANSWER], &not_served, 0),
+    let issues = ["cycle-issues"; 2].as_slice();
+    let first = ["cycle-lend", "session", "session"].as_slice();
+    let second = ["cycle-lend", "cycle-lend", "session"].as_slice();
+    type Row<'a> = (&'static [&'static [u8]], &'a Reply, usize, &'a [&'a str]);
+    type Made = fn() -> (Port, &'static str, Item);
+    let cases: [(Made, [Row; 4]); 2] = [
+        (
+            comment,
+            [
+                (&[FINE_ANSWER, SCOPE_ANSWER], &plain, 1, issues),
+                (&[SCOPE_ANSWER, FINE_ANSWER], &plain, 1, issues),
+                (&[b"", SCOPE_ANSWER], &plain, 1, issues),
+                (&[SCOPE_ANSWER], &not_served, 0, issues),
+            ],
+        ),
+        (
+            change,
+            [
+                (&[FINE_ANSWER, SCOPE_ANSWER], &plain, 1, second),
+                (&[SCOPE_ANSWER, SCOPE_ANSWER, FINE_ANSWER], &plain, 1, first),
+                (&[b"", SCOPE_ANSWER], &plain, 1, second),
+                (&[SCOPE_ANSWER], &not_served, 0, first),
+            ],
+        ),
     ];
-    for (n, (answers, want, run)) in cases.into_iter().enumerate() {
-        for ask in [change(), comment()] {
+    for (ask, rows) in cases {
+        for (n, (answers, want, run, asks)) in rows.into_iter().enumerate() {
+            let ask = ask();
             let method = ask.1;
             let road = road_of(answers, 2, Some(Ends::Forbidden));
             let edge = edge(&road, Who::Cycle, false, here());
@@ -369,7 +437,7 @@ fn a_call_served_in_part_is_never_told_as_not_served() {
                 std::slice::from_ref(want),
                 "{n} {method}"
             );
-            assert_eq!(words(&road).len(), 2, "{n} {method}");
+            assert_eq!(words(&road), asks, "{n} {method}");
             assert_eq!(rules.hold().expect("the state").run, run, "{n} {method}");
         }
     }

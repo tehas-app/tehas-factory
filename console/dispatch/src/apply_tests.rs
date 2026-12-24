@@ -9084,6 +9084,164 @@ fn a_merge_that_lands_after_the_first_poll_is_done_at_the_next() {
     assert!(settles[0].contains("--action 3 --result ok"), "{settles:?}");
 }
 
+/// A merge that a person's session asked for: its row names the person and no
+/// cycle, so no lock holds it. The poll says who asked, leaves it while its
+/// call may be under way, and settles it by a read alone: it sends nothing,
+/// also where the merge is not there.
+#[test]
+fn a_merge_of_a_persons_session_is_settled_by_a_read_and_never_sent() {
+    let site = tehas_ports::fake::World::new().change(9, "work", |c| c.title("work"));
+    let merge = Write::Merge {
+        no: tehas_ports::ChangeNo::new(9).unwrap(),
+        head: site.head("work").unwrap(),
+        how: tehas_ports::MergeHow::Squash,
+    };
+    let mut t = world();
+    t.w.ports = Some(handles(&site));
+    let mut poll = |ago: i64| {
+        let now = tehas_core::time::now();
+        let mut row = open_write!(3, "change-merge", &merge);
+        row["issue"] = json!(9);
+        row["state"] = json!("attempted");
+        row["attempted_at"] = json!(now - ago);
+        row["args"]["person"] = json!("alice");
+        left_open(&t, json!([row]));
+        let (had, mut log) = (settled(&t).len(), Vec::new());
+        t.w.settle(now, &mut log);
+        (log.join("\n"), settled(&t).split_off(had))
+    };
+    // The call may run for 60 seconds from its attempt, and the site may
+    // show it 60 later.
+    for ago in [1, 59, 110] {
+        assert_eq!(poll(ago).1, [""; 0], "{ago}");
+    }
+    let (log, settles) = poll(130);
+    assert_eq!(settles, ["store journal-settle --action 3 --abandoned"]);
+    assert!(
+        log.contains("(change-merge on #9, asked in a session of alice, "),
+        "{log}"
+    );
+    site.merge_change(9, "alice");
+    // One that is there needs no wait.
+    let (log, settles) = poll(1);
+    assert!(settles[0].contains("--action 3 --result ok"), "{settles:?}");
+    assert!(log.contains("was done"), "{log}");
+    let sent = |c: &String| c.contains("journal-record") || c.starts_with("write");
+    assert!(!t.calls().iter().any(sent), "{:?}", t.calls());
+    let wrote = site.wrote();
+    assert!(
+        !wrote.iter().any(|w| matches!(w.what, Write::Merge { .. })),
+        "{wrote:?}"
+    );
+}
+
+/// The row of a merge of change 9, attempted long ago, that `$who` asked for:
+/// the member of its arguments that says so, and what that holds.
+macro_rules! merge_row {
+    ($write:expr, $kind:expr, $who:expr $(,)?) => {{
+        let (member, asked) = $who;
+        let mut row = open_write!(3, $kind, $write);
+        row["issue"] = json!(9);
+        row["state"] = json!("attempted");
+        row["attempted_at"] = json!(tehas_core::time::now() - 700);
+        row["args"][member] = asked;
+        row
+    }};
+}
+
+/// No poll sends a merge, so no line of one says that a poll decides it
+/// again or may send it: that it was not made, and who has to ask, of a
+/// cycle's as of a person's. The line of any other write is as it was.
+#[test]
+fn a_merge_that_was_not_made_must_be_asked_again_and_the_line_says_so() {
+    let site = tehas_ports::fake::World::new().change(9, "work", |c| c.title("work"));
+    site.push("next", "the next minor", "tehas-bot");
+    let no = tehas_ports::ChangeNo::new(9).unwrap();
+    let (head, how) = (site.head("work").unwrap(), tehas_ports::MergeHow::Squash);
+    let plain = Write::Merge {
+        no,
+        head: head.clone(),
+        how,
+    };
+    let onto = Write::MergeAs {
+        no,
+        head,
+        base: tehas_ports::Branch::new("main").unwrap(),
+        how,
+        subject: None,
+        drop_head: false,
+    };
+    let who = [
+        ("person", json!("alice")),
+        ("cycle", json!({"issue": 7, "attempt": 1})),
+    ];
+    let mut t = world();
+    t.w.ports = Some(handles(&site));
+    let mut said = |row: Value| {
+        left_open(&t, json!([row]));
+        let mut log = Vec::new();
+        t.w.settle(tehas_core::time::now(), &mut log);
+        assert_eq!(log.len(), 1, "{log:?}");
+        log.remove(0)
+    };
+    let never = |line: &str| !line.contains("decides it again") && !line.contains("may send it");
+    for who in who.clone() {
+        for (write, kind) in [(&plain, "change-merge"), (&onto, "change-merge-as")] {
+            let mut row = merge_row!(write, kind, who.clone());
+            let line = said(row.clone());
+            let ends = "did not happen (it is not there); it was not made and no poll sends it: the session that wants it must ask again";
+            assert!(line.ends_with(ends) && never(&line), "{line}");
+            row["state"] = json!("intended");
+            let line = said(row);
+            let ends = "(it was never attempted); it was not made and no poll sends it: the session that wants it must ask again";
+            assert!(line.ends_with(ends) && never(&line), "{line}");
+        }
+    }
+    // Merged into another branch, it waits for a person.
+    site.move_base(9, "next");
+    site.merge_change(9, "alice");
+    for who in who {
+        let line = said(merge_row!(&onto, "change-merge-as", who));
+        let then =
+            "--not-made`, and no poll sends a merge, so the session that wants it must ask again. ";
+        assert!(line.contains(then) && never(&line), "{line}");
+    }
+}
+
+/// The merge row of a cycle that still runs is the cycle's: the poll reads
+/// nothing for it and says nothing, though its call ended long ago. Once the
+/// cycle's lock is free it is settled as any other's. The lock is that of
+/// the cycle's issue, not of the pull request the row is on.
+#[test]
+fn a_merge_of_a_cycle_that_still_runs_is_left_alone() {
+    let site = tehas_ports::fake::World::new().change(9, "work", |c| c.title("work"));
+    let merge = Write::Merge {
+        no: tehas_ports::ChangeNo::new(9).unwrap(),
+        head: site.head("work").unwrap(),
+        how: tehas_ports::MergeHow::Squash,
+    };
+    site.merge_change(9, "tehas-bot");
+    let mut t = world();
+    t.w.ports = Some(handles(&site));
+    let held = cycle_lock(&t, 7);
+    let row = merge_row!(
+        &merge,
+        "change-merge",
+        ("cycle", json!({"issue": 7, "attempt": 1})),
+    );
+    left_open(&t, json!([row]));
+    let mut log = Vec::new();
+    for _ in 0..2 {
+        t.w.settle(tehas_core::time::now(), &mut log);
+    }
+    assert_eq!((&log[..], settled(&t)), (&[][..], vec![]));
+    drop(held);
+    t.w.settle(tehas_core::time::now(), &mut log);
+    let settles = settled(&t);
+    assert_eq!(settles.len(), 1, "{settles:?}");
+    assert!(settles[0].contains("--action 3 --result ok"), "{settles:?}");
+}
+
 /// The lost note "One." on issue 7, whose copy by an account the site does
 /// not vouch for stands there.
 fn copied() -> (World, tehas_ports::fake::World, Write) {

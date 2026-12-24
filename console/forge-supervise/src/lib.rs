@@ -12,6 +12,8 @@
 //!   again, so no byte of the container's reaches the host as it came.
 //! - `rules`: the relay's rules, held on a cycle's writes: the text as
 //!   posted, the cycle's scope and count, the time, and the make.
+//! - `merges`: the journal's row around a merge, behind a trait the
+//!   program fills, and the line between not sent and maybe made.
 //! - `person`: what holds the writes of a session on a person's own login:
 //!   no mark and no comment that starts work, and a line for each one sent.
 //! - `edge`: the socket's accept loop, and the calls it asks of the
@@ -27,6 +29,7 @@ pub mod allow;
 pub mod args;
 pub mod edge;
 pub mod lend;
+pub mod merges;
 pub mod person;
 pub mod rules;
 pub mod start;

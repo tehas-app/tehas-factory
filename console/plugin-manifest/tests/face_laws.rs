@@ -3,7 +3,7 @@
 
 use serde_json::{json, Value};
 use tehas_plugin_manifest::face::{
-    changes, name, read, taken_since, unasked, version_fits, Ask, Face, Fit, Kind,
+    changes, name, read, taken_since, unasked, version_fits, Ask, Body, Face, Fit, Kind,
 };
 
 fn manifest(asks: &[&str], more: impl serde::Serialize) -> Vec<u8> {
@@ -95,6 +95,63 @@ fn an_adapter_that_asks_for_nothing_is_shown_as_one_with_where_it_wants_to_go() 
     let more = json!({"origins": declared(&two[1..])});
     let f = read(&manifest(&["product"], more), "demo").unwrap();
     assert_eq!((f.kind, f.origins.len()), (Kind::Plugin, 1));
+}
+
+/// What an origin declares that it sends is told, of an adapter and of a
+/// plugin, in a form that two manifests can be held against each other by.
+#[test]
+fn an_origin_tells_its_methods_and_its_body() {
+    let one = |methods: Value, body: &str| {
+        json!({"api": {"url": "https://api.example.com", "credential": false,
+            "methods": methods, "body": body}})
+    };
+    let told = |origins: Value| {
+        let mut m: Value = serde_json::from_slice(&adapter(&[])).unwrap();
+        m["origins"] = origins.clone();
+        let of =
+            |m: &[u8]| read(m, "demo").map(|f| (f.origins[0].methods.clone(), f.origins[0].body));
+        let both = [
+            of(m.to_string().as_bytes()),
+            of(&manifest(&["product"], json!({"origins": origins}))),
+        ];
+        assert_eq!(both[0], both[1]);
+        both[0].clone()
+    };
+    let words = |w: &[&str]| w.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        told(one(json!(["GET"]), "none")),
+        Ok((words(&["GET"]), Body::None))
+    );
+    // Each once and in order, however the manifest has them.
+    assert_eq!(
+        told(one(json!(["POST", "GET", "POST"]), "bounded(2048)")),
+        Ok((words(&["GET", "POST"]), Body::Bounded(2048)))
+    );
+    assert_eq!(
+        told(one(json!(["GET"]), "bounded(0)")),
+        Ok((words(&["GET"]), Body::Bounded(0)))
+    );
+
+    // Any word in capitals is a method to the manifest's reader. What is shown
+    // to a person has an end.
+    let longest = "A".repeat(32);
+    assert_eq!(
+        told(one(json!([longest]), "none")),
+        Ok((vec![longest.clone()], Body::None))
+    );
+    let refused = |methods: Value| told(one(methods, "none")).unwrap_err().join("\n");
+    let why = refused(json!([format!("{longest}A")]));
+    assert_eq!(why, "origins[api].methods: a method is over 32 characters");
+    let many = |n: usize| {
+        let one = |i: usize| format!("{}{}", ["M", "N"][i / 32], "A".repeat(i % 32));
+        (0..n).map(one).collect::<Vec<_>>()
+    };
+    assert_eq!(told(one(json!(many(64)), "none")).unwrap().0.len(), 64);
+    let more: Vec<String> = many(64).into_iter().chain(["GET".to_owned()]).collect();
+    assert_eq!(
+        refused(json!(more)),
+        "origins[api].methods: more than 64 methods"
+    );
 }
 
 /// An origin that says no credential goes there is shown with one where the

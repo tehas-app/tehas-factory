@@ -536,6 +536,7 @@ mod tests {
             until: std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(4 << 30),
             request: None,
             bound: None,
+            narrower: None,
             resolved,
         }
     }

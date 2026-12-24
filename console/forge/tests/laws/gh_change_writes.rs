@@ -6,6 +6,7 @@ use tehas_adapter_api::sockets::Port;
 use tehas_adapter_api::typed::encode;
 use tehas_core::testdir::TestDir;
 use tehas_forge_supervise::args::{retyped, Call as Went};
+use tehas_forge_supervise::merges::Kept;
 use tehas_forge_supervise::wire::{self, Reply};
 use tehas_ports::fake::World;
 use tehas_ports::{
@@ -677,4 +678,38 @@ fn a_read_only_cycle_changes_no_change_and_says_so() {
         assert!(err.contains(": refused read-only: read-only: nothing was written"));
     }
     assert_eq!(world.wrote().len(), before);
+}
+
+/// The line a container types where the factory's journal did not send the
+/// merge: it ends with 1, says why, and nothing is merged. One that was not
+/// recorded is never told as maybe made.
+#[test]
+fn a_merge_the_journal_did_not_send_says_why() {
+    let world = world();
+    let pin = world.head("fix/x").unwrap();
+    let line = ["pr", "merge", "7", "--squash", "--match-head-commit"];
+    let line = [&line[..], &[pin.as_str()]].concat();
+    for (kept, why) in [
+        (
+            Kept::Unrecorded,
+            "not merged: the factory could not first keep a record of this merge, so nothing was sent. Ask again",
+        ),
+        (
+            Kept::Held,
+            "an earlier merge of this pull request may have been made, and its end is not known, so this one was not sent. Read #7 before you ask again",
+        ),
+    ] {
+        let forge = Forge::merging_by(&world, kept);
+        let (status, out, err) = run_gh(&forge.sock, &line);
+        assert_eq!((status, out.as_str()), (1, ""), "{err}");
+        assert!(err.contains(why), "{err}");
+        assert_eq!(err.contains("may have been made"), kept == Kept::Held);
+    }
+    let merged = || {
+        let mut wrote = world.wrote().into_iter();
+        wrote.any(|w| matches!(w.what, Write::MergeAs { .. }))
+    };
+    assert!(!merged());
+    assert_eq!(Forge::merging(&world).gh(&line), "");
+    assert!(merged());
 }

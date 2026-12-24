@@ -144,11 +144,16 @@ pub struct Refused {
     pub rc: i32,
 }
 
-/// One verb of the state store in its words, bounded and with its failure as
+/// The most one store call takes, and how long after it one that is told to
+/// end may still run.
+pub const STORE_BOUND: Duration = Duration::from_secs(20);
+pub const STORE_GRACE: Duration = Duration::from_secs(2);
+
+/// One verb of the state store in its words, held to `bound` and with its failure as
 /// tehas_core::call keeps it. The typed entry points are [`store`],
 /// [`store_said`] and [`store_try`]; this one is the journal's seam, which
 /// takes the words `tehas_core::journal` builds (T5 types that seam there).
-pub fn store_value(home: &Path, args: &[&str]) -> Result<Value, Value> {
+pub fn store_value(home: &Path, args: &[&str], bound: Duration) -> Result<Value, Value> {
     let program = home.join("libexec/store");
     let program = program.to_string_lossy();
     if !call::store_executable(&program) {
@@ -156,13 +161,7 @@ pub fn store_value(home: &Path, args: &[&str]) -> Result<Value, Value> {
         return Err(call::store_failed(78, "absent", &line));
     }
     let extra = [("TEHAS_HOME", home.to_str().unwrap_or(""))];
-    call::store(
-        &program,
-        args,
-        Duration::from_secs(20),
-        Duration::from_secs(2),
-        &extra,
-    )
+    call::store(&program, args, bound, STORE_GRACE, &extra)
 }
 
 fn refused(f: Value) -> Refused {
@@ -184,19 +183,19 @@ fn with_words<T>(call: &Verb, f: impl FnOnce(&[&str]) -> T) -> T {
 
 /// One verb of the state store, its JSON answer or the word of its failure.
 pub fn store(home: &Path, call: &Verb) -> Result<Value, String> {
-    with_words(call, |a| store_value(home, a)).map_err(|f| refused(f).word)
+    with_words(call, |a| store_value(home, a, STORE_BOUND)).map_err(|f| refused(f).word)
 }
 
 /// One verb of the state store, the word, line and status of its failure.
 pub fn store_said(home: &Path, call: &Verb) -> Result<Value, Refused> {
-    with_words(call, |a| store_value(home, a)).map_err(refused)
+    with_words(call, |a| store_value(home, a, STORE_BOUND)).map_err(refused)
 }
 
 /// tehas_store_try: asked again, a second apart, while the store is busy or
 /// did not answer in time.
 pub fn store_try(home: &Path, tries: u32, call: &Verb) -> Result<Value, Refused> {
     call::store_try(tries, Duration::from_secs(1), || {
-        with_words(call, |a| store_value(home, a))
+        with_words(call, |a| store_value(home, a, STORE_BOUND))
     })
     .map_err(refused)
 }

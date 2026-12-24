@@ -125,6 +125,7 @@ impl Roads {
             bound: Duration::from_secs(30),
             held: Arc::new(Held::default()),
             rules: Some(rules.clone()),
+            merges: None,
             pin,
             own: Arc::default(),
             read_only: false,

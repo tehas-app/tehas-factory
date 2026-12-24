@@ -41,6 +41,7 @@ pub mod index;
 pub mod last_attempt;
 pub mod lock;
 pub mod loose;
+pub mod merges;
 pub mod pin;
 pub mod prepare;
 pub mod progress;

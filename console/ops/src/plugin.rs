@@ -790,14 +790,129 @@ fn list_covers(list: &VettedList, plugin: &str, commit: &str) -> bool {
         .any(|p| p.name == plugin && p.vetted.as_ref().is_some_and(|e| e.commit == commit))
 }
 
-/// The accepted signed vetted list the host keeps: the bytes the update
-/// stored under `state/vetted/`, read again through the same reader that
-/// let them in. Bytes that no longer read answer nothing, as no list: the
-/// host falls back to the release's defaults, never to a guess.
-fn stored_list(home: &Path) -> Option<VettedList> {
-    let at = tehas_core::home::Home::new(home).state(tehas_core::home::State::VettedList);
-    let bytes = std::fs::read(at).ok()?;
-    tehas_core::plugin::vetted::parse(&bytes).ok()
+/// The stored files of the signed vetted list, each None when the host has no
+/// such file: the bytes under `state/vetted/`, read again through the reader
+/// that let them in.
+struct Stored {
+    /// What a host before 2.3 stored.
+    older: Option<VettedList>,
+    /// The list of 2.3, with its own bytes.
+    list: Option<(VettedList, Vec<u8>)>,
+}
+
+/// A stored file that is there and does not read, or no longer parses. It is
+/// never taken for a file that is not there: what it withdrew, and the
+/// lowest serial the host may take, are then not known.
+#[derive(Debug)]
+struct Unread {
+    /// Each such file, with why.
+    files: Vec<(PathBuf, String)>,
+    /// The serial of the other file, when that one reads.
+    known: Option<u64>,
+}
+
+impl Stored {
+    fn read(home: &Path) -> Result<Stored, Unread> {
+        use tehas_core::home::{Home, State};
+        let mut files = Vec::new();
+        let mut one = |file: State| {
+            let at = Home::new(home).state(file);
+            let read = match std::fs::read(&at) {
+                // A link to nothing is there, and does not read.
+                Err(_) if std::fs::symlink_metadata(&at).is_err_and(|e| gone(&e)) => return None,
+                Err(e) => Err(e.to_string()),
+                Ok(bytes) => tehas_core::plugin::vetted::parse(&bytes).map(|l| (l, bytes)),
+            };
+            read.map_err(|why| files.push((at, why))).ok()
+        };
+        let older = one(State::OlderVettedList).map(|(list, _)| list);
+        let stored = Stored {
+            older,
+            list: one(State::VettedList),
+        };
+        if files.is_empty() {
+            return Ok(stored);
+        }
+        let known = stored.floor();
+        Err(Unread { files, known })
+    }
+
+    /// The serial no fetched list may be below: the higher of the two.
+    fn floor(&self) -> Option<u64> {
+        let list = self.list.as_ref().map(|(l, _)| l.serial);
+        self.older.as_ref().map(|l| l.serial).max(list)
+    }
+}
+
+fn gone(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::NotFound
+}
+
+impl Unread {
+    /// Each file with why it does not read.
+    fn files(&self) -> Vec<String> {
+        self.files
+            .iter()
+            .map(|(at, why)| format!("{} does not read: {why}", at.display()))
+            .collect()
+    }
+
+    /// What `tehas update` says: the files, what follows, and what a person
+    /// can do. To move a file away is theirs alone, for it gives up what the
+    /// file withdrew and its serial, and the words say what is left of both.
+    fn lines(&self) -> Vec<String> {
+        let mut lines: Vec<String> = self
+            .files()
+            .into_iter()
+            .map(|f| format!("plugins: {f}"))
+            .collect();
+        lines.push(
+            "plugins: so no signed list is in force and no new one is taken, as the lowest serial to take is not known; plugins that run go on"
+                .to_string(),
+        );
+        let (them, content, away) = match self.files.len() {
+            1 => ("the file", "its content is", "it"),
+            _ => ("the files", "their content is", "them"),
+        };
+        let left = match self.known {
+            Some(n) => format!(
+                "The other file's serial {n} still holds, and no list below it is taken, though the lost list may have had a higher one"
+            ),
+            None => "No serial is left then: the floor begins anew with the next signed list, whatever its serial".to_string(),
+        };
+        lines.push(format!(
+            "plugins: the way out: make {them} readable and run tehas update again. Only if {content} lost, move {away} away first: the host then forgets what the lost list withdrew until it takes a new list. {left}"
+        ));
+        lines
+    }
+}
+
+/// The accepted signed vetted list in force on the host. One that came from
+/// 2.2 has the older file alone until its first list of 2.3, and both after
+/// it. When either file does not read there is no list, and the host runs on
+/// the release's defaults: never on the other file alone, which may still
+/// have what the lost one withdrew.
+fn stored_list(home: &Path) -> Result<Option<VettedList>, Unread> {
+    let Stored { older, list } = Stored::read(home)?;
+    Ok(match list {
+        None => older,
+        Some((list, _)) => Some(tehas_core::plugin::vetted::pair::in_force(
+            list,
+            older.as_ref(),
+        )),
+    })
+}
+
+/// [`stored_list`] for the command `what`: the one way every reader gets it.
+/// A file that does not read is said on standard error, and is no list.
+fn list_for(home: &Path, what: &str) -> Option<VettedList> {
+    stored_list(home).unwrap_or_else(|unread| {
+        for file in unread.files() {
+            eprintln!("{what}: {file}");
+        }
+        eprintln!("{what}: so no signed list is in force; tehas update says the way out");
+        None
+    })
 }
 
 /// The list's vetted entry of `plugin` standing at `commit`: the entry the
@@ -1176,7 +1291,7 @@ fn review_main(
     // The approval question goes to the stored list, not a path of its
     // own: the entry of this plugin at this commit, when the update
     // accepted one.
-    let accepted = stored_list(home);
+    let accepted = list_for(home, "tehas plugin review");
     let entry = accepted
         .as_ref()
         .and_then(|l| vetted_entry(l, &pin.name, &commit));
@@ -1235,7 +1350,11 @@ enum Move<'a> {
 fn moved(given: &change::Given, get: &dyn Fn(&str) -> String, by: &Caller, asked: Move) -> u8 {
     let home = given.home;
     let models = tehas_core::models::ModelFile::read(&tehas_core::models::host_path());
-    let accepted = stored_list(home);
+    let what = match &asked {
+        Move::Update(_) => "tehas plugin update",
+        Move::Enable(_) => "tehas plugin enable",
+    };
+    let accepted = list_for(home, what);
     let look = review::Given {
         home,
         get,
@@ -1353,7 +1472,12 @@ pub fn main(given: &[String], by: &Caller) -> u8 {
             );
             // The adapter's row reads its serial from the list the update
             // stored, through the same reader, when the host has one.
-            let accepted = stored_list(&home);
+            // With the feature off no update looks at the list, so nothing
+            // is said of it here either.
+            let accepted = match &held {
+                None => list_for(&home, what),
+                Some(_) => stored_list(&home).ok().flatten(),
+            };
             mark_external(&mut rows, accepted.as_ref());
             if held.is_none() {
                 mark_versions(&mut rows, &|name| versions::read(&home, name));
@@ -2076,20 +2200,94 @@ mod tests {
     #[test]
     fn the_stored_list_is_read_back_or_there_is_no_list() {
         let home = TestDir::new("plugin-stored-list");
-        assert!(stored_list(&home).is_none(), "an empty home holds no list");
+        assert!(
+            stored_list(&home).unwrap().is_none(),
+            "an empty home holds no list"
+        );
         let at =
             tehas_core::home::Home::new(home.path()).state(tehas_core::home::State::VettedList);
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
         let commit = "f".repeat(40);
         let list = signed_list(9, "github", &commit);
         std::fs::write(&at, serde_json::to_vec(&list).unwrap()).unwrap();
-        let read = stored_list(&home).expect("the stored list reads");
+        let read = stored_list(&home).unwrap().expect("the stored list reads");
         assert_eq!(read, list, "the stored list reads back whole");
         std::fs::write(&at, "no list at all").unwrap();
         assert!(
-            stored_list(&home).is_none(),
+            stored_list(&home).is_err(),
             "bytes that do not read answer no list"
         );
+    }
+
+    /// Every reader gets its list from [`stored_list`]: the older file alone
+    /// before the first new list, the new one after it, and what a newer
+    /// older file blocks or drops once the host was back on 2.2. A new file
+    /// that no longer reads is no list, never the older one.
+    #[test]
+    fn the_stored_list_is_read_out_of_both_files() {
+        use tehas_core::home::{Home, State};
+        let home = TestDir::new("plugin-stored-lists");
+        let write = |file: State, bytes: &[u8]| {
+            let at = Home::new(home.path()).state(file);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, bytes).unwrap();
+        };
+        let put = |file: State, list: &VettedList| write(file, &serde_json::to_vec(list).unwrap());
+        let floor = || Stored::read(&home).unwrap().floor();
+        assert_eq!(floor(), None);
+        let commit = "f".repeat(40);
+        let older = signed_list(9, "github", &"e".repeat(40));
+        put(State::OlderVettedList, &older);
+        assert_eq!(stored_list(&home).unwrap().as_ref(), Some(&older));
+        let list = signed_list(9, "github", &commit);
+        put(State::VettedList, &list);
+        assert_eq!(stored_list(&home).unwrap().as_ref(), Some(&list));
+        let mut back = signed_list(10, "github", &commit);
+        back.plugins.clear();
+        put(State::OlderVettedList, &back);
+        let held = stored_list(&home).unwrap().expect("a list");
+        assert!(vetted_entry(&held, "github", &commit).is_none());
+        assert_eq!(floor(), Some(10));
+        put(State::VettedList, &signed_list(10, "github", &commit));
+        let held = stored_list(&home).unwrap().expect("a list");
+        assert!(vetted_entry(&held, "github", &commit).is_some());
+    }
+
+    /// A stored file that is there and does not read, or does not parse, is
+    /// no list, whatever the other one says. The older file here withdrew the
+    /// plugin after the other vetted it: the other alone would vet it again.
+    #[test]
+    fn a_stored_file_that_does_not_read_is_no_list_and_not_an_absent_one() {
+        use tehas_core::home::{Home, State};
+        let commit = "f".repeat(40);
+        let vetted = signed_list(5, "github", &commit);
+        let mut withdrew = signed_list(6, "github", &commit);
+        withdrew.plugins.clear();
+        for lost in [State::OlderVettedList, State::VettedList] {
+            let home = TestDir::new("plugin-stored-unread");
+            let at = |file| Home::new(home.path()).state(file);
+            std::fs::create_dir_all(at(lost).parent().unwrap()).unwrap();
+            for (file, list) in [
+                (State::VettedList, &vetted),
+                (State::OlderVettedList, &withdrew),
+            ] {
+                std::fs::write(at(file), serde_json::to_vec(list).unwrap()).unwrap();
+            }
+            let held = stored_list(&home).unwrap().expect("a list");
+            assert!(vetted_entry(&held, "github", &commit).is_none());
+            let known = match lost {
+                State::VettedList => 6,
+                _ => 5,
+            };
+            for (what, spoil) in update::tests::SPOILS {
+                spoil(&at(lost));
+                let unread = stored_list(&home).expect_err(what);
+                assert_eq!(unread.known, Some(known), "{what}");
+                assert_eq!(unread.files.len(), 1, "{what}");
+                assert_eq!(unread.files[0].0, at(lost), "{what}");
+                assert!(list_for(&home, "a test").is_none(), "{what}");
+            }
+        }
     }
 
     /// The entry the approval question and the listing ask about: the
@@ -2313,7 +2511,7 @@ mod tests {
             tehas_core::home::Home::new(home.path()).state(tehas_core::home::State::VettedList);
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
         std::fs::write(&at, serde_json::to_vec(&taken).unwrap()).unwrap();
-        let stored = stored_list(&home).expect("the stored list reads");
+        let stored = stored_list(&home).unwrap().expect("the stored list reads");
         let row = adapter_row(home.path(), &vars(&[]), RELEASE_PIN, Some(&stored));
         let all = serde_json::from_str::<serde_json::Value>(&adapter_dump(row)).unwrap();
         assert_eq!(

@@ -10,7 +10,7 @@ pub mod settle;
 use crate::read_only;
 use serde_json::{json, Value};
 use tehas_ports::{
-    At, Blobs, Blueprints, Board, CodeHost, Got, Outcome, Passing, Receipt, Sent, Sha256,
+    At, Blobs, Blueprints, Board, ChangeNo, CodeHost, Got, Outcome, Passing, Receipt, Sent, Sha256,
     TicketKey, Tickets, Write, Writes,
 };
 
@@ -69,6 +69,21 @@ pub fn issue_of(w: &Write) -> Option<i64> {
         .filter(|n| (1..=ISSUE_MAX).contains(n))
 }
 
+/// The change a merge of either form merges; None for any other write.
+fn merged(w: &Write) -> Option<ChangeNo> {
+    match w {
+        Write::Merge { no, .. } | Write::MergeAs { no, .. } => Some(*no),
+        _ => None,
+    }
+}
+
+/// Whether `write` waits while the end of `earlier` is not known: it sets
+/// otherwise what that one sets, or both merge the same change, whatever
+/// their form or head, so no merge is sent again on a lost answer.
+fn waits_for(write: &Write, earlier: &Write) -> bool {
+    write.undoes(earlier) || merged(write).is_some_and(|no| merged(earlier) == Some(no))
+}
+
 /// How a poll's journaled write ended, as its caller logs it.
 #[derive(Debug, PartialEq)]
 pub enum Wrote {
@@ -80,7 +95,7 @@ pub enum Wrote {
     /// settles it first (#1754). The reason as `Failed` has it, and the row
     /// this very write left unknown: None when nothing was sent now.
     Unknown(String, Option<RowId>),
-    /// Not made: an earlier write that sets it otherwise may still land.
+    /// Not made: an earlier write it waits for may still land.
     Held(Hold),
     /// Not made: the journal could not record it.
     Unrecorded,
@@ -116,8 +131,9 @@ pub enum Journaled {
     /// the answer and the later read both.
     AnsweredUnrecorded(Receipt),
     /// Not sent, and no row made: a write that sets the same state otherwise
-    /// has an unknown end, and could land after this one. It waits until
-    /// that row is settled, and the caller decides it again then.
+    /// has an unknown end, and could land after this one, or an earlier merge
+    /// of the same change has one. It waits until that row is settled, and
+    /// the caller decides it again then.
     Held(Hold),
     /// Not made: the open rows could not be read, and one of them may be a
     /// write this one would undo.
@@ -224,6 +240,10 @@ pub struct Journal<'a> {
     /// The cycle whose action this is, its issue and attempt: a poll's settle
     /// leaves the action of a cycle whose lock is held.
     pub cycle: Option<(u64, u64)>,
+    /// The login of the person whose session asked for this action. Its row
+    /// says so, and then it is never the factory's own; None for the
+    /// factory's.
+    pub person: Option<&'a str>,
 }
 
 impl Journal<'_> {
@@ -273,7 +293,7 @@ impl Journal<'_> {
         if !self.begun(store) {
             return Journaled::Unrecorded;
         }
-        if row.sets_state() || row.edits() {
+        if row.sets_state() || row.edits() || merged(&row).is_some() {
             match self.held(store, &row) {
                 Some(None) => {}
                 Some(Some(hold)) => return Journaled::Held(hold),
@@ -286,6 +306,9 @@ impl Journal<'_> {
         let mut call = json!({"repo": self.repo});
         if let Some((n, attempt)) = self.cycle {
             call["cycle"] = json!({"issue": n, "attempt": attempt});
+        }
+        if let Some(login) = self.person {
+            call["person"] = json!(login);
         }
         let item = item
             .filter(|_| matches!(write, Write::EditComment { .. }))
@@ -345,9 +368,9 @@ impl Journal<'_> {
         }
     }
 
-    /// The open row whose write may still land and undo `write`. One that
-    /// was never attempted cannot, nor one of another project. None when the
-    /// journal could not be read.
+    /// The open row that holds `write` ([`waits_for`]). One that was never
+    /// attempted cannot, nor one of another project. None when the journal
+    /// could not be read.
     fn held(&self, store: Store, write: &Write) -> Option<Option<Hold>> {
         let open = store(&["journal-open"]).ok()?;
         let rows = open.get("actions").and_then(Value::as_array)?;
@@ -356,7 +379,7 @@ impl Journal<'_> {
                 && a.pointer("/args/repo").and_then(Value::as_str) == Some(self.repo)
                 && a.pointer("/args/write")
                     .and_then(|w| serde_json::from_value::<Write>(w.clone()).ok())
-                    .is_some_and(|earlier| write.undoes(&earlier))
+                    .is_some_and(|earlier| waits_for(write, &earlier))
         });
         Some(earlier.map(|a| {
             let said = a.pointer("/evidence/ended").and_then(Value::as_i64);
@@ -464,6 +487,7 @@ mod tests {
             poll_at,
             row_not_begun: begun,
             cycle,
+            person: None,
         }
     }
 
@@ -601,7 +625,7 @@ mod tests {
     #[test]
     fn a_merge_that_names_the_changes_branch_is_done_and_its_caller_hears_it() {
         let merge = Write::MergeAs {
-            no: tehas_ports::ChangeNo::new(50).unwrap(),
+            no: ChangeNo::new(50).unwrap(),
             head: tehas_ports::CommitId::new("a".repeat(40)).unwrap(),
             base: tehas_ports::Branch::new("main").unwrap(),
             how: tehas_ports::MergeHow::Squash,
@@ -714,6 +738,95 @@ mod tests {
         }
         assert_eq!(beside(Some(&open), &edit(8, "One.", "1")).1, 1);
         assert_eq!(beside(None, &edit(7, "One.", "2")), (Journaled::Unasked, 0));
+    }
+
+    fn merge_as(no: u64, head: &str) -> Write {
+        Write::MergeAs {
+            no: ChangeNo::new(no).unwrap(),
+            head: tehas_ports::CommitId::new(head.repeat(40)).unwrap(),
+            base: tehas_ports::Branch::new("main").unwrap(),
+            how: tehas_ports::MergeHow::Squash,
+            subject: None,
+            drop_head: true,
+        }
+    }
+
+    fn merge(no: u64, head: &str) -> Write {
+        Write::Merge {
+            no: ChangeNo::new(no).unwrap(),
+            head: tehas_ports::CommitId::new(head.repeat(40)).unwrap(),
+            how: tehas_ports::MergeHow::Squash,
+        }
+    }
+
+    /// A merge waits for an open merge of the same change, in either form and
+    /// at any head, and goes once that row is closed. A row never attempted,
+    /// one of another change or project, and a write of another kind hold
+    /// none. While the open rows cannot be read no merge is sent.
+    #[test]
+    fn a_merge_waits_for_an_open_merge_of_the_same_change() {
+        let open = |state: &str, repo: &str, write: &Write| {
+            json!({"actions": [
+                {"id": 3, "state": state, "args": {"repo": repo, "write": write},
+                 "attempted_at": 90, "evidence": {"ended": 100}},
+            ]})
+            .to_string()
+        };
+        let held = || (Journaled::Held(Hold { row: 3, ended: 100 }), 0);
+        let done = || (Journaled::Answered(Ok(Receipt::Done)), 1);
+        for earlier in [merge(50, "a"), merge_as(50, "a")] {
+            for next in [
+                merge(50, "a"),
+                merge_as(50, "a"),
+                merge(50, "b"),
+                merge_as(50, "b"),
+            ] {
+                for state in ["attempted", "unknown"] {
+                    let open = open(state, "a/b", &earlier);
+                    assert_eq!(beside(Some(&open), &next), held(), "{state} {next:?}");
+                }
+                for open in [
+                    open("intended", "a/b", &earlier),
+                    open("unknown", "a/c", &earlier),
+                    json!({"actions": []}).to_string(),
+                ] {
+                    assert_eq!(beside(Some(&open), &next), done(), "{open} {next:?}");
+                }
+                assert_eq!(beside(None, &next), (Journaled::Unasked, 0));
+            }
+            let open = open("unknown", "a/b", &earlier);
+            assert_eq!(beside(Some(&open), &merge(51, "a")), done());
+            assert_eq!(beside(Some(&open), &note()), done());
+            let draft = Write::SetDraft {
+                no: ChangeNo::new(50).unwrap(),
+                draft: true,
+            };
+            assert_eq!(beside(Some(&open), &draft), done());
+        }
+    }
+
+    /// The row of a write a person's session asked for names that person and
+    /// no cycle; one of the factory's own names no person.
+    #[test]
+    fn a_row_says_that_a_persons_session_asked() {
+        for (person, want) in [
+            (Some("alice"), json!({"repo": "a/b", "person": "alice"})),
+            (None, json!({"repo": "a/b"})),
+        ] {
+            let (mut at, mut no_row, mut asked) = (0, false, vec![]);
+            let mut j = journal(&mut at, &mut no_row, None);
+            j.person = person;
+            let mut w = script(vec![Ok(Receipt::Done)]);
+            j.send(
+                &mut |a| taken(&mut asked, a),
+                &merge(50, "a"),
+                &mut w,
+                &NoBlobs,
+            );
+            let record = asked.iter().find(|a| a[0] == "journal-record").unwrap();
+            let args: Value = serde_json::from_str(flag(record, "--args")).unwrap();
+            assert_eq!(args, want);
+        }
     }
 
     /// A journal that does not say what is open holds a write of a state.

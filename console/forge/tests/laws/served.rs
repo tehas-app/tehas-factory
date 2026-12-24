@@ -11,10 +11,11 @@ use tehas_adapter_api::sockets::{Serve, Socket};
 use tehas_core::testdir::TestDir;
 use tehas_forge_supervise::edge::{Edge, Held};
 use tehas_forge_supervise::lend::{Lender, Source, Who};
+use tehas_forge_supervise::merges::{Kept, Merges, Sending};
 use tehas_forge_supervise::rules::Rules;
 use tehas_forge_supervise::start::{self, Running};
 use tehas_ports::fake::{FakeSite, World};
-use tehas_ports::{self as p, At, Caller, Mark, MarkName, Secret, Token};
+use tehas_ports::{self as p, At, Caller, Mark, MarkName, Secret, Token, Write};
 
 use crate::common::{run_at, run_gh};
 
@@ -24,6 +25,19 @@ impl Lender for Lends {
     fn token(&self, _from: Source) -> Option<Token> {
         let until = At::new(tehas_core::time::now() + 900);
         Some(Token::new(Secret::new("lent".to_string()), until))
+    }
+}
+
+/// A journal that keeps nothing: it sends each merge where it is `Asked`, and
+/// else says why it did not. The store's own is tehas-cycle's.
+struct Plays(Kept);
+
+impl Merges for Plays {
+    fn merge(&self, _: &Write, _: Instant, send: Sending<'_>) -> Kept {
+        if self.0 == Kept::Asked {
+            let _ = send();
+        }
+        self.0
     }
 }
 
@@ -37,20 +51,25 @@ pub struct Forge {
 
 impl Forge {
     pub fn on(world: &World) -> Forge {
-        Forge::with(world, false, Who::Cycle)
+        Forge::with(world, false, Who::Cycle, Kept::Asked)
     }
 
     /// The same where the project lets a cycle merge.
     pub fn merging(world: &World) -> Forge {
-        Forge::with(world, false, Who::CycleMerge)
+        Forge::merging_by(world, Kept::Asked)
+    }
+
+    /// The same, where the journal does with each merge as `kept` says.
+    pub fn merging_by(world: &World, kept: Kept) -> Forge {
+        Forge::with(world, false, Who::CycleMerge, kept)
     }
 
     /// The same on an instance that writes nothing.
     pub fn read_only(world: &World) -> Forge {
-        Forge::with(world, true, Who::Cycle)
+        Forge::with(world, true, Who::Cycle, Kept::Asked)
     }
 
-    fn with(world: &World, read_only: bool, who: Who) -> Forge {
+    fn with(world: &World, read_only: bool, who: Who, kept: Kept) -> Forge {
         use std::os::unix::fs::DirBuilderExt;
         let served = Served::temp(Arc::new(FakeSite::new(world))).expect("served");
         let dir = TestDir::short();
@@ -70,6 +89,7 @@ impl Forge {
             bound: Duration::from_secs(30),
             held: Arc::new(Held::default()),
             rules: Some(Arc::new(Rules::new(3, read_only))),
+            merges: Some(Arc::new(Plays(kept))),
             pin: Ok(None),
             own: Arc::default(),
             read_only,

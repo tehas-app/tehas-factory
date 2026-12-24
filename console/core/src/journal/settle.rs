@@ -130,17 +130,20 @@ pub fn by_marks(row: &Write, marks: &[tehas_ports::Mark]) -> Option<Found> {
     Some(found(marks.contains(mark) == on))
 }
 
-/// `MergeAs`: the row's change as read now, `change`, is merged at the
-/// row's head into the row's base. Whose merge it was is not asked: merged
-/// there is what the write asks for. Merged at that head into another branch
-/// it may be the row's own merge, made as somebody changed the base: the
-/// write stays maybe and is never sent again. Open, closed unmerged or
+/// `Merge` and `MergeAs`: the row's change as read now, `change`, is merged at
+/// the row's head, and into the row's base where it names one: a `Merge` names
+/// none, so any base is the one it asks for. Whose merge it was is not asked:
+/// merged there is what the write asks for. Merged at that head into another
+/// branch it may be the row's own merge, made as somebody changed the base:
+/// the write stays maybe and is never sent again. Open, closed unmerged or
 /// merged at another head, it is not the merge the row asks for, and the
-/// caller decides afresh from the same read. A branch the site
-/// named is not in the row; the caller that wants it reads the branch.
+/// caller decides afresh from the same read. A branch the site named is not in
+/// the row; the caller that wants it reads the branch.
 pub fn by_merge(row: &Write, change: &ChangeDigest) -> Option<Found> {
-    let Write::MergeAs { no, head, base, .. } = row else {
-        return None;
+    let (no, head, base) = match row {
+        Write::Merge { no, head, .. } => (no, head, None),
+        Write::MergeAs { no, head, base, .. } => (no, head, Some(base)),
+        _ => return None,
     };
     if change.no != *no {
         return None;
@@ -149,7 +152,7 @@ pub fn by_merge(row: &Write, change: &ChangeDigest) -> Option<Found> {
     if !merged || change.head_commit != *head {
         return Some(Found::NotSent);
     }
-    Some(match change.base == *base {
+    Some(match base.is_none_or(|base| change.base == *base) {
         true => Found::Landed,
         false => Found::Elsewhere,
     })
@@ -376,7 +379,9 @@ fn look(write: &Write, h: &mut Handles, since: At, bound: Bound) -> Got<Option<F
         Write::MarkChange { no, .. } | Write::UnmarkChange { no, .. } => {
             by_marks(write, &digest(*no, h, bound)?.marks)
         }
-        Write::MergeAs { no, .. } => by_merge(write, &digest(*no, h, bound)?),
+        Write::Merge { no, .. } | Write::MergeAs { no, .. } => {
+            by_merge(write, &digest(*no, h, bound)?)
+        }
         Write::SetDraft { no, .. } => by_draft(write, &digest(*no, h, bound)?),
         Write::CommentChange { no, .. } => {
             let change = h.code_host.change(*no, bound)?;
@@ -880,6 +885,28 @@ mod tests {
             *base = Branch::new("next").unwrap();
         }
         assert_eq!(read(&into_next, &mut h, since, bound), Some(Found::Landed));
+    }
+
+    /// A merge that names no base is read by its change's state at its head
+    /// alone: into whichever base it was merged, it is there.
+    #[test]
+    fn a_merge_that_names_no_base_is_read_at_its_head() {
+        let world = World::new().change(9, "work", |c| c.title("work"));
+        world.push("next", "the next minor", FACTORY);
+        let head = world.head("work").unwrap();
+        let of = |head: &CommitId| Write::Merge {
+            no: change(),
+            head: head.clone(),
+            how: MergeHow::Squash,
+        };
+        let mut h = handles(&world);
+        let (since, bound) = (world.now(), Bound::new(50).unwrap());
+        assert_eq!(read(&of(&head), &mut h, since, bound), Some(Found::NotSent));
+        world.move_base(9, "next");
+        world.merge_change(9, FACTORY);
+        assert_eq!(read(&of(&head), &mut h, since, bound), Some(Found::Landed));
+        let other = of(&CommitId::new("a".repeat(40)).unwrap());
+        assert_eq!(read(&other, &mut h, since, bound), Some(Found::NotSent));
     }
 
     /// A change is a draft, or ready, as the row asks, or it is not.

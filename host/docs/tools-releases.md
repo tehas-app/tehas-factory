@@ -366,6 +366,27 @@ alone. Under its top folder a tarball carries, beside the programs:
 | `libexec/adapter/dist/routes.json`, `libexec/adapter/dist/operations.json` | the adapter's route table and its persisted operations, which the host reads beside the component; the pack carries all three from the one checked plugin package and refuses a table whose hash is not the `routes_sha256` of the default entry of the pinned component |
 | `libexec/adapter/kit/` | the release's kit, when the pinned component's package carries one: `kit.json` and the `bin/` of the programs it names, which the pack stages as 644 beside the component and holds to the `kit_sha256` the default entry of the pinned component names; `install.sh` holds the folder to that entry before its first write, installs the kit.json as 644 and each program as 755 in the names of its own table, and sweeps the home's folder when the entry names none |
 
+Before it builds, the workflow compares the public names in `api/` (the
+commands, flags, settings, fields and schemas) with those of the release
+before: the nearest older published release of the same `X.Y`. A draft does not
+count, nor does a tag whose run was stopped, so the next tag still answers for
+the names a stopped one lost. The first release of an `X.Y` has none before
+it, and passes. A `vX.Y.0` and its prereleases may add names; a patch may not.
+A removed name, or any changed one, stops the run before anything is
+published, a bound that only became wider too. The run's summary lists every
+difference and marks each one that stopped it. A list of releases that cannot
+be read stops the run as well, and no input or setting skips the comparison.
+
+After a red run a person decides. A name that went by mistake is put back, and
+the next number is tagged. A break that is wanted needs a reviewed change of
+the check itself, in the workflow or in `console/xtask/src/api_changes.rs`, in
+the commit that is tagged, and a new tag. A published release is never
+withdrawn or made a draft for it.
+
+`cargo xtask api-changes <tag>` compares by hand in a checkout that has the
+tags: with the nearest older tag, as its first line says, or with
+`--published <file>`, the published names one a line, as the workflow does.
+
 The signature of a package covers every file of it, and its comment names
 the file it signs. The two packages hold the same files: the pack reads the
 two written files back and compares them entry by entry before either is

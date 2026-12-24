@@ -469,7 +469,7 @@ what = "v3 R12: no type check is switched off in Python: no type-ignore comment 
 pattern = '''#\s*type:\s*ignore|\btyping\.Any\b|from\s+typing\s+import\s+[^\n]*\bAny\b'''
 files = ["scripts/**/*.py"]
 max = 0
-why = "New at the v3 move at 0: the Python here is the standard's two vendored scripts, taken byte for byte and pinned by hash and never edited here, and the two repository scripts, the settings check and the pull-request merge script, glue of the gate. mypy --strict is not in CI over them yet, and no person edits the vendored pair; new Python enters typed, as R12 asks of new code, and this check is the mechanical hold until the checker job of the standard's CI table comes to this repository. A type-ignore comment or an Any in any of these files is a rise."
+why = "New at the v3 move at 0: the Python here is the standard's four vendored scripts, taken byte for byte and pinned by hash and never edited here, and the two repository scripts, the settings check and the pull-request merge script, glue of the gate. mypy --strict is not in CI over them yet, and no person edits the vendored pair; new Python enters typed, as R12 asks of new code, and this check is the mechanical hold until the checker job of the standard's CI table comes to this repository. A type-ignore comment or an Any in any of these files is a rise."
 
 [[check]]
 id = "sh-escape"

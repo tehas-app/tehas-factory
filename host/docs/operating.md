@@ -1480,21 +1480,24 @@ go on reading, and settle the write themselves when they can.
 
 Look at that page first. For a merge: whether it is merged, into which branch,
 at which commit and by whom. It is made only if it was this merge: the
-factory's account merged it, at the time of the lost call. For a comment: which
+factory's account merged it, at the time of the lost call. Where the line says
+`asked in a session of` a login, a dev session on that person's token asked for
+it, and it is made only if that person's account merged it. For a comment: which
 account wrote it. It is made only if that is the factory's own account. Then
 type one of the two, or nothing:
 
 | What you saw | Type |
 | --- | --- |
 | The write is there | `TEHAS_HOME=~/tehas ~/tehas/libexec/store journal-settle --action 12 --made` |
-| You looked, and the write is not there. **The poll may then send it again** | `TEHAS_HOME=~/tehas ~/tehas/libexec/store journal-settle --action 12 --not-made` |
+| You looked, and the write is not there. **The poll may then send it again**, but never a merge | `TEHAS_HOME=~/tehas ~/tehas/libexec/store journal-settle --action 12 --not-made` |
 | You are not sure | Nothing |
 
 The poll's line prints both commands with this host's paths. Neither command
 writes to the code host: the issue and the pull request stay as they are. The
 next poll closes the action by what you typed. After `--made` it does not send
 the write again. After `--not-made` it decides the write anew from what it
-reads, and sends it if it still wants it.
+reads, and sends it if it still wants it. A merge it never sends: a container's
+session asked for it, and that session, or a person, has to ask for it again.
 
 A wrong `--made` loses the write: the text of a closing note is then gone for
 good, because the factory keeps it only while the note may have to be sent
@@ -1505,10 +1508,15 @@ and that cannot be taken back.
 
 An action you leave open costs the line in the log, and the poll does not send
 that same write again. Nothing else waits for it: starts, approvals and other
-writes go on. One case costs more. While it is the question of a park, the
-issue stays parked without that question and keeps its `tehas:running` label.
-After `--made` the park goes on, but a reply to the question does not count,
-because the factory does not know its comment. To start the issue again, apply
+writes go on. Two cases cost more. While it is a merge, no container's merge of
+that pull request is sent: `tehas-forge` says that an earlier merge may have
+been made and ends with 7. A `tehas dev` session prints a line with the
+action's number on its own terminal, and no file keeps that line; once a poll
+has said the action, its number is in `~/tehas/logs/dispatch.log`. A person can
+still merge it in the browser. While it is the question of a park, the issue
+stays parked without that question and keeps its `tehas:running` label. After
+`--made` the park goes on, but a reply to the question does not count, because
+the factory does not know its comment. To start the issue again, apply
 `tehas:ready`, or run `tehas start <issue>` on the host. Both work while the
 action is still open, too, and need no change of the text. `tehas answer` finds
 no question then and ends with 3. The same holds when a wrong `--made` for such
