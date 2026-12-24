@@ -14,6 +14,7 @@ pub mod health;
 pub mod holds;
 pub mod host_message;
 pub mod ids;
+mod instance_file;
 pub mod mcp;
 pub mod operator;
 pub mod plugin;

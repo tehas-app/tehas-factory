@@ -4009,7 +4009,7 @@ fn with_provider(mut models: Value, p: &str, url: &str, api_key: &str, model: &s
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::{IpAddr, Ipv4Addr};
+    use std::net::IpAddr;
     use tehas_core::home::State;
     use tehas_core::sandbox::HELPER_KEY;
 
@@ -4414,6 +4414,12 @@ mod tests {
     /// App ask lends no token of its own.
     #[test]
     fn the_credential_opener_falls_when_the_entry_names_no_host() {
+        // The tests' resolver, as the operator's tests set it for the whole
+        // process: the answer is the same whichever runs first.
+        std::env::set_var(
+            tehas_adapter_api::names::TEST_RESOLVER,
+            tehas_core::testing::RESOLVER,
+        );
         let repo = tehas_ports::RepoName::new("acme/widget").expect("a repository name");
         let down = match open_credential_child(
             Path::new("/no/program/stands/here"),
@@ -4436,10 +4442,12 @@ mod tests {
             &*up,
             Some(std::time::Duration::from_secs(5)),
         );
-        let loop_back = named.iter().any(|(host, adds)| {
-            host == "localhost" && adds.contains(&IpAddr::V4(Ipv4Addr::LOCALHOST))
-        });
-        assert!(loop_back, "the lender names the host's address: {named:?}");
+        let at: IpAddr = tehas_core::testing::RESOLVER.parse().expect("an address");
+        assert_eq!(
+            named,
+            [("localhost".to_string(), vec![at])],
+            "the lender names the host's address"
+        );
         assert!(
             tehas_adapter_api::site::Lender::lend(&*up).is_none()
                 && tehas_adapter_api::site::Lender::scope(&*up).is_none(),

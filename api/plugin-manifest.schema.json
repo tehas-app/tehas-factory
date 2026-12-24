@@ -358,7 +358,7 @@
           }
         ]
       },
-      "description": "Skill files, paths under skills/; no (spec 2.2 table :426; floating spec 2 lists skills/ at the repository root, :192). Bare paths only: issue #3371 is open at the spec level, but the build seat has placed a skill's about in its SKILL.md frontmatter description and its chats in that file's chats frontmatter, so the manifest holds neither field. The count keeps 1.x's cap of 8 (kept: a chat's 8192-byte skill budget reads as eight at most). Each path is a folder of its own, skills/<id>/<file>, and is asked as skill:<id> with the folder's name; the .md ending and the per-path shape are the reader's."
+      "description": "The plugin's skills, each named by its folder, skills/<name>, whose SKILL.md is read (std5 plugins 3c), or by a .md file under skills/; no (spec 2.2 table :426; floating spec 2 lists skills/ at the repository root, :192). Bare paths only: issue #3371 is open at the spec level, but the build seat has placed a skill's about in its SKILL.md frontmatter description and its chats in that file's chats frontmatter, so the manifest holds neither field. The count keeps 1.x's cap of 8 (kept: a chat's 8192-byte skill budget reads as eight at most). Each skill has a folder of its own, skills/<id>, and is asked as skill:<id> with the folder's name, 1 to 64 characters of a-z, 0-9 and single hyphens; the folder and its SKILL.md are one skill, named once. The .md ending and the per-path shape are the reader's."
     },
     "hooks": {
       "type": "array",

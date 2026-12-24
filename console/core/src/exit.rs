@@ -64,6 +64,14 @@ pub mod config {
     pub const LATER: u8 = 75;
 }
 
+/// `tehas plugin disable` and `tehas plugin remove`.
+pub mod change {
+    /// Nothing was written: nobody said yes, an update is running, or
+    /// instance.env changed while the command ran. The same command may pass
+    /// later.
+    pub const NO_YES: u8 = 75;
+}
+
 /// `tehas plugin take`.
 pub mod take {
     /// An update or another take is running, or the time was over: nothing

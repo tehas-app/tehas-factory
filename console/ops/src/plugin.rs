@@ -7,6 +7,7 @@
 //! fetches a commit and reads it for a person to grant. `test` runs a
 //! plugin's built tests on the operator against the fakes (test.rs).
 
+mod account;
 mod annexes;
 // The laws of the annex folders, declared here rather than inside annexes
 // so that the listing's and the update's laws reach the world they build
@@ -14,7 +15,10 @@ mod annexes;
 #[cfg(test)]
 #[path = "plugin/annexes/tests.rs"]
 mod annexes_tests;
+mod change;
 mod check;
+mod enable;
+mod raise;
 /// The command seam lives in the core crate, beside the core's answers to
 /// a run's channel that run git through it.
 pub use tehas_core::plugin::exec;
@@ -46,7 +50,7 @@ use tehas_core::plugin::{self, Pin};
 use tehas_core::verb::Verb;
 use tehas_core::{exit, features, outln};
 
-const USAGE: &str = "usage: tehas plugin [--json] | tehas plugin review <name> [<commit>|<version>] [--json] | tehas plugin skills [--chat <chat>] [--json] | tehas plugin check <dir> [--json] | tehas plugin take <name> <commit> | tehas plugin test <dir> [--filter <text>] [--json]";
+const USAGE: &str = "usage: tehas plugin [--json] | tehas plugin review <name> [<commit>|<version>] [--json] | tehas plugin skills [--chat <chat>] [--json] | tehas plugin check <dir> [--json] | tehas plugin enable <address>[@<version>|@<commit>] [--tokens <number>] [--yes <commit>] | tehas plugin disable <name> [--yes <commit>] | tehas plugin remove <name> [--yes <commit>] | tehas plugin update <name> [<version>|<commit>] [--tokens <number>] [--yes <commit>] | tehas plugin take <name> <commit> | tehas plugin test <dir> [--filter <text>] [--json]";
 
 /// The flag that asks for one JSON object.
 const JSON: &str = "--json";
@@ -79,6 +83,48 @@ pub enum Words {
         filter: Option<String>,
         json: bool,
     },
+    Update {
+        name: String,
+        /// The version or the commit; None: the newest final release.
+        to: Option<String>,
+        /// The commit that `--yes` names.
+        yes: Option<String>,
+        /// The tokens a run may spend.
+        tokens: Option<u64>,
+    },
+    Enable {
+        url: String,
+        /// The version or the commit; None: the newest final release.
+        at: Option<String>,
+        yes: Option<String>,
+        tokens: Option<u64>,
+    },
+    Change {
+        verb: change::Verb,
+        name: String,
+        /// The commit that `--yes` names.
+        yes: Option<String>,
+    },
+}
+
+/// `--yes <commit>` and `--tokens <number>`, each once and in either order.
+/// None: anything else is there.
+fn yes_and_tokens(flags: &[&String]) -> Option<(Option<String>, Option<u64>)> {
+    let (mut yes, mut tokens) = (None, None);
+    for pair in flags.chunks(2) {
+        match pair {
+            [flag, commit]
+                if *flag == "--yes" && yes.is_none() && tehas_core::grammar::commit_id(commit) =>
+            {
+                yes = Some(commit.to_string());
+            }
+            [flag, n] if *flag == "--tokens" && tokens.is_none() => {
+                tokens = Some(plugin::review::tokens(n)?);
+            }
+            _ => return None,
+        }
+    }
+    Some((yes, tokens))
 }
 
 /// What the arguments ask for, or 64 with the usage.
@@ -143,6 +189,49 @@ pub fn words(given: &[String]) -> Result<Words, u8> {
                 name: name.to_string(),
                 commit: commit.to_string(),
             })
+        }
+        [verb, name, rest @ ..] if *verb == "update" && !json && plugin::is_name(name) => {
+            let commit = tehas_core::grammar::commit_id;
+            let (to, flags) = match rest {
+                [to, flags @ ..] if commit(to) || version_pin::is_tag(to) => {
+                    (Some(to.to_string()), flags)
+                }
+                flags => (None, flags),
+            };
+            let (yes, tokens) = yes_and_tokens(flags).ok_or_else(usage)?;
+            Ok(Words::Update {
+                name: name.to_string(),
+                to,
+                yes,
+                tokens,
+            })
+        }
+        [verb, word, flags @ ..] if *verb == "enable" && !json && !word.starts_with('-') => {
+            let (yes, tokens) = yes_and_tokens(flags).ok_or_else(usage)?;
+            let (url, at) = enable::address(word).map_err(|why| {
+                eprintln!("tehas plugin enable: {why}");
+                exit::USAGE
+            })?;
+            Ok(Words::Enable {
+                url,
+                at,
+                yes,
+                tokens,
+            })
+        }
+        [verb, name, yes @ ..]
+            if !json && plugin::is_name(name) && change::Verb::of(verb).is_some() =>
+        {
+            let yes = match yes {
+                [] => None,
+                [flag, commit] if *flag == "--yes" && tehas_core::grammar::commit_id(commit) => {
+                    Some(commit.to_string())
+                }
+                _ => return Err(usage()),
+            };
+            let verb = change::Verb::of(verb).ok_or_else(usage)?;
+            let name = name.to_string();
+            Ok(Words::Change { verb, name, yes })
         }
         [verb, dir] if *verb == "test" && !dir.is_empty() => Ok(Words::Test {
             dir: dir.to_string(),
@@ -1061,7 +1150,8 @@ fn review_main(
         eprintln!("tehas plugin review: TEHAS_PLUGINS names no plugin {name}");
         return exit::USAGE;
     };
-    let mut x = exec::Host;
+    let mut host = exec::Host;
+    let mut x = account::WithAccount::of_the_app(&mut host);
     let now = tehas_core::time::now();
     let Target {
         pin,
@@ -1128,8 +1218,73 @@ fn review_main(
     }
 }
 
+/// A plugin moved to a version, or turned on at one.
+enum Move<'a> {
+    Update(raise::Asked<'a>),
+    Enable(enable::Asked<'a>),
+}
+
+/// `tehas plugin update` and `tehas plugin enable`, with the host's models,
+/// names and accepted list, as [`review_main`] has them.
+fn moved(given: &change::Given, get: &dyn Fn(&str) -> String, by: &Caller, asked: Move) -> u8 {
+    let home = given.home;
+    let models = tehas_core::models::ModelFile::read(&tehas_core::models::host_path());
+    let accepted = stored_list(home);
+    let look = review::Given {
+        home,
+        get,
+        models: &models,
+        names: &host_names(),
+        operator: by.operator,
+        vetted: None,
+    };
+    let vetted = |name: &str, commit: &str| vetted_entry(accepted.as_ref()?, name, commit);
+    let step: &mut raise::Step = &mut |x| step_now(x, given.start, home, by.fetch, by.check);
+    let mut host = crate::settings::quiet_host(given.bash);
+    let person = &mut raise::Person {
+        ask: &mut change::ask,
+        tell: &mut |line| eprintln!("{line}"),
+    };
+    let mut bare = exec::Host;
+    let x = &mut account::WithAccount::of_the_app(&mut bare);
+    let with = (&look, &vetted as &raise::Vetted);
+    let (what, done) = match asked {
+        Move::Update(asked) => (
+            format!("update: {}", asked.name),
+            raise::run(x, &mut host, given, with, asked, person, step),
+        ),
+        Move::Enable(asked) => (
+            format!("enable: {}", asked.url),
+            enable::run(x, &mut host, given, with, asked, person, step),
+        ),
+    };
+    match done {
+        Ok(done) => {
+            outln!("{done}");
+            exit::OK
+        }
+        Err(crate::instance_file::Refused(rc, why)) => {
+            eprintln!("tehas plugin {what}: {why}");
+            rc
+        }
+    }
+}
+
+/// What the program that runs `tehas plugin` brings: the operator's program,
+/// who it runs as, the bash that reads the settings, and the network and the
+/// verifier of the signed list.
+#[derive(Clone, Copy)]
+pub struct Caller<'a> {
+    pub operator: Option<&'a Path>,
+    pub uid: &'a str,
+    pub bash: &'a str,
+    pub fetch: &'a crate::ListFetch,
+    pub check: &'a crate::ListCheck,
+}
+
 /// `tehas plugin`.
-pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
+pub fn main(given: &[String], by: &Caller) -> u8 {
+    let operator = by.operator;
     let asked = match words(given) {
         Ok(w) => w,
         Err(rc) => return rc,
@@ -1149,12 +1304,22 @@ pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
         Words::Review { .. } => "tehas plugin review",
         Words::Skills { .. } => "tehas plugin skills",
         Words::Take { .. } => "tehas plugin take",
+        Words::Update { .. } => "tehas plugin update",
+        Words::Enable { .. } => "tehas plugin enable",
+        Words::Change { verb, .. } => match verb {
+            change::Verb::Disable => "tehas plugin disable",
+            change::Verb::Remove => "tehas plugin remove",
+        },
         Words::Check { .. } | Words::Test { .. } => return exit::USAGE,
     };
-    // The list reads and answers while the feature is off; every other
-    // verb needs it on. With TEHAS_PLUGIN=on the load takes the line and
+    // The list reads and answers while the feature is off, and `enable` turns
+    // it on where this release can; every other verb needs it on. With TEHAS_PLUGIN=on the load takes the line and
     // every verb below runs its real work.
-    let held = features::needs("plugins", what, &get);
+    let turned = |name: &str| match (&asked, name) {
+        (Words::Enable { .. }, "TEHAS_PLUGIN") => "on".to_string(),
+        _ => get(name),
+    };
+    let held = features::needs("plugins", what, &turned);
     if let (Err(why), false) = (&held, matches!(asked, Words::List { .. })) {
         eprintln!("{what}: {why}");
         return exit::SETTINGS;
@@ -1201,6 +1366,55 @@ pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
             review_main(&home, &get, &name, commit.as_deref(), json, operator)
         }
         Words::Take { name, commit } => take::main(&home, &get, &name, &commit),
+        Words::Update {
+            name,
+            to,
+            yes,
+            tokens,
+        } => {
+            let given = change::Given {
+                home: &home,
+                start: &crate::settings::this_environment(),
+                uid: by.uid,
+                bash: by.bash,
+            };
+            let asked = raise::Asked {
+                name: &name,
+                to: to.as_deref(),
+                yes: yes.as_deref(),
+                tokens,
+            };
+            moved(&given, &get, by, Move::Update(asked))
+        }
+        Words::Enable {
+            url,
+            at,
+            yes,
+            tokens,
+        } => {
+            let given = change::Given {
+                home: &home,
+                start: &crate::settings::this_environment(),
+                uid: by.uid,
+                bash: by.bash,
+            };
+            let asked = enable::Asked {
+                url: &url,
+                at: at.as_deref(),
+                yes: yes.as_deref(),
+                tokens,
+            };
+            moved(&given, &get, by, Move::Enable(asked))
+        }
+        Words::Change { verb, name, yes } => {
+            let given = change::Given {
+                home: &home,
+                start: &crate::settings::this_environment(),
+                uid: by.uid,
+                bash: by.bash,
+            };
+            change::main(&given, &get, (verb, &name, yes.as_deref()))
+        }
         // Answered above, before the settings.
         Words::Check { dir, json } => check_main(&dir, json, operator),
         Words::Test { dir, filter, json } => {
@@ -1227,22 +1441,43 @@ pub fn main(given: &[String], operator: Option<&Path>) -> u8 {
 /// The instance folder is where industry's push leaves the vouched set.
 /// `fetch` answers for one asset of a signing repository's newest release,
 /// and `check` answers for a fetched pair against the allowed identities:
-/// the update's caller brings both, as it brings the network.
+/// the update's caller brings both, as it brings the network. The settings
+/// are read again here, under the update's lock: a `tehas plugin disable` may
+/// have written them after this run had loaded its own.
 pub fn update_step(
     home: &Path,
     fetch: &crate::ListFetch,
     check: &crate::ListCheck,
 ) -> update::Said {
-    let get = |name: &str| env::var(name).unwrap_or_default();
-    let instance = crate::settings::instance_dir(&crate::settings::this_environment());
-    update::step(
-        &mut exec::Host,
-        home,
-        Path::new(&instance),
-        &get,
-        fetch,
-        check,
-    )
+    let start = crate::settings::this_environment();
+    let mut bare = exec::Host;
+    let x = &mut account::WithAccount::of_the_app(&mut bare);
+    step_now(x, &start, home, fetch, check)
+}
+
+/// [`update_step`] of a process that had loaded `start`.
+fn step_now(
+    x: &mut dyn exec::Exec,
+    start: &tehas_core::settings::load::Vars,
+    home: &Path,
+    fetch: &crate::ListFetch,
+    check: &crate::ListCheck,
+) -> update::Said {
+    let vars = match crate::settings::read_again(start) {
+        Ok(vars) => vars,
+        Err(why) => {
+            return update::Said {
+                lines: vec![format!(
+                    "plugins: the settings are refused when read again, so no plugin was touched: {why}"
+                )],
+                refused: true,
+                ..update::Said::default()
+            }
+        }
+    };
+    let get = |name: &str| vars.text(name);
+    let instance = crate::settings::instance_dir(&vars);
+    update::step(x, home, Path::new(&instance), &get, fetch, check)
 }
 
 /// The most characters a text a reason copies prints as between its
@@ -2629,7 +2864,7 @@ mod tests {
         );
         for (answer, says) in [
             (ok(&format!("{PIN}\tHEAD\n")), "has no tag v1.2.0"),
-            (fails("no route"), "asked without an account"),
+            (fails("no route"), "no route"),
         ] {
             let mut x = Fake::new();
             x.on("ls-remote", answer);

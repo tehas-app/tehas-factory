@@ -159,7 +159,7 @@ impl Review {
         self.reading.refusals.clone()
     }
 
-    fn asks(&self) -> &[String] {
+    pub fn asks(&self) -> &[String] {
         self.reading
             .manifest
             .as_ref()
@@ -366,7 +366,7 @@ impl Review {
 /// whole so the operator can read it, and the tarballs an upstream check
 /// fetches. The folder is the account's alone and removed when the review
 /// ends.
-fn scratch_dir() -> Result<PathBuf, String> {
+pub(super) fn scratch_dir() -> Result<PathBuf, String> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static N: AtomicUsize = AtomicUsize::new(0);
     let base = std::env::temp_dir().join(format!(
@@ -851,7 +851,7 @@ mod tests {
             "  TEHAS_PLUGINS: floorplan=https://github.com/tehas-app/tehas-plugin-floorplan@{D}"
         )));
         assert!(text.contains(&format!(
-            "  TEHAS_PLUGIN_GRANTS_FLOORPLAN=\"{D} product model:<tokens>\""
+            "  TEHAS_PLUGIN_GRANTS_FLOORPLAN=\"{D} product model:2000000\""
         )));
         assert!(r.answer().asks.iter().all(|a| !a.granted));
         let j: Value = serde_json::from_str(&r.json().unwrap()).unwrap();

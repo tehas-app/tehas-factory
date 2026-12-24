@@ -86,7 +86,8 @@ pub fn entries(text: &str) -> Result<BTreeMap<String, Entry>, String> {
 /// `text` with `line` in place of the first assignment of `name`, and every
 /// later one taken out; at the end when the text has none. Every other line
 /// keeps its bytes, its line end included. The one rewrite of a line of
-/// `instance.env`, for `tehas setup` and `tehas config set`.
+/// `instance.env`, for `tehas setup`, `tehas config set` and the verbs of
+/// `tehas plugin` that write.
 ///
 /// A line is taken for `name` as [`assignments`] counts it, each line alone.
 /// It does not keep what the file means when a counted line is part of a
@@ -120,6 +121,14 @@ pub fn with_line(text: &str, name: &str, line: &str) -> String {
         out.push('\n');
     }
     out
+}
+
+/// `text` with no line that [`with_line`] takes for `name`, every other line
+/// as it was, under the checks named there.
+pub fn without(text: &str, name: &str) -> String {
+    let prefix = format!("{name}=");
+    let lines = text.split_inclusive('\n');
+    lines.filter(|l| !assigns(l, &prefix)).collect()
 }
 
 /// How many lines of `text` [`with_line`] takes for `name`: each that, read

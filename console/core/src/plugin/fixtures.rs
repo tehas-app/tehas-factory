@@ -90,6 +90,7 @@ fn the_valid_fixtures_read() {
             "frame.json",
             "full.json",
             "minimum.json",
+            "skill-folder.json",
             "source-trailing.json",
             "versioned.json"
         ]

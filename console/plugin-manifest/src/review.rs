@@ -132,14 +132,46 @@ pub fn is_here(host: &str, names: &[String]) -> bool {
         || names.iter().any(|n| n.eq_ignore_ascii_case(host))
 }
 
-/// The grants line that grants every ask of a manifest at `commit`. A model
-/// grant keeps the tokens of `current`; with none it is `model:<tokens>`, a
+/// The most tokens a run may be granted, as the grants line reads them.
+const TOKENS_MAX: u64 = 999_999_999;
+
+/// A number of tokens as a grants line takes it: whole, from 1 to
+/// 999999999.
+pub fn tokens(word: &str) -> Option<u64> {
+    if !word.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let line = format!("{} model:{word}", "0".repeat(40));
+    crate::grants(&line).ok()?.tokens
+}
+
+/// What the manifest's asks say of the model's tokens. None: no ask for the
+/// model. Some(None): one that names no number a grant can hold. Two numbers
+/// are one grant, so the lower one is the ask.
+pub fn tokens_asked(asks: &[String]) -> Option<Option<u64>> {
+    let mut of_model = asks
+        .iter()
+        .filter(|a| ask_v2(a) == Ok(Cap::Model))
+        .peekable();
+    of_model.peek()?;
+    let named = of_model.filter_map(|a| a.strip_prefix("model:"));
+    // One too long for a number is more than any grant holds.
+    let numbers = named.map(|n| n.parse().unwrap_or(TOKENS_MAX).min(TOKENS_MAX));
+    Some(numbers.filter(|n| *n > 0).min())
+}
+
+/// The grants line that grants every ask of a manifest at `commit`. The
+/// model's tokens are the lower of the ask and those of `current`, so a line
+/// never raises what a person gave. With neither it is `model:<tokens>`, a
 /// number the person chooses.
 pub fn grants_line(name: &str, commit: &str, asks: &[String], current: Option<&Grants>) -> String {
+    let asked = tokens_asked(asks).flatten();
+    let had = current.and_then(|g| g.tokens);
+    let given = asked.into_iter().chain(had).min();
     let mut words = vec![commit.to_string()];
     for a in asks {
         let word = match ask_v2(a) {
-            Ok(Cap::Model) => match current.and_then(|g| g.tokens) {
+            Ok(Cap::Model) => match given {
                 Some(n) => format!("model:{n}"),
                 None => "model:<tokens>".to_string(),
             },
@@ -343,7 +375,7 @@ mod tests {
         let g = crate::grants(&format!("{C} model:7")).unwrap();
         assert_eq!(
             grants_line("demo", C, &asks, Some(&g)),
-            format!("TEHAS_PLUGIN_GRANTS_DEMO=\"{C} model:7 product\"")
+            format!("TEHAS_PLUGIN_GRANTS_DEMO=\"{C} model:5 product\"")
         );
         assert!(crate::grants(&format!("{C} model:7 product")).is_ok());
         let said = left_out(&asks).unwrap();
@@ -354,6 +386,34 @@ mod tests {
         assert_eq!(left_out(&words(&["model:5", "product"])), None);
         assert_eq!(does_ask("every:1h"), NOT_GRANTABLE);
         assert_eq!(does_ask("product"), does(&Cap::Product));
+    }
+
+    /// The lower of the ask and what was given, and never a number that the
+    /// reader of the line refuses.
+    #[test]
+    fn the_tokens_are_never_more_than_asked_or_given() {
+        for (asks, had, is) in [
+            (&["model:9"][..], None, "model:9"),
+            (&["model:9"], Some(5), "model:5"),
+            (&["model:9"], Some(12), "model:9"),
+            (&["model:9", "model:7"], None, "model:7"),
+            (&["model:0", "model:7"], Some(12), "model:7"),
+            (&["model"], Some(12), "model:12"),
+            (&["model"], None, "model:<tokens>"),
+            (&["model:0"], None, "model:<tokens>"),
+            (&["model:99999999999999999999999"], None, "model:999999999"),
+        ] {
+            let g = had.map(|n| crate::grants(&format!("{C} model:{n}")).unwrap());
+            let line = grants_line("demo", C, &words(asks), g.as_ref());
+            assert_eq!(line, format!("TEHAS_PLUGIN_GRANTS_DEMO=\"{C} {is}\""));
+        }
+        assert_eq!(tokens_asked(&words(&["product", "model:images"])), None);
+        assert_eq!(tokens_asked(&words(&["model"])), Some(None));
+        assert_eq!(tokens("5"), Some(5));
+        for bad in ["", "0", "05", "+5", "5 product", "1000000000"] {
+            assert_eq!(tokens(bad), None, "{bad}");
+        }
+        assert_eq!(tokens_asked(&words(&["model:9"])), Some(Some(9)));
     }
 
     #[test]

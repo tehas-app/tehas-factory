@@ -51,10 +51,14 @@ phase lift
 plan --answer --brief --comment --keep --kind --out --session internal=--answer,--brief,--comment,--keep,--kind,--out,--session
 plugin --json
 plugin check --json
+plugin disable --yes
+plugin enable --tokens --yes
+plugin remove --yes
 plugin review --json
 plugin skills --chat --json
 plugin take
 plugin test --filter --json
+plugin update --tokens --yes
 preview --json
 question --after --json
 refresh --json --pr
