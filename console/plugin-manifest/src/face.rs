@@ -34,6 +34,30 @@ pub struct Ask {
     pub grantable: bool,
 }
 
+/// What a manifest is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Kind {
+    Plugin,
+    /// What a factory reaches a code host or a tracker through. It comes
+    /// with a release or an entry of its own, not with a grants line.
+    Adapter,
+}
+
+/// A place in the network that a manifest declares. It gives nothing: an
+/// origin is granted by its name, never by these bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Origin {
+    /// The manifest's own word for it.
+    pub id: String,
+    /// `https://` and the host, as a grant names it: lowercase ASCII, so a
+    /// name of other letters stands in its `xn--` form.
+    pub url: String,
+    /// Whether what goes there carries a credential.
+    pub credential: bool,
+}
+
 /// What a manifest asks and is, to show a person before a yes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -44,6 +68,9 @@ pub struct Face {
     pub version: Option<String>,
     pub asks: Vec<Ask>,
     pub warnings: Vec<String>,
+    pub kind: Kind,
+    /// Each origin that it declares, asked for or not.
+    pub origins: Vec<Origin>,
 }
 
 /// What changed from one manifest to the next.
@@ -83,8 +110,12 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Face, Vec<String>> {
         _ => (name.to_string(), Vec::new()),
     };
     match manifest::read(bytes, &own) {
-        Ok(m) if why.is_empty() => return Ok(face(&m)),
-        Ok(_) => {}
+        Ok(m) => {
+            why.extend(m.origins.iter().filter_map(too_long));
+            if why.is_empty() {
+                return Ok(face(&m));
+            }
+        }
         Err(more) => why.extend(more.iter().map(|w| line(w))),
     }
     let mut why = once(why);
@@ -94,6 +125,21 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Face, Vec<String>> {
         why.push(format!("and {rest} more"));
     }
     Err(why)
+}
+
+/// The longest a host's name can be.
+const HOST_MAX: usize = 253;
+
+/// Why an origin is not shown: the manifest's reader holds each label of its
+/// host and not the whole, and no name of the network is longer than this.
+fn too_long(o: &manifest::Origin) -> Option<String> {
+    let host = o.url.strip_prefix("https://").unwrap_or(&o.url);
+    (host.len() > HOST_MAX).then(|| {
+        line(&format!(
+            "origins[{}].url: its host is over {HOST_MAX} characters, longer than a name can be",
+            shown(&o.id, true)
+        ))
+    })
 }
 
 /// The most lines of one refusal.
@@ -129,6 +175,19 @@ fn face(m: &Manifest) -> Face {
         version: m.version.map(|v| v.to_string()),
         asks,
         warnings: review::warnings(&m.asks),
+        kind: match m.kind {
+            manifest::Kind::Plugin => Kind::Plugin,
+            manifest::Kind::Adapter => Kind::Adapter,
+        },
+        origins: m
+            .origins
+            .iter()
+            .map(|o| Origin {
+                id: plain(&o.id),
+                url: plain(&o.url),
+                credential: o.credential,
+            })
+            .collect(),
     }
 }
 
