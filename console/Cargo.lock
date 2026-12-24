@@ -385,6 +385,7 @@ dependencies = [
  "tehas-core",
  "tehas-cycle",
  "tehas-dispatch",
+ "tehas-forge",
  "tehas-forge-supervise",
  "tehas-mcp",
  "tehas-ops",
@@ -4219,6 +4220,7 @@ dependencies = [
  "sha2 0.10.9",
  "tehas-adapter-api",
  "tehas-core",
+ "tehas-forge-supervise",
  "tehas-ports",
  "tokio",
  "tokio-rustls",
@@ -4275,6 +4277,7 @@ dependencies = [
  "sigstore-trust-root",
  "sigstore-types",
  "sigstore-verify",
+ "tehas-plugin-manifest",
  "tehas-ports",
  "toml",
  "url",
@@ -4293,6 +4296,7 @@ dependencies = [
  "signal-hook",
  "tehas-adapter-api",
  "tehas-core",
+ "tehas-forge",
  "tehas-forge-supervise",
  "tehas-ports",
 ]
@@ -4308,6 +4312,18 @@ dependencies = [
  "sha2 0.10.9",
  "tehas-adapter-api",
  "tehas-core",
+ "tehas-ports",
+]
+
+[[package]]
+name = "tehas-forge"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tehas-adapter-api",
+ "tehas-core",
+ "tehas-forge-supervise",
  "tehas-ports",
 ]
 
@@ -4378,6 +4394,7 @@ dependencies = [
 name = "tehas-ops"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "libc",
  "rustix",
  "serde",
@@ -4389,6 +4406,7 @@ dependencies = [
  "tehas-cycle",
  "tehas-dispatch",
  "tehas-ports",
+ "zlib-rs",
 ]
 
 [[package]]
@@ -4424,6 +4442,16 @@ dependencies = [
  "tehas-core",
  "tehas-ops",
  "tehas-plugin",
+ "tehas-ports",
+]
+
+[[package]]
+name = "tehas-plugin-manifest"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "serde",
+ "serde_json",
  "tehas-ports",
 ]
 

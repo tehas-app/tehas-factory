@@ -1,4 +1,0 @@
-### Changes
-
-- A plugin whose gate component fails to compile could keep other plugins waiting while it compiled again and again on every poll. Now each plugin gets one compile at a time, and a component that fails for what its own bytes hold is remembered: later asks of it are answered at once, with the same result, and nothing is compiled again. A failure that came from the host running short of memory, threads or file handles is not remembered, and the next ask tries that component again.
-- Loading a module is bounded too. A run compiles each module once and reuses what it compiled, and at most two module compiles run at a time across all runs. A run that has to wait for another to finish never waits past its own deadline. If the engine cannot compile a module, the run remembers that and later loads of the same module answer with the same refusal without compiling again.

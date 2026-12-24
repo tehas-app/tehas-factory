@@ -2,6 +2,7 @@
 //! with names and values held, leaves no line of a key's body in its file
 //! or in any window of it read back. The names and values are set once for
 //! a process, so the law stands alone in its own binary.
+#![cfg(feature = "mask")]
 
 use tehas_core::mask::{mask, mask_lines, KeyState};
 

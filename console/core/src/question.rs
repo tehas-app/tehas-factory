@@ -254,6 +254,23 @@ pub fn listed(body: &str) -> Option<Vec<String>> {
     None
 }
 
+/// The labels of every retry a park's question offers or once offered.
+pub const RETRY_LABELS: [&str; 4] = [BOX_COMMENTS, BOX_ALONE, OLD_BOX_CLEAN, OLD_BOX_ALONE];
+
+/// A reply's text as a choice is read from it: its ends trimmed, a closing
+/// full stop taken off, and the case folded.
+pub fn reply_word(text: &str) -> String {
+    text.trim().trim_end_matches('.').trim().to_lowercase()
+}
+
+/// Whether a reply's whole text is a retry's word or label, which starts a
+/// new cycle where a park's question stands open.
+pub fn asks_retry(text: &str) -> bool {
+    let said = reply_word(text);
+    matches!(Choice::of(&said), Some(Choice::Retry | Choice::RetryText))
+        || RETRY_LABELS.iter().any(|l| l.to_lowercase() == said)
+}
+
 /// Which retry a ticked label asks for: Some(true) the comments retry, Some(false)
 /// the text-only one, None no retry. The labels of before #1492 count as theirs.
 pub fn retry_of(label: &str) -> Option<bool> {

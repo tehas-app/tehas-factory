@@ -2,26 +2,33 @@ tehas plugin: the plugins of this factory, as its settings set them.
 
 With the feature off the list, tehas plugin and its --json form, still
 answers: each plugin is off with the reason that the feature needs
-TEHAS_PLUGIN=on, and the adapter has its own row. The three verbs that
+TEHAS_PLUGIN=on, and the adapter has its own row. The four verbs that
 need the feature exit 78, and check works. With TEHAS_PLUGIN=on the
 verbs run their real work and the list shows what tehas update left.
 
 Usage: tehas plugin [--json]
-       tehas plugin review <name> [<commit>] [--json]
+       tehas plugin review <name> [<commit>|<version>] [--json]
        tehas plugin skills [--chat <chat>] [--json]
        tehas plugin check <dir> [--json]
+       tehas plugin take <name> <commit>  < <pack>
        tehas plugin test <dir> [--filter <text>] [--json]
        tehas plugin -h|--help    print this text and exit 0
 
 A plugin is a program from a git repository, pinned by commit. Each one is a
 line of TEHAS_PLUGINS, <name>=<url>@<commit>, and its grants are the line
 TEHAS_PLUGIN_GRANTS_<NAME>: the same commit, then what it may have. Grants
-for another commit grant nothing.
+for another commit grant nothing. A version's tag, v1.2.0, can stand in
+TEHAS_PLUGINS in place of the commit: what runs is the commit of the grants
+line, and tehas update refuses the plugin when the tag is not at it.
 
 For each plugin it prints its name, its pin, its state, what is granted,
 its last run and the model tokens its runs used today:
 
   floorplan  https://github.com/tehas-app/tehas-plugin-floorplan@0123...  ready  grants: view product  last run: refresh timer, done  tokens today: 0
+
+For a version the pin reads v1.2.0 (0123...), the tag and the commit that
+runs. When its tag was not checked, or no longer stands at that commit, the
+state says so.
 
   unbuilt   set, and not yet fetched at its pin
   ready     fetched and checked
@@ -44,9 +51,10 @@ else, and false is not the same as rebuilt: a plugin no accepted entry
 covers is false too (api/plugin.schema.json).
 
 It reads the settings, what tehas update left in
-~/tehas/plugins/<name>/state.json and the runs in the state store: no
-network, no git, no write. With the feature off it reads neither and runs
-no plugin: each plugin is off, and the line says to set TEHAS_PLUGIN=on.
+~/tehas/plugins/<name>/state.json, what the tags answered in versions.json
+beside it and the runs in the state store: no network, no git, no write.
+With the feature off it reads none of them and runs no plugin: each plugin
+is off, and the line says to set TEHAS_PLUGIN=on.
 
 After the plugins comes the adapter this release pins, in a row of the kind
 adapter: the tag and commit of the plugin release it comes from, and the
@@ -60,11 +68,13 @@ installed:
 
   github  adapter v1.0.0-rc.6@29b733db63b9f045289d848c4bab24de42298f01  ready
 
-review fetches a commit of the plugin, its pin by default, into
+review fetches a commit of the plugin, its pin by default or the one a
+version's tag is at now, into
 ~/tehas/plugins/<name>/repo.git and prints what it asks for, what each ask
 lets it do and whether it is granted at that commit, whether the model runs
 on this host, what changed since the pin, and the lines to write to grant
-it. It writes nothing else.
+it. Of a tag it keeps the answer in versions.json beside it. It writes
+nothing else.
 
 skills lists, for the chat hosts, the granted skills of every ready plugin,
 or of those for one chat with --chat. A chat is the assistant, the plugin
@@ -86,6 +96,21 @@ check reads a plugin's folder on this machine as review reads a commit: the
 manifest and its skills' text, each ask known and not reserved. It needs no
 settings, runs no git or docker, reaches no network and works with the
 feature off. It reads only regular files of the folder, through no link.
+
+take reads the code of a plugin from standard input in place of the network:
+a git pack of the one commit the settings run the plugin at, whole, with no
+history and nothing else. It is for a factory that cannot fetch the plugin
+itself. The settings are written first, then take is run, then tehas update,
+which finds the commit in ~/tehas/plugins/<name>/repo.git and asks no network
+for the code. A commit that is there whole already is left as it is and the
+pack is not read, so a writer may find its pipe closed: the exit status alone
+counts. The pack is at most 64 MiB, one object of it 32 MiB unpacked, all of
+them 256 MiB and 100,000 in number, and the command has 120 seconds. Nothing
+of a pack it does not take is kept. It approves nothing: the review, the
+grants and the checks of tehas update stay as they are. Exit 0 the commit is
+there; 1 the host failed; 3 the pack is refused, with why; 75 an update or
+another take is running, or the time was over, and the same command may pass
+later; 78 the settings pin no such plugin, or not at that commit.
 
 test runs the built tests of the plugin in a folder on this machine: each
 component of dist/test/*.wasm, in the order of their names, once, in the

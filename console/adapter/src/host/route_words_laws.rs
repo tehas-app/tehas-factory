@@ -514,6 +514,7 @@ fn the_queue_open_work_read_ends_on_the_wire() {
             HappenedKind::Retitled,
             Window::Last(std::num::NonZeroU32::MIN),
         ),
+        (HappenedKind::Reopened, Window::Whole(ALL_MAX)),
     ];
     ask.changes = Some((
         ChangeStates::Open,
@@ -545,7 +546,7 @@ fn the_queue_open_work_read_ends_on_the_wire() {
         let body = json(&text, tehas_core::call::store_failed);
         assert_eq!(
             body["variables"]["types"].to_string(),
-            "[\"LABELED_EVENT\",\"UNLABELED_EVENT\",\"RENAMED_TITLE_EVENT\"]",
+            "[\"LABELED_EVENT\",\"UNLABELED_EVENT\",\"RENAMED_TITLE_EVENT\",\"REOPENED_EVENT\"]",
             "{op}: the history's kinds turn to the site's item types, by the table's rows"
         );
     }

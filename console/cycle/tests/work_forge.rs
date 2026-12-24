@@ -5,21 +5,23 @@
 //! name `forge`, and the cycle's tokens reach no argument, variable, file
 //! or log.
 
+mod forge_client;
 mod work;
 
-use std::io::{Read, Write};
+use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::time::{Duration, Instant};
 
-use tehas_adapter_api::frame::{Body, Item};
+use forge_client::{data, forge};
+use tehas_adapter_api::frame::Item;
 use tehas_adapter_api::sockets::Port;
 use tehas_adapter_api::typed::{decode, encode};
 use tehas_core::home::{Home, TokenDir};
 use tehas_core::testdir::TestDir;
 use tehas_forge_supervise::start;
-use tehas_forge_supervise::wire::{self, Ask};
+use tehas_forge_supervise::wire::{self, Ask, Reply};
 use tehas_ports::fake::{BlueprintsOp, Op, World as FakeWorld};
 use tehas_ports::{self as p, Actor, Scope};
 use work::{Stand, World};
@@ -39,8 +41,8 @@ impl Client {
         Client(stream)
     }
 
-    /// The end of one call: its `{ok}` or its outcome's words.
-    fn ask(&mut self, port: Port, method: &str, args: Item) -> Body {
+    /// The end of one call.
+    fn ask(&mut self, port: Port, method: &str, args: Item) -> Reply {
         let ask = Ask {
             port,
             method: method.to_string(),
@@ -48,26 +50,22 @@ impl Client {
         };
         self.0.write_all(&wire::encode(&ask)).expect("written");
         loop {
-            let mut head = [0u8; 4];
-            self.0.read_exact(&mut head).expect("a reply");
-            let mut bytes = vec![0u8; u32::from_be_bytes(head) as usize];
-            self.0.read_exact(&mut bytes).expect("a whole reply");
-            let (body, _) = Body::read(&bytes, 0, 0).expect("a body");
-            if !body.has("chunk") {
-                return body;
+            match wire::read_reply(&mut self.0).expect("a reply") {
+                Reply::Chunk(_) => {}
+                end => return end,
             }
         }
     }
 }
 
-/// The typed answer of an end, or its outcome word.
-fn answered<T: serde::de::DeserializeOwned>(end: &Body) -> Result<T, String> {
-    match end.get("ok") {
-        Some(item) => {
-            let got: p::Got<T> = decode(&item).map_err(|e| format!("{e:?}"))?;
+/// The typed answer of an end, or the end in words.
+fn answered<T: serde::de::DeserializeOwned>(end: &Reply) -> Result<T, String> {
+    match end {
+        Reply::Answer(item) => {
+            let got: p::Got<T> = decode(item).map_err(|e| format!("{e:?}"))?;
             got.map_err(|o| format!("{o:?}"))
         }
-        None => Err(end.text("outcome").unwrap_or("none").to_string()),
+        other => Err(format!("{other:?}")),
     }
 }
 
@@ -80,6 +78,11 @@ fn bp(n: u64) -> p::BlueprintNo {
 /// The world stands in a short folder: under a long `$TMPDIR` the path of
 /// forge.sock would pass the 107 bytes and the cycle would run without it.
 fn running() -> (World, Stand, Child, PathBuf) {
+    running_on(|_| {})
+}
+
+/// As [`running`], the world set by `set` before the cycle starts.
+fn running_on(set: impl FnOnce(&World)) -> (World, Stand, Child, PathBuf) {
     let w = World::short();
     w.images_off();
     w.app_world("tehas-bot");
@@ -90,6 +93,7 @@ fn running() -> (World, Stand, Child, PathBuf) {
     );
     w.record_is("alice", TEXT, &[]);
     w.docker_runs_until(&w.path("forge.done"));
+    set(&w);
     let mut run = w.sh_spawn(&format!(
         "exec \"{}\" 7 >\"$T/work.out\" 2>&1",
         w.work_cmd().display()
@@ -208,7 +212,10 @@ fn a_cycle_opens_edits_and_comments_through_forge_sock_and_its_tokens_stay_in_me
     ))
     .expect("encodes");
     let end = c.ask(Port::BlueprintWrites, "edit", edit);
-    assert_eq!(end.text("outcome"), Some("forbidden"));
+    assert!(
+        matches!(end, Reply::Outcome(p::Outcome::Forbidden, _)),
+        "{end:?}"
+    );
     drop(c);
     finish(&w, run);
     let wrote: Vec<String> = stand
@@ -236,10 +243,10 @@ fn a_cycle_opens_edits_and_comments_through_forge_sock_and_its_tokens_stay_in_me
         assert_eq!(call.by, Actor::Ours(Scope::Cycle), "{call:?}");
     }
     // The writes above were lent the App's token (a call lent none is
-    // answered signed-out, and none was): it, and the cycle's, are in no
+    // answered signed-out, and none was): it, the cycle's and the lend's are in no
     // argument of docker, no file of the cycle's state and no log.
     let home = Home::new(&w.home);
-    for dir in [TokenDir::App, TokenDir::Cycle] {
+    for dir in [TokenDir::App, TokenDir::Cycle, TokenDir::Lend] {
         let secret = std::fs::read_to_string(home.token_dir(dir).join("token")).expect("kept");
         let secret = secret.trim();
         assert!(secret.len() > 4, "{dir:?}");
@@ -251,6 +258,123 @@ fn a_cycle_opens_edits_and_comments_through_forge_sock_and_its_tokens_stay_in_me
         ] {
             assert!(!text.contains(secret), "{dir:?} in {what}");
         }
+    }
+}
+
+/// The instance names an upstream, this host's own name, so nothing asks a
+/// network, and the kept tokens are the upstream's.
+fn behind_an_upstream(w: &World) {
+    let pin = "00112233445566778899aabbccddeeff".repeat(2);
+    w.minimal(&[
+        "TEHAS_WORK_IMAGES=0",
+        "TEHAS_ADAPTER_UPSTREAM=https://localhost:9",
+        &format!("TEHAS_ADAPTER_UPSTREAM_SPKI={pin}"),
+        "TEHAS_ADAPTER_UPSTREAM_CERT=/home/u/tehas/adapter.crt",
+        "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/home/u/tehas/adapter.key",
+    ]);
+    for dir in [TokenDir::App, TokenDir::Cycle] {
+        let mark = Home::new(&w.home).token_dir(dir).join("token.upstream");
+        std::fs::write(mark, "1\n").expect("written");
+    }
+}
+
+/// On a host that names an upstream the cycle has its forge.sock too: an
+/// open and a comment are made as the cycle, with no word that the socket
+/// is not served, and the token of the supervisor's lend is never asked.
+#[test]
+fn a_cycle_behind_an_upstream_writes_through_forge_sock_with_no_token_lent() {
+    let (w, stand, run, sock) = running_on(behind_an_upstream);
+    let mut c = Client::connect(&sock);
+    let new = p::NewBlueprint {
+        title: "A follow-up".to_string(),
+        body: p::Body::Text("The body.".to_string()),
+        markers: vec![],
+    };
+    let open = encode(&(new,)).expect("encodes");
+    let end = c.ask(Port::BlueprintWrites, "open-blueprint", open);
+    let opened: p::Posted<p::BlueprintNo> = answered(&end).expect("opened");
+    let note = encode(&(opened.id, "Done.", Vec::<p::Marker>::new())).expect("encodes");
+    let end = c.ask(Port::BlueprintWrites, "comment", note);
+    let _: p::Posted<p::CommentId> = answered(&end).expect("commented");
+    drop(c);
+    finish(&w, run);
+    let calls = forge_calls(&stand);
+    assert_eq!(calls.iter().filter(|c| c.write.is_some()).count(), 2);
+    for call in &calls {
+        assert_eq!(call.by, Actor::Ours(Scope::Cycle), "{call:?}");
+    }
+    let out = w.read("work.out");
+    assert!(!out.contains("forge.sock is not served"), "{out}");
+    assert!(!all_files(&w.path("calls")).contains("--lend"), "{out}");
+}
+
+/// The same through tehas-forge, the client the container runs: a blueprint
+/// opened, edited, commented on and read, each as the cycle; and an edit of
+/// the cycle's own issue refused by its scope.
+#[test]
+fn a_cycles_container_asks_with_tehas_forge() {
+    let (w, stand, run, sock) = running();
+    let seen: p::Blueprint = data(forge(&sock, "blueprint view 7", &[], ""));
+    assert_eq!(seen.body.trim_end(), TEXT);
+
+    let body = w.path("body.md");
+    std::fs::write(&body, "The body.").expect("written");
+    let body = body.to_str().expect("UTF-8");
+    let title = ["A follow-up"];
+    let made: p::Posted<p::BlueprintNo> = data(forge(
+        &sock,
+        &format!("blueprint create --body-file {body} --title"),
+        &title,
+        "",
+    ));
+    let n = made.id.get();
+    let edit = format!("blueprint edit {n} --body-file -");
+    let link: p::WebLink = data(forge(&sock, &edit, &[], "The new body."));
+    assert_eq!(link, made.link);
+    let comment = format!("blueprint comment {n} --body-file -");
+    let posted: p::Posted<p::CommentId> = data(forge(&sock, &comment, &[], "Done."));
+
+    let seen: p::Blueprint = data(forge(&sock, &format!("blueprint view {n}"), &[], ""));
+    assert_eq!(seen.title, "A follow-up");
+    assert_eq!(seen.body, "The new body.");
+    let found: p::Took<p::BlueprintHit> = data(forge(&sock, "blueprint search", &title, ""));
+    assert_eq!(found.items[0].no, made.id);
+    let mine = format!("blueprint comments {n} --mine");
+    let mine: Vec<p::Comment> = data(forge(&sock, &mine, &[], ""));
+    assert_eq!(mine.len(), 1, "{mine:?}");
+    assert_eq!(mine[0].id, posted.id);
+
+    // The cycle's own issue, which it did not create, it may not edit.
+    let (status, out, err) = forge(&sock, "blueprint edit 7 --body-file -", &[], "x");
+    assert_eq!((status, out.as_str()), (9, ""));
+    assert_eq!(
+        err,
+        "tehas-forge: blueprint edit: forbidden edit-scope: edits only issues this cycle created, never its own or another\n"
+    );
+    finish(&w, run);
+    assert_eq!(forge(&sock, "blueprint view 7", &[], "").0, 11, "no forge");
+
+    let wrote: Vec<String> = stand
+        .world
+        .wrote()
+        .into_iter()
+        .filter_map(|w| match w.what {
+            p::Write::OpenBlueprint(_) => Some("open".to_string()),
+            p::Write::EditBlueprint { no, .. } => Some(format!("edit {}", no.get())),
+            p::Write::Comment { on, .. } if on.get() == n => Some(format!("comment {n}")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        wrote,
+        [
+            "open".to_string(),
+            format!("edit {n}"),
+            format!("comment {n}")
+        ]
+    );
+    for call in &forge_calls(&stand) {
+        assert_eq!(call.by, Actor::Ours(Scope::Cycle), "{call:?}");
     }
 }
 

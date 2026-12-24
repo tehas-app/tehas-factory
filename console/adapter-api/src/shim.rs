@@ -5426,21 +5426,25 @@ impl<T: Http + Sinks + Given + Send + 'static> CodeHostWrites for CodeHostWrites
         self.writes.exports(MERGE_AS)
     }
 
-    /// `merge`'s head pin, with the subject and the drop of the head. The
-    /// export is looked for first: a component of the older minor is
-    /// asked nothing, not even the change. A merge that drops the head
+    /// `merge`'s head pin, with the base, the subject and the drop of the
+    /// head. The export is looked for first: a component of the older minor
+    /// is asked nothing, not even the change. The base is the adapter's to
+    /// compare. A merge that drops the head
     /// reads the change before it writes: the branch the write deletes is
     /// the change's own head, never one the adapter names, and a head in
     /// another project, or the project's default branch, refuses the merge
-    /// `Refused(Invalid)` with nothing written.
+    /// `Refused(Invalid)` with nothing written. A branch the answer names
+    /// is held to that one (`from::left_branch`): any other is `Unread`,
+    /// and the host's log says which it was (`Given::misnamed`).
     fn merge_as(
         &mut self,
         no: ChangeNo,
         head: &CommitId,
+        base: &Branch,
         how: MergeHow,
         subject: Option<&str>,
         drop_head: bool,
-    ) -> Did {
+    ) -> Got<Option<Branch>> {
         self.merges_as()?;
         let dropped = if drop_head {
             let change = self.reads.change(no, tehas_ports::ALL_MAX)?.digest;
@@ -5453,11 +5457,13 @@ impl<T: Http + Sinks + Given + Send + 'static> CodeHostWrites for CodeHostWrites
             None
         };
         let entry = en_merge_as(no, head, subject, dropped.as_ref());
+        let change = no;
         let no = no.get().to_string();
         let head = head.as_str().to_string();
+        let base = base.as_str().to_string();
         let how = to::merge_how(how);
         let subject = subject.map(str::to_string);
-        self.writes.ask_export(
+        let left = self.writes.ask_export(
             self.writes.until,
             Some(MERGE_AS),
             &entry,
@@ -5470,14 +5476,20 @@ impl<T: Http + Sinks + Given + Send + 'static> CodeHostWrites for CodeHostWrites
                         h,
                         no.as_str(),
                         head.as_str(),
+                        base.as_str(),
                         how,
                         subject.as_deref(),
                         drop_head,
                     ),
                 )
             }),
-            Ok,
-        )
+            |left| Ok(from::left_branch(left, dropped.as_ref())),
+        )?;
+        left.map_err(|why| {
+            let mut pass = lock(&self.writes.pass);
+            pass.store.data_mut().misnamed(change, &why);
+            why.outcome()
+        })
     }
 }
 

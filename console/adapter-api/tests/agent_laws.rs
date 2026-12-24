@@ -20,7 +20,7 @@ use tehas_adapter_api::serve::{self, Served};
 use tehas_adapter_api::site::{AdapterSite, Lender};
 use tehas_adapter_api::sockets::{self, Port, Serve, Socket};
 use tehas_adapter_api::typed::encode;
-use tehas_ports::fake::{FakeSite, World};
+use tehas_ports::fake::{FakeSite, World, OPERATOR};
 use tehas_ports::{laws, *};
 use wit_parser::Resolve;
 
@@ -696,6 +696,31 @@ fn the_laws_of_the_scopes_hold_on_every_socket() {
     }
 }
 
+/// A merge held to another base is a conflict with its kind over each
+/// socket that serves writes, before a merge and after one, and nothing is
+/// merged or deleted for it.
+#[test]
+fn a_merge_as_is_held_to_its_base_on_every_socket() {
+    use laws::code_host as l;
+    let next = Branch::new("next").expect("a branch");
+    for socket in WRITERS {
+        for ended in [false, true] {
+            let w = scope_world();
+            w.push("next", "the next minor", OPERATOR);
+            let served = wide(&w);
+            let mut h = served
+                .site(socket)
+                .code_host_writes(&Actor::Ours(Scope::CycleMerge), C)
+                .expect("the handle opens");
+            ok(if ended {
+                l::merge_as_of_one_merged_into_another_base_is_a_conflict(h.as_mut(), no(50), &next)
+            } else {
+                l::merge_as_into_another_base_is_a_conflict(h.as_mut(), no(50), &next)
+            });
+        }
+    }
+}
+
 /// The laws of the scopes of what the minor 3.1.0 added to the code
 /// host's writes, over each socket that serves writes, with a site behind
 /// it that refuses nothing: `merge-as` needs the merge grant and merges
@@ -764,6 +789,34 @@ fn a_merge_as_at_a_moved_head_is_a_conflict_on_every_socket() {
             &mut |b: &Branch| {
                 pusher.push(b.as_str(), "more work", tehas_ports::fake::OPERATOR);
             },
+        ));
+    }
+}
+
+/// `merge-as` names a branch that moved past the merged head on every
+/// socket that serves writes, and asked again it is done again.
+#[test]
+fn a_merge_as_names_the_branch_that_stands_on_every_socket() {
+    for socket in WRITERS {
+        let w = scope_world().change(52, "more", |c| c.title("more"));
+        let w = w.change(53, "last", |c| c.title("last"));
+        let served = wide(&w);
+        let site = served.site(socket);
+        let mut h = site
+            .code_host_writes(&Actor::Ours(Scope::CycleMerge), C)
+            .expect("the handle opens");
+        let pusher = w.clone();
+        ok(laws::code_host::merge_as_names_a_branch_that_moved(
+            h.as_mut(),
+            no(50),
+            &mut |b: &Branch| {
+                pusher.push(b.as_str(), "more work", tehas_ports::fake::OPERATOR);
+            },
+        ));
+        ok(laws::code_host::merge_as_again_is_done_again(
+            h.as_mut(),
+            no(52),
+            no(53),
         ));
     }
 }

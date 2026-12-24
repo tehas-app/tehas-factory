@@ -11,12 +11,17 @@
 //! lender, and reach the container never; the container is given a
 //! stream's bytes as they come, and the call's end.
 //!
+//! The supervisor rides one socket of the host, by whose session it
+//! serves ([`rides`]): the cycles', and for a person's session the
+//! console's, the one that serves a person's credential.
+//!
 //! The host holds a few live connections across all its sockets, so the
 //! supervisor's own to it are bounded by [`MAX_UPSTREAM`], one count for
 //! every container connection it serves: an ask past the bound is
-//! answered unavailable and unsent, and a host connection quiet for the
-//! site's own limit ([`HOLD`]) is given up, its place with it, before the
-//! host closes it. A call is never written on a connection that quiet.
+//! answered unavailable and unsent, and a person's session holds
+//! [`PERSON_UPSTREAM`], let go as soon as its call has ended. A host
+//! connection quiet for the site's own limit ([`HOLD`]) is given up, its
+//! place with it, before the host closes it. A call is never written on a connection that quiet.
 //!
 //! A cycle's writes are held to the relay's rules (`crate::rules`): its
 //! one state, shared by every connection of the cycle, is held from a
@@ -37,7 +42,7 @@ use std::num::NonZeroU64;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tehas_adapter_api::caller::{Connection, End, StreamBound, CALL_WAIT, QUIET};
@@ -46,13 +51,17 @@ use tehas_adapter_api::lend::{handle_item, person_item};
 use tehas_adapter_api::site::stamp_args;
 use tehas_adapter_api::sockets::{Port, Serve, Socket, MAX_CYCLE};
 use tehas_adapter_api::typed::encode;
-use tehas_adapter_api::words::scope_word;
-use tehas_ports::{At, Caller, Facts, Got, Outcome, Passing, ProjectId, Refusal, Sent, Unread};
+use tehas_adapter_api::words::{self, scope_word};
+use tehas_ports::{
+    Act, At, BlueprintNo, Caller, Facts, Got, Mark, Outcome, Passing, ProjectId, Refusal, Sent,
+    Unread,
+};
 
 use crate::args::{self, Call};
 use crate::lend::{choose, decide, Lender, Lent, Source, Who};
+use crate::person::{self, Judged, Own};
 use crate::rules::{self, Rules, Writer};
-use crate::wire::{self, Ask, Reply};
+use crate::wire::{self, Ask, Cause, Reply};
 
 /// The container connections served at once: past it a connection is
 /// closed on sight.
@@ -60,13 +69,13 @@ pub const MAX_CONNECTIONS: usize = 16;
 
 /// The live connections to the host the supervisor holds at once, for
 /// all its container connections together: under the host's bound of
-/// the cycles' socket ([`MAX_CYCLE`]), the one socket it rides
-/// ([`RIDES`]). One supervisor's bound is under [`MAX_CYCLE`] (checked
-/// below, as the build is made), so a busy supervisor leaves its cycle a
-/// place for the cycle's own calls: its status pass and its checker,
-/// marked onto the cycles' socket. A planning turn's and a dev session's
-/// supervisors ride the same socket under the same bound. Any two busy
-/// supervisors, of cycles, turns or sessions, fill the cycles' bound
+/// the cycles' socket ([`MAX_CYCLE`]), the one socket it rides for any
+/// session but a person's ([`rides`]). One supervisor's bound is under
+/// [`MAX_CYCLE`] (checked below, as the build is made), so a busy
+/// supervisor leaves its cycle a place for the cycle's own calls: its status pass and its checker,
+/// marked onto the cycles' socket. A planning turn's supervisor and that
+/// of a dev session on the App's token ride the same socket under the same
+/// bound. Any two busy supervisors, of cycles, turns or sessions, fill the cycles' bound
 /// between them, and a further call of any of them, a cycle's status pass
 /// and checker included, is refused unsent until a place frees, never
 /// left to hang. The host keeps the places of
@@ -78,12 +87,34 @@ pub const MAX_UPSTREAM: usize = 2;
 
 const _: () = assert!(MAX_UPSTREAM < MAX_CYCLE);
 
-/// The one socket of the host the supervisor rides: the cycles', which
-/// holds no kept place and counts under the cycles' bound. An edge set
-/// on any other, the console's and the others that keep a place of the
-/// host among them, asks the host nothing: its accept loop refuses to
-/// start, and a container's ask is answered unsent.
-pub const RIDES: Serve = Serve::Caller(Socket::Cycle);
+/// The live connections to the host the supervisor of a person's session
+/// holds at once: one, and only while a call of its container waits. It
+/// rides the console's socket, whose one kept place is there for a
+/// person's own commands.
+pub const PERSON_UPSTREAM: usize = 1;
+
+/// How long an ask of a person's session waits for that one connection
+/// while another ask of the session has it: past it the ask is answered
+/// unavailable and unsent.
+pub const PLACE_WAIT: Duration = Duration::from_secs(5);
+
+/// The one socket of the host the supervisor of `who` rides. A person's
+/// session rides the console's, the only one on which the host serves a
+/// person's credential. Every other rides the cycles', which holds no kept
+/// place and counts under the cycles' bound. An edge set on any other asks
+/// the host nothing: its accept loop refuses to start, and a container's
+/// ask is answered unsent.
+pub const fn rides(who: &Who) -> Serve {
+    Serve::Caller(match who {
+        Who::Person(_) => Socket::Console,
+        Who::Cycle | Who::CycleMerge | Who::Turn => Socket::Cycle,
+    })
+}
+
+/// Whether `who` holds a host connection only while a call waits.
+fn holds_for_a_call(who: &Who) -> bool {
+    matches!(who, Who::Person(_))
+}
 
 /// How long a host connection may stay quiet and still carry the next
 /// call: the site's own rule, the host's wait for a caller less one quiet
@@ -107,6 +138,9 @@ pub const STREAM_MAX: u64 = 64 << 20;
 /// not keep to [`wire::OWN_MAX`].
 pub const SECRET_MAX: usize = 4 << 10;
 
+/// How long the instance's name of one mark is waited for, in seconds.
+const NAME_BOUND: i64 = 10;
+
 /// How often a wait looks whether the supervisor was told to stop.
 const LOOK: Duration = Duration::from_millis(100);
 
@@ -115,8 +149,8 @@ const LOOK: Duration = Duration::from_millis(100);
 pub struct Edge {
     /// The adapter host's socket folder.
     pub sock_dir: PathBuf,
-    /// The host's socket the calls ride: [`RIDES`], and an edge set on
-    /// any other asks the host nothing.
+    /// The host's socket the calls ride: what [`rides`] says of `who`, and
+    /// an edge set on any other asks the host nothing.
     pub socket: Serve,
     pub who: Who,
     pub lender: Arc<dyn Lender>,
@@ -126,7 +160,8 @@ pub struct Edge {
     pub bot: Option<NonZeroU64>,
     /// The bound of one call upstream, [`CALL_BOUND`] on a host.
     pub bound: Duration,
-    /// The host connections held, of [`MAX_UPSTREAM`]: one count for
+    /// The host connections held, of [`MAX_UPSTREAM`], or of
+    /// [`PERSON_UPSTREAM`] for a person's session: one count for
     /// every container connection served with this edge, and for those
     /// of every other edge of the same supervisor given the same count.
     pub held: Arc<Held>,
@@ -137,24 +172,50 @@ pub struct Edge {
     /// program read it: Ok(None) pins nothing, and Err, a record that
     /// could not be read, refuses every write.
     pub pin: Result<Option<ProjectId>, String>,
+    /// What a person's session holds beside its lend: its logs, and the
+    /// names the instance gives the factory's marks. Empty for any other.
+    pub own: Arc<Own>,
+    /// Whether the instance writes nothing (`TEHAS_READ_ONLY`). It holds
+    /// the writes of a person's session, whose token writes all the same;
+    /// every other session is lent a token, or behind an upstream named by a
+    /// word, that does not write then, and a cycle's rules hold its own.
+    pub read_only: bool,
 }
 
 /// The count of the host connections an [`Edge`] holds.
 #[derive(Debug, Default)]
-pub struct Held(AtomicUsize);
+pub struct Held {
+    count: Mutex<usize>,
+    freed: Condvar,
+}
 
 impl Held {
     /// The host connections held now.
     pub fn now(&self) -> usize {
-        self.0.load(Ordering::SeqCst)
+        *self.count()
     }
 
-    /// One place, where one of [`MAX_UPSTREAM`] is free.
-    fn take(&self) -> Option<Place<'_>> {
-        if self.0.fetch_add(1, Ordering::SeqCst) >= MAX_UPSTREAM {
-            self.0.fetch_sub(1, Ordering::SeqCst);
+    fn count(&self) -> MutexGuard<'_, usize> {
+        self.count.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// One place for `who`: one of [`MAX_UPSTREAM`] where one is free now,
+    /// or the one of a person's session, waited for up to [`PLACE_WAIT`].
+    fn take(&self, who: &Who) -> Option<Place<'_>> {
+        let (most, wait) = if holds_for_a_call(who) {
+            (PERSON_UPSTREAM, PLACE_WAIT)
+        } else {
+            (MAX_UPSTREAM, Duration::ZERO)
+        };
+        let (mut count, _) = self
+            .freed
+            .wait_timeout_while(self.count(), wait, |held| *held >= most)
+            .unwrap_or_else(PoisonError::into_inner);
+        if *count >= most {
             return None;
         }
+        *count += 1;
+        drop(count);
         Some(Place(self))
     }
 }
@@ -164,20 +225,23 @@ struct Place<'h>(&'h Held);
 
 impl Drop for Place<'_> {
     fn drop(&mut self) {
-        (self.0).0.fetch_sub(1, Ordering::SeqCst);
+        *self.0.count() -= 1;
+        self.0.freed.notify_one();
     }
 }
 
 /// Serve `listener` until `stop` is set: each container connection on a
 /// thread of its own, at most [`MAX_CONNECTIONS`] at once. An edge set
-/// on any socket but [`RIDES`] is refused before a connection is taken.
+/// on any socket but its session's ([`rides`]) is refused before a
+/// connection is taken.
 pub fn serve(listener: &UnixListener, edge: &Arc<Edge>, stop: &Arc<AtomicBool>) -> io::Result<()> {
-    if edge.socket != RIDES {
+    let rides = rides(&edge.who);
+    if edge.socket != rides {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
             format!(
                 "the supervisor rides {} alone, not {}",
-                RIDES.name(),
+                rides.name(),
                 edge.socket.name()
             ),
         ));
@@ -219,6 +283,13 @@ pub fn serve_one(stream: UnixStream, edge: &Edge, stop: &AtomicBool) {
         match next(&stream, stop, &mut up) {
             Ok(Some(ask)) => {
                 let end = up.ask(&ask, now_secs(), &mut out);
+                // Before the end is written, so a container slow to read an
+                // end holds no place of the host with it. A diff's pieces
+                // went out while the place was held, for as long as the
+                // call may take and no longer.
+                if holds_for_a_call(&edge.who) {
+                    up.give_up();
+                }
                 if out.write_all(&wire::reply(&end)).is_err() {
                     break;
                 }
@@ -323,6 +394,11 @@ struct Upstream<'e> {
     lent: Cell<u64>,
     /// The time the calls of a cycle's write in hand end by.
     until: Option<i64>,
+    /// Whether the host said, of a call for the ask in hand, that the
+    /// upstream does not know its scope word yet.
+    unserved: bool,
+    /// Whether the last call of [`Upstream::call`] was written to the host.
+    rode: bool,
 }
 
 /// A connection to the host, its place of [`MAX_UPSTREAM`], and when a
@@ -334,7 +410,7 @@ struct Live<'e> {
 }
 
 /// Why a call ends unanswered: its outcome, and the supervisor's own cause
-/// where a rule of the cycle forbade it.
+/// where a rule of its own forbade it.
 struct Denied(Outcome, Option<wire::Cause>);
 
 impl From<Outcome> for Denied {
@@ -343,9 +419,25 @@ impl From<Outcome> for Denied {
     }
 }
 
+impl From<Cause> for Denied {
+    fn from(cause: Cause) -> Denied {
+        Denied(Outcome::Forbidden, Some(cause))
+    }
+}
+
 impl From<rules::Why> for Denied {
     fn from(why: rules::Why) -> Denied {
         Denied(why.outcome(), why.cause())
+    }
+}
+
+/// How an edit ends whose read before it failed so: as the read did, but
+/// for a read that was never answered. The edit itself never left then, so
+/// it is unsent, whether the read was or not.
+fn unwritten(read: Outcome) -> Outcome {
+    match read {
+        Outcome::Unavailable { why, .. } => unsent(why),
+        other => other,
     }
 }
 
@@ -367,23 +459,32 @@ impl<'e> Upstream<'e> {
             handles: Vec::new(),
             lent: Cell::new(0),
             until: None,
+            unserved: false,
+            rode: false,
         }
     }
 
     /// One container ask that arrived at `arrived`, answered: the reply
     /// that ends it. A stream's bytes went to `out` before it.
     fn ask(&mut self, ask: &Ask, arrived: i64, out: &mut dyn Write) -> Reply {
-        match self.answer(ask, arrived, out) {
+        self.unserved = false;
+        let reply = match self.answer(ask, arrived, out) {
             Ok(End::Answer(item)) => Reply::Answer(item),
             // The host's diagnostic is dropped here: only the supervisor's
             // own cause rides.
             Ok(End::Outcome(outcome, _)) => Reply::Outcome(outcome, None),
             Err(Denied(outcome, cause)) => Reply::Outcome(outcome, cause),
+        };
+        match reply {
+            Reply::Outcome(Outcome::Forbidden, None) if self.unserved => {
+                Reply::Outcome(Outcome::Forbidden, Some(wire::Cause::NotServed))
+            }
+            reply => reply,
         }
     }
 
     fn answer(&mut self, ask: &Ask, arrived: i64, out: &mut dyn Write) -> Result<End, Denied> {
-        let lent = decide(&self.edge.who, ask.port, &ask.method).map_err(|_| Outcome::Forbidden)?;
+        let lent = decide(&self.edge.who, ask.port, &ask.method).map_err(|why| why.outcome())?;
         let call = args::retyped(ask.port, &ask.method, &ask.args)
             .map_err(|_| Outcome::Refused(Refusal::Invalid))?;
         // A write of a cycle: the method's own row is on a write port, not
@@ -393,22 +494,22 @@ impl<'e> Upstream<'e> {
         if write && rules::ruled(self.edge.who.scope()) {
             return self.ruled(ask, call, &lent, arrived);
         }
-        let handle = self.handle(ask.port, &lent)?;
+        if let (true, Who::Person(login)) = (write, &self.edge.who) {
+            return self.persons(ask, call, &lent, login.as_str());
+        }
         let sent = match call {
             Call::Args(item) => item,
+            // No session comes here today: a cycle's edit is its rules', a
+            // person's is refused above, and no other opens this port. The
+            // unit that serves a person's edit takes it from here.
             Call::EditAt { no, title, body } => {
-                let read = args::revision_read(no).map_err(|_| invalid())?;
-                let since = match self.call(ask.port, "blueprint", handle, read, &lent, None)? {
-                    End::Answer(item) => args::revision_of(&item).ok_or(Outcome::NotFound)?,
-                    End::Outcome(outcome, _) => return Err(outcome.into()),
-                };
-                args::edit_at(no, title.as_deref(), body.as_deref(), &since)
-                    .map_err(|_| invalid())?
+                self.edit_at(ask.port, &lent, no, title.as_deref(), body.as_deref())?
             }
         };
         if sent_len(&sent) > wire::FORGE_MAX {
             return Err(Outcome::Unread(Unread::TooLarge).into());
         }
+        let handle = self.handle(ask.port, &lent)?;
         let stream = crate::allow::streams(ask.port, &ask.method);
         let mut chunks = Chunks { out };
         let into: Option<&mut dyn Write> = if wire::passes(Kind::Chunk, stream) {
@@ -421,6 +522,113 @@ impl<'e> Upstream<'e> {
             into,
         };
         Ok(self.call(ask.port, &ask.method, handle, sent, &lent, Some(bound))?)
+    }
+
+    /// The arguments of a blueprint's edit at the revision read now, or how
+    /// that read failed, the edit itself unsent.
+    fn edit_at(
+        &mut self,
+        port: Port,
+        lent: &Lent,
+        no: BlueprintNo,
+        title: Option<&str>,
+        body: Option<&str>,
+    ) -> Result<Item, Outcome> {
+        let read = args::revision_read(no).map_err(|_| invalid())?;
+        // A person's token serves the read on its own port alone.
+        let on = match self.edge.who {
+            Who::Person(_) => Port::Blueprints,
+            _ => port,
+        };
+        let handle = self.handle(on, lent).map_err(unwritten)?;
+        let read = self.call(on, "blueprint", handle, read, lent, None);
+        let since = match read.map_err(unwritten)? {
+            End::Answer(item) => args::revision_of(&item).map_err(unwritten)?,
+            End::Outcome(outcome, _) => return Err(unwritten(outcome)),
+        };
+        args::edit_at(no, title, body, &since).map_err(|_| invalid())
+    }
+
+    /// A write of a person's session, held to what such a session may send
+    /// ([`crate::person`]) before anything of it is, and its line left once
+    /// it was sent.
+    fn persons(&mut self, ask: &Ask, call: Call, lent: &Lent, login: &str) -> Result<End, Denied> {
+        // An issue's edit is not served to a person yet, by name and not
+        // because the read before it happens to fail. The dispatcher takes
+        // an edit in the person's name for the person's own, so on an issue
+        // that carries tehas's ready or blocked label it changes what the
+        // approval starts, and on a parked one it ends the hold. Before it
+        // is served, settle that, and a label set between the read and the
+        // edit.
+        let Call::Args(item) = call else {
+            return Err(Outcome::Refused(Refusal::Unsupported).into());
+        };
+        let own = self.edge.own.clone();
+        if self.edge.read_only {
+            own.held_back(&ask.method);
+            return Err(Outcome::Refused(Refusal::ReadOnly).into());
+        }
+        match person::judged(&ask.method, &item) {
+            None => return Err(Outcome::Refused(Refusal::Unsupported).into()),
+            Some(Judged::Free) => {}
+            Some(Judged::Comment(text)) => {
+                if let Some(cause) = person::comment_refused(&text) {
+                    return Err(cause.into());
+                }
+            }
+            Some(Judged::Mark(mark)) => {
+                let may = match person::may_mark(&mark) {
+                    Ok(may) => may,
+                    Err(name) => own.may_name(name, |mark| self.mark_name(mark))?,
+                };
+                if !may {
+                    return Err(Cause::PersonMark.into());
+                }
+            }
+        }
+        if sent_len(&item) > wire::FORGE_MAX {
+            return Err(Outcome::Unread(Unread::TooLarge).into());
+        }
+        let handle = self.handle(ask.port, lent)?;
+        self.rode = false;
+        let end = self.call(ask.port, &ask.method, handle, item.clone(), lent, None);
+        if self.rode {
+            own.sent(login, &ask.method, &item, &end);
+        }
+        Ok(end?)
+    }
+
+    /// The name the instance gives `mark`, as its adapter spells it: asked
+    /// with no credential, and nothing is sent to the code host for it.
+    fn mark_name(&mut self, mark: &Mark) -> Result<String, Outcome> {
+        let args = encode(&(mark,)).map_err(|_| invalid())?;
+        let deadline = Some(At::new(now_secs().saturating_add(NAME_BOUND)));
+        let members = vec![("args".to_string(), args)];
+        let conn = self.conn()?;
+        let bound = StreamBound {
+            max_bytes: 0,
+            into: None,
+        };
+        let asked = conn.stream(
+            Port::Site,
+            "mark-name",
+            members,
+            (None, deadline),
+            &mut |_| None,
+            Some(bound),
+        );
+        match asked.map_err(unwritten)? {
+            // An adapter that cannot name the approval names nothing: no
+            // label is judged on that.
+            (End::Answer(Item::Text(name)), _)
+                if name.trim().is_empty() && *mark == Mark::Act(Act::Approve) =>
+            {
+                Err(unsent(Passing::Unreachable))
+            }
+            (End::Answer(Item::Text(name)), _) => Ok(name),
+            (End::Outcome(outcome, _), _) => Err(unwritten(outcome)),
+            _ => Err(unsent(Passing::Unreachable)),
+        }
     }
 
     /// A cycle's write, held to its rules: planned, then, with the cycle's
@@ -453,19 +661,33 @@ impl<'e> Upstream<'e> {
                     lent,
                 };
                 let made = rules::make(&mut up, &write, &mut state, now_secs());
-                made.item().map(End::Answer).ok_or_else(unread)
+                match made.failed() {
+                    // Any other failure stays what it is: a write the site
+                    // may have taken, or one an earlier open holds.
+                    Some(Outcome::Forbidden) if self.unserved => Err(Outcome::Forbidden),
+                    _ => made.item().map(End::Answer).ok_or_else(unread),
+                }
             }
             Err(item) => self.call(ask.port, &ask.method, handle, item, lent, None),
         };
         self.until = None;
+        // The upstream does not know the write's word, so none was made:
+        // it is not one of the cycle's count, which the relay shares.
+        let refused = matches!(
+            end,
+            Ok(End::Outcome(Outcome::Forbidden, _)) | Err(Outcome::Forbidden)
+        );
+        if self.unserved && refused {
+            state.uncount();
+        }
         Ok(end?)
     }
 
     /// The live connection, made anew where there is none, the last
     /// broke or it was quiet past [`HOLD`]; a new one holds no handle of
     /// the old, and each is opened again on it as its call comes. Where
-    /// the supervisor holds [`MAX_UPSTREAM`] already the call is answered
-    /// unsent.
+    /// the supervisor holds all it may already ([`Held`]) the call is
+    /// answered unsent.
     fn conn(&mut self) -> Result<&mut Connection, Outcome> {
         if self
             .conn
@@ -476,13 +698,13 @@ impl<'e> Upstream<'e> {
         }
         if self.conn.is_none() {
             self.handles.clear();
-            if self.edge.socket != RIDES {
+            if self.edge.socket != rides(&self.edge.who) {
                 return Err(unsent(Passing::Unreachable));
             }
             let place = self
                 .edge
                 .held
-                .take()
+                .take(&self.edge.who)
                 .ok_or_else(|| unsent(Passing::Unreachable))?;
             let conn = Connection::connect(&self.edge.sock_dir, self.edge.socket)
                 .map_err(|_| unsent(Passing::Unreachable))?;
@@ -561,7 +783,10 @@ impl<'e> Upstream<'e> {
     ) -> Result<End, Outcome> {
         if crate::allow::row_of(port, method).is_some_and(|row| rules::writes_on(row.port)) {
             let on = self.generation;
-            self.confirm()?;
+            let confirmed = self.confirm();
+            // What went for the pin is not the write.
+            self.rode = false;
+            confirmed?;
             if self.generation != on || self.conn.is_none() {
                 // The connection the handle was opened on is gone: the
                 // new one holds no handle of it, and the write is not sent.
@@ -571,6 +796,7 @@ impl<'e> Upstream<'e> {
                 });
             }
         }
+        self.rode = false;
         let handle = i64::try_from(handle).map_err(|_| unread())?;
         let members = vec![
             ("args".to_string(), args),
@@ -614,7 +840,8 @@ impl<'e> Upstream<'e> {
     /// One frame upstream: `members` and the supervisor's own (the
     /// request id, the addresses, the scope, the token or the person's
     /// credential, the deadline), the host's renewal answered from the
-    /// same source for the token of this call alone.
+    /// same source for the token of this call alone. On the upstream path
+    /// the lender's scope word goes in place of the token.
     fn ride(
         &mut self,
         port: Port,
@@ -625,7 +852,9 @@ impl<'e> Upstream<'e> {
     ) -> Result<End, Outcome> {
         let lender = self.edge.lender.clone();
         members.extend(stamp_args(lender.resolved()));
-        if let Some(word) = self.edge.who.scope().and_then(scope_word) {
+        let stamped = lender.stamped(&self.edge.who);
+        let scope = stamped.or_else(|| self.edge.who.scope());
+        if let Some(word) = scope.and_then(scope_word) {
             members.push(("scope".to_string(), Item::Text(word.to_string())));
         }
         let from = lent.from;
@@ -640,7 +869,7 @@ impl<'e> Upstream<'e> {
                 "person".to_string(),
                 person_item(id, &person.token, &person.who),
             ));
-        } else {
+        } else if stamped.is_none() {
             let token = lender.token(from).ok_or(Outcome::SignedOut)?;
             if token.secret.expose().len() > SECRET_MAX {
                 return Err(Outcome::SignedOut);
@@ -681,12 +910,16 @@ impl<'e> Upstream<'e> {
         if live.last.elapsed() >= HOLD {
             return Err(unsent(Passing::Unreachable));
         }
+        self.rode = true;
         let got = live
             .conn
             .stream(port, method, members, (None, deadline), &mut renew, bound)
             .map(|(end, _)| end);
         // Stamped when the answer ends, as the site stamps its link.
         live.last = Instant::now();
+        if let Ok(End::Outcome(Outcome::Forbidden, Some(cause))) = &got {
+            self.unserved |= *cause == words::Cause::ScopeNotServed.to_string();
+        }
         got
     }
 

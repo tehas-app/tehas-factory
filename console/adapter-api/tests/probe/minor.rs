@@ -10,7 +10,7 @@
 use tehas_adapter_api::bindings::tehas::adapter::http::Outbound;
 use tehas_adapter_api::bindings::tehas::adapter::outcome as w;
 use tehas_adapter_api::cross::{from, to};
-use tehas_ports::{ChangeNo, CodeHost, CodeHostWrites, CommitId, Runs};
+use tehas_ports::{Branch, ChangeNo, CodeHost, CodeHostWrites, CommitId, Runs};
 use wasmtime::component::{LinkerInstance, Resource, ResourceType};
 
 use super::{arg, got, Ctx, HeldCodeHost, HeldCodeHostWrites, Host, Lie};
@@ -94,7 +94,8 @@ fn code_host(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
 }
 
 /// The code host's writes 3.1.0 added, asked of the site's code host
-/// write handle.
+/// write handle. Where the host lies with `Lie::Left`, a merge made names
+/// that text as its branch.
 fn code_host_writes(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
     i.func_wrap(
         "[method]code-host-writes.set-draft",
@@ -107,8 +108,9 @@ fn code_host_writes(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
     i.func_wrap(
         "[method]code-host-writes.merge-as",
         |mut s: Ctx<'_>,
-         (h, change, head, how, subject, drop_head): (
+         (h, change, head, base, how, subject, drop_head): (
             Resource<HeldCodeHostWrites>,
+            String,
             String,
             String,
             w::MergeHow,
@@ -117,14 +119,22 @@ fn code_host_writes(i: &mut LinkerInstance<'_, Host>) -> wasmtime::Result<()> {
         )| {
             let change_no = no(&change)?;
             let head = arg(CommitId::new(head).map_err(|_| from::MALFORMED))?;
+            let base = arg(Branch::new(base).map_err(|_| from::MALFORMED))?;
             let answer = writes(&mut s, &h)?.merge_as(
                 change_no,
                 &head,
+                &base,
                 from::merge_how(how),
                 subject.as_deref(),
                 drop_head,
             );
-            Ok(got(answer, |()| ()))
+            let lie = match s.data().lie() {
+                Lie::Left(named) => Some(named.clone()),
+                _ => None,
+            };
+            Ok(got(answer, |left| {
+                lie.or(left.map(|b| b.as_str().to_string()))
+            }))
         },
     )?;
     Ok(())

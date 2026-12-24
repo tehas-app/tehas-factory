@@ -3991,11 +3991,13 @@ fn the_writer_sends_each_write_to_its_port_and_answers_its_receipt() {
         Write::MergeAs {
             no: cn(52),
             head: more,
+            base: Branch::new("main").unwrap(),
             how: MergeHow::Merge,
             subject: Some("Merge more".into()),
             drop_head: true,
         },
-        done,
+        // Its branch is gone, so the receipt names none.
+        |r| *r == Receipt::Merged(None),
     );
     assert_eq!(w.head("more"), None, "merge-as dropped its branch");
     let opened = site

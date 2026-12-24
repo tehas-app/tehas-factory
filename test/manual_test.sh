@@ -168,14 +168,14 @@ done
 # `## tehas adapter check` came after the split, when the token check got its own
 # tehas name, `## Host settings` when the host's settings got rules beside the
 # instance's, `## tehas plugin` with plugins, `## The commands of other parts`
-# with the parts and `## tehas remote` with the runner commands.
+# with the parts, `## tehas remote` with the runner commands and `## tehas-forge`.
 # `## tehasbot review` went with the review loop in 2.0, `## tehasbot protolab`
 # with the Protolab, `## tehas outsource` with outsource, `## tehasbot top` with
 # the host panel, `## tehas console` with the tail verb, `## tehas preview` with
 # the previews read, `## tehas config` with the live change of the counts and
 # `## tehas phase` when the lift of a gate hold got its own front verb.
-t_case "the tools pages hold the 49 sections of the commands, each once"
-t_eq "$(cat "${TOOLS_PAGES[@]}" | grep -c '^## ')" 49
+t_case "the tools pages hold the 50 sections of the commands, each once"
+t_eq "$(cat "${TOOLS_PAGES[@]}" | grep -c '^## ')" 50
 t_eq "$(cat "${TOOLS_PAGES[@]}" | grep '^## ' | grep -v '^## The pages$' \
    | sort | uniq -d | wc -l | tr -d ' ')" 0
 

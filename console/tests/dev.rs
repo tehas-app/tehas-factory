@@ -1007,9 +1007,14 @@ impl Dev {
     /// session's mint answers, so the upstream is never asked and none
     /// of these files is read.
     fn upstream_named(&self) {
+        self.upstream_at("https://adapter.example.org");
+    }
+
+    /// As [`Dev::upstream_named`], the upstream at `url`.
+    fn upstream_at(&self, url: &str) {
         self.w.minimal(&[
             ALIAS,
-            "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org",
+            &format!("TEHAS_ADAPTER_UPSTREAM={url}"),
             &format!("TEHAS_ADAPTER_UPSTREAM_SPKI={SPKI}"),
             "TEHAS_ADAPTER_UPSTREAM_CERT=/home/u/tehas/adapter.crt",
             "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/home/u/tehas/adapter.key",
@@ -1035,9 +1040,9 @@ fn a_dev_session_with_an_upstream_named_reaches_docker_on_the_sessions_mint() {
     let r = d.dev(&[]);
     assert_eq!(r.rc, 0, "{}", r.out);
     lacks(&r.out, "GH_TOKEN is not set");
-    // forge.sock is served on the direct path alone: the session runs
-    // without it and says so.
-    has(&r.out, "forge.sock is served on the direct path alone");
+    // No adapter host answers here, and that is all: an upstream named is
+    // no reason to run without forge.sock.
+    lacks(&r.out, "forge.sock");
     assert_eq!(d.containers(), 1);
     // The session's own kept directory is the mount: the path comes from
     // `Home::token_dir` alone, never a name the law repeats.
@@ -2640,6 +2645,30 @@ impl Dev {
         hold(&self.login_lock(login))
     }
 
+    /// The words of a shell that give `token` for `login` behind it, once
+    /// the session of the login waits on one, as [`Dev::dev_giving`] says.
+    fn giving(&self, login: &str, token: &str) -> String {
+        let dir = quote(&self.handed(login).display().to_string());
+        let console = self.t().join("tree/libexec/console");
+        let give = format!(
+            "printf '%s\\n' {} | '{}' dev token {} >\"$T/calls/give.out\" 2>&1; echo $? >\"$T/calls/give.rc\"",
+            quote(token),
+            console.display(),
+            quote(login)
+        );
+        format!(
+            "rm -f \"$T/calls/give.rc\" \"$T/calls/dev.rc\"\n\
+             ( i=0; while [ $i -lt 7500 ]; do \
+               if [ -d {dir} ] && [ ! -e {dir}/token ]; then \
+                 k=0; while [ $k -lt 200 ]; do {give}; \
+                   [ \"$(cat \"$T/calls/give.rc\")\" = 0 ] && break; \
+                   [ -e \"$T/calls/dev.rc\" ] && break; sleep 0.05; k=$((k+1)); done; \
+                 break; \
+               fi; sleep 0.02; i=$((i+1)); \
+             done ) </dev/null >/dev/null 2>&1 &\n"
+        )
+    }
+
     /// tehas dev of the session `name` with these words as a host runs it,
     /// and its caller giving the first token for `login` once the session
     /// of the login waits on one: the sign is the one place standing empty,
@@ -2651,26 +2680,11 @@ impl Dev {
     /// `calls/give.out`, its status `calls/give.rc`; the command's own
     /// status is `calls/dev.rc`.
     fn dev_giving(&self, words: &[&str], login: &str, token: &str) -> Run {
-        let dir = quote(&self.handed(login).display().to_string());
-        let console = self.t().join("tree/libexec/console");
-        let giving = format!(
-            "printf '%s\\n' {} | '{}' dev token {} >\"$T/calls/give.out\" 2>&1; echo $? >\"$T/calls/give.rc\"",
-            quote(token),
-            console.display(),
-            quote(login)
-        );
+        let giving = self.giving(login, token);
         let words: Vec<String> = words.iter().map(|w| quote(w)).collect();
         let cmd = self.t().join("tree/bin/tehas");
         let r = self.w.sh(&format!(
-            "rm -f \"$T/calls/give.rc\" \"$T/calls/dev.rc\"\n\
-             ( i=0; while [ $i -lt 7500 ]; do \
-               if [ -d {dir} ] && [ ! -e {dir}/token ]; then \
-                 k=0; while [ $k -lt 200 ]; do {giving}; \
-                   [ \"$(cat \"$T/calls/give.rc\")\" = 0 ] && break; \
-                   [ -e \"$T/calls/dev.rc\" ] && break; sleep 0.05; k=$((k+1)); done; \
-                 break; \
-               fi; sleep 0.02; i=$((i+1)); \
-             done ) </dev/null >/dev/null 2>&1 &\n\
+            "{giving}\
              {{ {} dev {}; echo $? >\"$T/calls/dev.rc\"; }}\n\
              rc=$(cat \"$T/calls/dev.rc\")\nwait\nexit $rc",
             cmd.display(),
@@ -3146,11 +3160,13 @@ fn a_second_give_while_the_stub_container_runs_keeps_the_new_token_in_the_login_
         quote(T_FIRST),
         console.display()
     );
+    d.w.ends_job("dev");
     let r = d.w.sh(&format!(
         "rm -f \"$T/calls/give.rc\"\n\
-         ( i=0; while [ $i -lt 7500 ]; do \
+         set -m\n\
+         ( i=0; while [ $i -lt 7500 ] && [ -d \"$T/calls\" ]; do \
            if [ -d {dir} ] && [ ! -e {dir}/token ]; then \
-             k=0; while [ $k -lt 200 ]; do {giving}; \
+             k=0; while [ $k -lt 200 ] && [ -d \"$T/calls\" ]; do {giving}; \
                [ \"$(cat \"$T/calls/give.rc\")\" = 0 ] && break; sleep 0.05; k=$((k+1)); done; \
              break; \
            fi; sleep 0.02; i=$((i+1)); \
@@ -3159,6 +3175,7 @@ fn a_second_give_while_the_stub_container_runs_keeps_the_new_token_in_the_login_
             echo $? >\"$T/calls/dev.rc.w\"; \
             mv \"$T/calls/dev.rc.w\" \"$T/calls/dev.rc\"; }} \
             </dev/null >\"$T/calls/dev.out\" 2>&1 &\n\
+         echo $! >\"$T/calls/dev.pid\"\n\
          n=0; while [ $n -lt 7500 ]; do \
            grep -qs -- '/run/tehas/adapter' \"$T\"/calls/docker.args.* && \
              [ \"$(cat \"$T/calls/give.rc\" 2>/dev/null)\" = 0 ] && break; \
@@ -3218,11 +3235,13 @@ fn a_second_give_while_the_stub_container_runs_keeps_the_new_token_in_the_login_
 
 /// The stub container of a forge law: it records whether forge.sock stood
 /// in the session's state and the marks its environment carries, and it
-/// stands until the case lets it go. A Ctrl-C ends it.
+/// stands until the case lets it go. A Ctrl-C ends it, by a trap: bash
+/// drops one that comes as a `sleep` of the loop has just ended by itself.
 fn forge_docker(d: &Dev) -> String {
     let sock = d.state.join("forge/forge.sock");
     format!(
-        "{}\n{}\n[ ! -S '{}' ] || echo served >>\"$T/calls/forge.seen\"\n\
+        "{}\n{}\ntrap 'exit 130' INT\n\
+         [ ! -S '{}' ] || echo served >>\"$T/calls/forge.seen\"\n\
          while [ ! -e \"$T/fx/letgo\" ]; do sleep 0.05; done",
         docker(),
         forge::MARKS_SEEN,
@@ -3238,6 +3257,7 @@ impl Dev {
     fn dev_behind(&self, words: &[&str]) -> PathBuf {
         let words: Vec<String> = words.iter().map(|w| quote(w)).collect();
         let cmd = self.t().join("tree/bin/tehas");
+        self.w.ends_job("dev");
         let r = self.w.sh(&format!(
             "set -m\n\
              {{ '{}' dev {}; echo $? >\"$T/calls/dev.rc.w\"; \
@@ -3256,6 +3276,13 @@ impl Dev {
             read(self.t().join("calls/dev.out"))
         );
         sock
+    }
+
+    /// [`Dev::dev_behind`], its caller giving `token` for `login`.
+    fn dev_behind_giving(&self, words: &[&str], login: &str, token: &str) -> PathBuf {
+        let r = self.w.sh(&self.giving(login, token));
+        assert_eq!(r.rc, 0, "{}", r.out);
+        self.dev_behind(words)
     }
 
     /// The command started by `dev_behind` waited for: its status.
@@ -3280,7 +3307,7 @@ impl Dev {
 fn an_app_token_session_is_answered_on_forge_sock_as_the_session() {
     let d = Dev::short();
     let stand = d.w.serve(forge::world());
-    let secret = forge::rows_answered(&d.w);
+    let secrets = forge::rows_answered(&d.w);
     d.w.stub(DOCKER_BIN, &forge_docker(&d));
     fs::create_dir_all(d.t().join("fx")).unwrap();
     let sock = d.dev_behind(&[]);
@@ -3295,16 +3322,62 @@ fn an_app_token_session_is_answered_on_forge_sock_as_the_session() {
     assert_eq!(read(d.t().join("calls/forge.seen")), "served\n");
     assert_eq!(read(d.t().join("calls/marks.seen")), "", "no mark is set");
     forge::all_as_the_session(&forge::forge_calls(&stand.site));
-    // The read above was lent the session's token (a call lent none is
-    // answered signed-out, and none was): it is in no argument of docker,
-    // no file of the session's state and no line of the run.
+    // The read above was lent the lend's token (a call lent none is
+    // answered signed-out, and none was): it, and the
+    // session's, are in no argument of docker, no file of the session's
+    // state and no line of the run.
     for (what, text) in [
         ("the recorded calls", forge::all_files(&d.t().join("calls"))),
         ("state", forge::all_files(&d.state)),
         ("output", read(d.t().join("calls/dev.out"))),
     ] {
-        assert!(!text.contains(&secret), "the token in {what}");
+        for secret in &secrets {
+            assert!(!text.contains(secret), "the token in {what}");
+        }
     }
+}
+
+/// With an upstream named the session is served forge.sock as on the direct
+/// path, and answered as the session: no token of the supervisor's lend is
+/// asked. The upstream's name is this host's own, so nothing asks a network.
+#[test]
+fn a_session_behind_an_upstream_is_answered_on_forge_sock() {
+    let d = Dev::short();
+    d.upstream_at("https://localhost:9");
+    let stand = d.w.serve(forge::world());
+    forge::rows_answered(&d.w);
+    d.w.stub(DOCKER_BIN, &forge_docker(&d));
+    fs::create_dir_all(d.t().join("fx")).unwrap();
+    let sock = d.dev_behind(&[]);
+    let mut client = forge::Client::connect(&sock);
+    assert_eq!(client.read_7().as_deref(), Ok(forge::TEXT));
+    drop(client);
+    write(d.t().join("fx/letgo"), "go\n");
+    assert_eq!(d.dev_ended(), "0", "{}", read(d.t().join("calls/dev.out")));
+    assert!(fs::symlink_metadata(&sock).is_err(), "the socket is gone");
+    assert_eq!(read(d.t().join("calls/forge.seen")), "served\n");
+    forge::all_as_the_session(&forge::forge_calls(&stand.site));
+    lacks(&forge::all_files(&d.t().join("calls")), "--lend");
+}
+
+/// A case that fails before it lets its session go leaves no job behind.
+#[test]
+fn a_case_that_fails_leaves_no_session_behind() {
+    let mut pid = String::new();
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let d = Dev::short();
+        let _stand = d.w.serve(forge::world());
+        forge::rows_answered(&d.w);
+        d.w.stub(DOCKER_BIN, &forge_docker(&d));
+        fs::create_dir_all(d.t().join("fx")).unwrap();
+        d.dev_behind(&[]);
+        // The container stands, and nothing but the case ends it.
+        assert!(forge::stands_within(&d.t().join("calls/forge.seen"), 120));
+        pid = read(d.t().join("calls/dev.pid"));
+        panic!("the case fails here, as this law wants it to");
+    }));
+    assert!(failed.is_err() && !pid.is_empty());
+    assert!(!forge::left_behind(&pid, 5), "job {pid} was left");
 }
 
 /// Ctrl-C while the container runs ends the session's supervisor with
@@ -3326,32 +3399,195 @@ fn a_ctrl_c_ends_the_sessions_supervisor_and_its_socket() {
     assert!(std::os::unix::net::UnixStream::connect(&sock).is_err());
 }
 
-/// A dev session on a person's token is given no supervisor: nothing
-/// listens in the folder its container has mounted, no call of forge.sock
-/// reached the host, and the session runs as it did.
+/// The number of change #8 as forge.sock reads the change, or the end in
+/// words.
+fn change_8(sock: &Path) -> Result<u64, String> {
+    use tehas_adapter_api::typed::{decode, encode};
+    use tehas_forge_supervise::wire::Reply;
+    let no = tehas_ports::ChangeNo::new(8).expect("no zero");
+    let args = encode(&(no, tehas_ports::ALL_MAX)).expect("encodes");
+    let port = tehas_adapter_api::sockets::Port::CodeHost;
+    match forge::Client::connect(sock).ask(port, "change", args) {
+        Reply::Answer(item) => {
+            let got: tehas_ports::Got<tehas_ports::Change> =
+                decode(&item).map_err(|e| format!("{e:?}"))?;
+            got.map(|c| c.digest.no.get()).map_err(|o| format!("{o:?}"))
+        }
+        other => Err(format!("{other:?}")),
+    }
+}
+
+/// The world of a person's session: #7, change #8, and alice, who may write.
+fn alices_world() -> tehas_ports::fake::World {
+    use tehas_ports::{AccountKind, Standing};
+    forge::world()
+        .change(8, "feat", |c| c)
+        .with_account("alice", AccountKind::Person, Standing::Write)
+        .person("alice", "alice")
+}
+
+/// A dev session on a person's token is served forge.sock while its
+/// container runs: a read, a pull request's read and a write are answered,
+/// each asked as that person by the caller name `forge` and never as the
+/// factory, the write stands as the person's own, and the socket is gone
+/// with the container. The person's token is in no argument, file of the
+/// session's state or line of the run, and no reply holds it.
 #[test]
-fn a_person_token_session_is_served_no_forge_sock() {
+fn a_person_token_session_is_answered_on_forge_sock_as_the_person() {
     let d = Dev::short();
-    let world = tehas_ports::fake::World::same_item().person("alice", "alice");
-    let stand = d.w.serve(world);
+    let world = alices_world();
+    let stand = d.w.serve(world.clone());
+    let secrets = forge::rows_answered(&d.w);
     d.w.env("TEHAS_DEV_TOKEN_WAIT", "120");
-    d.w.stub(
-        DOCKER_BIN,
-        &format!(
-            "{}\n[ ! -S '{}' ] || echo served >>\"$T/calls/forge.seen\"",
-            docker(),
-            d.state.join("forge/forge.sock").display()
-        ),
-    );
-    let r = d.dev_giving(&["--disposable", "--login", "alice"], "alice", T_KEEP);
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(d.containers(), 1);
+    d.w.stub(DOCKER_BIN, &forge_docker(&d));
+    fs::create_dir_all(d.t().join("fx")).unwrap();
+    forge::on_record(&d.w, world.project_id().as_str());
+    let sock = d.dev_behind_giving(&["--disposable", "--login", "alice"], "alice", T_KEEP);
+    assert_eq!(mode_of(&sock), 0o600);
     assert_eq!(
-        d.exactly(&format!("{}/forge:/run/tehas/forge:ro", d.state.display())),
-        1
+        forge::Client::connect(&sock).read_7().as_deref(),
+        Ok(forge::TEXT)
     );
-    assert_eq!(read(d.t().join("calls/forge.seen")), "", "nothing listened");
-    assert!(forge::forge_calls(&stand.site).is_empty());
+    assert_eq!(change_8(&sock), Ok(8));
+    let ((status, out, err), reply) =
+        overheard(&sock, |tap| forge::forge(tap, COMMENT_8, &[], "Done."));
+    assert_eq!((status, err.as_str()), (0, ""), "{out}");
+    lacks(&String::from_utf8_lossy(&reply), T_KEEP);
+    let (status, _, err) = forge::forge(&sock, COMMENT_8, &[], "retry");
+    assert_eq!(status, 9, "{err}");
+    has(&err, "would start a new cycle, which a person does");
+    write(d.t().join("fx/letgo"), "go\n");
+    assert_eq!(d.dev_ended(), "0", "{}", read(d.t().join("calls/dev.out")));
+    assert!(fs::symlink_metadata(&sock).is_err(), "the socket is gone");
+    assert_eq!(read(d.t().join("calls/forge.seen")), "served\n");
+    assert_eq!(read(d.t().join("calls/marks.seen")), "", "no mark is set");
+    let calls = forge::forge_calls(&stand.site);
+    assert!(calls.len() >= 3, "{calls:?}");
+    for call in &calls {
+        assert_eq!(call.by, person("alice"), "{call:?}");
+    }
+    let wrote = world.wrote();
+    assert_eq!(wrote.len(), 1, "{wrote:?}");
+    assert_eq!(wrote[0].by.login.as_str(), "alice");
+    // Each write that was sent left its line in the host's log, a file of
+    // the user's alone, and the one that was not sent left none.
+    let log = d.w.at().state(State::PersonWrites);
+    assert_eq!(mode_of(&log), 0o600);
+    let lines = read(&log);
+    assert!(
+        lines.ends_with("\talice\tcomment-change\t#8\tok\n"),
+        "{lines}"
+    );
+    assert_eq!(lines.lines().count(), 1, "{lines}");
+    // No mount of the container holds the log or a folder it lies in.
+    let mut mounts = 0;
+    for n in 1.. {
+        let args = d.t().join(format!("calls/docker.args.{n}"));
+        if !args.exists() {
+            break;
+        }
+        let args = read(args);
+        let words: Vec<&str> = args.lines().collect();
+        for pair in words.windows(2).filter(|p| p[0] == "-v") {
+            let source = pair[1].split(':').next().unwrap();
+            assert!(!log.starts_with(source), "{source} gives the log");
+            mounts += 1;
+        }
+        assert!(!args.contains("person-writes"), "{args}");
+    }
+    assert!(mounts > 5, "only {mounts} mounts read");
+    for (what, text) in [
+        ("the recorded calls", forge::all_files(&d.t().join("calls"))),
+        ("state", forge::all_files(&d.state)),
+        ("output", read(d.t().join("calls/dev.out"))),
+    ] {
+        for secret in secrets.iter().map(String::as_str).chain([T_KEEP]) {
+            assert!(!text.contains(secret), "a token in {what}");
+        }
+    }
+}
+
+/// On a read-only instance a session on a person's token writes nothing,
+/// though the token may: every write is refused before the adapter host is
+/// asked, a loop of them leaves one line in the log, and the terminal of
+/// the session is told nothing of it.
+#[test]
+fn a_read_only_instance_sends_no_write_of_a_person_token_session() {
+    let d = Dev::short();
+    d.w.minimal(&[ALIAS, "TEHAS_READ_ONLY=on"]);
+    let world = alices_world();
+    let stand = d.w.serve(world.clone());
+    forge::rows_answered(&d.w);
+    d.w.env("TEHAS_DEV_TOKEN_WAIT", "120");
+    d.w.stub(DOCKER_BIN, &forge_docker(&d));
+    fs::create_dir_all(d.t().join("fx")).unwrap();
+    // The session starts on the App's token, which carries the mark of one
+    // made on a read-only instance.
+    let bots = d.w.at().token_dir(TokenDir::Session);
+    write(bots.join("token.read-only"), "");
+    let sock = d.dev_behind_giving(&["--disposable", "--login", "alice"], "alice", T_KEEP);
+    for _ in 0..2 {
+        let (status, out, err) = forge::forge(&sock, COMMENT_8, &[], "Done.");
+        assert_eq!((status, out.as_str()), (9, ""), "{err}");
+        has(&err, "read-only: nothing was written");
+    }
+    write(d.t().join("fx/letgo"), "go\n");
+    let said = read(d.t().join("calls/dev.out"));
+    assert_eq!(d.dev_ended(), "0", "{said}");
+    assert!(world.wrote().is_empty(), "{:?}", world.wrote());
+    let calls = forge::forge_calls(&stand.site);
+    assert!(calls.is_empty(), "the site was asked: {calls:?}");
+    let log = read(d.w.at().state(State::ReadOnlyLog));
+    let kept = log.matches("read-only: would send comment-change").count();
+    assert_eq!(kept, 1, "{log}");
+    lacks(&read(d.t().join("calls/dev.out")), "would send");
+    let sent = d.w.at().state(State::PersonWrites);
+    assert!(!sent.exists(), "a held write was logged as sent");
+}
+
+/// The person's token is read from the login's folder at each call: past
+/// its end, gone, or another account's, the call is signed-out and the site
+/// is asked nothing; a token the caller gives again is lent to the next
+/// call of the same session.
+#[test]
+fn a_person_token_session_reads_the_logins_folder_at_each_call() {
+    let d = Dev::short();
+    let world = alices_world();
+    let stand = d.w.serve(world.clone());
+    forge::rows_answered(&d.w);
+    d.w.env("TEHAS_DEV_TOKEN_WAIT", "120");
+    d.w.stub(DOCKER_BIN, &forge_docker(&d));
+    fs::create_dir_all(d.t().join("fx")).unwrap();
+    let sock = d.dev_behind_giving(&["--disposable", "--login", "alice"], "alice", T_FIRST);
+    let asked = || forge::Client::connect(&sock).read_7();
+    let folder = d.handed("alice");
+    let spoil: [(&str, &dyn Fn()); 3] = [
+        ("past its end", &|| {
+            write(folder.join("token.expires"), "1\n")
+        }),
+        ("another account's", &|| {
+            write(folder.join("account"), "other\n")
+        }),
+        ("gone", &|| fs::remove_file(folder.join("token")).unwrap()),
+    ];
+    for (what, spoil) in spoil {
+        assert_eq!(asked().as_deref(), Ok(forge::TEXT), "before {what}");
+        spoil();
+        let before = forge::forge_calls(&stand.site).len();
+        assert_eq!(
+            asked(),
+            Err("Outcome(SignedOut, None)".to_string()),
+            "{what}"
+        );
+        assert_eq!(forge::forge_calls(&stand.site).len(), before, "{what}");
+        let r = d.give("alice", T_LATER);
+        assert_eq!(r.rc, 0, "{}", r.out);
+    }
+    assert_eq!(asked().as_deref(), Ok(forge::TEXT));
+    write(d.t().join("fx/letgo"), "go\n");
+    assert_eq!(d.dev_ended(), "0", "{}", read(d.t().join("calls/dev.out")));
+    lacks(&read(d.t().join("calls/dev.out")), T_FIRST);
+    lacks(&read(d.t().join("calls/dev.out")), T_LATER);
 }
 
 /// With no adapter host the console finds, a session on the App's token
@@ -3375,20 +3611,7 @@ fn a_session_with_no_adapter_host_is_served_no_forge_sock() {
     assert_eq!(fs::read_dir(d.state.join("forge")).unwrap().count(), 0);
 }
 
-/// The home's state store answers `id` as the project's id on record.
-fn on_record(d: &Dev, id: &str) {
-    let store = d.w.home.join("libexec/store");
-    fs::create_dir_all(store.parent().unwrap()).unwrap();
-    tehas_core::testing::write_exe(
-        &store,
-        format!(
-            "#!/bin/sh\necho '{{\"api\":1,\"ok\":true,\"verb\":\"project-pin\",\"id\":\"{id}\"}}'\n"
-        ),
-    )
-    .unwrap();
-}
-
-/// A comment on change #8 through forge.sock: Ok, or the outcome's word.
+/// A comment on change #8 through forge.sock: Ok, or the end in words.
 fn comment_8(sock: &Path) -> Result<(), String> {
     use tehas_adapter_api::typed::{decode, encode};
     let no = tehas_ports::ChangeNo::new(8).expect("no zero");
@@ -3398,13 +3621,13 @@ fn comment_8(sock: &Path) -> Result<(), String> {
         "comment-change",
         args,
     );
-    match end.get("ok") {
-        Some(item) => {
+    match end {
+        tehas_forge_supervise::wire::Reply::Answer(item) => {
             let got: tehas_ports::Got<tehas_ports::Posted<tehas_ports::CommentId>> =
                 decode(&item).map_err(|e| format!("{e:?}"))?;
             got.map(|_| ()).map_err(|o| format!("{o:?}"))
         }
-        None => Err(end.text("outcome").unwrap_or("none").to_string()),
+        other => Err(format!("{other:?}")),
     }
 }
 
@@ -3420,9 +3643,12 @@ fn an_app_token_sessions_write_is_held_to_the_project_pin() {
     forge::rows_answered(&d.w);
     d.w.stub(DOCKER_BIN, &forge_docker(&d));
     fs::create_dir_all(d.t().join("fx")).unwrap();
-    on_record(&d, "elsewhere");
+    forge::on_record(&d.w, "elsewhere");
     let sock = d.dev_behind(&[]);
-    assert_eq!(comment_8(&sock), Err("unread".to_string()));
+    assert_eq!(
+        comment_8(&sock),
+        Err("Outcome(Unread(Inconsistent), None)".to_string())
+    );
     write(d.t().join("fx/letgo"), "go\n");
     assert_eq!(d.dev_ended(), "0", "{}", read(d.t().join("calls/dev.out")));
     assert!(world.wrote().is_empty(), "{:?}", world.wrote());
@@ -3430,7 +3656,7 @@ fn an_app_token_sessions_write_is_held_to_the_project_pin() {
     for f in ["fx/letgo", "calls/dev.rc", "calls/dev.out"] {
         let _ = fs::remove_file(d.t().join(f));
     }
-    on_record(&d, world.project_id().as_str());
+    forge::on_record(&d.w, world.project_id().as_str());
     let sock = d.dev_behind(&[]);
     assert_eq!(comment_8(&sock), Ok(()));
     write(d.t().join("fx/letgo"), "go\n");
@@ -3439,4 +3665,118 @@ fn an_app_token_sessions_write_is_held_to_the_project_pin() {
     let calls = forge::forge_calls(&stand.site);
     assert!(calls.iter().any(|c| c.write.is_some()), "{calls:?}");
     forge::all_as_the_session(&calls);
+}
+
+const COMMENT_8: &str = "change comment 8 --body-file -";
+
+/// Runs `with` on a socket that passes one call on to `sock` as it is, and
+/// gives what it gave beside the bytes of the supervisor's reply. A client
+/// reads an end it cannot make out as the supervisor's own `unread`, so only
+/// the bytes tell the two apart.
+fn overheard<T>(sock: &Path, with: impl FnOnce(&Path) -> T) -> (T, Vec<u8>) {
+    use std::io::{Read, Write};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use tehas_forge_supervise::wire;
+    let dir = tehas_core::testdir::TestDir::short();
+    let tap = dir.join("tap.sock");
+    let listener = UnixListener::bind(&tap).expect("binds");
+    let on = sock.to_path_buf();
+    let passed = std::thread::spawn(move || {
+        let (mut client, _) = listener.accept().expect("a client");
+        let ask = wire::read_ask(&mut client).expect("a frame");
+        let mut up = UnixStream::connect(on).expect("forge.sock answers");
+        up.write_all(&wire::encode(&ask)).expect("written");
+        let mut head = [0; 4];
+        up.read_exact(&mut head).expect("a head");
+        let len = usize::try_from(u32::from_be_bytes(head)).expect("fits");
+        let mut reply = [&head[..], &vec![0; len]].concat();
+        up.read_exact(&mut reply[4..]).expect("a body");
+        client.write_all(&reply).expect("written");
+        reply
+    });
+    let got = with(&tap);
+    (got, passed.join().expect("one call passed"))
+}
+
+/// tehas-forge in an App-token session's container: a comment on a change is
+/// held to the project's id on record, and the pin's refusal, which comes as
+/// a bare outcome, ends 5 with nothing written. Under the site's own id it is
+/// written, as the session.
+#[test]
+fn an_app_token_sessions_container_comments_on_a_change_with_tehas_forge() {
+    let d = Dev::short();
+    let world = forge::world().change(8, "feat", |c| c);
+    let stand = d.w.serve(world.clone());
+    forge::rows_answered(&d.w);
+    d.w.stub(DOCKER_BIN, &forge_docker(&d));
+    fs::create_dir_all(d.t().join("fx")).unwrap();
+    forge::on_record(&d.w, "elsewhere");
+    let sock = d.dev_behind(&[]);
+    let ((status, out, err), reply) =
+        overheard(&sock, |tap| forge::forge(tap, COMMENT_8, &[], "Done."));
+    // The supervisor's own word, and not an end the client could not read.
+    use tehas_forge_supervise::wire;
+    let pin = wire::Reply::Outcome(tehas_adapter_api::PIN_REFUSED, None);
+    assert_eq!(reply, wire::reply(&pin));
+    assert_eq!((status, out.as_str()), (5, ""));
+    assert_eq!(
+        err,
+        "tehas-forge: change comment: unread inconsistent: may have been written, and its end is not known: the answer does not agree with itself. Read before you ask again\n"
+    );
+    write(d.t().join("fx/letgo"), "go\n");
+    assert_eq!(d.dev_ended(), "0", "{}", read(d.t().join("calls/dev.out")));
+    assert!(world.wrote().is_empty(), "{:?}", world.wrote());
+
+    for f in ["fx/letgo", "calls/dev.rc", "calls/dev.out"] {
+        let _ = fs::remove_file(d.t().join(f));
+    }
+    forge::on_record(&d.w, world.project_id().as_str());
+    let sock = d.dev_behind(&[]);
+    let posted: tehas_ports::Posted<tehas_ports::CommentId> =
+        forge::data(forge::forge(&sock, COMMENT_8, &[], "Done."));
+    assert!(!posted.id.as_str().is_empty());
+    write(d.t().join("fx/letgo"), "go\n");
+    assert_eq!(d.dev_ended(), "0", "{}", read(d.t().join("calls/dev.out")));
+    assert_eq!(world.wrote().len(), 1, "{:?}", world.wrote());
+    forge::all_as_the_session(&forge::forge_calls(&stand.site));
+}
+
+/// On a read-only instance a session's write is asked of the site all the
+/// same: no part of the host refuses it, and what refuses it is the session's
+/// token, which may not write there. So the refusal comes typed in an answer
+/// of the site: `forbidden` for the token, and `read-only` for a project that
+/// is archived.
+#[test]
+fn a_read_only_instances_session_write_is_refused_by_the_sites_answer() {
+    use tehas_ports::fake::{CodeHostOp, Fault, Op};
+    let d = Dev::short();
+    d.w.minimal(&[ALIAS, "TEHAS_READ_ONLY=on"]);
+    let world = forge::world().change(8, "feat", |c| c).archived();
+    let op = Op::CodeHost(CodeHostOp::CommentChange);
+    let stand =
+        d.w.serve_with(world.clone(), |f| f.on(op, Fault::Forbidden).times(1));
+    forge::rows_answered(&d.w);
+    d.w.stub(DOCKER_BIN, &forge_docker(&d));
+    fs::create_dir_all(d.t().join("fx")).unwrap();
+    // The mark of a token made on a read-only instance, which may write
+    // nothing: beside the session's and beside the one the supervisor lends,
+    // for the token command hands on neither without it.
+    for dir in [TokenDir::Session, TokenDir::Lend] {
+        write(d.w.at().token_dir(dir).join("token.read-only"), "");
+    }
+    let sock = d.dev_behind(&[]);
+    for line in [
+        "forbidden: this actor may not do this",
+        "refused read-only: read-only: nothing was written",
+    ] {
+        let (status, out, err) = forge::forge(&sock, COMMENT_8, &[], "Done.");
+        assert_eq!((status, out.as_str()), (9, ""));
+        assert_eq!(err, format!("tehas-forge: change comment: {line}\n"));
+    }
+    write(d.t().join("fx/letgo"), "go\n");
+    assert_eq!(d.dev_ended(), "0", "{}", read(d.t().join("calls/dev.out")));
+    let calls = forge::forge_calls(&stand.site);
+    let asked = calls.iter().filter(|c| c.op == op).count();
+    assert_eq!(asked, 2, "{calls:?}");
+    assert!(world.wrote().is_empty(), "{:?}", world.wrote());
 }

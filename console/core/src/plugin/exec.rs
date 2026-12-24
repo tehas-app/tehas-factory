@@ -6,8 +6,9 @@
 //! fixed git run are written once.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 
 /// How a command's git is given the host's settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,6 +23,10 @@ pub enum Git {
     /// [`PINNED`] over the repository's own, so no program those settings
     /// name runs, and nothing is fetched.
     Local,
+    /// A question to a repository as nobody: no config of the host, the
+    /// system or a repository, no account from a `.netrc` or a program that
+    /// is asked for one, and no prompt.
+    Stranger,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,6 +66,8 @@ pub struct Done {
     /// The program's exit code: None when it could not be started or a
     /// signal took it, which no answer of its own ever is.
     pub exit: Option<i32>,
+    /// The signal that ended the program, where one did.
+    pub signal: Option<i32>,
     pub out: Vec<u8>,
     /// What it said on standard error, cut to its last lines.
     pub err: String,
@@ -74,6 +81,12 @@ impl Done {
 
 pub trait Exec {
     fn run(&mut self, cmd: &Cmd) -> Done;
+
+    /// Each command's end, in their order. The host runs them side by side,
+    /// so together they take as long as the slowest.
+    fn run_all(&mut self, cmds: &[Cmd]) -> Vec<Done> {
+        cmds.iter().map(|c| self.run(c)).collect()
+    }
 }
 
 /// The most of standard error kept.
@@ -148,6 +161,17 @@ pub fn command(cmd: &Cmd) -> Command {
         }
         c.env("GIT_TERMINAL_PROMPT", "0");
     }
+    if cmd.git == Git::Stranger {
+        // git reads `.netrc` under HOME with every config off, asks
+        // SSH_ASKPASS for https too unless GIT_ASKPASS is set, and takes the
+        // config of a repository it stands in.
+        c.env_remove("SSH_ASKPASS")
+            .env("GIT_ASKPASS", "")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_DIR", "/dev/null")
+            .env("HOME", "/dev/null");
+    }
     if cmd.git == Git::Local {
         c.env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -164,25 +188,78 @@ pub fn command(cmd: &Cmd) -> Command {
     c
 }
 
+/// The end of what `from` gives, [`ERR_MAX`] bytes or more: a pack of a few
+/// kilobytes can make git say gigabytes, and all of it is never held.
+fn end_of(from: &mut dyn Read) -> io::Result<Vec<u8>> {
+    let mut kept = Vec::new();
+    let mut buf = vec![0; 16 << 10];
+    loop {
+        match from.read(&mut buf) {
+            Ok(0) => return Ok(kept),
+            Ok(n) => {
+                let over = kept.len().saturating_sub(ERR_MAX);
+                kept.drain(..over);
+                kept.extend_from_slice(&buf[..n]);
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// The program run to its end: how it ended, its answer, and the end of what
+/// it said on standard error.
+fn ran(mut c: Command) -> io::Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
+    let mut child = c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let (out, err) = (child.stdout.take(), child.stderr.take());
+    // Side by side: a program waits when either pipe is full.
+    let (out, err) = std::thread::scope(|s| {
+        let err = s.spawn(|| err.map_or(Ok(Vec::new()), |mut e| end_of(&mut e)));
+        let mut got = Vec::new();
+        let read = out.map_or(Ok(0), |mut o| o.read_to_end(&mut got));
+        let broke = |_| Err(io::Error::other("its words could not be read"));
+        (read.map(|_| got), err.join().unwrap_or_else(broke))
+    });
+    let status = child.wait()?;
+    Ok((status, out?, err?))
+}
+
 /// The host's own programs.
 pub struct Host;
 
 impl Exec for Host {
     fn run(&mut self, cmd: &Cmd) -> Done {
-        match command(cmd).output() {
-            Ok(o) => Done {
-                ok: o.status.success(),
-                exit: o.status.code(),
-                out: o.stdout,
-                err: last_of(&o.stderr),
+        match ran(command(cmd)) {
+            Ok((status, out, err)) => Done {
+                ok: status.success(),
+                exit: status.code(),
+                signal: status.signal(),
+                out,
+                err: last_of(&err),
             },
             Err(e) => Done {
                 ok: false,
                 exit: None,
+                signal: None,
                 out: Vec::new(),
                 err: format!("{}: {e}", cmd.program),
             },
         }
+    }
+
+    fn run_all(&mut self, cmds: &[Cmd]) -> Vec<Done> {
+        std::thread::scope(|s| {
+            let running: Vec<_> = cmds.iter().map(|c| s.spawn(|| Host.run(c))).collect();
+            running
+                .into_iter()
+                .map(|r| {
+                    r.join().unwrap_or_else(|_| Done {
+                        err: "its run broke off".to_string(),
+                        ..Done::default()
+                    })
+                })
+                .collect()
+        })
     }
 }
 
@@ -301,6 +378,7 @@ pub mod fake {
         Done {
             ok: true,
             exit: Some(0),
+            signal: None,
             out: out.as_bytes().to_vec(),
             err: String::new(),
         }
@@ -310,6 +388,7 @@ pub mod fake {
         Done {
             ok: false,
             exit: None,
+            signal: None,
             out: Vec::new(),
             err: err.to_string(),
         }
@@ -322,6 +401,7 @@ pub mod fake {
         Done {
             ok: exit == 0,
             exit: Some(exit),
+            signal: None,
             out: out.as_bytes().to_vec(),
             err: err.to_string(),
         }
@@ -439,6 +519,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_end_of_what_a_program_says_is_kept_and_the_rest_is_never_held() {
+        let mut long = io::repeat(b'x').take(64 << 20).chain(&b"\nfatal: last"[..]);
+        let kept = end_of(&mut long).unwrap();
+        assert!(kept.ends_with(b"x\nfatal: last"));
+        assert!(kept.len() >= ERR_MAX && kept.capacity() < 256 << 10);
+        // Both pipes are read at once, past what either holds.
+        let both = "head -c 1000000 /dev/zero >&2; head -c 1000000 /dev/zero; echo e >&2; exit 3";
+        let done = Host.run(&Cmd::new("sh", vec!["-c".into(), both.into()]));
+        assert_eq!((done.out.len(), done.exit), (1_000_000, Some(3)));
+        assert!(done.err.len() <= ERR_MAX && done.err.ends_with("\0e"));
+    }
+
+    #[test]
     fn a_git_command_loses_the_git_variables_and_a_read_the_hosts_config() {
         let fetch = command(&Cmd::git(Git::Fetch, vec!["version".into()]));
         let envs: Vec<_> = fetch.get_envs().collect();
@@ -456,6 +549,56 @@ mod tests {
         assert!(!fetch
             .get_envs()
             .any(|(k, v)| k == "GIT_CONFIG_COUNT" && v.is_some()));
+    }
+
+    #[test]
+    fn a_question_as_nobody_takes_no_account_and_no_config_from_the_host() {
+        let ask = command(&Cmd::git(Git::Stranger, vec!["version".into()]));
+        let envs: Vec<_> = ask.get_envs().collect();
+        for (key, value) in [
+            ("GIT_TERMINAL_PROMPT", Some("0")),
+            ("GIT_ASKPASS", Some("")),
+            ("SSH_ASKPASS", None),
+            ("GIT_CONFIG_NOSYSTEM", Some("1")),
+            ("GIT_CONFIG_GLOBAL", Some("/dev/null")),
+            ("GIT_DIR", Some("/dev/null")),
+            ("HOME", Some("/dev/null")),
+        ] {
+            assert!(
+                envs.contains(&(key.as_ref(), value.map(|v| v.as_ref()))),
+                "{key}"
+            );
+        }
+        // The fetch keeps the host's home, with its config and its account.
+        let fetch = command(&Cmd::git(Git::Fetch, vec!["version".into()]));
+        assert!(!fetch.get_envs().any(|(k, _)| k == "HOME"));
+    }
+
+    #[test]
+    fn the_host_runs_commands_side_by_side_and_keeps_their_order() {
+        let say = |after: &str, word: &str| {
+            let line = format!("sleep {after}; echo {word}");
+            Cmd::new("sh", vec!["-c".into(), line])
+        };
+        // Each waits for a file that only the other one makes.
+        let dir = std::env::temp_dir().join(format!("tehas-exec-all-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let meet = |mine: &str, other: &str| {
+            let d = dir.display();
+            let line = format!(
+                "touch {d}/{mine}; for i in $(seq 200); do [ -e {d}/{other} ] && echo {mine} && exit 0; sleep 0.05; done; exit 1"
+            );
+            Cmd::new("sh", vec!["-c".into(), line])
+        };
+        let met = Host.run_all(&[meet("a", "b"), meet("b", "a")]);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((met[0].text(), met[1].text()), ("a".into(), "b".into()));
+        let two = Host.run_all(&[say("0.2", "slow"), say("0", "fast")]);
+        assert_eq!(
+            (two[0].text(), two[1].text()),
+            ("slow".into(), "fast".into())
+        );
+        assert!(Host.run_all(&[]).is_empty());
     }
 
     /// A clone of two commits whose work tree changes a file, in a new

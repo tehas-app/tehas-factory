@@ -374,12 +374,14 @@ cannot be used, which changes nothing.
 
 ```
 tehas plugin [--json]
-tehas plugin review <name> [<commit>] [--json]
+tehas plugin review <name> [<commit>|<version>] [--json]
 tehas plugin check <dir> [--json]
+tehas plugin take <name> <commit> < <pack>
 tehas plugin test <dir> [--filter <text>] [--json]
 ```
 
-The plugins of this factory, as its settings set them: each one's pin, what
+The plugins of this factory, as its settings set them: each one's pin, with
+the commit beside [a version](/plugins#pin-a-version), what
 is granted at the pin, its state: `unbuilt`, `ready` or `refused` with why, as the last `tehas update` left it, or `off` with the reason its enablement record keeps for a plugin named on `TEHAS_PLUGINS_OFF`, and its last run and the
 model tokens its runs used today, from the state store. With the feature on,
 `tehas update` fetches each pin into `~/tehas/plugins/<name>/repo.git`,
@@ -387,6 +389,15 @@ checks its manifest, skills and `dist/`, then prunes the repository to the
 pin's commit. It builds no image and runs no container. A plugin that
 breaks a rule is refused and left off, and the update exits 1 at the end. A
 plugin taken out of `TEHAS_PLUGINS` loses its directory.
+
+`take` reads the code of a plugin from standard input in place of the
+network: a git pack of the one commit the settings run it at, whole, with
+no history. It is for a factory that cannot fetch the plugin itself. Write
+the settings first, then run `take`, then `tehas update`. It approves
+nothing, and a pack it refuses leaves nothing behind. Its limits, and what
+a program that writes the pack has to know, are in [the
+contract](/contract#amended-for-23), its statuses
+[there too](/contract#tehas-plugin).
 
 After the plugins comes the adapter this release pins, in a row of its own
 of the kind `adapter`: the tag and commit of the adapter plugin's release,
@@ -400,11 +411,13 @@ its own and never a link: the host a program that runs, the component at
 most 64 MiB. A link, a pipe, a folder or a device in either place, or a
 larger component, is refused unread.
 
-`review` fetches a commit, the pin by default, and prints what it asks, what
+`review` fetches a commit, the pin by default or the one [a version's
+tag](/plugins#pin-a-version) is at now, and prints what it asks, what
 each ask lets it do and whether it is granted, where the model runs (the provider of
 `PI_ENSEMBLE_SUBAGENT_PROVIDER`, on this host or another), the hash of
 `dist/` (below), what changed since the pin and the lines to write. It
-writes nothing but the fetched objects.
+writes nothing but the fetched objects and, of a version, what its tag
+answered, in `~/tehas/plugins/<name>/versions.json`.
 Exit 0; 1 the fetch or the read failed; 3 refused, with why; 64; 78.
 
 `check` reads a plugin's folder on this machine as `review` reads a commit:
@@ -573,7 +586,7 @@ that the engine parses the code and the plugin's tests pass, each library
 against its upstream, the audit of each module, and each import of
 `solid-js` and `@solidjs/web` against the kit's exports.
 
-With the feature off the three verbs that need it exit 78. The
+With the feature off the four verbs that need it exit 78. The
 list, `tehas plugin [--json]`, still answers with 0: it shows each plugin
 `off`, with the reason that the feature needs `TEHAS_PLUGIN=on`, and the
 adapter's row. It reads no state, no enablement record and no runs for

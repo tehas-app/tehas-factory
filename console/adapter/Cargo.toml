@@ -83,3 +83,6 @@ url = "2"
 # its own net brings a published attachment down over the served sockets
 # (src/host/pinworld_downloads.rs, tehas-app/tehas-factory#5486).
 attach = { path = "../attach" }
+# The supervisor of forge.sock is the caller in front of the host's sockets
+# in the laws of the upstream path (tests/stamp_laws/forge.rs).
+tehas-forge-supervise = { path = "../forge-supervise" }

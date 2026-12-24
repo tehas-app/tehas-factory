@@ -49,3 +49,4 @@ tehas-core = { path = "../core", features = ["testing"] }
 # This crate's law of its socket reads the shared port-opening check
 # (adapter-api/src/sockets.rs), named for the test builds alone.
 tehas-adapter-api = { path = "../adapter-api", features = ["test-ports"] }
+tehas-forge = { path = "../forge" }

@@ -1358,6 +1358,99 @@ fn grants_the_host_cannot_read_hold_the_start() {
     assert_eq!(door.connects.load(Ordering::SeqCst), 0);
 }
 
+/// A plugin pinned at a version runs the commit its grants line names, so
+/// it is asked at that commit as a commit pin is. With no commit granted,
+/// or a grants line that does not read, one that ran here holds, and one
+/// this host never made anything of is passed over with its cure.
+#[test]
+fn a_version_is_asked_at_its_granted_commit_and_holds_without_one() {
+    let at = format!("{PLUGIN}=https://law.example/guard@v1.2.0");
+    let gs = grants_setting(PLUGIN);
+    let door = a_door("version-granted", Script::Bytes(ALLOW));
+    let home = TestDir::new("version-granted");
+    let mut x = a_fake(&manifest_timed(true, 30));
+    let step = the_gate_clocked(
+        vec![start(7)],
+        home.path(),
+        &door,
+        &[("TEHAS_PLUGINS", &at)],
+        &mut x,
+        &no_elapsed,
+    );
+    assert_eq!(step.proceed, vec![0]);
+    assert_eq!(door.connects.load(Ordering::SeqCst), 1, "it is asked");
+    let cure = format!("v1.2.0 is not granted yet: run tehas plugin review {PLUGIN}");
+    for line in ["", "no commit, no grants"] {
+        let settings = [("TEHAS_PLUGINS", at.as_str()), (gs.as_str(), line)];
+        let door = a_door("version-ungranted", Script::Bytes(ALLOW));
+        let home = TestDir::new("version-ungranted");
+        served(home.path(), PLUGIN);
+        let ask = |x: &mut Fake| {
+            let starts = vec![start(7)];
+            the_gate_env(starts, home.path(), &door, true, &settings, x, &no_elapsed)
+        };
+        let step = ask(&mut x);
+        assert!(step.proceed.is_empty(), "{line:?}");
+        let text = &step.held[0].text;
+        assert!(text.contains(&cure), "{text}");
+        fs::remove_file(home.path().join("plugins").join(PLUGIN).join("state.json"))
+            .expect("nothing of it was made here");
+        let step = ask(&mut x);
+        assert_eq!(step.proceed, vec![0], "{line:?}");
+        assert_eq!(step.skipped, vec![format!("{PLUGIN}: {cure}")]);
+        assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+    }
+}
+
+/// A version its tag refused before the fetch leaves its commit unfetched
+/// until a person acts: where the plugin was here before that holds, with
+/// the refusal, and a new plugin is passed over as an unfetched pin is.
+#[test]
+fn a_version_refused_before_its_fetch_holds_where_the_plugin_was_here() {
+    let at = format!("{PLUGIN}=https://law.example/guard@v1.3.0");
+    let mut x = a_fake(&manifest_timed(true, 30));
+    x.on(&format!("cat-file -e {COMMIT}"), exited(1, "", ""));
+    x.on(
+        &format!("rev-parse --verify --quiet {}", fetch::keep_ref(COMMIT)),
+        exited(1, "", ""),
+    );
+    for read in ["-s", "blob"] {
+        x.on(
+            &format!("cat-file {read} {COMMIT}:tehas-plugin.json"),
+            fails("fatal: not a valid object name"),
+        );
+    }
+    for was_here in [true, false] {
+        let door = a_door("version-refused", Script::Bytes(ALLOW));
+        let home = TestDir::new("version-refused");
+        served(home.path(), PLUGIN);
+        let dir = home.path().join("plugins").join(PLUGIN);
+        let refused = State::refused(COMMIT, "the tag v1.3.0 is at another commit");
+        fs::write(dir.join("state.json"), refused.json()).expect("the refusal stands");
+        if !was_here {
+            fs::remove_dir(dir.join("repo.git")).expect("nothing was fetched");
+        }
+        let step = the_gate_env(
+            vec![start(7)],
+            home.path(),
+            &door,
+            true,
+            &[("TEHAS_PLUGINS", &at)],
+            &mut x,
+            &no_elapsed,
+        );
+        assert_eq!(step.proceed.is_empty(), was_here);
+        if was_here {
+            let text = &step.held[0].text;
+            assert!(
+                text.contains("the tag v1.3.0 is at another commit"),
+                "{text}"
+            );
+        }
+        assert_eq!(door.connects.load(Ordering::SeqCst), 0);
+    }
+}
+
 /// A lift carries a start only while its spend stands in the kept book:
 /// the start that goes by with the door never asked stands on the lift
 /// alone, so a lift whose spend the book could not record is no lift. Its
@@ -2205,6 +2298,7 @@ fn a_gate_component_past_a_module_s_cap_is_asked_without_the_entry_in_its_module
         Done {
             ok: true,
             exit: Some(0),
+            signal: None,
             out: big.clone(),
             err: String::new(),
         },

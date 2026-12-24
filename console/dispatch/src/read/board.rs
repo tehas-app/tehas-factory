@@ -245,8 +245,8 @@ impl Serialize for TimelineLabel {
     }
 }
 
-/// The typed events as the page's timeline nodes: labeled, unlabeled and
-/// renamed, each with its label, actor and stamp. An event of a mark with
+/// The typed events as the page's timeline nodes: labeled, unlabeled,
+/// renamed and reopened, each with its label, actor and stamp. An event of a mark with
 /// no label authorises nothing and is left out. The board's page and the
 /// snapshot's answer of a cut issue are written with it, the one owner of
 /// the mapping.
@@ -259,6 +259,7 @@ pub(crate) fn event_nodes(events: &[TicketEvent], mark: &dyn Fn(&Mark) -> String
                     Happened::Marked(m) => ("LabeledEvent", Some(m)),
                     Happened::Unmarked(m) => ("UnlabeledEvent", Some(m)),
                     Happened::Retitled { .. } => ("RenamedTitleEvent", None),
+                    Happened::Reopened => ("ReopenedEvent", None),
                     _ => return None,
                 };
                 let label = match m {
@@ -586,7 +587,8 @@ mod tests {
     const REPO: &str = "acme/widget";
 
     /// The ask the queue makes of the board: no notes, every mark's events
-    /// whole and the newest renames, and the changes that close each item.
+    /// whole with the reopenings and the newest rename, and the changes that
+    /// close each item.
     fn ask(history: Option<Window>) -> BoardAsk {
         let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
         match history {
@@ -596,6 +598,7 @@ mod tests {
                     (HappenedKind::Marked, Window::Whole(ALL_MAX)),
                     (HappenedKind::Unmarked, Window::Whole(ALL_MAX)),
                     (HappenedKind::Retitled, Window::Last(NonZeroU32::MIN)),
+                    (HappenedKind::Reopened, Window::Whole(ALL_MAX)),
                 ];
             }
         }
@@ -626,6 +629,26 @@ mod tests {
                 mark: &name,
             },
         )
+    }
+
+    /// An issue opened again twice stands on the page whole, both times
+    /// with it, so it costs no read of its own.
+    #[test]
+    fn every_reopening_stands_on_the_page() {
+        let world = [900, 950].into_iter().fold(blocked(), |w, at| {
+            w.ticket(21, |t| {
+                t.event(Happened::Reopened, Some("bob"), Some(At::new(at)))
+            })
+        });
+        let m = mapped(&world, None);
+        let one = m.queue.open.iter().find(|o| o.number == 21).unwrap();
+        let events = queue_shapes::events(&one.node);
+        let again: Vec<&Value> = (events.as_array().unwrap().iter())
+            .filter(|e| e["event"] == "reopened")
+            .collect();
+        assert_eq!(again.len(), 2, "{events}");
+        assert_eq!(again[1]["actor"]["login"], json!("bob"));
+        assert_eq!(again[1]["created_at"], json!(stamp(At::new(950))));
     }
 
     fn numbers(m: &Mapped) -> Vec<u64> {

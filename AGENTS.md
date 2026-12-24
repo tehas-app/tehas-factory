@@ -56,7 +56,9 @@ when a person pulls and runs `install.sh` there.
    exits, because login shells source it.
 4. **Do not widen what a cycle's container is given.** Its mounts and
    environment variables are made in `console/core/src/sandbox.rs` and
-   pinned by `console/cycle/tests/work_container.rs` and the argument lists in
+   pinned by `console/cycle/tests/work_container.rs` (a planning turn's and a
+   dev session's by `console/tests/plan.rs` and `console/tests/dev.rs`) and the
+   argument lists in
    `test/fixtures/argv/` (`test/sandbox_argv_test.sh`).
    No Docker socket, no SSH keys, nothing from `~/.config/tehas`. A change here
    is a security change: say so in the pull request and do not relax the test

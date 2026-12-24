@@ -5,6 +5,7 @@
 //! reads; `update` keeps what it came to in `state.json`.
 
 use super::exec::{Cmd, Exec, Git};
+use super::versions::Settled;
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,7 +14,7 @@ use tehas_core::plugin::enablement::Enablement;
 use tehas_core::plugin::fetch::{self, MANIFEST};
 use tehas_core::plugin::manifest::{self, Manifest};
 use tehas_core::plugin::state::{State, Word};
-use tehas_core::plugin::{compare, dist, hosts, requires, skill, Grants, Pin};
+use tehas_core::plugin::{compare, dist, hosts, requires, skill, version_pin, Grants, Pin};
 
 pub(super) use tehas_core::sum::sha256_hex as sha256;
 
@@ -66,7 +67,32 @@ pub fn write_enablement(home: &Path, name: &str, e: &Enablement) -> std::io::Res
 }
 
 fn git_local(repo: &str, args: &[&str]) -> Cmd {
-    Cmd::git(Git::Local, fetch::git(repo, args))
+    let args = [&fetch::CACHE[..], args].concat();
+    Cmd::git(Git::Local, fetch::git(repo, &args))
+}
+
+/// The ref that keeps `commit` through the clean-up.
+fn keep(x: &mut dyn Exec, repo: &str, commit: &str) -> Result<(), String> {
+    let kept = x.run(&git_local(
+        repo,
+        &["update-ref", &fetch::keep_ref(commit), commit],
+    ));
+    if !kept.ok {
+        let why = super::quoted(&kept.err);
+        return Err(format!("the commit {commit} could not be kept: {why}"));
+    }
+    Ok(())
+}
+
+/// An empty repository at `repo`.
+pub fn init(x: &mut dyn Exec, repo: &str) -> Result<(), String> {
+    fs::create_dir_all(repo).map_err(|e| format!("cannot make {repo}: {e}"))?;
+    let args = ["init", "--quiet", "--bare", repo].map(str::to_string);
+    let init = x.run(&Cmd::git(Git::Local, args.to_vec()));
+    if !init.ok {
+        return Err(format!("git init of {repo} failed: {}", init.err));
+    }
+    Ok(())
 }
 
 /// The commit in `repo.git`, fetched when it is not there yet. Err: why not.
@@ -80,21 +106,18 @@ pub fn fetched(x: &mut dyn Exec, home: &Path, pin: &Pin, commit: &str) -> Result
         .ok
     };
     if !Path::new(&repo).join("HEAD").is_file() {
-        fs::create_dir_all(&repo).map_err(|e| format!("cannot make {repo}: {e}"))?;
-        let init = x.run(&Cmd::git(
-            Git::Local,
-            vec![
-                "init".into(),
-                "--quiet".into(),
-                "--bare".into(),
-                repo.clone(),
-            ],
-        ));
-        if !init.ok {
-            return Err(format!("git init of {repo} failed: {}", init.err));
-        }
+        init(x, &repo)?;
     } else if has(x) {
-        return Ok(());
+        // A take that was cut off can have left it without its ref, and the
+        // clean-up drops what no ref names. One that has it needs no write.
+        let named = x.run(&git_local(
+            &repo,
+            &["rev-parse", "--verify", "--quiet", &fetch::keep_ref(commit)],
+        ));
+        if named.ok && named.text() == commit {
+            return Ok(());
+        }
+        return keep(x, &repo, commit);
     }
     // `timeout` runs git, so the command is given git's environment.
     let f = x.run(&Cmd {
@@ -341,11 +364,9 @@ pub fn reading(file: &mut File, name: &str, whole: &str, place: &str) -> Result<
 /// [`prepare_view`]; this is the tests' way in.
 #[cfg(test)]
 pub fn prepare(x: &mut dyn Exec, home: &Path, pin: &Pin, grants: Option<&Grants>) -> State {
-    prepare_view(x, home, pin, grants).0
+    prepare_view(x, home, pin, grants, None).state
 }
 
-/// [`prepare`], with the label of the manifest's view at the pin when the
-/// plugin is ready and its manifest has one.
 /// What the dashboard may show of a ready plugin: its label, v1's view's
 /// label when the manifest has `view`, and the views of `views`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -355,20 +376,37 @@ pub struct Shown {
     pub views: Vec<tehas_core::plugin::manifest::View>,
 }
 
+/// What an update made of a plugin.
+pub struct Prepared {
+    pub state: State,
+    /// What the dashboard may show of it, when it is ready.
+    pub view: Option<Shown>,
+    /// What a person is told of its version's tag, refused or not.
+    pub says: Vec<String>,
+}
+
+/// The pin fetched, read and held to its grants and, of a version, to what
+/// its tag and its manifest say.
 pub fn prepare_view(
     x: &mut dyn Exec,
     home: &Path,
     pin: &Pin,
     grants: Option<&Grants>,
-) -> (State, Option<Shown>) {
+    version: Option<&Settled>,
+) -> Prepared {
     let mut view = None;
-    let s = prepared(x, home, pin, grants, &mut view);
-    if let Err(e) = write_state(home, &pin.name, &s) {
+    let mut says = Vec::new();
+    let state = prepared(x, home, pin, grants, version, &mut view, &mut says);
+    if let Err(e) = write_state(home, &pin.name, &state) {
         let why = format!("state.json could not be written: {e}");
-        return (State::refused(&pin.commit, why), None);
+        return Prepared {
+            state: State::refused(&pin.commit, why),
+            view: None,
+            says,
+        };
     }
-    let view = view.filter(|_| s.state == Word::Ready);
-    (s, view)
+    let view = view.filter(|_| state.state == Word::Ready);
+    Prepared { state, view, says }
 }
 
 fn prepared(
@@ -376,9 +414,17 @@ fn prepared(
     home: &Path,
     pin: &Pin,
     grants: Option<&Grants>,
+    version: Option<&Settled>,
     view: &mut Option<Shown>,
+    says: &mut Vec<String>,
 ) -> State {
     let c = &pin.commit;
+    // Before the fetch: nothing of a version its tag refuses is brought.
+    match version.map(|v| &v.tag) {
+        Some(Err(why)) => return State::refused(c, why.clone()),
+        Some(Ok(note)) => says.extend(note.clone()),
+        None => {}
+    }
     if let Err(why) = fetched(x, home, pin, c) {
         return State::refused(c, why);
     }
@@ -391,6 +437,13 @@ fn prepared(
         return refused(c, &r, refusals);
     };
     refusals.extend(tehas_unmet(home, m));
+    if let Some(v) = version {
+        let named = m.version.as_ref().map(ToString::to_string);
+        match version_pin::fits((&pin.name, &pin.url, &v.version), c, named.as_deref()) {
+            Ok(note) => says.extend(note),
+            Err(why) => refusals.push(why),
+        }
+    }
     let compared = compare(&m.asks, grants, c);
     if !compared.granted() {
         refusals.extend(compared.refusals());
@@ -422,8 +475,11 @@ fn refused(commit: &str, r: &Reading, why: Vec<String>) -> State {
 }
 
 /// The refs of `repo.git` but the pin's taken out, so what a review fetched
-/// goes, then `git gc`. Nothing to do when there is no repository yet.
+/// goes, then `git gc`, and what a killed `tehas plugin take` left. Nothing
+/// to do when there is no repository yet.
 pub fn prune(x: &mut dyn Exec, home: &Path, pin: &Pin) -> Result<(), String> {
+    super::take::clear(home, &pin.name)
+        .map_err(|e| format!("what a take left could not be removed: {e}"))?;
     let repo = repo(home, &pin.name);
     if !Path::new(&repo).join("HEAD").is_file() {
         return Ok(());
@@ -504,6 +560,7 @@ pub(super) mod tests {
         fs::write(repo.join("HEAD"), "ref: refs/heads/main\n").unwrap();
         let mut x = Fake::new();
         x.on("cat-file -e", ok(""));
+        x.on("update-ref refs/tehas/", ok(""));
         x.on("ls-tree", ok(""));
         commit_files(&mut x, C, files);
         (home, x)

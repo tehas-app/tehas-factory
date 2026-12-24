@@ -1259,6 +1259,7 @@ fn lend_answer(word: &str) -> Vec<u8> {
 fn lend_stamp() -> Stamp {
     Stamp {
         request: Some(REQ),
+        port: None,
         scope: None,
         resolved: vec![(
             NAME.to_string(),

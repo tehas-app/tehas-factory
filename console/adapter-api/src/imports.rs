@@ -25,8 +25,7 @@ use wasmtime::Engine;
 const NAMESPACE: &str = "tehas";
 const PACKAGE: &str = "adapter";
 
-/// The world's version, which every import of its package carries.
-pub const VERSION: &str = "3.1.0";
+pub use crate::VERSION;
 
 /// The versions a component may import the world at: this one, and the
 /// older minor whose exports the host's typed view leaves out

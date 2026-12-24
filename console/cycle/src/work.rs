@@ -1230,7 +1230,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
     // host serves the cycle's ports.
     let forge = g.served.then(|| {
         let lookup = tehas_core::features::env_lookup;
-        let lender = Arc::new(forge::lender(&lookup));
+        let lender = forge::lender(&lookup);
         forge::start(&state_dir, home, rules, lender, &lookup)
     });
     let given = watch::Given {

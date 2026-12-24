@@ -64,6 +64,13 @@ pub mod config {
     pub const LATER: u8 = 75;
 }
 
+/// `tehas plugin take`.
+pub mod take {
+    /// An update or another take is running, or the time was over: nothing
+    /// was kept, and the same command may pass later.
+    pub const LATER: u8 = 75;
+}
+
 /// `console ids record`.
 pub mod ids {
     /// With an upstream named, no token could be minted through it: the

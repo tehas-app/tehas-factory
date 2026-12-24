@@ -912,11 +912,11 @@ overlap() { # "together": each file ends once two have started, or fails at 20 s
       "$n" "$T/order" "$hold" "$n" "$T/order" "$n" >"$repo/test/${n}_test.sh"
   done
   rm -f "$T/order"
-  local -a T_ENV=(TEHAS_TEST_JOBS=3 TMPDIR="$recs" TEHAS_TEST_LOADAVG="$T/loadavg")
+  local -a T_ENV=(TEHAS_TEST_JOBS=3 TMPDIR="$recs" TEHAS_TEST_LOADAVG="$T/loadavg" TEHAS_TEST_CPUS_ONLINE="$T/none")
   run
 }
-# The runner takes the host's CPUs from nproc, so a stub makes the threshold
-# the same on every machine: eight here, where the host may have sixteen.
+# Without the machine's list of CPUs the runner takes them from nproc, so a stub
+# makes the threshold eight everywhere. With it: console/xtask/tests/run_load.rs.
 t_stub nproc 'echo 8'
 # The memory the run may use sizes the pool as well as the CPUs: two tasks a
 # GiB. TEHAS_TEST_MEMORY_MAX names the file read in place of the cgroup's, and
@@ -926,7 +926,7 @@ pool() { # memory.max's contents, or nothing for a file that does not exist
   printf '#!/usr/bin/env bash\necho "a_test.sh: 1 cases, 0 failed"\n' >"$repo/test/a_test.sh"
   rm -f "$T/memory.max"
   [ -z "$1" ] || echo "$1" >"$T/memory.max"
-  local -a T_ENV=(TMPDIR="$recs" TEHAS_TEST_MEMORY_MAX="$T/memory.max" TEHAS_TEST_LOADAVG="$T/loadavg")
+  local -a T_ENV=(TMPDIR="$recs" TEHAS_TEST_MEMORY_MAX="$T/memory.max" TEHAS_TEST_LOADAVG="$T/loadavg" TEHAS_TEST_CPUS_ONLINE="$T/none")
   run
 }
 echo "0.00 0.00 0.00 1/100 1" >"$T/loadavg"

@@ -1005,6 +1005,7 @@ fn gate_on(up: Upstream) -> Gate<Upstream, FakeKeys> {
     let keys = FakeKeys {
         stamp: Stamp {
             request: Some([7; 16]),
+            port: None,
             scope: None,
             resolved: vec![(NAME.to_string(), vec![IpAddr::V4(HERE)])],
         },
@@ -2217,7 +2218,7 @@ fn a_gzip_answer_with_no_body_returns_empty() {
 
 /// A gzip bomb is cut at the answer's cap, and soon: the inflated bytes
 /// are counted as they come, so the wire inflates no more than the cap,
-/// never the GiB the bomb holds: the call uses the processor for no more
+/// never the GiB the bomb holds. The call uses the processor for no more
 /// than a second.
 #[test]
 fn a_gzip_bomb_is_cut_at_the_cap() {
@@ -2232,6 +2233,12 @@ fn a_gzip_bomb_is_cut_at_the_cap() {
     let (got, _) = answered_by(act, 2 << 20, Duration::from_secs(10));
     let used = processor_time() - began;
     assert_eq!(got.map(|_| ()), Err(Fault::TooLarge));
+    // A kernel that keeps no such count says 0, and the bound would hold
+    // nothing.
+    assert!(
+        used > Duration::ZERO,
+        "this kernel counts no processor time"
+    );
     assert!(used < Duration::from_secs(1), "{used:?}");
 }
 
@@ -3484,15 +3491,13 @@ fn a_down_upstream_mints_nothing_unsent() {
 /// no fault.
 #[test]
 fn a_slow_mint_answer_ends_at_the_deadline() {
-    let f = fake(
-        A,
-        vec![Act::Slow(
-            answer_bytes(FINE, &[], good_body(false).as_bytes()),
-            Duration::from_millis(50),
-        )],
-    );
+    let answer = answer_bytes(FINE, &[], good_body(false).as_bytes());
+    let gap = Duration::from_millis(50);
+    let whole = gap * answer.len() as u32;
+    let f = fake(A, vec![Act::Slow(answer, gap)]);
     let up = upstream_on(f.port, &["upstream-a"], "client-long", today);
     let resolved = vec![(NAME.to_string(), vec![IpAddr::V4(HERE)])];
+    let began = Instant::now();
     let ask = mint::Mint {
         request: Some([9; 16]),
         bound: &cycle_bound(false),
@@ -3500,14 +3505,19 @@ fn a_slow_mint_answer_ends_at_the_deadline() {
         until: UNIX_EPOCH + Duration::from_secs(UNTIL),
         // Room for a loaded machine to connect and ask; the answer takes far
         // longer than this.
-        deadline: Instant::now() + Duration::from_secs(3),
+        deadline: began + Duration::from_secs(3),
         answer: 1 << 20,
         repository: Some(REPO),
     };
     let got = up.mint(&ask);
+    let took = began.elapsed();
     assert!(
         matches!(got, Err(Fault::Timeout(Sent::Maybe))),
         "{got:?}: the half answer mints nothing"
+    );
+    assert!(
+        took >= Duration::from_secs(3) && took < whole,
+        "the call ended after {took:?}, the whole answer takes {whole:?}"
     );
     assert!(!format!("{got:?}").contains("PLANTED"), "{got:?}");
 }
@@ -3976,6 +3986,108 @@ fn the_scope_words_are_the_mints_own_permissions() {
     let contents = |level: &str| vec![("contents".to_string(), level.to_string())];
     assert_eq!(send::scope_of(Some(&contents("read"))), Some("files"));
     assert_eq!(send::scope_of(Some(&contents("write"))), None);
+}
+
+/// Every scope word with its list, spelled out: the gateway's own test spells
+/// its lists too, so neither side changes a word or a list alone. They are the
+/// same but for `agent`, for which the gateway lends less: Pull requests read.
+/// The reads stand in their two orders, one word for both.
+#[test]
+fn every_scope_word_and_its_list_is_spelled_here() {
+    let want: [(&str, &[(&str, &str)]); 8] = [
+        (
+            "full",
+            &[
+                ("contents", "write"),
+                ("issues", "write"),
+                ("pull_requests", "write"),
+                ("metadata", "read"),
+                ("actions", "read"),
+                ("checks", "read"),
+                ("statuses", "read"),
+            ],
+        ),
+        (
+            "agent",
+            &[
+                ("contents", "read"),
+                ("issues", "write"),
+                ("pull_requests", "write"),
+                ("metadata", "read"),
+                ("actions", "read"),
+                ("checks", "read"),
+                ("statuses", "read"),
+            ],
+        ),
+        (
+            "session",
+            &[
+                ("contents", "write"),
+                ("pull_requests", "write"),
+                ("issues", "read"),
+            ],
+        ),
+        (
+            "cycle-lend",
+            &[
+                ("contents", "write"),
+                ("pull_requests", "write"),
+                ("issues", "read"),
+                ("actions", "read"),
+                ("checks", "read"),
+                ("statuses", "read"),
+            ],
+        ),
+        ("cycle-issues", &[("issues", "write"), ("metadata", "read")]),
+        (
+            "read",
+            &[
+                ("contents", "read"),
+                ("pull_requests", "read"),
+                ("issues", "read"),
+            ],
+        ),
+        (
+            "read",
+            &[
+                ("contents", "read"),
+                ("issues", "read"),
+                ("pull_requests", "read"),
+            ],
+        ),
+        ("files", &[("contents", "read")]),
+    ];
+    assert_eq!(send::SCOPES, want);
+}
+
+/// The word of a container's port call, by its scope and port: a cycle's
+/// issue writes under `cycle-issues`, every other under `cycle-lend`.
+#[test]
+fn a_containers_calls_leave_under_the_words_of_their_ports() {
+    use tehas_adapter_api::sockets::Port;
+    let word = |scope, port| {
+        let bound: Vec<(String, String)> = tehas_adapter_api::stamp::bound(scope, Some(port))
+            .iter()
+            .map(|(name, level)| (name.to_string(), level.to_string()))
+            .collect();
+        send::scope_of(Some(&bound))
+    };
+    for scope in [Scope::Cycle, Scope::CycleMerge] {
+        for port in [Port::BlueprintWrites, Port::TicketWrites] {
+            assert_eq!(
+                word(scope, port),
+                Some("cycle-issues"),
+                "{scope:?} {port:?}"
+            );
+        }
+        for port in [Port::CodeHost, Port::CodeHostWrites, Port::Runs] {
+            assert_eq!(word(scope, port), Some("cycle-lend"), "{scope:?} {port:?}");
+        }
+    }
+    for port in [Port::CodeHostWrites, Port::Runs, Port::Blueprints] {
+        assert_eq!(word(Scope::Session, port), Some("cycle-lend"), "{port:?}");
+        assert_eq!(word(Scope::Read, port), Some("read"), "{port:?}");
+    }
 }
 
 /// The agent's permissions are the writer's, pair for pair and in order,

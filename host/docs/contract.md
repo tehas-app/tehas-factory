@@ -61,8 +61,9 @@ Amended 2026-12-23. [Cycle inputs](#cycle-inputs) freezes what is mounted in
 a cycle's container. For 2.3 it is given one mount more: the folder of its
 supervisor's socket, `<workspace>.state/forge`, at `/run/tehas/forge`,
 read-only. The folder holds one socket, `forge.sock`, bound by `tehas work`
-on the host with mode 0600 in a folder of mode 0700, and no token: the
-supervisor keeps its tokens in its own memory and lends each call its own.
+on the host with mode 0600 in a folder of mode 0700, and no token: on the
+direct path the supervisor keeps its tokens in its own memory and lends each
+call its own.
 No variable is added, and no other mount changes. The relay's mount stays
 until the relay goes; its removal joins this entry then.
 
@@ -72,10 +73,62 @@ at `/run/tehas/forge`: `<name>-plan-<issue>.state/forge` for a turn and
 `~/tehas/dev/<name>.state/forge` for a session. `tehas plan` and `tehas dev`
 bind its socket themselves just before the container starts, serve it while
 the container runs, as the session (`Ours(Session)`), lending each call the
-session's own token, and end it and remove the socket when the container
+token below, and end it and remove the socket when the container
 ends, or when the command stops before. They set no mark of their own: the
 supervisor rides the cycles' socket, and the command's own calls keep the
 console's.
+
+Where the host names an upstream (`TEHAS_ADAPTER_UPSTREAM`) the socket is
+served the same way, and for these containers no token is made, held or lent.
+Each call carries a scope word, and the adapter host itself writes what the
+upstream may lend that one call, by the word and the port, as one of three
+words: a cycle's calls on the ports `blueprint-writes` and `ticket-writes` go
+as `cycle-issues` (Issues write, Metadata read), a read on such a port, as the
+one inside an edit, among them; every other call of a cycle, a turn or a
+session on the App's token goes as `cycle-lend` (the permissions of `tehasbot
+adapter-token --lend`), and every call of theirs on a read-only instance as
+`read`. A container's frame that names a scope is refused. A merge that one of
+them asks is refused before anything is sent, as on the direct path.
+
+A dev session on a person's token (`--login`) has it too, served as that
+person. Each call is asked with the person's own token and no other. The
+command reads it from the login's folder at that call, with its end and the
+account the provider said it is, and keeps it past none. A token that is
+gone, past its end or of another account answers `signed-out`, and nothing
+is sent. The token is in no frame and no reply of the container's. Behind an
+upstream it is the same: the call goes there with the person's token, as the
+login check's does, and with no scope word. Its supervisor rides the
+console's socket, the one that serves a person's token, with one connection
+at most and only while a call waits. The methods it is served are those a
+person's token serves ([the adapter host](#adapter)), `merge-as` among them
+where the person may merge, but for an issue's `edit` and the workflow runs,
+which answer `refused` of `unsupported` with nothing sent. What it writes is
+the person's own and is never marked as the factory's. On a
+[read-only](/operating#read-only) instance it writes nothing.
+
+The dispatcher takes some labels and comments of an allowed account as that
+person's word to start work, and cannot tell the person from a session that
+writes in their name. So the supervisor refuses these from a person's
+session before anything of them is sent, as `forbidden` with a `rule` of one
+word:
+
+- `person-mark`: `mark`, `unmark` and `ensure-mark` of a label of tehas's
+  own, by the names the instance gives them, in any case, and of any name
+  that begins with `tehas:`. Only `tehas:refine` and `tehas:finish` pass,
+  which start no cycle by themselves. Labels that are not tehas's pass.
+- `person-start`: a comment, on an issue or a pull request, that has the
+  form of [an approval](/operating#approving-with-a-comment), whether or not
+  that setting is on, or that holds the opening of a `tehas:blocked` marker.
+- `person-retry`: a comment whose whole text is `retry`, `retry-text` or the
+  label of one of the two.
+
+Each write of a person's session that was sent leaves one line in
+`~/tehas/state/person-writes.log`: the time, the login, the method, the
+number and how it ended, `maybe-sent` where that is not known. No title,
+text or token is in it. The file is of mode 600, no container is given it,
+no link is followed at its name, and past 1 MiB its older half goes. A line
+that cannot be written stops no write and is said once on the session's
+terminal. A command killed during a call leaves no line of that call.
 
 Its writes are held to the project's id on record as the relay's are: the
 first write on each of its connections to the adapter host asks the
@@ -84,30 +137,67 @@ a record that cannot be read, is written on through neither road.
 
 Known limits of forge.sock in 2.3:
 
-- It is served on the direct path alone. Where the host names an upstream
-  (`TEHAS_ADAPTER_UPSTREAM`), `tehas work`, `tehas plan` and `tehas dev`
-  start no supervisor and say so in one line, and the relay serves the
-  cycle's issue writes.
-- `tehas plan` and `tehas dev` start none either where the console finds
-  no adapter host.
-- The supervisor keeps the App's token in its memory for the cycle's life,
-  renewed as it ages, where the relay asks for it at each write.
-- A cycle's reads of checks and runs through it are lent the cycle's own
-  token, which holds no Actions, Checks or Statuses read: the code host
-  refuses them until a later release lends a token that holds those reads.
+- An upstream that does not know the words `cycle-lend` and `cycle-issues`
+  refuses the call. The container is answered `forbidden` with the word
+  `not-served`: the upstream does not serve this call yet. The call is not
+  asked again, and never under a wider word. A write refused so is none of the
+  cycle's 50. The relay serves a cycle's issue writes there as before, and a
+  read-only instance's calls are served. So are those of a session on a
+  person's token, which carry no word: what is not served to it is told
+  `refused` of `unsupported`.
+- Behind an upstream an App installation without read on Actions, Checks or
+  Statuses has every call that goes as `cycle-lend` refused, and where a
+  project's id is on record a cycle's issue writes through the socket too, for
+  the id is asked first. The direct path lends the container's own token there;
+  the upstream path has no such fallback. Grant the App read on Actions, Checks
+  and Commit statuses, and accept the new permissions on its installation.
+- [Read-only](/operating#read-only) is read when a session starts. Behind an
+  upstream a cycle, a turn or a dev session that is open when
+  `TEHAS_READ_ONLY=on` is set keeps the word it began with, and on either path
+  a cycle's rules and a person's session keep what they began with: they may
+  write until they end.
+- `tehas plan` and `tehas dev` start none where the console finds
+  no adapter host. For a session on a person's token one line says that the
+  container has no code host command.
+- On the direct path the supervisor keeps the App's token in its memory for
+  the cycle's life, renewed as it ages, where the relay asks for it at each
+  write.
+- On the direct path its calls but a cycle's issue writes and a person's are
+  lent the token of `tehasbot adapter-token --lend`: the container's own permissions with
+  Actions, Checks and Statuses read, kept in `state/adapter-lend` (mode 700)
+  and given to no container. Where the installation lacks one of those reads
+  the container's own token is lent, a line says so, and the code host
+  refuses the reads of checks and runs.
 - A supervisor holds at most 2 of the cycles' socket's 4 places, and a
-  planning turn's and a dev session's ride the same socket as a cycle's.
-  Any two busy supervisors, of cycles, turns or sessions, fill the 4, and a
-  further call of any of them, a cycle's status pass and its attachment
-  checker included, is refused unsent until a place frees
+  planning turn's and a dev session's on the App's token ride the same
+  socket as a cycle's. Any two busy supervisors, of cycles, turns or
+  sessions, fill the 4, and a further call of any of them, a cycle's status
+  pass and its attachment checker included, is refused unsent until a place
+  frees
   ([the cycles' socket](#adapter)).
 - A planning turn's and a dev session's writes through it are not held to
   the relay's rules, which bind a cycle's writes alone: no count of 50, no
   mask, and their mentions are not broken. The session's scope still
-  holds them to the writes of changes; it writes no issue.
-- A dev session on a person's token (`--login`) is not served forge.sock:
-  the host serves a person's token on the console's socket alone, which a
-  supervisor never rides. The folder is mounted, and nothing listens.
+  holds them to the writes of changes; it writes no issue. A session on a
+  person's token has no such scope: it writes what the methods it is served
+  and the person's own rights allow, issues too.
+- A method served to a person's token may still be refused whole, with
+  nothing sent: the adapter host refuses a person's call whose routes in the
+  adapter hold a GraphQL document or a search. With the GitHub adapter of
+  this release these are `blueprint`, `comments` and `search` of issues,
+  `ticket`, `recent` and `marks` of tickets, and `change`, `changes` and
+  `conversation` of pull requests. A session on a person's token hears each
+  as `refused` of `unsupported`: not served yet.
+- What a person's session can still do to work the person approved: where the
+  person set `tehas:plan`, a comment of the session steers that plan, and
+  [a plan without open points](/operating#a-plan-with-no-open-points) is then
+  built. A merge, or an edit of a pull request that no longer names an issue
+  it closes, can end what held a start the person had approved. So can
+  `tehas:refine`: where its plan is filed as a new issue and the old one is
+  closed, an approved issue that waited for the old one starts.
+- A call of a person's session holds one place of the console's socket while
+  it runs, the kept one where that is free. A person's command that asks in
+  that moment takes a shared place, and is refused where all 13 are taken.
 - A socket path past 107 bytes, which a long `TEHAS_WORK_DIR`, a long
   project name or a long session name makes, cannot be bound: the cycle,
   turn or session runs without it and says so in one line, and a cycle's
@@ -115,6 +205,61 @@ Known limits of forge.sock in 2.3:
 - The socket is the host user's, mode 0600, and the container runs as that
   user. A container run as another user, as a rootless or remapped Docker
   makes it, cannot connect.
+
+2.3 adds one command, `tehas plugin take <name> <commit>`, and the word
+`plugin-take` in `features` of `tehas api --json`, by which a program knows
+that the factory has it. It takes the code of a pinned plugin from standard
+input in place of the network, for a factory that cannot fetch the plugin
+itself.
+
+- **What it reads.** A git pack of that one commit: the commit, its folders
+  and its files, whole, with no history and nothing else.
+- **Which commit.** Only the one the settings run the plugin at: the commit
+  in `TEHAS_PLUGINS`, or for a plugin pinned at a version the commit of its
+  grants line. The settings are written first, then `take` is run, then
+  `tehas update`. `tehas update` still asks the repository for a version's
+  tag, so a plugin whose repository the factory cannot ask is pinned by its
+  commit.
+- **What it checks.** git works out the name of each object from its bytes,
+  so the commit in the settings decides, whoever made the pack. A pack is
+  refused when an object is damaged or missing, when it holds another
+  commit, or anything beside the commit, and when it is over a limit. An
+  object written as a change to another one is missing when that other one
+  is not in the pack, even if the plugin's store has it. A submodule's
+  commit is not in the pack and is not missed: as `tehas update` does,
+  `take` leaves it out. An object that breaks a rule of git's own strict
+  check, such as a file named `.git`, counts as damaged, and so does one
+  whose packed bytes are padded with blocks that hold nothing, past an
+  eighth more than its own size and 64 bytes. A pack that git itself writes
+  is taken at every compression setting.
+- **The limits.** 64 MiB for the pack, 32 MiB for one object unpacked,
+  256 MiB for all of them unpacked, and 100,000 objects. They are counted
+  while the pack is read, and the first one passed ends it. git runs under a
+  memory limit too, and a pack that makes it pass that one is refused, with
+  status 3. The whole command has 120 seconds. That one says nothing of the
+  pack, which may pass at the next try, so its status is 75. The limits are
+  no settings. A later 2.x release may raise one and lowers none.
+- **The writer's end.** `take` stops reading as soon as it knows its answer:
+  at once when the store holds the commit whole already, and at the first
+  thing it refuses. A program that is still writing then finds its pipe
+  closed. That is no answer: the exit status alone counts, 0 among them.
+- **What it changes.** The plugin's store under `~/tehas/plugins/<name>`,
+  and nothing else. A commit the store holds whole already is left as it is.
+  After a `take` that exits 0, `tehas update` finds the commit there and
+  asks no network for the code.
+- **What it leaves.** Nothing of a pack that was not taken. What `take`
+  keeps on disk while it works is held to the same limits and is gone when
+  it ends, whatever its status. When it is killed or the host loses its
+  power half way, the commit does not count as held, and the next `take` of
+  that plugin, or `tehas update`, clears what was left.
+- **What it does not do.** It approves nothing and starts nothing: the
+  review, the grants and the checks of `tehas update` are asked of this
+  plugin as of any other.
+
+It runs as the factory's own user. Standard output stays empty; a refusal is
+one line on standard error that names the plugin and what is wrong, with a
+name from the pack shown escaped. The line's words are not frozen, the
+[statuses](#tehas-plugin) are.
 
 ## Public and internal
 
@@ -189,6 +334,14 @@ when the millwright is a second app (`TEHAS_MILLWRIGHT_APP`): a `tehas:ready`
 the factory's own bot applies is never the millwright's. On any other issue
 the poll takes it off, as it does an outsider's.
 
+A person's approval of an epic covers the sub-issues that were open at that
+moment, with the titles and texts they had. One written, changed or opened
+again after it does not get its first start from it. A known limit in 2.3:
+tehas does not see when an issue was linked to an epic. An issue written
+before the approval, and open and unchanged since, that is linked to the epic
+after it starts once the millwright sets `tehas:ready` on it. Such an issue
+may be one an agent filed as tehas and no person has read.
+
 ## What is frozen and how
 
 The dashboard and the host bridge, `/host/bridge.json`, are legacy in 2.x:
@@ -214,7 +367,7 @@ surfaces stay as they are through 2.x and no name is removed, save what
 | Host namespace | `/host/` on the factory's origin belongs to the host that fronts the factory's domain: tehas never serves a path under it, and its docs server answers 404 there, which the dashboard reads as no host. The host bridge, `/host/bridge.json`, is `bridge: 1`, by `api/host-bridge.schema.json` and [its rules](/api#the-host-bridge) | `console/tests/host_bridge.rs` (the 404 under `/host/`, the schema and its samples), `console/tests/json_contract.rs`, `test/host_bridge_test.mjs` (what the dashboard keeps of an answer) and `test/dock_test.mjs` (a menu item opens in the dock, and a page item in a new tab with no dock) |
 | Plugin pages namespace | `/pages` and every path under `/pages/` on the factory's origin are reserved for plugins from 2.1. tehas 2.0 serves nothing there and answers 404, and tehas adds no manual page, route or file there in 2.x, and a host that fronts the factory's domain claims none of it | `console/tests/host_bridge.rs` (the 404 under `/host/`, extended to `/pages` and `/pages/`) |
 | Plugin served state | `~/tehas/plugins/<name>/enablement.json`, `api` 1, is the host's record of whether it serves the plugin, kept beside the fetch's `state.json` and written by tehas alone: from 2.1 a plugin of `TEHAS_PLUGINS` is served only while that record reads as enabled, and a record of off, a file dropped to nothing readable, and no file at all each hold it; `TEHAS_PLUGINS_OFF` names the plugins the host keeps and does not build or serve, and `TEHAS_PLUGINS_MAX` (default 42) bounds how many `TEHAS_PLUGINS` may name. Through 2.x the file keeps its name, its `api` field and these readings, and tehas serves no path under it | `console/core/src/plugin/enablement.rs` (a record reads back as it was written, a file of another shape is no enablement, only a record of on serves), the tests of `console/plugin/src/gate/tests.rs` (the gate holds a plugin its enablement does not read as enabled, and turns it off and on again without removing a file), and the tests of `console/core/src/settings/rules.rs` and `console/core/src/settings/load.rs` (the bound loads at its edge and refuses one over, naming the setting; an off name must be a plugin of the pins) |
-| Plugin names | Under the factory's domain, a host name that starts (case-insensitive) with `plugins`, or with `plugin-`, a letter and up to 11 more letters or digits, and then a `.` or `-`, belongs to tehas's plugins in every 2.x release: the edge router sends it to the plugins' gate, which answers 503 when it is not running. Any other host name starting `plugin` (case-insensitive) answers 404, as no plugin can have it. tehas gives no other name there in 2.x, and a host that fronts the factory's domain claims none of these names. A plugin's name is a letter and up to 11 more letters or digits, `a` to `z` and `0` to `9`, through 2.x | `test/edge_test.sh` (the plugins' names go to the gate before anything else, and a name with no plugin and the gate down say so), and the tests of `console/core/src/plugin/manifest.rs` (the name a manifest may give) |
+| Plugin names | Under the factory's domain, a host name that starts (case-insensitive) with `plugins`, or with `plugin-`, a letter and up to 11 more letters or digits, and then a `.` or `-`, belongs to tehas's plugins in every 2.x release: the edge router sends it to the plugins' gate, which answers 503 when it is not running. Any other host name starting `plugin` (case-insensitive) answers 404, as no plugin can have it. tehas gives no other name there in 2.x, and a host that fronts the factory's domain claims none of these names. A plugin's name is a letter and up to 11 more letters or digits, `a` to `z` and `0` to `9`, through 2.x | `test/edge_test.sh` (the plugins' names go to the gate before anything else, and a name with no plugin and the gate down say so), and the tests of `console/plugin-manifest/src/manifest.rs` (the name a manifest may give) |
 | Item and preview names | Under the factory's domain, through 2.x: a host name that starts with `item-`, a number of one to nine digits with no leading zero, and then a `.`, is that item's page and its files, as they lie under `~/tehas/items/<number>`; one that starts `uat-` and such a number and a `.` is the preview of that pull request, the container `tehas-preview-<number>`; and one that starts `uat-main.` is the preview of the default branch, the container `tehas-preview-main`. Any other host name starting `item-` or `uat-` answers 404. tehas gives these names no other meaning in 2.x, and a host that fronts the factory's domain claims none of these names | `test/edge_test.sh` (the router's file names no domain and takes numbers only; the router keeps its protections) |
 
 The surface list in `api/` names the frozen surface in one place: each
@@ -1981,7 +2134,7 @@ The other plugin schemas are
 frozen in `api/surface-2.1.txt` too, names and fields as the release ships
 them, and a later release adds to them and renames none. Off by default;
 `TEHAS_PLUGIN=on` or `1`
-turns the feature on: the three verbs that need the feature run,
+turns the feature on: the verbs that need the feature run,
 `tehas update` fetches and prepares each pinned plugin and restarts the
 gate, and install.sh installs the gate and its unit. A person's access to
 a plugin's view reads the code host's
@@ -1996,8 +2149,8 @@ above.
   other: a malformed line stops every command with exit 78.
 - With the feature off, the list form, `tehas plugin` and `tehas plugin
   --json`, answers with exit 0: it shows the adapter's row and each plugin as `off` with the
-  reason, and runs no plugin. `tehas plugin review`, `tehas plugin skills`
-  and `tehas plugin test` exit 78, and `tehas update` still fetches and
+  reason, and runs no plugin. `tehas plugin review`, `tehas plugin skills`,
+  `tehas plugin test` and from 2.3 `tehas plugin take` exit 78, and `tehas update` still fetches and
   builds no plugin. `tehas plugin check <dir>` runs: it reads a local
   folder and no settings, and its `--json` answer is
   `api/plugin-check.schema.json`. `tehas help plugin` prints
@@ -2199,10 +2352,22 @@ and no `building` mark.
   that serves their port: `diff` streams as `download` does, and
   `merge-ways` is a read. `set-draft` is a write of a cycle, a session and
   an agent. `merge-as` needs the merge grant, as `merge` does, and merges
-  the cycle's own change alone; asked to drop the head, the host reads the
-  change first and deletes only its own branch, never a branch of another
-  project or the default branch. A person's own token is served both
-  reads and both writes. The host serves a component of 3.1.0 its `runs`
+  the cycle's own change alone; it names the base branch the caller
+  checked, and a change that merges into another one is a `conflict` with
+  nothing merged; asked to drop the head, the host reads the change first
+  and deletes only its own branch, never a branch of another project or
+  the default branch; the answer names a branch that was kept. On a site
+  that cannot hold a merge to a base, the base can change in the moment
+  between the adapter's read of the change and its merge, and the merge
+  then goes through.
+  A person's own token is served both
+  reads and both writes. For the forge.sock of a session on a person's token
+  it is served twenty methods more: an issue read, its comments and the
+  search of issues; a ticket, the recent ones and their labels; an issue
+  opened, edited and commented on; a label set, taken off and made; a change
+  and the list of changes, its reviews, conversation and checks; and a
+  change opened, edited and commented on. The console's socket alone serves
+  them to it. The host serves a component of 3.1.0 its `runs`
   too, a read: a page of the newest runs a filter takes, with `more`, and
   one run by its number. The dispatcher's, the cycle's, the console's, the
   MCP server's and the agent's sockets serve them; the plugin gate's does
@@ -2246,9 +2411,11 @@ and no `building` mark.
   no port the console's does not. The mark passes on to what those
   programs start in turn; the closed start of an attachment checker
   drops it, and a cycle sets it again on the checker it starts. A forge
-  supervisor, a cycle's, a planning turn's or a dev session's, rides the
-  cycles' socket alone, never the console's, and holds at most 2 of the 4
-  places: any two busy supervisors fill them, and a further call of any of
+  supervisor, a cycle's, a planning turn's or a dev session's on the App's
+  token, rides the cycles' socket alone, never the console's, and holds at
+  most 2 of the 4 places. That of a session on a person's token rides the
+  console's alone, with one connection and only while a call waits. On the
+  cycles' socket any two busy supervisors fill them, and a further call of any of
   them, a cycle's status pass and checker included, is refused unsent
   until a place frees. So no more than 4 cycles'
   host connections, checkers and status passes included, run at once
@@ -2577,6 +2744,8 @@ off, so that the unit that runs it stays stopped rather than failed. Each comman
 which of these it uses and when. The constants are in
 `console/core/src/exit.rs`. Every command exits 141, with nothing on standard
 error, when its reader goes away, as in `tehas status | head -1`.
+tehas-forge, a container's program that is not public yet, has [statuses of
+its own](/tools-adapter#tehas-forge).
 
 ### tehas status
 
@@ -2904,11 +3073,12 @@ its result, and has statuses of its own beside them. Here 3 is tehas's own
 
 | Status | When |
 | --- | --- |
-| 0 | The list was answered, or `check` found the folder keeping the rules. While a release holds the feature the list shows the adapter's row and each plugin `off` with the reason, and runs no plugin |
-| 1 | `check` could not write its answer |
-| 3 | `check` refused the folder: a rule of the manifest, a skill's text or `dist/` broken, or the folder holds no manifest that can be read |
-| 64 | An argument it does not know |
-| 78 | The feature is held off and the verb needs it: `review`, `skills` and `test`; the settings are missing or malformed, `TEHAS_PLUGIN=on` among them; or `TEHAS_HOME` is not set and the verb reads it |
+| 0 | The list was answered, or `check` found the folder keeping the rules. `take`: the commit is in the plugin's store whole, taken now or there already. While a release holds the feature the list shows the adapter's row and each plugin `off` with the reason, and runs no plugin |
+| 1 | `check` could not write its answer. `take`: the host failed, such as a full disk or git not starting; the pack was not judged, and nothing of it was kept |
+| 3 | `check` refused the folder: a rule of the manifest, a skill's text or `dist/` broken, or the folder holds no manifest that can be read. `take` refused the pack, git stopped by its memory limit among the reasons, and kept nothing of it: the same pack is refused again |
+| 64 | An argument it does not know. `take`: a name or a commit of another shape |
+| 75 | `take`: an update or another `take` is running, or the 120 seconds were over; nothing of the pack was kept, and the same command may pass later |
+| 78 | The feature is held off and the verb needs it: `review`, `skills`, `take` and `test`; `take`: the settings pin no plugin of that name, or pin it at another commit; the settings are missing or malformed, `TEHAS_PLUGIN=on` among them; or `TEHAS_HOME` is not set and the verb reads it |
 
 `tehas plugin check <dir> --json` answers with one object,
 `api/plugin-check.schema.json`:

@@ -305,7 +305,7 @@ impl Serve {
     /// dispatcher's, the console's and the MCP server's do, one each
     /// ([`KEEPERS`]). The cycle's, the agent's and the plugin gate's do
     /// not, for the cycles and the forge supervisors, of cycles, planning
-    /// turns and dev sessions, come many at once, and
+    /// turns and dev sessions on the App's token, come many at once, and
     /// the gate answers the web; each of the three holds a bound of its
     /// own inside the shared places instead ([`MAX_CYCLE`], [`MAX_AGENT`],
     /// [`MAX_GATE`]).
@@ -392,8 +392,11 @@ pub const KEPT: usize = KEEPERS.len() * KEPT_EACH;
 /// The places every socket may take, the cycle's, the agent's and the
 /// plugin gate's, and a socket of [`KEEPERS`] past its own: all of
 /// [`MAX_LIVE`] but the kept ones. Every cycle and every forge
-/// supervisor, a cycle's, a planning turn's or a dev session's, share the
-/// one cycle socket. The cycles', the agent's and the gate's sockets
+/// supervisor, a cycle's, a planning turn's or a dev session's on the
+/// App's token, share the one cycle socket. The supervisor of a dev
+/// session on a person's token rides the console's, the one socket that
+/// serves a person's credential, with one connection at most and only
+/// while a call of it waits. The cycles', the agent's and the gate's sockets
 /// each take them under a bound of their own besides ([`MAX_CYCLE`],
 /// [`MAX_AGENT`], [`MAX_GATE`]): a connection takes its own count first,
 /// then a shared place, then a place of the whole, and past the first
@@ -406,7 +409,7 @@ pub const MAX_SHARED: usize = MAX_LIVE - KEPT;
 
 /// The cycle socket holds at most this many places at once, for all the
 /// cycles, every forge supervisor, a cycle's, a planning turn's or a dev
-/// session's, and every program a cycle starts (its checker, its status
+/// session's on the App's token, and every program a cycle starts (its checker, its status
 /// pass), which carry the cycle's mark ([`CYCLE_MARK`]) and ride this
 /// socket: fewer than [`MAX_SHARED`],
 /// so the cycles never take every shared place. It is below the cycles

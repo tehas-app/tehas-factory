@@ -1836,6 +1836,7 @@ fn files_in(
             TokenDir::Access,
             TokenDir::Release,
             TokenDir::Cycle,
+            TokenDir::Lend,
             TokenDir::GitRead,
             TokenDir::GitPush,
         ] {
@@ -1861,6 +1862,7 @@ fn files_in(
             TokenDir::Release,
             TokenDir::Cycle,
             TokenDir::Session,
+            TokenDir::Lend,
             TokenDir::GitRead,
             TokenDir::GitPush,
         ];
@@ -8200,6 +8202,7 @@ mod tests {
             TokenDir::Release,
             TokenDir::Cycle,
             TokenDir::Session,
+            TokenDir::Lend,
         ] {
             let kept = Home::new(&tehas).token_dir(dir);
             fs::create_dir_all(&kept).unwrap();
@@ -8267,6 +8270,7 @@ mod tests {
             TokenDir::Release,
             TokenDir::Cycle,
             TokenDir::Session,
+            TokenDir::Lend,
         ] {
             let kept = Home::new(&tehas).token_dir(dir);
             for name in ["token", "token.expires", "installation", "token.app"] {
@@ -8300,6 +8304,7 @@ mod tests {
                 && l.contains("kept")
                 && l.contains(TokenDir::Cycle.relative())
                 && l.contains(TokenDir::Session.relative())
+                && l.contains(TokenDir::Lend.relative())
                 && l.contains(TokenDir::GitRead.relative())
                 && l.contains(TokenDir::GitPush.relative())),
             "the kept App and exactly what is swept are said: {said:?}"
@@ -8343,6 +8348,7 @@ mod tests {
             TokenDir::Release,
             TokenDir::Cycle,
             TokenDir::Session,
+            TokenDir::Lend,
         ]
         .iter()
         .map(|dir| {
@@ -8364,6 +8370,7 @@ mod tests {
             TokenDir::Release,
             TokenDir::Cycle,
             TokenDir::Session,
+            TokenDir::Lend,
         ] {
             let kept = Home::new(&tehas).token_dir(dir);
             for name in ["token", "token.expires", "installation"] {

@@ -44,6 +44,8 @@ use std::sync::{mpsc, Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::Duration;
 
+#[cfg(any(test, feature = "testing"))]
+pub use crate::compile::CompileHold;
 use crate::compile::{Cache, Compile};
 use tehas_core::plugin::dist::link;
 use tehas_core::plugin::door::{self, KIND_ASK};
@@ -633,6 +635,15 @@ impl Service {
         self.compiles.set_delay(at);
     }
 
+    /// Holds every fresh compile of this door until the returned
+    /// [`CompileHold`] is dropped, so a law reads what the door does
+    /// while one runs, and needs no clock to land inside it. The door of
+    /// an instance never holds one.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn hold_compiles(&self) -> CompileHold {
+        self.compiles.hold()
+    }
+
     /// The law's bound on one fresh compile: within it the plugin's
     /// place at the door stands held and the answer follows the
     /// compile; past it the place is freed, the ask answered as timed
@@ -692,6 +703,17 @@ impl Service {
     #[cfg(any(test, feature = "testing"))]
     pub fn running(&self) -> usize {
         self.operator.running()
+    }
+
+    /// The plugins that hold their place at this door now, whether or
+    /// not a run of theirs has a slot yet: a compile holds it up to the
+    /// door's bound.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn plugins_held(&self) -> usize {
+        self.running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
     }
 
     /// The law's step for the engine's steady clock, for every run this

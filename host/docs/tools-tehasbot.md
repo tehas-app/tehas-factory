@@ -29,6 +29,7 @@ tehasbot clean                # remove what the host can make again; what tehas-
 tehasbot adapter-token         # the adapter's app's token for the product repository only; what the host's git asks through its helper
 tehasbot adapter-token --cycle [--check]  # the cycle's token: the product repository only
 tehasbot adapter-token --session [--check]  # the same body, for a planning turn or a manual session
+tehasbot adapter-token --lend [--check]  # what the host's supervisor lends its own calls for a container; no container holds it
 tehasbot adapter-token --read [--check]  # the plugin gate's reads: the product repository, read only
 tehasbot git-credential get|store|erase  # git's credential helper on the host; what git itself runs
 tehasbot github-token --check  # tehas adapter check, under the name 1.0 had, read with a notice

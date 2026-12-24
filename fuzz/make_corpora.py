@@ -400,7 +400,7 @@ def ask(port, method, args, *extra):
 FORGE_SEEDS = [
     ("ok-change.frame", "reads: code-host change", lambda: forge(ask("code-host", "change", [7, 5]))),
     ("ok-merge-as.frame", "reads: a merge under the grant",
-     lambda: forge(ask("code-host-writes", "merge-as", [7, "a" * 40, "Squash", None, False]))),
+     lambda: forge(ask("code-host-writes", "merge-as", [7, "a" * 40, "main", "Squash", None, False]))),
     ("ok-comment-markers.frame", "reads: a comment whose markers the supervisor drops",
      lambda: forge(ask("blueprint-writes", "comment", [3, "hi", [(("type", "HoldCleared"),)]]))),
     ("ok-off-list.frame", "reads: a port method off the list, refused after",

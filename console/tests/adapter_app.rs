@@ -628,7 +628,7 @@ fn each_flag_mints_its_callers_body_and_the_hosts_own_mints_nothing() {
     // A narrowed mint is held to the project's id on record: a home with
     // no record yet holds the token of a narrowed ask.
     w.store_home();
-    for words in ["", "--cycle", "--session", "--read"] {
+    for words in ["", "--cycle", "--session", "--read", "--lend"] {
         let r = token(&w, words);
         assert_eq!(r.rc, 0, "{words}: {}", r.out);
     }
@@ -639,6 +639,7 @@ fn each_flag_mints_its_callers_body_and_the_hosts_own_mints_nothing() {
             r#"{"repositories":["widget"],"permissions":{"contents":"write","pull_requests":"write","issues":"read"}}"#,
             r#"{"repositories":["widget"],"permissions":{"contents":"write","pull_requests":"write","issues":"read"}}"#,
             r#"{"repositories":["widget"],"permissions":{"contents":"read","issues":"read","pull_requests":"read"}}"#,
+            r#"{"repositories":["widget"],"permissions":{"contents":"write","pull_requests":"write","issues":"read","actions":"read","checks":"read","statuses":"read"}}"#,
         ]
     );
 }
@@ -664,7 +665,7 @@ fn the_gates_token_is_kept_apart_from_the_hosts() {
 #[test]
 fn the_token_flags_name_one_token_at_a_time() {
     let w = host("two-flags");
-    for words in ["--read --cycle", "--session --read"] {
+    for words in ["--read --cycle", "--session --read", "--lend --cycle"] {
         assert_eq!(token(&w, words).rc, 64, "{words}");
     }
     assert_eq!(mints(&w), 0);

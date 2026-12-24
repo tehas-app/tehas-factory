@@ -27,7 +27,7 @@ use tehas_ports as p;
 use crate::names::{self, Resolve};
 use crate::serve::NAME_ADDRESSES;
 use crate::site::Lender;
-use crate::sockets::Socket;
+use crate::sockets::{Port, Socket};
 use crate::words::unservable;
 
 /// The host's own token's permissions, and so the app's: its manifest asks
@@ -53,9 +53,9 @@ const CYCLE: &[(&str, &str)] = &[
 ];
 /// The supervisor's lend: the cycle's writes, and the reads of checks,
 /// statuses and actions that a cycle's CI lines need. Only the host's
-/// supervisor asks it, through [`lent`]: no container is mounted a token
-/// of it, and no scope a frame can name is answered with it but the
-/// merge grant's, which is this table by its own arm.
+/// supervisor asks a token of it, by [`lent`]: no container is mounted
+/// one. It is also the bound of a container's port call on the upstream
+/// path ([`bound`]), where no token crosses the socket.
 const CYCLE_LEND: &[(&str, &str)] = &[
     ("contents", "write"),
     ("pull_requests", "write"),
@@ -64,6 +64,10 @@ const CYCLE_LEND: &[(&str, &str)] = &[
     ("checks", "read"),
     ("statuses", "read"),
 ];
+/// A cycle's issue writes on the upstream path ([`bound`]): issues written,
+/// and nothing of the code or its pull requests. On the direct path the same
+/// write carries the host's own token, which may do more. No mint asks it.
+const CYCLE_ISSUES: &[(&str, &str)] = &[("issues", "write"), ("metadata", "read")];
 /// The cycle's scope on a read-only instance: it writes nothing. The
 /// container's gh and git configuration stop the writes a cycle means to
 /// make, and the token stops any other request made with it.
@@ -129,14 +133,61 @@ pub fn permissions(scope: p::Scope, read_only: bool) -> &'static [(&'static str,
 /// The permissions of the token the host's supervisor lends to the
 /// calls it sends on for a cycle, a planning turn or a dev session: the
 /// cycle's table and the reads of checks, statuses and actions, or the
-/// cycle's read-only table where `read_only` is set. Its one caller is
-/// the host's lend mint; the token it binds stays on the host.
+/// cycle's read-only table where `read_only` is set. Its callers are the
+/// host's lend mint and the token command's `--lend`; the token it binds
+/// stays on the host.
 pub fn lent(read_only: bool) -> &'static [(&'static str, &'static str)] {
     if read_only {
         CYCLE_READ_ONLY
     } else {
         CYCLE_LEND
     }
+}
+
+/// The bound of a port call of `scope` on `port`, on the upstream path: what
+/// the upstream may lend that one call. The host reads it here, from the
+/// frame's scope and port, so no caller names a list of its own. A cycle's
+/// blueprint and ticket writes have the issues alone, every other port of a
+/// cycle's, a turn's or a session's container the supervisor's lend; no row
+/// is wider than the token the supervisor lends the same call on the direct
+/// path. Every other scope, and a call that is no container's (the
+/// credential port, the mint and the site's own readings), has
+/// [`permissions`]. A read-only instance's supervisor names the read scope.
+pub fn bound(scope: p::Scope, port: Option<Port>) -> &'static [(&'static str, &'static str)] {
+    if !of_container(scope, port) {
+        return permissions(scope, false);
+    }
+    match (scope, port) {
+        (
+            p::Scope::Cycle | p::Scope::CycleMerge,
+            Some(Port::BlueprintWrites | Port::TicketWrites),
+        ) => CYCLE_ISSUES,
+        _ => CYCLE_LEND,
+    }
+}
+
+/// Whether a call of `scope` on `port` is one the supervisor asks for a
+/// container: a cycle's, a turn's or a session's, on a port with a handle.
+pub fn of_container(scope: p::Scope, port: Option<Port>) -> bool {
+    let handled = match port {
+        Some(
+            Port::Tickets
+            | Port::TicketWrites
+            | Port::Blueprints
+            | Port::BlueprintWrites
+            | Port::CodeHost
+            | Port::CodeHostWrites
+            | Port::Identity
+            | Port::Board
+            | Port::Runs,
+        ) => true,
+        None | Some(Port::Site | Port::Mint | Port::Credential) => false,
+    };
+    handled
+        && matches!(
+            scope,
+            p::Scope::Cycle | p::Scope::CycleMerge | p::Scope::Session
+        )
 }
 
 /// The scope the socket's port calls carry: full for the three writer
@@ -469,6 +520,89 @@ mod tests {
 
     fn ok_spawn() -> Box<Spawn> {
         Box::new(thread_spawner)
+    }
+
+    /// The bound of every scope on every port, spelled out here: a cycle's
+    /// issue writes have the issues alone, a container's other port calls the
+    /// lend, and every other call what its scope had before.
+    #[test]
+    fn the_bound_of_every_scope_and_port_is_this_table() {
+        const FULL: &[(&str, &str)] = &[
+            ("contents", "write"),
+            ("issues", "write"),
+            ("pull_requests", "write"),
+            ("metadata", "read"),
+            ("actions", "read"),
+            ("checks", "read"),
+            ("statuses", "read"),
+        ];
+        const OF_AGENT: &[(&str, &str)] = &[
+            ("contents", "read"),
+            ("issues", "write"),
+            ("pull_requests", "write"),
+            ("metadata", "read"),
+            ("actions", "read"),
+            ("checks", "read"),
+            ("statuses", "read"),
+        ];
+        const LEND: &[(&str, &str)] = &[
+            ("contents", "write"),
+            ("pull_requests", "write"),
+            ("issues", "read"),
+            ("actions", "read"),
+            ("checks", "read"),
+            ("statuses", "read"),
+        ];
+        const MOUNTED: &[(&str, &str)] = &[
+            ("contents", "write"),
+            ("pull_requests", "write"),
+            ("issues", "read"),
+        ];
+        const ISSUES: &[(&str, &str)] = &[("issues", "write"), ("metadata", "read")];
+        const READS: &[(&str, &str)] = &[
+            ("contents", "read"),
+            ("issues", "read"),
+            ("pull_requests", "read"),
+        ];
+        const FILES: &[(&str, &str)] = &[("contents", "read")];
+        type Pairs = &'static [(&'static str, &'static str)];
+        use p::Scope::*;
+        // The scope; then its bound on the two issue write ports, on every
+        // other port with a handle, and on a call that is no container's.
+        let rows: [(p::Scope, Pairs, Pairs, Pairs); 8] = [
+            (Full, FULL, FULL, FULL),
+            (Agent, OF_AGENT, OF_AGENT, OF_AGENT),
+            (Cycle, ISSUES, LEND, MOUNTED),
+            (CycleMerge, ISSUES, LEND, LEND),
+            (Session, LEND, LEND, MOUNTED),
+            (Read, READS, READS, READS),
+            (Files, FILES, FILES, FILES),
+            (Unknown, &[], &[], &[]),
+        ];
+        for (scope, issues, handles, other) in rows {
+            for port in [Port::BlueprintWrites, Port::TicketWrites] {
+                assert_eq!(bound(scope, Some(port)), issues, "{scope:?} {port:?}");
+            }
+            for port in [
+                Port::Tickets,
+                Port::Blueprints,
+                Port::CodeHost,
+                Port::CodeHostWrites,
+                Port::Identity,
+                Port::Board,
+                Port::Runs,
+            ] {
+                assert_eq!(bound(scope, Some(port)), handles, "{scope:?} {port:?}");
+            }
+            for port in [
+                None,
+                Some(Port::Site),
+                Some(Port::Mint),
+                Some(Port::Credential),
+            ] {
+                assert_eq!(bound(scope, port), other, "{scope:?} {port:?}");
+            }
+        }
     }
 
     /// The tables of the tokens a container is mounted, the cycle's and

@@ -84,6 +84,7 @@ pub fn events(node: &Value) -> Value {
                         "LabeledEvent" => Some(json!({"event": "labeled", "label": e.get("label"), "actor": actor, "created_at": at})),
                         "UnlabeledEvent" => Some(json!({"event": "unlabeled", "label": e.get("label"), "actor": actor, "created_at": at})),
                         "RenamedTitleEvent" => Some(json!({"event": "renamed", "actor": actor, "created_at": at})),
+                        "ReopenedEvent" => Some(json!({"event": "reopened", "actor": actor, "created_at": at})),
                         _ => None,
                     }
                 })

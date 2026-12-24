@@ -674,10 +674,11 @@ const TAKEN_WORDS: [&str; 16] = [
 /// The words whose value is a secret (H16).
 const SECRET_WORDS: [&str; 3] = ["token", "key", "client-secret"];
 
-/// The scope words a row may name in `grants`. `cycle` and
-/// `cycle-merge` stay listed because the port names them; `cycle-lend`
-/// is the token the host's supervisor lends, which no port names; a
-/// scope with no row is refused.
+/// The scope words a row may name in `grants`. `cycle` stays listed
+/// because the port names it; `cycle-lend` is the token the host's
+/// supervisor lends, which the port asks by its `cycle-merge` scope;
+/// `cycle-merge` is the row of a merge no product serves, and no scope
+/// takes it; a scope with no row is refused.
 const SCOPES: [&str; 8] = [
     "full",
     "cycle",

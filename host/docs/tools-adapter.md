@@ -108,6 +108,7 @@ answers passed while the adapter host's unit was owed: then the owed unit ends
 tehasbot adapter-token           # print the app's token
 tehasbot adapter-token --cycle   # print the cycle's token, narrowed to TEHAS_REPO
 tehasbot adapter-token --session # the session's body, for a planning turn or a manual session
+tehasbot adapter-token --lend    # what the host's supervisor lends its own calls for a container
 tehasbot adapter-token --read    # the reads on TEHAS_REPO, for the plugin gate
 tehasbot adapter-token --release # the read of the instance's release repository
 ```
@@ -184,7 +185,9 @@ pin stops no mint: a run that records is the one that refuses.
 Exit 0 a token or a check that passed; 1 no token could be had, the check
 found the app not installed here or named a permission it lacks, or the store
 is under the site limit lock; 3 with `--release` alone, the app is not
-installed on `TEHAS_RELEASE_REPO`; 64 an argument it does not know, or a flag that
+installed on `TEHAS_RELEASE_REPO`; 4 with `--lend` alone, the code host
+refused the token and the app's installation lacks one of its permissions,
+which the line names; 64 an argument it does not know, or a flag that
 goes out (`--access` names `--read`, and `--login` says `--check` prints the
 account); 78 settings that are missing, malformed or name
 no app, or a `TEHAS_RELEASE_REPO` that is not owner/name.
@@ -201,15 +204,34 @@ keeps it in `~/tehas/state/adapter-session`. The asking program
 asks for it again every 5 minutes while its container runs, so a session
 longer than an hour keeps a good token.
 
-The adapter host can also mint a third token of this kind for the host
-itself, behind an upstream only: Contents and Pull requests write, Issues
-read, and Actions, Checks and Statuses read, on `TEHAS_REPO` alone, asked of
-the upstream under the grant `cycle-lend`. It is for the host's own calls
-for a cycle, a planning turn or a dev session, so that their CI reads can be
-answered without widening the token a container is given. No socket serves
-it, no command asks for it yet, and no container is ever given it; on a
-read-only instance it is the cycle's read-only token. The token for the
-merge grant (`cycle-merge`) is bound to the same permissions.
+`--lend` makes a third token of this kind, for the host itself: Contents and
+Pull requests write, Issues read, and Actions, Checks and Statuses read, on
+`TEHAS_REPO` alone; on a read-only instance it is the cycle's read-only token.
+The supervisor behind forge.sock lends it to its own calls for a cycle, a
+planning turn or a dev session, so that their CI reads are answered without
+widening the token a container is given. It is kept in
+`~/tehas/state/adapter-lend`, a folder of mode 700 that no container is given,
+and no other flag is answered from there.
+
+The adapter host mints it under the grant `cycle-lend`, on the direct path
+alone. The command asks the host's credential port for it by the scope `cycle-merge`:
+no product lets a cycle merge, so that word stands free, and it needs none of
+its own. The token could merge, so the supervisor refuses a merge that a
+cycle, a turn or a session asks, before anything is sent. A merge that is ever
+served gets a flag, a folder and a grant of its own. The credential port
+answers a mint on the cycle's and the console's sockets alone, so a program of
+the instance's own user on the host can ask for this token, as it can for the
+app's own; the sockets of the agent, the MCP server and the plugin gate refuse
+it.
+
+Where the code host refuses the token and the app's installation lacks a
+permission of it, the command ends 4, and the supervisor lends the
+container's own token instead and says so in one line: the CI reads are then
+refused until the installation is given the permission. A rate limit, or any
+other failure, ends 1 and nothing is lent for that call.
+With an upstream named the command refuses `--lend` with 78, for the
+supervisor needs no token there: its calls carry a scope word, and the
+upstream lends each one what the word stands for. `--lend --check` names the permissions the installation lacks.
 
 `--read` makes a token of Contents, Issues and Pull requests read on
 `TEHAS_REPO` alone, for the plugin gate's reads, kept in
@@ -231,8 +253,8 @@ other failure the update says the command's line on a `tehas: warning:`
 line and reads as nobody once, and a token that the adapter refuses ends the
 read.
 `tehas setup` with another app or key drops the tokens kept in
-`~/tehas/state/github`, `~/tehas/state/adapter-read` and
-`~/tehas/state/adapter-release`.
+`~/tehas/state/github`, `~/tehas/state/adapter-lend`,
+`~/tehas/state/adapter-read` and `~/tehas/state/adapter-release`.
 
 With an app named, the host acts as the app. tehas installs no `gh`. The one an older `bootstrap.sh` put in `~/tehas/bin` stays, first on `PATH` in the tehas user's shells and units, so `gh` there runs that old pin, which nothing of 2.2 calls: run a `gh` of your own by its full path
 ([bootstrap.sh](/bootstrap)). The dispatcher's
@@ -286,7 +308,7 @@ socket of the cycle's supervisor, in `/run/tehas/forge`, mounted read-only.
 A client in the container writes one frame per call of a closed list of port
 methods, and `tehas work` asks the adapter host for it as the cycle, lending
 each call a token it keeps in its own memory: the app's for an issue write,
-the cycle's own for every other call. No token is in the folder. Its issue
+the `--lend` token above for every other call. No token is in the folder. Its issue
 writes are held to the relay's rules, and the two roads keep one state: the
 50 count every write of the cycle on both, a pull request's writes through
 forge.sock among them; an issue one road opened may be edited through the
@@ -294,12 +316,23 @@ other; and a second open of a title whose first open's end is not known is
 held on both. Both hold each write to the project's id on record, so a
 project deleted and made again under its name is written on through
 neither. A write the rules forbid says which rule in one word (`spent`,
-`comment-scope` or `edit-scope`). forge.sock is served on the direct path
-alone ([its known limits](/contract#amended-for-23)). A planning turn's and
+`comment-scope` or `edit-scope`). Behind an upstream no token of the
+factory's is lent: each call of a cycle, a planning turn or a session on the
+app's token carries a scope word, and the adapter host bounds it, a cycle's
+calls on the issue write ports to Issues write and every other call to the
+permissions of `--lend`. An upstream that does not know the words refuses the call, and the container is
+told `not-served` ([its known limits](/contract#amended-for-23)). A planning turn's and
 a dev session's containers have one of their own, served by `tehas plan` and
-`tehas dev` as the session, with the session's own token: the writes of
+`tehas dev` as the session, on the direct path with the `--lend` token too: the writes of
 changes its scope allows, held to the project's id on record and to no rule
-of the relay's. A session on a person's token is served none.
+of the relay's. A session on a person's token has one too, served as that
+person: each call carries the person's own token, read at that call from the
+login's folder, never the `--lend` one, behind an upstream too, where it
+carries no scope word and is never told `not-served`; and what it writes is the person's
+own, never marked as the factory's. A label or a comment of it that could
+start work is refused with a word of its own (`person-mark`, `person-start`
+or `person-retry`). The client
+for it is [tehas-forge](#tehas-forge), which no image has yet.
 
 What an agent can use today in a cycle's container is `gh issue create`,
 `gh issue edit` and `gh issue comment`: these write through the host, which
@@ -358,6 +391,156 @@ name) before it is ever sent again. Found there, it is done and not sent; not
 found, it is sent once; a read that failed sends nothing until a later read.
 Such a write stays `unknown` when gh's error also says `rate limit`: a 5xx, a
 time-out or a reset beats the limit's words, because the code host may have taken it.
+
+## tehas-forge
+
+tehas-forge is the program a container asks forge.sock with. No host and no
+image has it yet, and its commands may still change. `tehas-forge help` lists
+them, and `tehas-forge <noun> <verb> --help` says what one does:
+
+| Command | What it asks |
+| --- | --- |
+| `blueprint comment N --body-file FILE [--json]` | a comment on an issue |
+| `blueprint comments N [--json] [--limit COUNT] [--mine]` | an issue's comments; with `--mine` the ones the container's own account wrote, for which it asks first who that is |
+| `blueprint create --body-file FILE --title TITLE [--json]` | an issue to be opened |
+| `blueprint edit N --body-file FILE [--json]` | an issue's new body |
+| `blueprint search WORDS [--json] [--limit COUNT] [--state open\|closed\|all]` | the first issues with these words, open ones without a state |
+| `blueprint view N [--json]` | an issue, without its comments |
+| `change comment N --body-file FILE [--json]` | a comment on a pull request |
+| `site version [--json]` | nothing: the versions of the program, of its answers and of the adapter's world |
+
+`--body-file -` is standard input. A file is read whole before the program
+connects; one that cannot be read, is no UTF-8 text, does not fit a call (960
+KiB, the names of the call and its title included) or does not end within 120
+seconds, such as a pipe nobody writes to, ends with 2 and nothing is sent. A
+flag never takes a next word that begins with a dash as its value, `-` alone
+apart: a flag before it whose value was forgotten would swallow it. So
+`--title --json` ends with 2, and a value that does begin with a dash is given
+as `--title=--x`. (gh itself takes the next word whatever it is.) The words of
+a search are no flag's value: where they begin with a dash, a space goes before
+it, as in `blueprint search " -draft"`. `--limit` is 100 without the flag. More
+comments than the limit are `unread cut`, never a shortened list; a search
+answers its first hits, with `more` true where there are others.
+
+An answer is one line of JSON on standard output, with `--json` or without
+it: `forge`, the version of the answers, `port` and `method`, the call that
+was made, `ok`, and `data`, what the port answered. (`site version` prints
+plain lines without `--json`.) A control character of an answer, a line
+separator and an invisible format character, such as one that turns the order
+of a line, stand there as JSON escapes: the value is the same. A call that
+fails prints nothing there. The program uses one connection for a run and
+waits at most 120 seconds for it, and 120 for each answer. It reads no
+variable of the environment.
+
+A call may post any file its container can read, a token's file too. The
+program holds none back, and what a cycle posts is masked by its supervisor;
+what a session posts is not.
+
+It has two faces, chosen by the name it is run as. Run as anything but `gh` it
+has its own, `tehas-forge <noun> <verb>`. Its statuses are not those of the
+`tehas` commands: wrong usage is 2, not 64.
+
+| Status | When |
+| --- | --- |
+| 0 | done |
+| 1 | the host said no: not found, a conflict, or a refusal; or standard output could not be written, and no write was made |
+| 2 | wrong usage, or an input that cannot be read, is too large or does not end in time; nothing was sent |
+| 4 | the credential is no longer good |
+| 5 | the answer could not be read whole: never read it as empty, and after a write read before you ask again, for it may have been made |
+| 6 | unavailable, and not sent: ask again later |
+| 7 | unavailable, and maybe sent, or a write whose answer did not come whole, or that is made and whose answer could not be printed: read before you ask again |
+| 8 | the budget is spent; the line says until when |
+| 9 | forbidden, or the host is read-only |
+| 10 | not served by this host's adapter |
+| 11 | no forge here: no socket, nothing listens on it, or no right to open it |
+| 130 | interrupted, as a shell reports it |
+| 141 | standard output closed before all was printed; after a write, a line says that it is made |
+
+A write is made before its answer is printed. Where standard output then takes
+nothing, a full disk for one, the program ends with 7, and where the reader of
+a pipe is gone with 141. Both times one line on standard error says that the
+write is made and to read before asking again. A read says nothing at 141. A
+standard output that is closed before the program starts (`>&-`) is neither:
+the program has `/dev/null` in its place, so the call is made, nothing is
+printed and the status is 0. One that is open but not for writing
+(`1</dev/null`) ends with 0 and nothing printed too.
+
+Run as `gh` it stands in for gh 2.107.0 for the lines a cycle's driver runs.
+`gh --version` answers in one line, with the program's own name beside the
+version. Every other line is refused with 64 today, a status gh itself does
+not have. So it makes no write yet. gh itself, which it is to follow, does not
+say that a write is made when it cannot print the answer: on a full standard
+output it ends with 0 and prints no address, and on a closed pipe the signal
+ends it, 141 in a shell, with no line. After either, read before you ask again.
+
+| Status | When |
+| --- | --- |
+| 0 | done; also a write that a read-only host did not make |
+| 1 | every other failure |
+| 4 | the credential is no longer good |
+| 8 | checks that have not ended |
+| 64 | a line outside the subset |
+| 141 | standard output closed before all was printed |
+
+A call that fails prints one line on standard error: what was asked, the end
+by its name, and the words for it. The host's refusals reach a container in
+two forms. A `frame` is the outcome alone: a refusal before anything was
+written, a call the host did not serve, or one that went out and whose end did
+not come back, which may have written. It does not carry the kind of a
+conflict, nor which budget is spent, and a refusal it does not know reads as
+`unread inconsistent`. A `typed` outcome is inside an answer: what the site
+said, or a write that a cycle's rules let through. The first row that fits is
+the one. In the words, `{it}` is the number the call names, `{method}` its
+method, `{line}` tehas's own line for the outcome (of a write whose connection
+broke, that `the connection to the adapter host broke`), `{until}` the time a budget
+is whole again and `{path}` the socket. The last two columns are the statuses
+of the program's own face and of `gh`.
+
+| Call | Form | End | Words | Own | As gh |
+| --- | --- | --- | --- | --- | --- |
+| a write | frame | `forbidden spent` | this cycle has made its 50 writes, its limit; nothing was written | 9 | 1 |
+| a write | frame | `forbidden comment-scope` | comments only on this cycle's own issue and on issues it created | 9 | 1 |
+| a write | frame | `forbidden edit-scope` | edits only issues this cycle created, never its own or another | 9 | 1 |
+| a write | frame | `forbidden person-mark` | nothing was changed: this label steers what tehas builds, so a person sets it or takes it off, in the browser | 9 | 1 |
+| a write | frame | `forbidden person-start` | not posted: this comment could approve or start work, so a person writes it, in the browser | 9 | 1 |
+| a write | frame | `forbidden person-retry` | not posted: a comment that says this and nothing more would start a new cycle, which a person does. Reply so in the browser | 9 | 1 |
+| any | frame | `forbidden not-served` | the upstream does not serve this call yet; nothing was sent to the code host | 9 | 1 |
+| any | frame | `forbidden` | this container may not ask this, or this actor may not do it | 9 | 1 |
+| a write | either | `refused read-only` | read-only: nothing was written | 9 | 0 |
+| a write | frame | `refused invalid` | refused: an input is not valid, for example a tehas marker, a used approval mark, or an edit with no title or body | 1 | 1 |
+| a write | frame | `unavailable not-sent timeout` | did not run this: its time went while it waited. Nothing was written; ask again | 6 | 1 |
+| a read | frame | `unavailable not-sent timeout` | no answer came in time. A read changes nothing: ask again | 6 | 1 |
+| any | frame | `unavailable not-sent unreachable` | not sent: the adapter host or the site could not be reached, or the host's places are all taken. Ask again | 6 | 1 |
+| a write | either | `unavailable not-sent broken` | not sent: the connection to the adapter host changed before the write. Ask again | 6 | 1 |
+| `blueprint-writes.edit` | either | `not-found` | did not edit {it}: it is not there, or not visible to this actor | 1 | 1 |
+| `blueprint-writes.open-blueprint` | typed | `refused exists` | did not open it: an earlier open of this title may have opened the issue, and its end is not known. Look through the open issues for its title before you ask again | 1 | 1 |
+| `blueprint-writes.open-blueprint` | typed | `unavailable maybe-sent`, `unread` | may have opened the issue, and its end is not known: {line}. Look through the open issues for its title before you ask again | 5, 7 | 1 |
+| `blueprint-writes.edit`, `blueprint-writes.comment` | typed | `unavailable maybe-sent`, `unread` | may have made the {method} of {it}, and its end is not known: {line}. Read {it} before you ask again | 5, 7 | 1 |
+| `blueprint-writes.edit` | typed | `conflict changed` | did not edit {it}: another account changed its title or body after it was read. Read it again | 1 | 1 |
+| a read | frame | `unavailable maybe-sent broken` | the connection to the adapter host broke before the answer came. Read before you ask again | 7 | 1 |
+| a write | either | `unavailable maybe-sent` | may have been written, and its end is not known: {line}. Read before you ask again | 7 | 1 |
+| a write | frame | `unread too-large` | too large: the text, which grows as its mentions are broken, or the answer. It may have been written, and its end is not known. Read before you ask again with a shorter text | 5 | 1 |
+| a write | either | `unread` | may have been written, and its end is not known: {line}. Read before you ask again | 5 | 1 |
+| any | frame | `conflict` | a conflict, and the answer does not say of what. Read it again | 1 | 1 |
+| any | either | `refused unsupported` | not served by this host's adapter yet | 10 | 1 |
+| any | either | `spent` | the budget is spent until {until} | 8 | 1 |
+| a write | either | `no-reply` | may have been written, and its end is not known: the answer did not come whole. Read before you ask again | 7 | 1 |
+| a read | either | `no-reply` | the answer did not come whole. It is not known, and it is not empty | 5 | 1 |
+| any | either | `no-forge missing` | no socket at {path} | 11 | 1 |
+| any | either | `no-forge silent` | nothing listens at {path} | 11 | 1 |
+| any | either | `no-forge no-right` | no right to open {path} | 11 | 1 |
+| any | either | `not-connected` | nothing was sent: {path} took no connection in time. Ask again later | 6 | 1 |
+| any | either | every other | {line} | 1, 4, 5, 6, 7, 9 | 1, 4 |
+
+A text is held to its size twice: when it is sent, and again as it is posted,
+where each broken mention adds to it. So a text just under the bound can
+still end `unread too-large`.
+
+On a read-only instance a cycle's writes and those of a session on a person's
+token are refused by the supervisor: they end `refused read-only`. A planning
+turn's and those of a session on the app's token are asked of the code host,
+which refuses them because the token may not write: they end `forbidden`. On a project that is archived they
+end `refused read-only`, on any instance. Both are 9.
 
 ## tehas github writes
 

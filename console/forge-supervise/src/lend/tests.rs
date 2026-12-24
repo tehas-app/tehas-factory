@@ -151,28 +151,110 @@ fn a_persons_session_admits_the_persons_methods_alone_on_the_persons_token() {
         }
     }
     admitted.sort();
-    assert_eq!(
-        admitted,
-        vec![
-            ("code-host", "diff"),
-            ("code-host", "facts"),
-            ("code-host", "merge-ways"),
-            ("code-host-writes", "merge"),
-            ("code-host-writes", "merge-as"),
-            ("code-host-writes", "propose"),
-            ("code-host-writes", "set-draft"),
-            ("identity", "me"),
-        ]
-    );
-    // Each admitted method is one of the seventeen.
+    // Every row of the supervisor's list but the runs, on its own port.
+    let mut rows: Vec<(&str, &str)> = ROWS
+        .iter()
+        .filter(|row| row.port != Port::Runs)
+        .map(|row| (row.port.name(), row.method))
+        .collect();
+    rows.sort();
+    assert_eq!(admitted, rows);
+    assert_eq!(admitted.len(), 28);
+    // Each admitted method is on the list a person's token serves.
     for (port, method) in &admitted {
         assert!(PERSON_METHODS.contains(&(*port, *method)));
     }
-    assert_eq!(decide(&who, Port::CodeHost, "change"), Err(Refusal::Person));
-    assert_eq!(
-        decide(&who, Port::CodeHostWrites, "open-change"),
-        Err(Refusal::Person)
-    );
+    // The two reads of runs are rows of the list, and no person's yet.
+    for method in ["list-runs", "run"] {
+        assert_eq!(decide(&who, Port::Runs, method), Err(Refusal::Person));
+    }
+}
+
+/// The permissions of the token the direct path lends a call from `source`:
+/// the host's own for an issue write of a cycle, the lend's row for the rest.
+fn direct(source: Source) -> &'static [(&'static str, &'static str)] {
+    use tehas_adapter_api::stamp::{lent, permissions};
+    match source {
+        Source::App => permissions(Scope::Full, false),
+        Source::Lender | Source::Turn => lent(false),
+        Source::Person => &[],
+    }
+}
+
+fn covers(wide: &[(&str, &str)], one: &(&str, &str)) -> bool {
+    wide.iter()
+        .any(|w| w.0 == one.0 && (w.1 == one.1 || w.1 == "write"))
+}
+
+/// The bound the host writes on the upstream path and the token the direct
+/// path lends say the same for every session and port: where the lend is the
+/// app's, the bound has the issues and no code; where it is the lend's row,
+/// the bound is that row; and no bound holds what the token does not. A
+/// read-only instance's word is its lend's own reads.
+#[test]
+fn the_upstreams_bound_is_the_direct_lend_or_less_for_every_session_and_port() {
+    use tehas_adapter_api::stamp::{bound, lent};
+    let mut seen = [0, 0];
+    for who in [Who::Cycle, Who::CycleMerge, Who::Turn] {
+        let scope = who.scope().expect("a scope");
+        for row in ROWS {
+            let from = choose(&who, row.port).from;
+            let got = bound(scope, Some(row.port));
+            let at = format!("{who:?} {:?}", row.port);
+            assert!(!got.is_empty(), "{at}");
+            for one in got {
+                assert!(covers(direct(from), one), "{at}: {one:?}");
+            }
+            if from == Source::App {
+                assert_eq!(got, [("issues", "write"), ("metadata", "read")], "{at}");
+                seen[0] += 1;
+            } else {
+                assert_eq!(got, direct(from), "{at}");
+                seen[1] += 1;
+            }
+            let mut reads = bound(Scope::Read, Some(row.port)).to_vec();
+            let mut own = lent(true).to_vec();
+            reads.sort_unstable();
+            own.sort_unstable();
+            assert_eq!(reads, own, "{at} read-only");
+        }
+    }
+    assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
+}
+
+/// The upstream's lender lends no token, names the session's own scope, or
+/// the read one on a read-only instance, and names none for a person.
+#[test]
+fn the_upstreams_lender_names_a_scope_and_lends_no_token() {
+    struct At7;
+    impl site::Lender for At7 {
+        fn lend(&self) -> Option<Token> {
+            panic!("the upstream path asks no token")
+        }
+        fn resolved(&self, _within: Option<std::time::Duration>) -> Vec<(String, Vec<IpAddr>)> {
+            vec![("up.example".to_string(), vec![IpAddr::from([192, 0, 2, 7])])]
+        }
+    }
+    for read_only in [false, true] {
+        let l = Upstream {
+            names: Arc::new(At7),
+            read_only,
+        };
+        for from in [Source::App, Source::Lender, Source::Turn, Source::Person] {
+            assert!(l.token(from).is_none(), "{from:?}");
+        }
+        for who in [Who::Cycle, Who::CycleMerge, Who::Turn] {
+            let want = if read_only {
+                Some(Scope::Read)
+            } else {
+                who.scope()
+            };
+            assert_eq!(l.stamped(&who), want, "{who:?}");
+        }
+        assert_eq!(l.stamped(&person()), None);
+        assert!(l.person().is_none());
+        assert_eq!(l.resolved().len(), 1);
+    }
 }
 
 /// Every session has a lend for every port of the list: the row table

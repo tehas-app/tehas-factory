@@ -18,7 +18,8 @@
 //! 4. A read-only run writes nothing and counts nothing.
 //! 5. A write is begun only with [`LEAST`] of its time left, its time
 //!    [`ANSWER_BY`] from the frame's arrival ([`ends_by`]).
-//! 6. Counted, then made ([`make`]): a second open of a title whose first
+//! 6. Counted, then made ([`make`]), the count given back only where the
+//!    upstream does not know the write's scope word: a second open of a title whose first
 //!    open's end is not known is not made until the first is found or
 //!    known not made; an edit is made at the revision the supervisor read,
 //!    with no marker set or dropped; a new blueprint joins the scope.
@@ -407,6 +408,13 @@ impl State {
         self.run += 1;
         Ok(())
     }
+
+    /// The count of the write last admitted given back, the state held since:
+    /// for one the upstream refused because it does not know its scope word,
+    /// with nothing of it sent on. Every other end of a write keeps its count.
+    pub fn uncount(&mut self) {
+        self.run = self.run.saturating_sub(1);
+    }
 }
 
 /// One cycle's rules: its state, and whether its run writes nothing.
@@ -494,10 +502,15 @@ pub enum Made {
 impl Made {
     /// Whether the write was made.
     pub fn is_ok(&self) -> bool {
+        self.failed().is_none()
+    }
+
+    /// Why the write was not made, or may not have been.
+    pub fn failed(&self) -> Option<&Outcome> {
         match self {
-            Made::Opened(got) => got.is_ok(),
-            Made::Edited(got) => got.is_ok(),
-            Made::Commented(got) => got.is_ok(),
+            Made::Opened(got) => got.as_ref().err(),
+            Made::Edited(got) => got.as_ref().err(),
+            Made::Commented(got) => got.as_ref().err(),
         }
     }
 

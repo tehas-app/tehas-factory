@@ -353,6 +353,7 @@ impl Keys for LawKeys {
     fn stamp(&self) -> Stamp {
         Stamp {
             request: Some([7u8; 16]),
+            port: None,
             scope: Some(Scope::Read),
             resolved: hosts_of()
                 .into_iter()

@@ -2,6 +2,7 @@ use std::io::{self, Read};
 
 use tehas_adapter_api::frame::{Body, Item, Kind};
 use tehas_adapter_api::sockets::Port;
+use tehas_ports::{At, Lost, Passing, Pool, Refusal, Sent};
 
 use super::*;
 use crate::fuzz::Seeded;
@@ -281,7 +282,7 @@ fn a_reply_says_a_chunk_an_answer_or_an_outcome() {
     assert!(!passes(Kind::Chunk, false));
 }
 
-/// A forbidden write says which of the cycle's rules forbade it, in one
+/// A forbidden write says which of the supervisor's rules forbade it, in one
 /// word of a closed set: the outcome's words stay the host's, and the cause
 /// is the one member more.
 #[test]
@@ -291,7 +292,16 @@ fn a_forbidden_reply_names_its_rule_in_one_word_of_a_closed_set() {
         body
     };
     let words: Vec<&str> = Cause::ALL.iter().map(|c| c.word()).collect();
-    assert_eq!(words, ["spent", "comment-scope", "edit-scope"]);
+    let want = [
+        "spent",
+        "comment-scope",
+        "edit-scope",
+        "not-served",
+        "person-mark",
+        "person-start",
+        "person-retry",
+    ];
+    assert_eq!(words, want);
     for cause in Cause::ALL {
         assert_eq!(Cause::of(cause.word()), Some(cause));
         let body = decoded(reply(&Reply::Outcome(
@@ -314,4 +324,234 @@ fn a_forbidden_reply_names_its_rule_in_one_word_of_a_closed_set() {
     )));
     assert_eq!(plain.get(RULE), None);
     assert_eq!(plain.get("cause"), None);
+}
+
+fn read_back(bytes: &[u8]) -> Result<Reply, Refused> {
+    let mut stream = bytes;
+    let got = read_reply(&mut stream);
+    if got.is_ok() {
+        assert_eq!(stream, b"", "a byte of the frame was left");
+    }
+    got
+}
+
+/// The reply a map of `entries` reads as.
+fn replied(entries: &[(&str, Item)]) -> Result<Reply, Refused> {
+    let entries = entries.iter().map(|(k, v)| (k.to_string(), v.clone()));
+    read_back(&frame_of(entries.collect()))
+}
+
+const UNREAD: Reply = Reply::Outcome(Outcome::Unread(Unread::Inconsistent), None);
+
+/// Every outcome with each of its details, and what it reads back as: the
+/// wire carries neither a conflict's kind nor a spent budget's pool, and
+/// has no word for an unknown detail.
+fn outcomes() -> Vec<(Outcome, Outcome)> {
+    let same = |o: Outcome| (o.clone(), o);
+    let inconsistent = Outcome::Unread(Unread::Inconsistent);
+    let mut all = vec![
+        same(Outcome::NotFound),
+        same(Outcome::Forbidden),
+        same(Outcome::SignedOut),
+        (Outcome::Refused(Refusal::Unknown), inconsistent.clone()),
+        (Outcome::Unread(Unread::Unknown), inconsistent),
+    ];
+    for lost in [Lost::Changed, Lost::Gone, Lost::HeadMoved, Lost::Elsewhere] {
+        all.push((Outcome::Conflict(lost), Outcome::Conflict(Lost::Changed)));
+    }
+    for why in [
+        Refusal::Invalid,
+        Refusal::Cycle,
+        Refusal::NotMergeable,
+        Refusal::Exists,
+        Refusal::Unsupported,
+        Refusal::ReadOnly,
+    ] {
+        all.push(same(Outcome::Refused(why)));
+    }
+    let spent = |pool| Outcome::Spent {
+        pool,
+        until: At::new(1_800_000_000),
+    };
+    for pool in [
+        Pool::Calls,
+        Pool::Priced,
+        Pool::Search,
+        Pool::Writes,
+        Pool::Unknown,
+    ] {
+        all.push((spent(pool), spent(Pool::Unknown)));
+    }
+    for why in [
+        Passing::Timeout,
+        Passing::Unreachable,
+        Passing::Server,
+        Passing::Broken,
+    ] {
+        for sent in [Sent::No, Sent::Maybe] {
+            all.push(same(Outcome::Unavailable { why, sent }));
+        }
+    }
+    for why in [
+        Unread::Cut,
+        Unread::Inconsistent,
+        Unread::TooLarge,
+        Unread::Malformed,
+    ] {
+        all.push(same(Outcome::Unread(why)));
+    }
+    all
+}
+
+/// What `reply` writes reads back, one frame at a time off one stream.
+#[test]
+fn every_reply_reads_back() {
+    let mut seed = Seeded::new(5);
+    let mut sent = vec![Reply::Chunk(vec![]), Reply::Answer(Item::Null)];
+    for _ in 0..1000 {
+        sent.push(Reply::Chunk(seed.bytes(64)));
+        sent.push(Reply::Answer(seed.item(4)));
+    }
+    let mut want = sent.clone();
+    for (outcome, back) in outcomes() {
+        sent.push(Reply::Outcome(outcome, None));
+        want.push(Reply::Outcome(back, None));
+    }
+    for cause in Cause::ALL {
+        let forbidden = Reply::Outcome(Outcome::Forbidden, Some(cause));
+        sent.push(forbidden.clone());
+        want.push(forbidden);
+    }
+    let bytes: Vec<u8> = sent.iter().flat_map(reply).collect();
+    let mut stream: &[u8] = &bytes;
+    for (sent, want) in sent.iter().zip(want) {
+        assert_eq!(read_reply(&mut stream), Ok(want), "{sent:?}");
+    }
+    assert_eq!(read_reply(&mut stream), Err(Refused::Truncated));
+}
+
+/// A reply's length has the profile's bound, not an ask's, and is judged
+/// before a byte of the body is read.
+#[test]
+fn a_replys_length_is_judged_by_the_profiles_bound_before_the_body() {
+    for len in [0, MAX_FRAME as u32 + 1, u32::MAX] {
+        let mut r = Counted {
+            head: len.to_be_bytes(),
+            at: 0,
+            past: 0,
+        };
+        assert_eq!(read_reply(&mut r), Err(Refused::Length), "{len}");
+        assert_eq!(r.past, 0, "{len}: the body was read");
+    }
+    // What the frame takes beside the answer's own bytes, at this size.
+    let answer = |n: usize| Reply::Answer(Item::Bytes(vec![7; n]));
+    let around = reply(&answer(FORGE_MAX)).len() - 4 - FORGE_MAX;
+    for body in [FORGE_MAX + 1, MAX_FRAME - 1, MAX_FRAME] {
+        let sent = answer(body - around);
+        let bytes = reply(&sent);
+        assert_eq!(bytes.len() - 4, body);
+        assert!(read_back(&bytes) == Ok(sent), "a body of {body} bytes");
+    }
+    let past = reply(&answer(MAX_FRAME + 1 - around));
+    assert_eq!(read_back(&past), Err(Refused::Length));
+}
+
+/// The rule is read beside `forbidden` alone and by its closed set, and
+/// never changes what the end is.
+#[test]
+fn a_rule_counts_only_beside_forbidden() {
+    let forbidden = |rule: Item| replied(&[("outcome", text("forbidden")), (RULE, rule)]);
+    let bare = Ok(Reply::Outcome(Outcome::Forbidden, None));
+    assert_eq!(forbidden(text("anything else")), bare);
+    assert_eq!(forbidden(Item::Int(1)), bare);
+    for cause in Cause::ALL {
+        let rule = text(cause.word());
+        assert_eq!(
+            forbidden(rule.clone()),
+            Ok(Reply::Outcome(Outcome::Forbidden, Some(cause)))
+        );
+        assert_eq!(
+            replied(&[("outcome", text("not-found")), (RULE, rule.clone())]),
+            Ok(Reply::Outcome(Outcome::NotFound, None))
+        );
+        assert_eq!(
+            replied(&[("outcome", text("no such")), (RULE, rule.clone())]),
+            Ok(UNREAD)
+        );
+        assert_eq!(replied(&[(RULE, rule)]), Ok(UNREAD));
+    }
+}
+
+#[test]
+fn an_end_is_an_answer_only_with_an_ok_and_no_outcome() {
+    let ok = ("ok", Item::Int(7));
+    let not_found = ("outcome", text("not-found"));
+    let read = Ok(Reply::Outcome(Outcome::NotFound, None));
+    assert_eq!(replied(&[ok.clone(), not_found.clone()]), read);
+    assert_eq!(replied(&[not_found.clone(), ok.clone()]), read);
+    for word in [text("no such"), text(""), Item::Int(1), Item::Null] {
+        assert_eq!(replied(&[("outcome", word.clone())]), Ok(UNREAD));
+        assert_eq!(replied(&[ok.clone(), ("outcome", word)]), Ok(UNREAD));
+    }
+    assert_eq!(replied(&[]), Ok(UNREAD));
+    assert_eq!(replied(&[("unknown", Item::Null)]), Ok(UNREAD));
+    // Other members are ignored, the host's own cause among them.
+    let other = ("unknown", Item::Int(1));
+    assert_eq!(
+        replied(&[other.clone(), ok]),
+        Ok(Reply::Answer(Item::Int(7)))
+    );
+    assert_eq!(
+        replied(&[not_found, ("cause", text("the host's text")), other.clone()]),
+        read
+    );
+    assert_eq!(
+        replied(&[("chunk", Item::Bytes(vec![1])), other]),
+        Ok(Reply::Chunk(vec![1]))
+    );
+}
+
+#[test]
+fn a_chunk_beside_an_end_or_of_no_bytes_is_refused() {
+    let chunk = ("chunk", Item::Bytes(vec![1]));
+    for end in [
+        ("ok", Item::Null),
+        ("outcome", text("not-found")),
+        ("outcome", Item::Null),
+    ] {
+        assert_eq!(
+            replied(&[chunk.clone(), end.clone()]),
+            Err(Refused::Members)
+        );
+        assert_eq!(replied(&[end, chunk.clone()]), Err(Refused::Members));
+    }
+    assert_eq!(replied(&[("chunk", text("a"))]), Err(Refused::Members));
+}
+
+#[test]
+fn a_reply_cut_trailed_or_off_the_profile_is_refused() {
+    let framed = |body: &[u8]| {
+        let mut out = (body.len() as u32).to_be_bytes().to_vec();
+        out.extend_from_slice(body);
+        out
+    };
+    let good = reply(&Reply::Answer(Item::Int(7)));
+    for cut in 0..good.len() {
+        assert_eq!(read_back(&good[..cut]), Err(Refused::Truncated), "{cut}");
+    }
+    let mut more = good[4..].to_vec();
+    more.push(0xa0);
+    assert_eq!(read_back(&framed(&more)), Err(Refused::Trailing));
+    // A map whose value is missing, and a break with nothing to end.
+    for body in [&good[4..good.len() - 1], &[0xff]] {
+        assert_eq!(read_back(&framed(body)), Err(Refused::Unreadable));
+    }
+    let ok = ("ok", Item::Null);
+    assert_eq!(replied(&[ok.clone(), ok]), Err(Refused::Unreadable));
+    for item in [Item::Null, Item::List(vec![]), text("ok")] {
+        assert_eq!(
+            read_back(&framed(&Body::item(item).encoded())),
+            Err(Refused::Members)
+        );
+    }
 }

@@ -4,7 +4,7 @@
 //! in the gate's tests too.
 
 use tehas_adapter_api::frame::{Kind, MAX_FRAME};
-use tehas_adapter_api::lend::{serves_person, PERSON_METHODS, PERSON_OPEN};
+use tehas_adapter_api::lend::{serves_person, PERSON_METHODS};
 use tehas_adapter_api::may;
 use tehas_adapter_api::sockets::Port;
 use tehas_ports::PersonKey;
@@ -193,6 +193,12 @@ pub(crate) fn k6(k: u8, stream: bool) {
 /// `the_model_of_serves_person_is_serves_person` checks the two equal on
 /// every port word and method word the proofs ask, and more.
 pub(crate) fn serves_person_model(port: &str, method: &str) -> bool {
+    // The table's own word for a blueprint's open.
+    let method = if port == "blueprint-writes" && method == "open" {
+        "open-blueprint"
+    } else {
+        method
+    };
     let hyphened = |m: &str| {
         m.len() == method.len()
             && m.bytes()
@@ -200,9 +206,6 @@ pub(crate) fn serves_person_model(port: &str, method: &str) -> bool {
                 .all(|(a, b)| a == if b == b'_' { b'-' } else { b })
     };
     let fits = |m: &str| m == method || hyphened(m);
-    if method == PERSON_OPEN {
-        return PERSON_METHODS.iter().any(|(p, _)| *p == port);
-    }
     PERSON_METHODS.iter().any(|(p, m)| *p == port && fits(m))
 }
 
@@ -259,9 +262,10 @@ mod harnesses {
     // K3 asks it only through `decide`, and asserts nothing of it, so
     // the same equality carries K3 over to `serves_person`.
     //
-    // Unwind 31: the longest loop these calls run is a search of the 30
-    // rows of `ROWS`, `row_of`'s and, in K3, `k3`'s own `find`, each of
-    // which needs 30 passes and the exit test. The others are shorter: the 17 of `PERSON_METHODS`, the 19 ticket write
+    // Unwind 38: the longest loop these calls run is a person's search of
+    // the 37 of `PERSON_METHODS`, which needs 37 passes and the exit test.
+    // The others are shorter: a search of the 30 rows of `ROWS`, `row_of`'s
+    // and, in K3, `k3`'s own `find`, the 19 ticket write
     // words of `may`, and the byte compares of words of at most 16 bytes
     // (`code-host-writes`). Kani checks the bound (unwinding assertions),
     // so one too small fails the proof rather than passing it.
@@ -279,21 +283,21 @@ mod harnesses {
         ($($k3:ident $k4:ident $k5:ident = $w:literal, $p:literal;)*) => {
             $(
                 #[kani::proof]
-                #[kani::unwind(31)]
+                #[kani::unwind(38)]
                 #[kani::stub(tehas_adapter_api::lend::serves_person, super::serves_person_model)]
                 fn $k3() {
                     super::k3($w, $p, any_word());
                 }
 
                 #[kani::proof]
-                #[kani::unwind(31)]
+                #[kani::unwind(38)]
                 #[kani::stub(tehas_adapter_api::lend::serves_person, super::serves_person_model)]
                 fn $k4() {
                     super::k4($w, $p, any_word());
                 }
 
                 #[kani::proof]
-                #[kani::unwind(31)]
+                #[kani::unwind(38)]
                 #[kani::stub(tehas_adapter_api::lend::serves_person, super::serves_person_model)]
                 fn $k5() {
                     super::k5($w, $p, any_word());

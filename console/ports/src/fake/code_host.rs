@@ -710,31 +710,44 @@ fn propose(
     })
 }
 
-/// Merge change `no` at `head`, its commit's message `subject` or its
-/// title, as `merge` says; the change's place in the world. It records no
-/// write: its caller does.
-fn merge_change(
-    s: &mut State,
-    ctx: &Ctx,
-    no: ChangeNo,
-    head: &CommitId,
-    how: MergeHow,
-    subject: Option<&str>,
-) -> Got<usize> {
-    let at = at_change(s, no)?;
-    let c = s.changes[at].clone();
-    // A cycle's merge grant covers a change its account opened, the
-    // factory's; which cycle opened it the site cannot tell.
+/// A cycle's merge grant covers a change its account opened, the
+/// factory's; which cycle opened it the site cannot tell.
+fn may_merge(s: &State, ctx: &Ctx, c: &ChangeRec) -> Did {
     if ctx.scope == Some(crate::Scope::CycleMerge)
         && c.author.as_ref().map(|a| &a.login) != Some(&ctx.me(s).login)
     {
         return Err(Outcome::Forbidden);
     }
-    if c.state != ChangeState::Open {
+    Ok(())
+}
+
+/// Merge change `no` at `head`, its commit's message `subject` or its
+/// title, as `merge` says, and into `base` alone where one is given. One
+/// merged already at `head` is done. It records no write: its caller does.
+fn merge_change(
+    s: &mut State,
+    ctx: &Ctx,
+    no: ChangeNo,
+    head: &CommitId,
+    base: Option<&Branch>,
+    how: MergeHow,
+    subject: Option<&str>,
+) -> Did {
+    let at = at_change(s, no)?;
+    let c = s.changes[at].clone();
+    may_merge(s, ctx, &c)?;
+    let merged = matches!(c.state, ChangeState::Merged { .. }) && c.head_commit == *head;
+    if c.state != ChangeState::Open && !merged {
         return Err(Outcome::Refused(Refusal::NotMergeable));
     }
     if c.head_commit != *head {
         return Err(Outcome::Conflict(Lost::HeadMoved));
+    }
+    if base.is_some_and(|base| *base != c.base) {
+        return Err(Outcome::Conflict(Lost::Changed));
+    }
+    if merged {
+        return Ok(());
     }
     if let Mergeable::No(_) = c.merge_state {
         return Err(Outcome::Refused(Refusal::NotMergeable));
@@ -771,22 +784,24 @@ fn merge_change(
             }
         }
     }
-    Ok(at)
+    Ok(())
 }
 
 /// Delete the branch of the merged change at `at`, where it still points
-/// at `head`. The default branch, and a branch an open change merges into,
-/// are kept.
-fn drop_branch(s: &mut State, at: usize, head: &CommitId) {
+/// at `head`; the branch, where it still stands. A branch an open change
+/// merges into is kept. One already gone is none.
+fn drop_branch(s: &mut State, at: usize, head: &CommitId) -> Option<Branch> {
     let name = s.changes[at].head.clone();
     let based = s
         .changes
         .iter()
         .any(|c| c.base == name && c.state == ChangeState::Open);
-    if name == s.default_branch || based || s.branch_at(&name).as_ref() != Some(head) {
-        return;
+    let stands_at = s.branch_at(&name)?;
+    if based || stands_at != *head {
+        return Some(name);
     }
     s.branches.retain(|(b, _)| *b != name);
+    None
 }
 
 /// The fake's diff of a change: for each file its head holds with other
@@ -942,16 +957,17 @@ impl CodeHostWrites for Handle {
         })
     }
 
-    /// At a head that moved, `Conflict(HeadMoved)`. A change that cannot
-    /// merge, or is not open, is `Refused(NotMergeable)`. Merged, its base
-    /// moves to a new commit and the blueprints it closes close.
+    /// At a head that moved, `Conflict(HeadMoved)`. A change already merged
+    /// at `head` is done. One that cannot merge, or is not open, is
+    /// `Refused(NotMergeable)`. Merged, its base moves to a new commit and
+    /// the blueprints it closes close.
     /// `MergeHow::Site` is a merge commit, the fake project's default.
     fn merge(&mut self, no: ChangeNo, head: &CommitId, how: MergeHow) -> Did {
         if how == MergeHow::Unknown {
             return Err(Outcome::Refused(Refusal::Invalid));
         }
         self.write(Op::CodeHost(CodeHostOp::Merge), |s, ctx| {
-            merge_change(s, ctx, no, head, how, None)?;
+            merge_change(s, ctx, no, head, None, how, None)?;
             ctx.wrote(
                 s,
                 Write::Merge {
@@ -1023,17 +1039,22 @@ impl CodeHostWrites for Handle {
         })
     }
 
-    /// `merge`'s rules, then the subject and the drop of the branch. The
+    /// `merge`'s rules, held to `base`, then the subject and the drop of
+    /// the branch. A change that merges into another branch, or did, is
+    /// `Conflict(Changed)`. The
     /// fake sets a subject on a merge commit and a squash, the site's way
-    /// among them, and not on a rebase.
+    /// among them, and not on a rebase. A change already merged at `head`
+    /// is done again: nothing is merged, and the branch asked for is
+    /// dropped or named as the first time.
     fn merge_as(
         &mut self,
         no: ChangeNo,
         head: &CommitId,
+        base: &Branch,
         how: MergeHow,
         subject: Option<&str>,
         drop_head: bool,
-    ) -> Did {
+    ) -> Got<Option<Branch>> {
         if how == MergeHow::Unknown {
             return Err(Outcome::Refused(Refusal::Invalid));
         }
@@ -1046,24 +1067,29 @@ impl CodeHostWrites for Handle {
             }
         }
         self.write(Op::CodeHost(CodeHostOp::MergeAs), |s, ctx| {
-            if drop_head && s.changes[at_change(s, no)?].fork {
+            let at = at_change(s, no)?;
+            let c = s.changes[at].clone();
+            if drop_head && (c.fork || c.head == s.default_branch) {
                 return Err(Outcome::Refused(Refusal::Invalid));
             }
-            let at = merge_change(s, ctx, no, head, how, subject)?;
-            if drop_head {
-                drop_branch(s, at, head);
-            }
+            merge_change(s, ctx, no, head, Some(base), how, subject)?;
+            let left = if drop_head {
+                drop_branch(s, at, head)
+            } else {
+                None
+            };
             ctx.wrote(
                 s,
                 Write::MergeAs {
                     no,
                     head: head.clone(),
+                    base: base.clone(),
                     how,
                     subject: subject.map(str::to_string),
                     drop_head,
                 },
             );
-            Ok(())
+            Ok(left)
         })
     }
 }

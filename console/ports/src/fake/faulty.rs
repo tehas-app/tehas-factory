@@ -2072,19 +2072,21 @@ impl<H: CodeHostWrites + ?Sized> CodeHostWrites for Wrap<H> {
         &mut self,
         no: ChangeNo,
         head: &CommitId,
+        base: &Branch,
         how: MergeHow,
         subject: Option<&str>,
         drop_head: bool,
-    ) -> Did {
+    ) -> Got<Option<Branch>> {
         let about = About::change(no).with_write(Write::MergeAs {
             no,
             head: head.clone(),
+            base: base.clone(),
             how,
             subject: subject.map(str::to_string),
             drop_head,
         });
         self.call_about(Op::CodeHost(C::MergeAs), about, Err, |h| {
-            h.merge_as(no, head, how, subject, drop_head)
+            h.merge_as(no, head, base, how, subject, drop_head)
         })
     }
     fn merges_as(&mut self) -> Did {

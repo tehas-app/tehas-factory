@@ -1618,6 +1618,8 @@ mod ports_tests {
     use super::*;
     use crate::report::report;
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
     use tehas_core::testdir::TestDir;
     use tehas_ports::fake::{
         BlueprintsOp, Clock, CodeHostOp, FakeSite, Fault, Faulty, Op, TicketsOp, World,
@@ -1918,6 +1920,82 @@ esac
         assert!(h
             .calls()
             .contains(&"store journal-settle --action 2 --result ok".to_string()));
+    }
+
+    /// Writes whose first merge is made, or not, and answered unread. A
+    /// later one answers as the site does. `asked` counts them all.
+    struct Misread {
+        inner: Box<dyn Writes>,
+        made: bool,
+        asked: Arc<AtomicUsize>,
+    }
+
+    impl Writes for Misread {
+        fn send(&mut self, w: &Write, files: &dyn Blobs) -> Got<Receipt> {
+            if self.asked.fetch_add(1, Ordering::SeqCst) == 0 {
+                if self.made {
+                    self.inner.send(w, files)?;
+                }
+                return Err(Outcome::Unread(tehas_ports::Unread::Inconsistent));
+            }
+            self.inner.send(w, files)
+        }
+        fn read_only(&self) -> bool {
+            false
+        }
+    }
+
+    /// A merge answered unread is never sent again on that answer: the
+    /// change is read first. Merged at the row's head, the write is done
+    /// and sent once. Not told by a read, it is sent once and left
+    /// unknown. Only a change the read shows unmerged is merged again, its
+    /// first row closed before.
+    #[test]
+    fn an_unread_merge_is_settled_by_a_read_of_its_change_before_any_second() {
+        let site_answers = Receipt::Merged(None);
+        for (name, made, reads, want, sent) in [
+            ("merged", true, true, (Some(true), None), 1),
+            ("untold", true, false, (None, None), 1),
+            ("unmerged", false, true, (Some(true), Some(site_answers)), 2),
+        ] {
+            let w = world();
+            let h = Host::new(&format!("merge-{name}"));
+            let mut site = Faulty::new(FakeSite::new(&w));
+            if !reads {
+                site = site.on(Op::CodeHost(CodeHostOp::Changes), Fault::Unreachable);
+            }
+            let mut writer = h.writer(&site);
+            let asked = Arc::new(AtomicUsize::new(0));
+            writer.ports.writes = Box::new(Misread {
+                inner: writer.ports.writes,
+                made,
+                asked: asked.clone(),
+            });
+            let merge = Write::MergeAs {
+                no: ChangeNo::new(9).unwrap(),
+                head: w.head("feature/issue-7-a").unwrap(),
+                base: tehas_ports::Branch::new("main").unwrap(),
+                how: tehas_ports::MergeHow::Squash,
+                subject: None,
+                drop_head: true,
+            };
+            assert_eq!(writer.tried_send("WARN: merge", 9, &merge), want, "{name}");
+            assert_eq!(asked.load(Ordering::SeqCst), sent, "{name}");
+            let settles: Vec<String> = h
+                .calls()
+                .into_iter()
+                .filter(|c| c.starts_with("store journal-settle"))
+                .collect();
+            let last = settles.last().expect("a settle");
+            match name {
+                "merged" => assert!(last.contains("--action 1 --result ok"), "{settles:?}"),
+                "untold" => assert!(last.contains("--result unknown"), "{settles:?}"),
+                _ => {
+                    assert!(settles[1].contains("--action 1 --abandoned"), "{settles:?}");
+                    assert!(last.contains("--action 2 --result ok"), "{settles:?}");
+                }
+            }
+        }
     }
 
     #[test]

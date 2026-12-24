@@ -32,16 +32,17 @@ use serde_json::Value;
 
 use tehas_adapter_api::bindings::tehas::adapter::http as wh;
 use tehas_adapter_api::blobs::Given;
+use tehas_adapter_api::cross::Misnamed;
 use tehas_adapter_api::http::wire::{Decision, Fault, Incoming, Outgoing, Wire};
 use tehas_adapter_api::lend::Desk;
-use tehas_ports::At;
+use tehas_ports::{At, Branch, ChangeNo};
 
 use super::table_tests::{
     comments, corpus_reach, given, load, loaded, port, rest, rest_table, ENDPOINT, REPO,
 };
 use super::{
-    checked_persisted_answer, cut_line, limits, now_secs, read_spans, refused_persisted_answer,
-    Checked, Data, Spanned,
+    checked_persisted_answer, cut_line, limits, misnamed_line, now_secs, read_spans,
+    refused_persisted_answer, Checked, Data, Spanned,
 };
 use crate::egress::config::mint::{read, Word};
 
@@ -1484,6 +1485,59 @@ fn a_foreign_node_where_no_reference_stands_holds_the_queue() {
         r#"{"data":{"repository":"#,
         &beside
     )));
+}
+
+/// The three lines of a merge-as that named what is not the branch it was
+/// to delete: each says which it was, and that the merge may be done.
+fn misnamed(why: Misnamed) -> String {
+    let line = misnamed_line(ChangeNo::new(50).unwrap(), &why);
+    let start = "merge-as of change 50: the merge was sent and may be done, and its answer names ";
+    let rest = line.strip_prefix(start).expect("the line's start");
+    rest.to_string()
+}
+
+fn branch(name: &str) -> Branch {
+    Branch::new(name).expect("a branch git takes")
+}
+
+#[test]
+fn the_line_of_a_name_git_refuses_shows_no_name() {
+    assert_eq!(
+        misnamed(Misnamed::NoBranch),
+        "a name git refuses: read the change before another merge"
+    );
+}
+
+#[test]
+fn the_line_of_another_branch_names_it() {
+    assert_eq!(
+        misnamed(Misnamed::Another(branch("main"))),
+        "another branch than the change's own: read the change before another merge; it names main"
+    );
+}
+
+#[test]
+fn the_line_of_a_branch_nobody_asked_about_names_it() {
+    assert_eq!(
+        misnamed(Misnamed::NotAsked(branch("work"))),
+        "a branch where none was to be deleted: read the change before another merge; it names work"
+    );
+}
+
+/// A name git takes may be long, or hold characters a reader does not see:
+/// the line is one line, bounded, and shows none of them.
+#[test]
+fn a_misnamed_branch_is_cleaned_and_cut_in_the_line() {
+    let shown = |name: &str| {
+        let line = misnamed(Misnamed::Another(branch(name)));
+        line.split_once("; it names ")
+            .expect("a name")
+            .1
+            .to_string()
+    };
+    assert_eq!(shown(&"b".repeat(100)), "b".repeat(100));
+    assert_eq!(shown(&"b".repeat(101)), format!("{}...", "b".repeat(100)));
+    assert_eq!(shown("wo\u{202e}rk\u{85}\u{2028}x\u{9b}31m"), "workx31m");
 }
 
 /// The host's line for a cut names the count and nothing else: the

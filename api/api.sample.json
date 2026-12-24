@@ -42,6 +42,7 @@
     "adapter",
     "adapter-upstream",
     "adapter-upstream-login",
+    "plugin-take",
     "lean"
   ],
   "flags": {

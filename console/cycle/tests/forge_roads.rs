@@ -1,9 +1,13 @@
 //! The two roads of a cycle's issue writes, the relay's directory and
 //! forge.sock, on the cycle's one state of the write rules: one count of
 //! 50 across both, one dedupe of an open whose end is not known, and one
-//! set of the issues the cycle created.
+//! set of the issues the cycle created. And tehas-forge, the container's
+//! client, on the second road: its words are the relay's where the relay has
+//! words for the same end.
 
-use std::io::{Read, Write};
+mod forge_client;
+
+use std::io::Write;
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -11,7 +15,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tehas_adapter_api::frame::{Body, Item};
+use forge_client::{data, forge};
+use tehas_adapter_api::frame::Item;
 use tehas_adapter_api::serve::Served;
 use tehas_adapter_api::sockets::{Port, Serve, Socket};
 use tehas_adapter_api::typed::{decode, encode};
@@ -21,7 +26,7 @@ use tehas_forge_supervise::edge::{Edge, Held};
 use tehas_forge_supervise::lend::{Lender, Source, Who};
 use tehas_forge_supervise::rules::{Rules, MAX_WRITES};
 use tehas_forge_supervise::start::{self, Running};
-use tehas_forge_supervise::wire::{self, Ask};
+use tehas_forge_supervise::wire::{self, Ask, Reply};
 use tehas_ports::fake::{BlueprintsOp, FakeSite, Fault, Faulty, Op, World};
 use tehas_ports::{self as p, Actor, At, BlueprintWrites, Caller, Secret, Token};
 
@@ -61,7 +66,7 @@ struct Roads {
     relay_thread: Option<std::thread::JoinHandle<()>>,
     forge: Option<Running>,
     sock: PathBuf,
-    _served: Served,
+    _served: Option<Served>,
     _relay_host: Option<Served>,
     rules: Arc<Rules>,
     /// The folder of both roads, removed last.
@@ -90,8 +95,20 @@ impl Roads {
         relay_site: Arc<dyn p::Site>,
         pin: Result<Option<p::ProjectId>, String>,
     ) -> Roads {
-        let rules = Arc::new(Rules::new(3, false));
         let served = Served::temp(site).expect("served");
+        let sock_dir = served.dir().to_path_buf();
+        let mut roads = Roads::beside(sock_dir, relay_site, pin);
+        roads._served = Some(served);
+        roads
+    }
+
+    /// Both roads, forge.sock over the host whose sockets are in `sock_dir`.
+    fn beside(
+        sock_dir: PathBuf,
+        relay_site: Arc<dyn p::Site>,
+        pin: Result<Option<p::ProjectId>, String>,
+    ) -> Roads {
+        let rules = Arc::new(Rules::new(3, false));
         let dir = short_dir();
         let forge_dir = dir.join("forge");
         std::fs::DirBuilder::new()
@@ -99,7 +116,7 @@ impl Roads {
             .create(&forge_dir)
             .expect("made");
         let edge = Edge {
-            sock_dir: served.dir().to_path_buf(),
+            sock_dir,
             socket: Serve::Caller(Socket::Cycle),
             who: Who::Cycle,
             lender: Arc::new(Lends),
@@ -109,6 +126,8 @@ impl Roads {
             held: Arc::new(Held::default()),
             rules: Some(rules.clone()),
             pin,
+            own: Arc::default(),
+            read_only: false,
         };
         let listener = start::bind(&forge_dir).expect("binds");
         let sock = forge_dir.join(start::SOCKET);
@@ -130,7 +149,7 @@ impl Roads {
             relay_thread: Some(relay_thread),
             forge: Some(forge),
             sock,
-            _served: served,
+            _served: None,
             _relay_host: None,
             rules,
             _dir: dir,
@@ -183,21 +202,17 @@ impl Client {
         Client(stream)
     }
 
-    fn ask(&mut self, method: &str, args: Item) -> Body {
+    fn ask(&mut self, method: &str, args: Item) -> Reply {
         let ask = Ask {
             port: Port::BlueprintWrites,
             method: method.to_string(),
             args,
         };
         self.0.write_all(&wire::encode(&ask)).expect("written");
-        let mut head = [0u8; 4];
-        self.0.read_exact(&mut head).expect("a reply");
-        let mut bytes = vec![0u8; u32::from_be_bytes(head) as usize];
-        self.0.read_exact(&mut bytes).expect("a whole reply");
-        Body::read(&bytes, 0, 0).expect("a body").0
+        wire::read_reply(&mut self.0).expect("a reply")
     }
 
-    fn open(&mut self, title: &str) -> Body {
+    fn open(&mut self, title: &str) -> Reply {
         let new = p::NewBlueprint {
             title: title.to_string(),
             body: p::Body::Text("b".to_string()),
@@ -206,7 +221,7 @@ impl Client {
         self.ask("open-blueprint", encode(&(new,)).expect("encodes"))
     }
 
-    fn edit(&mut self, n: u64, title: &str) -> Body {
+    fn edit(&mut self, n: u64, title: &str) -> Reply {
         let args = encode(&(
             p::BlueprintNo::new(n).expect("no zero"),
             Some(title),
@@ -219,18 +234,14 @@ impl Client {
     }
 }
 
-fn opened(end: &Body) -> Result<u64, String> {
-    match end.get("ok") {
-        Some(item) => {
+fn opened(end: &Reply) -> Result<u64, String> {
+    match end {
+        Reply::Answer(item) => {
             let got: p::Got<p::Posted<p::BlueprintNo>> =
-                decode(&item).map_err(|e| format!("{e:?}"))?;
+                decode(item).map_err(|e| format!("{e:?}"))?;
             got.map(|p| p.id.get()).map_err(|o| format!("{o:?}"))
         }
-        None => Err(format!(
-            "{} {}",
-            end.text("outcome").unwrap_or("none"),
-            end.text(wire::RULE).unwrap_or("")
-        )),
+        other => Err(format!("{other:?}")),
     }
 }
 
@@ -269,7 +280,7 @@ fn thirty_opens_on_each_road_make_fifty() {
         match opened(&c.open(&format!("forge {i}"))) {
             Ok(_) => made += 1,
             Err(why) => {
-                assert_eq!(why, "forbidden spent");
+                assert_eq!(why, "Outcome(Forbidden, Some(Spent))");
                 spent += 1;
             }
         }
@@ -286,6 +297,78 @@ fn thirty_opens_on_each_road_make_fifty() {
         err.contains("has run 50 issue writes for this cycle, its limit"),
         "{err}"
     );
+    assert_eq!(opens(&w), MAX_WRITES);
+}
+
+/// A host written by hand whose upstream does not know the word of any call:
+/// an open of a handle is answered, every other call ends as the host ends it
+/// there.
+fn host_not_served(dir: &Path) {
+    use std::io::Read;
+    use tehas_adapter_api::frame::{self, Body, Frame, Kind};
+    let cause = tehas_adapter_api::words::Cause::ScopeNotServed.to_string();
+    let end = tehas_adapter_api::caller::end_of(&p::Outcome::Forbidden, Some(&cause));
+    let path = dir.join("cycle.sock");
+    let listener = std::os::unix::net::UnixListener::bind(path).expect("binds");
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut seq = 0;
+            loop {
+                let mut bytes = vec![0u8; 4];
+                if stream.read_exact(&mut bytes).is_err() {
+                    break;
+                }
+                let len = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+                bytes.resize(4 + len as usize, 0);
+                stream.read_exact(&mut bytes[4..]).expect("a frame");
+                let asked = frame::decode(&bytes).expect("decodes");
+                let body = match asked.body.text("method") {
+                    Some("open") => Body::map(vec![("ok".to_string(), Item::Int(7))]),
+                    Some("drop") | None => continue,
+                    Some(_) => end.clone(),
+                };
+                let frame = Frame {
+                    v: frame::PROTOCOL_V,
+                    seq,
+                    call: asked.call,
+                    kind: Kind::End,
+                    body,
+                };
+                seq += 1;
+                stream.write_all(&frame::encode(&frame)).expect("written");
+            }
+        }
+    });
+}
+
+/// More than 50 writes through forge.sock that the upstream refuses for their
+/// word are none of the cycle's count: the relay then writes its 50, and no
+/// more.
+#[test]
+fn writes_the_upstream_does_not_serve_leave_the_relay_its_fifty() {
+    let w = world();
+    let host = short_dir();
+    host_not_served(&host);
+    let roads = Roads::beside(host.to_path_buf(), site(&w), Ok(None));
+    let mut c = roads.client();
+    for i in 0..MAX_WRITES + 5 {
+        let why = opened(&c.open(&format!("forge {i}"))).expect_err("not served");
+        assert_eq!(why, "Outcome(Forbidden, Some(NotServed))", "{i}");
+    }
+    assert_eq!(roads.rules.hold().expect("held").run, 0);
+    for i in 0..=MAX_WRITES {
+        let (out, err, rc) = roads.relay(
+            &format!("{}", i + 1),
+            &[
+                ("op", "open"),
+                ("title", &format!("relay {i}")),
+                ("body", "b"),
+            ],
+        );
+        let want = if i < MAX_WRITES { "0\n" } else { "1\n" };
+        assert_eq!(rc, want, "{i}: {out} {err}");
+    }
     assert_eq!(opens(&w), MAX_WRITES);
 }
 
@@ -370,10 +453,13 @@ fn an_issue_one_road_created_the_other_may_edit() {
         .and_then(|n| n.parse().ok())
         .expect("the link names its number");
     let end = c.edit(m, "edited too");
-    assert!(end.get("ok").is_some(), "{end:?}");
+    assert!(matches!(end, Reply::Answer(_)), "{end:?}");
     // Neither road may edit an issue the cycle did not create.
     let end = c.edit(99, "x");
-    assert_eq!(end.text("outcome"), Some("forbidden"));
+    assert!(
+        matches!(end, Reply::Outcome(p::Outcome::Forbidden, _)),
+        "{end:?}"
+    );
     let (_, err, rc) = roads.relay("4", &[("op", "edit"), ("no", "99"), ("title", "x")]);
     assert_eq!(rc, "1\n");
     assert!(
@@ -428,7 +514,7 @@ fn the_project_on_record_is_written_on_both_roads() {
     let mut c = roads.client();
     let n = opened(&c.open("via forge")).expect("opened");
     let end = c.edit(n, "edited");
-    assert!(end.get("ok").is_some(), "{end:?}");
+    assert!(matches!(end, Reply::Answer(_)), "{end:?}");
     assert_eq!(opens(&w), 2);
 }
 
@@ -462,5 +548,151 @@ fn with_no_id_on_record_both_roads_write_and_with_an_unread_record_neither() {
         Err("Unread(Inconsistent)".to_string()),
         "{end:?}"
     );
+    assert!(w.wrote().is_empty(), "{:?}", w.wrote());
+}
+
+/// What a run of tehas-forge or the relay said after its own name, with its
+/// status.
+fn words(said: &str, before: &str) -> String {
+    // The relay's file of a refusal has no line end of its own.
+    let line = said.strip_suffix('\n').unwrap_or(said);
+    assert_eq!(line.lines().count(), 1, "{said:?}");
+    let words = line.strip_prefix(before);
+    words
+        .unwrap_or_else(|| panic!("{line:?} does not begin {before:?}"))
+        .to_string()
+}
+
+const RELAY: &str = "tehas: the relay ";
+
+/// The site whose first call of `op` runs out of time, maybe sent.
+fn maybe(w: &World, op: BlueprintsOp) -> Arc<dyn p::Site> {
+    let fault = Fault::TimeoutMaybe { applied: false };
+    Arc::new(
+        Faulty::new(FakeSite::new(w))
+            .on(Op::Blueprints(op), fault)
+            .times(1),
+    )
+}
+
+const OPEN: &str = "blueprint create --title A --body-file -";
+
+/// An open whose end is not known, and a second one held: tehas-forge's
+/// status for each, and the relay's own words.
+#[test]
+fn tehas_forge_says_an_unknown_open_and_a_held_one_in_the_relays_words() {
+    let w = world();
+    let roads = Roads::on(maybe(&w, BlueprintsOp::Open), maybe(&w, BlueprintsOp::Open));
+    let (status, out, err) = forge(&roads.sock, OPEN, &[], "b");
+    assert_eq!((status, out.as_str()), (7, ""), "{err}");
+    let unknown = words(
+        &err,
+        "tehas-forge: blueprint create: unavailable maybe-sent timeout: ",
+    );
+    let (status, out, err) = forge(&roads.sock, OPEN, &[], "b");
+    assert_eq!((status, out.as_str()), (1, ""), "{err}");
+    let held = words(&err, "tehas-forge: blueprint create: refused exists: ");
+
+    // The relay's, of another title on the same state and then of A.
+    let open = |pid, title| {
+        let (_, err, rc) = roads.relay(pid, &[("op", "open"), ("title", title), ("body", "b")]);
+        assert_eq!(rc, "1\n");
+        words(&err, RELAY)
+    };
+    assert_eq!(open("1", "B"), unknown);
+    assert_eq!(open("2", "A"), held);
+    assert_eq!(opens(&w), 0);
+}
+
+/// A comment and an edit whose ends are not known, and what the cycle's
+/// scope refuses, in the relay's words. The relay names the cycle's issue,
+/// which no reply on forge.sock carries.
+#[test]
+fn tehas_forge_says_an_unknown_comment_and_the_scope_in_the_relays_words() {
+    let w = world();
+    for (op, verb) in [
+        (BlueprintsOp::Comment, "comment"),
+        (BlueprintsOp::Edit, "edit"),
+    ] {
+        let roads = Roads::on(maybe(&w, op), maybe(&w, op));
+        let made: p::Posted<p::BlueprintNo> = data(forge(&roads.sock, OPEN, &[], "b"));
+        let n = made.id.get().to_string();
+        let line = format!("blueprint {verb} {n} --body-file -");
+        let (status, out, err) = forge(&roads.sock, &line, &[], "x");
+        assert_eq!((status, out.as_str()), (7, ""), "{err}");
+        let ours = words(
+            &err,
+            &format!("tehas-forge: blueprint {verb}: unavailable maybe-sent timeout: "),
+        );
+        let (_, err, rc) = roads.relay("1", &[("op", verb), ("no", &n), ("body", "x")]);
+        assert_eq!(rc, "1\n");
+        assert_eq!(ours, words(&err, RELAY));
+
+        let line = format!("blueprint {verb} 99 --body-file -");
+        let (status, _, err) = forge(&roads.sock, &line, &[], "x");
+        assert_eq!(status, 9, "{err}");
+        let ours = words(
+            &err,
+            &format!("tehas-forge: blueprint {verb}: forbidden {verb}-scope: "),
+        );
+        let (_, err, rc) = roads.relay("2", &[("op", verb), ("no", "99"), ("body", "x")]);
+        assert_eq!(rc, "1\n");
+        let relays = words(&err, RELAY).replace("issue #3", "own issue");
+        assert_eq!(ours, relays);
+    }
+}
+
+/// The rest of the relay's words: a write whose time went, which no test
+/// can wait for, and a read-only run. The spent count's are ours: it counts
+/// a change's writes on this road, where the relay's words name issues.
+#[test]
+fn tehas_forge_has_the_relays_words_for_a_late_and_a_read_only_write() {
+    use tehas_forge::exit::{End, Form};
+    use tehas_forge::words::{words, Call};
+    use tehas_forge_supervise::rules::Why;
+    let relay = include_str!("../src/relay.rs");
+    for why in [Why::Late, Why::ReadOnly] {
+        for method in ["open-blueprint", "edit", "comment"] {
+            let call = Call {
+                port: Port::BlueprintWrites,
+                method,
+                no: Some(3),
+            };
+            let end = End::Outcome {
+                outcome: why.outcome(),
+                cause: why.cause(),
+                form: Form::Frame,
+            };
+            let ours = words(&call, &end);
+            assert!(relay.contains(&format!("no(\"{ours}\")")), "{ours}");
+        }
+    }
+    let w = world();
+    let roads = Roads::on(site(&w), site(&w));
+    roads.rules.hold().expect("held").run = MAX_WRITES;
+    let (status, _, err) = forge(&roads.sock, OPEN, &[], "b");
+    assert_eq!(status, 9);
+    assert_eq!(
+        err,
+        "tehas-forge: blueprint create: forbidden spent: this cycle has made its 50 writes, its limit; nothing was written\n"
+    );
+    assert_eq!(opens(&w), 0);
+}
+
+/// The pin's refusal of a cycle's open comes typed in an answer, as an open
+/// whose end is not known; a second one is held. Nothing is written.
+#[test]
+fn tehas_forge_opens_nothing_in_a_project_made_again() {
+    let w = world();
+    let roads = Roads::pinned(&w, Ok(Some(w.project_id())));
+    w.made_again();
+    let (status, out, err) = forge(&roads.sock, OPEN, &[], "b");
+    assert_eq!((status, out.as_str()), (5, ""));
+    assert_eq!(
+        err,
+        "tehas-forge: blueprint create: unread inconsistent: may have opened the issue, and its end is not known: the answer does not agree with itself. Look through the open issues for its title before you ask again\n"
+    );
+    let (status, _, err) = forge(&roads.sock, OPEN, &[], "b");
+    assert_eq!(status, 1, "{err}");
     assert!(w.wrote().is_empty(), "{:?}", w.wrote());
 }

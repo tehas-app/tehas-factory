@@ -298,15 +298,19 @@ named stops every command with exit 78; take them out too.
   factory's used-approval mark are refused with the reason. A cycle's
   container may also write them through forge.sock, the socket of the
   cycle's supervisor (`<workspace>.state/forge`, `/run/tehas/forge` in the
-  container, read-only, with no token in it), on the direct path alone: the
-  supervisor holds the app's token in its own memory for the cycle's life
-  and lends it to each issue write, and the two roads share one count of 50,
+  container, read-only, with no token in it): the supervisor holds the app's
+  token in its own memory for the cycle's life and lends it to each issue
+  write, or, behind an upstream, holds none and sends the call's scope word
+  instead, and the two roads share one count of 50,
   a pull request's writes through forge.sock among them, and one set of the
   issues the cycle created. A planning turn and a session have no relay. They
   have a forge.sock of their own, served by `tehas plan` and `tehas dev` while
-  the container runs, as the session, with the session's own token, and its
-  writes held to no rule of the relay's; a session on a person's token is
-  served none ([its known limits](/contract#amended-for-23)). `tehas work` renews the cycle's token
+  the container runs, as the session, with the token of
+  `tehasbot adapter-token --lend`, which no container is given (behind an
+  upstream, a scope word in its place), and its
+  writes held to no rule of the relay's; that of a session on a person's
+  token is served as the person, with the person's own token on either path
+  ([its known limits](/contract#amended-for-23)). `tehas work` renews the cycle's token
   every 5 minutes while the cycle runs. A failed renewal is one line
   in the cycle's work log, never a token, and is tried again after 30 seconds,
   so two failures in a row no longer let the token run out. One renewal
@@ -341,7 +345,7 @@ it or reads it any more, and the upkeep of the state directory still rotates it.
 
 ## Which tokens are narrowed, and which are not
 
-Two shapes of token come from the same app.
+Three shapes of token come from the same app.
 
 The container's token, the one a cycle's, a planning turn's and a
 session's container is given, is narrowed at the mint: the ask names the
@@ -350,6 +354,11 @@ the adapter hands out a token that cannot write more than the container is
 meant to. The adapter refuses a mint that names a permission the installation
 does not hold, so a container needs the app to hold that table before it
 starts.
+
+The token the supervisor behind forge.sock lends its own calls for a
+container is narrowed the same way: the container's permissions with
+Actions, Checks and Statuses read beside them, held on the host alone
+([tehasbot adapter-token](/tools-adapter#tehasbot-adapter-token)).
 
 The host's own token, the one the host's git, the dispatcher, the cycle
 supervisor and the console act with and `tehas setup` checks, is made

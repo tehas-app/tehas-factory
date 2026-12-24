@@ -1340,8 +1340,15 @@ impl Probe {
                 .map(drop),
             Probe::MergeAs => s.code_host_writes(&full(), C).and_then(|mut h| {
                 let head = CommitId::new("a".repeat(40)).expect("a commit");
-                h.merge_as(cn(20), &head, MergeHow::Squash, None, false)
-                    .map(drop)
+                h.merge_as(
+                    cn(20),
+                    &head,
+                    &Branch::new("main").expect("a branch"),
+                    MergeHow::Squash,
+                    None,
+                    false,
+                )
+                .map(drop)
             }),
             Probe::SetDraft => s
                 .code_host_writes(&full(), C)
@@ -1414,6 +1421,7 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("code_host", L("may_write_never_guesses_a_name_it_does_not_know"), Why::LeftNotRun(NEXT_CAPTURE), &[]),
     ("code_host", L("merge_at_a_moved_head_is_a_conflict"), Why::LeftNotRun(STATIC_BOOK), &[]),
     ("code_host", L("merge_at_the_proposed_head"), Why::LeftNotRun(STATIC_BOOK), &[]),
+    ("code_host", L("merge_again_is_done_and_merges_nothing"), Why::LeftNotRun(STATIC_BOOK), &[]),
     ("code_host", L("a_closed_proposal_opens_anew"), Why::LeftNotRun(STATIC_BOOK), &[]),
     ("code_host", L("takeover_by_shape"), Why::LeftNotRun(STATIC_BOOK), &[]),
     ("blueprints", L("only_its_own_comment_is_edited"), Why::LeftNotRun(STATIC_BOOK), &[]),
@@ -1436,9 +1444,18 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("history", L("oldest_first"), Why::LeftNotRun(NEXT_CAPTURE), &[]),
     ("delta", L("changes_page_on"), Why::LeftNotRun(NEXT_CAPTURE), &[]),
     ("code_host", L("merge_as_at_a_moved_head_is_a_conflict"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
+    ("code_host", L("merge_as_into_another_base_is_a_conflict"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
+    ("code_host", L("merge_as_after_the_base_changed_is_a_conflict"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
+    ("code_host", L("merge_as_of_one_merged_into_another_base_is_a_conflict"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
+    ("code_host", L("merge_as_compares_the_head_before_the_base"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
     ("code_host", L("merge_as_drops_the_head_only_after_the_merge"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
     ("code_host", L("merge_as_drops_no_branch_of_another_project"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
+    ("code_host", L("merge_as_drops_no_default_branch"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
+    ("code_host", L("merge_as_of_one_merged_at_another_head_is_not_mergeable"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
+    ("code_host", L("merge_as_of_a_closed_change_is_not_mergeable"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
     ("code_host", L("merge_as_sets_a_subject_or_refuses_it"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
+    ("code_host", L("merge_as_names_a_branch_that_moved"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
+    ("code_host", L("merge_as_again_is_done_again"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
     ("code_host", L("set_draft_goes_both_ways"), Why::NotServed(NEW_METHODS), &[P::SetDraft]),
     ("code_host", L("a_diff_past_its_limit_is_too_large"), Why::NotServed(NEW_METHODS), &[P::Diff]),
     ("code_host", L("merge_ways_are_the_projects"), Why::NotServed(NEW_METHODS), &[P::MergeWays]),
@@ -1788,6 +1805,11 @@ fn the_not_run_table_names_the_ruled_reasons_alone() {
         (
             "code_host",
             "merge_at_a_moved_head_is_a_conflict",
+            STATIC_BOOK,
+        ),
+        (
+            "code_host",
+            "merge_again_is_done_and_merges_nothing",
             STATIC_BOOK,
         ),
         ("code_host", "a_closed_proposal_opens_anew", STATIC_BOOK),
@@ -2788,6 +2810,10 @@ fn code_host_laws() {
             &mut |_| {},
         )
     });
+    score.law("merge_again_is_done_and_merges_nothing", || {
+        let mut h = open!("code_host", cw());
+        laws::code_host::merge_again_is_done_and_merges_nothing(h.as_mut(), cn(20))
+    });
     score.law("a_closed_proposal_opens_anew", || {
         let mut h = open!("code_host", cw());
         let (blobs, files) = version_file();
@@ -2818,6 +2844,48 @@ fn code_host_laws() {
             laws::code_host::merge_as_at_a_moved_head_is_a_conflict(h.as_mut(), cn(20), &mut |_| {})
         },
     );
+    score.law("merge_as_into_another_base_is_a_conflict", || {
+        let mut h = open!("code_host", cw());
+        laws::code_host::merge_as_into_another_base_is_a_conflict(
+            h.as_mut(),
+            cn(20),
+            &branch("next"),
+        )
+    });
+    score.law(
+        "merge_as_after_the_base_changed_is_a_conflict (no edit: recordings)",
+        || {
+            let mut h = open!("code_host", cw());
+            laws::code_host::merge_as_after_the_base_changed_is_a_conflict(
+                h.as_mut(),
+                cn(20),
+                &mut |_| {},
+            )
+        },
+    );
+    score.law(
+        "merge_as_of_one_merged_into_another_base_is_a_conflict",
+        || {
+            let mut h = open!("code_host", cw());
+            laws::code_host::merge_as_of_one_merged_into_another_base_is_a_conflict(
+                h.as_mut(),
+                cn(20),
+                &branch("next"),
+            )
+        },
+    );
+    score.law(
+        "merge_as_compares_the_head_before_the_base (no push: recordings)",
+        || {
+            let mut h = open!("code_host", cw());
+            laws::code_host::merge_as_compares_the_head_before_the_base(
+                h.as_mut(),
+                cn(20),
+                &branch("next"),
+                &mut |_| {},
+            )
+        },
+    );
     score.law("merge_as_drops_the_head_only_after_the_merge", || {
         let mut h = open!("code_host", cw());
         laws::code_host::merge_as_drops_the_head_only_after_the_merge(h.as_mut(), cn(20), cn(22))
@@ -2825,6 +2893,36 @@ fn code_host_laws() {
     score.law("merge_as_drops_no_branch_of_another_project", || {
         let mut h = open!("code_host", cw());
         laws::code_host::merge_as_drops_no_branch_of_another_project(h.as_mut(), cn(21))
+    });
+    score.law("merge_as_drops_no_default_branch", || {
+        let mut h = open!("code_host", cw());
+        laws::code_host::merge_as_drops_no_default_branch(h.as_mut(), cn(20))
+    });
+    score.law(
+        "merge_as_of_one_merged_at_another_head_is_not_mergeable (no push: recordings)",
+        || {
+            let mut h = open!("code_host", cw());
+            laws::code_host::merge_as_of_one_merged_at_another_head_is_not_mergeable(
+                h.as_mut(),
+                cn(20),
+                &mut |_| {},
+            )
+        },
+    );
+    score.law("merge_as_of_a_closed_change_is_not_mergeable", || {
+        let mut h = open!("code_host", cw());
+        laws::code_host::merge_as_of_a_closed_change_is_not_mergeable(h.as_mut(), cn(20))
+    });
+    score.law(
+        "merge_as_names_a_branch_that_moved (no push: recordings)",
+        || {
+            let mut h = open!("code_host", cw());
+            laws::code_host::merge_as_names_a_branch_that_moved(h.as_mut(), cn(20), &mut |_| {})
+        },
+    );
+    score.law("merge_as_again_is_done_again", || {
+        let mut h = open!("code_host", cw());
+        laws::code_host::merge_as_again_is_done_again(h.as_mut(), cn(20), cn(22))
     });
     score.law("merge_as_sets_a_subject_or_refuses_it", || {
         let mut h = open!("code_host", cw());
@@ -4195,8 +4293,15 @@ fn the_published_component_of_3_0_0_loads_and_refuses_each_method_3_1_0_added() 
     assert_eq!(writes.set_draft(no, true), unsupported);
     let head = CommitId::new("a".repeat(40)).expect("a commit");
     assert_eq!(
-        writes.merge_as(no, &head, MergeHow::Squash, None, false),
-        unsupported
+        writes.merge_as(
+            no,
+            &head,
+            &Branch::new("main").expect("a branch"),
+            MergeHow::Squash,
+            None,
+            false
+        ),
+        Err(Outcome::Refused(Refusal::Unsupported))
     );
     assert_eq!(
         s.runs(&full(), C).err(),
