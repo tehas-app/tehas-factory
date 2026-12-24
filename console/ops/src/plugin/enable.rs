@@ -348,7 +348,7 @@ pub fn run(
 mod tests {
     use super::super::change::Factory;
     use super::super::exec::fake::{fails, ok, Fake};
-    use super::super::prepare::tests::{commit_files, manifest};
+    use super::super::prepare::tests::{commit_files, manifest, skills_manifest};
     use super::super::update;
     use super::*;
     use tehas_core::env_file;
@@ -479,6 +479,19 @@ mod tests {
             }
             assert!(f.file().starts_with(&f.text[..60]));
         }
+    }
+
+    #[test]
+    fn a_skill_that_no_chat_shows_is_named_before_the_question() {
+        let mut f = factory(r#""product""#, AS_IT_IS);
+        let m = skills_manifest().replace("floorplan", "c");
+        let skill = "---\nname: grill\ndescription: Grill\n---\nAsk.\n";
+        let files = [("tehas-plugin.json", &*m), ("skills/grill/SKILL.md", skill)];
+        commit_files(&mut f.x, C, &files);
+        let no = &mut || Some("no\n".to_string());
+        let (got, told, _) = go(&mut f, asked(None, None), no);
+        assert_eq!(got.unwrap_err().0, 75);
+        assert!(told.contains("no chat shows it: its author adds"), "{told}");
     }
 
     #[test]

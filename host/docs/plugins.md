@@ -345,7 +345,9 @@ reader of `/out` and the hook. What a grant means for a plugin is below.
 ### What each capability gives
 
 `tehas plugin review <name>` prints, for each capability a plugin asks for,
-the line of this table. Read it before you write the grant.
+the line of this table. Read it before you write the grant. A `note:` line
+tells of a skill that no chat shows yet, so granting it gives nothing until its
+author adds its chats. `enable`, `update` and `check` print these lines too.
 
 | Capability | What it lets the plugin do |
 | --- | --- |
@@ -414,7 +416,7 @@ chats: [obeya, assistant]
   the plugin standard's grammar: lowercase letters, digits and single
   hyphens, a letter first and no hyphen last, at most 64 characters; the
   word `annex` is reserved. A skill with no `chats` shows in no chat; the
-  plugin is not refused, and `tehas plugin check` says so in a `note:` line. An empty list, `chats: []`, is refused.
+  plugin is not refused, and a `note:` line says so. An empty list, `chats: []`, is refused.
 - Changed in 2.1: `wizard` is no chat, as 2.1 drops industry's ticket
   wizard (tehas-app/tehas-factory#4886). A skill that still lists it is
   not refused: the name is ignored, the skill shows in its other chats,

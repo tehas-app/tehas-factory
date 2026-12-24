@@ -306,7 +306,7 @@ mod tests {
         let notes: Vec<&String> = text.iter().filter(|l| l.starts_with("note:")).collect();
         assert_eq!(
             notes,
-            ["note: skill \"skills/greet2/SKILL.md\": no chat shows it: it names none the host has"]
+            ["note: skill \"skills/greet2/SKILL.md\": no chat shows it: its author adds the chats it is for to its frontmatter, such as chats: [assistant]"]
         );
         let other = skill.replace("greet2", "greet");
         let files = [files[0], ("skills/greet2/SKILL.md", other.as_str())];
