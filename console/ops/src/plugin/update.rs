@@ -527,7 +527,7 @@ fn plugins(x: &mut dyn Exec, home: &Path, get: &dyn Fn(&str) -> String, said: &m
             }),
         });
         let line = match (s.state, &s.refusal) {
-            (Word::Ready, _) => format!("plugin {}: ready", pin.name),
+            (Word::Ready, _) => format!("plugin {}: {}", pin.name, s.told()),
             (_, why) => {
                 said.refused = true;
                 format!(
@@ -1387,6 +1387,10 @@ mod tests {
             .map(|t| serde_json::from_str(&t).unwrap())
     }
 
+    /// The line of a ready plugin that has a view.
+    const READY: &str =
+        "plugin floorplan: on, but not working: this tehas does not run a plugin's code yet";
+
     #[test]
     fn a_plugin_granted_menu_lists_its_granted_views() {
         let m = r#"{"plugin": 2, "spec": "2.0.0-r8", "name": "floorplan", "label": "Floorplan",
@@ -1423,7 +1427,7 @@ mod tests {
             &home,
             &set("menu view:map view:health view:debts"),
         );
-        assert_eq!(said.lines, ["plugin floorplan: ready"]);
+        assert_eq!(said.lines, [READY]);
         let base = "https://plugin-floorplan-demo.example.org";
         assert_eq!(
             menu_file(&home).unwrap(),
@@ -1483,7 +1487,7 @@ mod tests {
             ("TEHAS_EDGE_ONE_LEVEL", "1".to_string()),
         ]);
         let said = step(&mut x, &home, &home, &get);
-        assert_eq!(said.lines, ["plugin floorplan: ready"]);
+        assert_eq!(said.lines, [READY]);
         assert_eq!(
             menu_file(&home).unwrap(),
             serde_json::json!({"api": 1, "plugins": [{"name": "floorplan", "label": "Floorplan", "views": [
@@ -1524,7 +1528,7 @@ mod tests {
             ("TEHAS_EDGE_ONE_LEVEL", "1".to_string()),
         ]);
         let said = step(&mut x, &home, &home, &get);
-        assert_eq!(said.lines, ["plugin floorplan: ready"]);
+        assert_eq!(said.lines, [READY]);
         assert_eq!(menu_file(&home), None);
     }
 
@@ -1658,7 +1662,7 @@ mod tests {
             ("TEHAS_EDGE_ONE_LEVEL", "1".to_string()),
         ]);
         let said = step(&mut x, &home, &home, &get);
-        assert_eq!(said.lines, ["plugin floorplan: ready"]);
+        assert_eq!(said.lines, [READY]);
         assert_eq!(menu_file(&home), None);
     }
 
@@ -1722,14 +1726,14 @@ mod tests {
             said.lines,
             [
                 "plugin floorplan: its view was made at another commit and is removed until a refresh at the pin".to_string(),
-                "plugin floorplan: ready".to_string(),
+                READY.to_string(),
             ]
         );
         assert!(!runs::view(&home, "floorplan").exists());
         // A view made at the pin stays.
         made(C);
         let said = step(&mut x, &home, &home, &get);
-        assert_eq!(said.lines, ["plugin floorplan: ready"]);
+        assert_eq!(said.lines, [READY]);
         assert_eq!(runs::view_made_at(&home, "floorplan").as_deref(), Some(C));
         // A view that says no commit, from before the record, goes too.
         fs::remove_file(runs::view_commit(&runs::view(&home, "floorplan"))).unwrap();
@@ -1798,7 +1802,7 @@ mod tests {
             said.lines,
             [
                 "plugin github: off: named in TEHAS_PLUGINS_OFF".to_string(),
-                "plugin floorplan: ready".to_string(),
+                READY.to_string(),
             ]
         );
         assert!(!said.refused);
@@ -1830,10 +1834,7 @@ mod tests {
         // Out of the off list: the record flips to on, it builds, and its
         // entry joins the menu.
         let said = step(&mut x, &home, &home, &pins(false));
-        assert_eq!(
-            said.lines,
-            ["plugin github: ready", "plugin floorplan: ready"]
-        );
+        assert_eq!(said.lines, [&READY.replace("floorplan", "github"), READY]);
         assert!(!said.refused);
         assert_eq!(
             prepare::read_enablement(&home, "github"),

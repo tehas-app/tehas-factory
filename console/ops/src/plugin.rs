@@ -1024,7 +1024,7 @@ fn plugin_lines(rows: &[&Row]) -> Vec<String> {
             let state = match (&r.off, &r.state.refusal) {
                 (Some(why), _) => format!("off: {why}"),
                 (None, Some(why)) => format!("{}: {why}", r.state.state.word()),
-                (None, None) => r.state.state.word().to_string(),
+                (None, None) => r.state.told(),
             };
             if let Some(annex) = &r.annex {
                 let standing = match r.standing_why {

@@ -94,7 +94,7 @@ fn goal(x: &mut dyn Exec, work: &Path, url: &str, at: Option<&str>) -> Result<Go
             let newest = raise::newest(x, url).map_err(failed)?;
             let (tag, commit) = newest.ok_or_else(|| {
                 no(format!(
-                    "{url} names no final release: name a version or a commit after an @"
+                    "{url} names no final release: name a version or a commit after an @, or push a tag such as v0.1.0"
                 ))
             })?;
             Ok(Goal {
@@ -341,7 +341,8 @@ pub fn run(
         ));
     }
     raise::applied(x, (&name, &goal.commit), person, step)?;
-    Ok(format!("{name} is on at {}", goal.shown()))
+    let waits = prepare::waiting(g.home, &name);
+    Ok(format!("{name} is on at {}{waits}", goal.shown()))
 }
 
 #[cfg(test)]

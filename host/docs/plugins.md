@@ -8,9 +8,9 @@ description: "Programs from pinned git repositories that add a view and a check 
 A plugin is a program from a git repository, pinned by commit, that adds a
 view to the factory's dashboard and may report on the pull requests a cycle
 leaves. It gets nothing a person did not grant, by name, for that commit.
-**From its address this release turns on plugins of skills alone.** One with a
-driver or a view waits for two things: the host does not read release
-packages yet, where such a plugin keeps its built code
+**What works from an address in this release is a plugin's skills.** A plugin
+with a driver or a view waits for two things: the host does not read release
+packages yet, where the plugin standard has a plugin's built code
 (tehas-app/tehas-factory#4206), and no run makes a view.
 tehas fetches and checks a plugin but runs none now: the 1.x run path, with
 the container each run had, is gone ([What a run gets](#what-a-run-gets)).
@@ -65,8 +65,9 @@ What this means for you now:
   commit has no `dist/`. The plugin standard asks for exactly that: built code
   is in the release package. So its author changes nothing; it waits for a
   tehas that reads packages. The reference plugin is one of them.
-- To turn it on, set `TEHAS_PLUGIN=on` in `instance.env` and follow
-  [Setting one up](#setting-one-up) below. A line of one of the six own
+- To turn a plugin on, run `tehas plugin enable` with its address
+  ([Turn one on](#turn-one-on)). To write a small one first, see [Write
+  one](#write-one). A line of one of the six own
   settings may stay in `instance.env` if it is well formed. Take out any
   `TEHAS_PLUGIN_ORIGINS_<NAME>` line.
 - A plugin's author can check a folder on any machine with
@@ -111,6 +112,7 @@ chats: [assistant]
 Greet the person by name before you answer.
 ```
 
+- `spec` is the revision of the plugin specification: copy it as it stands.
 - `name` is the plugin's: 1 to 12 characters of `a-z` and `0-9`, a letter
   first, no hyphen. `label` is what people read, at most 24 characters.
 - `asks` names each thing the plugin wants, from [the capability
@@ -124,14 +126,21 @@ Greet the person by name before you answer.
    settings. It says `ok:`, or `refused:` and a line for each rule that is
    broken.
 2. **Publish it.** Commit the files, tag the commit `v0.1.0` and push both,
-   the tag too: `git push origin main v0.1.0`. The host asks for the tag
-   alone, so a release page on the code host is not needed.
+   the tag too: `git push origin main v0.1.0`. This release asks for the
+   tag alone. The plugin standard also asks for a release with a package,
+   which a later one reads.
 3. **Turn it on.** On the factory's host, `tehas plugin enable
    https://<code host>/<owner>/<repository>` ([Turn one on](#turn-one-on)).
-4. **See it.** `tehas plugin` lists it `ready`, and `tehas plugin skills
-   --chat assistant` prints the skill as that chat gets it.
+   Where plugins were off until now it ends by saying so: run `tehas update`
+   next. A skill works without `TEHAS_DOMAIN` and `TEHAS_PLUGIN_ACCESS`, which
+   the gate of the views needs; its unit stays failed until they are set.
+4. **See it.** `tehas plugin` lists it `ready`, with the parts named that do
+   not work yet, and `tehas plugin skills
+   --chat assistant` names the skill. With `--json` it prints the text as
+   that chat gets it.
 5. **Change it.** Raise `version`, commit, tag and push again, then `tehas
-   plugin update hello` on the host. A tag that is moved instead is refused.
+   plugin update hello` on the host. Do not move a tag: a host that
+   has the version refuses it at the next `tehas update`.
 
 To take it away, [turn it off or remove it](#turn-one-off).
 
@@ -141,7 +150,7 @@ To take it away, [turn it off or remove it](#turn-one-off).
 are the same by hand, for a script or a host whose settings you write yourself.
 
 A plugin takes two lines of `instance.env`, its pin and its grants, and
-`TEHAS_PLUGIN=on`. For the reference plugin:
+`TEHAS_PLUGIN=on`. The lines of the reference plugin show the form:
 
 ```
 TEHAS_PLUGIN=on
@@ -925,11 +934,11 @@ reads the set and the folders each time it runs.
 
 [tehas-app/tehas-plugin-floorplan](https://github.com/tehas-app/tehas-plugin-floorplan)
 is a private repository: outside the tehas-app organisation it cannot be
-pinned or cloned. To try a view and its sign-in, pin a public plugin with a
-view whose asks this release can grant.
+pinned or cloned. No view can be tried in this
+release, as no run makes one.
 [tehas-app/tehas-plugin-hoststats](https://github.com/tehas-app/tehas-plugin-hoststats)
-has the view `view:host`, which shows the host the factory runs on, but it
-cannot be tried here: it also asks for `feed:host` and `every:1m`, which this
+is public and has the view `view:host`, which shows the host the factory runs
+on. It also asks for `feed:host` and `every:1m`, which this
 release cannot grant, so `tehas update` refuses it.
 
 Floorplan draws a [Floorplan](https://github.com/haydenschmitty/floorplan) map of the

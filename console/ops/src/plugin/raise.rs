@@ -147,7 +147,7 @@ pub(super) fn added(r: &review::Review) -> Vec<String> {
 }
 
 /// `tehas plugin` lists the names; `enable` takes an address.
-const NONE_SUCH: &str = "TEHAS_PLUGINS names no such plugin: tehas plugin lists them, and tehas plugin enable <address> turns a new one on";
+pub(super) const NONE_SUCH: &str = "TEHAS_PLUGINS names no such plugin: tehas plugin lists them, and tehas plugin enable <address> turns a new one on";
 const ANOTHER: &str = "another plugin was refused, as said above";
 
 /// The step, and what became of the plugin `name` at `commit`: Ok when it is
@@ -497,7 +497,8 @@ pub fn run(
         ));
     }
     applied(x, (name, &goal.commit), person, step)?;
-    Ok(format!("{name} is at {to}"))
+    let waits = prepare::waiting(g.home, name);
+    Ok(format!("{name} is at {to}{waits}"))
 }
 
 #[cfg(test)]

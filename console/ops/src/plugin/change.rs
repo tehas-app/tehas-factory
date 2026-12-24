@@ -105,7 +105,7 @@ pub(super) fn less(list: &str, is: &dyn Fn(&str) -> bool) -> Option<String> {
 fn plan(get: &dyn Fn(&str) -> String, verb: Verb, name: &str) -> Result<Plan, String> {
     let pinned = plugin::pinned_of(get, super::allowed(get))?;
     let of = pinned.iter().find(|p| p.entry.name == name);
-    let of: &Pinned = of.ok_or("TEHAS_PLUGINS names no such plugin")?;
+    let of: &Pinned = of.ok_or(super::raise::NONE_SUCH)?;
     let off = plugin::off_list(&get(OFF))?;
     let is_off = off.iter().any(|n| n == name);
     let folder = format!("~/tehas/plugins/{name}");

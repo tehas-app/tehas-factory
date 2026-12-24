@@ -18,6 +18,7 @@ use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path};
 use tehas_core::plugin::fetch::MANIFEST;
+use tehas_core::plugin::manifest::Kind;
 use tehas_core::plugin::{dist, is_name};
 
 #[derive(Debug)]
@@ -203,8 +204,15 @@ pub fn check(dir: &Path, operator: Option<&Path>) -> Result<Checked, String> {
     paths.retain(|p| !fs::symlink_metadata(dir.join(p)).is_ok_and(|m| m.is_dir()));
     let mut file = |path: &str, max: u64| file_of(dir, path, max);
     prepare::vet_dist(&mut reading, &mut file, &paths);
-    if paths.iter().any(|p| p.starts_with(dist::DIST)) {
-        reading.notes.push(prepare::NO_PACKAGE.to_string());
+    // An adapter comes with the release, which reads its package.
+    let own = reading.manifest.as_ref();
+    if own.is_some_and(|m| m.kind == Kind::Plugin)
+        && paths.iter().any(|p| p.starts_with(dist::DIST))
+    {
+        let no = prepare::NO_PACKAGE;
+        reading
+            .notes
+            .push(format!("no host runs its dist/ from a release yet: {no}"));
     }
     // The two checks of part 3 that run on the operator, asked the way
     // tehas plugin test asks its test mode, and the two no local command
@@ -302,7 +310,10 @@ mod tests {
         ];
         for (n, said) in [(1, false), (2, true)] {
             let c = check(&folder("package", &files[..n]), None).unwrap();
-            let note = format!("note: {}", prepare::NO_PACKAGE);
+            let note = format!(
+                "note: no host runs its dist/ from a release yet: {}",
+                prepare::NO_PACKAGE
+            );
             assert_eq!(c.text().contains(&note), said, "{:?}", c.text());
         }
     }

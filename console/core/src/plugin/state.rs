@@ -13,6 +13,10 @@ struct StateFile<'a> {
     refusal: Option<&'a str>,
     commit: &'a str,
     manifest_sha256: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    waits: Option<&'a str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    idle: bool,
 }
 
 /// The states of a plugin. `unbuilt` has no file.
@@ -45,6 +49,11 @@ pub struct State {
     pub refusal: Option<String>,
     pub commit: String,
     pub manifest_sha256: Option<String>,
+    /// The parts of a ready plugin that this tehas does not run, such as
+    /// "driver and views".
+    pub waits: Option<String>,
+    /// Whether they are all it has: then nothing of it works yet.
+    pub idle: bool,
 }
 
 impl State {
@@ -54,6 +63,8 @@ impl State {
             refusal: None,
             commit: commit.to_string(),
             manifest_sha256: None,
+            waits: None,
+            idle: false,
         }
     }
 
@@ -72,6 +83,8 @@ impl State {
             refusal: self.refusal.as_deref(),
             commit: &self.commit,
             manifest_sha256: self.manifest_sha256.as_deref(),
+            waits: self.waits.as_deref(),
+            idle: self.idle,
         };
         serde_json::to_string(&file).unwrap_or_default()
     }
@@ -99,7 +112,26 @@ impl State {
             refusal: text_or_null("refusal")?,
             commit: commit.to_string(),
             manifest_sha256: text_or_null("manifest_sha256")?,
+            // A tehas before 2.3 wrote none.
+            waits: text_or_null("waits").flatten(),
+            idle: v.get("idle") == Some(&Value::Bool(true)),
         })
+    }
+
+    /// The state as a person is told it; a program reads the word.
+    pub fn told(&self) -> String {
+        let word = if self.idle { "on" } else { self.state.word() };
+        format!("{word}{}", self.waiting())
+    }
+
+    /// What does not work of a plugin that is on, or nothing.
+    pub fn waiting(&self) -> String {
+        const WHY: &str = "this tehas does not run a plugin's code yet";
+        match &self.waits {
+            None => String::new(),
+            Some(_) if self.idle => format!(", but not working: {WHY}"),
+            Some(parts) => format!(", except its {parts}: {WHY}"),
+        }
     }
 }
 
@@ -114,6 +146,14 @@ mod tests {
         let mut s = State::new(Word::Ready, C);
         s.manifest_sha256 = Some("b".repeat(64));
         assert_eq!(State::read(&s.json()), Some(s));
+        let mut w = State::new(Word::Ready, C);
+        assert!(!w.json().contains("waits") && w.waiting().is_empty());
+        assert_eq!(w.told(), "ready");
+        w.waits = Some("driver and views".to_string());
+        assert!(w.told().starts_with("ready, except its driver and views: "));
+        w.idle = true;
+        assert!(w.told().starts_with("on, but not working: "));
+        assert_eq!(State::read(&w.json()), Some(w));
         let r = State::refused(C, "the fetch failed");
         assert_eq!(State::read(&r.json()), Some(r));
     }
