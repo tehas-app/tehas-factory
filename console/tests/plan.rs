@@ -115,6 +115,7 @@ fn work_caps() -> String {
         "CYCLE_DEADLINE",
         "VERIFY_CONCURRENCY",
         "SPAWN_TIMEOUT_MS",
+        "LEAN_DIRECT_LAND",
     ]
     .iter()
     .map(|n| json!({"name": format!("PI_ENSEMBLE_{n}"), "scope": "cycle"}))
@@ -125,7 +126,7 @@ fn work_caps() -> String {
         "verbs": {"work-classic": {"flags": ["--restart", json_flag, "--timeout"]},
                   "work-lean": {"flags": [json_flag, "--timeout"]}},
         "inputs": inputs,
-        "version": "2.0.0",
+        "version": "2.2.0",
         "features": {"handoffChannel": true, "cycleDeadline": true,
                      "leanHandoffHost": true, "leanDeadline": true,
                      "workLeanResultSchema": 5},
@@ -247,7 +248,7 @@ fn env_names_sorted(lines: &[String]) -> Vec<String> {
     out
 }
 
-/// The words of a cycle's own container that a turn has not: its five
+/// The words of a cycle's own container that a turn has not: its six
 /// inputs and its issue relay, each with the `-e` or `-v` that names it.
 fn without_cycle_only(lines: &[String]) -> Vec<String> {
     let mut out = vec![];
@@ -261,6 +262,7 @@ fn without_cycle_only(lines: &[String]) -> Vec<String> {
                     "CYCLE_DEADLINE",
                     "VERIFY_CONCURRENCY",
                     "SPAWN_TIMEOUT_MS",
+                    "LEAN_DIRECT_LAND",
                 ]
                 .iter()
                 .any(|w| l.starts_with(&format!("PI_ENSEMBLE_{w}="))))

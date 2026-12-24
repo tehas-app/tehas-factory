@@ -1969,14 +1969,14 @@ line in `versions.env` for the sandbox build and for the host's clone, which
 An instance that sets none follows the line its tehas was shipped with. A load checks `PI_RUKAS_FOLLOW` when the
 settings load and stops the command with 78 naming it.
 
-From 2.4 the sandbox image runs the lean driver, which needs pi-rukas 2.0.0 or
-later: `release:2` and a `release:2.<minor>` are taken. An older line, a later
-one and `release` are refused with 78 and the line to set.
-`branch:` and `commit:` pass: the sandbox build asks their base what it
-supports. The installer of pi-rukas from v1.1.0 on, 2.x with it, wants a git
-clone, which `sandbox/base.Dockerfile` does not give it yet: until it does, a
-base on any of these lines does not build. `tehas update` refuses before it downloads, and the updater of an older version when
-it asks the release for its settings check, before it switches. `install.sh`,
+From 2.4 the sandbox image runs the lean driver, which needs pi-rukas 2.2.0 or
+later: `release:2` and a `release:2.<minor>` from `release:2.2` on are taken.
+An older line, a later one and `release` are refused with 78 and the line to
+set. `branch:` and `commit:` pass: the sandbox build asks their base what it
+supports. 2.2.0 is the first whose installer takes a tree with no git in it
+(`--in-place`), which is what the base is built from. `tehas update` refuses
+before it downloads, and the updater of an older version when it asks the
+release for its settings check, before it switches. `install.sh`,
 `tehas setup` and `sandbox/build.sh` refuse too. A poll or a cycle does not
 ask: a running factory goes on with the image it has. Going back to a version
 before 2.2 is not stopped for a line that is too new.

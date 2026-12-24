@@ -2039,8 +2039,8 @@ pub(crate) mod tests {
         );
         // The lean floor reaches the park.
         for l in [
-            "pi-rukas 0.18.0, older than 2.0.0",
-            "a pi-rukas version that cannot be read, not known to be 2.0.0 or later",
+            "pi-rukas 0.18.0, older than 2.2.0",
+            "a pi-rukas version that cannot be read, not known to be 2.2.0 or later",
         ] {
             assert!(
                 said(&format!("caps-lacking\n{l}\n")).contains(&format!("`{l}`")),

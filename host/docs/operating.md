@@ -492,7 +492,7 @@ the same on the issue. Old records stay readable as history: the store keeps
 the word, and the history and analytics readers read it.
 
 A cycle runs `pi-rukas-headless work-lean` in the sandbox container, which
-needs a sandbox image of pi-rukas v2.0.0 or later; an image whose pi-rukas
+needs a sandbox image of pi-rukas v2.2.0 or later; an image whose pi-rukas
 version cannot be read counts as older. On an image that cannot run it, the
 start is refused and
 [parked](/troubleshooting#the-cycle-parked-needs-human-attention), and tehas

@@ -308,7 +308,8 @@ fn the_check_2_1_asks_refuses_a_pi_rukas_the_release_has_no_image_for() {
         ("release:1", 78),
         ("release:1.0", 78),
         ("release:2", 0),
-        ("release:2.0", 0),
+        ("release:2.1", 78),
+        ("release:2.2", 0),
         ("branch:main", 0),
         (commit.as_str(), 0),
     ] {
@@ -324,8 +325,8 @@ fn the_check_2_1_asks_refuses_a_pi_rukas_the_release_has_no_image_for() {
             lacks(&holds.out, "PI_RUKAS_FOLLOW");
         } else {
             has(&holds.out, &format!("{line} follows "));
-            let set = if follow.starts_with("release:1") {
-                "release:2.0"
+            let set = if follow.starts_with("release:1") || follow == "release:2.1" {
+                "release:2.2"
             } else {
                 "release:2"
             };

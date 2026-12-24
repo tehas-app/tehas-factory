@@ -4,9 +4,11 @@
 // file to its extension/smoke-tests/lib/, run `bun run smoke-tests/lib/ends.ts`
 // there, and write `doc` of each ending to <name>.json. The verb's
 // `resources` block is dropped below: tehas reads none of it, and it records
-// the machine that built the fixtures, not the ending. landed, green, draft
-// and nopr are still the v0.14.53 documents this file's earlier version
-// wrote: 1.0 did not change what tehas reads from them. continued is the
+// the machine that built the fixtures, not the ending. landed, draft and
+// nopr are still the v0.14.53 documents this file's earlier version wrote:
+// 1.0 did not change what tehas reads from them. green is the document of a
+// real run of v2.2.0 with PI_ENSEMBLE_LEAN_DIRECT_LAND=1, its address changed
+// to the tests' own. continued is the
 // answer of a refresh, `continuePrOutcome` of v2.0.5's
 // src/headless/work-lean-continue-pr.ts, given a result that went well.
 import { handbackBody, neededFromLog } from "../../src/lean/handback.ts";

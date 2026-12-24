@@ -285,11 +285,12 @@ session.
   it rather than build into the clone, because the host runs no git in a kept
   clone to tell a person what an agent left there.
 - `PI_ENSEMBLE_HANDOFF_CHANNEL`, `PI_ENSEMBLE_HANDOFF_TIMEOUT_MS`,
-  `PI_ENSEMBLE_CYCLE_DEADLINE`, `PI_ENSEMBLE_VERIFY_CONCURRENCY` and
-  `PI_ENSEMBLE_SPAWN_TIMEOUT_MS` are `tehas work`'s to set for a cycle, and
-  `PI_ENSEMBLE_CYCLE_BUDGET_MS` is not passed: an instance line for one of
-  them is dropped (see [tehas work](/tools-work#tehas-work)). A planning session and a
-  `tehas dev` session get none of them.
+  `PI_ENSEMBLE_CYCLE_DEADLINE`, `PI_ENSEMBLE_VERIFY_CONCURRENCY`,
+  `PI_ENSEMBLE_SPAWN_TIMEOUT_MS` and `PI_ENSEMBLE_LEAN_DIRECT_LAND` are
+  `tehas work`'s to set for a cycle, and `PI_ENSEMBLE_CYCLE_BUDGET_MS` is not
+  passed: an instance line for one of them is dropped (see
+  [tehas work](/tools-work#tehas-work)). A planning session and a `tehas dev`
+  session get none of them.
 
 A lever pi-rukas reads under any other name needs no setting of tehas' own, and
 tehas neither checks its value nor passes it on under another name. It does

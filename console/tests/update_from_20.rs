@@ -74,7 +74,7 @@ fn a_2_0_console_that_crosses_with_a_follow_line_too_low_is_stopped_by_this_rele
     let r = cross(&h);
     assert_eq!(r.rc, 78, "{}", r.out);
     has(&r.out, "PI_RUKAS_FOLLOW=release:0.16 follows a line");
-    has(&r.out, "set PI_RUKAS_FOLLOW=release:2.0,");
+    has(&r.out, "set PI_RUKAS_FOLLOW=release:2.2,");
     has(
         &r.out,
         &h.instance_dir().join("instance.env").display().to_string(),
@@ -82,7 +82,7 @@ fn a_2_0_console_that_crosses_with_a_follow_line_too_low_is_stopped_by_this_rele
     has(&r.out, "nothing was switched");
     assert_eq!(current(&h), "versions/v2.0.1");
     // The line it names is the one that crosses.
-    instance_20(&mut h, "release:2.0");
+    instance_20(&mut h, "release:2.2");
     let r = cross(&h);
     assert_eq!(r.rc, 0, "{}", r.out);
     lacks(&r.out, "PI_RUKAS_FOLLOW");

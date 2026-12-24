@@ -723,7 +723,7 @@ fn a_lean_refresh_is_78_before_anything_moves_though_the_table_lists_continue_pr
     let w = world("lean-refresh");
     caps_fresh(&w);
     w.caps_edit(|v| {
-        v["version"] = json!("2.0.0");
+        v["version"] = json!("2.2.0");
         v["verbs"]["work-lean"] = json!({"flags": ["--json", "--timeout"]});
         let f = v["features"].as_object_mut().unwrap();
         f.insert("workLeanResultSchema".into(), json!(5));
@@ -805,6 +805,7 @@ fn the_handoff_channel_and_allowance_the_deadline_and_the_gate_runs_at_once_are_
         "PI_ENSEMBLE_VERIFY_CONCURRENCY=9",
         "PI_ENSEMBLE_CYCLE_DEADLINE=1",
         "PI_ENSEMBLE_HANDOFF_TIMEOUT_MS=5000",
+        "PI_ENSEMBLE_LEAN_DIRECT_LAND=0",
     ]);
     let before = now();
     w.work7();
@@ -822,6 +823,11 @@ fn the_handoff_channel_and_allowance_the_deadline_and_the_gate_runs_at_once_are_
     assert_eq!(
         env_lines(&w, "PI_ENSEMBLE_VERIFY_CONCURRENCY"),
         ["PI_ENSEMBLE_VERIFY_CONCURRENCY=1"]
+    );
+    // Without it lean leaves every pull request a draft.
+    assert_eq!(
+        env_lines(&w, "PI_ENSEMBLE_LEAN_DIRECT_LAND"),
+        ["PI_ENSEMBLE_LEAN_DIRECT_LAND=1"]
     );
     assert_eq!(env_lines(&w, "PI_ENSEMBLE_CYCLE_DEADLINE").len(), 1);
     // Six hours less the handoff allowance.
@@ -888,7 +894,7 @@ fn a_workaround_whose_release_the_image_has_reached_stops_the_cycle_78_named() {
     w.minimal(&[
         "PI_ENSEMBLE_HOST_ALIASES=models:192.0.2.9",
         "PI_ENSEMBLE_COMMENT_RETENTION=0",
-        "TEHAS_RUKAS_WORKAROUNDS=PI_ENSEMBLE_COMMENT_RETENTION@2.0.0",
+        "TEHAS_RUKAS_WORKAROUNDS=PI_ENSEMBLE_COMMENT_RETENTION@2.2.0",
     ]);
     let r = w.work7();
     caps_refused(&w, &r);
@@ -898,14 +904,14 @@ fn a_workaround_whose_release_the_image_has_reached_stops_the_cycle_78_named() {
     );
     has(
         &r.out,
-        "PI_ENSEMBLE_COMMENT_RETENTION works around a pi-rukas defect fixed in 2.0.0, and the image's pi-rukas is 2.0.0",
+        "PI_ENSEMBLE_COMMENT_RETENTION works around a pi-rukas defect fixed in 2.2.0, and the image's pi-rukas is 2.2.0",
     );
     has(&r.out, "Remove the setting and its entry from");
     caps_fresh(&w);
     w.minimal(&[
         "PI_ENSEMBLE_HOST_ALIASES=models:192.0.2.9",
         "PI_ENSEMBLE_COMMENT_RETENTION=0",
-        "TEHAS_RUKAS_WORKAROUNDS=PI_ENSEMBLE_COMMENT_RETENTION@2.0.1",
+        "TEHAS_RUKAS_WORKAROUNDS=PI_ENSEMBLE_COMMENT_RETENTION@2.2.1",
     ]);
     let r = w.work7();
     assert_eq!(r.rc, 2, "{}", r.out);
@@ -919,7 +925,7 @@ fn a_workaround_whose_release_the_image_has_reached_stops_the_cycle_78_named() {
     // of the answer are read.
     has(
         &r.out,
-        "a pi-rukas version that cannot be read, not known to be 2.0.0 or later",
+        "a pi-rukas version that cannot be read, not known to be 2.2.0 or later",
     );
 }
 

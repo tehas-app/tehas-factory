@@ -231,15 +231,14 @@ caps_table() {
       + [("MAX_WORKSTREAMS", "VERIFY_TIMEOUT_MS", "INTEGRATION_VERIFY_TIMEOUT_MS", "VERIFY_SUITE_TIMEOUT_MS", "SUBAGENT_MODEL",
           "SUBAGENT_PROVIDER", "MODEL_<ROLE>", "PROVIDER_<ROLE>", "EXTRA_IMAGE_DIRS", "COMMENT_RETENTION",
           "HANDOFF_CHANNEL", "HANDOFF_TIMEOUT_MS", "CYCLE_DEADLINE", "VERIFY_CONCURRENCY",
-          "SPAWN_TIMEOUT_MS")
+          "SPAWN_TIMEOUT_MS", "LEAN_DIRECT_LAND")
          | {name: "PI_ENSEMBLE_\(.)", scope: "cycle"}]
       + [{name: "PI_ENSEMBLE_SUBAGENT_MODE", scope: "internal"}]),
     features: $features}' >"$T/caps.json"
 }
-# What pi-rukas 2.0.0 answers to --capabilities, cut to what the tests use. It
-# still lists the old verb.
+# What pi-rukas 2.2.0 answers to --capabilities, cut, the old verb with it.
 caps_good() {
-  caps_table 2.0.0 \
+  caps_table 2.2.0 \
     '{"work-lean": {"flags": ["--json", "--merge", "--spec-intake", "--verify-full", "--verify-test", "--verify-roster", "--test-dir", "--test-glob", "--timeout", "--unprepared"]},
       "work-classic": {"flags": ["--restart", "--continue-pr", "--json", "--timeout"]}}' \
     '{"resultFromMemory": true, "cycleDeadline": true, "handoffChannel": true, "restartClearsAttention": true, "workLeanResultSchema": 5, "leanDeadline": true, "leanHandoffHost": true}'
@@ -351,6 +350,7 @@ PI_ENSEMBLE_CYCLE_DEADLINE
 PI_ENSEMBLE_HANDOFF_CHANNEL
 PI_ENSEMBLE_HANDOFF_TIMEOUT_MS
 PI_ENSEMBLE_INTEGRATION_VERIFY_TIMEOUT_MS
+PI_ENSEMBLE_LEAN_DIRECT_LAND
 PI_ENSEMBLE_MAX_WORKSTREAMS
 PI_ENSEMBLE_SANDBOX_MODE
 PI_ENSEMBLE_SPAWN_TIMEOUT_MS

@@ -134,7 +134,7 @@ if [ "$1" = run ]; then
   for a in "$@"; do [ "$a" != --cpuset-cpus ] || { echo quiet; exit 0; }; done
   for a in "$@"; do [ "$a" != --entrypoint ] || {
     cat "$T_ROOT/test/fixtures/smoke-lean.json"; exit 0; }; done
-  cat "$T_ROOT/test/fixtures/headless-2.0.5/capabilities.json"; fi"#;
+  cat "$T_ROOT/test/fixtures/headless-2.2.0/capabilities.json"; fi"#;
 
 /// cargo as install.sh runs it, from test/lib.sh's t_stub_cargo: a build
 /// writes a line of text where cargo leaves the program, a store build the

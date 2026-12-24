@@ -730,6 +730,7 @@ fn what_the_container_is_given_of_the_settings_is_on_record_before_it_starts_wit
             "PI_ENSEMBLE_HANDOFF_CHANNEL",
             "PI_ENSEMBLE_HANDOFF_TIMEOUT_MS",
             "PI_ENSEMBLE_INTEGRATION_VERIFY_TIMEOUT_MS",
+            "PI_ENSEMBLE_LEAN_DIRECT_LAND",
             "PI_ENSEMBLE_MAX_WORKSTREAMS",
             "PI_ENSEMBLE_SANDBOX_MODE",
             "PI_ENSEMBLE_SPAWN_TIMEOUT_MS",

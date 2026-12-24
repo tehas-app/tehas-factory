@@ -737,7 +737,8 @@ What a cycle's container is given, as `tehas work` gives it:
   gives itself whatever the instance says: `PI_ENSEMBLE_EXTRA_IMAGE_DIRS`,
   `PI_ENSEMBLE_HANDOFF_CHANNEL`, `PI_ENSEMBLE_HANDOFF_TIMEOUT_MS`,
   `PI_ENSEMBLE_CYCLE_DEADLINE`, `PI_ENSEMBLE_CYCLE_BUDGET_MS`,
-  `PI_ENSEMBLE_VERIFY_CONCURRENCY` and `PI_ENSEMBLE_SPAWN_TIMEOUT_MS`
+  `PI_ENSEMBLE_VERIFY_CONCURRENCY`, `PI_ENSEMBLE_SPAWN_TIMEOUT_MS` and,
+  from 2.4, `PI_ENSEMBLE_LEAN_DIRECT_LAND`
   (`CYCLE_LEAVES_OUT` in `console/core/src/sandbox.rs`). Nothing else of the
   host's environment enters.
 - **Capabilities.** An input the image does not list in its `--capabilities`

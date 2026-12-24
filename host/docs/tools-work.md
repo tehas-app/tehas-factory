@@ -70,7 +70,7 @@ named in the image's `tehas.rukas.polyfills` label declares (see
 has a deadline and for `restartClearsAttention` with `--restart`. On driver
 lean the flags are checked against the `work-lean` verb, the features are
 `leanHandoffHost` and `leanDeadline`, `workLeanResultSchema` must be 5, and
-the answer's `version` must be pi-rukas 2.0.0 or later (a version that cannot
+the answer's `version` must be pi-rukas 2.2.0 or later (a version that cannot
 be read counts as older). A
 lean `--restart` or refresh (`--continue-pr`) is refused unless the image lists
 the flag for `work-lean`, which v0.14.47 to v0.14.53 do not. Anything else
@@ -91,7 +91,7 @@ tehas work: TEHAS_RUKAS_WORKAROUNDS names a workaround this image no longer need
     Remove the setting and its entry from /home/tehas/.config/tehas/instance.env.
 ```
 
-Five inputs are this command's, whatever the instance says:
+Six inputs are this command's, whatever the instance says:
 
 | Input | Value | Why |
 | --- | --- | --- |
@@ -100,6 +100,7 @@ Five inputs are this command's, whatever the instance says:
 | `PI_ENSEMBLE_CYCLE_DEADLINE` | the start plus `TEHAS_WORK_TIMEOUT` less the handoff allowance, in milliseconds since the epoch | After it the cycle starts no new step and parks with the cap `deadline`, with a handoff. The runner bounds every step by the deadline: with the default limit the deadline is 5 h 52 min in. A limit no longer than the handoff allowance gives no deadline, and the log says so |
 | `PI_ENSEMBLE_VERIFY_CONCURRENCY` | one for each two whole CPUs of the container's share and each 2 GiB of its memory ceiling, the lower, at least 1 | How many runs of the gate the cycle makes at once. pi-rukas's own rule for a host, applied to the container. On 16 CPUs with four cycles side by side that is 1 |
 | `PI_ENSEMBLE_SPAWN_TIMEOUT_MS` | `TEHAS_CHILD_TIMEOUT` times 1000, 7200000 by default | The bound on one child of the cycle: pi-rukas's backstop for a child nothing else ended. tehas gives it so a fixer still making progress is not stopped at pi-rukas's own two-hour default with hours of the cycle's budget left. An instance line for the name is dropped before tehas' own is added |
+| `PI_ENSEMBLE_LEAN_DIRECT_LAND` | `1` | A run whose review and gate certify the head marks its pull request ready, so it waits in `tehas:awaiting-merge` for a person. Without it lean leaves every pull request a draft. It gives no leave to merge: lean merges only when the repository's `.pi/work.json` says `"autoMerge": true` |
 
 It holds the issue's lock, `~/tehas/state/cycles/<issue>.lock`, while it runs.
 Run by hand for an issue whose cycle is running, it refuses before it moves

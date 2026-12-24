@@ -1,7 +1,7 @@
 {
   "schemaVersion": 4,
-  "version": "2.0.5",
-  "commit": "f0ec0dcbdb29bc4268296681c92bf6b0cce13bbb",
+  "version": "2.2.0",
+  "commit": "6ac1b233056f28431e2317d1af36c627ebbd92dc",
   "contracts": {
     "exitCodes": {
       "version": 2,
@@ -511,6 +511,12 @@
       "scope": "cycle"
     },
     {
+      "name": "PI_ENSEMBLE_ALLOW_DIRECT_ISSUE_REST",
+      "type": "boolean",
+      "default": false,
+      "scope": "cycle"
+    },
+    {
       "name": "PI_ENSEMBLE_ALLOW_HEADLESS_DRIVER",
       "type": "boolean",
       "default": false,
@@ -695,8 +701,7 @@
       "scope": "cycle",
       "unit": "tokens",
       "members": [
-        "FAILURE_CAUSE",
-        "SCOPE_FENCE"
+        "FAILURE_CAUSE"
       ]
     },
     {
@@ -710,8 +715,7 @@
         "enforce"
       ],
       "members": [
-        "FAILURE_CAUSE",
-        "SCOPE_FENCE"
+        "FAILURE_CAUSE"
       ]
     },
     {
@@ -726,8 +730,7 @@
       "default": null,
       "scope": "cycle",
       "members": [
-        "FAILURE_CAUSE",
-        "SCOPE_FENCE"
+        "FAILURE_CAUSE"
       ]
     },
     {
@@ -829,7 +832,8 @@
       "scope": "cycle",
       "values": [
         "github",
-        "gitlab"
+        "gitlab",
+        "tehas"
       ]
     },
     {
@@ -1662,12 +1666,6 @@
       "type": "path",
       "default": "~/.pi/agent/skills",
       "scope": "install"
-    },
-    {
-      "name": "PI_ENSEMBLE_SKIP_RATCHET",
-      "type": "boolean",
-      "default": true,
-      "scope": "cycle"
     },
     {
       "name": "PI_ENSEMBLE_SLOW_NOTICE",

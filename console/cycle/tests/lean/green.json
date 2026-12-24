@@ -1,96 +1,105 @@
 {
-  "buildCommit": null,
-  "buildVersion": "0.14.53",
-  "subcommand": "work-lean",
-  "issue": 7,
-  "exitCode": 10,
-  "state": "handed-back",
-  "summary": "work-lean #7: handed-back (exit 10)",
-  "steps": 9,
   "schemaVersion": 5,
+  "buildCommit": null,
+  "buildVersion": "2.2.0",
+  "exitCode": 10,
   "issues": [
     {
       "issue": 7,
       "status": "handoff",
       "stateFile": ".pi/lean-state/7.json",
-      "durationMs": 510000,
+      "durationMs": 207365,
       "steps": [
         {
           "step": "ready",
-          "startedAt": "2026-11-01T09:32:20.000Z",
-          "endedAt": "2026-11-01T09:32:50.000Z"
+          "startedAt": "2026-12-24T20:16:23.331Z",
+          "endedAt": "2026-12-24T20:16:23.471Z"
         },
         {
-          "step": "specify",
-          "startedAt": "2026-11-01T09:33:20.000Z",
-          "endedAt": "2026-11-01T09:33:50.000Z"
-        },
-        {
-          "step": "build",
-          "startedAt": "2026-11-01T09:34:20.000Z",
-          "endedAt": "2026-11-01T09:34:50.000Z"
-        },
-        {
-          "step": "verify",
-          "startedAt": "2026-11-01T09:35:20.000Z",
-          "endedAt": "2026-11-01T09:35:50.000Z"
+          "step": "direct",
+          "startedAt": "2026-12-24T20:16:23.472Z",
+          "endedAt": "2026-12-24T20:17:15.754Z"
         },
         {
           "step": "publish",
-          "startedAt": "2026-11-01T09:36:20.000Z",
-          "endedAt": "2026-11-01T09:36:50.000Z"
+          "startedAt": "2026-12-24T20:17:15.761Z",
+          "endedAt": "2026-12-24T20:17:16.172Z"
         },
         {
           "step": "review",
-          "startedAt": "2026-11-01T09:37:20.000Z",
-          "endedAt": "2026-11-01T09:37:50.000Z"
+          "startedAt": "2026-12-24T20:17:16.173Z",
+          "endedAt": "2026-12-24T20:19:50.244Z"
         },
         {
           "step": "ci",
-          "startedAt": "2026-11-01T09:38:20.000Z",
-          "endedAt": "2026-11-01T09:38:50.000Z"
+          "startedAt": "2026-12-24T20:19:50.245Z",
+          "endedAt": "2026-12-24T20:19:50.510Z"
         },
         {
           "step": "land",
-          "startedAt": "2026-11-01T09:39:20.000Z",
-          "endedAt": "2026-11-01T09:39:50.000Z"
+          "startedAt": "2026-12-24T20:19:50.511Z",
+          "endedAt": "2026-12-24T20:19:50.688Z"
         },
         {
           "step": "handback",
-          "startedAt": "2026-11-01T09:40:20.000Z",
-          "endedAt": "2026-11-01T09:40:50.000Z"
+          "startedAt": "2026-12-24T20:19:50.689Z",
+          "endedAt": "2026-12-24T20:19:50.696Z"
         }
       ],
       "exitCode": 10,
       "resumable": false,
+      "driver": "lean",
       "usage": {
-        "input": 2400,
-        "output": 600,
-        "cacheRead": 100,
+        "input": 83743,
+        "output": 17441,
+        "cacheRead": 1127808,
         "cacheWrite": 0,
         "cost": 0,
-        "turns": 12,
+        "turns": 35,
+        "toolCalls": 55,
+        "toolErrors": 3,
         "dispatches": 2,
+        "costFromProvider": false,
         "byRole": {
           "developer": {
-            "input": 2400,
-            "output": 600,
-            "cacheRead": 100,
+            "input": 35947,
+            "output": 4424,
+            "cacheRead": 432256,
             "cacheWrite": 0,
             "cost": 0,
-            "turns": 12,
-            "dispatches": 2
+            "turns": 16,
+            "toolCalls": 24,
+            "toolErrors": 1,
+            "dispatches": 1,
+            "costFromProvider": false
+          },
+          "proof-reviewer": {
+            "input": 47796,
+            "output": 13017,
+            "cacheRead": 695552,
+            "cacheWrite": 0,
+            "cost": 0,
+            "turns": 19,
+            "toolCalls": 31,
+            "toolErrors": 2,
+            "dispatches": 1,
+            "costFromProvider": false
           }
         }
       },
       "branch": "lean/issue-7",
       "prState": "ready",
       "cap": "awaiting-human-merge",
+      "mergePermission": {
+        "caller": "not stated",
+        "land": "land refused: merge permission: a person merges this run's PR: .pi/work.json at ad7a8077e457 sets autoMerge: false"
+      },
+      "reviewComplete": true,
       "failure": {
         "kind": "process",
-        "message": "autoMerge is not true in .pi/work.json at the run's base (the config was read, and it did not grant the merge)",
+        "message": "land refused: merge permission: a person merges this run's PR: .pi/work.json at ad7a8077e457 sets autoMerge: false",
         "step": "handoff",
-        "role": "developer"
+        "role": "proof-reviewer"
       },
       "prUrl": "https://fake.test/acme/widget/c/41",
       "handoff": {
@@ -98,8 +107,33 @@
         "marker": "<!-- pi-rukas:handoff issue=7 cap=awaiting-human-merge -->",
         "labelApplied": false,
         "labelSkipped": "host-channel",
-        "body": "<!-- pi-rukas:handoff issue=7 cap=awaiting-human-merge -->\n\nThe pull request https://fake.test/acme/widget/c/41 is green and waits for a person to merge it."
-      }
+        "body": "<!-- pi-rukas:handoff issue=7 cap=awaiting-human-merge -->\n\nwork-lean: issue #7 is handed back — this is still needed:\n\n```text\nland refused: merge permission: a person merges this run's PR: .pi/work.json at ad7a8077e457 sets autoMerge: false\n```\n\nPR: https://fake.test/acme/widget/c/41"
+      },
+      "gates": {
+        "verify": [
+          {
+            "state": "ci",
+            "kind": "green",
+            "tiers": null,
+            "tiersTotal": null,
+            "criteria": null,
+            "criteriaTotal": null,
+            "projectTestsRan": null,
+            "newlyFailing": null,
+            "newlyFailingTotal": null
+          }
+        ],
+        "review": {
+          "kind": "done"
+        },
+        "handback": {
+          "reason": "handback comment posted",
+          "head": "7bc57bddc660a5da4930d8c3eec1ffc5d7a80e0b",
+          "verified": true
+        }
+      },
+      "state": "handed-back",
+      "summary": "work-lean #7: handed-back (exit 10) — handback comment posted — base origin/main@ad7a8077e457f6bec22790566e5815fb29527eb1"
     }
   ]
 }
