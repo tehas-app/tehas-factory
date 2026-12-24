@@ -226,7 +226,8 @@ fn texts(lines: &[&str]) -> Result<(), String> {
     let depth = |l: &str| l.len() - l.trim_start_matches(' ').len();
     let mut keys: Vec<&str> = Vec::new();
     for line in lines {
-        let (key, value) = pair(line.trim_start_matches(' '))?;
+        let line_why = |_| format!("{} is not a key: value line", super::shown(line, false));
+        let (key, value) = pair(line.trim_start_matches(' ')).map_err(line_why)?;
         if depth(line) != depth(lines[0]) {
             return Err("its lines are not indented alike".to_string());
         }
@@ -236,7 +237,7 @@ fn texts(lines: &[&str]) -> Result<(), String> {
                 .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
         if !plain || not_text(key) {
             return Err(format!(
-                "{} is not a key of letters, digits and ._-",
+                "{} is not a key: write one of letters, digits and ._- that YAML reads as text",
                 super::shown(key, false)
             ));
         }
@@ -1628,6 +1629,10 @@ mod tests {
             ("    a: b\n  c: d", "its lines are not indented alike"),
             ("  a:\n    b: c", "\"a\" has no text"),
             ("  a:", "\"a\" has no text"),
+            (
+                "  just words",
+                "metadata: \"  just words\" is not a key: value line",
+            ),
             ("  - a: b", "\"- a\" is not a key"),
             ("  # a: b", "\"# a\" is not a key"),
             ("  \"a\": x\n  a: y", "is not a key"),

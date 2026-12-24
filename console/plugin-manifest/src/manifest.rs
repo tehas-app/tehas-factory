@@ -1888,8 +1888,13 @@ fn skills(v: &Value, asks: &[String], out: &mut Refusals) -> Vec<String> {
         };
         let id = skill_id(&s);
         let mut same = got.iter().filter(|g| skill_id(g) == id);
-        if got.contains(&s) || id.is_some_and(|id| folders.contains(&id)) && same.next().is_some() {
+        if got.contains(&s) {
             out.say(format!("{at}: {} is there twice", shown(&s, true)));
+        } else if let Some(id) = id.filter(|id| folders.contains(id) && same.next().is_some()) {
+            out.say(format!(
+                "{at}: the skill {} is there twice",
+                shown(id, true)
+            ));
         }
         if let Some(id) = id {
             let ask = format!("skill:{id}");

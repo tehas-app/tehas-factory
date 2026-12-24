@@ -294,7 +294,8 @@ chats: [obeya, assistant]
 - `description` holds no HTML, by the same rule as the text below: a
   `<` with a letter, `/`, `!` or `?` right after it is refused.
 - `license`, `compatibility` (at most 500 characters), `allowed-tools` and
-  `metadata` (`key: value` lines indented alike, each value a string) are the
+  `metadata` (`key: value` lines indented alike; a key of letters, digits and `._-`,
+  each value a string) are the
   specification's optional fields. They are taken and not used.
 - Any other key, a missing `description`, or a chat name off the grammar
   refuses the plugin at `tehas update`, and the reason names the field. A
