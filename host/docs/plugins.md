@@ -8,6 +8,7 @@ description: "Programs from pinned git repositories that add a view and a check 
 A plugin is a program from a git repository, pinned by commit, that adds a
 view to the factory's dashboard and may report on the pull requests a cycle
 leaves. It gets nothing a person did not grant, by name, for that commit.
+
 **What works from an address in this release is a plugin's skills.** A plugin
 with a driver or a view waits for two things: the host does not read release
 packages yet, where the plugin standard has a plugin's built code
@@ -174,7 +175,11 @@ setting.
    or another, the hash of `dist/` with what its rules refuse, what changed
    since the pin and the grants line to write. An ask this release cannot
    grant reads `not grantable in this release`: the line leaves it out and a
-   warning names it. `tehas update` refuses such a plugin. The review writes
+   warning names it. `tehas update` refuses such a plugin. Another warning
+   names a start hook: `tehas plugin enable` refuses such a plugin, and one
+   that `TEHAS_PLUGINS` names all the same holds each cycle start, refused or
+   not, until a person lifts that issue or runs `tehas plugin disable`. The
+   review writes
    nothing but the fetched objects and, of a version, what its tag answered.
 3. **Grant it.** Write `TEHAS_PLUGIN_GRANTS_<NAME>`, the name in upper case:
    the commit, then the grants. A grant the manifest does not ask for gives

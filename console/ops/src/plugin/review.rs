@@ -35,6 +35,10 @@ pub struct Endpoint {
     pub here: bool,
 }
 
+/// What a person has to know before writing a plugin with a start hook into
+/// the settings: refused or not, the dispatcher asks it, and holds the start.
+const HOLDS: &str = "it has a start hook, and no tehas runs one yet: with this plugin in TEHAS_PLUGINS each cycle start of this factory is held until a person lifts that issue";
+
 /// What a review found. A commit whose manifest could not be read at all is
 /// no review but a failure, exit 1.
 #[derive(Debug)]
@@ -171,6 +175,10 @@ impl Review {
         let mut out = warnings(self.asks());
         out.extend(left_out(self.asks()));
         out.extend(self.version.as_ref().and_then(|v| v.note.clone()));
+        let m = self.reading.manifest.as_ref();
+        if m.is_some_and(|m| !manifest::cycle_started_hooks(m).is_empty()) {
+            out.push(HOLDS.to_string());
+        }
         out
     }
 
@@ -720,6 +728,38 @@ mod tests {
             let said = "note: skill \"skills/grill/SKILL.md\": no chat shows it: ";
             let found = text.iter().filter(|l| l.starts_with(said)).count();
             assert_eq!(found, notes, "{text:#?}");
+        }
+    }
+
+    /// The review prints the lines to write by hand, so it says what a start
+    /// hook does once they are written.
+    #[test]
+    fn a_review_warns_of_a_start_hook() {
+        let models = models();
+        for (at, held) in [
+            ("hook:before:cycle.started", 1),
+            ("hook:after:change.offered", 0),
+        ] {
+            let hooks =
+                format!(r#""hooks": [{{"at": "{at}", "entry": "dist/hook/a.js"}}], "asks""#);
+            let m = manifest(&format!("\"{at}\"")).replace("\"asks\"", &hooks);
+            let files = [
+                ("tehas-plugin.json", &*m),
+                ("dist/hook/a.js", "export {};\n"),
+            ];
+            let (home, mut x) = good("review-hook", &files);
+            let g = Given {
+                home: &home,
+                get: &vars(&[]),
+                models: &models,
+                names: &[],
+                operator: None,
+                vetted: None,
+            };
+            let text = review(&mut x, &g, &pin(C), C).unwrap().text();
+            let said = "warning: it has a start hook, and no tehas runs one yet: ";
+            let found = text.iter().filter(|l| l.starts_with(said)).count();
+            assert_eq!(found, held, "{text:#?}");
         }
     }
 

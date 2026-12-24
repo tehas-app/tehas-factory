@@ -454,6 +454,13 @@ fn prepared(
         refusals.extend(compared.refusals());
     }
     if !refusals.is_empty() {
+        // The dispatcher asks a refused plugin's start hook too, and holds.
+        if !manifest::cycle_started_hooks(m).is_empty() {
+            refusals.push(format!(
+                "its start hook holds each cycle start while TEHAS_PLUGINS names it: tehas plugin disable {} lets them go",
+                pin.name
+            ));
+        }
         return refused(c, &r, refusals);
     }
     let mut s = State::new(Word::Ready, c);
@@ -465,7 +472,6 @@ fn prepared(
     s.manifest_sha256 = Some(r.sha256.clone());
     s.waits = waits(m);
     s.idle = s.waits.is_some() && m.skills.is_empty();
-    s.holds = !manifest::cycle_started_hooks(m).is_empty();
     s
 }
 
@@ -647,22 +653,41 @@ pub(super) mod tests {
         }
     }
 
+    /// A start hook cannot be granted, so its plugin is refused; one that the
+    /// settings name all the same holds every start, and the refusal says it.
     #[test]
-    fn hooks_wait_too_and_a_start_hook_is_told_to_hold() {
-        let read = |hooks: &str, more: &str| {
-            let m = format!(
-                r#"{{"plugin": 2, "spec": "2.0.0-r14", "name": "floorplan", "label": "F", "asks": [{more}], "hooks": [{hooks}]}}"#
+    fn a_refused_plugin_with_a_start_hook_is_told_to_hold_the_starts() {
+        for (at, starts) in [
+            ("hook:before:cycle.started", true),
+            ("hook:after:change.offered", false),
+        ] {
+            let hooks =
+                format!(r#""hooks": [{{"at": "{at}", "entry": "dist/hook/a.js"}}], "asks""#);
+            let m = manifest(&format!("\"{at}\"")).replace("\"asks\"", &hooks);
+            let files = [
+                ("tehas-plugin.json", &*m),
+                ("dist/hook/a.js", "export {};\n"),
+            ];
+            let (home, mut x) = good("plugin-hook", &files);
+            let none = tehas_core::plugin::grants(C).unwrap();
+            let s = prepare(&mut x, &home, &pin(C), Some(&none));
+            assert_eq!(s.state, Word::Refused, "{s:?}");
+            let why = s.refusal.unwrap();
+            assert_eq!(
+                why.contains("its start hook holds each cycle start"),
+                starts,
+                "{why}"
             );
-            manifest::read(m.as_bytes(), "floorplan").unwrap()
-        };
-        let after = r#"{"at": "hook:after:change.offered", "entry": "dist/hook/a.js"}"#;
-        let m = read(after, r#""hook:after:change.offered""#);
-        assert_eq!(waits(&m).as_deref(), Some("hooks"));
-        assert!(manifest::cycle_started_hooks(&m).is_empty());
-        let before = r#"{"at": "hook:before:cycle.started", "entry": "dist/hook/b.js"}"#;
-        let m = read(before, r#""hook:before:cycle.started""#);
-        assert_eq!(waits(&m).as_deref(), Some("hooks"));
-        assert!(!manifest::cycle_started_hooks(&m).is_empty());
+            if !starts {
+                let all = tehas_core::plugin::grants(&format!("{C} {at}")).unwrap();
+                let s = prepare(&mut x, &home, &pin(C), Some(&all));
+                assert!(
+                    s.told().starts_with("on, but not working: "),
+                    "{}",
+                    s.told()
+                );
+            }
+        }
     }
 
     fn granted(words: &str) -> Grants {

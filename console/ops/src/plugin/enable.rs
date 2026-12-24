@@ -498,6 +498,26 @@ mod tests {
         );
     }
 
+    /// A plugin whose hook would hold every start is never turned on here.
+    #[test]
+    fn a_start_hook_is_refused_before_the_question() {
+        const HOOK: &str = "hook:before:cycle.started";
+        let mut f = factory(r#""product""#, AS_IT_IS);
+        let hooks = format!(r#""hooks": [{{"at": "{HOOK}", "entry": "dist/hook/b.js"}}], "asks""#);
+        let m = manifest(&format!("\"{HOOK}\"")).replace("floorplan", "c");
+        let m = m.replace("\"asks\"", &hooks);
+        let files = [
+            ("tehas-plugin.json", &*m),
+            ("dist/hook/b.js", "export {};\n"),
+        ];
+        commit_files(&mut f.x, C, &files);
+        let ask = &mut || panic!("it was asked");
+        let (got, _, steps) = go(&mut f, asked(None, None), ask);
+        let no = got.unwrap_err();
+        assert!(no.0 == exit::NO && no.1.contains("not grantable in this release"));
+        assert_eq!((steps, f.file()), (0, f.text.clone()));
+    }
+
     #[test]
     fn a_no_leaves_nothing_on_the_host() {
         let mut f = factory(r#""product""#, AS_IT_IS);
