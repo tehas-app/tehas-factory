@@ -5,7 +5,7 @@
 
 use super::exec::Exec;
 use super::{prepare, update};
-use crate::instance_file::{self, Change, Refused};
+use crate::instance_file::{self, Change, Edit, Refused};
 use crate::update::lock::Held;
 use std::fs;
 use std::io::{self, BufRead, IsTerminal, Write};
@@ -46,8 +46,13 @@ const MANAGED: [&str; 2] = ["TEHAS_MANAGER_VERSION", "TEHAS_MANAGER_NAME"];
 
 /// Why the settings are not this command's to write, when another program
 /// writes them. The file is read here too: a shell that started before the
-/// marks were written, or that is no login shell, does not have them.
-fn managed(get: &dyn Fn(&str) -> String, person: &Path, verb: Verb) -> Result<(), String> {
+/// marks were written, or that is no login shell, does not have them. `stop`:
+/// say too how the plugins' views are stopped at once.
+pub(super) fn managed(
+    get: &dyn Fn(&str) -> String,
+    person: &Path,
+    stop: bool,
+) -> Result<(), String> {
     let text = match fs::read(person.join(".config/tehas/env")) {
         Ok(text) => String::from_utf8_lossy(&text).into_owned(),
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
@@ -65,12 +70,13 @@ fn managed(get: &dyn Fn(&str) -> String, person: &Path, verb: Verb) -> Result<()
             None => return Ok(()),
         },
     };
-    let now = match verb {
-        Verb::Disable => format!(
+    let now = if stop {
+        format!(
             " To stop the views of every plugin here now, run `systemctl --user stop {}`: tehas update does not start it again. A start that a plugin's hook holds goes on with `tehas phase lift <issue>`.",
             update::GATE
-        ),
-        Verb::Remove => String::new(),
+        )
+    } else {
+        String::new()
     };
     Err(format!(
         "another program writes this factory's settings, so a line written here would be lost: change the plugin there. {says}{now}"
@@ -156,19 +162,19 @@ fn shown(verb: Verb, name: &str, plan: &Plan) -> Vec<String> {
     out
 }
 
-/// Whether the change is agreed to: by `--yes` with the commit that runs, or
-/// by a person who is asked.
-fn agreed(
-    plan: &Plan,
+/// Whether the change is agreed to: by `--yes` with the `commit` it is about,
+/// `says` being what a refusal tells of that one, or by a person who is asked.
+pub(super) fn agreed(
+    (commit, says): (Option<&str>, &str),
     yes: Option<&str>,
     ask: &mut dyn FnMut() -> Option<String>,
 ) -> Result<(), Refused> {
     if let Some(yes) = yes {
-        return match plan.commit.as_deref() {
+        return match commit {
             Some(runs) if runs == yes => Ok(()),
             Some(runs) => Err(Refused(
                 exit::NO,
-                format!("--yes names {yes}, and the settings run it at {runs}; nothing is written"),
+                format!("--yes names {yes}, and {says} {runs}; nothing is written"),
             )),
             None => Err(Refused(
                 exit::NO,
@@ -182,13 +188,13 @@ fn agreed(
         Some(answer) if ["y", "yes"].contains(&answer.trim().to_lowercase().as_str()) => Ok(()),
         Some(_) => Err(no("no yes")),
         None => Err(no(
-            "nobody can be asked here: name the commit that runs with --yes <commit>",
+            "nobody can be asked here: name the whole commit with --yes <commit>",
         )),
     }
 }
 
 /// The one question, on a terminal. None where there is none.
-fn ask() -> Option<String> {
+pub(super) fn ask() -> Option<String> {
     if !io::stdin().is_terminal() {
         return None;
     }
@@ -226,7 +232,7 @@ fn apply(x: &mut dyn Exec, home: &Path, verb: Verb, name: &str) -> Result<(), St
 }
 
 /// The lock an update holds too, so that neither writes under the other.
-fn hold(home: &Path) -> Result<Held, Refused> {
+pub(super) fn hold(home: &Path) -> Result<Held, Refused> {
     match Held::free(home) {
         Ok(Some(held)) => Ok(held),
         Ok(None) => Err(Refused(
@@ -241,8 +247,34 @@ fn hold(home: &Path) -> Result<Held, Refused> {
     }
 }
 
+/// What the lines are written for and did not come to pass.
+pub(super) fn undone(why: String) -> Refused {
+    Refused(
+        exit::FAILED,
+        format!("the settings are written, but {why}; run tehas update"),
+    )
+}
+
+/// The settings the plan was made of, those this process started with, are
+/// still those of the file.
+pub(super) fn still(
+    edit: &Edit,
+    changes: &[Change],
+    get: &dyn Fn(&str) -> String,
+) -> Result<(), Refused> {
+    let named = changes.iter().map(|(n, _)| n.as_str());
+    if named.chain([PLUGINS]).any(|n| edit.now.text(n) != get(n)) {
+        return Err(Refused(
+            exit::change::NO_YES,
+            "instance.env changed while this command ran; nothing is written, run it again"
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// A failure of the host before the write says that nothing is written.
-fn unwritten(Refused(rc, why): Refused) -> Refused {
+pub(super) fn unwritten(Refused(rc, why): Refused) -> Refused {
     if rc == exit::FAILED {
         return Refused(rc, format!("{why}; nothing is written"));
     }
@@ -268,20 +300,16 @@ fn run(
     tell: &mut dyn FnMut(&str),
 ) -> Result<String, Refused> {
     let person = g.start.text("HOME");
-    managed(get, Path::new(&person), verb).map_err(|why| Refused(exit::SETTINGS, why))?;
-    let undone = |why: String| {
-        Refused(
-            exit::FAILED,
-            format!("the settings are written, but {why}; run tehas update"),
-        )
-    };
+    managed(get, Path::new(&person), verb == Verb::Disable)
+        .map_err(|why| Refused(exit::SETTINGS, why))?;
     let plan = plan(get, verb, name).map_err(|why| Refused(exit::USAGE, why))?;
+    let runs = (plan.commit.as_deref(), "the settings run it at");
     if plan.changes.is_empty() {
         // The settings are not the host: a run cut short, or a line written by
         // hand, leaves the plugin served until this or an update. The line
         // stands, so nobody is asked; a commit that is named is held to it.
         if yes.is_some() {
-            agreed(&plan, yes, ask)?;
+            agreed(runs, yes, ask)?;
         }
         if !update::serves(g.home, name) {
             return Ok(format!("{name} is off already; nothing is written"));
@@ -295,17 +323,9 @@ fn run(
     let who = format!("tehas plugin {}", verb.word());
     let edit = instance_file::checked(&who, &plan.changes, g.start, g.uid, g.bash, host)
         .map_err(unwritten)?;
-    // The plan is of the settings this process started with.
-    let named = plan.changes.iter().map(|(n, _)| n.as_str());
-    if named.chain([PLUGINS]).any(|n| edit.now.text(n) != get(n)) {
-        return Err(Refused(
-            exit::change::NO_YES,
-            "instance.env changed while this command ran; nothing is written, run it again"
-                .to_string(),
-        ));
-    }
+    still(&edit, &plan.changes, get)?;
     shown(verb, name, &plan).iter().for_each(|l| tell(l));
-    agreed(&plan, yes, ask)?;
+    agreed(runs, yes, ask)?;
     // Taken once the answer is there: an update does not wait for a person.
     let _held = hold(g.home)?;
     edit.write().map_err(unwritten)?;
@@ -335,7 +355,7 @@ pub fn main(given: &Given, get: &dyn Fn(&str) -> String, what: (Verb, &str, Opti
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::exec::fake::{fails, ok, Fake};
     use super::*;
     use tehas_core::home::{Home, Live, State};
@@ -346,14 +366,14 @@ mod tests {
     const B: &str = "89abcdef0123456789abcdef0123456789abcdef";
 
     /// A factory with the plugins `a` and `b`, both on, and `more` lines.
-    struct Factory {
-        d: TestDir,
-        text: String,
-        x: Fake,
+    pub struct Factory {
+        pub d: TestDir,
+        pub text: String,
+        pub x: Fake,
     }
 
     impl Factory {
-        fn new(more: &str) -> Factory {
+        pub fn new(more: &str) -> Factory {
             let d = TestDir::new("plugin-change");
             let text = format!("TEHAS_REPO=acme/widget\nTEHAS_ADAPTER_APP_ID=1\nTEHAS_PLUGIN=on\nTEHAS_PLUGINS='a=https://github.com/acme/a@{A} b=https://github.com/acme/b@{B}'\nTEHAS_PLUGIN_GRANTS_A='{A} product'\n{more}");
             let home = d.join("tehas");
@@ -371,16 +391,26 @@ mod tests {
             Factory { d, text, x }
         }
 
-        fn home(&self) -> std::path::PathBuf {
+        pub fn home(&self) -> std::path::PathBuf {
             self.d.join("tehas")
         }
 
-        fn file(&self) -> String {
+        pub fn file(&self) -> String {
             fs::read_to_string(self.d.join("instance/instance.env")).unwrap()
         }
 
         fn menu(&self) -> String {
             fs::read_to_string(Home::new(self.home()).live(Live::Plugins)).unwrap_or_default()
+        }
+
+        /// The environment a command of this factory starts with.
+        pub fn start(&self) -> Vars {
+            let mut start = Vars::new([(b"PATH".to_vec(), b"/usr/bin:/bin".to_vec())]);
+            let at = |p: &str| self.d.join(p).to_string_lossy().into_owned();
+            start.set("HOME", at("person").as_bytes());
+            start.set("TEHAS_HOME", at("tehas").as_bytes());
+            start.set("TEHAS_INSTANCE_DIR", at("instance").as_bytes());
+            start
         }
 
         /// The verb with the settings of the file and `marks` of the host,
@@ -392,11 +422,7 @@ mod tests {
             answer: &mut dyn FnMut() -> Option<String>,
         ) -> (Result<String, (u8, String)>, String) {
             let home = self.home();
-            let mut start = Vars::new([(b"PATH".to_vec(), b"/usr/bin:/bin".to_vec())]);
-            let at = |p: &str| self.d.join(p).to_string_lossy().into_owned();
-            start.set("HOME", at("person").as_bytes());
-            start.set("TEHAS_HOME", at("tehas").as_bytes());
-            start.set("TEHAS_INSTANCE_DIR", at("instance").as_bytes());
+            let start = self.start();
             let text = self.text.clone();
             let get = |n: &str| {
                 let mark = marks.iter().find(|(m, _)| *m == n);

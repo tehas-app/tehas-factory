@@ -96,6 +96,16 @@ pub fn newest(out: &str) -> Result<Option<(String, String)>, String> {
     Ok(best.map(|(_, tag, commit)| (tag, commit)))
 }
 
+/// Whether the final release `tag` comes after the version `than`: by the
+/// numbers, and a final one after a pre-release of the same numbers.
+pub fn newer(tag: &str, than: &str) -> bool {
+    let of = |t: &str| numbers(t.split(['-', '+']).next().unwrap_or_default());
+    match (numbers(tag), of(than)) {
+        (Some(new), Some(old)) => new > old || (new == old && than.contains('-')),
+        _ => false,
+    }
+}
+
 /// The three numbers of a final release's tag.
 fn numbers(tag: &str) -> Option<[u64; 3]> {
     if !is_tag(tag) {
@@ -291,6 +301,10 @@ mod tests {
         assert_eq!(got(&[(B, "v1.0.0^{}")]), is("v1.0.0", B));
         assert_eq!(got(&[(A, "v1.0.0-beta.1"), (A, "main")]), None);
         assert_eq!(got(&[]), None);
+        assert!(newer("v1.10.0", "v1.9.9") && newer("v2.0.0", "v2.0.0-rc.1"));
+        for old in ["v2.0.0", "v2.0.1-beta.1", "v10.0.0", "main"] {
+            assert!(!newer("v2.0.0", old), "{old}");
+        }
         let branch = format!("{A}\trefs/heads/v9.0.0\n");
         assert_eq!(newest(&branch), Ok(None));
         assert!(newest("<html>\n").is_err());

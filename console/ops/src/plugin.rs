@@ -16,6 +16,7 @@ mod annexes;
 mod annexes_tests;
 mod change;
 mod check;
+mod raise;
 /// The command seam lives in the core crate, beside the core's answers to
 /// a run's channel that run git through it.
 pub use tehas_core::plugin::exec;
@@ -47,7 +48,7 @@ use tehas_core::plugin::{self, Pin};
 use tehas_core::verb::Verb;
 use tehas_core::{exit, features, outln};
 
-const USAGE: &str = "usage: tehas plugin [--json] | tehas plugin review <name> [<commit>|<version>] [--json] | tehas plugin skills [--chat <chat>] [--json] | tehas plugin check <dir> [--json] | tehas plugin disable <name> [--yes <commit>] | tehas plugin remove <name> [--yes <commit>] | tehas plugin take <name> <commit> | tehas plugin test <dir> [--filter <text>] [--json]";
+const USAGE: &str = "usage: tehas plugin [--json] | tehas plugin review <name> [<commit>|<version>] [--json] | tehas plugin skills [--chat <chat>] [--json] | tehas plugin check <dir> [--json] | tehas plugin disable <name> [--yes <commit>] | tehas plugin remove <name> [--yes <commit>] | tehas plugin update <name> [<version>|<commit>] [--yes <commit>] | tehas plugin take <name> <commit> | tehas plugin test <dir> [--filter <text>] [--json]";
 
 /// The flag that asks for one JSON object.
 const JSON: &str = "--json";
@@ -79,6 +80,13 @@ pub enum Words {
         dir: String,
         filter: Option<String>,
         json: bool,
+    },
+    Update {
+        name: String,
+        /// The version or the commit; None: the newest final release.
+        to: Option<String>,
+        /// The commit that `--yes` names.
+        yes: Option<String>,
     },
     Change {
         verb: change::Verb,
@@ -149,6 +157,26 @@ pub fn words(given: &[String]) -> Result<Words, u8> {
             Ok(Words::Take {
                 name: name.to_string(),
                 commit: commit.to_string(),
+            })
+        }
+        [verb, name, rest @ ..] if *verb == "update" && !json && plugin::is_name(name) => {
+            let (to, yes) = match rest {
+                [] => (None, None),
+                [flag, commit] if *flag == "--yes" => (None, Some(*commit)),
+                [to] => (Some(*to), None),
+                [to, flag, commit] if *flag == "--yes" => (Some(*to), Some(*commit)),
+                _ => return Err(usage()),
+            };
+            let commit = tehas_core::grammar::commit_id;
+            if !to.is_none_or(|t| commit(t) || version_pin::is_tag(t))
+                || !yes.is_none_or(|c| commit(c))
+            {
+                return Err(usage());
+            }
+            Ok(Words::Update {
+                name: name.to_string(),
+                to: to.map(|t| t.to_string()),
+                yes: yes.map(|c| c.to_string()),
             })
         }
         [verb, name, yes @ ..]
@@ -1149,8 +1177,49 @@ fn review_main(
     }
 }
 
+/// `tehas plugin update`: a [`raise`] with the host's models, names and
+/// accepted list, as [`review_main`] has them.
+fn update_main(
+    given: &change::Given,
+    get: &dyn Fn(&str) -> String,
+    asked: raise::Asked,
+    by: &Caller,
+) -> u8 {
+    let home = given.home;
+    let models = tehas_core::models::ModelFile::read(&tehas_core::models::host_path());
+    let accepted = stored_list(home);
+    let look = review::Given {
+        home,
+        get,
+        models: &models,
+        names: &host_names(),
+        operator: by.operator,
+        vetted: None,
+    };
+    let vetted = |commit: &str| {
+        let list = accepted.as_ref()?;
+        vetted_entry(list, asked.name, commit)
+    };
+    raise::main(given, &look, &vetted, asked, &mut |x| {
+        step_now(x, given.start, home, by.fetch, by.check)
+    })
+}
+
+/// What the program that runs `tehas plugin` brings: the operator's program,
+/// who it runs as, the bash that reads the settings, and the network and the
+/// verifier of the signed list.
+#[derive(Clone, Copy)]
+pub struct Caller<'a> {
+    pub operator: Option<&'a Path>,
+    pub uid: &'a str,
+    pub bash: &'a str,
+    pub fetch: &'a crate::ListFetch,
+    pub check: &'a crate::ListCheck,
+}
+
 /// `tehas plugin`.
-pub fn main(given: &[String], operator: Option<&Path>, uid: &str, bash: &str) -> u8 {
+pub fn main(given: &[String], by: &Caller) -> u8 {
+    let operator = by.operator;
     let asked = match words(given) {
         Ok(w) => w,
         Err(rc) => return rc,
@@ -1170,6 +1239,7 @@ pub fn main(given: &[String], operator: Option<&Path>, uid: &str, bash: &str) ->
         Words::Review { .. } => "tehas plugin review",
         Words::Skills { .. } => "tehas plugin skills",
         Words::Take { .. } => "tehas plugin take",
+        Words::Update { .. } => "tehas plugin update",
         Words::Change { verb, .. } => match verb {
             change::Verb::Disable => "tehas plugin disable",
             change::Verb::Remove => "tehas plugin remove",
@@ -1226,12 +1296,26 @@ pub fn main(given: &[String], operator: Option<&Path>, uid: &str, bash: &str) ->
             review_main(&home, &get, &name, commit.as_deref(), json, operator)
         }
         Words::Take { name, commit } => take::main(&home, &get, &name, &commit),
+        Words::Update { name, to, yes } => {
+            let given = change::Given {
+                home: &home,
+                start: &crate::settings::this_environment(),
+                uid: by.uid,
+                bash: by.bash,
+            };
+            let asked = raise::Asked {
+                name: &name,
+                to: to.as_deref(),
+                yes: yes.as_deref(),
+            };
+            update_main(&given, &get, asked, by)
+        }
         Words::Change { verb, name, yes } => {
             let given = change::Given {
                 home: &home,
                 start: &crate::settings::this_environment(),
-                uid,
-                bash,
+                uid: by.uid,
+                bash: by.bash,
             };
             change::main(&given, &get, (verb, &name, yes.as_deref()))
         }

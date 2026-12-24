@@ -159,7 +159,7 @@ impl Review {
         self.reading.refusals.clone()
     }
 
-    fn asks(&self) -> &[String] {
+    pub fn asks(&self) -> &[String] {
         self.reading
             .manifest
             .as_ref()
