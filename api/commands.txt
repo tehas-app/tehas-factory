@@ -57,8 +57,7 @@ plugin review --json
 plugin skills --chat --json
 plugin take
 plugin test --filter --json
-plugin update --tokens
-plugin update --yes
+plugin update --tokens --yes
 preview --json
 question --after --json
 refresh --json --pr
