@@ -1,7 +1,7 @@
 //! `tehas plugin enable <address>[@<version>|@<commit>]`: a plugin turned on
 //! after one yes. Its name is its manifest's, so its commit is fetched to a
 //! scratch folder first, and a no leaves nothing of it on the host. A plugin
-//! that was turned off comes on again the same way.
+//! that was turned off comes on again from the host's own copy.
 
 use super::change::{agreed, hold, less, managed, still, unwritten, Given};
 use super::exec::Exec;
@@ -152,13 +152,13 @@ fn on_already(of: &Pinned, asked: &Asked, person: &mut Person) -> Result<String,
     ))
 }
 
-/// Whether the host built the plugin at the commit its settings name. Its
+/// Whether the host built the plugin `name` at `commit` and has it on. Its
 /// hooks and skills are taken as soon as the settings turn plugins on; only a
 /// view waits for the menu and the gate.
-fn built(home: &Path, of: &Pinned) -> bool {
-    let state = prepare::read_state(home, &of.entry.name);
-    let commit = of.pin.as_ref().map(|p| p.commit.as_str());
-    state.is_some_and(|s| s.state == Word::Ready && Some(s.commit.as_str()) == commit)
+fn built(home: &Path, name: &str, commit: &str) -> bool {
+    let state = prepare::read_state(home, name);
+    state.is_some_and(|s| s.state == Word::Ready && s.commit == commit)
+        && prepare::read_enablement(home, name).is_some_and(|e| e.enabled)
 }
 
 /// What a person reads of a factory whose plugins the lines turn on.
@@ -166,7 +166,8 @@ fn switched(get: &dyn Fn(&str) -> String, home: &Path, others: &[&Pinned], perso
     (person.tell)("Plugins are off in this factory: TEHAS_PLUGIN=on turns all of them on.");
     if !others.is_empty() {
         let named = |p: &&Pinned| {
-            let before = if built(home, p) {
+            let pin = p.pin.as_ref();
+            let before = if pin.is_some_and(|pin| built(home, &pin.name, &pin.commit)) {
                 ", built here before: its hooks and skills act once the lines are written"
             } else {
                 ""
@@ -301,6 +302,11 @@ pub fn run(
     if !on {
         switched(get, g.home, &others, person);
     }
+    if let (Some(tag), Some(_)) = (&goal.tag, stored) {
+        (person.tell)(&format!(
+            "This is the commit that {tag} was granted at; the update asks the repository whether the tag is still there"
+        ));
+    }
     let yes = asked.yes == Some(goal.commit.as_str());
     raise::beyond_yes(yes, &added, tokens)?;
     if yes && !others.is_empty() {
@@ -322,7 +328,7 @@ pub fn run(
             (person.tell)(&why);
         }
     }
-    if !on && set && of.is_some_and(|p| built(g.home, p)) {
+    if !on && built(g.home, &name, &goal.commit) {
         return Ok(format!(
             "{name} was built here before, so its hooks and skills act from now on. Its views do NOT run yet: run tehas update"
         ));
@@ -345,6 +351,7 @@ mod tests {
     use super::*;
     use tehas_core::env_file;
     use tehas_core::models::ModelFile;
+    use tehas_core::plugin::enablement::Enablement;
     use tehas_core::plugin::state::State;
 
     const A: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -602,6 +609,12 @@ mod tests {
         prepare::write_state(&f.home(), "a", &State::new(Word::Ready, A)).unwrap();
         let (got, _, _) = go(&mut f, a, &mut yes);
         assert!(got.unwrap().contains("hooks and skills act from now on"));
+        // Turned off before the plugins were: nothing of it acts yet.
+        let mut f = factory("", off);
+        prepare::write_state(&f.home(), "a", &State::new(Word::Ready, A)).unwrap();
+        prepare::write_enablement(&f.home(), "a", &Enablement::off("test-off")).unwrap();
+        let (got, _, _) = go(&mut f, a, &mut yes);
+        assert!(got.unwrap().starts_with("a is NOT running yet"));
         // One that the off-list names does not start.
         let off = ("TEHAS_PLUGIN=on\n", "TEHAS_PLUGINS_OFF='a b'\n");
         let mut f = factory("", off);
