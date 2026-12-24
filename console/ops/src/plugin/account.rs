@@ -92,7 +92,9 @@ fn told(mut done: Done, asked: Option<(String, Option<NoReader>)>) -> Done {
     };
     done.why = why(&done, &repo, without);
     if done.why.is_none() && without.is_none() {
-        let end = done.exit.map_or("a signal".to_string(), |n| n.to_string());
+        let end = done
+            .exit
+            .map_or("no exit code".to_string(), |n| n.to_string());
         done.why = Some(format!(
             "git ended with {end}, asked with the account of the adapter's app"
         ));
@@ -105,7 +107,7 @@ fn told(mut done: Done, asked: Option<(String, Option<NoReader>)>) -> Done {
 
 fn why(done: &Done, repo: &str, without: Option<NoReader>) -> Option<String> {
     if done.exit == Some(TIMED_OUT) {
-        return Some("the code host gave no answer in time".to_string());
+        return Some("it did not end in its time".to_string());
     }
     // The repository's own name is none of git's words.
     let words = done.err.replace(repo, "");
@@ -122,7 +124,11 @@ fn why(done: &Done, repo: &str, without: Option<NoReader>) -> Option<String> {
     if said(&["No space left on device"]) {
         return Some("no space is left on this host".to_string());
     }
-    if said(&["returned error: 407", "from proxy after CONNECT"]) {
+    if said(&[
+        "returned error: 407",
+        "from proxy after CONNECT",
+        "CONNECT tunnel failed",
+    ]) {
         return Some("this host's proxy refused it".to_string());
     }
     if said(&["returned error: 429"]) {
@@ -238,6 +244,7 @@ mod tests {
             ("http://code.example/a/b", None),
             ("https://code.example/a/b/c", None),
             ("https://code.example/a/b/", Some("a/b")),
+            ("https://code.example/a/b.git/", Some("a/b")),
             ("https://code.example/a/b//", None),
             ("https://code.example/a/...git", None),
             ("https://code.example/../b", None),
@@ -355,7 +362,7 @@ mod tests {
                 "not reached",
             ),
             (token("a/b"), 3, "SECRET", "git ended with 3"),
-            (token("a/b"), 124, "SECRET", "no answer in time"),
+            (token("a/b"), 124, "SECRET", "in its time"),
         ] {
             let reader = move |_: &str| match &reader {
                 Ok((user, token)) => Ok((user.clone(), token.clone())),

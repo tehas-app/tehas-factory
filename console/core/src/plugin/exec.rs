@@ -670,12 +670,20 @@ mod tests {
                 assert_eq!(env("GIT_CONFIG_COUNT").as_deref(), Some("7"));
                 for (n, key, value) in [
                     (0, "credential.helper", ""),
+                    (1, "maintenance.auto", "false"),
+                    (2, "http.https://h.example/a/b.followRedirects", "false"),
+                    (3, "http.https://h.example/a/b.sslVerify", "true"),
+                    (4, "http.https://h.example/a/b.proactiveAuth", "none"),
                     (5, "http.https://h.example/a/b.extraHeader", ""),
                     (6, "http.https://h.example/a/b.extraHeader", header),
                 ] {
                     assert_eq!(env(&format!("GIT_CONFIG_KEY_{n}")).as_deref(), Some(key));
                     let got = env(&format!("GIT_CONFIG_VALUE_{n}"));
                     assert_eq!(got.as_deref(), Some(value));
+                }
+                assert_eq!(env("GIT_ASKPASS").as_deref(), Some(""));
+                for trace in ["GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_PERF"] {
+                    assert_eq!(env(trace).as_deref(), Some("0"), "{trace}");
                 }
             } else {
                 assert!(!made.get_envs().any(|(_, v)| v == Some(header.as_ref())));

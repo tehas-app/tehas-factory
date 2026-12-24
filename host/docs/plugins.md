@@ -204,11 +204,13 @@ for each question for a tag and one for each fetch. git gets it by its
 environment and sends it to the repository's address alone. It is on no
 command line and in no file.
 
-**What it costs.** The app's own token, which the factory works with, can
-reach every repository the app is installed on, with all the app may do there
-([the app's page](/adapter-app)). With the app on a plugin's repository, that
-can include writing the plugin's source. The commit you grant still decides
-what runs.
+**What it costs.** Where the adapter host makes the factory's own token, it
+reaches the product's repository alone. On a host where no adapter host takes
+the call, it reaches every repository the app is installed on, with all the
+app may do there ([which tokens are
+narrowed](/adapter-app#which-tokens-are-narrowed-and-which-are-not)). With the
+app on a plugin's repository, that can include writing the plugin's source.
+The commit you grant still decides what runs.
 
 An app that `tehas setup --new-app` made can be installed only on the account
 that owns it. For a private plugin of another account, set a credential helper
@@ -218,12 +220,15 @@ plugin take`.
 - A repository on the app's own code host is asked this way, a public one
   too. Any other is asked without a token.
 - Where the app is installed, its account is the only one tried: no credential
-  helper and no other program of this host is asked.
+  helper and no other program of this host is asked, not for a proxy's
+  password either. If no token can be had, the command says so and goes on as
+  if the app were not installed.
 - Where it is not, the repository is fetched as before, with a helper that you
   set. The tag of a version is then asked for without an account, so pin a
   commit.
-- An address that this host's git settings send to another one (`insteadOf`)
-  gets no token, and no helper is asked for it either.
+- Where the app is installed, an address that this host's git settings send
+  to another one (`insteadOf`) gets no token, and no helper is asked for it
+  either.
 - The code host's certificate is always checked when a token goes out, and no
   redirect is followed: name a repository that moved by its new address.
 - An instance with `TEHAS_ADAPTER_UPSTREAM` set holds no key of the app and
