@@ -129,13 +129,23 @@ A host on a prerelease (an alpha, a beta or a release candidate) keeps the
 newest release it last read, even though it is older than the prerelease.
 
 It reads
-that one file and nothing
+that one file and the record of the adapter's failed calls, and nothing
 else: no call to the adapter, no instance settings, and it writes nothing. So it is as fresh as the dispatcher's last poll, and the first
 line says how old that is.
 
 A stopped dispatcher cannot report itself: its file just stops changing. A
 file older than ten minutes is therefore not believed. The first line then
 starts `factory   stale:` and asks whether the timer is running.
+
+A poll that cannot read the queue leaves that file as it is. When three calls
+of the adapter failed in ten minutes, and no poll read the queue after them or
+in the last five minutes, the first line says since when none did, that nothing
+starts, and the last failure; the reason is in `~/tehas/logs/dispatch.log`. Where
+two polls take longer than five minutes, it waits for two polls. On a file older
+than ten minutes one failure is enough, and the line also asks whether the timer
+is running: the record does not say which command made the call, so a log with no
+line of a poll since then means that none ran. The first poll that reads the
+queue again takes the line away.
 
 With `--json` it prints the same facts as one object for a program, with
 the demand, the pause flag, the running cycles, what holds cycles back

@@ -717,8 +717,11 @@ impl<'e> Upstream<'e> {
                 .held
                 .take(&self.edge.who)
                 .ok_or_else(|| unsent(Passing::Unreachable))?;
+            // The container reads one frame, so a longer answer is cut by the
+            // host, in its own word.
             let conn = Connection::connect(&self.edge.sock_dir, self.edge.socket)
-                .map_err(|_| unsent(Passing::Unreachable))?;
+                .map_err(|_| unsent(Passing::Unreachable))?
+                .within_a_frame();
             self.generation = self.generation.wrapping_add(1);
             self.conn = Some(Live {
                 conn,

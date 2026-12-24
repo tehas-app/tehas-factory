@@ -1,12 +1,13 @@
 //! The contract of tehas status --json. api/status.schema.json says what the
 //! object holds. The samples beside it, api/status.busy.json,
 //! api/status.quiet.json, api/status.readonly.json, api/status.pushfault.json,
-//! api/status.lab.json (TEHAS_TEST_FEATURES set on a lab build) and
+//! api/status.limit-changed.json (the limit changed after the health file was
+//! written), api/status.lab.json (TEHAS_TEST_FEATURES set on a lab build) and
 //! api/status.harness-unknown.json (a harness none of whose values can be
 //! read: all six null, never left out), are what
 //! console status json (console/src/status.rs) makes of the health files in
-//! test/fixtures/status-json/, with the previews' list beside one of them, at
-//! a fixed time. A program that
+//! test/fixtures/status-json/, with the previews' list beside one of them and
+//! the limit's file beside two, at a fixed time. A program that
 //! reads the object copies the samples into its own tests, so a change here is
 //! a change for it: docs/specs/2026-10-24-status-json-contract.md.
 //!
@@ -16,19 +17,21 @@
 mod common;
 
 use common::*;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Once;
-use tehas_core::home::Live;
+use std::time::{Duration, SystemTime};
+use tehas_core::home::{Live, State};
 use tehas_core::testdir::TestDir;
 
 /// 2026-10-17T14:00:20Z: forty seconds after the time in the health files.
 const NOW: &str = "1792245620";
 const SAMPLES: &[&str] = &[
     "busy",
+    "limit-changed",
     "quiet",
     "readonly",
     "pushfault",
@@ -57,12 +60,25 @@ fn json(text: &str) -> Value {
     serde_json::from_str(text).unwrap()
 }
 
+/// The limit's file of a sample at `to`; none for a sample without one.
+fn put_limit(name: &str, to: &Path) {
+    let _ = fs::remove_file(to);
+    let from = fixtures().join(format!("{name}.limit.json"));
+    if from.exists() {
+        fs::copy(from, to).unwrap();
+    }
+}
+
 /// The sample as the console makes it, as committed.
 fn sample(name: &str) -> String {
+    let dir = TestDir::new(&format!("status-sample-{name}"));
+    let limit = dir.join("limit.json");
+    put_limit(name, &limit);
     let out = Command::new(env!("CARGO_BIN_EXE_console"))
         .args(["status", "json"])
         .arg(fixtures().join(format!("{name}.health.json")))
-        .arg(NOW)
+        .args([NOW, "--limit"])
+        .arg(&limit)
         .output()
         .unwrap();
     // The newline jq_checked trims: the file's text ends with it.
@@ -189,6 +205,7 @@ fn tehas_status_json_prints_what_the_sample_holds_but_for_the_clock() {
         if from.exists() {
             fs::copy(from, to).unwrap();
         }
+        put_limit(name, &w.at().state(State::Limit));
         let r = w.summary(&["--json"]);
         // The health file is days old: stale, so the exit status is 3.
         assert_eq!(r.rc, 3, "{name}: {}", r.out);
@@ -329,6 +346,171 @@ fn tehas_status_json_gives_a_preview_s_address_only_while_it_serves() {
     assert_eq!(
         jq(".previews", &r.out),
         r#"[{"number":31,"state":"serving","url":"https://uat-31.example.org/"},{"number":26,"state":"build-failed"},{"number":25,"state":"removing"}]"#
+    );
+}
+
+/// The law of #5759: a limit changed after the health file was written is
+/// marked, in the line and in JSON, until a poll has written health again.
+#[test]
+fn limit_changed_after_the_health_file_is_marked_until_the_next_poll() {
+    let w = World::new("status-limit-changed");
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
+    let limit = |words: &[&str]| {
+        let r = w.tehas("limit", words);
+        assert_eq!(r.rc, 0, "{}", r.out);
+    };
+    let file = w.at().state(State::Limit);
+    let set_at = || {
+        let set = &json(&read(&file))["set"];
+        set.as_str().unwrap().to_string()
+    };
+    let polled = |w: &World| {
+        assert_eq!(w.status().rc, 0);
+        w.summary(&[])
+    };
+    let line = |out: &str| {
+        let own = out.lines().find(|l| l.starts_with("limit "));
+        own.unwrap_or("").to_string()
+    };
+    assert_eq!(line(&polled(&w).out), "");
+
+    // Set after a health file that shows none.
+    limit(&["set", "--cycles", "2", "--reason", "held for alpha"]);
+    let at = set_at();
+    assert_eq!(
+        line(&w.summary(&[]).out),
+        format!("limit     read before the last change of the limit, made at {at}: none")
+    );
+    assert_eq!(
+        json_of(&w.summary(&["--json"]))["limit"],
+        json!({"state": "none", "outdated": true, "changedAt": at})
+    );
+
+    // The next health file shows it, with no mark, and the same limit set
+    // again is no change.
+    let now = "limit     2 cycles at once, planning on, until cleared: held for alpha";
+    assert_eq!(line(&polled(&w).out), now);
+    limit(&["set", "--cycles", "2", "--reason", "held for alpha"]);
+    assert_eq!(line(&w.summary(&[]).out), now);
+    assert_eq!(
+        json_of(&w.summary(&["--json"]))["limit"],
+        json!({"state": "ok", "cycles": 2, "plan": true})
+    );
+
+    // Another limit over it.
+    limit(&["set", "--cycles", "1", "--reason", "held for alpha"]);
+    let at = set_at();
+    assert_eq!(
+        line(&w.summary(&[]).out),
+        format!("limit     read before the last change of the limit, made at {at}: 2 cycles at once, planning on, until cleared: held for alpha")
+    );
+
+    // Another program renews that limit every minute: the change keeps its
+    // time, whatever the file's own is.
+    limit(&[
+        "set",
+        "--cycles",
+        "1",
+        "--for",
+        "300",
+        "--reason",
+        "held for alpha",
+    ]);
+    let touched = SystemTime::now() + Duration::from_secs(3600);
+    let held = fs::File::options().append(true).open(&file).unwrap();
+    held.set_modified(touched).unwrap();
+    assert_eq!(
+        json_of(&w.summary(&["--json"]))["limit"],
+        json!({"state": "ok", "cycles": 2, "plan": true, "outdated": true, "changedAt": at})
+    );
+
+    // A cleared limit leaves no file, and so no time.
+    limit(&["clear"]);
+    assert_eq!(
+        line(&w.summary(&[]).out),
+        "limit     read before the last change of the limit: 2 cycles at once, planning on, until cleared: held for alpha"
+    );
+    assert_eq!(
+        json_of(&w.summary(&["--json"]))["limit"],
+        json!({"state": "ok", "cycles": 2, "plan": true, "outdated": true})
+    );
+    let r = polled(&w);
+    assert_eq!(line(&r.out), "");
+    assert_eq!(
+        json_of(&w.summary(&["--json"]))["limit"],
+        json!({"state": "none"})
+    );
+}
+
+/// An industry sets the same limit each minute with a later end, and a poll
+/// runs every other: nobody changed the limit, so nothing says it, save when
+/// the poll read it as expired and it is in force again.
+#[test]
+fn a_limit_renewed_between_two_polls_is_not_marked() {
+    let w = World::new("status-limit-renewed");
+    let _st = w.serve_keeping_gh(tehas_ports::fake::World::new());
+    let renew = |seconds: &str| {
+        let words = ["--cycles", "2", "--for", seconds, "--reason", "shared"];
+        let r = w.tehas("limit", &[&["set"][..], &words].concat());
+        assert_eq!(r.rc, 0, "{}", r.out);
+    };
+    let line = || {
+        let out = w.summary(&[]).out;
+        let own = out.lines().find(|l| l.starts_with("limit "));
+        own.unwrap_or("").to_string()
+    };
+    renew("300");
+    assert_eq!(w.status().rc, 0);
+    let (shown, object) = (line(), json_of(&w.summary(&["--json"]))["limit"].clone());
+    assert!(shown.starts_with("limit     2 cycles at once"), "{shown}");
+    for seconds in ["360", "420", "480"] {
+        renew(seconds);
+        assert_eq!(line(), shown);
+        assert_eq!(json_of(&w.summary(&["--json"]))["limit"], object);
+    }
+
+    // Past its end with nobody setting it, the limit is the one shown, and
+    // its line names the end: no change is told.
+    assert_eq!(w.status().rc, 0);
+    let shown = line();
+    let file = w.at().state(State::Limit);
+    let out = Command::new(env!("CARGO_BIN_EXE_console"))
+        .args(["status", "show"])
+        .arg(w.live_file("health.json"))
+        .arg((tehas_core::time::now() + 550).to_string())
+        .arg("--limit")
+        .arg(&file)
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&out.stdout).to_string();
+    assert_eq!(out.lines().find(|l| l.starts_with("limit ")), Some(&*shown));
+
+    // The industry was away, and a poll read the limit as expired. Its next
+    // renewal puts the limit in force again: the line is untrue by then, and
+    // the time the limit was set is not that of the renewal.
+    fs::write(
+        &file,
+        r#"{"v":1,"cycles":2,"plan":true,"until":"2026-10-17T14:00:00Z","reason":"shared","set":"2026-10-17T13:00:00Z"}"#,
+    )
+    .unwrap();
+    w.status();
+    let expired =
+        "expired at 2026-10-17T14:00:00Z: nothing starts until it is set again or cleared";
+    assert_eq!(line(), format!("limit     {expired}"));
+    renew("300");
+    assert_eq!(
+        line(),
+        format!("limit     read before the last change of the limit: {expired}")
+    );
+    let object = json_of(&w.summary(&["--json"]))["limit"].clone();
+    assert_eq!(object["state"], "expired");
+    assert_eq!(object["outdated"], true);
+    assert_eq!(object.get("changedAt"), None);
+    assert_eq!(w.status().rc, 0);
+    assert!(
+        line().starts_with("limit     2 cycles at once"),
+        "{}",
+        line()
     );
 }
 
