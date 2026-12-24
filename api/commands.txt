@@ -53,6 +53,7 @@ plugin --json
 plugin check --json
 plugin review --json
 plugin skills --chat --json
+plugin take
 plugin test --filter --json
 preview --json
 question --after --json

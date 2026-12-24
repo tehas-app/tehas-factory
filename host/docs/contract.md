@@ -206,6 +206,61 @@ Known limits of forge.sock in 2.3:
   user. A container run as another user, as a rootless or remapped Docker
   makes it, cannot connect.
 
+2.3 adds one command, `tehas plugin take <name> <commit>`, and the word
+`plugin-take` in `features` of `tehas api --json`, by which a program knows
+that the factory has it. It takes the code of a pinned plugin from standard
+input in place of the network, for a factory that cannot fetch the plugin
+itself.
+
+- **What it reads.** A git pack of that one commit: the commit, its folders
+  and its files, whole, with no history and nothing else.
+- **Which commit.** Only the one the settings run the plugin at: the commit
+  in `TEHAS_PLUGINS`, or for a plugin pinned at a version the commit of its
+  grants line. The settings are written first, then `take` is run, then
+  `tehas update`. `tehas update` still asks the repository for a version's
+  tag, so a plugin whose repository the factory cannot ask is pinned by its
+  commit.
+- **What it checks.** git works out the name of each object from its bytes,
+  so the commit in the settings decides, whoever made the pack. A pack is
+  refused when an object is damaged or missing, when it holds another
+  commit, or anything beside the commit, and when it is over a limit. An
+  object written as a change to another one is missing when that other one
+  is not in the pack, even if the plugin's store has it. A submodule's
+  commit is not in the pack and is not missed: as `tehas update` does,
+  `take` leaves it out. An object that breaks a rule of git's own strict
+  check, such as a file named `.git`, counts as damaged, and so does one
+  whose packed bytes are padded with blocks that hold nothing, past an
+  eighth more than its own size and 64 bytes. A pack that git itself writes
+  is taken at every compression setting.
+- **The limits.** 64 MiB for the pack, 32 MiB for one object unpacked,
+  256 MiB for all of them unpacked, and 100,000 objects. They are counted
+  while the pack is read, and the first one passed ends it. git runs under a
+  memory limit too, and a pack that makes it pass that one is refused, with
+  status 3. The whole command has 120 seconds. That one says nothing of the
+  pack, which may pass at the next try, so its status is 75. The limits are
+  no settings. A later 2.x release may raise one and lowers none.
+- **The writer's end.** `take` stops reading as soon as it knows its answer:
+  at once when the store holds the commit whole already, and at the first
+  thing it refuses. A program that is still writing then finds its pipe
+  closed. That is no answer: the exit status alone counts, 0 among them.
+- **What it changes.** The plugin's store under `~/tehas/plugins/<name>`,
+  and nothing else. A commit the store holds whole already is left as it is.
+  After a `take` that exits 0, `tehas update` finds the commit there and
+  asks no network for the code.
+- **What it leaves.** Nothing of a pack that was not taken. What `take`
+  keeps on disk while it works is held to the same limits and is gone when
+  it ends, whatever its status. When it is killed or the host loses its
+  power half way, the commit does not count as held, and the next `take` of
+  that plugin, or `tehas update`, clears what was left.
+- **What it does not do.** It approves nothing and starts nothing: the
+  review, the grants and the checks of `tehas update` are asked of this
+  plugin as of any other.
+
+It runs as the factory's own user. Standard output stays empty; a refusal is
+one line on standard error that names the plugin and what is wrong, with a
+name from the pack shown escaped. The line's words are not frozen, the
+[statuses](#tehas-plugin) are.
+
 ## Public and internal
 
 Public:
@@ -2067,7 +2122,7 @@ The other plugin schemas are
 frozen in `api/surface-2.1.txt` too, names and fields as the release ships
 them, and a later release adds to them and renames none. Off by default;
 `TEHAS_PLUGIN=on` or `1`
-turns the feature on: the three verbs that need the feature run,
+turns the feature on: the verbs that need the feature run,
 `tehas update` fetches and prepares each pinned plugin and restarts the
 gate, and install.sh installs the gate and its unit. A person's access to
 a plugin's view reads the code host's
@@ -2082,8 +2137,8 @@ above.
   other: a malformed line stops every command with exit 78.
 - With the feature off, the list form, `tehas plugin` and `tehas plugin
   --json`, answers with exit 0: it shows the adapter's row and each plugin as `off` with the
-  reason, and runs no plugin. `tehas plugin review`, `tehas plugin skills`
-  and `tehas plugin test` exit 78, and `tehas update` still fetches and
+  reason, and runs no plugin. `tehas plugin review`, `tehas plugin skills`,
+  `tehas plugin test` and from 2.3 `tehas plugin take` exit 78, and `tehas update` still fetches and
   builds no plugin. `tehas plugin check <dir>` runs: it reads a local
   folder and no settings, and its `--json` answer is
   `api/plugin-check.schema.json`. `tehas help plugin` prints
@@ -3006,11 +3061,12 @@ its result, and has statuses of its own beside them. Here 3 is tehas's own
 
 | Status | When |
 | --- | --- |
-| 0 | The list was answered, or `check` found the folder keeping the rules. While a release holds the feature the list shows the adapter's row and each plugin `off` with the reason, and runs no plugin |
-| 1 | `check` could not write its answer |
-| 3 | `check` refused the folder: a rule of the manifest, a skill's text or `dist/` broken, or the folder holds no manifest that can be read |
-| 64 | An argument it does not know |
-| 78 | The feature is held off and the verb needs it: `review`, `skills` and `test`; the settings are missing or malformed, `TEHAS_PLUGIN=on` among them; or `TEHAS_HOME` is not set and the verb reads it |
+| 0 | The list was answered, or `check` found the folder keeping the rules. `take`: the commit is in the plugin's store whole, taken now or there already. While a release holds the feature the list shows the adapter's row and each plugin `off` with the reason, and runs no plugin |
+| 1 | `check` could not write its answer. `take`: the host failed, such as a full disk or git not starting; the pack was not judged, and nothing of it was kept |
+| 3 | `check` refused the folder: a rule of the manifest, a skill's text or `dist/` broken, or the folder holds no manifest that can be read. `take` refused the pack, git stopped by its memory limit among the reasons, and kept nothing of it: the same pack is refused again |
+| 64 | An argument it does not know. `take`: a name or a commit of another shape |
+| 75 | `take`: an update or another `take` is running, or the 120 seconds were over; nothing of the pack was kept, and the same command may pass later |
+| 78 | The feature is held off and the verb needs it: `review`, `skills`, `take` and `test`; `take`: the settings pin no plugin of that name, or pin it at another commit; the settings are missing or malformed, `TEHAS_PLUGIN=on` among them; or `TEHAS_HOME` is not set and the verb reads it |
 
 `tehas plugin check <dir> --json` answers with one object,
 `api/plugin-check.schema.json`:

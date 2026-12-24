@@ -178,6 +178,7 @@ fn a_fake(entry: &[u8]) -> Fake {
         Done {
             ok: true,
             exit: Some(0),
+            signal: None,
             out: entry.to_vec(),
             err: String::new(),
         },

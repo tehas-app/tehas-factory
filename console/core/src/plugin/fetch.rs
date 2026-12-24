@@ -32,10 +32,35 @@ fn config() -> impl Iterator<Item = String> {
     GIT_CONFIG.into_iter().flat_map(pair)
 }
 
+const PROGRAM: &str = "git";
+
 /// git with an end: the arguments of `timeout`, then git's own.
 fn timed(limit: u32, args: impl IntoIterator<Item = String>) -> Vec<String> {
-    let mut out = vec![limit.to_string(), "git".to_string()];
+    let mut out = vec![limit.to_string(), PROGRAM.to_string()];
     out.extend(args);
+    out
+}
+
+/// The address space of a git that reads a pack a stranger made. The largest
+/// pack the limits of `tehas plugin take` allow needs about half of it.
+pub const TAKE_MEMORY: u64 = 512 << 20;
+
+/// Holds all that the largest pack of a take unpacks to: a smaller one makes
+/// git work out a chain of deltas again for each object it drops. The
+/// operator's reads of a store have it too, or what take reads in seconds
+/// takes them minutes.
+pub const CACHE: [&str; 2] = ["-c", "core.deltaBaseCacheLimit=256m"];
+
+/// git on a repository with an end and a memory limit, its words the same on
+/// every host: the arguments of `timeout`.
+pub fn bounded(limit: u64, repo: &str, args: &[&str]) -> Vec<String> {
+    let mut out = vec![limit.to_string()];
+    out.extend(["env", "LC_ALL=C", "prlimit", "--core=0"].map(str::to_string));
+    out.push(format!("--as={TAKE_MEMORY}"));
+    out.push(PROGRAM.to_string());
+    // Files are streamed, not held.
+    let streamed = ["-c", "core.bigFileThreshold=1m"];
+    out.extend(git(repo, &[&streamed[..], &CACHE, args].concat()));
     out
 }
 

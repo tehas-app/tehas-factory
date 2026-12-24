@@ -6,8 +6,9 @@
 //! fixed git run are written once.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 
 /// How a command's git is given the host's settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +66,8 @@ pub struct Done {
     /// The program's exit code: None when it could not be started or a
     /// signal took it, which no answer of its own ever is.
     pub exit: Option<i32>,
+    /// The signal that ended the program, where one did.
+    pub signal: Option<i32>,
     pub out: Vec<u8>,
     /// What it said on standard error, cut to its last lines.
     pub err: String,
@@ -185,21 +188,59 @@ pub fn command(cmd: &Cmd) -> Command {
     c
 }
 
+/// The end of what `from` gives, [`ERR_MAX`] bytes or more: a pack of a few
+/// kilobytes can make git say gigabytes, and all of it is never held.
+fn end_of(from: &mut dyn Read) -> io::Result<Vec<u8>> {
+    let mut kept = Vec::new();
+    let mut buf = vec![0; 16 << 10];
+    loop {
+        match from.read(&mut buf) {
+            Ok(0) => return Ok(kept),
+            Ok(n) => {
+                let over = kept.len().saturating_sub(ERR_MAX);
+                kept.drain(..over);
+                kept.extend_from_slice(&buf[..n]);
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// The program run to its end: how it ended, its answer, and the end of what
+/// it said on standard error.
+fn ran(mut c: Command) -> io::Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
+    let mut child = c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let (out, err) = (child.stdout.take(), child.stderr.take());
+    // Side by side: a program waits when either pipe is full.
+    let (out, err) = std::thread::scope(|s| {
+        let err = s.spawn(|| err.map_or(Ok(Vec::new()), |mut e| end_of(&mut e)));
+        let mut got = Vec::new();
+        let read = out.map_or(Ok(0), |mut o| o.read_to_end(&mut got));
+        let broke = |_| Err(io::Error::other("its words could not be read"));
+        (read.map(|_| got), err.join().unwrap_or_else(broke))
+    });
+    let status = child.wait()?;
+    Ok((status, out?, err?))
+}
+
 /// The host's own programs.
 pub struct Host;
 
 impl Exec for Host {
     fn run(&mut self, cmd: &Cmd) -> Done {
-        match command(cmd).output() {
-            Ok(o) => Done {
-                ok: o.status.success(),
-                exit: o.status.code(),
-                out: o.stdout,
-                err: last_of(&o.stderr),
+        match ran(command(cmd)) {
+            Ok((status, out, err)) => Done {
+                ok: status.success(),
+                exit: status.code(),
+                signal: status.signal(),
+                out,
+                err: last_of(&err),
             },
             Err(e) => Done {
                 ok: false,
                 exit: None,
+                signal: None,
                 out: Vec::new(),
                 err: format!("{}: {e}", cmd.program),
             },
@@ -337,6 +378,7 @@ pub mod fake {
         Done {
             ok: true,
             exit: Some(0),
+            signal: None,
             out: out.as_bytes().to_vec(),
             err: String::new(),
         }
@@ -346,6 +388,7 @@ pub mod fake {
         Done {
             ok: false,
             exit: None,
+            signal: None,
             out: Vec::new(),
             err: err.to_string(),
         }
@@ -358,6 +401,7 @@ pub mod fake {
         Done {
             ok: exit == 0,
             exit: Some(exit),
+            signal: None,
             out: out.as_bytes().to_vec(),
             err: err.to_string(),
         }
@@ -473,6 +517,19 @@ fn take_made() -> Vec<Made> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_end_of_what_a_program_says_is_kept_and_the_rest_is_never_held() {
+        let mut long = io::repeat(b'x').take(64 << 20).chain(&b"\nfatal: last"[..]);
+        let kept = end_of(&mut long).unwrap();
+        assert!(kept.ends_with(b"x\nfatal: last"));
+        assert!(kept.len() >= ERR_MAX && kept.capacity() < 256 << 10);
+        // Both pipes are read at once, past what either holds.
+        let both = "head -c 1000000 /dev/zero >&2; head -c 1000000 /dev/zero; echo e >&2; exit 3";
+        let done = Host.run(&Cmd::new("sh", vec!["-c".into(), both.into()]));
+        assert_eq!((done.out.len(), done.exit), (1_000_000, Some(3)));
+        assert!(done.err.len() <= ERR_MAX && done.err.ends_with("\0e"));
+    }
 
     #[test]
     fn a_git_command_loses_the_git_variables_and_a_read_the_hosts_config() {

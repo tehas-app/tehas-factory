@@ -67,7 +67,32 @@ pub fn write_enablement(home: &Path, name: &str, e: &Enablement) -> std::io::Res
 }
 
 fn git_local(repo: &str, args: &[&str]) -> Cmd {
-    Cmd::git(Git::Local, fetch::git(repo, args))
+    let args = [&fetch::CACHE[..], args].concat();
+    Cmd::git(Git::Local, fetch::git(repo, &args))
+}
+
+/// The ref that keeps `commit` through the clean-up.
+fn keep(x: &mut dyn Exec, repo: &str, commit: &str) -> Result<(), String> {
+    let kept = x.run(&git_local(
+        repo,
+        &["update-ref", &fetch::keep_ref(commit), commit],
+    ));
+    if !kept.ok {
+        let why = super::quoted(&kept.err);
+        return Err(format!("the commit {commit} could not be kept: {why}"));
+    }
+    Ok(())
+}
+
+/// An empty repository at `repo`.
+pub fn init(x: &mut dyn Exec, repo: &str) -> Result<(), String> {
+    fs::create_dir_all(repo).map_err(|e| format!("cannot make {repo}: {e}"))?;
+    let args = ["init", "--quiet", "--bare", repo].map(str::to_string);
+    let init = x.run(&Cmd::git(Git::Local, args.to_vec()));
+    if !init.ok {
+        return Err(format!("git init of {repo} failed: {}", init.err));
+    }
+    Ok(())
 }
 
 /// The commit in `repo.git`, fetched when it is not there yet. Err: why not.
@@ -81,21 +106,18 @@ pub fn fetched(x: &mut dyn Exec, home: &Path, pin: &Pin, commit: &str) -> Result
         .ok
     };
     if !Path::new(&repo).join("HEAD").is_file() {
-        fs::create_dir_all(&repo).map_err(|e| format!("cannot make {repo}: {e}"))?;
-        let init = x.run(&Cmd::git(
-            Git::Local,
-            vec![
-                "init".into(),
-                "--quiet".into(),
-                "--bare".into(),
-                repo.clone(),
-            ],
-        ));
-        if !init.ok {
-            return Err(format!("git init of {repo} failed: {}", init.err));
-        }
+        init(x, &repo)?;
     } else if has(x) {
-        return Ok(());
+        // A take that was cut off can have left it without its ref, and the
+        // clean-up drops what no ref names. One that has it needs no write.
+        let named = x.run(&git_local(
+            &repo,
+            &["rev-parse", "--verify", "--quiet", &fetch::keep_ref(commit)],
+        ));
+        if named.ok && named.text() == commit {
+            return Ok(());
+        }
+        return keep(x, &repo, commit);
     }
     // `timeout` runs git, so the command is given git's environment.
     let f = x.run(&Cmd {
@@ -453,8 +475,11 @@ fn refused(commit: &str, r: &Reading, why: Vec<String>) -> State {
 }
 
 /// The refs of `repo.git` but the pin's taken out, so what a review fetched
-/// goes, then `git gc`. Nothing to do when there is no repository yet.
+/// goes, then `git gc`, and what a killed `tehas plugin take` left. Nothing
+/// to do when there is no repository yet.
 pub fn prune(x: &mut dyn Exec, home: &Path, pin: &Pin) -> Result<(), String> {
+    super::take::clear(home, &pin.name)
+        .map_err(|e| format!("what a take left could not be removed: {e}"))?;
     let repo = repo(home, &pin.name);
     if !Path::new(&repo).join("HEAD").is_file() {
         return Ok(());
@@ -535,6 +560,7 @@ pub(super) mod tests {
         fs::write(repo.join("HEAD"), "ref: refs/heads/main\n").unwrap();
         let mut x = Fake::new();
         x.on("cat-file -e", ok(""));
+        x.on("update-ref refs/tehas/", ok(""));
         x.on("ls-tree", ok(""));
         commit_files(&mut x, C, files);
         (home, x)

@@ -19,7 +19,7 @@ upstream.
 `plugins` has shipped, and the release that held it off has lifted it. Its
 word is in `features`, `flags.plugins` follows `TEHAS_PLUGIN`, and its
 settings are public. `TEHAS_PLUGIN=on` or `1` turns the feature on:
-`tehas update` fetches and checks each pinned plugin, the three verbs
+`tehas update` fetches and checks each pinned plugin, the four verbs
 that need the feature run their work, and install.sh installs the
 gate with its unit. The feature's six own settings, `TEHAS_PLUGINS`,
 `TEHAS_PLUGINS_MAX`, `TEHAS_PLUGINS_OFF`, `TEHAS_PLUGIN_GRANTS_<NAME>`,
@@ -33,7 +33,7 @@ With the switch off `tehas plugin` and `tehas plugin --json` still
 answer: each plugin is listed `off`, with the reason that the feature
 needs `TEHAS_PLUGIN=on`, and the adapter the release pins has a row of its
 own with its tag, commit and digests, `ready` when its host and the pinned
-component are installed. The three verbs that need the feature exit
+component are installed. The four verbs that need the feature exit
 78; `tehas plugin check`
 works. With the switch off nothing of the feature is installed and no
 plugin is fetched on a host. There is
@@ -324,6 +324,12 @@ else:
 - A commit with a `.gitattributes` file anywhere is refused: `git archive`
   would apply it, and the files given would not be the files checked.
 - Each skill file must be a regular file in the commit, not a link.
+
+A factory that cannot fetch a plugin itself is handed its code:
+`tehas plugin take <name> <commit>` reads the pinned commit as a git pack
+from standard input ([tehas plugin](/tools-control#tehas-plugin)), and the
+next `tehas update` finds it there and fetches nothing. Such a plugin is
+pinned by its commit, as a version's tag is still asked of the repository.
 
 ### The view and the sign-in
 

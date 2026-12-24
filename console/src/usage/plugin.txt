@@ -2,7 +2,7 @@ tehas plugin: the plugins of this factory, as its settings set them.
 
 With the feature off the list, tehas plugin and its --json form, still
 answers: each plugin is off with the reason that the feature needs
-TEHAS_PLUGIN=on, and the adapter has its own row. The three verbs that
+TEHAS_PLUGIN=on, and the adapter has its own row. The four verbs that
 need the feature exit 78, and check works. With TEHAS_PLUGIN=on the
 verbs run their real work and the list shows what tehas update left.
 
@@ -10,6 +10,7 @@ Usage: tehas plugin [--json]
        tehas plugin review <name> [<commit>|<version>] [--json]
        tehas plugin skills [--chat <chat>] [--json]
        tehas plugin check <dir> [--json]
+       tehas plugin take <name> <commit>  < <pack>
        tehas plugin test <dir> [--filter <text>] [--json]
        tehas plugin -h|--help    print this text and exit 0
 
@@ -95,6 +96,21 @@ check reads a plugin's folder on this machine as review reads a commit: the
 manifest and its skills' text, each ask known and not reserved. It needs no
 settings, runs no git or docker, reaches no network and works with the
 feature off. It reads only regular files of the folder, through no link.
+
+take reads the code of a plugin from standard input in place of the network:
+a git pack of the one commit the settings run the plugin at, whole, with no
+history and nothing else. It is for a factory that cannot fetch the plugin
+itself. The settings are written first, then take is run, then tehas update,
+which finds the commit in ~/tehas/plugins/<name>/repo.git and asks no network
+for the code. A commit that is there whole already is left as it is and the
+pack is not read, so a writer may find its pipe closed: the exit status alone
+counts. The pack is at most 64 MiB, one object of it 32 MiB unpacked, all of
+them 256 MiB and 100,000 in number, and the command has 120 seconds. Nothing
+of a pack it does not take is kept. It approves nothing: the review, the
+grants and the checks of tehas update stay as they are. Exit 0 the commit is
+there; 1 the host failed; 3 the pack is refused, with why; 75 an update or
+another take is running, or the time was over, and the same command may pass
+later; 78 the settings pin no such plugin, or not at that commit.
 
 test runs the built tests of the plugin in a folder on this machine: each
 component of dist/test/*.wasm, in the order of their names, once, in the
