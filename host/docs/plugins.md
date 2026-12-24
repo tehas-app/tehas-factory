@@ -19,7 +19,7 @@ upstream.
 `plugins` has shipped, and the release that held it off has lifted it. Its
 word is in `features`, `flags.plugins` follows `TEHAS_PLUGIN`, and its
 settings are public. `TEHAS_PLUGIN=on` or `1` turns the feature on:
-`tehas update` fetches and checks each pinned plugin, the four verbs
+`tehas update` fetches and checks each pinned plugin, the seven verbs
 that need the feature run their work, and install.sh installs the
 gate with its unit. The feature's six own settings, `TEHAS_PLUGINS`,
 `TEHAS_PLUGINS_MAX`, `TEHAS_PLUGINS_OFF`, `TEHAS_PLUGIN_GRANTS_<NAME>`,
@@ -33,7 +33,7 @@ With the switch off `tehas plugin` and `tehas plugin --json` still
 answer: each plugin is listed `off`, with the reason that the feature
 needs `TEHAS_PLUGIN=on`, and the adapter the release pins has a row of its
 own with its tag, commit and digests, `ready` when its host and the pinned
-component are installed. The four verbs that need the feature exit
+component are installed. The seven verbs that need the feature exit
 78; `tehas plugin check`
 works. With the switch off nothing of the feature is installed and no
 plugin is fetched on a host. There is
@@ -92,8 +92,9 @@ lines. `TEHAS_PLUGINS` also takes [a version](#pin-a-version) in its place.
 setting.
 
 1. **Pin it.** Add `<name>=<url>@<commit>` to `TEHAS_PLUGINS`: at most
-   `TEHAS_PLUGINS_MAX` plugins (42 by default), each an `https://` address. A private repository works only when
-   the adapter's app is installed on it.
+   `TEHAS_PLUGINS_MAX` plugins (42 by default), each an `https://` address. One in
+   [a private repository](#a-plugin-in-a-private-repository) needs the
+   adapter's app installed on it.
 2. **Read what it asks.** `tehas plugin review <name>` fetches the pin and
    prints each ask with the line of [the capability
    table](#what-each-capability-gives), whether the model runs on this host
@@ -123,16 +124,100 @@ setting.
    the rest of the update goes on, and it exits 1 at the end. `tehas
    plugin` shows each plugin's state: `unbuilt`, `ready`, `refused` with
    why, or `off` with the reason its enablement record keeps, for a plugin
-   named on `TEHAS_PLUGINS_OFF`. Once `tehas update` has applied the
-   setting the host serves nothing of the plugin. Until then the listing
-   says the setting is not applied yet. The update says each plugin named
-   there off with that reason, and builds nothing of it.
+   named on `TEHAS_PLUGINS_OFF`. Once `tehas update` or `tehas
+   plugin disable` has applied the setting the host serves nothing of the
+   plugin. Until then the listing says the setting is not applied yet. The
+   update says each plugin named there off with that reason, and builds
+   nothing of it.
 
 A new commit grants nothing until both lines name it again. Run `tehas
 plugin review <name> <commit>` on it first: it says what changed since the
 pin. A grant taken away applies at the next `tehas update`. A plugin taken
 out of `TEHAS_PLUGINS` loses its view, its menu entry and its directory at
 the next update; its rows in the state store stay.
+
+### Turn one on
+
+`tehas plugin enable <address>` does the steps above that write: it takes the
+https address of the plugin's repository, with `@<version>` or `@<commit>`
+after it, or the newest final release when none is named. It shows what `tehas
+plugin review` shows and the lines it writes to `instance.env`, asks for one
+yes, writes them and runs the plugins' step of `tehas update`. The plugin's
+name is the one its manifest gives. Until the yes nothing of the plugin is
+kept on the host.
+
+With plugins off in the factory the lines have `TEHAS_PLUGIN=on` among them,
+and the question names every other plugin that this starts. A plugin that was
+built here before acts with its hooks and skills once the lines are written;
+the rest waits for `tehas update`, which installs the gate. The gate needs
+`TEHAS_DOMAIN` and `TEHAS_PLUGIN_ACCESS`, view or not, and the command says
+when one is missing.
+
+`--tokens` and `--yes` are those of [`update`](#move-one-to-another-version).
+`--yes` answers for no ask that nobody has granted, so a new plugin that asks
+for something needs a person at a terminal. Where a script sets a host up,
+write the lines by hand: the refusal shows them. A view still needs
+`TEHAS_DOMAIN` and `TEHAS_PLUGIN_ACCESS` first: without them the command
+writes nothing and says which is missing.
+
+### Move one to another version
+
+`tehas plugin update <name>` moves a plugin to the newest final release of its
+repository, and not to an older one than the version set. For a plugin that is
+pinned at a commit it says that it cannot tell which is newer. `tehas plugin
+update <name> <version>` moves it to that version, and a whole commit in its
+place to that commit.
+
+It shows what `tehas plugin review` shows of the new commit: what changed,
+each ask and the two lines to write. It names what is asked beyond the grants
+you gave before. After one yes it writes the lines and runs the plugins' step
+of `tehas update`, for every plugin. The commit you were shown is the commit
+that is written: when the tag moves meanwhile, the step refuses the plugin and
+uses nothing of the other commit.
+
+A plugin that asks for the model names how many tokens one run may spend, and
+the yes to the grants is the yes to that number. What is written is the lower
+of the ask and what you gave before, never more: when the new version asks for
+more, the command says so and names the command that gives it. `--tokens
+<number>` gives less, or lifts what you gave as far as the ask.
+
+`--yes <commit>` stands in for the question: the whole commit the version is
+at. It does not answer for an ask that is added or for more tokens; run the
+command without it then. Refused before the question are a version with an ask
+this release cannot grant and one that requires another tehas.
+
+When the settings name that version already and the plugin is not on, after a
+run that was cut short for one, the command runs the plugins' step without a
+question and writes nothing.
+
+### Turn one off
+
+`tehas plugin disable <name>` turns a plugin off at once. It shows the line it
+writes to `TEHAS_PLUGINS_OFF`, asks for one yes, takes the plugin's views off
+the menu and restarts the gate, so everyone signed in to a plugin's view signs
+in again. The pin, the grants, the folder and the runs stay. For a name that
+is on the list already it writes nothing and asks nothing, and turns the
+plugin off if the host still serves it. To turn a plugin on again, run `tehas
+plugin enable` with its address: it comes back at the version it is pinned at,
+from the host's own copy, so its repository need not answer.
+
+`tehas plugin remove <name>` takes the pin, the grants and the folder away.
+The runs stay in the state store.
+
+Neither asks a repository, so a slow network does not hold them up. A plugin
+that needs the one you turn off is weighed again at the next `tehas update`.
+In a script, `--yes <commit>` stands in for the question: it names the whole
+commit that runs, and is refused when another one does or when no grants line
+names one.
+
+Where another program writes this factory's settings, as industry does, these,
+`tehas plugin enable` and `tehas plugin update` end with 78 and write nothing:
+change the plugin there. The mark is `TEHAS_MANAGER_VERSION` or `TEHAS_MANAGER_NAME` in
+`~/.config/tehas/env`.
+There is no switch on such a host for one plugin alone. To stop the views of
+every plugin there now, run `systemctl --user stop
+tehas-plugin-gate.service`. A start that a plugin's hook holds goes on with
+`tehas phase lift <issue>`.
 
 ### Pin a version
 
@@ -154,7 +239,8 @@ name it: `tehas plugin review <name> v1.3.0` prints both lines. Without a
 grants line the plugin is off, and `tehas plugin` says to review it.
 
 Each `tehas update` asks again, all repositories at once and for 10 seconds
-at most, before it fetches anything:
+at most, before it fetches anything. The tokens for repositories the app may
+read come first and take 10 seconds more at most:
 
 | The repository says | The plugin |
 | --- | --- |
@@ -183,15 +269,59 @@ and the update says so.
 A commit pin asks for no tag and compares no version. It is the way to run a
 commit whose tag and manifest differ.
 
-The tag is asked for without an account and without this host's git
-settings, its proxy and its own certificates included. A private repository
-does not answer that. A commit pin works there only where this host's git
-files can fetch the repository. A repository with neither a default branch
-nor the tag answers with an empty list, so a tag deleted there is not
-noticed. A repository that names its commits by SHA-256 cannot be pinned.
+The tag is asked for without this host's git settings, its proxy and its own
+certificates included, and with no account but the one of [a private
+repository](#a-plugin-in-a-private-repository). A repository with neither a
+default branch nor the tag answers with an empty list, so a tag deleted there
+is not noticed. A repository that names its commits by SHA-256 cannot be
+pinned.
 
 A tehas before 2.3 stops with 78 on a version. Before you go back to one,
 write the commit of the grants line in place of the tag.
+
+### A plugin in a private repository
+
+Install the adapter's app on the plugin's repository. Its permission to read
+contents is enough. `tehas update` and `tehas plugin review`, `update` and
+`enable` then ask the code host for a token of the app that reads that
+repository and nothing else, one for each question for tags and one for each
+fetch. git gets it by its environment and sends it to the repository's address
+alone. It is on no command line and in no file. A token takes 10 seconds at
+most. They are made one after another, but those for the tags of an update
+together.
+
+**What it costs.** Where the adapter host makes the factory's own token, it
+reaches the product's repository alone. On a host where no adapter host takes
+the call, it reaches every repository the app is installed on, with all the
+app may do there ([which tokens are
+narrowed](/adapter-app#which-tokens-are-narrowed-and-which-are-not)). With the
+app on a plugin's repository, that can include writing the plugin's source.
+The commit you grant still decides what runs.
+
+An app that `tehas setup --new-app` made can be installed only on the account
+that owns it. For a private plugin of another account, set a credential helper
+in this host's git files and pin a commit, or hand over the code with `tehas
+plugin take`.
+
+- A repository on the app's own code host is asked this way, a public one
+  too. Any other is asked without a token.
+- Where the app is installed, its account is the only one tried: no credential
+  helper and no other program of this host is asked, not for a proxy's
+  password either. If no token can be had, the command says so and goes on as
+  if the app were not installed.
+- Where it is not, the repository is fetched as before, with a helper that you
+  set. The tag of a version is then asked for without an account, so pin a
+  commit.
+- Where the app is installed, an address that this host's git settings send
+  to another one (`insteadOf`) gets no token, and no helper is asked for it
+  either.
+- The code host's certificate is always checked when a token goes out, and no
+  redirect is followed: name a repository that moved by its new address.
+- An instance with `TEHAS_ADAPTER_UPSTREAM` set holds no key of the app and
+  cannot fetch a private plugin this way.
+
+A refusal says what is missing. Where the code host hides a repository, it
+does not tell one that is private from one that is not there.
 
 ### What the model costs
 
@@ -250,12 +380,17 @@ What to weigh:
 
 ### A skill's file
 
-A skill is a Markdown file under `skills/`, at most 8192 bytes. It opens
-with a frontmatter that says the line a chat shows for it and the chats it
-shows in:
+A skill is a folder `skills/<name>/` with a Markdown file `SKILL.md`, of at
+most 8192 bytes. The manifest names it by the folder, `skills/<name>`, and
+asks `skill:<name>`. A path to a `.md` file under `skills/` is still taken.
+A name is 1 to 64 characters of `a-z`, `0-9` and single hyphens, with none
+first or last. The file opens with a frontmatter of the
+[Agent Skills specification](https://agentskills.io/specification), and says
+the chats the skill shows in:
 
 ```
 ---
+name: interview
 description: Interview the person, one question at a time
 chats: [obeya, assistant]
 ---
@@ -263,7 +398,11 @@ chats: [obeya, assistant]
 
 - Each line is `key: value`, with a space after the colon. `key:value`
   is not read as a key.
-- `description` is one line of at most 120 characters, not blank. Quote it
+- `name` is the folder's name; another is refused. A file without it is
+  still taken, and `tehas plugin check` says in a `note:` line that std5
+  asks for it.
+- `description` is one line of at most 1024 characters, not blank. A chat
+  gets a longer one than 120 cut, with an ellipsis. Quote it
   with `"` or `'` when it holds `: ` or ` #`, starts with a YAML sign such
   as `-`, `[`, `{`, `>`, `|`, `*`, `&`, `!`, `#` or `?`, or ends with `:`.
   A quoted value holds no backslash and no inner quote of its own kind.
@@ -275,7 +414,7 @@ chats: [obeya, assistant]
   the plugin standard's grammar: lowercase letters, digits and single
   hyphens, a letter first and no hyphen last, at most 64 characters; the
   word `annex` is reserved. A skill with no `chats` shows in no chat; the
-  plugin is not refused. An empty list, `chats: []`, is refused.
+  plugin is not refused, and `tehas plugin check` says so in a `note:` line. An empty list, `chats: []`, is refused.
 - Changed in 2.1: `wizard` is no chat, as 2.1 drops industry's ticket
   wizard (tehas-app/tehas-factory#4886). A skill that still lists it is
   not refused: the name is ignored, the skill shows in its other chats,
@@ -284,6 +423,10 @@ chats: [obeya, assistant]
   are deprecated for removal in v3.0: take `wizard` out of `chats`.
 - `description` holds no HTML, by the same rule as the text below: a
   `<` with a letter, `/`, `!` or `?` right after it is refused.
+- `license`, `compatibility` (at most 500 characters), `allowed-tools` and
+  `metadata` (`key: value` lines indented alike; a key of letters, digits and `._-`,
+  each value a string) are the
+  specification's optional fields. They are taken and not used.
 - Any other key, a missing `description`, or a chat name off the grammar
   refuses the plugin at `tehas update`, and the reason names the field. A
   name on the grammar is accepted even when the host has no annex of it:

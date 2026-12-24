@@ -2,14 +2,18 @@ tehas plugin: the plugins of this factory, as its settings set them.
 
 With the feature off the list, tehas plugin and its --json form, still
 answers: each plugin is off with the reason that the feature needs
-TEHAS_PLUGIN=on, and the adapter has its own row. The four verbs that
-need the feature exit 78, and check works. With TEHAS_PLUGIN=on the
+TEHAS_PLUGIN=on, and the adapter has its own row. The seven verbs that
+need the feature exit 78, and check and enable work. With TEHAS_PLUGIN=on the
 verbs run their real work and the list shows what tehas update left.
 
 Usage: tehas plugin [--json]
        tehas plugin review <name> [<commit>|<version>] [--json]
        tehas plugin skills [--chat <chat>] [--json]
        tehas plugin check <dir> [--json]
+       tehas plugin enable <address>[@<version>|@<commit>] [--tokens <number>] [--yes <commit>]
+       tehas plugin disable <name> [--yes <commit>]
+       tehas plugin remove <name> [--yes <commit>]
+       tehas plugin update <name> [<version>|<commit>] [--tokens <number>] [--yes <commit>]
        tehas plugin take <name> <commit>  < <pack>
        tehas plugin test <dir> [--filter <text>] [--json]
        tehas plugin -h|--help    print this text and exit 0
@@ -97,6 +101,60 @@ manifest and its skills' text, each ask known and not reserved. It needs no
 settings, runs no git or docker, reaches no network and works with the
 feature off. It reads only regular files of the folder, through no link.
 
+enable turns a plugin on from the https address of its repository, at a
+version, a commit or, with none named, the newest final release. It takes
+the plugin's name from the manifest, shows what review shows and the lines
+it writes to instance.env, asks for one yes and runs the plugins' step of
+tehas update. A plugin on TEHAS_PLUGINS_OFF comes back at the version it is
+pinned at when none is named. With plugins off in this factory it turns them
+on, names each other plugin that starts with it, and says so of one that was
+built here before: its hooks and skills act at once, everything else after
+tehas update. A no leaves nothing of the plugin on the host.
+
+--tokens and --yes are as for update: --yes answers for no ask that was not
+granted before, so a new plugin that asks for something needs a person, and
+for no other plugin that starts too. Exit 0 written, or on in the settings
+already; 64 no address that the settings take, or the plugin is on already
+at another version, with other tokens or not granted yet, which is for
+update; 1, 3, 75 and 78 as update.
+
+disable turns a plugin off at once: it adds the name to TEHAS_PLUGINS_OFF in
+instance.env, takes its views off the menu and restarts the gate. Its pin,
+its grants, its folder and its runs stay. remove takes its pin, its grants
+and its name on TEHAS_PLUGINS_OFF out of instance.env, and its folder off
+this host; its runs stay. Both show the lines first and ask for one yes.
+--yes <commit> stands in for it, with the whole commit that runs. Everyone
+signed in to a plugin's view signs in again. A name on the list already is
+not written again, and is turned off without a question if the host still
+serves it. Neither
+asks a network. A plugin that needs the one turned off is weighed again at
+the next tehas update. Exit 0 written, or off already; 1 the host failed;
+3 --yes names another commit, or no grants line names the one that runs; 64
+no such plugin; 75 no yes, an update, a take or another change runs, or
+instance.env changed meanwhile; 78 the settings are refused, or another
+program writes them. With any status but 0 and 1 nothing is written.
+
+update moves a plugin to another version, or to a commit: with none named,
+to the newest final release its repository has, and not to an older one than
+the version set. Of a plugin pinned at a commit it says that it cannot tell.
+It shows what review shows of that commit and what is asked beyond the
+grants, asks for one yes, writes the two lines review names and runs the
+plugins' step of tehas update, for every plugin. What is written is the
+commit that was shown, also when the tag moves meanwhile. When the settings
+say so already and the plugin is not on, it runs the step without a question
+and writes nothing.
+
+The model's tokens are the lower of what the plugin asks for and what it
+had: the yes to the grants is the yes to the number shown. --tokens <number>
+gives less, or lifts what it had as far as the ask. --yes <commit> stands in
+for the question, with the whole commit the version is at, and not when an
+ask is added or the tokens go up. An ask that is not grantable is refused.
+
+Exit 0 written, or there already; 1 the repository did not answer or has no
+such tag, the host failed, or the step refused this plugin; 3 refused, with
+why, or --yes does not answer for it; 64, 75 and 78 as disable. Nothing is
+written with 3, 64, 75 and 78.
+
 take reads the code of a plugin from standard input in place of the network:
 a git pack of the one commit the settings run the plugin at, whole, with no
 history and nothing else. It is for a factory that cannot fetch the plugin
@@ -109,8 +167,9 @@ them 256 MiB and 100,000 in number, and the command has 120 seconds. Nothing
 of a pack it does not take is kept. It approves nothing: the review, the
 grants and the checks of tehas update stay as they are. Exit 0 the commit is
 there; 1 the host failed; 3 the pack is refused, with why; 75 an update or
-another take is running, or the time was over, and the same command may pass
-later; 78 the settings pin no such plugin, or not at that commit.
+another take or a change of a plugin is running, or the time was over, and
+the same command may pass later; 78 the settings pin no such plugin, or not at
+that commit.
 
 test runs the built tests of the plugin in a folder on this machine: each
 component of dist/test/*.wasm, in the order of their names, once, in the
@@ -127,5 +186,5 @@ or no test.
 
 Exit: 0 listed, checked, or reviewed and not refused; 1 the fetch or the
 read failed; 3 refused, with why; 64 a bad argument or a name TEHAS_PLUGINS
-does not hold; 78 the feature is off, for every verb but the list and
-check, or the instance settings are missing or malformed.
+does not hold; 78 the feature is off, for every verb but the list,
+check and enable, or the instance settings are missing or malformed.

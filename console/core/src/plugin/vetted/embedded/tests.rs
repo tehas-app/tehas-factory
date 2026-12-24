@@ -1167,6 +1167,22 @@ fn a_long_path_in_the_index_is_shown_cut_and_quoted() {
 }
 
 #[test]
+fn a_skill_named_by_its_folder_is_found_in_the_root() {
+    let m = manifest(
+        "panel",
+        &["product", "skill:guide"],
+        &json!({"skills": ["skills/guide"]}).to_string(),
+    );
+    let lacks = refusals(&root_files("panel", &[(MANIFEST, &m)]));
+    let has = [(MANIFEST, &m[..]), ("skills/guide/SKILL.md", b"x")];
+    read(&root_files("panel", &has));
+    assert!(
+        lacks.iter().any(|e| e.contains("names the skill")),
+        "{lacks:?}"
+    );
+}
+
+#[test]
 fn a_skill_the_root_lacks_is_shown_quoted() {
     let m = manifest(
         "panel",

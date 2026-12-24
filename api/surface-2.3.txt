@@ -30,3 +30,13 @@ field plugin-review.version
 field plugin.plugins[].version
 field plugin.plugins[].version_note
 command plugin take
+command plugin disable
+flag plugin disable --yes
+command plugin remove
+flag plugin remove --yes
+command plugin update
+flag plugin update --yes
+flag plugin update --tokens
+command plugin enable
+flag plugin enable --tokens
+flag plugin enable --yes

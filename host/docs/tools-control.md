@@ -376,6 +376,10 @@ cannot be used, which changes nothing.
 tehas plugin [--json]
 tehas plugin review <name> [<commit>|<version>] [--json]
 tehas plugin check <dir> [--json]
+tehas plugin enable <address>[@<version>|@<commit>] [--tokens <number>] [--yes <commit>]
+tehas plugin disable <name> [--yes <commit>]
+tehas plugin remove <name> [--yes <commit>]
+tehas plugin update <name> [<version>|<commit>] [--tokens <number>] [--yes <commit>]
 tehas plugin take <name> <commit> < <pack>
 tehas plugin test <dir> [--filter <text>] [--json]
 ```
@@ -389,6 +393,14 @@ checks its manifest, skills and `dist/`, then prunes the repository to the
 pin's commit. It builds no image and runs no container. A plugin that
 breaks a rule is refused and left off, and the update exits 1 at the end. A
 plugin taken out of `TEHAS_PLUGINS` loses its directory.
+
+`enable` writes `instance.env` after one yes and turns a plugin on from the
+address of its repository ([Turn one on](/plugins#turn-one-on)). `disable` and
+`remove` write it after one yes and turn the plugin
+off at once ([Turn one off](/plugins#turn-one-off)). `update` writes it after
+one yes and moves a plugin to another version ([Move one to another
+version](/plugins#move-one-to-another-version)). [Their
+statuses](/contract#tehas-plugin).
 
 `take` reads the code of a plugin from standard input in place of the
 network: a git pack of the one commit the settings run it at, whole, with
@@ -586,7 +598,8 @@ that the engine parses the code and the plugin's tests pass, each library
 against its upstream, the audit of each module, and each import of
 `solid-js` and `@solidjs/web` against the kit's exports.
 
-With the feature off the four verbs that need it exit 78. The
+With the feature off the seven verbs that need it exit 78, and `enable`
+turns it on. The
 list, `tehas plugin [--json]`, still answers with 0: it shows each plugin
 `off`, with the reason that the feature needs `TEHAS_PLUGIN=on`, and the
 adapter's row. It reads no state, no enablement record and no runs for
@@ -608,8 +621,8 @@ must be mode 600; with an upstream named it reads the client id alone, and the
 industry's gateway holds the secret. Off, it says so and ends 0. A setting or a client file
 missing or malformed ends it with 78, and systemd does not start it again;
 any other end is restarted after 5 seconds. A restart signs everyone out.
-The gate reads its settings once, when it starts, so `tehas update` restarts
-it when it is running (`systemctl --user try-restart`): a changed
+The gate reads its settings once, when it starts, so `tehas update`, `tehas
+plugin disable` and `tehas plugin remove` restart it when it is running (`systemctl --user try-restart`): a changed
 `TEHAS_PLUGIN_ACCESS`, `TEHAS_REPO`, pin or grant applies, and everyone
 signed in signs in again. A restart that fails is said, and the update goes
 on.

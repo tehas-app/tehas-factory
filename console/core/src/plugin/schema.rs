@@ -390,6 +390,21 @@ fn the_samples_of_tehas_plugin_skills_fit_its_schema() {
         b["skills"][0][field] = v;
         assert!(!fits(&b, &s), "{field}");
     }
+    // A skill's id, here and as a grant, is what the reader takes (#5728).
+    let p = api("plugin.schema.json");
+    let (whole, over) = ("a".repeat(64), "a".repeat(65));
+    for id in ["grill", "greet2", "a-name-of-more-than-16", "a--b", &whole]
+        .into_iter()
+        .chain(["", "a_b", "Grill", "greet2-", "greet2--b", &over])
+    {
+        let mut one = sample.clone();
+        one["skills"][0]["id"] = json!(id);
+        let mut granted = api("plugin.sample.json");
+        granted["plugins"][0]["grants"][0] = json!(format!("skill:{id}"));
+        let takes = crate::plugin::is_skill_id(id);
+        assert_eq!(fits(&one, &s), takes, "{id}");
+        assert_eq!(fits(&granted, &p), takes, "skill:{id}");
+    }
     // A skill's text may be as long as a skill's file.
     let mut long = sample.clone();
     long["skills"][0]["text"] = json!("x".repeat(8192));

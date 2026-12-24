@@ -185,6 +185,20 @@ fn analytics_status(code: Option<i32>, signal: Option<i32>) -> u8 {
     }
 }
 
+/// `tehas plugin`, with what this program brings to it.
+pub(crate) fn plugin(rest: &[String], uid: &str, bash: &str) -> u8 {
+    tehas_ops::plugin::main(
+        rest,
+        &tehas_ops::plugin::Caller {
+            operator: plugin_operator().as_deref(),
+            uid,
+            bash,
+            fetch: &crate::wiring::vetted_asset,
+            check: &crate::vetted_check,
+        },
+    )
+}
+
 /// The plugins' operator program that `tehas plugin test` runs, beside this
 /// one in the same directory, as the dispatcher finds the programs of
 /// libexec beside itself. None when this program cannot find itself.
@@ -220,7 +234,8 @@ pub fn tehas(given: &[String]) -> u8 {
         "console" => console::main(rest),
         "api" => api::main(rest),
         "labels" => labels::main(rest),
-        "plugin" => tehas_ops::plugin::main(rest, plugin_operator().as_deref()),
+        // The verbs that need no settings; the others come by `run`.
+        "plugin" => plugin(rest, "", "bash"),
         "host-message" => host_message::main(rest),
         "remote" => remote::main(rest),
         "resume" => holds::resume(rest),

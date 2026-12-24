@@ -122,13 +122,12 @@ pub fn fetched(x: &mut dyn Exec, home: &Path, pin: &Pin, commit: &str) -> Result
     // `timeout` runs git, so the command is given git's environment.
     let f = x.run(&Cmd {
         git: Git::Fetch,
+        asks: Some(pin.url.clone()),
         ..Cmd::new("timeout", fetch::fetch(&repo, &pin.url, commit))
     });
     if !f.ok {
-        return Err(format!(
-            "the fetch of {commit} failed: {}",
-            super::quoted(&f.err)
-        ));
+        let why = f.why.unwrap_or_else(|| super::quoted(&f.err));
+        return Err(format!("the fetch of {commit} failed: {why}"));
     }
     if !has(x) {
         return Err(format!("the fetch did not bring the commit {commit}"));
@@ -196,7 +195,7 @@ pub fn skill_file(
 ) -> Result<skill::File, String> {
     let bytes = blob(x, &repo(home, name), commit, path, skill::BYTES_MAX as u64)?
         .ok_or_else(|| format!("{}: not in the commit", super::quoted(path)))?;
-    skill::read(&bytes).map_err(|why| format!("{}: {why}", super::quoted(path)))
+    skill::read(&bytes, path).map_err(|why| format!("{}: {why}", super::quoted(path)))
 }
 
 /// A commit's manifest as read.
@@ -214,9 +213,10 @@ pub struct Reading {
     pub dist_files: Vec<(String, Vec<u8>)>,
     /// Each rule the commit breaks.
     pub refusals: Vec<String>,
-    /// What the commit still names that the host ignores, each a line to
-    /// show: a skill's chat that 2.1 drops. Deprecated for removal in v3.0,
-    /// when such a name is a refusal.
+    /// What is said of a commit that is not refused, each a line to show: a
+    /// skill with no name or that no chat shows, and a skill's chat that 2.1
+    /// drops. The last is deprecated for removal in v3.0, when such a name
+    /// is a refusal.
     pub notes: Vec<String>,
 }
 
@@ -335,14 +335,10 @@ pub fn reading(file: &mut File, name: &str, whole: &str, place: &str) -> Result<
     };
     for path in &m.skills {
         let said = match file(path, skill::BYTES_MAX as u64) {
-            Ok(Some(b)) => match skill::read(&b) {
+            Ok(Some(b)) => match skill::read(&b, path) {
                 Ok(f) => {
-                    r.notes.extend(f.ignored.iter().map(|c| {
-                        format!(
-                            "skill {}: the {c} chat is gone from 2.1 and is ignored",
-                            super::quoted(path)
-                        )
-                    }));
+                    let of = |n| format!("skill {}: {n}", super::quoted(path));
+                    r.notes.extend(f.notes().into_iter().map(of));
                     None
                 }
                 Err(why) => Some(why),
@@ -463,7 +459,7 @@ fn prepared(
 /// #4145: what the manifest requires of tehas, held to the release this
 /// home runs, as `docs/version.txt` names it. Fails closed: no release
 /// named leaves a plugin that requires tehas off.
-fn tehas_unmet(home: &Path, m: &Manifest) -> Option<String> {
+pub fn tehas_unmet(home: &Path, m: &Manifest) -> Option<String> {
     let text = fs::read_to_string(home.join("docs/version.txt")).unwrap_or_default();
     requires::tehas_unmet(&m.requires, requires::line_of(&text))
 }
