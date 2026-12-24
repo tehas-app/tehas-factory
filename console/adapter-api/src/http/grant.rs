@@ -1000,6 +1000,53 @@ impl Call {
     }
 }
 
+/// The bytes the longest value of `ty` takes in a JSON body, its quotes
+/// and escapes among them: the bounds [`rules::typed`] holds a value to.
+/// Where a kind lets a quote stand, each byte may be one and takes two.
+fn longest(ty: Type) -> usize {
+    let quoted = !matches!(ty, Type::Number | Type::Bool);
+    2 * usize::from(quoted)
+        + match ty {
+            Type::Number => 10,
+            Type::BigId => 20,
+            Type::Sha => 40,
+            Type::Ref | Type::Tag | Type::Filename => 2 * 255,
+            Type::Label => 50,
+            Type::Login => 39 + "[bot]".len(),
+            Type::Datetime => 20,
+            Type::Text(most) => 2 * most as usize,
+            Type::Bool => 5,
+            Type::Cursor => 256,
+        }
+}
+
+/// The most bytes the body that asks the document `name`, of the text
+/// `text`, takes with `variables` filled, by their declared types: the gate
+/// holds the whole body to its cap at each send, and the load the text
+/// alone. A list's bytes are those of `words`, the only values it can hold,
+/// each once, or `null`; a list of no such words has no longest value, so it
+/// counts as `null` and the answer is the least of the most.
+pub fn longest_body(
+    name: &str,
+    text: &str,
+    variables: &[(&str, Type, Option<Vec<&str>>)],
+) -> usize {
+    let bytes = |v: serde_json::Value| v.to_string().len();
+    let filled: usize = variables
+        .iter()
+        .map(|(name, ty, words)| {
+            // The name in quotes, the colon and the comma.
+            let value = match words {
+                Some(words) => bytes(serde_json::json!(words)).max("null".len()),
+                None => longest(*ty),
+            };
+            bytes(serde_json::json!(name)) + 1 + value + 1
+        })
+        .sum();
+    let bare = serde_json::json!({"query": text, "operationName": name, "variables": {}});
+    bytes(bare) + filled.saturating_sub(1)
+}
+
 /// Why graphql route `r` of `op` breaks the rules of one, `before` the
 /// routes of its call before it and `cap` the most bytes its body may
 /// hold: a path with a variable or a query key; a variable of the text with no source,
@@ -1128,6 +1175,32 @@ mod tests {
         }
         assert!(Origin::new("api", "https://a.example", true, &[], Body::None).is_err());
         assert!(Origin::new("api", "https://a.example", true, &["get"], Body::None).is_err());
+    }
+
+    #[test]
+    fn the_longest_body_is_the_one_sent_with_the_longest_values() {
+        let asked = [
+            ("owner", Type::Text(3), None),
+            ("n", Type::Number, None),
+            ("use", Type::Bool, None),
+            ("after", Type::Cursor, None),
+            ("states", Type::Text(9), Some(vec!["OPEN", "CLOSED"])),
+            ("labels", Type::Text(9), Some(Vec::new())),
+        ];
+        let sent = serde_json::json!({
+            "query": "query Q { a(b: \"c\") }",
+            "operationName": "Q",
+            "variables": {
+                "owner": "\"\"\"",
+                "n": 9_999_999_999_u64,
+                "use": false,
+                "after": "x".repeat(256),
+                "states": ["OPEN", "CLOSED"],
+                "labels": null,
+            }
+        });
+        let text = "query Q { a(b: \"c\") }";
+        assert_eq!(longest_body("Q", text, &asked), sent.to_string().len());
     }
 
     #[test]

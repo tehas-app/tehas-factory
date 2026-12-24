@@ -30,8 +30,10 @@ const LAYERS: &[&[&str]] = &[
     ],
     &["tehas-mcp", "tehas-dispatch", "tehas-cycle"],
     &["tehas-ops"],
-    &["tehas-plugin", "tehas-xtask"],
+    &["tehas-plugin"],
     &["tehas-adapter", "tehas-plugin-gate", "console"],
+    // The repository's own tools, which nothing that ships depends on.
+    &["tehas-xtask"],
 ];
 
 /// The pure crates, and the only outside crates they may use.

@@ -1700,7 +1700,7 @@ impl p::Blueprints for Remote {
         self.got("attachments-in", &(text,))
     }
     fn fetch(&mut self, a: &p::AttachmentId, limit: u64, into: &mut dyn std::io::Write) -> p::Did {
-        self.sink("fetch", &(a, limit), limit, into)
+        self.sink("fetch", &(a, crossed(limit)), limit, into)
     }
     fn delta(&mut self, from: Option<&p::Cursor>, bound: p::Bound) -> p::Got<p::BlueprintDelta> {
         self.got("delta", &(from, bound))
@@ -1743,6 +1743,13 @@ impl p::BlueprintWrites for Remote {
     }
 }
 
+/// A byte limit as the socket carries it: a frame's numbers end at the
+/// largest signed one, and no stream is as long as that, so a wider limit
+/// crosses as that number and bounds the same bytes.
+fn crossed(limit: u64) -> u64 {
+    limit.min(i64::MAX as u64)
+}
+
 impl p::CodeHost for Remote {
     fn untold(&self) -> Vec<p::Untold> {
         self.untold_said()
@@ -1757,8 +1764,8 @@ impl p::CodeHost for Remote {
         // The file is the ports' own value, not a sink's stream: it is
         // gathered, and a host that streams past the limit is answered
         // the ports' too large with nothing taken.
-        let args =
-            encode(&(path, at, limit)).map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))?;
+        let args = encode(&(path, at, crossed(limit)))
+            .map_err(|_| p::Outcome::Refused(p::Refusal::Invalid))?;
         let bound = StreamBound {
             max_bytes: limit,
             into: None,
@@ -1843,10 +1850,10 @@ impl p::CodeHost for Remote {
         limit: u64,
         into: &mut dyn std::io::Write,
     ) -> p::Did {
-        self.sink("download", &(tag, file, limit), limit, into)
+        self.sink("download", &(tag, file, crossed(limit)), limit, into)
     }
     fn archive(&mut self, at: &p::CommitId, limit: u64, into: &mut dyn std::io::Write) -> p::Did {
-        self.sink("archive", &(at, limit), limit, into)
+        self.sink("archive", &(at, crossed(limit)), limit, into)
     }
     fn delta(&mut self, from: Option<&p::Cursor>, bound: p::Bound) -> p::Got<p::ChangeDelta> {
         self.got("delta", &(from, bound))
@@ -1860,7 +1867,7 @@ impl p::CodeHost for Remote {
             .map(p::Remote::new)
     }
     fn diff(&mut self, no: p::ChangeNo, limit: u64, into: &mut dyn std::io::Write) -> p::Did {
-        self.sink("diff", &(no, limit), limit, into)
+        self.sink("diff", &(no, crossed(limit)), limit, into)
     }
     fn merge_ways(&mut self) -> p::Got<p::MergeWays> {
         self.got("merge-ways", &())

@@ -1919,12 +1919,18 @@ impl wh::Host for Data {
                     Some(&shipped_answers()),
                 ) {
                     Checked::Pass => {}
-                    Checked::Cut { body, cut } => {
+                    Checked::Cut { body, cut, moved } => {
                         // The cut body is the answer's own bytes with
-                        // the refused references spliced down to their
-                        // coordinates: the line names the count of the
-                        // nodes cut and nothing else of the answer.
-                        eprintln!("adapter[{}]: {}", self.instance, cut_line(cut));
+                        // the refused references and the moved tickets
+                        // spliced down to their coordinates: a line names
+                        // the count of each and nothing else of the
+                        // answer.
+                        if cut > 0 {
+                            eprintln!("adapter[{}]: {}", self.instance, cut_line(cut));
+                        }
+                        if moved > 0 {
+                            eprintln!("adapter[{}]: {}", self.instance, moved_line(moved));
+                        }
                         // A `content-length` on the answer names the
                         // body the cut just replaced, and would tell
                         // the size of the dropped content: the adapter
@@ -2317,29 +2323,13 @@ fn table_beside(
             routes::ROUTES
         )));
     }
-    let documents =
-        one.entry.operations.as_ref().ok_or_else(|| {
-            refused("the vetted entry declares no operations to hold".to_string())
-        })?;
-    let origins = one
-        .entry
-        .origins
-        .as_ref()
-        .ok_or_else(|| refused("the vetted entry declares no origins to grant".to_string()))?;
-    let reach = one.entry.reach.as_ref().ok_or_else(|| {
-        refused("the vetted entry holds no reach to fit the table under".to_string())
-    })?;
+    let entry = FromEntry::of(&one.entry).map_err(refused)?;
     if repository.is_some_and(|r| !tehas_core::release::repo_ok(r)) {
         return Err(refused(format!(
             "TEHAS_REPO {} is not owner/name",
             repository.unwrap_or_default()
         )));
     }
-    let entry = FromEntry {
-        documents,
-        origins,
-        reach,
-    };
     let operations = read(operations::OPERATIONS)?;
     let table = Table::load(&routes, operations.as_deref(), &entry, repository).map_err(refused)?;
     if table.uses_instance {

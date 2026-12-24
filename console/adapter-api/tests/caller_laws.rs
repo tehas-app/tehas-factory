@@ -1735,6 +1735,83 @@ fn a_sink_stream_is_written_as_it_is_read() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The bytes one call answered with a site whose host is in the test.
+type Bytes = tehas_ports::Got<Vec<u8>>;
+
+/// Runs `ask` against a host that streams four bytes, and holds the call
+/// it sent to `method` and `args`.
+fn crosses(method: &str, args: Item, ask: fn(&AdapterSite) -> Bytes) {
+    eprintln!("the call {method}");
+    let (dir, listener) = listening("wide-limit", Socket::Dispatch);
+    let at = dir.clone();
+    let caller = std::thread::spawn(move || {
+        let site = AdapterSite::connect(&at, Socket::Dispatch, Ok(None))
+            .expect("the host answers the realms");
+        ask(&site)
+    });
+    let mut host = Host::accept(&listener);
+    let call = open_handle(&mut host, method);
+    assert_eq!(call.body.get("args"), Some(args));
+    host.send(Kind::Chunk, call.call, Body::bytes(b"abcd".to_vec()));
+    assert_eq!(host.recv().kind, Kind::Ack);
+    let did = encode(&tehas_ports::Did::Ok(())).expect("an answer in the subset");
+    host.end_ok(call.call, did);
+    assert_eq!(
+        caller.join().expect("the call returns"),
+        Ok(b"abcd".to_vec())
+    );
+    drop(host);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A caller that wants the whole of a file names the widest limit the
+/// ports have. It is wider than a number of a frame, and each call with a
+/// limit is made all the same, with the widest number a frame has.
+#[test]
+fn the_widest_limit_of_the_ports_crosses_the_socket() {
+    use tehas_ports::{Actor, AttachmentId, Caller, ChangeNo, CommitId, RepoPath, Rev, Scope};
+    const BY: Actor = Actor::Ours(Scope::Full);
+    fn read(ask: impl FnOnce(&mut Vec<u8>) -> tehas_ports::Did) -> Bytes {
+        let mut into = Vec::new();
+        ask(&mut into).map(|()| into)
+    }
+    fn code(site: &AdapterSite) -> Box<dyn tehas_ports::CodeHost + Send> {
+        site.code_host(&BY, Caller::new("test.caller"))
+            .expect("the host gives a handle")
+    }
+    let picture = AttachmentId::new("a1");
+    let path = RepoPath::new("VERSION").expect("a path");
+    let commit = CommitId::new("abc1234").expect("a commit");
+    let no = ChangeNo::new(7).expect("a number");
+    let item = |args: Result<Item, String>| args.expect("an item");
+    let wide = i64::MAX;
+    crosses("fetch", item(encode(&(&picture, wide))), |site| {
+        let mut h = site
+            .blueprints(&BY, Caller::new("test.caller"))
+            .expect("the host gives a handle");
+        read(|into| h.fetch(&AttachmentId::new("a1"), u64::MAX, into))
+    });
+    let at = Rev::Commit(commit.clone());
+    crosses("file", item(encode(&(&path, at, wide))), |site| {
+        let path = RepoPath::new("VERSION").expect("a path");
+        let at = Rev::Commit(CommitId::new("abc1234").expect("a commit"));
+        code(site).file(&path, &at, u64::MAX)
+    });
+    let asset = (tag_name("v1"), file_name("README"), wide);
+    crosses("download", item(encode(&asset)), |site| {
+        let (tag, file) = (tag_name("v1"), file_name("README"));
+        read(|into| code(site).download(&tag, &file, u64::MAX, into))
+    });
+    crosses("archive", item(encode(&(&commit, wide))), |site| {
+        let at = CommitId::new("abc1234").expect("a commit");
+        read(|into| code(site).archive(&at, u64::MAX, into))
+    });
+    crosses("diff", item(encode(&(no, wide))), |site| {
+        let no = ChangeNo::new(7).expect("a number");
+        read(|into| code(site).diff(no, u64::MAX, into))
+    });
+}
+
 /// A host that streams past the limit the call named is cut where the
 /// caller reads it: the answer is the ports' too large, what was written
 /// stays written, and the connection ends with the call. A caller

@@ -24,7 +24,7 @@
 
 use std::collections::BTreeMap;
 
-use tehas_adapter_api::http::grant::{Kind, Operation, Route, Type, Var};
+use tehas_adapter_api::http::grant::{longest_body, Kind, Operation, Route, Type, Var};
 use tehas_adapter_api::sockets::{Port, Socket};
 use tehas_core::features::{release_routes_sha256, AdapterPin};
 use tehas_core::plugin::dist::{self, operations, routes};
@@ -72,6 +72,107 @@ struct FromEntry<'a> {
     documents: &'a BTreeMap<String, String>,
     origins: &'a [vetted::Origin],
     reach: &'a tehas_ports::Reach,
+}
+
+impl<'a> FromEntry<'a> {
+    /// The words of `entry` the load reads, or which of them it lacks.
+    fn of(entry: &'a vetted::Entry) -> Result<Self, String> {
+        let lacks = |what: &str| format!("the vetted entry {what}");
+        Ok(FromEntry {
+            documents: (entry.operations.as_ref())
+                .ok_or_else(|| lacks("declares no operations to hold"))?,
+            origins: (entry.origins.as_ref())
+                .ok_or_else(|| lacks("declares no origins to grant"))?,
+            reach: (entry.reach.as_ref())
+                .ok_or_else(|| lacks("holds no reach to fit the table under"))?,
+        })
+    }
+}
+
+/// One line for each set of answer words this host holds otherwise than
+/// `answers`, the entry's own: the vetting tool reads a document by the
+/// entry's words, and the running host reads its answer by
+/// [`shipped_answers`]. A document can so pass the tool and have its answer
+/// held, or the other way round, wherever it asks one of the words named.
+pub fn answers_otherwise(answers: &tehas_ports::Answers) -> Vec<String> {
+    let host = shipped_answers();
+    let roots = |a: &tehas_ports::Answers| -> Vec<String> {
+        let root = |(name, root)| format!("{name} as {root:?}");
+        a.roots.iter().map(root).collect()
+    };
+    let one = |word: &String| vec![word.clone()];
+    [
+        ("data", one(&host.data), one(&answers.data)),
+        ("roots", roots(&host), roots(answers)),
+        ("identity.at", host.identity.at, answers.identity.at.clone()),
+        ("identity.number", one(&host.identity.number), one(&answers.identity.number)),
+        ("identity.name", one(&host.identity.name), one(&answers.identity.name)),
+        ("references", host.references, answers.references.clone()),
+        ("accounts", host.accounts, answers.accounts.clone()),
+        ("account_keys", host.account_keys, answers.account_keys.clone()),
+        ("self_keys", host.self_keys, answers.self_keys.clone()),
+        ("stub_keys", host.stub_keys, answers.stub_keys.clone()),
+        ("bare_keys", host.bare_keys, answers.bare_keys.clone()),
+        ("connection", host.connection, answers.connection.clone()),
+        ("items", one(&host.items), one(&answers.items)),
+        ("linked", host.linked, answers.linked.clone()),
+        ("cut", host.cut.into_iter().collect(), answers.cut.iter().cloned().collect()),
+    ]
+    .into_iter()
+    .filter_map(|(set, host, entry)| {
+        let alone = |a: &[String], b: &[String]| {
+            let more: Vec<&str> = a.iter().filter(|w| !b.contains(w)).map(|w| w.as_str()).collect();
+            if more.is_empty() { "nothing".to_string() } else { more.join(", ") }
+        };
+        let (host_alone, entry_alone) = (alone(&host, &entry), alone(&entry, &host));
+        (host_alone != entry_alone).then(|| {
+            format!("the host reads answers by its own words: {set}: the host alone has {host_alone}, the entry alone {entry_alone}")
+        })
+    })
+    .collect()
+}
+
+/// Why this host would not serve the table `routes` and its `operations`
+/// under `entry`, or nothing where it would: the load itself, with no
+/// repository told, and after it the size of each question. The load holds
+/// a document's text to the cap of a body; a send holds the whole body to
+/// it, so a document whose longest values take it past the cap would load
+/// and then fail for some projects alone. The vetting tool asks this before
+/// it writes an entry (`cargo xtask adapter-vet`).
+pub fn refuses_table(
+    routes: &[u8],
+    operations: Option<&[u8]>,
+    entry: &vetted::Entry,
+) -> Option<String> {
+    let checked = || {
+        let entry = FromEntry::of(entry)?;
+        Table::load(routes, operations, &entry, None)?;
+        let read = dist::read_adapter(routes, operations, Some(entry.reach))?;
+        for r in &read.routes().routes {
+            // Only a route that sends a stored document has a text here.
+            let texts = read.operations().into_iter().flat_map(|l| &l.operations);
+            let Some(o) = texts.into_iter().find(|o| o.name == r.operation) else {
+                continue;
+            };
+            let mut variables = Vec::new();
+            for v in &r.variables {
+                let (ty, _, list) = typed(&v.ty)?;
+                let words = list.then(|| v.words.iter().map(|w| w.word.as_str()).collect());
+                variables.push((v.name.as_str(), ty, words));
+            }
+            let most = longest_body(&o.name, &o.text, &variables);
+            if most > PERSISTED_BODY as usize {
+                return Err(format!(
+                    "{}: {}: its question may take {most} bytes and the host sends {PERSISTED_BODY}",
+                    routes::ROUTES,
+                    r.operation
+                ));
+            }
+        }
+        Ok(())
+    };
+    let held: Result<(), String> = checked();
+    held.err()
 }
 
 /// The cap of a persisted operation's body: the schema states none, so
