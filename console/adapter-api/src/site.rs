@@ -1281,6 +1281,13 @@ impl Remote {
         self.asked::<A, p::Got<T>>(true, method, args)?
     }
 
+    /// What the handle's reads do not tell. A host that gave no answer did
+    /// not say, so all counts as untold.
+    fn untold_said(&self) -> Vec<p::Untold> {
+        self.ask("untold", &())
+            .unwrap_or_else(|_| p::Untold::unsaid())
+    }
+
     /// A method that answers each of `keys`: a call that failed whole
     /// fails each key with its outcome.
     fn each<A: Serialize, K: Clone + DeserializeOwned, T: DeserializeOwned>(
@@ -1525,6 +1532,12 @@ impl p::Tickets for Remote {
     fn kinds(&mut self) -> p::Got<p::Whole<p::Kind>> {
         self.got("kinds", &())
     }
+    fn parts_since(&mut self, keys: &[p::TicketKey]) -> Vec<(p::TicketKey, p::Got<p::PartSince>)> {
+        self.each("parts-since", &(keys,), keys)
+    }
+    fn label_names(&mut self, bound: p::Bound) -> p::Got<p::LabelNames> {
+        self.got("label-names", &(bound,))
+    }
     fn marks(&mut self, bound: p::Bound) -> p::Got<p::Whole<p::MarkHeld>> {
         self.got("marks", &(bound,))
     }
@@ -1635,6 +1648,9 @@ impl p::TicketWrites for Remote {
 }
 
 impl p::Blueprints for Remote {
+    fn untold(&self) -> Vec<p::Untold> {
+        self.untold_said()
+    }
     fn blueprint(&mut self, no: p::BlueprintNo, depth: p::Depth) -> p::Got<p::Blueprint> {
         self.got("blueprint", &(no, depth))
     }
@@ -1728,6 +1744,9 @@ impl p::BlueprintWrites for Remote {
 }
 
 impl p::CodeHost for Remote {
+    fn untold(&self) -> Vec<p::Untold> {
+        self.untold_said()
+    }
     fn facts(&mut self) -> p::Got<p::Facts> {
         self.got("facts", &())
     }
@@ -1936,8 +1955,8 @@ impl p::Identity for Remote {
 }
 
 impl p::Runs for Remote {
-    fn runs(&mut self, filter: &p::RunFilter, first: NonZeroU32) -> p::Got<p::Took<p::Run>> {
-        self.got("list-runs", &(filter, first))
+    fn recent(&mut self, filter: &p::RunFilter, first: NonZeroU32) -> p::Got<p::Took<p::Run>> {
+        self.got("recent", &(filter, first))
     }
     fn run(&mut self, id: p::RunId) -> p::Got<p::Run> {
         self.got("run", &(id,))
@@ -1950,6 +1969,13 @@ impl p::Board for Remote {
     }
     fn work_item(&mut self, key: &p::TicketKey, ask: &p::BoardAsk) -> p::Got<p::WorkItem> {
         self.got("work-item", &(key, ask))
+    }
+    fn work_items(
+        &mut self,
+        keys: &[p::TicketKey],
+        ask: &p::BoardAsk,
+    ) -> Vec<(p::TicketKey, p::Got<p::WorkItem>)> {
+        self.each("work-items", &(keys, ask), keys)
     }
     fn closed_work(
         &mut self,

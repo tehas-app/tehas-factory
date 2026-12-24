@@ -50,14 +50,33 @@ fn bound() -> (TestDir, PathBuf, UnixListener) {
 /// A listener that takes one connection and follows `script`, a step for
 /// each frame.
 pub fn listen(script: Vec<Then>) -> Listener {
+    listening(vec![script])
+}
+
+/// The same with a second connection, made after the first, that follows
+/// `then`. What came is of both.
+pub fn listen_again(script: Vec<Then>, then: Vec<Then>) -> Listener {
+    listening(vec![script, then])
+}
+
+fn listening(scripts: Vec<Vec<Then>>) -> Listener {
     let (dir, sock, listener) = bound();
     let thread = std::thread::spawn(move || {
-        let stream = accepted(&listener);
-        stream
-            .set_read_timeout(Some(Duration::from_secs(30)))
-            .expect("a timeout");
-        let came = follow(stream, script);
-        (listener, came)
+        let mut all = Came {
+            frames: Vec::new(),
+            after: Vec::new(),
+        };
+        for script in scripts {
+            let stream = accepted(&listener);
+            stream
+                .set_nonblocking(false)
+                .and_then(|()| stream.set_read_timeout(Some(Duration::from_secs(30))))
+                .expect("a timeout");
+            let mut came = follow(stream, script);
+            all.frames.append(&mut came.frames);
+            all.after.append(&mut came.after);
+        }
+        (listener, all)
     });
     Listener {
         sock,

@@ -1218,6 +1218,9 @@ const NO_READER: &str = "tehas-app/tehas-plugin-github#57";
 /// the project's merge ways, the merge as a way and the draft, which no
 /// plugin serves yet.
 const NEW_METHODS: &str = "tehas-app/tehas-factory#5666";
+/// The issue of the tickets' reads added with them, since when a ticket is
+/// a part and the names of the labels.
+const NEW_READS: &str = "tehas-app/tehas-factory#5873";
 
 /// The plugin's tickets of the port laws the recordings leave not run: a
 /// request a static book answers one way where the law needs it answered
@@ -1227,7 +1230,8 @@ const NEW_METHODS: &str = "tehas-app/tehas-factory#5666";
 /// edit of a body whose unreadable markers stand amid its text, the order
 /// of the recent tags, and the recordings to take again at the next token:
 /// the history reads and change comments captured at two moments, a login
-/// no account holds, and the two spellings of one account.
+/// no account holds, the two spellings of one account, and the board's
+/// read of a closed ticket and of a number that names nothing.
 const STATIC_BOOK: &str = "tehas-app/tehas-plugin-github#340";
 const TWO_APPS: &str = "tehas-app/tehas-plugin-github#341";
 const HOST_GATE: &str = "tehas-app/tehas-plugin-github#342";
@@ -1290,6 +1294,12 @@ enum Probe {
     MergeAs,
     /// Change 20 made a draft.
     SetDraft,
+    /// Since when ticket 7 is a part.
+    PartsSince,
+    /// The names of the project's labels.
+    LabelNames,
+    /// The newest workflow run.
+    Runs,
 }
 
 /// The one answer of a read of several: the first answer that is not
@@ -1353,6 +1363,18 @@ impl Probe {
             Probe::SetDraft => s
                 .code_host_writes(&full(), C)
                 .and_then(|mut h| h.set_draft(cn(20), true))
+                .map(drop),
+            Probe::PartsSince => s.tickets(&full(), C).and_then(|mut h| {
+                let unsupported = Outcome::Refused(Refusal::Unsupported);
+                of_several(h.parts_since(&[k(7)]), unsupported)
+            }),
+            Probe::LabelNames => s
+                .tickets(&full(), C)
+                .and_then(|mut h| h.label_names(ALL_MAX))
+                .map(drop),
+            Probe::Runs => s
+                .runs(&full(), C)
+                .and_then(|mut h| h.recent(&RunFilter::default(), NonZeroU32::MIN))
                 .map(drop),
         }
     }
@@ -1463,6 +1485,21 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("scopes", L("a_cycle_with_the_merge_grant_merges_as_its_own_change"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
     ("scopes", L("a_cycle_sets_a_draft"), Why::NotServed(NEW_METHODS), &[P::SetDraft]),
     ("tickets", L("several_lists_merged_as_closed_since"), Why::Unrecorded, &[P::ClosedSince]),
+    ("items", L("each_is_its_work_item"), Why::LeftNotRun(NEXT_CAPTURE), &[]),
+    ("items", L("one_past_a_bound_fails_alone"), Why::LeftNotRun(NEXT_CAPTURE), &[]),
+    ("untold", L("a_field_is_told_or_named"), Why::LeftNotRun(NEXT_CAPTURE), &[]),
+    ("labels", L("every_label_is_named_or_counted"), Why::NotServed(NEW_READS), &[P::LabelNames]),
+    ("labels", L("past_the_bound_is_cut"), Why::NotServed(NEW_READS), &[P::LabelNames]),
+    ("labels", L("a_tickets_labels_are_in_the_list"), Why::NotServed(NEW_READS), &[P::LabelNames]),
+    ("parts", L("one_answer_for_each_key"), Why::NotServed(NEW_READS), &[P::PartsSince]),
+    ("parts", L("since_the_newest_link"), Why::NotServed(NEW_READS), &[P::PartsSince]),
+    ("parts", L("an_unseen_event_is_cut"), Why::NotServed(NEW_READS), &[P::PartsSince]),
+    ("parts", L("a_site_without_a_record_refuses_each"), Why::NotServed(NEW_READS), &[P::PartsSince]),
+    ("parts", L("a_move_is_in_the_history"), Why::NotServed(NEW_READS), &[P::PartsSince]),
+    ("runs", L("a_list_keeps_its_filter"), Why::NotServed(NEW_METHODS), &[P::Runs]),
+    ("runs", L("a_listed_run_reads_back_the_same"), Why::NotServed(NEW_METHODS), &[P::Runs]),
+    ("runs", L("an_unknown_run_is_not_found"), Why::NotServed(NEW_METHODS), &[P::Runs]),
+    ("runs", L("a_failure_is_never_no_runs"), Why::NotServed(NEW_METHODS), &[P::Runs]),
     ("samples/code-host-facts", Named::Every, Why::Facts, &[]),
     ("samples/code-host-checks", Named::Every, Why::Checks, &[]),
     ("samples/code-host-activity", Named::Last, Why::Last, &[]),
@@ -1770,6 +1807,10 @@ fn the_not_run_table_names_the_ruled_reasons_alone() {
             Why::NotServed(NEW_METHODS),
             "tehas-app/tehas-factory#5666".to_string(),
         ),
+        (
+            Why::NotServed(NEW_READS),
+            "tehas-app/tehas-factory#5873".to_string(),
+        ),
     ];
     // The laws an earlier ruling listed not run, which the recordings of
     // the seeded repository now serve: each runs, and no row names it.
@@ -1866,6 +1907,9 @@ fn the_not_run_table_names_the_ruled_reasons_alone() {
             "an_accounts_spellings_fold_to_one_login",
             NEXT_CAPTURE,
         ),
+        ("items", "each_is_its_work_item", NEXT_CAPTURE),
+        ("items", "one_past_a_bound_fails_alone", NEXT_CAPTURE),
+        ("untold", "a_field_is_told_or_named", NEXT_CAPTURE),
     ];
     let mut listed = Vec::new();
     for (of, named, why, _) in NOT_RUN {
@@ -2245,23 +2289,36 @@ fn every_law_of_the_ports_has_a_line() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let read =
         |at: PathBuf| fs::read_to_string(&at).unwrap_or_else(|e| panic!("{}: {e}", at.display()));
-    let ports = read(root.join("../ports/src/laws.rs"));
+    let laws = root.join("../ports/src/laws.rs");
+    // The laws of the file itself, group by group, then each group that
+    // stands in a file of its own.
+    let mut sources = vec![(String::new(), read(laws.clone()))];
+    let own = fs::read_dir(laws.with_extension("")).expect("the groups with a file");
+    for file in own.map(|f| f.expect("a file").path()) {
+        let group = file.file_stem().and_then(|s| s.to_str()).expect("a name");
+        sources.push((group.to_string(), read(file.clone())));
+    }
     let ours = read(root.join("src/host/plugin_laws_tests.rs"));
-    let mut group = "";
     let mut every = Vec::new();
-    for (at, line) in ports.lines().enumerate() {
-        if let Some(rest) = line.strip_prefix("pub mod ") {
-            group = rest.trim_end_matches(" {");
+    for (of, source) in &sources {
+        let mut group = of.as_str();
+        for (at, line) in source.lines().enumerate() {
+            if let Some(rest) = line.strip_prefix("pub mod ") {
+                group = rest.trim_end_matches(" {");
+            }
+            let Some(rest) = line.trim_start().strip_prefix("pub fn ") else {
+                continue;
+            };
+            let name = rest.split(['(', '<']).next().unwrap_or_default();
+            let after: String = source.lines().skip(at).collect::<Vec<_>>().join("\n");
+            let signature = after.split('{').next().unwrap_or_default().trim_end();
+            every.push((group, name, signature.ends_with("-> Law")));
         }
-        let Some(rest) = line.trim_start().strip_prefix("pub fn ") else {
-            continue;
-        };
-        let name = rest.split(['(', '<']).next().unwrap_or_default();
-        let after: String = ports.lines().skip(at).collect::<Vec<_>>().join("\n");
-        let signature = after.split('{').next().unwrap_or_default().trim_end();
-        every.push((group, name, signature.ends_with("-> Law")));
     }
     assert!(every.len() > 100, "{} laws read", every.len());
+    for group in ["items", "labels", "parts", "runs", "untold"] {
+        assert!(every.iter().any(|(g, ..)| *g == group), "{group}: not read");
+    }
     let mut lines = Vec::new();
     for (group, name, law) in &every {
         let excepted = NO_LINE.iter().any(|(g, n, _)| g == group && n == name);
@@ -3014,6 +3071,136 @@ fn board_laws() {
         ];
         // Ticket 7, tests/recorded/issue-7/issue.json.
         laws::board::a_window_per_kind_cuts_no_other(h.as_mut(), t.as_mut(), &k(7), &ask)
+    });
+    score.end();
+}
+
+/// The laws of the reads a component of 3.0.0 does not serve: each is
+/// refused with nothing sent, and its law is not run. A component that
+/// serves one falls here until its laws are written over its recordings.
+fn not_served(group: &'static str, names: &[&str]) {
+    let Some(laws) = Laws::start() else { return };
+    let host = laws.serve(PROJECT);
+    let mut score = Score::new(group, &laws, Some(host.site.as_ref()));
+    for name in names {
+        score.law(name, || {
+            Err(laws::Broken {
+                law: format!("{group}::{name}"),
+                what: "the component serves it, and its law is not written here".to_string(),
+            })
+        });
+    }
+    score.end();
+}
+
+#[test]
+fn labels_laws() {
+    not_served(
+        "labels",
+        &[
+            "every_label_is_named_or_counted",
+            "past_the_bound_is_cut",
+            "a_tickets_labels_are_in_the_list",
+        ],
+    );
+}
+
+#[test]
+fn parts_laws() {
+    not_served(
+        "parts",
+        &[
+            "one_answer_for_each_key",
+            "since_the_newest_link",
+            "an_unseen_event_is_cut",
+            "a_site_without_a_record_refuses_each",
+            "a_move_is_in_the_history",
+        ],
+    );
+}
+
+#[test]
+fn runs_laws() {
+    not_served(
+        "runs",
+        &[
+            "a_list_keeps_its_filter",
+            "a_listed_run_reads_back_the_same",
+            "an_unknown_run_is_not_found",
+            "a_failure_is_never_no_runs",
+        ],
+    );
+}
+
+/// The host asks a component of 3.0.0 `work-item` of each key.
+#[test]
+fn items_laws() {
+    let Some(laws) = Laws::start() else { return };
+    let host = laws.serve(PROJECT);
+    let s = host.site.as_ref();
+    let mut score = Score::new("items", &laws, Some(s));
+    let ask = || {
+        let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
+        ask.history = Some(Window::Last(n32(2)));
+        ask
+    };
+    score.law("each_is_its_work_item", || {
+        let mut h = open!("items", s.board(&full(), C));
+        // Ticket 7 open and ticket 27 closed, tests/recorded/issue-7 and
+        // issue-27; 99 names nothing.
+        laws::items::each_is_its_work_item(h.as_mut(), &[k(7), k(27), k(99)], &ask())
+    });
+    score.law("one_past_a_bound_fails_alone", || {
+        let mut h = open!("items", s.board(&full(), C));
+        let mut ask = ask();
+        ask.history = Some(Window::Whole(b(3)));
+        // Ticket 7 has 10 events, tests/recorded/issue-7/history.json.
+        laws::items::one_past_a_bound_fails_alone(h.as_mut(), &ask, &k(7), &[k(27)])
+    });
+    score.end();
+}
+
+#[test]
+fn untold_laws() {
+    let Some(laws) = Laws::start() else { return };
+    let host = laws.serve(PROJECT);
+    let s = host.site.as_ref();
+    let mut score = Score::new("untold", &laws, Some(s));
+    let bl = || s.blueprints(&full(), C);
+    let c = || s.code_host(&full(), C);
+    // Every request the component asks has a line of the log.
+    let mut sent = || laws.log.len() as u64;
+    // Blueprint 7 and change 21, both edited, and 21 closes a blueprint:
+    // tests/recorded/rec-widget.
+    score.law("untold_asks_nothing_and_stays", || {
+        let (mut b, mut c) = (open!("untold", bl()), open!("untold", c()));
+        laws::untold::untold_asks_nothing_and_stays(
+            b.as_mut(),
+            bp(7),
+            c.as_mut(),
+            cn(21),
+            &mut sent,
+        )
+    });
+    score.law("our_own_handles_tell_all", || {
+        let (b, c) = (open!("untold", bl()), open!("untold", c()));
+        laws::untold::our_own_handles_tell_all(b.as_ref(), c.as_ref())
+    });
+    score.law("a_field_is_told_or_named", || {
+        let (mut b, mut c) = (open!("untold", bl()), open!("untold", c()));
+        laws::untold::a_field_is_told_or_named(b.as_mut(), bp(7), c.as_mut(), cn(21))
+    });
+    score.law("a_link_asks_nothing", || {
+        let mut t = open!("untold", s.tickets(&full(), C));
+        let (mut b, mut c) = (open!("untold", bl()), open!("untold", c()));
+        laws::untold::a_link_asks_nothing(
+            s,
+            (t.as_mut(), &k(7)),
+            (b.as_mut(), bp(7)),
+            (c.as_mut(), cn(21)),
+            "https://evil.test/",
+            &mut sent,
+        )
     });
     score.end();
 }

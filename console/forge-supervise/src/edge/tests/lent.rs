@@ -32,9 +32,9 @@ fn the_reads_of_checks_and_runs_carry_the_lend_and_an_issue_write_the_apps() {
         c.until_end();
         let token = lent(&host, "checks");
         assert!(token.starts_with(&format!("secret-{source}-")), "{token}");
-        c.ask(Port::Runs, "list-runs", runs.clone());
+        c.ask(Port::Runs, "recent", runs.clone());
         c.until_end();
-        let token = lent(&host, "list-runs");
+        let token = lent(&host, "recent");
         assert!(token.starts_with(&format!("secret-{source}-")), "{token}");
         if who == Who::Cycle {
             let note = encode(&(bp(3), "hello", Vec::<p::Marker>::new())).expect("encodes");

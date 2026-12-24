@@ -3836,7 +3836,7 @@ mod tests {
             .map(|b| format!("{b:02x}"))
             .collect();
         let none = |_name: &str| None;
-        for method in ["runs.list_runs", "runs.run"] {
+        for method in ["runs.recent", "runs.run"] {
             for document in [false, true] {
                 // Whose words fill the path is all the rule reads of it.
                 let mut route = filing_route(Var::Instance("tehas-app".to_string()));

@@ -3,7 +3,7 @@
 
 use serde_json::{json, Value};
 use tehas_plugin_manifest::face::{
-    changes, name, read, unasked, version_fits, Ask, Face, Fit, Kind,
+    changes, name, read, taken_since, unasked, version_fits, Ask, Face, Fit, Kind,
 };
 
 fn manifest(asks: &[&str], more: impl serde::Serialize) -> Vec<u8> {
@@ -535,5 +535,61 @@ fn a_granted_word_too_long_for_a_line_is_told_with_the_reason() {
         let long = format!("action:{text}");
         let why = unasked(&face(&[]), &[&long]).unwrap_err();
         assert!(why.contains("too long") && why.len() < 400, "{why}");
+    }
+}
+
+/// Each word here was given in a grants line to the released programs
+/// v2.1.0-beta.5, v2.1.0, v2.2.0, v2.2.1 and v2.3.0-alpha.3. What they took
+/// is held, not what their code says: a word that one refuses stops its every
+/// command. A new release that takes more gets its words here.
+#[test]
+fn the_first_release_that_takes_a_word_is_the_one_seen_to_take_it() {
+    let skill = |n: usize| format!("skill:{}", "a".repeat(n));
+    let (long, longest, over) = (skill(17), skill(64), skill(65));
+    // Taken by all five.
+    for word in [
+        "view",
+        "menu",
+        "product",
+        "hook:after:change.offered",
+        "model:1",
+        "model:999999999",
+        "model:images",
+        "action:close-old",
+        "view:main",
+        "skill:grill",
+        "skill:a--b",
+        "tool:find-doc",
+        "needs:notes2",
+    ] {
+        assert_eq!(taken_since(word), Some("2.1.0-beta.5"), "{word}");
+    }
+    // Refused by the first four, taken by v2.3.0-alpha.3.
+    for word in ["skill:greet2", "skill:0abc", "skill:a-2b", &long, &longest] {
+        assert_eq!(taken_since(word), Some("2.3.0-alpha.3"), "{word}");
+    }
+    // Refused by all five.
+    for word in [
+        &over,
+        "skill:a_b",
+        "skill:Aa",
+        "action:close2",
+        "view:2",
+        "tool:a1",
+        "model",
+        "model:0",
+        "model:1000000000",
+        "hook:after:work",
+        "cycle-lend",
+        "http",
+        "merge",
+        "gate:x",
+        "nonsense",
+    ] {
+        assert_eq!(taken_since(word), None, "{word}");
+    }
+    // One word is asked about, and nothing else is a word.
+    for no_word in ["", " ", "view menu", "view ", " view", "view\nskill:greet2"] {
+        assert_eq!(taken_since(no_word), None, "{no_word:?}");
     }
 }

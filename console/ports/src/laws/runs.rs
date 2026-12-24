@@ -17,7 +17,7 @@ pub fn a_list_keeps_its_filter(h: &mut dyn Runs, filter: &RunFilter, want: &[Run
     const LAW: &str = "runs::a_list_keeps_its_filter";
     let past = u32::try_from(want.len()).unwrap_or(u32::MAX - 1) + 1;
     for n in (1..=past).filter_map(NonZeroU32::new) {
-        let page = got(LAW, "the page", h.runs(filter, n))?;
+        let page = got(LAW, "the page", h.recent(filter, n))?;
         let ids: Vec<RunId> = page.items.iter().map(|r| r.id).collect();
         let newest = &want[..want.len().min(n.get() as usize)];
         hold(ids == newest, LAW, || {
@@ -42,7 +42,7 @@ pub fn a_list_keeps_its_filter(h: &mut dyn Runs, filter: &RunFilter, want: &[Run
 /// The fixture holds at least one run the filter takes.
 pub fn a_listed_run_reads_back_the_same(h: &mut dyn Runs, filter: &RunFilter) -> Law {
     const LAW: &str = "runs::a_listed_run_reads_back_the_same";
-    let page = got(LAW, "the list", h.runs(filter, ALL))?;
+    let page = got(LAW, "the list", h.recent(filter, ALL))?;
     hold(!page.items.is_empty(), LAW, || {
         "the fixture lists no run".into()
     })?;
@@ -70,7 +70,7 @@ pub fn an_unknown_run_is_not_found(h: &mut dyn Runs, absent: RunId) -> Law {
 /// whose calls fail, as a site down or a credential gone.
 pub fn a_failure_is_never_no_runs(failing: &mut dyn Runs) -> Law {
     const LAW: &str = "runs::a_failure_is_never_no_runs";
-    let answer = failing.runs(&RunFilter::default(), ALL);
+    let answer = failing.recent(&RunFilter::default(), ALL);
     hold(answer.is_err(), LAW, || {
         format!("a failing handle answered {answer:?}")
     })

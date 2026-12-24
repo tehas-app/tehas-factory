@@ -1159,7 +1159,7 @@ mod tests {
             assert_eq!(port.name(), word);
         }
         assert_eq!(Port::parse("runs"), Some(Port::Runs));
-        for word in ["run", "Runs", "runs ", "list-runs", "runs.list_runs"] {
+        for word in ["run", "Runs", "runs ", "recent", "runs.recent"] {
             assert_eq!(Port::parse(word), None, "{word:?}");
         }
     }

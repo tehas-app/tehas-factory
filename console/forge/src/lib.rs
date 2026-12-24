@@ -16,7 +16,7 @@
 //! ends the process, and reads no variable of the environment.
 
 use std::ffi::OsString;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::path::Path;
 use std::time::Duration;
 
@@ -83,8 +83,7 @@ fn print(io: &mut Io<'_>, text: &str, made: Option<(&str, &Call)>) -> u8 {
 
 /// The same of what need not be text.
 fn print_raw(io: &mut Io<'_>, bytes: &[u8], made: Option<(&str, &Call)>) -> u8 {
-    let printed = io.stdout.write_all(bytes);
-    let Err(why) = printed.and_then(|()| io.stdout.flush()) else {
+    let Err(why) = put(io, bytes) else {
         return exit::OK;
     };
     let status = exit::unprinted(&why, made.is_some());
@@ -95,4 +94,9 @@ fn print_raw(io: &mut Io<'_>, bytes: &[u8], made: Option<(&str, &Call)>) -> u8 {
     };
     let _ = io.stderr.write_all(line.as_bytes());
     status
+}
+
+fn put(io: &mut Io<'_>, bytes: &[u8]) -> io::Result<()> {
+    io.stdout.write_all(bytes)?;
+    io.stdout.flush()
 }
