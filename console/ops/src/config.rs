@@ -3,7 +3,8 @@
 //! TEHAS_SLICE_CONTAINERS may be set this way; every other setting is
 //! changed in the file and taken by `tehas setup`.
 //!
-//! Every check comes before the one write:
+//! Every check comes before the one write; steps 2 to 5 and 8 stand in
+//! `instance_file`:
 //!
 //! 1. the words: a name not in [`NAMES`], a pair with no `=` or a name given
 //!    twice is 64;
@@ -11,15 +12,15 @@
 //!    link the rename would replace, or 78;
 //! 3. each value holds its rule, or 78;
 //! 4. each given name is assigned on exactly one plain line, or none: a line
-//!    that sets it, read alone as [`env_file::with_line`] reads it, must be
+//!    that sets it, read alone as [`tehas_core::env_file::with_line`] reads it, must be
 //!    `NAME=value` from its first byte, with no `export ` and a value that
 //!    is a word of letters, digits and `_ . , : / @ % + = -`, quoted whole
-//!    or not ([`env_file::plain`]), or 78. A redirection, a trailing
+//!    or not ([`tehas_core::env_file::plain`]), or 78. A redirection, a trailing
 //!    backslash, an open quote or a second command on the line is refused,
 //!    not read. A name set on more than one such line is 78, because the
 //!    rewrite would take the later lines out. A file that holds a here-doc
 //!    (a `<<` that is not `<<<` outside a comment line) or a line outside a
-//!    comment that ends in a backslash is 78 ([`env_file::runs_on`]). Then
+//!    comment that ends in a backslash is 78 ([`tehas_core::env_file::runs_on`]). Then
 //!    bash is asked whether the lines before each counted line form complete
 //!    commands: they are written to a copy in the instance directory, as in
 //!    the next paragraph, and parsed with `bash -n` by the bash that sources

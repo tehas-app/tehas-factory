@@ -1,6 +1,7 @@
-//! The one writer of a running factory's instance.env: a few settings
-//! changed, every other line as it was. `tehas config set` says at its head
-//! what is checked before the write (its steps 2 to 5 and 8) and why.
+//! Changes a few settings in the instance.env of a running factory, every
+//! other line as it was. `tehas config set` says at its head what is checked
+//! before the write (its steps 2 to 5 and 8) and why. `tehas setup` writes
+//! the file by a road of its own.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
