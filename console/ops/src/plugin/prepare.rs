@@ -465,6 +465,7 @@ fn prepared(
     s.manifest_sha256 = Some(r.sha256.clone());
     s.waits = waits(m);
     s.idle = s.waits.is_some() && m.skills.is_empty();
+    s.holds = !manifest::cycle_started_hooks(m).is_empty();
     s
 }
 
@@ -473,14 +474,20 @@ fn prepared(
 fn waits(m: &Manifest) -> Option<String> {
     let driver = m.driver.is_some().then_some("driver");
     let views = (!m.views.is_empty() || m.v1.view.is_some()).then_some("views");
-    let parts: Vec<&str> = driver.into_iter().chain(views).collect();
-    (!parts.is_empty()).then(|| parts.join(" and "))
+    let hooks = (!m.hooks.is_empty()).then_some("hooks");
+    let parts: Vec<&str> = [driver, views, hooks].into_iter().flatten().collect();
+    let (last, before) = parts.split_last()?;
+    Some(match before {
+        [] => last.to_string(),
+        _ => format!("{} and {last}", before.join(", ")),
+    })
 }
 
 /// What does not work of the plugin `name`, as it is kept.
 pub fn waiting(home: &Path, name: &str) -> String {
     read_state(home, name).map_or(String::new(), |s| s.waiting())
 }
+
 /// #4145: what the manifest requires of tehas, held to the release this
 /// home runs, as `docs/version.txt` names it. Fails closed: no release
 /// named leaves a plugin that requires tehas off.
@@ -638,6 +645,24 @@ pub(super) mod tests {
             assert_eq!(starts == "ready", s.told() == "ready");
             assert_eq!(read_state(&home, "floorplan").unwrap().told(), s.told());
         }
+    }
+
+    #[test]
+    fn hooks_wait_too_and_a_start_hook_is_told_to_hold() {
+        let read = |hooks: &str, more: &str| {
+            let m = format!(
+                r#"{{"plugin": 2, "spec": "2.0.0-r14", "name": "floorplan", "label": "F", "asks": [{more}], "hooks": [{hooks}]}}"#
+            );
+            manifest::read(m.as_bytes(), "floorplan").unwrap()
+        };
+        let after = r#"{"at": "hook:after:change.offered", "entry": "dist/hook/a.js"}"#;
+        let m = read(after, r#""hook:after:change.offered""#);
+        assert_eq!(waits(&m).as_deref(), Some("hooks"));
+        assert!(manifest::cycle_started_hooks(&m).is_empty());
+        let before = r#"{"at": "hook:before:cycle.started", "entry": "dist/hook/b.js"}"#;
+        let m = read(before, r#""hook:before:cycle.started""#);
+        assert_eq!(waits(&m).as_deref(), Some("hooks"));
+        assert!(!manifest::cycle_started_hooks(&m).is_empty());
     }
 
     fn granted(words: &str) -> Grants {

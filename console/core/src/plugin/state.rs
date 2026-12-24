@@ -17,6 +17,8 @@ struct StateFile<'a> {
     waits: Option<&'a str>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     idle: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    holds: bool,
 }
 
 /// The states of a plugin. `unbuilt` has no file.
@@ -54,6 +56,9 @@ pub struct State {
     pub waits: Option<String>,
     /// Whether they are all it has: then nothing of it works yet.
     pub idle: bool,
+    /// Whether it has a start hook, which the dispatcher asks all the same:
+    /// with no answer every cycle start is held.
+    pub holds: bool,
 }
 
 impl State {
@@ -65,6 +70,7 @@ impl State {
             manifest_sha256: None,
             waits: None,
             idle: false,
+            holds: false,
         }
     }
 
@@ -85,6 +91,7 @@ impl State {
             manifest_sha256: self.manifest_sha256.as_deref(),
             waits: self.waits.as_deref(),
             idle: self.idle,
+            holds: self.holds,
         };
         serde_json::to_string(&file).unwrap_or_default()
     }
@@ -115,6 +122,7 @@ impl State {
             // A tehas before 2.3 wrote none.
             waits: text_or_null("waits").flatten(),
             idle: v.get("idle") == Some(&Value::Bool(true)),
+            holds: v.get("holds") == Some(&Value::Bool(true)),
         })
     }
 
@@ -127,10 +135,12 @@ impl State {
     /// What does not work of a plugin that is on, or nothing.
     pub fn waiting(&self) -> String {
         const WHY: &str = "this tehas does not run a plugin's code yet";
+        const HOLDS: &str = "; its start hook holds every cycle start until a person lifts it: tehas phase lift <issue>";
+        let held = if self.holds { HOLDS } else { "" };
         match &self.waits {
             None => String::new(),
-            Some(_) if self.idle => format!(", but not working: {WHY}"),
-            Some(parts) => format!(", except its {parts}: {WHY}"),
+            Some(_) if self.idle => format!(", but not working: {WHY}{held}"),
+            Some(parts) => format!(", except its {parts}: {WHY}{held}"),
         }
     }
 }
@@ -153,6 +163,11 @@ mod tests {
         assert!(w.told().starts_with("ready, except its driver and views: "));
         w.idle = true;
         assert!(w.told().starts_with("on, but not working: "));
+        assert!(!w.told().contains("start hook"));
+        w.holds = true;
+        assert!(w
+            .told()
+            .contains("; its start hook holds every cycle start"));
         assert_eq!(State::read(&w.json()), Some(w));
         let r = State::refused(C, "the fetch failed");
         assert_eq!(State::read(&r.json()), Some(r));

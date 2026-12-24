@@ -197,7 +197,9 @@ setting.
    the rest of the update goes on, and it exits 1 at the end. `tehas
    plugin` shows each plugin's state: `unbuilt`, `ready`, `refused` with
    why, or `off` with the reason its enablement record keeps, for a plugin
-   named on `TEHAS_PLUGINS_OFF`. Once `tehas update` or `tehas
+   named on `TEHAS_PLUGINS_OFF`. Beside `ready` it names the parts that do not
+   work yet, and says `on, but not working` where nothing does; `--json` says
+   `ready` for both. Once `tehas update` or `tehas
    plugin disable` has applied the setting the host serves nothing of the
    plugin. Until then the listing says the setting is not applied yet. The
    update says each plugin named there off with that reason, and builds
@@ -564,8 +566,8 @@ does not start the 12 hours again, and a sign-in code taken after them opens
 nothing. A restart of the gate signs everyone out.
 
 A sign-in starts from a plugin's view, and only for a plugin that is pinned
-in `TEHAS_PLUGINS`, not named in `TEHAS_PLUGINS_OFF`, ready (`tehas plugin`
-says `ready`) and granted a view. For any other name
+in `TEHAS_PLUGINS`, not named in `TEHAS_PLUGINS_OFF`, ready (its `state` in
+`tehas plugin --json` is `ready`) and granted a view. For any other name
 `https://plugins.<domain>/_auth/start` answers 404 with a page that says no
 plugin of that name is served here. `plugin-<name>.<domain>` answers 404 for
 a name that is not pinned or is named in `TEHAS_PLUGINS_OFF` when the gate

@@ -102,7 +102,7 @@ fn goal(
                 return Err(Refused(
                     exit::NO,
                     format!(
-                        "{} names no final release: name a version or a commit; nothing is written",
+                        "{} names no final release: name a version or a commit, or push a tag such as v0.1.0; nothing is written",
                         e.url
                     ),
                 ));
