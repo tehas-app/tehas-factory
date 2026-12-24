@@ -13,7 +13,7 @@ these lines, with these flags and fields and no others:
       number, state, title, url; words alone, no qualifier such as in:title
   repo view --json FIELDS [--jq .defaultBranchRef.name]
       defaultBranchRef, mergeCommitAllowed, nameWithOwner, rebaseMergeAllowed,
-      squashMergeAllowed
+      squashMergeAllowed, url
   api repos/OWNER/NAME --jq .private
   --version
 
@@ -29,7 +29,9 @@ What the code host's adapter does not give is left out and never made up:
   --json labels       id, description, color
   --json comments     id, authorAssociation, includesCreatedEdit, isMinimized,
                       minimizedReason, reactionGroups, viewerDidAuthor
-  repo view           url, which may be asked for beside other fields
+  repo view and --search
+                      url, where the adapter has no address for it: one line on
+                      standard error says so, and the status stays 0
 Logins, and the project's name, may be in lower case. --search looks in titles
 and texts, not in comments. A list that may be cut ends 1 with one line.
 

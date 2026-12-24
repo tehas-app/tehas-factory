@@ -1834,7 +1834,7 @@ mod tests {
         // Out of the off list: the record flips to on, it builds, and its
         // entry joins the menu.
         let said = step(&mut x, &home, &home, &pins(false));
-        assert_eq!(said.lines, [&READY.replace("floorplan", "github"), READY]);
+        assert_eq!(said.lines, [&*READY.replace("floorplan", "github"), READY]);
         assert!(!said.refused);
         assert_eq!(
             prepare::read_enablement(&home, "github"),

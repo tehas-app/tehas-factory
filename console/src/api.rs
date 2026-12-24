@@ -62,7 +62,7 @@ pub fn words(given: &[String]) -> Result<bool, u8> {
 }
 
 /// The first line of what install.sh wrote, cut as `head -c` cuts it.
-fn version_text(file: &Path) -> String {
+pub fn version_text(file: &Path) -> String {
     let mut bytes = Vec::new();
     if let Ok(f) = File::open(file) {
         let _ = f.take(VERSION_MAX).read_to_end(&mut bytes);
@@ -74,7 +74,7 @@ fn version_text(file: &Path) -> String {
 
 /// The release and the commit of a version text: `v0.8.0+cb6912a` both, a
 /// bare tag the release, anything else with no `+` the commit.
-fn split_version(v: &str) -> (Option<String>, Option<String>) {
+pub fn split_version(v: &str) -> (Option<String>, Option<String>) {
     if v.is_empty() {
         return (None, None);
     }

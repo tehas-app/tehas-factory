@@ -2330,7 +2330,7 @@
       "remove": [
        "tehas:ready"
       ],
-      "say": "Tehas took `tehas:ready` off this issue and started nothing. It has 3 sub-issues open, so it is an epic: a plan, not a change. An epic is never started. Its open sub-issues are approved for the millwright as their titles and texts stand at this approval: it applies `tehas:ready` to each one that is ready to build. It may plan the others, but a sub-issue written, changed or opened again after this approval starts only when a person applies `tehas:ready` to it, or to this issue again. To take that back, close this issue or put `needs-human-attention` on it."
+      "say": "Tehas took `tehas:ready` off this issue and started nothing. It has 3 sub-issues open, so it is an epic: a plan, not a change. An epic is never started. Its open sub-issues are approved for the millwright as their titles and texts stand at this approval: it applies `tehas:ready` to each one that is ready to build. It may plan the others, but a sub-issue written, changed or opened again after this approval starts only when a person applies `tehas:ready` to it, or to this issue again. To take that back, close this issue: opening it again does not bring the approval back. `needs-human-attention` on it holds its sub-issues only while it is on."
      }
     ]
    }
@@ -4919,7 +4919,7 @@
    }
   },
   {
-   "case": "an epic whose label events were cut grants no part",
+   "case": "an epic whose label events were cut grants no part: the millwright's label comes off",
    "settings": {
     "TEHAS_MILLWRIGHT_LOGIN": "tehas-millwright",
     "TEHAS_MILLWRIGHT_EPICS": "1"
@@ -5033,6 +5033,17 @@
      {
       "start": 7
      }
+    ],
+    "log": [
+     "skip #7: tehas:ready was applied by 'tehas-millwright', not an allowed account"
+    ],
+    "actions": [
+     {
+      "issue": 7,
+      "remove": [
+       "tehas:ready"
+      ]
+     }
     ]
    },
    "history_cut": [
@@ -5089,6 +5100,126 @@
     },
     "5": {
      "labels": [],
+     "sub_issues_summary": {
+      "total": 3,
+      "completed": 0
+     },
+     "parts": [
+      7
+     ]
+    }
+   },
+   "body": {
+    "7": "## Plan"
+   },
+   "after": {
+    "issues": {
+     "7": {
+      "edit": {
+       "createdAt": "2026-09-30T02:00:00Z",
+       "author": {
+        "login": "tehas-bot"
+       },
+       "lastEditedAt": "2026-09-30T03:00:00Z",
+       "editor": {
+        "login": "tehas-bot"
+       },
+       "userContentEdits": {
+        "totalCount": 1,
+        "nodes": [
+         {
+          "editedAt": "2026-09-30T03:00:00Z",
+          "editor": {
+           "login": "tehas-bot"
+          }
+         }
+        ]
+       }
+      }
+     }
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "nothing": true,
+    "log": [
+     "skip #7: tehas:ready from the millwright waits: its epic #5 could not be read this poll"
+    ],
+    "log_lacks": [
+     "not an allowed account"
+    ]
+   }
+  },
+  {
+   "case": "the labels of an epic were not read: its sub-issue waits with the millwright's label on, and nothing is said on it",
+   "settings": {
+    "TEHAS_MILLWRIGHT_LOGIN": "tehas-millwright",
+    "TEHAS_MILLWRIGHT_EPICS": "1"
+   },
+   "snapshot": {
+    "ready": [
+     {
+      "number": 7,
+      "labels": [
+       {
+        "name": "tehas:ready"
+       }
+      ]
+     }
+    ],
+    "issues": {
+     "7": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "tehas-millwright"
+        },
+        "created_at": "2026-10-02T00:00:00Z"
+       }
+      ]
+     },
+     "5": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "alice"
+        },
+        "created_at": "2026-10-01T00:00:00Z"
+       },
+       {
+        "event": "unlabeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "tehas-bot"
+        },
+        "created_at": "2026-10-01T00:01:00Z"
+       }
+      ]
+     }
+    }
+   },
+   "work": {
+    "7": {
+     "parent": 5,
+     "labels": [
+      {
+       "name": "tehas:ready"
+      }
+     ]
+    },
+    "5": {
+     "labels": null,
      "sub_issues_summary": {
       "total": 3,
       "completed": 0
@@ -6802,6 +6933,1168 @@
       "at": "2026-10-02T00:00:00Z",
       "verb": "approved on epic #5, labelled by the millwright,",
       "how": "`tehas:ready` label on epic #5 at 2026-10-01T05:00:00Z, which the millwright carried to this sub-issue"
+     }
+    ]
+   }
+  },
+  {
+   "case": "an epic closed and opened again before its approval approves its sub-issues",
+   "settings": {
+    "TEHAS_MILLWRIGHT_LOGIN": "tehas-millwright",
+    "TEHAS_MILLWRIGHT_EPICS": "1"
+   },
+   "snapshot": {
+    "ready": [
+     {
+      "number": 7,
+      "labels": [
+       {
+        "name": "tehas:ready"
+       }
+      ]
+     }
+    ],
+    "issues": {
+     "7": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "tehas-millwright"
+        },
+        "created_at": "2026-10-02T00:00:00Z"
+       }
+      ]
+     },
+     "5": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "alice"
+        },
+        "created_at": "2026-10-01T00:00:00Z"
+       },
+       {
+        "event": "unlabeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "tehas-bot"
+        },
+        "created_at": "2026-10-01T00:01:00Z"
+       },
+       {
+        "event": "reopened",
+        "actor": {
+         "login": "tehas-millwright"
+        },
+        "created_at": "2026-09-30T23:59:59Z"
+       }
+      ]
+     }
+    }
+   },
+   "work": {
+    "7": {
+     "parent": 5,
+     "labels": [
+      {
+       "name": "tehas:ready"
+      }
+     ]
+    },
+    "5": {
+     "labels": [],
+     "sub_issues_summary": {
+      "total": 3,
+      "completed": 0
+     },
+     "parts": [
+      7
+     ]
+    }
+   },
+   "body": {
+    "7": "## Plan"
+   },
+   "after": {
+    "issues": {
+     "7": {
+      "edit": {
+       "createdAt": "2026-09-30T02:00:00Z",
+       "author": {
+        "login": "tehas-bot"
+       },
+       "lastEditedAt": "2026-09-30T03:00:00Z",
+       "editor": {
+        "login": "tehas-bot"
+       },
+       "userContentEdits": {
+        "totalCount": 1,
+        "nodes": [
+         {
+          "editedAt": "2026-09-30T03:00:00Z",
+          "editor": {
+           "login": "tehas-bot"
+          }
+         }
+        ]
+       }
+      }
+     }
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [
+     7
+    ],
+    "actions": [
+     {
+      "start": 7,
+      "by": "alice",
+      "given": "approved",
+      "at": "2026-10-02T00:00:00Z",
+      "verb": "approved on epic #5, labelled by the millwright,",
+      "how": "`tehas:ready` label on epic #5 at 2026-10-01T00:00:00Z, which the millwright carried to this sub-issue"
+     }
+    ]
+   }
+  },
+  {
+   "case": "an epic opened again in the second of its approval approves nothing",
+   "settings": {
+    "TEHAS_MILLWRIGHT_LOGIN": "tehas-millwright",
+    "TEHAS_MILLWRIGHT_EPICS": "1"
+   },
+   "snapshot": {
+    "ready": [
+     {
+      "number": 7,
+      "labels": [
+       {
+        "name": "tehas:ready"
+       }
+      ]
+     }
+    ],
+    "issues": {
+     "7": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "tehas-millwright"
+        },
+        "created_at": "2026-10-02T00:00:00Z"
+       }
+      ]
+     },
+     "5": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "alice"
+        },
+        "created_at": "2026-10-01T00:00:00Z"
+       },
+       {
+        "event": "unlabeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "tehas-bot"
+        },
+        "created_at": "2026-10-01T00:01:00Z"
+       },
+       {
+        "event": "reopened",
+        "actor": {
+         "login": "tehas-millwright"
+        },
+        "created_at": "2026-10-01T00:00:00Z"
+       }
+      ]
+     }
+    }
+   },
+   "work": {
+    "7": {
+     "parent": 5,
+     "labels": [
+      {
+       "name": "tehas:ready"
+      }
+     ]
+    },
+    "5": {
+     "labels": [],
+     "sub_issues_summary": {
+      "total": 3,
+      "completed": 0
+     },
+     "parts": [
+      7
+     ]
+    }
+   },
+   "body": {
+    "7": "## Plan"
+   },
+   "after": {
+    "issues": {
+     "7": {
+      "edit": {
+       "createdAt": "2026-09-30T02:00:00Z",
+       "author": {
+        "login": "tehas-bot"
+       },
+       "lastEditedAt": "2026-09-30T03:00:00Z",
+       "editor": {
+        "login": "tehas-bot"
+       },
+       "userContentEdits": {
+        "totalCount": 1,
+        "nodes": [
+         {
+          "editedAt": "2026-09-30T03:00:00Z",
+          "editor": {
+           "login": "tehas-bot"
+          }
+         }
+        ]
+       }
+      }
+     }
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "log": [
+     "skip #7: tehas:ready from the millwright starts nothing: its epic #5 was opened again after its approval, which ended that approval; `tehas:ready` on the epic again approves its sub-issues as they stand then"
+    ],
+    "actions": [
+     {
+      "issue": 7,
+      "remove": [
+       "tehas:ready"
+      ],
+      "say": "Tehas took `tehas:ready` off this issue and started nothing. The millwright applied it, and the millwright may not start this issue: its epic #5 was opened again after its approval, which ended that approval; `tehas:ready` on the epic again approves its sub-issues as they stand then. A person decides now: an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:ready` to start a cycle."
+     }
+    ],
+    "no_actions": [
+     {
+      "start": 7
+     }
+    ]
+   }
+  },
+  {
+   "case": "an epic opened again after its approval approves nothing, whoever opened it: alice's own account counts too",
+   "settings": {
+    "TEHAS_MILLWRIGHT_LOGIN": "tehas-millwright",
+    "TEHAS_MILLWRIGHT_EPICS": "1"
+   },
+   "snapshot": {
+    "ready": [
+     {
+      "number": 7,
+      "labels": [
+       {
+        "name": "tehas:ready"
+       }
+      ]
+     }
+    ],
+    "issues": {
+     "7": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "tehas-millwright"
+        },
+        "created_at": "2026-10-02T00:00:00Z"
+       }
+      ]
+     },
+     "5": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "alice"
+        },
+        "created_at": "2026-10-01T00:00:00Z"
+       },
+       {
+        "event": "unlabeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "tehas-bot"
+        },
+        "created_at": "2026-10-01T00:01:00Z"
+       },
+       {
+        "event": "reopened",
+        "actor": {
+         "login": "alice"
+        },
+        "created_at": "2026-10-01T04:00:00Z"
+       }
+      ]
+     }
+    }
+   },
+   "work": {
+    "7": {
+     "parent": 5,
+     "labels": [
+      {
+       "name": "tehas:ready"
+      }
+     ]
+    },
+    "5": {
+     "labels": [],
+     "sub_issues_summary": {
+      "total": 3,
+      "completed": 0
+     },
+     "parts": [
+      7
+     ]
+    }
+   },
+   "body": {
+    "7": "## Plan"
+   },
+   "after": {
+    "issues": {
+     "7": {
+      "edit": {
+       "createdAt": "2026-09-30T02:00:00Z",
+       "author": {
+        "login": "tehas-bot"
+       },
+       "lastEditedAt": "2026-09-30T03:00:00Z",
+       "editor": {
+        "login": "tehas-bot"
+       },
+       "userContentEdits": {
+        "totalCount": 1,
+        "nodes": [
+         {
+          "editedAt": "2026-09-30T03:00:00Z",
+          "editor": {
+           "login": "tehas-bot"
+          }
+         }
+        ]
+       }
+      }
+     }
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "log": [
+     "skip #7: tehas:ready from the millwright starts nothing: its epic #5 was opened again after its approval, which ended that approval; `tehas:ready` on the epic again approves its sub-issues as they stand then"
+    ],
+    "actions": [
+     {
+      "issue": 7,
+      "remove": [
+       "tehas:ready"
+      ],
+      "say": "Tehas took `tehas:ready` off this issue and started nothing. The millwright applied it, and the millwright may not start this issue: its epic #5 was opened again after its approval, which ended that approval; `tehas:ready` on the epic again approves its sub-issues as they stand then. A person decides now: an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:ready` to start a cycle."
+     }
+    ],
+    "no_actions": [
+     {
+      "start": 7
+     }
+    ]
+   }
+  },
+  {
+   "case": "an epic opened again at a time that was not read approves nothing",
+   "settings": {
+    "TEHAS_MILLWRIGHT_LOGIN": "tehas-millwright",
+    "TEHAS_MILLWRIGHT_EPICS": "1"
+   },
+   "snapshot": {
+    "ready": [
+     {
+      "number": 7,
+      "labels": [
+       {
+        "name": "tehas:ready"
+       }
+      ]
+     }
+    ],
+    "issues": {
+     "7": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "tehas-millwright"
+        },
+        "created_at": "2026-10-02T00:00:00Z"
+       }
+      ]
+     },
+     "5": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "alice"
+        },
+        "created_at": "2026-10-01T00:00:00Z"
+       },
+       {
+        "event": "unlabeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "tehas-bot"
+        },
+        "created_at": "2026-10-01T00:01:00Z"
+       },
+       {
+        "event": "reopened",
+        "actor": {
+         "login": "alice"
+        },
+        "created_at": null
+       }
+      ]
+     }
+    }
+   },
+   "work": {
+    "7": {
+     "parent": 5,
+     "labels": [
+      {
+       "name": "tehas:ready"
+      }
+     ]
+    },
+    "5": {
+     "labels": [],
+     "sub_issues_summary": {
+      "total": 3,
+      "completed": 0
+     },
+     "parts": [
+      7
+     ]
+    }
+   },
+   "body": {
+    "7": "## Plan"
+   },
+   "after": {
+    "issues": {
+     "7": {
+      "edit": {
+       "createdAt": "2026-09-30T02:00:00Z",
+       "author": {
+        "login": "tehas-bot"
+       },
+       "lastEditedAt": "2026-09-30T03:00:00Z",
+       "editor": {
+        "login": "tehas-bot"
+       },
+       "userContentEdits": {
+        "totalCount": 1,
+        "nodes": [
+         {
+          "editedAt": "2026-09-30T03:00:00Z",
+          "editor": {
+           "login": "tehas-bot"
+          }
+         }
+        ]
+       }
+      }
+     }
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "log": [
+     "skip #7: tehas:ready from the millwright starts nothing: its epic #5 was opened again after its approval, which ended that approval; `tehas:ready` on the epic again approves its sub-issues as they stand then"
+    ],
+    "actions": [
+     {
+      "issue": 7,
+      "remove": [
+       "tehas:ready"
+      ],
+      "say": "Tehas took `tehas:ready` off this issue and started nothing. The millwright applied it, and the millwright may not start this issue: its epic #5 was opened again after its approval, which ended that approval; `tehas:ready` on the epic again approves its sub-issues as they stand then. A person decides now: an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:ready` to start a cycle."
+     }
+    ],
+    "no_actions": [
+     {
+      "start": 7
+     }
+    ]
+   }
+  },
+  {
+   "case": "an epic alice made ready again after it was opened again approves its sub-issues anew",
+   "settings": {
+    "TEHAS_MILLWRIGHT_LOGIN": "tehas-millwright",
+    "TEHAS_MILLWRIGHT_EPICS": "1"
+   },
+   "snapshot": {
+    "ready": [
+     {
+      "number": 7,
+      "labels": [
+       {
+        "name": "tehas:ready"
+       }
+      ]
+     }
+    ],
+    "issues": {
+     "7": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "tehas-millwright"
+        },
+        "created_at": "2026-10-02T00:00:00Z"
+       }
+      ]
+     },
+     "5": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "alice"
+        },
+        "created_at": "2026-10-01T00:00:00Z"
+       },
+       {
+        "event": "unlabeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "tehas-bot"
+        },
+        "created_at": "2026-10-01T00:01:00Z"
+       },
+       {
+        "event": "reopened",
+        "actor": {
+         "login": "tehas-millwright"
+        },
+        "created_at": "2026-10-01T04:00:00Z"
+       },
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "alice"
+        },
+        "created_at": "2026-10-01T05:00:00Z"
+       }
+      ]
+     }
+    }
+   },
+   "work": {
+    "7": {
+     "parent": 5,
+     "labels": [
+      {
+       "name": "tehas:ready"
+      }
+     ]
+    },
+    "5": {
+     "labels": [],
+     "sub_issues_summary": {
+      "total": 3,
+      "completed": 0
+     },
+     "parts": [
+      7
+     ]
+    }
+   },
+   "body": {
+    "7": "## Plan"
+   },
+   "after": {
+    "issues": {
+     "7": {
+      "edit": {
+       "createdAt": "2026-09-30T02:00:00Z",
+       "author": {
+        "login": "tehas-bot"
+       },
+       "lastEditedAt": "2026-09-30T03:00:00Z",
+       "editor": {
+        "login": "tehas-bot"
+       },
+       "userContentEdits": {
+        "totalCount": 1,
+        "nodes": [
+         {
+          "editedAt": "2026-09-30T03:00:00Z",
+          "editor": {
+           "login": "tehas-bot"
+          }
+         }
+        ]
+       }
+      }
+     }
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [
+     7
+    ],
+    "actions": [
+     {
+      "start": 7,
+      "by": "alice",
+      "given": "approved",
+      "at": "2026-10-02T00:00:00Z",
+      "verb": "approved on epic #5, labelled by the millwright,",
+      "how": "`tehas:ready` label on epic #5 at 2026-10-01T05:00:00Z, which the millwright carried to this sub-issue"
+     }
+    ]
+   }
+  },
+  {
+   "case": "an epic opened again once more after its newest approval approves nothing",
+   "settings": {
+    "TEHAS_MILLWRIGHT_LOGIN": "tehas-millwright",
+    "TEHAS_MILLWRIGHT_EPICS": "1"
+   },
+   "snapshot": {
+    "ready": [
+     {
+      "number": 7,
+      "labels": [
+       {
+        "name": "tehas:ready"
+       }
+      ]
+     }
+    ],
+    "issues": {
+     "7": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "tehas-millwright"
+        },
+        "created_at": "2026-10-02T00:00:00Z"
+       }
+      ]
+     },
+     "5": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "alice"
+        },
+        "created_at": "2026-10-01T00:00:00Z"
+       },
+       {
+        "event": "unlabeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "tehas-bot"
+        },
+        "created_at": "2026-10-01T00:01:00Z"
+       },
+       {
+        "event": "reopened",
+        "actor": {
+         "login": "tehas-millwright"
+        },
+        "created_at": "2026-10-01T04:00:00Z"
+       },
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "alice"
+        },
+        "created_at": "2026-10-01T05:00:00Z"
+       },
+       {
+        "event": "reopened",
+        "actor": {
+         "login": "tehas-millwright"
+        },
+        "created_at": "2026-10-01T06:00:00Z"
+       }
+      ]
+     }
+    }
+   },
+   "work": {
+    "7": {
+     "parent": 5,
+     "labels": [
+      {
+       "name": "tehas:ready"
+      }
+     ]
+    },
+    "5": {
+     "labels": [],
+     "sub_issues_summary": {
+      "total": 3,
+      "completed": 0
+     },
+     "parts": [
+      7
+     ]
+    }
+   },
+   "body": {
+    "7": "## Plan"
+   },
+   "after": {
+    "issues": {
+     "7": {
+      "edit": {
+       "createdAt": "2026-09-30T02:00:00Z",
+       "author": {
+        "login": "tehas-bot"
+       },
+       "lastEditedAt": "2026-09-30T03:00:00Z",
+       "editor": {
+        "login": "tehas-bot"
+       },
+       "userContentEdits": {
+        "totalCount": 1,
+        "nodes": [
+         {
+          "editedAt": "2026-09-30T03:00:00Z",
+          "editor": {
+           "login": "tehas-bot"
+          }
+         }
+        ]
+       }
+      }
+     }
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "log": [
+     "skip #7: tehas:ready from the millwright starts nothing: its epic #5 was opened again after its approval, which ended that approval; `tehas:ready` on the epic again approves its sub-issues as they stand then"
+    ],
+    "actions": [
+     {
+      "issue": 7,
+      "remove": [
+       "tehas:ready"
+      ],
+      "say": "Tehas took `tehas:ready` off this issue and started nothing. The millwright applied it, and the millwright may not start this issue: its epic #5 was opened again after its approval, which ended that approval; `tehas:ready` on the epic again approves its sub-issues as they stand then. A person decides now: an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:ready` to start a cycle."
+     }
+    ],
+    "no_actions": [
+     {
+      "start": 7
+     }
+    ]
+   }
+  },
+  {
+   "case": "a cycle that runs on a sub-issue goes on when its epic is opened again, and the issue is told nothing",
+   "settings": {
+    "TEHAS_MILLWRIGHT_LOGIN": "tehas-millwright",
+    "TEHAS_MILLWRIGHT_EPICS": "1",
+    "TEHAS_MAX_CYCLES": 2
+   },
+   "snapshot": {
+    "ready": [
+     {
+      "number": 7,
+      "labels": [
+       {
+        "name": "tehas:ready"
+       }
+      ]
+     }
+    ],
+    "issues": {
+     "7": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "tehas-millwright"
+        },
+        "created_at": "2026-10-02T00:00:00Z"
+       }
+      ]
+     },
+     "5": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "alice"
+        },
+        "created_at": "2026-10-01T00:00:00Z"
+       },
+       {
+        "event": "unlabeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "tehas-bot"
+        },
+        "created_at": "2026-10-01T00:01:00Z"
+       },
+       {
+        "event": "reopened",
+        "actor": {
+         "login": "alice"
+        },
+        "created_at": "2026-10-01T04:00:00Z"
+       }
+      ]
+     }
+    }
+   },
+   "work": {
+    "7": {
+     "parent": 5,
+     "labels": [
+      {
+       "name": "tehas:ready"
+      }
+     ]
+    },
+    "5": {
+     "labels": [],
+     "sub_issues_summary": {
+      "total": 3,
+      "completed": 0
+     },
+     "parts": [
+      7
+     ]
+    }
+   },
+   "body": {
+    "7": "## Plan"
+   },
+   "after": {
+    "issues": {
+     "7": {
+      "edit": {
+       "createdAt": "2026-09-30T02:00:00Z",
+       "author": {
+        "login": "tehas-bot"
+       },
+       "lastEditedAt": "2026-09-30T03:00:00Z",
+       "editor": {
+        "login": "tehas-bot"
+       },
+       "userContentEdits": {
+        "totalCount": 1,
+        "nodes": [
+         {
+          "editedAt": "2026-09-30T03:00:00Z",
+          "editor": {
+           "login": "tehas-bot"
+          }
+         }
+        ]
+       }
+      }
+     }
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "nothing": true,
+    "log": [
+     "wait #7: its cycle is still running"
+    ]
+   },
+   "hold": [
+    7
+   ]
+  },
+  {
+   "case": "the millwright's tehas:plan on a sub-issue of an epic opened again after its approval is taken off and starts no session",
+   "settings": {
+    "TEHAS_MILLWRIGHT_LOGIN": "tehas-millwright",
+    "TEHAS_MILLWRIGHT_EPICS": "1"
+   },
+   "snapshot": {
+    "ready": [],
+    "endpoint": {
+     "end": "main"
+    },
+    "plans": [
+     {
+      "number": 7,
+      "labels": [
+       {
+        "name": "tehas:plan"
+       }
+      ]
+     }
+    ],
+    "issues": {
+     "7": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:plan"
+        },
+        "actor": {
+         "login": "tehas-millwright"
+        },
+        "created_at": "2026-10-02T00:00:00Z"
+       }
+      ],
+      "view": {
+       "title": "Faster search",
+       "body": "Make it fast."
+      }
+     },
+     "5": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "alice"
+        },
+        "created_at": "2026-10-01T00:00:00Z"
+       },
+       {
+        "event": "unlabeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "tehas-bot"
+        },
+        "created_at": "2026-10-01T00:01:00Z"
+       },
+       {
+        "event": "reopened",
+        "actor": {
+         "login": "tehas-millwright"
+        },
+        "created_at": "2026-10-01T04:00:00Z"
+       }
+      ]
+     }
+    }
+   },
+   "work": {
+    "7": {
+     "parent": 5,
+     "labels": [
+      {
+       "name": "tehas:plan"
+      }
+     ]
+    },
+    "5": {
+     "labels": [],
+     "sub_issues_summary": {
+      "total": 3,
+      "completed": 0
+     },
+     "parts": [
+      7
+     ]
+    }
+   },
+   "body": {
+    "7": "Make it fast."
+   },
+   "after": {
+    "issues": {
+     "7": {
+      "edit": {
+       "createdAt": "2026-10-01T02:00:00Z",
+       "author": {
+        "login": "alice"
+       }
+      }
+     }
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "log": [
+     "skip #7: tehas:plan from the millwright starts nothing: its epic #5 was opened again after its approval, which ended that approval; `tehas:ready` on the epic again approves its sub-issues as they stand then"
+    ],
+    "actions": [
+     {
+      "issue": 7,
+      "remove": [
+       "tehas:plan"
+      ]
+     }
+    ],
+    "no_actions": [
+     {
+      "plan_turn": 7
+     }
+    ]
+   }
+  },
+  {
+   "case": "an epic opened again with alice's old tehas:ready still on it promises nothing for its sub-issues",
+   "settings": {
+    "TEHAS_MILLWRIGHT_LOGIN": "tehas-millwright",
+    "TEHAS_MILLWRIGHT_EPICS": "1"
+   },
+   "snapshot": {
+    "ready": [
+     {
+      "number": 5,
+      "labels": [
+       {
+        "name": "tehas:ready"
+       }
+      ]
+     }
+    ],
+    "issues": {
+     "5": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "alice"
+        },
+        "created_at": "2026-10-01T00:00:00Z"
+       },
+       {
+        "event": "reopened",
+        "actor": {
+         "login": "tehas-millwright"
+        },
+        "created_at": "2026-10-01T04:00:00Z"
+       }
+      ]
+     }
+    }
+   },
+   "work": {
+    "5": {
+     "labels": [
+      {
+       "name": "tehas:ready"
+      }
+     ],
+     "sub_issues_summary": {
+      "total": 3,
+      "completed": 0
+     }
+    }
+   },
+   "expect": {
+    "picked": [],
+    "actions": [
+     {
+      "issue": 5,
+      "remove": [
+       "tehas:ready"
+      ],
+      "say": "Tehas took `tehas:ready` off this issue and started nothing. It has 3 sub-issues open, so it is an epic: a plan, not a change. An epic is never started. This issue was opened again after the label went on, so the label no longer approves its sub-issues for the millwright. Apply the label to this issue again, or to one of its sub-issues."
      }
     ]
    }

@@ -6,9 +6,13 @@
 //!
 //! Of the code host's writes the list holds what a cycle proposes, opens,
 //! edits, comments and drafts; the two merges stand under the merge grant
-//! alone. The site, the board, the mint and the credential port are on no
-//! row, and nor are a handle's `open` and `drop`, which the supervisor
-//! makes itself, or a comment's edit.
+//! alone. The board, the mint and the credential port are on no row, and
+//! nor are a handle's `open` and `drop`, which the supervisor makes itself,
+//! or a comment's edit.
+//!
+//! Two rows send nothing to the code host: the address of an item of the
+//! project, and the site's own reading of the project's page. `args` holds
+//! both to this project, and `lend` lends them nothing.
 //!
 //! A write port's handle answers its read port's words too, as the host
 //! asks them (`tehas_adapter_api::may`): a change is read on the write
@@ -24,6 +28,9 @@ pub struct Row {
     pub method: &'static str,
     /// Whether the row stands under the merge grant alone.
     pub grant: bool,
+    /// Whether the host may ask the code host for it. A row that sends
+    /// nothing is lent no token.
+    pub sends: bool,
 }
 
 const fn row(port: Port, method: &'static str) -> Row {
@@ -31,6 +38,16 @@ const fn row(port: Port, method: &'static str) -> Row {
         port,
         method,
         grant: false,
+        sends: true,
+    }
+}
+
+const fn unsent(port: Port, method: &'static str) -> Row {
+    Row {
+        port,
+        method,
+        grant: false,
+        sends: false,
     }
 }
 
@@ -39,11 +56,12 @@ const fn granted(port: Port, method: &'static str) -> Row {
         port,
         method,
         grant: true,
+        sends: true,
     }
 }
 
 /// The rows, port by port.
-pub const ROWS: [Row; 30] = [
+pub const ROWS: [Row; 32] = [
     // issue view, issue view --json comments, issue list --search
     row(Port::Blueprints, "blueprint"),
     row(Port::Blueprints, "comments"),
@@ -52,6 +70,9 @@ pub const ROWS: [Row; 30] = [
     row(Port::Tickets, "ticket"),
     row(Port::Tickets, "recent"),
     row(Port::Tickets, "marks"),
+    // issue list --search's url, repo view's url
+    unsent(Port::Tickets, "link"),
+    unsent(Port::Site, "read-page"),
     // issue create, issue edit, issue comment
     row(Port::BlueprintWrites, "open-blueprint"),
     row(Port::BlueprintWrites, "edit"),

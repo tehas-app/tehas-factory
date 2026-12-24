@@ -1,0 +1,3 @@
+### Changes
+
+- Run as `gh`, tehas-forge prints the project's address: `repo view --json url`, alone or beside other fields. `issue list --search ... --json url` takes the address of each issue found from the adapter and no longer reads each issue for it, so such a line makes one search and no more. A container may ask two calls more through forge.sock for this, the address of an item of its own project and that of the project. They send nothing to the code host and are lent no token. Where the adapter has no address the field is left out and one line on standard error says so. No host and no image has the program (tehas-app/tehas-factory#5822, tehas-app/tehas-factory#5666).

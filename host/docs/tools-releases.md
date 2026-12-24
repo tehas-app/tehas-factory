@@ -86,7 +86,7 @@ unpacks it and runs `./install.sh` from inside, as they would from a checkout.
 is nothing in the tarball to build from and nothing to check out, and
 [The host](/host#configuration-comes-from-git) tells how a checkout installs the
 console by building it instead. The `VERSION` file is what makes that install
-say which release it is: the version `tehas api` and the footer of every page
+say which release it is: the version `tehas api`, `tehas version` and the footer of every page
 read is the `version.txt` that `install.sh` writes beside the pages, and a tree
 with no git has no commit to write, so it writes the tag from `VERSION`.
 

@@ -143,7 +143,7 @@
 //! The product against the contract, and the files it is missing proposed in a
 //! pull request, see src/product.rs.
 //!
-//!   console tehas status|disk|state|limit|pause|analytics|top|api|labels|resume|drain|history|export|stop|dev|dev-login|mcp ...
+//!   console tehas status|disk|state|limit|pause|analytics|top|api|labels|resume|drain|history|export|stop|dev|dev-login|mcp|version ...
 //!   console tehasbot health|status|mcp
 //!   console usage <command>
 //!
@@ -210,6 +210,7 @@ mod status;
 mod tail;
 mod tickets;
 mod top;
+mod version;
 mod wake;
 
 use render::Entry;

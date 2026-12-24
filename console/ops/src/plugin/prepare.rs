@@ -620,7 +620,10 @@ pub(super) mod tests {
         ] {
             let mut files = vec![("tehas-plugin.json", m.as_str())];
             if m.contains("driver") {
-                files.push(("dist/driver/main.js", "export function run(c) { return c; }\n"));
+                files.push((
+                    "dist/driver/main.js",
+                    "export function run(c) { return c; }\n",
+                ));
             }
             let mut grants = C.to_string();
             if skill {

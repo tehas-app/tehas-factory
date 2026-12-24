@@ -40,3 +40,4 @@ flag plugin update --tokens
 command plugin enable
 flag plugin enable --tokens
 flag plugin enable --yes
+command version

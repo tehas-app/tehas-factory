@@ -197,11 +197,18 @@ impl Stop {
 pub(super) struct Asks<'r, 'io> {
     io: &'r Io<'io>,
     client: Option<Client>,
+    /// What the answer lacks because the adapter gave none: said on standard
+    /// error beside it.
+    pub left_out: Option<&'static str>,
 }
 
 impl<'r, 'io> Asks<'r, 'io> {
     pub(super) fn new(io: &'r Io<'io>) -> Self {
-        Asks { io, client: None }
+        Asks {
+            io,
+            client: None,
+            left_out: None,
+        }
     }
 
     /// The answer of one call, and the call.

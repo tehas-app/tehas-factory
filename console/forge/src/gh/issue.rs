@@ -303,22 +303,25 @@ fn row(t: &TicketDigest, fields: &[&str]) -> Option<Object> {
         return None;
     };
     let open = t.state == TicketState::Open;
-    Some(cells(no.get(), open, &t.title, t.link.as_str(), fields))
+    let url = Some(t.link.as_str());
+    Some(cells(no.get(), open, &t.title, url, fields))
 }
 
-fn cells(no: u64, open: bool, title: &str, url: &str, fields: &[&str]) -> Object {
+fn cells(no: u64, open: bool, title: &str, url: Option<&str>, fields: &[&str]) -> Object {
     let mut all = Object::from([
         ("number", json!(no)),
         ("state", json!(state(open))),
         ("title", json!(title)),
-        ("url", json!(url)),
     ]);
+    if let Some(url) = url {
+        all.insert("url", json!(url));
+    }
     all.retain(|name, _| fields.contains(name));
     all
 }
 
 /// The first hits. A hit holds no address, so where the line asks for `url`
-/// each one is read, on the same connection.
+/// the adapter is asked for each one's, which sends nothing to the code host.
 fn search(given: &Given<'_>) -> Option<Job> {
     let (open, limit, fields) = (open(given)?, given.limit()?, given.fields(ROW)?);
     let words = given.value("--search").filter(|w| only_words(w))?;
@@ -329,10 +332,16 @@ fn search(given: &Given<'_>) -> Option<Job> {
         let mut rows = Vec::new();
         for hit in &took.items {
             let link = match fields.contains(&"url") {
-                true => Some(asks.ask(calls::blueprint(hit.no))?.link),
+                true => {
+                    let link = asks.ask(calls::link(hit.no))?;
+                    if link.is_none() {
+                        asks.left_out = Some("url, where the adapter gives no address of an issue");
+                    }
+                    link
+                }
                 false => None,
             };
-            let url = link.as_ref().map(|l| l.as_str()).unwrap_or_default();
+            let url = link.as_ref().map(|l| l.as_str());
             rows.push(cells(hit.no.get(), hit.open, &hit.title, url, &fields));
         }
         Ok(json_line(&rows))

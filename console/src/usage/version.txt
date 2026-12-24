@@ -1,0 +1,16 @@
+tehas version: the release and the commit this host runs, on one line.
+
+Usage: tehas version
+       tehas --version
+
+  tehas v2.3.0 (cb6912a)
+  tehas v2.3.0 (cb6912a), from a checkout on branch main with no changes of its own
+
+The release is the one tehas api names, from $TEHAS_HOME/docs/version.txt. On
+a host that runs from a checkout it is the newest version tag the checkout
+held when install.sh last ran, and the branch or tag and the changes are those
+of $TEHAS_HOME/platform now. What cannot be read is written as not known. It
+loads no settings, asks nothing over the network and writes nothing.
+
+Exit: 0 printed, also when something is not known; 1 neither TEHAS_HOME nor
+HOME is set; 64 an argument.

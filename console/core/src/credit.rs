@@ -35,8 +35,9 @@
 //! - `standing` here needs the issue to carry the label, and refuses an
 //!   application a start used up or one made before the issue was moved
 //!   here; `events` reads none of the three. `last_application` here refuses a transfer;
-//!   `plan_credit` does not. No port reads a transfer yet, so the transfer
-//!   rule is dormant: every issue reads as moved never. The caller gives
+//!   `plan_credit` does not. A move is an event no word of tehas names, and
+//!   no caller asks for those yet, so the transfer rule is dormant: every
+//!   issue reads as moved never. The caller gives
 //!   each issue the mark of the start that used it up, as the store keeps
 //!   it, and an application at or before it is [`Why::Spent`].
 //! - The millwright: `plan_credit` refuses it even when listed. Here it is
@@ -178,11 +179,11 @@ enum Carried {
     Unknown,
 }
 
-/// Whether the issue was moved here from another repository. No port
-/// reads it yet: [`judge`] gives every issue `NoneSeen`, and the rule is
-/// dormant until a port reads transfers.
+/// Whether the issue was moved here from another repository, or changed in
+/// another way tehas has no word for: an event of the kind `Unknown` in the
+/// issue's history. The rule is dormant until a poll asks its histories for
+/// that kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))]
 enum Transfer {
     NoneSeen,
     /// Moved at this time, or at an unknown time.
@@ -687,13 +688,28 @@ pub fn judge(read: CreditRead<'_>) -> Credits {
                 Ok(_) => History::Cut,
                 Err(_) => History::Unread,
             },
-            transfer: Transfer::NoneSeen,
+            transfer: transfer_of(i.history),
             consumed: i.consumed,
             approve: i.approve.map(|a| approval_of(a, i.number, read.approvers)),
             board: i.board.map(board),
         })
         .collect();
     judge_issues(read.pins, &marks, read.approvers, &issues)
+}
+
+/// The newest move a history holds. One with no time counts as the newest,
+/// and a history not read whole does not say.
+fn transfer_of(history: &Got<Took<TicketEvent>>) -> Transfer {
+    let items = match history {
+        Ok(t) if !t.more => &t.items,
+        _ => return Transfer::Unread,
+    };
+    let moves = items.iter().filter(|e| e.what == Happened::Unknown);
+    let times: Option<Vec<i64>> = moves.map(|e| e.at.map(|at| at.secs())).collect();
+    match times {
+        None => Transfer::Seen(None),
+        Some(t) => (t.into_iter().max()).map_or(Transfer::NoneSeen, |at| Transfer::Seen(Some(at))),
+    }
 }
 
 /// A mark's event in credit's terms, None for any other event.
@@ -1186,7 +1202,8 @@ impl Credits {
     /// issue does not carry ready. Ready carried and not credited credits
     /// nothing, with ready's reason. With no label event crediting, a
     /// person's comment that names the sum of the issue's title and text as
-    /// written credits the start, when the poll read the comments for it.
+    /// written credits the start, when the poll read the comments for it. A
+    /// move of the issue takes such a comment with it as it does a label.
     pub fn start_credit(&self, issue: u64) -> Credit {
         let Some(j) = self.issues.get(&issue) else {
             return Credit::Not(Why::NotJudged);
@@ -1208,15 +1225,17 @@ impl Credits {
         // events are what a comment stands in for.
         match &j.approve {
             Some(Approval::Stands(n)) => match (self.pin_only(issue, label), &n.by) {
-                (Some(pin), Some(by)) if by.id.is_some() => Credit::Credited(Credited {
-                    proof: Proof::Comment,
-                    by: by.login.clone(),
-                    by_id: by.id.clone().unwrap_or_default(),
-                    at: n.at,
-                    event_id: n.id.clone(),
-                    label,
-                    label_id: pin.to_string(),
-                }),
+                (Some(pin), Some(by)) if by.id.is_some() => {
+                    verdict(moved_since(j.transfer, n.at).map(|()| Credited {
+                        proof: Proof::Comment,
+                        by: by.login.clone(),
+                        by_id: by.id.clone().unwrap_or_default(),
+                        at: n.at,
+                        event_id: n.id.clone(),
+                        label,
+                        label_id: pin.to_string(),
+                    }))
+                }
                 _ => credit,
             },
             Some(Approval::Failed(_, w)) => Credit::Not(*w),
@@ -2577,6 +2596,39 @@ mod tests {
         assert_eq!(why(verdict(Consumed::Unread)), Some(Why::ConsumedUnread));
     }
 
+    /// An event no word of tehas names, as a site says a move.
+    fn moved(at: Option<i64>) -> TicketEvent {
+        let mut e = TicketEvent::new(Happened::Unknown);
+        e.at = at.map(tehas_ports::At::new);
+        e
+    }
+
+    /// A history that holds a move takes the approvals before it with it,
+    /// and those in its second. The newest move counts, and one with no time
+    /// counts as the newest.
+    #[test]
+    fn judge_reads_a_move_from_the_history() {
+        use tehas_ports::Act;
+        let ready = [Mark::Act(Act::Approve)];
+        for (moves, want) in [
+            (vec![], None),
+            (vec![Some(99)], None),
+            (vec![Some(100)], Some(Why::Transferred)),
+            (vec![Some(150)], Some(Why::Transferred)),
+            (vec![None], Some(Why::Transferred)),
+            (vec![Some(150), Some(50)], Some(Why::Transferred)),
+            (vec![Some(50), None], Some(Why::Transferred)),
+        ] {
+            let mut items = vec![port::marked("E1", "ann", "U_ann", 100)];
+            items.extend(moves.iter().map(|at| moved(*at)));
+            let c = port::credit(&port::held(), Some(&ready), &port::took(items, false));
+            assert_eq!(why(c.standing(7, Ready)), want, "{moves:?}");
+            assert_eq!(why(c.standing_past_bot(7, Ready)), want, "{moves:?}");
+            assert_eq!(why(c.last_application(7, Ready)), want, "{moves:?}");
+            assert_eq!(why(c.start_credit(7)), want, "{moves:?}");
+        }
+    }
+
     #[test]
     fn the_transfer_and_spent_rules_are_dormant_until_a_port_reads_them() {
         use tehas_ports::Act;
@@ -2619,6 +2671,43 @@ mod tests {
             used: used.map(|u| u.iter().map(|s| s.to_string()).collect()),
             last_start: None,
             capped: false,
+        }
+    }
+
+    /// A comment written before the issue was moved here, or in that second,
+    /// approves nothing: it named the issue as it stood in the other place.
+    /// One written after the move credits the start.
+    #[test]
+    fn a_comment_from_before_a_move_starts_nothing() {
+        let ready = [tehas_ports::Mark::Act(tehas_ports::Act::Approve)];
+        let ap = approves_of(
+            vec![said("C1", Some("ann"), Some("U_ann"), 200, false)],
+            Some(&[]),
+        );
+        for (at, want) in [
+            (Some(199), None),
+            (Some(200), Some(Why::Transferred)),
+            (Some(300), Some(Why::Transferred)),
+            (None, Some(Why::Transferred)),
+        ] {
+            let h = port::took(vec![moved(at)], false);
+            let c = port::credit_on(&port::held(), Some(&ready), &h, Some(&ap)).start_credit(7);
+            assert_eq!(why(c), want, "{at:?}");
+        }
+    }
+
+    /// With its history not read whole, whether the issue was moved since
+    /// the comment is not known, and the comment starts nothing.
+    #[test]
+    fn a_comment_beside_a_history_not_read_whole_starts_nothing() {
+        let ready = [tehas_ports::Mark::Act(tehas_ports::Act::Approve)];
+        let ap = approves_of(
+            vec![said("C1", Some("ann"), Some("U_ann"), 200, false)],
+            Some(&[]),
+        );
+        for h in [port::took(vec![], true), Err(port::unread())] {
+            let c = port::credit_on(&port::held(), Some(&ready), &h, Some(&ap)).start_credit(7);
+            assert_eq!(why(c), Some(Why::TransferUnread), "{h:?}");
         }
     }
 

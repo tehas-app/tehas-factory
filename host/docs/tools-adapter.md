@@ -130,9 +130,9 @@ in 2.1, with the project's id held, as the rest of this section says. Two
 roads lead here: a host updated from 2.1 before its adapter host is set up,
 which in 2.2 keeps it, and a first `tehas setup`, which always runs before
 root's `bootstrap.sh plugins` step. One line on standard error says why, and for what the
-app mints: over every repository it is installed on, with every permission it
-holds, for the host's own token, and for `TEHAS_REPO` alone for every other
-token. While a host token minted that way is kept, each command that is handed
+app mints: always for `TEHAS_REPO` alone, and for the host's own token with
+every permission the app holds. While a host token minted that way is kept,
+each command that is handed
 it asks the adapter host once first, where a socket directory is set. When the
 host answers, its token replaces the kept one and nothing more is said of it.
 Where no host takes the call, the kept token is handed out and the command says
@@ -146,9 +146,9 @@ not be reached, or it refused) ends the command with exit 1 and the host's
 line: nothing is kept and the app mints nothing in this process. Only a
 refusal, or an answer the host could not read, is followed by the question of
 which write the app lacks; a time out or an unreachable code host is not. On that road the
-host's own token asks nothing at the mint: its body is empty and the code host gives it
-the permissions the installation holds, over every repository the app is
-installed on, and an app that holds fewer permissions than the manifest asks
+host's own token names `TEHAS_REPO` at the mint and no permission: the code
+host gives it the permissions the installation holds, on that repository
+alone, and an app that holds fewer permissions than the manifest asks
 still gets it. On both roads the tokens given to containers are narrowed: their
 ask names one repository and the container's own permissions and nothing else,
 and the adapter refuses a mint that names a permission the installation does not
@@ -171,7 +171,11 @@ again when fewer than 10 minutes are left; one command makes it at a time.
 Until then the kept token is used without asking the code host: when the app loses
 `TEHAS_REPO`, or is installed again, commands fail with the old token for up
 to 50 minutes. Removing `~/tehas/state/github/token` and
-`~/tehas/state/adapter-cycle/token` makes the next command make a new one.
+`~/tehas/state/adapter-cycle/token` makes the next command make a new one. Do
+so too after you change `TEHAS_REPO` by hand, with the `token` file of each
+`adapter-*` folder there and of `git-read` and `git-push`: a kept token is for
+the old repository.
+`tehas setup --force` drops them itself.
 The web token and the token go to curl on its standard input, never on its
 command line. Without `--check` it prints the token and nothing else. `--check`
 is [tehas adapter check](#tehas-adapter-check); it mints nothing and prints
@@ -315,7 +319,10 @@ forge.sock among them; an issue one road opened may be edited through the
 other; and a second open of a title whose first open's end is not known is
 held on both. Both hold each write to the project's id on record, so a
 project deleted and made again under its name is written on through
-neither. A write the rules forbid says which rule in one word (`spent`,
+neither. Two of the calls send nothing to the code host, the address of an
+issue or a pull request of the project by its number and the address of the
+project itself: they are lent no token and carry no scope word, and another
+project's address is refused. A write the rules forbid says which rule in one word (`spent`,
 `comment-scope` or `edit-scope`). Behind an upstream no token of the
 factory's is lent: each call of a cycle, a planning turn or a session on the
 app's token carries a scope word, and the adapter host bounds it, a cycle's
@@ -481,24 +488,23 @@ Today it serves the reads of issues and of the project:
 | `issue list [--state S] --limit N --json FIELDS` | `number`, `state`, `title`, `url` |
 | `issue list --search WORDS [--state S] --limit N --json FIELDS` | the same |
 | `label list --limit N --json name` | none yet: it ends with 10 and asks nothing |
-| `repo view --json FIELDS [--jq .defaultBranchRef.name]` | `defaultBranchRef`, `mergeCommitAllowed`, `nameWithOwner`, `rebaseMergeAllowed`, `squashMergeAllowed` |
+| `repo view --json FIELDS [--jq .defaultBranchRef.name]` | `defaultBranchRef`, `mergeCommitAllowed`, `nameWithOwner`, `rebaseMergeAllowed`, `squashMergeAllowed`, `url` |
 | `api repos/OWNER/NAME --jq .private` | none: `true` or `false`, for the container's own project alone |
 | `--version` | none: one line, with the program's own name beside the version |
 
 The fields and their forms are gh's. What the adapter does not give is left
-out, never made up; `tehas-forge help gh` lists it. So `repo view` prints no
-`url` where it is asked for beside other fields, and the plain view of an issue
-has no `projects:` and no `blocking:` line, for an empty one would say that
-there are none. These differ from gh too:
+out, never made up; `tehas-forge help gh` lists it. So the plain view of an
+issue has no `projects:` and no `blocking:` line, for an empty one would say
+that there are none. The `url` of `repo view` and of `issue list --search` is
+the address the adapter gives, for which nothing is asked of the code host.
+Where the adapter has none the field is left out, one line on standard error
+says so, and the status stays 0. These differ from gh too:
 
 - `issue list` without `--search` has the issue that changed last first, where
   gh has the newest.
 - `--search` takes words alone. A line with a qualifier (`in:title`), a word
   left out (`-word`), a phrase in quotes, `AND`, `OR` or `NOT` is refused with
-  64. Where `url` is asked for, each issue found is read once more for it, one
-  after the other: with `--limit 100` up to 101 reads for one line. pi-rukas
-  stops a line after 60 seconds, so such a search can fail there. It looks in
-  titles and texts, where gh looks in comments too, and the adapter leaves out
+  64. It looks in titles and texts, where gh looks in comments too, and the adapter leaves out
   a word it cannot send and cuts a long search, which finds more.
 - `label list` is not answered yet. The adapter gives tehas's own labels by
   what they mean and leaves out a label with a name tehas does not take, so a

@@ -9,6 +9,7 @@
 //! | a cycle, or one with the merge grant | every other port | the lender's | the same |
 //! | a planning turn | every port | the turn's own | `Ours(Session)` |
 //! | a dev session on a person's token | the person's methods | the person's own | `Person` |
+//! | any | a row that sends nothing (`allow::Row::sends`) | none | the session's own, as above |
 //!
 //! On the upstream path no token of the factory's is lent and none crosses
 //! the socket, a person's own aside, which is lent on either path: the lender
@@ -20,8 +21,9 @@
 //! The app token writes as the cycle, never as `Full`, so the host checks
 //! the text of a blueprint or ticket write a second time. A person's
 //! session admits only the methods a person's token serves
-//! (`tehas_adapter_api::lend::PERSON_METHODS`); any other is refused at
-//! the list, before a token is chosen.
+//! (`tehas_adapter_api::lend::PERSON_METHODS`) and the rows that send
+//! nothing, which need no token of theirs; any other is refused at the
+//! list, before a token is chosen.
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -84,7 +86,8 @@ pub enum Source {
 /// asked as.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Lent {
-    pub from: Source,
+    /// None where nothing is lent: the call sends nothing.
+    pub from: Option<Source>,
     pub by: Actor,
 }
 
@@ -163,8 +166,8 @@ impl Refusal {
     }
 }
 
-/// The lend of an admitted call on `port`: total, one row for each
-/// session and port.
+/// The lend of an admitted call on `port` that may send: total, one row
+/// for each session and port.
 pub fn choose(who: &Who, port: Port) -> Lent {
     let from = match who {
         Who::Cycle | Who::CycleMerge => match port {
@@ -175,14 +178,15 @@ pub fn choose(who: &Who, port: Port) -> Lent {
         Who::Person(_) => Source::Person,
     };
     Lent {
-        from,
+        from: Some(from),
         by: who.actor(),
     }
 }
 
 /// Whether `who` may ask `method` of `port`, and the lend it is asked
 /// with: a row of the list, the merge grant where the row needs it, a
-/// person's method on a person's session, and the host's scope rule.
+/// person's method on a person's session, and the host's scope rule. A row
+/// that sends nothing is lent nothing, and on its own port is any session's.
 pub fn decide(who: &Who, port: Port, method: &str) -> Result<Lent, Refusal> {
     let row = allow::row_of(port, method).ok_or(Refusal::Unlisted)?;
     // A person's session merges by the person's own token, as a person
@@ -190,10 +194,14 @@ pub fn decide(who: &Who, port: Port, method: &str) -> Result<Lent, Refusal> {
     if row.grant && !matches!(who, Who::CycleMerge | Who::Person(_)) {
         return Err(Refusal::Grant);
     }
-    if matches!(who, Who::Person(_)) && !serves_person(port.name(), method) {
+    let own_unsent = !row.sends && row.port == port;
+    if matches!(who, Who::Person(_)) && !own_unsent && !serves_person(port.name(), method) {
         return Err(Refusal::Person);
     }
-    let lent = choose(who, port);
+    let mut lent = choose(who, port);
+    if !row.sends {
+        lent.from = None;
+    }
     if !may(&lent.by, port, method) {
         return Err(Refusal::Scope);
     }
