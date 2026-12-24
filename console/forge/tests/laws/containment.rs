@@ -289,7 +289,7 @@ fn the_program_takes_only_these_things_of_the_crates_that_reach_further() {
             "tehas_adapter_api::sockets::Port",
             "tehas_adapter_api::typed::{decode, encode}",
             "tehas_core::exit::CLOSED",
-            "tehas_core::sandbox::{FORGE_DIR, FORGE_SOCKET}",
+            "tehas_core::sandbox::{FORGE_DIR, FORGE_RELEASE, FORGE_SOCKET}",
             "tehas_core::text::hidden",
             "tehas_core::time::iso",
             "tehas_forge_supervise::allow::row_of",

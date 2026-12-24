@@ -1743,8 +1743,8 @@ pub fn answer_credentials(
 }
 
 /// Answer one agent connection: the socket the host binds in the folder
-/// of the agent's own where the unit names the agent's uid, and whose
-/// peer check admits that uid and root alone. The connection is given no
+/// of the agent's own where the unit names the agent's uids, and whose
+/// peer check admits those and root alone. The connection is given no
 /// minter and no credential answer: the agent's socket serves neither
 /// port, on any frame, and holds no mint or credential material of its
 /// own. The scope words it knows are the agent's two, held before any

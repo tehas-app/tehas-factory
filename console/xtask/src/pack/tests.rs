@@ -846,10 +846,6 @@ const NOT_INSTALLED: &[(&str, &str)] = &[
         "tehas-operator",
         "the plugins' operator, still being built: tehas plugin test finds it beside the console of a build of the workspace",
     ),
-    (
-        "tehas-forge",
-        "the client of forge.sock in a container: a sandbox image takes it, and no host does (tehas-app/tehas-factory#5666)",
-    ),
 ];
 
 /// The operator's unit, which root's step enables and starts, waits on its
@@ -2636,6 +2632,33 @@ fn the_release_packs_the_front_and_the_carried_engine() {
     ] {
         assert!(step.contains(given), "the pack is given {given}:\n{step}");
     }
+}
+
+/// Every crate of the workspace has the version 0.1.0, which is no release: a
+/// packed program that says a version says the release it is of, from the file
+/// the install or the image has for it, as `tehas version` does.
+#[test]
+fn no_packed_program_says_the_version_of_its_crate() {
+    let console = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut seen = 0;
+    let mut dirs = vec![console.clone()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            // The tasks are in no package, and tests say what they like.
+            if path.is_dir() {
+                if !["target", "tests", "xtask"].contains(&name.as_str()) {
+                    dirs.push(path);
+                }
+            } else if name.ends_with(".rs") && name != "tests.rs" {
+                seen += 1;
+                let text = fs::read_to_string(&path).unwrap();
+                assert!(!text.contains("CARGO_PKG_VERSION"), "{}", path.display());
+            }
+        }
+    }
+    assert!(seen > 100, "{seen} files read");
 }
 
 #[test]

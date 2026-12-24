@@ -49,6 +49,10 @@ pub const UNRULED: &[(&str, &str)] = &[
         "the place the container's credential folder is read from: the image's git credential helper of this line reads its two files there, and the host mounts the one folder there",
     ),
     (
+        "TEHAS_GH",
+        "which program gh is in a container (host/sandbox/forge-switch): given to none yet",
+    ),
+    (
         "TEHAS_DISPATCH_LOCK_WAIT",
         "tehas update's wait, from the environment of its run",
     ),
@@ -210,7 +214,7 @@ pub const UNRULED: &[(&str, &str)] = &[
     ),
     (
         "TEHAS_ADAPTER_AGENT_UID",
-        "the adapter host's agent uid: rendered by the unit of an instance whose agent has a socket of its own, the uid the host admits there",
+        "the adapter host's agent uids: rendered by the unit of an instance whose agent has a socket of its own, the uid the host admits there, or several with one space between two",
     ),
     (
         "TEHAS_ADAPTER_FOR",

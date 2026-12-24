@@ -202,11 +202,14 @@ pub(crate) fn run(args: &[String], io: &mut Io<'_>) -> u8 {
     match words[..] {
         ["--help" | "-h" | "help"] => print(io, &help(), None),
         ["help", face] if face == gh::NAME => print(io, &gh::help(), None),
-        ["--version"] => print(
-            io,
-            &format!("tehas-forge {}\n", env!("CARGO_PKG_VERSION")),
-            None,
-        ),
+        ["--version"] => {
+            let release = verbs::release(io);
+            print(
+                io,
+                &format!("tehas-forge {}\n", verbs::said(&release)),
+                None,
+            )
+        }
         [] => wrong(io, "no command", USAGE),
         [noun, verb, ref rest @ ..] => {
             let found = |v: &&Verb| v.noun == noun && v.verb == verb;

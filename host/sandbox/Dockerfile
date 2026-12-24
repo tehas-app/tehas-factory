@@ -295,6 +295,19 @@ RUN install -m 755 /opt/pin/tehas-ask /opt/pin/tehas-git-credential /usr/local/b
 # The kit this image was built with, its kit.json's hash; empty says none.
 LABEL tehas.kit=$KIT_SHA256
 
+# tehas-forge, the client of forge.sock, at a path of its own: build.sh hands
+# the program the host installed and the release it is of (version.txt) as a
+# build context, an empty one when the host has none. It is static, so it runs
+# on whatever libc the image or an instance's layer has. It answers in place of
+# the kit's command line only in a container that asks for it, and none does:
+# forge-install says how, and asks both as the cycle's own user.
+COPY forge-switch /opt/tehas/forge/switch
+COPY --from=forge . /opt/tehas/forge/
+RUN --mount=type=bind,source=forge-install,target=/tmp/forge-install sh /tmp/forge-install place
+USER vscode
+RUN --mount=type=bind,source=forge-install,target=/tmp/forge-install sh /tmp/forge-install check
+USER root
+
 # Every command a cycle's instructions name, and every command tehas gives a
 # container (by --entrypoint or after the image), has to answer there. A tool
 # that quietly leaves the image costs a cycle a call each time an agent reaches
@@ -316,13 +329,14 @@ LABEL tehas.kit=$KIT_SHA256
 RUN mkdir -p /home/vscode/.npm && chown -R vscode:vscode /home/vscode/.npm
 USER vscode
 # Every program of the kit has to answer on the user's PATH, and with the kit's
-# own file. An image built with no kit says so.
+# own file, or with the switch above. An image built with no kit says so.
 RUN for tool in bash cargo curl fd file find git jq node npm pi python3 rg shellcheck tsc tehas-ask tehas-git-credential codebase-memory-mcp /opt/pi-rukas/bin/pi-rukas-headless; do \
       command -v "$tool" >/dev/null 2>&1 || { echo "sandbox: $tool is not in this image" >&2; exit 1; }; \
     done \
  && if [ -d /opt/tehas/kit/bin ]; then \
       for tool in $(ls /opt/tehas/kit/bin); do \
-        [ "$(readlink -f "$(command -v "$tool")")" = "/opt/tehas/kit/bin/$tool" ] || { echo "sandbox: $tool of the kit does not answer in this image" >&2; exit 1; }; \
+        at=$(readlink -f "$(command -v "$tool")"); \
+        [ "$at" = "/opt/tehas/kit/bin/$tool" ] || [ "$at" = /opt/tehas/forge/switch ] || { echo "sandbox: $tool of the kit does not answer in this image" >&2; exit 1; }; \
         echo "sandbox: $tool is the kit's"; \
       done; \
     else echo "sandbox: this image has no kit, so it has no command line of the forge"; fi \

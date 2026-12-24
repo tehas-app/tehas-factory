@@ -289,13 +289,27 @@ when the unit's line and the instance's setting name different numbers, and
 names the `plugins` run with `--component-max` that pairs them.
 
 `TEHAS_ADAPTER_AGENT_UID` in the adapter host's unit names the uid of an
-agent that gets a socket of its own. No run of `bootstrap.sh` writes that
-line, and without it there is no such socket. Two things hold where somebody
-adds it. The adapter host does not know `TEHAS_READ_ONLY`, so an agent that
-writes its own frames to the socket can write to the code host from a read-only
-instance. And the uid may be that of `<user>` only where `/etc/group` does not
-list `<user>` in the group `tehas-<id>`. This command does list it, so on an
-instance it made the agent needs a uid of its own.
+agent that gets a socket of its own. It may name up to 64 uids, one space
+between two, and the socket then admits each of them. A list needs quotes in
+the unit: `Environment="TEHAS_ADAPTER_AGENT_UID=<uid> <uid>"`. A word that is
+no uid, an empty place between two, a uid named twice, a uid of a list that
+has no row in `/etc/passwd` or a 65th one stops the host with 78 before it
+opens a socket. The host reads the line only when it starts, so a new user
+needs a restart of the adapter host.
+
+The users of the socket share its places: it serves three connections at
+once, and one user can hold all three. The host closes a connection past them
+at once and reads nothing of it. The caller was not served, gets the answer
+`unavailable` as from a host that is not there, and may try again after a
+short wait.
+
+No run of `bootstrap.sh` writes the line, and without it there is no such
+socket. Two things hold where somebody adds it. The adapter host does not know
+`TEHAS_READ_ONLY`, so an agent that writes its own frames to the socket can
+write to the code host from a read-only instance. And a uid may be that of
+`<user>` only where `/etc/group` does not list `<user>` in the group
+`tehas-<id>`. This command does list it, so on an instance it made each agent
+needs a uid of its own.
 
 The path through an adapter upstream is still being built, does no work in
 this release, and a factory that has to work names no upstream.

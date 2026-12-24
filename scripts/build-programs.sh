@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Builds the programs a release ships, the one build of release.yml and of
 # the release gate, so the gate cannot pass a tree the release cannot build.
-# The host's programs first, then the MCP server and the front static for
-# x86_64-unknown-linux-musl; each is copied into the output directory and
+# The host's programs first, then the MCP server, the front and tehas-forge
+# static for x86_64-unknown-linux-musl; each is copied into the output directory and
 # must be an x86_64 ELF.
 #
 # The static MCP server reaches wasmtime, whose build compiles C, so the musl
@@ -23,7 +23,7 @@ set -euo pipefail
 target=$1 out=$2
 musl=x86_64-unknown-linux-musl
 host_programs=(console analytics store attach tehas-dispatch tehas-cycle tehas-plugin-gate tehas-adapter)
-musl_programs=(tehas-mcp tehas-front)
+musl_programs=(tehas-mcp tehas-front tehas-forge)
 root=$(cd "$(dirname "$0")/.." && pwd)
 
 export CC_x86_64_unknown_linux_musl=${CC_x86_64_unknown_linux_musl:-musl-gcc}

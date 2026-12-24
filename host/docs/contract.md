@@ -67,6 +67,10 @@ call its own.
 No variable is added, and no other mount changes. The relay's mount stays
 until the relay goes; its removal joins this entry then.
 
+The sandbox image carries [tehas-forge](/tools-adapter#tehas-forge), and every
+container's `gh` is still the one of the provider's plugin. A dev session keeps
+the plugin's `gh` through 2.3; that changes in 2.4.
+
 A planning turn's and a dev session's containers, which are given what a
 cycle's is given, are given the same folder of their own state, read-only
 at `/run/tehas/forge`: `<name>-plan-<issue>.state/forge` for a turn and
@@ -328,8 +332,8 @@ Internal:
 
 - `tehasbot`, the units' command, every verb of it;
 - the `console` program and its subcommands;
-- `store`, `attach`, `analytics`, `tehas-dispatch`, `tehas-cycle` and
-  `tehas-mcp` as programs, and their verbs and statuses;
+- `store`, `attach`, `analytics`, `tehas-dispatch`, `tehas-cycle`,
+  `tehas-forge` and `tehas-mcp` as programs, and their verbs and statuses;
 - everything under `~/tehas/live/`, `~/tehas/state/` and `~/tehas/logs/`. The
   dashboard reads `live/`; a program asks a command;
 - the environment names the settings load keeps for the units and the tests

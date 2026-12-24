@@ -153,6 +153,15 @@ pub const FORGE_DIR: &str = "/run/tehas/forge";
 /// the host, `<state>/forge`.
 pub const FORGE_SOCKET: &str = "forge.sock";
 
+/// Where the image names the release its tehas-forge is of, in the words of
+/// `docs/version.txt` on the host that built it (host/sandbox/build.sh).
+pub const FORGE_RELEASE: &str = "/opt/tehas/forge/version.txt";
+
+/// The switch `gh` leads to in an image that has both the kit's `gh` and
+/// tehas-forge (host/sandbox/forge-switch): `TEHAS_GH=forge` runs tehas-forge,
+/// any other word or none the kit's. No container is given the variable.
+pub const GH_SWITCH: &str = "/opt/tehas/forge/switch";
+
 /// Where a container has the two files of its origin's credential, the
 /// secret and the name git sends with it, kept fresh by the host and read
 /// by host/sandbox/tehas-git-credential and by the gh of the plugin's kit.
@@ -760,6 +769,11 @@ pub fn capabilities(image: &str) -> Vec<String> {
 /// a container's git: `test -x` at the helper's installed place, no mounts
 /// and no variables, one file answering for itself.
 pub fn helper_present(image: &str) -> Vec<String> {
+    program_present(image, CREDENTIAL_HELPER)
+}
+
+/// The same words for the program at `path` in the image.
+fn program_present(image: &str, path: &str) -> Vec<String> {
     let mut w = words(&[
         "docker",
         "run",
@@ -769,7 +783,7 @@ pub fn helper_present(image: &str) -> Vec<String> {
         "test",
         image,
     ]);
-    w.extend(words(&["-x", CREDENTIAL_HELPER]));
+    w.extend(words(&["-x", path]));
     w
 }
 
@@ -786,11 +800,22 @@ pub fn helper_present(image: &str) -> Vec<String> {
 /// that question to answer elsewhere, and none of them stops a cycle for
 /// a daemon it cannot reach here.
 pub fn image_holds_helper(image: &str) -> Result<bool, String> {
+    image_holds(image, CREDENTIAL_HELPER, "credential helper")
+}
+
+/// Whether the image has [`GH_SWITCH`], asked and answered as
+/// [`image_holds_helper`] is: an image of an older release, one built with no
+/// tehas-forge and one with no kit's `gh` say no.
+pub fn image_holds_switch(image: &str) -> Result<bool, String> {
+    image_holds(image, GH_SWITCH, "gh switch")
+}
+
+fn image_holds(image: &str, path: &str, what: &str) -> Result<bool, String> {
     let mut cmd = Command::new("timeout");
     cmd.arg("-k");
     cmd.arg("10");
     cmd.arg("30");
-    for w in helper_present(image) {
+    for w in program_present(image, path) {
         cmd.arg(w);
     }
     cmd.stdin(Stdio::null());
@@ -803,7 +828,7 @@ pub fn image_holds_helper(image: &str) -> Result<bool, String> {
     let line = probe_line(&out.stderr);
     if host_words(&line, rc) {
         return Err(if line.is_empty() {
-            format!("the image could not be asked about its credential helper (exit {rc})")
+            format!("the image could not be asked about its {what} (exit {rc})")
         } else {
             line
         });
@@ -812,7 +837,7 @@ pub fn image_holds_helper(image: &str) -> Result<bool, String> {
         0 => Ok(true),
         1 => Ok(false),
         _ => Err(format!(
-            "the image answered the helper question oddly (exit {rc})"
+            "the image answered the question of its {what} oddly (exit {rc})"
         )),
     }
 }
@@ -1500,7 +1525,7 @@ mod tests {
         let fake = d.join("docker");
         crate::testing::write_exe(
             &fake,
-            "#!/bin/sh\ncase \"$*\" in\n *\"-x /usr/local/bin/tehas-git-credential\")\n   case \"$TEHAS_FAKE_IMAGE\" in\n     old) exit 1 ;;\n     daemon) printf '%s\\n' 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock.' >&2; exit 1 ;;\n     odd) exit 9 ;;\n     *) exit 0 ;;\n   esac ;;\nesac\nexit 0\n",
+            "#!/bin/sh\ncase \"$*\" in\n *\"-x /usr/local/bin/tehas-git-credential\" | *\"-x /opt/tehas/forge/switch\")\n   case \"$TEHAS_FAKE_IMAGE\" in\n     old) exit 1 ;;\n     daemon) printf '%s\\n' 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock.' >&2; exit 1 ;;\n     odd) exit 9 ;;\n     *) exit 0 ;;\n   esac ;;\nesac\nexit 0\n",
         )
         .unwrap();
         let old = std::env::var_os("PATH");
@@ -1519,6 +1544,7 @@ mod tests {
                 want,
                 "the image {answer} answers for itself"
             );
+            assert_eq!(image_holds_switch("tehas/sandbox:t1"), want, "{answer}");
         }
         for answer in ["daemon", "odd"] {
             std::env::set_var("TEHAS_FAKE_IMAGE", answer);
@@ -1526,6 +1552,7 @@ mod tests {
                 image_holds_helper("tehas/sandbox:t1").is_err(),
                 "the host's words of {answer} are no answer of the image"
             );
+            assert!(image_holds_switch("tehas/sandbox:t1").is_err(), "{answer}");
         }
         std::env::remove_var("TEHAS_FAKE_IMAGE");
         match old {

@@ -9,6 +9,7 @@ mod docs;
 mod exits;
 mod faces;
 mod gh;
+mod image;
 mod listener;
 mod served;
 mod words;
