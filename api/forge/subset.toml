@@ -72,7 +72,7 @@ builders = ["extension/src/forge-commands.ts:132"]
 driver = []
 prompts = []
 count = 1
-port = "blueprints.search (the first N, with more)"
+port = "blueprints.search (the first N, with more); tickets.link for url"
 phase = 1
 
 [[line]]
@@ -308,7 +308,7 @@ driver = [
 ]
 prompts = []
 count = 4
-port = "code-host.facts, merge-ways (new)"
+port = "code-host.facts, merge-ways (new); site.read-page for url"
 phase = 1
 
 [[line]]

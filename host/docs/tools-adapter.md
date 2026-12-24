@@ -324,7 +324,7 @@ issue or a pull request of the project by its number and the address of the
 project itself: they are lent no token and carry no scope word, and another
 project's address is refused. A write the rules forbid says which rule in one word (`spent`,
 `comment-scope` or `edit-scope`). Behind an upstream no token of the
-factory's is lent: each call of a cycle, a planning turn or a session on the
+factory's is lent: every other call of a cycle, a planning turn or a session on the
 app's token carries a scope word, and the adapter host bounds it, a cycle's
 calls on the issue write ports to Issues write and every other call to the
 permissions of `--lend`. An upstream that does not know the words refuses the call, and the container is
@@ -333,7 +333,7 @@ a dev session's containers have one of their own, served by `tehas plan` and
 `tehas dev` as the session, on the direct path with the `--lend` token too: the writes of
 changes its scope allows, held to the project's id on record and to no rule
 of the relay's. A session on a person's token has one too, served as that
-person: each call carries the person's own token, read at that call from the
+person: each call but those two addresses carries the person's own token, read at that call from the
 login's folder, never the `--lend` one, behind an upstream too, where it
 carries no scope word and is never told `not-served`; and what it writes is the person's
 own, never marked as the factory's. A label or a comment of it that could

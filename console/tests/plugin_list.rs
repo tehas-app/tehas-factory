@@ -299,8 +299,10 @@ fn a_version_is_listed_and_a_branch_stops_the_command() {
 
 /// The accepted list's external entry speaks in both answers: the row
 /// `--json` prints says `external` true beside `vetted_serial`, the
-/// listing says it beside the name, and every other row says false. The
-/// whole object fits `api/plugin.schema.json`.
+/// listing says it beside the name, and every other row leaves the field
+/// out. The whole object fits `api/plugin.schema.json`. The schema of 2.2
+/// refuses it for the external row alone: before the host accepted the
+/// list, the same settings answered with rows that schema takes.
 #[test]
 fn an_accepted_external_entry_shows_in_the_listing_and_the_json() {
     let pin = format!("TEHAS_PLUGINS=floorplan=https://github.com/acme/floorplan@{PIN}");
@@ -322,6 +324,20 @@ fn an_accepted_external_entry_shows_in_the_listing_and_the_json() {
         &fs::read_to_string(root().join("api/vetted-list.sample.json")).unwrap(),
     )
     .unwrap();
+    // api/plugin.schema.json of the tag v2.2.1, kept beside tehas-core's
+    // tests.
+    let of_2_2: serde_json::Value = serde_json::from_str(include_str!(
+        "../core/src/plugin/schema/plugin.schema.2.2.json"
+    ))
+    .unwrap();
+    let (rc, out, err) = h.tehas(&["plugin", JSON]);
+    assert_eq!(rc, 0, "{out}{err}");
+    let before: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(
+        fits::fits(&before, &of_2_2),
+        "a field or value the schema of 2.2 does not take: a released \
+         industry (2.1.0, 2.2.0) refuses the adapter's row for one unknown field: {out}"
+    );
     let external = list["plugins"][3]["vetted"]["external"].clone();
     list["plugins"][1]["state"] = serde_json::json!("vetted");
     list["plugins"][1]["vetted"] = serde_json::json!({
@@ -366,8 +382,15 @@ fn an_accepted_external_entry_shows_in_the_listing_and_the_json() {
     let floorplan = rows.iter().find(|p| p["name"] == "floorplan").expect(&out);
     assert_eq!(floorplan["external"], serde_json::json!(true), "{out}");
     for p in rows.iter().filter(|p| p["name"] != "floorplan") {
-        assert_eq!(p["external"], serde_json::json!(false), "{out}");
+        assert_eq!(p.get("external"), None, "{out}");
     }
+    assert!(!fits::fits(&j, &of_2_2), "2.2 knows no external: {out}");
+    let mut others = j.clone();
+    others["plugins"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|p| p["name"] != "floorplan");
+    assert!(fits::fits(&others, &of_2_2), "{out}");
     // The two answers agree row by row: the listing says external beside
     // the name of just the rows the json marks true.
     for p in rows {

@@ -135,6 +135,11 @@ first write on each of its connections to the adapter host asks the
 project's id there, and a project deleted and made again under its name, or
 a record that cannot be read, is written on through neither road.
 
+Through forge.sock every session may also ask two addresses, that of an
+issue, ticket or pull request of its own project by its number and that of
+the project's page. Both send nothing to the code host and are lent no token
+and no scope word; another project's is refused.
+
 Known limits of forge.sock in 2.3:
 
 - An upstream that does not know the words `cycle-lend` and `cycle-issues`
@@ -2183,6 +2188,11 @@ above.
   `api/plugin-test.schema.json` and
   their samples stay open and are not contract until they leave the open
   list.
+- A row of `tehas plugin --json` has `external`, always `true`, only when
+  the vetted list the host accepted has a standing entry of the plugin at
+  the row's commit that flags a package built outside tehas. A row without
+  the field is of a plugin that is not external. A reader takes `false`
+  as it takes a row without the field.
 - `api/adapter-routes.schema.json`, an adapter's route table, ships in 2.1:
   the shape is frozen at 2.1.0 and is only added to after it, and its 26
   fields are on the surface list now. Its enums are closed and fail
