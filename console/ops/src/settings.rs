@@ -420,6 +420,17 @@ pub fn load_here(uid: &str, bash: &str) -> Result<Vars, u8> {
     }
 }
 
+/// The settings as the files have them now, for a step that has waited since
+/// `start` was loaded. The process's own environment stays as it is, and a
+/// warning is not said a second time.
+pub(crate) fn read_again(start: &Vars) -> Result<Vars, String> {
+    let uid = sandbox::user();
+    let uid = uid.split(':').next().unwrap_or_default();
+    let mut vars = start.clone();
+    load_keeping_warnings(&mut vars, uid, "bash", &mut Vec::new())?;
+    Ok(vars)
+}
+
 /// tehas_require on what [`load_here`] loaded.
 pub fn require(names: &[&str], vars: &Vars) -> Result<(), u8> {
     match refusal(names, vars) {

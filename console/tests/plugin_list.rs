@@ -193,7 +193,7 @@ fn the_list_with_the_feature_off_fits_its_schema_with_many_plugins() {
     }
 }
 
-/// The four verbs that need the feature still stop: 78 while it is off.
+/// The six verbs that need the feature still stop: 78 while it is off.
 #[test]
 fn every_other_verb_stops_while_the_feature_is_off() {
     let h = Fresh::new(
@@ -211,6 +211,8 @@ fn every_other_verb_stops_while_the_feature_is_off() {
         &["plugin", "skills"],
         &["plugin", "skills", JSON],
         &["plugin", "take", "floorplan", PIN],
+        &["plugin", "disable", "floorplan", "--yes", PIN],
+        &["plugin", "remove", "floorplan", "--yes", PIN],
         &["plugin", "test", folder],
     ] {
         let (rc, out, err) = h.tehas(words);
@@ -538,7 +540,13 @@ fn take_answers_with_its_status_alone() {
     fs::create_dir_all(home.state_dir()).unwrap();
     let lock = fs::File::create(home.state(State::UpdateLock)).unwrap();
     lock.lock().unwrap();
-    take("floorplan", TAKEN, true, 75, "another take is running");
+    take(
+        "floorplan",
+        TAKEN,
+        true,
+        75,
+        "another take or a change of a plugin is running",
+    );
     lock.unlock().unwrap();
     take("floorplan", TAKEN, true, 0, "");
     // It is there now, so nothing has to be given.

@@ -61,7 +61,7 @@ fn managed(get: &dyn Fn(&str) -> String, person: &Path, verb: Verb) -> Result<()
     let says = match MANAGED.into_iter().find(filed) {
         Some(mark) => format!("{mark} in ~/.config/tehas/env says so; take the line out if the factory is no longer managed."),
         None => match MANAGED.into_iter().find(|m| !get(m).is_empty()) {
-            Some(mark) => format!("{mark} in this shell's environment says so, and ~/.config/tehas/env does not: if the factory is no longer managed, run it from a new login shell."),
+            Some(mark) => format!("{mark} is set and says so, and not in ~/.config/tehas/env: if the factory is no longer managed, take it out of instance.env, or run this from a new login shell."),
             None => return Ok(()),
         },
     };
@@ -151,6 +151,7 @@ fn shown(verb: Verb, name: &str, plan: &Plan) -> Vec<String> {
         None => format!("  the line of {n} is taken out"),
     }));
     out.extend(plan.tells.iter().cloned());
+    out.push("Everyone signed in to a plugin's view signs in again.".to_string());
     out
 }
 
@@ -200,19 +201,51 @@ fn ask() -> Option<String> {
 /// What the settings no longer say, turned off here: the record the hosts
 /// read first, the menu, and the gate that serves the views.
 fn apply(x: &mut dyn Exec, home: &Path, verb: Verb, name: &str) -> Result<(), String> {
-    let why = "named in TEHAS_PLUGINS_OFF";
-    let kept = prepare::dir(home, name).is_dir();
-    if verb == Verb::Disable || kept {
-        prepare::write_enablement(home, name, &Enablement::off(why))
-            .map_err(|e| format!("its enablement.json was not written: {e}"))?;
+    let mut failed = Vec::new();
+    // Each is tried whatever became of the one before it: a gate that starts
+    // again leaves the plugin out though its record could not be written.
+    if verb == Verb::Disable || prepare::dir(home, name).is_dir() {
+        let off = Enablement::off("named in TEHAS_PLUGINS_OFF");
+        let written = prepare::write_enablement(home, name, &off);
+        failed.extend(
+            written
+                .err()
+                .map(|e| format!("its enablement.json was not written: {e}")),
+        );
     }
-    let menu = update::unlisted(home, name);
-    let gate = update::regate(x);
-    let gone = match verb {
-        Verb::Disable => Ok(()),
-        Verb::Remove => prepare::remove(home, name),
-    };
-    menu.and(gate).and(gone)
+    failed.extend(update::unlisted(home, name).err());
+    failed.extend(update::regate(x).err());
+    if verb == Verb::Remove {
+        failed.extend(prepare::remove(home, name).err());
+    }
+    if failed.is_empty() {
+        return Ok(());
+    }
+    Err(failed.join("; "))
+}
+
+/// The lock an update holds too, so that neither writes under the other.
+fn hold(home: &Path) -> Result<Held, Refused> {
+    match Held::free(home) {
+        Ok(Some(held)) => Ok(held),
+        Ok(None) => Err(Refused(
+            exit::change::NO_YES,
+            "an update, a take or another change of a plugin is running; nothing is written, run it again"
+                .to_string(),
+        )),
+        Err(e) => Err(Refused(
+            exit::FAILED,
+            format!("the update lock: {e}; nothing is written"),
+        )),
+    }
+}
+
+/// A failure of the host before the write says that nothing is written.
+fn unwritten(Refused(rc, why): Refused) -> Refused {
+    if rc == exit::FAILED {
+        return Refused(rc, format!("{why}; nothing is written"));
+    }
+    Refused(rc, why)
 }
 
 /// What the command is given of the process, so a law gives its own.
@@ -235,11 +268,27 @@ fn run(
 ) -> Result<String, Refused> {
     let person = g.start.text("HOME");
     managed(get, Path::new(&person), verb).map_err(|why| Refused(exit::SETTINGS, why))?;
+    let undone = |why: String| {
+        Refused(
+            exit::FAILED,
+            format!("the settings are written, but {why}; run tehas update"),
+        )
+    };
     let Some(plan) = plan(get, verb, name).map_err(|why| Refused(exit::USAGE, why))? else {
-        return Ok(format!("{name} is off already; nothing is written"));
+        // The settings are not the host: a run cut short, or a line written by
+        // hand, leaves the plugin served until this or an update.
+        if !update::serves(g.home, name) {
+            return Ok(format!("{name} is off already; nothing is written"));
+        }
+        let _held = hold(g.home)?;
+        apply(x, g.home, verb, name).map_err(undone)?;
+        return Ok(format!(
+            "{name} is off; TEHAS_PLUGINS_OFF named it already, and the host still served it"
+        ));
     };
     let who = format!("tehas plugin {}", verb.word());
-    let edit = instance_file::checked(&who, &plan.changes, g.start, g.uid, g.bash, host)?;
+    let edit = instance_file::checked(&who, &plan.changes, g.start, g.uid, g.bash, host)
+        .map_err(unwritten)?;
     // The plan is of the settings this process started with.
     let named = plan.changes.iter().map(|(n, _)| n.as_str());
     if named.chain([PLUGINS]).any(|n| edit.now.text(n) != get(n)) {
@@ -252,23 +301,9 @@ fn run(
     shown(verb, name, &plan).iter().for_each(|l| tell(l));
     agreed(&plan, yes, ask)?;
     // Taken once the answer is there: an update does not wait for a person.
-    let _held = match Held::free(g.home) {
-        Ok(Some(held)) => held,
-        Ok(None) => {
-            return Err(Refused(
-                exit::change::NO_YES,
-                "an update is running; nothing is written, run it again".to_string(),
-            ))
-        }
-        Err(e) => return Err(Refused(exit::FAILED, format!("the update lock: {e}"))),
-    };
-    edit.write()?;
-    apply(x, g.home, verb, name).map_err(|why| {
-        Refused(
-            exit::FAILED,
-            format!("the settings are written, but {why}; run tehas update"),
-        )
-    })?;
+    let _held = hold(g.home)?;
+    edit.write().map_err(unwritten)?;
+    apply(x, g.home, verb, name).map_err(undone)?;
     Ok(match verb {
         Verb::Disable => format!("{name} is off"),
         Verb::Remove => format!("{name} is removed"),
@@ -295,7 +330,7 @@ pub fn main(given: &Given, get: &dyn Fn(&str) -> String, what: (Verb, &str, Opti
 
 #[cfg(test)]
 mod tests {
-    use super::super::exec::fake::{ok, Fake};
+    use super::super::exec::fake::{fails, ok, Fake};
     use super::*;
     use tehas_core::home::{Home, Live, State};
     use tehas_core::testdir::TestDir;
@@ -464,6 +499,8 @@ mod tests {
             let (got, _) = f.go((verb, "guard", None), &[], &mut unasked);
             assert_eq!(got.unwrap_err().0, 64);
         }
+        prepare::write_enablement(&f.home(), "a", &Enablement::off("test")).unwrap();
+        update::unlisted(&f.home(), "a").unwrap();
         let (got, _) = f.go((Verb::Disable, "a", None), &[], &mut unasked);
         assert!(got.unwrap().contains("off already"));
         assert_eq!(f.file(), f.text);
@@ -489,7 +526,11 @@ mod tests {
                         why.contains("change the plugin there") && why.contains(mark),
                         "{why}"
                     );
-                    assert_eq!(why.contains("new login shell"), !filed, "{why}");
+                    assert_eq!(
+                        why.contains("run this from a new login shell"),
+                        !filed,
+                        "{why}"
+                    );
                     assert_eq!(why.contains(update::GATE), verb == Verb::Disable);
                     assert_eq!(f.file(), f.text);
                 }
@@ -530,7 +571,72 @@ mod tests {
         lock.lock().unwrap();
         let (got, _) = f.go((Verb::Disable, "a", None), &[], &mut yes);
         let (rc, why) = got.unwrap_err();
-        assert!(rc == 75 && why.contains("an update is running"), "{why}");
+        assert!(
+            rc == 75 && why.contains("is running; nothing is written"),
+            "{why}"
+        );
         assert_eq!(f.file(), f.text);
+    }
+
+    #[test]
+    fn a_name_on_the_list_that_the_host_still_serves_is_turned_off() {
+        let mut f = Factory::new("TEHAS_PLUGINS_OFF=a\n");
+        let (got, _) = f.go((Verb::Disable, "a", None), &[], &mut unasked);
+        assert!(got.unwrap().contains("the host still served it"));
+        assert_eq!(f.file(), f.text);
+        assert!(!update::serves(&f.home(), "a") && update::serves(&f.home(), "b"));
+        let gate = format!("{SYSTEMCTL_BIN} --user try-restart {}", update::GATE);
+        assert!(f.x.ran_any(&gate));
+        let (got, _) = f.go((Verb::Disable, "a", None), &[], &mut unasked);
+        assert!(got.unwrap().contains("off already"));
+    }
+
+    #[test]
+    fn each_part_is_tried_and_what_failed_is_said() {
+        for verb in [Verb::Disable, Verb::Remove] {
+            let mut f = Factory::new("");
+            // No folder of this name can be made, and no unit answers.
+            let dir = prepare::dir(&f.home(), "a");
+            fs::remove_dir_all(&dir).unwrap();
+            fs::write(&dir, "test-").unwrap();
+            f.x = Fake::default();
+            f.x.on(SYSTEMCTL_BIN, fails("unit failed"));
+            let (got, _) = f.go((verb, "a", Some(A)), &[], &mut unasked);
+            let (rc, why) = got.unwrap_err();
+            assert_eq!(rc, 1);
+            assert!(why.starts_with("the settings are written, but "), "{why}");
+            assert!(why.contains("unit failed"), "{why}");
+            assert_eq!(why.contains("enablement.json"), verb == Verb::Disable);
+            assert!(!f.menu().contains(r#""a""#), "the menu was tried");
+            assert_ne!(f.file(), f.text);
+        }
+    }
+
+    #[test]
+    fn a_plugin_at_a_version_is_named_by_the_commit_of_its_grants() {
+        let mut f = Factory::new("");
+        f.text = f.text.replace(&format!("a@{A}"), "a@v1.2.0");
+        f.text = f.text.replace(&format!("b@{B}"), "b@v0.1.0");
+        fs::write(f.d.join("instance/instance.env"), &f.text).unwrap();
+        let (got, _) = f.go((Verb::Disable, "b", Some(B)), &[], &mut unasked);
+        let (rc, why) = got.unwrap_err();
+        assert!(rc == 3 && why.contains("name no commit"), "{why}");
+        let (got, _) = f.go((Verb::Disable, "a", Some(A)), &[], &mut unasked);
+        assert_eq!(got, Ok("a is off".to_string()));
+    }
+
+    #[test]
+    fn an_update_that_waited_reads_what_was_written_meanwhile() {
+        let f = Factory::new("TEHAS_PLUGINS_OFF=a\n");
+        let mut start = Vars::new([(b"PATH".to_vec(), b"/usr/bin:/bin".to_vec())]);
+        let at = |p: &str| f.d.join(p).to_string_lossy().into_owned();
+        start.set("HOME", at("person").as_bytes());
+        start.set("TEHAS_INSTANCE_DIR", at("instance").as_bytes());
+        // What it had loaded before.
+        start.set("TEHAS_PLUGINS_OFF", "b");
+        start.set("TEHAS_PLUGINS_MAX", "7");
+        let now = crate::settings::read_again(&start).unwrap();
+        assert_eq!(now.text("TEHAS_PLUGINS_OFF"), "a");
+        assert_eq!(now.text("TEHAS_PLUGINS_MAX"), "42");
     }
 }

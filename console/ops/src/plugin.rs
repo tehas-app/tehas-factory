@@ -1261,14 +1261,27 @@ pub fn main(given: &[String], operator: Option<&Path>, uid: &str, bash: &str) ->
 /// The instance folder is where industry's push leaves the vouched set.
 /// `fetch` answers for one asset of a signing repository's newest release,
 /// and `check` answers for a fetched pair against the allowed identities:
-/// the update's caller brings both, as it brings the network.
+/// the update's caller brings both, as it brings the network. The settings
+/// are read again here, under the update's lock: a `tehas plugin disable` may
+/// have written them after this run had loaded its own.
 pub fn update_step(
     home: &Path,
     fetch: &crate::ListFetch,
     check: &crate::ListCheck,
 ) -> update::Said {
-    let get = |name: &str| env::var(name).unwrap_or_default();
-    let instance = crate::settings::instance_dir(&crate::settings::this_environment());
+    let vars = match crate::settings::read_again(&crate::settings::this_environment()) {
+        Ok(vars) => vars,
+        Err(why) => {
+            return update::Said {
+                lines: vec![format!(
+                    "plugins: the settings changed and are refused, so no plugin was touched: {why}"
+                )],
+                refused: true,
+            }
+        }
+    };
+    let get = |name: &str| vars.text(name);
+    let instance = crate::settings::instance_dir(&vars);
     update::step(
         &mut exec::Host,
         home,

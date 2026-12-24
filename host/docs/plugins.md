@@ -123,7 +123,7 @@ setting.
    the rest of the update goes on, and it exits 1 at the end. `tehas
    plugin` shows each plugin's state: `unbuilt`, `ready`, `refused` with
    why, or `off` with the reason its enablement record keeps, for a plugin
-   named on `TEHAS_PLUGINS_OFF`. Once `tehas update` has applied the
+   named on `TEHAS_PLUGINS_OFF`. Once `tehas update` or `tehas plugin disable` has applied the
    setting the host serves nothing of the plugin. Until then the listing
    says the setting is not applied yet. The update says each plugin named
    there off with that reason, and builds nothing of it.
@@ -138,9 +138,11 @@ the next update; its rows in the state store stay.
 
 `tehas plugin disable <name>` turns a plugin off at once. It shows the line
 it writes to `TEHAS_PLUGINS_OFF`, asks for one yes, takes the plugin's views
-off the menu and restarts the gate. The pin, the grants, the folder and the
-runs stay. To turn it on again, take the name out of `TEHAS_PLUGINS_OFF` and
-run `tehas update`.
+off the menu and restarts the gate, so everyone signed in to a plugin's view
+signs in again. The pin, the grants, the folder and the runs stay. For a name
+that is on the list already it writes nothing, and turns the plugin off if the
+host still serves it. To turn a plugin on again, take its name out of
+`TEHAS_PLUGINS_OFF` and run `tehas update`.
 
 `tehas plugin remove <name>` takes the pin, the grants and the folder away.
 The runs stay in the state store.
@@ -148,7 +150,8 @@ The runs stay in the state store.
 Neither asks a repository, so a slow network does not hold them up. A plugin
 that needs the one you turn off is weighed again at the next `tehas update`.
 In a script, `--yes <commit>` stands in for the question: it names the whole
-commit that runs, and is refused when another one does.
+commit that runs, and is refused when another one does or when no grants line
+names one.
 
 Where another program writes this factory's settings, as industry does, both
 end with 78 and write nothing: change the plugin there. The mark is

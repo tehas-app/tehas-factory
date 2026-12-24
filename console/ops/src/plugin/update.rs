@@ -189,12 +189,31 @@ pub fn regate(x: &mut dyn Exec) -> Result<(), String> {
     Err(format!("systemctl could not restart {GATE}: {}", d.err))
 }
 
+/// `live/plugins.json` as it is read back: its entries, each kept as it was.
+#[derive(Default, serde::Deserialize)]
+struct Menu {
+    plugins: Vec<serde_json::Value>,
+}
+
+impl Menu {
+    /// The menu of `home`, empty when it is not there or does not read.
+    fn read(home: &Path) -> Menu {
+        let text = fs::read(Home::new(home).live(Live::Plugins)).unwrap_or_default();
+        serde_json::from_slice(&text).unwrap_or_default()
+    }
+}
+
+/// Whether this host still serves the plugin `name`, whatever the settings
+/// say: its enablement record reads as on, or the menu names it.
+pub fn serves(home: &Path, name: &str) -> bool {
+    prepare::read_enablement(home, name).is_some_and(|e| e.enabled)
+        || Menu::read(home).plugins.iter().any(|p| p["name"] == name)
+}
+
 /// The menu without the plugin `name`. One that does not read is taken away:
 /// the next update writes it again.
 pub fn unlisted(home: &Path, name: &str) -> Result<(), String> {
-    let text = fs::read(Home::new(home).live(Live::Plugins)).unwrap_or_default();
-    let menu: serde_json::Value = serde_json::from_slice(&text).unwrap_or_default();
-    let menu = menu["plugins"].as_array().cloned().unwrap_or_default();
+    let menu = Menu::read(home).plugins;
     let left: Vec<_> = menu.into_iter().filter(|p| p["name"] != name).collect();
     let mut said = Said::default();
     menued(home, &left, &mut said);
