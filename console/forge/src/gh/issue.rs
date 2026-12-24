@@ -233,11 +233,15 @@ fn comments(given: &Given<'_>) -> Option<Job> {
     }
     Some(Box::new(move |asks| {
         let (all, call) = asks.told(calls::comments(no, ALL_MAX))?;
-        let comments: Result<Vec<Said>, Stop> =
-            all.items().iter().map(|c| Said::of(c, call)).collect();
-        Ok(json_line(&Comments {
-            comments: comments?,
-        }))
+        comments_json(all.items(), call)
+    }))
+}
+
+/// What `--json comments` prints for the comments `all`, which `call` gave.
+pub(super) fn comments_json(all: &[Comment], call: Call) -> Result<String, Stop> {
+    let comments: Result<Vec<Said>, Stop> = all.iter().map(|c| Said::of(c, call)).collect();
+    Ok(json_line(&Comments {
+        comments: comments?,
     }))
 }
 
@@ -260,17 +264,24 @@ struct Said {
 }
 
 #[derive(Serialize)]
-struct Login {
+pub(super) struct Login {
     login: String,
+}
+
+impl Login {
+    /// The name alone, empty where the account is deleted.
+    pub(super) fn of(account: Option<&Account>) -> Login {
+        Login {
+            login: account.map(login).unwrap_or_default().to_string(),
+        }
+    }
 }
 
 impl Said {
     fn of(c: &Comment, call: Call) -> Result<Said, Stop> {
         let raw = c.raw.as_deref();
         Ok(Said {
-            author: Login {
-                login: c.author.as_ref().map(login).unwrap_or_default().to_string(),
-            },
+            author: Login::of(c.author.as_ref()),
             body: whole(raw, &c.body, c.markers.is_empty(), call)?.to_string(),
             created_at: iso(c.created.secs()),
             url: c.link.as_str().to_string(),
@@ -335,7 +346,7 @@ fn search(given: &Given<'_>) -> Option<Job> {
                 true => {
                     let link = asks.ask(calls::link(hit.no))?;
                     if link.is_none() {
-                        asks.left_out = Some("url, where the adapter gives no address of an issue");
+                        asks.leave_out("url, where the adapter gives no address of an issue");
                     }
                     link
                 }
@@ -425,14 +436,14 @@ fn login(account: &Account) -> &str {
 /// and it may not say which of the two an account is: what is not known is
 /// left out.
 #[derive(Serialize)]
-struct Author {
+pub(super) struct Author {
     #[serde(skip_serializing_if = "Option::is_none")]
     is_bot: Option<bool>,
     login: String,
 }
 
 impl Author {
-    fn of(account: Option<&Account>) -> Author {
+    pub(super) fn of(account: Option<&Account>) -> Author {
         // gh takes an author it has no id of, such as a deleted one, for a
         // program. The host makes an account `Ours` of a program alone.
         let login = account.map(login).unwrap_or_default();

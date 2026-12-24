@@ -18,17 +18,17 @@ use crate::listener::{listen, unasked, Then};
 
 const ALL: &str = "number,title,body,state,url,author,labels,createdAt,updatedAt";
 /// 2026-12-23T13:48:44Z, and a minute after.
-fn made() -> At {
+pub fn made() -> At {
     At::new(1_798_033_724)
 }
 
-fn changed() -> At {
+pub fn changed() -> At {
     At::new(1_798_033_784)
 }
 
 /// A run on a listener that gives `answers`: the port and method of each
 /// call, the status and both texts.
-fn told(args: &[&str], answers: Vec<Vec<u8>>) -> (Vec<String>, u8, String, String) {
+pub fn told(args: &[&str], answers: Vec<Vec<u8>>) -> (Vec<String>, u8, String, String) {
     let at = listen(answers.into_iter().map(Then::Say).collect());
     let (status, out, err) = run_gh(&at.sock, args);
     let calls = asks(&at.came()).into_iter().map(|ask| {
@@ -41,7 +41,7 @@ fn told(args: &[&str], answers: Vec<Vec<u8>>) -> (Vec<String>, u8, String, Strin
 
 /// A line that is answered: the calls it makes and what it prints.
 #[track_caller]
-fn prints(line: &str, answers: Vec<Vec<u8>>, calls: &[&str], text: &str) {
+pub fn prints(line: &str, answers: Vec<Vec<u8>>, calls: &[&str], text: &str) {
     let args: Vec<&str> = line.split(' ').collect();
     let (asked, status, out, err) = told(&args, answers);
     assert_eq!((status, err.as_str()), (0, ""), "{line}");
@@ -52,7 +52,7 @@ fn prints(line: &str, answers: Vec<Vec<u8>>, calls: &[&str], text: &str) {
 /// A line whose answers do not hold what is to be printed: 1, nothing on
 /// standard output, and one line with `why`.
 #[track_caller]
-fn stops(line: &str, answers: Vec<Vec<u8>>, why: &str) {
+pub fn stops(line: &str, answers: Vec<Vec<u8>>, why: &str) {
     let args: Vec<&str> = line.split(' ').collect();
     let (_, status, out, err) = told(&args, answers);
     assert_eq!((status, out.as_str()), (1, ""), "{line}");
@@ -67,17 +67,17 @@ fn key(n: u64) -> TicketKey {
     TicketKey::Number(std::num::NonZeroU64::new(n).unwrap())
 }
 
-fn web(n: u64) -> WebLink {
+pub fn web(n: u64) -> WebLink {
     WebLink::new(format!("https://example.test/{n}")).unwrap()
 }
 
-fn account(login: &str, id: Option<&str>, kind: AccountKind) -> Account {
+pub fn account(login: &str, id: Option<&str>, kind: AccountKind) -> Account {
     let mut a = Account::new(Realm::CodeHost, Login::new(login), kind);
     a.id = id.map(AccountId::new);
     a
 }
 
-fn alice() -> Account {
+pub fn alice() -> Account {
     account("alice", Some("198965"), AccountKind::Person)
 }
 
@@ -111,7 +111,7 @@ fn comment(id: &str, by: Option<Account>, body: &str) -> Comment {
     c
 }
 
-fn facts() -> p::Facts {
+pub fn facts() -> p::Facts {
     let mut f = p::Facts::new(
         p::ProjectName::new("Acme/widget"),
         p::Branch::new("main").unwrap(),
@@ -410,7 +410,7 @@ fn a_hostile_text_is_printed_harmless() {
 }
 
 /// The one call of a line, its arguments among it.
-fn first<A: Serialize>(line: &[&str], answer: Vec<u8>, (port, method, sent): (Port, &str, A)) {
+pub fn first<A: Serialize>(line: &[&str], answer: Vec<u8>, (port, method, sent): (Port, &str, A)) {
     let at = listen(vec![Then::Say(answer)]);
     let (status, _, err) = run_gh(&at.sock, line);
     assert_eq!((status, err.as_str()), (0, ""), "{line:?}");
@@ -760,14 +760,10 @@ fn a_line_that_no_row_takes_is_refused_and_asks_nothing() {
         "issue edit 7 --body-file f",
         "issue comment 7 --body-file f",
         "label create x --color ededed --force",
-        "pr view 7 --json state",
-        "pr view --json number",
-        "pr list --limit 5 --json number",
         "pr create --title t --body b",
         "pr edit 7 --body-file f",
         "pr ready 7",
         "pr merge 7 --squash --delete-branch --match-head-commit x",
-        "pr diff 7",
         "pr checks 7",
         "pr comment 7 --body-file f",
         "run list --branch b --limit 1 --json status",

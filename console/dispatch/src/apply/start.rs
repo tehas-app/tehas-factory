@@ -382,14 +382,7 @@ impl Writer {
         }
         let mut failed = false;
         let mut marked = false;
-        let mut one_start = self.one_start.take();
         for a in starts {
-            if let Some(at) = one_start.as_deref() {
-                let n = a.get("start").and_then(Value::as_u64).unwrap_or(0);
-                log.push(format!(
-                    "starting #{n} alone: the sandbox could not push at {at}, and this start asks again"
-                ));
-            }
             match self.start(a, &mut marked, log) {
                 Then::Started => self.read_only_record(a, log),
                 Then::Skipped => {}
@@ -401,13 +394,6 @@ impl Writer {
                     failed = true;
                     break;
                 }
-            }
-            if one_start.take().is_some() {
-                // The released one is spent: begun or refused before it
-                // began, it used up itself and nothing more. The rest of the
-                // poll's starts stand held by the file that still stands,
-                // and the next poll frees again as its age says.
-                break;
             }
         }
         self.status(printed, log);

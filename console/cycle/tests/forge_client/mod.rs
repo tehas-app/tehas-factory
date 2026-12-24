@@ -23,6 +23,7 @@ pub fn forge(sock: &Path, line: &str, last: &[&str], stdin: &str) -> (u8, String
             stdout: &mut out,
             stderr: &mut err,
             socket: sock,
+            folder: Path::new(""),
             release: Path::new("/nonexistent/version.txt"),
             wait: tehas_forge::WAIT,
         },

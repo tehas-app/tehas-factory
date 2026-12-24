@@ -454,7 +454,6 @@ fn writer(
         wrote: Default::default(),
         unposted: 0,
         starts: 0,
-        one_start: None,
         fetched: false,
         looked: HashMap::new(),
         unclosed: Default::default(),
@@ -945,22 +944,21 @@ fn body(
     for l in refresh_warn(&snap) {
         say(l);
     }
-    // A push fault that has aged out frees one start of this poll, which asks
-    // again with its own push check: the rules decide as with no fault, and
-    // `starts` lets exactly one through. The record on disk is not touched
-    // here: the start whose check passes takes it off, and its refusal writes
-    // it fresh, so the next poll holds or frees as the file says. A poll that
-    // could start nothing frees nothing, and a dry poll keeps the hold as it
-    // stands.
-    if push_fault_aged_out(snap.get("push_fault").unwrap_or(&Value::Null), w.before)
-        && may_start(&snap)
-        && !dry
-    {
-        let at = snap["push_fault"]["at"].as_str().unwrap_or("").to_string();
-        snap["push_fault"] = Value::Null;
-        w.one_start = Some(at);
+    // While a push fault stands nothing starts that could find out that the push
+    // works again. Past its wait the poll starts a check that belongs to no
+    // issue, when something waits for it. The fault on record still holds this
+    // poll. A dry poll starts none.
+    if !dry {
+        if let Some(line) = w.push_probe_said() {
+            say(&line);
+        }
+        if push_fault_aged_out(snap.get("push_fault").unwrap_or(&Value::Null), w.before)
+            && may_start(&snap)
+        {
+            say(&w.push_probe());
+        }
     }
-    // Beside the one start the aged fault frees: before its first start, and
+    // Before its first start, and
     // only when one stands ready to be made, the poll asks the image once
     // whether it carries the credential helper a container's git signs with
     // (tehas-app/tehas-factory#5087). An image older than the host carries

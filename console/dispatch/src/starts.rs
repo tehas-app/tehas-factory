@@ -18,6 +18,7 @@ pub fn code_of(text: &str) -> &'static str {
     const ARMS: &[(&str, &str)] = &[
         ("not in the start order", code::NOT_IN_ORDER),
         ("its cycle is still running", code::RUNNING),
+        ("its refresh waits: ", code::RUNNING),
         ("a planning session is open", code::PLANNING),
         ("a closed issue is never taken", code::CLOSED),
         ("it is a pull request", code::NOT_ISSUE),
@@ -97,6 +98,7 @@ mod tests {
         for (line, want) in [
             ("wait #8: not in the start order (--only)", code::NOT_IN_ORDER),
             ("wait #8: its cycle is still running", code::RUNNING),
+            ("wait #8: its refresh waits: a cycle runs on it", code::RUNNING),
             ("skip #8: the answer of tehas-bot is a plugin's, and no plugin answers a question in this release", code::QUESTION),
             ("skip #8: a planning session is open on it; end it first", code::PLANNING),
             ("skip #8: it is closed, and a closed issue is never taken", code::CLOSED),

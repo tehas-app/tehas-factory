@@ -240,10 +240,10 @@ t_case "the front's verbs and the lists of the pages are both read"
 t_front_verbs tehas "$T/verbs-tehas"
 t_front_verbs tehasbot "$T/verbs-tehasbot"
 t_eq "$(sort -u "$T/verbs-tehas" | grep -c . | tr -d ' ')" 43
-# Fourteen with git-credential, the helper of the host's git. The front routes
+# Fifteen with git-credential, the helper of the host's git. The front routes
 # the old writes word of each program so it can answer with the refusal, and
 # a word that answers is a word the front routes.
-t_eq "$(sort -u "$T/verbs-tehasbot" | grep -c . | tr -d ' ')" 14
+t_eq "$(sort -u "$T/verbs-tehasbot" | grep -c . | tr -d ' ')" 15
 t_lists_of tehas "$T/list-tehas"
 t_lists_of tehasbot "$T/list-tehasbot"
 [ "$(grep -c . "$T/list-tehas" | tr -d ' ')" -ge 25 ] ||

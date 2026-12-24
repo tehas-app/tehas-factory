@@ -251,8 +251,8 @@ tehas status --json
 | `testFeatures.read` | `true` when this build reads the variable, which only a lab build does; `false` on a release, where it does nothing |
 | `testFeatures.features` | The building features the variable names, in the registry's order |
 | `testFeatures.lab` | `true` on a lab build (`install.sh --lab-build`), whether the variable is set or not; `false` on any other. Left out by a release before it |
-| `pushFault` | The sandbox cannot push: a start's push check was refused, so no new cycle starts (see [the sandbox cannot push](/troubleshooting#the-sandbox-cannot-push)). Each field is `null` when the record does not say. Left out when the sandbox can push, and by a release before it |
-| `pushFault.at` | When the fault was found, or when the poll last asked and the push was still refused |
+| `pushFault` | The sandbox cannot push: a start's push check was refused, so no new cycle and no refresh starts (see [the sandbox cannot push](/troubleshooting#the-sandbox-cannot-push)). Each field is `null` when the record does not say. Left out when the sandbox can push, and by a release before it |
+| `pushFault.at` | When the fault was found, or when a push probe last asked and the push was still refused |
 | `pushFault.login` | The bot whose token was tried |
 | `pushFault.line` | git's first line of why the push was refused |
 | `limit` | The limit, as [`tehas limit --json`](#tehas-limit) prints it without `api` and `reason`: `{"state": "none"}` when none is set |

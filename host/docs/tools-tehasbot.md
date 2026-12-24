@@ -20,6 +20,8 @@ code that called the code host itself ([the commands page](/tools-adapter#tehas-
 ```
 tehasbot dispatch             # one poll; what tehas-dispatch.timer runs
 tehasbot cycle <issue>        # one cycle and its report; what tehas-cycle@<issue>.service runs
+tehasbot push-probe           # ask the sandbox whether it can push, for no issue; what tehas-push-probe.service runs
+tehasbot push-probe --clean   # remove what a killed one left
 tehasbot status               # write the queue snapshot
 tehasbot health               # write the health file
 tehasbot preview              # keep the previews; what tehas-preview.timer runs

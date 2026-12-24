@@ -160,7 +160,7 @@ fn tehasbot(words: &[String]) -> Go {
         None | Some("help" | "-h" | "--help") => Go::Usage,
         Some(
             "health" | "status" | "refresh" | "clean" | "preview" | "dispatch" | "adapter-token"
-            | "git-credential" | "cycle" | "plugin-gate",
+            | "git-credential" | "cycle" | "plugin-gate" | "push-probe",
         ) => Go::Run,
         Some("mcp") if words.get(1).map(String::as_str) == Some("serve") => Go::Run,
         // The 2.1 verb words answer as the new verbs do, on stderr (carry.rs).
@@ -473,6 +473,7 @@ mod tests {
             "adapter-token",
             "git-credential",
             "cycle",
+            "push-probe",
         ] {
             assert_eq!(b(&[c]), Go::Run, "{c}");
         }
@@ -719,9 +720,17 @@ mod tests {
         internal: BTreeSet<String>,
     }
 
+    /// The rows of tehas's own commands: those marked `building=tehas-forge`
+    /// are what a container is to have, held by
+    /// console/forge/tests/laws/commands.rs.
     fn pinned() -> Vec<Row> {
         let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../api/commands.txt");
-        rows_of(&fs::read_to_string(file).unwrap())
+        let text = fs::read_to_string(file).unwrap();
+        let ours: Vec<&str> = text
+            .lines()
+            .filter(|l| !l.ends_with(" building=tehas-forge"))
+            .collect();
+        rows_of(&ours.join("\n"))
     }
 
     #[test]

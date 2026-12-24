@@ -765,6 +765,7 @@ impl World {
                 _ => String::new(),
             },
             requeued: answer.get("requeued") == Some(&Value::Bool(true)),
+            attention: false,
             now: None,
             console: "fake-console".to_string(),
             status_cmd: "fake-status".to_string(),

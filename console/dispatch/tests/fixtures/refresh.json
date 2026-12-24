@@ -3138,7 +3138,7 @@
    }
   },
   {
-   "case": "a running cycle drops the refresh",
+   "case": "a running cycle keeps the refresh waiting: the request stays",
    "settings": {
     "TEHAS_MAX_CYCLES": 2
    },
@@ -3243,14 +3243,12 @@
     "exit": 0,
     "picked": [],
     "log": [
-     "drop the refresh of #7: a cycle runs on it"
-    ],
-    "actions": [
-     {
-      "refresh_drop": 7
-     }
+     "wait #7: its refresh waits: a cycle runs on it"
     ],
     "no_actions": [
+     {
+      "refresh_drop": 7
+     },
      {
       "start": 7
      }
@@ -3375,7 +3373,7 @@
    }
   },
   {
-   "case": "tehas:running on the issue drops the refresh",
+   "case": "tehas:running on the issue keeps the refresh waiting: the request stays",
    "settings": {
     "TEHAS_MAX_CYCLES": 2
    },
@@ -3477,14 +3475,12 @@
     "exit": 0,
     "picked": [],
     "log": [
-     "drop the refresh of #7: it carries tehas:running"
-    ],
-    "actions": [
-     {
-      "refresh_drop": 7
-     }
+     "wait #7: its refresh waits: it carries tehas:running"
     ],
     "no_actions": [
+     {
+      "refresh_drop": 7
+     },
      {
       "start": 7
      }

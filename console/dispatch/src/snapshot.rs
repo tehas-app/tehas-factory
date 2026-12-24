@@ -970,10 +970,9 @@ pub fn push_fault_line(fault: &Value) -> String {
     }
 }
 
-/// Whether a push fault holds the poll's starts: any fault on record. Past
-/// `PUSH_FAULT_HOLD` of read::host the poll has asked the sandbox before the rules read
-/// the record, so what stands is a push still refused. A fault with no
-/// readable time holds too: nothing about the host has been proven.
+/// Whether a push fault holds the poll's starts: any fault on record, whatever
+/// its age. A push probe that passes takes it off. A fault with no readable time
+/// holds too: nothing about the host has been proven.
 pub fn push_fault_holds(fault: &Value) -> bool {
     !matches!(fault, Value::Null)
 }
@@ -1126,7 +1125,7 @@ impl Approval {
         let RefreshCount::Num(n) = self.refreshes else {
             return None;
         };
-        (n >= 1.0 && n.fract() == 0.0 && n < 1_000_000.0).then_some(n as u64)
+        (n >= 0.0 && n.fract() == 0.0 && n < 1_000_000.0).then_some(n as u64)
     }
 }
 

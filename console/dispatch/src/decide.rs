@@ -1469,20 +1469,10 @@ impl<'a> Poll<'a> {
             // A sandbox that cannot push starts no cycle. The word is `lane`,
             // the one of the thirteen a reader outside the dispatcher already
             // uses for the host that keeps what it has while nothing new
-            // starts: the cycles that run, the planning turns and the
-            // refreshes of a pull request that already stands on the remote
-            // are untouched by it.
+            // starts: the cycles that run and the planning turns are untouched
+            // by it. A refresh pushes too, so its request waits.
             why = Some(Why::Lane);
             hold = self.push_hold.clone();
-            // Cycles start none; the refreshes keep what they would have been
-            // given without the fault: the lane when the setting keeps one,
-            // else the slots of the cycle ceiling, which is `None` at rule 6.
-            want_all = free + lane.unwrap_or(0);
-            if let Some(l) = limit_room {
-                want_all = want_all.min(l);
-            }
-            want_all = want_all.min(room_mem_i);
-            want_refresh = lane.map(|l| l.min(want_all));
         } else if let Some(word) = self.branch_check() {
             why = Some(word.0);
             hold = word.1;
@@ -1663,13 +1653,12 @@ impl<'a> Poll<'a> {
     }
 
     /// The hold of the host's own push fault, and whether it holds the poll:
-    /// while a sandbox that cannot push is on record the poll starts no cycle,
-    /// so every ready issue does not fail the same check in turn. The one line
+    /// while a sandbox that cannot push is on record the poll starts no cycle and
+    /// no refresh, so every issue does not fail the same check in turn. The one line
     /// of the hold is left on `push_hold`, empty for no fault.
     ///
-    /// A fault of any age holds the starts: past `host::PUSH_FAULT_HOLD` the
-    /// poll asked the sandbox before the rules were read (`crate::poll`), and
-    /// left the record that stands, or none.
+    /// A fault of any age holds the starts: past `host::PUSH_FAULT_HOLD` the poll
+    /// has a push probe ask (`crate::poll`), whose pass takes the record off.
     ///
     /// The report's word for the hold is `lane`, not a word of its own: the
     /// readers outside the dispatcher (`console/ops/src/health.rs`,

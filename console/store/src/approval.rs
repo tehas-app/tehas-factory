@@ -889,6 +889,13 @@ pub const EASY_KEPT: &str = "easy = 1 AND started_how = 'refresh'
                       WHERE h.issue = approvals.issue
                         AND h.attempt = approvals.started_by AND h.reported = 1)";
 
+/// Whether the start of an approval ran: false for one that ended as `push-fault`,
+/// whose sandbox was refused its push before anything of the refresh began. Such a
+/// start spends neither a refresh nor the easy merge.
+const RAN: &str = "NOT EXISTS (SELECT 1 FROM cycle_history h
+                       WHERE h.issue = approvals.issue AND h.status = 'push-fault'
+                         AND h.attempt = coalesce(approvals.used_by, approvals.started_by))";
+
 /// The refreshes started on the base above `floor`. The words of each start are
 /// the ones it wrote on the approval it ran -- `started_by` and `started_how` -- so a record that ran its refreshes
 /// keeps counting them after the keeping has deleted the rows they ran on (#1751).
@@ -901,10 +908,13 @@ pub const EASY_KEPT: &str = "easy = 1 AND started_how = 'refresh'
 /// whose record does not say how many there were.
 fn refreshes(c: &Connection, issue: i64, floor: i64) -> Result<i64, Fail> {
     c.query_row(
-        "SELECT count(*) FROM approvals
+        &format!(
+            "SELECT count(*) FROM approvals
          WHERE issue = ?1 AND how = 'refresh'
            AND (used_by IS NOT NULL OR started_by IS NOT NULL)
-           AND (CASE WHEN used_by IS NOT NULL THEN used_by ELSE started_by END) > ?2",
+           AND (CASE WHEN used_by IS NOT NULL THEN used_by ELSE started_by END) > ?2
+           AND {RAN}"
+        ),
         params![issue, floor],
         |r| r.get::<_, i64>(0),
     )
@@ -923,10 +933,13 @@ fn refreshes(c: &Connection, issue: i64, floor: i64) -> Result<i64, Fail> {
 /// and the poll would be told its own refresh had already run (#1751).
 fn easy_had(c: &Connection, issue: i64, floor: i64) -> Result<bool, Fail> {
     c.query_row(
-        "SELECT count(*) > 0 FROM approvals
+        &format!(
+            "SELECT count(*) > 0 FROM approvals
          WHERE issue = ?1 AND how = 'refresh' AND easy = 1
            AND (used_by IS NOT NULL OR started_by IS NOT NULL)
-           AND (CASE WHEN used_by IS NOT NULL THEN used_by ELSE started_by END) > ?2",
+           AND (CASE WHEN used_by IS NOT NULL THEN used_by ELSE started_by END) > ?2
+           AND {RAN}"
+        ),
         params![issue, floor],
         |r| r.get::<_, bool>(0),
     )

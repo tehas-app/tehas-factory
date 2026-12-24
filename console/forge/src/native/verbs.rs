@@ -2,8 +2,7 @@
 //! read whole, before it connects: the supervisor gives a frame seconds to
 //! arrive.
 
-use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 use std::num::NonZeroU32;
 use std::path::Path;
 
@@ -17,6 +16,7 @@ use super::{change, change_writes, code, run, ticket, ticket_writes};
 use super::{Answer, Flag, Given, Stop, Verb};
 use crate::calls::{self, Made};
 use crate::client::{too_large, Ask, Client};
+use crate::file;
 use crate::limit::within;
 use crate::words::{json_line, unseen, Call};
 use crate::{Io, FORGE};
@@ -168,9 +168,8 @@ const RELEASE_MAX: u64 = 200;
 /// it: `v2.3.0`, or `v2.3.0 (cb6912a)` from a checkout. None where there is no
 /// such file, as on a host, or no line of text in it.
 pub(super) fn release(io: &Io<'_>) -> Option<String> {
-    let mut text = String::new();
-    let file = open(io.release).ok()?;
-    file.take(RELEASE_MAX).read_to_string(&mut text).ok()?;
+    let bytes = file::read(io.release, RELEASE_MAX - 1).ok()?;
+    let text = String::from_utf8(bytes).ok()?;
     let line = text.lines().next()?.trim();
     (!line.is_empty() && !line.contains(unseen)).then(|| line.to_string())
 }
@@ -293,11 +292,6 @@ pub(super) fn state(given: &Given<'_>) -> Result<Option<bool>, Stop> {
     }
 }
 
-/// The one place a file is opened, to be read.
-fn open(path: &Path) -> io::Result<File> {
-    File::open(path)
-}
-
 /// The text of the body file, `-` for standard input, read to its end but
 /// no further than one byte past what a frame can hold, and within the time
 /// a run waits.
@@ -305,15 +299,10 @@ pub(super) fn body(given: &Given<'_>, io: &mut Io<'_>) -> Result<String, Stop> {
     let path = given.value(BODY).unwrap_or_default();
     let most = u64::try_from(FORGE_MAX).unwrap_or(u64::MAX);
     let stdin = (path == "-").then(|| std::mem::replace(&mut io.stdin, Box::new(io::empty())));
-    let file = path.to_string();
-    let read = within(io.wait, move || {
-        let from: Box<dyn Read + Send> = match stdin {
-            Some(stdin) => stdin,
-            None => Box::new(open(Path::new(&file))?),
-        };
-        let mut bytes = Vec::new();
-        from.take(most + 1).read_to_end(&mut bytes)?;
-        Ok(bytes)
+    let named = path.to_string();
+    let read = within(io.wait, move || match stdin {
+        Some(stdin) => file::taken(stdin, most),
+        None => file::read(Path::new(&named), most),
     });
     let bytes = match read {
         Some(Ok(bytes)) => bytes,

@@ -58,10 +58,9 @@ fn tehas_blocked_alone_from_the_millwright_holds_the_issue_but_does_not_start_it
 }
 
 // The fault of a minute ago is well inside the ten minutes the poll holds
-// on; one of an hour ago is past the wait, and frees exactly one start,
-// which asks again with its own push check. The record on disk stands while
-// the poll decides: the start whose check passes takes it off, and a
-// refusal writes it fresh, so the hold begins again from that moment.
+// on; one of an hour ago is past the wait, and the poll starts a push probe,
+// which belongs to no issue. The record on disk stands until the probe takes it
+// off or writes it fresh (console/cycle/tests/push_probe.rs).
 
 /// The record of a sandbox that cannot push, as the cycle's push check
 /// writes it: the moment, the bot's login, and the line of the refusal.
@@ -123,113 +122,158 @@ fn a_young_push_fault_starts_nothing() {
         &r.out,
         "holding: the sandbox cannot push: remote: Permission to acme/widget denied to tehas-bot (tehas-bot)",
     );
-    lacks(&r.out, "starting #");
+    lacks(&r.out, "start #");
+    lacks(&r.out, "push probe");
+    assert_eq!(w.calls("systemd-run"), "");
     assert_eq!(kept_fault(&w), text, "the poll touches no file");
 }
 
-/// A dry poll on an aged fault names no start and keeps the hold: the
-/// release of the freed start is a thing of polls that start, and the
-/// record on disk stands as it stood, untouched.
+/// What the unit of a push probe is started with.
+const PROBE: &str = "--unit tehas-push-probe";
+
+/// A push probe of an earlier poll ended with this status.
+fn probe_ended(w: &World, rc: &str) {
+    fs::write(Home::new(&w.home).state(State::PushProbeRc), rc).unwrap();
+}
+
 #[test]
-fn a_dry_poll_on_an_aged_fault_names_no_start_and_keeps_the_hold() {
+fn a_dry_poll_on_an_aged_fault_starts_no_probe_and_keeps_the_hold() {
     let at = tehas_core::time::iso(tehas_core::time::now() - 3600);
     let (w, served) = served_world(&ready_two(), "queue-fault-dry", 2);
     pin_ready(&w);
     let text = seed_fault(&w, &at);
+    probe_ended(&w, "78\n");
     let r = w.dispatch(&["--dry-run"]);
     drop(served);
     assert_eq!(r.rc, 0, "{}", r.out);
     assert_eq!(w.started(), "");
-    lacks(
-        &r.out,
-        &format!("starting #7 alone: the sandbox could not push at {at}"),
-    );
-    lacks(&r.out, "starting #");
+    lacks(&r.out, "start #");
+    lacks(&r.out, "push probe");
+    assert_eq!(w.calls("systemd-run"), "");
+    assert!(Home::new(&w.home).state(State::PushProbeRc).exists());
     assert_eq!(kept_fault(&w), text, "the dry poll touches no file");
 }
 
-/// A fault past its wait frees exactly one start of the poll, and not the
-/// second: the rules decide as with no fault, `starts` lets the first
-/// through saying so, and the record on disk stands for that start's own
-/// check. Take the record off afterwards and the second issue starts at
-/// once: it waited on the file alone.
+/// Past its wait a fault costs no issue a start: the poll starts a check that
+/// belongs to none, writes nothing on the site however often it comes, and asks
+/// for no cycle token. The issues go on by themselves once the record is off.
 #[test]
-fn an_aged_push_fault_lets_one_start_ask_again() {
+fn an_aged_push_fault_starts_a_probe_and_no_issue() {
     let at = tehas_core::time::iso(tehas_core::time::now() - 3600);
-    let (w, served) = served_world(&ready_two(), "queue-fault-aged", 2);
+    let world = ready_two();
+    let (w, served) = served_world(&world, "queue-fault-aged", 2);
     pin_ready(&w);
     let text = seed_fault(&w, &at);
-    let r = w.poll();
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(w.started(), "7 ", "{}", r.out);
-    has(
-        &r.out,
-        &format!(
-            "starting #7 alone: the sandbox could not push at {at}, and this start asks again"
-        ),
-    );
-    assert_eq!(
-        kept_fault(&w),
-        text,
-        "the freed start leaves the record to its own check"
-    );
-    // The start whose check passes takes the file off: nothing else held
-    // #8, so it starts now.
+    for polls in 1..=3 {
+        let r = w.poll();
+        assert_eq!(r.rc, 0, "{}", r.out);
+        assert_eq!(w.started(), "", "{}", r.out);
+        has(
+            &r.out,
+            "push probe: asking the sandbox whether it can push, as tehas-push-probe.service",
+        );
+        has(&r.out, "holding: the sandbox cannot push:");
+        assert_eq!(w.calls("systemd-run").matches(PROBE).count(), polls);
+    }
+    assert!(world.wrote().is_empty(), "{:?}", world.wrote());
+    lacks(&w.calls("tehasbot"), "--cycle");
+    let unit = w.calls("systemd-run");
+    has(&unit, "/bin/tehasbot push-probe");
+    has(&unit, "/bin/tehasbot\" push-probe --clean");
+    has(&unit, "-p RuntimeMaxSec=");
+    lacks(&unit, "ghs_");
+    assert_eq!(kept_fault(&w), text, "the poll touches no file");
     fs::remove_file(Home::new(&w.home).state(State::PushFault)).unwrap();
+    probe_ended(&w, "0\n");
     let r = w.poll();
     drop(served);
     assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(
-        w.started(),
-        "7 8 ",
-        "the other issue waited on the file alone"
-    );
+    has(&r.out, "push probe: the sandbox can push");
+    assert_eq!(w.started(), "7 8 ", "{}", r.out);
 }
 
-/// The freed start asks again and is refused: its own check writes the
-/// record fresh, and the next poll holds again. The one start spent itself
-/// and nothing more, and the issue that never ran stays held while the
-/// young file stands.
+/// The unit's own script: the probe's status is kept, and only a push that
+/// works asks for a poll at once. A host that cannot ask would poll without end.
 #[test]
-fn a_start_refused_again_renews_the_hold() {
-    let at = tehas_core::time::iso(tehas_core::time::now() - 3600);
-    let fresh = tehas_core::time::iso(tehas_core::time::now() - 10);
-    let (w, served) = served_world(&ready_two(), "queue-fault-renew", 2);
+fn a_probe_that_ends_asks_for_a_poll_only_when_the_push_works() {
+    for (rc, again) in [(0, true), (3, false), (78, false)] {
+        let at = tehas_core::time::iso(tehas_core::time::now() - 3600);
+        let (w, served) = served_world(&ready_two(), &format!("queue-probe-{rc}"), 2);
+        pin_ready(&w);
+        seed_fault(&w, &at);
+        // The unit, run to its end, with a probe that ends so.
+        tehas_core::testing::write_exe(
+            w.t().join("probe"),
+            format!("#!/bin/sh\necho said $1\nexit {rc}\n"),
+        )
+        .unwrap();
+        w.stub(
+            "systemd-run",
+            r#"while [ "$1" != env-sh ]; do shift; done; shift
+"${@:1:7}" "$T/probe" "${@:9}""#,
+        );
+        let r = w.poll();
+        drop(served);
+        assert_eq!(r.rc, 0, "{}", r.out);
+        let home = Home::new(&w.home);
+        let kept = fs::read_to_string(home.state(State::PushProbeRc)).unwrap();
+        assert_eq!(kept.trim(), rc.to_string());
+        assert_eq!(home.state(State::DispatchAgain).exists(), again, "{rc}");
+        let log = fs::read_to_string(w.home.join("logs/dispatch-push-probe.log")).unwrap();
+        assert_eq!(log, "said push-probe\n");
+    }
+}
+
+/// A probe that was refused wrote the record fresh, so the poll waits again. One
+/// that could not ask left it, so the poll says so and asks again.
+#[test]
+fn a_refused_probe_renews_the_wait_and_one_that_could_not_ask_is_asked_again() {
+    let (w, served) = served_world(&ready_two(), "queue-probe-ends", 2);
     pin_ready(&w);
-    seed_fault(&w, &at);
-    // The started cycle's own push check finds the sandbox still cannot
-    // push and writes the record fresh, as the cycle's check does on a
-    // refusal. The cycle stands on the store while it asks, as on a host.
-    fs::create_dir_all(w.cycles_dir()).unwrap();
-    w.stub(
-        "fake-start",
-        &format!(
-            "flock -w 5 \"$T_CYCLES/$1.lock\" \"$T/store-bin\" cycle-start \"$1\" >>\"$T/calls/cycle-start\" 2>&1 || exit 0\nprintf '%s\\n' '{}' >\"$T_PUSH_FAULT\"",
-            fault(&fresh)
-        ),
-    );
+    let now = tehas_core::time::now();
+    seed_fault(&w, &tehas_core::time::iso(now - 10));
+    probe_ended(&w, "3\n");
     let r = w.poll();
-    assert_eq!(r.rc, 0, "{}", r.out);
-    assert_eq!(w.started(), "7 ", "{}", r.out);
+    has(&r.out, "push probe: the sandbox cannot push, see ");
+    lacks(&r.out, "asking the sandbox");
+    assert_eq!(w.calls("systemd-run"), "");
+    // Said once.
+    lacks(&w.poll().out, "push probe");
+    seed_fault(&w, &tehas_core::time::iso(now - 3600));
+    probe_ended(&w, "78\n");
+    let r = w.poll();
+    drop(served);
     has(
         &r.out,
-        &format!(
-            "starting #7 alone: the sandbox could not push at {at}, and this start asks again"
-        ),
+        "WARN: the sandbox could not be asked whether it can push, see ",
     );
-    let renewed = format!("{}\n", fault(&fresh));
-    assert_eq!(
-        kept_fault(&w),
-        renewed,
-        "the refusal writes the record fresh"
+    has(&r.out, "asking the sandbox");
+    assert_eq!(w.calls("systemd-run").matches(PROBE).count(), 1);
+    assert_eq!(w.started(), "");
+}
+
+/// A start whose push check was refused left `needs-human-attention` on its
+/// issue. A person's fresh `tehas:ready` starts it again, and the start's
+/// record says it answers that label: the cycle takes it off on that word
+/// (console/cycle/tests/push_refused.rs).
+#[test]
+fn a_fresh_tehas_ready_answers_the_attention_label_of_a_refused_start() {
+    let needs = tehas_ports::Mark::State(tehas_ports::State::NeedsPerson);
+    let site = ready_two().ticket(7, |t| t.mark(needs));
+    let (w, served) = served_world(&site, "queue-refused-again", 2);
+    pin_ready(&w);
+    w.past(
+        7,
+        "alice",
+        "approved",
+        "2026-10-01T00:00:00Z",
+        &["--status", "push-fault"],
     );
     let r = w.poll();
-    assert_eq!(r.rc, 0, "{}", r.out);
-    // The renewal holds: the spent start freed no more, and #8, which never
-    // ran, waits on the young file.
-    assert_eq!(w.started(), "7 ", "the renewed fault starts nothing");
-    lacks(&r.out, "starting #");
-    has(&r.out, "holding: the sandbox cannot push:");
-    assert_eq!(kept_fault(&w), renewed, "no poll touches the file");
     drop(served);
+    assert_eq!(r.rc, 0, "{}", r.out);
+    assert_eq!(w.started(), "7 8 ", "{}", r.out);
+    let a = w.row(&["approval-current", "7"]);
+    assert_eq!(a["current"]["how"], "approved", "{a}");
+    assert_eq!(a["current"]["input"]["attention"], true, "{a}");
 }

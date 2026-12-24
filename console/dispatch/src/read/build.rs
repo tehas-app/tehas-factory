@@ -1396,16 +1396,19 @@ fn blocker_reads(
         .collect()
 }
 
-/// Whether the poll stops at the pause, as decide finds it: this host's
-/// flag, and nothing else.
-/// Whether the poll may start a cycle at all: not paused, and an issue ready
-/// or approved by `tehas start`. A poll that can start nothing has no start
-/// for an aged push fault to free.
+/// Whether the poll could start a cycle but for a push fault: not paused, and
+/// an issue ready, approved by `tehas start`, or with a request for a refresh.
+/// A poll that can start nothing has no push to ask about.
 pub fn may_start(s: &Value) -> bool {
     let waiting = |k: &str| s[k].as_array().is_some_and(|a| !a.is_empty());
-    !paused(s) && (waiting("ready") || waiting("host_starts"))
+    !paused(s)
+        && ["ready", "host_starts", "refresh_requests"]
+            .into_iter()
+            .any(waiting)
 }
 
+/// Whether the poll stops at the pause, as decide finds it: this host's
+/// flag, and nothing else.
 fn paused(s: &Value) -> bool {
     !s["pause_flag"].is_null()
 }

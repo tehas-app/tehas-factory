@@ -99,6 +99,8 @@ pub struct Start {
     pub how: String,
     pub approval_at: String,
     pub requeued: bool,
+    /// The issue carried `needs-human-attention` when it was started.
+    pub attention: bool,
     /// When the report began, as tehas-cycle read it; None reads the clock.
     pub now: Option<i64>,
     /// The cycle's console and status programs, for the report.
@@ -276,6 +278,7 @@ pub fn facts_with(home: &Path, s: &Start, env: &dyn Fn(&str) -> String) -> Facts
             .map(|n| n.to_string())
             .unwrap_or_default(),
         requeued: s.requeued,
+        attention: s.attention,
         driver_default: Driver::default_of(&env("TEHAS_DRIVER")),
         files,
         run_log,
@@ -534,6 +537,7 @@ mod tests {
             how: "b".into(),
             approval_at: "0900".into(),
             requeued: true,
+            attention: false,
             now: Some(1600),
             console: String::new(),
             status_cmd: String::new(),

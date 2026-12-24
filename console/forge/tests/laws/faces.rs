@@ -95,6 +95,7 @@ fn the_release_is_the_one_the_image_names() {
                 stdout: &mut out,
                 stderr: &mut err,
                 socket: std::path::Path::new("/nonexistent/forge.sock"),
+                folder: std::path::Path::new(""),
                 release: &file,
                 wait: tehas_forge::WAIT,
             },

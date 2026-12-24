@@ -11,6 +11,18 @@ these lines, with these flags and fields and no others:
       number, state, title, url; the issue that changed last comes first
   issue list --search WORDS [--state open|closed|all] --limit N --json FIELDS
       number, state, title, url; words alone, no qualifier such as in:title
+  pr view N [-R OWNER/NAME] --json FIELDS [--jq .state|.title]
+      author, baseRefName, body, createdAt, headRefName, headRefOid,
+      isCrossRepository, isDraft, labels, mergeStateStatus, mergeable,
+      number, state, title, updatedAt, url
+  pr view N [-R OWNER/NAME] --json comments
+  pr view N [-R OWNER/NAME] --json reviews
+  pr view --json number
+      the pull request of the branch that is checked out
+  pr list [--state open|closed|merged|all] [--head BRANCH] --limit N --json FIELDS
+      baseRefName, body, headRefName, headRefOid, headRepository,
+      isCrossRepository, labels, number, state, title, url
+  pr diff N
   repo view --json FIELDS [--jq .defaultBranchRef.name]
       defaultBranchRef, mergeCommitAllowed, nameWithOwner, rebaseMergeAllowed,
       squashMergeAllowed, url
@@ -20,7 +32,10 @@ these lines, with these flags and fields and no others:
 label list --limit N --json name ends 10 and asks nothing: the adapter's
 interface does not give the labels' own names yet. Every other line is refused
 with 64, and nothing is asked. The answers are of this container's project:
-GH_REPO and the current folder are not looked at.
+GH_REPO is not looked at, -R (--repo) with another project ends 1, and the
+current folder only says which branch is checked out. That branch's name is
+taken for its name at the code host: an upstream of another name in git's
+settings is not looked at.
 
 What the code host's adapter does not give is left out and never made up:
   issue view          the lines projects: and blocking:, and the names of
@@ -29,10 +44,24 @@ What the code host's adapter does not give is left out and never made up:
   --json labels       id, description, color
   --json comments     id, authorAssociation, includesCreatedEdit, isMinimized,
                       minimizedReason, reactionGroups, viewerDidAuthor
+  pr view, pr list    labels: they were not asked for, as the adapter does not
+                      give them by name, and there may be some; the
+                      headRepository of a fork, and its id; the state of a
+                      review the adapter has no word for, such as a dismissed
+                      one: one line on standard error says so, and the status
+                      stays 0
+  --json reviews      id, authorAssociation, includesCreatedEdit,
+                      reactionGroups, commit
   repo view and --search
                       url, where the adapter has no address for it: one line on
                       standard error says so, and the status stays 0
 Logins, and the project's name, may be in lower case. --search looks in titles
-and texts, not in comments. A list that may be cut ends 1 with one line.
+and texts, not in comments. A list that may be cut ends 1 with one line,
+as pr list does where more than 1000 pull requests fit.
+
+mergeStateStatus is CLEAN only where the checks of the very commit that
+headRefOid prints passed, or it has none. Checks that run, failed or were
+cancelled are UNSTABLE. Where they cannot be read, or the head moves while
+they are, it is UNKNOWN.
 
 Exit statuses:

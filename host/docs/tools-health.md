@@ -443,7 +443,7 @@ of `console health report` that is given no `--mcp` leaves it `null`.
 
 `checks.pushFault` is `state/push-fault.json`, left out when there is none:
 `{at, login, line}`, each a string or `null`. A start whose push check was
-refused writes it, and the poll holds new cycles while it stands (see
+refused writes it, and the poll holds new cycles and refreshes while it stands (see
 [the sandbox cannot push](/troubleshooting#the-sandbox-cannot-push)). `output`
 then says `The sandbox cannot push: <line> (<login>). The install of the
 adapter's app needs Contents write on the product repository.`

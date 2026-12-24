@@ -348,7 +348,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 use tehas_core::cycle_notes::Note;
 use tehas_core::driver::Driver;
-use tehas_core::exit::work::{NOT_STARTED, NO_PUSH};
+use tehas_core::exit::work::NOT_STARTED;
 use tehas_core::home::{Home, State};
 use tehas_core::sandbox::Misshaped;
 use tehas_core::text::disarm;
@@ -486,7 +486,7 @@ fn limits() -> Option<Vec<String>> {
 /// token command: the console's `tehasbot adapter-token` asked with the
 /// cycle's row, its standard input closed and the ask bounded. Err is the
 /// command's own line, which the caller says with the refusal.
-fn app_token(console: &str) -> Result<String, String> {
+pub(crate) fn app_token(console: &str) -> Result<String, String> {
     tehas_core::token_ask::token_of_the_command(
         &tehas_core::token_ask::Program::Console(console.into()),
         tehas_core::token_ask::Row::Cycle,
@@ -1167,18 +1167,6 @@ pub fn run(home: &Path, g: &Given) -> i32 {
         &mut set,
     );
     if rc != 0 {
-        // A sandbox that cannot push is the factory's fault: the start says so
-        // on the host and on the issue, ends its own record as push-fault, and
-        // leaves the issue's labels alone. The park of a cycle that ran is the
-        // report's, and this arm never reaches it.
-        if rc == i32::from(NO_PUSH) {
-            prepare::push_fault(
-                home,
-                n,
-                &prepare::preflight_line(&prepare::preflight_of(&log)),
-                notes,
-            );
-        }
         return rc;
     }
     let gap = if give {

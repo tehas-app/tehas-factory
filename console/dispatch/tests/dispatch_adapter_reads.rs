@@ -262,13 +262,12 @@ fn a_due_auto_finish_reads_its_issue_through_the_tickets_port() {
     );
 }
 
-/// A push fault past its wait, with an issue to start: the poll frees that
-/// one start, which asks again with its own push check. Nothing is minted
-/// of the App or asked of the sandbox by the poll itself; the token is had
-/// from the token command once, and the record on disk stands untouched
-/// for that start's check to end or renew.
+/// A push fault past its wait, with an issue to start: the poll starts the push
+/// probe's unit and no issue. It mints nothing of the App for it and asks the
+/// sandbox nothing itself, and the record on disk stands for the probe to end
+/// or renew.
 #[test]
-fn an_aged_push_fault_frees_one_start_and_asks_the_sandbox_nothing() {
+fn an_aged_push_fault_starts_the_probe_and_the_poll_asks_the_sandbox_nothing() {
     let site = tehas_ports::fake::World::new();
     let ready = ready_mark(&site);
     let asked = credited_mark(
@@ -295,22 +294,12 @@ fn an_aged_push_fault_frees_one_start_and_asks_the_sandbox_nothing() {
         "one ask serves the lends: {}",
         w.calls("tehasbot")
     );
-    // No push is tried in the sandbox. The one run there is the question
-    // every start puts to its image, whether it carries git's helper.
+    // Nothing is run in the sandbox: no push, and no question of an image that
+    // no start is made for.
     let docker = w.calls(tehas_core::testing::DOCKER_BIN);
-    let runs: Vec<&str> = docker.lines().filter(|l| l.starts_with("run ")).collect();
-    assert_eq!(runs.len(), 1, "{docker}");
-    assert!(
-        runs[0].ends_with(&format!("-x {}", tehas_core::sandbox::CREDENTIAL_HELPER)),
-        "{docker}"
-    );
-    has(
-        &r.out,
-        &format!(
-            "starting #7 alone: the sandbox could not push at {at}, and this start asks again"
-        ),
-    );
-    assert_eq!(w.started(), "7 ");
+    assert!(!docker.lines().any(|l| l.starts_with("run ")), "{docker}");
+    has(&w.calls("systemd-run"), "--unit tehas-push-probe");
+    assert_eq!(w.started(), "");
     let kept = std::fs::read_to_string(file(&w)).unwrap();
     assert_eq!(kept.trim(), fault);
 }

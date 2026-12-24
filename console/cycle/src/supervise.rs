@@ -575,7 +575,8 @@ pub fn run(home: &Path, g: &Given, events: &Dispatcher) -> i32 {
     // starts only. One found only here is a hold this start did not answer
     // (N4).
     let how = text("how");
-    let answered = answer.get("attention") == Some(&Value::Bool(true))
+    let seen = answer.get("attention") == Some(&Value::Bool(true));
+    let answered = seen
         || how == "hand"
         || matches!(
             how.as_str(),
@@ -639,6 +640,7 @@ pub fn run(home: &Path, g: &Given, events: &Dispatcher) -> i32 {
         how: text("how"),
         approval_at,
         requeued: answer.get("requeued") == Some(&Value::Bool(true)),
+        attention: restart || seen,
         now: None,
         console: g.console.clone(),
         status_cmd: g.status_cmd.clone(),

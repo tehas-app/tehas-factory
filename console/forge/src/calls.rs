@@ -7,9 +7,10 @@ use std::num::NonZeroU32;
 use serde::Serialize;
 use tehas_adapter_api::sockets::Port;
 use tehas_ports::{
-    Account, Blueprint, BlueprintHit, BlueprintNo, Body, Bound, ChangeNo, Cite, Comment, CommentId,
-    Depth, Facts, Filter, MarkHeld, Marker, MarkerEdit, MergeWays, NewBlueprint, Posted, Ref,
-    Revision, SitePage, Ticket, TicketDigest, TicketKey, Took, WebLink, Whole, Window, Within,
+    Account, Blueprint, BlueprintHit, BlueprintNo, Body, Bound, Change, ChangeDigest, ChangeFilter,
+    ChangeNo, ChangeReview, Checks, Cite, Comment, CommentId, CommitId, Depth, Facts, Filter,
+    MarkHeld, Marker, MarkerEdit, MergeWays, NewBlueprint, Posted, Ref, Revision, SitePage, Ticket,
+    TicketDigest, TicketKey, Took, WebLink, Whole, Window, Within,
 };
 
 use crate::client::Ask;
@@ -91,6 +92,40 @@ pub fn facts() -> Made<Facts> {
 /// The ways the project's settings let a change merge.
 pub fn merge_ways() -> Made<MergeWays> {
     made(Port::CodeHost, "merge-ways", None, &())
+}
+
+/// The changes `filter` takes, all of them; past `bound` they are unread,
+/// never cut.
+pub fn changes(filter: &ChangeFilter, bound: Bound) -> Made<Whole<ChangeDigest>> {
+    let no = match filter.numbers[..] {
+        [no] => Some(no.get()),
+        _ => None,
+    };
+    made(Port::CodeHost, "changes", no, &(filter, bound))
+}
+
+/// One change with its files, reviews and comments, each whole.
+pub fn change(no: ChangeNo, bound: Bound) -> Made<Change> {
+    made(Port::CodeHost, "change", Some(no.get()), &(no, bound))
+}
+
+/// What each reviewer of a change said, in the order of its reviews.
+pub fn reviews(no: ChangeNo, bound: Bound) -> Made<Whole<ChangeReview>> {
+    made(Port::CodeHost, "reviews", Some(no.get()), &(no, bound))
+}
+
+pub fn conversation(no: ChangeNo, bound: Bound) -> Made<Whole<Comment>> {
+    made(Port::CodeHost, "conversation", Some(no.get()), &(no, bound))
+}
+
+/// Every check of the commit `at`.
+pub fn checks(at: &CommitId) -> Made<Checks> {
+    made(Port::CodeHost, "checks", None, &(at, None::<String>))
+}
+
+/// The diff of a change, as a stream of at most `most` bytes.
+pub fn diff(no: ChangeNo, most: u64) -> Made<()> {
+    made(Port::CodeHost, "diff", Some(no.get()), &(no, most))
 }
 
 pub fn open_blueprint(title: &str, body: String) -> Made<Posted<BlueprintNo>> {

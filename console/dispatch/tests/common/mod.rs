@@ -115,6 +115,8 @@ fi"####,
         r####"[ ! -e "$T/fx/index-runs" ] || exit 0
 "$@""####,
     ),
+    // The push probe's unit, which no case runs.
+    ("systemd-run", ""),
     (
         "systemctl",
         r####"case "$1 $2" in

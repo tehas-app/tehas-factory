@@ -131,7 +131,17 @@ pub fn run_at(sock: &Path, wait: Duration, stdin: &str, args: &[&str]) -> (u8, S
 
 /// The compatible face run on `args`, its first word left out.
 pub fn run_gh(sock: &Path, args: &[&str]) -> (u8, String, String) {
-    run_with(sock, Duration::from_secs(20), "", &[&["gh"], args].concat())
+    run_gh_in(Path::new(""), sock, args)
+}
+
+/// The same in `folder`.
+pub fn run_gh_in(folder: &Path, sock: &Path, args: &[&str]) -> (u8, String, String) {
+    let mut out = Vec::new();
+    let stdin = Box::new(std::io::empty());
+    let args = [&["gh"], args].concat();
+    let wait = Duration::from_secs(20);
+    let (status, err) = run_in(folder, sock, wait, stdin, &mut out, &args);
+    (status, String::from_utf8(out).expect("UTF-8"), err)
 }
 
 fn run_with(sock: &Path, wait: Duration, stdin: &str, args: &[&str]) -> (u8, String, String) {
@@ -150,6 +160,17 @@ pub fn run_on(
     stdout: &mut dyn Write,
     args: &[&str],
 ) -> (u8, String) {
+    run_in(Path::new(""), sock, wait, stdin, stdout, args)
+}
+
+fn run_in(
+    folder: &Path,
+    sock: &Path,
+    wait: Duration,
+    stdin: Box<dyn Read + Send>,
+    stdout: &mut dyn Write,
+    args: &[&str],
+) -> (u8, String) {
     let mut err = Vec::new();
     let status = tehas_forge::run(
         args.iter().map(OsString::from),
@@ -158,6 +179,7 @@ pub fn run_on(
             stdout,
             stderr: &mut err,
             socket: sock,
+            folder,
             release: Path::new("/nonexistent/version.txt"),
             wait,
         },

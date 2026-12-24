@@ -6,11 +6,13 @@ use std::num::NonZeroU32;
 
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use tehas_ports::{Outcome, Unread};
+use tehas_ports::{Branch, Facts, Outcome, Unread};
 
-use crate::calls::Made;
+use crate::calls::{self, Made};
 use crate::client::Client;
 use crate::exit::{End, Form};
+use crate::head;
+use crate::limit::within;
 use crate::words::Call;
 use crate::Io;
 
@@ -49,6 +51,8 @@ pub(super) const fn later(id: &'static str) -> Line {
 pub(super) struct Flag {
     /// Its name, with its dashes.
     pub name: &'static str,
+    /// Its other name, if it has one.
+    pub also: Option<&'static str>,
     /// Whether it takes a value.
     pub value: bool,
     /// Whether the row asks for it.
@@ -58,10 +62,17 @@ pub(super) struct Flag {
 }
 
 impl Flag {
+    /// The project that a line names beside its number.
+    pub(super) const REPO: Flag = Flag {
+        also: Some("--repo"),
+        ..Flag::with("-R")
+    };
+
     /// A flag with a value, once at the most.
     pub(super) const fn with(name: &'static str) -> Flag {
         Flag {
             name,
+            also: None,
             value: true,
             must: false,
             many: false,
@@ -110,7 +121,8 @@ impl Line {
                 Some((name, value)) if name.starts_with("--") => (name, Some(value)),
                 _ => (word, None),
             };
-            let flag = self.flags.iter().find(|f| f.name == name)?;
+            let named = |f: &&Flag| f.name == name || f.also == Some(name);
+            let flag = self.flags.iter().find(named)?;
             if !flag.many && flags.iter().any(|(name, _)| *name == flag.name) {
                 return None;
             }
@@ -151,10 +163,27 @@ impl<'a> Given<'a> {
         digits(self.about)
     }
 
+    /// The project of [`Flag::REPO`], where the line has one, or None where
+    /// what it has is none.
+    pub(super) fn repo(&self) -> Option<Option<String>> {
+        match self.value(Flag::REPO.name) {
+            None => Some(None),
+            Some(said) => project(said).map(|p| Some(p.to_string())),
+        }
+    }
+
     pub(super) fn limit(&self) -> Option<NonZeroU32> {
         let n = digits(self.value("--limit")?)?;
         NonZeroU32::new(u32::try_from(n).ok()?)
     }
+}
+
+/// `said`, if it is a project's owner and name. gh takes a host before them
+/// and an address too, which no line of the subset has.
+pub(super) fn project(said: &str) -> Option<&str> {
+    let (owner, name) = said.split_once('/')?;
+    let whole = !owner.is_empty() && !name.is_empty() && !name.contains(['/', '?', '#']);
+    whole.then_some(said)
 }
 
 fn digits(said: &str) -> Option<u64> {
@@ -177,10 +206,15 @@ pub(super) enum Stop {
 impl Stop {
     /// The answer of `call` does not agree with itself.
     pub(super) fn inconsistent(call: Call) -> Stop {
+        Stop::outcome(call, Outcome::Unread(Unread::Inconsistent))
+    }
+
+    /// What the answer of `call` comes to, though it was an answer.
+    pub(super) fn outcome(call: Call, outcome: Outcome) -> Stop {
         Stop::Ended(
             call,
             End::Outcome {
-                outcome: Outcome::Unread(Unread::Inconsistent),
+                outcome,
                 cause: None,
                 form: Form::Typed,
             },
@@ -197,9 +231,11 @@ impl Stop {
 pub(super) struct Asks<'r, 'io> {
     io: &'r Io<'io>,
     client: Option<Client>,
-    /// What the answer lacks because the adapter gave none: said on standard
-    /// error beside it.
-    pub left_out: Option<&'static str>,
+    /// What the answer lacks because the adapter gave none, each once: said
+    /// on standard error beside it.
+    pub left_out: Vec<&'static str>,
+    /// An answer that need not be text, printed after the job's own.
+    pub raw: Vec<u8>,
 }
 
 impl<'r, 'io> Asks<'r, 'io> {
@@ -207,7 +243,8 @@ impl<'r, 'io> Asks<'r, 'io> {
         Asks {
             io,
             client: None,
-            left_out: None,
+            left_out: Vec::new(),
+            raw: Vec::new(),
         }
     }
 
@@ -215,15 +252,62 @@ impl<'r, 'io> Asks<'r, 'io> {
     pub(super) fn told<T: DeserializeOwned>(&mut self, made: Made<T>) -> Result<(T, Call), Stop> {
         let ask = made.map_err(|why| Stop::Cannot("usage", why))?;
         let ended = |end| Stop::Ended(ask.call, end);
-        let client = match &mut self.client {
+        let answer = self.client().and_then(|client| client.ask(&ask));
+        Ok((answer.map_err(ended)?, ask.call))
+    }
+
+    /// What one call streams, at most `most` bytes and whole.
+    pub(super) fn stream(&mut self, made: Made<()>, most: usize) -> Result<Vec<u8>, Stop> {
+        let ask = made.map_err(|why| Stop::Cannot("usage", why))?;
+        let bytes = self.client().and_then(|client| client.stream(&ask, most));
+        bytes.map_err(|end| Stop::Ended(ask.call, end))
+    }
+
+    fn client(&mut self) -> Result<&mut Client, End> {
+        Ok(match &mut self.client {
             Some(client) => client,
-            none => none.insert(Client::connect(self.io.socket, self.io.wait).map_err(ended)?),
-        };
-        Ok((client.ask(&ask).map_err(ended)?, ask.call))
+            none => none.insert(Client::connect(self.io.socket, self.io.wait)?),
+        })
     }
 
     pub(super) fn ask<T: DeserializeOwned>(&mut self, made: Made<T>) -> Result<T, Stop> {
         self.told(made).map(|(answer, _)| answer)
+    }
+
+    pub(super) fn leave_out(&mut self, what: &'static str) {
+        if !self.left_out.contains(&what) {
+            self.left_out.push(what);
+        }
+    }
+
+    /// The facts of the project `asked`, which has to be the container's: the
+    /// port answers for no other.
+    pub(super) fn own(&mut self, asked: &str) -> Result<Facts, Stop> {
+        let facts = self.ask(calls::facts())?;
+        if facts.name.as_str().eq_ignore_ascii_case(asked) {
+            return Ok(facts);
+        }
+        Err(Stop::Cannot(
+            "refused",
+            "it is not this container's project, and no other is served".to_string(),
+        ))
+    }
+
+    /// Goes on where the line names no project, or the container's own.
+    pub(super) fn here(&mut self, repo: Option<&str>) -> Result<(), Stop> {
+        repo.map_or(Ok(()), |asked| self.own(asked).map(|_| ()))
+    }
+
+    /// The branch that is checked out in the folder of the run.
+    pub(super) fn branch(&self) -> Result<Branch, Stop> {
+        let folder = self.io.folder.to_path_buf();
+        let read = within(self.io.wait, move || Ok(head::branch(&folder)));
+        let branch = match read {
+            Some(Ok(branch)) => branch,
+            Some(Err(why)) => Err(why.to_string()),
+            None => Err("git's files could not be read in time".to_string()),
+        };
+        branch.map_err(|why| Stop::Cannot("no-branch", why))
     }
 }
 

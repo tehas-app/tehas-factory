@@ -2,7 +2,9 @@
 //! through its public functions alone.
 
 use serde_json::{json, Value};
-use tehas_plugin_manifest::face::{changes, name, read, unasked, version_fits, Ask, Face, Fit};
+use tehas_plugin_manifest::face::{
+    changes, name, read, unasked, version_fits, Ask, Face, Fit, Kind,
+};
 
 fn manifest(asks: &[&str], more: impl serde::Serialize) -> Vec<u8> {
     let more = serde_json::to_value(more).unwrap();
@@ -51,6 +53,158 @@ fn a_manifest_gives_its_name_first_and_is_then_read_by_it() {
         why.contains("demo") && printable(&why),
         "another name: {why}"
     );
+}
+
+/// An adapter that asks for nothing, with `origins`.
+fn adapter(origins: &[(&str, &str, bool)]) -> Vec<u8> {
+    json!({"plugin": 2, "spec": "2.0.0-r8", "name": "demo", "label": "Demo",
+        "kind": "adapter", "runtime": "component", "asks": [], "origins": declared(origins),
+        "adapter": {"world": tehas_plugin_manifest::manifest::adapter_world("2.0.0"), "component": "dist/wasm/adapter.wasm",
+            "realms": ["code-host"], "ports": ["status"], "credential": "github"}})
+    .to_string()
+    .into_bytes()
+}
+
+/// The `origins` of a manifest: an id, its address, and whether a credential
+/// goes there.
+fn declared(origins: &[(&str, &str, bool)]) -> impl serde::Serialize {
+    let one = |(id, url, credential): &(&str, &str, bool)| {
+        let o = json!({"url": url, "credential": credential, "methods": ["GET"], "body": "none"});
+        (id.to_string(), o)
+    };
+    origins.iter().map(one).collect::<serde_json::Map<_, _>>()
+}
+
+#[test]
+fn an_adapter_that_asks_for_nothing_is_shown_as_one_with_where_it_wants_to_go() {
+    let two = [
+        ("api", "https://api.example.com", true),
+        ("files", "https://files.example.com", false),
+    ];
+    let m = adapter(&two);
+    let f = read(&m, "demo").unwrap_or_else(|w| panic!("refused: {w:?}"));
+    assert!(f.asks.is_empty());
+    assert_eq!(f.kind, Kind::Adapter);
+    let told: Vec<_> = f
+        .origins
+        .iter()
+        .map(|o| (o.id.as_str(), o.url.as_str(), o.credential))
+        .collect();
+    assert_eq!(told, two);
+    // A plugin may declare them too, though nothing grants it one by that.
+    let more = json!({"origins": declared(&two[1..])});
+    let f = read(&manifest(&["product"], more), "demo").unwrap();
+    assert_eq!((f.kind, f.origins.len()), (Kind::Plugin, 1));
+}
+
+/// An origin that says no credential goes there is shown with one where the
+/// host sends one there all the same: by the class of a row, in the body of a
+/// row that says `none`, or with git. A person decides by this word.
+#[test]
+fn a_credential_that_a_row_or_git_sends_is_shown_at_its_address() {
+    let three = [
+        ("files", "https://files.example.com", false),
+        ("twin", "https://example.com", false),
+        ("web", "https://example.com", false),
+    ];
+    let row = |class: &str| {
+        json!({"origin": "web", "method": "GET", "path": format!("/{class}"), "vars": {},
+            "keys": {}, "body": null, "credential": class, "methods": ["depot.seek"]})
+    };
+    // An app's sign-in: the host fills the secret into the body.
+    let filled = |source: &str| {
+        json!({"origin": "web", "method": "POST", "path": "/login",
+            "vars": {"secret": {"ty": "client", "source": source}}, "keys": {},
+            "body": {"client_secret": "{secret}"}, "credential": "none",
+            "methods": ["credentials.signed_in"], "answer": {"take": {"token": ["t"]}, "show": []}})
+    };
+    let shown = |origins: &[(&str, &str, bool)], rows: &[Value], git: Option<&str>| {
+        let mut m: Value = serde_json::from_slice(&adapter(origins)).unwrap();
+        m["adapter"]["reach"] = json!({
+            "roots": [{"origin": "web", "path": "/yards/{owner}/{name}", "barred": []}],
+            "exact": rows, "persisted": null, "search": null,
+            "answers": {"data": "note", "roots": {}, "identity": {"at": ["at"], "number": "no",
+                "name": "who"}, "references": [], "accounts": [], "account_keys": [],
+                "self_keys": [], "stub_keys": [], "bare_keys": [], "connection": [],
+                "items": "nodes", "linked": []}});
+        if let Some(git) = git {
+            m["adapter"]["git_root"] = json!(git);
+        }
+        let f = read(m.to_string().as_bytes(), "demo").unwrap_or_else(|w| panic!("{w:?}"));
+        f.origins.iter().map(|o| o.credential).collect::<Vec<_>>()
+    };
+    let (none, sent) = ([false; 3], [false, true, true]);
+    assert_eq!(shown(&three, &[], None), none);
+    assert_eq!(shown(&three, &[row("none")], None), none);
+    assert_eq!(shown(&three, &[row("none"), row("factory")], None), sent);
+    assert_eq!(shown(&three, &[row("person")], None), sent);
+    assert_eq!(shown(&three, &[filled("holder")], None), sent);
+    assert_eq!(shown(&three, &[filled("taken")], None), sent);
+    // The code of a sign-in or of a new app; a group's name is no secret.
+    let argument = |name: &str, ty: &str| {
+        json!({"origin": "web", "method": "POST", "path": format!("/setups/{{{name}}}"),
+            "vars": {name: {"ty": ty, "source": "argument"}}, "keys": {}, "body": null,
+            "credential": "none", "methods": ["credentials.app_created"],
+            "answer": {"take": {"token": ["t"]}, "show": []}})
+    };
+    assert_eq!(shown(&three, &[argument("code", "code")], None), sent);
+    assert_eq!(shown(&three, &[argument("group", "login")], None), none);
+    let git = Some("https://example.com/");
+    assert_eq!(shown(&three, &[row("none")], git), sent);
+    // Two origins of one address with opposite words.
+    let mut twins = three;
+    twins[1].2 = true;
+    assert_eq!(shown(&twins, &[], None), sent);
+}
+
+/// A caller that knows the face from before its kind and its origins: this
+/// has to compile as it stands.
+#[test]
+fn a_manifest_with_neither_has_the_face_it_had() {
+    let Face {
+        name,
+        label,
+        version,
+        asks,
+        warnings,
+        ..
+    } = face(&["product"]);
+    assert_eq!((name.as_str(), label.as_str()), ("demo", "Demo"));
+    assert_eq!((version, asks.len(), warnings.len()), (None, 1, 0));
+    let f = face(&["product"]);
+    assert_eq!((f.kind, f.origins.len()), (Kind::Plugin, 0));
+}
+
+/// An origin is a stranger's text. Its host is shown in its ASCII form, so a
+/// letter that only looks like another is seen, and any other form is refused
+/// in words that are safe to print and have an end.
+#[test]
+fn an_origins_host_is_plain_ascii_or_refused() {
+    let shown = "https://xn--pi-7kc.example.com";
+    let f = read(&adapter(&[("api", shown, false)]), "demo").unwrap();
+    assert_eq!(f.origins[0].url, shown);
+    let long = format!("https://{}example.com", "a.".repeat(121));
+    assert_eq!(long.len(), "https://".len() + 253);
+    assert!(read(&adapter(&[("api", &long, false)]), "demo").is_ok());
+    let long = long.replace("example", "examples");
+    for bad in [
+        "https://\u{430}pi.example.com",
+        "https://API.example.com",
+        "https://api.example.com\u{202e}",
+        "https://api.example.com/\u{1b}[2J",
+        "https://api.example.com@elsewhere.example",
+        long.as_str(),
+    ] {
+        let why = read(&adapter(&[("api", bad, false)]), "demo").unwrap_err();
+        assert!(
+            why.iter().any(|w| w.contains("origins[api].url")),
+            "{why:?}"
+        );
+        assert!(why.iter().all(|w| printable(w) && w.len() < 500), "{why:?}");
+    }
+    let id = "a\u{202e}pi";
+    let why = read(&adapter(&[(id, shown, false)]), "demo").unwrap_err();
+    assert!(why.iter().all(|w| printable(w)), "{why:?}");
 }
 
 #[test]
