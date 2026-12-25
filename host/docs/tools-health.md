@@ -49,8 +49,8 @@ is kept the way a failed read is, with a WARN line naming the cut, and the
 lists never quietly hold a newest-first two hundred of them. Past that bound
 the lists of work stay stale and every poll adds a line to the record of
 failed adapter calls, until the watched set falls under the bound again. A closed read
-that was cut (more than a thousand closed, or an issue with more than twenty
-closing pull requests) asks one read more, narrowed at the site to the
+that was cut (more than a thousand closed, or an issue whose closing pull
+requests the adapter could not all read) asks one read more, narrowed at the site to the
 watched marks: the marks are few, so that read fits its bound when the whole
 window does not; it names the closed events, and the shipped go on their own
 read. When that read is cut or refused too, the run says so in a WARN line,

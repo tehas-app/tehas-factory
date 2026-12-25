@@ -2569,6 +2569,14 @@ and no `building` mark.
   MCP server's and the agent's sockets serve them; the plugin gate's does
   not. Every scope that reads opens them, and so does a person's lent token;
   `files` does not.
+- The GitHub adapter of 2.3 reads the open pull requests that would close an
+  issue past GitHub's first page of them. A
+  read where that page is whole costs no call more. Any other costs up to ten
+  calls for the open pull requests of the repository, and up to ten more for
+  single pull requests, their links and the pages of single issues. A host that
+  shares its GitHub rate limit with other tools plans for those calls. The
+  adapter gives ten open pull requests of an issue at most, those whose branch
+  is in the repository first.
 - `adapter.settle_seconds` in an adapter's manifest says how long, from the
   end of a call whose answer was lost, a write of its site may still land or
   stay out of its reads: 1 to 600, and 600 where it is absent. The factory

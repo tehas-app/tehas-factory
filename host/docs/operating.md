@@ -2001,8 +2001,9 @@ exits 78.
   is not held: its cycle is stopped and its running mark cleared as any other's.
   Where it is cut too, the issue stays held as above, with the same `skip #N`
   line in the log. So it is with the GitHub adapter while more than ten open
-  pull requests would close the issue: close some, until ten are left, and the
-  next poll reads it. Merging one that closes the issue closes the issue too.
+  pull requests whose branch is in the repository would close the issue: close
+  some, until ten are left, and the next poll reads it. Merging one that closes
+  the issue closes the issue too.
   To end its cycle before that, run [`tehas stop N`](/tools-control#tehas-stop)
   on the host, which removes the cycle's workspace too unless you give
   `--keep-workspace`. When the mark went on is

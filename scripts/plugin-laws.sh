@@ -11,7 +11,12 @@
 # law that needs the component has to stand in that list: a law of
 # console/xtask/src/tag/tests.rs reads the tree and is red for one that does
 # not. Each scores the laws of the ports in lines of one form; a group with
-# no such line, or a line of another form, fails the run. The module's pure
+# no such line, or a line of another form, fails the run. So does a lost
+# line: each law of the ports, as the module's own list prints them
+# (law|group|name|pass or not run, then laws|N), needs a score line with that
+# verdict, and each group needs as many as its last line counts
+# (lines|group|N). A score line of one name twice in a group fails the run
+# too. The module's pure
 # laws run too and are not named: they pass on any component and run in
 # every whole run. The laws of the pinned world (the_published_*,
 # the_staged_*) are left out: they need the vetted entry of the pin, and
@@ -68,6 +73,8 @@ rc=$?
 cat "$laws"
 if [ "$rc" != 0 ]; then
   echo "a plugin law fell on the component $wasm_sum, or the tree does not build: see above" >&2
+  [ -d "$tests/recorded/edits/several" ] ||
+    echo "the pinned plugin is older than its recording tests/recorded/edits/several, and the law several_edits_are_each_ones needs it: pin a release that holds it" >&2
   exit "$rc"
 fi
 if grep -qE 'skipped:|SKIPPED' "$laws"; then
@@ -112,14 +119,37 @@ for law in \
     continue
   fi
   ran=$((ran + 1))
+  [ "$law" != "$replay" ] || continue
   group=${law#"$module"::}
-  if [ "$law" != "$replay" ] &&
-    ! grep -qE "^ *score\|${group%_laws}\|[^|]+\|$form" "$laws"; then
+  group=${group%_laws}
+  got=$(grep -cE "^ *score\|$group\|[^|]+\|$form" "$laws")
+  if [ "$got" = 0 ]; then
     echo "the plugin law gave no score line that reads: $law" >&2
     echo "  a line is score|group|law|pass||asked N or score|group|law|not run|why|asked N" >&2
     bad=1
+  elif ! grep -qE "^ *lines\|$group\|$got\$" "$laws"; then
+    echo "$law: $got score lines, and its own count (lines|$group|N) is another or is missing: a line was lost" >&2
+    bad=1
   fi
 done
+# The list of the laws, and a score line of each. A law asked more than once
+# has a word after its name.
+listed=$(sed -nE 's/^ *law\|([a-z_]+\|[a-z0-9_]+\|(pass|not run))$/\1/p' "$laws")
+if [ -z "$listed" ] || ! grep -qE "^ *laws\|$(wc -l <<<"$listed")\$" "$laws"; then
+  echo "the list of the laws (law|group|name|verdict) is not as long as its count (laws|N), or is missing: every_law_of_the_ports_has_a_line prints both" >&2
+  bad=1
+fi
+while IFS='|' read -r group name verdict; do
+  [ -z "$name" ] || grep -E "^ *score\|$group\|$name( [^|]*)?\|$form" "$laws" | grep -qF "|$verdict|" || {
+    echo "a law of the ports with no score line that says $verdict: $group::$name" >&2
+    bad=1
+  }
+done <<<"$listed"
+twice=$(grep -oE '^ *score\|[^|]+\|[^|]+\|' "$laws" | sed 's/^ *//' | grep -v '^score|map|' | sort | uniq -d)
+if [ -n "$twice" ]; then
+  printf 'a law with more than one score line in its group: ask it once, or give each a word after its name\n%s\n' "$twice" >&2
+  bad=1
+fi
 # A line of another form counts nowhere, so none may stand.
 other=$(grep -E '^ *score' "$laws" | grep -vE "^ *score\|(map\||[a-z_/-]+\|[^|]+\|$form)")
 if [ -n "$other" ]; then
