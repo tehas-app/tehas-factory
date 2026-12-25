@@ -258,7 +258,7 @@ same.
    sets when the target's sandbox image does not run on that line: such a line
    gives the host the target's programs with no image that can run them, and
    every issue started is parked. From 2.4 the image runs the lean driver, so
-   the line is `release:2` or one of its minors; an older line, a later one and
+   the line is `release:2` or one of its minors from 2.2 on; an older line, a later one and
    a bare `release` are refused (the pi-rukas row of the
    [update contract](/contract)). 2.1 to 2.3 take a line from 0.17 up to 1.0,
    and 2.2 and 2.3 refuse a later one, also on the way back. The refusal names

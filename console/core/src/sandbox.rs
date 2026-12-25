@@ -40,7 +40,7 @@ pub const HELPER_KEY: &str = "credential.https://github.com.helper";
 
 // A cycle's own: `tehas work` gives these itself, or not at all, whatever the
 // instance says. An instance's image directory would name a path no one mounted.
-const CYCLE_LEAVES_OUT: [&str; 7] = [
+const CYCLE_LEAVES_OUT: [&str; 9] = [
     "PI_ENSEMBLE_EXTRA_IMAGE_DIRS",
     "PI_ENSEMBLE_HANDOFF_CHANNEL",
     "PI_ENSEMBLE_HANDOFF_TIMEOUT_MS",
@@ -48,7 +48,14 @@ const CYCLE_LEAVES_OUT: [&str; 7] = [
     "PI_ENSEMBLE_CYCLE_BUDGET_MS",
     "PI_ENSEMBLE_VERIFY_CONCURRENCY",
     "PI_ENSEMBLE_SPAWN_TIMEOUT_MS",
+    "PI_ENSEMBLE_LEAN_DIRECT_LAND",
+    "PI_ENSEMBLE_LEAN_MERGE",
 ];
+
+/// Lean may not merge. Every cycle starts with it, and only the repository's
+/// `"autoMerge": true` takes it away: without it lean goes on to ask a model
+/// whether the prose of AGENTS.md or CLAUDE.md gives leave to merge.
+pub const NO_MERGE: &str = "PI_ENSEMBLE_LEAN_MERGE=never";
 
 /// The runner by its path in the image: the link to it on PATH does not find
 /// its own source (pi-rukas v0.12.80).
@@ -591,13 +598,17 @@ pub fn ensemble(kind: Kind) -> Vec<String> {
 /// tehasbot cycle posts the one comment and labels the issue. `verify` is how
 /// many gate runs it makes at once, `child_seconds` one child's bound and
 /// `deadline` the time after which no step starts, in milliseconds since the
-/// epoch, when there is room for one.
+/// epoch, when there is room for one. Without the direct landing lean leaves
+/// every pull request a draft; with it a certified one is ready. [`NO_MERGE`]
+/// stays until the workspace is there to read the repository's `autoMerge` from.
 pub fn cycle_variables(verify: &str, child_seconds: u64, deadline: Option<i64>) -> Vec<String> {
     let mut vars = vec![
         "PI_ENSEMBLE_HANDOFF_CHANNEL=host".to_string(),
         format!("PI_ENSEMBLE_HANDOFF_TIMEOUT_MS={}", HANDOFF_SECONDS * 1000),
         format!("PI_ENSEMBLE_VERIFY_CONCURRENCY={verify}"),
         format!("PI_ENSEMBLE_SPAWN_TIMEOUT_MS={}", child_seconds * 1000),
+        "PI_ENSEMBLE_LEAN_DIRECT_LAND=1".to_string(),
+        NO_MERGE.to_string(),
     ];
     vars.extend(deadline.map(|d| format!("PI_ENSEMBLE_CYCLE_DEADLINE={d}")));
     pair("-e", vars)

@@ -255,7 +255,10 @@ RUN set -e; if printf '%s' "$GITHUB_SHA" | grep -Eq '^[0-9a-f]{40}$'; then \
 USER vscode
 ENV PATH=/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/home/vscode
 RUN cd ${PI_ENSEMBLE_DIR}/extension && bun install --frozen-lockfile && rm -rf /home/vscode/.bun/install/cache
-RUN cd ${PI_ENSEMBLE_DIR} && ./install.sh
+# --in-place: the build is handed the tree of the commit followed, with no git
+# in it. Without the flag the installer moves a clone to the newest release.
+RUN cd ${PI_ENSEMBLE_DIR} && ./install.sh --in-place \
+ && test -s dist/prompts/standard/developer.md
 # install.sh builds the bundles a child loads in aot mode, and goes on without
 # them if that fails; aot then falls back to compiling the TypeScript, 15 s
 # per child, so a missing bundle fails the build here instead. build:aot

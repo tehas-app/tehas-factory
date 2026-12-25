@@ -93,6 +93,8 @@ PI_ENSEMBLE_CYCLE_DEADLINE
 PI_ENSEMBLE_HANDOFF_CHANNEL
 PI_ENSEMBLE_HANDOFF_TIMEOUT_MS
 PI_ENSEMBLE_INTEGRATION_VERIFY_TIMEOUT_MS
+PI_ENSEMBLE_LEAN_DIRECT_LAND
+PI_ENSEMBLE_LEAN_MERGE
 PI_ENSEMBLE_MAX_WORKSTREAMS
 PI_ENSEMBLE_SANDBOX_MODE
 PI_ENSEMBLE_SPAWN_TIMEOUT_MS
@@ -975,6 +977,8 @@ impl World {
                 "CYCLE_DEADLINE",
                 "VERIFY_CONCURRENCY",
                 "SPAWN_TIMEOUT_MS",
+                "LEAN_DIRECT_LAND",
+                "LEAN_MERGE",
             ]
             .iter()
             .map(|n| json!({"name": format!("PI_ENSEMBLE_{n}"), "scope": "cycle"})),
@@ -990,13 +994,13 @@ impl World {
         }));
     }
 
-    /// What a runner at pi-rukas 2.0.0 answers to --capabilities, cut to what
+    /// What a runner at pi-rukas 2.2.0 answers to --capabilities, cut to what
     /// the tests use: the lean verb with its flags, the old
     /// verb still listed beside it for the reader, and the lean feature
     /// names beside the old ones.
     pub fn caps_good(&self) {
         self.caps_at(
-            "2.0.0",
+            "2.2.0",
             &format!(
                 r#"{{"work-lean": {{"flags": ["{JSON_FLAG}", "--merge", "--spec-intake",
                     "--verify-full", "--verify-test", "--verify-roster", "--test-dir",

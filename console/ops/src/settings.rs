@@ -777,7 +777,7 @@ mod tests {
             line.starts_with("tehas: PI_RUKAS_FOLLOW=release:1.0 "),
             "{line}"
         );
-        assert!(line.contains("set PI_RUKAS_FOLLOW=release:2.0,"), "{line}");
+        assert!(line.contains("set PI_RUKAS_FOLLOW=release:2.2,"), "{line}");
         assert!(line.ends_with("(see /srv/inst/instance.env)"), "{line}");
         for past in ["release", "release:3", "release:3.1"] {
             assert_eq!(
@@ -787,8 +787,8 @@ mod tests {
         }
         for stands in [
             "release:2",
-            "release:2.0",
-            "release:2.1",
+            "release:2.2",
+            "release:2.3",
             "branch:x",
             "commit:abc",
         ] {

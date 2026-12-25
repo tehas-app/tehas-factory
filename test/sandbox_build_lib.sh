@@ -140,7 +140,7 @@ t_stub docker 'case "$1" in
     # "docker inspect", which asks what those containers were made from.
     [ ! -e "$T/fx/no-containers" ] || exit 0 ;;
 esac'
-caps=$T_ROOT/test/fixtures/headless-2.0.5/capabilities.json
+caps=$T_ROOT/test/fixtures/headless-2.2.0/capabilities.json
 reset() {
   rm -f "$T"/calls/* "${fx:?}"/*
   echo "$head" >"$fx/head"

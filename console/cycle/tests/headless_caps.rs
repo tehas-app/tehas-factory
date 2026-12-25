@@ -27,11 +27,11 @@ fn scaps() -> String {
     read(sx().join("capabilities.json"))
 }
 
-/// The --capabilities answer of the v2.0.5 release (f0ec0dc), made by its
+/// The --capabilities answer of the v2.2.0 release (6ac1b23), made by its
 /// buildCapabilities: lean is the one driver there, under `work` and
 /// `work-lean`.
 fn rcaps() -> String {
-    read(fixture("headless-2.0.5").join("capabilities.json"))
+    read(fixture("headless-2.2.0").join("capabilities.json"))
 }
 
 /// `caps unsupported <flags> <names> <features>` of an answer.
@@ -80,7 +80,7 @@ fn beside(t: &TestDir) -> PathBuf {
 #[test]
 fn the_runner_of_v205_supports_what_the_build_asks_of_a_lean_turn() {
     // The verb asked here is the lean one: the build roots ask work-lean, and
-    // the answer of v2.0.5 takes these flags.
+    // the answer of v2.2.0 takes these flags.
     let given = format!("{GIVEN} PI_ENSEMBLE_EXTRA_IMAGE_DIRS");
     let flags = "--timeout 360 --json".to_string();
     assert_eq!(unsupported(&rcaps(), &flags, &given, "").out, "");
@@ -93,7 +93,7 @@ fn a_runner_before_worklean_is_refused_every_flag_and_the_lean_checks() {
         unsupported(&scaps(), &flags, "", "").out,
         "exit codes version 1, not 2
 the feature workLeanResultSchema 5
-pi-rukas 0.14.0, older than 2.0.0
+pi-rukas 0.14.0, older than 2.2.0
 the flag --timeout
 the flag --json
 the flag --restart"
@@ -118,7 +118,7 @@ fn a_runner_on_result_schema_3_is_refused_for_its_contracts() {
     let refused = "exit codes version 1, not 2
 result schema version 3, not 5
 the feature workLeanResultSchema 5
-pi-rukas 0.12.80, older than 2.0.0";
+pi-rukas 0.12.80, older than 2.2.0";
     assert_eq!(unsupported(&caps(), "", &names, "").out, refused);
     assert_eq!(unsupported(&ncaps(), "", &names, "").out, refused);
 }
@@ -161,7 +161,7 @@ fn each_contract_version_is_checked() {
 result schema version 6, not 5
 stable NDJSON version 9, not 1
 the feature workLeanResultSchema 5
-pi-rukas 0.14.0, older than 2.0.0"
+pi-rukas 0.14.0, older than 2.2.0"
     );
     let out = unsupported("{}", "", "", "").out;
     assert!(out.contains("exit codes version null"), "{out}");
@@ -181,7 +181,7 @@ fn a_name_in_the_answer_is_a_pattern_only_of_name_characters() {
     assert_eq!(
         unsupported(answer, "", "PI_ENSEMBLE_A", "").out,
         "the feature workLeanResultSchema 5
-a pi-rukas version that cannot be read, not known to be 2.0.0 or later
+a pi-rukas version that cannot be read, not known to be 2.2.0 or later
 the input PI_ENSEMBLE_A"
     );
 }
@@ -226,7 +226,7 @@ fn a_member_is_only_of_name_characters() {
     assert_eq!(
         unsupported(answer, "", names, "").out,
         "the feature workLeanResultSchema 5
-a pi-rukas version that cannot be read, not known to be 2.0.0 or later
+a pi-rukas version that cannot be read, not known to be 2.2.0 or later
 the input PI_ENSEMBLE_MODEL_A
 the input PI_ENSEMBLE_MODEL_X"
     );

@@ -492,12 +492,12 @@ the same on the issue. Old records stay readable as history: the store keeps
 the word, and the history and analytics readers read it.
 
 A cycle runs `pi-rukas-headless work-lean` in the sandbox container, which
-needs a sandbox image of pi-rukas v2.0.0 or later; an image whose pi-rukas
+needs a sandbox image of pi-rukas v2.2.0 or later; an image whose pi-rukas
 version cannot be read counts as older. On an image that cannot run it, the
 start is refused and
 [parked](/troubleshooting#the-cycle-parked-needs-human-attention), and tehas
 starts nothing in its place. Whether lean merges is the product's
-`.pi/work.json` `autoMerge`, which tehas leaves alone. A refresh follows the
+`.pi/work.json` `autoMerge`, which tehas reads and never sets. A refresh follows the
 record of the start it stands on and asks the runner to take the issue's
 pull request with `--continue-pr`, which the image must list; an image that
 does not list it has the refresh refused with 78. By hand, `tehas work
@@ -597,12 +597,20 @@ What a lean run does, as pi-rukas's `docs/lean.md` describes it:
   park with the same fixed words and the same reason as when a label chose
   lean, and nothing starts in lean's place. A red test gap,
   a cap, a red verify or a provider fault parks as above, whoever chose lean.
-- Lean merges only when `.pi/work.json` at the run's base commit says
-  `"autoMerge": true`. The repository decides, not tehas. Without it a green run
-  is handed back with its pull request `ready`, and it waits for a person's
-  merge in `tehas:awaiting-merge`.
-- A check that goes red while lean watches the pull request is lean's: it
-  builds once more, and a second red hands back. A pull request that conflicts
+- Lean merges only when the product's `.pi/work.json` says
+  `"autoMerge": true` in the base branch's commit that the cycle starts from;
+  what the pull request's own branch says there never counts. The repository
+  decides: without it `tehas work` forbids the merge
+  (`PI_ENSEMBLE_LEAN_MERGE=never`), whatever the instance or the text of
+  `AGENTS.md` says. A green run is then handed back with its pull request
+  `ready`, and it waits for a person's merge in `tehas:awaiting-merge`.
+- A protected branch can hold a pull request whose listed checks have passed:
+  for an approval, or for a required check that has not reported. Lean calls
+  that a draft and does not say which it is; tehas puts the issue in
+  `tehas:awaiting-merge` too, and the comment names both and says that lean
+  stopped before its last run of the full gate.
+- A check that goes red while lean watches the pull request hands the run back
+  to a person. A pull request that conflicts
   or falls behind after the run is tehas's, not lean's: the dispatcher starts
   a refresh for it, which gives the runner `--continue-pr` when the image
   lists it for `work-lean`.

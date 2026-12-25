@@ -605,7 +605,7 @@ A factory moves from 1.4.x to 2.0 with `tehas update`:
    builds, so pi-rukas v0.16.11 or later, the line whose `install.sh`
    writes them. 2.1 runs the classic driver as the verb `work-classic`,
    which pi-rukas has from v0.17.0, so its sandbox image needs v0.17.0 or
-   later. From 2.4 lean is the only driver, so a sandbox image needs v2.0.0 or
+   later. From 2.4 lean is the only driver, so a sandbox image needs v2.2.0 or
    later.
 6. **Build and host steps.** These change nothing a program sees. A host
    that builds tehas without `bootstrap.sh` needs Rust 1.100. When
@@ -737,7 +737,8 @@ What a cycle's container is given, as `tehas work` gives it:
   gives itself whatever the instance says: `PI_ENSEMBLE_EXTRA_IMAGE_DIRS`,
   `PI_ENSEMBLE_HANDOFF_CHANNEL`, `PI_ENSEMBLE_HANDOFF_TIMEOUT_MS`,
   `PI_ENSEMBLE_CYCLE_DEADLINE`, `PI_ENSEMBLE_CYCLE_BUDGET_MS`,
-  `PI_ENSEMBLE_VERIFY_CONCURRENCY` and `PI_ENSEMBLE_SPAWN_TIMEOUT_MS`
+  `PI_ENSEMBLE_VERIFY_CONCURRENCY`, `PI_ENSEMBLE_SPAWN_TIMEOUT_MS` and,
+  from 2.4, `PI_ENSEMBLE_LEAN_DIRECT_LAND` and `PI_ENSEMBLE_LEAN_MERGE`
   (`CYCLE_LEAVES_OUT` in `console/core/src/sandbox.rs`). Nothing else of the
   host's environment enters.
 - **Capabilities.** An input the image does not list in its `--capabilities`
