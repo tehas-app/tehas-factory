@@ -1583,8 +1583,8 @@ fn may_lack_writes(why: &Outcome) -> bool {
 /// The status of a lend's mint that ended with `why`, its reason said:
 /// [`NOT_GRANTED`] only where the code host refused it and the App's
 /// installation, read with the App's own credential, lacks a permission of
-/// the lend; 1 for all else. The adapter host answers a rate limit as it
-/// answers a refusal, so the refusal alone proves nothing: an installation
+/// the lend; 1 for all else. A site can answer a limit as it answers a
+/// refusal, so the refusal alone proves nothing: an installation
 /// that holds all, or that cannot be read, ends 1, and no narrower token
 /// is lent in its place.
 ///
@@ -1724,7 +1724,7 @@ fn held_mint(
             }
             tell(&format!(
                 "tehas: the adapter host gave no token on {repo}: {}",
-                why.line()
+                crate::setup::told(&why)
             ));
             return PortMinted::Failed(1);
         }
@@ -7507,7 +7507,7 @@ mod tests {
             Outcome::SignedOut,
             Outcome::Spent {
                 pool: tehas_ports::Pool::Calls,
-                until: tehas_ports::At::new(time::now() + 60),
+                until: tehas_ports::At::new(1_797_786_000),
             },
         ];
         for (n, why) in not_a_refusal.into_iter().enumerate() {
@@ -7518,11 +7518,17 @@ mod tests {
             });
             assert_eq!(got, Err(1), "case {n}");
             assert_eq!(port.apps(), 0, "case {n}: the App's permissions were asked");
+            // A used-up limit is told with its time, which its line lacks.
+            let line = match why {
+                Outcome::Spent { .. } => {
+                    "the limit of GitHub on requests is used up until 2026-12-20T17:00:00Z"
+                }
+                _ => why.line(),
+            };
             assert_eq!(
                 take_told(),
                 vec![format!(
-                    "tehas: the adapter host gave no token on acme/widget: {}",
-                    why.line()
+                    "tehas: the adapter host gave no token on acme/widget: {line}"
                 )],
                 "case {n}"
             );

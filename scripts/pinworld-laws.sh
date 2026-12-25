@@ -123,6 +123,8 @@ for law in "$agent" "$memory" \
   host::pinworld_laws::the_sign_in_ends_with_the_person_behind_their_token \
   host::pinworld_laws::the_made_app_ends_with_its_key_and_its_client \
   host::pinworld_laws::the_standing_call_goes_whole_under_the_factory_token \
+  host::pinworld_laws::a_used_up_limit_ends_every_credential_call_with_its_time \
+  host::pinworld_laws::a_used_up_limit_at_the_exchange_never_calls_the_code_unspent \
   host::credential_laws::the_direct_path_still_answers_the_app_from_the_component \
   host::credential_laws::the_typed_client_walks_the_upstream_row_end_to_end \
   host::answer_laws::the_published_documents_give_a_foreign_node_as_its_stub_alone \

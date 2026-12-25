@@ -1206,8 +1206,9 @@ fn make_app(
         .is_group(&tehas_ports::Login::new(owner))
         .map_err(|why| {
             Die(format!(
-                "could not ask the adapter whether {owner} is an organisation ({}); nothing was written",
-                why.line()
+                "could not ask the adapter whether {owner} is an organisation ({}); {}",
+                told(&why),
+                way_on(&why, "nothing was written")
             ))
         })?;
     drop(probe);
@@ -1281,14 +1282,17 @@ fn make_app(
             // given to a code that is spent or was never taken at all.
             // Name both and what each one asks of the person, so the
             // standing app is found rather than a second one made, and a
-            // code that was never taken is answered with a new app. The
-            // other faults spent the code on their way: it is spent now
-            // whatever came back, and the row of the conversion drops an
-            // answer that carries no client pair, so its key goes with
-            // the answer and nothing of it is kept.
+            // code that was never taken is answered with a new app. A
+            // used-up limit and a site that failed say nothing of the
+            // code, so its state is told as not known; so is an answer
+            // that could not be read, which may be a site that failed, and
+            // a refusal, which may have sent nothing. The other faults are
+            // of an answer that came: the code is spent, and the row of
+            // the conversion drops an answer that carries no client pair,
+            // so its key goes with the answer and nothing of it is kept.
             let head = format!(
                 "the adapter did not answer the making of the app from the code ({})",
-                why.line()
+                told(&why)
             );
             if matches!(
                 why,
@@ -1305,6 +1309,20 @@ fn make_app(
             if why == tehas_ports::Outcome::Forbidden {
                 return Die(format!(
                     "{head}: the code is spent or was never taken. If the code was spent, the app may stand: find it among your apps on {label}, make a private key for it and run tehas setup --app-id <id> --app-key-file <key>. If the code was never taken, make the app again",
+                    label = tehas_core::plugin::adapter_label()
+                ));
+            }
+            let unknown = matches!(
+                why,
+                tehas_ports::Outcome::Unread(_) | tehas_ports::Outcome::Refused(_)
+            );
+            if unknown || why.sites_fault() {
+                let when = match why {
+                    tehas_ports::Outcome::Spent { .. } => "after that time",
+                    _ => "again",
+                };
+                return Die(format!(
+                    "{head}: whether the code is spent is not known. A code lasts one hour and works once: run tehas setup --new-app {when} and paste the code itself, not the address. If it no longer answers, the app may stand: find it among your apps on {label}, make a private key for it and run tehas setup --app-id <id> --app-key-file <key>. If it is not there, make the app again",
                     label = tehas_core::plugin::adapter_label()
                 ));
             }
@@ -1350,25 +1368,31 @@ fn make_app(
             ))
         })?;
     let started = std::time::Instant::now();
-    loop {
-        match waiting.app() {
-            Ok(facts) if !facts.on.is_empty() => break,
-            Ok(_) | Err(tehas_ports::Outcome::NotFound) => {}
-            Err(why) => {
-                return Err(Die(format!(
-                    "the adapter did not say where {slug} is installed ({}); a refused app token often means the host's clock is off. Check it, install the app at {install} and run tehas setup again: it finds app {id} and checks it",
-                    why.line()
-                )));
-            }
+    match wait_for_the_installation(&mut || waiting.app(), &mut std::thread::sleep, &|| {
+        started.elapsed()
+    }) {
+        Ok(true) => {}
+        Err(why) => {
+            let (clock, when) = match why {
+                tehas_ports::Outcome::SignedOut => (
+                    "a refused app token often means the host's clock is off. Check it, install",
+                    "",
+                ),
+                tehas_ports::Outcome::Spent { .. } => ("install", " after that time"),
+                _ => ("install", ""),
+            };
+            return Err(Die(format!(
+                "the adapter did not say where {slug} is installed ({}); {clock} the app at {install} and run tehas setup again{when}: it finds app {id} and checks it",
+                told(&why)
+            )));
         }
-        if started.elapsed() >= INSTALL_WAIT {
+        Ok(false) => {
             return Err(Die(format!(
                 "the app {slug} is not installed after 10 minutes; its ID and its key stand at {} and {}, so you need make no new app: install it at {install} and run tehas setup again: it finds app {id} and checks it",
                 dir.file(kept::INSTANCE_ENV).display(),
                 app_key.display()
             )));
         }
-        std::thread::sleep(INSTALL_POLL);
     }
     drop(waiting);
     say(&format!("the app {slug} is installed"));
@@ -1455,7 +1479,64 @@ fn keep_new_app(
 }
 
 const INSTALL_WAIT: std::time::Duration = std::time::Duration::from_secs(600);
-const INSTALL_POLL: std::time::Duration = std::time::Duration::from_secs(5);
+/// Each ask of the wait is one question without a sign-in, and GitHub
+/// answers 60 of them an hour for an address: at this pace the whole wait
+/// takes about half.
+const INSTALL_POLL: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Asks `app` where the App is installed until it is installed somewhere,
+/// with a `pause` of [`INSTALL_POLL`] between two asks. False once
+/// [`INSTALL_WAIT`] is over, by the pauses or by `waited`, the time since the
+/// first ask, whichever is first: the last ask is at its end. An App the site
+/// does not know yet is asked for again; any other failure ends the wait, a
+/// used-up limit among them.
+fn wait_for_the_installation(
+    app: &mut dyn FnMut() -> tehas_ports::Got<tehas_ports::AppFacts>,
+    pause: &mut dyn FnMut(std::time::Duration),
+    waited: &dyn Fn() -> std::time::Duration,
+) -> tehas_ports::Got<bool> {
+    for left in (0..=INSTALL_WAIT.as_secs() / INSTALL_POLL.as_secs()).rev() {
+        match app() {
+            Ok(facts) if !facts.on.is_empty() => return Ok(true),
+            Ok(_) | Err(tehas_ports::Outcome::NotFound) => {}
+            Err(why) => return Err(why),
+        }
+        if left == 0 || waited() >= INSTALL_WAIT {
+            break;
+        }
+        pause(INSTALL_POLL);
+    }
+    Ok(false)
+}
+
+/// The words for an answer of the adapter that failed: its line, and for a
+/// used-up limit the time it ends, which the line cannot name.
+pub(crate) fn told(why: &tehas_ports::Outcome) -> String {
+    match why {
+        tehas_ports::Outcome::Spent { until, .. } => format!(
+            "the limit of {} on requests is used up until {}",
+            tehas_core::plugin::adapter_label(),
+            tehas_core::time::iso(until.secs())
+        ),
+        _ => why.line().to_string(),
+    }
+}
+
+/// The way on after a fault that a person mends, in the words of a new app.
+const FIX_IT: &str = "; fix that and run tehas setup again";
+
+/// What stands after a failed answer of the adapter, and the way on: `after`
+/// as it is, and for a used-up limit, which nobody can mend, the time to run
+/// setup again instead of [`FIX_IT`].
+fn way_on(why: &tehas_ports::Outcome, after: &str) -> String {
+    match why {
+        tehas_ports::Outcome::Spent { .. } => format!(
+            "{}; run tehas setup again after that time",
+            after.strip_suffix(FIX_IT).unwrap_or(after)
+        ),
+        _ => after.to_string(),
+    }
+}
 
 /// What is said of the repository instance.env takes its releases from:
 /// they are read without an account unless the app is installed on that
@@ -1537,8 +1618,9 @@ fn check_app(
     // its cause, never dropped as if the answer had come.
     let facts = creds.app().map_err(|why| {
         Die(format!(
-            "the adapter did not give the ID of {login} ({}); {after}",
-            why.line()
+            "the adapter did not give the ID of {login} ({}); {}",
+            told(&why),
+            way_on(&why, after)
         ))
     })?;
     let id = facts
@@ -2128,8 +2210,7 @@ fn files_in(
                         adapter,
                         open,
                     )?,
-                    "the app's ID and key are written; fix that and run tehas setup again"
-                        .to_string(),
+                    format!("the app's ID and key are written{FIX_IT}"),
                 ),
             };
             let (named, bot_id, _, repo_id) =
@@ -5121,6 +5202,89 @@ mod tests {
         assert_eq!(run("kill -TERM $$"), 143);
         assert_eq!(status_of(Command::new("/no/such/program").status()), 127);
         assert_eq!(status_of(Command::new("/").status()), 126);
+    }
+
+    /// The App, installed on the accounts `on`.
+    fn installed_on(on: &[&str]) -> tehas_ports::AppFacts {
+        tehas_ports::AppFacts::new(
+            tehas_ports::Account::new(
+                tehas_ports::Realm::CodeHost,
+                tehas_ports::Login::new("acme-factory[bot]"),
+                tehas_ports::AccountKind::Bot,
+            ),
+            Vec::new(),
+            on.iter().map(|l| tehas_ports::Login::new(*l)).collect(),
+        )
+    }
+
+    /// GitHub answers 60 questions an hour without a sign-in, and each ask of
+    /// the wait is one: the whole wait asks 31 times at most, the last time at
+    /// the end of its ten minutes.
+    #[test]
+    fn the_wait_for_the_installation_leaves_half_of_the_unsigned_questions() {
+        let (mut asks, mut waited) = (0, std::time::Duration::ZERO);
+        let end = wait_for_the_installation(
+            &mut || {
+                asks += 1;
+                Ok(installed_on(&[]))
+            },
+            &mut |pause| waited += pause,
+            &|| std::time::Duration::ZERO,
+        );
+        assert_eq!(end, Ok(false));
+        assert_eq!((asks, waited), (31, INSTALL_WAIT));
+    }
+
+    /// Answers that take long do not make the wait longer than its ten
+    /// minutes: at 45 seconds an answer the tenth ask ends it.
+    #[test]
+    fn slow_answers_do_not_make_the_wait_for_the_installation_longer() {
+        let clock = std::cell::Cell::new(std::time::Duration::ZERO);
+        let on = |by| clock.set(clock.get() + by);
+        let mut last = clock.get();
+        let end = wait_for_the_installation(
+            &mut || {
+                last = clock.get();
+                on(std::time::Duration::from_secs(45));
+                Ok(installed_on(&[]))
+            },
+            &mut |pause| on(pause),
+            &|| clock.get(),
+        );
+        assert_eq!(end, Ok(false));
+        assert_eq!((last.as_secs(), clock.get().as_secs()), (585, 630));
+    }
+
+    #[test]
+    fn the_wait_goes_on_for_an_app_not_known_yet_and_ends_at_the_installation() {
+        let mut answers = vec![
+            Ok(installed_on(&["acme"])),
+            Ok(installed_on(&[])),
+            Err(tehas_ports::Outcome::NotFound),
+        ];
+        let end = wait_for_the_installation(&mut || answers.pop().unwrap(), &mut |_| {}, &|| {
+            std::time::Duration::ZERO
+        });
+        assert_eq!(end, Ok(true));
+        assert!(answers.is_empty());
+    }
+
+    #[test]
+    fn a_used_up_limit_ends_the_wait_at_its_first_answer() {
+        let spent = tehas_ports::Outcome::Spent {
+            pool: tehas_ports::Pool::Unknown,
+            until: tehas_ports::At::new(1_797_786_000),
+        };
+        let mut asks = 0;
+        let end = wait_for_the_installation(
+            &mut || {
+                asks += 1;
+                Err(spent.clone())
+            },
+            &mut |_| panic!("a limit is not waited out"),
+            &|| std::time::Duration::ZERO,
+        );
+        assert_eq!((end, asks), (Err(spent), 1));
     }
 
     #[test]

@@ -109,8 +109,11 @@ after the endpoint check:
   domain it names none.
 - It prints the install link `https://github.com/apps/<slug>/installations/new`
   and waits up to 10 minutes, asking the adapter host's credential port
-  where the app is installed every 5 seconds, the new key signing each ask,
-  for the app to be installed. Then the run goes on as with `--app-id`.
+  where the app is installed every 20 seconds, the new key signing each ask,
+  for the app to be installed. Then the run goes on as with `--app-id`. A
+  used-up limit of GitHub ends the wait: setup names the time the limit ends.
+  Install the app, and run `tehas setup` again after that time: it finds the
+  app and checks it.
 
 In order, stopping at the first step that fails:
 
