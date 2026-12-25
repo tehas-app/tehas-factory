@@ -433,7 +433,7 @@ const FETCH_LIMIT: &str = "300";
 
 /// The same for [`too_old`]: with the 30 seconds of `ls_remote` it stays under
 /// the 120 an update waits for the settings check of its target.
-const CHECK_LIMIT: &str = "25";
+const CHECK_LIMIT: &str = "20";
 
 /// Bring `commit` into the clone in `dir`, or say why it is not there.
 pub fn fetch(dir: &Path, commit: &str) -> Result<(), String> {
@@ -486,15 +486,25 @@ fn fetch_within(limit: &str, dir: &Path, commit: &str) -> Result<(), String> {
     ))
 }
 
+/// What the line says after an answer that did not come: another try may help.
+const AGAIN: &str = "; try again when it can be read, or";
+
 /// The version of the pi-rukas at `commit` of the clone in `dir`, as its
-/// `--capabilities` would answer it.
+/// `--capabilities` would answer it, or why not.
 fn version_at(dir: &Path, commit: &str) -> Result<String, String> {
-    fetch_within(CHECK_LIMIT, dir, commit)?;
+    fetch_within(CHECK_LIMIT, dir, commit).map_err(|why| format!("{why}{AGAIN}"))?;
     in_clone(dir, &["show", &format!("{commit}:extension/package.json")])
         .and_then(|text| J::parse(&text))
         .and_then(|p| p.get("version").as_str().map(str::to_string))
-        .filter(|v| version_shaped(v))
-        .ok_or_else(|| format!("{commit} has no version in its extension/package.json"))
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| format!("{commit} has no version in its extension/package.json;"))
+        .and_then(|v| match version_shaped(&v) {
+            true => Ok(v),
+            false => Err(format!(
+                "its version is {v:?}, and only numbers such as {} are read;",
+                rukas::LEAN_FLOOR
+            )),
+        })
 }
 
 /// The line for an instance whose own `commit:` or `branch:` names a pi-rukas
@@ -519,13 +529,13 @@ pub(crate) fn too_old(vars: &Vars) -> Option<String> {
         repo = rukas::pinned(&versions, "PI_RUKAS_REPO").to_string();
     }
     let version = rukas::target(&follow, &repo, ls_remote)
-        .ok_or_else(|| format!("{repo} did not answer with one commit for it"))
+        .ok_or_else(|| format!("{repo} did not answer with one commit for it{AGAIN}"))
         .and_then(|(commit, _)| version_at(&clone, &commit));
     let floor = rukas::LEAN_FLOOR;
     let why = match version {
         Ok(v) if rukas::from_floor(&v) => return None,
         Ok(v) => format!("names pi-rukas v{v}, older than the v{floor} the sandbox image of this release needs;"),
-        Err(why) => format!("names a pi-rukas whose version cannot be read, not known to be the v{floor} or later the sandbox image of this release needs: {why}; try again when it can be read, or"),
+        Err(why) => format!("names a pi-rukas whose version cannot be read, not known to be the v{floor} or later the sandbox image of this release needs: {why}"),
     };
     let (major, minor) = rukas::LINES.floor;
     Some(format!(
@@ -674,12 +684,12 @@ mod tests {
         let up = t.join("up");
         fs::create_dir_all(up.join("extension")).unwrap();
         git(&up, &["init", "-q", "-b", "main"]);
-        let commits = ["2.1.1", "2.2.0", "3.0.0", "next"]
+        let commits = ["2.1.1", "2.2.0", "3.0.0", "2.3.0-rc.1", ""]
             .map(|v| {
                 let text = format!("{{\"version\": \"{v}\"}}\n");
                 fs::write(up.join("extension/package.json"), text).unwrap();
                 git(&up, &["add", "extension/package.json"]);
-                git(&up, &["commit", "-q", "-m", v]);
+                git(&up, &["commit", "-q", "-m", &format!("at {v}")]);
                 git(&up, &["branch", &format!("at-{v}")]);
                 git(&up, &["rev-parse", "HEAD"])
             })
@@ -736,19 +746,27 @@ mod tests {
         let t = TestDir::new("rukas-unread");
         let (said, commits) = follower(&t);
         let gone = format!("commit:{}", hex('d'));
-        for (follow, why) in [
+        let again = "; try again when it can be read, or";
+        for (follow, why, end) in [
             (
-                "branch:at-next",
+                "branch:at-2.3.0-rc.1",
+                r#"its version is "2.3.0-rc.1", and only numbers such as 2.2.0 are read"#.into(),
+                ";",
+            ),
+            (
+                "branch:at-",
                 format!(
                     "{} has no version in its extension/package.json",
-                    commits[3]
+                    commits[4]
                 ),
+                ";",
             ),
             (
                 "branch:none",
                 "did not answer with one commit for it".to_string(),
+                again,
             ),
-            (&gone, format!("does not hold {}", hex('d'))),
+            (&gone, format!("does not hold {}", hex('d')), again),
         ] {
             let line = said(follow).unwrap();
             assert!(
@@ -757,11 +775,10 @@ mod tests {
             );
             assert!(line.contains(&why), "{line}");
             assert!(
-                line.contains(
-                    "; try again when it can be read, or set PI_RUKAS_FOLLOW=release:2.2,"
-                ),
+                line.contains(&format!("{end} set PI_RUKAS_FOLLOW=release:2.2,")),
                 "{line}"
             );
+            assert_eq!(line.contains("try again"), end == again, "{line}");
             assert!(!line.contains("older than"), "{line}");
         }
     }

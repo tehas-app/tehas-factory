@@ -302,9 +302,9 @@ same.
    and the running factory goes on as it was. The message names the setting,
    v2.2.0 as the oldest that works, and what to write: `release:2.2`, a commit
    or a branch of v2.2.0 or later, or no line at all, which follows the pin of
-   the release. When the version cannot be read, for one because GitHub does
-   not answer, the message says why and to try again. A `TEHAS_` key in
-   `instance.env` that the
+   the release. When the version cannot be read, the message says why: a
+   version with a suffix, such as 2.3.0-rc.1, is named, and where GitHub gave
+   no answer it says to try again. A `TEHAS_` key in `instance.env` that the
    version never names is warned about, and a key the version's tree could not
    be searched for is named in a warning of its own;
 6. ask that version's own `libexec/store` whether it reads this host's store,
