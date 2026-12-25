@@ -449,7 +449,7 @@ pub fn main(home: &Path, get: &dyn Fn(&str) -> String, name: &str, commit: &str)
         Ok(None) => {
             return end(
                 exit::take::LATER,
-                "an update or another take is running; nothing was read",
+                "an update, another take or a change of a plugin is running; nothing was read",
             )
         }
         Err(e) => return end(exit::FAILED, &format!("the update lock: {e}")),

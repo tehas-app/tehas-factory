@@ -18,6 +18,7 @@ use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path};
 use tehas_core::plugin::fetch::MANIFEST;
+use tehas_core::plugin::manifest::Kind;
 use tehas_core::plugin::{dist, is_name};
 
 #[derive(Debug)]
@@ -203,6 +204,16 @@ pub fn check(dir: &Path, operator: Option<&Path>) -> Result<Checked, String> {
     paths.retain(|p| !fs::symlink_metadata(dir.join(p)).is_ok_and(|m| m.is_dir()));
     let mut file = |path: &str, max: u64| file_of(dir, path, max);
     prepare::vet_dist(&mut reading, &mut file, &paths);
+    // An adapter comes with the release, which reads its package.
+    let own = reading.manifest.as_ref();
+    if own.is_some_and(|m| m.kind == Kind::Plugin)
+        && paths.iter().any(|p| p.starts_with(dist::DIST))
+    {
+        let no = prepare::NO_PACKAGE;
+        reading
+            .notes
+            .push(format!("no host runs its dist/ from a release yet: {no}"));
+    }
     // The two checks of part 3 that run on the operator, asked the way
     // tehas plugin test asks its test mode, and the two no local command
     // can do: the fetch is a person's act in review, and the tests run
@@ -289,6 +300,74 @@ mod tests {
         assert!(text.last().unwrap().starts_with("not checked here:"));
     }
 
+    /// An author learns before a release that no host turns built code on.
+    #[test]
+    fn a_folder_with_dist_is_told_that_packages_are_not_read() {
+        let m = manifest("");
+        let files = [
+            ("tehas-plugin.json", m.as_str()),
+            ("dist/view/a.css", "a{}"),
+        ];
+        for (n, said) in [(1, false), (2, true)] {
+            let c = check(&folder("package", &files[..n]), None).unwrap();
+            let note = format!(
+                "note: no host runs its dist/ from a release yet: {}",
+                prepare::NO_PACKAGE
+            );
+            assert_eq!(c.text().contains(&note), said, "{:?}", c.text());
+        }
+    }
+
+    /// The two files that the page tells an author to write keep the rules.
+    #[test]
+    fn the_plugin_that_the_page_writes_passes_with_no_note() {
+        let page = concat!(env!("CARGO_MANIFEST_DIR"), "/../../host/docs/plugins.md");
+        let page = fs::read_to_string(page).unwrap();
+        let block = |open: &str| {
+            let (_, rest) = page.split_once(open).unwrap();
+            rest.split_once("```\n").unwrap().0.to_string()
+        };
+        let (manifest, skill) = (block("\n```json\n"), block("\n```markdown\n"));
+        let files = [
+            ("tehas-plugin.json", manifest.as_str()),
+            ("skills/greet/SKILL.md", skill.as_str()),
+        ];
+        let c = check(&folder("page", &files), None).unwrap();
+        assert!(c.refusals().is_empty(), "{:?}", c.refusals());
+        let text = c.text();
+        assert!(!text.iter().any(|l| l.starts_with("note:")), "{text:?}");
+    }
+
+    /// #5728: a skill as std5 writes it passes, and one that names no chat
+    /// is said to show in none.
+    #[test]
+    fn a_skill_of_std5_passes_with_a_note_that_no_chat_shows_it() {
+        let with_skill = manifest(r#""skill:greet2""#)
+            .replace("\"asks\"", "\"skills\": [\"skills/greet2\"], \"asks\"");
+        let skill = "---\nname: greet2\ndescription: Greet\nlicense: MIT\n---\n### Greet\n";
+        let files = [
+            ("tehas-plugin.json", with_skill.as_str()),
+            ("skills/greet2/SKILL.md", skill),
+        ];
+        let c = check(&folder("std5-skill", &files), None).unwrap();
+        assert!(c.refusals().is_empty(), "{:?}", c.refusals());
+        let text = c.text();
+        let notes: Vec<&String> = text.iter().filter(|l| l.starts_with("note:")).collect();
+        assert_eq!(
+            notes,
+            ["note: skill \"skills/greet2/SKILL.md\": no chat shows it: its author names the chats it is for in its frontmatter, such as chats: [assistant]"]
+        );
+        let other = skill.replace("greet2", "greet");
+        let files = [files[0], ("skills/greet2/SKILL.md", other.as_str())];
+        let c = check(&folder("std5-skill-name", &files), None).unwrap();
+        let why = c.refusals();
+        assert!(
+            why.iter()
+                .any(|w| w.contains("is not the name of its folder, greet2")),
+            "{why:?}"
+        );
+    }
+
     /// An upgrade from 2.0 keeps a plugin whose skill still lists the
     /// wizard's chat, which 2.1 drops (tehas-app/tehas-factory#4886): the
     /// plugin is not refused, the skill shows in its other chats, and the
@@ -320,9 +399,11 @@ mod tests {
             ),
             "{text:?}"
         );
-        let f =
-            tehas_core::plugin::skill::read(&fs::read(d.join("skills/grill/SKILL.md")).unwrap())
-                .unwrap();
+        let f = tehas_core::plugin::skill::read(
+            &fs::read(d.join("skills/grill/SKILL.md")).unwrap(),
+            "skills/grill/SKILL.md",
+        )
+        .unwrap();
         assert_eq!(
             (f.chats, f.ignored),
             (vec!["obeya".to_string()], vec!["wizard".to_string()])

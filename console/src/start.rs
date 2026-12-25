@@ -7,7 +7,8 @@
 //! The approval is a row of the state store of its own kind, `host`, given by
 //! no GitHub account. It binds the title and the text GitHub answers now. The
 //! next poll starts the issue under the rules every start passes, and nothing
-//! starts here. `--clear` takes back an approval no cycle has used.
+//! starts here. `--clear` takes back an approval no cycle has used. An issue
+//! whose approval was taken off it, with none given on it since, is refused.
 //!
 //! The issue is read on the tickets port with the handle the command's
 //! opener hands it: the opener answers a handle or the reason it had none,
@@ -18,9 +19,9 @@
 //! The clock is the host's. A debug build takes `TEHAS_STORE_TEST_NOW` when it
 //! is set, the store's own test clock; a release build never reads it.
 //!
-//! Exit: 0 approved, withdrawn, or nothing to withdraw; 1 the adapter did not
-//! answer, no site served the read, or the store refused or could not be
-//! read; 3 the code host has no open issue of that number; 64 a bad argument,
+//! Exit: 0 approved, withdrawn, or nothing to withdraw; 1 the approval of the
+//! issue was taken off it, the adapter did not answer, no site served the
+//! read, or the store refused or could not be read; 3 the code host has no open issue of that number; 64 a bad argument,
 //! or a test clock that is not a Unix time, which writes nothing.
 
 use crate::store;
@@ -30,6 +31,7 @@ use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tehas_core::approval::{body_sum, title_sum};
+use tehas_core::credit::{Ended, GrantLabel};
 use tehas_core::verb::Verb;
 use tehas_core::{exit, time};
 use tehas_ports::{Depth, Item, Outcome, TicketState, Tickets, Unread};
@@ -222,6 +224,24 @@ fn record_of(n: u64, at: &str, body_sha: String, title_sha: Option<String>) -> V
     }
 }
 
+/// Why the host may not approve issue `n`, and the way that is left, in one
+/// line: a program that runs the command shows it to a person.
+fn ended_words(n: u64, ended: &Ended) -> String {
+    let ready = GrantLabel::Ready.name();
+    match ended {
+        Ended::TakenOff(..) if !crate::label::own_login_known() => format!("whether an approval of #{n} was taken off by the factory itself is not known, since the login of its app is missing: neither TEHAS_BOT_LOGIN nor state/github/login names it"),
+        Ended::TakenOff(label, who) => {
+            let who = if who.is_empty() { "unknown" } else { who };
+            format!("{} was taken off #{n} by '{who}': it starts once somebody on the allowed list who may set labels here puts {ready} on it", label.name())
+        }
+        Ended::Held(who) => {
+            let who = if who.is_empty() { "unknown" } else { who };
+            format!("a comment by '{who}' holds #{n}: it starts once somebody on the allowed list who may set labels here puts {ready} on it")
+        }
+        Ended::Unread(_) => format!("whether an approval of #{n} was taken off it, or a comment holds it, could not be read; somebody on the allowed list who may set labels here can put {ready} on it instead"),
+    }
+}
+
 fn approve(here: &Path, tickets: &mut dyn Tickets, repo: &str, a: &Asked) -> u8 {
     let n = a.issue;
     let at = match ::store::now() {
@@ -238,6 +258,13 @@ fn approve(here: &Path, tickets: &mut dyn Tickets, repo: &str, a: &Asked) -> u8 
             return rc;
         }
     };
+    if let Err(ended) = crate::label::approval_kept(tickets, here, n) {
+        eprintln!(
+            "tehas start: {}; nothing was recorded",
+            ended_words(n, &ended)
+        );
+        return exit::FAILED;
+    }
     let record = record_of(n, &at, body_sha, title_sha);
     match store::call(here, &record) {
         Ok(v) => {

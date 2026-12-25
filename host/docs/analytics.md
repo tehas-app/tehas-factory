@@ -37,7 +37,8 @@ the factory did no work, not a time the dispatcher was down.
 The commands run `~/tehas/libexec/analytics`, a Rust program with SQLite built
 in, which holds all of the SQL; `install.sh` builds it. Each call from a cycle
 or a poll has a limit of 5 seconds and only warns when it fails: a locked or
-broken database costs a missing row, never a cycle. Analytics never changes a
+broken database costs a missing run or sample, never a cycle, and an event is
+written later ([Events that wait](#events-that-wait)). Analytics never changes a
 cycle's outcome, label or comment. It adds no mount and no variable to a
 cycle's container: it runs on the host after the container has gone.
 
@@ -108,6 +109,32 @@ version, as any other version is, and a new one is made.
   it is.
 
 A move is said once on standard error, in the log of the command that met it.
+
+### Events that wait
+
+An issue event is kept in a small file of its own under
+`~/tehas/state/analytics.db.spool/` (mode 700, the files 600) before the
+database is opened, and the file goes once the database has the event. So on a
+slow disk an event whose call ran out of its 5 seconds is not lost: the next
+call that writes, or `tehas analytics copy`, writes what was left, in the order
+the events came and each at its own time. An event is never stored twice. The
+`WARN analytics event: exit N` line still says that the call failed.
+
+- The folder holds at most 1000 files of at most 64 bytes. At the bound, on a
+  full disk or in a folder that cannot be written, a new event is not kept: it
+  is written at once or lost, and the program says so on standard error.
+- A file that is cut, or holds no event, is removed with a `WARN` line. A file
+  of another name, or a folder, is left alone. The files are not synced to the disk, so a
+  power cut can lose the events of the last seconds.
+- `tehas analytics copy` takes about a second at most to write these events
+  first. If another program is writing or the disk is slow, it makes the copy
+  without those left, says so in a `WARN` line and leaves them for the next
+  call. Before a way back, copy again under a new name until no such line comes.
+- Runs, planning turns and samples do not wait here: one that cannot be
+  written in time is still a missing row.
+- A release before v2.2.3 does not read the folder. After a way back its events
+  wait until a release that does is installed again, and then only fill in what
+  the database lacks.
 
 The schema is `console/analytics/src/schema.sql` in the source, with a pinned
 copy `schema.pinned` beside it that a test compares it with. A reader may pin
@@ -453,6 +480,6 @@ TEHAS_ANALYTICS=off
 Every command reads it the next time it runs. `off` stops every write, and
 `tehasbot status` removes the MCP server's files under `~/tehas/mcp/`. `tehas analytics` says
 analytics is off and exits 78. The database file is left as it is, and pruning
-stops with it: to have the data gone, delete `~/tehas/state/analytics.db` and
-its `-wal` and `-shm`. `on` is the default; anything else stops every command
+stops with it: to have the data gone, delete `~/tehas/state/analytics.db`, its
+`-wal` and `-shm`, and the folder `~/tehas/state/analytics.db.spool`. `on` is the default; anything else stops every command
 with exit 78.

@@ -343,6 +343,7 @@ fn port_send(
         until: SystemTime::now() + Duration::from_secs(600),
         request: Some(&REQ),
         bound: held.as_deref(),
+        narrower: None,
         resolved: &[(
             NAME.to_string(),
             vec!["127.0.0.1".parse().expect("loopback")],

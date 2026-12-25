@@ -477,21 +477,18 @@ fn status_an_unknown_gate_is_the_hold_in_the_text_and_in_json() {
 
 #[test]
 fn status_a_red_branch_is_the_hold_in_the_text_and_in_json() {
-    let w = World::new("red");
-    arm_site(&w);
-    w.held(
-        "red",
+    for text in [
         "holding: main is red at 0123456789ab",
-        json!(1),
-        json!(3),
-    );
-    let r = status_then(&w, &[]);
-    has(&r.out, "slice     holding: main is red at 0123456789ab (");
-    let r = status_then(&w, &["--json"]);
-    assert_eq!(
-        json_of(&r)["hold"],
-        json!({"why":"red","text":"holding: main is red at 0123456789ab"})
-    );
+        "holding: main is red at 0123456789ab: red when last read, at 2026-10-17T13:00:00Z; not readable since: the last read failed. It holds until main has a new commit or the check can be read",
+    ] {
+        let w = World::new("red");
+        arm_site(&w);
+        w.held("red", text, json!(1), json!(3));
+        let r = status_then(&w, &[]);
+        has(&r.out, &format!("slice     {text} ("));
+        let r = status_then(&w, &["--json"]);
+        assert_eq!(json_of(&r)["hold"], json!({"why":"red","text":text}));
+    }
 }
 
 #[test]

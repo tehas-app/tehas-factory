@@ -111,7 +111,10 @@ when a person pulls and runs `install.sh` there.
   in Rust, and when you touch one that holds logic, consider moving it into
   Rust.
 - Rust: as `cargo fmt` leaves it, and `cargo clippy` clean with no blanket
-  allows. No `unsafe`. Builds and tests use `--locked`.
+  allows. No `unsafe` outside the tests, but for a call that has no safe form
+  in the workspace's dependencies: its reason stands beside it
+  (`console/operator/src/compile.rs`, `console/adapter/src/host.rs`). Builds
+  and tests use `--locked`.
 - Prose in comments, the manual and commit messages: plain and direct, short
   sentences, no em dashes, no hype.
 - Replies, handoffs and pull request text: simple and to the point. No

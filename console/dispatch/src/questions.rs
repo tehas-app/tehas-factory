@@ -117,9 +117,34 @@ pub struct Asked {
     pub reply: Option<Reply>,
     /// None also when no millwright was named.
     pub millwright_reply: Option<MillwrightReply>,
+    /// Who pressed Hold last in industry's workshop since the question, and
+    /// when, empty when that is not text.
+    pub held: Option<(String, String)>,
+}
+
+/// What a press of Hold does to the choice made of a question.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pressed {
+    /// This account pressed it after the choice, which ended with it.
+    Ended(String),
+    /// Whether this account pressed it before or after is not known: the two
+    /// share a second, or a time is missing.
+    Unknown(String),
 }
 
 impl Asked {
+    /// What the last press of Hold does to the choice, None when it does
+    /// nothing: whoever chose after it knew of it.
+    pub fn pressed(&self) -> Option<Pressed> {
+        let (by, at) = self.held.as_ref()?;
+        let secs = tehas_core::time::from_iso;
+        match (secs(at), secs(&self.tick.at)) {
+            (Some(hold), Some(chosen)) if hold < chosen => None,
+            (Some(hold), Some(chosen)) if hold > chosen => Some(Pressed::Ended(by.clone())),
+            _ => Some(Pressed::Unknown(by.clone())),
+        }
+    }
+
     /// The marker's issue as a number, None when it is too big for one.
     pub fn issue_number(&self) -> Option<u64> {
         self.issue.parse().ok()
@@ -190,6 +215,11 @@ pub struct Reply {
     pub text: Option<Given>,
     pub at: Option<Given>,
     pub id: Option<Given>,
+}
+
+/// The first line of a reply the millwright writes to a question of `issue`.
+pub fn answer_mark(issue: impl std::fmt::Display) -> String {
+    format!("<!-- tehas:millwright issue={issue} action=answer -->")
 }
 
 /// The millwright's marked reply: its text leaves the marker out.
@@ -265,10 +295,29 @@ pub fn answer_of(
             .collect()
     };
     let after = &c[k + 1..];
-    let allowed = |x: &Comment| {
+    // A press in industry's workshop writes a comment of the person's: it is
+    // no answer, and the question goes on waiting.
+    let pressed = |x: &Comment| {
+        let press = |b| tehas_core::issue_hold::is_press(&x.author.login, b);
+        x.body_text().is_some_and(press)
+    };
+    let theirs = |x: &Comment| {
         let e = x.editor_login();
         listed(&x.author.login) && (e.is_empty() || listed(e))
     };
+    let allowed = |x: &Comment| theirs(x) && !pressed(x);
+    // A press of Hold ends a choice made before it, too (`Asked::pressed`).
+    let held = after
+        .iter()
+        .rfind(|x| {
+            theirs(x)
+                && x.body_text()
+                    .is_some_and(tehas_core::issue_hold::opens_hold)
+        })
+        .map(|x| {
+            let at = x.created_text().unwrap_or("").to_string();
+            (x.author.login.clone(), at)
+        });
     let reply_at = after.iter().rposition(allowed);
     let reply = reply_at.map(|i| &after[i]);
     let kind = &m["kind"];
@@ -325,7 +374,7 @@ pub fn answer_of(
     let millwright_reply = if millwright.is_empty() {
         None
     } else {
-        let mark = format!("<!-- tehas:millwright issue={issue} action=answer -->");
+        let mark = answer_mark(issue);
         let marked = |b: &str| {
             let first = b.split('\n').next().unwrap_or("");
             first.strip_suffix('\r').unwrap_or(first) == mark
@@ -367,6 +416,7 @@ pub fn answer_of(
             id: r.id.clone(),
         }),
         millwright_reply,
+        held,
     })))
 }
 

@@ -41,7 +41,7 @@ use super::table_tests::{
     comments, corpus_reach, given, load, loaded, port, rest, rest_table, ENDPOINT, REPO,
 };
 use super::{
-    checked_persisted_answer, cut_line, limits, misnamed_line, now_secs, read_spans,
+    checked_persisted_answer, cut_line, limits, misnamed_line, moved_line, now_secs, read_spans,
     refused_persisted_answer, Checked, Data, Spanned,
 };
 use crate::egress::config::mint::{read, Word};
@@ -973,7 +973,7 @@ fn a_foreign_closer_with_content_is_cut_to_its_coordinates() {
         "the closer no longer refuses the check"
     );
     match checked_persisted_answer(&original, Some(REPO), Some(&answers())) {
-        Checked::Cut { body, cut } => {
+        Checked::Cut { body, cut, .. } => {
             assert_eq!(cut, 1, "one closer was looked for");
             assert_ne!(body, original, "the answer passed uncut");
             for dropped in CLOSER_CONTENT {
@@ -1011,7 +1011,7 @@ fn a_closer_of_no_known_repository_is_cut_and_keeps_its_null() {
         "the null-base closer no longer refuses the check"
     );
     match checked_persisted_answer(&original, Some(REPO), Some(&answers())) {
-        Checked::Cut { body, cut } => {
+        Checked::Cut { body, cut, .. } => {
             assert_eq!(cut, 1);
             for dropped in CLOSER_CONTENT {
                 assert!(!holds(&body, dropped), "the cut body holds {dropped}");
@@ -1041,7 +1041,7 @@ fn a_cut_closer_identity_keeps_only_its_number_and_name() {
     let node = r#"{"number":5,"state":"OPEN","url":"https://github.com/other/things/pull/5","repository":{"databaseId":999,"nameWithOwner":"other/things","description":"a foreign description","watchers":{"totalCount":2}},"title":"a foreign title"}"#;
     let original = closer_body(node).into_bytes();
     match checked_persisted_answer(&original, Some(REPO), Some(&answers())) {
-        Checked::Cut { body, cut } => {
+        Checked::Cut { body, cut, .. } => {
             assert_eq!(cut, 1);
             assert!(
                 holds(
@@ -1116,7 +1116,7 @@ fn an_issue_of_another_repository_under_closers_is_cut_to_its_coordinates() {
 /// The body the host hands on where it cuts one node of `body`.
 fn cut_once(body: &[u8]) -> String {
     match checked_persisted_answer(body, Some(REPO), Some(&answers())) {
-        Checked::Cut { body, cut: 1 } => String::from_utf8(body).expect("the cut body is text"),
+        Checked::Cut { body, cut: 1, .. } => String::from_utf8(body).expect("the cut body is text"),
         other => panic!("not one cut: {}", checked_kind(&other)),
     }
 }
@@ -1223,7 +1223,7 @@ fn a_clean_foreign_stub_beside_a_cut_closer_passes_byte_equal() {
     let why = refused_persisted_answer(&original, Some(REPO), Some(&answers()))
         .expect("the closer with content refuses the check");
     match checked_persisted_answer(&original, Some(REPO), Some(&answers())) {
-        Checked::Cut { body, cut } => {
+        Checked::Cut { body, cut, .. } => {
             assert_eq!(cut, 1, "only the closer with content was cut");
             assert_eq!(
                 held_count(&why),
@@ -1259,7 +1259,7 @@ fn a_pretty_printed_clean_stub_of_a_null_repository_keeps_its_bytes() {
     let why = refused_persisted_answer(&original, Some(REPO), Some(&answers()))
         .expect("the closer with content refuses the check");
     match checked_persisted_answer(&original, Some(REPO), Some(&answers())) {
-        Checked::Cut { body, cut } => {
+        Checked::Cut { body, cut, .. } => {
             assert_eq!(cut, 1, "only the closer with content was cut");
             assert_eq!(
                 held_count(&why),
@@ -1409,7 +1409,7 @@ fn a_titled_foreign_reference_is_cut_at_every_position() {
         let kept = format!(r#"{{"number":5,"state":"OPEN",{FOREIGN_ID}}}"#);
         let body = anchored(key, &reference_value(&node, connection));
         match checked_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers())) {
-            Checked::Cut { body, cut } => {
+            Checked::Cut { body, cut, .. } => {
                 assert_eq!(cut, 1, "{key}");
                 let want = anchored(key, &reference_value(&kept, connection));
                 assert_eq!(String::from_utf8_lossy(&body), want, "{key}");
@@ -1485,6 +1485,289 @@ fn a_foreign_node_where_no_reference_stands_holds_the_queue() {
         r#"{"data":{"repository":"#,
         &beside
     )));
+}
+
+/// The answer of a question of several tickets, `tickets` directly under
+/// the instance's repository.
+fn several(tickets: &str) -> String {
+    format!(r#"{{"data":{{"repository":{{"databaseId":7001,{tickets}}}}}}}"#)
+}
+
+/// A ticket asked by its number that was moved to another repository, its
+/// identity standing as `identity`, with all a question asks of a ticket.
+fn moved_as(identity: &str) -> String {
+    format!(
+        r#"{{"number":5,"repository":{identity},"title":"SECRET","parent":{{"number":4,"repository":{identity}}},"labels":{{"nodes":[{{"name":"SECRET"}}]}},"happened":{{"nodes":[{{"__typename":"TransferredEvent","at":"2026-12-24T10:00:00Z","actor":{{"__typename":"User","login":"SECRET","databaseId":12}}}}]}}}}"#
+    )
+}
+
+/// What the component gets of it.
+const MOVED_STUB: &str =
+    r#"{"number":5,"repository":{"databaseId":999,"nameWithOwner":"other/things"}}"#;
+
+/// Our own ticket beside it, in bytes no writer of ours would give.
+const STAYED: &str = r#"{ "number" : 7 , "title":"our \u00e9 title", "repository":{"nameWithOwner":"acme/widgets","databaseId":7001},
+  "weight":1.50, "blockedBy":{"totalCount":0,"nodes":[]} }"#;
+
+/// The body the host hands on, with the counts of the references and of
+/// the moved tickets it cut.
+fn cut_as(body: &str) -> (String, usize, usize) {
+    match checked_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers())) {
+        Checked::Cut { body, cut, moved } => {
+            let body = String::from_utf8(body).expect("the cut body is text");
+            assert_eq!(
+                refused_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers())),
+                None,
+                "the check does not pass what the plan cut"
+            );
+            (body, cut, moved)
+        }
+        other => panic!("not cut: {}", checked_kind(&other)),
+    }
+}
+
+/// One moved ticket costs only itself: under each of the ten aliases it is
+/// cut to its number and its repository, and every other byte of the
+/// answer is what the origin gave.
+#[test]
+fn a_moved_ticket_is_cut_to_its_coordinates_and_the_others_keep_every_byte() {
+    let moved = moved_as(PART_IDENTITY);
+    for at in 0..10 {
+        let with = |node: &str| {
+            let tickets: Vec<String> = (0..10)
+                .map(|i| format!(r#""s{i}": {}"#, if i == at { node } else { STAYED }))
+                .collect();
+            several(&tickets.join(" ,\n "))
+        };
+        assert_eq!(cut_as(&with(&moved)), (with(MOVED_STUB), 0, 1), "s{at}");
+    }
+    let all: Vec<String> = (0..10).map(|i| format!(r#""s{i}":{moved}"#)).collect();
+    let (body, cut, moved) = cut_as(&several(&all.join(",")));
+    assert_eq!((cut, moved), (0, 10));
+    assert!(!body.contains("SECRET"));
+}
+
+/// The check counts a moved ticket with its content as one node it cannot
+/// prove, and passes the clean stub of one byte for byte.
+#[test]
+fn a_moved_ticket_with_content_counts_as_one_and_its_stub_as_none() {
+    let why = |node: &str| {
+        let body = several(&format!(r#""s0":{node},"s1":{STAYED}"#));
+        refused_persisted_answer(body.as_bytes(), Some(REPO), Some(&answers()))
+    };
+    let held = why(&moved_as(PART_IDENTITY)).expect("the content was passed");
+    assert_eq!(held_count(&held), Some(1), "{held}");
+    assert_eq!(why(MOVED_STUB), None);
+    assert_eq!(why("null"), None, "a number that names nothing");
+}
+
+/// The cut is taken at the one place a document asks a ticket by its
+/// number: a ticket of another repository under any other key, deeper
+/// down, in a list or under another foreign ticket holds the answer.
+#[test]
+fn a_moved_ticket_is_cut_only_where_it_was_asked() {
+    let moved = moved_as(PART_IDENTITY);
+    for tickets in [
+        format!(r#""s10":{moved}"#),
+        format!(r#""S0":{moved}"#),
+        format!(r#""issue":{moved}"#),
+        format!(r#""s0":[{moved}]"#),
+        format!(r#""s0":{{"nodes":[{moved}]}}"#),
+        format!(r#""s0":{{"number":7,"s1":{moved}}}"#),
+        format!(r#""issues":{{"nodes":[{{"number":7,"s0":{moved}}}]}}"#),
+        format!(r#""s0":{{"number":5,"s1":{MOVED_STUB}}}"#),
+    ] {
+        assert!(held_whole(several(&tickets).as_bytes()), "{tickets}");
+    }
+    let found = format!(r#"{{"data":{{"search":{{"s0":{moved}}}}}}}"#);
+    assert!(held_whole(found.as_bytes()), "under a search");
+    let beside = format!(r#"{{"data":{{"s0":{moved}}}}}"#);
+    assert!(held_whole(beside.as_bytes()), "beside the repository");
+}
+
+/// A ticket whose identity is no plain number and name of another
+/// repository, or that carries a second one that says otherwise, is not
+/// known to have moved, and holds the answer. So does one asked under a
+/// repository that gave no number: a renamed instance would read as moved.
+#[test]
+fn a_ticket_of_no_plain_other_identity_holds_the_answer() {
+    let held = |identity: &str| {
+        let body = several(&format!(r#""s0":{},"s1":{STAYED}"#, moved_as(identity)));
+        assert!(held_whole(body.as_bytes()), "{identity}");
+    };
+    for identity in [
+        "null",
+        "999",
+        "[]",
+        "{}",
+        r#"{"databaseId":999}"#,
+        r#"{"nameWithOwner":"other/things"}"#,
+        r#"{"databaseId":null,"nameWithOwner":"other/things"}"#,
+        r#"{"databaseId":"999","nameWithOwner":"other/things"}"#,
+        r#"{"databaseId":-999,"nameWithOwner":"other/things"}"#,
+        r#"{"databaseId":999,"nameWithOwner":null}"#,
+        r#"{"databaseId":999,"nameWithOwner":["other/things"]}"#,
+        r#"{"databaseId":999,"nameWithOwner":"other/things","description":"SECRET"}"#,
+        r#"{"databaseId":999,"databaseId":998,"nameWithOwner":"other/things"}"#,
+    ] {
+        held(identity);
+    }
+    for name in [REPO.to_string(), REPO.to_ascii_uppercase()] {
+        held(&format!(r#"{{"databaseId":999,"nameWithOwner":"{name}"}}"#));
+    }
+    let ours = r#"{"databaseId":7001,"nameWithOwner":"acme/widgets"}"#;
+    for second in [
+        format!(r#""baseRepository":{ours}"#),
+        r#""baseRepository":{"databaseId":998,"nameWithOwner":"other/thing"}"#.to_string(),
+        r#""baseRepository":null"#.to_string(),
+        format!(r#""repository":{PART_IDENTITY}"#),
+        format!(r#""repository":{ours}"#),
+    ] {
+        let node = moved_as(PART_IDENTITY).replacen("{", &format!("{{{second},"), 1);
+        let body = several(&format!(r#""s0":{node}"#));
+        assert!(held_whole(body.as_bytes()), "{second}");
+    }
+    let body = several(&format!(r#""s0":{}"#, moved_as(PART_IDENTITY)));
+    for root in ["", r#""databaseId":null,"#, r#""databaseId":"7001","#] {
+        let unnumbered = body.replacen(r#""databaseId":7001,"#, root, 1);
+        assert!(held_whole(unnumbered.as_bytes()), "a root of {root}");
+    }
+}
+
+/// Nothing below a coordinate passes: a coordinate that carries an object
+/// or a list, and a key that came twice, hold the answer.
+#[test]
+fn a_moved_ticket_that_hides_content_holds_the_answer() {
+    for hidden in [
+        r#""state":{"x":"SECRET"}"#,
+        r#""url":["SECRET"]"#,
+        r#""number":{"x":"SECRET"}"#,
+        r#""body":"SECRET","body":"SECRET""#,
+    ] {
+        let node = moved_as(PART_IDENTITY).replacen("{", &format!("{{{hidden},"), 1);
+        let body = several(&format!(r#""s0":{node}"#));
+        assert!(held_whole(body.as_bytes()), "{hidden}");
+    }
+}
+
+/// Our own ticket is walked with all below it, beside a moved one too: a
+/// foreign parent in it is cut as a reference is, and a foreign node where
+/// no reference stands holds the answer.
+#[test]
+fn our_own_ticket_beside_a_moved_one_is_walked_as_before() {
+    let moved = moved_as(PART_IDENTITY);
+    let own = |under: &str| {
+        let of_ours =
+            r#""number":7,"repository":{"databaseId":7001,"nameWithOwner":"acme/widgets"}"#;
+        format!(r#"{{{of_ours},{under}}}"#)
+    };
+    let titled = format!(r#""parent":{{"number":4,"title":"SECRET",{FOREIGN_ID}}}"#);
+    let stub = format!(r#""parent":{{"number":4,{FOREIGN_ID}}}"#);
+    let body = several(&format!(r#""s0":{moved},"s1":{}"#, own(&titled)));
+    let want = several(&format!(r#""s0":{MOVED_STUB},"s1":{}"#, own(&stub)));
+    assert_eq!(cut_as(&body), (want, 1, 1));
+    let back = several(&format!(r#""s0":{},"s1":{moved}"#, own(&titled)));
+    let want = several(&format!(r#""s0":{},"s1":{MOVED_STUB}"#, own(&stub)));
+    assert_eq!(cut_as(&back), (want, 1, 1), "the reference first");
+    let event = format!(r#""happened":{{"nodes":[{{"number":4,"title":"SECRET",{FOREIGN_ID}}}]}}"#);
+    let body = several(&format!(r#""s0":{moved},"s1":{}"#, own(&event)));
+    assert!(held_whole(body.as_bytes()), "a foreign node in our ticket");
+}
+
+/// A document that asks its tickets without their repository names no
+/// owner of them, so nothing is cut and its answer passes as it came.
+#[test]
+fn an_answer_that_names_no_repository_of_its_tickets_is_handed_on_as_before() {
+    let plain = several(r#""s0":{"number":7,"title":"ours"},"s1":null"#);
+    assert!(matches!(
+        checked_persisted_answer(plain.as_bytes(), Some(REPO), Some(&answers())),
+        Checked::Pass
+    ));
+}
+
+/// Our number under another name is ours, a repository that was renamed:
+/// its tickets pass whole beside a moved one.
+#[test]
+fn our_own_ticket_under_a_new_name_is_ours() {
+    let ours = moved_as(r#"{"databaseId":7001,"nameWithOwner":"acme/renamed"}"#);
+    let with = |other: &str| several(&format!(r#""s0":{ours},"s1":{other}"#));
+    let want = with(MOVED_STUB);
+    assert_eq!(cut_as(&with(&moved_as(PART_IDENTITY))), (want, 0, 1));
+}
+
+/// A repository of ours that was renamed is still ours where one node of
+/// the ticket must be cut: a titled parent in another repository goes to
+/// its stub, and our ticket around it keeps every byte.
+#[test]
+fn our_own_ticket_under_a_new_name_keeps_all_but_its_parents_title() {
+    let own = |parent: &str| {
+        several(&format!(
+            r#""s0":{{"number":7,"title":"ours","repository":{{"databaseId":7001,"nameWithOwner":"acme/renamed"}},"parent":{{"number":4,{parent}{FOREIGN_ID}}}}},"s1":{STAYED}"#
+        ))
+    };
+    assert_eq!(cut_as(&own(r#""title":"SECRET","#)), (own(""), 1, 0));
+}
+
+/// A moved ticket that points back at us goes with all it points at: no
+/// part of it is judged as our own.
+#[test]
+fn a_moved_ticket_that_points_back_at_us_passes_none_of_it() {
+    let back = r#"{"number":4,"title":"OURS","repository":{"databaseId":7001,"nameWithOwner":"acme/widgets"}}"#;
+    let change = back.replace("repository", "baseRepository");
+    let node = format!(
+        r#"{{"number":5,"parent":{back},"blockedBy":{{"nodes":[{back}]}},"closers":{{"nodes":[{change}]}},"repository":{PART_IDENTITY}}}"#
+    );
+    let body = several(&format!(r#""s0":{node},"s1":{STAYED}"#));
+    let want = several(&format!(r#""s0":{MOVED_STUB},"s1":{STAYED}"#));
+    assert_eq!(cut_as(&body), (want, 0, 1));
+}
+
+/// What stands beside the tickets stays: the errors of the answer, the
+/// null of a number that names nothing, and a ticket nobody asked.
+#[test]
+fn the_errors_beside_a_moved_ticket_stay_as_they_came() {
+    let errors = r#""errors":[ {"type":"NOT_FOUND","path":["repository","s1"]} ]"#;
+    let with = |node: &str| {
+        let tickets = several(&format!(r#""s0":{node},"s1":null,"s3":{STAYED}"#));
+        tickets.replacen('{', &format!("{{{errors} ,"), 1)
+    };
+    let moved = with(&moved_as(PART_IDENTITY));
+    assert_eq!(cut_as(&moved), (with(MOVED_STUB), 0, 1));
+    assert!(matches!(
+        checked_persisted_answer(with(STAYED).as_bytes(), Some(REPO), Some(&answers())),
+        Checked::Pass
+    ));
+}
+
+/// The component gets the length of the cut answer, not of the one the
+/// origin sent.
+#[test]
+fn an_answer_with_a_moved_ticket_cut_names_its_own_length() {
+    let body = several(&format!(r#""s0":{}"#, moved_as(PART_IDENTITY)));
+    let headers = vec![("content-length".to_string(), body.len().to_string())];
+    let (_seen, mut d) = answered_with(headers, body.as_bytes());
+    enter(&mut d);
+    let answer = wh::Host::request(&mut d, ask_graphql()).expect("the cut answer");
+    let want = several(&format!(r#""s0":{MOVED_STUB}"#));
+    assert_eq!(String::from_utf8_lossy(&answer.body), want);
+    for (name, value) in &answer.headers {
+        if name.eq_ignore_ascii_case("content-length") {
+            assert_eq!(value, &want.len().to_string());
+        }
+    }
+}
+
+/// The line of a moved ticket names the count alone, in words of its own.
+#[test]
+fn the_line_of_a_moved_ticket_names_only_the_count() {
+    assert_eq!(
+        moved_line(1),
+        "1 ticket asked by its number lives in another repository and was cut to its coordinates"
+    );
+    assert_eq!(
+        moved_line(2),
+        "2 tickets asked by their numbers live in another repository and were cut to their coordinates"
+    );
 }
 
 /// The three lines of a merge-as that named what is not the branch it was

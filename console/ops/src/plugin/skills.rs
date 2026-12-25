@@ -92,6 +92,16 @@ fn fits_total(total: usize, bytes: usize) -> Result<(), String> {
     Ok(())
 }
 
+/// A description as the line a chat gets: the whole of it up to
+/// [`manifest::ABOUT_MAX`] characters, and a longer one cut with `…`.
+fn line(about: &str) -> String {
+    if about.chars().count() <= manifest::ABOUT_MAX {
+        return about.to_string();
+    }
+    let cut: String = about.chars().take(manifest::ABOUT_MAX - 1).collect();
+    format!("{}…", cut.trim_end())
+}
+
 /// One ready plugin's granted skills for `chat`, or why none are listed.
 fn skills_of(
     x: &mut dyn Exec,
@@ -118,7 +128,7 @@ fn skills_of(
             label: m.label.clone(),
             commit: pin.commit.clone(),
             id: id.to_string(),
-            about: f.about,
+            about: line(&f.about),
             chats: f.chats,
             sha256: prepare::sha256(f.text.as_bytes()),
             text: f.text,
@@ -231,6 +241,26 @@ mod tests {
             "TEHAS_PLUGIN_GRANTS_FLOORPLAN" => grants.clone(),
             _ => String::new(),
         }
+    }
+
+    /// #5728: a skill in std5's form is granted and listed as today's is,
+    /// and a chat gets a line of its long description.
+    #[test]
+    fn a_skill_of_std5_is_listed() {
+        let long = "d".repeat(300);
+        let greet =
+            format!("---\nname: greet2\ndescription: {long}\nchats: [obeya]\n---\nGreet.\n");
+        let m = manifest()
+            .replace("skill:grill", "skill:greet2")
+            .replace("skills/grill/SKILL.md", "skills/greet2");
+        let files = [("skills/greet2/SKILL.md", greet.as_str()), FILES[1]];
+        let (home, mut x) = ready("skills-std5", &m, &files);
+        let l = list(&mut x, &home, &settings("skill:greet2"), Some("obeya"));
+        assert_eq!(l.left_out, []);
+        let [e] = &l.entries[..] else { panic!("{l:?}") };
+        assert_eq!((e.id.as_str(), e.text.as_str()), ("greet2", "Greet.\n"));
+        assert_eq!(e.about, format!("{}…", "d".repeat(119)));
+        assert_eq!(line(&"d".repeat(120)), "d".repeat(120));
     }
 
     /// A 2.2 plugin's granted skills are listed with the about and the chats

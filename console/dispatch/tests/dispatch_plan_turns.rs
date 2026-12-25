@@ -487,7 +487,6 @@ fn served_turns(
     name: &str,
     fault: Option<(Op, Fault)>,
 ) -> (World, tehas_adapter_api::serve::Served) {
-    let w = World::new(name);
     // The fault answers below the record snapshot, so the mark is seen at
     // the moment it is refused; the ids are cleaned where the store can
     // keep them.
@@ -496,6 +495,16 @@ fn served_turns(
         Some((op, f)) => Arc::new(Faulty::new(fake).on(op, f)),
         None => Arc::new(fake),
     };
+    served_on(world, name, inner)
+}
+
+/// The same host on `inner`, a site of `world`.
+fn served_on(
+    world: &tehas_ports::fake::World,
+    name: &str,
+    inner: Arc<dyn tehas_ports::Site>,
+) -> (World, tehas_adapter_api::serve::Served) {
+    let w = World::new(name);
     let site: Arc<dyn tehas_ports::Site> = Arc::new(common::CleanIds::new(inner));
     let at = AtMark {
         inner: site,
@@ -885,6 +894,52 @@ fn a_first_turn_that_fails_parks_the_issue_and_leaves_no_session_open() {
     no_pinned_tool_ran(&w);
 }
 
+/// The whole way of a text edited while its plan was made: the plan is not
+/// written, the note says which label brings one, and with that label set the
+/// next session plans the edited text and writes over it.
+#[test]
+fn an_edited_text_gets_its_plan_by_the_label_the_note_names() {
+    const MINE: &str = "Make it fast. And keep it small.";
+    let world = to_plan_site();
+    let key = TicketKey::Number(std::num::NonZeroU64::new(7).unwrap());
+    let (site, on) = (world.clone(), key.clone());
+    let edited =
+        Faulty::new(FakeSite::new(&world)).when(Op::Tickets(TicketsOp::Mark), 1, move |_| {
+            site.edit_elsewhere(&on, MINE, "alice");
+        });
+    let (w, served) = served_on(&world, "plan-turns", Arc::new(edited));
+    w.fx_json(
+        "plan-result.json",
+        &json!({"session": "abc-123", "text": "This issue now holds the plan.", "question": null,
+            "update": {"title": "feat: search is fast",
+                "body": "## Outcome\n\nThe p95 is under 100 ms.\n\nThe gate is green."}}),
+    );
+    let r = w.poll();
+    drop(served);
+    assert!(patched_of(&world, 7).is_empty(), "{}", r.out);
+    let notes = said_of(&world, 7);
+    assert!(
+        notes.iter().any(|b| b.contains(&format!(
+            "apply the label `{}` to this issue",
+            common::PLAN_MARK
+        ))),
+        "{notes:?}\n{}",
+        r.out
+    );
+    assert_eq!(w.rec_open(), "none", "{}", r.out);
+
+    // Alice reads it and sets the label.
+    let world = to_plan_site();
+    world.edit_elsewhere(&key, MINE, "alice");
+    let served = re_serve(&w, &world);
+    let r = w.poll();
+    drop(served);
+    assert!(w.rec_brief().contains(MINE), "{}\n{}", w.rec_brief(), r.out);
+    let wrote = patched_of(&world, 7);
+    assert_eq!(wrote.len(), 1, "{}", r.out);
+    assert_eq!(wrote[0].title.as_deref(), Some("feat: search is fast"));
+}
+
 // The session ends, but stays readable until the next tehas:plan of the
 // issue, so the archive of a turn that made no session is not the line of
 // history alone.
@@ -1017,4 +1072,305 @@ fn and_a_reply_runs_the_turn_again_in_that_session() {
         "The operator replied on the issue:\n\ngo on"
     );
     no_pinned_tool_ran(&w);
+}
+
+#[test]
+fn a_turn_refused_behind_another_one_says_so_at_every_poll_and_counts_nothing() {
+    let world = question_site(1);
+    let (w, served) = served_turns(&world, "plan-turns", None);
+    planning(&w);
+    w.t_plan(
+        7,
+        json!({"turns": 1, "options": ["Adopt all", "Change some"], "running": true}),
+    );
+    let beside = |ext: &str| beside(&w, ext);
+    let left = "fake-plan\x007\x00--session\x00abc-123\x00--answer\x00/a\x00";
+    std::fs::write(beside(".refused"), left).unwrap();
+    // The other turn hangs: its lock stays held from poll to poll.
+    let lock = std::fs::File::create(beside(".lock")).unwrap();
+    std::fs::write(beside(".lock"), "2026-12-24T09:56:54Z\n").unwrap();
+    lock.try_lock().unwrap();
+    let seen = || {
+        let rows = w.row(&["history-show", "7", "--kind", "plan"])["rows"].clone();
+        (w.rec(), rows, said_of(&world, 7), w.writes_of(7).len())
+    };
+    let before = seen();
+    for poll in 1..=3 {
+        let r = w.poll();
+        assert_eq!(r.rc, 0, "{}", r.out);
+        assert!(
+            r.out.contains("planning #7 waits: its own turn stands behind another planning turn of the issue, which holds the lock since 2026-12-24T09:56:54Z"),
+            "poll {poll}: {}",
+            r.out
+        );
+        assert_eq!(seen(), before, "poll {poll}");
+        assert_eq!(w.plan_calls(), "");
+        assert_eq!(std::fs::read_to_string(beside(".refused")).unwrap(), left);
+    }
+    drop(served);
+}
+
+/// How issue 7's turn waits.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Road {
+    First,
+    Answer,
+    Refine,
+    Behind,
+    RefusedAgain,
+    NotStarted,
+}
+
+/// #7 as `road` needs it on the site.
+fn waiting_site(road: Road) -> tehas_ports::fake::World {
+    match road {
+        Road::First => to_plan_site(),
+        Road::Answer => question_site(1),
+        Road::Refine => tehas_ports::fake::World::new().ticket(7, |t| {
+            t.title("Faster search")
+                .text(PARKED_TEXT)
+                .seeded(common::approved_event())
+                .mark(Mark::State(State::NeedsPerson))
+                .mark(Mark::State(State::Question))
+                .note(
+                    4001,
+                    "tehas-bot",
+                    At::new(tehas_core::time::now() - 60),
+                    &common::park_body(&[" ", " "]),
+                )
+        }),
+        _ => tehas_ports::fake::World::new().ticket(7, |t| {
+            t.title("Faster search")
+                .text("Make it fast.")
+                .mark(Mark::State(State::Planning))
+        }),
+    }
+}
+
+const PARKED_TEXT: &str = "Make it good.";
+
+/// #7's turn as `road` leaves it on record.
+fn waiting_record(w: &World, road: Road) {
+    match road {
+        Road::First => {}
+        Road::Answer => planning(w),
+        Road::Refine => {
+            use sha2::Digest as _;
+            let sum = format!("{:x}", sha2::Sha256::digest(PARKED_TEXT.as_bytes()));
+            w.t_approve(7, "alice", "approved", 1_700_000_001, &["--body-sha", &sum]);
+            w.t_started(7, None, &[]);
+            let ended = w.sh(
+                "flock -w 5 \"$T_CYCLES/7.lock\" \"$T/store-bin\" cycle-end 7 --attempt 1 --status parked \
+                 --cap intent-park --park-reason underspecified --parked",
+            );
+            assert_eq!(ended.rc, 0, "{}", ended.out);
+            w.t_park(7, "intent-park", "4001", &[]);
+        }
+        _ => {
+            w.t_plan(
+                7,
+                json!({"turns": 1, "options": ["Adopt all", "Change some"], "running": true}),
+            );
+            fs::write(beside(w, ".refused"), LEFT).unwrap();
+        }
+    }
+}
+
+const LEFT: &str = "fake-plan\x007\x00--session\x00abc-123\x00--answer\x00/a\x00";
+
+fn beside(w: &World, ext: &str) -> PathBuf {
+    let mut p = w.record().into_os_string();
+    p.push(ext);
+    PathBuf::from(p)
+}
+
+/// The law, over every road on which a turn of #7 waits: at each poll its line
+/// is said, the planning turn of #9 and the cycle of #8 start, and once
+/// nothing holds #7 its turn runs, once.
+#[test]
+fn a_turn_that_waits_never_ends_the_poll_for_the_other_issues() {
+    for road in [
+        Road::First,
+        Road::Answer,
+        Road::Refine,
+        Road::Behind,
+        Road::RefusedAgain,
+        Road::NotStarted,
+    ] {
+        let site = waiting_site(road);
+        let (ready, plan) = (common::ready_mark(&site), common::plan_mark(&site));
+        let at = tehas_core::time::now() - 60;
+        let ask_8 = common::credited_mark(&site, ready.clone(), "alice", at, common::READY_PIN);
+        let ask_9 = common::credited_mark(&site, plan.clone(), "alice", at, PLAN_PIN);
+        let site = site
+            .ticket(8, |t| {
+                t.title("Another")
+                    .text(&common::with_spec("Do it."))
+                    .mark(ready)
+                    .seeded(ask_8)
+            })
+            .ticket(9, |t| {
+                t.title("A third").text("Plan it.").mark(plan).seeded(ask_9)
+            });
+        common::ready_known(&site);
+        let (w, served) = served_turns(&site, "plan-turns", None);
+        let pins = [
+            (common::READY_MARK, common::READY_PIN),
+            (tehas_core::label_pins::GRANTING[1], PLAN_PIN),
+        ];
+        pins_saved(&w, &pins);
+        waiting_record(&w, road);
+        let lock = File::create(beside(&w, ".lock")).unwrap();
+        let line = match road {
+            Road::First | Road::Answer | Road::Refine => {
+                "planning #7 waits: a turn run by hand holds its lock"
+            }
+            Road::Behind | Road::RefusedAgain => {
+                "planning #7 waits: its own turn stands behind another planning turn of the issue"
+            }
+            Road::NotStarted => "could not start the planning turn of #7 that waits",
+        };
+        match road {
+            Road::RefusedAgain | Road::NotStarted => {
+                let start = w.t().join("start-held");
+                let held = match road {
+                    Road::NotStarted => "exit 1".to_string(),
+                    _ => format!(
+                        "printf '{LEFT}' >'{}'; exit 0",
+                        beside(&w, ".refused").display()
+                    )
+                    .replace('\0', "\\0"),
+                };
+                tehas_core::testing::write_exe(
+                    &start,
+                    format!("#!/bin/bash\nif [ \"$1\" = 7 ] && [ ! -e \"$T/fx/letgo\" ]; then {held}; fi\nexec fake-plan-start \"$@\"\n"),
+                )
+                .unwrap();
+                w.env("TEHAS_PLAN_START_CMD", &start.to_string_lossy());
+            }
+            _ => lock.try_lock().unwrap(),
+        }
+        let turns = |n: u64| {
+            let begins = format!("{n} --out ");
+            w.plan_calls()
+                .lines()
+                .filter(|l| l.starts_with(&begins))
+                .count()
+        };
+        let mut out = String::new();
+        for poll in 1..=4 {
+            let r = w.poll();
+            assert_eq!(r.rc, 0, "{road:?}: {}", r.out);
+            // The rule of the refines comes after the one that plans #9, whose
+            // start ends the first poll.
+            let said = r.out.contains(line) || (road == Road::Refine && poll == 1);
+            assert!(said, "{road:?}, poll {poll}: {}", r.out);
+            out += &r.out;
+        }
+        assert_eq!(turns(9), 1, "{road:?}: {out}");
+        assert_eq!(w.started(), "8 ", "{road:?}: {out}");
+        assert_eq!(turns(7), 0, "{road:?}: {out}");
+        lock.unlock().unwrap();
+        w.touch("letgo");
+        let mut out = String::new();
+        for _ in 0..3 {
+            out += &w.poll().out;
+        }
+        assert_eq!(turns(7), 1, "{road:?}: {out}");
+        drop(served);
+    }
+}
+
+/// A turn that waited is held by what holds an answer's, and says so.
+#[test]
+fn a_waiting_turn_does_not_start_under_an_expired_limit() {
+    let site = waiting_site(Road::Behind);
+    common::ready_known(&site);
+    let (w, served) = served_turns(&site, "plan-turns", None);
+    pins_saved(&w, &[(common::READY_MARK, common::READY_PIN)]);
+    waiting_record(&w, Road::Behind);
+    w.limit(3, true, "2020-01-01T00:00:00Z", "");
+    let r = w.poll();
+    assert_eq!(w.plan_calls(), "", "{}", r.out);
+    has(&r.out, "planning #7 waits: its own turn was refused beside another one, and now the limit holds every start");
+    assert!(beside(&w, ".refused").exists());
+    w.limit(3, true, "", "");
+    let r = w.poll();
+    drop(served);
+    has(&w.plan_calls(), "7 --out ");
+    assert!(!beside(&w, ".refused").exists(), "{}", r.out);
+}
+
+/// A turn that waited behind another one runs with no act of a person. Once
+/// the ready label was taken off, or a comment held the issue, since the
+/// session's last act, it runs no more: its session ends, said once, and the
+/// planning label comes off. What came before that act changes nothing, and
+/// while the comments were not read the turn waits.
+#[test]
+fn a_waiting_turn_ends_once_a_removal_or_a_hold_came_after_it() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Came {
+        Removal,
+        Hold,
+        Unread,
+    }
+    let ready = Mark::Act(tehas_ports::Act::Approve);
+    for (came, before) in [
+        (Came::Removal, false),
+        (Came::Removal, true),
+        (Came::Hold, false),
+        (Came::Hold, true),
+        (Came::Unread, false),
+    ] {
+        let now = tehas_core::time::now();
+        let at = if before { now - 1000 } else { now - 100 };
+        let clock = tehas_ports::fake::Clock::new(At::new(at));
+        let site = waiting_site(Road::Behind).on_clock(clock.clone());
+        let mut off = common::credited_mark(&site, ready.clone(), "alice", at, common::READY_PIN);
+        off.what = tehas_ports::Happened::Unmarked(ready.clone());
+        let alice = common::credited(&site, "alice");
+        let site = match came {
+            Came::Removal => site.ticket(7, |t| t.seeded(off)),
+            Came::Hold => {
+                let hold = format!("<!-- {} by=alice -->", tehas_core::issue_hold::HOLD);
+                site.blueprint(7, |b| b.comment_as(alice, &hold))
+            }
+            Came::Unread => {
+                site.fail_comments(7);
+                site
+            }
+        };
+        let site = site.ticket(8, |t| {
+            let t = t.title("Another").mark(ready.clone());
+            t.closed(tehas_ports::CloseReason::Done)
+        });
+        clock.set(At::new(now));
+        let (w, served) = served_turns(&site, "plan-turns", None);
+        pins_saved(&w, &[(common::READY_MARK, common::READY_PIN)]);
+        w.env_always("TEHAS_MANAGER_NAME", "industry");
+        let begun = tehas_core::time::iso(now - 500);
+        w.t_plan(
+            7,
+            json!({"turns": 1, "options": ["Adopt all"], "running": true, "startedAt": begun}),
+        );
+        fs::write(beside(&w, ".refused"), LEFT).unwrap();
+        let first = w.poll().out;
+        let second = w.poll().out;
+        drop(served);
+        let out = format!("{came:?} {before}: {first}{second}");
+        assert_eq!(w.plan_calls().contains("7 --out "), before, "{out}");
+        let ended = !before && came != Came::Unread;
+        assert_eq!(
+            out.matches("planning #7 ended: ").count(),
+            usize::from(ended),
+            "{out}"
+        );
+        assert_eq!(w.rec_open() == "none", ended, "{out}");
+        // A turn that ran takes the mark off as it asks its question.
+        let off = w.off(7, Mark::State(State::Planning));
+        assert_eq!(off, ended || before, "{out}");
+        if came == Came::Unread {
+            has(&out, "whether its approval still stands could not be read");
+        }
+    }
 }

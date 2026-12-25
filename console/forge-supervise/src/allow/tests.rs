@@ -57,8 +57,8 @@ fn every_row_is_of_the_subset_or_the_rulings() {
             words(f).any(|w| w == format!("{port}{}", row.method))
                 || (words(f).any(|w| w.starts_with(&port)) && words(f).any(|w| w == row.method))
         });
-        // merge stands beside merge-as under the grant, and propose is
-        // a cycle's push, by ruling.
+        // merge stands beside merge-as under the grant, and propose is a
+        // cycle's push, by ruling.
         let ruled = matches!(
             (row.port, row.method),
             (Port::CodeHostWrites, "merge" | "propose")
@@ -73,13 +73,10 @@ fn every_row_is_of_the_subset_or_the_rulings() {
 }
 
 #[test]
-fn no_row_names_the_site_board_mint_or_credential_nor_a_handles_open() {
+fn no_row_names_the_board_mint_or_credential_nor_a_handles_open() {
     for row in ROWS {
         assert!(
-            !matches!(
-                row.port,
-                Port::Site | Port::Board | Port::Mint | Port::Credential
-            ),
+            !matches!(row.port, Port::Board | Port::Mint | Port::Credential),
             "{:?}",
             row.port
         );
@@ -127,6 +124,34 @@ fn the_code_hosts_writes_are_the_rulings_and_the_merges_need_the_grant() {
         .iter()
         .filter(|r| r.grant)
         .all(|r| r.port == Port::CodeHostWrites));
+}
+
+/// Of the site the project's page alone, and nothing but the two addresses
+/// and what a read does not tell is on a row that sends nothing.
+#[test]
+fn the_addresses_and_what_is_not_told_alone_send_nothing() {
+    let unsent: Vec<(Port, &str)> = ROWS
+        .iter()
+        .filter(|r| !r.sends)
+        .map(|r| (r.port, r.method))
+        .collect();
+    assert_eq!(
+        unsent,
+        [
+            (Port::Blueprints, "untold"),
+            (Port::Tickets, "link"),
+            (Port::Site, "read-page"),
+            (Port::CodeHost, "untold"),
+        ]
+    );
+    let of_site = ROWS.iter().filter(|r| r.port == Port::Site).count();
+    assert_eq!(of_site, 1);
+    for method in ["page", "meter", "names-in", "project-of", "commit-email"] {
+        assert_eq!(row_of(Port::Site, method), None, "{method}");
+    }
+    for port in [Port::Blueprints, Port::CodeHost, Port::Board] {
+        assert_eq!(row_of(port, "link"), None, "{port:?}");
+    }
 }
 
 #[test]

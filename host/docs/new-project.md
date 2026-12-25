@@ -232,8 +232,8 @@ has what the machine needs.
 
 To install from files you downloaded yourself, for example on a host that
 cannot reach github.com, pass their directory. The newest release's tag comes from
-`gh release view -R tehas-app/tehas-factory --json tagName`. A release
-through 2.2 carries the same tree twice, under `tehas-factory-<tag>/` and
+`gh release view -R tehas-app/tehas-factory --json tagName`. Since 2.2 a
+release carries the same tree twice, under `tehas-factory-<tag>/` and
 under the older `tehas-<tag>/`, six files beside the notes: two tarballs,
 each with its `.sha256` and its `.minisig`. Either package installs the same
 way: the installer takes the newer name when its files are in the directory,

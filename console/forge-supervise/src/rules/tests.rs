@@ -817,39 +817,25 @@ fn a_second_open_finds_the_first_made_and_answers_its_link() {
     assert_eq!(state.created.len(), 2);
 }
 
+/// The site may still land the first, however long ago it was asked and
+/// whatever list answers without it.
 #[test]
-fn a_second_open_goes_through_once_the_first_is_known_not_made() {
-    let w = world();
-    let mut state = State::new(3);
-    let mut writes = held_open(&w, &mut state);
-    // Under a minute an empty list is the index lagging.
-    age(&mut state, 30);
-    assert_eq!(made(&mut *writes, &open_ask(), &mut state), held());
-    assert_eq!(opens(&w), 0);
-    age(&mut state, 90);
-    let got = made(&mut *writes, &open_ask(), &mut state);
-    assert!(opened_no(&got).is_some(), "{got:?}");
-    assert_eq!(opens(&w), 1);
-    assert!(state.unknown.is_empty());
-    assert_eq!(state.created.len(), 1);
-}
-
-#[test]
-fn a_list_without_the_first_open_settles_it_only_after_a_minute() {
-    let w = world().blueprint(70, |b| {
+fn an_open_not_found_is_never_opened_again_in_its_cycle() {
+    let other = world().blueprint(70, |b| {
         b.title("A new issue too")
             .body("Another text.")
             .author("alice")
     });
-    let mut state = State::new(3);
-    let mut writes = held_open(&w, &mut state);
-    assert_eq!(made(&mut *writes, &open_ask(), &mut state), held());
-    assert_eq!(opens(&w), 0);
-    assert!(state.unknown.contains_key("A new issue"));
-    age(&mut state, 120);
-    assert!(made(&mut *writes, &open_ask(), &mut state).is_ok());
-    assert_eq!(opens(&w), 1);
-    assert!(state.unknown.is_empty());
+    for w in [world(), other] {
+        let mut state = State::new(3);
+        let mut writes = held_open(&w, &mut state);
+        for secs in [0, 120, 3600] {
+            age(&mut state, secs);
+            assert_eq!(made(&mut *writes, &open_ask(), &mut state), held());
+        }
+        assert_eq!(opens(&w), 0);
+        assert!(state.unknown.contains_key("A new issue"));
+    }
 }
 
 #[test]

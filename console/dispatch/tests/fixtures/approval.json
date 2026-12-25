@@ -2039,6 +2039,361 @@
    "carried_unknown": [
     7
    ]
+  },
+  {
+   "case": "an issue moved after its approval starts nothing: the label comes off and the issue says why once",
+   "snapshot": {
+    "issues": {
+     "7": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "alice"
+        },
+        "created_at": "2026-10-01T00:00:00Z"
+       },
+       {
+        "event": "moved",
+        "created_at": "2026-10-01T01:00:00Z"
+       }
+      ]
+     }
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "log": [
+     "skip #7: tehas:ready grants nothing: the issue was moved here, or changed in a way tehas does not know, since the label was applied"
+    ],
+    "actions": [
+     {
+      "issue": 7,
+      "remove": [
+       "tehas:ready"
+      ],
+      "say": "Tehas took `tehas:ready` off this issue and started nothing: the issue was moved here, or changed in a way tehas does not know, since the label was applied. Read it as it stands now, and an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:ready` again to approve it."
+     }
+    ],
+    "no_actions": [
+     {
+      "start": 7
+     }
+    ]
+   }
+  },
+  {
+   "case": "an issue moved in the second of its approval starts nothing",
+   "snapshot": {
+    "issues": {
+     "7": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "alice"
+        },
+        "created_at": "2026-10-01T00:00:00Z"
+       },
+       {
+        "event": "moved",
+        "created_at": "2026-10-01T00:00:00Z"
+       }
+      ]
+     }
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "log": [
+     "skip #7: tehas:ready grants nothing: the issue was moved here, or changed in a way tehas does not know, since the label was applied"
+    ],
+    "actions": [
+     {
+      "issue": 7,
+      "remove": [
+       "tehas:ready"
+      ],
+      "say": "Tehas took `tehas:ready` off this issue and started nothing: the issue was moved here, or changed in a way tehas does not know, since the label was applied. Read it as it stands now, and an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:ready` again to approve it."
+     }
+    ],
+    "no_actions": [
+     {
+      "start": 7
+     }
+    ]
+   }
+  },
+  {
+   "case": "an issue moved at a time that was not read starts nothing",
+   "snapshot": {
+    "issues": {
+     "7": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "alice"
+        },
+        "created_at": "2026-10-01T00:00:00Z"
+       },
+       {
+        "event": "moved",
+        "created_at": null
+       }
+      ]
+     }
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "log": [
+     "skip #7: tehas:ready grants nothing: the issue was moved here, or changed in a way tehas does not know, since the label was applied"
+    ],
+    "actions": [
+     {
+      "issue": 7,
+      "remove": [
+       "tehas:ready"
+      ],
+      "say": "Tehas took `tehas:ready` off this issue and started nothing: the issue was moved here, or changed in a way tehas does not know, since the label was applied. Read it as it stands now, and an account named in `TEHAS_ALLOWED_LABELERS` applies `tehas:ready` again to approve it."
+     }
+    ],
+    "no_actions": [
+     {
+      "start": 7
+     }
+    ]
+   }
+  },
+  {
+   "case": "an issue moved before its approval starts",
+   "snapshot": {
+    "issues": {
+     "7": {
+      "events": [
+       {
+        "event": "moved",
+        "created_at": "2026-09-30T23:59:59Z"
+       },
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "alice"
+        },
+        "created_at": "2026-10-01T00:00:00Z"
+       }
+      ]
+     }
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [
+     7
+    ]
+   }
+  },
+  {
+   "case": "an issue approved again after it was moved starts",
+   "snapshot": {
+    "issues": {
+     "7": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "alice"
+        },
+        "created_at": "2026-10-01T00:00:00Z"
+       },
+       {
+        "event": "moved",
+        "created_at": "2026-10-01T01:00:00Z"
+       },
+       {
+        "event": "unlabeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "alice"
+        },
+        "created_at": "2026-10-01T02:00:00Z"
+       },
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "alice"
+        },
+        "created_at": "2026-10-01T03:00:00Z"
+       }
+      ]
+     }
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [
+     7
+    ]
+   }
+  },
+  {
+   "case": "a dry run says the label of a moved issue would come off and changes nothing",
+   "snapshot": {
+    "issues": {
+     "7": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "alice"
+        },
+        "created_at": "2026-10-01T00:00:00Z"
+       },
+       {
+        "event": "moved",
+        "created_at": "2026-10-01T01:00:00Z"
+       }
+      ]
+     }
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "nothing": true,
+    "log": [
+     "skip #7: tehas:ready grants nothing: the issue was moved here, or changed in a way tehas does not know, since the label was applied",
+     "would take tehas:ready off #7"
+    ]
+   },
+   "dry": true
+  },
+  {
+   "case": "an approval comment starts nothing while the issue's label events cannot be read, and the label stays",
+   "settings": {
+    "TEHAS_COMMENT_APPROVAL": "on"
+   },
+   "comment_approved": {
+    "7": "alice"
+   },
+   "snapshot": {
+    "issues": {
+     "7": {
+      "events": {
+       "failed": true
+      },
+      "approval_said": ""
+     }
+    }
+   },
+   "expect": {
+    "exit": 1,
+    "picked": [],
+    "nothing": true,
+    "log": [
+     "ERROR: the label events of #7 could not be read"
+    ]
+   }
+  },
+  {
+   "case": "a label younger than the last edit starts the issue without its edit history",
+   "snapshot": {
+    "issues": {
+     "7": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "alice"
+        },
+        "created_at": "2026-01-01T00:00:00Z"
+       }
+      ],
+      "edit": {
+       "body": "Words.\n\n```pi-spec v1\n{\"intent\":\"faster search\"}\n```",
+       "lastEditedAt": "2025-12-31T00:00:00Z",
+       "editor": {
+        "login": "alice"
+       },
+       "userContentEdits": {
+        "unjudged": true
+       }
+      }
+     }
+    }
+   },
+   "expect": {
+    "picked": [
+     7
+    ]
+   }
+  },
+  {
+   "case": "a label older than the last edit waits when the edit history was not given whole",
+   "snapshot": {
+    "issues": {
+     "7": {
+      "events": [
+       {
+        "event": "labeled",
+        "label": {
+         "name": "tehas:ready"
+        },
+        "actor": {
+         "login": "alice"
+        },
+        "created_at": "2026-01-01T00:00:00Z"
+       }
+      ],
+      "edit": {
+       "lastEditedAt": "2026-01-02T00:00:00Z",
+       "editor": {
+        "login": "alice"
+       },
+       "userContentEdits": {
+        "unjudged": true
+       }
+      }
+     }
+    }
+   },
+   "expect": {
+    "picked": [],
+    "nothing": true,
+    "log": [
+     "skip #7: its text was changed by 'unknown' after alice applied tehas:ready; apply the label again to approve it"
+    ]
+   }
   }
  ]
 }

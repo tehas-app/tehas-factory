@@ -1,8 +1,8 @@
 # tehas-forge, the program a container asks forge.sock with: a port, a
 # method and its arguments go out, and each outcome comes back as an exit
 # status and one line. It holds no token. A member of the workspace in
-# ../Cargo.toml; no host installs it and no image has it yet
-# (tehas-app/tehas-factory#5666).
+# ../Cargo.toml; a host has it in libexec/ for the sandbox image alone, which
+# is where it runs (tehas-app/tehas-factory#5666).
 [package]
 name = "tehas-forge"
 version = "0.1.0"

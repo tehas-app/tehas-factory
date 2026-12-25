@@ -15,7 +15,9 @@ Asks for what it is not given, when there is a terminal to ask on:
   --app-key-file <file>      its ID and its private key. Both or neither
   --app-client-id <id>       for an app made before: its client id and a
   --app-secret-file <file>   client secret made on its settings page, for
-                             the plugins' sign-in. Both or neither
+                             the plugins' sign-in. Both or neither. The id
+                             of another app is refused, and so is a secret
+                             in the id's place
   --endpoint <url>           the model endpoint, OpenAI-compatible, with its
                              /v1: its models are read from <url>/models
   --model <id>               the model to use; needed when the endpoint
@@ -106,7 +108,9 @@ settings); 64 an unknown option, --app-id or --app-key-file alone or with
 --app-owner or --app-name without it, an upstream option without the others,
 any of the other three with --upstream direct, or one given twice or with an
 empty value (--upstream direct alone is allowed); 78 a setting is missing,
-malformed, or differs from the one there without --force, a pasted address
+malformed, or differs from the one there without --force, a client id that
+is another app's, the secret or in the form of one, a client secret that
+has the form of a client id, a pasted address
 without this run's state, a key with no app ID (or an app ID with no key) for
 --new-app, or there is
 no console and no checkout to build it from.

@@ -775,11 +775,7 @@ fn an_outcome_that_could_not_be_posted_is_posted_by_the_next_poll_before_anythin
         "plan-answer",
         &asked(1, "", &["1"]),
         &[planning_record()],
-        &[(
-            Op::Tickets(TicketsOp::Note),
-            Fault::Server { applied: false },
-            0,
-        )],
+        &[(Op::Tickets(TicketsOp::Note), Fault::Unreachable, 0)],
     );
     let r = w.poll();
     drop(served);
@@ -871,4 +867,67 @@ fn the_record_of_a_session_whose_issue_no_longer_asks_is_removed() {
     assert_eq!(w.rec_open(), "none", "{}", r.out);
     assert_eq!(w.notes_any(), 0);
     no_pinned_tool_ran(&w);
+}
+
+/// What industry's workshop writes for a person's press is no answer: the
+/// question goes on waiting, and her words after it are the answer. The same
+/// words with another's login, or with more to them, are words of her own.
+#[test]
+fn a_press_in_the_workshop_runs_no_turn_and_the_question_waits() {
+    let hold = "<!-- industry:hold by=alice -->";
+    for (said, press) in [
+        (format!("{hold}\nHeld by alice: not yet."), true),
+        (format!("> {hold}\nHeld by alice: not yet."), true),
+        ("alice released the hold.".to_string(), true),
+        (
+            "alice moved this to the top of the queue.".to_string(),
+            true,
+        ),
+        ("bob released the hold.".to_string(), false),
+        ("bob moved this to the top of the queue.".to_string(), false),
+        ("alice released the hold. Adopt all.".to_string(), false),
+        (format!("Not yet.\n{hold}"), false),
+        ("Held by alice: not yet.".to_string(), false),
+    ] {
+        let (w, served, site) = planning("press", &asked(1, "", &[&said]));
+        let r = w.poll();
+        assert_eq!(r.rc, 0, "{said}: {}", r.out);
+        assert_eq!(w.plan_calls().is_empty(), press, "{said}: {}", r.out);
+        if press {
+            assert_eq!(w.rec()["comment"], 4001, "{said}: {}", w.rec());
+            assert_eq!(writes(&site), 0, "{said}: {}", r.out);
+            let at = At::new(tehas_core::time::now() - 5);
+            site.ticket(7, |t| t.note(4009, "alice", at, "Adopt all, please."));
+            let r = w.poll();
+            has(&w.plan_calls(), "--comment 4009");
+            assert_eq!(r.rc, 0, "{said}: {}", r.out);
+        }
+        drop(served);
+    }
+}
+
+/// A turn that broke off asks a person with both marks on, and any words of
+/// hers are the answer: a press is none there either.
+#[test]
+fn a_press_in_the_workshop_is_no_answer_to_a_turn_that_broke_off() {
+    for (said, press) in [
+        (
+            "<!-- industry:hold by=alice -->\nHeld by alice: not yet.",
+            true,
+        ),
+        ("alice released the hold.", true),
+        ("alice moved this to the top of the queue.", true),
+        ("Go on.", false),
+    ] {
+        let mut broke = planning_record();
+        broke["failed"] = json!(true);
+        let notes = asked(1, "", &[said]);
+        let (w, served, site) = served_state("press-broke", &notes, &[broke]);
+        site.ticket(7, |t| t.mark(Mark::State(State::NeedsPerson)));
+        let r = w.poll();
+        drop(served);
+        assert_eq!(r.rc, 0, "{said}: {}", r.out);
+        assert_eq!(w.plan_calls().is_empty(), press, "{said}: {}", r.out);
+        assert_eq!(w.rec_open(), "open", "{said}: {}", r.out);
+    }
 }

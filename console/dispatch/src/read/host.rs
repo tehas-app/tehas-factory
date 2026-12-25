@@ -86,6 +86,11 @@ pub fn turn(home: &Path, n: u64, systemctl: &str) -> (bool, bool) {
     (active, false)
 }
 
+/// Whether the session's own turn was refused its lock and waits.
+pub fn refused(home: &Path, n: u64) -> bool {
+    Home::new(home).plan_file(n, ".refused").exists()
+}
+
 /// The pause flag, as `tehas pause` and the health page read it: the one
 /// reader in tehas_core. Null for none, "unreadable" for something at the name
 /// that is no flag.
@@ -95,13 +100,12 @@ pub fn pause(home: &Path) -> Value {
     ))
 }
 
-/// How long a push fault stands before one start of a poll may go free and
-/// ask again with its own push check.
+/// How long a push fault stands before the poll starts a push probe.
 pub const PUSH_FAULT_HOLD: i64 = 600;
 
 /// The record of a sandbox that cannot push: `state/pause.json`'s neighbour,
-/// written by the cycle supervisor when its push check is refused (Part 1) and
-/// taken off by the start whose check passes. Null for none, "unreadable" for
+/// written by a start or a push probe that was refused and taken off by one that
+/// passed. Null for none, "unreadable" for
 /// a file that is there and says nothing usable, and {at, login, line} for the
 /// fault on record. Its `line` is what git said, masked by the writer; a file
 /// that does not parse still counts as a fault, with the line left empty.
@@ -124,9 +128,8 @@ pub fn push_fault(home: &Path) -> Value {
 
 pub use crate::snapshot::{push_fault_holds, push_fault_line};
 
-/// Whether a fault has aged enough for the poll to free one start, which asks
-/// again with its own push check: a fault on record, dated, and at least
-/// [`PUSH_FAULT_HOLD`] old.
+/// Whether a fault has aged enough for the poll to ask again with a push probe:
+/// a fault on record, dated, and at least [`PUSH_FAULT_HOLD`] old.
 pub fn push_fault_aged_out(fault: &Value, now: i64) -> bool {
     matches!(fault, Value::Object(_))
         && fault

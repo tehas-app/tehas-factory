@@ -28,6 +28,7 @@ if [ -f "$d/../store-fail" ] && [[ "$*" == $(cat "$d/../store-fail")* ]]; then
 fi
 case $1 in
   poll-begin) echo '{"api":1,"verb":"poll-begin","ok":true,"at":100}' ;;
+  journal-open) echo '{"api":1,"verb":"journal-open","ok":true,"actions":[]}' ;;
   journal-record) n=$(($(cat "$d/../n" 2>/dev/null || echo 0) + 1)); echo "$n" >"$d/../n"
     echo "{\"api\":1,\"verb\":\"journal-record\",\"ok\":true,\"action\":$n}" ;;
   cycle-show) echo '{"api":1,"verb":"cycle-show","ok":true,"cycle":null}' ;;

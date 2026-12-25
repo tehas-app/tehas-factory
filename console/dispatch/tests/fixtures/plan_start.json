@@ -530,6 +530,36 @@
         "actions": [{"issue": 7, "remove": ["tehas:ready"]}, {"plan_start_drop": 7}],
         "no_actions": [{"start": 7}]
       }
+    },
+    {
+     "case": "an edit history not given whole starts nothing and leaves the label and the record",
+     "planned": {
+      "7": {
+       "by": "alice"
+      }
+     },
+     "after": {
+      "issues": {
+       "7": {
+        "edit": {
+         "lastEditedAt": "2026-10-01T00:30:00Z",
+         "editor": {
+          "login": "alice"
+         },
+         "userContentEdits": {
+          "unjudged": true
+         }
+        }
+       }
+      }
+     },
+     "expect": {
+      "picked": [],
+      "nothing": true,
+      "log": [
+       "skip #7: its text was changed by 'unknown' after the plan was written; to start it, a person takes the label off and applies it again"
+      ]
+     }
     }
   ]
 }

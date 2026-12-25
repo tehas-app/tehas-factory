@@ -371,6 +371,14 @@ pub fn edit_history_unread_of(edit: &EditRecord, allowed: &dyn Fn(&str) -> bool)
     !by.is_empty() && allowed(by) && matches!(edit.history, History::Failed { .. })
 }
 
+/// Whether `edit_holds` held only because the history it needed was not given
+/// whole: the last editor is one `allowed` takes. Who edited before is not
+/// known, so nothing is approved and nothing is taken back on it.
+pub fn edit_history_unjudged_of(edit: &EditRecord, allowed: &dyn Fn(&str) -> bool) -> bool {
+    let by = edit.editor.as_str();
+    !by.is_empty() && allowed(by) && edit.history == History::Unjudged
+}
+
 /// A text field: missing or null is None, anything but text Unreadable.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Text {
@@ -417,10 +425,14 @@ pub enum Stamp {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum History {
     Missing,
+    /// `{"unjudged": true}`: the site did not give it whole.
+    Unjudged,
     Failed {
         line: Option<String>,
         /// The question of several issues failed whole: it names none.
         whole: bool,
+        /// The site answered, and the answer could not be read.
+        unread: bool,
     },
     Read {
         /// totalCount, None when it is no u64.
@@ -441,6 +453,11 @@ impl History {
     /// Whether the read failed for a question of several issues as a whole.
     pub fn whole(&self) -> bool {
         matches!(self, History::Failed { whole: true, .. })
+    }
+
+    /// Whether the site answered and the answer could not be read.
+    pub fn unread(&self) -> bool {
+        matches!(self, History::Failed { unread: true, .. })
     }
 }
 
@@ -518,7 +535,9 @@ impl EditRecord {
                 (Some(h), _) if h.get("failed") == Some(&Value::Bool(true)) => History::Failed {
                     line: h.get("line").and_then(Value::as_str).map(str::to_string),
                     whole: h.get("whole") == Some(&Value::Bool(true)),
+                    unread: h.get("unread") == Some(&Value::Bool(true)),
                 },
+                (Some(h), _) if h.get("unjudged") == Some(&Value::Bool(true)) => History::Unjudged,
                 (Some(h), Some(Value::Array(nodes))) => History::Read {
                     total: h.get("totalCount").and_then(Value::as_u64),
                     nodes: nodes

@@ -1,0 +1,60 @@
+#!/bin/sh
+# forge-install place|check: tehas-forge in the image, at the image's build
+# (host/sandbox/Dockerfile), beside the gh of the plugin's kit.
+#
+# place, as root: the folder at FORGE_ROOT holds what build.sh handed over, the
+# program tehas-forge and version.txt, the release it is of, or nothing, and
+# forge-switch as `switch`. The program gets a second name, bin/gh, which is
+# how it knows to answer as gh. Where the kit has its own gh too, gh on the
+# PATH leads to the switch; otherwise the switch goes, so a switch that stands
+# says the image has both (tehas_core::sandbox::image_holds_switch).
+#
+# check, as the cycle's own user: the program says the release of version.txt,
+# and gh is asked both ways: the kit's with TEHAS_GH unset and with a word that
+# is not forge, tehas-forge with TEHAS_GH=forge.
+#
+# FORGE_ROOT, KIT_ROOT and KIT_BIN are the seam a test drives it at.
+# Exit: 0 placed or as it should be, with or without the program; 1 refused;
+#       64 usage.
+# Lint: shellcheck -s sh; console/forge/tests/laws/image.rs runs it.
+set -eu
+root=${FORGE_ROOT:-/opt/tehas/forge}
+kit=${KIT_ROOT:-/opt/tehas/kit}/bin/gh
+bin=${KIT_BIN:-/usr/local/bin}
+say() { echo "sandbox: $*"; }
+refuse() { say "$*" >&2; exit 1; }
+case ${1-} in
+  place)
+    chmod 755 "$root" "$root/switch"
+    if [ -f "$root/tehas-forge" ]; then
+      chmod 755 "$root/tehas-forge"
+      [ ! -f "$root/version.txt" ] || chmod 644 "$root/version.txt"
+      mkdir -p "$root/bin" && chmod 755 "$root/bin"
+      ln -s ../tehas-forge "$root/bin/gh"
+    fi
+    if [ -f "$root/tehas-forge" ] && [ -x "$kit" ]; then
+      ln -sfn "$root/switch" "$bin/gh"
+    else
+      rm "$root/switch"
+    fi
+    ;;
+  check)
+    [ -f "$root/tehas-forge" ] || { say "this image has no tehas-forge"; exit 0; }
+    said=$("$root/tehas-forge" --version) || refuse "tehas-forge does not run in this image"
+    [ ! -f "$root/version.txt" ] || [ "$said" = "tehas-forge $(cat "$root/version.txt")" ] ||
+      refuse "$said is not the release of version.txt"
+    say "$said is in the image"
+    [ -x "$root/switch" ] || { say "there is no gh of a kit, so gh has no switch"; exit 0; }
+    theirs=$("$kit" --version) || refuse "the kit's gh does not run in this image"
+    ours=$("$root/bin/gh" --version) || refuse "tehas-forge does not run as gh"
+    [ "$theirs" != "$ours" ] || refuse "the two gh cannot be told apart"
+    [ "$(unset TEHAS_GH; gh --version)" = "$theirs" ] && [ "$(TEHAS_GH=other gh --version)" = "$theirs" ] ||
+      refuse "gh is not the kit's where nothing asks for tehas-forge"
+    [ "$(TEHAS_GH=forge gh --version)" = "$ours" ] || refuse "gh is not tehas-forge with TEHAS_GH=forge"
+    say "gh is the kit's, and tehas-forge with TEHAS_GH=forge"
+    ;;
+  *)
+    echo "usage: forge-install place|check" >&2
+    exit 64
+    ;;
+esac

@@ -28,6 +28,10 @@
 //! write's permit through its make, and a write's calls end
 //! [`rules::ANSWER_BY`] after its frame arrived.
 //!
+//! A merge goes through the factory's journal ([`crate::merges`]): its row
+//! stands before the call, and the call's end is the container's answer
+//! whatever becomes of the row. With no journal no merge is sent.
+//!
 //! Every write is held to the project pin (#3437) as the caller's site
 //! holds the relay's (`tehas_adapter_api::site`): the adapter host pins
 //! nothing of its own, so the first write on a host connection asks the
@@ -59,6 +63,7 @@ use tehas_ports::{
 
 use crate::args::{self, Call};
 use crate::lend::{choose, decide, Lender, Lent, Source, Who};
+use crate::merges::{self, Kept, Merges};
 use crate::person::{self, Judged, Own};
 use crate::rules::{self, Rules, Writer};
 use crate::wire::{self, Ask, Cause, Reply};
@@ -138,8 +143,8 @@ pub const STREAM_MAX: u64 = 64 << 20;
 /// not keep to [`wire::OWN_MAX`].
 pub const SECRET_MAX: usize = 4 << 10;
 
-/// How long the instance's name of one mark is waited for, in seconds.
-const NAME_BOUND: i64 = 10;
+/// How long an answer of the site itself is waited for, in seconds.
+const SITE_BOUND: i64 = 10;
 
 /// How often a wait looks whether the supervisor was told to stop.
 const LOOK: Duration = Duration::from_millis(100);
@@ -168,6 +173,9 @@ pub struct Edge {
     /// A cycle's rules, one for every edge of the cycle. A cycle's session
     /// with none writes nothing.
     pub rules: Option<Arc<Rules>>,
+    /// The journal every merge of the session goes through; none, and no
+    /// merge is sent.
+    pub merges: Option<Arc<dyn Merges>>,
     /// The project's id on record (#3437) each write is held to, as the
     /// program read it: Ok(None) pins nothing, and Err, a record that
     /// could not be read, refuses every write.
@@ -495,7 +503,7 @@ impl<'e> Upstream<'e> {
             return self.ruled(ask, call, &lent, arrived);
         }
         if let (true, Who::Person(login)) = (write, &self.edge.who) {
-            return self.persons(ask, call, &lent, login.as_str());
+            return self.persons(ask, call, &lent, login.as_str(), arrived);
         }
         let sent = match call {
             Call::Args(item) => item,
@@ -508,6 +516,9 @@ impl<'e> Upstream<'e> {
         };
         if sent_len(&sent) > wire::FORGE_MAX {
             return Err(Outcome::Unread(Unread::TooLarge).into());
+        }
+        if ask.port == Port::Site {
+            return Ok(self.ask_site(&ask.method, sent)?);
         }
         let handle = self.handle(ask.port, &lent)?;
         let stream = crate::allow::streams(ask.port, &ask.method);
@@ -552,7 +563,14 @@ impl<'e> Upstream<'e> {
     /// A write of a person's session, held to what such a session may send
     /// ([`crate::person`]) before anything of it is, and its line left once
     /// it was sent.
-    fn persons(&mut self, ask: &Ask, call: Call, lent: &Lent, login: &str) -> Result<End, Denied> {
+    fn persons(
+        &mut self,
+        ask: &Ask,
+        call: Call,
+        lent: &Lent,
+        login: &str,
+        arrived: i64,
+    ) -> Result<End, Denied> {
         // An issue's edit is not served to a person yet, by name and not
         // because the read before it happens to fail. The dispatcher takes
         // an edit in the person's name for the person's own, so on an issue
@@ -591,6 +609,14 @@ impl<'e> Upstream<'e> {
         }
         let handle = self.handle(ask.port, lent)?;
         self.rode = false;
+        if merges::is_merge(ask.port, &ask.method) {
+            let until = rules::ends_by(arrived, now_secs());
+            let (end, cause) = self.merge(ask, item.clone(), lent, until);
+            if self.rode {
+                own.sent(login, &ask.method, &item, &end);
+            }
+            return end.map_err(|outcome| Denied(outcome, cause));
+        }
         let end = self.call(ask.port, &ask.method, handle, item.clone(), lent, None);
         if self.rode {
             own.sent(login, &ask.method, &item, &end);
@@ -598,37 +624,110 @@ impl<'e> Upstream<'e> {
         Ok(end?)
     }
 
+    /// A merge whose calls end by `until`, through the journal: recorded,
+    /// sent, settled. The site's end of it is kept here, beside the journal,
+    /// and is the answer wherever there is one; only where there is none was
+    /// nothing sent, and then the cause says why. Whether a frame of the
+    /// merge was written is left in `rode`.
+    fn merge(
+        &mut self,
+        ask: &Ask,
+        args: Item,
+        lent: &Lent,
+        until: i64,
+    ) -> (Result<End, Outcome>, Option<Cause>) {
+        self.rode = false;
+        let Some(write) = merges::write_of(&ask.method, &args) else {
+            return (Err(invalid()), None);
+        };
+        let by = merges::record_by(until, now_secs());
+        let mut answered = None;
+        let kept = match self.edge.merges.clone() {
+            None => Kept::Unrecorded,
+            Some(journal) => journal.merge(
+                &write,
+                by,
+                Box::new(|| {
+                    // The journal was late: its row would take the time of
+                    // the send and the settle.
+                    if Instant::now() > by {
+                        return Err(unsent(Passing::Timeout));
+                    }
+                    // From here a failure is the call's own, never "not
+                    // recorded".
+                    let got = self.send_merge(ask, args, lent);
+                    let told = merges::receipt(&ask.method, &got, self.rode);
+                    answered = Some(got);
+                    told
+                }),
+            ),
+        };
+        match answered {
+            Some(got) => (got, None),
+            None => {
+                let (outcome, cause) = kept.refused();
+                (Err(outcome), Some(cause))
+            }
+        }
+    }
+
+    /// The merge's one call, its handle opened again where the journal took
+    /// so long that the host connection went.
+    fn send_merge(&mut self, ask: &Ask, args: Item, lent: &Lent) -> Result<End, Outcome> {
+        let until = self.until.replace(merges::send_by(now_secs()));
+        let got = match self.handle(ask.port, lent) {
+            Ok(handle) => {
+                self.rode = false;
+                self.call(ask.port, &ask.method, handle, args, lent, None)
+            }
+            Err(outcome) => {
+                self.rode = false;
+                Err(outcome)
+            }
+        };
+        self.until = until;
+        got
+    }
+
     /// The name the instance gives `mark`, as its adapter spells it: asked
     /// with no credential, and nothing is sent to the code host for it.
     fn mark_name(&mut self, mark: &Mark) -> Result<String, Outcome> {
         let args = encode(&(mark,)).map_err(|_| invalid())?;
-        let deadline = Some(At::new(now_secs().saturating_add(NAME_BOUND)));
+        match self.ask_site("mark-name", args).map_err(unwritten)? {
+            // An adapter that cannot name the approval names nothing: no
+            // label is judged on that.
+            End::Answer(Item::Text(name))
+                if name.trim().is_empty() && *mark == Mark::Act(Act::Approve) =>
+            {
+                Err(unsent(Passing::Unreachable))
+            }
+            End::Answer(Item::Text(name)) => Ok(name),
+            End::Outcome(outcome, _) => Err(unwritten(outcome)),
+            _ => Err(unsent(Passing::Unreachable)),
+        }
+    }
+
+    /// A question to the site itself, which has no handle: asked with no
+    /// credential and no scope, for nothing of it leaves the host.
+    fn ask_site(&mut self, method: &str, args: Item) -> Result<End, Outcome> {
+        let deadline = Some(At::new(now_secs().saturating_add(SITE_BOUND)));
         let members = vec![("args".to_string(), args)];
-        let conn = self.conn()?;
         let bound = StreamBound {
             max_bytes: 0,
             into: None,
         };
-        let asked = conn.stream(
+        let got = self.conn()?.stream(
             Port::Site,
-            "mark-name",
+            method,
             members,
             (None, deadline),
             &mut |_| None,
             Some(bound),
         );
-        match asked.map_err(unwritten)? {
-            // An adapter that cannot name the approval names nothing: no
-            // label is judged on that.
-            (End::Answer(Item::Text(name)), _)
-                if name.trim().is_empty() && *mark == Mark::Act(Act::Approve) =>
-            {
-                Err(unsent(Passing::Unreachable))
-            }
-            (End::Answer(Item::Text(name)), _) => Ok(name),
-            (End::Outcome(outcome, _), _) => Err(unwritten(outcome)),
-            _ => Err(unsent(Passing::Unreachable)),
+        if let Some(live) = self.conn.as_mut() {
+            live.last = Instant::now();
         }
+        got.map(|(end, _)| end)
     }
 
     /// A cycle's write, held to its rules: planned, then, with the cycle's
@@ -653,6 +752,7 @@ impl<'e> Upstream<'e> {
         let handle = self.handle(ask.port, lent)?;
         state.admit(op, held.read_only(), until, now_secs())?;
         self.until = Some(until);
+        let mut cause = None;
         let end = match planned {
             Ok(write) => {
                 let mut up = Upward {
@@ -668,6 +768,11 @@ impl<'e> Upstream<'e> {
                     _ => made.item().map(End::Answer).ok_or_else(unread),
                 }
             }
+            Err(item) if merges::is_merge(ask.port, &ask.method) => {
+                let (end, why) = self.merge(ask, item, lent, until);
+                cause = why;
+                end
+            }
             Err(item) => self.call(ask.port, &ask.method, handle, item, lent, None),
         };
         self.until = None;
@@ -680,7 +785,7 @@ impl<'e> Upstream<'e> {
         if self.unserved && refused {
             state.uncount();
         }
-        Ok(end?)
+        end.map_err(|outcome| Denied(outcome, cause))
     }
 
     /// The live connection, made anew where there is none, the last
@@ -706,8 +811,11 @@ impl<'e> Upstream<'e> {
                 .held
                 .take(&self.edge.who)
                 .ok_or_else(|| unsent(Passing::Unreachable))?;
+            // The container reads one frame, so a longer answer is cut by the
+            // host, in its own word.
             let conn = Connection::connect(&self.edge.sock_dir, self.edge.socket)
-                .map_err(|_| unsent(Passing::Unreachable))?;
+                .map_err(|_| unsent(Passing::Unreachable))?
+                .within_a_frame();
             self.generation = self.generation.wrapping_add(1);
             self.conn = Some(Live {
                 conn,
@@ -841,7 +949,10 @@ impl<'e> Upstream<'e> {
     /// request id, the addresses, the scope, the token or the person's
     /// credential, the deadline), the host's renewal answered from the
     /// same source for the token of this call alone. On the upstream path
-    /// the lender's scope word goes in place of the token.
+    /// the lender's scope word goes in place of the token. A call that is
+    /// lent nothing sends nothing, so it carries none of these but the
+    /// deadline, and the lender is not asked: a token or an address asked
+    /// for it could cost a request.
     fn ride(
         &mut self,
         port: Port,
@@ -851,15 +962,18 @@ impl<'e> Upstream<'e> {
         bound: Option<StreamBound<'_>>,
     ) -> Result<End, Outcome> {
         let lender = self.edge.lender.clone();
-        members.extend(stamp_args(lender.resolved()));
-        let stamped = lender.stamped(&self.edge.who);
-        let scope = stamped.or_else(|| self.edge.who.scope());
-        if let Some(word) = scope.and_then(scope_word) {
-            members.push(("scope".to_string(), Item::Text(word.to_string())));
-        }
         let from = lent.from;
+        let mut stamped = None;
+        if from.is_some() {
+            members.extend(stamp_args(lender.resolved()));
+            stamped = lender.stamped(&self.edge.who);
+            let scope = stamped.or_else(|| self.edge.who.scope());
+            if let Some(word) = scope.and_then(scope_word) {
+                members.push(("scope".to_string(), Item::Text(word.to_string())));
+            }
+        }
         let mut current = None;
-        if from == Source::Person {
+        if from == Some(Source::Person) {
             let person = lender.person().ok_or(Outcome::SignedOut)?;
             if person.token.secret.expose().len() > SECRET_MAX {
                 return Err(Outcome::SignedOut);
@@ -869,7 +983,7 @@ impl<'e> Upstream<'e> {
                 "person".to_string(),
                 person_item(id, &person.token, &person.who),
             ));
-        } else if stamped.is_none() {
+        } else if let (Some(from), None) = (from, stamped) {
             let token = lender.token(from).ok_or(Outcome::SignedOut)?;
             if token.secret.expose().len() > SECRET_MAX {
                 return Err(Outcome::SignedOut);
@@ -885,7 +999,7 @@ impl<'e> Upstream<'e> {
             if current != Some(asked) {
                 return None;
             }
-            let token = lender.token(from)?;
+            let token = lender.token(from?)?;
             if token.secret.expose().len() > SECRET_MAX {
                 return None;
             }

@@ -505,8 +505,8 @@ view.
   credential written to a second file. Keep credentials in a credential
   helper, not in the address.
 - The open pull requests are read in pages of 100, newest first, until the
-  adapter ends. Past ten pages - more than a thousand open pull requests - the run has
-  not read the list and builds and removes nothing, and the log says so.
+  adapter ends. Where the list is too long to be read whole the run builds and
+  removes nothing, and the log says so.
 - Each page is an answer of its own, taken at its own moment, and so this list
   can move while it is read. Before it removes anything of a pull request a run
   asks the adapter about that pull request on its own, as `tehasbot preview --sweep`

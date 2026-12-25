@@ -15,10 +15,16 @@ use regex::Regex;
 use serde_json::json;
 use tehas_core::accounts::account;
 use tehas_core::events::{label_actor, label_state, Events, LabelState};
+use tehas_core::outcome::waits_only_for_a_merge;
 use tehas_core::units;
 
 pub(super) const RUNNING: &str = "tehas:running";
 const PLANNING: &str = "tehas:planning";
+const AWAITING: &str = super::flow::IN_FLOW[1];
+
+/// How long after its cycle's end a lost running mark may still land, in
+/// seconds: the longest settle time a site may name, and a call.
+const LATE: i64 = 660;
 
 pub(crate) const QUIET_BOUND: u64 = 1200;
 const QUIET_RETRY: u64 = 600;
@@ -345,6 +351,15 @@ impl Poll<'_> {
                 ));
                 continue;
             }
+            if let Some(change) = self.waits_for_merge(n, &labels) {
+                match self.dry {
+                    true => self.log(format!(
+                        "would clear #{n}: its cycle ended and its pull request waits for a merge"
+                    )),
+                    false => self.act(Action::Label(change)),
+                }
+                continue;
+            }
             let line = format!("park #{n}: it is marked tehas:running and no cycle holds its lock");
             if self.dry {
                 self.log(format!("would {line}"));
@@ -396,6 +411,46 @@ impl Poll<'_> {
         Ok(())
     }
 
+    /// The change of marks a cycle left owed on `n` whose pull request waits
+    /// for its merge by the end on record: its running mark may still be on
+    /// for a lost write that held the take-off, or that landed late, and its
+    /// new mark may not have gone on. No park: the work is done.
+    fn waits_for_merge(&self, n: u64, labels: &[String]) -> Option<LabelChange> {
+        let end = self.s.issues.get(&n)?.ended.clone()?.ok()??;
+        let waits = end.line.status == "handoff"
+            && end.park.is_none()
+            && matches!(end.line.rc, Some(10 | 11))
+            && end.line.cap.as_deref().is_some_and(waits_only_for_a_merge)
+            && !has(labels, ATTENTION);
+        // Without the new mark the running one has to be of that very cycle.
+        let there = has(labels, AWAITING);
+        let since = self.running_since(n);
+        let own = since.is_some_and(|t| t <= end.line.at + if there { LATE } else { 0 });
+        if !waits || !own {
+            return None;
+        }
+        let change = LabelChange::new(n, &[RUNNING], format!("WARN: label change on #{n} failed"))
+            .reread(RUNNING, None)
+            .log(format!(
+                "clear #{n}: its cycle ended and its pull request waits for a merge"
+            ));
+        Some(match there {
+            true => change,
+            false => change.put_on(&[AWAITING]),
+        })
+    }
+
+    /// When the running mark of `n` went on, where its history says.
+    fn running_since(&self, n: u64) -> Option<i64> {
+        match &self.s.issues.get(&n)?.events {
+            Events::Read(ev) => match label_state(ev, RUNNING) {
+                LabelState::Labeled { at, .. } => tehas_core::time::from_iso(&at),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// The end on record of the cycle that left the running mark on `n`.
     /// None when there is none, or when the mark went on after it, or its
     /// time is not known: the end is then not known to be of the cycle the
@@ -407,13 +462,7 @@ impl Poll<'_> {
         let Some(end) = issue.ended.clone().transpose()?.flatten() else {
             return Ok(None);
         };
-        let since = match &issue.events {
-            Events::Read(ev) => match label_state(ev, RUNNING) {
-                LabelState::Labeled { at, .. } => tehas_core::time::from_iso(&at),
-                _ => None,
-            },
-            _ => None,
-        };
+        let since = self.running_since(n);
         Ok(since.is_some_and(|t| t <= end.line.at).then_some(end))
     }
 

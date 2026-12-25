@@ -10,7 +10,8 @@ use crate::common::{read, run};
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_tehas-forge");
 const OLD: &str = "gh version 2.107.0 (tehas-forge 0.1)\n";
-const OWN: &str = concat!("tehas-forge ", env!("CARGO_PKG_VERSION"), "\n");
+/// What the built program says of itself here, where no image names a release.
+const OWN: &str = "tehas-forge release not known\n";
 
 fn ask(command: &mut Command, args: &[&str]) -> Output {
     command
@@ -76,6 +77,49 @@ fn version_is_one_line_under_its_one_name() {
         let out = built(&[word]);
         assert_eq!(out.status.code(), Some(2), "{word}");
         assert!(out.stdout.is_empty(), "{word}");
+    }
+}
+
+/// The release is the one line of the file an image has beside the program, in
+/// both places that say it, and no word of the crate's own.
+#[test]
+fn the_release_is_the_one_the_image_names() {
+    let d = TestDir::new("forge-release");
+    let file = d.join("version.txt");
+    let says = |args: &[&str]| {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let status = tehas_forge::run(
+            args.iter().map(std::ffi::OsString::from),
+            &mut tehas_forge::Io {
+                stdin: Box::new(std::io::empty()),
+                stdout: &mut out,
+                stderr: &mut err,
+                socket: std::path::Path::new("/nonexistent/forge.sock"),
+                folder: std::path::Path::new(""),
+                release: &file,
+                wait: tehas_forge::WAIT,
+            },
+        );
+        assert_eq!((status, text(&err)), (0, ""), "{args:?}");
+        text(&out).to_string()
+    };
+    for (held, named) in [
+        ("v2.3.0-beta.1\n", Some("v2.3.0-beta.1")),
+        ("v2.3.0 (cb6912a)\n", Some("v2.3.0 (cb6912a)")),
+        ("v2.3.0\nmore\n", Some("v2.3.0")),
+        ("", None),
+        ("\n", None),
+        ("v2\u{1b}[31m\n", None),
+    ] {
+        std::fs::write(&file, held).unwrap();
+        let line = format!("tehas-forge {}\n", named.unwrap_or("release not known"));
+        assert_eq!(says(&["tehas-forge", "--version"]), line, "{held:?}");
+        assert!(says(&["tehas-forge", "site", "version"]).starts_with(&line));
+        let json = says(&["tehas-forge", "site", "version", "--json"]);
+        let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(json["data"]["tehas-forge"], serde_json::json!(named));
+        // Programs read the compatible face's line: no release is in it.
+        assert_eq!(says(&["gh", "--version"]), OLD);
     }
 }
 
@@ -162,37 +206,59 @@ fn site_version_says_the_three_versions() {
     assert_eq!(
         answer,
         serde_json::json!({"forge": "0.1", "ok": true, "data": {
-            "tehas-forge": env!("CARGO_PKG_VERSION"), "forge": "0.1", "adapter": adapter}})
+            "tehas-forge": null, "forge": "0.1", "adapter": adapter}})
     );
     let (status, out, _) = run(&["tehas-forge", "site", "version", "--help"]);
     assert_eq!(status, 0);
     assert!(out.starts_with("usage: tehas-forge site version [--json]\n"));
 }
 
+/// The rows are the subset's, in both directions, and a row of a later phase
+/// is not served.
 #[test]
-fn the_compatible_face_refuses_every_line_but_its_version() {
+fn the_compatible_face_knows_the_rows_of_the_subset() {
     let subset = read("api/forge/subset.toml");
-    let mut lines: Vec<&str> = subset
-        .lines()
-        .filter_map(|l| l.strip_prefix("line = \"")?.strip_suffix('"'))
-        .filter(|l| *l != "--version")
-        .collect();
-    assert!(lines.len() > 20, "{lines:?}");
-    lines.extend(["", "--help", "version", "--version x", "secret list"]);
-    for line in lines {
-        let mut args = vec!["gh"];
-        args.extend(line.split_whitespace());
-        let said = args[1..].join(" ");
-        let (status, out, err) = run(&args);
-        assert_eq!((status, out.as_str()), (64, ""), "{line}");
-        assert_eq!(
-            err,
-            format!("gh: '{said}' is not in tehas-forge's gh subset; this gh is tehas-forge (see: tehas-forge help gh)\n")
-        );
+    let of = |name: &str| -> Vec<String> {
+        let begin = format!("{name} = ");
+        let values = subset.lines().filter_map(|l| l.strip_prefix(&begin));
+        values.map(|v| v.trim_matches('"').to_string()).collect()
+    };
+    let (mut listed, phases) = (of("id"), of("phase"));
+    assert!(listed.len() > 20 && listed.len() == phases.len());
+    for row in tehas_forge::gh::rows().filter(|row| row.served()) {
+        let at = listed.iter().position(|id| id == row.id).unwrap();
+        assert_eq!(phases[at], "1", "{}", row.id);
     }
+    let mut rows: Vec<&str> = tehas_forge::gh::rows().map(|row| row.id).collect();
+    listed.sort();
+    rows.sort();
+    assert_eq!(rows, listed);
+}
+
+#[test]
+fn the_compatible_face_says_what_it_serves() {
     let (status, out, _) = run(&["tehas-forge", "help", "gh"]);
     assert_eq!(status, 0);
-    assert!(out.starts_with("usage: gh --version\n"));
+    assert!(out.starts_with("usage: gh <line>\n"));
+    for row in tehas_forge::gh::rows().filter(|row| row.served()) {
+        let words = row.id.split('-').next().unwrap();
+        assert!(out.contains(words), "{}", row.id);
+    }
+}
+
+/// A word that is no text is not mended here either.
+#[test]
+fn a_word_that_is_no_text_is_no_line_of_the_compatible_face() {
+    use std::os::unix::ffi::OsStrExt;
+    let args = ["issue", "list", "--limit", "1", "--json", "url", "--search"];
+    let out = Command::new(PROGRAM)
+        .arg0("gh")
+        .args(args)
+        .arg(std::ffi::OsStr::from_bytes(b"a\xff"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(64));
+    assert!(out.stdout.is_empty());
 }
 
 #[test]

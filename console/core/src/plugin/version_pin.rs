@@ -66,6 +66,59 @@ pub fn answer(out: &str, tag: &str) -> Tag {
     }
 }
 
+/// The newest final release in what `git ls-remote --tags` printed: its tag
+/// and the commit, the one behind an annotated tag. Final is `v` and three
+/// numbers alone; the numbers decide, not the order of the list. Ok(None):
+/// the list has no such tag. Err: the answer is no list of refs.
+pub fn newest(out: &str) -> Result<Option<(String, String)>, String> {
+    let mut best: Option<([u64; 3], String, String)> = None;
+    for line in out.lines() {
+        let (commit, name) = line
+            .split_once('\t')
+            .filter(|(c, _)| commit_id(c))
+            .ok_or("its answer is no list of refs")?;
+        let Some(tag) = name.strip_prefix("refs/tags/") else {
+            continue;
+        };
+        let (tag, behind) = match tag.strip_suffix("^{}") {
+            Some(tag) => (tag, true),
+            None => (tag, false),
+        };
+        let Some(numbers) = numbers(tag) else {
+            continue;
+        };
+        let newer = best.as_ref().is_none_or(|(was, _, _)| numbers > *was);
+        let same = best.as_ref().is_some_and(|(was, _, _)| numbers == *was);
+        if newer || (same && behind) {
+            best = Some((numbers, tag.to_string(), commit.to_string()));
+        }
+    }
+    Ok(best.map(|(_, tag, commit)| (tag, commit)))
+}
+
+/// Whether the final release `tag` comes after the version `than`: by the
+/// numbers, and a final one after a pre-release of the same numbers.
+pub fn newer(tag: &str, than: &str) -> bool {
+    let of = |t: &str| numbers(t.split(['-', '+']).next().unwrap_or_default());
+    match (numbers(tag), of(than)) {
+        (Some(new), Some(old)) => new > old || (new == old && than.contains('-')),
+        _ => false,
+    }
+}
+
+/// The three numbers of a final release's tag.
+fn numbers(tag: &str) -> Option<[u64; 3]> {
+    if !is_tag(tag) {
+        return None;
+    }
+    let parts: Vec<u64> = tag
+        .strip_prefix('v')?
+        .split('.')
+        .map(|p| p.parse().ok())
+        .collect::<Option<_>>()?;
+    parts.try_into().ok()
+}
+
 /// One version as its repository last answered for it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -229,6 +282,33 @@ mod tests {
     const URL: &str = "https://h.example/demo";
     const V: &str = "v1.2.0";
     const PIN: (&str, &str, &str) = ("demo", URL, V);
+
+    #[test]
+    fn the_newest_final_release_is_the_highest_and_not_the_last() {
+        let list = |tags: &[(&str, &str)]| -> String {
+            tags.iter()
+                .map(|(c, t)| format!("{c}\trefs/tags/{t}\n"))
+                .collect()
+        };
+        let got = |tags: &[(&str, &str)]| newest(&list(tags)).unwrap();
+        let is = |t: &str, c: &str| Some((t.to_string(), c.to_string()));
+        assert_eq!(
+            got(&[(B, "v1.10.0"), (A, "v1.9.0"), (A, "v2.0.0-rc.1"), (A, "v3")]),
+            is("v1.10.0", B)
+        );
+        // An annotated tag names the commit behind it, listed first or last.
+        assert_eq!(got(&[(A, "v1.0.0"), (B, "v1.0.0^{}")]), is("v1.0.0", B));
+        assert_eq!(got(&[(B, "v1.0.0^{}")]), is("v1.0.0", B));
+        assert_eq!(got(&[(A, "v1.0.0-beta.1"), (A, "main")]), None);
+        assert_eq!(got(&[]), None);
+        assert!(newer("v1.10.0", "v1.9.9") && newer("v2.0.0", "v2.0.0-rc.1"));
+        for old in ["v2.0.0", "v2.0.1-beta.1", "v10.0.0", "main"] {
+            assert!(!newer("v2.0.0", old), "{old}");
+        }
+        let branch = format!("{A}\trefs/heads/v9.0.0\n");
+        assert_eq!(newest(&branch), Ok(None));
+        assert!(newest("<html>\n").is_err());
+    }
 
     fn at(c: &str) -> Tag {
         Tag::At(c.to_string())

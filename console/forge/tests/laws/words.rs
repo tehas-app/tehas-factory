@@ -104,6 +104,39 @@ fn a_cycles_rules_have_their_own_words() {
     assert!(said(Why::Marker).contains("for example a tehas marker, a used approval mark"));
 }
 
+/// A merge the factory did not send says why, and never the words of a write
+/// whose own end is not known: one with no record is not merged, one behind
+/// an earlier merge may be, by that one.
+#[test]
+fn a_merge_that_was_held_back_says_why() {
+    let unavailable = |sent, cause| End::Outcome {
+        outcome: Outcome::Unavailable {
+            why: Passing::Timeout,
+            sent,
+        },
+        cause: Some(cause),
+        form: Form::Frame,
+    };
+    let none = unavailable(Sent::No, Cause::NotRecorded);
+    let held = unavailable(Sent::Maybe, Cause::EarlierMerge);
+    for method in ["merge", "merge-as"] {
+        let call = call(Port::CodeHostWrites, method);
+        assert_eq!(
+            words(&call, &none),
+            "not merged: the factory could not first keep a record of this merge, so nothing was sent. Ask again"
+        );
+        assert_eq!(
+            words(&call, &held),
+            "an earlier merge of this pull request may have been made, and its end is not known, so this one was not sent. Read #7 before you ask again"
+        );
+        assert_eq!(exit::native(&none, call.kind()), 6);
+        assert_eq!(exit::native(&held, call.kind()), 7);
+    }
+    // A cause beside an outcome that is not its own names nothing.
+    let wrong = unavailable(Sent::Maybe, Cause::NotRecorded);
+    assert_eq!(name(&wrong), "unavailable maybe-sent timeout");
+}
+
 /// An upstream that does not know the call's scope word: a read and a write
 /// say so in the same words, with the status of any other `forbidden`.
 #[test]
@@ -180,7 +213,11 @@ fn a_write_that_may_be_made_says_so() {
     for call in calls() {
         let said = words(&call, &End::NoReply);
         let write = call.kind() == Kind::Write;
-        assert_eq!(said.starts_with("may have been written"), write, "{said}");
+        let maybe = match call.method {
+            "merge-as" => "the merge of #7 may have been made, and its end is not known",
+            _ => "may have been written, and its end is not known",
+        };
+        assert_eq!(said.starts_with(maybe), write, "{said}");
     }
 }
 

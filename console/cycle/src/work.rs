@@ -332,6 +332,7 @@
 
 use crate::forge;
 use crate::gives::{self, Gap, NoAnswer};
+use crate::merges;
 use crate::prepare::{self, Stop, STOPPED};
 use crate::relay;
 use crate::renew;
@@ -347,7 +348,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 use tehas_core::cycle_notes::Note;
 use tehas_core::driver::Driver;
-use tehas_core::exit::work::{NOT_STARTED, NO_PUSH};
+use tehas_core::exit::work::NOT_STARTED;
 use tehas_core::home::{Home, State};
 use tehas_core::sandbox::Misshaped;
 use tehas_core::text::disarm;
@@ -485,7 +486,7 @@ fn limits() -> Option<Vec<String>> {
 /// token command: the console's `tehasbot adapter-token` asked with the
 /// cycle's row, its standard input closed and the ask bounded. Err is the
 /// command's own line, which the caller says with the refusal.
-fn app_token(console: &str) -> Result<String, String> {
+pub(crate) fn app_token(console: &str) -> Result<String, String> {
     tehas_core::token_ask::token_of_the_command(
         &tehas_core::token_ask::Program::Console(console.into()),
         tehas_core::token_ask::Row::Cycle,
@@ -604,6 +605,33 @@ impl Relay {
             );
             relay::answer_left(&self.dir);
         }
+    }
+}
+
+/// The titles of the opens whose end this cycle never knew, beside its other
+/// notes: the report names them on the issue. No titles, `null`, where a write
+/// that did not end holds them: the cycle's end does not wait for it.
+fn keep_opens(home: &Path, issue: u64, rules: &tehas_forge_supervise::rules::Rules) {
+    let state = rules.free();
+    let kept = match &state {
+        Some(state) => {
+            let mut titles: Vec<&String> = state.unknown.keys().collect();
+            if titles.is_empty() {
+                return;
+            }
+            titles.sort();
+            serde_json::json!(titles)
+        }
+        None => {
+            eprintln!(
+                "tehas work: a write of the relay has not ended, so it is not known whether the cycle opened an issue at its end"
+            );
+            serde_json::Value::Null
+        }
+    };
+    let to = Home::new(home).cycle_note(issue, Note::OpensUnknown);
+    if fs::write(&to, kept.to_string()).is_err() {
+        eprintln!("tehas work: could not write {}", to.display());
     }
 }
 
@@ -1139,18 +1167,6 @@ pub fn run(home: &Path, g: &Given) -> i32 {
         &mut set,
     );
     if rc != 0 {
-        // A sandbox that cannot push is the factory's fault: the start says so
-        // on the host and on the issue, ends its own record as push-fault, and
-        // leaves the issue's labels alone. The park of a cycle that ran is the
-        // report's, and this arm never reaches it.
-        if rc == i32::from(NO_PUSH) {
-            prepare::push_fault(
-                home,
-                n,
-                &prepare::preflight_line(&prepare::preflight_of(&log)),
-                notes,
-            );
-        }
         return rc;
     }
     let gap = if give {
@@ -1231,7 +1247,13 @@ pub fn run(home: &Path, g: &Given) -> i32 {
     let forge = g.served.then(|| {
         let lookup = tehas_core::features::env_lookup;
         let lender = forge::lender(&lookup);
-        forge::start(&state_dir, home, rules, lender, &lookup)
+        // Its rows name the cycle, so the poll leaves them while it runs. An
+        // attempt that is no number names none, and no merge is sent.
+        let merges = attempt.parse().ok().and_then(|attempt| {
+            let by = merges::By::Cycle { issue: n, attempt };
+            merges::journal("tehas work", home, &env("TEHAS_REPO"), by)
+        });
+        forge::start(&state_dir, home, rules.clone(), merges, lender, &lookup)
     });
     let given = watch::Given {
         issue: n,
@@ -1254,6 +1276,7 @@ pub fn run(home: &Path, g: &Given) -> i32 {
     };
     let rc = watch::run(home, &given, stop.flag());
     end_both(relay, forge.flatten());
+    keep_opens(home, n, &rules);
     reap(renew);
     rc
 }
@@ -1262,6 +1285,60 @@ pub fn run(home: &Path, g: &Given) -> i32 {
 pub(crate) mod tests {
     use super::*;
     use tehas_core::text::has_marker;
+
+    /// A relay inside a write the site does not answer holds the cycle's state:
+    /// the end goes on, and leaves word that an open may be under way.
+    #[test]
+    fn a_relay_held_up_by_a_write_does_not_hold_the_cycles_end() {
+        let d = tehas_core::testdir::TestDir::new("work-opens-held");
+        fs::create_dir_all(Home::new(d.path()).cycles_dir()).unwrap();
+        fs::create_dir_all(d.join("relay")).unwrap();
+        let rules = Arc::new(tehas_forge_supervise::rules::Rules::new(7, false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (go, end) = std::sync::mpsc::channel::<()>();
+        let of = rules.clone();
+        let thread = std::thread::spawn(move || {
+            let _state = of.hold().unwrap();
+            tx.send(()).unwrap();
+            let _ = end.recv_timeout(Duration::from_secs(12));
+        });
+        rx.recv().unwrap();
+        let relay = Relay {
+            dir: d.join("relay"),
+            stop: Arc::new(AtomicBool::new(false)),
+            thread,
+            wait: Duration::from_millis(100),
+        };
+        let began = std::time::Instant::now();
+        end_both(relay, None);
+        keep_opens(d.path(), 7, &rules);
+        assert!(began.elapsed() < Duration::from_secs(6));
+        drop(go);
+        let note = Home::new(d.path()).cycle_note(7, Note::OpensUnknown);
+        assert_eq!(fs::read_to_string(note).unwrap(), "null");
+    }
+
+    /// The titles a cycle's end leaves unknown are kept for its report, and
+    /// a cycle with none leaves no note.
+    #[test]
+    fn the_opens_of_unknown_end_are_kept_for_the_report() {
+        let d = tehas_core::testdir::TestDir::new("work-opens");
+        let home = Home::new(d.path());
+        fs::create_dir_all(home.cycles_dir()).unwrap();
+        let rules = tehas_forge_supervise::rules::Rules::new(7, false);
+        let note = home.cycle_note(7, Note::OpensUnknown);
+        keep_opens(d.path(), 7, &rules);
+        assert!(!note.exists());
+        for title in ["B", "A"] {
+            let first = tehas_forge_supervise::rules::Unknown {
+                body: String::new(),
+                since: 1,
+            };
+            rules.hold().unwrap().unknown.insert(title.into(), first);
+        }
+        keep_opens(d.path(), 7, &rules);
+        assert_eq!(fs::read_to_string(note).unwrap(), r#"["A","B"]"#);
+    }
 
     #[test]
     fn the_refusals_of_a_start_disarm_agent_text() {
@@ -1510,8 +1587,15 @@ pub(crate) mod tests {
         let lookup = move |name: &str| {
             (name == tehas_adapter_api::operator::SOCK_DIR).then(|| host_dir.clone())
         };
-        let forge = forge::start(&state, d.path(), rules.clone(), Arc::new(Lends), &lookup)
-            .expect("served");
+        let forge = forge::start(
+            &state,
+            d.path(),
+            rules.clone(),
+            None,
+            Arc::new(Lends),
+            &lookup,
+        )
+        .expect("served");
         let sock = state.join("forge/forge.sock");
         let mut client = UnixStream::connect(&sock).unwrap();
         let ask = tehas_forge_supervise::wire::Ask {

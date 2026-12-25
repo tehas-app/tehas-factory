@@ -24,17 +24,28 @@
 //!     the row stays open as unknown, with no settled time, until a read
 //!     settles it (#1754). --abandoned is the settling poll's word for an
 //!     action whose fresh read says it did not happen and need not.
+//!   store journal-settle --action N --for-person
+//!     The settling poll's word for an open action no read can settle: it
+//!     stays open, and a person may settle it.
+//!   store journal-settle --action N (--made | --not-made)
+//!     What a person says of such an action (src/by_hand.rs); the next poll
+//!     settles it by that. It answers a plain line, and refuses whatever the
+//!     program can still settle.
 //!   store journal-open
 //!     The actions intended, attempted or unknown, oldest first. A row
 //!     whose stored args do not read as a JSON object carries
 //!     `"args_unreadable": true` and no `args`, so a reader cannot take the
-//!     absent arguments for empty ones.
+//!     absent arguments for empty ones. `evidence` is what the sender said
+//!     of a lost call, when it ended among it. `"again": true` where the same
+//!     write was attempted after the row, or is open beside it: a read that
+//!     finds it may see either.
 
 use crate::verbs::{self, j, line, list, obj, refuse, Args, Fail, Kind, Q};
 use rusqlite::{params, OptionalExtension};
 use serde_json::Value;
 use std::path::Path;
-use tehas_ports::{TicketKey, Write, WriteKind};
+use tehas_core::journal::{issue_of, ISSUE_MAX};
+use tehas_ports::{Write, WriteKind};
 
 /// The kinds of section 5's table, and the three a planning session's end
 /// writes: an issue's body, a sub-issue link and a close. The refreshing mark
@@ -42,7 +53,7 @@ use tehas_ports::{TicketKey, Write, WriteKind};
 /// `refresh-begin` and `refresh-end` are its 1.x words, still read in the
 /// rows written before the update. Then the words of the writes of the
 /// ports that 1.x had none for (T4.4).
-pub const KINDS: [&str; 39] = [
+pub const KINDS: [&str; 41] = [
     "label-add",
     "label-remove",
     "label-remove-only",
@@ -76,6 +87,8 @@ pub const KINDS: [&str; 39] = [
     "change-comment",
     "change-close",
     "change-merge",
+    "change-merge-as",
+    "change-draft",
     "change-propose",
     "tag-make",
     "status-set",
@@ -113,6 +126,8 @@ pub fn word(kind: WriteKind) -> Option<&'static str> {
         K::CommentChange => "change-comment",
         K::CloseChange => "change-close",
         K::Merge => "change-merge",
+        K::MergeAs => "change-merge-as",
+        K::SetDraft => "change-draft",
         K::Propose => "change-propose",
         K::Tag => "tag-make",
         K::MarkChange => "change-mark",
@@ -122,59 +137,6 @@ pub fn word(kind: WriteKind) -> Option<&'static str> {
         // not sent, until it is named above.
         _ => return None,
     })
-}
-
-/// The most the issue column holds, as `--issue` takes it: ten digits.
-const ISSUE_MAX: i64 = 9_999_999_999;
-
-/// The number of the ticket, blueprint or change a write is on, as the
-/// issue column holds it and a settle reads it: above 0, at most ten
-/// digits. None for a write on no number (a ticket keyed by text, a new
-/// item, a mark, target, commit or release): the store refuses its row, so
-/// it is not sent, until a settle reads a row by its write (T4.7); a
-/// comment's edit is keyed by the `--issue` its caller gives (`row_issue`).
-/// Every variant is named, so a new one is decided here.
-fn issue_of(w: &Write) -> Option<i64> {
-    let n = match w {
-        Write::Mark { ticket, .. }
-        | Write::Unmark { ticket, .. }
-        | Write::Close { ticket, .. }
-        | Write::TicketNote { ticket, .. }
-        | Write::EditTicket { ticket, .. }
-        | Write::SetKind { ticket, .. }
-        | Write::WaitOn { ticket, .. }
-        | Write::StopWaiting { ticket, .. }
-        | Write::Assign { ticket, .. }
-        | Write::SetTarget { ticket, .. }
-        | Write::AddPart { parent: ticket, .. } => match ticket {
-            TicketKey::Number(n) => n.get(),
-            TicketKey::Key(_) => return None,
-        },
-        Write::EditBlueprint { no, .. } | Write::Comment { on: no, .. } => no.get(),
-        Write::EditChange { no, .. }
-        | Write::MarkChange { no, .. }
-        | Write::UnmarkChange { no, .. }
-        | Write::CommentChange { no, .. }
-        | Write::CloseChange { no }
-        | Write::Merge { no, .. } => no.get(),
-        Write::FileTicket(_)
-        | Write::NewTarget { .. }
-        | Write::EditTarget { .. }
-        | Write::Prepare
-        | Write::EnsureMark(_)
-        | Write::OpenBlueprint(_)
-        | Write::EditComment { .. }
-        | Write::OpenChange(_)
-        | Write::Propose(_)
-        | Write::Tag { .. }
-        | Write::Unknown => return None,
-        // The ports may add a write (`non_exhaustive`): refused until it
-        // is named above.
-        _ => return None,
-    };
-    i64::try_from(n)
-        .ok()
-        .filter(|n| (1..=ISSUE_MAX).contains(n))
 }
 
 /// A write the journal records: one it has a word for, with every body
@@ -201,6 +163,8 @@ pub enum Call {
     Record(Record),
     Attempt(i64),
     Settle(Settle),
+    ForPerson(i64),
+    ByHand { action: i64, made: bool },
     Open,
 }
 
@@ -287,10 +251,28 @@ pub fn parse(name: &str, rest: &[String]) -> Option<Result<Call, String>> {
                 ("--result", Kind::Value),
                 ("--abandoned", Kind::Switch),
                 ("--evidence", Kind::Value),
+                ("--for-person", Kind::Switch),
+                ("--made", Kind::Switch),
+                ("--not-made", Kind::Switch),
             ],
             false,
         )
         .and_then(|a| {
+            let one = ["--for-person", "--made", "--not-made"];
+            if let Some(flag) = one.into_iter().find(|f| a.has(f)) {
+                let others = ["--result", "--abandoned", "--evidence"];
+                if one.iter().chain(&others).any(|f| *f != flag && a.has(f)) {
+                    return Err(a.usage(flag, "is taken with --action alone"));
+                }
+                let action = a.strict_need("--action", "an action number", verbs::number)?;
+                return Ok(match flag {
+                    "--for-person" => Call::ForPerson(action),
+                    _ => Call::ByHand {
+                        action,
+                        made: flag == "--made",
+                    },
+                });
+            }
             let result = a.strict(
                 "--result",
                 &format!("one of {}", RESULTS.join(", ")),
@@ -298,7 +280,12 @@ pub fn parse(name: &str, rest: &[String]) -> Option<Result<Call, String>> {
             )?;
             match (result.is_some(), a.has("--abandoned")) {
                 (true, true) => return Err(a.usage("--abandoned", "is not taken with --result")),
-                (false, false) => return Err(a.usage("--result", "or --abandoned is required")),
+                (false, false) => {
+                    return Err(a.usage(
+                        "--result",
+                        "or --abandoned is required; a person gives --made or --not-made",
+                    ))
+                }
                 _ => {}
             }
             Ok(Call::Settle(Settle {
@@ -362,6 +349,8 @@ pub fn run(home: &Path, call: &Call, now: i64) -> Result<String, Fail> {
         Call::Record(r) => record(home, r, now),
         Call::Attempt(id) => attempt(home, *id, now),
         Call::Settle(s) => settle(home, s, now),
+        Call::ForPerson(id) => for_person(home, *id),
+        Call::ByHand { action, made } => crate::by_hand::settle(home, *action, *made, now),
         Call::Open => open(home),
     }
 }
@@ -503,12 +492,47 @@ fn settle(home: &Path, s: &Settle, now: i64) -> Result<String, Fail> {
     ))
 }
 
+/// Marks an open action as one a person may settle.
+fn for_person(home: &Path, id: i64) -> Result<String, Fail> {
+    verbs::write(home, |c| {
+        let was = state(c, id)?;
+        if !matches!(was.as_str(), "attempted" | "unknown") {
+            return Err(refuse(
+                "action",
+                id,
+                &format!("is {was}: no person settles it"),
+            ));
+        }
+        // What a person said of it already stands.
+        c.execute(
+            "UPDATE actions SET evidence_json =
+               json_set(CASE WHEN json_valid(evidence_json) THEN evidence_json ELSE '{}' END,
+                        '$.person', json('true'))
+             WHERE id = ?1 AND NOT (json_valid(evidence_json)
+               AND coalesce(json_type(evidence_json, '$.person'), '') = 'text')",
+            [id],
+        )
+        .q()
+    })?;
+    Ok(line("journal-settle", &[("action", j(id))]))
+}
+
 fn open(home: &Path) -> Result<String, Fail> {
     verbs::look(home, |c| {
         let mut q = c
             .prepare(
                 "SELECT id, poll_at, kind, issue, args_json, before_snapshot, state,
-                        intended_at, attempted_at
+                        intended_at, attempted_at, evidence_json,
+                        CASE WHEN json_valid(args_json) THEN EXISTS (
+                          SELECT 1 FROM actions b
+                          WHERE b.id <> actions.id AND b.kind = actions.kind
+                            AND b.issue = actions.issue AND b.attempted_at IS NOT NULL
+                            AND (b.id > actions.id OR b.state IN ('attempted','unknown'))
+                            AND CASE WHEN json_valid(b.args_json)
+                              THEN json_extract(b.args_json, '$.write')
+                                 = json_extract(actions.args_json, '$.write')
+                              ELSE 0 END)
+                        ELSE 0 END
                  FROM actions WHERE state IN ('intended','attempted','unknown')
                  ORDER BY intended_at, id",
             )
@@ -535,6 +559,17 @@ fn open(home: &Path) -> Result<String, Fail> {
                     ("intended_at", j(r.get::<_, i64>(7)?)),
                     ("attempted_at", j(r.get::<_, Option<i64>>(8)?)),
                 ]);
+                // What its sender said of a call whose end is unknown.
+                let evidence = r.get::<_, Option<String>>(9)?;
+                if let Some(Ok(v @ Value::Object(_))) =
+                    evidence.as_deref().map(serde_json::from_str::<Value>)
+                {
+                    row.push(("evidence", v.to_string()));
+                }
+                // The same write is under way beside this one, or went after.
+                if r.get::<_, bool>(10)? {
+                    row.push(("again", "true".to_string()));
+                }
                 Ok(obj(&row))
             })
             .q()?

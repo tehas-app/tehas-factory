@@ -244,11 +244,12 @@ program_label() {
     attach) echo "the attachment checker" ;;
     tehas-dispatch) echo "the dispatcher" ;;
     tehas-cycle) echo "the cycle's supervisor" ;;
+    tehas-forge) echo "the sandbox image's tehas-forge" ;;
     *) echo "the $1 program" ;;
   esac
 }
 # program_triple <name>: the target a program is built for, empty for the host's.
-program_triple() { [ "$1" != tehas-mcp ] || echo x86_64-unknown-linux-musl; }
+program_triple() { case $1 in tehas-mcp | tehas-forge) echo x86_64-unknown-linux-musl ;; esac; }
 # The build asks cargo for --offline first, so a host that has fetched once needs
 # no network, and asks again without it when cargo says a crate is missing from
 # its cache. cargo_miss_words is the one list of what cargo prints for that: a
@@ -750,8 +751,11 @@ files=(
   "sandbox/Dockerfile|$TEHAS_HOME/sandbox/Dockerfile|644"
   "sandbox/base.Dockerfile|$TEHAS_HOME/sandbox/base.Dockerfile|644"
   "sandbox/build.sh|$TEHAS_HOME/sandbox/build.sh|755"
-  # The kit installer the image build runs, and the ask client beside it.
+  # What the image build runs to install the kit and tehas-forge, the switch
+  # between their two gh, and the ask client beside them.
   "sandbox/kit-install|$TEHAS_HOME/sandbox/kit-install|755"
+  "sandbox/forge-install|$TEHAS_HOME/sandbox/forge-install|755"
+  "sandbox/forge-switch|$TEHAS_HOME/sandbox/forge-switch|755"
   "sandbox/tehas-ask|$TEHAS_HOME/sandbox/tehas-ask|755"
   "sandbox/tehas-git-credential|$TEHAS_HOME/sandbox/tehas-git-credential|755"
   "sandbox/npm/playwright/package.json|$TEHAS_HOME/sandbox/npm/playwright/package.json|644"
@@ -957,11 +961,12 @@ login_fix=$(TEHAS_RELEASE_REPO=${TEHAS_RELEASE_REPO:-} "$loaded_console" update 
 program_puts=()
 program_stamps=()
 gate_store=$TEHAS_HOME/libexec/store
-compiled=(console analytics tehas-mcp store attach tehas-dispatch tehas-cycle)
+compiled=(console analytics tehas-mcp store attach tehas-dispatch tehas-cycle tehas-forge)
 compiled+=(${featured_programs[@]+"${featured_programs[@]}"})
 # The compiled programs first, the console, analytics, the MCP server, the
 # store and the attachment checker, the members of the Cargo workspace in
-# console/: a build that fails must
+# console/. tehas-forge is one of them for the sandbox image alone: build.sh
+# takes it from libexec/, and nothing on the host runs it. A build that fails must
 # leave the host as it was, so every program that is due is built before any is
 # installed. What is
 # installed is judged without building: by the checksum of every file the

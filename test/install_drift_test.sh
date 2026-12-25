@@ -173,13 +173,9 @@ build --release --locked --offline --quiet --manifest-path $fixture/console/Carg
 build --release --locked --offline --quiet --manifest-path $fixture/console/Cargo.toml --target-dir $T/target -p store
 build --release --locked --offline --quiet --manifest-path $fixture/console/Cargo.toml --target-dir $T/target -p attach
 build --release --locked --offline --quiet --manifest-path $fixture/console/Cargo.toml --target-dir $T/target -p tehas-dispatch
-build --release --locked --offline --quiet --manifest-path $fixture/console/Cargo.toml --target-dir $T/target -p tehas-cycle"
-t_eq "$(stat -c %a "$th/libexec/tehas-mcp")" 755
-t_eq "$(stat -c %a "$th/libexec/tehas-dispatch")" 755
-t_eq "$(stat -c %a "$th/libexec/tehas-cycle")" 755
-t_eq "$(stat -c %a "$th/libexec/attach")" 755
-t_eq "$(stat -c %a "$th/libexec/store")" 755
-t_eq "$(stat -c %a "$th/libexec/console")" 755
+build --release --locked --offline --quiet --manifest-path $fixture/console/Cargo.toml --target-dir $T/target -p tehas-cycle
+build --release --locked --offline --quiet --manifest-path $fixture/console/Cargo.toml --target-dir $T/target --target x86_64-unknown-linux-musl -p tehas-forge"
+for prog in tehas-mcp tehas-dispatch tehas-cycle tehas-forge attach store console; do t_eq "$prog $(stat -c %a "$th/libexec/$prog")" "$prog 755"; done
 t_eq "$(cat "$th/libexec/console")" "a console built from source"
 t_eq "$(stat -c %a "$th/libexec/analytics")" 755
 t_eq "$(cat "$th/libexec/analytics")" "an analytics built from source"

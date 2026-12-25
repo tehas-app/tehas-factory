@@ -24,6 +24,8 @@ pub enum State {
     AnalyticsDb,
     /// Held while a program opens the analytics database.
     AnalyticsLock,
+    /// The events the analytics program has not written yet, a file each.
+    AnalyticsSpool,
     /// What says an issue's comment-approval reply was told, `<issue>.said`
     /// each.
     Approval,
@@ -33,6 +35,8 @@ pub enum State {
     BotLogin,
     /// What the last poll logged of the branch check.
     BranchCheck,
+    /// The commit the branch check was last read red on.
+    BranchRed,
     /// The last result of `tehas check-product`.
     CheckProduct,
     /// Held while `tehas clean` runs.
@@ -51,6 +55,8 @@ pub enum State {
     DispatchAgain,
     /// Held while a poll reads.
     DispatchLock,
+    /// Held while a person's `journal-settle` runs.
+    ByHandLock,
     /// The start of the lock's hold a hanging poll was last said for.
     DispatchStuck,
     /// When the poll that holds the lock took it.
@@ -68,6 +74,8 @@ pub enum State {
     AdapterWrites,
     /// The messages `tehas host-message` keeps.
     HostMessages,
+    /// The open actions of the journal the last poll said it waits for.
+    JournalWaits,
     /// The pins of the state labels to their node ids.
     LabelPins,
     /// The budgets, health states and failed calls of the code host's
@@ -105,6 +113,13 @@ pub enum State {
     PublishLock,
     /// The record of a sandbox that cannot push.
     PushFault,
+    /// The tree and the log of the push probe that runs now.
+    PushProbe,
+    /// Held while a push probe runs.
+    PushProbeLock,
+    /// The exit status of the last push probe the poll started, until a poll
+    /// has said it.
+    PushProbeRc,
     /// The local records of starts a read-only host made.
     ReadOnly,
     /// The writes a read-only host did not make.
@@ -133,6 +148,10 @@ pub enum State {
     UpdatePending,
     /// The cleaner's record of its last upkeep.
     Upkeep,
+    /// The signed vetted list a host before 2.3 accepted, its bytes as the
+    /// signing repository released them. Read, never written: a host that
+    /// goes back finds it as it left it.
+    OlderVettedList,
     /// The signed vetted list the host accepted at its last `tehas update`,
     /// its bytes as the signing repository released them.
     VettedList,
@@ -153,10 +172,12 @@ impl State {
             State::AccountIds => "state/account-ids",
             State::AnalyticsDb => "state/analytics.db",
             State::AnalyticsLock => "state/analytics.db.lock",
+            State::AnalyticsSpool => "state/analytics.db.spool",
             State::Approval => "state/approval",
             State::Backups => "state/backup",
             State::BotLogin => "state/github/login",
             State::BranchCheck => "state/branch-check",
+            State::BranchRed => "state/branch-red.json",
             State::CheckProduct => "state/check-product.json",
             State::CleanLock => "state/clean.lock",
             State::CodeIndex => "state/index",
@@ -166,6 +187,7 @@ impl State {
             State::CodeIndexState => "state/index.json",
             State::DispatchAgain => "state/dispatch.again",
             State::DispatchLock => "state/dispatch.lock",
+            State::ByHandLock => "state/by-hand.lock",
             State::DispatchStuck => "state/dispatch.stuck",
             State::DispatchTaken => "state/dispatch.taken",
             State::EgressLock => "state/egress.lock",
@@ -174,6 +196,7 @@ impl State {
             State::AdapterFailures => "state/adapter-failures",
             State::AdapterWrites => "state/adapter-writes.log",
             State::HostMessages => "state/host-messages.json",
+            State::JournalWaits => "state/journal-waits",
             State::LabelPins => "state/labels",
             State::Ledger => "state/ledger.json",
             State::LedgerLock => "state/ledger.lock",
@@ -190,6 +213,9 @@ impl State {
             State::PlatformNewest => "state/platform-newest",
             State::PublishLock => "state/publish.lock",
             State::PushFault => "state/push-fault.json",
+            State::PushProbe => "state/push-probe",
+            State::PushProbeLock => "state/push-probe.lock",
+            State::PushProbeRc => "state/push-probe.rc",
             State::ReadOnly => "state/read-only",
             State::ReadOnlyLog => "state/read-only.log",
             State::Refined => "state/refined.jsonl",
@@ -204,10 +230,11 @@ impl State {
             State::UpdateLock => "state/update.lock",
             State::UpdatePending => "state/update-pending",
             State::Upkeep => "state/upkeep.json",
-            State::VettedList => "state/vetted/plugins.json",
-            State::VettedBundle => "state/vetted/plugins.json.sig",
-            State::VettedListStaging => "state/vetted/plugins.json.new",
-            State::VettedBundleStaging => "state/vetted/plugins.json.sig.new",
+            State::OlderVettedList => "state/vetted/plugins.json",
+            State::VettedList => "state/vetted/plugins-v2.json",
+            State::VettedBundle => "state/vetted/plugins-v2.json.sig",
+            State::VettedListStaging => "state/vetted/plugins-v2.json.new",
+            State::VettedBundleStaging => "state/vetted/plugins-v2.json.sig.new",
         }
     }
 }
@@ -538,10 +565,12 @@ mod tests {
             (State::AccountIds, "/h/state/account-ids"),
             (State::AnalyticsDb, "/h/state/analytics.db"),
             (State::AnalyticsLock, "/h/state/analytics.db.lock"),
+            (State::AnalyticsSpool, "/h/state/analytics.db.spool"),
             (State::Approval, "/h/state/approval"),
             (State::Backups, "/h/state/backup"),
             (State::BotLogin, "/h/state/github/login"),
             (State::BranchCheck, "/h/state/branch-check"),
+            (State::BranchRed, "/h/state/branch-red.json"),
             (State::CheckProduct, "/h/state/check-product.json"),
             (State::CleanLock, "/h/state/clean.lock"),
             (State::CodeIndex, "/h/state/index"),
@@ -551,6 +580,7 @@ mod tests {
             (State::CodeIndexState, "/h/state/index.json"),
             (State::DispatchAgain, "/h/state/dispatch.again"),
             (State::DispatchLock, "/h/state/dispatch.lock"),
+            (State::ByHandLock, "/h/state/by-hand.lock"),
             (State::DispatchStuck, "/h/state/dispatch.stuck"),
             (State::DispatchTaken, "/h/state/dispatch.taken"),
             (State::EgressLock, "/h/state/egress.lock"),
@@ -559,6 +589,7 @@ mod tests {
             (State::AdapterFailures, "/h/state/adapter-failures"),
             (State::AdapterWrites, "/h/state/adapter-writes.log"),
             (State::HostMessages, "/h/state/host-messages.json"),
+            (State::JournalWaits, "/h/state/journal-waits"),
             (State::LabelPins, "/h/state/labels"),
             (State::Ledger, "/h/state/ledger.json"),
             (State::LedgerLock, "/h/state/ledger.lock"),
@@ -573,6 +604,9 @@ mod tests {
             (State::PlatformNewest, "/h/state/platform-newest"),
             (State::PublishLock, "/h/state/publish.lock"),
             (State::PushFault, "/h/state/push-fault.json"),
+            (State::PushProbe, "/h/state/push-probe"),
+            (State::PushProbeLock, "/h/state/push-probe.lock"),
+            (State::PushProbeRc, "/h/state/push-probe.rc"),
             (State::ReadOnly, "/h/state/read-only"),
             (State::ReadOnlyLog, "/h/state/read-only.log"),
             (State::Refined, "/h/state/refined.jsonl"),
@@ -587,12 +621,16 @@ mod tests {
             (State::UpdateLock, "/h/state/update.lock"),
             (State::UpdatePending, "/h/state/update-pending"),
             (State::Upkeep, "/h/state/upkeep.json"),
-            (State::VettedList, "/h/state/vetted/plugins.json"),
-            (State::VettedBundle, "/h/state/vetted/plugins.json.sig"),
-            (State::VettedListStaging, "/h/state/vetted/plugins.json.new"),
+            (State::OlderVettedList, "/h/state/vetted/plugins.json"),
+            (State::VettedList, "/h/state/vetted/plugins-v2.json"),
+            (State::VettedBundle, "/h/state/vetted/plugins-v2.json.sig"),
+            (
+                State::VettedListStaging,
+                "/h/state/vetted/plugins-v2.json.new",
+            ),
             (
                 State::VettedBundleStaging,
-                "/h/state/vetted/plugins.json.sig.new",
+                "/h/state/vetted/plugins-v2.json.sig.new",
             ),
         ];
         for (s, want) in cases {

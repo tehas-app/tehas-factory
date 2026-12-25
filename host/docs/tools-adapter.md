@@ -130,9 +130,9 @@ in 2.1, with the project's id held, as the rest of this section says. Two
 roads lead here: a host updated from 2.1 before its adapter host is set up,
 which in 2.2 keeps it, and a first `tehas setup`, which always runs before
 root's `bootstrap.sh plugins` step. One line on standard error says why, and for what the
-app mints: over every repository it is installed on, with every permission it
-holds, for the host's own token, and for `TEHAS_REPO` alone for every other
-token. While a host token minted that way is kept, each command that is handed
+app mints: always for `TEHAS_REPO` alone, and for the host's own token with
+every permission the app holds. While a host token minted that way is kept,
+each command that is handed
 it asks the adapter host once first, where a socket directory is set. When the
 host answers, its token replaces the kept one and nothing more is said of it.
 Where no host takes the call, the kept token is handed out and the command says
@@ -146,9 +146,9 @@ not be reached, or it refused) ends the command with exit 1 and the host's
 line: nothing is kept and the app mints nothing in this process. Only a
 refusal, or an answer the host could not read, is followed by the question of
 which write the app lacks; a time out or an unreachable code host is not. On that road the
-host's own token asks nothing at the mint: its body is empty and the code host gives it
-the permissions the installation holds, over every repository the app is
-installed on, and an app that holds fewer permissions than the manifest asks
+host's own token names `TEHAS_REPO` at the mint and no permission: the code
+host gives it the permissions the installation holds, on that repository
+alone, and an app that holds fewer permissions than the manifest asks
 still gets it. On both roads the tokens given to containers are narrowed: their
 ask names one repository and the container's own permissions and nothing else,
 and the adapter refuses a mint that names a permission the installation does not
@@ -171,7 +171,15 @@ again when fewer than 10 minutes are left; one command makes it at a time.
 Until then the kept token is used without asking the code host: when the app loses
 `TEHAS_REPO`, or is installed again, commands fail with the old token for up
 to 50 minutes. Removing `~/tehas/state/github/token` and
-`~/tehas/state/adapter-cycle/token` makes the next command make a new one.
+`~/tehas/state/adapter-cycle/token` makes the next command make a new one. Do
+so too after you change `TEHAS_REPO` by hand, with the `token` file of each
+`adapter-*` folder there and of `git-read` and `git-push`: a kept token is for
+the old repository.
+`tehas setup --force` drops them itself.
+After it makes another app, what the earlier app did counts as done by a
+stranger: where it took `tehas:ready` off as it started an issue, that reads as
+a removal that ended the approval, for `tehas start` too. A fresh
+`tehas:ready` by an allowed account is the way, once for each such issue.
 The web token and the token go to curl on its standard input, never on its
 command line. Without `--check` it prints the token and nothing else. `--check`
 is [tehas adapter check](#tehas-adapter-check); it mints nothing and prints
@@ -231,7 +239,8 @@ refused until the installation is given the permission. A rate limit, or any
 other failure, ends 1 and nothing is lent for that call.
 With an upstream named the command refuses `--lend` with 78, for the
 supervisor needs no token there: its calls carry a scope word, and the
-upstream lends each one what the word stands for. `--lend --check` names the permissions the installation lacks.
+upstream lends each one what the word stands for, or the less of `session`
+where it refuses the word ([its known limits](/contract#amended-for-23)). `--lend --check` names the permissions the installation lacks.
 
 `--read` makes a token of Contents, Issues and Pull requests read on
 `TEHAS_REPO` alone, for the plugin gate's reads, kept in
@@ -313,26 +322,32 @@ writes are held to the relay's rules, and the two roads keep one state: the
 50 count every write of the cycle on both, a pull request's writes through
 forge.sock among them; an issue one road opened may be edited through the
 other; and a second open of a title whose first open's end is not known is
-held on both. Both hold each write to the project's id on record, so a
+held on both, for the rest of the cycle, unless a search finds the first. The
+issue is told the titles of such opens when the cycle ends. Both hold each write to the project's id on record, so a
 project deleted and made again under its name is written on through
-neither. A write the rules forbid says which rule in one word (`spent`,
+neither. Two of the calls send nothing to the code host, the address of an
+issue or a pull request of the project by its number and the address of the
+project itself: they are lent no token and carry no scope word, and another
+project's address is refused. A write the rules forbid says which rule in one word (`spent`,
 `comment-scope` or `edit-scope`). Behind an upstream no token of the
-factory's is lent: each call of a cycle, a planning turn or a session on the
+factory's is lent: every other call of a cycle, a planning turn or a session on the
 app's token carries a scope word, and the adapter host bounds it, a cycle's
 calls on the issue write ports to Issues write and every other call to the
-permissions of `--lend`. An upstream that does not know the words refuses the call, and the container is
+permissions of `--lend`, or to those of `session` where the upstream refuses that word. An upstream that
+does not know the words refuses a cycle's issue writes and every call of a session that may merge, and the container is
 told `not-served` ([its known limits](/contract#amended-for-23)). A planning turn's and
 a dev session's containers have one of their own, served by `tehas plan` and
 `tehas dev` as the session, on the direct path with the `--lend` token too: the writes of
 changes its scope allows, held to the project's id on record and to no rule
 of the relay's. A session on a person's token has one too, served as that
-person: each call carries the person's own token, read at that call from the
+person: each call but those two addresses carries the person's own token, read at that call from the
 login's folder, never the `--lend` one, behind an upstream too, where it
 carries no scope word and is never told `not-served`; and what it writes is the person's
 own, never marked as the factory's. A label or a comment of it that could
 start work is refused with a word of its own (`person-mark`, `person-start`
 or `person-retry`). The client
-for it is [tehas-forge](#tehas-forge), which no image has yet.
+for it is [tehas-forge](#tehas-forge), which the image has. A container's
+`gh` is still the plugin's.
 
 What an agent can use today in a cycle's container is `gh issue create`,
 `gh issue edit` and `gh issue comment`: these write through the host, which
@@ -388,15 +403,33 @@ that the adapter answered with a 5xx, or whose connection broke after it was mad
 (a reset, an EOF, a GOAWAY, a closed connection), is kept as `unknown`, not as
 failed: it may have reached the code host, so it is read again (a comment by its body, a label by
 name) before it is ever sent again. Found there, it is done and not sent; not
-found, it is sent once; a read that failed sends nothing until a later read.
+found by a read that began after the adapter's settle time, it is sent once; a
+read before that, or one that failed, sends nothing until a later read. Only a
+write that sets a state, such as a label, may go again at once.
 Such a write stays `unknown` when gh's error also says `rate limit`: a 5xx, a
 time-out or a reset beats the limit's words, because the code host may have taken it.
 
 ## tehas-forge
 
-tehas-forge is the program a container asks forge.sock with. No host and no
-image has it yet, and its commands may still change. `tehas-forge help` lists
-them, and `tehas-forge <noun> <verb> --help` says what one does:
+tehas-forge is the program a container asks forge.sock with. The sandbox image
+has it at `/opt/tehas/forge/tehas-forge`, outside `PATH`, and its commands may
+still change. `/opt/tehas/forge/tehas-forge --version` names the release the
+image was built from. A host has the program in `~/tehas/libexec/` only for
+`sandbox/build.sh` to put it into the image: an update that brings another one
+builds the image again, and a host without one builds an image without it,
+which the build says. The program is static, so an instance's own layer may
+stand on any libc.
+
+`gh` in the image is a switch, `/opt/tehas/forge/switch`. It runs the
+plugin's `gh`, and tehas-forge under the name `gh` only where `TEHAS_GH` is
+`forge`; any other word is the plugin's. No container is given the variable, so
+`gh` is the plugin's in all of them. A dev session keeps the plugin's `gh`
+through 2.3; that changes in 2.4. An image without tehas-forge, or without a
+kit, has no switch. `api/commands.txt` lists `TEHAS_GH` and the `gh` commands
+tehas-forge is to answer under that name, marked `building=tehas-forge`: neither
+is public yet, and both may change.
+
+`tehas-forge help` lists the commands, and `tehas-forge <noun> <verb> --help` says what one does:
 
 | Command | What it asks |
 | --- | --- |
@@ -407,7 +440,12 @@ them, and `tehas-forge <noun> <verb> --help` says what one does:
 | `blueprint search WORDS [--json] [--limit COUNT] [--state open\|closed\|all]` | the first issues with these words, open ones without a state |
 | `blueprint view N [--json]` | an issue, without its comments |
 | `change comment N --body-file FILE [--json]` | a comment on a pull request |
-| `site version [--json]` | nothing: the versions of the program, of its answers and of the adapter's world |
+| `code facts [--json]` | the project: its name, its default branch, and whether it is public and archived |
+| `code merge-ways [--json]` | the ways the project's settings let a pull request merge |
+| `site version [--json]` | nothing: the release the program is of, and the versions of its answers and of the adapter's world |
+| `ticket marks [--json] [--limit COUNT]` | the project's labels, tehas's own by what they mean; one with a name tehas does not take is left out, and nothing says so |
+| `ticket recent [--json] [--limit COUNT] [--state open\|closed\|all]` | the issues that changed last, open ones without a state |
+| `ticket view KEY [--json]` | an issue as a ticket: its labels, type, milestone, parts and blockers |
 
 `--body-file -` is standard input. A file is read whole before the program
 connects; one that cannot be read, is no UTF-8 text, does not fit a call (960
@@ -419,8 +457,9 @@ apart: a flag before it whose value was forgotten would swallow it. So
 as `--title=--x`. (gh itself takes the next word whatever it is.) The words of
 a search are no flag's value: where they begin with a dash, a space goes before
 it, as in `blueprint search " -draft"`. `--limit` is 100 without the flag. More
-comments than the limit are `unread cut`, never a shortened list; a search
-answers its first hits, with `more` true where there are others.
+comments or labels than the limit are `unread cut`, never a shortened list; a
+search and `ticket recent` answer the first ones, with `more` true where there
+are others.
 
 An answer is one line of JSON on standard output, with `--json` or without
 it: `forge`, the version of the answers, `port` and `method`, the call that
@@ -466,19 +505,148 @@ printed and the status is 0. One that is open but not for writing
 (`1</dev/null`) ends with 0 and nothing printed too.
 
 Run as `gh` it stands in for gh 2.107.0 for the lines a cycle's driver runs.
-`gh --version` answers in one line, with the program's own name beside the
-version. Every other line is refused with 64 today, a status gh itself does
-not have. So it makes no write yet. gh itself, which it is to follow, does not
-say that a write is made when it cannot print the answer: on a full standard
-output it ends with 0 and prints no address, and on a closed pipe the signal
-ends it, 141 in a shell, with no line. After either, read before you ask again.
+Today it serves the reads of issues, of pull requests, their checks, workflow
+runs, labels' names and the project, and the writes of issues, labels and pull requests:
+
+| Line | Fields |
+| --- | --- |
+| `issue view N` | none: the plain text |
+| `issue view N --json FIELDS` | `author`, `body`, `createdAt`, `labels`, `number`, `state`, `title`, `updatedAt`, `url`; or `comments` alone |
+| `issue list [--state S] --limit N --json FIELDS` | `number`, `state`, `title`, `url` |
+| `issue list --search WORDS [--state S] --limit N --json FIELDS` | the same |
+| `pr view N [-R OWNER/NAME] --json FIELDS [--jq .state]` | `author`, `baseRefName`, `body`, `createdAt`, `headRefName`, `headRefOid`, `isCrossRepository`, `isDraft`, `labels`, `mergeStateStatus`, `mergeable`, `number`, `state`, `title`, `updatedAt`, `url`; or `comments` or `reviews` alone; `--jq .title` too |
+| `pr view --json number` | `number`, of the pull request of the branch that is checked out |
+| `pr list [--state S] [--head BRANCH] --limit N --json FIELDS` | `baseRefName`, `body`, `headRefName`, `headRefOid`, `headRepository`, `isCrossRepository`, `labels`, `number`, `state`, `title`, `url` |
+| `pr diff N` | none: the diff, byte for byte |
+| `pr checks N [-R OWNER/NAME] [--json FIELDS]` | `bucket`, `name`, `state`; without `--json` a line for each check |
+| `run list --branch BRANCH --limit 1 --json FIELDS` | `conclusion`, `databaseId`, `status`, `url` |
+| `run view N --json FIELDS` | `conclusion`, `status` |
+| `label list --limit N --json name` | `name` |
+| `repo view --json FIELDS [--jq .defaultBranchRef.name]` | `defaultBranchRef`, `mergeCommitAllowed`, `nameWithOwner`, `rebaseMergeAllowed`, `squashMergeAllowed`, `url` |
+| `api repos/OWNER/NAME --jq .private` | none: `true` or `false`, for the container's own project alone |
+| `api graphql [--hostname HOST] -f NAME=VALUE... [-F number=N] -f query=TEXT` | the two questions with which pi-rukas finds its own comments on an issue, each in its exact text, and no other |
+| `issue create --title TITLE --body-file FILE` | none: prints the issue's address. With `--label` it ends with 10: create it without a label, and a person or the factory labels it |
+| `issue comment N --body-file FILE` | none: prints the comment's address |
+| `issue edit N (--body-file FILE \| --add-label NAME \| --remove-label NAME)` | none: one change a line, prints the issue's address |
+| `pr create --title TITLE [--head [BASE...]BRANCH] [--base BASE] (--body-file FILE \| --body TEXT) [--draft]` | none: prints the pull request's address |
+| `pr comment N --body-file FILE` | none: prints the comment's address |
+| `pr edit N --body-file FILE` | none: prints the pull request's address |
+| `pr merge N (--squash \| --merge \| --rebase) --match-head-commit COMMIT [--delete-branch] [--subject TEXT]` | none, and prints nothing |
+| `pr ready N [--undo]`, `pr edit N` with `--add-label` or `--remove-label` | none yet: each ends with 10 and asks nothing |
+| `label create NAME --color HEX [--description TEXT] --force` | none, and prints nothing. Without `--force` it ends with 10: a person or the factory makes the label |
+| `--version` | none: one line, with the program's own name beside the version |
+
+The fields and their forms are gh's. What the adapter does not give is left
+out, never made up; `tehas-forge help gh` lists it. So the plain view of an
+issue has no `projects:` and no `blocking:` line, for an empty one would say
+that there are none. The `url` of `repo view` and of `issue list --search` is
+the address the adapter gives, for which nothing is asked of the code host.
+Where the adapter has none the field is left out, one line on standard error
+says so, and the status stays 0. These differ from gh too:
+
+- `issue list` without `--search` has the issue that changed last first, where
+  gh has the newest.
+- `--search` takes words alone. A line with a qualifier (`in:title`), a word
+  left out (`-word`), a phrase in quotes, `AND`, `OR` or `NOT` is refused with
+  64. It looks in titles and texts, where gh looks in comments too, and the adapter leaves out
+  a word it cannot send and cuts a long search, which finds more.
+- A line whose call the host's adapter does not serve ends with 10, a status gh
+  does not have. Nothing was changed, and asking again does not help. A write
+  that may have been made never ends with 10.
+- `label list` prints the names as the code host has them. A label with no
+  name, or with a name that is too long or has a control character, is left
+  out: one line on standard error counts such labels, and the status is 5. A
+  project with more than 1000 labels ends with 1 and prints nothing. Where the
+  adapter does not give the names, as one made for an older interface does
+  not, the line ends with 10 and nothing is asked of the code host.
+  `ticket marks` is another list: tehas's own labels by what they mean,
+  without those whose name tehas does not take.
+- `--json author` has no `id`: the adapter's is another number than gh's.
+- An author whose account is deleted may be shown as the person `ghost`, where
+  gh shows a program without a name.
+- Logins are in lower case, and `nameWithOwner` is as the instance's settings
+  spell it, or in lower case.
+- The answers are of the container's own project. `GH_REPO` is not looked at,
+  and `-R` (`--repo`) with another project ends with 1.
+- The current folder only says which branch is checked out, from git's own
+  files. The branch's name is taken for its name at the code host; gh reads an
+  upstream of another name from git's settings too.
+- `mergeStateStatus` is `CLEAN` only where the checks of the very commit that
+  `headRefOid` prints passed, or it has none. Checks that run, failed or were
+  cancelled are `UNSTABLE`, required or not. The pull request is read again
+  after its checks: where its head moved, the checks of the new head are read.
+  A read that failed, or a head that keeps moving, is `UNKNOWN`, and one line
+  on standard error says which; where it says that the checks may not be read
+  here, waiting does not help. gh's `HAS_HOOKS` is not told apart.
+- `pr list` reads every pull request that fits and prints the newest. Where
+  more than 1000 fit it ends with 1.
+- `pr checks` ends with 1 where a check failed and with 8 where none did and
+  one has not ended, but with `--json` always with 0, as gh does. Its lines
+  have the name and the bucket and no time, address or description, which one
+  line on standard error says. A conclusion the adapter has no word for is
+  `pending`, never `pass`, and one GitHub calls neutral is `pass`, not
+  `skipping`.
+- `pr diff` prints nothing of a diff that did not come whole, or that is
+  larger than 64 MiB.
+- The state of a review is left out where the adapter has no word for it, as
+  for a dismissed one, and so is the `headRepository` of a pull request from a
+  fork. One line on standard error says so.
+- A `body` of a pull request is without the lines tehas keeps in it for
+  itself, and nothing says that there were any.
+- `labels` of a pull request are left out, and one line on standard error says
+  so. They were not asked for, as the adapter does not give them by name: a
+  missing `labels` does not say that there are none.
+- A number of a pull request is no issue: `issue view` ends with 1.
+- `issue create` with `--label` ends with 10 and opens nothing, for the
+  adapter opens an issue without labels. Create it without one; a person or the
+  factory labels it.
+- `label create` without `--force` ends with 10. gh then leaves a label that is
+  there as it is, and the adapter would change it. A label's name has at most 50
+  letters, digits, spaces and `- _ : . /`; another one ends with 10.
+- In a cycle only its host changes labels: `--add-label`, `--remove-label` and
+  `label create` end with 1 there.
+- The comments' ids of `api graphql` are the program's own, with the issue's
+  number in them, and its cursor is a count. On an issue with more than 1000
+  comments both questions end with 1: a list that is not whole is never told as
+  one's own. The program does not know the project's host, so the one of
+  `--hostname` is not compared with it. These two
+  questions go away when pi-rukas asks `blueprint comments N --mine`.
+- `pr create` opens from a branch of the project that is pushed. It pushes
+  nothing, and without `--base` or `BASE...` it goes into the default branch: a
+  base in git's settings is not looked at.
+- `pr merge` needs `--match-head-commit` with the whole commit id. It merges into
+  the base that the pull request has as it is read, just before. That read is no
+  check of the base: whoever approved a merge into one branch looks at it
+  himself.
+- `pr merge --subject` is refused for a pull request that neither the factory's
+  account nor the asker opened, and nothing is merged. A subject may close
+  issues, and it is mostly the title, which that other account wrote.
+- `pr merge --delete-branch` leaves the branch where the adapter cannot delete it
+  or it is another project's. One line on standard error says so, and the status
+  stays 0. No local branch is deleted.
+- After a merge whose answer is lost the pull request is read once. Where it is
+  merged at that commit into that base the status is 0 and a line says how that
+  is known; else it is 1 and the merge may have been made. It is never asked again.
+- A write is sent once. Where its answer is lost the line on standard error
+  says that it may have been made, and the status is 1: read before you ask
+  again.
+- A control character or an invisible one stands in the plain text as an
+  escape such as `\u{1b}`, and in `--json` as a JSON escape.
+
+Every other line, one with another flag or field too, is refused with 64, a
+status gh itself does not have, and nothing is asked. A write that is made and whose address
+cannot be printed ends with 1 on a full standard output and with 141 on a
+closed pipe, and one line on standard error says that it is made. gh itself
+ends with 0 on a full one, and says so on neither.
 
 | Status | When |
 | --- | --- |
 | 0 | done; also a write that a read-only host did not make |
 | 1 | every other failure |
 | 4 | the credential is no longer good |
+| 5 | a list that is printed and lacks rows; the line on standard error counts them |
 | 8 | checks that have not ended |
+| 10 | a line that is not served here: nothing was changed, and asking again does not help |
 | 64 | a line outside the subset |
 | 141 | standard output closed before all was printed |
 
@@ -508,6 +676,8 @@ of the program's own face and of `gh`.
 | any | frame | `forbidden` | this container may not ask this, or this actor may not do it | 9 | 1 |
 | a write | either | `refused read-only` | read-only: nothing was written | 9 | 0 |
 | a write | frame | `refused invalid` | refused: an input is not valid, for example a tehas marker, a used approval mark, or an edit with no title or body | 1 | 1 |
+| `code-host-writes.merge`, `code-host-writes.merge-as` | frame | `unavailable not-sent timeout not-recorded` | not merged: the factory could not first keep a record of this merge, so nothing was sent. Ask again | 6 | 1 |
+| `code-host-writes.merge`, `code-host-writes.merge-as` | frame | `unavailable maybe-sent timeout earlier-merge` | an earlier merge of this pull request may have been made, and its end is not known, so this one was not sent. Read {it} before you ask again | 7 | 1 |
 | a write | frame | `unavailable not-sent timeout` | did not run this: its time went while it waited. Nothing was written; ask again | 6 | 1 |
 | a read | frame | `unavailable not-sent timeout` | no answer came in time. A read changes nothing: ask again | 6 | 1 |
 | any | frame | `unavailable not-sent unreachable` | not sent: the adapter host or the site could not be reached, or the host's places are all taken. Ask again | 6 | 1 |
@@ -517,12 +687,16 @@ of the program's own face and of `gh`.
 | `blueprint-writes.open-blueprint` | typed | `unavailable maybe-sent`, `unread` | may have opened the issue, and its end is not known: {line}. Look through the open issues for its title before you ask again | 5, 7 | 1 |
 | `blueprint-writes.edit`, `blueprint-writes.comment` | typed | `unavailable maybe-sent`, `unread` | may have made the {method} of {it}, and its end is not known: {line}. Read {it} before you ask again | 5, 7 | 1 |
 | `blueprint-writes.edit` | typed | `conflict changed` | did not edit {it}: another account changed its title or body after it was read. Read it again | 1 | 1 |
+| `code-host-writes.merge-as` | either | `conflict head-moved` | did not merge {it}: its head does not match --match-head-commit, so nothing was merged | 1 | 1 |
+| `code-host-writes.merge-as` | typed | `conflict changed` | did not merge {it}: it merges into another branch than when it was read. Read it again | 1 | 1 |
+| `code-host-writes.merge-as` | either | `unavailable maybe-sent`, `unread` | the merge of {it} may have been made, and its end is not known: {line}. Look at {it} before you ask again | 5, 7 | 1 |
+| `code-host-writes.merge-as` | either | `no-reply` | the merge of {it} may have been made, and its end is not known: the answer did not come whole. Look at {it} before you ask again | 7 | 1 |
 | a read | frame | `unavailable maybe-sent broken` | the connection to the adapter host broke before the answer came. Read before you ask again | 7 | 1 |
 | a write | either | `unavailable maybe-sent` | may have been written, and its end is not known: {line}. Read before you ask again | 7 | 1 |
 | a write | frame | `unread too-large` | too large: the text, which grows as its mentions are broken, or the answer. It may have been written, and its end is not known. Read before you ask again with a shorter text | 5 | 1 |
 | a write | either | `unread` | may have been written, and its end is not known: {line}. Read before you ask again | 5 | 1 |
 | any | frame | `conflict` | a conflict, and the answer does not say of what. Read it again | 1 | 1 |
-| any | either | `refused unsupported` | not served by this host's adapter yet | 10 | 1 |
+| any | either | `refused unsupported` | not served by this host's adapter; nothing was changed, and asking again does not help | 10 | 10 |
 | any | either | `spent` | the budget is spent until {until} | 8 | 1 |
 | a write | either | `no-reply` | may have been written, and its end is not known: the answer did not come whole. Read before you ask again | 7 | 1 |
 | a read | either | `no-reply` | the answer did not come whole. It is not known, and it is not empty | 5 | 1 |

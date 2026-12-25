@@ -41,6 +41,7 @@ pub fn base() -> Site {
     tehas_ports::fake::World::new().ticket(7, |t| {
         t.title("Count")
             .text(crate::common::WORDS)
+            .seeded(approved_event())
             .marked(Mark::State(State::AwaitingMerge), "alice")
     })
 }
@@ -83,6 +84,7 @@ pub fn head(world: &Site) -> String {
 /// `more` beside the site's own words, the ready pin saved, and the image
 /// that takes --continue-pr.
 pub fn host(name: &str, world: &Site, more: &[&str]) -> Case {
+    ready_known(world);
     let (w, served) = served_world(world, name, 2);
     w.env("TEHAS_BOT_LOGIN", "tehas-bot");
     // The log the console's hand names when it gives a refresh to the

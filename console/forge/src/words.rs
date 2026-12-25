@@ -8,6 +8,9 @@
 //! for the cycle's number, which no reply carries. A `{line}` differs for a
 //! broken connection alone.
 
+use std::io::Error;
+
+use serde::Serialize;
 use tehas_adapter_api::caller::HOST_NOT_MERGEABLE;
 use tehas_adapter_api::sockets::Port;
 use tehas_core::text::hidden;
@@ -69,6 +72,9 @@ pub struct Row {
 
 const EDIT_COMMENT: On = On::Methods(Port::BlueprintWrites, &["edit", "comment"]);
 const EDIT: On = On::Methods(Port::BlueprintWrites, &["edit"]);
+const MERGE: On = On::Methods(Port::CodeHostWrites, &["merge-as"]);
+/// The merges of a change, both of which go through the factory's journal.
+const MERGES: On = On::Methods(Port::CodeHostWrites, &["merge", "merge-as"]);
 const OPEN: On = On::Methods(Port::BlueprintWrites, &["open-blueprint"]);
 
 const fn row(
@@ -149,6 +155,18 @@ pub const ROWS: &[Row] = &[
         "refused: an input is not valid, for example a tehas marker, a used approval mark, or an edit with no title or body",
     ),
     row(
+        MERGES,
+        Some(Form::Frame),
+        &["unavailable not-sent timeout not-recorded"],
+        "not merged: the factory could not first keep a record of this merge, so nothing was sent. Ask again",
+    ),
+    row(
+        MERGES,
+        Some(Form::Frame),
+        &["unavailable maybe-sent timeout earlier-merge"],
+        "an earlier merge of this pull request may have been made, and its end is not known, so this one was not sent. Read {it} before you ask again",
+    ),
+    row(
         On::Writes,
         Some(Form::Frame),
         &["unavailable not-sent timeout"],
@@ -203,6 +221,32 @@ pub const ROWS: &[Row] = &[
         &["conflict changed"],
         "did not edit {it}: another account changed its title or body after it was read. Read it again",
     ),
+    // A change's merge. Its pin is told by the name of gh's flag, which a
+    // caller of that face looks for.
+    row(
+        MERGE,
+        None,
+        &["conflict head-moved"],
+        "did not merge {it}: its head does not match --match-head-commit, so nothing was merged",
+    ),
+    row(
+        MERGE,
+        Some(Form::Typed),
+        &["conflict changed"],
+        "did not merge {it}: it merges into another branch than when it was read. Read it again",
+    ),
+    row(
+        MERGE,
+        None,
+        &["unavailable maybe-sent", "unread"],
+        "the merge of {it} may have been made, and its end is not known: {line}. Look at {it} before you ask again",
+    ),
+    row(
+        MERGE,
+        None,
+        &["no-reply"],
+        "the merge of {it} may have been made, and its end is not known: the answer did not come whole. Look at {it} before you ask again",
+    ),
     // Every other write whose end is not known.
     row(
         On::Reads,
@@ -241,7 +285,7 @@ pub const ROWS: &[Row] = &[
         On::Any,
         None,
         &["refused unsupported"],
-        "not served by this host's adapter yet",
+        "not served by this host's adapter; nothing was changed, and asking again does not help",
     ),
     row(On::Any, None, &["spent"], "the budget is spent until {until}"),
     // The client's own ends.
@@ -290,7 +334,9 @@ pub fn name(end: &End) -> String {
         } => {
             let name = outcome_name(outcome, *form);
             match (outcome, cause) {
-                (Outcome::Forbidden, Some(cause)) => format!("{name} {}", cause.word()),
+                (outcome, Some(cause)) if cause.rides(outcome) => {
+                    format!("{name} {}", cause.word())
+                }
                 _ => name,
             }
         }
@@ -430,6 +476,13 @@ pub fn words(call: &Call, end: &End) -> String {
         .replace("{path}", &path)
 }
 
+/// The words for a write that is made, `call`, and whose answer was not
+/// printed.
+pub(crate) fn unprinted(call: &Call, why: &Error) -> String {
+    let it = call.no.map(|n| format!(" #{n}")).unwrap_or_default();
+    format!("answered, and the write is made, but its answer could not be printed: {why}. Read{it} before you ask again")
+}
+
 /// Whether `c` may stand in no line of ours as it is: a control character, a
 /// separator of lines or paragraphs, or a format character, which is not seen
 /// and may turn the order of a line. [`hidden`] keeps the zero width space and
@@ -438,17 +491,60 @@ pub fn unseen(c: char) -> bool {
     c.is_control() || hidden(c) || matches!(c, '\u{200b}'..='\u{200d}')
 }
 
-/// What a caller typed, fit for one line of ours: what is [`unseen`]
-/// escaped, and [`OLD`] never whole.
-pub fn echoed(typed: &str) -> String {
-    let mut out = String::with_capacity(typed.len());
-    for c in typed.chars() {
+/// `value` as one line of JSON. JSON may hold a DEL, a C1 control or a
+/// character that is [`unseen`] as it is; here each is escaped as JSON has
+/// it, so a site's text moves no terminal, turns no line and hides nothing,
+/// and its value is the same.
+pub(crate) fn json_line(value: &impl Serialize) -> String {
+    // Only a map with a key that is no text fails, and nothing here has one.
+    let json = serde_json::to_string(value).expect("an answer is JSON");
+    let mut out = String::with_capacity(json.len() + 1);
+    for c in json.chars() {
+        if unseen(c) {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                out += &format!("\\u{unit:04x}");
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out.push('\n');
+    out
+}
+
+/// A site's text for one line of plain text: what is [`unseen`] escaped, a
+/// line's end among it.
+pub(crate) fn one_line(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
         if unseen(c) {
             out.extend(c.escape_default());
         } else {
             out.push(c);
         }
     }
+    out
+}
+
+/// A site's text of several lines: as [`one_line`], but tabs and the ends of
+/// its lines stay.
+pub(crate) fn lines(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.chars().peekable();
+    while let Some(c) = rest.next() {
+        let stays = matches!(c, '\n' | '\t') || (c == '\r' && rest.peek() == Some(&'\n'));
+        if unseen(c) && !stays {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// What a caller typed, fit for one line of ours: what is [`unseen`]
+/// escaped, and [`OLD`] never whole.
+pub fn echoed(typed: &str) -> String {
     let (head, tail) = OLD;
-    out.replace(&format!("{head} {tail}"), &format!("{head}\\u{{20}}{tail}"))
+    one_line(typed).replace(&format!("{head} {tail}"), &format!("{head}\\u{{20}}{tail}"))
 }

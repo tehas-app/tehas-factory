@@ -1,5 +1,5 @@
 //! Guards on what the program can reach: one socket, connected to in one
-//! place, one file opened to be read, no network, no environment, no
+//! place, files opened in one place and to be read, no network, no environment, no
 //! process, no token's folder, no file written, and the dependencies it says
 //! it has.
 
@@ -56,7 +56,9 @@ const NEVER: &[&str] = &[
 /// All that the program takes of std, in full: a module here is taken whole.
 /// `File` and `UnixStream` reach further than their one use, see [`USES`].
 const STD: &[&str] = &[
+    "std::collections::BTreeMap",
     "std::env::args_os",
+    "std::env::current_dir",
     "std::ffi::OsStr",
     "std::ffi::OsString",
     "std::fs::File",
@@ -68,6 +70,7 @@ const STD: &[&str] = &[
     "std::marker::PhantomData",
     "std::mem::replace",
     "std::num::NonZeroU32",
+    "std::num::NonZeroU64",
     "std::os::unix::net::UnixStream",
     "std::path::Path",
     "std::path::PathBuf",
@@ -228,7 +231,7 @@ fn a_reach_in_other_words_is_seen() {
 
 #[test]
 fn the_program_connects_and_opens_a_file_in_one_place_each() {
-    for ((name, one), file) in USES.into_iter().zip(["native/verbs.rs", "client.rs"]) {
+    for ((name, one), file) in USES.into_iter().zip(["file.rs", "client.rs"]) {
         let mut places = Vec::new();
         for (path, text) in source() {
             places.extend(uses(&text, name).into_iter().map(|did| (path.clone(), did)));
@@ -287,7 +290,7 @@ fn the_program_takes_only_these_things_of_the_crates_that_reach_further() {
             "tehas_adapter_api::sockets::Port",
             "tehas_adapter_api::typed::{decode, encode}",
             "tehas_core::exit::CLOSED",
-            "tehas_core::sandbox::{FORGE_DIR, FORGE_SOCKET}",
+            "tehas_core::sandbox::{FORGE_DIR, FORGE_RELEASE, FORGE_SOCKET}",
             "tehas_core::text::hidden",
             "tehas_core::time::iso",
             "tehas_forge_supervise::allow::row_of",

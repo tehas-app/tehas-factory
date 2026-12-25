@@ -2726,7 +2726,8 @@ fn an_update_says_that_two_ids_of_the_app_differ_and_goes_on() {
 
 /// The releases as they were published, by the words their files begin with,
 /// and those to come from v2.2.0-beta.1 on: v2.2.0-alpha.7 and all before it have the older file
-/// alone, 2.2 from v2.2.0-alpha.8 on has both, and 2.3 has the new one alone.
+/// alone, 2.2 from v2.2.0-alpha.8 on has both. The last stands here with the new one
+/// alone, which an update takes too.
 const PUBLISHED: &[(&str, &[&str])] = &[
     ("v2.0.1", &["tehas"]),
     ("v2.1.4", &["tehas"]),

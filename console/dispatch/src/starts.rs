@@ -18,6 +18,7 @@ pub fn code_of(text: &str) -> &'static str {
     const ARMS: &[(&str, &str)] = &[
         ("not in the start order", code::NOT_IN_ORDER),
         ("its cycle is still running", code::RUNNING),
+        ("its refresh waits: ", code::RUNNING),
         ("a planning session is open", code::PLANNING),
         ("a closed issue is never taken", code::CLOSED),
         ("it is a pull request", code::NOT_ISSUE),
@@ -62,6 +63,9 @@ pub fn code_of(text: &str) -> &'static str {
         ("who may not authorise work here", code::NOT_ALLOWED),
         ("not an allowed account", code::NOT_ALLOWED),
         ("was taken off by", code::LABEL_OFF),
+        ("was taken off its epic", code::LABEL_OFF),
+        // Its title or text, or that it was opened again.
+        ("was approved again, but", code::TEXT_CHANGED),
         ("from the millwright", code::MILLWRIGHT),
         ("from the bot starts nothing", code::NOT_ALLOWED),
         ("tehas:ready was applied by", code::NOT_ALLOWED),
@@ -100,6 +104,7 @@ mod tests {
         for (line, want) in [
             ("wait #8: not in the start order (--only)", code::NOT_IN_ORDER),
             ("wait #8: its cycle is still running", code::RUNNING),
+            ("wait #8: its refresh waits: a cycle runs on it", code::RUNNING),
             ("skip #8: the answer of tehas-bot is a plugin's, and no plugin answers a question in this release", code::QUESTION),
             ("skip #8: a planning session is open on it; end it first", code::PLANNING),
             ("skip #8: it is closed, and a closed issue is never taken", code::CLOSED),
@@ -110,6 +115,8 @@ mod tests {
             ("hold #8: its last cycle parked on underspecified and the body has not changed since", code::PARKED),
             ("clear #8: tehas:ready off, applied by 'mallory' who may not authorise work here", code::NOT_ALLOWED),
             ("skip #8: tehas:ready was taken off by 'bob' since it was applied", code::LABEL_OFF),
+            ("wait #8: the label was taken off its epic #5 by 'bob' after the approval it rests on", code::LABEL_OFF),
+            ("wait #8: its epic #5 was approved again, but it was opened again after that approval", code::TEXT_CHANGED),
             ("wait #8: its approval could not be read", code::UNREADABLE),
             (
                 "skip #8: its text holds no `spec` block for the lean driver to read: it is not there",

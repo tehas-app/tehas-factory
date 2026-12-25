@@ -27,6 +27,9 @@ and a tarball packed without one has none.
 `install.sh` makes and migrates the host's database with the store, so a
 tarball without it installs only on a host that has one.
 
+`--forge` is `tehas-forge`, packed as `libexec/tehas-forge`, for the sandbox
+image ([tehas-forge](/tools-adapter#tehas-forge)).
+
 `--arch` names the architecture the release is for, `x86_64` (the default) or
 `aarch64`, and nothing else is accepted: it is the middle of the tarball's name
 and it says which e_machine every program given has to have, so a console built
@@ -86,7 +89,7 @@ unpacks it and runs `./install.sh` from inside, as they would from a checkout.
 is nothing in the tarball to build from and nothing to check out, and
 [The host](/host#configuration-comes-from-git) tells how a checkout installs the
 console by building it instead. The `VERSION` file is what makes that install
-say which release it is: the version `tehas api` and the footer of every page
+say which release it is: the version `tehas api`, `tehas version` and the footer of every page
 read is the `version.txt` that `install.sh` writes beside the pages, and a tree
 with no git has no commit to write, so it writes the tag from `VERSION`.
 
@@ -324,10 +327,11 @@ tools when its tag moves, on its next `bootstrap.sh user`.
 ### The release workflow
 
 `.github/workflows/release.yml` runs on the push of a `vX.Y.Z` tag, or of a
-prerelease tag (below), on a clean
-GitHub-hosted runner (`ubuntu-24.04`), not on the organisation's own runners
-that pull requests run on. The job installs what it builds and signs with:
-minisign at a pinned version and hash, jq and rustup at the versions and
+prerelease tag (below), on clean
+GitHub-hosted runners (`ubuntu-24.04`), not on the organisation's own runners
+that pull requests run on. The job `build` builds and packs, and the job
+`release` signs and publishes, each on a machine of its own. The build job
+installs what it builds with: jq and rustup at the versions and
 hashes `host/versions.env` pins (each download tried again when its transfer
 fails, and checked against its hash), and Rust at its `RUST_VERSION` with the musl
 target, and musl-tools with apt: the static MCP server reaches wasmtime, whose
@@ -337,20 +341,28 @@ tagged tree it checks that the tagged commit is on the default branch `main`,
 or, for an alpha or a beta, on the branch its minor is made on, and that the account that pushed the tag is an admin of the repository, not a
 bot; a tag that fails either check publishes nothing. It builds the console, the
 analytics program, the store, the attachment checker, `tehas-dispatch`,
-`tehas-cycle` and the MCP
-server (static, musl) with `cargo build --release --locked`, all through
+`tehas-cycle`, and the MCP
+server and `tehas-forge` (both static, musl) with `cargo build --release --locked`, all through
 `scripts/build-programs.sh`, the build the release gate's job `build` also runs
 on the same kind of runner, so a commit the gate passed is one the release can
 build. It resolves the pins, runs
 the pack command above (which refuses any program whose e_machine is not the
 one its `--arch` promises) with the front and the plugin engine
-`api/engine/pin` names ("The plugin engine", below), signs each tarball with
-minisign by its exact name, checks each signature against
+`api/engine/pin` names ("The plugin engine", below), and writes the notes of
+the release. It has no secret and only reads the repository. It hands the two
+tarballs and the notes to the release job as an artifact kept for a week, and
+the hash of each as an output of its own.
+
+The release job builds nothing and runs no program of the tree or of the
+build. It checks the tag and who pushed it once more, stops when a release of
+the tag is published already, takes the three files only when they are the ones
+the build gave the hashes of, and writes each `.sha256` itself. With minisign at
+a pinned version and hash it signs each tarball by its exact name, checks each
+signature against
 `host/release/minisign.pub`, and publishes the release with six files for
 each architecture: the two tarballs, each with its `.sha256` and its
-`.minisig`. Nothing else is published beside them. A release through 2.2
-publishes the six; from 2.3 a release publishes the `tehas-factory-` three
-alone. Under its top folder a tarball carries, beside the programs:
+`.minisig`. Nothing else is published beside them. Releases publish these six
+since 2.2. Under its top folder a tarball carries, beside the programs:
 
 | Path | What it is |
 | --- | --- |
@@ -362,6 +374,27 @@ alone. Under its top folder a tarball carries, beside the programs:
 | `libexec/adapter/adapter.wasm` | the adapter's component, as `api/adapter/component.pin` names it |
 | `libexec/adapter/dist/routes.json`, `libexec/adapter/dist/operations.json` | the adapter's route table and its persisted operations, which the host reads beside the component; the pack carries all three from the one checked plugin package and refuses a table whose hash is not the `routes_sha256` of the default entry of the pinned component |
 | `libexec/adapter/kit/` | the release's kit, when the pinned component's package carries one: `kit.json` and the `bin/` of the programs it names, which the pack stages as 644 beside the component and holds to the `kit_sha256` the default entry of the pinned component names; `install.sh` holds the folder to that entry before its first write, installs the kit.json as 644 and each program as 755 in the names of its own table, and sweeps the home's folder when the entry names none |
+
+Before it builds, the workflow compares the public names in `api/` (the
+commands, flags, settings, fields and schemas) with those of the release
+before: the nearest older published release of the same `X.Y`. A draft does not
+count, nor does a tag whose run was stopped, so the next tag still answers for
+the names a stopped one lost. The first release of an `X.Y` has none before
+it, and passes. A `vX.Y.0` and its prereleases may add names; a patch may not.
+A removed name, or any changed one, stops the run before anything is
+published, a bound that only became wider too. The run's summary lists every
+difference and marks each one that stopped it. A list of releases that cannot
+be read stops the run as well, and no input or setting skips the comparison.
+
+After a red run a person decides. A name that went by mistake is put back, and
+the next number is tagged. A break that is wanted needs a reviewed change of
+the check itself, in the workflow or in `console/xtask/src/api_changes.rs`, in
+the commit that is tagged, and a new tag. A published release is never
+withdrawn or made a draft for it.
+
+`cargo xtask api-changes <tag>` compares by hand in a checkout that has the
+tags: with the nearest older tag, as its first line says, or with
+`--published <file>`, the published names one a line, as the workflow does.
 
 The signature of a package covers every file of it, and its comment names
 the file it signs. The two packages hold the same files: the pack reads the
@@ -375,10 +408,11 @@ own, each signed; those releases keep them.
 The adapter's component is read by a job of its own: the job that
 downloads the adapter plugin's released asset, checks its hash and
 unpacks it holds only read access to the repository and waits in no
-approval queue, and hands the component to the release job as an
-artifact kept for a week. The release job checks that file against
-the pin's component hash before the pack, and the pack checks it
-again.
+approval queue, and hands the component to the build job as an
+artifact kept for a week, with one hash over all its files as an
+output. The build job checks the files against that hash and the
+component against the pin's component hash before the pack, and the
+pack checks it again.
 
 The release is made as a draft and published only when every file is on it.
 Everything is fetched, checked and packed before then, and nothing is added
@@ -387,9 +421,14 @@ version.
 The signing key is the secret `MINISIGN_SECRET_KEY` of the repository's
 environment `release`, the whole secret key file, and its password, if it has
 one, is `MINISIGN_PASSWORD`. The environment takes only tags and waits for a
-required reviewer, so the job signs only after a person approves its run under
-"Review deployments". The repository holds no copy of the key outside that
-environment. `SECURITY.md` says how to report a vulnerability. A run that
+required reviewer, so the release job signs only after a person approves its run
+under "Review deployments". The approval is asked for after the build, when the
+packages are made. The notes on a release's page are under no signature: a
+signature covers a package alone. Read them before you approve, above all their
+commands and links: they are `release-notes.md` in the artifact
+`release-packages`, at the foot of the run's page.
+The repository holds no copy of the key outside that environment.
+`SECURITY.md` says how to report a vulnerability. A run that
 cannot sign, or whose signature the key in the tree does not check, publishes
 nothing.
 
@@ -527,25 +566,18 @@ steps:
 2. **The factory.** `api/adapter/component.pin` and `api/plugins-default`
    move together in one pull request, with the release law's constants in
    `console/xtask/src/tag/lane.rs` and a changelog fragment. The first two
-   are gate files, approved by a maintainer. Write the new `tag`, `commit`
-   and `asset-sha256` into `component.pin` by hand. Then
+   are gate files, approved by a maintainer. Write the new `tag`, `commit`,
+   `asset-sha256` and `component-sha256` into `component.pin` by hand. Then
    `cargo xtask adapter-vet --package <tgz> --write` checks the package
-   against them and writes the rest of the pin and the entry. The constants
-   in `lane.rs` are changed by hand. A patch never waits for the tool.
-   - **One exception:** the entry holds the grant `cycle-lend` by hand, since
-     the plugin's manifest does not ask for it yet
-     (tehas-app/tehas-plugin-github#371). The tool lets it stand on the two
-     rows that mint a token, with exactly the permissions the factory lends,
-     and prints a line that says `exception used`. With `--write` it keeps the
-     grant, adds it to no entry that lacks it, and stops without writing when
-     the grant stands in any other way. For a plugin whose manifest asks for
-     the grant itself the tool fails and says to take the exception out: do
-     that in the same pull request, then run it again.
+   against the two sums, refuses one that is not the package's, and writes
+   the entry. It cannot tell a wrong `tag` or `commit`: hold those two to
+   the release's provenance. The constants in `lane.rs` are changed by hand.
+   A patch never waits for the tool.
    - **By hand:** download the release. Check its provenance (the plugin's
      release workflow, the tag, the commit), that the commit is on the
      plugin's main, and every file against the package's index. Stop if the
-     origins, the grants or the world differ from the vetted entry, the
-     exception above aside: a person decides. Then write the values and run
+     origins, the grants or the world differ from the vetted entry: a person
+     decides. Then write the values and run
      the laws of the pin, the entry, the adapter host and the update.
    - **A second read:** a second person or session works out the values
      again. A change that the tool does not call `same`, a return to an
@@ -579,8 +611,8 @@ curl -fsSL https://raw.githubusercontent.com/tehas-app/tehas-factory/main/host/r
 
 From v2.1.0-beta.3 a release publishes its tarballs, their `.sha256` files
 and their `.minisig` files only: the installer is inside each tarball, at
-its `<top>/host/release/install`, and no longer published beside it. A
-release from v2.2.0-alpha.8 through 2.2 publishes six files: the same tree
+its `<top>/host/release/install`, and no longer published beside it. Since
+v2.2.0-alpha.8 a release publishes six files: the same tree
 twice, under `tehas-factory-<version>/` and under `tehas-<version>/`, so a
 host of 2.0 or 2.1 keeps finding the file it asks for.
 get downloads the newest release (or the release or prerelease `--version`

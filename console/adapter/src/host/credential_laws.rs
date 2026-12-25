@@ -54,18 +54,6 @@ const FIVE: [Method; 5] = [
 /// The calls the gate's socket refuses: all but the sign-in.
 const REFUSED: [Method; 4] = [Method::App, Method::IsGroup, Method::Mint, Method::AppMade];
 
-/// The staged release, for a law that needs the released component:
-/// where none stands, the law names itself on the error stream and
-/// stands aside. A law that cannot run is never silent
-/// (tehas-app/tehas-industry#3100).
-fn staged_or_skip(law: &str) -> Option<std::path::PathBuf> {
-    let dir = staged();
-    if dir.is_none() {
-        eprintln!("SKIPPED {law}");
-    }
-    dir
-}
-
 /// The desk of a law, over the held adapter: the component of the
 /// asking laws with no routes file beside it, the way out none and no
 /// settings row, so the guard is all the desk brings to these ends.
@@ -274,8 +262,9 @@ fn five_reach(group: bool) -> tehas_ports::Reach {
 ///
 /// The App call over the rig: the component answers its facts.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_app_call_ends_at_its_facts_over_the_rig() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     let rig = rig(&dir, Script::whole());
     let got = rig
         .call(Method::App, None, None, None, None)
@@ -288,8 +277,9 @@ fn the_app_call_ends_at_its_facts_over_the_rig() {
 
 /// The group question over the rig: the component answers its bool.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_group_call_ends_at_its_bool_over_the_rig() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     let rig = rig(&dir, Script::whole());
     let got = rig
         .call(Method::IsGroup, None, Some(ORG.to_string()), None, None)
@@ -302,8 +292,9 @@ fn the_group_call_ends_at_its_bool_over_the_rig() {
 
 /// The mint over the rig: the component answers the minted token.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_mint_call_ends_at_its_token_over_the_rig() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     let rig = rig(&dir, Script::whole());
     let got = rig
         .call(Method::Mint, Some(Scope::Files), None, None, None)
@@ -317,8 +308,9 @@ fn the_mint_call_ends_at_its_token_over_the_rig() {
 /// The sign-in over the rig: the component answers the person behind
 /// the exchange.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_sign_in_call_ends_at_its_person_over_the_rig() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     let rig = rig(&dir, Script::whole());
     let got = rig
         .call(
@@ -337,8 +329,9 @@ fn the_sign_in_call_ends_at_its_person_over_the_rig() {
 
 /// The made App over the rig: the component answers its figure.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_made_app_call_ends_at_its_figure_over_the_rig() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     let rig = rig(&dir, Script::whole());
     let got = rig
         .call(
@@ -355,38 +348,20 @@ fn the_made_app_call_ends_at_its_figure_over_the_rig() {
     let _ = rig.caller.join();
 }
 
-/// The installation row of the entry names its repository either of the
-/// two published shapes: the rows of v2.0.0-alpha.10 call the owner and
-/// the name both a word (the shape the law above runs), and the rows of
-/// v2.0.0-alpha.11 call them an account and a tag. The plan holds both,
-/// by the row itself: under the second shape the instance's name `my.app`
-/// fills the row's place as the tag's own bytes, and an owner of
-/// digits-and-letters as the account's
+/// The installation row of the shipped entry takes the repository of the
+/// instance by its own bytes: a name with a dot, `my.app`, and an owner that
+/// begins with a digit. The host refuses a row that types a word otherwise
+/// than its route, so the row and the route run as the release has them
 /// (tehas-app/tehas-factory#5533).
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_installation_row_names_a_repository_whose_name_holds_a_dot() {
-    let Some(dir) = staged() else { return };
-    let mut reach = tree_reach();
-    let installation = reach
-        .exact
-        .iter_mut()
-        .find(|r| r.path == "/repos/{owner}/{name}/installation")
-        .expect("the installation row of the entry stands");
-    installation
-        .vars
-        .get_mut("owner")
-        .expect("the row names its owner")
-        .ty = "login".to_string();
-    installation
-        .vars
-        .get_mut("name")
-        .expect("the row names its name")
-        .ty = "tag".to_string();
+    let dir = staged();
     let repo = "8am/my.app";
-    let rig = rig_at(&dir, Script::whole_at(repo), reach, repo);
+    let rig = rig_at(&dir, Script::whole_at(repo), tree_reach(), repo);
     let got = rig
         .call(Method::Mint, Some(Scope::Files), None, None, None)
-        .expect("under the second shape the instance's name fills the row's place as the tag's own bytes, its owner as the login's");
+        .expect("the instance's owner and name fill the row's places by their own bytes");
     let minted = cred::of_mint(&got).expect("the mint's end is the minted token");
     assert_eq!(
         minted.project.as_str(),
@@ -410,8 +385,9 @@ fn the_installation_row_names_a_repository_whose_name_holds_a_dot() {
 /// entry names is refused at the entry and sends nothing, held by the
 /// plan law beside this one (tehas-app/tehas-factory#5533).
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn an_entry_that_lacks_the_row_of_one_call_holds_the_adapter() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     let mut reach = tree_reach();
     reach.exact.retain(|r| r.path != "/users/{group}");
     let why = held_over(&dir, reach, RIG_REPO)
@@ -1204,11 +1180,9 @@ fn the_two_refusals_of_the_app_end_forbidden_and_no_other_word_does() {
 /// the component's answer, and no /v2/app is asked of anywhere
 /// (tehas-app/tehas-industry#3100).
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_direct_path_still_answers_the_app_from_the_component() {
-    let Some(dir) = staged_or_skip("the_direct_path_still_answers_the_app_from_the_component")
-    else {
-        return;
-    };
+    let dir = staged();
     let rig = rig(&dir, Script::whole());
     let got = rig.ended(
         "the direct app ends",
@@ -1232,11 +1206,16 @@ fn the_direct_path_still_answers_the_app_from_the_component() {
 /// entered for nothing of it, and the end carries the token with the
 /// answer's project id and name.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_typed_client_walks_the_upstream_row_end_to_end() {
-    let Some(dir) = staged_or_skip("the_typed_client_walks_the_upstream_row_end_to_end") else {
-        return;
-    };
-    let app_body = tehas_ports::APP_ANSWER.replace("acme/web", RIG_REPO);
+    let dir = staged();
+    let app_body = tehas_ports::APP_ANSWER
+        .replace("acme/web", RIG_REPO)
+        .replacen(
+            '{',
+            r#"{"adapter":{"release":"v2.1.0","operations":"ab12"},"#,
+            1,
+        );
     let mint_body = mint_body();
     let fake = fake(
         A,
@@ -1269,6 +1248,7 @@ fn the_typed_client_walks_the_upstream_row_end_to_end() {
         .expect("the App ends at its facts through the socket");
     assert_eq!(facts.account.login.as_str(), "tehas-factory[bot]");
     assert!(facts.here, "the gateway's answer says installed");
+    assert!(facts.container_words, "and that it knows their words");
     let saw = String::from_utf8_lossy(&fake.plain()).to_lowercase();
     assert!(
         saw.starts_with("get /v2/app http/1.1"),

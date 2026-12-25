@@ -1388,6 +1388,56 @@ impl World {
         self.work(&["7"])
     }
 
+    /// `tehasbot cycle 7` from the unit: the supervisor, the tehas work of
+    /// `work7` under it, and its report.
+    pub fn cycle7(&self) -> Run {
+        let mut c = self.command(Path::new(env!("CARGO_BIN_EXE_tehas-cycle")));
+        c.args(["cycle", "7", "--work"])
+            .arg(self.work_cmd())
+            .args(["--status-cmd", "true", "--console", "true"])
+            .env("TEHAS_REPO", "acme/widget")
+            .env("TEHAS_ALLOWED_LABELERS", "alice")
+            .env("TEHAS_WORK_DIR", &self.inside)
+            .env("TEHAS_ANALYTICS", "off")
+            .env("TEHAS_CYCLE_RETRY_WAIT", "0")
+            .env("TEHAS_CYCLE_FROM", "unit");
+        run(c)
+    }
+
+    /// `tehasbot push-probe`, as the unit the poll starts runs it.
+    pub fn push_probe_cmd(&self, words: &[&str]) -> Command {
+        let mut c = self.command(&self.console);
+        c.args(["run", &self.tree.join("libexec").to_string_lossy(), &euid()])
+            .args([&self.bash, "tehasbot", "push-probe"])
+            .args(words)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        c
+    }
+
+    pub fn push_probe(&self) -> Run {
+        run(self.push_probe_cmd(&[]))
+    }
+
+    /// The site's #7 carries these marks from here on.
+    pub fn marked(&self, marks: &[tehas_ports::State]) {
+        self.site.world.clone().ticket(7, |mut t| {
+            for m in marks {
+                t = t.mark(tehas_ports::Mark::State(*m));
+            }
+            t
+        });
+    }
+
+    /// The site holds the bot's open pull request 50 of `branch`, which
+    /// closes #7 and is being refreshed.
+    pub fn refreshing_50(&self, branch: &str) {
+        self.site.world.clone().change(50, branch, |c| {
+            c.body("Fixes #7")
+                .mark(tehas_ports::Mark::State(tehas_ports::State::Refreshing))
+        });
+    }
+
     /// A bash snippet in the environment of a run (t_run).
     pub fn sh(&self, snippet: &str) -> Run {
         let mut c = self.command(Path::new(&self.bash));

@@ -126,6 +126,46 @@ pub(crate) fn update_text(title: &str, body: &str) -> (String, String) {
     (mask(title).chars().take(TITLE_MAX).collect(), mask(body))
 }
 
+/// How the write of a plan onto its issue ended.
+enum Planned {
+    There,
+    Not,
+    /// An earlier edit of the issue may still land.
+    Held(tehas_core::journal::Hold),
+    /// Somebody changed the text the plan was made from.
+    Changed,
+    /// The same, and an earlier write of the plan got no answer: it may have
+    /// been there before the change.
+    Maybe,
+    /// No sum of that text was kept.
+    Unknown,
+}
+
+/// What the issue is told whose text was changed after its plan's session read
+/// it, before the turn or during it.
+const NOT_OVER: &str = "Tehas did not write its plan onto this issue. The title or the text was changed after the planning session had read it, and a plan never goes over a person's edit.";
+
+/// What the issue is told whose text was changed while nobody knew whether the
+/// plan was on it.
+const NOT_SURE: &str = "It is not known whether Tehas wrote its plan onto this issue: the write got no answer, and the title or the text was changed before Tehas could look. The text as it stands is the person's, and a plan never goes over it.";
+
+/// What the issue is told whose plan was made from a text nobody kept a sum
+/// of: a session of a release before this one, or a poll that died between
+/// the session's record and the sum.
+const NOT_KNOWN: &str = "Tehas did not write its plan onto this issue. There is no record of the text the plan was made from: the factory was updated or stopped as the planning session began. So Tehas cannot tell whether somebody changed the text since.";
+
+/// How the text gets its plan after either.
+fn plan_anew(why: &str) -> String {
+    let label = crate::read::queue_shapes::PLAN;
+    format!("{why} The title and the text are as they were left. To get a plan of them, apply the label `{label}` to this issue: a new planning session then starts from the text as it is.")
+}
+
+/// The sum of an issue's title and text, whatever its line ends.
+fn text_sum(title: &str, text: &str) -> String {
+    let text = text.replace('\r', "");
+    tehas_core::sum::sha256_hex(format!("{}\n{}", title.trim(), text.trim_end()).as_bytes())
+}
+
 /// A filed issue's body once it says it replaces #n. The body was read from
 /// the issue, so the bot does not write a marker of it back (text::disarm).
 pub(crate) fn replaces_text(n: u64, body: &str) -> String {
@@ -303,6 +343,8 @@ impl Writer {
         let _ = std::fs::remove_file(self.st(n, ".out.new"));
         let _ = std::fs::remove_file(self.st(n, ".rc"));
         let _ = std::fs::remove_file(self.st(n, ".image"));
+        let _ = std::fs::remove_file(self.st(n, ".over"));
+        let _ = std::fs::remove_file(self.st(n, ".refused"));
         let _ = std::fs::remove_dir_all(self.keep(n));
         self.plan_brief_rm(n);
     }
@@ -342,6 +384,79 @@ impl Writer {
             .all(|(label, on)| self.mark_part(n, &key, label, on, &fail, log))
     }
 
+    /// Keeps the sum of the text a plan is made from, the one its brief holds:
+    /// the plan is written over that text and no other. False when it could
+    /// not be kept.
+    pub(super) fn plan_over_keep(&self, n: u64, title: &str, body: &str) -> bool {
+        std::fs::write(self.st(n, ".over"), text_sum(title, body)).is_ok()
+    }
+
+    fn plan_ticket(&mut self, n: u64) -> Option<tehas_ports::Ticket> {
+        let one = std::num::NonZeroU32::new(1).expect("1 is no zero");
+        let (key, h) = (super::ticket(n)?, self.ports.as_mut()?);
+        let depth = tehas_ports::Depth::Last { notes: one };
+        h.tickets.ticket(&key, depth, None).ok()
+    }
+
+    /// The plan made the issue's text, over the text it was made from alone:
+    /// one a person changed since is never written over
+    /// (tehas-app/tehas-factory#5844).
+    fn plan_write(&mut self, n: u64, title: String, body: &str) -> Planned {
+        let Some(now) = self.plan_ticket(n) else {
+            return Planned::Not;
+        };
+        // A plan that is there is noted as such: what a person makes of it
+        // later is their word on a written plan.
+        let plan = text_sum(&title, body);
+        let landed = |w: &Self| {
+            let _ = std::fs::write(w.st(n, ".over"), &plan);
+            Planned::There
+        };
+        if text_sum(&now.digest.title, &now.text) == plan {
+            return landed(self);
+        }
+        // The brief holds the text as the site has it, our markers in it.
+        let raw = now.raw.as_deref().unwrap_or(&now.text);
+        let kept = match std::fs::read_to_string(self.st(n, ".over")) {
+            Ok(kept) => kept,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Planned::Unknown,
+            Err(_) => return Planned::Not,
+        };
+        // A second line says that a write of the plan was begun, and no answer
+        // took the line off again.
+        let over = kept.lines().next().unwrap_or_default();
+        if over == plan {
+            return Planned::There;
+        }
+        if over != text_sum(&now.digest.title, raw) {
+            return match kept.lines().count() {
+                2 => Planned::Maybe,
+                _ => Planned::Changed,
+            };
+        }
+        if std::fs::write(self.st(n, ".over"), format!("{over}\nsent")).is_err() {
+            return Planned::Not;
+        }
+        let edit = tehas_ports::Write::EditTicket {
+            ticket: now.digest.key.clone(),
+            title: Some(title),
+            text: Some(tehas_ports::Body::Text(body.to_string())),
+            markers: tehas_ports::MarkerEdit::default(),
+            since: now.digest.revision.clone(),
+        };
+        match self.send(n, &edit) {
+            Wrote::Done(_) => landed(self),
+            Wrote::Unknown(..) => Planned::Not,
+            unsent => {
+                let _ = std::fs::write(self.st(n, ".over"), &kept);
+                match unsent {
+                    Wrote::Held(hold) => Planned::Held(hold),
+                    _ => Planned::Not,
+                }
+            }
+        }
+    }
+
     /// The ticket's own text written, at the revision it is read at now: a
     /// write of the tickets port. One another account changed since the
     /// read is a conflict, and the next poll writes it again.
@@ -376,13 +491,125 @@ impl Writer {
         if self.st(n, ".rc").is_file() {
             self.plan_collect(n, log);
         } else {
+            // Under the turn's lock: one begun by hand since the poll looked
+            // has its container under the same name.
+            let lock = self.st(n, ".lock");
+            let Ok(Some(mine)) = tehas_core::lock::try_lock(&lock) else {
+                if !self.said_refused(n, log) {
+                    log.push(format!("skip #{n}: a planning turn holds its lock now, so the container tehas-plan-{n} was kept; the turn that was cut off is finished after it"));
+                }
+                return;
+            };
+            if let Some(args) = self.refused_turn(n) {
+                self.plan_again(n, args, mine, log);
+                return;
+            }
             self.reap(
                 &format!("tehas-plan-{n}"),
                 &format!("the planning turn of #{n} was cut off"),
                 log,
             );
+            drop(mine);
             self.plan_recover(n, log);
         }
+    }
+
+    /// Whether the unit of a turn was refused its lock, which is said.
+    pub(super) fn said_refused(&self, n: u64, log: &mut Vec<String>) -> bool {
+        let refused = self.st(n, ".refused").exists();
+        if refused {
+            let since = tehas_core::lock::since(&self.st(n, ".lock")).unwrap_or_default();
+            log.push(crate::decide::waits_behind(n, &since));
+        }
+        refused
+    }
+
+    /// What a turn whose unit was refused the lock was given, from the
+    /// command it left: the program and the places in that command are of the
+    /// release that wrote it, so they are not taken from it. That turn never
+    /// began.
+    fn refused_turn(&self, n: u64) -> Option<Vec<String>> {
+        let text = std::fs::read_to_string(self.st(n, ".refused")).ok()?;
+        let cmd: Vec<&str> = text.split_terminator('\0').collect();
+        let mut args = Vec::new();
+        for flag in ["--brief", "--session", "--answer", "--comment", "--kind"] {
+            let at = cmd.iter().position(|w| *w == flag);
+            if let Some(value) = at.and_then(|i| cmd.get(i + 1)) {
+                args.extend([flag.to_string(), value.to_string()]);
+            }
+        }
+        (!args.is_empty()).then_some(args)
+    }
+
+    /// The turn that was refused the lock, started now that it is free: the
+    /// same turn, so nothing is counted, no label moves and nothing is said.
+    /// It ends the poll, as every start of a turn does. A turn nobody wants
+    /// any more ends its session instead, and one that cannot be read or
+    /// started now waits for the next poll and holds up nothing else.
+    fn plan_again(
+        &mut self,
+        n: u64,
+        args: Vec<String>,
+        mine: tehas_core::lock::Held,
+        log: &mut Vec<String>,
+    ) {
+        let left = self.st(n, ".refused");
+        let Some((show, _)) = self.plan_show(n, log) else {
+            return;
+        };
+        if show.pointer("/planning/running") != Some(&json!(true)) {
+            let _ = std::fs::remove_file(&left);
+            log.push(format!(
+                "planning #{n}: its session is over, so the turn that waited does not run"
+            ));
+            return;
+        }
+        let Some(now) = self.issue_digest(n) else {
+            log.push(format!(
+                "WARN: #{n} could not be read, so its planning turn still waits; the next poll tries again"
+            ));
+            return;
+        };
+        let word = crate::read::queue_shapes::PLANNING;
+        // A read-only host puts no mark on, so its absence says nothing there.
+        let off =
+            !self.host.read_only && (self.mark_of)(word).is_some_and(|m| !now.marks.contains(&m));
+        let why = match now.state {
+            tehas_ports::TicketState::Closed(_) => Some("its issue was closed".to_string()),
+            tehas_ports::TicketState::Open if off => Some(format!("{word} was taken off by hand")),
+            tehas_ports::TicketState::Open => None,
+        };
+        if let Some(why) = why {
+            if self.plan_close(n, log) {
+                self.plans_ended.push(n);
+                log.push(format!(
+                    "planning #{n} ended: {why} while its turn waited, so the turn does not run"
+                ));
+            }
+            return;
+        }
+        self.note_image(n);
+        let kept = std::fs::read(&left);
+        let _ = std::fs::remove_file(&left);
+        let cmd = self.turn_cmd(n, args);
+        let started = self.plan_launch(n, &cmd, mine);
+        if started && self.said_refused(n, log) {
+            return;
+        }
+        if started {
+            self.status_due = true;
+            self.ended = Some(0);
+            log.push(format!(
+                "planning #{n}: a turn run by hand came first; its own turn runs now as tehas-plan-{n}.service"
+            ));
+            return;
+        }
+        if let Ok(kept) = kept {
+            let _ = std::fs::write(&left, kept);
+        }
+        log.push(format!(
+            "ERROR: could not start the planning turn of #{n} that waits; the next poll tries again"
+        ));
     }
 
     pub(super) fn plan_collect(&mut self, n: u64, log: &mut Vec<String>) {
@@ -1400,7 +1627,7 @@ impl Writer {
     /// `start` the record comes first, so `tehas:ready` is never on with
     /// nothing behind it, and the label goes on in the one change that takes
     /// the session's off.
-    fn plan_update(
+    pub(super) fn plan_update(
         &mut self,
         n: u64,
         title: &str,
@@ -1416,11 +1643,40 @@ impl Writer {
             ));
             return false;
         }
-        if !matches!(self.edit_ticket(n, Some(title), &body), Wrote::Done(_)) {
-            log.push(format!(
-                "WARN: the plan could not be written onto #{n}; the next poll tries again"
-            ));
-            return false;
+        match self.plan_write(n, title, &body) {
+            Planned::There => {}
+            Planned::Held(hold) => {
+                self.held(n, "its plan", &hold, log);
+                return false;
+            }
+            Planned::Not => {
+                log.push(format!(
+                    "WARN: the plan could not be written onto #{n}; the next poll tries again"
+                ));
+                return false;
+            }
+            changed @ (Planned::Changed | Planned::Maybe | Planned::Unknown) => {
+                self.plan_start_drop(n);
+                let (why, said) = match changed {
+                    Planned::Changed => (
+                        "its text was changed after the plan's session read it",
+                        NOT_OVER,
+                    ),
+                    Planned::Maybe => (
+                        "its text was changed after a write of the plan that got no answer",
+                        NOT_SURE,
+                    ),
+                    _ => (
+                        "no record says which text the plan was made from (the factory was updated or stopped as the session began)",
+                        NOT_KNOWN,
+                    ),
+                };
+                log.push(format!(
+                    "planning #{n}: {why}, so the plan is not written over it; `{}` on the issue plans anew from the text as it is",
+                    crate::read::queue_shapes::PLAN
+                ));
+                return self.plan_end(n, &plan_anew(said), false, true, log);
+            }
         }
         let Some(by) = start.map(|x| text(x, "by")) else {
             return self.plan_end(n, said, false, false, log);
@@ -1836,14 +2092,13 @@ impl Writer {
     /// The issue's state as the tickets port answers it, None when it did
     /// not answer.
     pub(super) fn issue_state(&mut self, n: u64) -> Option<tehas_ports::TicketState> {
+        self.issue_digest(n).map(|d| d.state)
+    }
+
+    fn issue_digest(&mut self, n: u64) -> Option<tehas_ports::TicketDigest> {
         let key = super::ticket(n)?;
         let h = self.ports.as_mut()?;
-        h.tickets
-            .several(std::slice::from_ref(&key))
-            .pop()?
-            .1
-            .ok()
-            .map(|d| d.state)
+        h.tickets.several(std::slice::from_ref(&key)).pop()?.1.ok()
     }
 
     /// Whether issue `n`, read closed by the poll, still reads closed now.

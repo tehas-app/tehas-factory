@@ -32,6 +32,7 @@ proc-macro2 = { version = "1", default-features = false }
 rustix = { version = "1", default-features = false, features = ["std", "fs"] }
 serde_json = "1"
 sha2 = "0.10"
+tehas-adapter = { path = "../adapter" }
 tehas-core = { path = "../core", features = ["mask"] }
 tehas-ops = { path = "../ops" }
 # tag-release's code host: its pull requests and a polyfill's upstream work

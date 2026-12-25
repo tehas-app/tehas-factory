@@ -129,13 +129,23 @@ A host on a prerelease (an alpha, a beta or a release candidate) keeps the
 newest release it last read, even though it is older than the prerelease.
 
 It reads
-that one file and nothing
+that one file and the record of the adapter's failed calls, and nothing
 else: no call to the adapter, no instance settings, and it writes nothing. So it is as fresh as the dispatcher's last poll, and the first
 line says how old that is.
 
 A stopped dispatcher cannot report itself: its file just stops changing. A
 file older than ten minutes is therefore not believed. The first line then
 starts `factory   stale:` and asks whether the timer is running.
+
+A poll that cannot read the queue leaves that file as it is. When three calls
+of the adapter failed in ten minutes, and no poll read the queue after them or
+in the last five minutes, the first line says since when none did, that nothing
+starts, and the last failure; the reason is in `~/tehas/logs/dispatch.log`. Where
+two polls take longer than five minutes, it waits for two polls. On a file older
+than ten minutes one failure is enough, and the line also asks whether the timer
+is running: the record does not say which command made the call, so a log with no
+line of a poll since then means that none ran. The first poll that reads the
+queue again takes the line away.
 
 With `--json` it prints the same facts as one object for a program, with
 the demand, the pause flag, the running cycles, what holds cycles back
@@ -169,6 +179,42 @@ instance settings, the version file `install.sh` writes and the state store, a
 store that cannot answer being no poll on record; no network, no git, and it
 writes nothing. Exit 0, 64 on an argument it does not know, 78 when the
 settings are missing or malformed.
+
+## tehas version
+
+```
+tehas version            # or tehas --version
+```
+
+One line: the release this host runs and its commit.
+
+```
+tehas v2.3.0 (cb6912a)
+tehas v2.3.0 (cb6912a), from a checkout on branch main with no changes of its own
+tehas v2.3.0 (cb6912a), tehas setup has not run yet
+```
+
+The first is a host that runs a release, the second one that runs from a
+checkout, where the release is the newest version tag the checkout held when
+`install.sh` last ran. The release is the one
+[`tehas api`](#tehas-api) and the foot of every page of this manual name, from
+the same file, `~/tehas/docs/version.txt`. A release has its commit from its own
+`COMMIT` file.
+
+The third is a host where the release's installer has run and `tehas setup` has
+not. `setup` writes that file, so until then the line is read from the
+`VERSION` and `COMMIT` of the installed tree, `~/tehas/current`. A file that is
+there and cannot be read is said as `docs/version.txt of this host cannot be
+read` in the same place.
+
+The branch or tag, and whether there are changes, new files among them, are
+those of `~/tehas/platform` now. When that checkout is no longer at the commit
+that was installed, the line says `from a checkout now at` and the commit it
+is at. What cannot be read is written as `not known`.
+
+It needs no instance settings, no state store and no token, asks nothing over
+the network and writes nothing. Exit 0, also when something is not known; 1
+when neither `TEHAS_HOME` nor `HOME` is set; 64 on any argument.
 
 ## tehas disk
 

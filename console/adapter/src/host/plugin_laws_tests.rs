@@ -17,9 +17,11 @@
 //! the origins and the reach of the vetted entry the release ships in
 //! `api/plugins-default`, as the host itself loads them; and
 //! `TEHAS_PLUGIN_ADAPTER_RECORDED` names the plugin's `tests` directory,
-//! which holds `recorded/` and `replay/exchanges.json`. With no component
-//! named, each test says so and passes, so the gate needs neither; with
-//! `TEHAS_PLUGIN_ADAPTER_REQUIRED` set, a missing one of the two fails it.
+//! which holds `recorded/` and `replay/exchanges.json`. The tests that need
+//! them are ignored ones, so the gate needs neither and calls none of them
+//! passed; scripts/plugin-laws.sh asks for them. Asked for with no component
+//! named, each fails; with `TEHAS_PLUGIN_ADAPTER_REQUIRED` set, so it does
+//! with no recordings named.
 //! With one named, each test prints one `score|` line per law (pass, fail
 //! with what the law saw, or not run with its reason and issue from the
 //! one table `NOT_RUN`, only where the call that reason names is refused;
@@ -624,6 +626,9 @@ impl tehas_adapter_api::shim::Sinks for Pass {
             };
             self.log.push(line);
         }
+        if let (true, Err(e)) = (self.data.gate.records().len() == before, &out) {
+            self.log.push(format!("unsent {e:?} {named}"));
+        }
         out
     }
 }
@@ -980,12 +985,10 @@ fn setting(
 }
 
 impl Laws {
-    /// The laws' setting, or `None` with no component named.
-    fn start() -> Option<Laws> {
-        let Some(wasm) = named(WASM) else {
-            eprintln!("skipped: {WASM} names no component");
-            return None;
-        };
+    /// The laws' setting. The laws that take it are ignored ones: asked for
+    /// with no component named, they fall.
+    fn start() -> Laws {
+        let wasm = named(WASM).unwrap_or_else(|| panic!("{WASM} names no component"));
         let tests = named(RECORDED).map(PathBuf::from);
         if tests.is_none() {
             eprintln!("{RECORDED} is not set: the replay answers no request");
@@ -995,38 +998,34 @@ impl Laws {
             .find(|d| d.join(routes::ROUTES).is_file())
             .unwrap_or_else(|| panic!("no {} beside the component", routes::ROUTES))
             .to_path_buf();
-        Some(Laws {
+        Laws {
             wasm,
             dist,
             book: Arc::new(Book::open(tests)),
             log: Log::default(),
             staged: false,
-        })
+        }
     }
 
     /// The setting of the laws over the staged release the pin names: the
     /// component at the staged directory's root, its route table and its
     /// operations in the dist beside it, as the pin-world rig takes its
-    /// component. With no staged release standing the law says SKIPPED by
-    /// its name on the error stream: a silent skip is a fault.
-    fn pinworld(law: &str) -> Option<Laws> {
-        let Some(dir) = super::pinworld_laws::staged() else {
-            eprintln!("SKIPPED {law}: TEHAS_PINWORLD_DIR names no staged release");
-            return None;
-        };
+    /// component.
+    fn pinworld() -> Laws {
+        let dir = super::pinworld_laws::staged();
         let wasm = dir.join("adapter.wasm");
         let dist = wasm
             .ancestors()
             .find(|d| d.join(routes::ROUTES).is_file())
             .unwrap_or_else(|| panic!("no {} beside the staged component", routes::ROUTES))
             .to_path_buf();
-        Some(Laws {
+        Laws {
             wasm: wasm.into_os_string(),
             dist,
             book: Arc::new(Book::open(None)),
             log: Log::default(),
             staged: true,
-        })
+        }
     }
 
     /// The host serving the component for `repository`, `owner/name`: one
@@ -1214,9 +1213,8 @@ enum Why {
 /// The issue of the plugin's rows of the reads it does not serve that a
 /// law of [`NOT_RUN`] names: the readers not registered.
 const NO_READER: &str = "tehas-app/tehas-plugin-github#57";
-/// The issue of the code host methods added for the forge, a change's diff,
-/// the project's merge ways, the merge as a way and the draft, which no
-/// plugin serves yet.
+/// The issue of the code host's draft, a method added for the forge which
+/// no plugin serves yet.
 const NEW_METHODS: &str = "tehas-app/tehas-factory#5666";
 
 /// The plugin's tickets of the port laws the recordings leave not run: a
@@ -1227,7 +1225,8 @@ const NEW_METHODS: &str = "tehas-app/tehas-factory#5666";
 /// edit of a body whose unreadable markers stand amid its text, the order
 /// of the recent tags, and the recordings to take again at the next token:
 /// the history reads and change comments captured at two moments, a login
-/// no account holds, and the two spellings of one account.
+/// no account holds, the two spellings of one account, and the board's
+/// read of a closed ticket and of a number that names nothing.
 const STATIC_BOOK: &str = "tehas-app/tehas-plugin-github#340";
 const TWO_APPS: &str = "tehas-app/tehas-plugin-github#341";
 const HOST_GATE: &str = "tehas-app/tehas-plugin-github#342";
@@ -1236,6 +1235,10 @@ const CITED_MARKER: &str = "tehas-app/tehas-plugin-github#347";
 const UNREADABLE_EDIT: &str = "tehas-app/tehas-plugin-github#347";
 const TAG_ORDER: &str = "tehas-app/tehas-plugin-github#346";
 const NEXT_CAPTURE: &str = "tehas-app/tehas-plugin-github#347";
+/// The recordings of the ticket reads of the 2.1 line, and those of its
+/// runs, which wait for the site to be asked.
+const NOT_YET_ASKED: &str = "tehas-app/tehas-plugin-github#372";
+const NO_RUNS_YET: &str = "tehas-app/tehas-plugin-github#373";
 
 impl Why {
     /// The reason and its issue, as the score line gives them.
@@ -1282,27 +1285,8 @@ enum Probe {
     /// The tickets closed since the epoch, the one request of it both
     /// closed since laws of the table ask.
     ClosedSince,
-    /// The diff of change 21.
-    Diff,
-    /// The ways the project lets a change merge.
-    MergeWays,
-    /// Change 20 merged in a named way.
-    MergeAs,
     /// Change 20 made a draft.
     SetDraft,
-}
-
-/// The one answer of a read of several: the first answer that is not
-/// `each`, else `each`; an answer of none is done.
-fn of_several<K, T>(answers: Vec<(K, Got<T>)>, each: Outcome) -> Got<()> {
-    if answers.is_empty() {
-        return Ok(());
-    }
-    answers
-        .into_iter()
-        .map(|(_, a)| a.map(drop))
-        .find(|a| a.as_ref().err() != Some(&each))
-        .unwrap_or(Err(each))
 }
 
 impl Probe {
@@ -1331,25 +1315,6 @@ impl Probe {
                 .tickets(&full(), C)
                 .and_then(|mut h| h.closed_since(&Filter::default(), At::new(0), b(50)))
                 .map(drop),
-            Probe::Diff => s
-                .code_host(&full(), C)
-                .and_then(|mut h| h.diff(cn(21), 1 << 20, &mut Vec::new())),
-            Probe::MergeWays => s
-                .code_host(&full(), C)
-                .and_then(|mut h| h.merge_ways())
-                .map(drop),
-            Probe::MergeAs => s.code_host_writes(&full(), C).and_then(|mut h| {
-                let head = CommitId::new("a".repeat(40)).expect("a commit");
-                h.merge_as(
-                    cn(20),
-                    &head,
-                    &Branch::new("main").expect("a branch"),
-                    MergeHow::Squash,
-                    None,
-                    false,
-                )
-                .map(drop)
-            }),
             Probe::SetDraft => s
                 .code_host_writes(&full(), C)
                 .and_then(|mut h| h.set_draft(cn(20), true))
@@ -1443,26 +1408,34 @@ const NOT_RUN: &[(&str, Named, Why, &[Probe])] = &[
     ("code_host", L("recent_tags_and_releases_are_newest_first"), Why::LeftNotRun(TAG_ORDER), &[]),
     ("history", L("oldest_first"), Why::LeftNotRun(NEXT_CAPTURE), &[]),
     ("delta", L("changes_page_on"), Why::LeftNotRun(NEXT_CAPTURE), &[]),
-    ("code_host", L("merge_as_at_a_moved_head_is_a_conflict"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
-    ("code_host", L("merge_as_into_another_base_is_a_conflict"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
-    ("code_host", L("merge_as_after_the_base_changed_is_a_conflict"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
-    ("code_host", L("merge_as_of_one_merged_into_another_base_is_a_conflict"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
-    ("code_host", L("merge_as_compares_the_head_before_the_base"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
-    ("code_host", L("merge_as_drops_the_head_only_after_the_merge"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
-    ("code_host", L("merge_as_drops_no_branch_of_another_project"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
-    ("code_host", L("merge_as_drops_no_default_branch"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
-    ("code_host", L("merge_as_of_one_merged_at_another_head_is_not_mergeable"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
-    ("code_host", L("merge_as_of_a_closed_change_is_not_mergeable"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
-    ("code_host", L("merge_as_sets_a_subject_or_refuses_it"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
-    ("code_host", L("merge_as_names_a_branch_that_moved"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
-    ("code_host", L("merge_as_again_is_done_again"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
+    ("code_host", L("merge_as_at_a_moved_head_is_a_conflict"), Why::LeftNotRun(STATIC_BOOK), &[]),
+    ("code_host", L("merge_as_into_another_base_is_a_conflict"), Why::LeftNotRun(STATIC_BOOK), &[]),
+    ("code_host", L("merge_as_after_the_base_changed_is_a_conflict"), Why::LeftNotRun(STATIC_BOOK), &[]),
+    ("code_host", L("merge_as_of_one_merged_into_another_base_is_a_conflict"), Why::LeftNotRun(STATIC_BOOK), &[]),
+    ("code_host", L("merge_as_compares_the_head_before_the_base"), Why::LeftNotRun(STATIC_BOOK), &[]),
+    ("code_host", L("merge_as_drops_the_head_only_after_the_merge"), Why::LeftNotRun(STATIC_BOOK), &[]),
+    ("code_host", L("merge_as_drops_no_branch_of_another_project"), Why::LeftNotRun(STATIC_BOOK), &[]),
+    ("code_host", L("merge_as_drops_no_default_branch"), Why::LeftNotRun(STATIC_BOOK), &[]),
+    ("code_host", L("merge_as_of_one_merged_at_another_head_is_not_mergeable"), Why::LeftNotRun(STATIC_BOOK), &[]),
+    ("code_host", L("merge_as_of_a_closed_change_is_not_mergeable"), Why::LeftNotRun(STATIC_BOOK), &[]),
+    ("code_host", L("merge_as_names_a_branch_that_moved"), Why::LeftNotRun(STATIC_BOOK), &[]),
+    ("code_host", L("merge_as_again_is_done_again"), Why::LeftNotRun(STATIC_BOOK), &[]),
+    ("code_host", L("merge_as_sets_a_subject_or_refuses_it"), Why::LeftNotRun(STATIC_BOOK), &[]),
+    ("scopes", L("merge_as_needs_the_merge_grant"), Why::LeftNotRun(STATIC_BOOK), &[]),
+    ("scopes", L("a_cycle_with_the_merge_grant_merges_as_its_own_change"), Why::LeftNotRun(STATIC_BOOK), &[]),
     ("code_host", L("set_draft_goes_both_ways"), Why::NotServed(NEW_METHODS), &[P::SetDraft]),
-    ("code_host", L("a_diff_past_its_limit_is_too_large"), Why::NotServed(NEW_METHODS), &[P::Diff]),
-    ("code_host", L("merge_ways_are_the_projects"), Why::NotServed(NEW_METHODS), &[P::MergeWays]),
-    ("scopes", L("merge_as_needs_the_merge_grant"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
-    ("scopes", L("a_cycle_with_the_merge_grant_merges_as_its_own_change"), Why::NotServed(NEW_METHODS), &[P::MergeAs]),
     ("scopes", L("a_cycle_sets_a_draft"), Why::NotServed(NEW_METHODS), &[P::SetDraft]),
     ("tickets", L("several_lists_merged_as_closed_since"), Why::Unrecorded, &[P::ClosedSince]),
+    ("items", L("each_is_its_work_item"), Why::LeftNotRun(NEXT_CAPTURE), &[]),
+    ("items", L("one_past_a_bound_fails_alone"), Why::LeftNotRun(NEXT_CAPTURE), &[]),
+    ("untold", L("a_field_is_told_or_named"), Why::LeftNotRun(NEXT_CAPTURE), &[]),
+    ("parts", L("one_answer_for_each_key"), Why::LeftNotRun(NOT_YET_ASKED), &[]),
+    ("parts", L("since_the_newest_link"), Why::LeftNotRun(NOT_YET_ASKED), &[]),
+    ("parts", L("an_unseen_event_is_cut"), Why::LeftNotRun(NOT_YET_ASKED), &[]),
+    ("parts", L("a_move_is_in_the_history"), Why::LeftNotRun(NOT_YET_ASKED), &[]),
+    ("runs", L("a_list_keeps_its_filter"), Why::LeftNotRun(NO_RUNS_YET), &[]),
+    ("runs", L("a_listed_run_reads_back_the_same"), Why::LeftNotRun(NO_RUNS_YET), &[]),
+    ("runs", L("an_unknown_run_is_not_found"), Why::LeftNotRun(NO_RUNS_YET), &[]),
     ("samples/code-host-facts", Named::Every, Why::Facts, &[]),
     ("samples/code-host-checks", Named::Every, Why::Checks, &[]),
     ("samples/code-host-activity", Named::Last, Why::Last, &[]),
@@ -1607,7 +1580,8 @@ impl<'a> Score<'a> {
             .rows()
             .find(|(_, named, ..)| matches!(named, Named::Law(l) if name.starts_with(l)));
         if let Some((_, _, why @ (Why::LeftNotRun(_) | Why::NullArgument), _)) = row {
-            let (verdict, what) = left_line(*why, run());
+            let ran = run();
+            let (verdict, what) = left_line(*why, ran, &self.log.since(from));
             self.line(name, verdict, &what, from);
             return;
         }
@@ -1680,9 +1654,16 @@ impl<'a> Score<'a> {
 /// The verdict and the words of the line of a law the recordings leave
 /// not run, from what the law gave when it was run: not run, under its
 /// reason and ticket, where it does not pass; where it passes, a fail
-/// that says its row stands over a law that passes.
-fn left_line(why: Why, ran: Law) -> (&'static str, String) {
+/// that says its row stands over a law that passes. So is one whose call the
+/// host's own gate refused, but for the rows that wait for that gate: no
+/// recording can answer a request that never leaves.
+fn left_line(why: Why, ran: Law, asked: &[String]) -> (&'static str, String) {
+    let gate = asked.iter().find(|a| a.starts_with("refused Rule::"));
     match ran {
+        Err(_) if gate.is_some() && !matches!(why, Why::LeftNotRun(HOST_GATE)) => {
+            let what = format!("listed not run ({why:?}) but the host refused it: {gate:?}");
+            ("fail", what)
+        }
         Ok(()) => ("fail", format!("listed not run ({why:?}) but it passes")),
         Err(_) => ("not run", why.line()),
     }
@@ -1762,6 +1743,8 @@ fn the_not_run_table_names_the_ruled_reasons_alone() {
         (Why::LeftNotRun(UNREADABLE_EDIT), plugin(347)),
         (Why::LeftNotRun(TAG_ORDER), plugin(346)),
         (Why::LeftNotRun(NEXT_CAPTURE), plugin(347)),
+        (Why::LeftNotRun(NOT_YET_ASKED), plugin(372)),
+        (Why::LeftNotRun(NO_RUNS_YET), plugin(373)),
         (
             Why::NullArgument,
             "tehas-app/tehas-factory#5729".to_string(),
@@ -1866,6 +1849,79 @@ fn the_not_run_table_names_the_ruled_reasons_alone() {
             "an_accounts_spellings_fold_to_one_login",
             NEXT_CAPTURE,
         ),
+        ("items", "each_is_its_work_item", NEXT_CAPTURE),
+        ("items", "one_past_a_bound_fails_alone", NEXT_CAPTURE),
+        ("untold", "a_field_is_told_or_named", NEXT_CAPTURE),
+        ("parts", "one_answer_for_each_key", NOT_YET_ASKED),
+        ("parts", "since_the_newest_link", NOT_YET_ASKED),
+        ("parts", "an_unseen_event_is_cut", NOT_YET_ASKED),
+        ("parts", "a_move_is_in_the_history", NOT_YET_ASKED),
+        ("runs", "a_list_keeps_its_filter", NO_RUNS_YET),
+        ("runs", "a_listed_run_reads_back_the_same", NO_RUNS_YET),
+        ("runs", "an_unknown_run_is_not_found", NO_RUNS_YET),
+        (
+            "code_host",
+            "merge_as_at_a_moved_head_is_a_conflict",
+            STATIC_BOOK,
+        ),
+        (
+            "code_host",
+            "merge_as_into_another_base_is_a_conflict",
+            STATIC_BOOK,
+        ),
+        (
+            "code_host",
+            "merge_as_after_the_base_changed_is_a_conflict",
+            STATIC_BOOK,
+        ),
+        (
+            "code_host",
+            "merge_as_of_one_merged_into_another_base_is_a_conflict",
+            STATIC_BOOK,
+        ),
+        (
+            "code_host",
+            "merge_as_compares_the_head_before_the_base",
+            STATIC_BOOK,
+        ),
+        (
+            "code_host",
+            "merge_as_drops_the_head_only_after_the_merge",
+            STATIC_BOOK,
+        ),
+        (
+            "code_host",
+            "merge_as_drops_no_branch_of_another_project",
+            STATIC_BOOK,
+        ),
+        ("code_host", "merge_as_drops_no_default_branch", STATIC_BOOK),
+        (
+            "code_host",
+            "merge_as_of_one_merged_at_another_head_is_not_mergeable",
+            STATIC_BOOK,
+        ),
+        (
+            "code_host",
+            "merge_as_of_a_closed_change_is_not_mergeable",
+            STATIC_BOOK,
+        ),
+        (
+            "code_host",
+            "merge_as_names_a_branch_that_moved",
+            STATIC_BOOK,
+        ),
+        ("code_host", "merge_as_again_is_done_again", STATIC_BOOK),
+        (
+            "code_host",
+            "merge_as_sets_a_subject_or_refuses_it",
+            STATIC_BOOK,
+        ),
+        ("scopes", "merge_as_needs_the_merge_grant", STATIC_BOOK),
+        (
+            "scopes",
+            "a_cycle_with_the_merge_grant_merges_as_its_own_change",
+            STATIC_BOOK,
+        ),
     ];
     let mut listed = Vec::new();
     for (of, named, why, _) in NOT_RUN {
@@ -1930,16 +1986,6 @@ fn a_line_not_run_for_the_host_or_the_plugin_stands_only_over_a_refusal() {
     let unsupported: Got<()> = Err(Outcome::Refused(Refusal::Unsupported));
     assert!(!host_refused(&unsupported, std::slice::from_ref(&gate)));
     assert!(!host_refused(&Ok(()), std::slice::from_ref(&gate)));
-    let each = || Outcome::Refused(Refusal::Invalid);
-    assert_eq!(
-        of_several(vec![(1, invalid.clone()), (2, invalid.clone())], each()),
-        invalid
-    );
-    assert_eq!(
-        of_several(vec![(1, invalid.clone()), (2, Ok(()))], each()),
-        Ok(())
-    );
-    assert_eq!(of_several(Vec::<(u8, Got<()>)>::new(), each()), Ok(()));
     let host = NOT_RUN.iter().filter(|(.., why, _)| *why == Why::HostWords);
     for (of, named, ..) in host {
         assert!(
@@ -2108,8 +2154,9 @@ fn a_line_not_run_for_a_refusal_stands_only_over_a_call_that_sent_nothing() {
 /// that does not pass, under its plugin ticket: a law of such a row that
 /// passes fails, and says its row stands over a law that passes. A law
 /// that passes only on a host that leaves an argument with no value out
-/// is judged so too, under the host's ticket. Only the laws of these rows
-/// are run in place of a call; their rows ask none.
+/// is judged so too, under the host's ticket. A law whose call the host's
+/// gate refused is left not run by the rows of that gate alone. Only the
+/// laws of these rows are run in place of a call; their rows ask none.
 #[test]
 fn a_line_left_not_run_stands_only_over_a_law_that_does_not_pass() {
     let why = Why::LeftNotRun(STATIC_BOOK);
@@ -2117,13 +2164,14 @@ fn a_line_left_not_run_stands_only_over_a_law_that_does_not_pass() {
         law: "tickets".to_string(),
         what: "the rename was not seen".to_string(),
     };
-    let (verdict, what) = left_line(why, Err(broken));
+    let missed = ["miss GET api /repos/acme/widget/issues/7".to_string()];
+    let (verdict, what) = left_line(why, Err(broken.clone()), &missed);
     assert_eq!(verdict, "not run");
     assert_eq!(
         what,
         "no recording can make this law pass tehas-app/tehas-plugin-github#340"
     );
-    let (verdict, what) = left_line(why, Ok(()));
+    let (verdict, what) = left_line(why, Ok(()), &missed);
     assert_eq!(verdict, "fail");
     assert!(what.starts_with("listed not run (LeftNotRun("), "{what}");
     assert!(what.ends_with(" but it passes"), "{what}");
@@ -2133,15 +2181,23 @@ fn a_line_left_not_run_stands_only_over_a_law_that_does_not_pass() {
             law: "tickets".to_string(),
             what: "counts 22, its list holds 21".to_string(),
         }),
+        &missed,
     );
     assert_eq!(verdict, "not run");
     assert_eq!(
         what,
         "the host sends an argument with no value as a null tehas-app/tehas-factory#5729"
     );
-    let (verdict, what) = left_line(Why::NullArgument, Ok(()));
+    let (verdict, what) = left_line(Why::NullArgument, Ok(()), &missed);
     assert_eq!(verdict, "fail");
     assert_eq!(what, "listed not run (NullArgument) but it passes");
+    // A request the host's gate refused is no request a recording lacks.
+    let refused = ["refused Rule::Route GET api /repos/acme/widget/actions/runs".to_string()];
+    let (verdict, what) = left_line(why, Err(broken.clone()), &refused);
+    assert_eq!(verdict, "fail");
+    assert!(what.contains(&refused[0]), "{what}");
+    let (verdict, _) = left_line(Why::LeftNotRun(HOST_GATE), Err(broken), &refused);
+    assert_eq!(verdict, "not run");
     for (of, named, why, probes) in NOT_RUN {
         if let Why::LeftNotRun(ticket) = why {
             assert!(matches!(named, Named::Law(_)), "{of}: {named:?}");
@@ -2245,23 +2301,36 @@ fn every_law_of_the_ports_has_a_line() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let read =
         |at: PathBuf| fs::read_to_string(&at).unwrap_or_else(|e| panic!("{}: {e}", at.display()));
-    let ports = read(root.join("../ports/src/laws.rs"));
+    let laws = root.join("../ports/src/laws.rs");
+    // The laws of the file itself, group by group, then each group that
+    // stands in a file of its own.
+    let mut sources = vec![(String::new(), read(laws.clone()))];
+    let own = fs::read_dir(laws.with_extension("")).expect("the groups with a file");
+    for file in own.map(|f| f.expect("a file").path()) {
+        let group = file.file_stem().and_then(|s| s.to_str()).expect("a name");
+        sources.push((group.to_string(), read(file.clone())));
+    }
     let ours = read(root.join("src/host/plugin_laws_tests.rs"));
-    let mut group = "";
     let mut every = Vec::new();
-    for (at, line) in ports.lines().enumerate() {
-        if let Some(rest) = line.strip_prefix("pub mod ") {
-            group = rest.trim_end_matches(" {");
+    for (of, source) in &sources {
+        let mut group = of.as_str();
+        for (at, line) in source.lines().enumerate() {
+            if let Some(rest) = line.strip_prefix("pub mod ") {
+                group = rest.trim_end_matches(" {");
+            }
+            let Some(rest) = line.trim_start().strip_prefix("pub fn ") else {
+                continue;
+            };
+            let name = rest.split(['(', '<']).next().unwrap_or_default();
+            let after: String = source.lines().skip(at).collect::<Vec<_>>().join("\n");
+            let signature = after.split('{').next().unwrap_or_default().trim_end();
+            every.push((group, name, signature.ends_with("-> Law")));
         }
-        let Some(rest) = line.trim_start().strip_prefix("pub fn ") else {
-            continue;
-        };
-        let name = rest.split(['(', '<']).next().unwrap_or_default();
-        let after: String = ports.lines().skip(at).collect::<Vec<_>>().join("\n");
-        let signature = after.split('{').next().unwrap_or_default().trim_end();
-        every.push((group, name, signature.ends_with("-> Law")));
     }
     assert!(every.len() > 100, "{} laws read", every.len());
+    for group in ["items", "labels", "parts", "runs", "untold"] {
+        assert!(every.iter().any(|(g, ..)| *g == group), "{group}: not read");
+    }
     let mut lines = Vec::new();
     for (group, name, law) in &every {
         let excepted = NO_LINE.iter().any(|(g, n, _)| g == group && n == name);
@@ -2438,8 +2507,9 @@ const NO_SINKS: &str = "(d) the law's subject is the sink's limit and the caller
 // One test per law group.
 
 #[test]
+#[ignore = "needs TEHAS_PLUGIN_ADAPTER_WASM naming the component"]
 fn tickets_laws() {
-    let Some(laws) = Laws::start() else { return };
+    let laws = Laws::start();
     let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
     let mut score = Score::new("tickets", &laws, Some(s));
@@ -2611,8 +2681,9 @@ fn tickets_laws() {
 }
 
 #[test]
+#[ignore = "needs TEHAS_PLUGIN_ADAPTER_WASM naming the component"]
 fn writes_laws() {
-    let Some(laws) = Laws::start() else { return };
+    let laws = Laws::start();
     let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
     let mut score = Score::new("writes", &laws, Some(s));
@@ -2634,8 +2705,9 @@ fn writes_laws() {
 }
 
 #[test]
+#[ignore = "needs TEHAS_PLUGIN_ADAPTER_WASM naming the component"]
 fn code_host_laws() {
-    let Some(laws) = Laws::start() else { return };
+    let laws = Laws::start();
     let host = laws.serve(PROJECT);
     let releases = laws.serve(RELEASES);
     let s = host.site.as_ref();
@@ -2946,8 +3018,9 @@ fn code_host_laws() {
 }
 
 #[test]
+#[ignore = "needs TEHAS_PLUGIN_ADAPTER_WASM naming the component"]
 fn lists_laws() {
-    let Some(laws) = Laws::start() else { return };
+    let laws = Laws::start();
     let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
     let mut score = Score::new("lists", &laws, Some(s));
@@ -2974,8 +3047,9 @@ fn lists_laws() {
 }
 
 #[test]
+#[ignore = "needs TEHAS_PLUGIN_ADAPTER_WASM naming the component"]
 fn board_laws() {
-    let Some(laws) = Laws::start() else { return };
+    let laws = Laws::start();
     let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
     let mut score = Score::new("board", &laws, Some(s));
@@ -3018,9 +3092,193 @@ fn board_laws() {
     score.end();
 }
 
+/// The names of the project's labels as the site gave them when the answer
+/// was captured, in its order.
+fn recorded_labels(book: &Book) -> Vec<String> {
+    let root = book.root.as_ref().expect("the recordings are named");
+    let list = book
+        .exchanges
+        .iter()
+        .find(|x| x.operation == "LabelsWithIds" && x.instance == PROJECT)
+        .expect("the book holds the list of labels");
+    let answer = answer_of(&root.join(&list.recording), list.form);
+    let read: serde_json::Value = serde_json::from_slice(&answer.body).expect("the list reads");
+    let labels = &read["data"]["repository"]["labels"];
+    let nodes = labels["nodes"].as_array().expect("the labels");
+    assert_eq!(labels["totalCount"], nodes.len(), "one answer holds them");
+    nodes
+        .iter()
+        .map(|l| l["name"].as_str().expect("a name").to_string())
+        .collect()
+}
+
 #[test]
+#[ignore = "needs TEHAS_PLUGIN_ADAPTER_WASM naming the component"]
+fn labels_laws() {
+    let laws = Laws::start();
+    let host = laws.serve(PROJECT);
+    let s = host.site.as_ref();
+    let mut score = Score::new("labels", &laws, Some(s));
+    let held = recorded_labels(&laws.book);
+    score.law("every_label_is_named_or_counted", || {
+        let mut h = open!("labels", s.tickets(&full(), C));
+        laws::labels::every_label_is_named_or_counted(h.as_mut(), &held, ALL_MAX)
+    });
+    score.law("past_the_bound_is_cut", || {
+        let mut h = open!("labels", s.tickets(&full(), C));
+        laws::labels::past_the_bound_is_cut(h.as_mut(), held.len() as u32)
+    });
+    score.law("a_tickets_labels_are_in_the_list", || {
+        let mut h = open!("labels", s.tickets(&full(), C));
+        // Ticket 7, tests/recorded/issue-7/issue.json.
+        laws::labels::a_tickets_labels_are_in_the_list(h.as_mut(), &[k(7)], ALL_MAX)
+    });
+    score.end();
+}
+
+/// The law's subject is a site that keeps no record of a link's time.
+const KEEPS_A_RECORD: &str = "(d) the law's subject is a site that does not record when a link was made, and this one does; the law is run there, in the ports' own tests";
+
+#[test]
+#[ignore = "needs TEHAS_PLUGIN_ADAPTER_WASM naming the component"]
+fn parts_laws() {
+    let laws = Laws::start();
+    let host = laws.serve(PROJECT);
+    let s = host.site.as_ref();
+    let mut score = Score::new("parts", &laws, Some(s));
+    // Tickets 7 and 27, tests/recorded/issue-7 and issue-27; 99 names
+    // nothing. The times stand open until the site is asked for them.
+    score.law("one_answer_for_each_key", || {
+        let mut h = open!("parts", s.tickets(&full(), C));
+        laws::parts::one_answer_for_each_key(h.as_mut(), &[k(7), k(27)], &k(99))
+    });
+    score.law("since_the_newest_link", || {
+        let mut h = open!("parts", s.tickets(&full(), C));
+        laws::parts::since_the_newest_link(h.as_mut(), &[(k(7), None, None)])
+    });
+    score.law("an_unseen_event_is_cut", || {
+        let mut h = open!("parts", s.tickets(&full(), C));
+        laws::parts::an_unseen_event_is_cut(h.as_mut(), &k(7), &k(27))
+    });
+    score.not_run("a_site_without_a_record_refuses_each", KEEPS_A_RECORD);
+    score.law("a_move_is_in_the_history", || {
+        let mut h = open!("parts", s.tickets(&full(), C));
+        laws::parts::a_move_is_in_the_history(h.as_mut(), &k(7), At::new(0))
+    });
+    score.end();
+}
+
+#[test]
+#[ignore = "needs TEHAS_PLUGIN_ADAPTER_WASM naming the component"]
+fn runs_laws() {
+    let laws = Laws::start();
+    let host = laws.serve(PROJECT);
+    let s = host.site.as_ref();
+    let mut score = Score::new("runs", &laws, Some(s));
+    // The head of change 20. Its runs stand open until the site is asked.
+    let filter = RunFilter {
+        head_commit: Some(CommitId::new("e1".repeat(20)).expect("a commit")),
+        ..RunFilter::default()
+    };
+    score.law("a_list_keeps_its_filter", || {
+        let mut h = open!("runs", s.runs(&full(), C));
+        laws::runs::a_list_keeps_its_filter(h.as_mut(), &filter, &[])
+    });
+    score.law("a_listed_run_reads_back_the_same", || {
+        let mut h = open!("runs", s.runs(&full(), C));
+        laws::runs::a_listed_run_reads_back_the_same(h.as_mut(), &filter)
+    });
+    score.law("an_unknown_run_is_not_found", || {
+        let mut h = open!("runs", s.runs(&full(), C));
+        laws::runs::an_unknown_run_is_not_found(h.as_mut(), RunId::new(1).expect("a run"))
+    });
+    score.law("a_failure_is_never_no_runs", || {
+        // The recordings hold no answer for this list, so the site is down.
+        let mut h = open!("runs", s.runs(&full(), C));
+        laws::runs::a_failure_is_never_no_runs(h.as_mut())
+    });
+    score.end();
+}
+
+/// The host asks a component of 3.1.0 `work-items` of all the keys at once.
+#[test]
+#[ignore = "needs TEHAS_PLUGIN_ADAPTER_WASM naming the component"]
+fn items_laws() {
+    let laws = Laws::start();
+    let host = laws.serve(PROJECT);
+    let s = host.site.as_ref();
+    let mut score = Score::new("items", &laws, Some(s));
+    let ask = || {
+        let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
+        ask.history = Some(Window::Last(n32(2)));
+        ask
+    };
+    score.law("each_is_its_work_item", || {
+        let mut h = open!("items", s.board(&full(), C));
+        // Ticket 7 open and ticket 27 closed, tests/recorded/issue-7 and
+        // issue-27; 99 names nothing.
+        laws::items::each_is_its_work_item(h.as_mut(), &[k(7), k(27), k(99)], &ask())
+    });
+    score.law("one_past_a_bound_fails_alone", || {
+        let mut h = open!("items", s.board(&full(), C));
+        let mut ask = ask();
+        ask.history = Some(Window::Whole(b(3)));
+        // Ticket 7 has 10 events, tests/recorded/issue-7/history.json.
+        laws::items::one_past_a_bound_fails_alone(h.as_mut(), &ask, &k(7), &[k(27)])
+    });
+    score.end();
+}
+
+#[test]
+#[ignore = "needs TEHAS_PLUGIN_ADAPTER_WASM naming the component"]
+fn untold_laws() {
+    let laws = Laws::start();
+    let host = laws.serve(PROJECT);
+    let s = host.site.as_ref();
+    let mut score = Score::new("untold", &laws, Some(s));
+    let bl = || s.blueprints(&full(), C);
+    let c = || s.code_host(&full(), C);
+    // Every request the component asks has a line of the log.
+    let mut sent = || laws.log.len() as u64;
+    // Blueprint 7 and change 21, both edited, and 21 closes a blueprint:
+    // tests/recorded/rec-widget.
+    score.law("untold_asks_nothing_and_stays", || {
+        let (mut b, mut c) = (open!("untold", bl()), open!("untold", c()));
+        laws::untold::untold_asks_nothing_and_stays(
+            b.as_mut(),
+            bp(7),
+            c.as_mut(),
+            cn(21),
+            &mut sent,
+        )
+    });
+    score.law("our_own_handles_tell_all", || {
+        let (b, c) = (open!("untold", bl()), open!("untold", c()));
+        laws::untold::our_own_handles_tell_all(b.as_ref(), c.as_ref())
+    });
+    score.law("a_field_is_told_or_named", || {
+        let (mut b, mut c) = (open!("untold", bl()), open!("untold", c()));
+        laws::untold::a_field_is_told_or_named(b.as_mut(), bp(7), c.as_mut(), cn(21))
+    });
+    score.law("a_link_asks_nothing", || {
+        let mut t = open!("untold", s.tickets(&full(), C));
+        let (mut b, mut c) = (open!("untold", bl()), open!("untold", c()));
+        laws::untold::a_link_asks_nothing(
+            s,
+            (t.as_mut(), &k(7)),
+            (b.as_mut(), bp(7)),
+            (c.as_mut(), cn(21)),
+            "https://evil.test/",
+            &mut sent,
+        )
+    });
+    score.end();
+}
+
+#[test]
+#[ignore = "needs TEHAS_PLUGIN_ADAPTER_WASM naming the component"]
 fn history_laws() {
-    let Some(laws) = Laws::start() else { return };
+    let laws = Laws::start();
     let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
     let mut score = Score::new("history", &laws, Some(s));
@@ -3033,8 +3291,9 @@ fn history_laws() {
 }
 
 #[test]
+#[ignore = "needs TEHAS_PLUGIN_ADAPTER_WASM naming the component"]
 fn blueprints_laws() {
-    let Some(laws) = Laws::start() else { return };
+    let laws = Laws::start();
     let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
     let mut score = Score::new("blueprints", &laws, Some(s));
@@ -3113,8 +3372,9 @@ fn blueprints_laws() {
 }
 
 #[test]
+#[ignore = "needs TEHAS_PLUGIN_ADAPTER_WASM naming the component"]
 fn cites_laws() {
-    let Some(laws) = Laws::start() else { return };
+    let laws = Laws::start();
     let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
     let mut score = Score::new("cites", &laws, Some(s));
@@ -3149,8 +3409,9 @@ fn cites_laws() {
 const NO_CITE: &str = "(d) the component names no item by its own word in a text at this release: its names_in answers none; the law is run there, in the ports' own tests over the fake";
 
 #[test]
+#[ignore = "needs TEHAS_PLUGIN_ADAPTER_WASM naming the component"]
 fn named_laws() {
-    let Some(laws) = Laws::start() else { return };
+    let laws = Laws::start();
     let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
     let mut score = Score::new("named", &laws, Some(s));
@@ -3184,8 +3445,9 @@ fn named_laws() {
 }
 
 #[test]
+#[ignore = "needs TEHAS_PLUGIN_ADAPTER_WASM naming the component"]
 fn marks_laws() {
-    let Some(laws) = Laws::start() else { return };
+    let laws = Laws::start();
     let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
     let mut score = Score::new("marks", &laws, Some(s));
@@ -3226,8 +3488,9 @@ fn marks_laws() {
 }
 
 #[test]
+#[ignore = "needs TEHAS_PLUGIN_ADAPTER_WASM naming the component"]
 fn delta_laws() {
-    let Some(laws) = Laws::start() else { return };
+    let laws = Laws::start();
     let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
     let mut score = Score::new("delta", &laws, Some(s));
@@ -3265,8 +3528,9 @@ fn delta_laws() {
 }
 
 #[test]
+#[ignore = "needs TEHAS_PLUGIN_ADAPTER_WASM naming the component"]
 fn search_laws() {
-    let Some(laws) = Laws::start() else { return };
+    let laws = Laws::start();
     let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
     let mut score = Score::new("search", &laws, Some(s));
@@ -3368,9 +3632,10 @@ fn each_marker_law_reads_its_own_text() {
 }
 
 #[test]
+#[ignore = "needs TEHAS_PLUGIN_ADAPTER_WASM naming the component"]
 fn markers_laws() {
     use laws::markers::{self as m, Text};
-    let Some(laws) = Laws::start() else { return };
+    let laws = Laws::start();
     let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
     let mut score = Score::new("markers", &laws, Some(s));
@@ -3454,8 +3719,9 @@ fn markers_laws() {
 }
 
 #[test]
+#[ignore = "needs TEHAS_PLUGIN_ADAPTER_WASM naming the component"]
 fn scopes_laws() {
-    let Some(laws) = Laws::start() else { return };
+    let laws = Laws::start();
     let host = laws.serve(PROJECT);
     let releases = laws.serve(RELEASES);
     let s = host.site.as_ref();
@@ -3553,8 +3819,9 @@ fn scopes_laws() {
 }
 
 #[test]
+#[ignore = "needs TEHAS_PLUGIN_ADAPTER_WASM naming the component"]
 fn anonymous_laws() {
-    let Some(laws) = Laws::start() else { return };
+    let laws = Laws::start();
     let host = laws.serve(RELEASES);
     let s = host.site.as_ref();
     let mut score = Score::new("anonymous", &laws, Some(s));
@@ -3575,8 +3842,9 @@ fn anonymous_laws() {
 }
 
 #[test]
+#[ignore = "needs TEHAS_PLUGIN_ADAPTER_WASM naming the component"]
 fn pin_laws() {
-    let Some(laws) = Laws::start() else { return };
+    let laws = Laws::start();
     let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
     let mut score = Score::new("pin", &laws, Some(s));
@@ -3617,8 +3885,9 @@ fn pin_laws() {
 }
 
 #[test]
+#[ignore = "needs TEHAS_PLUGIN_ADAPTER_WASM naming the component"]
 fn identity_laws() {
-    let Some(laws) = Laws::start() else { return };
+    let laws = Laws::start();
     let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
     let mut score = Score::new("identity", &laws, Some(s));
@@ -3664,8 +3933,9 @@ fn identity_laws() {
 }
 
 #[test]
+#[ignore = "needs TEHAS_PLUGIN_ADAPTER_WASM naming the component"]
 fn health_laws() {
-    let Some(laws) = Laws::start() else { return };
+    let laws = Laws::start();
     let mut score = Score::new("health", &laws, None);
     for name in [
         "held_calls_raise_no_recovered",
@@ -3681,16 +3951,18 @@ fn health_laws() {
 }
 
 #[test]
+#[ignore = "needs TEHAS_PLUGIN_ADAPTER_WASM naming the component"]
 fn sinks_laws() {
-    let Some(laws) = Laws::start() else { return };
+    let laws = Laws::start();
     let mut score = Score::new("sinks", &laws, None);
     score.not_run("a_sink_asked_past_its_limit_gives_no_whole_file", NO_SINKS);
     score.end();
 }
 
 #[test]
+#[ignore = "needs TEHAS_PLUGIN_ADAPTER_WASM naming the component"]
 fn ledger_laws() {
-    let Some(laws) = Laws::start() else { return };
+    let laws = Laws::start();
     let mut score = Score::new("ledger", &laws, None);
     for name in [
         "a_budget_is_read_back",
@@ -3715,11 +3987,11 @@ fn ledger_laws() {
 /// own request whole, and each answer reads: a law that asks a recorded
 /// request is answered by it.
 #[test]
+#[ignore = "needs TEHAS_PLUGIN_ADAPTER_RECORDED naming the recordings"]
 fn the_replay_answers_every_recorded_exchange() {
-    let Some(tests) = named(RECORDED).map(PathBuf::from) else {
-        eprintln!("skipped: {RECORDED} names no recordings");
-        return;
-    };
+    let tests = named(RECORDED)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| panic!("{RECORDED} names no recordings"));
     let book = Book::open(Some(tests));
     assert!(
         !book.exchanges.is_empty(),
@@ -3906,7 +4178,7 @@ fn the_laws_read_their_variables_through_the_one_rule() {
         let rest = &source[at..];
         &rest[..rest.find(end).unwrap_or_else(|| panic!("no end of {head}"))]
     };
-    let start = body("    fn start() -> Option<Laws> {", "\n    }\n");
+    let start = body("    fn start() -> Laws {", "\n    }\n");
     assert!(start.contains("named(WASM)") && start.contains("named(RECORDED)"));
     let replay = body("fn the_replay_answers_every_recorded_exchange() {", "\n}\n");
     assert!(replay.contains("named(RECORDED)"));
@@ -4184,14 +4456,11 @@ fn a_replay_check_is_printed_apart_from_the_score() {
 /// themselves over the component the pin names, on the new readings of
 /// the site port, `read_names` and `read_page`: an answer that failed is
 /// no answer at all, and the law says so. The component of the staged
-/// release answers whole addresses and its own pages; with no staged
-/// release standing the law says SKIPPED by its name, never silently.
+/// release answers whole addresses and its own pages.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_published_component_names_a_whole_address_where_the_readers_look() {
-    const LAW: &str = "the_published_component_names_a_whole_address_where_the_readers_look";
-    let Some(laws) = Laws::pinworld(LAW) else {
-        return;
-    };
+    let laws = Laws::pinworld();
     let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
     let change = "https://github.com/acme/widget/pull/21";
@@ -4250,62 +4519,58 @@ fn the_published_component_names_a_whole_address_where_the_readers_look() {
     );
 }
 
-/// The law of the world's minor: the component the pin names, built for
-/// the world's 3.0.0, instantiates under this host of 3.1.0 and serves
-/// what it served, and every method 3.1.0 added answers `refused` of
-/// `unsupported` through the host: the code host's `diff` and
-/// `merge-ways`, its writes' `set-draft` and `merge-as`, and the runs
-/// handle. With no staged release standing the law says SKIPPED by its
-/// name, never silently.
+/// The law of the world's minor: the component the pin names is built for
+/// 3.1.0 and serves what 3.1.0 added, the code host's `diff`, `merge-ways`
+/// and `merge-as` and the runs handle; its `set-draft` alone answers
+/// `refused` of `unsupported`, with nothing sent. The recordings answer
+/// some of these calls and not others, so each is held only to not being
+/// refused as unsupported.
 #[test]
-fn the_published_component_of_3_0_0_loads_and_refuses_each_method_3_1_0_added() {
-    const LAW: &str = "the_published_component_of_3_0_0_loads_and_refuses_each_method_3_1_0_added";
-    let Some(laws) = Laws::pinworld(LAW) else {
-        return;
-    };
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
+fn the_published_component_of_3_1_0_serves_each_method_it_added_but_the_draft() {
+    let laws = Laws::pinworld();
     let (engine, component, _) = compiled(&laws.wasm).clone();
     assert_eq!(
         tehas_adapter_api::imports::version_of(&component, &engine),
-        Some(tehas_adapter_api::minor::BASE),
-        "the law reads the pinned component of 3.0.0"
+        Some("3.1.0"),
+        "the law reads the pinned component of 3.1.0"
     );
     let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
-    assert!(
-        !s.realms().is_empty(),
-        "the component instantiated and names its realms"
-    );
-    let unsupported = Err(Outcome::Refused(Refusal::Unsupported));
+    let served = |what: &str, got: Got<()>| {
+        assert_ne!(
+            got,
+            Err(Outcome::Refused(Refusal::Unsupported)),
+            "{what} is served"
+        );
+    };
     let mut reads = s
         .code_host(&full(), C)
         .unwrap_or_else(|why| panic!("the code host did not open: {}", why.line()));
     let no = ChangeNo::new(21).expect("a change");
-    let mut sink = Vec::new();
-    assert_eq!(reads.diff(no, 1 << 20, &mut sink), unsupported);
-    assert!(sink.is_empty(), "no byte of a diff was written");
-    assert_eq!(
-        reads.merge_ways(),
-        Err(Outcome::Refused(Refusal::Unsupported))
-    );
+    served("diff", reads.diff(no, 1 << 20, &mut Vec::new()));
+    served("merge-ways", reads.merge_ways().map(drop));
     let mut writes = s
         .code_host_writes(&full(), C)
         .unwrap_or_else(|why| panic!("the code host's writes did not open: {}", why.line()));
-    assert_eq!(writes.set_draft(no, true), unsupported);
     let head = CommitId::new("a".repeat(40)).expect("a commit");
+    let main = Branch::new("main").expect("a branch");
+    let merged = writes.merge_as(no, &head, &main, MergeHow::Squash, None, false);
+    served("merge-as", merged.map(drop));
+    let mut runs = s
+        .runs(&full(), C)
+        .unwrap_or_else(|why| panic!("the runs did not open: {}", why.line()));
+    let newest = runs.recent(&RunFilter::default(), NonZeroU32::MIN);
+    served("runs", newest.map(drop));
+    let from = laws.log.len();
     assert_eq!(
-        writes.merge_as(
-            no,
-            &head,
-            &Branch::new("main").expect("a branch"),
-            MergeHow::Squash,
-            None,
-            false
-        ),
+        writes.set_draft(no, true),
         Err(Outcome::Refused(Refusal::Unsupported))
     );
     assert_eq!(
-        s.runs(&full(), C).err(),
-        Some(Outcome::Refused(Refusal::Unsupported))
+        laws.log.since(from),
+        Vec::<String>::new(),
+        "nothing was sent"
     );
 }
 
@@ -4317,14 +4582,11 @@ fn the_published_component_of_3_0_0_loads_and_refuses_each_method_3_1_0_added() 
 /// from the text alone, asking nothing, and the law stands on that. The
 /// component of the staged release gives the file a text links to the
 /// site's store, and an empty list as an answer, not a failure, to a text
-/// that links none. With no staged release standing the law says SKIPPED
-/// by its name, never silently.
+/// that links none.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_staged_component_answers_a_texts_files_from_the_text_alone() {
-    const LAW: &str = "the_staged_component_answers_a_texts_files_from_the_text_alone";
-    let Some(laws) = Laws::pinworld(LAW) else {
-        return;
-    };
+    let laws = Laws::pinworld();
     let host = laws.serve(PROJECT);
     let s = host.site.as_ref();
     // The readers hold a handle with read scope alone.
@@ -4360,18 +4622,13 @@ fn the_staged_component_answers_a_texts_files_from_the_text_alone() {
 /// host's gate, with the recorded history of ticket 7 on the wire: read
 /// forward for the whole window, read back from its newest end for the
 /// newest events. Both answer the same marks, a mark's removal in them.
-/// With no staged release standing the law says SKIPPED by its name,
-/// never silently.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_published_component_answers_a_tickets_marks_over_the_whole_window() {
     use super::person_laws::laws::run;
-    const LAW: &str = "the_published_component_answers_a_tickets_marks_over_the_whole_window";
     const PAGE: &str = include_str!("../../tests/fixtures/recorded/issue-7/history.json");
     const BACK: &str = include_str!("../../tests/fixtures/recorded/issue-7/history-back.json");
-    let Some(dir) = super::pinworld_laws::staged() else {
-        eprintln!("SKIPPED {LAW}: TEHAS_PINWORLD_DIR names no staged release");
-        return;
-    };
+    let dir = super::pinworld_laws::staged();
     let only = [HappenedKind::Marked, HappenedKind::Unmarked];
     let mut got = None;
     let (sent, refused, _) = run(
@@ -4412,16 +4669,12 @@ fn the_published_component_answers_a_tickets_marks_over_the_whole_window() {
 /// component, over its own route table, the vetted reach and the host's
 /// gate: every issue of ours answers, the foreign part by its names with
 /// its open word, and nothing the component answers holds its title.
-/// With no staged release standing the law says SKIPPED by its name.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_published_component_reads_a_queue_with_a_part_of_another_repository() {
     use super::answer_tests::QUEUE;
     use super::person_laws::laws::{run, DOCUMENT};
-    const LAW: &str = "the_published_component_reads_a_queue_with_a_part_of_another_repository";
-    let Some(dir) = super::pinworld_laws::staged() else {
-        eprintln!("SKIPPED {LAW}: TEHAS_PINWORLD_DIR names no staged release");
-        return;
-    };
+    let dir = super::pinworld_laws::staged();
     let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
     ask.history_by_kind = vec![
         (HappenedKind::Marked, Window::Whole(ALL_MAX)),
@@ -4472,18 +4725,14 @@ fn the_published_component_reads_a_queue_with_a_part_of_another_repository() {
 /// The narrowing law: the open work asked by marks or by a kind comes back
 /// as the tickets that have them and no others, though the question that
 /// leaves names neither. The law asks it of the staged component, over its
-/// own route table, the vetted reach and the host's gate. With no staged
-/// release standing the law says SKIPPED by its name.
+/// own route table, the vetted reach and the host's gate.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_published_component_narrows_the_open_work_by_marks_and_a_kind() {
     use super::person_laws::laws::{run, DOCUMENT};
-    const LAW: &str = "the_published_component_narrows_the_open_work_by_marks_and_a_kind";
     // Issue 3 is ready and a task, 7 is ready and running, 9 is running.
     const PAGE: &str = include_str!("../../tests/fixtures/queue/marked.json");
-    let Some(dir) = super::pinworld_laws::staged() else {
-        eprintln!("SKIPPED {LAW}: TEHAS_PINWORLD_DIR names no staged release");
-        return;
-    };
+    let dir = super::pinworld_laws::staged();
     let (ready, running) = (Mark::Act(Act::Approve), Mark::State(State::Running));
     let cases = [
         (Filter::default(), vec![3, 7, 9]),
@@ -4548,20 +4797,16 @@ fn the_published_component_narrows_the_open_work_by_marks_and_a_kind() {
 /// The narrowing law of the changes: asked by marks where the shim lets the
 /// call pass, the staged component gives the changes that have them and no
 /// others, from its list, by number and on the board. One mark alone, which
-/// it would leave to a word no call gives, leaves nothing. With no staged
-/// release standing the law says SKIPPED by its name.
+/// it would leave to a word no call gives, leaves nothing.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_published_component_narrows_the_changes_by_marks_and_numbers() {
     use super::person_laws::laws::{run, DOCUMENT};
-    const LAW: &str = "the_published_component_narrows_the_changes_by_marks_and_numbers";
     // One answer for the three questions: the list of 21, ready and of
     // account 901, 22, ready and running, and 23, bare and of 901; 21 and
     // 23 by number; and 21 as the board asks it. Each reader takes its part.
     const ANSWER: &str = include_str!("../../tests/fixtures/queue/marked-changes.json");
-    let Some(dir) = super::pinworld_laws::staged() else {
-        eprintln!("SKIPPED {LAW}: TEHAS_PINWORLD_DIR names no staged release");
-        return;
-    };
+    let dir = super::pinworld_laws::staged();
     let (ready, running) = (Mark::Act(Act::Approve), Mark::State(State::Running));
     let carrying = |marks: &[&Mark]| ChangeFilter {
         carrying: marks.iter().map(|m| (*m).clone()).collect(),
@@ -4625,10 +4870,9 @@ fn the_published_component_narrows_the_changes_by_marks_and_numbers() {
 
 /// The laws of the factory's reads on a large repository, asked of the
 /// staged component over its own route table, the vetted reach and the
-/// host's gate. A document no law answers by its name stops the law. With no
-/// staged release standing each says SKIPPED by its name.
+/// host's gate. A document no law answers by its name stops the law.
 mod large {
-    use super::super::person_laws::laws::{run, run_at};
+    use super::super::person_laws::laws::{run, run_at, NOT_TAKEN};
     use super::super::pinworld_laws::{staged, tree_reach};
     use super::*;
 
@@ -4638,21 +4882,12 @@ mod large {
     /// after the issue was made and one before.
     const PULLS: &str = include_str!("../../tests/fixtures/large/pulls.json");
 
-    fn stage(law: &str) -> Option<PathBuf> {
-        let dir = staged();
-        if dir.is_none() {
-            eprintln!("SKIPPED {law}: TEHAS_PINWORLD_DIR names no staged release");
-        }
-        dir
-    }
-
     /// A retry asks the bot's pull requests from the creation of its issue
     /// on: the read stops at the first older one, with more pages waiting.
     #[test]
+    #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
     fn the_published_component_stops_the_pull_requests_at_a_time() {
-        let Some(dir) = stage("the_published_component_stops_the_pull_requests_at_a_time") else {
-            return;
-        };
+        let dir = staged();
         let filter = ChangeFilter {
             states: ChangeStates::All,
             author: Some(Author::Me),
@@ -4678,14 +4913,143 @@ mod large {
         assert_eq!((nos, sent.len()), (vec![21], 1), "{refused:?}");
     }
 
+    /// A list of pull requests past the site's resource limits is asked
+    /// again from its smaller pages. Those say of no pull request whether it
+    /// can merge and give no size: both come as not known.
+    #[test]
+    #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
+    fn the_published_component_asks_a_refused_list_in_smaller_pages() {
+        const PAST: &str = include_str!("../../tests/fixtures/large/pulls-past-limits.json");
+        const PAGE: &str = include_str!("../../tests/fixtures/large/pulls-page.json");
+        let dir = staged();
+        let mut got = None;
+        let (sent, refused, _) = run(
+            &dir,
+            &[("PullsList", "200", PAST), ("PullsListPage", "200", PAGE)],
+            tree_reach(),
+            false,
+            |a| {
+                let mut h = Site::code_host(a, &full(), C).expect("the code host opens");
+                got = Some(h.changes(&ChangeFilter::default(), ALL_MAX));
+            },
+        );
+        let got = got
+            .expect("the call was made")
+            .unwrap_or_else(|why| panic!("{why:?}; {refused:?}"));
+        let nos: Vec<u64> = got.items().iter().map(|d| d.no.get()).collect();
+        assert_eq!(nos, [21, 22, 23]);
+        let unknown = tehas_ports::Mergeable::Unknown;
+        for d in got.items() {
+            assert_eq!((d.merge_state, d.size), (unknown, None));
+        }
+        assert_eq!((sent.len(), refused.len()), (2, 0), "{refused:?}");
+    }
+
+    /// The queue of [`super::answer_tests::QUEUE`] with two open changes
+    /// that close ticket 7: change 21 of the repository, and change 22 of a
+    /// fork, whose tickets are given `whole` or `cut`: fifty of 120.
+    fn queue_with_a_fork(given: &str) -> &'static str {
+        use serde_json::Value;
+        const CHANGES: &str = include_str!("../../tests/fixtures/queue/two-changes.json");
+        let read = |text: &str| -> Value { serde_json::from_str(text).expect("the fixture reads") };
+        let mut queue = read(super::super::answer_tests::QUEUE);
+        let ticket = &mut queue["data"]["repository"]["issues"]["nodes"][1];
+        assert_eq!(ticket["number"], 7);
+        ticket["closedByPullRequestsReferences"] = read(CHANGES)[given].take();
+        Box::leak(queue.to_string().into_boxed_str())
+    }
+
+    /// The queue as the dispatcher asks for it. A change of a fork whose
+    /// tickets are not all given is left out: ticket 7 reads, with the
+    /// change of the repository that closes it, and says of no more. A start
+    /// and a refresh of ticket 7 both rest on that. Where all of them are
+    /// given the change stands beside the other.
+    #[test]
+    #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
+    fn the_published_component_reads_a_ticket_beside_a_change_whose_tickets_are_not_all_given() {
+        let dir = staged();
+        let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
+        ask.history_by_kind = vec![
+            (HappenedKind::Marked, Window::Whole(ALL_MAX)),
+            (HappenedKind::Unmarked, Window::Whole(ALL_MAX)),
+        ];
+        ask.changes = Some((ChangeStates::Open, Window::Last(n32(20))));
+        for (given, want, asked) in [("whole", vec![21, 22], 1), ("cut", vec![21], 2)] {
+            let queue = queue_with_a_fork(given);
+            let mut got = None;
+            let (sent, refused, _) = run(
+                &dir,
+                &[
+                    ("OpenWorkEventsChanges", "200", queue),
+                    ("ChangeCloses", "200", "{}"),
+                ],
+                tree_reach(),
+                false,
+                |a| {
+                    let mut h = Site::board(a, &full(), C).expect("the board opens");
+                    got = Some(h.open_work(&ask, b(50)));
+                },
+            );
+            let work = got
+                .expect("the call was made")
+                .unwrap_or_else(|why| panic!("{given}: the queue fell: {why:?}; {refused:?}"));
+            assert_eq!((sent.len(), refused.len()), (asked, 0), "{refused:?}");
+            let items = work.items.into_items();
+            assert_eq!(items.len(), 3, "every issue answers");
+            let (_, item) = items.into_iter().find(|(key, _)| *key == k(7)).unwrap();
+            let item = item.unwrap_or_else(|why| panic!("{given}: ticket 7 fell: {why:?}"));
+            let nos: Vec<u64> = item.changes.items.iter().map(|d| d.no.get()).collect();
+            assert_eq!((nos, item.changes.more), (want, false), "{given}");
+        }
+    }
+
+    /// Behind a gateway older than the release the smaller pages are not
+    /// taken. The list is then what the site's first answer made it: past
+    /// the limits it is not read, and after a failure of the site the call
+    /// may be made again, as without the smaller pages.
+    #[test]
+    #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
+    fn the_published_component_behind_an_older_gateway_keeps_the_first_answer() {
+        const PAST: &str = include_str!("../../tests/fixtures/large/pulls-past-limits.json");
+        use tehas_ports::{Outcome, Passing, Unread};
+        let dir = staged();
+        let [bad, denied] = [502, 403].map(|n: u16| &*n.to_string().leak());
+        for (status, body, want) in [
+            ("200", PAST, Outcome::Unread(Unread::TooLarge)),
+            (
+                bad,
+                "{}",
+                Outcome::Unavailable {
+                    why: Passing::Server,
+                    sent: Sent::Maybe,
+                },
+            ),
+        ] {
+            let mut got = None;
+            let (sent, refused, _) = run(
+                &dir,
+                &[
+                    ("PullsList", status, body),
+                    ("PullsListPage", denied, NOT_TAKEN),
+                ],
+                tree_reach(),
+                false,
+                |a| {
+                    let mut h = Site::code_host(a, &full(), C).expect("the code host opens");
+                    got = Some(h.changes(&ChangeFilter::default(), ALL_MAX).map(|_| ()));
+                },
+            );
+            assert_eq!(got, Some(Err(want)), "{refused:?}");
+            assert_eq!(sent.len(), 2, "one question each");
+        }
+    }
+
     /// The open issues of one mark are a list the site narrows itself; of
     /// several marks the component asks for every open issue.
     #[test]
+    #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
     fn the_published_component_lists_one_mark_by_the_marked_document() {
-        let Some(dir) = stage("the_published_component_lists_one_mark_by_the_marked_document")
-        else {
-            return;
-        };
+        let dir = staged();
         let marks = [
             Mark::Act(Act::Approve),
             Mark::State(State::Running),
@@ -4720,11 +5084,9 @@ mod large {
     /// search, so the component asks them in three and answers one list,
     /// the list the marks asked in smaller parts answer.
     #[test]
+    #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
     fn the_published_component_searches_marks_in_parts_under_a_long_name() {
-        let Some(dir) = stage("the_published_component_searches_marks_in_parts_under_a_long_name")
-        else {
-            return;
-        };
+        let dir = staged();
         let repo = format!("{}/{}", "o".repeat(39), "r".repeat(100));
         let marks = [
             Mark::State(State::Running),
@@ -4770,10 +5132,9 @@ mod large {
     /// for the site's search, by its first words; the plain words go with
     /// the signs the filing of a plan leaves in them.
     #[test]
+    #[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
     fn the_published_component_searches_the_plain_words_of_a_title() {
-        let Some(dir) = stage("the_published_component_searches_the_plain_words_of_a_title") else {
-            return;
-        };
+        let dir = staged();
         let (sent, refused, _) = run(
             &dir,
             &[("SearchIssues", "200", FOUND)],
@@ -4801,18 +5162,14 @@ mod large {
 /// reach and the host's gate: the ticket answers with our own closer
 /// alone, and nothing the component answers holds the foreign one's
 /// content. A closer whose repository nobody can see leaves its own
-/// ticket unread, and the tickets beside it answer. With no staged
-/// release standing the law says SKIPPED by its name.
+/// ticket unread, and the tickets beside it answer.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_published_component_lists_a_target_with_a_closer_of_another_repository() {
     use super::answer_tests::QUEUE;
     use super::person_laws::laws::{run, DOCUMENT};
-    const LAW: &str = "the_published_component_lists_a_target_with_a_closer_of_another_repository";
     const CLOSER: &str = include_str!("../../tests/fixtures/queue/closer.json");
-    let Some(dir) = super::pinworld_laws::staged() else {
-        eprintln!("SKIPPED {LAW}: TEHAS_PINWORLD_DIR names no staged release");
-        return;
-    };
+    let dir = super::pinworld_laws::staged();
     let closer = |no: u32, word: &str, base: &str| {
         CLOSER
             .trim_end()
@@ -4881,23 +5238,19 @@ fn the_published_component_lists_a_target_with_a_closer_of_another_repository() 
 /// budget is the component's word. The
 /// law asks it of the staged component over the vetted reach and the
 /// host's gate: of a question that is refused with no calls left, and of
-/// one whose answer says so in its body. With no staged release standing
-/// the law says SKIPPED by its name.
+/// one whose answer says so in its body.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_published_component_reads_a_limit_with_its_time() {
     use super::person_laws::laws::{run_with, DOCUMENT};
     use hyper::StatusCode;
-    const LAW: &str = "the_published_component_reads_a_limit_with_its_time";
     const LIMITED: &[(&str, &str)] = &[
         ("x-ratelimit-remaining", "0"),
         ("x-ratelimit-reset", "1796083200"),
     ];
     const REFUSED: &str = r#"{"message":"You may not ask now."}"#;
     const PRICED: &str = r#"{"errors":[{"type":"RATE_LIMITED","message":"spent"}]}"#;
-    let Some(dir) = super::pinworld_laws::staged() else {
-        eprintln!("SKIPPED {LAW}: TEHAS_PINWORLD_DIR names no staged release");
-        return;
-    };
+    let dir = super::pinworld_laws::staged();
     for (status, body) in [(StatusCode::FORBIDDEN, REFUSED), (StatusCode::OK, PRICED)] {
         let mut got = None;
         let status: &'static str = status.as_str().to_string().leak();

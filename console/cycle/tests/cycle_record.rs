@@ -40,7 +40,7 @@ fn plain_world() -> FakeWorld {
             t.title("Install.sh checks the instance env")
                 .mark(Mark::State(PState::Running))
         })
-        .change(9, "feature/issue-7-a", |c| c.body("Fixes #7"))
+        .change(346, "feature/issue-7-a", |c| c.body("Fixes #7"))
         .change(347, "feature/issue-7-b", |c| c.body("Fixes #7"))
 }
 

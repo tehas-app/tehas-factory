@@ -18,7 +18,7 @@ use std::io::Read;
 use tehas_adapter_api::caller::{end_of, read_end, End};
 use tehas_adapter_api::frame::{Body, Item, Kind, MAX_FRAME};
 use tehas_adapter_api::sockets::Port;
-use tehas_ports::{Outcome, Unread};
+use tehas_ports::{Outcome, Sent, Unread};
 
 /// The most bytes of the supervisor's own members of one upstream call:
 /// the token's handle, the scope, the handle, the request id, the
@@ -174,9 +174,9 @@ pub fn encode(ask: &Ask) -> Vec<u8> {
 pub const RULE: &str = "rule";
 
 /// Which of the supervisor's rules forbade a write, a cycle's or a person's
-/// session's, or that the upstream does not serve the call yet, where
-/// `forbidden` alone would not tell a client the line for it: a closed set,
-/// the supervisor's own, never the host's text.
+/// session's, that the upstream does not serve the call yet, or why a merge
+/// was not sent, where the outcome alone would not tell a client the line for
+/// it: a closed set, the supervisor's own, never the host's text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cause {
     /// The cycle has made its writes.
@@ -186,7 +186,8 @@ pub enum Cause {
     /// An edit of an issue the cycle did not create.
     EditScope,
     /// The upstream does not know the call's scope word yet: no grant is
-    /// missing, and no other word is tried in its place.
+    /// missing. A call that may go under a narrower word went under that one
+    /// too before this is told.
     NotServed,
     /// A label of the factory's, from a person's session.
     PersonMark,
@@ -194,11 +195,16 @@ pub enum Cause {
     PersonStart,
     /// A comment that asks a park's retry, from a person's session.
     PersonRetry,
+    /// A merge the factory's journal could not record: not sent.
+    NotRecorded,
+    /// A merge of a change that has an earlier one whose end is not known:
+    /// this one was not sent, and the change may be merged.
+    EarlierMerge,
 }
 
 impl Cause {
     /// Every cause, in order.
-    pub const ALL: [Cause; 7] = [
+    pub const ALL: [Cause; 9] = [
         Cause::Spent,
         Cause::CommentScope,
         Cause::EditScope,
@@ -206,6 +212,8 @@ impl Cause {
         Cause::PersonMark,
         Cause::PersonStart,
         Cause::PersonRetry,
+        Cause::NotRecorded,
+        Cause::EarlierMerge,
     ];
 
     /// The one word of the cause on the wire.
@@ -218,6 +226,23 @@ impl Cause {
             Cause::PersonMark => "person-mark",
             Cause::PersonStart => "person-start",
             Cause::PersonRetry => "person-retry",
+            Cause::NotRecorded => "not-recorded",
+            Cause::EarlierMerge => "earlier-merge",
+        }
+    }
+
+    /// Whether the cause may stand beside `outcome`: a merge not recorded
+    /// beside one not sent, an earlier merge beside a maybe, and every other
+    /// beside `forbidden`.
+    pub fn rides(self, outcome: &Outcome) -> bool {
+        let sent = match outcome {
+            Outcome::Unavailable { sent, .. } => Some(*sent),
+            _ => None,
+        };
+        match self {
+            Cause::NotRecorded => sent == Some(Sent::No),
+            Cause::EarlierMerge => sent == Some(Sent::Maybe),
+            _ => *outcome == Outcome::Forbidden,
         }
     }
 
@@ -239,7 +264,8 @@ pub enum Reply {
     Answer(Item),
     /// One of the ports' outcomes: the host's, or the supervisor's own
     /// refusal, with the supervisor's own [`Cause`] where a rule of its own
-    /// forbade it, or the upstream does not serve the call yet. The host's
+    /// forbade it, the upstream does not serve the call yet, or the journal
+    /// held a merge. The host's
     /// diagnostic cause never rides with it.
     Outcome(Outcome, Option<Cause>),
 }
@@ -311,10 +337,8 @@ pub fn read_reply(r: &mut dyn Read) -> Result<Reply, Refused> {
     Ok(match read_end(&body) {
         End::Answer(item) => Reply::Answer(item),
         End::Outcome(outcome, _) => {
-            let rule = match outcome {
-                Outcome::Forbidden => body.text(RULE).and_then(Cause::of),
-                _ => None,
-            };
+            let rule = body.text(RULE).and_then(Cause::of);
+            let rule = rule.filter(|cause| cause.rides(&outcome));
             Reply::Outcome(outcome, rule)
         }
     })

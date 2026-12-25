@@ -4,12 +4,19 @@
 use std::io::Error;
 
 use crate::exit::{self, End, Kind};
-use crate::words::{echoed, name, words, Call};
+use crate::words::{self, echoed, name, words, Call};
 use crate::{gh, print, Io};
 
+mod change;
+mod change_writes;
+mod code;
+mod run;
+mod ticket;
+mod ticket_writes;
 mod verbs;
 
-pub use verbs::VERBS;
+pub(crate) use verbs::same;
+pub use verbs::verbs;
 
 /// One command.
 pub struct Verb {
@@ -196,14 +203,18 @@ pub(crate) fn run(args: &[String], io: &mut Io<'_>) -> u8 {
     match words[..] {
         ["--help" | "-h" | "help"] => print(io, &help(), None),
         ["help", face] if face == gh::NAME => print(io, &gh::help(), None),
-        ["--version"] => print(
-            io,
-            &format!("tehas-forge {}\n", env!("CARGO_PKG_VERSION")),
-            None,
-        ),
+        ["--version"] => {
+            let release = verbs::release(io);
+            print(
+                io,
+                &format!("tehas-forge {}\n", verbs::said(&release)),
+                None,
+            )
+        }
         [] => wrong(io, "no command", USAGE),
         [noun, verb, ref rest @ ..] => {
-            match VERBS.iter().find(|v| v.noun == noun && v.verb == verb) {
+            let found = |v: &&Verb| v.noun == noun && v.verb == verb;
+            match verbs().into_iter().find(found) {
                 Some(found) => one(found, rest, io),
                 None => unknown(io, &format!("{noun} {verb}")),
             }
@@ -260,14 +271,13 @@ pub fn line(said: &str, call: &Call, end: &End) -> String {
 /// The line on standard error for a write that is made, `call`, which the
 /// command `said` asked, and whose answer was not printed.
 pub(crate) fn unprinted(said: &str, call: &Call, why: &Error) -> String {
-    let it = call.no.map(|n| format!(" #{n}")).unwrap_or_default();
-    format!("tehas-forge: {said}: answered, and the write is made, but its answer could not be printed: {why}. Read{it} before you ask again\n")
+    format!("tehas-forge: {said}: {}\n", words::unprinted(call, why))
 }
 
 /// What `tehas-forge help` prints.
 pub fn help() -> String {
     let mut out = format!("{USAGE}\n\nCommands:\n");
-    for verb in VERBS {
+    for verb in verbs() {
         out += &format!("  {}\n      {}\n", verb.line(), verb.does);
     }
     out += &format!(

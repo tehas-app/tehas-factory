@@ -6,9 +6,14 @@
 //!
 //! Of the code host's writes the list holds what a cycle proposes, opens,
 //! edits, comments and drafts; the two merges stand under the merge grant
-//! alone. The site, the board, the mint and the credential port are on no
-//! row, and nor are a handle's `open` and `drop`, which the supervisor
-//! makes itself, or a comment's edit.
+//! alone. The board, the mint and the credential port are on no row, and
+//! nor are a handle's `open` and `drop`, which the supervisor makes itself,
+//! or a comment's edit.
+//!
+//! Four rows send nothing to the code host: the address of an item of the
+//! project, the site's own reading of the project's page, and what the reads
+//! of an issue and of a change do not tell. `args` holds the two addresses
+//! to this project, and `lend` lends the four nothing.
 //!
 //! A write port's handle answers its read port's words too, as the host
 //! asks them (`tehas_adapter_api::may`): a change is read on the write
@@ -24,6 +29,9 @@ pub struct Row {
     pub method: &'static str,
     /// Whether the row stands under the merge grant alone.
     pub grant: bool,
+    /// Whether the host may ask the code host for it. A row that sends
+    /// nothing is lent no token.
+    pub sends: bool,
 }
 
 const fn row(port: Port, method: &'static str) -> Row {
@@ -31,6 +39,16 @@ const fn row(port: Port, method: &'static str) -> Row {
         port,
         method,
         grant: false,
+        sends: true,
+    }
+}
+
+const fn unsent(port: Port, method: &'static str) -> Row {
+    Row {
+        port,
+        method,
+        grant: false,
+        sends: false,
     }
 }
 
@@ -39,19 +57,25 @@ const fn granted(port: Port, method: &'static str) -> Row {
         port,
         method,
         grant: true,
+        sends: true,
     }
 }
 
 /// The rows, port by port.
-pub const ROWS: [Row; 30] = [
+pub const ROWS: [Row; 35] = [
     // issue view, issue view --json comments, issue list --search
     row(Port::Blueprints, "blueprint"),
     row(Port::Blueprints, "comments"),
     row(Port::Blueprints, "search"),
+    unsent(Port::Blueprints, "untold"),
     // issue view's labels, issue list, label list
     row(Port::Tickets, "ticket"),
     row(Port::Tickets, "recent"),
     row(Port::Tickets, "marks"),
+    row(Port::Tickets, "label-names"),
+    // issue list --search's url, repo view's url
+    unsent(Port::Tickets, "link"),
+    unsent(Port::Site, "read-page"),
     // issue create, issue edit, issue comment
     row(Port::BlueprintWrites, "open-blueprint"),
     row(Port::BlueprintWrites, "edit"),
@@ -69,6 +93,7 @@ pub const ROWS: [Row; 30] = [
     row(Port::CodeHost, "checks"),
     row(Port::CodeHost, "diff"),
     row(Port::CodeHost, "merge-ways"),
+    unsent(Port::CodeHost, "untold"),
     // a cycle's push, pr create, pr edit, pr comment, pr ready, pr merge
     row(Port::CodeHostWrites, "propose"),
     row(Port::CodeHostWrites, "open-change"),
@@ -78,7 +103,7 @@ pub const ROWS: [Row; 30] = [
     granted(Port::CodeHostWrites, "merge"),
     granted(Port::CodeHostWrites, "merge-as"),
     // run list, run view
-    row(Port::Runs, "list-runs"),
+    row(Port::Runs, "recent"),
     row(Port::Runs, "run"),
     // the dated graphql exception's viewer
     row(Port::Identity, "me"),

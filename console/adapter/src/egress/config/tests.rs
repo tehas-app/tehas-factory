@@ -28,6 +28,8 @@ use crate::egress::direct::Direct;
 
 use super::*;
 
+mod narrow_laws;
+
 /// A fixture of `tests/fixtures/upstream`, made by its `make.sh`.
 fn fixture(name: &str) -> Vec<u8> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -680,6 +682,9 @@ pub(crate) enum Act {
     AnswerThenReset(Vec<u8>),
     /// Answers these bytes again and again, until the client lets go.
     Flood(Vec<u8>),
+    /// Answers `permissions` on this status to a request of the scope word
+    /// `cycle-lend`, and `FINE` to any other.
+    ByWord(u16),
 }
 
 /// One connection the fake upstream took: the bytes it read off the
@@ -845,6 +850,17 @@ fn serve(tcp: TcpStream, tls: Arc<ServerConfig>, act: Act, conn: Arc<Mutex<Conn>
                 .is_ok()
             {}
         }
+        Act::ByWord(status) => {
+            let asked = String::from_utf8_lossy(&plain).to_lowercase();
+            let bytes = if asked.contains("tehas-scope: cycle-lend\r\n") {
+                answer_bytes(status, &[("tehas-upstream-error", "permissions")], b"")
+            } else {
+                answer_bytes(FINE, &[], b"")
+            };
+            let _ = stream.write_all(&bytes);
+            stream.conn.send_close_notify();
+            let _ = stream.flush();
+        }
         Act::Reset => {
             let _ = rustix::net::sockopt::set_socket_linger(&stream.sock.tcp, Some(Duration::ZERO));
         }
@@ -897,6 +913,7 @@ struct Spec {
     until: Option<SystemTime>,
     request: Option<[u8; 16]>,
     bound: Option<Vec<(String, String)>>,
+    narrower: Option<Vec<(String, String)>>,
     resolved: Vec<(String, Vec<IpAddr>)>,
 }
 
@@ -915,6 +932,7 @@ fn spec() -> Spec {
         until: None,
         request: Some(std::array::from_fn(|i| i as u8)),
         bound: None,
+        narrower: None,
         resolved: vec![(NAME.to_string(), vec![IpAddr::V4(HERE)])],
     }
 }
@@ -940,6 +958,7 @@ fn send(up: &mut Upstream, spec: &Spec) -> Result<Incoming, Fault> {
         until: spec.until.unwrap_or_else(|| SystemTime::now() + spec.wait),
         request: spec.request.as_ref(),
         bound: spec.bound.as_deref(),
+        narrower: spec.narrower.as_deref(),
         resolved: &spec.resolved,
     };
     up.send(&out)
@@ -2034,6 +2053,7 @@ fn sink_into(
         until: spec.until.unwrap_or_else(|| SystemTime::now() + spec.wait),
         request: spec.request.as_ref(),
         bound: spec.bound.as_deref(),
+        narrower: spec.narrower.as_deref(),
         resolved: &spec.resolved,
     };
     up.send_into(&out, limit, into)
@@ -2097,6 +2117,7 @@ fn the_direct_road_streams_a_whole_package_past_the_answer_cap() {
         until: SystemTime::now() + Duration::from_secs(120),
         request: None,
         bound: None,
+        narrower: None,
         resolved: &resolved,
     };
     // The whole package, under a row's size that holds it: it arrives
@@ -4141,7 +4162,9 @@ fn the_lend_word_is_the_stamps_own_table() {
 
 /// The shipped entry's lend grant is the stamp's lend table, name for
 /// name and level for level, on every row that holds grants; the
-/// session's grant is still the cycle's mounted table.
+/// session's grant is still the cycle's mounted table. Keep this law: the
+/// vetting tool takes a manifest with a wider lend and says `wider`, so
+/// this alone is red for it.
 #[test]
 fn the_shipped_lend_grant_is_the_stamps_lend_table() {
     use std::collections::BTreeMap;

@@ -7,9 +7,9 @@
 //! from the pinned release: the rig and the files beside it read the
 //! same bytes, and entry and release move or fall together. Made-up rows
 //! stand nowhere. Each law ends at the final
-//! answer of the host, read back as the caller reads it. Without the
-//! staged release every law of the component stands aside, as the
-//! pin-world check stages it.
+//! answer of the host, read back as the caller reads it. The laws of
+//! the component are ignored ones, for they need the staged release:
+//! scripts/pinworld-laws.sh asks for them.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -39,10 +39,12 @@ use super::{limits, mount, CredentialDesk, Data, Held, Runtime};
 /// vetting tool wrote from the pinned release, and the rig's own entry.
 const SHIPPED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../api/plugins-default");
 
-/// The staged release, where the pin-world check put it: None where the
-/// check did not run and every law of the component stands aside.
-pub(super) fn staged() -> Option<std::path::PathBuf> {
-    std::env::var("TEHAS_PINWORLD_DIR").ok().map(Into::into)
+/// The staged release, where the pin-world check put it. The laws that take
+/// it are ignored ones: asked for with no release named, they fall.
+pub(super) fn staged() -> std::path::PathBuf {
+    std::env::var("TEHAS_PINWORLD_DIR")
+        .expect("TEHAS_PINWORLD_DIR names the staged release")
+        .into()
 }
 
 /// Now, in the wall's seconds.
@@ -513,8 +515,9 @@ impl Rig {
 /// installed list and the here; the host reads the account for itself,
 /// and the end carries both (tehas-app/tehas-factory#5533).
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_app_ends_on_the_component_s_facts_and_the_host_s_account() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     let rig = rig(&dir, Script::whole());
     let got = rig.ended(
         "the app ends",
@@ -555,8 +558,9 @@ fn the_app_ends_on_the_component_s_facts_and_the_host_s_account() {
 /// component's facts (tehas-app/tehas-factory#5533). The empty list
 /// stands in the standing script and rides the law above.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_installed_list_answer_ends_the_app_not_unread() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     let mut script = Script::whole();
     script.installations = format!(
         r#"[{{"id":{GRANT},"account":{{"id":7,"login":"{ORG}","type":"Organization"}},"repository_selection":"all"}}]"#
@@ -591,8 +595,9 @@ fn the_installed_list_answer_ends_the_app_not_unread() {
 /// organisation, false for a person, not there where the code host
 /// knows no such account. The host proves nothing of its own there.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_group_answer_is_the_component_s() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     let group = |script: Script, want: Result<Item, Outcome>| {
         let rig = rig(&dir, script);
         let got = rig.call(Method::IsGroup, None, Some(ORG.to_string()), None, None);
@@ -628,8 +633,9 @@ fn the_group_answer_is_the_component_s() {
 /// the repositories list the answer carries, and its id — the equal of
 /// the row holding over the answer as the code host gives it.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_mint_ends_whole_on_the_answer_as_github_gives_it() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     let rig = rig(&dir, Script::whole());
     let secs = now_secs();
     let got = rig.ended(
@@ -674,8 +680,9 @@ fn the_mint_ends_whole_on_the_answer_as_github_gives_it() {
 /// for a tag refuse both, so such a project got no token
 /// (tehas-app/tehas-plugin-github#310).
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn a_project_named_like_dot_github_gets_its_token_through_the_shipped_entry() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     for repo in ["tehas-app/.github", "tehas-app/x.lock"] {
         let rig = rig_at(&dir, Script::whole_at(repo), tree_reach(), repo);
         let got = rig.ended(
@@ -710,8 +717,9 @@ fn a_project_named_like_dot_github_gets_its_token_through_the_shipped_entry() {
 /// tell the equal from any other fault of the mint, and this one can
 /// (tehas-app/tehas-factory#5533).
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn an_equal_that_refuses_ends_the_mint_unread() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     // First: the same rig mints well, whole.
     let well = rig(&dir, Script::whole());
     let got = well.ended(
@@ -750,8 +758,9 @@ fn an_equal_that_refuses_ends_the_mint_unread() {
 /// carried: the host reads the account of the very token, and the
 /// token's end comes from the seconds the answer lasted.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_sign_in_ends_with_the_person_behind_their_token() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     let rig = rig(&dir, Script::whole());
     let secs = now_secs();
     let got = rig.ended(
@@ -790,8 +799,9 @@ fn the_sign_in_ends_with_the_person_behind_their_token() {
 /// The made App ends with its key and its client, and the figure the
 /// row took as a number stands in the end as text.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_made_app_ends_with_its_key_and_its_client() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     let rig = rig(&dir, Script::whole());
     let got = rig.ended(
         "the made app ends",
@@ -826,8 +836,9 @@ fn the_made_app_ends_with_its_key_and_its_client() {
 /// forbidden with its cause where the App is not installed or may not do
 /// this, and unavailable with its cause at every other word.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_group_and_the_made_app_end_forbidden_on_the_two_refusals_alone() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     let held = Held::Rig {
         reach: Box::new(tree_reach()),
     };
@@ -871,8 +882,9 @@ fn the_group_and_the_made_app_end_forbidden_on_the_two_refusals_alone() {
 /// the hosts own word stands aside: the hand of the wire names which
 /// world the law stands in.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn a_host_read_call_that_asked_nothing_ends_told_never_unread() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     for (method, code, back) in [
         (Method::Mint, None, None),
         (
@@ -919,8 +931,9 @@ fn a_host_read_call_that_asked_nothing_ends_told_never_unread() {
 /// it may still have reached: the end is that clear word, never the
 /// unread that sends the reader to rows that never answered.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn a_request_the_gate_refused_ends_as_the_plugin_reports_not_unread() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     let code = || Some(Secret::new(CODE.to_string()));
     let back = || Some("https://tehas.app/back".to_string());
     const NOWHERE: &str = "https://stranger.invalid/gone";
@@ -996,8 +1009,9 @@ fn a_request_the_gate_refused_ends_as_the_plugin_reports_not_unread() {
 /// repository the call ends installed nowhere: the component saw the
 /// 404 of the whole answer and says so, and the end is not a fault.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn no_installation_ends_the_app_installed_nowhere() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     let rig = rig(
         &dir,
         Script {
@@ -1023,8 +1037,9 @@ fn no_installation_ends_the_app_installed_nowhere() {
 /// answer the host cannot read: the end is unread, never an account
 /// guessed from the slug of the App (tehas-app/tehas-factory#5533).
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn an_app_installed_here_is_unread_when_the_bots_row_proves_no_id() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     let rig = rig(
         &dir,
         Script {
@@ -1048,8 +1063,9 @@ fn an_app_installed_here_is_unread_when_the_bots_row_proves_no_id() {
 /// must not have the slug of the App taken for the account of the
 /// call (tehas-app/tehas-factory#5533).
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn an_app_installed_nowhere_is_unread_when_the_bots_row_proves_no_id() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     let rig = rig(
         &dir,
         Script {
@@ -1203,8 +1219,9 @@ fn standing_call(dir: &std::path::Path, script: Script) -> StandingRun {
 /// the permission place, and an end that reads the pair
 /// (tehas-app/tehas-factory#5243).
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_standing_call_goes_whole_under_the_factory_token() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     let run = standing_call(&dir, Script::whole());
     assert_eq!(
         run.handed.len(),
@@ -1250,8 +1267,9 @@ fn the_standing_call_goes_whole_under_the_factory_token() {
 /// the standing of a nobody
 /// (tehas-app/tehas-factory#5243).
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn an_account_github_does_not_know_is_refused() {
-    let Some(dir) = staged() else { return };
+    let dir = staged();
     let run = standing_call(
         &dir,
         Script {
