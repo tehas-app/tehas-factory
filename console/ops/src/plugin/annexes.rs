@@ -42,7 +42,7 @@ use tehas_core::sum::sha256_hex;
 use tehas_core::text::hidden;
 
 /// The folder of the instance industry pushes the annexes into.
-const FOLDER: &str = "annexes";
+const FOLDER: &str = tehas_core::kept::ANNEXES.name();
 /// An annex folder's release public key.
 const KEY: &str = "key.pub";
 /// An annex folder's folder of plugin roots.

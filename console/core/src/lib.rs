@@ -47,6 +47,7 @@ pub mod issue_pull;
 #[cfg(feature = "mask")]
 pub mod journal;
 pub mod jq;
+pub mod kept;
 pub mod kinds;
 pub mod label_pins;
 pub mod ledger;

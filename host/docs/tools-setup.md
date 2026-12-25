@@ -127,7 +127,11 @@ In order, stopping at the first step that fails:
    another app ID is replaced only with `--force`, which also drops the token
    kept for the old key, and for another app what was looked up for it. The
    app's login goes to `~/tehas/state/github/login`, so the first poll knows
-   the bot. From here the factory's git acts as the app through `tehasbot
+   the bot. When the run changed the app's client secret or a model key, it says
+   that the one before is valid until it is deleted, whether the new one is too
+   short for [the mask](/host#what-the-mask-reads), and, with the MCP server on,
+   the command that restarts it. It prints no value and restarts nothing for it.
+   From here the factory's git acts as the app through `tehasbot
    git-credential`, which reads the app from these files
    ([the adapter's app](/adapter-app)). tehas installs no `gh`; the one an older `bootstrap.sh` put in `~/tehas/bin` stays first on `PATH`, at its old pin, and nothing of 2.2 calls it ([bootstrap.sh](/bootstrap)).
 3. It gives git the bot's login and noreply address

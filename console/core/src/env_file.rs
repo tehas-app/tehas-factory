@@ -83,6 +83,80 @@ pub fn entries(text: &str) -> Result<BTreeMap<String, Entry>, String> {
     Ok(found)
 }
 
+/// Every assignment of `text` with the value a shell that sources it gives
+/// the name: quotes and backslashes read as the shell reads them, a comment
+/// skipped, a later assignment of a name listed beside an earlier one. A
+/// value the shell would expand is left out, since what it becomes is not in
+/// the file. A quote that is never closed ends with its line, so the lines
+/// after it are still read. For the mask, which wants each value a file
+/// holds and not the one that wins.
+pub fn assigned(text: &str) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if c == '#' {
+            rest = rest.find('\n').map_or("", |end| &rest[end..]);
+        } else if ends_word(c) {
+            rest = &rest[c.len_utf8()..];
+        } else {
+            let (word, after) = word(rest);
+            let pair = word.as_deref().and_then(|w| w.split_once('='));
+            if let Some((name, value)) = pair {
+                if crate::settings::load::is_name(name.as_bytes()) {
+                    found.push((name.to_string(), value.to_string()));
+                }
+            }
+            rest = after;
+        }
+    }
+    found
+}
+
+fn ends_word(c: char) -> bool {
+    c.is_ascii_whitespace() || ";&|()<>".contains(c)
+}
+
+/// The first word of `text` as a shell reads it, None where the shell would
+/// expand a part of it or a quote is not closed, and the text after it.
+fn word(text: &str) -> (Option<String>, &str) {
+    let mut out = String::new();
+    let mut expands = false;
+    let mut quote = None;
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        let next = chars.peek().map(|(_, n)| *n);
+        match (quote, c) {
+            (None, c) if ends_word(c) => return ((!expands).then_some(out), &text[at..]),
+            (None, '\'' | '"') => quote = Some(c),
+            (Some(q), c) if q == c => quote = None,
+            (Some('\''), c) => out.push(c),
+            (_, '\\') => match next {
+                Some('\n') => drop(chars.next()),
+                Some(n) if quote.is_none() || "$`\"\\".contains(n) => {
+                    out.push(n);
+                    chars.next();
+                }
+                _ => out.push(c),
+            },
+            (_, '`') => expands = true,
+            (_, '$') => {
+                let starts = |n: char| {
+                    n.is_ascii_alphanumeric()
+                        || "_{(*@#?$!-".contains(n)
+                        || quote.is_none() && "'\"".contains(n)
+                };
+                expands |= next.is_some_and(starts);
+                out.push(c);
+            }
+            (_, c) => out.push(c),
+        }
+    }
+    if quote.is_some() {
+        return (None, text.find('\n').map_or("", |end| &text[end..]));
+    }
+    ((!expands).then_some(out), "")
+}
+
 /// `text` with `line` in place of the first assignment of `name`, and every
 /// later one taken out; at the end when the text has none. Every other line
 /// keeps its bytes, its line end included. The one rewrite of a line of
@@ -244,6 +318,44 @@ fn unquote(v: &str, q: char) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assigned_reads_each_value_as_the_shell_gives_it() {
+        let text = concat!(
+            "# A_KEY=in-a-comment\n",
+            "PLAIN=one # a note\n",
+            "export TWO='a b' THREE=\"c \\\"d\\\" $\"\r\n",
+            "PLAIN=again; NEXT=x\\ y\n",
+            "LINES='first\nsecond'\n",
+            "if [ -r \"$HOME/f\" ]; then IN=side; fi\n",
+            "HOLDS=$OTHER RUNS=`date` SINGLE='$OTHER'\n",
+            "9BAD=x EMPTY= EQ=a=b\n",
+        );
+        let got = assigned(text);
+        let got: Vec<(&str, &str)> = got.iter().map(|(n, v)| (&n[..], &v[..])).collect();
+        assert_eq!(
+            got,
+            [
+                ("PLAIN", "one"),
+                ("TWO", "a b"),
+                ("THREE", "c \"d\" $"),
+                ("PLAIN", "again"),
+                ("NEXT", "x y"),
+                ("LINES", "first\nsecond"),
+                ("IN", "side"),
+                ("SINGLE", "$OTHER"),
+                ("EMPTY", ""),
+                ("EQ", "a=b"),
+            ]
+        );
+    }
+
+    #[test]
+    fn assigned_reads_on_after_a_quote_that_is_never_closed() {
+        let got = assigned("BAD='open\nGOOD=yes");
+        assert_eq!(got, [("GOOD".to_string(), "yes".to_string())]);
+        assert!(assigned("").is_empty() && assigned("A").is_empty());
+    }
 
     #[test]
     fn with_line_replaces_the_first_drops_the_rest_and_keeps_every_other_byte() {

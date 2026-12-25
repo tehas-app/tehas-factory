@@ -2226,8 +2226,12 @@ named and how big they may grow is on [The front end](/frontend).
   [A backup model endpoint](#a-backup-model-endpoint)), mode 600.
 - `~/.config/tehas/deploy_key`: the read-only deploy key the platform checkout
   is pulled with.
+- `~/.config/tehas/adapter-app.client-secret`: the client secret of the adapter's
+  app, for [the plugins' sign-in](/adapter-app#the-client-for-the-plugins-sign-in),
+  mode 600.
 
-Both are outside the repository and the tehas tree.
+All are outside the repository and the tehas tree. The mask hides their values
+in the logs, within [its limits](#what-the-mask-reads).
 
 | Question                               | Answer                                                                                                                                  |
 | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
@@ -2264,6 +2268,53 @@ Two recommendations follow from that table:
 given: the mounts, the variables and every other option of both `docker run`
 calls, the security options of [What a container may not
 do](#what-a-container-may-not-do) among them.
+
+### What the mask reads
+
+The mask hides these values of `~/.config/tehas` in a text that holds them
+character for character, or as JSON writes them in a string, with a name or
+without one. The console goes through it on the host. A cycle's other logs, its
+transcript, result and preflight among them, are kept as they were printed, and
+are masked when the console, `tehas export` or the MCP server shows them:
+
+| File | What is hidden |
+| --- | --- |
+| `adapter-app.client-secret`, and `github-app.client-secret` of 2.1 | The whole value |
+| `env`, `private.env`, `instance.env` | The values whose names hold TOKEN, SECRET, PASSWORD, PASSWD, KEY or CREDENTIAL. The other settings stay readable |
+| `models.json` | The keys written out in it |
+| `adapter-app.pem`, `github-app.pem`, `deploy_key` | A private key by its shape, from its header to its footer |
+
+What it does not catch:
+
+- A value in another form: in base64, with a URL's percent signs, in JSON that
+  escapes more than it must (`\/`, `\u00e9`), or split over two entries of a
+  log.
+- A value of fewer than 8 characters, as it would hide ordinary words. `tehas
+  setup` says so when it is given one.
+- A client secret, or a key in `models.json`, that has white space in it or more
+  than 512 characters.
+- In `env`, `private.env` and `instance.env`, a value the shell would expand
+  (`$NAME` or a backtick outside single quotes) and one over 8 KiB. The three
+  files give 64 values at most, each word of a list and each line of a
+  value of several lines counted. Of more, the longest are kept. A program that
+  leaves some out for their size or their number says how many on standard
+  error, never which.
+- A file that is a link, over 1 MiB, not readable or not UTF-8 is not read, and
+  the mask works on without it.
+- An instance directory elsewhere, one `instance-dir` or `TEHAS_INSTANCE_DIR`
+  names, is not read. Its `models.json` is, as the install copies it to
+  `~/.pi/agent/models.json`.
+- In an input over 4 MiB, a value of several lines that has a `*` in it, or that
+  stands beside a value of some 3.5 KB, makes `console --mask` hide the rest of
+  the input: too much, not too little.
+- A program reads the files once, at its start. The MCP server knows a changed
+  secret after `systemctl --user try-restart tehas-mcp.service`, a running
+  cycle or session only once it has ended and another starts.
+- The mask does not remember a secret that was replaced. Delete the old one at
+  the code host, or where the model is served: it is valid until then, and logs
+  may hold it.
+
+It is a net for accidents, not a wall.
 
 ### A session by hand
 

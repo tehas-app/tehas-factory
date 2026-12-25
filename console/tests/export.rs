@@ -298,6 +298,42 @@ fn the_cycle_s_own_line_of_history_is_what_tehas_history_says() {
     wrote_nothing(&s);
 }
 
+/// The words the runner gave for a stop are the container's own. A value the
+/// host keeps and one that stands with its name are masked in the line, and
+/// every other field is as `tehas history` prints it.
+#[test]
+fn a_secret_in_the_cause_of_a_failure_is_masked_and_the_line_stays_json() {
+    const HELD: &str = "9f3a6c1e5b7d2048a1c4e6f8093b5d7f2a4c6e80";
+    let (w, s) = host("cause");
+    let kept = tehas_core::kept::CLIENT_SECRET.of_home(&w.t().join("home"));
+    fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    fs::write(&kept, format!("{HELD}\n")).unwrap();
+    let causes = [
+        (HELD.to_string(), "***"),
+        ("password:Yd5Rn8Kx2W".to_string(), "password:***"),
+        ("exit-1".to_string(), "exit-1"),
+    ];
+    for (n, (cause, _)) in (12..).zip(&causes) {
+        let fields = format!(
+            r#"{{"kind":"work","rc":10,"status":"failed","step":"develop","cap":"step-failed:develop","park_reason":"","failure_kind":"verify-failed","failure_cause":"{cause}","parked":true,"pr":"https://fake.test/acme/widget/c/9","by":"alice","how":"approved"}}"#
+        );
+        cycle(&w, n, T0 + n as i64, &fields);
+    }
+    let r = export_json(&w, &before(12));
+    assert_eq!(r.rc, 0, "{}", r.out);
+    for (i, (cause, masked)) in causes.iter().enumerate() {
+        let said = jq(&format!(".runs[{i}]"), &r.out);
+        assert_eq!(raw(".failureCause", &said), *cause);
+        let copy = read(&got(&w, &raw(".cursor", &said), "history.json"));
+        assert!(copy.ends_with("}\n"), "{copy}");
+        assert_eq!(
+            jq(".", &copy),
+            jq(&format!(".failureCause = \"{masked}\""), &said)
+        );
+    }
+    wrote_nothing(&s);
+}
+
 #[test]
 fn a_planning_turn_brings_its_session_as_the_store_has_it_and_no_cycle_files() {
     let (w, s) = host("plan");

@@ -176,8 +176,9 @@ both lists of keys as environment variables, the host's names to mask as
 arguments
 (names, not secrets), the salted sums of the host's secret values in
 `TEHAS_MCP_MASK` (not the values) and port 8082 on `TEHAS_HOST_ADDR` (the loopback address
-without it), and nothing else: no Docker socket, no SSH key, no token, nothing from
-`~/.config/tehas` but the keys. With `TEHAS_MCP_CHECKOUT` set, it is also
+without it), and nothing else: no Docker socket, no SSH key, no token. From
+`~/.config/tehas` that is the keys of the two lists, and the sums of the secrets
+in [the files the mask reads](/host#what-the-mask-reads). With `TEHAS_MCP_CHECKOUT` set, it is also
 given that directory at `/checkout` and `~/tehas/run/mcp-fetch` at
 `/run/tehas/fetch`, both read only, and `--checkout /checkout
 --checkout-fetch /run/tehas/fetch/fetch.sock`. When the instance's adapter
@@ -576,12 +577,19 @@ the host of every model endpoint and every git email but the bot's noreply
 address, which is a public address. It also takes out the
 secret values the console hides as text: the settings whose names say they are
 secret (they hold TOKEN, SECRET, PASSWORD, PASSWD, KEY or CREDENTIAL, in any
-case) and the literal keys of `models.json`, wherever they stand, a key
+case), the literal keys of `models.json` and the secrets of
+[the factory's own files](/host#what-the-mask-reads), wherever they stand, a key
 printed alone on a line included. The server is not given these values: the
 host gives it a SHA-256 sum of each, salted afresh on each start, and the
 server hides any run of text whose sum is one of them. It is a net for
-accidents, not a wall: a log can hold a secret in a form the mask does not
-know.
+accidents, not a wall: [what the mask does not
+catch](/host#what-the-mask-reads) is on the host's page. The sums are those of
+the server's start: after a secret has changed, run
+`systemctl --user try-restart tehas-mcp.service`.
+
+A short secret can be guessed back from its sum by whoever reads the server's
+container. A fresh salt does not stop that. Give every secret 20 characters or
+more.
 
 A file that is missing or half written gives a tool error that names it, and
 the server keeps answering.

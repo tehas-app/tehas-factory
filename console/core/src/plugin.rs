@@ -50,8 +50,8 @@ pub use tehas_plugin_manifest::{grant, hosts, manifest, needs, params, review};
 pub const MAX_DEFAULT: usize = 42;
 /// The files of the GitHub App's client beside its key in ~/.config/tehas,
 /// mode 600: `tehas setup` writes them, the gate's sign-in reads them.
-pub const CLIENT_ID_FILE: &str = "adapter-app.client-id";
-pub const CLIENT_SECRET_FILE: &str = "adapter-app.client-secret";
+pub const CLIENT_ID_FILE: &str = crate::kept::CLIENT_ID.name();
+pub const CLIENT_SECRET_FILE: &str = crate::kept::CLIENT_SECRET.name();
 
 /// The words tehas-industry refuses as a part of a variable's name, since it
 /// takes such a variable for a secret when it pushes an instance. A plugin's

@@ -120,6 +120,7 @@ use tehas_adapter_api::sockets::Socket;
 use tehas_adapter_api::stamp::Stamped;
 use tehas_core::file::base64url as b64url;
 use tehas_core::home::{Home, TokenDir};
+use tehas_core::kept;
 use tehas_core::lock::Held;
 use tehas_core::{read_only, settings, time};
 use tehas_cycle::renew;
@@ -363,8 +364,8 @@ impl App {
             .filter(|k| !k.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| {
-                let fresh = PathBuf::from(lookup("HOME").unwrap_or_default())
-                    .join(".config/tehas/adapter-app.pem");
+                let home = lookup("HOME").unwrap_or_default();
+                let fresh = kept::APP_KEY.of_home(Path::new(&home));
                 tehas_core::carry::readable(&fresh).unwrap_or(fresh)
             });
         App {
@@ -2251,7 +2252,9 @@ pub(crate) fn names_upstream_with(lookup: &dyn Fn(&str) -> Option<String>) -> bo
 /// exports from it, and a command that did not start from a login shell
 /// asks it for the name, so the person's commands find the mint port
 /// where the host put it.
-pub(crate) const ADAPTER_SOCK_FILE: &str = ".config/tehas/adapter-sock.env";
+pub(crate) fn adapter_sock_file(home: &Path) -> PathBuf {
+    kept::ADAPTER_SOCK.of_home(home)
+}
 
 /// The name under which the mint reads the adapter host's socket
 /// directory, the one the file exports and the units carry.
@@ -2272,7 +2275,7 @@ pub(crate) const ADAPTER_SOCK_NAME: &str = operator::SOCK_DIR;
 /// file would.
 pub(crate) fn adapter_sock_from_file() -> Option<String> {
     let home = env::var_os("HOME")?;
-    let path = Path::new(&home).join(ADAPTER_SOCK_FILE);
+    let path = adapter_sock_file(Path::new(&home));
     // Open once: the handle says what the file is, and neither a link
     // nor a pipe swapped in before this open can mislead or delay it.
     let file = match File::options()

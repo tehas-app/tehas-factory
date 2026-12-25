@@ -11,6 +11,7 @@ use std::process::{Command, Stdio};
 use tehas_core::env_file;
 use tehas_core::exit;
 use tehas_core::file::{fresh, write_atomic, Temp};
+use tehas_core::kept;
 use tehas_core::settings::load::{self, Host, Sourced, Vars};
 use tehas_core::settings::rules;
 
@@ -185,7 +186,10 @@ pub fn checked(
 ) -> Result<Edit, Refused> {
     let refused = |line: String| Refused(exit::SETTINGS, line);
     let mut now = start.clone();
-    let file = format!("{}/instance.env", load::instance_dir(&now, host));
+    let file = load::instance_dir(&now, host)
+        .file(kept::INSTANCE_ENV)
+        .display()
+        .to_string();
     let mut current = Candidate {
         inner: host,
         file: file.clone(),
