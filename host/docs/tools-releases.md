@@ -414,6 +414,11 @@ output. The build job checks the files against that hash and the
 component against the pin's component hash before the pack, and the
 pack checks it again.
 
+Each job of a release checks that it works on the tagged commit, and the
+release job asks GitHub for the tag's commit again before it publishes. When the
+tag names another commit by then, a draft can be left, and the run says what to
+do with it.
+
 The release is made as a draft and published only when every file is on it.
 Everything is fetched, checked and packed before then, and nothing is added
 to a release after it is published: a bad release is followed by a new

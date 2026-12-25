@@ -2,7 +2,8 @@
 # beta's on the branch its minor is made on, pushed by an admin,
 # build the programs, pack the two tarballs, sign each, check each signature,
 # and publish them as the tag's GitHub Release. The job `build` builds and
-# packs, and the job `release` signs and publishes.
+# packs, and the job `release` signs and publishes. Each job of a release
+# checks that it works on the tagged commit.
 # Written by a person, not a work cycle: CI files are protected. This file is
 # a gate file (GATE_PATHS in scripts/check-repo-settings.py names it). The
 # interface it calls is scripts/pack-release.sh and scripts/release-notes.sh,
@@ -284,9 +285,12 @@ jobs:
           # A release pins the pi-rukas commit its tag names: the one the
           # release gate built against, written there by scripts/tag-release.sh.
           # The tag is fetched again because the checkout may keep only the
-          # commit it points at. No commit in the tag, no release.
+          # commit it points at, and it still names the commit of this run.
+          # No commit in the tag, no release.
           p=$RUNNER_TEMP/programs
-          git fetch --quiet --force origin "+refs/tags/$TAG:refs/tags/$TAG"
+          at=$(git fetch --quiet --force origin "+refs/tags/$TAG:refs/tags/$TAG" &&
+            git rev-parse --verify --quiet "refs/tags/$TAG^{commit}") || at=unknown
+          [ "$at" = "$GITHUB_SHA" ] || { echo "the commit of $TAG is $at, the run is of $GITHUB_SHA; nothing was published" >&2; exit 1; }
           rukas=$(git for-each-ref --format='%(contents)' "refs/tags/$TAG" |
             sed -n 's/^pi-rukas \([0-9a-f]\{40\}\) \(.*\)$/\1 \2/p' | tail -n 1)
           [ -n "$rukas" ] || {
@@ -522,6 +526,16 @@ jobs:
           if [[ $TAG == *-* ]]; then pre=true latest=false; fi
           body=$(jq -n --arg tag "$TAG" --rawfile notes "$RUNNER_TEMP/release-notes.md" --argjson pre "$pre" \
             '{tag_name: $tag, name: $tag, body: $notes, draft: true, prerelease: $pre}')
+          # The tag names the commit of this run, asked of GitHub before the
+          # release is made and again before it is published.
+          same() { # WORDS: what to say when it does not
+            local at
+            at=$(curl -fsS --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.sha" \
+              "https://api.github.com/repos/$REPO/commits/refs/tags/$TAG") || at=unknown
+            [[ $at =~ ^[0-9a-f]{40}$ ]] || at=unknown
+            [ "$at" = "$GITHUB_SHA" ] || { echo "the commit of $TAG is $at, the run is of $GITHUB_SHA; $1" >&2; exit 1; }
+          }
+          same "nothing was published"
           # Made a draft and published only once every asset is on it, so no
           # one downloads a release that is missing its signature.
           release=$(curl -fsS "${auth[@]}" -X POST "$api/releases" -d "$body") || {
@@ -536,6 +550,7 @@ jobs:
               echo "uploaded $f"
             done
           done
+          same "the draft of $TAG stays unpublished: delete it on the page of releases, then run this job again when the tag names that commit, or tag the next version"
           curl -fsS "${auth[@]}" -X PATCH "$api/releases/$id" -d "{\"draft\": false, \"make_latest\": \"$latest\"}" |
             jq -r .html_url
   component:
@@ -556,6 +571,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: the commit is the one the run is of
+        run: |
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || { echo "the checkout is $(git rev-parse HEAD), the run is of $GITHUB_SHA" >&2; exit 1; }
       - name: rust at a pinned version, so the fetch command builds
         run: |
           # The fetch is cargo xtask adapter-fetch, a program of this

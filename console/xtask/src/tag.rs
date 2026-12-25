@@ -1059,12 +1059,23 @@ pub fn run(
         .stderr(Stdio::null())
         .output();
     let changelog = match show {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
+        Ok(o) if o.status.success() => o.stdout,
         _ => {
             say!(
                 "tag-release: {} has no CHANGELOG.md; nothing was tagged",
                 short(&head)
             );
+            return 1;
+        }
+    };
+    let changelog = match String::from_utf8(changelog) {
+        Ok(text) => text,
+        Err(e) => {
+            // The place of the first bad byte, both counted from 1.
+            let good = &e.as_bytes()[..e.utf8_error().valid_up_to()];
+            let line = good.split(|b| *b == b'\n').count();
+            let byte = good.iter().rev().take_while(|b| **b != b'\n').count() + 1;
+            say!("tag-release: CHANGELOG.md is not UTF-8 at line {line}, byte {byte}; nothing was tagged");
             return 1;
         }
     };
