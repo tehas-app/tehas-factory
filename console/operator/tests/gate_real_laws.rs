@@ -756,8 +756,8 @@ fn with_no_program_installed_nothing_listens() {
 }
 
 /// A setting the door cannot read stops it before it listens, and the
-/// unit's `RestartPreventExitStatus=78` keeps it stopped: the unit ends
-/// `failed` with the settings exit still on it, no restart stands named,
+/// unit's `RestartPreventExitStatus=`, which names 78, keeps it stopped: the
+/// unit ends `failed` with the settings exit still on it, no restart named,
 /// and the gate lets nothing through meanwhile. Only a person with the
 /// setting right starts it again. Take that line out of
 /// `host/plugins/tehas-op.service` and this law is red: the unit then

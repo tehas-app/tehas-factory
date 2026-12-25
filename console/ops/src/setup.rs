@@ -2277,10 +2277,14 @@ fn status_of(done: io::Result<ExitStatus>) -> u8 {
 /// A step's settings stop setup with 78; any other failure of a step is a
 /// failed setup, whatever the step's own status means to that step.
 fn step(name: &str, command: &mut Command) -> Result<(), Fail> {
-    step_owed(name, command, false)
+    step_rc(name, status_of(command.status()), false)
 }
 
-/// `step`, with one grace: where `owed` is true, an exit 78 that comes
+/// `step`, with two graces. An exit 78 whose cause is a protection of a
+/// plugin unit, by the check's own line for it, passes in every run: the
+/// token's answers passed, root's step and the ways out stand in what the
+/// check said, and no step of setup mends it. And where `owed` is true, an
+/// exit 78 that comes
 /// with the check's own line of the owed unit is the command's answer
 /// that the instance owes the root step of the plugins (the adapter check
 /// ends so while the adapter host's unit of the instance is missing,
@@ -2291,9 +2295,6 @@ fn step(name: &str, command: &mut Command) -> Result<(), Fail> {
 /// `step`. To read the line the command's standard output is taken and
 /// said again as it came; its standard input and error stay the run's.
 fn step_owed(name: &str, command: &mut Command, owed: bool) -> Result<(), Fail> {
-    if !owed {
-        return step_rc(name, status_of(command.status()), false);
-    }
     let done = command
         .stdin(Stdio::inherit())
         .stderr(Stdio::inherit())
@@ -2308,7 +2309,16 @@ fn step_owed(name: &str, command: &mut Command, owed: bool) -> Result<(), Fail> 
     let unit_said = said
         .lines()
         .any(|line| line.ends_with(github::UNIT_OWED_WORDS));
-    step_rc(name, status_of(done.map(|d| d.status)), unit_said)
+    let fences_said = said.lines().any(|line| line == github::FENCES_OWED_WORDS);
+    let grace = match unit_said {
+        true => owed,
+        false => fences_said,
+    };
+    let rc = status_of(done.map(|d| d.status));
+    if grace && fences_said && rc == exit::SETTINGS {
+        tell("setup goes on; what the plugin units still wait for is said above, and tehas adapter check says it again");
+    }
+    step_rc(name, rc, grace)
 }
 
 /// The end of a step by its status: 0 passes, and so does 78 where
@@ -6253,6 +6263,21 @@ mod tests {
             ),
             "a 78 the run does not owe stays the settings fault"
         );
+        // A protection of a plugin unit is no fault of the settings, in a
+        // run that owes nothing too: setup passed there before the check
+        // read the units. The missing unit beside it still has to be owed.
+        let fences = crate::github::FENCES_OWED_WORDS;
+        check_ending_78(&format!("tehas-op-0a1b2c3d.service: a line\n{fences}"));
+        assert!(matches!(
+            check_the_app_token(&vars, &done, &tehasbot),
+            Ok(())
+        ));
+        let unit = crate::github::UNIT_OWED_WORDS;
+        check_ending_78(&format!("the unit is missing: {unit}\n{fences}"));
+        assert!(matches!(
+            check_the_app_token(&vars, &done, &tehasbot),
+            Err(Stop(rc)) if rc == exit::SETTINGS
+        ));
     }
 
     /// With the upstream options given and an App option among them, the

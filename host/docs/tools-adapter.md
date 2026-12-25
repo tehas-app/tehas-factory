@@ -102,6 +102,29 @@ does not know; 78 settings that are missing, malformed or name no app, or the
 answers passed while the adapter host's unit was owed: then the owed unit ends
 78, the step is not done (tehas-app/tehas-factory#5605).
 
+It also reads the running processes of the adapter host and of the plugin
+operator, with an upstream named too: whether each has `NoNewPrivs` 1, and
+whether the operator has another network than process 1. For one that has not,
+and for an operator that ended at its start for that while plugins are on, a
+line names the unit and the protection, and the check ends 78 though every
+answer passed. Under it stands who mends it: root's step, where systemd has not
+got what the unit names; otherwise the host, with
+[the two ways out](/bootstrap#the-drop-ins-of-the-plugin-services). `tehas
+setup` goes on past a 78 of this kind and leaves what was said standing. An
+adapter host that is down with status 226, as the host refused the mounts its
+unit names, is named and ends 78 too, with plugins on or off: in a container
+with root's step, which has fewer lines to try there, and on any other host
+with where to read what was refused and how to start it again. Any other unit
+with no process, or one that did not answer, is said as not seen and changes no
+status. So does what the mounts of a process do not show of `ProtectProc`,
+`ProtectKernelTunables` and `ProtectControlGroups`; the unit's other
+protections are not read. `tehasbot health` reads the same and keeps the alert
+`plugin-units` in `tehas status` meanwhile; this check says why. The process of
+the fetch-only run, `tehas-af-<id>`, is not read, as it has one only while it
+fetches. Where a container refused the mounts of the adapter host's or the
+fetch-only run's drop in, so that `bootstrap.sh` wrote one with fewer lines, a
+line names the unit, the cause and the file; it changes no status.
+
 ## tehasbot adapter-token
 
 ```

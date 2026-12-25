@@ -744,6 +744,29 @@ fn run_host(upstream: &[(&str, &std::ffi::OsStr)]) -> (Option<i32>, String, Vec<
     (status, told, bound)
 }
 
+/// The adapter host carries the code host's own plugin, without which a
+/// factory does no work: it starts and serves on a host that gives it none
+/// of its unit's protections, as this process has none. Neither its unit
+/// nor the fetch's asks for one before the program starts.
+#[test]
+fn the_host_starts_without_a_protection_in_force() {
+    assert!(
+        tehas_core::plugin::fences::own(Path::new("/proc/self")).is_err(),
+        "the tests run with every protection in force, so this law sees nothing"
+    );
+    let (status, told, bound) = run_host(&[]);
+    assert_eq!(status, None, "the host ended: {told}");
+    assert!(!bound.is_empty(), "the host serves: {told}");
+    for unit in [
+        include_str!("../../../host/plugins/tehas-ad.service"),
+        include_str!("../../../host/plugins/tehas-af.service"),
+    ] {
+        for ask in ["ExecStartPre", "ExecCondition", "Assert"] {
+            assert!(!unit.lines().any(|l| l.starts_with(ask)), "{ask}");
+        }
+    }
+}
+
 /// 5.3: a host told to send through an upstream whose client key the unit
 /// did not load stops with 78 before it binds a socket, and names the
 /// credential it lacks.

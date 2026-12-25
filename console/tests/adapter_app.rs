@@ -400,6 +400,89 @@ fn tehas_adapter_check_is_the_same_check_under_its_public_name() {
     lacks(&r.out, "ghs_");
 }
 
+/// The check ends 78 for a protection of a plugin unit though the token's
+/// answers passed, and says it with an upstream named too, where it asks
+/// the app nothing.
+#[test]
+fn tehas_adapter_check_ends_78_where_the_operator_did_not_start_for_its_protections() {
+    let w = host("fences");
+    let records = w.t().join("etc/tehas/instances");
+    fs::create_dir_all(&records).unwrap();
+    let instance = w.t().join("instance");
+    fs::write(
+        records.join("0a1b2c3d"),
+        format!("{}\n", instance.display()),
+    )
+    .unwrap();
+    let etc = format!("BOOTSTRAP_ETC={}", w.t().join("etc").display());
+    w.set_env(&[&etc]);
+    let said = "tehas-op-0a1b2c3d.service: it ended at its start";
+    let status = |code: u8| {
+        w.stub(
+            tehas_core::testing::SYSTEMCTL_BIN,
+            &format!("case \"$*\" in *tehas-op-*MainPID*) echo MainPID=0; echo ExecMainStatus={code}; echo NoNewPrivileges=yes; echo PrivateNetwork=yes ;; *) exit 1 ;; esac"),
+        );
+    };
+    for (code, rc) in [(0, 0), (77, 78)] {
+        status(code);
+        w.instance(&[APP[0], APP[1], "TEHAS_PLUGIN=on"]);
+        let r = w.tehas("adapter", &["check"]);
+        assert_eq!(r.rc, rc, "{}", r.out);
+        has(&r.out, "installed here on acme/widget");
+        assert_eq!(r.out.contains(said), rc == 78, "{}", r.out);
+    }
+    w.instance(&[
+        APP[0],
+        "TEHAS_PLUGIN=on",
+        "TEHAS_ADAPTER_UPSTREAM=https://adapter.example.org:8443",
+        "TEHAS_ADAPTER_UPSTREAM_SPKI=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+        "TEHAS_ADAPTER_UPSTREAM_CERT=/home/u/tehas/adapter.crt",
+        "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/home/u/tehas/adapter.key",
+    ]);
+    let r = w.tehas("adapter", &["check"]);
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&r.out, said);
+}
+
+/// The check asks whether this host is a container, by the file systemd
+/// writes there: a container is told to nest and has root's step for an
+/// adapter host whose mounts were refused, and a plain host, where neither
+/// helps, is told where to read what was refused.
+#[test]
+fn tehas_adapter_check_tells_a_container_from_a_plain_host() {
+    let w = host("container");
+    let records = w.t().join("etc/tehas/instances");
+    let mark = w.t().join("boot/systemd/container");
+    fs::create_dir_all(&records).unwrap();
+    fs::create_dir_all(mark.parent().unwrap()).unwrap();
+    let instance = w.t().join("instance");
+    let record = format!("{}\n", instance.display());
+    fs::write(records.join("0a1b2c3d"), record).unwrap();
+    let etc = format!("BOOTSTRAP_ETC={}", w.t().join("etc").display());
+    let run = format!("BOOTSTRAP_RUN={}", w.t().join("boot").display());
+    w.set_env(&[&etc, &run]);
+    w.instance(&[APP[0], APP[1], "TEHAS_PLUGIN=on"]);
+    w.stub(
+        tehas_core::testing::SYSTEMCTL_BIN,
+        "echo MainPID=0; echo ExecMainStatus=226; echo NoNewPrivileges=yes; echo PrivateNetwork=yes",
+    );
+    for container in [false, true] {
+        if container {
+            fs::write(&mark, "lxc\n").unwrap();
+        }
+        let r = w.tehas("adapter", &["check"]);
+        assert_eq!(r.rc, 78, "{}", r.out);
+        has(
+            &r.out,
+            "tehas-ad-0a1b2c3d.service: it is down with status 226",
+        );
+        assert_eq!(r.out.contains("allows nesting"), container, "{}", r.out);
+        assert_eq!(r.out.contains("\nRoot's step:"), container, "{}", r.out);
+        let restart = "then restart tehas-ad-0a1b2c3d.service";
+        assert_eq!(r.out.contains(restart), !container, "{}", r.out);
+    }
+}
+
 #[test]
 fn tehas_adapter_check_says_that_two_ids_of_the_app_differ_and_checks_the_new_one() {
     let w = host("two-ids");

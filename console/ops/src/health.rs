@@ -462,9 +462,18 @@ pub fn run(given: &[String]) -> u8 {
             }
         }
     }
-    run_with(
+    run_here(
         Path::new(home),
         budget.unwrap_or_else(|| POLL_BUDGET.to_string()),
+    )
+}
+
+/// The run on this host: its systemd, the records of its instances and the
+/// settings of the environment.
+fn run_here(home: &Path, budget: String) -> u8 {
+    run_with(
+        home,
+        budget,
         Path::new("systemctl"),
         Path::new(supervise::RECORDS),
         &Settings::of_env(),
@@ -482,13 +491,7 @@ pub fn loaded() -> u8 {
         .ok()
         .filter(|b| !b.is_empty())
         .unwrap_or_else(|| POLL_BUDGET.to_string());
-    run_with(
-        Path::new(&home),
-        budget,
-        Path::new("systemctl"),
-        Path::new(supervise::RECORDS),
-        &Settings::of_env(),
-    )
+    run_here(Path::new(&home), budget)
 }
 
 /// The run itself, with the budget the host's settings give: the case that
