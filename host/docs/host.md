@@ -454,7 +454,7 @@ container runs in the slice and none starts without it. A real run prints a
 `note:` line for the last two, installs everything else and installs no slice,
 which is root's step. The step installs two files beside the slice, the udev
 rule and the unit that reloads systemd when memory comes online, and this line
-compares the slice file only: [`./bootstrap.sh check`](/bootstrap#check) reports
+compares the slice file only: [`./bootstrap.sh check`](/bootstrap#3-check) reports
 those two as well, by file.
 
 `install.sh` validates the settings first and installs nothing if they are

@@ -717,7 +717,7 @@ Read the rest of the comment with three things in mind:
 - The workspace was written by the cycle's container, its git settings and
   hooks included. tehas runs no git in it on the host to read it: git there
   would run what the cycle left in those settings. Read its files instead. The
-  one host command that works in it is [tehas-cycle finish](/tools-tehasbot#the-pull-request-of-a-stopped-cycle),
+  one host command that works in it is [tehas-cycle finish](/tools-tehasbot#tehasbot-cycle),
   which cannot read the branch without git: every call it makes pins
   `core.hooksPath` and `core.fsmonitor` off on its own command line, so a hook
   or a helper the cycle left runs for nobody.

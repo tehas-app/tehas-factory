@@ -421,7 +421,7 @@ upkeep with a backup of under two days is no warning of its own.
 
 `checks.poll_cost` is the cost of the polls of the last hour that started no
 cycle, measured against `TEHAS_POLL_BUDGET` by
-[`store poll-idle --budget`](/operating#what-a-poll-costed): `{over, budget}`,
+[`store poll-idle --budget`](/operating#what-a-poll-costs): `{over, budget}`,
 where `over` names the figures whose median was over its budget (`cpu`, `wall`
 or `writes`) and `budget` is the value the instance runs with. It is `null`
 when the store gave no answer, which means the check did not run. When `over`

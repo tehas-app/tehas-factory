@@ -610,8 +610,8 @@ lean without the label ([tehas work](/tools-work#tehas-work)).
   `.pi/lean-state/<issue>.json` in the workspace. Before the cycle's report
   clears what the container wrote, `tehas-cycle report` copies it to
   `~/tehas/state/cycles/<issue>.lean-state.json`, and the analytics program's
-  `run` (`~/tehas/libexec/analytics run`) takes its steps as the run's steps, which the
-  [drivers table](/analytics#drivers) reads for the hand-back by step. A classic
+  `run` (`~/tehas/libexec/analytics run`) takes its steps as the run's steps, kept in
+  the [`run_steps` table](/analytics#run-steps). A classic
   cycle keeps no such file, nor does a cycle of a host with
   `TEHAS_ANALYTICS=off`: the note exists only to feed that program. A lean cycle
   whose copy could not be written says so once, and its run keeps the steps of
@@ -810,8 +810,8 @@ tehas passes that line through without checking it, and pi-rukas honours it only
 when it reads as one of the four severities: a value that is not one of them is
 ignored, not refused with 78. With neither, pi-rukas's default: MEDIUM up to
 v0.14.49, HIGH from v0.14.50. Because the default moved, the
-[drivers table](/analytics#drivers) gives each pi-rukas version its own entry,
-so runs of the two bars are never read as one figure.
+[`runs` table](/analytics#runs) keeps the pi-rukas version of each run,
+so runs of the two bars can be told apart.
 
 Two rounds is the most a review takes from pi-rukas v0.14.49, three before it.
 A CRITICAL finding parks the cycle. A round cap reached with only MEDIUM and
@@ -1096,7 +1096,7 @@ A cycle can finish its change and still stop on something outside it: a flaky
 test in a file the change does not touch, a review lane out of disk, the
 gate's time bound. Its workspace is kept, and the factory can open what it
 holds as a draft pull request with [`tehas-cycle
-finish`](/tools-tehasbot#the-pull-request-of-a-stopped-cycle). To ask for that from the
+finish`](/tools-tehasbot#tehasbot-cycle). To ask for that from the
 issue, with no access to the host:
 
 1. Write a comment whose first line is
@@ -2076,7 +2076,7 @@ was about 21, the whole gate ran 26 and 47 minutes, neither run gave a verdict
 on the code, and each of the two cycles spent more than 2 hours to park.
 
 The host records each run of the gate in `~/tehas/state/analytics.db` (see
-[Analytics](/analytics#run_gate_runs)). The longest runs, by the number of
+[Analytics](/analytics#run-gate-runs)). The longest runs, by the number of
 other cycles running when the cycle started:
 
 ```
