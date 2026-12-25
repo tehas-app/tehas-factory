@@ -1129,6 +1129,7 @@ fn waiting_site(road: Road) -> tehas_ports::fake::World {
         Road::Refine => tehas_ports::fake::World::new().ticket(7, |t| {
             t.title("Faster search")
                 .text(PARKED_TEXT)
+                .seeded(common::approved_event())
                 .mark(Mark::State(State::NeedsPerson))
                 .mark(Mark::State(State::Question))
                 .note(
@@ -1208,6 +1209,7 @@ fn a_turn_that_waits_never_ends_the_poll_for_the_other_issues() {
             .ticket(9, |t| {
                 t.title("A third").text("Plan it.").mark(plan).seeded(ask_9)
             });
+        common::ready_known(&site);
         let (w, served) = served_turns(&site, "plan-turns", None);
         let pins = [
             (common::READY_MARK, common::READY_PIN),
@@ -1280,7 +1282,9 @@ fn a_turn_that_waits_never_ends_the_poll_for_the_other_issues() {
 #[test]
 fn a_waiting_turn_does_not_start_under_an_expired_limit() {
     let site = waiting_site(Road::Behind);
+    common::ready_known(&site);
     let (w, served) = served_turns(&site, "plan-turns", None);
+    pins_saved(&w, &[(common::READY_MARK, common::READY_PIN)]);
     waiting_record(&w, Road::Behind);
     w.limit(3, true, "2020-01-01T00:00:00Z", "");
     let r = w.poll();
@@ -1292,4 +1296,78 @@ fn a_waiting_turn_does_not_start_under_an_expired_limit() {
     drop(served);
     has(&w.plan_calls(), "7 --out ");
     assert!(!beside(&w, ".refused").exists(), "{}", r.out);
+}
+
+/// A turn that waited behind another one runs with no act of a person. Once
+/// the ready label was taken off, or a comment held the issue, since the
+/// session's last act, it runs no more: its session ends, said once, and the
+/// planning label comes off. What came before that act changes nothing, and
+/// while the comments were not read the turn waits.
+#[test]
+fn a_waiting_turn_ends_once_a_removal_or_a_hold_came_after_it() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Came {
+        Removal,
+        Hold,
+        Unread,
+    }
+    let ready = Mark::Act(tehas_ports::Act::Approve);
+    for (came, before) in [
+        (Came::Removal, false),
+        (Came::Removal, true),
+        (Came::Hold, false),
+        (Came::Hold, true),
+        (Came::Unread, false),
+    ] {
+        let now = tehas_core::time::now();
+        let at = if before { now - 1000 } else { now - 100 };
+        let clock = tehas_ports::fake::Clock::new(At::new(at));
+        let site = waiting_site(Road::Behind).on_clock(clock.clone());
+        let mut off = common::credited_mark(&site, ready.clone(), "alice", at, common::READY_PIN);
+        off.what = tehas_ports::Happened::Unmarked(ready.clone());
+        let alice = common::credited(&site, "alice");
+        let site = match came {
+            Came::Removal => site.ticket(7, |t| t.seeded(off)),
+            Came::Hold => {
+                let hold = format!("<!-- {} by=alice -->", tehas_core::issue_hold::HOLD);
+                site.blueprint(7, |b| b.comment_as(alice, &hold))
+            }
+            Came::Unread => {
+                site.fail_comments(7);
+                site
+            }
+        };
+        let site = site.ticket(8, |t| {
+            let t = t.title("Another").mark(ready.clone());
+            t.closed(tehas_ports::CloseReason::Done)
+        });
+        clock.set(At::new(now));
+        let (w, served) = served_turns(&site, "plan-turns", None);
+        pins_saved(&w, &[(common::READY_MARK, common::READY_PIN)]);
+        w.env_always("TEHAS_MANAGER_NAME", "industry");
+        let begun = tehas_core::time::iso(now - 500);
+        w.t_plan(
+            7,
+            json!({"turns": 1, "options": ["Adopt all"], "running": true, "startedAt": begun}),
+        );
+        fs::write(beside(&w, ".refused"), LEFT).unwrap();
+        let first = w.poll().out;
+        let second = w.poll().out;
+        drop(served);
+        let out = format!("{came:?} {before}: {first}{second}");
+        assert_eq!(w.plan_calls().contains("7 --out "), before, "{out}");
+        let ended = !before && came != Came::Unread;
+        assert_eq!(
+            out.matches("planning #7 ended: ").count(),
+            usize::from(ended),
+            "{out}"
+        );
+        assert_eq!(w.rec_open() == "none", ended, "{out}");
+        // A turn that ran takes the mark off as it asks its question.
+        let off = w.off(7, Mark::State(State::Planning));
+        assert_eq!(off, ended || before, "{out}");
+        if came == Came::Unread {
+            has(&out, "whether its approval still stands could not be read");
+        }
+    }
 }

@@ -791,7 +791,12 @@ release ships the feature.
   tehas setup --app-client-id <Client ID> --app-secret-file <file>
   ```
 
-  Remove the file afterwards. Step by step:
+  Setup checks that the client id is that of the App named by
+  `TEHAS_ADAPTER_APP_ID` and refuses another App's. It cannot check that
+  with an upstream named, and says so. It always refuses a client id that is
+  the secret or in the form of one, and a client secret that has the form of a
+  client id. It does not check that the secret is the
+  App's. Remove the file afterwards. Step by step:
   [The client, for the plugins' sign-in](/adapter-app#the-client-for-the-plugins-sign-in).
 
 **The edge.**

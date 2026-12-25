@@ -11,6 +11,7 @@
 //! ids (`Tickets::list`, `Tickets::marks`).
 
 use super::queue_shapes::{Open, Queue, CREATED, TIMELINE};
+use crate::snapshot::FailedRead;
 use serde::ser::{Serialize, SerializeMap, Serializer};
 use serde_json::{json, Value};
 use tehas_core::events::RAW_BODY;
@@ -308,7 +309,7 @@ pub fn history(read: &EditsRead, n: u64) -> Value {
     let malformed = Err(Outcome::Unread(Unread::Malformed));
     let own = match read {
         Ok(each) => (each.iter().find(|(no, _)| no.get() == n)).map_or(&malformed, |(_, got)| got),
-        Err(whole) => return json!({"failed": true, "line": whole.line()}),
+        Err(whole) => return json!(FailedRead::of(whole)),
     };
     match own {
         Ok(edits) => {
@@ -322,14 +323,20 @@ pub fn history(read: &EditsRead, n: u64) -> Value {
                 .collect();
             json!({"totalCount": nodes.len(), "nodes": nodes})
         }
-        Err(Outcome::Unread(Unread::Cut | Unread::Inconsistent)) => json!({"unjudged": true}),
-        Err(o) => json!({"failed": true, "line": o.line()}),
+        Err(Outcome::Unread(why)) if past_judging(why) => json!({"unjudged": true}),
+        Err(o) => json!(FailedRead::of(o)),
     }
+}
+
+/// Whether an edit history that could not be read whole will read no better
+/// at the next poll: it holds as an edit by nobody.
+pub(super) fn past_judging(why: &Unread) -> bool {
+    matches!(why, Unread::Cut | Unread::Inconsistent | Unread::TooLarge)
 }
 
 /// The repository a change's head is in, as far as this project knows: its
 /// own, or none for a fork's.
-fn head_repo<'a>(c: &ChangeDigest, words: &Words<'a>) -> Option<&'a str> {
+pub(super) fn head_repo<'a>(c: &ChangeDigest, words: &Words<'a>) -> Option<&'a str> {
     (!c.from_fork).then_some(words.repo)
 }
 
@@ -1138,7 +1145,7 @@ mod tests {
             edit_holds(&record(by_ghost), since, "alice", &ghost_too).as_deref(),
             Some("unknown")
         );
-        for why in [Unread::Cut, Unread::Inconsistent] {
+        for why in [Unread::Cut, Unread::Inconsistent, Unread::TooLarge] {
             let cut = record(own(Err(Outcome::Unread(why))));
             assert_eq!(
                 edit_holds(&cut, since, "alice", &ours).as_deref(),

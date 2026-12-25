@@ -4815,7 +4815,7 @@ fn the_published_component_narrows_the_changes_by_marks_and_numbers() {
 /// host's gate. A document no law answers by its name stops the law. With no
 /// staged release standing each says SKIPPED by its name.
 mod large {
-    use super::super::person_laws::laws::{run, run_at};
+    use super::super::person_laws::laws::{run, run_at, NOT_TAKEN};
     use super::super::pinworld_laws::{staged, tree_reach};
     use super::*;
 
@@ -4863,6 +4863,145 @@ mod large {
             .unwrap_or_else(|why| panic!("{why:?}; {refused:?}"));
         let nos: Vec<u64> = got.items().iter().map(|d| d.no.get()).collect();
         assert_eq!((nos, sent.len()), (vec![21], 1), "{refused:?}");
+    }
+
+    /// A list of pull requests past the site's resource limits is asked
+    /// again from its smaller pages. Those say of no pull request whether it
+    /// can merge and give no size: both come as not known.
+    #[test]
+    fn the_published_component_asks_a_refused_list_in_smaller_pages() {
+        const PAST: &str = include_str!("../../tests/fixtures/large/pulls-past-limits.json");
+        const PAGE: &str = include_str!("../../tests/fixtures/large/pulls-page.json");
+        let Some(dir) = stage("the_published_component_asks_a_refused_list_in_smaller_pages")
+        else {
+            return;
+        };
+        let mut got = None;
+        let (sent, refused, _) = run(
+            &dir,
+            &[("PullsList", "200", PAST), ("PullsListPage", "200", PAGE)],
+            tree_reach(),
+            false,
+            |a| {
+                let mut h = Site::code_host(a, &full(), C).expect("the code host opens");
+                got = Some(h.changes(&ChangeFilter::default(), ALL_MAX));
+            },
+        );
+        let got = got
+            .expect("the call was made")
+            .unwrap_or_else(|why| panic!("{why:?}; {refused:?}"));
+        let nos: Vec<u64> = got.items().iter().map(|d| d.no.get()).collect();
+        assert_eq!(nos, [21, 22, 23]);
+        let unknown = tehas_ports::Mergeable::Unknown;
+        for d in got.items() {
+            assert_eq!((d.merge_state, d.size), (unknown, None));
+        }
+        assert_eq!((sent.len(), refused.len()), (2, 0), "{refused:?}");
+    }
+
+    /// The queue of [`super::answer_tests::QUEUE`] with two open changes
+    /// that close ticket 7: change 21 of the repository, and change 22 of a
+    /// fork, whose tickets are given `whole` or `cut`: fifty of 120.
+    fn queue_with_a_fork(given: &str) -> &'static str {
+        use serde_json::Value;
+        const CHANGES: &str = include_str!("../../tests/fixtures/queue/two-changes.json");
+        let read = |text: &str| -> Value { serde_json::from_str(text).expect("the fixture reads") };
+        let mut queue = read(super::super::answer_tests::QUEUE);
+        let ticket = &mut queue["data"]["repository"]["issues"]["nodes"][1];
+        assert_eq!(ticket["number"], 7);
+        ticket["closedByPullRequestsReferences"] = read(CHANGES)[given].take();
+        Box::leak(queue.to_string().into_boxed_str())
+    }
+
+    /// The queue as the dispatcher asks for it. A change of a fork whose
+    /// tickets are not all given is left out: ticket 7 reads, with the
+    /// change of the repository that closes it, and says of no more. A start
+    /// and a refresh of ticket 7 both rest on that. Where all of them are
+    /// given the change stands beside the other.
+    #[test]
+    fn the_published_component_reads_a_ticket_beside_a_change_whose_tickets_are_not_all_given() {
+        const LAW: &str =
+            "the_published_component_reads_a_ticket_beside_a_change_whose_tickets_are_not_all_given";
+        let Some(dir) = stage(LAW) else {
+            return;
+        };
+        let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
+        ask.history_by_kind = vec![
+            (HappenedKind::Marked, Window::Whole(ALL_MAX)),
+            (HappenedKind::Unmarked, Window::Whole(ALL_MAX)),
+        ];
+        ask.changes = Some((ChangeStates::Open, Window::Last(n32(20))));
+        for (given, want, asked) in [("whole", vec![21, 22], 1), ("cut", vec![21], 2)] {
+            let queue = queue_with_a_fork(given);
+            let mut got = None;
+            let (sent, refused, _) = run(
+                &dir,
+                &[
+                    ("OpenWorkEventsChanges", "200", queue),
+                    ("ChangeCloses", "200", "{}"),
+                ],
+                tree_reach(),
+                false,
+                |a| {
+                    let mut h = Site::board(a, &full(), C).expect("the board opens");
+                    got = Some(h.open_work(&ask, b(50)));
+                },
+            );
+            let work = got
+                .expect("the call was made")
+                .unwrap_or_else(|why| panic!("{given}: the queue fell: {why:?}; {refused:?}"));
+            assert_eq!((sent.len(), refused.len()), (asked, 0), "{refused:?}");
+            let items = work.items.into_items();
+            assert_eq!(items.len(), 3, "every issue answers");
+            let (_, item) = items.into_iter().find(|(key, _)| *key == k(7)).unwrap();
+            let item = item.unwrap_or_else(|why| panic!("{given}: ticket 7 fell: {why:?}"));
+            let nos: Vec<u64> = item.changes.items.iter().map(|d| d.no.get()).collect();
+            assert_eq!((nos, item.changes.more), (want, false), "{given}");
+        }
+    }
+
+    /// Behind a gateway older than the release the smaller pages are not
+    /// taken. The list is then what the site's first answer made it: past
+    /// the limits it is not read, and after a failure of the site the call
+    /// may be made again, as without the smaller pages.
+    #[test]
+    fn the_published_component_behind_an_older_gateway_keeps_the_first_answer() {
+        const PAST: &str = include_str!("../../tests/fixtures/large/pulls-past-limits.json");
+        use tehas_ports::{Outcome, Passing, Unread};
+        let Some(dir) =
+            stage("the_published_component_behind_an_older_gateway_keeps_the_first_answer")
+        else {
+            return;
+        };
+        let [bad, denied] = [502, 403].map(|n: u16| &*n.to_string().leak());
+        for (status, body, want) in [
+            ("200", PAST, Outcome::Unread(Unread::TooLarge)),
+            (
+                bad,
+                "{}",
+                Outcome::Unavailable {
+                    why: Passing::Server,
+                    sent: Sent::Maybe,
+                },
+            ),
+        ] {
+            let mut got = None;
+            let (sent, refused, _) = run(
+                &dir,
+                &[
+                    ("PullsList", status, body),
+                    ("PullsListPage", denied, NOT_TAKEN),
+                ],
+                tree_reach(),
+                false,
+                |a| {
+                    let mut h = Site::code_host(a, &full(), C).expect("the code host opens");
+                    got = Some(h.changes(&ChangeFilter::default(), ALL_MAX).map(|_| ()));
+                },
+            );
+            assert_eq!(got, Some(Err(want)), "{refused:?}");
+            assert_eq!(sent.len(), 2, "one question each");
+        }
     }
 
     /// The open issues of one mark are a list the site narrows itself; of

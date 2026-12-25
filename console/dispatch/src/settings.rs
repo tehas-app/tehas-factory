@@ -54,6 +54,11 @@ pub struct Settings {
     /// label event does. Off by default, and off the poll reads no
     /// comments and a comment approves nothing.
     pub comment_approval: bool,
+    /// The host names a program that manages it: an upstream of the adapter,
+    /// or the name or version that program writes in the host's settings.
+    /// Its workshop holds issues by comment, so an epic's part is asked for
+    /// one before it starts.
+    pub managed: bool,
     /// Where the poll's libexec is, as the refine brief's path names it.
     pub libexec: String,
     /// TEHAS_WORKSPACE_KEEP_DAYS: the days a kept workspace of an open issue
@@ -128,6 +133,7 @@ impl Settings {
                 "off",
             ))
             .unwrap_or(false),
+            managed: tehas_core::settings::managed(|k| s(k, "")),
             libexec: s("libexec", "/home/tehas/tehas/libexec"),
             keep_days: n("TEHAS_WORKSPACE_KEEP_DAYS", 7).max(1) as u64,
             driver_default: Driver::default_of(&s("TEHAS_DRIVER", "classic")),
@@ -319,6 +325,23 @@ mod tests {
 
     /// The comment approval is off unless the setting says on, and a
     /// value outside the switch words stops the poll before GitHub.
+    #[test]
+    fn a_factory_is_managed_when_an_upstream_or_a_manager_is_named() {
+        for (v, want) in [
+            (json!({}), false),
+            (json!({"TEHAS_ADAPTER_UPSTREAM": "direct"}), false),
+            (
+                json!({"TEHAS_MANAGER_NAME": "", "TEHAS_MANAGER_VERSION": ""}),
+                false,
+            ),
+            (json!({"TEHAS_ADAPTER_UPSTREAM": "https://a.example"}), true),
+            (json!({"TEHAS_MANAGER_NAME": "a"}), true),
+            (json!({"TEHAS_MANAGER_VERSION": "v1"}), true),
+        ] {
+            assert_eq!(Settings::parse(&v).managed, want, "{v}");
+        }
+    }
+
     #[test]
     fn comment_approval_is_off_unless_it_is_on() {
         assert!(!Settings::parse(&json!({})).comment_approval);

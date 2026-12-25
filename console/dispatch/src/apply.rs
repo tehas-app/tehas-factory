@@ -167,6 +167,9 @@ pub struct Wiring {
     /// The board the snapshot reads the blockers' states through, made as
     /// the handles are.
     pub board: BoardOf,
+    /// The site's word on an account's standing, opened by a poll that has
+    /// an account to ask about.
+    pub identity: IdentityOf,
     /// The poll's word to mark map, made as [`HandlesOf`] opens the site:
     /// the host inverts the site's `mark-name` over the closed mark list
     /// once per open, and the poll resolves every ask's label word
@@ -242,6 +245,11 @@ pub type BoardOf = fn(
     repo: &str,
     calls: Arc<AtomicU64>,
 ) -> tehas_ports::Got<Box<dyn tehas_ports::Board + Send>>;
+
+/// The wiring's identity, made and counted as [`HandlesOf`] makes the
+/// handles.
+pub type IdentityOf =
+    fn(calls: Arc<AtomicU64>) -> tehas_ports::Got<Box<dyn tehas_ports::Identity + Send>>;
 
 /// What the settle's read found of an open write that this poll may decide
 /// to make again.
@@ -574,14 +582,15 @@ impl Writer {
             self.plan_post(n, log);
         } else if let Some(n) = a.get("plan_close").and_then(Value::as_u64) {
             // A session is closed on the reason this poll read: its issue
-            // closed, read again here, or its question mark taken off. One
+            // closed, read again here, its question mark taken off, or the
+            // approval its waiting turn ran on ended. One
             // with no such reason is refused, and the poll ends.
             let of_it = a.pointer("/reason/issue").and_then(Value::as_u64) == Some(n);
             let due = match a.pointer("/reason/kind").and_then(Value::as_str) {
                 Some("closed") if of_it => {
                     Some(self.closed_still(n, "its planning session stays open", log))
                 }
-                Some("question-off") if of_it => Some(true),
+                Some("question-off" | "withdrawn") if of_it => Some(true),
                 _ => None,
             };
             match due {

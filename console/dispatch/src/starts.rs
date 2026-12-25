@@ -63,6 +63,9 @@ pub fn code_of(text: &str) -> &'static str {
         ("who may not authorise work here", code::NOT_ALLOWED),
         ("not an allowed account", code::NOT_ALLOWED),
         ("was taken off by", code::LABEL_OFF),
+        ("was taken off its epic", code::LABEL_OFF),
+        // Its title or text, or that it was opened again.
+        ("was approved again, but", code::TEXT_CHANGED),
         ("from the millwright", code::MILLWRIGHT),
         ("from the bot starts nothing", code::NOT_ALLOWED),
         ("tehas:ready was applied by", code::NOT_ALLOWED),
@@ -109,6 +112,8 @@ mod tests {
             ("hold #8: its last cycle parked on underspecified and the body has not changed since", code::PARKED),
             ("clear #8: tehas:ready off, applied by 'mallory' who may not authorise work here", code::NOT_ALLOWED),
             ("skip #8: tehas:ready was taken off by 'bob' since it was applied", code::LABEL_OFF),
+            ("wait #8: the label was taken off its epic #5 by 'bob' after the approval it rests on", code::LABEL_OFF),
+            ("wait #8: its epic #5 was approved again, but it was opened again after that approval", code::TEXT_CHANGED),
             ("wait #8: its approval could not be read", code::UNREADABLE),
             (
                 "skip #8: its text holds no `spec` block for the lean driver to read: it is not there",

@@ -37,9 +37,12 @@ pub mod fuzz;
 pub mod grammar;
 pub mod grant;
 pub mod hold;
+#[cfg(feature = "mask")]
+pub mod hold_reads;
 pub mod home;
 pub mod hostnet;
 pub mod install;
+pub mod issue_hold;
 pub mod issue_pull;
 #[cfg(feature = "mask")]
 pub mod journal;
@@ -58,6 +61,7 @@ pub mod out;
 pub mod outcome;
 pub mod outside;
 pub mod owed;
+pub mod own_changes;
 pub mod parts;
 pub mod pause;
 pub mod person_log;

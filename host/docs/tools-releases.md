@@ -327,10 +327,11 @@ tools when its tag moves, on its next `bootstrap.sh user`.
 ### The release workflow
 
 `.github/workflows/release.yml` runs on the push of a `vX.Y.Z` tag, or of a
-prerelease tag (below), on a clean
-GitHub-hosted runner (`ubuntu-24.04`), not on the organisation's own runners
-that pull requests run on. The job installs what it builds and signs with:
-minisign at a pinned version and hash, jq and rustup at the versions and
+prerelease tag (below), on clean
+GitHub-hosted runners (`ubuntu-24.04`), not on the organisation's own runners
+that pull requests run on. The job `build` builds and packs, and the job
+`release` signs and publishes, each on a machine of its own. The build job
+installs what it builds with: jq and rustup at the versions and
 hashes `host/versions.env` pins (each download tried again when its transfer
 fails, and checked against its hash), and Rust at its `RUST_VERSION` with the musl
 target, and musl-tools with apt: the static MCP server reaches wasmtime, whose
@@ -347,13 +348,21 @@ on the same kind of runner, so a commit the gate passed is one the release can
 build. It resolves the pins, runs
 the pack command above (which refuses any program whose e_machine is not the
 one its `--arch` promises) with the front and the plugin engine
-`api/engine/pin` names ("The plugin engine", below), signs each tarball with
-minisign by its exact name, checks each signature against
+`api/engine/pin` names ("The plugin engine", below), and writes the notes of
+the release. It has no secret and only reads the repository. It hands the two
+tarballs and the notes to the release job as an artifact kept for a week, and
+the hash of each as an output of its own.
+
+The release job builds nothing and runs no program of the tree or of the
+build. It checks the tag and who pushed it once more, stops when a release of
+the tag is published already, takes the three files only when they are the ones
+the build gave the hashes of, and writes each `.sha256` itself. With minisign at
+a pinned version and hash it signs each tarball by its exact name, checks each
+signature against
 `host/release/minisign.pub`, and publishes the release with six files for
 each architecture: the two tarballs, each with its `.sha256` and its
-`.minisig`. Nothing else is published beside them. A release through 2.2
-publishes the six; from 2.3 a release publishes the `tehas-factory-` three
-alone. Under its top folder a tarball carries, beside the programs:
+`.minisig`. Nothing else is published beside them. Releases publish these six
+since 2.2. Under its top folder a tarball carries, beside the programs:
 
 | Path | What it is |
 | --- | --- |
@@ -399,10 +408,11 @@ own, each signed; those releases keep them.
 The adapter's component is read by a job of its own: the job that
 downloads the adapter plugin's released asset, checks its hash and
 unpacks it holds only read access to the repository and waits in no
-approval queue, and hands the component to the release job as an
-artifact kept for a week. The release job checks that file against
-the pin's component hash before the pack, and the pack checks it
-again.
+approval queue, and hands the component to the build job as an
+artifact kept for a week, with one hash over all its files as an
+output. The build job checks the files against that hash and the
+component against the pin's component hash before the pack, and the
+pack checks it again.
 
 The release is made as a draft and published only when every file is on it.
 Everything is fetched, checked and packed before then, and nothing is added
@@ -411,9 +421,14 @@ version.
 The signing key is the secret `MINISIGN_SECRET_KEY` of the repository's
 environment `release`, the whole secret key file, and its password, if it has
 one, is `MINISIGN_PASSWORD`. The environment takes only tags and waits for a
-required reviewer, so the job signs only after a person approves its run under
-"Review deployments". The repository holds no copy of the key outside that
-environment. `SECURITY.md` says how to report a vulnerability. A run that
+required reviewer, so the release job signs only after a person approves its run
+under "Review deployments". The approval is asked for after the build, when the
+packages are made. The notes on a release's page are under no signature: a
+signature covers a package alone. Read them before you approve, above all their
+commands and links: they are `release-notes.md` in the artifact
+`release-packages`, at the foot of the run's page.
+The repository holds no copy of the key outside that environment.
+`SECURITY.md` says how to report a vulnerability. A run that
 cannot sign, or whose signature the key in the tree does not check, publishes
 nothing.
 
@@ -603,8 +618,8 @@ curl -fsSL https://raw.githubusercontent.com/tehas-app/tehas-factory/main/host/r
 
 From v2.1.0-beta.3 a release publishes its tarballs, their `.sha256` files
 and their `.minisig` files only: the installer is inside each tarball, at
-its `<top>/host/release/install`, and no longer published beside it. A
-release from v2.2.0-alpha.8 through 2.2 publishes six files: the same tree
+its `<top>/host/release/install`, and no longer published beside it. Since
+v2.2.0-alpha.8 a release publishes six files: the same tree
 twice, under `tehas-factory-<version>/` and under `tehas-<version>/`, so a
 host of 2.0 or 2.1 keeps finding the file it asks for.
 get downloads the newest release (or the release or prerelease `--version`

@@ -257,16 +257,16 @@ fn carries_handoff(body: &str, issue: u64) -> bool {
 }
 
 impl Ask for Tried<'_> {
-    /// The handle's own changes from `branch`, in every state, read whole:
-    /// a list the site cuts, or one no try answered, is no list. A failed
-    /// read is tried again as the report's calls are; a cut one is not.
+    /// The handle's own changes from `branch` of the repository, in every
+    /// state, read whole. A list the site cuts, or one no try answered, is
+    /// no list. A failed read is tried again as the report's calls are; a cut
+    /// one is not.
     fn prs(&mut self, branch: &str) -> Option<Vec<Value>> {
         use tehas_ports::{Author, ChangeFilter, ChangeState, ChangeStates, Unread};
         let filter = ChangeFilter {
             states: ChangeStates::All,
             author: Some(Author::Me),
             head: Some(tehas_ports::Branch::new(branch).ok()?),
-            bodies: true,
             ..Default::default()
         };
         let mut fresh = self.gh.fresh();
@@ -274,31 +274,41 @@ impl Ask for Tried<'_> {
             Some(h) => h.code_host.as_mut(),
             None => self.code_host.as_deref_mut()?,
         };
-        for t in 1..=self.gh.tries {
-            match h.changes(&filter, tehas_ports::ALL_MAX) {
-                Ok(w) => {
-                    let list = w.into_items().into_iter().map(|d| {
-                        let state = match d.state {
-                            ChangeState::Open => "OPEN",
-                            ChangeState::Merged { .. } => "MERGED",
-                            ChangeState::Closed { .. } => "CLOSED",
-                        };
-                        let created = tehas_core::time::iso(d.created.secs());
-                        let (body, head) = (d.body.unwrap_or_default(), d.head.as_str());
-                        // The digest carries the change's own number: the
-                        // report's end keeps it and asks the site for none.
-                        serde_json::json!({"url": d.link.as_str(), "number": d.no.get(),
-                            "state": state, "body": body,
-                            "headRefName": head, "isDraft": d.draft, "createdAt": created})
-                    });
-                    return Some(list.collect());
+        let (tries, wait) = (self.gh.tries, self.gh.retry_wait);
+        let own = tehas_core::own_changes::in_parts(
+            &filter,
+            tehas_ports::ALL_MAX,
+            |d| !d.from_fork,
+            |filter, bound| {
+                let mut t = 1;
+                loop {
+                    match h.changes(filter, bound) {
+                        Err(Outcome::Unread(Unread::Cut)) => {
+                            return Err(Outcome::Unread(Unread::Cut))
+                        }
+                        Err(_) if t < tries => std::thread::sleep(wait),
+                        got => return got,
+                    }
+                    t += 1;
                 }
-                Err(Outcome::Unread(Unread::Cut)) => return None,
-                Err(_) if t < self.gh.tries => std::thread::sleep(self.gh.retry_wait),
-                Err(_) => {}
-            }
-        }
-        None
+            },
+        )
+        .ok()?;
+        let list = own.into_iter().map(|d| {
+            let state = match d.state {
+                ChangeState::Open => "OPEN",
+                ChangeState::Merged { .. } => "MERGED",
+                ChangeState::Closed { .. } => "CLOSED",
+            };
+            let created = tehas_core::time::iso(d.created.secs());
+            let (body, head) = (d.body.unwrap_or_default(), d.head.as_str());
+            // The digest carries the change's own number: the report's end
+            // keeps it and asks the site for none.
+            serde_json::json!({"url": d.link.as_str(), "number": d.no.get(),
+                "state": state, "body": body,
+                "headRefName": head, "isDraft": d.draft, "createdAt": created})
+        });
+        Some(list.collect())
     }
 
     /// The issue's marks, with the report's tries: a read that fails each
@@ -1656,6 +1666,45 @@ mod tests {
         let f = Facts::from_json(&facts).expect("the facts read");
         let r = report(&f, &mut ask);
         assert_eq!(r.arm, "prs-unread", "{:?}", r.log);
+    }
+
+    /// The report names the cycle's own pull request, whose head is in the
+    /// repository, or none.
+    #[test]
+    fn a_report_names_the_cycle_s_own_pull_request() {
+        use super::{Gh, Tried};
+        use crate::report::Ask;
+        use std::time::Duration;
+        use tehas_ports::fake::{FakeSite, World, FACTORY};
+        use tehas_ports::{Actor, Caller, Scope, Site};
+        for (login, ours) in [("mallory", false), (FACTORY, false), (FACTORY, true)] {
+            let mut w = World::new().change(9, "feature/x", |c| {
+                c.fork(true).author(login).body("Fixes #7")
+            });
+            if ours {
+                w = w.change(10, "feature/x", |c| c.body("Fixes #7"));
+            }
+            let by = Actor::Ours(Scope::Full);
+            let mut h = FakeSite::new(&w)
+                .code_host(&by, Caller::new("test"))
+                .unwrap();
+            let mut ask = Tried {
+                issue: 7,
+                gh: Gh {
+                    tries: 1,
+                    retry_wait: Duration::ZERO,
+                    bound: Duration::from_secs(5),
+                    again: None,
+                },
+                code_host: Some(h.as_mut()),
+                tickets: None,
+                blueprints: None,
+            };
+            let prs = ask.prs("feature/x").expect("a whole list");
+            let got: Vec<_> = prs.iter().map(|p| (&p["number"], &p["body"])).collect();
+            let want = [(&json!(10), &json!("Fixes #7"))];
+            assert_eq!(got, want[..usize::from(ours)], "{login}");
+        }
     }
 
     /// The report reads the issue through the ports: its marks for the

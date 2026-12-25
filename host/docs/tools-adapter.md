@@ -176,6 +176,10 @@ so too after you change `TEHAS_REPO` by hand, with the `token` file of each
 `adapter-*` folder there and of `git-read` and `git-push`: a kept token is for
 the old repository.
 `tehas setup --force` drops them itself.
+After it makes another app, what the earlier app did counts as done by a
+stranger: where it took `tehas:ready` off as it started an issue, that reads as
+a removal that ended the approval, for `tehas start` too. A fresh
+`tehas:ready` by an allowed account is the way, once for each such issue.
 The web token and the token go to curl on its standard input, never on its
 command line. Without `--check` it prints the token and nothing else. `--check`
 is [tehas adapter check](#tehas-adapter-check); it mints nothing and prints

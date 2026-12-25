@@ -413,11 +413,28 @@ moment, with the titles and texts they had. One written, changed or opened
 again after it does not get its first start from it. An epic that is closed
 and opened again after the approval, by anyone, has lost it: no sub-issue gets
 its first start or a planning session from it until a person applies
-`tehas:ready` to the epic again. A known limit in 2.3:
+`tehas:ready` to the epic again. `tehas:ready` taken off the epic, by any
+account but the factory's own, ends that approval for the sub-issues that ran
+already too: [nothing begins on them](/operating#the-millwright) with no act of
+a person until a person applies the label again, to the epic, as they stand
+then, or to the sub-issue. A known limit in 2.3:
 tehas does not see when an issue was linked to an epic. An issue written
 before the approval, and open and unchanged since, that is linked to the epic
 after it starts once the millwright sets `tehas:ready` on it. Such an issue
 may be one an agent filed as tehas and no person has read.
+
+A comment holds an issue when its first line that is not blank, past any `>`,
+begins `<!-- industry:hold` and the name ends there, whatever comes after it;
+two programs read it: the industry's workshop, which shows the issue as held,
+and the dispatcher, for which it ends an older approval, so that
+[nothing begins on the issue](/operating#a-hold-comment) until a person puts
+`tehas:ready` on it: no start on an approval comment, an epic, a finished plan
+or `tehas start`, no planning on the epic's approval, no retry, refine or
+refresh, and no answer of the millwright. For both programs it counts from an
+account that may approve, from any app, and from any other account that has
+triage rights or more on the repository. The dispatcher asks an issue for one
+only on a host that a program manages; on any other host one counts where the
+issue's comments were read for an approval.
 
 ## What is frozen and how
 
@@ -789,11 +806,10 @@ save what [Amended for 2.1](#amended-for-21) changes for 2.1.
   `api/plugins-blessed`, so a chain run reads the adapter's default entry
   and the blessed list from a release alone;
 - a release publishes its files per architecture: the tarball, its
-  `.sha256` and its `.minisig`. Through 2.2 a release carries the packed
+  `.sha256` and its `.minisig`. Since 2.2 a release carries the packed
   tree twice over, under `tehas-factory-<tag>/` and under the older
   `tehas-<tag>/`, and publishes six files: the two tarballs with their
-  `.sha256` and `.minisig`. From 2.3 a release carries the
-  `tehas-factory-` tarball alone and publishes three files. Amended for
+  `.sha256` and `.minisig`. Amended for
   2.1: from v2.1.0-beta.3 the front and the lists are no longer files of
   their own beside it.
 
@@ -2097,6 +2113,27 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   Readers: the consumer that runs many factories, where it moves one.
   Adopter action: none. A program that sends a signal to a pack or unpack
   reads its status as that of a stopped command.
+- **An answer that cannot be read holds what rests on it.**
+  From v2.2.3, where the site answers and the answer cannot be read, the
+  poll holds the one issue it was asked for and decides the rest. The log
+  says `skip #N: it could not be read this poll (...)`, and the poll ends
+  with exit 1 once the rest is decided, or it says `skip #N: its text was
+  changed by 'unknown' ...`, for an edit history. Before, the poll decided
+  nothing after such an answer for the edit histories of several issues, for
+  the pull request of a refresh, and for the comments of more than five
+  issues. When the open pull requests cannot be read no cycle starts in that
+  poll, `hold.why` is `unreadable`, and the rest goes on with exit 0;
+  before, the poll decided nothing. A call that fails is as before, but one
+  for the open pull requests that times out counts as one that cannot be
+  read. An idle poll makes one GitHub call more for each ten open pull
+  requests of the factory's own, beside the 5 to 7 named above. Pull requests
+  that close more than 50 issues each cost some calls more, at most five for
+  each read that gives them.
+  Readers: adopters (the GitHub budget), the consumer that runs many
+  factories, the end-to-end suite.
+  Adopter action: a host that shares its GitHub rate limit with other tools
+  plans for those calls. A script that waits for `ERROR: unreadable ...` in
+  these cases reads the `skip` line or the hold.
 
 ## Features still being built
 
@@ -2284,6 +2321,10 @@ above.
   never sends one. A persisted route's variable is never `adapter` on a
   mutation, and a write under a root takes the component's word in its
   path only where the vetted entry's reach names the route as chosen.
+  A chosen route that ends in a variable and carries no figure ends in a
+  label's name, a segment that may carry a slash (`%2F`): vetting takes
+  it only where a fixed word stands just before that variable, past the
+  root, and every route of the table at that place types it `label`.
 - `api/adapter-operations.schema.json`, an adapter's persisted GraphQL
   operations at `dist/operations.json`, ships in 2.1 on the same terms:
   frozen at 2.1.0 and only added to after it, its 6 fields on the surface

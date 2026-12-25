@@ -193,7 +193,10 @@ compute on the issue.
   the host and not as an account. The next poll starts it under every
   rule above and below, and the record, the start comment, `tehas history`
   and `tehas status` say it was started from the host. `tehas start N
-  --clear` takes the approval back while no cycle has used it. See
+  --clear` takes the approval back while no cycle has used it. Where
+  `tehas:ready` was taken off the issue by any account but the factory's own,
+  the host may not approve it, and an approval of the host's that waits starts
+  nothing: a fresh `tehas:ready` by an allowed account is the way. See
   [tehas start](/api#tehas-start).
 
 ### Approving with a comment
@@ -224,6 +227,16 @@ its label on, and the next poll asks again. The poll reads the comments of an is
 approval only while it carries one of the two, and the comment then approves
 the start that label asks for. On an issue that carries neither, a comment
 starts nothing, and nothing on the issue says so.
+
+To hold the issue, take `tehas:ready` off it. That ends the approval of every
+comment written before the removal or in its second: put on again by the
+factory or by the millwright, the label starts nothing on such a comment, and
+neither does `tehas:blocked`. A removal by any account counts, except one by
+the factory's own. tehas says so once on the issue. To approve it again, an
+account on the list applies `tehas:ready`.
+[A hold comment](#a-hold-comment) ends the approval of older comments in the
+same way. A comment starts nothing while the issue's label history could not
+be read whole.
 
 The sum is the SHA-256, in lowercase hex, of the title and the text as one
 compact JSON list, `["<title>","<text>"]`, each without its carriage returns
@@ -295,6 +308,56 @@ for a start as on any other issue, a `tehas:plan` on it opens a planning
 turn, an answered `retry` on it starts again, and the poll labels it as it
 labels any other. Pause is the host flag alone (see `tehas pause` and `tehas
 resume`).
+
+### A hold comment
+
+The industry's workshop holds an issue with a comment, and a person may write
+the same comment by hand. Its form is in [the contract](/contract). Such a
+comment ends an approval that is older than it or of the same second, with
+`tehas:ready` on the issue or not. An edited one counts from its edit, and one
+that was deleted holds nothing. What does not begin on such an approval:
+
+- a start on [an approval comment](#approving-with-a-comment), or on
+  [the epic's approval](#the-millwright), and a planning session on the
+  epic's;
+- the start of a plan with no open points, on the `tehas:plan` that asked for
+  it;
+- what tehas does once more without a person: the retry after an outage of
+  the model's provider, the refine of a cycle that parked, a refresh, a
+  planning turn that waited behind another one, and the millwright's reply to
+  a planning question;
+- a `retry` that a person answered before the hold;
+- a start by `tehas start`, which is refused too while the issue is held.
+
+A person's own `tehas:ready` on the issue asks for no hold comment. Put on
+after the hold, it lifts the hold for all of these.
+
+A hold comment counts by who wrote it and not by the name in it:
+
+- an account of `TEHAS_ALLOWED_LABELERS`;
+- any app;
+- any other account whose right on the repository is triage or more. One that
+  may only read the repository holds nothing.
+
+An author the site no longer names, as after an account was deleted, or whose
+kind it does not say, holds the issue too. The way past is the same `tehas:ready`.
+
+The poll reads the comments last, of an issue that nothing else keeps from
+beginning now: up to 1000 comments of each, for at most 20 issues a poll, and
+it asks for the rights of at most 10 accounts. It takes the issues in the order they
+would start. Once half of either number is spent, the time of the poll says
+which of the other issues come first, so each gets its turn after some polls.
+An issue whose comments were not read whole, or whose author's right was not
+read, waits with its label on. The log says which it is, and that
+`tehas:ready` by an account of the list gets past it: `tehas:ready` on the epic
+again does not. With no room for a start the poll reads none, so an issue that
+is held counts as waiting until its turn comes.
+
+The poll reads comments for a hold only on a host that a program manages:
+`TEHAS_ADAPTER_UPSTREAM` names an upstream, or `TEHAS_MANAGER_NAME` or
+`TEHAS_MANAGER_VERSION` is set. On any other host a hold comment counts only
+on an issue whose comments were read for an approval, while
+`TEHAS_COMMENT_APPROVAL` is on, and taking `tehas:ready` off always does.
 
 ## 3. What happens next
 
@@ -602,7 +665,9 @@ store as it ends, however it ends. A dry run records nothing.
   as the kernel counts them for the dispatcher, `console tidy run` among them.
 - **calls**: the calls the poll made to the site through the adapter host, the
   ones of the `console tidy run` at its end among them. Calls of the other
-  commands it runs, such as `tehasbot status`, are not counted.
+  commands it runs, such as `tehasbot status`, are not counted. For each ten
+  open pull requests of the factory's own a poll makes one call more: 30 an hour with 1 to 10 of them open and 60 with 11 to 20, at
+  the default of a poll every two minutes.
 - **writes**: the calls of those that changed something on the site and that
   the site took, by kind: `label` (a label put on or taken off), `comment`,
   `edit` and other. A write that was refused, that failed or whose answer is
@@ -842,7 +907,13 @@ offers the text-only retry and `park`.
 
 The newest reply of an allowed account that names a choice is the answer. It
 stands until the poll acts on it, or until a newer reply names a choice: a
-later comment in other words, of a person or of the bot, takes nothing away. A
+later comment in other words, of a person or of the bot, takes nothing away. So
+a retry that waits for room is stopped by replying `park`. A Hold pressed in
+industry's workshop after the answer stops it too: the question waits as
+before, and the log says `skip #N: the retry that <who> answered is not
+started`. A Release does not bring that answer back; a new answer goes, and so
+does a `tehas:ready` put on since, as on any stopped issue. A Hold that is
+older than the answer stops nothing. A
 reply that names a choice the comment does not offer (`retry` where only
 `retry-text` is listed) starts nothing, and an older reply's choice does not
 act in its place: the bot answers once that the choice is not offered, and
@@ -1192,8 +1263,11 @@ dispatcher's log says so.
    under. A program
    on the host answers the same way with `tehas answer`, and reads the
    choices with `tehas question` ([the factory API](/api#tehas-answer)). The
-   newest answer counts. A box ticked in a comment of before 2.0 is no
-   answer, and nothing is said of it; a question open at the move to 2.0 is
+   newest answer counts. What industry's workshop writes for a press of Hold,
+   Release or the move to the top of the queue is no answer, and the question
+   goes on waiting. A Log written in the workshop while the question
+   waits is taken for the answer. A box ticked in a comment of before 2.0 is
+   no answer, and nothing is said of it; a question open at the move to 2.0 is
    asked again once, in a new comment the old one links to. The next poll that is free
    continues the session with your answer, and the issue carries
    `tehas:planning` while the turn runs. The turn runs as its own unit,
@@ -1608,6 +1682,9 @@ one the factory holds for a free slot. It does not refine when:
 - the factory is paused (it does once the factory is resumed),
 - the issue is closed, or no longer carries `needs-human-attention` and
   `tehas:question`, or the park's question was answered,
+- `tehas:ready` was taken off after the approval that started the cycle, by any
+  account but the factory's own; where a person approved with `tehas:blocked`,
+  that label was taken off after the approval, or `tehas:ready` after the start,
 - a person added `tehas:ready`, `tehas:blocked`, `tehas:plan` or
   `tehas:refine`, or the issue carries `tehas:running`, `tehas:refined` or
   `tehas:replaced`,
@@ -1946,13 +2023,23 @@ exits 78.
   retry and no refresh, and says `holding: main is red at <sha>`, with the
   branch's name and the first 12 characters of the commit. A cycle started
   then would find the gate red on its base and park hours later. Running
-  cycles go on. When the check is pending, missing or cannot be read, cycles
-  start as before, so an outage of the adapter does not stop the factory; the log
-  says why it could not tell, once each time that changes.
+  cycles go on. When the check is pending or missing, cycles start as before;
+  the log says why it could not tell, once each time that changes.
+
+  When the check cannot be read, or has more checks than tehas reads, what it
+  said last decides. A commit that was not red when last read starts cycles,
+  so an outage of the adapter does not stop the factory. A red one goes on
+  holding while the branch is still at it, and the hold says `red when last
+  read, at <time>; not readable since`. The poll then reads the branch's head
+  too, one call more. A new commit on the branch frees the hold, and so does a
+  check that reads again and is not red. While the head cannot be read either,
+  the hold stands until one of the two can be. The red word is kept in
+  `~/tehas/state/branch-red.json`, so a restart does not lose it, and another
+  name in `TEHAS_BRANCH_CHECK` or `TEHAS_BRANCH` drops it.
 
 The review cap, the new pi-rukas, the room, the pressure, a red branch and a
-sandbox that cannot push hold back cycles
-only. Planning
+sandbox that cannot push hold back cycles, and refreshes where the list above
+says so. Planning
 turns still run. `tehas status` shows the room in its `slice` line, as the
 dispatcher's last poll read it, and `tehas dispatch --dry-run` reads it
 afresh. A hold is written to `~/tehas/logs/dispatch.log` once, when its reason
@@ -2389,8 +2476,11 @@ api`](/api#tehas-api) names it `millwright`.
   `tehas:ready` on an epic (an issue with open sub-issues) approves its open
   sub-issues while the epic stays open, keeps open sub-issues and carries no
   `needs-human-attention`. The approval is read from the epic's own label
-  events on every poll; nothing else keeps it. On a sub-issue of such an epic,
-  the millwright's `tehas:ready` starts the first cycle, and its `tehas:plan`
+  events on every poll; nothing else keeps it. Give triage rights in the
+  repository only to people who may also approve: an issue that anyone links to
+  an approved epic may be planned on that approval, and one written before it
+  may be started too, as below. On a sub-issue of such an epic, the
+  millwright's `tehas:ready` starts the first cycle, and its `tehas:plan`
   or `tehas:refine` starts a planning session, when an allowed account or
   tehas itself wrote the issue and last changed its title and text (tehas's
   planner writes a sub-issue's plan as tehas), nobody else changed them
@@ -2429,6 +2519,42 @@ api`](/api#tehas-api) names it `millwright`.
   only while it is on. Neither stops a cycle that already runs or a planning
   session that is open.
 
+  To hold one sub-issue, take `tehas:ready` off it. That ends the epic's
+  approval for this sub-issue alone: put on again by the millwright, the label
+  starts nothing, and `tehas:plan` or `tehas:refine` of the millwright starts
+  no planning session. A removal by any account counts, in the second of the
+  approval or later, except one by the factory's own account, which takes
+  labels off as it works. The label comes off, and the log says why. For
+  `tehas:ready` a comment on the issue says why too, each time the label comes
+  off; for `tehas:plan` and `tehas:refine` the comment says only that the
+  account that applied it may not authorise work. An allowed labeller brings the approval back: `tehas:ready`
+  on the sub-issue, or on the epic again. A label history that could not be
+  read whole starts nothing. A sub-issue that `tehas start` approved on the
+  host needs no label, but taking the label off holds it as well, and so does
+  `tehas start N --clear`. [A hold comment](#a-hold-comment) ends the
+  approval for the sub-issue as well, with the label on it or not.
+
+  Taking `tehas:ready` off the epic ends the approval of its sub-issues, the
+  ones that ran already too: a retry after an outage, the planning of a park, a
+  refresh, a planning turn that waited and the millwright's answer to a
+  planning question wait for a person or are dropped, and the log names the
+  epic. So whoever takes the label off an epic, if only to tidy up, also stops
+  the refresh of its sub-issues' open pull requests. Closing the epic does not.
+  The same accounts count as on a sub-issue. `tehas:ready` by an allowed
+  labeller, on the epic or on the sub-issue, brings back a refresh, and a retry
+  or the planning of a park that no poll has dropped yet. On the epic it covers
+  a sub-issue that ran as it stands then: one changed or opened again after
+  that waits for the label on itself, or on the epic once more, and its retry
+  or planning is dropped. One that a poll has dropped does not come back with
+  the label on the epic: the sub-issue then starts on a person's own
+  `tehas:ready` on it, or on an answer to its question. A sub-issue approved by a label that a person
+  put on it does not rest on the epic; one that the millwright or the factory
+  labelled for its epic does. `tehas start N` starts that one sub-issue also
+  while the label is off its epic: it is the act of the person at the host.
+  Where the epic's history could not be read, or the epic that gave the
+  approval is not found, the start waits, and a label on the sub-issue frees
+  it.
+
   An epic that tehas could not read at a poll decides nothing. The millwright's
   label stays on the sub-issue, the log names the epic it waits for, and the
   next poll asks again.
@@ -2442,7 +2568,16 @@ api`](/api#tehas-api) names it `millwright`.
   whichever came first. And only in a session an allowed account's
   `tehas:plan` started, fewer than `TEHAS_MILLWRIGHT_MAX_PLAN_ANSWERS` times in
   the session (3 unless the instance says otherwise), and never for two
-  turns in a row, so a person sees every second question at most. It may
+  turns in a row, so a person sees every second question at most. Nor once
+  `tehas:ready` was taken off the issue since the session was opened, by any
+  account but the factory's own, or off the epic the session came from: a
+  person answers then, or puts `tehas:ready` on again; while that could not be
+  read, the reply waits. A session that a person's own label on the issue
+  opened came from no epic, and one the factory opened for a park came from
+  where the approval of the parked cycle did. For one that the millwright's
+  label opened the epic is the one the issue is a part of when the reply is
+  read, also when it was moved there since, and where the issue is a part of
+  none by then, the reply waits for a person. It may
   not end the session, and it may not pick the answer that files a drafted
   plan and closes the issue either: that one runs no turn for it, the poll
   says so in a line, and the session stays open for a person's answer. Its
@@ -2570,6 +2705,19 @@ resolves the conflict, or closes the pull request and then applies
 `tehas:ready`. While the pull request is open, `tehas:ready` starts nothing: it
 is taken off, as for any issue whose open pull request closes it. A pull
 request that carries `tehas:refreshing` waits.
+
+A refresh starts with no act of a person, so it waits once `tehas:ready` was
+taken off the issue after that approval by any account but the factory's own,
+which takes the label off as it works. The request stays, takes no slot and
+keeps no room, and other refreshes go on. The log says it once, and
+`tehas status` for as long as it lasts: `refresh   held: the refresh of #7
+waits: ...`. To let it go on, an allowed account applies `tehas:ready` to the
+issue: that starts no cycle while the pull request is open, and the refresh
+starts on it. On an issue that also carries `needs-human-attention`, as after
+a hand-off, the label drops the request instead. To drop it otherwise, close
+the pull request. A refresh whose removals could not be read waits the same
+way until a poll reads them. Where the approval came from an epic, the label
+taken off the epic counts as well ([the millwright](#the-millwright)).
 
 **The refresh lane.** Refreshes run in a lane of their own, so a conflicting
 pull request is refreshed while every cycle slot is busy. At most

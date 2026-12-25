@@ -23,9 +23,10 @@ use crate::decide::{decide_held, iso, Action, LabelChange, PlanStep};
 use crate::read::build::{fill, may_start, snapshot, Sources};
 use crate::read::host::{hostname, push_fault_aged_out};
 use crate::read::run::Calls;
+use crate::snapshot::{PlanRow, Work};
 use crate::{Settings, Snapshot};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::{File, OpenOptions};
 use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt;
@@ -797,9 +798,17 @@ pub fn run_poll(
         &mut end,
         wiring.handles,
         wiring.board,
+        wiring.identity,
         wiring.mark_name,
         wiring.marker_text,
     );
+    // Once for the poll: health counts it, and shows it with its cure.
+    if let Some(words) = tehas_adapter_api::caller::query_refused() {
+        say(&format!("WARN: {words}"));
+        if !dry {
+            tehas_core::adapter_fails::note_label(home, tehas_core::time::now(), &words);
+        }
+    }
     let ports = w.port_calls.load(std::sync::atomic::Ordering::Relaxed) as u32;
     // The calls figure holds the site calls whichever way they went; the
     // adapter figure says how many of them went through the adapter.
@@ -840,6 +849,7 @@ fn body(
     end: &mut End,
     handles: crate::apply::HandlesOf,
     board: crate::apply::BoardOf,
+    identity: crate::apply::IdentityOf,
     mark_name: crate::apply::MarkName,
     marker_text: crate::apply::MarkerText,
 ) -> i32 {
@@ -944,6 +954,14 @@ fn body(
     for l in refresh_warn(&snap) {
         say(l);
     }
+    // What this poll read of the branch's check, before it decides: a word
+    // that no longer stands is gone whatever the poll then does.
+    if !dry {
+        let check = Snapshot::parse(&snap).checks;
+        if let Err(l) = crate::branch_red::keep(home, settings, check.as_ref(), now) {
+            say(&l);
+        }
+    }
     // While a push fault stands nothing starts that could find out that the push
     // works again. Past its wait the poll starts a check that belongs to no
     // issue, when something waits for it. The fault on record still holds this
@@ -979,15 +997,41 @@ fn body(
     w.host.refused_labels = refused;
     // Who credits each approval is judged on the pins as the poll settled
     // them, and the poll says which issues wait on their label history.
-    let credits = credits(home, settings, &mut src, &pins, &Snapshot::parse(&snap));
-    w.credits = Some(credits.clone());
+    let mut credits = credits(home, settings, &mut src, &pins, &Snapshot::parse(&snap));
     // An issue a read of which fails during the decision is held, and the
-    // rest decided again (`decide_held`).
+    // rest decided again (`decide_held`). Whether a comment holds work is
+    // read last, once the decision would begin it.
     let mut held = Vec::new();
+    let mut holds = tehas_core::hold_reads::Holds::new(now);
     let mut d = decide_held(&Snapshot::parse(&snap), settings, &credits, dry, &mut held);
-    while fill(&src, &mut snap, &d.needs) {
+    loop {
+        if !fill(&src, &mut snap, &d.needs) {
+            if d.hold_asks.is_empty() {
+                break;
+            }
+            // With no handle nothing was judged, and nothing begins.
+            let Some(tickets) = src.tickets.as_mut() else {
+                for (n, _) in &d.hold_asks {
+                    credits.read_holds(*n, None);
+                }
+                d = decide_held(&Snapshot::parse(&snap), settings, &credits, dry, &mut held);
+                continue;
+            };
+            let ports = tehas_core::hold_reads::HoldPorts {
+                blueprints: match src.blueprints.as_mut() {
+                    Some(b) => Some(&mut **b),
+                    None => None,
+                },
+                tickets: &mut **tickets,
+                identity: || identity(w.port_calls.clone()),
+            };
+            for line in holds.read(&d.hold_asks, &d.hold_order, ports, &mut credits) {
+                say(&line);
+            }
+        }
         d = decide_held(&Snapshot::parse(&snap), settings, &credits, dry, &mut held);
     }
+    w.credits = Some(credits.clone());
     // The gate of a cycle start (part 1.2): before any start is applied, a
     // plugin holding the point `hook:before:cycle.started` is asked once at
     // the door for each issue it gates, and a start with no answer starts
@@ -1158,6 +1202,31 @@ fn body(
     d.exit
 }
 
+/// The epics outside the open work of the issues owed a retry, a refine or a
+/// refresh, and of those with a planning session that waits for the answer to
+/// its question or for its own turn: an approval may come from one.
+fn epics_of(snap: &Snapshot, work: &tehas_ports::OpenWork) -> BTreeSet<u64> {
+    let parks = [&snap.owed, &snap.refines_owed];
+    let parks = parks.into_iter().flatten().flatten().flatten();
+    let mut asked: BTreeSet<u64> = parks.filter_map(|p| p.issue).collect();
+    asked.extend(&snap.refresh_requests);
+    asked.extend(snap.sessions.iter().filter(|s| s.refused).map(|s| s.issue));
+    let planned = |i: &crate::snapshot::Issue| matches!(&i.question, Some(Ok(q)) if matches!(q.plan, PlanRow::Open(_)));
+    let mut epics: BTreeSet<u64> = (snap.issues.iter())
+        .filter(|(n, i)| asked.contains(n) || planned(i))
+        .filter_map(|(_, i)| match i.work.as_ref()? {
+            Work::Issue(w) => w.parent,
+            Work::Unreadable => None,
+        })
+        .collect();
+    for (key, item) in work.items.items() {
+        if let (tehas_ports::TicketKey::Number(n), Ok(_)) = (key, item) {
+            epics.remove(&n.get());
+        }
+    }
+    epics
+}
+
 /// Who credits each approval: the snapshot's reads judged on `pins`, with
 /// the lines of the issues that wait said. A poll that read nothing to
 /// judge credits nothing. With `TEHAS_COMMENT_APPROVAL=on` the poll reads
@@ -1213,6 +1282,7 @@ fn credits(
         &mut **tickets,
         &inputs.work,
         &inputs.cut,
+        &epics_of(snap, &inputs.work),
         &inputs.answers,
         &inputs.marks_before,
         pins,
@@ -2036,6 +2106,11 @@ mod tests {
         crate::apply::Wiring {
             handles: no_handles,
             board: no_board,
+            identity: |_| {
+                Err(tehas_ports::Outcome::Refused(
+                    tehas_ports::Refusal::Unsupported,
+                ))
+            },
             mark_of: |_, _, _| Arc::new(|_| None),
             mark_name: |_| String::new(),
             marker_text: |_| String::new(),

@@ -17,6 +17,7 @@
 //! `factory_decisions` answers.
 
 use crate::decide::{base_approver, base_stands, record_base};
+use crate::read::comments::UNNAMED;
 use crate::settings::account;
 use crate::text::body_sum;
 use crate::Settings;
@@ -24,8 +25,8 @@ use serde_json::Value;
 use tehas_core::call::Ran;
 use tehas_core::credit::{Credit, Credits, GrantLabel, Why};
 use tehas_core::events::{
-    edit_history_unread, edit_holds, first_unallowed_rename, label_state, EditRecord, Event,
-    Events, LabelState,
+    edit_history_unjudged_of, edit_history_unread, edit_holds, first_unallowed_rename, label_state,
+    EditRecord, Event, Events, LabelState,
 };
 use tehas_core::text::disarm;
 use tehas_core::time::from_iso;
@@ -41,6 +42,8 @@ pub const PER_POLL: usize = 3;
 const REASON_MAX: usize = 2000;
 /// A reason in the poll's log line is cut to this many characters.
 const LINE_MAX: usize = 200;
+/// The ask waits on this: its label stays and nothing is written.
+const NO_EDITOR: &str = "who edited its comment could not be read; a person takes the label off, writes the reason in a new comment and asks for the finish again";
 
 /// The comment's first line.
 pub fn marker(n: u64) -> String {
@@ -201,6 +204,9 @@ fn reason_of(a: &Ask, who: &str, at: &str) -> Result<String, String> {
     };
     let edited = s(c, "/lastEditedAt");
     let editor = c.pointer("/editor/login").and_then(Value::as_str);
+    if edited <= at && editor == Some(UNNAMED) {
+        return Err(NO_EDITOR.into());
+    }
     if !edited.is_empty() && (edited > at || editor.is_some_and(|e| account(e) != account(who))) {
         return Err("its comment was edited after the label or by another account".into());
     }
@@ -248,6 +254,11 @@ fn approval_holds(c: &Settings, a: &Ask) -> Result<Option<String>, String> {
         if edit_history_unread(&a.edit, &|w| c.allowed(w)) {
             return Err("its edit history could not be read".into());
         }
+        if edit_history_unjudged_of(&record, &|w| c.allowed(w)) {
+            return Err(format!(
+                "its text was changed by 'unknown' since {by} approved it; a person takes the label off and asks for the finish"
+            ));
+        }
         return Ok(Some(format!(
             "its title or text was changed since {by} approved it"
         )));
@@ -290,6 +301,9 @@ pub fn judge(c: &Settings, credits: &Credits, a: &Ask) -> Verdict {
             return Verdict::Wait(format!(
                 "wait #{n}: {LABEL} waits: its comments could not be read"
             ))
+        }
+        Err(why) if why == NO_EDITOR => {
+            return Verdict::Wait(format!("wait #{n}: {LABEL} waits: {why}"))
         }
         Err(why) => return refuse(why),
     };

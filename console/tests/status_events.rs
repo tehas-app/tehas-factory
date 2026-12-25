@@ -487,8 +487,28 @@ fn a_failing_analytics_is_a_warning_on_standard_error_and_the_snapshot_is_writte
     assert_eq!(e.w.live_json("health.json")["status"], "pass");
 }
 
+/// The event that cannot be written and those after it are kept, not left out:
+/// the next run does not ask for them again.
 #[test]
-fn an_analytics_that_hangs_costs_at_most_three_calls_time_said_once() {
+fn when_the_database_takes_no_event_the_others_are_kept_for_a_later_run() {
+    let e = Ev::new("kept");
+    let nodes: Vec<_> = (20..30).map(|n| e.merged(n, 60)).collect();
+    e.done(&nodes);
+    e.w.stub_analytics("case \"$*\" in event*--keep) exit 0 ;; event*) exit 70 ;; esac");
+    e.w.set_env(&["TEHAS_ANALYTICS_WAIT=60"]);
+    let r = e.w.status();
+    assert_eq!(r.rc, 0, "{}", r.out);
+    let calls = e.events();
+    let kept = calls.lines().filter(|l| l.ends_with(" --keep")).count();
+    assert_eq!((calls.lines().count(), kept), (11, 10), "{calls}");
+    for n in 20..30 {
+        has(&calls, &format!("event {n} merged --at "));
+    }
+    assert!(!r.out.contains("may be lost"), "{}", r.out);
+}
+
+#[test]
+fn an_analytics_that_hangs_costs_two_calls_time_and_what_is_lost_is_said_once() {
     let e = Ev::new("hangs");
     let nodes: Vec<_> = (20..30).map(|n| e.merged(n, 60)).collect();
     e.done(&nodes);
@@ -496,16 +516,17 @@ fn an_analytics_that_hangs_costs_at_most_three_calls_time_said_once() {
     e.w.set_env(&["TEHAS_ANALYTICS_WAIT=1"]);
     let r = e.w.status();
     assert_eq!(r.rc, 0, "{}", r.out);
-    // Each call is cut at the 1 s limit, so three calls is three calls' time.
+    // Each call is cut at the 1 s limit, so two calls is two calls' time: the
+    // first is to write, the second only to keep.
     // A count, not a clock: the clock fails on a loaded runner (#655).
     let said = |s: &str| r.out.lines().filter(|l| l.contains(s)).count();
-    assert_eq!(said("WARN analytics event: exit"), 3, "{}", r.out);
+    assert_eq!(said("WARN analytics event: exit"), 2, "{}", r.out);
     has(&r.out, "WARN analytics event: exit 124");
     has(
         &r.out,
-        "WARN analytics: out of time, the other events of this run are left out",
+        "WARN analytics: 10 events of this run could not be kept and may be lost",
     );
-    assert_eq!(said("out of time"), 1, "{}", r.out);
+    assert_eq!(said("may be lost"), 1, "{}", r.out);
     assert_eq!(
         e.w.live_json("status.json")["completed"]
             .as_array()

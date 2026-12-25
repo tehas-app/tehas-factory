@@ -41,6 +41,7 @@ pub fn check(derived: &Derived) -> Vec<String> {
     if let Some(why) = unused_rows(reach, &adapter) {
         out.push(why);
     }
+    out.extend(chosen_names_a_label(reach, &adapter));
     if let Some(answers) = &reach.answers {
         out.extend(corpus(derived, reach, answers, &adapter));
     }
@@ -171,6 +172,72 @@ fn unused_rows(reach: &Reach, adapter: &dist::Adapter) -> Option<String> {
         }
     }
     None
+}
+
+/// Each chosen row that carries no figure and ends in a variable is a
+/// label row, and the reach takes a name with a slash in that one
+/// segment. So a fixed word of the row's own stands just before it, past
+/// every root the row lies under; and the row itself says no kind, so the
+/// table says it: a route of the row's method at its place, on an origin
+/// of such a root, and every route there, of any method, with that
+/// variable typed `label` (tehas-app/tehas-factory#5752).
+fn chosen_names_a_label(reach: &Reach, adapter: &dist::Adapter) -> Vec<String> {
+    let mut out = Vec::new();
+    for row in &reach.chosen {
+        let of_row = segments(&row.path);
+        if row.carried.is_some() || !of_row.last().is_some_and(|s| is_variable(s)) {
+            continue;
+        }
+        let roots: Vec<_> = reach
+            .roots
+            .iter()
+            .filter(|root| {
+                let of_root = segments(&root.path);
+                of_row.len() > of_root.len()
+                    && of_one_place(&root.path, &of_row[..of_root.len()].join("/"))
+            })
+            .collect();
+        let before = of_row.len() - 2;
+        let fixed = !of_row[before].is_empty()
+            && !is_variable(of_row[before])
+            && roots.iter().all(|r| segments(&r.path).len() <= before);
+        if !fixed {
+            out.push(format!(
+                "{} {} is chosen and carries no figure, so its last segment may carry a slash: a fixed word stands just before it, past the root, or the row must carry the figure",
+                row.method, row.path
+            ));
+            continue;
+        }
+        let at_place: Vec<_> = adapter
+            .routes()
+            .routes
+            .iter()
+            .filter(|r| {
+                (roots.is_empty() || roots.iter().any(|root| root.origin == r.origin))
+                    && r.path
+                        .as_deref()
+                        .is_some_and(|path| of_one_place(&row.path, path))
+            })
+            .collect();
+        let of_its_method = at_place
+            .iter()
+            .any(|r| super::diff::method_word(r.method).is_some_and(|m| m == row.method));
+        let all_labels = at_place.iter().all(|r| {
+            let path = r.path.as_deref().unwrap_or_default();
+            segments(path).last().is_some_and(|name| {
+                r.variables
+                    .iter()
+                    .any(|v| format!("{{{}}}", v.name) == *name && v.ty == "label")
+            })
+        });
+        if !of_its_method || !all_labels {
+            out.push(format!(
+                "{} {} is chosen and carries no figure, so its last segment may carry a slash: type it `label` in every route of the table at that place, the row's own among them, or let the row carry the figure",
+                row.method, row.path
+            ));
+        }
+    }
+    out
 }
 
 /// Whether `route_path` runs at the place of `row_path`: the same

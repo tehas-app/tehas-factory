@@ -8,6 +8,7 @@ use super::{board, comments, credit, host, models, queue_shapes, store};
 use crate::apply::{said_file, SAID_MAX};
 use crate::decide::has;
 use crate::settings::Settings;
+use crate::snapshot::FailedRead;
 use crate::text;
 use crate::text::closing_numbers;
 use serde_json::{json, Map, Value};
@@ -17,7 +18,8 @@ use std::path::Path;
 use tehas_core::events::Events;
 use tehas_core::home::{Home, State};
 use tehas_core::lock::Probe;
-use tehas_core::retry::{again, passing};
+use tehas_core::own_changes;
+use tehas_core::retry::{again, again_in_time, passing};
 use tehas_ports::{
     BlockerState, BlueprintNo, Board, Bound, Got, Outcome, TicketEvent, Took, Unread,
 };
@@ -152,8 +154,7 @@ fn queue_history() -> Vec<(tehas_ports::HappenedKind, tehas_ports::Window)> {
 fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
     use std::num::NonZeroU32;
     use tehas_ports::{
-        BoardAsk, Bound, ChangeFilter, ChangeStates, Depth, Filter, Mark, Outcome, State,
-        TicketKey, Window,
+        BoardAsk, Bound, ChangeStates, Depth, Filter, Mark, Outcome, State, TicketKey, Window,
     };
     let faults = &mut src.faults;
     let mut fail = |what: &str, o: Outcome| {
@@ -186,7 +187,7 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
         let board = src.board.as_mut().ok_or_else(|| GhFail {
             line: "ERROR: the poll has no board handle to read the queue by".to_string(),
         })?;
-        let work = again(|| board.open_work(&ask, bound)).map_err(|o| {
+        let work = again_in_time(|| board.open_work(&ask, bound)).map_err(|o| {
             let more = unread_queue(&o, tehas_adapter_api::caller::too_long());
             let failed = fail("open work", o);
             GhFail {
@@ -244,26 +245,21 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
                 .map_err(|o| fail("the owner's issue types", o))
         })
         .transpose()?;
-    let pulls = src
-        .code_host
-        .as_mut()
-        .map(|h| {
-            again(|| {
-                h.changes(
-                    &ChangeFilter {
-                        bodies: true,
-                        ..Default::default()
-                    },
-                    bound,
-                )
-            })
-            .map(|w| w.into_items())
-        })
-        .transpose()
-        .map_err(|o| fail("open pull requests", o))?;
     let words = board::Words {
         repo: &c.repo,
         mark: &mark_name,
+    };
+    // An answer that could not be read, or that took longer than its call
+    // has, holds the starts, which are what rests on it. Any other failure is
+    // the queue's.
+    let (pulls, pulls_unread) = match src.code_host.as_mut() {
+        None => (None, None),
+        Some(h) => match own_open(h.as_mut(), c, &words, bound) {
+            Ok(own) => (Some(own), None),
+            Err(f) if matches!(f.why, Outcome::Unread(_)) => (None, Some(f.line())),
+            Err(f) if timed_out(&f.why) => (None, Some("the call timed out".to_string())),
+            Err(f) => return Err(fail("open pull requests", f.why)),
+        },
     };
     let mut m = board::queue(&work, pulls.as_deref(), kinds.as_deref(), &words);
     // The site's word on which files of each open ticket's text it holds as
@@ -307,7 +303,36 @@ fn queue(src: &mut Sources, c: &Settings) -> Result<Queued, GhFail> {
         unread,
         work,
         marks: Ok(marks),
+        pulls_unread,
     })
+}
+
+/// Whether the time of the call was over before its answer came.
+fn timed_out(o: &Outcome) -> bool {
+    use tehas_ports::Passing::Timeout;
+    matches!(o, Outcome::Unavailable { why: Timeout, .. })
+}
+
+/// The open pull requests that may hold an issue, by the rule of `own_pull`,
+/// each with its body.
+fn own_open(
+    h: &mut dyn tehas_ports::CodeHost,
+    c: &Settings,
+    words: &board::Words,
+    bound: Bound,
+) -> Result<Vec<tehas_ports::ChangeDigest>, own_changes::Failed> {
+    own_changes::in_parts(
+        &tehas_ports::ChangeFilter::default(),
+        bound,
+        |d| {
+            let head = board::head_repo(d, words).unwrap_or("");
+            let author = d.author.as_ref().map_or("", |a| a.login.as_str());
+            !head.is_empty()
+                && head.eq_ignore_ascii_case(&c.repo)
+                && tehas_core::accounts::own_author(author, &c.bot_login, |a| c.allowed(a))
+        },
+        |filter, bound| again_in_time(|| h.changes(filter, bound)),
+    )
 }
 
 /// The cut issues a poll reads again from their labels, past which the
@@ -417,6 +442,9 @@ struct Queued {
     unread: Vec<(u64, String)>,
     work: tehas_ports::OpenWork,
     marks: tehas_ports::Got<tehas_ports::Whole<tehas_ports::MarkHeld>>,
+    /// Why the open pull requests could not be read, None when they were or
+    /// no handle asked.
+    pulls_unread: Option<String>,
 }
 
 /// The page's events for the whole history it read for the judge: Some of
@@ -454,7 +482,10 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     s["branch_note"] = json!(host::head(&Home::new(home).state(State::BranchCheck), 1000)
         .trim_end_matches('\n')
         .to_string());
-    s["refresh_held"] = json!(host::head(&Home::new(home).state(State::RefreshHeld), 300));
+    s["refresh_held"] = json!(host::head(
+        &Home::new(home).state(State::RefreshHeld),
+        crate::snapshot::HELD_MAX
+    ));
     s["push_fault"] = host::push_fault(home);
     if c.read_only {
         // Records that cannot be read are not none: the poll would start the
@@ -478,7 +509,11 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         unread,
         work,
         marks,
+        pulls_unread,
     } = queue(src, c)?;
+    if let Some(why) = &pulls_unread {
+        s["pulls_unread"] = json!(why);
+    }
     // The board answers by a repository's id, which a rename leaves
     // standing, so the poll reads the repository's name and checks it
     // against the setting.
@@ -934,8 +969,8 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         .copied()
         .collect();
     // The comments come through the tickets port: each issue's notes, the
-    // blueprint's comments where the item answers none, and the edited
-    // comments' histories on `note_edits`, mapped by `read::comments`.
+    // blueprint's comments where the item answers none, mapped by
+    // `read::comments`.
     let words = comments::Words {
         marker: &src.marker_text,
     };
@@ -1058,8 +1093,20 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
             .code_host
             .as_mut()
             .map(|h| h.as_mut() as &mut dyn tehas_ports::CodeHost);
-        let check = super::checks::read(host, &c.branch, &c.branch_check, &mut src.said);
+        let kept = crate::branch_red::kept(home, c);
+        let check = super::checks::read(
+            host,
+            &c.branch,
+            &c.branch_check,
+            kept.as_ref(),
+            &mut src.said,
+        );
         s["checks"] = json!({"state": check.word(), "head": check.head()});
+        if let crate::snapshot::Check::StillRed(r) = &check {
+            s["checks"]["at"] = json!(r.at);
+            s["checks"]["cut"] = json!(r.cut);
+            s["checks"]["tip"] = json!(r.tip);
+        }
     }
     let sessions: Vec<u64> = s["plan_open"]
         .as_array()
@@ -1084,9 +1131,12 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
     // What the retry and the refine rest on: the approval of the parked
     // cycle's start. A second run of the store reads it for the issues the
     // reads above did not ask for: they only covered issues on the page.
-    let todo: Vec<u64> = owed_of
-        .iter()
-        .copied()
+    // A session the poll opened for a park rests on the same.
+    let of_parks = (s["plan_open"].as_array().into_iter().flatten())
+        .filter(|x| x["auto"] == json!(true))
+        .filter_map(|x| x["issue"].as_u64());
+    let todo: BTreeSet<u64> = (owed_of.iter().copied())
+        .chain(of_parks)
         .filter(|n| entry(&mut issues, *n).get("approval").is_none())
         .collect();
     let mut owed_reads: Vec<store::Read> = Vec::new();
@@ -1122,7 +1172,11 @@ pub fn snapshot(src: &mut Sources, c: &Settings) -> Result<Value, GhFail> {
         .collect::<Map<String, Value>>()
         .into();
     let numbers: Vec<u64> = unread.keys().copied().collect();
-    s["unread_ours"] = json!(ours(calls, &numbers, &locks, &q, c));
+    s["unread_ours"] = match pulls_unread {
+        // Each may have a pull request of the factory's own.
+        Some(_) => json!(numbers),
+        None => json!(ours(calls, &numbers, &locks, &q, c)),
+    };
     s["unread"] = json!(unread);
     let wanted = edit_wanted(&s, &q, &candidates);
     edit_histories(src.blueprints.as_deref_mut(), &mut issues, &wanted);
@@ -1245,14 +1299,16 @@ fn ours(
 
 /// The open issues a rule may start or finish on an approval, and so whose
 /// body edits after it are judged whole: the candidates and their epics, the
-/// plans, the refines, the questions a ticked Retry starts, the finishes and
-/// the parks owed a cycle. Only one that was ever edited, as one with no edit
+/// plans, the refines, the questions a ticked Retry starts, the finishes, the
+/// refreshes asked for and the parks owed a cycle. Only one that was ever edited, as one with no edit
 /// has no history to read.
 fn edit_wanted(s: &Value, q: &queue_shapes::Queue, candidates: &[u64]) -> Vec<u64> {
     let mut want: BTreeSet<u64> = candidates.iter().copied().collect();
     for key in ["plans", "refines", "asking"] {
         want.extend(numbers(&s[key]));
     }
+    let refreshes = s["refresh_requests"].as_array().into_iter().flatten();
+    want.extend(refreshes.filter_map(Value::as_u64));
     for key in ["owed", "refines_owed"] {
         want.extend(
             s[key]
@@ -1289,10 +1345,65 @@ fn edit_wanted(s: &Value, q: &queue_shapes::Queue, candidates: &[u64]) -> Vec<u6
 /// a body edited more often holds as one whose history is cut.
 const EDITS_MAX: u32 = 99;
 
+/// The most questions one poll asks for the edit histories.
+const EDIT_ASKS_MAX: usize = 20;
+
+/// The answer of each issue asked for its edit history.
+type Edits = Vec<(BlueprintNo, Got<tehas_ports::Whole<tehas_ports::Edit>>)>;
+
+/// The edit histories of `nos`, in one question. Where its answer could not
+/// be read, or gives some of them cut, each half of those is asked, so that
+/// the issue it cannot be read for is found and the others have theirs. An
+/// issue asked alone has the answer it was given. Those left after `EDIT_ASKS_MAX`
+/// questions are unread, and the next poll asks for them again. Any other
+/// failure is the answer for all.
+fn edits_by_halves(
+    nos: &[BlueprintNo],
+    mut ask: impl FnMut(&[BlueprintNo]) -> Got<Edits>,
+) -> Got<Edits> {
+    let mut out = Edits::new();
+    let mut left = std::collections::VecDeque::from([nos.to_vec()]);
+    let mut asks = 0;
+    while let Some(some) = left.pop_front() {
+        if asks == EDIT_ASKS_MAX {
+            let unread = Outcome::Unread(Unread::Malformed);
+            out.extend(some.iter().map(|&no| (no, Err(unread.clone()))));
+            continue;
+        }
+        asks += 1;
+        let again = match ask(&some) {
+            Ok(each) if some.len() < 2 => {
+                out.extend(each);
+                continue;
+            }
+            Ok(each) => {
+                let cut = |got: &Got<_>| matches!(got, Err(Outcome::Unread(Unread::Cut)));
+                let (again, given): (Edits, Edits) = each.into_iter().partition(|(_, g)| cut(g));
+                out.extend(given);
+                again.into_iter().map(|(no, _)| no).collect()
+            }
+            Err(Outcome::Unread(why)) if some.len() < 2 => {
+                out.extend(some.iter().map(|&no| (no, Err(Outcome::Unread(why)))));
+                continue;
+            }
+            Err(Outcome::Unread(_)) => some,
+            Err(o) => return Err(o),
+        };
+        let (one, other) = again.split_at(again.len() / 2);
+        left.extend(
+            [one, other]
+                .into_iter()
+                .filter(|h| !h.is_empty())
+                .map(<[_]>::to_vec),
+        );
+    }
+    Ok(out)
+}
+
 /// The body edit history of each issue of `ns`, read through the
-/// blueprints port in one ask and put beside its last edit
+/// blueprints port (`edits_by_halves`) and put beside its last edit
 /// (`board::history`). With no handle, it is a failed read. An ask of
-/// several issues that fails whole names none of them: each history says
+/// several issues the site fails names none of them: each history says
 /// `whole`, and the rules end the poll on it rather than hold one issue.
 fn edit_histories(
     blueprints: Option<&mut (dyn tehas_ports::Blueprints + 'static)>,
@@ -1305,7 +1416,7 @@ fn edit_histories(
     let nos: Vec<BlueprintNo> = ns.iter().filter_map(|&n| BlueprintNo::new(n)).collect();
     let bound = Bound::new(EDITS_MAX).expect("a bound of no 0");
     let read = match blueprints {
-        Some(b) => b.body_edits_together(&nos, bound),
+        Some(b) => edits_by_halves(&nos, |nos| b.body_edits_together(nos, bound)),
         None => Err(Outcome::Unread(Unread::Malformed)),
     };
     let whole = read.is_err() && ns.len() > 1;
@@ -1642,7 +1753,7 @@ fn pull_from_host(
     let bound = tehas_ports::Bound::new(u32::MAX).expect("a count is a bound");
     match again(|| h.change(no, bound)) {
         Ok(ch) => board::pull(&ch.digest, work, words),
-        Err(o) => json!({"failed": true, "line": o.line()}),
+        Err(o) => json!(FailedRead::of(&o)),
     }
 }
 
@@ -1828,8 +1939,13 @@ mod tests {
             labels: None,
         };
         let s = json!({"plans": [{"number": 6}], "refines": [],
-            "owed": [{"issue": 8}], "refines_owed": [], "asking": [{"number": 11}]});
+            "owed": [{"issue": 8}], "refines_owed": [], "asking": [{"number": 11}],
+            "refresh_requests": []});
         assert_eq!(edit_wanted(&s, &q, &[3, 4]), [3, 6, 7, 8, 9, 11]);
+        // The history of an issue whose refresh was asked for is read too.
+        let mut s = s;
+        s["refresh_requests"] = json!([10]);
+        assert_eq!(edit_wanted(&s, &q, &[3, 4]), [3, 6, 7, 8, 9, 10, 11]);
     }
 
     /// With no board from the wiring, a blocker the comments name has no
@@ -2821,10 +2937,7 @@ esac"#,
                 "issue {n} keeps its own comment"
             );
             assert_eq!(nodes[0]["author"]["login"], "tehas-bot");
-            assert_eq!(
-                nodes[0]["userContentEdits"],
-                json!({"totalCount": 0, "nodes": []})
-            );
+            assert!(nodes[0].get("userContentEdits").is_none(), "{nodes:?}");
         }
         // The store is still asked once for the per-issue reads of the three
         // issues: batching the two reads of rule 6 did not turn one run of
@@ -3403,10 +3516,8 @@ esac"#,
         // The one blocked issue of the queue, and its newest comment names no
         // blocker at all.
         let queue = blocked_of(&[21]);
-        // An unedited comment, with the empty history GitHub gives one.
         world["comments"] = json!({"21": {"data": {"repository": {"issue": {"comments":
-                {"nodes": [{"body": "no marker here",
-                            "userContentEdits": {"totalCount": 0, "nodes": []}}]}}}}}});
+                {"nodes": [{"body": "no marker here"}]}}}}}});
         let (snap, _, _, blocker_reads) = poll_h_asked(&queue, &world, &[], &settings(), true);
         assert!(
             blocker_reads.is_empty(),
@@ -3418,21 +3529,14 @@ esac"#,
         let nodes = nodes_of(&snap.to_string(), 21);
         assert_eq!(nodes.len(), 1);
         assert_eq!(nodes[0]["body"], "no marker here");
-        assert_eq!(
-            nodes[0]["userContentEdits"],
-            json!({"totalCount": 0, "nodes": []})
-        );
+        assert!(nodes[0].get("userContentEdits").is_none(), "{nodes:?}");
     }
 
-    /// An edited comment's history is read on `Tickets::note_edits` and put
-    /// back on it, as the comment read itself gave it before: an outside
-    /// account's edit of a comment the factory's own account saved last still
-    /// holds, every edit counting. An unedited comment asks for no history:
-    /// with the histories themselves refused, its answer stands whole.
-    #[test]
-    fn an_edited_comment_carries_the_history_read_by_its_id() {
+    /// Issue 21's comments: one never edited, and one of the factory's own
+    /// account that `editor` edited, read while the site refuses every
+    /// comment's history.
+    fn edited_by(editor: &str) -> (Snapshot, Nodes) {
         let mut world = world();
-        let queue = blocked_of(&[21]);
         world["comments"] = json!({"21": {"data": {"repository": {"issue": {"comments":
         {"nodes": [
             {"id": "IC_kwDOplain", "body": "never edited",
@@ -3440,62 +3544,34 @@ esac"#,
             {"id": "IC_kwDOedited", "body": "<!-- tehas:retry -->",
              "author": {"login": "tehas-bot"},
              "lastEditedAt": "2026-10-04T00:00:00Z",
-             "editor": {"login": "mallory"}}
+             "editor": {"login": editor}}
         ]}}}}}});
-        let _ = ();
-        let (snap, _, _) = poll_q(&queue, &world, &[], &settings());
-        let nodes = nodes_of(&snap.to_string(), 21);
-        assert_eq!(nodes.len(), 2);
-        assert_eq!(
-            nodes[0]["userContentEdits"],
-            json!({"totalCount": 0, "nodes": []}),
-            "the unedited comment asks no history"
-        );
-        let h = &nodes[1]["userContentEdits"];
-        assert_eq!(h["totalCount"], json!(2), "{h}");
-        assert_eq!(h["nodes"][0]["editor"]["login"], json!("mallory"));
-        assert_eq!(h["nodes"][1]["editor"]["login"], json!("tehas-bot"));
-        let ours = |w: &str| w == "tehas-bot";
-        assert_eq!(
-            tehas_core::events::edit_holds(&nodes[1], "", "", &ours).as_deref(),
-            Some("mallory"),
-            "the outside edit still holds"
-        );
-
-        // With no edited comment, no history is read: refuse them all and
-        // the answer of the unedited comment stands.
-        world["comments"]["21"]["data"]["repository"]["issue"]["comments"]["nodes"] =
-            json!([world["comments"]["21"]["data"]["repository"]["issue"]["comments"]["nodes"][0]]);
         world["note-edits-fault"] = json!(true);
-        let (snap, _, _) = poll_q(&queue, &world, &[], &settings());
+        let (snap, _, _) = poll_q(&blocked_of(&[21]), &world, &[], &settings());
         let nodes = nodes_of(&snap.to_string(), 21);
-        assert_eq!(
-            nodes[0]["userContentEdits"],
-            json!({"totalCount": 0, "nodes": []}),
-            "no history is asked of an unedited comment: {nodes:?}"
-        );
+        (Snapshot::parse(&snap), nodes)
     }
 
-    /// A history the answer leaves out is a read that failed, which holds: the
-    /// comment cannot be shown to have only allowed editors.
+    /// The rules judge a comment by its last editor and the time of that edit.
+    /// Both come with the comment, so no history is asked for either comment.
     #[test]
-    fn an_edited_comment_whose_history_is_not_answered_holds() {
-        let mut world = world();
-        let queue = blocked_of(&[21]);
-        world["comments"] = json!({"21": {"data": {"repository": {"issue": {"comments":
-        {"nodes": [
-            {"id": "IC_kwDOedited", "body": "<!-- tehas:retry -->",
-             "author": {"login": "tehas-bot"},
-             "lastEditedAt": "2026-10-04T00:00:00Z",
-             "editor": {"login": "tehas-bot"}}
-        ]}}}}}});
-        world["note-edits-fault"] = json!(true);
-        let (snap, _, _) = poll_q(&queue, &world, &[], &settings());
-        let c = &nodes_of(&snap.to_string(), 21)[0];
-        assert_eq!(c["userContentEdits"]["failed"], json!(true), "{c}");
-        let ours = |w: &str| w == "tehas-bot";
-        assert!(tehas_core::events::edit_holds(c, "", "", &ours).is_some());
-        assert!(tehas_core::events::edit_history_unread(c, &ours));
+    fn an_edited_comment_carries_its_last_editor_and_the_time() {
+        let (snap, nodes) = edited_by("mallory");
+        assert!(nodes[0]["lastEditedAt"].is_null() && nodes[0]["editor"].is_null());
+        assert!(nodes[1]["lastEditedAt"].is_string(), "{nodes:?}");
+        let read = snap.issues[&21].comments.as_ref().unwrap();
+        let read = read.listed().unwrap();
+        assert!(!read[0].edited);
+        assert!(read[1].edited && read[1].editor_login() == "mallory");
+    }
+
+    #[test]
+    fn an_edited_comment_reads_whole_while_its_history_is_refused() {
+        let (snap, nodes) = edited_by("tehas-bot");
+        assert!(nodes[1].get("userContentEdits").is_none(), "{nodes:?}");
+        let read = snap.issues[&21].comments.as_ref().unwrap();
+        let read = read.listed().unwrap();
+        assert!(read[1].edited && read[1].editor_login() == "tehas-bot");
     }
 
     /// A comment read the site refused is a failed read for that issue, not
@@ -4246,6 +4322,164 @@ esac"#,
         };
         assert_eq!(snap["unread"], json!({}));
         assert_eq!(asks(&dir), 0);
+    }
+
+    /// With the open pull requests unread each unread issue may have one of
+    /// the factory's own, so each counts as awaiting its merge.
+    #[test]
+    fn every_unread_issue_is_the_hosts_while_the_open_pull_requests_are_unread() {
+        use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op};
+        use tehas_ports::{Actor, Caller, Scope, Site};
+        let _clock = crate::read::run::no_case_clock();
+        let queue = [21, 22]
+            .iter()
+            .fold(World::new().named("acme/widget"), |w, n| {
+                w.ticket(*n, |t| t.mark(tehas_ports::Mark::Unknown))
+            });
+        let dir = host(&world());
+        fixture(
+            &dir,
+            "approval-used",
+            &json!({"api": 1, "ok": true, "verb": "approval-used", "used": [], "starts": []}),
+        );
+        let mut src = sources_of(&dir, &queue, true, false, None);
+        src.code_host = Some(
+            Faulty::new(FakeSite::new(&queue))
+                .on(Op::CodeHost(CodeHostOp::Changes), Fault::Malformed)
+                .code_host(&Actor::Ours(Scope::Full), Caller::new("test"))
+                .unwrap(),
+        );
+        let snap = match snapshot(&mut src, &settings()) {
+            Ok(s) => s,
+            Err(f) => panic!("the poll goes on: {}", f.line),
+        };
+        assert_eq!(snap["unread_ours"], json!([21, 22]));
+        assert_eq!(
+            snap["pulls_unread"],
+            Fault::Malformed.outcome().line().to_string()
+        );
+        assert!(snap.get("pulls_name").is_none());
+    }
+
+    /// Each issue asked has one answer, whichever could not be read, and one
+    /// left after the last question has an answer the next poll may read.
+    #[test]
+    fn every_issue_has_its_edit_history_or_its_reason() {
+        let nos = |n: u64| -> Vec<BlueprintNo> {
+            (1..=n).map(|i| BlueprintNo::new(i).unwrap()).collect()
+        };
+        let read = |n: u64, bad: &[u64]| {
+            let mut asks = 0;
+            let got = edits_by_halves(&nos(n), |some| {
+                asks += 1;
+                if some.iter().any(|no| bad.contains(&no.get())) {
+                    return Err(Outcome::Unread(Unread::TooLarge));
+                }
+                Ok(some
+                    .iter()
+                    .map(|&no| (no, Ok(tehas_ports::Whole::default())))
+                    .collect())
+            })
+            .unwrap();
+            let mut each: Vec<(u64, Option<Outcome>)> = got
+                .into_iter()
+                .map(|(no, got)| (no.get(), got.err()))
+                .collect();
+            each.sort_by_key(|(n, _)| *n);
+            assert_eq!(
+                each.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+                (1..=n).collect::<Vec<_>>()
+            );
+            let failed: Vec<(u64, Outcome)> = each
+                .into_iter()
+                .filter_map(|(n, o)| Some((n, o?)))
+                .collect();
+            (asks, failed)
+        };
+        let unread = Outcome::Unread(Unread::TooLarge);
+        assert_eq!(read(25, &[]), (1, vec![]));
+        assert_eq!(read(1, &[1]), (1, vec![(1, unread.clone())]));
+        assert_eq!(read(3, &[2]), (5, vec![(2, unread.clone())]));
+        assert_eq!(read(25, &[13]).1, [(13, unread)]);
+        let all: Vec<u64> = (1..=64).collect();
+        let (asks, failed) = read(64, &all);
+        assert_eq!(asks, EDIT_ASKS_MAX);
+        assert_eq!(failed.len(), 64);
+        let left = Outcome::Unread(Unread::Malformed);
+        assert!(failed.iter().all(|(_, o)| *o == left), "{failed:?}");
+        assert!(FailedRead::of(&left).unread());
+    }
+
+    /// An answer that gives some issues cut is asked again for those alone:
+    /// an issue asked alone keeps the answer it was given, the others have
+    /// their histories, and what is left after the last question is unread.
+    #[test]
+    fn an_issue_given_cut_beside_others_is_asked_again() {
+        let nos = |n: u64| -> Vec<BlueprintNo> {
+            (1..=n).map(|i| BlueprintNo::new(i).unwrap()).collect()
+        };
+        // An ask of more than one that holds one of `long` gives all of `spoilt` cut.
+        let read = |n: u64, long: &[u64], spoilt: &dyn Fn(u64) -> bool| {
+            let mut asked: Vec<Vec<u64>> = Vec::new();
+            let got = edits_by_halves(&nos(n), |some| {
+                asked.push(some.iter().map(|no| no.get()).collect());
+                let held = some.iter().any(|no| long.contains(&no.get()));
+                Ok(some
+                    .iter()
+                    .map(|&no| {
+                        let n = no.get();
+                        let cut = held && (long.contains(&n) || some.len() > 1 && spoilt(n));
+                        let got = match cut {
+                            true => Err(Outcome::Unread(Unread::Cut)),
+                            false => Ok(tehas_ports::Whole::default()),
+                        };
+                        (no, got)
+                    })
+                    .collect())
+            })
+            .unwrap();
+            let mut each: Vec<u64> = got.iter().map(|(no, _)| no.get()).collect();
+            each.sort_unstable();
+            assert_eq!(each, (1..=n).collect::<Vec<_>>(), "one answer for each");
+            let failed: Vec<(u64, Outcome)> = got
+                .into_iter()
+                .filter_map(|(no, got)| Some((no.get(), got.err()?)))
+                .collect();
+            (asked, failed)
+        };
+        let cut = Outcome::Unread(Unread::Cut);
+        let (asked, failed) = read(3, &[2], &|_| true);
+        assert_eq!(
+            asked,
+            [vec![1, 2, 3], vec![1], vec![2, 3], vec![2], vec![3]]
+        );
+        assert_eq!(failed, [(2, cut.clone())]);
+        // Only the issue given cut is asked again.
+        let (asked, failed) = read(3, &[2], &|_| false);
+        assert_eq!(asked, [vec![1, 2, 3], vec![2]]);
+        assert_eq!(failed, [(2, cut)]);
+        let all: Vec<u64> = (1..=64).collect();
+        let (asked, failed) = read(64, &all, &|_| true);
+        assert_eq!(asked.len(), EDIT_ASKS_MAX);
+        let left = Outcome::Unread(Unread::Malformed);
+        assert_eq!(failed.len(), 64);
+        assert!(failed.iter().all(|(_, o)| *o == left), "{failed:?}");
+    }
+
+    /// A site that fails a question of the edit histories fails them all.
+    #[test]
+    fn a_failure_of_the_site_is_the_answer_of_every_edit_history() {
+        let nos: Vec<BlueprintNo> = (1..=4).filter_map(BlueprintNo::new).collect();
+        let mut asks = 0;
+        let got = edits_by_halves(&nos, |_| {
+            asks += 1;
+            Err(match asks {
+                1 => Outcome::Unread(Unread::TooLarge),
+                _ => Outcome::SignedOut,
+            })
+        });
+        assert_eq!(got.unwrap_err(), Outcome::SignedOut);
+        assert_eq!(asks, 2);
     }
 
     /// A board that answers the open work and keeps `reports` of it, given

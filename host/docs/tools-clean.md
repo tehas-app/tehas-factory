@@ -249,14 +249,12 @@ are enabled. Both write to `~/tehas/logs/preview.log`.
 2. It measures the free space: the smaller of the file system of `~/tehas`
    and the one Docker keeps its images on. This is done once Docker has
    answered, before the network is checked.
-3. It asks the adapter for the open pull requests, all of them, in pages of 100,
-   newest first, and keeps the bytes of each page. It stops when a page is
-   short, which is where the adapter's list ends.
-   When the tenth page comes back full it asks for one more: an empty answer
-   means the list ended there, so a thousand open pull requests is a list it
-   has read. Anything in that answer means it stopped before the end, and it
-   builds and removes nothing: `the open pull requests are more than 1000: the
-   list was not read, nothing was built or removed`. No answer, an answer with
+3. It asks the adapter for the open pull requests, all of them, in pages of
+   100, newest first, and keeps the bytes of each page. It stops when a page is
+   short, which is where the adapter's list ends. Where the list is too long to
+   be read whole it builds and removes nothing: `the list of open pull requests
+   is too long to be read whole: nothing was built or removed`.
+   No answer, an answer with
    nothing in it, or one that is not a list ends the run the same way: nothing
    is built and nothing is removed. A list with no pull request in it is an
    answer, and every preview is then looked at one by one, as step 5 says. A

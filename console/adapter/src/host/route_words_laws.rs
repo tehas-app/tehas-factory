@@ -73,7 +73,7 @@ const HELD_SHAPES: [(&str, &str, &str); 1] = [
 /// each with its reason: a page token the first page of a walk carries no
 /// value for, and a narrowing the call's own argument does not name, are
 /// the null ones by purpose (tehas-app/tehas-factory#5608).
-const NULLS: [(&str, &str, &str, &str); 16] = [
+const NULLS: [(&str, &str, &str, &str); 20] = [
     (
         "board.work_item",
         "IssueFirst",
@@ -100,7 +100,19 @@ const NULLS: [(&str, &str, &str, &str); 16] = [
     ),
     (
         "code-host.changes",
+        "PullsListPage",
+        "labels",
+        "the plugin keeps the changes by their marks itself after each page, and an ask it would leave to this word is held",
+    ),
+    (
+        "code-host.changes",
         "PullsListBodies",
+        "labels",
+        "the plugin keeps the changes by their marks itself after each page, and an ask it would leave to this word is held",
+    ),
+    (
+        "code-host.changes",
+        "PullsListBodiesPage",
         "labels",
         "the plugin keeps the changes by their marks itself after each page, and an ask it would leave to this word is held",
     ),
@@ -112,7 +124,19 @@ const NULLS: [(&str, &str, &str, &str); 16] = [
     ),
     (
         "code-host.changes",
+        "PullsListViewerPage",
+        "labels",
+        "the plugin keeps the changes by their marks itself after each page, and an ask it would leave to this word is held",
+    ),
+    (
+        "code-host.changes",
         "PullsListViewerBodies",
+        "labels",
+        "the plugin keeps the changes by their marks itself after each page, and an ask it would leave to this word is held",
+    ),
+    (
+        "code-host.changes",
+        "PullsListViewerBodiesPage",
         "labels",
         "the plugin keeps the changes by their marks itself after each page, and an ask it would leave to this word is held",
     ),

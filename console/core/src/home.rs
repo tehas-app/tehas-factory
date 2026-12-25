@@ -24,6 +24,8 @@ pub enum State {
     AnalyticsDb,
     /// Held while a program opens the analytics database.
     AnalyticsLock,
+    /// The events the analytics program has not written yet, a file each.
+    AnalyticsSpool,
     /// What says an issue's comment-approval reply was told, `<issue>.said`
     /// each.
     Approval,
@@ -33,6 +35,8 @@ pub enum State {
     BotLogin,
     /// What the last poll logged of the branch check.
     BranchCheck,
+    /// The commit the branch check was last read red on.
+    BranchRed,
     /// The last result of `tehas check-product`.
     CheckProduct,
     /// Held while `tehas clean` runs.
@@ -168,10 +172,12 @@ impl State {
             State::AccountIds => "state/account-ids",
             State::AnalyticsDb => "state/analytics.db",
             State::AnalyticsLock => "state/analytics.db.lock",
+            State::AnalyticsSpool => "state/analytics.db.spool",
             State::Approval => "state/approval",
             State::Backups => "state/backup",
             State::BotLogin => "state/github/login",
             State::BranchCheck => "state/branch-check",
+            State::BranchRed => "state/branch-red.json",
             State::CheckProduct => "state/check-product.json",
             State::CleanLock => "state/clean.lock",
             State::CodeIndex => "state/index",
@@ -559,10 +565,12 @@ mod tests {
             (State::AccountIds, "/h/state/account-ids"),
             (State::AnalyticsDb, "/h/state/analytics.db"),
             (State::AnalyticsLock, "/h/state/analytics.db.lock"),
+            (State::AnalyticsSpool, "/h/state/analytics.db.spool"),
             (State::Approval, "/h/state/approval"),
             (State::Backups, "/h/state/backup"),
             (State::BotLogin, "/h/state/github/login"),
             (State::BranchCheck, "/h/state/branch-check"),
+            (State::BranchRed, "/h/state/branch-red.json"),
             (State::CheckProduct, "/h/state/check-product.json"),
             (State::CleanLock, "/h/state/clean.lock"),
             (State::CodeIndex, "/h/state/index"),

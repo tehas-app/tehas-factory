@@ -30,10 +30,11 @@
 //! one); 64 usage: an unknown option, an upstream option given twice or
 //! with an empty value, or upstream options that do not go together; 78 a
 //! setting is missing,
-//! malformed or differs from the one there without --force, or git's
-//! config could not be read.
+//! malformed or differs from the one there without --force, the client id
+//! is no client id or another App's, the client secret has the form of a
+//! client id, or git's config could not be read.
 
-use crate::github;
+use crate::github::{self, holds_secret_form, is_client_id_form, ClientOf, Named};
 use crate::poll_timer;
 use crate::settings;
 use crate::update::root;
@@ -400,19 +401,27 @@ fn stty(mode: &str) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-/// The first line of a file, or of standard input for "-".
-fn read_secret(from: &str, what: &str) -> Result<String, Fail> {
+/// The first line of the file that `option` names, or of standard input for
+/// "-". What `option` gives is not said.
+fn read_secret(from: &str, what: &str, option: &str) -> Result<String, Fail> {
     let mut line = String::new();
     if from == "-" {
         let _ = io::stdin().lock().read_line(&mut line);
     } else {
-        let file =
-            fs::File::open(from).map_err(|_| Bad(format!("cannot read {what} from {from}")))?;
+        let file = fs::File::open(from).map_err(|e| {
+            Bad(format!(
+                "cannot read {what} from the file {option} names (not shown): {e}"
+            ))
+        })?;
         let _ = io::BufReader::new(file).read_line(&mut line);
     }
     let line = line.trim_end_matches('\n').to_string();
     if line.is_empty() {
-        let source = if from == "-" { "standard input" } else { from };
+        let source = if from == "-" {
+            "standard input".to_string()
+        } else {
+            format!("the file {option} names")
+        };
         return Err(Bad(format!("{what} in {source} is empty")));
     }
     Ok(line)
@@ -758,6 +767,98 @@ fn app_settings(owner: &str, is_org: bool, slug: &str) -> String {
 fn keep_client(config: &Path, id: &str, secret: &str) -> io::Result<()> {
     manifest::write_client(&config.join(tehas_core::plugin::CLIENT_ID_FILE), id)?;
     manifest::write_client(&config.join(tehas_core::plugin::CLIENT_SECRET_FILE), secret)
+}
+
+/// The client of --app-client-id and --app-secret-file, each held to its
+/// form. An id that is the secret, holds it or is a part of it, or that is
+/// in the form of a secret, is refused, and so is a secret in the form of an
+/// id. No value is said.
+fn given_client(id: &str, file: &str) -> Result<(String, String), Fail> {
+    if !tehas_core::plugin::is_client_value(id) {
+        return Err(Bad(
+            "--app-client-id takes one word of up to 255 printable characters, and what it gives is none (not shown)".into(),
+        ));
+    }
+    let from = "give the Client ID from the app's settings page; nothing was written";
+    if holds_secret_form(id) {
+        return Err(Bad(format!(
+            "what --app-client-id gives is in the form of a client secret, not of a client id (not shown): {from}"
+        )));
+    }
+    let secret = read_secret(file, "the app's client secret", "--app-secret-file")?;
+    if !tehas_core::plugin::is_client_value(&secret) {
+        return Err(Bad(
+            "the app's client secret in the file --app-secret-file names is not one word with no space".into(),
+        ));
+    }
+    if is_client_id_form(&secret) {
+        return Err(Bad(
+            "what the file --app-secret-file names holds is in the form of a client id, not of a client secret (not shown): give a client secret from the app's settings page; nothing was written".into(),
+        ));
+    }
+    let (low_id, low_secret) = (id.to_ascii_lowercase(), secret.to_ascii_lowercase());
+    if low_id.contains(&low_secret) || low_secret.contains(&low_id) {
+        return Err(Bad(format!(
+            "--app-client-id and --app-secret-file give the same value, or one is a part of the other (not shown): {from}"
+        )));
+    }
+    Ok((id.to_string(), secret))
+}
+
+/// The client options name the client of an app made before, so they do not
+/// go with a new app, asked for by option or at the prompt.
+fn client_with_new_app() -> Fail {
+    say(
+        "--app-client-id and --app-secret-file name the client of an app made before; --new-app keeps the new app's. Not both",
+    );
+    Fail::Usage
+}
+
+/// The client id to keep for the `given` one, and what to say of it. `named`
+/// is what the code host says of the App `app_id`; none where an upstream is
+/// named, for the App is the industry's then. Another App's id is refused.
+/// The secret is not checked and not sent: the code host takes it only with
+/// a sign-in's code.
+fn checked_client(
+    given: &str,
+    app_id: &str,
+    named: Option<&Named>,
+) -> Result<(String, Option<String>), Fail> {
+    let unchecked = |why: &str| {
+        let line = format!(
+            "the app's client id was not checked: {why}. If it is another app's, the plugins' sign-in fails"
+        );
+        Ok((given.to_string(), Some(line)))
+    };
+    let Some(named) = named else {
+        return unchecked(
+            "with an upstream named the industry holds the app, and setup does not ask it for the client id",
+        );
+    };
+    let slug = named.slug();
+    match named.client_of(given) {
+        ClientOf::Unknown => unchecked(&format!(
+            "the code host's answer for the app {slug} names no client id"
+        )),
+        ClientOf::Unreadable => unchecked(&format!(
+            "the client id in the code host's answer for the app {slug} cannot be read as one"
+        )),
+        ClientOf::App(own) if own == given => Ok((own, None)),
+        ClientOf::App(own) => {
+            let line = format!("the client id is kept as the app {slug} spells it: {own}");
+            Ok((own, Some(line)))
+        }
+        ClientOf::Another(own) => {
+            let what = if is_client_id_form(given) {
+                given
+            } else {
+                "what --app-client-id gives (not shown: it is in no form of a client id)"
+            };
+            Err(Bad(format!(
+                "{what} is not the client id of the app {slug} (ID {app_id}), which is {own}: it is of another app, or no client id. Take the client id and a client secret from the settings page of {slug}; nothing was written"
+            )))
+        }
+    }
 }
 
 /// The one line of a file of the App's client, or none.
@@ -1176,9 +1277,10 @@ fn release_repo_words(named: &str, repo: &str) -> Option<String> {
 
 /// The app is installed on the repository and may write what the factory
 /// writes; a repository the releases come from is named.
-/// Lookups are kept in `scratch`, not in the factory's state. The bot's login,
-/// its user's ID and a token of the installation, which is kept in no file,
-/// and the repository's own id as GitHub gives it of its own (#3437).
+/// Lookups are kept in `scratch`, not in the factory's state. What the code
+/// host says of the app, its bot's user ID, a token of the installation,
+/// which is kept in no file, and the repository's own id as GitHub gives it
+/// of its own (#3437).
 fn check_app(
     app: &github::App,
     repo: &str,
@@ -1187,7 +1289,7 @@ fn check_app(
     after: &str,
     adapter: &Path,
     open: &ChildCredentials<'_>,
-) -> Result<(String, String, String, String), Fail> {
+) -> Result<(Named, String, String, String), Fail> {
     let installation = app
         .installation(repo, scratch)
         .ok_or_else(|| Die(format!("the app cannot act on {repo}; {after}")))?;
@@ -1210,11 +1312,10 @@ fn check_app(
             )));
         }
     }
-    let login = app
-        .login(scratch)
-        .filter(|l| is_login(l.trim_end_matches("[bot]")))
+    let named = app
+        .named()
         .ok_or_else(|| Die(format!("the code host did not say the app's name; {after}")))?;
-    let slug = login.trim_end_matches("[bot]");
+    let (login, slug) = (named.login(), named.slug());
     say(&format!(
         "the app {slug} is installed on {repo} and may write to it"
     ));
@@ -1267,7 +1368,7 @@ fn check_app(
                 "the code host's list of the app's repositories does not name {repo}; {after}"
             ))
         })?;
-    Ok((login, id, token, repo_id))
+    Ok((named, id, token, repo_id))
 }
 
 /// The files half as `tehas setup` runs it: the home the app's files live
@@ -1363,16 +1464,13 @@ fn files_in(
         say("--app-owner and --app-name go with --new-app");
         return Err(Fail::Usage);
     }
-    let given_client = !(g.app_client_id.is_empty() && g.app_secret_file.is_empty());
-    if given_client && (g.app_client_id.is_empty() || g.app_secret_file.is_empty()) {
+    let has_client = !(g.app_client_id.is_empty() && g.app_secret_file.is_empty());
+    if has_client && (g.app_client_id.is_empty() || g.app_secret_file.is_empty()) {
         say("--app-client-id and --app-secret-file go together");
         return Err(Fail::Usage);
     }
-    if given_client && g.new_app {
-        say(
-            "--app-client-id and --app-secret-file name the client of an app made before; --new-app keeps the new app's. Not both",
-        );
-        return Err(Fail::Usage);
+    if has_client && g.new_app {
+        return Err(client_with_new_app());
     }
     // The upstream options make a whole set, as bootstrap.sh holds it: an
     // address needs the other three, none of the three goes without the
@@ -1441,28 +1539,20 @@ fn files_in(
     let kept_id = used_in(&inst, "TEHAS_ADAPTER_APP_ID")?;
     let configured = !kept_id.is_empty() && app_key.exists();
     let sign_in = callback(&inst)?;
-    let client = if given_client {
-        if !tehas_core::plugin::is_client_value(&g.app_client_id) {
-            return Err(Bad(format!(
-                "the app's client id is one word with no space, not: {}",
-                g.app_client_id
-            )));
-        }
-        let secret = read_secret(&g.app_secret_file, "the app's client secret")?;
-        if !tehas_core::plugin::is_client_value(&secret) {
-            return Err(Bad(format!(
-                "the app's client secret in {} is not one word with no space",
-                g.app_secret_file
-            )));
-        }
-        Some((g.app_client_id.clone(), secret))
-    } else {
-        None
-    };
     let client_files = [
         config.join(tehas_core::plugin::CLIENT_ID_FILE),
         config.join(tehas_core::plugin::CLIENT_SECRET_FILE),
     ];
+    let client = if has_client {
+        let (id, secret) = given_client(&g.app_client_id, &g.app_secret_file)?;
+        // Letter case alone is no difference: the kept spelling stands,
+        // unless --force asks for the given one.
+        let kept =
+            client_in(&client_files[0]).filter(|kept| !g.force && kept.eq_ignore_ascii_case(&id));
+        Some((kept.unwrap_or(id), secret))
+    } else {
+        None
+    };
     if g.key_file == "-" && g.new_app {
         return Err(Bad(
             "--new-app reads the code on standard input: give --model-key-file a file".into(),
@@ -1485,6 +1575,9 @@ fn files_in(
                 false,
             );
             if answer == "new" {
+                if has_client {
+                    return Err(client_with_new_app());
+                }
                 g.new_app = true;
             } else {
                 g.app_id = answer;
@@ -1611,14 +1704,22 @@ fn files_in(
     }
     if let Some(Way::Given { id, key }) = &way {
         if !is_number(id) {
-            return Err(Bad(format!("the app ID is a number, not: {id}")));
+            return Err(Bad(
+                "the app ID is a number, and what was given is none (not shown)".into(),
+            ));
         }
-        let readable = fs::File::open(key).is_ok() && fs::metadata(key).is_ok_and(|m| m.len() > 0);
-        if !readable {
-            return Err(Bad(format!(
-                "cannot read the app's key from {}",
-                key.display()
-            )));
+        let length = fs::File::open(key)
+            .and_then(|file| file.metadata())
+            .map_err(|e| {
+                Bad(format!(
+                    "cannot read the app's key from the file --app-key-file names (not shown): {e}"
+                ))
+            })?
+            .len();
+        if length == 0 {
+            return Err(Bad(
+                "the app's key in the file --app-key-file names is empty".into(),
+            ));
         }
     }
 
@@ -1626,7 +1727,7 @@ fn files_in(
     let key = if g.key_file.is_empty() {
         used_in(&env_file, &key_name)?
     } else {
-        read_secret(&g.key_file, "the model key")?
+        read_secret(&g.key_file, "the model key", "--model-key-file")?
     };
 
     // Nothing that is there is replaced without --force.
@@ -1735,13 +1836,13 @@ fn files_in(
     }
     // GitHub. A given key is checked where it is: nothing is installed yet.
     // With no app to choose the run asks GitHub nothing and keeps no names.
-    let (app, login, bot_id, repo_id) = match &way {
+    let (app, named, bot_id, repo_id) = match &way {
         None => (
             github::App {
                 id: String::new(),
                 key: PathBuf::new(),
             },
-            String::new(),
+            None,
             String::new(),
             String::new(),
         ),
@@ -1776,12 +1877,21 @@ fn files_in(
                         .to_string(),
                 ),
             };
-            let (login, bot_id, _, repo_id) =
+            let (named, bot_id, _, repo_id) =
                 check_app(&app, &g.repo, &inst, &scratch.0, &after, adapter, open)?;
             drop(scratch);
-            (app, login, bot_id, repo_id)
+            (app, Some(named), bot_id, repo_id)
         }
     };
+    // Before anything is written: the client is the App's, or not known.
+    let client = match client {
+        Some((id, secret)) => {
+            let (id, line) = checked_client(&id, &app.id, named.as_ref())?;
+            Some((id, secret, line))
+        }
+        None => None,
+    };
+    let login = named.map(|named| named.login()).unwrap_or_default();
 
     // The files.
     made_dir(dir)
@@ -1907,7 +2017,7 @@ fn files_in(
             }
         }
     }
-    if let Some((id, secret)) = &client {
+    if let Some((id, secret, line)) = &client {
         let same = client_files
             .iter()
             .zip([id, secret])
@@ -1924,6 +2034,9 @@ fn files_in(
                 client_files[0].display(),
                 client_files[1].display()
             ));
+        }
+        if let Some(line) = line {
+            say(line);
         }
     }
     if !app.id.is_empty() {
@@ -4200,6 +4313,146 @@ mod tests {
                 "{alone:?}"
             );
         }
+    }
+
+    /// A malformed entry is told by what is wrong with it, never by its
+    /// value, which may hold control characters.
+    #[test]
+    fn a_malformed_client_entry_is_told_without_its_value() {
+        let d = scratch("client-malformed");
+        let file = |name: &str, text: &str| {
+            let file = d.join(name);
+            fs::write(&file, text).unwrap();
+            file.to_str().unwrap().to_string()
+        };
+        let files = [
+            file("good", "s3cret\n"),
+            file("bad", "two words\n"),
+            file("empty", ""),
+        ];
+        let [good, bad, empty] = files.each_ref().map(String::as_str);
+        for (id, secret, app, key, option) in [
+            ("Iv1 x\u{1b}[31m", good, "9", good, "--app-client-id"),
+            ("Iv1.ab", bad, "9", good, "--app-secret-file"),
+            ("Iv1.ab", empty, "9", good, "--app-secret-file"),
+            ("Iv1.ab", "no-such-file", "9", good, "--app-secret-file"),
+            ("Iv1.ab", good, "not-a-number", good, "the app ID"),
+            ("Iv1.ab", good, "9", "no-such-file", "--app-key-file"),
+            ("Iv1.ab", good, "9", empty, "--app-key-file"),
+        ] {
+            let args: Vec<String> = [
+                "--repo",
+                "a/b",
+                "--labelers",
+                "alice",
+                "--endpoint",
+                SILENT,
+                "--app-id",
+                app,
+                "--app-key-file",
+                key,
+                "--app-client-id",
+                id,
+                "--app-secret-file",
+                secret,
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+            let Err(Bad(said)) = files_law(d.path(), &args, d.path()) else {
+                panic!("{id:?} {secret} {app} {key} is refused with 78");
+            };
+            assert!(said.contains(option), "{said:?}");
+            let place = d.path().to_str().unwrap();
+            for value in ["Iv1", "\u{1b}", "two words", "no-such", "not-a-", place] {
+                assert!(!said.contains(value), "{said:?}");
+            }
+            assert_eq!(
+                said.contains("No such file"),
+                [secret, key].contains(&"no-such-file"),
+                "{said:?}"
+            );
+        }
+    }
+
+    /// The run of the prompt law, in a child whose standard input the law
+    /// holds: `files_in` with a terminal. An App's ask leaves `asked`.
+    #[test]
+    fn the_prompt_law_child() {
+        let Some(dir) = std::env::var_os("TEHAS_PROMPT_LAW_DIR").map(PathBuf::from) else {
+            return;
+        };
+        let args: Vec<String> = std::env::var("TEHAS_PROMPT_LAW_ARGS")
+            .unwrap()
+            .split('\u{1f}')
+            .map(str::to_string)
+            .collect();
+        let done = files_in(
+            &dir,
+            &args,
+            &tehas_core::plugin::unit::Bootstrap {
+                home: &dir,
+                tehas_home: &dir.join("tehas"),
+                etc: Path::new("/nonexistent/etc"),
+            },
+            true,
+            &std::env::current_exe().unwrap(),
+            &|_, _, _, _| {
+                fs::write(dir.join("asked"), "").unwrap();
+                Err("the law stands no host".to_string())
+            },
+        );
+        std::process::exit(match done {
+            Ok(_) => 0,
+            Err(Fail::Usage) => 64,
+            Err(Bad(_)) => 78,
+            Err(_) => 1,
+        });
+    }
+
+    /// `new` at the App's question is --new-app: with the client options it
+    /// is refused as on the command line, before anything is called.
+    #[test]
+    fn new_at_the_prompt_does_not_go_with_the_client_options() {
+        let d = scratch("client-prompt");
+        fs::write(d.join("secret"), "s3cret\n").unwrap();
+        let (endpoint, secret) = (models_endpoint(), d.join("secret"));
+        let args = [
+            "--repo",
+            "a/b",
+            "--labelers",
+            "alice",
+            "--endpoint",
+            &endpoint,
+            "--app-client-id",
+            "Iv1.ab",
+            "--app-secret-file",
+            secret.to_str().unwrap(),
+        ];
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "setup::tests::the_prompt_law_child",
+                "--nocapture",
+            ])
+            .env("TEHAS_PROMPT_LAW_DIR", d.path())
+            .env("TEHAS_PROMPT_LAW_ARGS", args.join("\u{1f}"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(b"new\n").unwrap();
+        let out = child.wait_with_output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            said.contains("The adapter's app: new to make one"),
+            "{said}"
+        );
+        assert_eq!(out.status.code(), Some(64), "{said}");
+        assert!(said.contains("Not both"), "{said}");
+        assert!(!d.join("asked").exists(), "the App was asked for");
+        assert!(!d.join(".config").exists() && !d.join("instance.env").exists());
     }
 
     #[test]

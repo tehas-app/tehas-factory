@@ -248,6 +248,93 @@ fn slug_of(answer: &[u8]) -> Option<String> {
     settings::rules::is_login(slug).then(|| slug.to_string())
 }
 
+/// What the code host says of the app itself, from one GET /app.
+pub struct Named {
+    slug: String,
+    client: OwnClient,
+}
+
+/// The client id in the app's own answer.
+enum OwnClient {
+    Missing,
+    /// There, and no word a client id can be.
+    Unreadable,
+    Is(String),
+}
+
+/// Whose a client id is, as far as the app's own answer settles it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ClientOf {
+    /// The app's, as the app spells it.
+    App(String),
+    /// Another app's: this one's own is the one here.
+    Another(String),
+    /// The answer names no client id to compare with.
+    Unknown,
+    /// The answer has one that cannot be read as a client id.
+    Unreadable,
+}
+
+/// Whether `value` is in a form the code host gives client ids: `Iv1.` and
+/// 16 hex digits, `Iv23` or `Ov23` and 16 letters and digits, or 20 hex
+/// digits. Letter case does not count.
+pub fn is_client_id_form(value: &str) -> bool {
+    let value = value.to_ascii_lowercase();
+    let hex = |s: &str, n| s.len() == n && s.bytes().all(|b| b.is_ascii_hexdigit());
+    if let Some(rest) = value.strip_prefix("iv1.") {
+        return hex(rest, 16);
+    }
+    match value
+        .strip_prefix("iv23")
+        .or_else(|| value.strip_prefix("ov23"))
+    {
+        Some(rest) => rest.len() == 16 && rest.bytes().all(|b| b.is_ascii_alphanumeric()),
+        None => hex(&value, 20),
+    }
+}
+
+/// Whether `value` is, or holds, a word in the form of the code host's
+/// client secrets, 40 hex digits: no form of a client id has so many.
+pub fn holds_secret_form(value: &str) -> bool {
+    value
+        .split(|c: char| !c.is_ascii_hexdigit())
+        .any(|run| run.len() >= 40)
+}
+
+impl Named {
+    pub fn slug(&self) -> &str {
+        &self.slug
+    }
+
+    pub fn login(&self) -> String {
+        format!("{}[bot]", self.slug)
+    }
+
+    /// Whose client `given` is. Letter case alone is taken as a slip of the
+    /// typing, and the app's own spelling answers.
+    pub fn client_of(&self, given: &str) -> ClientOf {
+        match &self.client {
+            OwnClient::Missing => ClientOf::Unknown,
+            OwnClient::Unreadable => ClientOf::Unreadable,
+            OwnClient::Is(own) if own.eq_ignore_ascii_case(given) => ClientOf::App(own.clone()),
+            OwnClient::Is(own) => ClientOf::Another(own.clone()),
+        }
+    }
+}
+
+/// The app's names in the code host's answer for GET /app: none without a
+/// slug, which every caller needs.
+fn named_in(answer: &[u8]) -> Option<Named> {
+    let slug = slug_of(answer)?;
+    let answer: Value = serde_json::from_slice(answer).ok()?;
+    let client = match &answer["client_id"] {
+        Value::Null => OwnClient::Missing,
+        Value::String(id) if tehas_core::plugin::is_client_value(id) => OwnClient::Is(id.clone()),
+        _ => OwnClient::Unreadable,
+    };
+    Some(Named { slug, client })
+}
+
 impl App {
     /// The app the loaded settings name. The caller has required the names.
     fn loaded() -> App {
@@ -506,8 +593,12 @@ impl App {
         File::open(&self.key).is_ok()
     }
 
-    /// The app's slug, from GET /app with its JWT.
-    pub fn slug(&self) -> Option<String> {
+    fn slug(&self) -> Option<String> {
+        self.named().map(|named| named.slug)
+    }
+
+    /// What the code host says of the app, from GET /app with its JWT.
+    pub fn named(&self) -> Option<Named> {
         let jwt = self.jwt()?;
         let Some(answer) = curl(&jwt, &[], &format!("{}/app", api())) else {
             eprintln!(
@@ -516,14 +607,14 @@ impl App {
             );
             return None;
         };
-        let slug = slug_of(&answer);
-        if slug.is_none() {
+        let named = named_in(&answer);
+        if named.is_none() {
             eprintln!(
                 "tehas: the code host's answer for app {} held no slug",
                 self.id
             );
         }
-        slug
+        named
     }
 }
 
@@ -2590,7 +2681,7 @@ impl UpstreamMint {
 /// there print as [`UNKNOWN_CAUSE`], so no carriage return, no forged
 /// line and no escape of a hostile host reaches the journal.
 fn host_cause(cause: &str) -> String {
-    const CAUSES: [Cause; 15] = [
+    const CAUSES: [Cause; 16] = [
         Cause::KeyMismatch,
         Cause::CertificateMissing,
         Cause::CertificateExpired,
@@ -2602,6 +2693,7 @@ fn host_cause(cause: &str) -> String {
         Cause::NotInstalled,
         Cause::NotAllowed,
         Cause::NotServed,
+        Cause::Query,
         Cause::Busy,
         Cause::Supplier,
         Cause::MintFailed,
@@ -3968,6 +4060,63 @@ mod tests {
             b"not json",
         ] {
             assert_eq!(slug_of(bad), None, "{}", String::from_utf8_lossy(bad));
+        }
+    }
+
+    #[test]
+    fn a_client_id_is_the_apps_another_apps_or_not_known() {
+        let of = |answer: &str, given: &str| named_in(answer.as_bytes()).unwrap().client_of(given);
+        let own = r#"{"slug":"a","client_id":"Iv23liAbCd"}"#;
+        for same in ["Iv23liAbCd", "iv23LIabcd"] {
+            assert_eq!(of(own, same), ClientOf::App("Iv23liAbCd".into()));
+        }
+        for other in ["Iv23liAbCe", "Iv23liAbC", "Iv1.0123", ""] {
+            assert_eq!(of(own, other), ClientOf::Another("Iv23liAbCd".into()));
+        }
+        for (answer, want) in [
+            (r#"{"slug":"a"}"#, ClientOf::Unknown),
+            (r#"{"slug":"a","client_id":null}"#, ClientOf::Unknown),
+            (r#"{"slug":"a","client_id":7}"#, ClientOf::Unreadable),
+            (r#"{"slug":"a","client_id":""}"#, ClientOf::Unreadable),
+            (r#"{"slug":"a","client_id":"a b"}"#, ClientOf::Unreadable),
+        ] {
+            assert_eq!(of(answer, "Iv23liAbCd"), want, "{answer}");
+        }
+        assert!(named_in(br#"{"client_id":"Iv23liAbCd"}"#).is_none());
+    }
+
+    #[test]
+    fn the_known_forms_of_client_ids_are_told_from_other_words() {
+        for id in [
+            "Iv1.8a61f9b3a7aba766",
+            "IV1.8A61F9B3A7ABA766",
+            "Iv23liAbCdEfGhIjKlMn",
+            "Ov23liAbCdEfGhIjKlMn",
+            "0123456789abcdef0123",
+        ] {
+            assert!(is_client_id_form(id) && !holds_secret_form(id), "{id}");
+        }
+        let forty = "0123456789abcdef0123456789abcdef01234567";
+        for word in [forty, &forty.to_uppercase(), &format!("id={forty}")] {
+            assert!(
+                holds_secret_form(word) && !is_client_id_form(word),
+                "{word}"
+            );
+        }
+        for word in [
+            "",
+            "Iv1.",
+            "Iv1.8a61f9b3a7aba76g",
+            "Iv23",
+            "Iv23liAbCdEfGhIjKlMn0",
+            "Iv23li.bCdEfGhIjKlMn",
+            &forty[..19],
+            &forty[..39],
+        ] {
+            assert!(
+                !is_client_id_form(word) && !holds_secret_form(word),
+                "{word}"
+            );
         }
     }
 

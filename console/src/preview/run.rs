@@ -311,7 +311,7 @@ impl Preview {
             Ok(list) => list.into_items(),
             // An answer cut past the bound is no list.
             Err(Outcome::Unread(Unread::Cut)) => {
-                say(format_args!("the open pull requests are more than {LIST_MAX}: the list was not read, nothing was built or removed"));
+                say(format_args!("the list of open pull requests is too long to be read whole: nothing was built or removed"));
                 return None;
             }
             Err(_) => return None,

@@ -45,6 +45,10 @@ pub(super) mod laws {
     const ISSUE_EDITED: &str = r#"{"number":7,"id":107,"node_id":"I_107","title":"law title","body":"law body","state":"open","html_url":"https://github.com/tehas-app/tehas-factory/issues/7","user":{"login":"tehas-person","id":77,"type":"User"},"labels":[],"assignees":[],"comments":0,"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-02T00:00:00Z"}"#;
     const FILE: &[u8] = b"2.0.0\n";
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+    /// The refusal of an industry's gateway that does not know the query. A
+    /// law that scripts it stands behind such a gateway.
+    pub(in super::super) const NOT_TAKEN: &str =
+        "the body is not one released query of the entry on the factory's own project\n";
     struct Code {
         answers: BTreeMap<String, (u16, String)>,
         headers: &'static [(&'static str, &'static str)],
@@ -70,8 +74,10 @@ pub(super) mod laws {
             });
             let answer =
                 got.unwrap_or_else(|| panic!("the law was asked an unscripted request: {key}"));
+            let word = [("tehas-upstream-error", "board")];
             let headers = [("content-type", "application/json")]
                 .iter()
+                .chain(word.iter().filter(|_| answer.1 == NOT_TAKEN))
                 .chain(self.headers)
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect();
@@ -83,7 +89,7 @@ pub(super) mod laws {
             })
         }
         fn upstream(&self) -> bool {
-            false
+            self.answers.values().any(|a| a.1 == NOT_TAKEN)
         }
     }
     /// One call: the staged component under `reach`, the desk lending both a
@@ -165,7 +171,12 @@ pub(super) mod laws {
             Some((7, Token::new(fac, until))),
             None,
             None,
-            Stamp::default(),
+            Stamp {
+                request: Some([9; 16]),
+                scope: Some(p::Scope::Full),
+                port: None,
+                resolved: vec![("up.example".into(), vec![[192, 0, 2, 1].into()])],
+            },
             lend.then(|| Token::new(per, until)),
         );
         let table = rt.table.clone();

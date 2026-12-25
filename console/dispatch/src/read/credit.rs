@@ -65,6 +65,10 @@ impl Reads for dyn Tickets + '_ {
 /// An issue's history as the board or its own read gave it.
 type History = Got<Took<TicketEvent>>;
 
+/// An issue to judge: its number, the marks it carries, the board's answer on
+/// them where the board gave the issue, and its history.
+type Item<'a> = (u64, &'a [Mark], Option<&'a [MarkHeld]>, History);
+
 /// The issues a poll reads the comments of for the comment approval, past
 /// which no further issue can be approved by comment this poll.
 pub const OWN_COMMENTS_MAX: usize = OWN_READS_MAX;
@@ -237,6 +241,8 @@ pub fn nothing(pins: &PinState, approvers: &Approvers) -> Credits {
 /// the answer the page already read: with neither, the second answer
 /// could only repeat the queue's, so a poll that judges no such history
 /// asks once (#3821).
+/// `epics` are the issues outside the open work that an approval on record
+/// may come from: each history is read on its own, within the same cap.
 /// `consumed` is the store's mark of how far a start
 /// used up each issue's applications, None when it could not be read.
 /// `approves` is what the poll read of each issue's comments for the
@@ -247,6 +253,7 @@ pub fn judge<R: Reads + ?Sized>(
     reads: &mut R,
     work: &OpenWork,
     cut: &BTreeSet<u64>,
+    epics: &BTreeSet<u64>,
     answers: &BTreeMap<u64, Got<Took<TicketEvent>>>,
     marks_before: &Got<Whole<MarkHeld>>,
     pins: &PinState,
@@ -258,13 +265,17 @@ pub fn judge<R: Reads + ?Sized>(
     let mut lines = Vec::new();
     let mut own = 0;
     let mut answered = 0;
-    let mut items: Vec<(u64, &[Mark], &[MarkHeld], History)> = Vec::new();
-    for (key, item) in work.items.items() {
+    let mut items: Vec<Item<'_>> = Vec::new();
+    let open = work.items.items().iter().filter_map(|(key, item)| {
         let (TicketKey::Number(n), Ok(item)) = (key, item) else {
-            continue;
+            return None;
         };
-        let t = &item.ticket;
-        let history = if !t.history.more && !cut.contains(&n.get()) {
+        Some((*n, Some(&item.ticket)))
+    });
+    let epics = epics.iter().filter_map(|n| NonZeroU64::new(*n));
+    for (n, ticket) in open.chain(epics.map(|n| (n, None))) {
+        let whole = ticket.filter(|t| !t.history.more && !cut.contains(&n.get()));
+        let history = if let Some(t) = whole {
             Ok(t.history.clone())
         } else if let Some(got) = answers.get(&n.get()) {
             // The page read this history of the port already: the same
@@ -288,7 +299,7 @@ pub fn judge<R: Reads + ?Sized>(
             Err(Outcome::Unread(Unread::Cut))
         } else {
             own += 1;
-            let got = reads.history(*n);
+            let got = reads.history(n);
             if let Err(o) = &got {
                 lines.push(format!(
                     "tehas: #{n} waits: its label history could not be read: {}",
@@ -299,8 +310,8 @@ pub fn judge<R: Reads + ?Sized>(
         };
         items.push((
             n.get(),
-            t.digest.marks.as_slice(),
-            t.digest.marks_held.as_slice(),
+            ticket.map_or(&[][..], |t| t.digest.marks.as_slice()),
+            ticket.map(|t| t.digest.marks_held.as_slice()),
             history,
         ));
     }
@@ -324,7 +335,7 @@ pub fn judge<R: Reads + ?Sized>(
             // folded into a withheld one: the judge weighs it, and an
             // answer that carries the list with no entries credits
             // nothing (#4112).
-            board: Some(held),
+            board: *held,
         })
         .collect();
     let credits = credit::judge(CreditRead {
@@ -344,6 +355,7 @@ mod tests {
     use crate::read::board::fake::{label, work};
     use std::collections::BTreeMap;
     use tehas_core::credit::{Credit, GrantLabel, Why};
+    use tehas_core::hold_reads::{HoldPorts, Holds, HOLD_READS_MAX, STANDINGS_MAX};
     use tehas_core::label_pins::Record;
     use tehas_ports::fake::World;
     use tehas_ports::{
@@ -456,6 +468,7 @@ mod tests {
             &open,
             &cut.iter().copied().collect(),
             &Default::default(),
+            &Default::default(),
             &held(READY_ID),
             &pins(),
             &approvers(),
@@ -464,6 +477,35 @@ mod tests {
             None,
         );
         (j, stub.calls)
+    }
+
+    /// An issue outside the open work is asked for its own history, once, and
+    /// judged on it beside the others.
+    #[test]
+    fn an_epic_outside_the_open_work_is_judged_on_its_own_read() {
+        let mut stub = Stub {
+            world: world(9),
+            marks: vec![held(READY_ID)],
+            calls: Vec::new(),
+        };
+        let j = judge(
+            &mut stub,
+            &work(&world(2)),
+            &Default::default(),
+            &[9].into(),
+            &Default::default(),
+            &held(READY_ID),
+            &pins(),
+            &approvers(),
+            &label,
+            Some(&BTreeMap::new()),
+            None,
+        );
+        assert_eq!(stub.calls, ["history 9", "marks"]);
+        for n in [1, 9] {
+            let credit = j.credits.standing_past_bot(n, GrantLabel::Ready);
+            assert!(matches!(credit, Credit::Credited(_)), "#{n}: {credit:?}");
+        }
     }
 
     /// A whole history the page read of the port already judges without a
@@ -500,6 +542,7 @@ mod tests {
             &mut reads,
             &open,
             &cut,
+            &Default::default(),
             &answers,
             &held(READY_ID),
             &pins(),
@@ -566,6 +609,7 @@ mod tests {
             &mut stub,
             &open,
             &BTreeSet::new(),
+            &Default::default(),
             &Default::default(),
             &held(READY_ID),
             &pins(),
@@ -652,6 +696,7 @@ mod tests {
             &mut stub,
             &open,
             &cut.iter().copied().collect(),
+            &Default::default(),
             &answers,
             &held(READY_ID),
             &pins(),
@@ -706,6 +751,7 @@ mod tests {
             &open,
             &Default::default(),
             &Default::default(),
+            &Default::default(),
             &held(READY_ID),
             &pins(),
             &approvers(),
@@ -748,6 +794,7 @@ mod tests {
         let j = judge(
             &mut stub,
             open,
+            &Default::default(),
             &Default::default(),
             &Default::default(),
             &held(READY_ID),
@@ -844,6 +891,7 @@ mod tests {
             &open,
             &Default::default(),
             &Default::default(),
+            &Default::default(),
             &held(READY_ID),
             &pins(),
             &approvers(),
@@ -918,6 +966,7 @@ mod tests {
             &mut stub,
             &open,
             &[1].into_iter().collect(),
+            &Default::default(),
             &answers,
             &held(READY_ID),
             &pins(),
@@ -979,6 +1028,7 @@ mod tests {
             &open,
             &[1].into_iter().collect(),
             &Default::default(),
+            &Default::default(),
             &held(READY_ID),
             &pins(),
             &approvers(),
@@ -1036,6 +1086,106 @@ mod tests {
                 "tehas: #{n} is not approved by comment this poll: this poll read the comments of {OWN_COMMENTS_MAX} issues already"
             )]
         );
+    }
+
+    /// What one poll at `now` reads for a hold on issues 1 to `n` of `w`,
+    /// all asked for in their order: which are known to be free, its lines,
+    /// and how often it asked what an account may do.
+    fn hold_poll(w: &World, n: u64, now: i64, down: bool) -> (Vec<u64>, Vec<String>, u32) {
+        use tehas_ports::fake::{Fault, Faulty, IdentityOp, Op, TicketsOp};
+        use tehas_ports::{Actor, Caller, Scope, Site};
+        let mut site = Faulty::new(tehas_ports::fake::FakeSite::new(w));
+        if down {
+            site = site.on(Op::Identity(IdentityOp::Standing), Fault::Unreachable);
+        }
+        let by = Actor::Ours(Scope::Full);
+        let mut bp = site.blueprints(&by, Caller::new("test")).unwrap();
+        let mut tickets = site.tickets(&by, Caller::new("test")).unwrap();
+        let mut credits = judged(n, &[], held(READY_ID)).0.credits;
+        let asks: Vec<(u64, i64)> = (1..=n).map(|i| (i, 0)).collect();
+        let order: Vec<u64> = (1..=n).collect();
+        let ports = HoldPorts {
+            blueprints: Some(&mut *bp),
+            tickets: &mut *tickets,
+            identity: || site.identity(&by, Caller::new("test")),
+        };
+        let lines = Holds::new(now).read(&asks, &order, ports, &mut credits);
+        assert!(!asks.iter().any(|(i, at)| credits.holds_open(*i, *at)));
+        let free = asks
+            .iter()
+            .filter(|(i, at)| credits.unheld(*i, *at).is_ok());
+        let free: Vec<u64> = free.map(|(i, _)| *i).collect();
+        assert_eq!(free.len() + lines.len(), asks.len(), "{lines:?}");
+        assert_eq!(site.calls(Op::Tickets(TicketsOp::Notes)), 0);
+        (free, lines, site.calls(Op::Identity(IdentityOp::Standing)))
+    }
+
+    /// Issues 1 to `n`, each with a hold comment by an account of its own
+    /// that may read and no more.
+    fn by_strangers(n: u64) -> World {
+        (1..=n).fold(world(n), |w, i| {
+            let login = format!("reader-{i}");
+            let w = w.with_account(&login, AccountKind::Person, tehas_ports::Standing::Read);
+            let by = w.account(&login, Realm::CodeHost);
+            let text = format!("<!-- {} by=x -->", tehas_core::issue_hold::HOLD);
+            w.blueprint(i, |b| b.comment_as(by, &text))
+        })
+    }
+
+    /// Past the bound an issue waits, said in one line that names the way
+    /// past it, and the first half is always looked at in its order. The
+    /// time of the poll says which come first of the rest, so each gets its
+    /// turn.
+    #[test]
+    fn past_the_bound_an_issue_waits_and_each_gets_its_turn() {
+        let n = HOLD_READS_MAX as u64 + 5;
+        let w = world(n);
+        let mut seen = BTreeSet::new();
+        for now in 0..60 {
+            let (free, lines, _) = hold_poll(&w, n, now, false);
+            assert!(free.len() <= HOLD_READS_MAX, "{free:?}");
+            let half: Vec<u64> = (1..=HOLD_READS_MAX as u64 / 2).collect();
+            assert_eq!(free[..half.len()], half);
+            for line in &lines {
+                assert!(line.starts_with("tehas: #"), "{line}");
+                assert!(line.contains(" waits: this poll read"), "{line}");
+                assert!(line.ends_with("TEHAS_ALLOWED_LABELERS gets past it"));
+            }
+            seen.extend(free);
+        }
+        assert_eq!(seen.len(), n as usize);
+    }
+
+    /// Eleven issues held by eleven accounts that may not hold: a poll asks
+    /// about ten at most, and none of the eleven waits for good.
+    #[test]
+    fn eleven_accounts_on_eleven_issues_are_asked_over_the_polls() {
+        let w = by_strangers(11);
+        let mut seen = BTreeSet::new();
+        for now in 0..60 {
+            let (free, lines, asked) = hold_poll(&w, 11, now, false);
+            assert!(asked as usize <= STANDINGS_MAX, "{asked}");
+            assert!(!lines.is_empty());
+            seen.extend(free);
+        }
+        assert_eq!(seen.len(), 11);
+        assert_eq!(hold_poll(&w, 2, 0, false).2, 2);
+    }
+
+    /// One account on every issue is asked about once, and a site that
+    /// answers nobody is asked once and leaves every issue waiting.
+    #[test]
+    fn an_account_is_asked_about_once_a_poll() {
+        let w = world(5).with_account("eve", AccountKind::Person, tehas_ports::Standing::Read);
+        let eve = w.account("eve", Realm::CodeHost);
+        let text = format!("<!-- {} by=x -->", tehas_core::issue_hold::HOLD);
+        let w = (1..=5).fold(w, |w, i| {
+            w.blueprint(i, |b| b.comment_as(eve.clone(), &text))
+        });
+        let (free, _, asked) = hold_poll(&w, 5, 0, false);
+        assert_eq!((free.len(), asked), (5, 1));
+        let (free, lines, asked) = hold_poll(&by_strangers(5), 5, 0, true);
+        assert_eq!((free.len(), lines.len(), asked), (0, 5, 1));
     }
 
     /// The approvers `approvers` reads from `settings` and the text of

@@ -34,6 +34,11 @@ pub fn board(b: Box<dyn Board + Send>, calls: &Arc<AtomicU64>) -> Box<dyn Board 
     Box::new(count(b, calls))
 }
 
+/// `i`, counted into `calls`.
+pub fn identity(i: Box<dyn Identity + Send>, calls: &Arc<AtomicU64>) -> Box<dyn Identity + Send> {
+    Box::new(count(i, calls))
+}
+
 macro_rules! pass {
     ($($m:ident($($a:ident: $t:ty),*) -> $r:ty;)*) => {$(
         fn $m(&mut self, $($a: $t),*) -> $r {
@@ -150,6 +155,16 @@ impl<T: ?Sized + CodeHost> CodeHost for Counted<T> {
     fn untold(&self) -> Vec<Untold> {
         self.inner.untold()
     }
+}
+
+impl<T: ?Sized + Identity> Identity for Counted<T> {
+    pass!(
+        me() -> Got<Account>;
+        standing(who: &AccountId) -> Got<Standing>;
+        account_by_login(login: &Login) -> Got<Account>;
+        assignable(who: &AccountId) -> Got<bool>;
+        public() -> Got<bool>;
+    );
 }
 
 impl<T: ?Sized + Board> Board for Counted<T> {

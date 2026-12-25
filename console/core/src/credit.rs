@@ -252,6 +252,7 @@ struct Issue {
     consumed: Consumed,
     /// What the comment read says, when the poll gave one.
     approve: Option<Approval>,
+    hold: HoldRead,
     /// The marks the board read saw the issue carry, each with the id the
     /// board named, as [`IssueRead::board`]. None when the read withheld
     /// the list, which enforces nothing; Some with no entries carries the
@@ -598,6 +599,133 @@ pub enum Why {
     /// id the store does not record, the factory's own account, the
     /// millwright's, or one outside the list.
     CommentAuthor,
+    /// `tehas:ready` was taken off the issue at or after the approval
+    /// comment, and no person put it on again since.
+    CommentTakenOff,
+    /// A hold comment is as new as the approval comment or newer, and no
+    /// person applied `tehas:ready` since.
+    CommentHeld,
+    /// Whether a comment holds the issue could not be read.
+    HoldUnread,
+    /// The label event an approval was given with is in no history read, or
+    /// the epic it was given on is not known.
+    EventUnfound,
+}
+
+/// Why an approval that is not the issue's own label event no longer stands
+/// for the issue, as [`Credits::outlasts`] and [`Credits::unheld`] answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ended {
+    /// This label was taken off the issue by this login, empty where the
+    /// history names nobody.
+    TakenOff(GrantLabel, String),
+    /// A comment of this login holds the issue, empty where the site names
+    /// nobody.
+    Held(String),
+    /// Whether it was taken off, or held, could not be read.
+    Unread(Why),
+}
+
+/// Why an approval ended, with the issue whose history says so: the one that
+/// was approved, or the epic the approval came from.
+pub type EndedOn = (u64, Ended);
+
+/// Who asked for something by a label, as far as the history says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AskedBy {
+    /// A person who may approve.
+    Person,
+    Millwright,
+    /// Nobody of these, or the history was not read whole.
+    Unsaid,
+}
+
+/// What a person outside the list may at least do on the project for a hold
+/// comment of theirs to count.
+const HOLDS_FROM: tehas_ports::Standing = tehas_ports::Standing::Triage;
+
+/// The hold comments of an issue, as the poll read its comments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum HoldRead {
+    /// Nobody read the comments for one.
+    NotAsked,
+    /// They were not read whole.
+    Unread,
+    Read(Holds),
+}
+
+/// One hold comment: its author's login, empty where the site names nobody,
+/// and its time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Hold {
+    by: String,
+    at: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Holds {
+    /// The newest one that counts by its author alone.
+    counts: Option<Hold>,
+    /// The newest one of each author whose standing decides, by account id.
+    asks: BTreeMap<String, Hold>,
+}
+
+/// Whether the hold comment of an author counts.
+enum MayHold {
+    Yes,
+    /// The standing of this account id decides.
+    Ask(String),
+}
+
+impl HoldRead {
+    fn of(comments: &Got<Whole<Comment>>, approvers: &Approvers) -> HoldRead {
+        let Ok(whole) = comments else {
+            return HoldRead::Unread;
+        };
+        let mut holds = Holds::default();
+        for c in whole
+            .items()
+            .iter()
+            .filter(|c| crate::issue_hold::is_hold(c))
+        {
+            // An edit may have put the marker in: it counts from then.
+            let at = c.edited.map_or(c.created, |e| e.max(c.created)).secs();
+            let by = c.author.as_ref().map(|a| a.login.as_str().to_string());
+            let by = by.unwrap_or_default();
+            let newer = |old: &Hold| old.at < at;
+            match may_hold(c.author.as_ref(), approvers) {
+                MayHold::Yes if holds.counts.as_ref().is_none_or(newer) => {
+                    holds.counts = Some(Hold { by, at });
+                }
+                MayHold::Ask(id) if holds.asks.get(&id).is_none_or(newer) => {
+                    holds.asks.insert(id, Hold { by, at });
+                }
+                _ => {}
+            }
+        }
+        HoldRead::Read(holds)
+    }
+}
+
+/// Whose hold comment counts: any app's first, whose standing the site gives
+/// as none; one the site does not name whole; an account that may approve;
+/// and any other by its standing, [`HOLDS_FROM`] or more.
+fn may_hold(by: Option<&tehas_ports::Account>, approvers: &Approvers) -> MayHold {
+    use tehas_ports::AccountKind::{Bot, Ours, Unknown};
+    let Some(a) = by else {
+        return MayHold::Yes;
+    };
+    let by = comment_account(a);
+    if matches!(a.kind, Bot | Ours | Unknown)
+        || approvers.is_bot(&by)
+        || approvers.is_millwright(&by)
+    {
+        return MayHold::Yes;
+    }
+    match by.id.filter(|i| !i.is_empty()) {
+        Some(id) if !approvers.allowed.contains(&id) => MayHold::Ask(id),
+        _ => MayHold::Yes,
+    }
 }
 
 /// The verdicts of one [`judge`].
@@ -605,6 +733,8 @@ pub enum Why {
 pub struct Credits {
     approvers: Approvers,
     issues: BTreeMap<u64, Judged>,
+    /// Whether the hold comments of an account asked about count, by its id.
+    standings: BTreeMap<String, bool>,
 }
 
 /// One issue as judged: each label's read, and what the queries check of
@@ -612,6 +742,9 @@ pub struct Credits {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Judged {
     labels: BTreeMap<GrantLabel, LabelRead>,
+    /// The ids of every label event in the whole history, None when the
+    /// history is not whole.
+    event_ids: Option<BTreeSet<String>>,
     /// None when the issue's labels were not read whole.
     carried: Option<Vec<String>>,
     ready_carried: bool,
@@ -622,6 +755,7 @@ struct Judged {
     newest_grant: Option<i64>,
     /// What the comment read says, when the poll gave one.
     approve: Option<Approval>,
+    hold: HoldRead,
 }
 
 /// One label of one issue: its pin, checked against the pins and the marks,
@@ -691,6 +825,13 @@ pub fn judge(read: CreditRead<'_>) -> Credits {
             transfer: transfer_of(i.history),
             consumed: i.consumed,
             approve: i.approve.map(|a| approval_of(a, i.number, read.approvers)),
+            hold: match i.approve {
+                None => HoldRead::NotAsked,
+                // What the comment approval did not read is no answer to a
+                // question for a hold: that is asked when it decides.
+                Some(a) if a.capped || a.comments.is_err() => HoldRead::NotAsked,
+                Some(a) => HoldRead::of(&a.comments, read.approvers),
+            },
             board: i.board.map(board),
         })
         .collect();
@@ -759,6 +900,7 @@ fn judge_issues(
     Credits {
         approvers: approvers.clone(),
         issues,
+        standings: BTreeMap::new(),
     }
 }
 
@@ -794,10 +936,15 @@ fn judged(pins: &PinState, marks: &MarksRead, issue: &Issue) -> Judged {
             .as_ref()
             .is_none_or(|c| c.iter().any(|n| same_name(n, GrantLabel::Ready.name()))),
         carried,
+        event_ids: match &issue.history {
+            History::Whole(h) => Some(h.iter().filter_map(|e| e.event_id.clone()).collect()),
+            History::Cut | History::Unread => None,
+        },
         transfer: issue.transfer,
         consumed: issue.consumed,
         newest_grant: newest_grant(pins, issue),
         approve: issue.approve.clone(),
+        hold: issue.hold.clone(),
     }
 }
 
@@ -978,6 +1125,21 @@ impl Reads {
 }
 
 impl Span<'_> {
+    /// Whether a person who may approve applied `label`, whose events these
+    /// are, at a time `when` takes.
+    fn applied(&self, label: GrantLabel, j: &Judged, when: impl Fn(Option<i64>) -> bool) -> bool {
+        self.events
+            .iter()
+            .any(|e| when(e.at) && self.credit(label, j, e, Reads::Past).is_ok())
+    }
+
+    /// When a person who may approve last applied `label`, after `off`.
+    fn anew(&self, label: GrantLabel, j: &Judged, off: Option<i64>) -> Option<i64> {
+        let later = self.events.iter().filter(|e| e.at > off);
+        let given = later.filter(|e| self.credit(label, j, e, Reads::Past).is_ok());
+        given.filter_map(|e| e.at).max()
+    }
+
     /// `chosen`, unless another of `events` shares its second and they are
     /// not all one account's applications of the pin.
     fn alone<'a>(&self, events: &[&Event], chosen: &'a Event) -> Result<&'a Event, Why> {
@@ -1186,6 +1348,309 @@ impl Credits {
         .then_some((by, at))
     }
 
+    /// Whether an approval of `issue` given at `since` by something other
+    /// than its own label, a comment or the ready label of its epic, still
+    /// stands for it. A removal of `tehas:ready` from the issue then or later
+    /// ends it, unless a person who may approve put the label on again after
+    /// the removal. A history that was not read whole, or that holds an event
+    /// of the label with no time, ends it too; one with no event of the label
+    /// does not.
+    pub fn outlasts(&self, issue: u64, since: i64) -> Result<(), Ended> {
+        self.kept_on(issue, GrantLabel::Ready, since)
+    }
+
+    /// [`Credits::outlasts`] for an approval that a person gave at `since`
+    /// with their own `tehas:blocked`, and that a cycle started on at
+    /// `started`. That label is asked for from the approval on. The ready
+    /// label is from the start on: the two are swapped by hand in one second
+    /// or in either order, and the start is what takes blocked off.
+    pub fn outlasts_blocked(&self, issue: u64, since: i64, started: i64) -> Result<(), Ended> {
+        self.kept_on(issue, GrantLabel::Ready, started)?;
+        self.kept_on(issue, GrantLabel::Blocked, since)
+    }
+
+    /// [`Credits::outlasts`] for an approval that `issue` has from the ready
+    /// label of `epic`: a removal from either ends it, and a later label on
+    /// either gives it anew. A label a person put on the issue itself since
+    /// `since` is an approval of its own, which the epic does not end. When
+    /// only the epic was approved anew, the answer is the time of that.
+    pub fn outlasts_epic(&self, issue: u64, epic: u64, since: i64) -> Result<Option<i64>, EndedOn> {
+        if self.approved_since(issue, since) {
+            return Ok(None);
+        }
+        let anew = self.kept_among(&[issue, epic], GrantLabel::Ready, since)?;
+        Ok(anew.and_then(|(on, at)| (on != issue).then_some(at)))
+    }
+
+    /// Whether a person who may approve put the ready label on `issue` itself
+    /// at `since` or later, and no removal ended that.
+    pub fn approved_since(&self, issue: u64, since: i64) -> bool {
+        let ready = GrantLabel::Ready;
+        let read = self.lookup(issue, ready, Reads::Past);
+        read.is_ok_and(|(j, span)| span.applied(ready, j, |at| at >= Some(since)))
+            && self.outlasts(issue, since).is_ok()
+    }
+
+    /// Whether the history of `issue` holds the label event `id`, None when
+    /// it was not read whole.
+    pub fn holds_event(&self, issue: u64, id: &str) -> Option<bool> {
+        let ids = self.issues.get(&issue)?.event_ids.as_ref()?;
+        Some(ids.contains(id))
+    }
+
+    /// The issue whose history holds the label event `id`.
+    pub fn event_on(&self, id: &str) -> Option<u64> {
+        let mut issues = self.issues.keys().copied();
+        issues.find(|n| self.holds_event(*n, id) == Some(true))
+    }
+
+    /// Who had put `label` on `issue` as it stood at `at`. What the factory
+    /// takes off is taken off for what was asked, also where the site's clock
+    /// puts that before `at`.
+    pub fn asked_by(&self, issue: u64, label: GrantLabel, at: i64) -> AskedBy {
+        let Ok((j, span)) = self.lookup(issue, label, Reads::Past) else {
+            return AskedBy::Unsaid;
+        };
+        let on = span.events.iter().rev().find(|e| match e.change {
+            Change::Applied => e.at <= Some(at),
+            Change::Removed => e.at < Some(at) && self.removal_ends(e),
+        });
+        let mill = |a: &Account| self.approvers.is_millwright(a);
+        match on.filter(|e| e.change == Change::Applied) {
+            Some(e) if span.credit(label, j, e, Reads::Past).is_ok() => AskedBy::Person,
+            Some(e) if e.by.as_ref().is_some_and(mill) => AskedBy::Millwright,
+            _ => AskedBy::Unsaid,
+        }
+    }
+
+    /// Whether no removal of `label` since `since` ends an approval, or one by
+    /// an account that may approve came after it: of the label, or of ready
+    /// for either. A removal in the second of such an application is before or
+    /// after it, which no read says.
+    fn kept_on(&self, issue: u64, label: GrantLabel, since: i64) -> Result<(), Ended> {
+        let kept = self.kept_among(&[issue], label, since);
+        kept.map(drop).map_err(|(_, ended)| ended)
+    }
+
+    /// [`Credits::kept_on`] over the histories of all of `issues`: the first
+    /// of them approved anew after the newest removal, and when, or None
+    /// where nothing was taken off.
+    fn kept_among(
+        &self,
+        issues: &[u64],
+        label: GrantLabel,
+        since: i64,
+    ) -> Result<Option<(u64, i64)>, EndedOn> {
+        let span = |n, l| match self.lookup(n, l, Reads::Past) {
+            Ok(read) => Ok(Some(read)),
+            Err(Why::NoEvent) => Ok(None),
+            Err(why) => Err((n, Ended::Unread(why))),
+        };
+        let mut newest: Option<(u64, &Event)> = None;
+        for &n in issues {
+            let Some((_, read)) = span(n, label)? else {
+                continue;
+            };
+            let mut since_then = read.events.iter().rev().filter(|e| e.at >= Some(since));
+            let off = since_then.find(|e| self.removal_ends(e));
+            if let Some(off) = off.filter(|e| newest.is_none_or(|(_, o)| e.at > o.at)) {
+                newest = Some((n, off));
+            }
+        }
+        let Some((on, off)) = newest else {
+            return Ok(None);
+        };
+        let mut same_second = false;
+        for &n in issues {
+            for l in BTreeSet::from([label, GrantLabel::Ready]) {
+                let Some((j, read)) = span(n, l)? else {
+                    continue;
+                };
+                if let Some(at) = read.anew(l, j, off.at) {
+                    return Ok(Some((n, at)));
+                }
+                same_second |= read.applied(l, j, |at| at == off.at);
+            }
+        }
+        if same_second {
+            return Err((on, Ended::Unread(Why::Ambiguous)));
+        }
+        let by = off.by.as_ref().map(|a| a.login.clone());
+        Err((on, Ended::TakenOff(label, by.unwrap_or_default())))
+    }
+
+    /// Whether no approval of `issue` was taken off it with none given on it
+    /// since: what an approval that comes from no account of the site, the
+    /// host's, asks. The two labels that approve a start are read, and one
+    /// stands in for the other: a person who swaps them approves by the one
+    /// that is on. A label that an account put on which may not approve was
+    /// no approval; one the millwright or the factory put on stands for one.
+    /// Where no label is pinned, none ever approved. A history that was not
+    /// read whole says nothing, and neither does one with an event of the
+    /// label that has no time.
+    pub fn approval_kept(&self, issue: u64) -> Result<(), Ended> {
+        self.not_withdrawn(issue, GrantLabel::Ready, GrantLabel::Blocked)?;
+        self.not_withdrawn(issue, GrantLabel::Blocked, GrantLabel::Ready)
+    }
+
+    fn not_withdrawn(&self, issue: u64, label: GrantLabel, other: GrantLabel) -> Result<(), Ended> {
+        let (j, span) = match self.lookup(issue, label, Reads::Past) {
+            Ok(read) => read,
+            Err(Why::NoEvent | Why::NoPin) => return Ok(()),
+            // A host from before that label was pinned.
+            Err(Why::LabelNotPinned | Why::LabelGone) if label == GrantLabel::Blocked => {
+                return Ok(());
+            }
+            Err(why) => return Err(Ended::Unread(why)),
+        };
+        // With no account on record none can be told from a stranger.
+        let approval = |e: &Event| {
+            self.approvers.allowed.is_empty()
+                || !matches!(span.credit(label, j, e, Reads::Past), Err(Why::NotAllowed))
+        };
+        let ended = span.events.iter().enumerate().rev().find(|(i, off)| {
+            let mut before = span.events[..*i].iter().rev();
+            let on = before.find(|e| e.change == Change::Applied);
+            self.removal_ends(off) && on.is_none_or(approval)
+        });
+        let Some((_, off)) = ended else {
+            return Ok(());
+        };
+        if span.applied(label, j, |at| at > off.at) || self.stood(issue, other, off.at) {
+            return Ok(());
+        }
+        if span.applied(label, j, |at| at == off.at) {
+            return Err(Ended::Unread(Why::Ambiguous));
+        }
+        let by = off.by.as_ref().map(|a| a.login.clone());
+        Err(Ended::TakenOff(label, by.unwrap_or_default()))
+    }
+
+    /// Whether an application of `label` by an account that may approve was on
+    /// the issue at `at`, or came then or later, and no removal since ended it.
+    fn stood(&self, issue: u64, label: GrantLabel, at: Option<i64>) -> bool {
+        let Ok((j, span)) = self.lookup(issue, label, Reads::Past) else {
+            return false;
+        };
+        span.events.iter().enumerate().any(|(i, on)| {
+            let since = &span.events[i + 1..];
+            span.credit(label, j, on, Reads::Past).is_ok()
+                && !since.iter().any(|e| self.removal_ends(e))
+                && (on.at >= at
+                    || !since
+                        .iter()
+                        .any(|e| e.change == Change::Removed && e.at < at))
+        })
+    }
+
+    /// Whether no comment holds `issue` against an approval given at `since`,
+    /// as [`Credits::outlasts`] asks it of the label. A hold in that second or
+    /// later ends the approval, unless a person who may approve applied
+    /// `tehas:ready` after it. Comments nobody read are a doubt, and so is an
+    /// author whose standing decides and was not read; a doubt holds.
+    pub fn unheld(&self, issue: u64, since: i64) -> Result<(), Ended> {
+        let Some(HoldRead::Read(holds)) = self.issues.get(&issue).map(|j| &j.hold) else {
+            return Err(Ended::Unread(Why::HoldUnread));
+        };
+        let known = (holds.asks.iter()).filter(|(id, _)| self.standings.get(*id) == Some(&true));
+        let newest = (holds.counts.iter())
+            .chain(known.map(|(_, h)| h))
+            .max_by_key(|h| h.at);
+        if let Some(h) = newest.filter(|h| self.holds_on(issue, since, h)) {
+            return Err(Ended::Held(h.by.clone()));
+        }
+        if !self.open_asks(issue, since).is_empty() {
+            return Err(Ended::Unread(Why::HoldUnread));
+        }
+        Ok(())
+    }
+
+    /// Whether a hold comment that counts ends an approval of `issue` given
+    /// at `since`.
+    fn holds_on(&self, issue: u64, since: i64, hold: &Hold) -> bool {
+        hold.at >= since
+            && !(self.lookup(issue, GrantLabel::Ready, Reads::Past))
+                .is_ok_and(|(j, span)| span.applied(GrantLabel::Ready, j, |on| on > Some(hold.at)))
+    }
+
+    /// The account ids of the authors, newest comment first, whose standing
+    /// is not known and whose hold comments on `issue` would end an approval
+    /// given at `since`.
+    fn open_asks(&self, issue: u64, since: i64) -> Vec<&str> {
+        let Some(HoldRead::Read(holds)) = self.issues.get(&issue).map(|j| &j.hold) else {
+            return Vec::new();
+        };
+        let mut open: Vec<_> = (holds.asks.iter())
+            .filter(|(id, h)| !self.standings.contains_key(*id) && self.holds_on(issue, since, h))
+            .collect();
+        open.sort_by_key(|(_, h)| std::cmp::Reverse(h.at));
+        open.into_iter().map(|(id, _)| id.as_str()).collect()
+    }
+
+    /// The accounts whose standing decides whether the approval of `issue`
+    /// given at `since` is held: none while a hold comment that counts ends
+    /// it already.
+    pub fn hold_asks(&self, issue: u64, since: i64) -> Vec<&str> {
+        match self.unheld(issue, since) {
+            Err(Ended::Unread(_)) => self.open_asks(issue, since),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Take what the site says an account may do. One it does not know holds
+    /// nothing; any other failed read leaves its hold comments a doubt.
+    pub fn told_standing(&mut self, id: &str, got: &Got<tehas_ports::Standing>) {
+        let counts = match got {
+            Ok(s) => *s >= HOLDS_FROM,
+            Err(tehas_ports::Outcome::NotFound) => false,
+            Err(_) => return,
+        };
+        self.standings.insert(id.to_string(), counts);
+    }
+
+    /// When the comment was given that would start `issue`, were it known
+    /// that nothing holds it.
+    pub fn comment_in_doubt(&self, issue: u64) -> Option<i64> {
+        match &self.issues.get(&issue)?.approve {
+            Some(Approval::Stands(n))
+                if matches!(self.start_credit(issue), Credit::Not(Why::HoldUnread)) =>
+            {
+                Some(n.at)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a read is still to be asked for that decides
+    /// [`Credits::unheld`]: the comments, or what an author of one may do.
+    pub fn holds_open(&self, issue: u64, since: i64) -> bool {
+        match self.issues.get(&issue).map(|j| &j.hold) {
+            Some(HoldRead::NotAsked) => true,
+            _ => !self.hold_asks(issue, since).is_empty(),
+        }
+    }
+
+    /// Whether the comments of `issue` were asked for its holds.
+    pub fn holds_asked(&self, issue: u64) -> bool {
+        (self.issues.get(&issue)).is_some_and(|j| j.hold != HoldRead::NotAsked)
+    }
+
+    /// Take the comments of `issue` for its holds, None when the poll could
+    /// not ask for them.
+    pub fn read_holds(&mut self, issue: u64, comments: Option<&Got<Whole<Comment>>>) {
+        let hold = comments.map_or(HoldRead::Unread, |c| HoldRead::of(c, &self.approvers));
+        if let Some(j) = self.issues.get_mut(&issue) {
+            j.hold = hold;
+        }
+    }
+
+    /// Whether `e` is a removal that ends an approval: by any account but the
+    /// factory's own, which takes labels off as it works, and by one the
+    /// history does not name.
+    fn removal_ends(&self, e: &Event) -> bool {
+        e.change == Change::Removed && !e.by.as_ref().is_some_and(|a| self.approvers.is_bot(a))
+    }
+
     /// Whether the issue's labels were read whole.
     pub fn labels_whole(&self, issue: u64) -> bool {
         self.issues.get(&issue).is_some_and(|j| j.carried.is_some())
@@ -1203,7 +1668,9 @@ impl Credits {
     /// nothing, with ready's reason. With no label event crediting, a
     /// person's comment that names the sum of the issue's title and text as
     /// written credits the start, when the poll read the comments for it. A
-    /// move of the issue takes such a comment with it as it does a label.
+    /// move of the issue takes such a comment with it as it does a label, and
+    /// a removal of the ready label ([`Credits::outlasts`]) or a hold comment
+    /// ([`Credits::unheld`]) ends it.
     pub fn start_credit(&self, issue: u64) -> Credit {
         let Some(j) = self.issues.get(&issue) else {
             return Credit::Not(Why::NotJudged);
@@ -1226,7 +1693,16 @@ impl Credits {
         match &j.approve {
             Some(Approval::Stands(n)) => match (self.pin_only(issue, label), &n.by) {
                 (Some(pin), Some(by)) if by.id.is_some() => {
-                    verdict(moved_since(j.transfer, n.at).map(|()| Credited {
+                    let stands = moved_since(j.transfer, n.at).and_then(|()| {
+                        let stands = self.outlasts(issue, n.at);
+                        let stands = stands.and_then(|()| self.unheld(issue, n.at));
+                        stands.map_err(|ended| match ended {
+                            Ended::TakenOff(..) => Why::CommentTakenOff,
+                            Ended::Held(_) => Why::CommentHeld,
+                            Ended::Unread(why) => why,
+                        })
+                    });
+                    verdict(stands.map(|()| Credited {
                         proof: Proof::Comment,
                         by: by.login.clone(),
                         by_id: by.id.clone().unwrap_or_default(),
@@ -1318,6 +1794,7 @@ mod tests {
             transfer: Transfer::NoneSeen,
             consumed: Consumed::Never,
             approve: None,
+            hold: HoldRead::Read(Holds::default()),
             board: None,
         }
     }
@@ -2726,6 +3203,273 @@ mod tests {
         let c = c.credited().expect("the comment credits the start");
         assert_eq!(c.proof(), Proof::Comment);
         assert_eq!((c.by(), c.event_id(), c.at()), ("ann", "C1", 200));
+    }
+
+    /// Which removals of the ready label end an approval given at 200, and
+    /// what brings it back.
+    #[test]
+    fn a_removal_of_ready_at_or_after_an_approval_ends_it() {
+        let ended = |h: Vec<Event>| judged(issue(&[Ready], h)).outlasts(7, 200);
+        let by = |login: &str| Err(Ended::TakenOff(Ready, login.to_string()));
+        let unsure = Err(Ended::Unread(Why::Ambiguous));
+        let gone = |login, at| off(Ready, "E1", login, at);
+        assert_eq!(ended(vec![]), Ok(()));
+        assert_eq!(ended(vec![gone("ann", 199)]), Ok(()));
+        assert_eq!(ended(vec![gone("factory-bot", 300)]), Ok(()));
+        for login in ["ann", "mill", "mallory"] {
+            for at in [200, 300] {
+                assert_eq!(ended(vec![gone(login, at)]), by(login), "{login} {at}");
+            }
+        }
+        let mut nobody = gone("ann", 300);
+        nobody.by = None;
+        assert_eq!(ended(vec![nobody]), by(""));
+        let mut renamed = gone("ann", 300);
+        renamed.label = "old name".to_string();
+        assert_eq!(ended(vec![renamed]), by("ann"));
+        // A later removal by the factory hides none before it.
+        let later = gone("factory-bot", 400);
+        assert_eq!(ended(vec![gone("ann", 300), later]), by("ann"));
+        for (login, at, want) in [
+            ("bob", 301, Ok(())),
+            ("bob", 300, unsure),
+            ("mill", 301, by("ann")),
+            ("factory-bot", 301, by("ann")),
+            ("mallory", 301, by("ann")),
+        ] {
+            let h = vec![gone("ann", 300), on(Ready, "E2", login, at)];
+            assert_eq!(ended(h), want, "{login} {at}");
+        }
+        let h = vec![
+            gone("ann", 300),
+            on(Ready, "E2", "ann", 301),
+            off(Ready, "E3", "ann", 302),
+        ];
+        assert_eq!(ended(h), by("ann"));
+    }
+
+    /// An approval by blocked at 200, started on at 210: a removal of ready
+    /// ends it from the start on, one of blocked from the approval on.
+    #[test]
+    fn an_approval_by_blocked_outlasts_the_swap_that_gave_it() {
+        let ended = |h: Vec<Event>| judged(issue(&[], h)).outlasts_blocked(7, 200, 210);
+        let took = |l, login: &str| Err(Ended::TakenOff(l, login.to_string()));
+        let given = || on(Blocked, "E1", "ann", 200);
+        let begun = || off(Blocked, "E9", "factory-bot", 211);
+        for at in [199, 200, 201] {
+            let h = vec![given(), off(Ready, "E2", "ann", at), begun()];
+            assert_eq!(ended(h), Ok(()), "{at}");
+        }
+        for at in [210, 300] {
+            let h = vec![given(), begun(), off(Ready, "E2", "ann", at)];
+            assert_eq!(ended(h), took(Ready, "ann"), "{at}");
+        }
+        let gone = || off(Blocked, "E2", "ann", 300);
+        assert_eq!(ended(vec![given(), gone()]), took(Blocked, "ann"));
+        for l in [Ready, Blocked] {
+            for (at, want) in [
+                (301, Ok(())),
+                (300, Err(Ended::Unread(Why::Ambiguous))),
+                (299, took(Blocked, "ann")),
+            ] {
+                let h = vec![given(), gone(), on(l, "E3", "bob", at)];
+                assert_eq!(ended(h), want, "{l:?} {at}");
+            }
+        }
+        assert_eq!(ended(vec![given(), begun()]), Ok(()));
+    }
+
+    /// What was not read ends an approval as a removal does.
+    #[test]
+    fn a_history_of_ready_that_was_not_read_ends_an_approval() {
+        let mut untimed = off(Ready, "E1", "ann", 100);
+        untimed.at = None;
+        for (h, want) in [
+            (History::Whole(vec![untimed]), Why::Unordered),
+            (History::Cut, Why::HistoryCut),
+            (History::Unread, Why::HistoryUnread),
+        ] {
+            let mut i = issue(&[Ready], vec![]);
+            i.history = h;
+            assert_eq!(judged(i).outlasts(7, 200), Err(Ended::Unread(want)));
+        }
+        let c = judged(issue(&[Ready], vec![]));
+        assert_eq!(c.outlasts(8, 200), Err(Ended::Unread(Why::NotJudged)));
+    }
+
+    /// A comment credits no start once the ready label came off after it,
+    /// whichever label the issue carries now.
+    #[test]
+    fn a_comment_credits_no_start_once_ready_came_off_after_it() {
+        for carried in [Ready, Blocked] {
+            for (at, want) in [(199, None), (200, Some(Why::CommentTakenOff))] {
+                let h = vec![off(Ready, "E1", "ann", at), on(carried, "E2", "mill", 300)];
+                let mut i = issue(&[carried], h);
+                i.approve = Some(Approval::Stands(CommentNote {
+                    id: "C1".to_string(),
+                    by: who("ann"),
+                    at: 200,
+                }));
+                let c = judged(i).start_credit(7);
+                assert_eq!(why(c), want, "{carried:?} {at}");
+            }
+        }
+    }
+
+    /// A hold comment by `author` at 300, of this kind and id.
+    fn hold_by(kind: tehas_ports::AccountKind, login: &str, id: Option<&str>) -> Comment {
+        let mut c = said("H1", Some(login), Some("x"), 300, false);
+        c.body = "<!-- industry:hold by=ann -->".to_string();
+        if let Some(a) = c.author.as_mut() {
+            a.kind = kind;
+            a.id = id.map(tehas_ports::AccountId::new);
+        }
+        c
+    }
+
+    /// What the hold comment `c` makes of an approval given at `since`, after
+    /// `history`.
+    fn held(c: Got<Whole<Comment>>, since: i64, history: Vec<Event>) -> Result<(), Ended> {
+        let mut j = judged(issue(&[Ready], history));
+        j.read_holds(7, Some(&c));
+        j.unheld(7, since)
+    }
+
+    /// Whose hold counts goes by the comment's author, never by the name in
+    /// its marker, and an author the site does not name whole counts.
+    #[test]
+    fn a_hold_counts_from_who_may_approve_from_any_app_and_from_an_author_not_read() {
+        use tehas_ports::AccountKind::{Bot, Ours, Person, Unknown};
+        let mut nobody = hold_by(Person, "ann", None);
+        nobody.author = None;
+        for (c, by) in [
+            (hold_by(Person, "ann", Some("U_ann")), "ann"),
+            (
+                hold_by(Ours, "factory-bot", Some("U_factory-bot")),
+                "factory-bot",
+            ),
+            (hold_by(Bot, "mill", Some("U_mill")), "mill"),
+            (hold_by(Bot, "another", Some("U_another")), "another"),
+            (hold_by(Person, "ann", None), "ann"),
+            (hold_by(Unknown, "ghost", Some("U_ghost")), "ghost"),
+            (nobody, ""),
+        ] {
+            let got = held(Ok(Whole::new(vec![c])), 200, vec![]);
+            assert_eq!(got, Err(Ended::Held(by.to_string())), "{by}");
+        }
+    }
+
+    /// Issue 7 with these comments, after `history`.
+    fn with_holds(items: Vec<Comment>, history: Vec<Event>) -> Credits {
+        let mut j = judged(issue(&[Ready], history));
+        j.read_holds(7, Some(&Ok(Whole::new(items))));
+        j
+    }
+
+    /// Any other person's counts by what they may do on the project, and an
+    /// answer that was not read is a doubt.
+    #[test]
+    fn a_hold_of_a_person_outside_the_list_counts_from_triage() {
+        use tehas_ports::{AccountKind::Person, Outcome, Standing};
+        let doubt = || Err(Ended::Unread(Why::HoldUnread));
+        let by = || hold_by(Person, "mallory", Some("U_mallory"));
+        for (got, want) in [
+            (Ok(Standing::None), Ok(())),
+            (Ok(Standing::Read), Ok(())),
+            (Ok(Standing::Triage), Err(Ended::Held("mallory".into()))),
+            (Ok(Standing::Admin), Err(Ended::Held("mallory".into()))),
+            (Err(Outcome::NotFound), Ok(())),
+            (Err(port::unread()), doubt()),
+        ] {
+            let mut j = with_holds(vec![by()], vec![]);
+            assert_eq!(j.unheld(7, 200), doubt());
+            assert_eq!(j.hold_asks(7, 200), ["U_mallory"]);
+            j.told_standing("U_mallory", &got);
+            assert_eq!(j.unheld(7, 200), want, "{got:?}");
+        }
+    }
+
+    /// Only an account whose answer decides is asked about, the newest
+    /// comment's first.
+    #[test]
+    fn a_standing_is_asked_for_only_where_it_decides() {
+        use tehas_ports::{AccountKind::Person, At, Standing};
+        let by = |login: &str, at| {
+            let id = format!("U_{login}");
+            let mut c = hold_by(Person, login, Some(&id));
+            c.created = At::new(at);
+            c
+        };
+        let j = with_holds(vec![by("mallory", 300), by("eve", 310)], vec![]);
+        assert_eq!(j.hold_asks(7, 300), ["U_eve", "U_mallory"]);
+        assert_eq!(j.hold_asks(7, 301), ["U_eve"]);
+        assert!(j.hold_asks(7, 311).is_empty());
+        let j = with_holds(vec![by("mallory", 300), by("ann", 250)], vec![]);
+        assert!(j.hold_asks(7, 200).is_empty());
+        assert_eq!(j.hold_asks(7, 260), ["U_mallory"]);
+        let lifted = vec![on(Ready, "E1", "bob", 305)];
+        let j = with_holds(vec![by("mallory", 300), by("eve", 310)], lifted);
+        assert_eq!(j.hold_asks(7, 200), ["U_eve"]);
+        // One that does not count hides no older one that does.
+        let mut j = with_holds(vec![by("carl", 300), by("mallory", 310)], vec![]);
+        j.told_standing("U_mallory", &Ok(Standing::Read));
+        assert_eq!(j.hold_asks(7, 200), ["U_carl"]);
+        j.told_standing("U_carl", &Ok(Standing::Triage));
+        assert_eq!(j.unheld(7, 200), Err(Ended::Held("carl".into())));
+    }
+
+    /// A hold in the second of the approval or later ends it; one edited
+    /// counts from its edit. A person's ready after it lifts it.
+    #[test]
+    fn a_hold_ends_the_approvals_before_it_until_a_person_applies_ready() {
+        let ann = || hold_by(tehas_ports::AccountKind::Person, "ann", Some("U_ann"));
+        let by_ann = || Err(Ended::Held("ann".to_string()));
+        let one = |c: Comment| Ok(Whole::new(vec![c]));
+        assert_eq!(held(one(ann()), 299, vec![]), by_ann());
+        assert_eq!(held(one(ann()), 300, vec![]), by_ann());
+        assert_eq!(held(one(ann()), 301, vec![]), Ok(()));
+        let mut edited = ann();
+        edited.edited = Some(tehas_ports::At::new(400));
+        assert_eq!(held(one(edited), 400, vec![]), by_ann());
+        for (login, at, want) in [
+            ("bob", 301, Ok(())),
+            ("bob", 300, by_ann()),
+            ("mill", 301, by_ann()),
+            ("factory-bot", 301, by_ann()),
+            ("mallory", 301, by_ann()),
+        ] {
+            let h = vec![on(Ready, "E1", login, at)];
+            assert_eq!(held(one(ann()), 200, h), want, "{login} {at}");
+        }
+    }
+
+    /// Comments not read whole, and comments nobody asked for, are a doubt.
+    #[test]
+    fn a_hold_that_could_not_be_read_is_a_doubt() {
+        let doubt = Err(Ended::Unread(Why::HoldUnread));
+        assert_eq!(held(Err(port::unread()), 200, vec![]), doubt);
+        let mut j = judged(issue(&[Ready], vec![]));
+        j.read_holds(7, None);
+        assert!(j.holds_asked(7));
+        assert_eq!(j.unheld(7, 200), doubt);
+        let c = port::credit(&port::held(), None, &port::took(vec![], false));
+        assert!(!c.holds_asked(7));
+        assert_eq!(c.unheld(7, 200), doubt);
+    }
+
+    /// The comments read for the approval are read for a hold as well.
+    #[test]
+    fn a_comment_credits_no_start_past_a_newer_hold() {
+        let ready = [tehas_ports::Mark::Act(tehas_ports::Act::Approve)];
+        let h = port::took(vec![], false);
+        let mut hold = hold_by(tehas_ports::AccountKind::Person, "bob", Some("U_bob"));
+        for (at, want) in [(199, None), (200, Some(Why::CommentHeld))] {
+            hold.created = tehas_ports::At::new(at);
+            let approval = said("C1", Some("ann"), Some("U_ann"), 200, false);
+            let ap = approves_of(vec![approval, hold.clone()], Some(&[]));
+            let c = port::credit_on(&port::held(), Some(&ready), &h, Some(&ap)).start_credit(7);
+            assert_eq!(why(c), want, "{at}");
+        }
     }
 
     /// The newest comment that names them stands: two comments, the later

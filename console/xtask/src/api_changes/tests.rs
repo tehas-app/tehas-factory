@@ -172,7 +172,8 @@ fn a_tool_that_cannot_compare_stops_the_release() {
 #[test]
 fn the_release_compares_before_it_builds_signs_or_publishes_with_every_tag_there() {
     let yml = fs::read_to_string(repo_root().join(".github/workflows/release.yml")).unwrap();
-    let job = &yml[yml.find("\n  release:\n").unwrap()..yml.find("\n  component:\n").unwrap()];
+    // The job `build` stands before the job `release`, which waits for it.
+    let job = &yml[yml.find("\n  build:\n").unwrap()..yml.find("\n  component:\n").unwrap()];
     let at = |what: &str| job.find(what).unwrap_or_else(|| panic!("no {what:?}"));
     let step = at(STEP);
     assert!(at("fetch-depth: 0") < step);

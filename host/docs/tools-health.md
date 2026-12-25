@@ -128,8 +128,13 @@ none: the run then records only `merged` and `closed`. Nothing older than ten
 days is recorded. Each call may take 5 seconds, and no call starts after
 three such limits, so the calls take about 21 seconds at most. One that fails
 or runs out of time is a line `WARN analytics event: exit N` on standard error
-and changes nothing in the snapshot. Its event is lost: the next run compares
-with the new snapshot and does not try it again.
+and changes nothing in the snapshot. Its event is kept, and a later call
+[writes it](/analytics#events-that-wait). After the first that fails, or after
+5 seconds in all, that event and the others are only kept (`event ... --keep`),
+which does not open the database. Those that cannot be kept either may be lost:
+one `WARN` line says how many, and the next run does not try them again. An
+event that the program refuses, such as one of a time far ahead of the host's
+clock, is counted there too, and the others go on.
 `TEHAS_ANALYTICS=off` makes no call.
 
 `tehasbot status` also writes `~/tehas/live/platform.json`: what platform the
@@ -277,7 +282,9 @@ old name with a notice until 2.3 takes it away. `last` is a fixed line in
 tehas's words for the kind of failure, not the words of the call: `the adapter's
 rate limit was reached`, `the adapter failed with a server error`, `the adapter
 refused the call`, `the adapter did not answer in time`, `the adapter could not
-be reached`, or `the adapter's answer could not be read`. A read through the
+be reached`, or `the adapter's answer could not be read`. Behind an industry
+older than the factory it can be `industry's gateway does not take a query of
+this release: update industry`, kept once for each poll that met it. A read through the
 tickets port, such as status's read of the shipped issues and of the issues in
 work and the tidy's search, names the port's outcome in its log line, and its
 kind here is named from that answer: a spent budget is `the adapter's rate
@@ -499,7 +506,8 @@ own.
 `why` is empty when cycles may start, else one word: `slice`, `unreadable`,
 `disk`, `resources`, `limit`, `red`, `unknown-gate`, `count`, `awaiting`, `pressure`, `room` or `full`, and
 `hold` is the line the dispatcher logged; with `unreadable` it names the file
-and what was missing in it. `resources` is a model endpoint that does not
+and what was missing in it, or says why the open pull requests could not be
+read. `resources` is a model endpoint that does not
 answer or does not offer the configured model, or, with `TEHAS_WORK_IMAGES=on`,
 a model or sandbox image that cannot take the images. `disk` is less than `TEHAS_CYCLE_MIN_FREE` free on the file system of `~/tehas`
 or on the one Docker keeps its images on, or free space that could not be read.
@@ -507,7 +515,8 @@ Both warn, as a full disk and an unreadable one hold every start: `output` is
 the line the poll logged. A host whose `df` or Docker is broken is told of by
 the same word as a host that needs space, and the line says which of the two it
 is. `red` is the check
-`TEHAS_BRANCH_CHECK` names, failed on the branch's head commit. `awaiting` and `room`
+`TEHAS_BRANCH_CHECK` names, failed on the branch's head commit, or red there
+when last read and not readable since, as `hold` then says. `awaiting` and `room`
 are also given, with cycles starting, when the awaiting-merge limit or the
 slice's room let fewer start than there are free slots and issues waiting;
 `hold` then starts `holding: <n> of <free> free slots start:`. `full` is a slice that holds as

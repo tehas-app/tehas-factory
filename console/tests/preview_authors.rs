@@ -176,7 +176,7 @@ fn a_list_longer_than_the_run_reads_builds_and_removes_nothing() {
     rc(&r, 0);
     has(
         &r.out,
-        "the open pull requests are more than 1000: the list was not read, nothing was built or removed",
+        "the list of open pull requests is too long to be read whole: nothing was built or removed",
     );
     assert_eq!(s_list_calls(&w), 1);
     assert_eq!(builds(&w), 0);
@@ -206,7 +206,7 @@ fn a_thousand_open_pull_requests_is_a_list_that_was_read() {
     // The list once, the one question of the single row's notice, and its
     // re-read after the write: a whole answer, not a walk of eleven pages.
     assert_eq!(s_list_calls(&w), 3);
-    lacks(&r.out, "more than 1000");
+    lacks(&r.out, "too long to be read whole");
     has(&r.out, "999 pull requests from elsewhere, not built");
     assert_eq!(state_of(&w, "12"), "serving");
     assert_eq!(runs(&w), 1);

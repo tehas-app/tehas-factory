@@ -843,6 +843,20 @@ mod wiring {
         }
     }
 
+    /// The operator's site, for what a hold comment asks: the comments of an
+    /// issue and what an account may do on the project.
+    pub(crate) fn hold_site() -> tehas_ports::Got<Box<dyn tehas_ports::Site>> {
+        let (home, pin) = home_pin();
+        let lookup = &tehas_core::features::env_lookup;
+        let ask = tehas_ops::operator::operator_site_in;
+        match settle(lookup, home.as_deref(), pin, ask) {
+            Settled::Site(site) => Ok(site),
+            _ => Err(tehas_ports::Outcome::Refused(
+                tehas_ports::Refusal::Unsupported,
+            )),
+        }
+    }
+
     /// The settle of the operator's site, the shape of
     /// `tehas_ops::github::operator_site_in`: the environment `lookup`, the
     /// instance's `home` and the project's `pin` on record answer the site,
