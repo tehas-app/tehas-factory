@@ -19,7 +19,9 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
-The third patch of tehas 2.2. `tehas:ready` taken off an issue, or off its epic, ends the approval it gave. It brings the GitHub plugin v2.0.3. A factory behind an industry pairs with industry v2.2.3-rc.1 or later.
+## v2.2.3 (2026-12-25)
+
+The third patch of tehas 2.2. `tehas:ready` taken off an issue, or off its epic, ends the approval it gave. It brings the GitHub plugin v2.0.3. A factory behind an industry pairs with industry v2.2.3.
 
 ### Changes
 
@@ -96,17 +98,17 @@ The third patch of tehas 2.2. `tehas:ready` taken off an issue, or off its epic,
 - Only for a host that ran tehas v2.3.0-alpha.2 and has not put its store back since. That alpha was a tag alone, without a release, so only a host that follows git, or one built by hand, can have run it. Its state store lacks a column that 2.2 writes, and no 2.2 release refuses it. You see it by the line `WARN: the cost of the poll was not recorded` in `~/tehas/logs/dispatch.log` after the polls. That line can have another cause, so where `sqlite3` is installed, ask the store: `sqlite3 -readonly ~/tehas/state/tehas.db "SELECT count(*) FROM pragma_table_info('poll_cost') WHERE name='adapter'"` answers 0 for such a store and 1 for a good one. Put back the copy from before the update to that alpha. What was recorded since then is lost.
   1. In `~/tehas/state/backup`, find the `tehas-35-<time>.db` that has a `tehas-36-<time>.db` with the same `<time>`. With more than one such pair, ask before you go on. Do not use a daily copy, a `tehas-36-` or a `tehas-37-` file.
   2. Follow "Backups and restore" in the operating page as far as `tehas state check`, with that file in the `cp` line. The check must say `schema      35` and `integrity   ok`.
-  3. Run `tehas update --to v2.2.3-rc.1`, also when the host is on v2.2.3-rc.1 already. `tehas state check` must now say `schema      37`.
+  3. Run `tehas update --to v2.2.3`, also when the host is on v2.2.3 already. `tehas state check` must now say `schema      37`.
   4. Run the last three lines of the same block: the two that start the units, and `tehas limit clear`.
 
   A host first installed at v2.3.0-alpha.2 has no such copy. These steps are not for it. A host that follows git (`TEHAS_UPDATE_FROM=git`) runs `tehas update` without `--to`.
+- Do not give `tehas setup --app-key-file` a file named `adapter-app.pem.new` or `github-app.pem.new` in `~/.config/tehas`. Setup uses that name for a file of its own: with `--force`, or where no key is there yet, it deletes yours, leaves an empty key in place and still says that the key is installed. Give the key under another name. If it has happened, make a new private key on the App's page on GitHub and run the same command with that file and `--force`. The cure comes in 2.3.
+- **Installing a new App takes more than about five minutes.** When `tehas setup --new-app` has made the App, it waits up to ten minutes for you to install it, and asks GitHub every few seconds meanwhile. GitHub answers only so many of these questions in an hour, so after about five minutes it can refuse. Setup then stops with `the adapter did not say where` and the App's name, and says that the host's clock may be off. The clock is then not the cause, and nothing is lost: the App and its key stay. Install the App, wait an hour and run `tehas setup` again: it finds the App and goes on. The cure comes in 2.3.
 - **The factory's App changed by hand.** If you changed the factory's GitHub App for another App by editing its id and key in `instance.env`, the factory can keep the old App's user id under the new App's name, up to an hour after the change. When the factory then takes `tehas:ready` off an issue itself, it takes that for somebody else's doing: work whose approval should still stand is not started, and the log says that the label was taken off after its approval. Once that has happened, `tehas update` stops too, and says that the new App's login "now has the user id" of another number than the recorded one. To put it right, as the factory's user: if a command says that `TEHAS_BOT_LOGIN` is no longer read, take that line out of `instance.env`; run `rm -f ~/tehas/state/github/token && tehasbot adapter-token >/dev/null`; then run `tehas update --to <version> --accept-id '<name>[bot]'`, with the version the factory runs now and the new App's name. On a host that updates from its checkout, leave out `--to <version>`. To change the App, use `tehas setup` instead; an issue already under way may then stop once, and `tehas:ready` put on it again lets it go on. A new private key for the same App changes nothing of this.
 
 ### Adopter action
 
-Update a test host only: this is a candidate, and `latest` never points at one, so name the version.
-
-On a factory that an industry runs, do none of these steps by hand, and do not take this candidate before the industry runs v2.2.3-rc.1 or later: follow its notes, where `sudo industry factory upgrade <project>` does the rest. Until the industry is on v2.2.3-rc.1 or later, a list that GitHub refuses is not asked for in smaller parts. A very long discussion on an issue may have to wait as well: the poll's log names the issue, and `tehas status` says to update the industry.
+On a factory that an industry runs, do none of these steps by hand: upgrade the industry to v2.2.3 first, and follow its notes, where `sudo industry factory upgrade <project>` does the rest. Until the industry is on v2.2.3, a list that GitHub refuses is not asked for in smaller parts. A very long discussion on an issue may have to wait as well: the poll's log names the issue, and `tehas status` says to update the industry.
 
 From v2.2.2, as the tehas user:
 
@@ -115,14 +117,16 @@ From v2.2.2, as the tehas user:
 
   ```
   tehas drain --wait 3600
-  tehas update --to v2.2.3-rc.1
+  tehas update --to v2.2.3
   tehas adapter check
   tehas limit clear
   ```
 
   Root has no step to run: no unit changed, and neither did the sandbox. There is no setting to change.
 
-From an older release: one drain and one update, straight to v2.2.3-rc.1. Where the sections of v2.2.0, v2.2.1 and v2.2.2 in this changelog name their own release in a command of the way up, write `v2.2.3-rc.1`.
+From v2.2.3-rc.1: the same steps.
+
+From an older release: one drain and one update, straight to v2.2.3. Where the sections of v2.2.0, v2.2.1 and v2.2.2 in this changelog name their own release in a command of the way up, write `v2.2.3`.
 
 - From v2.2.1: the steps above. If you have not run root's step of v2.2.1 yet, the update prints it again: run it, then `tehas adapter check`.
 - From v2.2.0: the steps of the Adopter action of v2.2.1, which has root's step, up to its way back.
