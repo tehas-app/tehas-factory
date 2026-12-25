@@ -534,7 +534,7 @@ fn on_it_runs_the_binary_in_a_locked_down_container_with_live_mcp_and_logs_read_
     let want = format!(
         "network inspect --format {{{{index .Options \"com.docker.network.bridge.enable_ip_masquerade\"}}}} tehas-mcp
 rm -f tehas-mcp
-run --rm --init --name tehas-mcp --user {}:{} --network tehas-mcp --read-only --cap-drop ALL --security-opt no-new-privileges:true --memory 256m --pids-limit 64 -p 192.0.2.9:8082:8082 -v {th}/live:/live:ro -v {th}/mcp:/sessions:ro -v {th}/logs:/logs:ro -v {th}/libexec/tehas-mcp:/tehas-mcp:ro -e TEHAS_MCP_KEYS -e TEHAS_MCP_DASHBOARD_KEYS -e TEHAS_MCP_MASK --entrypoint /tehas-mcp caddy@{} --live /live --sessions /sessions --logs /logs --listen 0.0.0.0:8082 --server-version v0.7.30+abc1234 --private gpu1 --private 192.0.2.10 --private models.lan --private bot@example.com",
+run --rm --init --name tehas-mcp --user {}:{} --network tehas-mcp --read-only --cap-drop ALL --security-opt no-new-privileges:true --memory 256m --pids-limit 64 --log-opt max-size=10m --log-opt max-file=2 -p 192.0.2.9:8082:8082 -v {th}/live:/live:ro -v {th}/mcp:/sessions:ro -v {th}/logs:/logs:ro -v {th}/libexec/tehas-mcp:/tehas-mcp:ro -e TEHAS_MCP_KEYS -e TEHAS_MCP_DASHBOARD_KEYS -e TEHAS_MCP_MASK --entrypoint /tehas-mcp caddy@{} --live /live --sessions /sessions --logs /logs --listen 0.0.0.0:8082 --server-version v0.7.30+abc1234 --private gpu1 --private 192.0.2.10 --private models.lan --private bot@example.com",
         id("-u"),
         id("-g"),
         digest()

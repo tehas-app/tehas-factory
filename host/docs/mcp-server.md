@@ -165,6 +165,13 @@ key, and names neither field. The fields are the server's own words, never the
 client's text, so the line the unit writes stays one field per space-separated
 part: do not add a field to it without naming where its bytes come from.
 
+Docker keeps the same lines a second time, in a log of the container that ends
+with it: at most two files of 10 MB, the older one dropped. The bound is made
+of options that Docker's `json-file` and `local` log drivers know. With another
+driver, `journald` for one, Docker refuses them and the server does not start,
+as no cycle's egress proxy does there. The journal's own size is the host's
+setting, `SystemMaxUse=` in `journald.conf`.
+
 ## How it runs
 
 `tehasbot mcp serve`, run by `tehas-mcp.service`, checks the settings and runs
