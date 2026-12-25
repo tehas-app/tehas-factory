@@ -158,8 +158,10 @@ Usage:
   tehas update --accept-id <login>
                            as tehas update, and record the new user id
                            of <login>: a person's word that the account whose
-                           id changed is still the one the settings mean. May
-                           be given more than once.
+                           id changed is still the one the settings mean. Look
+                           at the account on GitHub first: a name that was
+                           given up can be taken by somebody else. May be
+                           given more than once.
   tehas update -h|--help   print this text and exit 0
 
 Exit: 0 updated, or already up to date,

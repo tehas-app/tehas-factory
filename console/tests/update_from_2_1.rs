@@ -409,6 +409,39 @@ fn an_update_from_2_1_that_was_cut_between_its_copies_is_finished_by_the_next() 
     finished_by_the_next(&h);
 }
 
+/// The bot of a 1.x file, under its bare name with another id, is a person's
+/// to settle. The update makes the app's token before it asks for the ids: the
+/// token leaves the question standing, and the update stops on it.
+#[test]
+fn an_update_that_makes_its_token_first_still_stops_on_a_bare_pair_with_another_id() {
+    let (h, _site) = cut("from-2-1-bare", &["store", "tehas-adapter"]);
+    let bot = uid("tehas-bot[bot]");
+    let stub = fs::read_to_string(h.join("bin/curl")).unwrap();
+    let user = format!(
+        "*/users/tehas-bot%5Bbot%5D) printf '{{\"login\":\"tehas-bot[bot]\",\"id\":{bot}}}' ;;\n*/app)"
+    );
+    write_exe(h.join("bin/curl"), stub.replacen("*/app)", &user, 1)).unwrap();
+    let file = Home::new(&h.home).state(State::AccountIds);
+    let had = "tehas-bot 4242\n";
+    fs::write(&file, had).unwrap();
+    let r = h.sh(&format!(
+        "unset GH_TOKEN TEHAS_CONSOLE TEHAS_SETTINGS_CMD {}; '{}/libexec/update'",
+        features::ADAPTER_SOCK_VAR,
+        h.home.display()
+    ));
+    assert_eq!(r.rc, 78, "{}", r.out);
+    has(&h.calls("curl"), "tehas-bot%5Bbot%5D");
+    has(
+        &r.out,
+        &format!("tehas: the bot tehas-bot[bot] has the user id {bot}; state/account-ids keeps 4242 under tehas-bot, which may be this bot or another account of that name, so nothing is recorded. Run console ids record"),
+    );
+    has(
+        &r.out,
+        &format!("tehas: the bot tehas-bot[bot] has the user id {bot}; state/account-ids keeps 4242 under tehas-bot, which may be this bot or another account of that name. If it was this bot, run tehas update --accept-id tehas-bot[bot]"),
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), had);
+}
+
 /// Cut after the store was copied: the store of the release stands before the
 /// database of 2.1, which only the install migrates.
 #[test]

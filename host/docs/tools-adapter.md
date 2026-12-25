@@ -158,10 +158,14 @@ On the app's own road, the app's installation on `TEHAS_REPO` is looked up at
 the code host with the app's key and kept in `~/tehas/state/github/installation`. On
 both roads the app's login is looked up at the code host with the app's key, in this
 process, and kept in `~/tehas/state/github/login`. Each new token asks the code host for the login again
-and rewrites the file when the app was renamed, with a line on standard error,
-and so does `TEHAS_BOT_LOGIN` for the rest of that command. A renamed app also
-needs `console ids record` for its new login: until then `state/account-ids`
-holds the old one, and the millwright's labels do not count. If the app is not
+and rewrites the file when the app was renamed or is another one, with a line on
+standard error, and so does `TEHAS_BOT_LOGIN` for the rest of that command. For
+a new login, another app, or one that `state/github/login.app` does not name,
+the code host is asked for the user id, which goes to `state/account-ids`; one
+that differs from the id on record is not taken, and each new token says so
+until `tehas update --accept-id` accepts it ([the bot's login](/adapter-app)).
+Look at the account on GitHub before you accept an id: a name that was given up
+can be taken by somebody else. If the app is not
 installed on `TEHAS_REPO`, the command names the repository and the install
 link. It signs a JSON Web
 Token with the app's key, `~/.config/tehas/adapter-app.pem` (mode 600, never
