@@ -91,7 +91,7 @@ tehas work: TEHAS_RUKAS_WORKAROUNDS names a workaround this image no longer need
     Remove the setting and its entry from /home/tehas/.config/tehas/instance.env.
 ```
 
-Six inputs are this command's, whatever the instance says:
+Seven inputs are this command's, whatever the instance says:
 
 | Input | Value | Why |
 | --- | --- | --- |
