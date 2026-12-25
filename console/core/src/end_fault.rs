@@ -62,7 +62,7 @@ pub const STEPS: [&str; 3] = ["push", "pr", "handoff"];
 const FAULT_KEY: Row = Row {
     old: "github",
     new: "adapter",
-    kind: "state",
+    kind: "field",
     note: "the end fault record's word for whose fault the failed step was",
 };
 
@@ -467,13 +467,13 @@ mod tests {
         assert!(t.contains("\"adapter\":true"), "{t}");
         assert!(!t.contains("github"), "{t}");
         // The word a record printed before 2.2 holds still answers, with a
-        // notice naming both words and the window.
+        // notice naming both words.
         let old = t.replace("\"adapter\":", "\"github\":");
         assert_eq!(EndFault::from_json(&old), Some(r.clone()));
-        let n = FAULT_KEY.notice();
-        assert!(n.starts_with("github is deprecated in tehas 2.2"), "{n}");
-        assert!(n.contains("renamed adapter"), "{n}");
-        assert!(n.ends_with("until tehas 2.3, so rename the line"), "{n}");
+        assert_eq!(
+            FAULT_KEY.notice(),
+            "field `github` is deprecated since 2.2: use `adapter`. The old name is still read; a later release ends that and says so one release ahead."
+        );
         // Both words: the new one wins. Neither: no record.
         let both = t.replacen("{", "{\"github\":false,", 1);
         assert!(EndFault::from_json(&both).unwrap().github, "{both}");

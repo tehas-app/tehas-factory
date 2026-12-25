@@ -37,7 +37,7 @@
 //! The count of all calls took its neutral key `calls` with the public
 //! names unit, and the answers print both keys with the same figure: `gh`
 //! was promised for all of 2.x and goes in 3.0. The store still answers the
-//! old word `--gh` and shows the row's notice, which reads until 2.3.
+//! old word `--gh` and shows the row's notice.
 
 use crate::verbs::{self, j, line, obj, Args, Fail, Kind, Q};
 use rusqlite::{params, OptionalExtension};
@@ -142,12 +142,12 @@ const HOUR: i64 = 3600;
 /// The record's key for the poll's count of all calls. 2.2 renamed it under
 /// the public names unit, as the end fault's word was. The answers print
 /// both keys with the same figure: the old one was promised for all of 2.x
-/// and goes in 3.0, while the old word of the flag is read with notice
-/// until 2.3.
+/// and goes in 3.0, while the old word of the flag is still read with a
+/// notice.
 pub(crate) const CALLS_KEY: Row = Row {
     old: "gh",
     new: "calls",
-    kind: "state",
+    kind: "flag",
     note: "the poll record's count of all calls",
 };
 

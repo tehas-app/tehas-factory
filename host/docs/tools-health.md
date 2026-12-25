@@ -277,8 +277,8 @@ and `installed`, as `{failed, windowSeconds, lastAt, last}`: the reads of the ad
 the poll, `tehasbot status` and `console tidy run` could not make in the last
 ten minutes, from `~/tehas/state/adapter-failures`, and the newest of them.
 2.2 merged these fields out of `checks.github` into `checks.adapter`; a health
-file written before the merge keeps them there, and `tehasbot status` reads the
-old name with a notice until 2.3 takes it away. `last` is a fixed line in
+file written before the merge keeps them there, and `tehasbot status` still
+reads the old name, with a notice. `last` is a fixed line in
 tehas's words for the kind of failure, not the words of the call: `the adapter's
 rate limit was reached`, `the adapter failed with a server error`, `the adapter
 refused the call`, `the adapter did not answer in time`, `the adapter could not

@@ -95,8 +95,8 @@ decides it: where `TEHAS_HOME`'s `libexec` is not `~/tehas/libexec` and holds
 where `tehas-adapter` stands in `~/tehas/libexec`. None of this is said with
 an upstream named: there the check ends 78 before it, as it has no route
 through an upstream, and names no unit. It is
-`tehasbot github-token --check` under its public name; the old form stays
-through 1.x. Exit 0 the check passed; 1 no answer, an app not installed here,
+`tehasbot github-token --check` under its public name; the old form is
+still read, with a notice. Exit 0 the check passed; 1 no answer, an app not installed here,
 or a permission the cycle needs that the installation lacks; 64 an argument it
 does not know; 78 settings that are missing, malformed or name no app, or the
 answers passed while the adapter host's unit was owed: then the owed unit ends

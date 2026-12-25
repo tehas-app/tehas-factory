@@ -922,6 +922,148 @@ fn a_restarted_issue_does_not_show_its_earlier_attempt() {
     assert_eq!(v["last"]["statusText"], "");
 }
 
+/// The docs server serves endings.json to anyone who can reach the site, so
+/// what it says of an end is a list that grows only on purpose: a field, or a
+/// value that carries another one's words, fails here. The four roads an end
+/// comes by, each on a run whose store holds a login, a reason, a cause, the
+/// driver's words and the words of a hold.
+#[test]
+fn the_ends_say_the_issue_the_status_the_step_and_the_times_and_nothing_else() {
+    let home = home("publish-ends-fields");
+    let private = [
+        "starterlogin",
+        "noticetext",
+        "parkreason",
+        "failurekind",
+        "failurecause",
+        "capword",
+        "branchname",
+        "progressreason",
+        "resulttext",
+        "parkedfor",
+        "holdtext",
+        "orderreason",
+    ];
+    let started = |issue, at| start_by(&home, issue, "starterlogin", "approved", at);
+    let said = |issue, at| {
+        beat(
+            &home,
+            at,
+            issue,
+            true,
+            "running",
+            "build",
+            "noticetext of the driver",
+        )
+    };
+    // A report that gives every word an end can give, and the park after it.
+    let (lock, attempt) = started(60, 1000);
+    said(60, 1010);
+    drop(lock);
+    let result = write_file(
+        &home,
+        "result.json",
+        br#"{"schemaVersion":1,"reason":"resulttext"}"#,
+    );
+    let progress = write_file(
+        &home,
+        "progress.json",
+        br#"{"reason":"progressreason","reviewHeld":true}"#,
+    );
+    let a = attempt.to_string();
+    ok_at(
+        &home,
+        1100,
+        &[
+            "cycle-end",
+            "60",
+            "--attempt",
+            &a,
+            "--status",
+            "handoff",
+            "--step",
+            "review",
+            "--cap",
+            "capword",
+            "--branch",
+            "branchname",
+            "--park-reason",
+            "parkreason",
+            "--failure-kind",
+            "failurekind",
+            "--failure-cause",
+            "failurecause",
+            "--parked",
+            "--result",
+            result.to_str().unwrap(),
+            "--progress",
+            progress.to_str().unwrap(),
+        ],
+    );
+    ok_at(
+        &home,
+        1100,
+        &["park", "60", "--attempt", &a, "--reason", "parkedfor"],
+    );
+    // A stop, a start that died and was replaced, and one publish finds lost.
+    let (lock, attempt) = started(61, 1000);
+    said(61, 1010);
+    drop(lock);
+    let a = attempt.to_string();
+    ok_at(
+        &home,
+        1200,
+        &["cycle-end", "61", "--attempt", &a, "--stopped"],
+    );
+    let (lock, _) = started(62, 1000);
+    said(62, 1090);
+    drop(lock);
+    let _running = started(62, 2000);
+    let (lock, _) = started(63, 1000);
+    said(63, 1100);
+    drop(lock);
+    ok_at(
+        &home,
+        2000,
+        &["order-set", "--issues", "64", "--reason", "orderreason"],
+    );
+    let dispatch = write_file(
+        &home,
+        "report.json",
+        br#"{"hold":{"kind":"limit","reason":"holdtext"}}"#,
+    );
+    publish(&home, 2000, &["--dispatch", dispatch.to_str().unwrap()]).unwrap();
+
+    let ends = read(&home, "endings.json");
+    for word in private {
+        assert!(!ends.contains(word), "{word}: {ends}");
+    }
+    // The whole file as it is allowed to be: every field and every value.
+    assert_eq!(
+        ends,
+        fs::read_to_string(fixtures().join("ends-alone.json")).unwrap(),
+        "a new field or word in a file anyone may read"
+    );
+    // The store does hold each of those words, so none is missing above for
+    // want of being there.
+    let mut held = read(&home, "running.json") + &read(&home, "dispatch.json");
+    for sql in [
+        "SELECT park_reason || ' ' || failure_kind || ' ' || failure_cause || ' ' || cap || ' ' || by_account
+           FROM cycle_history WHERE issue = 60",
+        "SELECT branch FROM cycles WHERE issue = 60",
+        "SELECT payload FROM cycle_results WHERE issue = 60",
+        "SELECT reason FROM cycle_progress WHERE issue = 60",
+        "SELECT reason FROM parks WHERE issue = 60",
+        "SELECT text FROM heartbeats WHERE issue = 60",
+        "SELECT reason FROM start_order",
+    ] {
+        held += &one::<String>(&home, sql);
+    }
+    for word in private {
+        assert!(held.contains(word), "the run does not hold {word}: {held}");
+    }
+}
+
 #[test]
 fn ends_of_the_same_second_stay_in_the_order_they_ended() {
     let home = home("publish-ties");

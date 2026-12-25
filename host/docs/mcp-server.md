@@ -53,8 +53,8 @@ a mount of its own.
 The key is the boundary, not the dashboard. Its inputs are three directories,
 each given to it read only:
 
-- `~/tehas/live/`, the files the docs server publishes under `/live/` and at
-  `/health`;
+- `~/tehas/live/`, the dashboard's data: the docs server publishes
+  [some of these files](/api#files-under-live) under `/live/`, and `/health`;
 - `~/tehas/mcp/`, the two files `tehasbot status` asks `analytics` to write on
   each poll: the sessions snapshot `sessions.jsonl` and the outcomes counts
   `outcomes.jsonl`, each with a `.stamp` line beside it, and the

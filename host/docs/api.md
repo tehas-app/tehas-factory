@@ -1563,7 +1563,7 @@ factory's store read only.
 
 Exit 0 when the copy is made; 1, with the reason in one line on standard
 error and nothing written, when `<file>` is there, its directory is not, it
-is under `live/`, which the docs server serves, or the store did not answer in
+is under `live/`, which the docs server serves files of, or the store did not answer in
 time; 64 on a bad argument; 78 without an instance or a state store that can
 be used. No call to the adapter, Docker or the network. `tehas api` lists the
 feature `state-copy`.
@@ -2157,17 +2157,17 @@ events.addEventListener("tehas:cycle.ended", (e) => show(e.detail.data));
 
 ## Files under live/
 
-The docs server publishes what a host keeps under `~/tehas/live/`: under
-`/live/` at the paths below, and at `/health` and `/healthz` for
+The docs server publishes the files of this table, which a host keeps under
+`~/tehas/live/`: under `/live/` at these paths, and at `/health` and `/healthz` for
 `health.json`. The names are one list, and the docs server holds it too: in
 `host/edge/docs.Caddyfile` the `/live/` handler answers 404 for any name the
 list does not hold, so a file a new writer puts under `live/` is not served
 until both the table and the Caddyfile name it. Every file here is plain and
 written through a side name and a rename, so a reader sees a whole file or the
 last one. The console files mask tokens, keys and passwords as they are
-written, and still: treat all of it as public. The two console names are
-served only where the instance sets `TEHAS_SITE_CONSOLE=on`; without it they
-answer 404 like a name the list does not hold ([The live console on
+written, and still: treat all of it as public. The console is
+served only where the instance sets `TEHAS_SITE_CONSOLE=on`; without it its
+name answers 404 like a name the list does not hold ([The live console on
 the site](/host#the-live-console-on-the-site)).
 
 | Name | Written by | Read by |
@@ -2177,21 +2177,39 @@ the site](/host#the-live-console-on-the-site)).
 | `endings.json` | the store's `publish` (`console/store/src/live.rs`) | `console/ops/src/health.rs`; the MCP server (`factory_endings`) |
 | `epics.json` | `console/src/epics.rs`, run by `tehasbot status` | `host/fun/epics-view.js`; `console/ops/src/health.rs` |
 | `health.json` | `console/ops/src/health.rs` run as `tehasbot health`, published by the store's `publish` ([tehasbot health](/tools-health#tehasbot-health)) | `/health` and `/healthz`, and `host/fun/versions.js`; `console/src/status.rs`, `console/ops/src/update/report.rs`; the MCP server (`factory_status`, `factory_issue`) |
-| `health.down` | the store's `publish`, which makes it before a `fail` health report (and takes it back when that report cannot be written) and removes it after any other | the docs server's `/health` and `/healthz`, which answer 503 while it is there |
-| `dispatch.json` | `console/dispatch/src/poll.rs` of `tehas dispatch`, published by the store's `publish` ([tehas dispatch](/tools-dispatch#tehas-dispatch)) | `console/ops/src/health.rs`, `console/src/queue.rs`, `console/analytics/src/sample.rs`; the MCP server (`factory_status`) |
-| `demand.json` | `console/dispatch/src/poll.rs` of `tehas dispatch`, at every real poll | `console/ops/src/health.rs` |
-| `disk.json` | `console/ops/src/disk.rs` with `--publish`, run hourly by `tehasbot clean` ([`tehas disk`](#tehas-disk)) | the MCP server (`factory_disk`) |
-| `platform.json` | `console/src/platform.rs`, run by `tehasbot status` | `console/ops/src/health.rs`, which answers it as `checks.platform` |
-| `rukas.json` | `console/ops/src/rukas.rs`, run by `tehasbot status` | `console/ops/src/health.rs`, which answers it as `checks.harness` |
 | `previews.json` | `console/src/preview/list.rs` of `tehasbot preview` ([tehasbot preview](/tools-clean#tehasbot-preview)) | `host/fun/factory/tehas-factory-previews.*`; `console/ops/src/health.rs`, `console/src/status.rs`, which answers it as `previews` |
 | `plugins.json` | `console/ops/src/plugin/update.rs` of `tehas update`: each ready plugin granted `menu` or the bare v1 word `view`, its label and the views the menu lists ([The plugins menu](/plugins#the-plugins-menu)); none while the feature is off | `host/fun/dock.js`, the dock's plugins menu |
-| `cycles/<n>.json` | the store's `publish`, one file per running cycle and the last that finished | the pages that read `running.json` (the plain dashboard's console island, `host/fun/console-tabs.js`) draw the same view; no page asks for the file by its own path |
 | `console-<n>.txt` | `console` (`console/src/tail.rs`), started by the cycle's watch (`console/cycle/src/watch.rs`) | `host/fun/factory/tehas-factory-tail.js`, by the name in `running.json`, and the console of the MCP server (`factory_console`) |
-| `console-<n>.txt.now` | the cycle's watch (`console/cycle/src/watch.rs`), the two lines of the console's status line | `console/cycle/src/watch.rs` and the record of the cycle that ended |
 
-Two of these the edge serves outside `/live/`: `/health` and `/healthz`
-rewrite to `/health.json` and answer 503 with the same body while
-`health.down` is there. Neither is read through `/live/` by a page.
+These stand in the same folder and are not served: under `/live/` each answers
+404. No page reads them; the programs named here read them from the disk.
+
+- `disk.json`: `console/ops/src/disk.rs` with `--publish`, run hourly by
+  `tehasbot clean` ([`tehas disk`](#tehas-disk)), writes it; the MCP server
+  (`factory_disk`) reads it.
+- `health.down`: the store's `publish` makes it before a `fail` health report
+  (and takes it back when that report cannot be written) and removes it after
+  any other; the docs server looks for it on the disk and answers `/health` and
+  `/healthz` with 503 while it is there.
+- `dispatch.json`: `console/dispatch/src/poll.rs` of `tehas dispatch` writes
+  it, through the store's `publish` ([tehas dispatch](/tools-dispatch#tehas-dispatch));
+  `console/ops/src/health.rs`, `console/src/queue.rs`,
+  `console/analytics/src/sample.rs` and the MCP server (`factory_status`) read
+  it.
+- `demand.json`: `console/dispatch/src/poll.rs` of `tehas dispatch` writes it
+  at every real poll; `console/ops/src/health.rs` reads it.
+- `platform.json`: `console/src/platform.rs`, run by `tehasbot status`, writes
+  it; `console/ops/src/health.rs` reads it and answers it as `checks.platform`.
+- `rukas.json`: `console/ops/src/rukas.rs`, run by `tehasbot status`, writes
+  it; `console/ops/src/health.rs` reads it and answers it as `checks.harness`.
+- `cycles/<n>.json`: the store's `publish` writes one file per running cycle
+  and the last that finished. Pages draw the same view from `running.json`.
+- `console-<n>.txt.now`: the cycle's watch (`console/cycle/src/watch.rs`)
+  writes the two lines of the console's status line; the watch and the record
+  of the cycle that ended read it.
+
+Outside `/live/` the edge answers `/health` and `/healthz` with `health.json`,
+and with status 503 and the same body while `health.down` is there.
 
 ## The host bridge
 

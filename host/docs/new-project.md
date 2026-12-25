@@ -470,7 +470,7 @@ turn one on.
 | `PI_ENSEMBLE_SUBAGENT_MODEL`, `_PROVIDER` | The model the session and every agent role use unless one has its own. Must be listed in `models.json` |
 | `PI_ENSEMBLE_MODEL_<ROLE>`, `PI_ENSEMBLE_PROVIDER_<ROLE>` | Optional. A model for one role, such as the lens reviewers, so cycles do not all wait on one model. See [A model per role](/host#a-model-per-role) |
 | `PI_ENSEMBLE_HOST_ALIASES`             | Optional. `name:address` pairs the sandbox needs, such as a model host whose name only resolves privately |
-| `TEHAS_HOST_ADDR`                      | Optional. The host's private address, to reach the dashboard from other devices. Without it: `127.0.0.1` |
+| `TEHAS_HOST_ADDR`                      | Optional. The host's private address, to reach the dashboard from other devices: it has no sign-in, so read [who can see it](/host#who-can-see-the-dashboard) first. Without it: `127.0.0.1` |
 
 `models.json` next to it names the provider's `baseUrl` and the models it
 serves. List the model you use first: an agent that loses its model setting

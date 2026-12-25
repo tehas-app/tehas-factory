@@ -1417,7 +1417,7 @@ mod tests {
     fn the_two_old_client_files_alone_make_the_exchange() {
         // A host that comes from 2.1 has the App's client under the old
         // names alone and nothing renames them: the page promises every
-        // old name is read until tehas 2.3, so the exchange opens.
+        // old name is still read, so the exchange opens.
         let (home, sock) = client_homes("old-client-home");
         let dir = home.join(".config/tehas");
         put_client(&dir, &old_client(CLIENT_ID_FILE), "Iv1.client");

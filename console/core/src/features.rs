@@ -2218,7 +2218,7 @@ mod tests {
         // rename put the App's id and the renew cadence under the adapter's
         // prefix: a carried row's new name counts as listed, for the map
         // named it, the loaders read it beside its old name, and the old
-        // names are read with a deprecation notice until 2.3 (carry.rs).
+        // names are still read with a deprecation notice (carry.rs).
         for s in crate::settings::rules::TABLE {
             if FEATURES
                 .iter()

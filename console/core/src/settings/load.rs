@@ -789,20 +789,21 @@ fn ignored_names(vars: &mut Vars, host: &mut dyn Host, list: &[(&str, &str, &str
 }
 
 /// 2.2 renamed the five adapter settings. A 2.1 instance that still names
-/// them the old way is read under the old name with the row's notice, the
-/// new name winning when both stand, which is said where the two differ; the
-/// old name is retired after the read.
-fn carried_settings(vars: &mut Vars, host: &mut dyn Host) {
+/// them the old way is still read, with the row's notice, the new name winning
+/// when both stand, which is said where the two differ; the old name is
+/// retired after the read. Public for `tehas setup`, which reads instance.env
+/// before any load and must take the same value of it.
+pub fn carried_settings(vars: &mut Vars, warn: &mut dyn FnMut(&str)) {
     for row in crate::carry::rows() {
         if row.kind != "setting" || !vars.is_set(row.old) {
             continue;
         }
-        host.warn(&row.notice());
+        warn(&row.notice());
         let held = |name: &str| vars.map.get(name.as_bytes()).cloned();
         let old = held(row.old).unwrap_or_default();
         match held(row.new) {
             None => vars.put(row.new.as_bytes().to_vec(), old),
-            Some(new) if new != old => host.warn(&format!(
+            Some(new) if new != old => warn(&format!(
                 "{0} and {1} are both set and differ: {1} is used; keep the right value under {1} and take the line of {0} out",
                 row.old, row.new
             )),
@@ -1366,7 +1367,7 @@ pub fn load(vars: &mut Vars, host: &mut dyn Host, uid: &str) -> Result<(), Strin
     if !sourced.ok {
         return Err(format!("{file} could not be read as shell"));
     }
-    carried_settings(vars, host);
+    carried_settings(vars, &mut |line| host.warn(line));
     role_models(vars, &file)?;
     tokens(vars, host, &text, &file)?;
     retired_names(vars, &file)?;
@@ -4103,7 +4104,7 @@ mod tests {
                 }
             };
             if !table.iter().any(|s| s.name == name) {
-                // A carry row is a third home: read under the old name until 2.3.
+                // A carry row is a third home: still read under the old name.
                 let carried = crate::carry::carried(name).is_some();
                 assert!(carried || ignored(name), "{name} not in any home");
                 assert!(!carried || KEPT.contains(&name), "{name} unswept");

@@ -213,6 +213,21 @@ fn sourced_instance(instance: &str, loaded: &Vars, bash: &str) -> Vars {
     Vars::new(host.source(instance, loaded).vars)
 }
 
+/// What `file` leaves set when the load's own shell runs it with `vars` as its
+/// environment, or the load's words for a file no shell can read. For `tehas
+/// setup`, which needs a path of instance.env before any load.
+pub(crate) fn source_of(file: &str, vars: &Vars, bash: &str) -> Result<Vars, String> {
+    let mut host = Real {
+        bash: bash.to_string(),
+        warned: None,
+    };
+    let sourced = host.source(file, vars);
+    if !sourced.ok {
+        return Err(format!("{file} could not be read as shell"));
+    }
+    Ok(Vars::new(sourced.vars))
+}
+
 /// Every row of api/renames-1.0.tsv the instance and the credential file
 /// still set with a value the load would not take quietly, as the load
 /// words each. The instance's rows are decided from the values its sourced

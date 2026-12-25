@@ -120,7 +120,8 @@ pub fn checked_code(pasted: &str, state: &str) -> Result<String, &'static str> {
     Ok(code)
 }
 
-/// 48 hex digits from the system's random source.
+/// 48 hex digits from the system's random source: the state of a run, and the
+/// name of a file no other run has.
 pub fn new_state() -> io::Result<String> {
     let mut bytes = [0u8; 24];
     fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
@@ -156,7 +157,7 @@ pub fn key_can_go(file: &Path) -> io::Result<()> {
 
 /// The text in a new file beside `file`, mode 600, which the caller then puts
 /// in its place: who reads `file` meanwhile finds it whole or as it was.
-fn copy_beside(file: &Path, text: &str) -> io::Result<PathBuf> {
+fn copy_beside(file: &Path, text: impl AsRef<[u8]>) -> io::Result<PathBuf> {
     real_parent(file)?;
     let mut name = file.as_os_str().to_owned();
     name.push(".new");
@@ -169,7 +170,7 @@ fn copy_beside(file: &Path, text: &str) -> io::Result<PathBuf> {
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)
         .open(&copy)?;
-    let written = f.write_all(text.as_bytes()).and_then(|()| f.sync_all());
+    let written = f.write_all(text.as_ref()).and_then(|()| f.sync_all());
     if let Err(e) = written {
         let _ = fs::remove_file(&copy);
         return Err(e);
@@ -177,8 +178,8 @@ fn copy_beside(file: &Path, text: &str) -> io::Result<PathBuf> {
     Ok(copy)
 }
 
-/// The new app's key, mode 600, in a file that was not there.
-pub fn write_key(file: &Path, pem: &str) -> io::Result<()> {
+/// An app's key, mode 600, in a file that was not there.
+pub fn write_key(file: &Path, pem: impl AsRef<[u8]>) -> io::Result<()> {
     let copy = copy_beside(file, pem)?;
     // A second name and not a rename: it never goes over a file.
     let linked = fs::hard_link(&copy, file);

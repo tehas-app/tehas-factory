@@ -7,7 +7,7 @@ adapter host and of the plugin operator, and says who mends it where one is
 without a protection of its unit: root's step, or the host.
 
 tehasbot github-token --check is the same command under its old name,
-kept through 1.x.
+still read with a notice.
 
 Usage:
   tehas adapter check     the app's token: when it runs out, whether it reaches TEHAS_REPO
