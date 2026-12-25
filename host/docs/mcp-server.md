@@ -281,10 +281,20 @@ a pull request the commit it merged as and the issues it closes. It reads
 through the factory's ports: three reads a poll, the issues, the plans and
 the pull requests, oldest change first, at most two hundred items each, so
 the rest of a long history waits for the next poll. `.cursor.json` in the same
-directory holds each read's own cursor, the time the reads have reached
-together, which the ticket tools answer as `readUpTo`, and the time of the
-last whole run. A read that fails keeps what it wrote. With the server off it
-reads nothing.
+directory holds each read's own cursor, the time up to which all three have
+surely read, which the ticket tools answer as `readUpTo`, and the time of the
+last whole run. With the server off it reads nothing.
+
+A read that fails keeps what it wrote and holds up itself alone: the other two
+go on. `readUpTo` then stays where the failing read was, and is left out while
+one has never come through. When a read fails in two runs in a row
+or more, `tehas status` says that the two tools answer from older copies, and
+names the read, since when and why. Such a read can also make many polls slower.
+
+A pull request the factory was not given has no copy, or keeps its old one: the
+plugin leaves some out and names them in the adapter host's log. Comments on it
+are still written, so `factory_ticket` can show it without title and state, or
+with old ones beside newer comments.
 
 A full key is served `factory_ticket` and `factory_tickets` from those files.
 The server asks the adapter nothing, and the directory is part of `~/tehas/mcp`, so

@@ -13,17 +13,21 @@
 //!
 //! Each item's file is rewritten from its change; a comment is put into its
 //! item's file by its author and time, and `commentsTotal` is counted there.
-//! `.cursor.json` holds each read's own cursor, `since`, how far the reads
-//! have come as a whole, and `read`, the time of the last run that read all
-//! three through; the ticket tools answer `since` as their `readUpTo`. A
-//! file of the old form holds none of the read cursors, so the next run
-//! starts over, keeping its `since` until a whole run is through. A read
-//! that fails ends the run: what it wrote stays, and the cursors stay
-//! behind, so the next run reads those items again.
+//! `.cursor.json` holds each read's own cursor, moved as soon as its items
+//! are written, so a read that fails holds up itself alone; `since`, up to
+//! where all three have surely read, which the ticket tools answer as their
+//! `readUpTo`; and `read`, the time of the last run that read all three
+//! through. While they are not all there it holds more: `failing`, for each
+//! read that has not come through since when, its last try, how many runs in
+//! a row and the outcome, with `trying` while a try runs; `reached`, where a
+//! read has come further than `since`; and `newest`, the newest change time delivered. The program of
+//! 2.2 reads the first five, drops the others at its next whole run and
+//! starts a read with no cursor over; its own file is read here as it is.
 //!
 //! Exit: 0 read, or nothing new; 1 no site was settled, a read failed, or a
 //! file could not be written; 64 usage.
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::fs;
@@ -32,8 +36,8 @@ use tehas_core::file::{write_atomic, Temp};
 use tehas_core::time;
 use tehas_ports::{
     Account, Actor, At, BlueprintChange, BlueprintDelta, Bound, Caller, ChangeDelta, ChangeDigest,
-    ChangeState, CloseReason, Comment, Cursor, Mark, Ref, Scope, Site, TicketChange, TicketDelta,
-    TicketKey, TicketState, WebLink,
+    ChangeState, CloseReason, Comment, Cursor, Mark, Outcome, Ref, Scope, Site, TicketChange,
+    TicketDelta, TicketKey, TicketState, WebLink,
 };
 
 /// Items a delta read carries. The deltas never answer cut: past the bound
@@ -45,8 +49,11 @@ const COMMENT_MAX: usize = 16 * 1024;
 /// The most of a sub-issue's title and of its page.
 const SUBJECT_MAX: usize = 300;
 pub const CURSOR: &str = ".cursor.json";
-/// The keys of the cursor file: one cursor a read, and the run's time.
-const KEYS: [&str; 3] = ["tickets", "blueprints", "changes"];
+/// The three reads, by the key of each one's cursor in the file.
+const READS: [&str; 3] = ["tickets", "blueprints", "changes"];
+/// The runs of a read that fails are in a row while its tries are no further
+/// apart, in seconds. After a longer gap another program may have read well.
+const IN_A_ROW: i64 = 3600;
 
 pub fn main(given: &[String]) -> u8 {
     let [repo, dir] = given else {
@@ -89,125 +96,169 @@ pub fn main(given: &[String]) -> u8 {
     }
 }
 
-/// One run: the three deltas from their cursors, each item written as it
-/// comes, the cursors moved once all three reads have come through. Returns
-/// how many files were written. The repository the files describe is the one
-/// the settled site serves, as in the wiring's `tickets_over`.
+/// A read's answer once its items are written.
+struct Came {
+    next: String,
+    /// The newest change time it delivered, in seconds.
+    newest: Option<i64>,
+    /// The bound cut it: the rest waits for the next run.
+    more: bool,
+}
+
+/// Why a read did not come through, as the cursor file keeps it: the site's
+/// outcome, or a file here that could not be written. A closed set, so no text
+/// gets in.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Why {
+    Site(Outcome),
+    Here(Here),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Here {
+    NotWritten,
+}
+
+/// A read that did not come through: what the run says, and why.
+struct Failed {
+    said: String,
+    why: Why,
+}
+
+impl From<Outcome> for Failed {
+    fn from(outcome: Outcome) -> Failed {
+        Failed {
+            said: outcome.line().to_string(),
+            why: Why::Site(outcome),
+        }
+    }
+}
+
+/// An item's file that could not be written.
+impl From<String> for Failed {
+    fn from(said: String) -> Failed {
+        Failed {
+            said,
+            why: Why::Here(Here::NotWritten),
+        }
+    }
+}
+
+/// One run: the three deltas, each from its own cursor, each item written as
+/// it comes. Returns how many files were written, or which reads failed. The
+/// repository the files describe is the one the settled site serves, as in
+/// the wiring's `tickets_over`.
 pub fn run(dir: &Path, site: &mut dyn Site, now: &str) -> Result<usize, String> {
-    let (cursors, old_since) = load_cursors(dir);
+    let mut written = 0;
+    each_read(dir, now, |read, from| {
+        read_one(dir, site, now, read, from, &mut written)
+    })?;
+    Ok(written)
+}
+
+/// Asks `one` for each of the three reads and keeps each one's cursor before
+/// the next is asked. A read that fails holds up itself alone. Those that
+/// failed the last time go last, so that a slow one takes no time from the
+/// others, and among themselves the one whose last try is the oldest goes
+/// first, so that one that is well again is asked though others hang.
+fn each_read(
+    dir: &Path,
+    now: &str,
+    mut one: impl FnMut(&str, Option<&Cursor>) -> Result<Came, Failed>,
+) -> Result<(), String> {
+    let mut kept = Kept::load(dir, now);
+    let mut order = READS;
+    order.sort_by_key(|read| kept.failing.get(*read).map(|mark| mark.last.clone()));
+    let mut said = Vec::new();
+    for read in order {
+        // The try is on record before it is made: a run that is ended in the
+        // middle of it is a failure too.
+        kept.tried(read, now);
+        kept.save(dir)?;
+        let from = kept.cursors.get(read).map(|c| Cursor::new(c.clone()));
+        match one(read, from.as_ref()) {
+            Ok(came) => kept.came(read, came),
+            Err(failed) => {
+                said.push(format!("{read}: {}", failed.said));
+                if let Some(mark) = kept.failing.get_mut(read) {
+                    mark.failed(Some(failed.why));
+                }
+            }
+        }
+    }
+    if said.is_empty() {
+        kept.read = Some(now.to_string());
+    }
+    kept.save(dir)?;
+    if said.is_empty() {
+        Ok(())
+    } else {
+        Err(said.join("; "))
+    }
+}
+
+/// One read's delta from its cursor, its items in their files.
+fn read_one(
+    dir: &Path,
+    site: &mut dyn Site,
+    now: &str,
+    read: &str,
+    from: Option<&Cursor>,
+    written: &mut usize,
+) -> Result<Came, Failed> {
     let bound = Bound::new(DELTA).expect("200 is not zero");
     let actor = Actor::Ours(Scope::Full);
     let caller = Caller::new("tickets");
-    let mut written = 0;
-    // The run's answer for `since`: the newest change time each read
-    // delivered, and the newest of those of a read the bound cut.
-    let mut cut: Vec<i64> = Vec::new();
-    let mut newest: Option<i64> = None;
-
-    let mut handle = site
-        .tickets(&actor, caller)
-        .map_err(|o| format!("tickets: {}", o.line()))?;
-    let delta = handle
-        .delta(
-            cursors
-                .get("tickets")
-                .map(|c| Cursor::new(c.clone()))
-                .as_ref(),
-            bound,
-        )
-        .map_err(|o| format!("tickets: {}", o.line()))?;
-    let mut next = BTreeMap::new();
-    for change in &delta.tickets {
-        written += write_issue(dir, change, now, site)?;
-    }
-    for (key, comment) in &delta.notes {
-        // A keyed ticket names no file: its note waits for the delta of an
-        // item the file system can hold.
-        if let Some(number) = key_number(key) {
-            written += put_note(dir, number, comment, now, "issue")?;
+    match read {
+        "tickets" => {
+            let delta = site.tickets(&actor, caller)?.delta(from, bound)?;
+            for change in &delta.tickets {
+                *written += write_issue(dir, change, now, site)?;
+            }
+            for (key, comment) in &delta.notes {
+                // A keyed ticket names no file: its note waits for the delta
+                // of an item the file system can hold.
+                if let Some(number) = key_number(key) {
+                    *written += put_note(dir, number, comment, now, "issue")?;
+                }
+            }
+            Ok(Came {
+                newest: newest_tickets(&delta),
+                more: delta.more,
+                next: delta.next.as_str().to_string(),
+            })
+        }
+        "blueprints" => {
+            let delta = site.blueprints(&actor, caller)?.delta(from, bound)?;
+            for change in &delta.blueprints {
+                *written += write_blueprint(dir, change, now)?;
+            }
+            for (no, comment) in &delta.comments {
+                *written += put_note(dir, no.get(), comment, now, "issue")?;
+            }
+            Ok(Came {
+                newest: newest_blueprints(&delta),
+                more: delta.more,
+                next: delta.next.as_str().to_string(),
+            })
+        }
+        _ => {
+            let delta = site.code_host(&actor, caller)?.delta(from, bound)?;
+            for digest in &delta.changes {
+                *written += write_change(dir, digest, now, site)?;
+            }
+            for (no, comment) in &delta.comments {
+                *written += put_note(dir, no.get(), comment, now, "pull")?;
+            }
+            Ok(Came {
+                newest: newest_changes(&delta),
+                more: delta.more,
+                next: delta.next.as_str().to_string(),
+            })
         }
     }
-    mark(&mut cut, &mut newest, newest_tickets(&delta), delta.more);
-    next.insert("tickets", delta.next.as_str().to_string());
-
-    let mut handle = site
-        .blueprints(&actor, caller)
-        .map_err(|o| format!("blueprints: {}", o.line()))?;
-    let delta = handle
-        .delta(
-            cursors
-                .get("blueprints")
-                .map(|c| Cursor::new(c.clone()))
-                .as_ref(),
-            bound,
-        )
-        .map_err(|o| format!("blueprints: {}", o.line()))?;
-    for change in &delta.blueprints {
-        written += write_blueprint(dir, change, now)?;
-    }
-    for (no, comment) in &delta.comments {
-        written += put_note(dir, no.get(), comment, now, "issue")?;
-    }
-    mark(&mut cut, &mut newest, newest_blueprints(&delta), delta.more);
-    next.insert("blueprints", delta.next.as_str().to_string());
-
-    let mut handle = site
-        .code_host(&actor, caller)
-        .map_err(|o| format!("changes: {}", o.line()))?;
-    let delta = handle
-        .delta(
-            cursors
-                .get("changes")
-                .map(|c| Cursor::new(c.clone()))
-                .as_ref(),
-            bound,
-        )
-        .map_err(|o| format!("changes: {}", o.line()))?;
-    for digest in &delta.changes {
-        written += write_change(dir, digest, now, site)?;
-    }
-    for (no, comment) in &delta.comments {
-        written += put_note(dir, no.get(), comment, now, "pull")?;
-    }
-    mark(&mut cut, &mut newest, newest_changes(&delta), delta.more);
-    next.insert("changes", delta.next.as_str().to_string());
-
-    // `since`, which the ticket tools answer as `readUpTo`: how far the
-    // reads have come as a whole. A run that read all three through says
-    // the newest change time it delivered. A run with a read the bound cut
-    // says the oldest of the cut reads' newest times, for only up to there
-    // is everything surely read; the reads that came through whole wait
-    // with their newer times for the run after; a read cut that delivered
-    // no time holds the value outright. It never goes back behind
-    // the old value, so an old file or a quiet run keeps what it had.
-    let target = cut.iter().min().copied().or(newest);
-    let since = match target {
-        Some(i64::MIN) => old_since,
-        Some(t) => match old_since.as_deref().and_then(time::from_iso) {
-            Some(o) if o > t => old_since,
-            _ => Some(time::iso(t)),
-        },
-        None => old_since,
-    };
-
-    let mut file = Map::new();
-    for key in KEYS {
-        if let Some(c) = next.get(key) {
-            file.insert(key.into(), json!(c));
-        }
-    }
-    if let Some(s) = &since {
-        file.insert("since".into(), json!(s));
-    }
-    file.insert("read".into(), json!(now));
-    write_atomic(
-        &dir.join(CURSOR),
-        format!("{}\n", Value::Object(file)).as_bytes(),
-        0o600,
-        &Temp::Pid,
-    )
-    .map_err(|e| format!("{CURSOR} not written: {e}"))?;
-    Ok(written)
 }
 
 /// The number of a ticket whose key is one; a keyed ticket names no file.
@@ -218,28 +269,198 @@ fn key_number(key: &TicketKey) -> Option<u64> {
     }
 }
 
-/// The cursors of the last whole run, and the `since` the file holds. A
-/// file of the old form, or none, holds none of the read cursors: the
-/// three reads start over, and the `since` it carries stays until a whole
-/// run is through.
-fn load_cursors(dir: &Path) -> (BTreeMap<String, String>, Option<String>) {
-    let mut out = BTreeMap::new();
-    let Ok(body) = fs::read(dir.join(CURSOR)) else {
-        return (out, None);
-    };
-    let Some(Value::Object(file)) = serde_json::from_slice(&body).ok() else {
-        return (out, None);
-    };
-    for key in KEYS {
-        if let Some(c) = file.get(key).and_then(Value::as_str) {
-            out.insert(key.to_string(), c.to_string());
+/// A read that has not come through: since when, its last try, how many
+/// runs in a row, and why, null when the run was ended before it answered.
+/// While a try runs, `trying` is set and the rest is of the tries before it.
+struct Failing {
+    since: String,
+    last: String,
+    runs: u64,
+    why: Option<Why>,
+    trying: bool,
+}
+
+impl Failing {
+    fn failed(&mut self, why: Option<Why>) {
+        self.runs += 1;
+        self.why = why;
+        self.trying = false;
+    }
+}
+
+/// The cursor file, as the module's documentation names its keys.
+struct Kept {
+    cursors: BTreeMap<String, String>,
+    since: Option<String>,
+    read: Option<String>,
+    /// Up to where each read has surely read, in seconds: all its changes up
+    /// to there are in the files. None for one that never came through.
+    reached: BTreeMap<&'static str, i64>,
+    newest: Option<i64>,
+    failing: BTreeMap<String, Failing>,
+    /// The reads that came through whole in this run, and its time.
+    whole: Vec<String>,
+    now: i64,
+}
+
+impl Kept {
+    /// The file as it stands. One of 2.2, or older, names no place for a
+    /// read: each stands at its `since`. A file of the old form holds none of
+    /// the cursors either, so the three start over.
+    fn load(dir: &Path, now: &str) -> Kept {
+        let file = fs::read(dir.join(CURSOR))
+            .ok()
+            .and_then(|body| serde_json::from_slice::<Map<String, Value>>(&body).ok())
+            .unwrap_or_default();
+        let text = |v: Option<&Value>| v.and_then(Value::as_str).map(str::to_string);
+        let secs = |v: Option<&Value>| v.and_then(Value::as_str).and_then(time::from_iso);
+        let mut kept = Kept {
+            cursors: BTreeMap::new(),
+            since: text(file.get("since")),
+            read: text(file.get("read")),
+            reached: BTreeMap::new(),
+            newest: secs(file.get("newest")),
+            failing: BTreeMap::new(),
+            whole: Vec::new(),
+            now: time::from_iso(now).unwrap_or(i64::MAX),
+        };
+        let since = secs(file.get("since"));
+        kept.newest = kept.newest.max(since);
+        for read in READS {
+            if let Some(cursor) = text(file.get(read)) {
+                kept.cursors.insert(read.to_string(), cursor);
+            }
+            let place = secs(file.get("reached").and_then(|r| r.get(read)));
+            if let Some(place) = place.max(since) {
+                kept.reached.insert(read, place);
+            }
+            let Some(mark) = file.get("failing").and_then(|f| f.get(read)) else {
+                continue;
+            };
+            let (Some(from), Some(last)) = (text(mark.get("since")), text(mark.get("last"))) else {
+                continue;
+            };
+            // A mark of another time starts no streak: a whole run came after
+            // it, or no run has tried since long.
+            let read_after = secs(file.get("read")) > time::from_iso(&from);
+            let tried = time::from_iso(&last).unwrap_or(0);
+            if read_after || kept.now.saturating_sub(tried) > IN_A_ROW {
+                continue;
+            }
+            let mut failing = Failing {
+                since: from,
+                last,
+                runs: mark.get("runs").and_then(Value::as_u64).unwrap_or(1),
+                why: mark.get("why").and_then(|why| Why::deserialize(why).ok()),
+                trying: false,
+            };
+            // The run that tried it was ended in the middle of the try.
+            if mark.get("trying").and_then(Value::as_bool) == Some(true) {
+                failing.failed(None);
+            }
+            kept.failing.insert(read.to_string(), failing);
+        }
+        kept
+    }
+
+    fn tried(&mut self, read: &str, now: &str) {
+        let mark = self.failing.entry(read.to_string()).or_insert(Failing {
+            since: now.to_string(),
+            last: String::new(),
+            runs: 0,
+            why: None,
+            trying: true,
+        });
+        mark.last = now.to_string();
+        mark.trying = true;
+    }
+
+    /// A read whose items are written: its cursor moves. A read the bound cut
+    /// is surely read up to the newest time it delivered, and one that
+    /// delivered none stays where it was, for a blueprint carries a time only
+    /// when it closed.
+    fn came(&mut self, read: &'static str, came: Came) {
+        self.failing.remove(read);
+        self.cursors.insert(read.to_string(), came.next);
+        self.newest = self.newest.max(came.newest);
+        if !came.more {
+            self.whole.push(read.to_string());
+        } else if let Some(at) = came.newest {
+            let place = self.reached.entry(read).or_insert(at);
+            *place = at.max(*place);
         }
     }
-    let since = file
-        .get("since")
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    (out, since)
+
+    /// The file, written whole. `since` is the place of the read that is
+    /// furthest behind, and none while a read has never come through. A read
+    /// that came through whole has no change up to the newest one delivered
+    /// that is not in the files; it was asked after `now`, so what a later
+    /// read delivered beyond that is not said of it. `since` never goes back.
+    fn save(&mut self, dir: &Path) -> Result<(), String> {
+        if let Some(newest) = self.newest {
+            for read in READS {
+                if self.whole.iter().any(|whole| whole == read) {
+                    let place = self.reached.entry(read).or_insert(i64::MIN);
+                    *place = newest.min(self.now).max(*place);
+                }
+            }
+        }
+        let behind = READS
+            .iter()
+            .map(|read| self.reached.get(read).copied())
+            .min()
+            .flatten();
+        let old = self.since.as_deref().and_then(time::from_iso);
+        if behind > old {
+            self.since = behind.map(time::iso);
+        }
+        let since = behind.max(old);
+
+        let mut file = Map::new();
+        for (read, cursor) in &self.cursors {
+            file.insert(read.clone(), json!(cursor));
+        }
+        if let Some(since) = &self.since {
+            file.insert("since".into(), json!(since));
+        }
+        if let Some(read) = &self.read {
+            file.insert("read".into(), json!(read));
+        }
+        let ahead: Map<String, Value> = self
+            .reached
+            .iter()
+            .filter(|(_, at)| Some(**at) > since)
+            .map(|(read, at)| (read.to_string(), json!(time::iso(*at))))
+            .collect();
+        if !ahead.is_empty() {
+            file.insert("reached".into(), Value::Object(ahead));
+        }
+        if let Some(newest) = self.newest.filter(|at| Some(*at) > since) {
+            file.insert("newest".into(), json!(time::iso(newest)));
+        }
+        let failing: Map<String, Value> = self
+            .failing
+            .iter()
+            .map(|(read, m)| {
+                let mut mark =
+                    json!({"since": m.since, "last": m.last, "runs": m.runs, "why": m.why});
+                if m.trying {
+                    mark["trying"] = json!(true);
+                }
+                (read.clone(), mark)
+            })
+            .collect();
+        if !failing.is_empty() {
+            file.insert("failing".into(), Value::Object(failing));
+        }
+        write_atomic(
+            &dir.join(CURSOR),
+            format!("{}\n", Value::Object(file)).as_bytes(),
+            0o600,
+            &Temp::Pid,
+        )
+        .map_err(|e| format!("{CURSOR} not written: {e}"))
+    }
 }
 
 /// The newest change time the tickets delta delivered, its items and its
@@ -273,20 +494,6 @@ fn newest_changes(delta: &ChangeDelta) -> Option<i64> {
         .iter()
         .map(|(_, c)| c.edited.unwrap_or(c.created));
     items.chain(notes).max().map(|a| a.secs())
-}
-
-/// One read's answer into the run's: its newest delivered time joins the
-/// newest of all, and of a read the bound cut it joins the cut list too,
-/// whose oldest is as far as everything is surely read. A read cut that
-/// delivered no time joins the cut list at the floor, for a blueprint
-/// carries a time only when it closed and such a cut holds `since`.
-fn mark(cut: &mut Vec<i64>, newest: &mut Option<i64>, at: Option<i64>, more: bool) {
-    if more {
-        cut.push(at.unwrap_or(i64::MIN));
-    }
-    if let Some(t) = at {
-        *newest = Some(newest.map_or(t, |n| n.max(t)));
-    }
 }
 
 fn read_file(dir: &Path, number: u64) -> Map<String, Value> {
@@ -604,7 +811,7 @@ mod tests {
         run(dir, &mut FakeSite::new(world), NOW)
     }
 
-    fn read(dir: &Path, n: u64) -> Value {
+    fn read(dir: &Path, n: impl std::fmt::Display) -> Value {
         serde_json::from_slice(&fs::read(dir.join(format!("{n}.json"))).unwrap()).unwrap()
     }
 
@@ -745,13 +952,12 @@ mod tests {
         assert_eq!(c["since"], time::iso(1_000_000));
     }
 
-    // A read that fails ends the run before any cursor is written: since
-    // stands where the whole run before it left it.
+    // A read that fails leaves since where the whole run before left it.
     #[test]
     fn a_failed_read_leaves_since_where_it_was() {
         let d = TestDir::new("tickets-since-fail");
         run_fake(&d, &seeded()).unwrap();
-        let before = fs::read_to_string(d.join(CURSOR)).unwrap();
+        let before = read(&d, ".cursor");
         let w = seeded();
         let mut faults = tehas_ports::fake::Faulty::new(FakeSite::new(&w)).on(
             tehas_ports::fake::Op::CodeHost(tehas_ports::fake::CodeHostOp::Delta),
@@ -761,11 +967,338 @@ mod tests {
             run(&d, &mut faults, NOW).is_err(),
             "the failed read fails the run"
         );
-        assert_eq!(
-            fs::read_to_string(d.join(CURSOR)).unwrap(),
-            before,
-            "the failed run moves nothing"
+        for key in ["since", "read", "changes"] {
+            assert_eq!(read(&d, ".cursor")[key], before[key], "{key}");
+        }
+    }
+
+    /// Whether the read of the tickets wrote the item's file: the blueprints
+    /// of this world are the same items, and their read writes no labels.
+    fn by_tickets(dir: &Path, n: u64) -> bool {
+        dir.join(format!("{n}.json")).exists() && read(dir, n).get("labels").is_some()
+    }
+
+    /// The read each key of the cursor file stands for.
+    fn reads() -> [(&'static str, tehas_ports::fake::Op); 3] {
+        use tehas_ports::fake::{BlueprintsOp, CodeHostOp, Op, TicketsOp};
+        [
+            ("tickets", Op::Tickets(TicketsOp::Delta)),
+            ("blueprints", Op::Blueprints(BlueprintsOp::Delta)),
+            ("changes", Op::CodeHost(CodeHostOp::Delta)),
+        ]
+    }
+
+    /// A run at `now` in which `op` alone does not come through.
+    fn run_without_at(
+        dir: &Path,
+        world: &World,
+        op: tehas_ports::fake::Op,
+        now: &str,
+    ) -> Result<usize, String> {
+        let mut site = tehas_ports::fake::Faulty::new(FakeSite::new(world))
+            .on(op, tehas_ports::fake::Fault::TooLarge);
+        run(dir, &mut site, now)
+    }
+
+    fn run_without(dir: &Path, world: &World, op: tehas_ports::fake::Op) -> Result<usize, String> {
+        run_without_at(dir, world, op, NOW)
+    }
+
+    /// An issue, a plan and a change.
+    fn one_of_each() -> World {
+        World::new()
+            .named(REPO)
+            .ticket(5, |t| t.title("Issue"))
+            .blueprint(3, |b| b.title("Plan"))
+            .change(8, "fix/a", |c| c.title("Change"))
+    }
+
+    #[test]
+    fn what_comes_after_two_hundred_is_read_while_the_changes_fail() {
+        let d = TestDir::new("tickets-201");
+        let mut w = World::new().named(REPO);
+        for n in 1..=201 {
+            w = w.ticket(n, |t| t.title("Item"));
+        }
+        let changes = reads()[2].1;
+        assert!(run_without(&d, &w, changes).is_err());
+        assert!(by_tickets(&d, 200) && !by_tickets(&d, 201));
+        assert!(run_without(&d, &w, changes).is_err());
+        assert!(by_tickets(&d, 201), "the 201st never comes");
+    }
+
+    #[test]
+    fn a_list_that_fails_holds_up_itself_alone() {
+        for (list, op) in reads() {
+            let d = TestDir::new(&format!("tickets-alone-{list}"));
+            let w = one_of_each();
+            let why = run_without(&d, &w, op).unwrap_err();
+            assert!(why.starts_with(&format!("{list}: ")), "{why}");
+            assert_eq!(why.matches(": ").count(), 1, "{list} alone: {why}");
+            assert_eq!(by_tickets(&d, 5), list != "tickets", "{list} fails");
+            assert!(d.join("5.json").exists(), "{list} fails");
+            assert_eq!(d.join("8.json").exists(), list != "changes", "{list} fails");
+            for (other, _) in reads() {
+                let came = other != list;
+                let c = read(&d, ".cursor");
+                assert_eq!(c.get(other).is_some(), came, "{list} fails: {other} in {c}");
+                assert!(c.get("read").is_none(), "no run was whole: {c}");
+            }
+            assert!(run_fake(&d, &w).is_ok());
+            let healed = read(&d, ".cursor");
+            assert!(healed.get("failing").is_none(), "{healed}");
+            assert_eq!(healed["read"], NOW);
+            assert!(by_tickets(&d, 5) && read(&d, 8)["title"] == "Change");
+        }
+    }
+
+    // `since` is what the ticket tools answer as readUpTo.
+    #[test]
+    fn since_never_passes_the_list_that_fails() {
+        for (list, op) in reads() {
+            let d = TestDir::new(&format!("tickets-honest-{list}"));
+            let w = one_of_each();
+            run_fake(&d, &w).unwrap();
+            let old = time::iso(1_000_000);
+            assert_eq!(read(&d, ".cursor")["since"], old);
+            w.set_now(At::new(2_000_000));
+            let w = w
+                .ticket(6, |t| t.title("Later"))
+                .change(9, "fix/b", |c| c.title("Later"));
+            for _ in 0..2 {
+                assert!(run_without(&d, &w, op).is_err());
+                let c = read(&d, ".cursor");
+                assert_eq!(c["since"], old, "{list} fails: {c}");
+                assert_eq!(c["read"], NOW, "the last whole run: {c}");
+            }
+            // The others went on: nothing of theirs is read twice.
+            let came = run_fake(&d, &w).unwrap();
+            assert_eq!(came, 1, "{list}");
+            let c = read(&d, ".cursor");
+            assert_eq!(c["since"], time::iso(2_000_000), "{list} came: {c}");
+            assert_eq!(c.as_object().unwrap().len(), 5, "as 2.2 writes it: {c}");
+        }
+    }
+
+    #[test]
+    fn a_list_that_never_came_through_leaves_no_since() {
+        for (list, op) in reads() {
+            let d = TestDir::new(&format!("tickets-never-{list}"));
+            for _ in 0..2 {
+                assert!(run_without(&d, &one_of_each(), op).is_err());
+                let c = read(&d, ".cursor");
+                assert!(c.get("since").is_none(), "{list} never came: {c}");
+            }
+        }
+    }
+
+    // A list the bound cut and another that fails: `since` waits for both.
+    #[test]
+    fn since_waits_for_a_cut_list_beside_a_failing_one() {
+        let d = TestDir::new("tickets-cut-and-fail");
+        let mut w = one_of_each();
+        run_fake(&d, &w).unwrap();
+        w.set_now(At::new(2_000_000));
+        for n in 101..=501 {
+            w = w.ticket(n, |t| t.title("Item"));
+        }
+        w.set_now(At::new(3_000_000));
+        let w = w.ticket(6, |t| t.title("Later"));
+        assert!(run_without(&d, &w, reads()[2].1).is_err());
+        assert_eq!(read(&d, ".cursor")["since"], time::iso(1_000_000));
+        // The changes heal, the plans are cut once more: still not whole.
+        run_fake(&d, &w).unwrap();
+        assert_eq!(read(&d, ".cursor")["since"], time::iso(1_000_000));
+        run_fake(&d, &w).unwrap();
+        assert_eq!(read(&d, ".cursor")["since"], time::iso(3_000_000));
+    }
+
+    // The items go first, their cursor after them: a run that ends between
+    // the two reads them again, and an item written twice is as it was.
+    #[test]
+    fn a_run_that_ends_before_the_cursor_is_written_loses_nothing() {
+        let d = TestDir::new("tickets-crash");
+        let w = seeded();
+        run_fake(&d, &w).unwrap();
+        let files = || [3, 5, 8, 9].map(|n| fs::read_to_string(d.join(format!("{n}.json"))).ok());
+        let once = files();
+        fs::remove_file(d.join(CURSOR)).unwrap();
+        run_fake(&d, &w).unwrap();
+        assert_eq!(files(), once, "written twice");
+
+        // The disk refuses one item: its list's cursor waits for it.
+        let d = TestDir::new("tickets-crash-item");
+        fs::create_dir_all(d.join("8.json/in-the-way")).unwrap();
+        let why = run_fake(&d, &w).unwrap_err();
+        assert!(why.contains("#8 not written"), "{why}");
+        let c = read(&d, ".cursor");
+        assert!(c.get("changes").is_none(), "{c}");
+        assert!(c.get("tickets").is_some(), "{c}");
+        fs::remove_dir_all(d.join("8.json")).unwrap();
+        run_fake(&d, &w).unwrap();
+        assert_eq!(read(&d, 8)["title"], "A change");
+    }
+
+    // What this release writes while a list fails, read by the program of
+    // 2.2: that program passes this law too. It goes on from the cursors it
+    // finds, starts the list that has none over, and drops the keys it does
+    // not know.
+    #[test]
+    fn a_file_with_a_failing_list_is_read_on() {
+        let d = TestDir::new("tickets-way-back");
+        let w = one_of_each();
+        run_fake(&d, &w).unwrap();
+        let whole = read(&d, ".cursor");
+        for n in [5, 3, 8] {
+            fs::remove_file(d.join(format!("{n}.json"))).unwrap();
+        }
+        let failing = json!({"tickets": whole["tickets"], "blueprints": whole["blueprints"],
+            "since": whole["since"], "newest": time::iso(1_000_001),
+            "reached": {"tickets": time::iso(1_000_001)},
+            "failing": {"changes": {"since": NOW, "last": NOW, "runs": 3, "why": {"unread": "too-large"}}}});
+        fs::write(d.join(CURSOR), failing.to_string()).unwrap();
+        assert_eq!(run_fake(&d, &w).unwrap(), 1);
+        assert_eq!(read(&d, 8)["title"], "Change");
+        let c = read(&d, ".cursor");
+        assert_eq!(c.as_object().unwrap().len(), 5, "{c}");
+        assert_eq!(c["changes"], whole["changes"]);
+    }
+
+    // A mark that a whole run came after, or that no run has touched for an
+    // hour, is of another time: 2.2 may have read well since. The streak
+    // starts again, and does not say it failed all along.
+    #[test]
+    fn an_old_mark_starts_a_new_streak() {
+        let d = TestDir::new("tickets-old-mark");
+        let w = one_of_each();
+        let changes = reads()[2].1;
+        let tries = |c: &Value| {
+            (
+                c["failing"]["changes"]["since"].clone(),
+                c["failing"]["changes"]["runs"].clone(),
+            )
+        };
+        let (first, next) = ("2026-11-21T12:00:00Z", "2026-11-21T12:05:00Z");
+        assert!(run_without_at(&d, &w, changes, first).is_err());
+        assert!(run_without_at(&d, &w, changes, next).is_err());
+        assert_eq!(tries(&read(&d, ".cursor")), (json!(first), json!(2)));
+        let kept = read(&d, ".cursor");
+
+        // Two days later: 2.2 ran between, failed itself and wrote nothing.
+        let later = "2026-11-23T12:00:00Z";
+        assert!(run_without_at(&d, &w, changes, later).is_err());
+        assert_eq!(tries(&read(&d, ".cursor")), (json!(later), json!(1)));
+
+        // A whole run stands in the file after the mark.
+        let mut whole = kept.clone();
+        whole["read"] = json!("2026-11-21T12:06:00Z");
+        fs::write(d.join(CURSOR), whole.to_string()).unwrap();
+        let soon = "2026-11-21T12:10:00Z";
+        assert!(run_without_at(&d, &w, changes, soon).is_err());
+        assert_eq!(tries(&read(&d, ".cursor")), (json!(soon), json!(1)));
+    }
+
+    // The poll ends a run that takes too long, in the middle of a read.
+    #[test]
+    fn a_run_that_is_ended_in_a_read_counts_as_its_failure() {
+        let d = TestDir::new("tickets-ended");
+        run_fake(&d, &one_of_each()).unwrap();
+        for runs in 1..=2 {
+            let mut asked = Vec::new();
+            let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                each_read(&d, NOW, |read, from| {
+                    asked.push(read.to_string());
+                    assert!(read != "tickets", "the run is ended here");
+                    Ok(Came {
+                        next: from.unwrap().as_str().to_string(),
+                        newest: None,
+                        more: false,
+                    })
+                })
+            }));
+            assert!(ended.is_err());
+            let c = read(&d, ".cursor");
+            let mark = &c["failing"]["tickets"];
+            let ended = u64::from(mark["trying"] == true);
+            assert_eq!(mark["runs"].as_u64().unwrap() + ended, runs, "{c}");
+            // The next run asks the others before the one that failed.
+            assert_eq!(asked.len(), if runs == 1 { 1 } else { 3 }, "{asked:?}");
+        }
+    }
+
+    // An outage marked all three; then the first two hang for good. The third
+    // is well again, and is asked once each of them has had its try.
+    #[test]
+    fn a_healed_list_is_asked_soon_though_two_others_hang() {
+        let d = TestDir::new("tickets-two-hang");
+        let marks: Map<String, Value> = READS
+            .iter()
+            .map(|read| {
+                let at = "2026-11-21T11:59:00Z";
+                (
+                    read.to_string(),
+                    json!({"since": at, "last": at, "runs": 1}),
+                )
+            })
+            .collect();
+        fs::write(d.join(CURSOR), json!({"failing": marks}).to_string()).unwrap();
+        let mut first = Vec::new();
+        for now in [
+            "2026-11-21T12:00:00Z",
+            "2026-11-21T12:05:00Z",
+            "2026-11-21T12:10:00Z",
+        ] {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                each_read(&d, now, |read, _| {
+                    first.push(read.to_string());
+                    panic!("the run is ended here")
+                })
+            }));
+        }
+        assert_eq!(first, READS);
+    }
+
+    // What the health file reads while a try runs: the failures before it, and
+    // the reason of the last one.
+    #[test]
+    fn a_try_that_runs_is_no_failure_yet_and_keeps_the_reason() {
+        let d = TestDir::new("tickets-trying");
+        let w = one_of_each();
+        assert!(run_without(&d, &w, reads()[2].1).is_err());
+        let failed = read(&d, ".cursor")["failing"]["changes"].clone();
+        let mut during = Value::Null;
+        let _ = each_read(&d, NOW, |list, _| {
+            if list == "changes" {
+                during = read(&d, ".cursor")["failing"]["changes"].clone();
+            }
+            Err(Outcome::SignedOut.into())
+        });
+        assert_eq!(during["runs"], 1, "{during}");
+        assert_eq!(during["why"], failed["why"], "{during}");
+        let after = read(&d, ".cursor")["failing"]["changes"].clone();
+        assert_eq!(after["runs"], 2, "{after}");
+        assert!(after.get("trying").is_none(), "{after}");
+    }
+
+    #[test]
+    fn no_text_of_the_site_reaches_the_cursor_file() {
+        let d = TestDir::new("tickets-secret");
+        let secret = "ghp_plantedplantedplantedplanted0001";
+        let w = one_of_each().change(9, "fix/b", |c| c.title(secret).body(secret));
+        fs::create_dir_all(d.join("9.json/in-the-way")).unwrap();
+        let mut faults = tehas_ports::fake::Faulty::new(FakeSite::new(&w))
+            .on(reads()[0].1, tehas_ports::fake::Fault::Malformed);
+        let why = run(&d, &mut faults, NOW).unwrap_err();
+        let c = read(&d, ".cursor");
+        assert_eq!(c["failing"].as_object().unwrap().len(), 2, "{c}");
+        assert!(
+            !c.to_string().contains("planted") && !why.contains("planted"),
+            "{c} {why}"
         );
+        let known =
+            serde_json::to_value(tehas_ports::Outcome::Unread(tehas_ports::Unread::Malformed));
+        assert_eq!(c["failing"]["tickets"]["why"], known.unwrap());
+        assert_eq!(c["failing"]["changes"]["why"], "not-written");
     }
 
     // A ticket that is part of another keeps the parent the read names in
@@ -845,7 +1378,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_read_keeps_what_was_written_and_the_cursors_before_it() {
+    fn a_failed_read_keeps_what_was_written() {
         let d = TestDir::new("tickets-fail");
         let w = seeded();
         let mut faults = tehas_ports::fake::Faulty::new(FakeSite::new(&w)).on(
@@ -855,7 +1388,6 @@ mod tests {
         let r = run(&d, &mut faults, NOW);
         assert!(r.is_err(), "the change read fails the run");
         assert!(d.join("5.json").exists(), "the ticket read stays written");
-        assert!(!d.join(CURSOR).exists(), "the cursors stay behind");
     }
 
     // tehas's own output: its bytes are pinned, so the move of the reads

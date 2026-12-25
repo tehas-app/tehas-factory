@@ -73,6 +73,16 @@ const POLL_FILE_BOUND: u64 = tehas_core::file::READ_BOUND;
 /// The last read of the epics is not believed after this: `tehasbot status`
 /// writes it at least every five minutes while the polls run.
 const EPICS_MAX_AGE: i64 = 600;
+/// A list of tickets is said not to come through from this many runs of
+/// `console tickets` in a row on: a single failure is most often gone at the
+/// next.
+const TICKETS_FAILED_RUNS: i64 = 2;
+/// The mark of a failing list is not believed when no run has tried the list
+/// for this long: `console tickets` starts its count again then too.
+const TICKETS_MAX_AGE: i64 = 3600;
+/// A try of a list still marked as running after this was ended in the
+/// middle: `tehasbot status` gives the whole run 60 seconds.
+const TICKETS_TRY_MAX: i64 = 90;
 /// The most issues the output line names of those labelled `epic` with no
 /// sub-issues; `checks.epics` lists them all.
 const UNLINKED_SAID: usize = 5;
@@ -1730,6 +1740,63 @@ fn joined(v: &J) -> String {
         .join(", ")
 }
 
+/// The line of the ticket lists that do not come through, from the cursor
+/// file of `console tickets`, or None. The MCP server's two ticket tools are
+/// the only readers of what the lists fill, so it is asked only while the
+/// server is on. The outcome is read as an outcome and said in its own fixed
+/// words: no text in that file is passed on.
+fn ticket_lists_line(home: &Path, now: i64) -> Option<String> {
+    let file = poll_file(&home.join("mcp/tickets/.cursor.json"));
+    let at = |v: &J| v.as_str().and_then(time::from_iso);
+    let lists = [
+        ("tickets", "the issues"),
+        ("blueprints", "the plans"),
+        ("changes", "the pull requests"),
+    ];
+    let mut of_an_item = false;
+    let said: Vec<String> = lists
+        .iter()
+        .filter_map(|(list, named)| {
+            let mark = file.get("failing").get(list);
+            let since = at(mark.get("since"))?;
+            let age = now - at(mark.get("last"))?;
+            let old = age > TICKETS_MAX_AGE;
+            // A try that runs is no failure yet, one that was ended is.
+            let ended = mark.get("trying").is_true() && age > TICKETS_TRY_MAX;
+            let needed = TICKETS_FAILED_RUNS - i64::from(ended);
+            let once = mark.get("runs").cmp(&J::num(needed as f64)).is_lt();
+            // A run that read all three came after the mark.
+            if old || once || at(file.get("read")).is_some_and(|read| read > since) {
+                return None;
+            }
+            let why = if ended { &NULL } else { mark.get("why") };
+            let why = match serde_json::from_str::<tehas_ports::Outcome>(&why.dump()) {
+                Ok(outcome) => {
+                    of_an_item |= matches!(outcome, tehas_ports::Outcome::Unread(_));
+                    outcome.line()
+                }
+                Err(_) if why.as_str() == Some("not-written") => "a file could not be written",
+                Err(_) => "the read did not end",
+            };
+            Some(format!(
+                "{named} have not come through since {} ({why})",
+                time::iso(since)
+            ))
+        })
+        .collect();
+    // The plugin's log names an item in some of these cases, not in all.
+    let log = match of_an_item {
+        true => " The adapter host's log may name the item.",
+        false => "",
+    };
+    (!said.is_empty()).then(|| {
+        format!(
+            "factory_ticket and factory_tickets of the MCP server answer from older copies: {}.{log} Until they do, many polls can take longer.",
+            said.join(", ")
+        )
+    })
+}
+
 /// The line of idle polls over their budget: the figures over it and the
 /// budget, then from the store's answer what each of those figures measured,
 /// in the unit of the budget, and how many of the polls were over it.
@@ -1914,6 +1981,10 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
     // No probe was made: no entry, and no warning raised from one.
     let mcp = g.mcp.as_deref().and_then(J::parse).unwrap_or(J::Null);
     let mcp_silent = mcp.get("on").is_true() && !mcp.get("answers").is_true();
+    // A server that does not answer answers from no copies, and is said itself.
+    let ticket_lists = (mcp.get("on").is_true() && !mcp_silent)
+        .then(|| ticket_lists_line(home, now))
+        .flatten();
     // The cleaner's record of its last upkeep, which is what makes the backup.
     let upkeep = match read(&Home::new(home).state(State::Upkeep)) {
         Some(u) if matches!(u.get("ok"), J::Bool(_)) => obj(vec![
@@ -2051,6 +2122,7 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
         || over_budget
         || !unlinked.is_empty()
         || mcp_silent
+        || ticket_lists.is_some()
         || github_out
         || held_line.is_some()
         || test_line.is_some()
@@ -2171,6 +2243,10 @@ fn report(home: &Path, g: &Given, now: i64) -> J {
                 ago(backup.get("ageSeconds"))
             ),
         }
+    } else if let Some(line) = ticket_lists {
+        // Before the budget: a list that does not come through can be what
+        // makes the polls slow.
+        line
     } else if over_budget {
         over_budget_line(
             &poll_cost,
@@ -3794,6 +3870,213 @@ mod tests {
         let r = h.report(&Given::default());
         assert_eq!(r.at(&["checks", "mcp"]), &J::Null);
         assert_eq!(r.get("status").text(), "pass");
+    }
+
+    /// A cursor file of the ticket reads with these entries under `failing`.
+    fn ticket_reads(h: &Home, read: &str, lists: &[(&str, u32, &str, &str)]) {
+        let dir = h.at().root().join("mcp/tickets");
+        fs::create_dir_all(&dir).unwrap();
+        let lists: Vec<String> = lists
+            .iter()
+            .map(|(list, runs, last, why)| {
+                format!(r#""{list}":{{"since":"2026-10-17T13:20:00Z","last":"{last}","runs":{runs},"why":{why}}}"#)
+            })
+            .collect();
+        fs::write(
+            dir.join(".cursor.json"),
+            format!(
+                r#"{{"read":"{read}","tickets":"c","failing":{{{}}}}}"#,
+                lists.join(",")
+            ),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_ticket_list_that_does_not_come_through_is_named() {
+        let h = home("ticket-lists");
+        let with = |l: Liveness| Given {
+            mcp: Some(mcp_check(&l).dump()),
+            poll_over: Some(r#"["wall"]"#.to_string()),
+            poll_budget: Some("wall=30".to_string()),
+            ..Given::default()
+        };
+        let say = |l: Liveness| said(&h.report(&with(l)));
+        let too_large =
+            serde_json::to_string(&tehas_ports::Outcome::Unread(tehas_ports::Unread::TooLarge))
+                .unwrap();
+        let (before, last) = ("2026-10-17T13:19:00Z", "2026-10-17T13:59:00Z");
+        let plain = say(Liveness::Answers);
+        ticket_reads(&h, before, &[("changes", 1, last, &too_large)]);
+        assert_eq!(say(Liveness::Answers), plain, "one failure says nothing");
+        ticket_reads(&h, before, &[("changes", 2, last, &too_large)]);
+        assert_eq!(
+            say(Liveness::Answers),
+            ("warn".into(), "factory_ticket and factory_tickets of the MCP server answer from older copies: the pull requests have not come through since 2026-10-17T13:20:00Z (an item is too large to read whole). The adapter host's log may name the item. Until they do, many polls can take longer.".into())
+        );
+        ticket_reads(
+            &h,
+            before,
+            &[
+                ("tickets", 9, last, &too_large),
+                ("blueprints", 2, last, r#""not-written""#),
+            ],
+        );
+        let (_, line) = say(Liveness::Answers);
+        assert!(line.contains("the issues have not"), "{line}");
+        assert!(line.contains("the plans have not"), "{line}");
+        assert!(!line.contains("pull requests"), "{line}");
+        // The server off, a mark no run has touched for an hour, a whole run
+        // after the mark, and no mark: none is said.
+        assert_eq!(say(Liveness::Off), plain);
+        assert_eq!(say(Liveness::Silent("no answer".into())), plain);
+        ticket_reads(
+            &h,
+            before,
+            &[("changes", 9, "2026-10-17T12:59:00Z", &too_large)],
+        );
+        assert_eq!(say(Liveness::Answers), plain, "an old mark");
+        ticket_reads(
+            &h,
+            "2026-10-17T13:30:00Z",
+            &[("changes", 9, last, &too_large)],
+        );
+        assert_eq!(say(Liveness::Answers), plain, "a whole run after it");
+        ticket_reads(&h, last, &[]);
+        assert_eq!(say(Liveness::Answers), plain, "all well");
+    }
+
+    /// With no other fault: the line alone is what makes the status `warn`.
+    fn ticket_lists_said(h: &Home) -> (String, String) {
+        said(&h.report(&Given {
+            mcp: Some(mcp_check(&Liveness::Answers).dump()),
+            ..Given::default()
+        }))
+    }
+
+    #[test]
+    fn a_ticket_list_that_does_not_come_through_is_a_warning_by_itself() {
+        let h = home("ticket-warn");
+        assert_eq!(ticket_lists_said(&h).0, "pass");
+        let last = "2026-10-17T13:59:00Z";
+        ticket_reads(&h, "", &[("changes", 2, last, r#""not-written""#)]);
+        let (status, line) = ticket_lists_said(&h);
+        assert_eq!(status, "warn", "{line}");
+        assert!(line.contains("the pull requests have not"), "{line}");
+    }
+
+    #[test]
+    fn the_adapter_host_s_log_is_named_only_where_an_item_can_be_the_cause() {
+        use tehas_ports::{At, Outcome, Passing, Pool, Sent, Unread};
+        let h = home("ticket-log");
+        let last = "2026-10-17T13:59:00Z";
+        let word = |outcome: Outcome| serde_json::to_string(&outcome).unwrap();
+        for (why, item) in [
+            (word(Outcome::Unread(Unread::TooLarge)), true),
+            (word(Outcome::Unread(Unread::Cut)), true),
+            (word(Outcome::SignedOut), false),
+            (word(Outcome::Forbidden), false),
+            (
+                word(Outcome::Spent {
+                    pool: Pool::Calls,
+                    until: At::new(NOW),
+                }),
+                false,
+            ),
+            (
+                word(Outcome::Unavailable {
+                    why: Passing::Timeout,
+                    sent: Sent::No,
+                }),
+                false,
+            ),
+            (r#""not-written""#.to_string(), false),
+            ("null".to_string(), false),
+        ] {
+            ticket_reads(&h, "", &[("changes", 2, last, &why)]);
+            let (_, line) = ticket_lists_said(&h);
+            assert!(line.contains("the pull requests have not"), "{line}");
+            assert_eq!(line.contains("log"), item, "{why}: {line}");
+            assert!(line.ends_with("many polls can take longer."), "{line}");
+        }
+    }
+
+    // `runs` holds the tries that failed. One that runs is none yet; one that
+    // is still marked when its run must have ended was ended in the middle.
+    #[test]
+    fn a_try_of_a_ticket_list_is_a_failure_once_its_run_must_have_ended() {
+        let h = home("ticket-trying");
+        let (now, before) = ("2026-10-17T14:00:00Z", "2026-10-17T13:55:00Z");
+        let trying = |runs: u32, last: &str| {
+            let why = r#"{"Unread":"TooLarge"},"trying":true"#;
+            ticket_reads(&h, "", &[("changes", runs, last, why)]);
+            ticket_lists_said(&h)
+        };
+        assert_eq!(trying(1, now).0, "pass", "one failure and a try");
+        assert!(trying(2, now)
+            .1
+            .contains("(an item is too large to read whole)"));
+        assert!(trying(1, before).1.contains("(the read did not end)"));
+        assert_eq!(trying(0, before).0, "pass", "one that was ended");
+    }
+
+    #[test]
+    fn a_text_in_the_place_of_the_outcome_is_not_said() {
+        let h = home("ticket-secret");
+        let g = Given {
+            mcp: Some(mcp_check(&Liveness::Answers).dump()),
+            ..Given::default()
+        };
+        let last = "2026-10-17T13:59:00Z";
+        for why in [
+            r#""ghp_planted""#,
+            r#"{"unread":"ghp_planted"}"#,
+            r#"{"planted":1}"#,
+        ] {
+            ticket_reads(&h, last, &[]);
+            ticket_reads(
+                &h,
+                "2026-10-17T13:19:00Z",
+                &[("changes", 2, last, why), ("planted", 2, last, why)],
+            );
+            let r = h.report(&g);
+            assert!(said(&r).1.contains("the pull requests have not"), "{r:?}");
+            assert!(!r.dump().contains("planted"), "{}", r.dump());
+        }
+    }
+
+    #[test]
+    fn a_graver_line_is_said_before_the_ticket_lists() {
+        let h = home("ticket-graver");
+        let g = Given {
+            mcp: Some(mcp_check(&Liveness::Answers).dump()),
+            ..Given::default()
+        };
+        let last = "2026-10-17T13:59:00Z";
+        ticket_reads(
+            &h,
+            "2026-10-17T13:19:00Z",
+            &[("changes", 2, last, r#""not-written""#)],
+        );
+        assert!(said(&h.report(&g)).1.contains("the pull requests have not"));
+        let no_backup = Given {
+            backup: Some(r#"{"newest":null}"#.into()),
+            ..g
+        };
+        assert!(said(&h.report(&no_backup))
+            .1
+            .starts_with("There is no backup"));
+        h.write(State::Limit, "not a limit");
+        assert!(said(&h.report(&no_backup)).1.starts_with("Nothing starts:"));
+        h.write(State::Pause, "not a flag");
+        assert_eq!(said(&h.report(&no_backup)).1, "The factory is paused.");
+        h.write(
+            Live::Status,
+            r#"{"generatedAt":"2026-10-17T12:00:10Z","queued":[],"running":[],"awaiting":[],"stopped":[]}"#,
+        );
+        assert!(said(&h.report(&no_backup))
+            .1
+            .starts_with("The queue snapshot is"));
     }
 
     #[test]
