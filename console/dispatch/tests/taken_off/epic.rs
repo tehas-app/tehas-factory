@@ -21,7 +21,7 @@ fn part(
 }
 
 /// `world` with `turns` of `tehas:ready` on epic 5.
-fn on_epic(world: Fake, turns: &[Turn]) -> Fake {
+pub(super) fn on_epic(world: Fake, turns: &[Turn]) -> Fake {
     let ready = Mark::Act(Act::Approve);
     let now = tehas_core::time::now();
     let event = |&(who, ago, on): &Turn| {
@@ -43,7 +43,7 @@ fn on_epic(world: Fake, turns: &[Turn]) -> Fake {
     world.ticket(5, |t| events.into_iter().fold(t, |t, e| t.seeded(e)))
 }
 
-fn close_epic(world: Fake) -> Fake {
+pub(super) fn close_epic(world: Fake) -> Fake {
     world.ticket(5, |t| t.closed(tehas_ports::CloseReason::Done))
 }
 
@@ -86,6 +86,52 @@ fn a_label_taken_off_the_epic_ends_the_approval_of_a_part_that_ran() {
         under(closed, &[(FACTORY, 300, false)], &[], None, 1);
         under(closed, &[("alice", 700, false)], &[], None, 1);
     }
+}
+
+/// A cycle that ran as a retry rests on the approval of the first one: the
+/// label taken off the epic ends it for the planning session its park is owed.
+#[test]
+fn a_label_taken_off_the_epic_ends_the_approval_a_retry_rests_on() {
+    let gone = format!("{READY} was taken off its epic #5 by 'alice'");
+    let (end, reason) = VAGUE;
+    let now = tehas_core::time::now();
+    for off in [&[][..], &[("alice", 300, false)]] {
+        let more = |w: Fake| {
+            let question = park_body(&[" ", " "]);
+            let asked = At::new(now - 350);
+            on_epic(w, off).ticket(7, |t| t.note(4002, FACTORY, asked, &question))
+        };
+        let root = (READY, None);
+        let (w, _served, _) = parked_in(From::Epic, root, &[], VAGUE, &[], 0, more);
+        // One more cycle, 400 seconds back: a retry on the same approval that
+        // parked the same way.
+        let (retried, at) = ((now - 450).to_string(), first_approval(&w));
+        let sum = wsum();
+        let mut row = vec!["approval-record", "7", "--at", &retried, "--by", "alice"];
+        row.extend(["--how", "outage-retry", "--rests-issue-at", &at]);
+        row.extend(["--body-sha", &sum]);
+        let r = w.store_at(now - 450, &row);
+        assert_eq!(r.rc, 0, "{}", r.out);
+        w.t_started(7, Some(now - 400), &[]);
+        let ended = w.sh(&format!(
+            "flock -w 5 \"$T_CYCLES/7.lock\" \"$T/store-bin\" cycle-end 7 --attempt 2 {end} --parked"
+        ));
+        assert_eq!(ended.rc, 0, "{}", ended.out);
+        w.t_park(7, reason, "4002", &[]);
+        let out = w.poll().out;
+        assert_eq!(w.started(), "", "{out}");
+        assert_eq!(w.plan_calls().contains('7'), off.is_empty(), "{out}");
+        assert_eq!(out.matches(&gone).count(), off.len(), "{out}");
+    }
+}
+
+/// When issue 7 was first approved, as the store has it.
+fn first_approval(w: &World) -> String {
+    let at = &w.row(&["approval-current", "7"])["current"]["at"];
+    let at = at
+        .as_i64()
+        .or_else(|| tehas_core::time::from_iso(at.as_str()?));
+    at.expect("a time").to_string()
 }
 
 /// A person's later label on the epic or on the part gives the approval anew.
@@ -143,6 +189,17 @@ fn a_label_put_on_the_part_and_taken_off_again_brings_nothing_back() {
         assert_eq!(w.started(), "", "{out}");
         assert!(!w.plan_calls().contains('7'), "{out}");
         assert_eq!((n, out.matches(&gone).count()), (1, 1), "{out}");
+    }
+}
+
+/// Of the removals on the part and on its epic the newest counts: a label put
+/// on the epic between the two and taken off again brings nothing back.
+#[test]
+fn the_newest_removal_of_the_part_and_its_epic_counts() {
+    let gone = format!("{READY} was taken off its epic #5 by 'alice'");
+    let epic = [("alice", 200, true), ("alice", 100, false)];
+    for closed in [false, true] {
+        under(closed, &epic, &[("alice", 300, false)], Some(&gone), 1);
     }
 }
 
@@ -332,9 +389,28 @@ fn a_part_stops_with_the_label_it_was_started_on() {
 
 const REFINE_PIN: &str = "LA_act_refine";
 
+/// `world` with issue 7 a part of epic 6 and no longer of 5, each with alice's
+/// approval of 700 seconds back.
+fn moved(world: Fake) -> Fake {
+    let ready = Mark::Act(Act::Approve);
+    let now = tehas_core::time::now();
+    let on = |id: &str| {
+        let mut e = credited_mark(&world, ready.clone(), "alice", now - 700, READY_PIN);
+        e.event_id = Some(tehas_ports::EventId::new(id));
+        e
+    };
+    let (old, new) = (on("E-epic-700"), on("E-epic-6"));
+    let part = world.key(7);
+    let world = world.ticket(5, |t| t.title("Five").text("The epic.").seeded(old));
+    world.ticket(6, |t| {
+        let t = t.title("Six").text("The other epic.");
+        t.seeded(new).part(part)
+    })
+}
+
 /// A road on which a planning session goes on with no act of a person.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Road {
+pub(super) enum Road {
     /// The millwright's reply to its question.
     Reply,
     /// Its own turn, which was refused beside another one and waited.
@@ -345,16 +421,26 @@ const ROADS: [Road; 2] = [Road::Reply, Road::Turn];
 
 /// What a session of issue 7 was opened on.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum On {
+pub(super) enum On {
     /// The planning label, put on by this account.
     Label(&'static str),
     /// The same, on a site whose clock is behind the host's: the factory took
     /// it off a second before the session was opened.
     Behind(&'static str),
+    /// The same, taken off by the factory this many seconds back by the site's
+    /// clock, or not at all in the history ([`NO_TIME`]).
+    Taken(&'static str, i64),
+    /// The same, the label taken off in the second the session was opened.
+    Same(&'static str),
+    /// The millwright's, put on a minute after the session was opened by the
+    /// clock of the host, and one of alice's that an older session used up.
+    Slow,
     /// The park of a cycle that began on alice's label on the epic.
     ParkOfEpic,
     /// The park of a cycle that began on hers on the issue.
     ParkOfOwn,
+    /// The park of a cycle that began on her comment on the issue.
+    ParkOfComment,
     /// No label at all.
     Nothing,
 }
@@ -363,13 +449,46 @@ enum On {
 /// `epic` the turns of the ready label on epic 5 and `turns` those on the
 /// issue, a part of the epic when `part` says so; and what a poll said.
 fn session(road: Road, on: On, epic: &[Turn], turns: &[Turn], part: bool) -> (bool, String) {
+    session_in(road, on, epic, turns, part, With::default())
+}
+
+/// What else is so of a [`session`].
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct With {
+    /// The issue alice wrote a hold comment on, and how many seconds back. A
+    /// program manages the host then.
+    pub hold: Option<(u64, i64)>,
+    /// The record names the label event the session was opened on.
+    pub named: bool,
+    /// Issue 7 is a part of epic 6 now, which alice approved too.
+    pub moved: bool,
+    /// Epic 5 is closed.
+    pub closed: bool,
+    /// The turn that waits is the reply of this account, given this many
+    /// seconds back.
+    pub replied: Option<(&'static str, i64)>,
+    /// The host takes an approval by comment.
+    pub comments: bool,
+    /// Epic 5 does not carry the label that its history has on.
+    pub bare: bool,
+}
+
+/// [`session`] of a host and a site as `with` says.
+pub(super) fn session_in(
+    road: Road,
+    on: On,
+    epic: &[Turn],
+    turns: &[Turn],
+    part: bool,
+    with: With,
+) -> (bool, String) {
     let now = tehas_core::time::now();
     let marks = match road {
         Road::Reply => vec![State::NeedsPerson, State::Question],
         Road::Turn => vec![State::Planning],
     };
     let marks: Vec<_> = marks.into_iter().map(Mark::State).collect();
-    let world = match part {
+    let world = match part && !with.moved {
         true => site_with(&marks, From::Epic, &[700], turns),
         false => site_with(&marks, From::Comment, &[], turns),
     };
@@ -387,13 +506,38 @@ fn session(road: Road, on: On, epic: &[Turn], turns: &[Turn], part: bool) -> (bo
             t.closed(tehas_ports::CloseReason::NotPlanned)
         });
     let plan = plan_mark(&world);
+    let mut opened_on = String::new();
     let world = match on {
-        On::Label(who) | On::Behind(who) => {
-            let ago = if on == On::Label(who) { 499 } else { 501 };
-            let put_on = credited_mark(&world, plan.clone(), who, now - 520, PLAN_PIN);
+        On::Label(who) | On::Behind(who) | On::Same(who) | On::Taken(who, _) => {
+            let ago = match on {
+                On::Label(_) => 499,
+                On::Behind(_) => 501,
+                On::Taken(_, ago) => ago,
+                _ => 500,
+            };
+            let on_since = if let On::Taken(..) = on { 590 } else { 520 };
+            let put_on = credited_mark(&world, plan.clone(), who, now - on_since, PLAN_PIN);
+            opened_on = put_on.event_id.clone().unwrap().as_str().to_string();
             let mut off = credited_mark(&world, plan.clone(), FACTORY, now - ago, PLAN_PIN);
             off.what = Happened::Unmarked(plan);
-            world.ticket(7, |t| t.seeded(put_on).seeded(off))
+            let world = world.ticket(7, |t| t.seeded(put_on));
+            match ago {
+                NO_TIME => world,
+                _ => world.ticket(7, |t| t.seeded(off)),
+            }
+        }
+        On::Slow => {
+            let turns = [("alice", 900, true), (FACTORY, 890, false)];
+            let newer = [(MILL, 440, true), (FACTORY, 430, false)];
+            let events = turns.into_iter().chain(newer).map(|(who, ago, on)| {
+                let mut e = credited_mark(&world, plan.clone(), who, now - ago, PLAN_PIN);
+                if !on {
+                    e.what = Happened::Unmarked(plan.clone());
+                }
+                e
+            });
+            let events: Vec<_> = events.collect();
+            world.ticket(7, |t| events.into_iter().fold(t, |t, e| t.seeded(e)))
         }
         // A label of hers that an older session used up.
         On::ParkOfEpic => {
@@ -406,8 +550,30 @@ fn session(road: Road, on: On, epic: &[Turn], turns: &[Turn], part: bool) -> (bo
         }
         _ => world,
     };
+    let world = match with.moved {
+        true => moved(world),
+        false => world,
+    };
     let world = on_epic(world, epic);
-    let (w, _served) = host(&world, From::Epic);
+    let world = if with.bare {
+        world.ticket(5, |t| t.title(BARE))
+    } else {
+        world
+    };
+    let world = if with.closed {
+        close_epic(world)
+    } else {
+        world
+    };
+    if let Some((n, ago)) = with.hold {
+        super::held::said_by(&world, n, credited(&world, "alice"), ago, &[HOLD]);
+    }
+    let from = [From::Epic, From::Comment];
+    let from = if with.comments { &from[..] } else { &from[..1] };
+    let (w, _served) = host_of(&world, from);
+    if with.hold.is_some() {
+        super::held::manage(&w);
+    }
     bot_by_login(&w);
     let refine = tehas_core::label_pins::GRANTING[2];
     let pins = [
@@ -426,15 +592,19 @@ fn session(road: Road, on: On, epic: &[Turn], turns: &[Turn], part: bool) -> (bo
     let brief = w.home.join("brief.md");
     std::fs::write(&brief, "Seven\n").unwrap();
     let mut begin = vec!["plan-begin", "7", "--by", "alice", "--label"];
-    if let On::ParkOfEpic | On::ParkOfOwn = on {
+    if let On::ParkOfEpic | On::ParkOfOwn | On::ParkOfComment = on {
         let (at, sum) = ((now - 700).to_string(), wsum());
         let event = match on {
             On::ParkOfEpic => "E-epic-700".to_string(),
+            On::ParkOfComment => "4000".to_string(),
             _ => format!("E-alice-{at}"),
         };
         let mut row = vec!["approval-record", "7", "--at", &at, "--by", "alice"];
         row.extend(["--how", "approved", "--label", READY, "--body-sha", &sum]);
         row.extend(["--event-id", &event, "--label-id", "LA_1"]);
+        if on == On::ParkOfComment {
+            row.extend(["--proof", "comment"]);
+        }
         let r = w.store_at(now - 700, &row);
         assert_eq!(r.rc, 0, "{}", r.out);
         w.t_started(7, Some(now - 650), &[]);
@@ -448,6 +618,17 @@ fn session(road: Road, on: On, epic: &[Turn], turns: &[Turn], part: bool) -> (bo
         begin.push(PLAN_MARK);
     }
     begin.extend(["--brief-file", brief.to_str().unwrap()]);
+    if with.named {
+        begin.push("--event-id");
+        match on {
+            On::Label(MILL) | On::Slow | On::ParkOfEpic => {
+                begin.extend(["E-epic-700", "--epic", "5"])
+            }
+            On::ParkOfOwn => begin.push("E-alice-700"),
+            _ => begin.push(&opened_on),
+        }
+    }
+    let answered;
     let mut verbs = vec![begin];
     match road {
         Road::Reply => {
@@ -460,6 +641,16 @@ fn session(road: Road, on: On, epic: &[Turn], turns: &[Turn], part: bool) -> (bo
         Road::Turn => {
             let mut left = w.record().into_os_string();
             left.push(".refused");
+            if let Some((who, ago)) = with.replied {
+                let mut end = vec!["plan-end", "7", "--turn", "1", "--outcome", "finished"];
+                end.extend(["--rc", "0", "--session", "abc-123"]);
+                answered = (now - ago).to_string();
+                let by = who.trim_end_matches("[bot]");
+                let reply = ["plan-answer", "7", "--turn", "2", "--by", by, "--at"];
+                let posted = vec!["plan-end", "7", "--posted"];
+                let mill: &[&str] = if who == MILL { &["--millwright"] } else { &[] };
+                verbs.extend([end, posted, [&reply[..], &[&answered], mill].concat()]);
+            }
             let words = ["fake-plan", "7", "--session", "abc-123", "--answer", "/a"];
             std::fs::write(left, words.map(|a| format!("{a}\0")).concat()).unwrap();
         }
@@ -547,7 +738,7 @@ fn the_millwright_s_reply_runs_no_turn_once_the_label_was_taken_off_the_epic() {
 #[test]
 fn a_session_a_person_asked_for_goes_on_without_the_epic() {
     for road in ROADS {
-        for on in [On::Label("alice"), On::Behind("alice")] {
+        for on in [On::Label("alice"), On::Behind("alice"), On::Same("alice")] {
             let (ran, out) = session(road, on, &[OFF], &[], true);
             assert!(ran, "{road:?} {on:?}: {out}");
             let (ran, out) = session(road, on, &[], &[OFF], true);
@@ -605,4 +796,201 @@ fn a_session_of_an_issue_that_never_had_an_epic_waits_for_none() {
             assert!(ran, "{road:?} {on:?}: {out}");
         }
     }
+}
+
+/// A session whose record names the label event it was opened on asks the epic
+/// that event is on, open or closed, wherever the issue is a part now: the
+/// label taken off that one ends it, and one taken off the new epic does not.
+#[test]
+fn a_session_ends_with_the_label_of_the_epic_it_began_under() {
+    for road in ROADS {
+        for on in [On::Label(MILL), On::ParkOfEpic] {
+            for closed in [false, true] {
+                for (off, goes) in [(&[][..], true), (&[OFF][..], false)] {
+                    let with = With {
+                        named: true,
+                        moved: true,
+                        closed,
+                        ..With::default()
+                    };
+                    let (ran, out) = session_in(road, on, off, &[], true, with);
+                    assert_eq!(ran, goes, "{road:?} {on:?} {closed}: {out}");
+                    let said = format!("{READY} was taken off its epic #5 by 'alice'");
+                    assert_eq!(out.contains(&said), !goes, "{road:?} {on:?}: {out}");
+                }
+            }
+        }
+    }
+}
+
+/// The record says what a session was opened on also where the host's clock was
+/// behind the site's by more than the time from the label to the session, and a
+/// person's older label on the issue was used up before.
+#[test]
+fn a_session_on_record_rests_on_its_own_label_whatever_the_host_s_clock_says() {
+    for road in ROADS {
+        let with = With {
+            named: true,
+            ..With::default()
+        };
+        let (ran, out) = session_in(road, On::Slow, &[OFF], &[], true, with);
+        assert!(!ran, "{road:?}: {out}");
+        has(&out, &format!("{READY} was taken off its epic #5 by"));
+    }
+}
+
+/// Every time asked of a record that names its label event is the site's. The
+/// session of a person's label goes by when the factory took that label off:
+/// her swap of ready for it, before that, ends nothing, and a removal after it
+/// does, whatever the host's clock said as it opened the session. A history
+/// that does not show that moment keeps the session waiting.
+#[test]
+fn a_session_goes_by_the_times_of_the_site() {
+    let ready = ("alice", 700, true);
+    for road in ROADS {
+        // The host opened it 500 seconds back by its own clock.
+        for (taken, off, goes) in [
+            (440, 460, true),
+            (440, 461, true),
+            (440, 440, false),
+            (440, 300, false),
+            (560, 580, true),
+            (560, 530, false),
+            (NO_TIME, NO_TIME, false),
+        ] {
+            let turns = [ready, ("alice", off, false)];
+            let turns = if off == NO_TIME { &turns[..1] } else { &turns };
+            let with = With {
+                named: true,
+                ..With::default()
+            };
+            let on = On::Taken("alice", taken);
+            let (ran, out) = session_in(road, on, &[], turns, true, with);
+            assert_eq!(ran, goes, "{road:?} {taken} {off}: {out}");
+            let unseen = "does not show when the label it was given with was taken up";
+            assert_eq!(out.contains(unseen), taken == NO_TIME, "{road:?}: {out}");
+        }
+    }
+}
+
+/// A session that came from the epic goes by the epic's approval.
+#[test]
+fn a_session_from_an_epic_goes_by_the_time_of_the_epic_s_approval() {
+    for road in ROADS {
+        for (ago, goes) in [(701, true), (699, false), (510, false), (490, false)] {
+            let with = With {
+                named: true,
+                ..With::default()
+            };
+            let off = [("alice", ago, false)];
+            let (ran, out) = session_in(road, On::Label(MILL), &off, &[], true, with);
+            assert_eq!(ran, goes, "{road:?} {ago}: {out}");
+        }
+    }
+}
+
+/// A turn that waited on a person's reply goes by when the site says the reply
+/// was given, and not by when the host took it.
+#[test]
+fn a_turn_that_waited_goes_by_the_time_of_the_reply() {
+    for (replied, off, goes) in [(470, 480, true), (470, 470, false), (520, 510, false)] {
+        for (named, who) in [(true, MILL), (true, "alice"), (false, "alice")] {
+            let with = With {
+                named,
+                replied: Some(("alice", replied)),
+                ..With::default()
+            };
+            let turns = [(MILL, 690, true), ("alice", off, false)];
+            let (ran, out) = session_in(Road::Turn, On::Label(who), &[], &turns, true, with);
+            assert_eq!(ran, goes, "{replied} {off} {named} {who}: {out}");
+        }
+    }
+}
+
+/// Only a person's reply moves that time: the label taken off before the
+/// millwright's reply was given ends the session as before.
+#[test]
+fn a_turn_that_waited_on_the_millwright_s_reply_goes_by_the_session_s_own_time() {
+    for (by, off, goes) in [
+        ("alice", Some(480), true),
+        (MILL, Some(480), false),
+        (MILL, None, true),
+    ] {
+        for who in [MILL, "alice"] {
+            let with = With {
+                named: true,
+                replied: Some((by, 470)),
+                ..With::default()
+            };
+            let on = (MILL, 690, true);
+            let turns: Vec<Turn> = (std::iter::once(on))
+                .chain(off.map(|ago| ("alice", ago, false)))
+                .collect();
+            let (ran, out) = session_in(Road::Turn, On::Label(who), &[], &turns, true, with);
+            assert_eq!(ran, goes, "{by} {off:?} {who}: {out}");
+        }
+    }
+}
+
+/// A session opened for a park names no label event where its cycle began on a
+/// comment. It goes by when the site says the comment was written, whatever the
+/// host's clock said as it opened the session, 500 seconds back by its own, and
+/// whether or not the host takes such an approval still.
+#[test]
+fn a_session_of_a_park_goes_by_the_time_of_the_comment_its_cycle_began_on() {
+    for road in ROADS {
+        for comments in [true, false] {
+            for (off, goes) in [
+                (None, true),
+                (Some(490), false),
+                (Some(510), false),
+                (Some(690), false),
+                (Some(710), true),
+            ] {
+                let with = With {
+                    comments,
+                    ..With::default()
+                };
+                let on = (MILL, 720, true);
+                let turns: Vec<Turn> = (std::iter::once(on))
+                    .chain(off.map(|ago| ("alice", ago, false)))
+                    .collect();
+                let (ran, out) = session_in(road, On::ParkOfComment, &[], &turns, false, with);
+                assert_eq!(ran, goes, "{road:?} {comments} {off:?}: {out}");
+            }
+        }
+    }
+}
+
+/// The poll writes what a session was opened on: the label event of the epic
+/// for the millwright's label, and a person's own on the issue; and with an
+/// answer when the site says it was given.
+#[test]
+fn a_poll_records_what_a_session_was_opened_on_and_when_a_reply_was_given() {
+    for (who, epic) in [
+        (MILL, serde_json::json!(5)),
+        ("alice", serde_json::Value::Null),
+    ] {
+        let world = site_with(&[Mark::Act(Act::Plan)], From::Epic, &[600], &[]);
+        let now = tehas_core::time::now();
+        let asked = credited_mark(&world, plan_mark(&world), who, now - 100, PLAN_PIN);
+        let own = asked.event_id.clone().unwrap().as_str().to_string();
+        let ready = Mark::Act(Act::Approve);
+        let world = world.ticket(7, |t| t.seeded(asked));
+        let world = world.ticket(8, |t| t.title("Eight").mark(ready));
+        let (w, _served) = host(&world, From::Epic);
+        pins_saved(&w, &[(READY, READY_PIN), (PLAN_MARK, PLAN_PIN)]);
+        let out = w.poll().out;
+        let kept = &w.row(&["plan-show", "7"])["planning"];
+        let event = if who == MILL { "E-epic-600" } else { &own };
+        assert_eq!(kept["event_id"], event, "{who}: {out}");
+        assert_eq!(kept["epic_issue"], epic, "{who}: {out}");
+    }
+    let (w, _served, world) = asking("alice", &[]);
+    let given = tehas_core::time::now();
+    let out = w.poll().out;
+    let kept = &w.row(&["plan-show", "7"])["planning"]["answers"][0];
+    let at = kept["at"].as_i64().unwrap_or_default();
+    assert!((given - 60..given - 40).contains(&at), "{kept} {out}");
+    drop(world);
 }

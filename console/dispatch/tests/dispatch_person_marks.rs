@@ -297,7 +297,7 @@ fn epic_part(since: Since, again: bool) -> (String, String, Vec<String>) {
         };
         let t = epic_events.into_iter().fold(t, |t, e| t.seeded(e));
         if again {
-            t.seeded(anew)
+            t.mark(ready.clone()).seeded(anew)
         } else {
             t
         }

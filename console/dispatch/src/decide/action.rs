@@ -310,6 +310,8 @@ pub enum Turn {
         log: String,
         brief_extra: Option<String>,
         epic: Option<u64>,
+        /// The label event the session rests on, and the issue it is on.
+        rests: Option<(String, u64)>,
         /// The park reason of a refine the poll started on its own.
         auto: Option<String>,
         at: Option<String>,
@@ -318,6 +320,8 @@ pub enum Turn {
     Next {
         answer: String,
         by: String,
+        /// When the site says the answer was given.
+        at: Option<i64>,
         log: String,
         reply: Option<String>,
     },
@@ -646,6 +650,7 @@ impl From<&Action> for Value {
                         log,
                         brief_extra,
                         epic,
+                        rests,
                         auto,
                         at,
                     } => {
@@ -665,6 +670,10 @@ impl From<&Action> for Value {
                         if let Some(e) = epic {
                             put(crate::text::EPIC, json!(e));
                         }
+                        if let Some((event, on)) = rests {
+                            put("rests_event", json!(event));
+                            put("rests_on", json!(on));
+                        }
                         if let Some(r) = auto {
                             put("auto", json!(r));
                         }
@@ -672,11 +681,15 @@ impl From<&Action> for Value {
                     Turn::Next {
                         answer,
                         by,
+                        at,
                         log,
                         reply,
                     } => {
                         put("kind", json!("next"));
                         put("answer", json!(answer));
+                        if let Some(at) = at {
+                            put("answered_at", json!(at));
+                        }
                         put("by", json!(by));
                         put("log", json!(log));
                         if let Some(r) = reply {

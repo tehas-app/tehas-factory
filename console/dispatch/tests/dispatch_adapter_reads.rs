@@ -277,12 +277,16 @@ fn a_due_auto_finish_reads_its_issue_through_the_tickets_port() {
     let world = tehas_ports::fake::World::new().ticket(7, |t| {
         t.title("Done")
             .marked(Mark::State(tehas_ports::State::NeedsPerson), "alice")
+            .seeded(common::approved_event())
+            .seeded(common::taken_event())
     });
+    common::ready_known(&world);
     let rec = serde_json::json!({"issue": 7, "attempt": 1, "step": "push", "adapter": true,
         "host": true, "why": "a bad gateway", "at": tehas_core::time::now() - 60, "tries": [],
         "stopped": "", "said": false});
     let file = |w: &World| w.cycles_dir().join("7.end-failed.json");
     let (w, r) = poll_after(Arc::new(FakeSite::new(&world)), PROJECT, |w| {
+        w.env("TEHAS_BOT_LOGIN", "tehas-bot");
         w.stub("fake-finish", "echo https://example.test/pull/90");
         w.env("TEHAS_FINISH_CMD", "fake-finish");
         w.t_ended(7, "alice", "approved", &[]);
@@ -478,6 +482,8 @@ fn the_record_counts_the_new_reads_across_a_reconnect() {
         .ticket(9, |t| {
             t.title("Finish")
                 .marked(Mark::State(tehas_ports::State::NeedsPerson), "alice")
+                .seeded(common::approved_event())
+                .seeded(common::taken_event())
         });
     let (served, made) = served(world, "new-reads");
     let (w, r) = poll_on(&served, PROJECT, |w| {
@@ -485,6 +491,7 @@ fn the_record_counts_the_new_reads_across_a_reconnect() {
         w.env("TEHAS_SLICE_WAIT", "40");
         let pins = [(READY_MARK.to_string(), "LA_act_approve".to_string())];
         tehas_core::label_pins::save(&w.home, &pins.into()).unwrap();
+        w.env("TEHAS_BOT_LOGIN", "tehas-bot");
         w.stub("fake-finish", "echo https://example.test/pull/90");
         w.env("TEHAS_FINISH_CMD", "fake-finish");
         w.t_ended(9, "alice", "approved", &[]);
@@ -562,6 +569,7 @@ fn refresh_site(marked: bool) -> tehas_ports::fake::World {
         t.title("Count")
             .text("Words.")
             .seeded(common::approved_event())
+            .seeded(common::taken_event())
             .marked(Mark::State(PState::AwaitingMerge), "alice")
     });
     world.change(50, "work-50", |c| {

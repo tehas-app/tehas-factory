@@ -345,6 +345,10 @@ pub struct Opened {
     pub label: String,
     /// The factory opened it itself, for the park of a cycle.
     pub auto: bool,
+    /// The label event it was opened on, None on a record of before 2.3's
+    /// store and of a session opened by hand, and the epic that one is on.
+    pub event: Option<String>,
+    pub epic: Option<u64>,
 }
 
 /// How much of the hold of refreshes on record a poll reads: a longer one
@@ -383,6 +387,8 @@ pub(crate) fn plan_view(view: &Value) -> Option<PlanView> {
                 .unwrap_or("")
                 .to_string(),
             auto: view.get("auto") == Some(&Value::Bool(true)),
+            event: (view.get("event_id").and_then(Value::as_str)).map(str::to_string),
+            epic: view.get("epic_issue").and_then(Value::as_u64),
         },
     })
 }
@@ -842,6 +848,9 @@ pub struct Session {
     pub rc: bool,
     /// When its last turn began on record.
     pub started: Option<i64>,
+    /// When the site says the person's reply was given that began that turn,
+    /// None where none did or the record does not say.
+    pub replied: Option<i64>,
     pub opened: Opened,
 }
 
@@ -2175,6 +2184,13 @@ impl Snapshot {
                     a.iter()
                         .filter_map(|x| {
                             let b = |k: &str| x.get(k).and_then(Value::as_bool) == Some(true);
+                            let replied = || {
+                                let turn = x.get("turns").and_then(Value::as_i64)? + 1;
+                                let mut answers = x.get("answers")?.as_array()?.iter();
+                                let answer = answers.find(|a| a["turn"] == turn)?;
+                                let person = answer["millwright"] == false;
+                                answer["at"].as_i64().filter(|_| person)
+                            };
                             Some(Session {
                                 issue: number(x).or_else(|| x.get("issue").and_then(number))?,
                                 running: b("running"),
@@ -2183,6 +2199,7 @@ impl Snapshot {
                                 refused: b("refused"),
                                 rc: b("rc"),
                                 started: x.get("started_at").and_then(Value::as_i64),
+                                replied: replied(),
                                 opened: plan_view(x).map(|v| v.opened).unwrap_or_default(),
                             })
                         })

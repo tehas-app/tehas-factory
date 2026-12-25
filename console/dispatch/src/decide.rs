@@ -21,6 +21,7 @@ use tehas_core::events::{
     label_state, EditRecord, Event, Events, History, LabelState, Stamp, NOBODY, UNKNOWN_ACTOR,
 };
 use tehas_core::hold::{Held, Report, Why, HELD_PARKED, HELD_TEXT_MAX};
+use tehas_core::hold_reads::HoldAsk;
 use tehas_core::kinds::Kind;
 use tehas_core::label_pins::{BLOCKED_BY, BLOCKED_MARKER};
 
@@ -152,20 +153,90 @@ enum Over {
     Changed(u64, String),
 }
 
-/// Why an approval of the host starts nothing on an issue, and what frees it.
-fn ended_words(ended: &Ended) -> String {
+/// What a line on `n` calls the issue that a comment holds.
+fn held_one(n: u64, on: u64, own: &str) -> String {
+    match on == n {
+        true => own.to_string(),
+        false => format!("its epic #{on}"),
+    }
+}
+
+/// Why nothing more begins on the approval a cycle of `n` rests on: the
+/// words of an end, or those of a read that could not say.
+fn over_words(n: u64, over: &Over) -> Result<String, String> {
+    match over {
+        Over::Ended(on, Ended::Held(who)) => {
+            let (who, it) = (or_unknown(who), held_one(n, *on, "it"));
+            Ok(format!(
+                "a comment by '{who}' holds {it} since the approval its cycle rests on"
+            ))
+        }
+        Over::Ended(on, Ended::TakenOff(label, who)) => {
+            let (label, who, on) = (label.name(), or_unknown(who), of_epic(n, *on));
+            Ok(format!(
+                "{label} was taken off{on} by '{who}' after the approval its cycle rests on"
+            ))
+        }
+        Over::Changed(epic, what) => Ok(format!("its epic #{epic} was approved again, but {what}")),
+        Over::Ended(on, Ended::Unread(why)) => {
+            let (why, on) = (refusal_words(*why), on_epic(n, *on));
+            Err(format!(
+                "whether its approval still stands could not be read{on}: {why}"
+            ))
+        }
+    }
+}
+
+/// Why a finish that no person asked for does not begin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Halt {
+    /// The approval its cycle rests on ended.
+    Ended(String),
+    /// Whether it did could not be read.
+    Unread(String),
+}
+
+/// Whether the approval `root` that the last cycle of `n` rests on lets work
+/// begin that no person asked for, as a retry and a refine ask it: the holds
+/// that are still to read for that, none once it is known.
+pub(crate) fn root_goes(
+    s: &Snapshot,
+    c: &Settings,
+    credits: &Credits,
+    n: u64,
+    root: &Base,
+) -> Result<Vec<HoldAsk>, Halt> {
+    let mut p = Poll::new(s, c, credits, true);
+    let stands = p.root_outlasts(n, root);
+    match stands.and_then(|()| p.root_unheld(n, root)) {
+        Ok(()) => Ok(p.d.hold_asks),
+        Err(over) => Err(over_words(n, &over).map_or_else(Halt::Unread, Halt::Ended)),
+    }
+}
+
+/// What is known of a hold on an approval.
+enum HeldBy {
+    /// Whether a comment holds this issue is still to ask.
+    Open(u64),
+    Ended(EndedOn),
+}
+
+/// Why an approval of `n` starts nothing, the issue that says so with it, and
+/// what frees it.
+fn ended_words(n: u64, (on, ended): &EndedOn) -> String {
+    let it = held_one(n, *on, "it");
     match ended {
         Ended::TakenOff(label, who) => {
             let (label, who) = (label.name(), or_unknown(who));
-            format!("{label} was taken off it by '{who}', which ended its approval; {READY} by an allowed account approves it anew")
+            format!("{label} was taken off {it} by '{who}', which ended its approval; {READY} by an allowed account approves it anew")
         }
         Ended::Held(who) => {
             let who = or_unknown(who);
-            format!("a comment by '{who}' holds it, which ended its approval; {READY} by an allowed account approves it anew")
+            format!("a comment by '{who}' holds {it}, which ended its approval; {READY} by an allowed account approves it anew")
         }
         Ended::Unread(why) => {
             let why = refusal_words(*why);
-            format!("whether its approval was taken off it could not be read: {why}; {READY} by an allowed account approves it anew")
+            format!("whether its approval was taken off {it} could not be read: {why}; {READY} by an allowed account approves it anew")
         }
     }
 }
@@ -218,6 +289,12 @@ pub(crate) fn refusal_words(why: Refused) -> &'static str {
         }
         Refused::HoldUnread => {
             "whether a comment holds it could not be read; an allowed account's own ready label gets past it"
+        }
+        Refused::TakenUpUnseen => {
+            "its history does not show when the label it was given with was taken up"
+        }
+        Refused::OffUnexplained => {
+            "it does not carry the label, and its history does not say who took it off"
         }
         Refused::EventUnfound => {
             "the label event it was given with is on no issue this poll read, nor on an epic of it now"
@@ -398,9 +475,9 @@ pub struct Decision {
     /// by issue, where a hold comment nobody read yet could have ended that
     /// approval. When any is named, the caller reads and decides again; a
     /// decision that names one is not the poll's.
-    pub hold_asks: Vec<(u64, i64)>,
+    pub hold_asks: Vec<HoldAsk>,
     /// The issues that asked for a plan or a start, in the order this
-    /// decision took them.
+    /// decision took them, the epic of each before it.
     pub hold_order: Vec<u64>,
 }
 
@@ -569,6 +646,8 @@ struct Start {
 enum EpicStands {
     No,
     Unread,
+    /// The label is on by the history and the epic does not carry it.
+    Off,
     /// Who gave it, and when.
     By(String, String),
 }
@@ -580,6 +659,11 @@ enum EpicPart {
     None,
     /// This epic of it could not be read this poll, so nothing is decided.
     Unread(u64),
+    /// This one does not carry the label that its history has on.
+    Off(u64),
+    /// One stands, and whether the issue's own label was taken off since could
+    /// not be read: why, and the label stays.
+    Waits(String),
     /// One stands, and who changed the issue's text is not known: said, and
     /// the label stays.
     Unjudged,
@@ -634,6 +718,8 @@ struct Poll<'a> {
     bot: String,
     /// "hold refreshes" was said this poll.
     refresh_said: bool,
+    /// The requests the demand tells as waiting, each with its words.
+    refresh_waits: Vec<(u64, String)>,
     /// The hold of a host whose sandbox cannot push, empty when it can: the one
     /// line said as the hold of the poll while the fault stands on record.
     push_hold: String,
@@ -703,6 +789,7 @@ impl<'a> Poll<'a> {
             stopped: Vec::new(),
             bot: String::new(),
             refresh_said: false,
+            refresh_waits: Vec::new(),
             push_hold: String::new(),
             park_ticked: Vec::new(),
             plan_busy: None,
@@ -1246,6 +1333,7 @@ impl<'a> Poll<'a> {
                     }
                 }
                 held = Self::refresh_waiting(&waits);
+                self.refresh_waits = waits;
             }
             if held != self.s.refresh_held {
                 if !held.is_empty() {
@@ -1461,7 +1549,7 @@ impl<'a> Poll<'a> {
             HostText::Same => match self.credits.approval_kept(n) {
                 Ok(()) => Some(at),
                 Err(ended) => {
-                    let why = ended_words(&ended);
+                    let why = ended_words(n, &(n, ended));
                     self.log(format!(
                         "skip #{n}: the host approved it at {at}, but {why}, and `tehas start {n} --clear` takes the host's back"
                     ));
@@ -2960,6 +3048,7 @@ impl<'a> Poll<'a> {
         match self.credits.standing_past_bot(p, GrantLabel::Ready) {
             Credit::Credited(c) if read => EpicStands::By(c.by().to_string(), when(&c)),
             Credit::Credited(_) | Credit::Not(Refused::HistoryUnread) => EpicStands::Unread,
+            Credit::Not(Refused::OffUnexplained) => EpicStands::Off,
             Credit::Not(_) => EpicStands::No,
         }
     }
@@ -2983,7 +3072,7 @@ impl<'a> Poll<'a> {
             return Ok(());
         }
         if self.credits.holds_open(n, since) {
-            self.d.hold_asks.push((n, since));
+            self.d.hold_asks.push(HoldAsk::own(n, since));
             return Ok(());
         }
         self.credits.unheld(n, since)
@@ -2993,6 +3082,128 @@ impl<'a> Poll<'a> {
     fn unheld_at(&mut self, n: u64, since: &str) -> Result<(), Ended> {
         let since = tehas_core::time::from_iso(since).ok_or(Ended::Unread(Refused::Unordered))?;
         self.unheld(n, since)
+    }
+
+    /// What is known of a hold on `n`, or on `epic` where its approval of
+    /// `since` came from that one. The epic is asked first: one read of it
+    /// answers for all its parts, and a part of a held one is not read. The
+    /// answer is the epic, and when, if only that one was approved anew.
+    fn hold_on(&self, n: u64, epic: Option<u64>, since: i64) -> Result<Option<(u64, i64)>, HeldBy> {
+        if !self.hold_counts(n) {
+            return Ok(None);
+        }
+        let part = self.credits.unheld(n, since).map_err(|e| (n, e));
+        let open = self.credits.holds_open(n, since);
+        // A person's own label on `n` since is past the epic.
+        let epic = epic.filter(|_| self.c.managed && !self.credits.approved_since(n, since));
+        let Some(epic) = epic else {
+            if open {
+                return Err(HeldBy::Open(n));
+            }
+            return part.map(|()| None).map_err(HeldBy::Ended);
+        };
+        match part {
+            // This poll passes over the part or could not read it.
+            Err(ended @ (_, Ended::Unread(_))) if !open => return Err(HeldBy::Ended(ended)),
+            _ => {}
+        }
+        if self.credits.holds_open(epic, since) {
+            return Err(HeldBy::Open(epic));
+        }
+        match self.credits.unheld_epic(n, epic, since) {
+            Err(ended) if ended.0 == epic => Err(HeldBy::Ended(ended)),
+            _ if open => Err(HeldBy::Open(n)),
+            Err(ended) => Err(HeldBy::Ended(ended)),
+            Ok(anew) => Ok(anew.map(|at| (epic, at))),
+        }
+    }
+
+    /// [`Poll::hold_on`] for work that would begin now: what is still to ask is
+    /// asked for, as [`Poll::unheld`] does.
+    fn unheld_from(
+        &mut self,
+        n: u64,
+        epic: Option<u64>,
+        since: i64,
+    ) -> Result<Option<(u64, i64)>, EndedOn> {
+        match self.hold_on(n, epic, since) {
+            Ok(anew) => {
+                // Nothing holds it: which labels an epic outside the open work
+                // carries is asked last of all.
+                let own = self.credits.approved_since(n, since);
+                let epic = epic.filter(|p| !own && self.credits.labels_open(*p));
+                self.d.hold_asks.extend(epic.map(|p| HoldAsk {
+                    issue: p,
+                    since,
+                    part: Some(n),
+                    labels: true,
+                }));
+                Ok(anew)
+            }
+            Err(HeldBy::Ended(ended)) => Err(ended),
+            Err(HeldBy::Open(on)) => {
+                self.d.hold_asks.push(HoldAsk {
+                    issue: on,
+                    since,
+                    part: Some(n).filter(|n| *n != on),
+                    labels: false,
+                });
+                Ok(None)
+            }
+        }
+    }
+
+    /// [`Poll::unheld_from`] for the approval of `epic` itself, at a time as
+    /// the records write it.
+    fn epic_unheld(&mut self, n: u64, epic: u64, at: &str) -> Result<(), EndedOn> {
+        let since = tehas_core::time::from_iso(at);
+        let since = since.ok_or((n, Ended::Unread(Refused::Unordered)))?;
+        self.unheld_from(n, Some(epic), since).map(drop)
+    }
+
+    /// Whether no comment holds what a cycle of `n` rests on, for work that
+    /// would begin now.
+    fn root_unheld(&mut self, n: u64, root: &Base) -> Result<(), Over> {
+        let (epic, since) = self.root_from(n, root)?;
+        let anew = self.unheld_from(n, epic, since);
+        self.still_covers(n, anew)
+    }
+
+    /// The same as far as this poll read it: None while it is still to ask.
+    fn known_hold_of(&self, n: u64, root: &Base) -> Option<Over> {
+        let held = self.root_from(n, root).and_then(|(epic, since)| {
+            let anew = match self.hold_on(n, epic, since) {
+                Err(HeldBy::Open(_)) => Ok(None),
+                Err(HeldBy::Ended(ended)) => Err(ended),
+                Ok(anew) => Ok(anew),
+            };
+            self.still_covers(n, anew)
+        });
+        held.err()
+    }
+
+    /// The issues that asked for work, in their order, for the bounds of the
+    /// reads for a hold: an epic comes right before the first of its parts,
+    /// so a poll that begins at another place still takes both.
+    fn hold_order(&mut self, issues: impl Iterator<Item = u64>) {
+        for n in issues {
+            let epic = self.parent(n).filter(|p| !self.d.hold_order.contains(p));
+            self.d.hold_order.extend(epic);
+            self.d.hold_order.push(n);
+        }
+    }
+
+    /// The epic the approval `root` came from, none for `n`'s own, and when.
+    fn root_from(&self, n: u64, root: &Base) -> Result<(Option<u64>, i64), Over> {
+        let unread = || Over::Ended(n, Ended::Unread(Refused::Unordered));
+        let since = tehas_core::time::from_iso(&root.at).ok_or_else(unread)?;
+        let own = root.blocked_start.is_some();
+        let from = if own {
+            Some(n)
+        } else {
+            self.given_on(n, root.event.as_deref())
+        };
+        Ok((from.filter(|p| *p != n), since))
     }
 
     /// Whether an allowed account's own `tehas:ready` credits `n` now, which
@@ -3007,14 +3218,11 @@ impl<'a> Poll<'a> {
         self.c.managed || self.credits.holds_asked(n)
     }
 
-    /// Why a comment holds `n` against an approval given at `since`, as far
-    /// as this poll read them: none while it is still to ask.
-    fn known_hold(&self, n: u64, since: &str) -> Option<Ended> {
-        let since = tehas_core::time::from_iso(since)?;
-        if !self.hold_counts(n) || self.credits.holds_open(n, since) {
-            return None;
-        }
-        self.credits.unheld(n, since).err()
+    /// Whether a comment holds `n` against the approval of its `epic` at
+    /// `since`, as far as this poll read them.
+    fn epic_known_held(&self, n: u64, epic: u64, since: &str) -> bool {
+        let since = tehas_core::time::from_iso(since);
+        since.is_some_and(|at| matches!(self.hold_on(n, Some(epic), at), Err(HeldBy::Ended(_))))
     }
 
     /// Whether an approval of `n` at `since` that is not its own label now, such
@@ -3032,16 +3240,21 @@ impl<'a> Poll<'a> {
         let ended = |(on, ended)| Over::Ended(on, ended);
         let unread = |why| Over::Ended(n, Ended::Unread(why));
         let since = tehas_core::time::from_iso(&root.at).ok_or(unread(Refused::Unordered))?;
-        if let Some(started) = root.blocked_start {
-            let kept = self.credits.outlasts_blocked(n, since, started);
+        if root.blocked_start.is_some() {
+            let kept = self.credits.outlasts_blocked(n, since);
             return kept.map_err(|e| ended((n, e)));
         }
-        let anew = self.given_outlasts(n, root.event.as_deref(), since);
-        let Some((epic, at)) = anew.map_err(ended)? else {
+        self.still_covers(n, self.given_outlasts(n, root.event.as_deref(), since))
+    }
+
+    /// Whether the epic that was approved `anew`, if one was, covers `n` as it
+    /// is.
+    fn still_covers(&self, n: u64, anew: Result<Option<(u64, i64)>, EndedOn>) -> Result<(), Over> {
+        let Some((epic, at)) = anew.map_err(|(on, ended)| Over::Ended(on, ended))? else {
             return Ok(());
         };
         let Some(Events::Read(ev)) = self.s.issues.get(&n).map(|i| &i.events) else {
-            return Err(unread(Refused::HistoryUnread));
+            return Err(Over::Ended(n, Ended::Unread(Refused::HistoryUnread)));
         };
         match covered::uncovered(&self.text(n), ev, &tehas_core::time::iso(at)) {
             None => Ok(()),
@@ -3060,15 +3273,17 @@ impl<'a> Poll<'a> {
         event: Option<&str>,
         since: i64,
     ) -> Result<Option<(u64, i64)>, EndedOn> {
-        let from = match event {
-            None => Some(n),
-            Some(id) => self.credits.event_on(id).or_else(|| {
-                // Not found: on the issue itself or on its epic now, where
-                // that one's history was not read whole.
-                let mut may = [Some(n), self.parent(n)].into_iter().flatten();
-                may.find(|i| self.credits.holds_event(*i, id).is_none())
-            }),
-        };
+        self.outlasts_from(n, self.given_on(n, event), since)
+    }
+
+    /// Whether an approval that `n` has from the issue `from`, itself or an
+    /// epic, still stands since `since`.
+    fn outlasts_from(
+        &self,
+        n: u64,
+        from: Option<u64>,
+        since: i64,
+    ) -> Result<Option<(u64, i64)>, EndedOn> {
         match from {
             Some(epic) if epic != n => {
                 let anew = self.credits.outlasts_epic(n, epic, since)?;
@@ -3077,6 +3292,20 @@ impl<'a> Poll<'a> {
             Some(_) => self.part_outlasts(n, since).map(|()| None),
             None => self.unfound(n, since).map(|()| None),
         }
+    }
+
+    /// The issue the label event `event` of an approval of `n` is on, `n`
+    /// where it names none. None when it is found on neither `n` nor an epic.
+    fn given_on(&self, n: u64, event: Option<&str>) -> Option<u64> {
+        let Some(id) = event else {
+            return Some(n);
+        };
+        self.credits.event_on(id).or_else(|| {
+            // Not found: on the issue itself or on its epic now, where that
+            // one's history was not read whole.
+            let mut may = [Some(n), self.parent(n)].into_iter().flatten();
+            may.find(|i| self.credits.holds_event(*i, id).is_none())
+        })
     }
 
     fn part_outlasts(&self, n: u64, since: i64) -> Result<(), EndedOn> {
@@ -3098,34 +3327,47 @@ impl<'a> Poll<'a> {
         self.work(n).and_then(|w| w.parent)
     }
 
-    /// Whether the approval a planning session of `n` rests on still stands
-    /// since `since`. A session the factory opened for a park has no label
-    /// behind it and rests on what the cycle rests on. A person's label behind
-    /// any other is on the issue itself. The rest came from the epic, the one
-    /// `n` is a part of now: the record names none, so one the millwright
-    /// asked for waits where there is none.
-    fn session_outlasts(&self, n: u64, on: &Opened, since: i64) -> Result<(), EndedOn> {
+    /// The issue whose label a planning session of `n` rests on, `n` or an
+    /// epic: the one the label event is on that the record names, wherever `n`
+    /// is a part now. A record that names none is one of before 2.3's store, or
+    /// of a session opened by hand, and for those alone the rest is asked. One
+    /// the factory opened for a park has no label behind it and rests on what
+    /// the cycle rests on. A person's label behind any other is on the issue
+    /// itself. The rest came from the epic, the one `n` is a part of now, and
+    /// for one the millwright asked for there is no answer where there is none.
+    fn session_from(&self, n: u64, on: &Opened) -> Result<Option<u64>, EndedOn> {
+        if on.event.is_some() {
+            return Ok(Some(on.epic.unwrap_or(n)));
+        }
         let at = on.at.ok_or((n, Ended::Unread(Refused::Unordered)))?;
         if on.auto {
             let Some(Some(Ok(record))) = self.s.issues.get(&n).map(|i| &i.approval) else {
-                return self.unfound(n, since);
+                return Ok(None);
             };
             let root = record
                 .as_ref()
                 .and_then(|r| r.base(self.c.comment_approval));
             if let Some(root) = root {
-                return self
-                    .given_outlasts(n, root.event.as_deref(), since)
-                    .map(drop);
+                return Ok(self.given_on(n, root.event.as_deref()));
             }
         }
         let label = GrantLabel::named(&on.label).filter(|_| !on.auto);
         let asked = label.map_or(AskedBy::Unsaid, |l| self.credits.asked_by(n, l, at));
-        match (asked, self.parent(n)) {
-            (AskedBy::Person, _) | (AskedBy::Unsaid, None) => self.part_outlasts(n, since),
-            (_, Some(epic)) => self.credits.outlasts_epic(n, epic, since).map(drop),
-            (AskedBy::Millwright, None) => self.unfound(n, since),
-        }
+        Ok(match (asked, self.parent(n)) {
+            (AskedBy::Person, _) | (AskedBy::Unsaid, None) => Some(n),
+            (_, Some(epic)) => Some(epic),
+            (AskedBy::Millwright, None) => None,
+        })
+    }
+
+    /// When the approval was given that a session of `n` opened for a park
+    /// rests on, where that one was given with no label. A comment counts
+    /// whether or not the host takes an approval by comment still.
+    fn unlabelled_at(&self, n: u64, on: &Opened) -> Option<i64> {
+        let record = self.s.issues.get(&n)?.approval.as_ref()?;
+        let root = record.as_ref().ok()?.as_ref()?.base(true)?;
+        let unlabelled = on.auto && root.event.is_none();
+        tehas_core::time::from_iso(&root.at).filter(|_| unlabelled)
     }
 
     /// epic_part: whether the millwright's label on `n` stands on a person's
@@ -3143,6 +3385,7 @@ impl<'a> Poll<'a> {
         let (by, at) = match self.epic_stands(p) {
             EpicStands::By(by, at) => (by, at),
             EpicStands::Unread => return Ok(EpicPart::Unread(p)),
+            EpicStands::Off => return Ok(EpicPart::Off(p)),
             EpicStands::No => return Ok(EpicPart::None),
         };
         if self.epic_reopened(p, &at) {
@@ -3161,12 +3404,7 @@ impl<'a> Poll<'a> {
                 let who = or_unknown(&who);
                 return refuse(format!("`{READY}` was taken off this issue by {who} after that approval, which ended it for this issue; `{READY}` on the epic again approves its sub-issues as they stand then"));
             }
-            Err(Ended::Unread(why)) => {
-                let why = refusal_words(why);
-                return refuse(format!(
-                    "whether `{READY}` was taken off this issue since could not be read: {why}"
-                ));
-            }
+            Err(unread) => return Ok(EpicPart::Waits(ended_words(n, &(n, unread)))),
         }
         // The parent names it, and it names the parent: both ends of the
         // link, each from its own read.
@@ -3238,6 +3476,21 @@ impl<'a> Poll<'a> {
         ));
     }
 
+    /// An epic that its history has ready, without the label: nothing says how
+    /// it came off, so nothing begins, and nothing is taken off either.
+    fn epic_off(&mut self, n: u64, label: &str, epic: u64) {
+        self.log(format!(
+            "skip #{n}: {label} from the millwright waits: its epic #{epic} does not carry `{READY}`, and its history does not say who took it off; `{READY}` put on #{epic} or #{n} again by an allowed account starts it"
+        ));
+    }
+
+    /// The same for the issue's own label: nothing says that it was taken off.
+    fn part_waits(&mut self, n: u64, label: &str, why: &str) {
+        self.log(format!(
+            "skip #{n}: {label} from the millwright waits: {why}"
+        ));
+    }
+
     /// epic_ready: the millwright's tehas:ready, applied at `at`, on the
     /// first cycle of an approved epic's sub-issue, which the approval covers
     /// only as it stood when it was given (`covered::uncovered`). None when no epic stands
@@ -3263,6 +3516,14 @@ impl<'a> Poll<'a> {
             EpicPart::None => Ok(None),
             EpicPart::Unread(p) => {
                 self.epic_waits(n, READY, p);
+                Ok(Some(None))
+            }
+            EpicPart::Off(p) => {
+                self.epic_off(n, READY, p);
+                Ok(Some(None))
+            }
+            EpicPart::Waits(why) => {
+                self.part_waits(n, READY, &why);
                 Ok(Some(None))
             }
             EpicPart::Unjudged => Ok(Some(None)),
@@ -3679,7 +3940,7 @@ impl<'a> Poll<'a> {
                 .filter(|n| !ranked.contains(n))
                 .map(|n| ('x', *n)),
         );
-        self.d.hold_order.extend(order.iter().map(|(_, n)| *n));
+        self.hold_order(order.iter().map(|(_, n)| *n));
         let mut ready_picked = 0;
         let mut refresh_picked = 0;
         self.cand_order = order
@@ -3972,29 +4233,31 @@ impl<'a> Poll<'a> {
     /// against the approval it `rests` on. A person's own `tehas:ready` on
     /// the issue is past every hold.
     fn start_unheld(&mut self, n: u64, rests: &Rests) -> bool {
+        let own = |ended| (n, ended);
         let unheld = match rests {
             Rests::Label => return true,
             Rests::Host if self.own_ready(n) => return true,
-            Rests::Host => self.unheld(n, 0),
-            Rests::Plan(at) | Rests::Comment(at) | Rests::Epic(_, at) => self.unheld_at(n, at),
+            Rests::Host => self.unheld(n, 0).map_err(own),
+            Rests::Plan(at) | Rests::Comment(at) => self.unheld_at(n, at).map_err(own),
+            Rests::Epic(p, at) => self.epic_unheld(n, *p, at),
         };
         let Err(ended) = unheld else {
             return true;
         };
         match (rests, &ended) {
-            (Rests::Epic(p, _), Ended::Held(who)) => {
-                let who = or_unknown(who);
-                let why = format!("its epic #{p} is approved, but a comment by {who} holds this issue since, which ended that approval for it; `{READY}` on the epic again approves its sub-issues as they stand then");
+            (Rests::Epic(p, _), (on, Ended::Held(who))) => {
+                let (who, held) = (or_unknown(who), held_one(n, *on, "this issue"));
+                let why = format!("its epic #{p} is approved, but a comment by {who} holds {held} since, which ended that approval for it; `{READY}` on the epic again approves its sub-issues as they stand then");
                 self.millwright_refused(n, &why, None);
             }
-            (Rests::Plan(_), Ended::Held(who)) => {
+            (Rests::Plan(_), (_, Ended::Held(who))) => {
                 let who = or_unknown(who);
                 self.plan_refused(
                     n,
                     &format!("a comment by {who} holds it since the plan was asked for"),
                 );
             }
-            _ => self.log(format!("skip #{n}: {}", ended_words(&ended))),
+            _ => self.log(format!("skip #{n}: {}", ended_words(n, &ended))),
         }
         false
     }

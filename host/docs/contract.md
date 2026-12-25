@@ -436,22 +436,23 @@ the poll takes it off, as it does an outsider's.
 
 A person's approval of an epic covers the sub-issues that were open at that
 moment, with the titles and texts they had. One written, changed or opened
-again after it does not get its first start from it. An epic that is closed
-and opened again after the approval, by anyone, has lost it: no sub-issue gets
-its first start or a planning session from it until a person applies
-`tehas:ready` to the epic again. `tehas:ready` taken off the epic, by any
-account but the factory's own, ends that approval for the sub-issues that ran
-already too: [no retry, refine or refresh begins on them](/operating#the-millwright),
-and no planning turn that waited or answer of the millwright goes on, until a
-person applies the label again, to the epic, as they stand then, or to the
-sub-issue. A finish does not ask for it, nor does a planning session that a
-person's own label on the sub-issue opened. One that the millwright's label
-opened asks the epic its issue is under now, and one the factory opened for a
-park asks what the approval of the parked cycle came from. A known limit in 2.3:
-tehas does not see when an issue was linked to an epic. An issue written
-before the approval, and open and unchanged since, that is linked to the epic
-after it starts once the millwright sets `tehas:ready` on it. Such an issue
-may be one an agent filed as tehas and no person has read.
+again after it does not get its first start from it. An epic that is closed and
+opened again after the approval, by anyone, has lost it: no sub-issue gets its
+first start or a planning session from it until a person applies `tehas:ready`
+to the epic again. `tehas:ready` taken off the epic, by any account but the
+factory's own, ends that approval for the sub-issues that ran already too: [no
+retry, refine or refresh begins on them](/operating#the-millwright), nor a
+finish that no person asked for, and no planning turn that waited or answer of
+the millwright goes on, until a person applies the label again, to the epic, as
+they stand then, or to the sub-issue. A planning session that a person's own
+label on the sub-issue opened does not ask for it. One that the millwright's
+label opened asks the epic its issue was under when it opened; one opened by a
+release that kept no record of that asks the epic its issue is under now. One
+the factory opened for a park asks what the approval of the parked cycle came
+from. A known limit in 2.3: tehas does not see when an issue was linked to an
+epic. An issue written before the approval, and open and unchanged since, that
+is linked to the epic after it starts once the millwright sets `tehas:ready` on
+it. Such an issue may be one an agent filed as tehas and no person has read.
 
 A comment holds an issue when its first line that is not blank, past any `>`,
 begins `<!-- industry:hold` and the name ends there, whatever comes after it;

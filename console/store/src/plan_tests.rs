@@ -111,7 +111,7 @@ fn plan_begin_opens_a_running_first_turn() {
         json!({"issue":10,"session":null,"turns":0,"options":[],"pending":false,"pending_outcome":null,
                "failed":false,"running":true,"started_at":NOW,"comment_id":null,"lost":false,
                "by":"alice","label":plan_label(),"brief":"the brief","turn_rc":null,"opened_at":NOW,
-               "ended_at":null,"auto":false,"answers":[],"filed":[],"answer":null,
+               "ended_at":null,"auto":false,"event_id":null,"epic_issue":null,"answers":[],"filed":[],"answer":null,
                "notes":{"millwright_refused":[],"held":[]}})
     );
     assert_eq!(count(&home, "issues WHERE issue = 10"), 1);
@@ -1675,4 +1675,42 @@ fn the_answer_takes_the_wait_count_back_to_nothing() {
         one::<i64>(&home, "SELECT waits FROM planning WHERE issue = 41"),
         0
     );
+}
+
+/// A session keeps the label event it was opened on and the epic that one is
+/// on, and an answer when the site says it came. The epic alone is no root.
+#[test]
+fn a_session_keeps_what_it_was_opened_on() {
+    let home = home("plan-opened-on");
+    let (b, label) = (brief(&home, "the brief"), plan_label());
+    let with = |issue: &str, more: &[&str]| {
+        let args = [
+            "plan-begin",
+            issue,
+            "--by",
+            "alice",
+            "--label",
+            &label,
+            "--brief-file",
+            &b,
+        ];
+        call(&home, &[&args[..], more].concat())
+    };
+    let v = with("61", &["--event-id", "LE_1=", "--epic", "5"]).unwrap();
+    assert_eq!(v["planning"]["event_id"], "LE_1=");
+    assert_eq!(v["planning"]["epic_issue"], 5);
+    finished(&home, 61, 1);
+    let args = ["plan-answer", "61", "--turn", "2", "--by", "alice", "--at"];
+    let v = call(&home, &[&args[..], &["1700000000"]].concat()).unwrap();
+    let kept = json!([{"turn": 2, "by": "alice", "millwright": false, "at": 1_700_000_000}]);
+    assert_eq!(v["planning"]["answers"], kept);
+    let v = with("62", &["--event-id", "LE_2"]).unwrap();
+    assert_eq!(v["planning"]["epic_issue"], Value::Null);
+    for bad in [
+        &["--epic", "5"][..],
+        &["--event-id", "a b"],
+        &["--event-id", "LE_1", "--epic", "0"],
+    ] {
+        assert_eq!(with("63", bad).unwrap_err().0, 64, "{bad:?}");
+    }
 }

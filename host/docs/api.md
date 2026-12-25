@@ -263,7 +263,7 @@ tehas status --json
 | `demand.waiting` | Open issues that would start if there were room, approved the way a start reads it: `tehas start` on the host, an approval comment where `TEHAS_COMMENT_APPROVAL` is on, `tehas:ready` applied last by an account in `TEHAS_ALLOWED_LABELERS` or the millwright, unless the approval the millwright's label rests on ended when `tehas:ready` was taken off the issue or a comment held it, or a `tehas:blocked` applied last by an account in `TEHAS_ALLOWED_LABELERS` whose blockers are all closed, with no cycle and no planning session open, the parked issues where an allowed labeller answered `retry` to the park comment, by a reply or through `tehas answer`, and the refresh requests waiting, unless refreshes are held |
 | `demand.oldestWait` | Seconds since the oldest of them was approved or asked for; left out when none waits |
 | `demand.labelAlone` | The issues `tehas:blocked` holds by the label alone, by number, at most 50: the label counts, and no comment of an allowed labeller or the millwright names their blockers, so they never start until one does or a person takes the label off. A marker in the issue's body is not read. Left out when there are none |
-| `demand.refreshHold` | Why refresh requests start nothing on this host, for a person: the sandbox image cannot continue a pull request, or `tehas:ready` was taken off the issue, or off the epic it was approved through, or a comment holds it after the approval a refresh rests on, or whether either did could not be read, or the issue changed after its epic was approved again. Left out when nothing holds them or there are none |
+| `demand.refreshHold` | Why refresh requests start nothing on this host, for a person: the sandbox image cannot continue a pull request, or `tehas:ready` was taken off the issue, or off the epic it was approved through, or a comment holds it, or that epic, after the approval a refresh rests on, or whether either did could not be read, or the issue changed after its epic was approved again. Left out when nothing holds them or there are none |
 | `demand` | `null` when no poll counted it in the last ten minutes, or the last poll could not read the queue |
 | `hold.why` | One word for what holds new cycles back: `pause`, `slice`, `unreadable`, `resources`, `disk`, `limit`, `red`, `unknown-gate`, `count`, `awaiting`, `room`, `pressure`, `full` or `lane`. Treat it as an open list: later releases add words |
 | `hold.text` | The same for a person. Do not parse it |
@@ -1372,8 +1372,11 @@ The copy a person reads afterwards. For every line `tehas history` gives after
 (`plan-show`), with `issue`, `session`, `turns`, `options`, `pending`,
 `pending_outcome`, `failed`, `running`, `started_at`, `comment_id`, `lost`,
 `by`, `label`, `brief`, `turn_rc`, `opened_at`, `ended_at` (times in Unix
-seconds), `answers` (each `turn`, `by` and `millwright`, whether the millwright
-answered it), `filed`, `answer` and `notes`
+seconds), `auto`, `event_id` (the label event it was opened on) and `epic_issue` (the
+epic that event is on, none for the issue itself), both `null` where the record
+does not say, `answers` (each `turn`, `by` and `millwright`, whether the
+millwright answered it, and `at`, when the reply was given, where the record
+says it), `filed`, `answer` and `notes`
 (`millwright_refused` and `held`). A session that ended stays
 on the store until the next `tehas:plan` of the issue replaces it, so a turn
 that never made a session still brings the one it ended; a turn whose session

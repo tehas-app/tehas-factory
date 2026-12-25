@@ -93,6 +93,11 @@ pub struct EndFault {
     pub stopped: String,
     /// Whether the issue was told that the poll stopped trying.
     pub said: bool,
+    /// What the last poll that would have tried waited for; empty when it
+    /// waited for nothing.
+    #[serde(default, deserialize_with = "or_default")]
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub waits: String,
 }
 
 /// What the poll does with a record now.
@@ -164,6 +169,7 @@ impl EndFault {
             tries: Vec::new(),
             stopped: String::new(),
             said: false,
+            waits: String::new(),
         }
     }
 
@@ -185,8 +191,8 @@ impl EndFault {
         serde_json::to_string(self).unwrap_or_default()
     }
 
-    /// A record from the file's text; None for anything else. `host`, `why`
-    /// and `stopped` of another type, or missing, read as false and empty, as
+    /// A record from the file's text; None for anything else. `host`, `why`,
+    /// `stopped` and `waits` of another type, or missing, read as false and empty, as
     /// a record written before them does. One printed before 2.2 holds whose
     /// fault it was under [`FAULT_KEY`]'s old word: it reads with the row's
     /// notice, the new word winning when both stand.
@@ -207,6 +213,7 @@ impl EndFault {
         (STEPS.contains(&r.step.as_str()) && r.issue > 0 && r.attempt > 0).then(|| EndFault {
             why: one_line(&r.why),
             stopped: one_line(&r.stopped),
+            waits: one_line(&r.waits),
             ..r
         })
     }
@@ -267,7 +274,11 @@ impl EndFault {
         }
         let next = self.tries.last().map_or(self.at, |t| t + APART);
         if next > self.at + WITHIN || now > self.at + WITHIN {
-            return Due::Never("the hour after the failure is over".into());
+            let waited = match self.waits.is_empty() {
+                true => String::new(),
+                false => format!(", and when a poll last looked it waited: {}", self.waits),
+            };
+            return Due::Never(format!("the hour after the failure is over{waited}"));
         }
         if now >= next {
             Due::Now

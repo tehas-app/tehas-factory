@@ -362,6 +362,7 @@ fn a_request_whose_pull_request_closes_the_old_control_number_starts_too() {
             t.title("Old")
                 .text("Words.")
                 .seeded(approved_event())
+                .seeded(taken_event())
                 .marked(Mark::State(State::AwaitingMerge), "alice")
         })
         .ticket(7, |t| t.title("Seven").text("Words."));
@@ -656,6 +657,7 @@ fn handed_off_site(marks: &[Mark]) -> tehas_ports::fake::World {
         t.title("Count")
             .text("Words.")
             .seeded(approved_event())
+            .seeded(taken_event())
             .marked(Mark::State(State::NeedsPerson), "alice")
     });
     if !marks.is_empty() {

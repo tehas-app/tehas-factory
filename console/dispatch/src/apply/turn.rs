@@ -222,6 +222,8 @@ impl Writer {
                 label: label.clone(),
                 brief_file: file.to_string_lossy().into_owned(),
                 auto,
+                event_id: (a.get("rests_event").and_then(Value::as_str)).map(str::to_string),
+                epic: (a.get("rests_on").and_then(Value::as_u64)).filter(|on| *on != n),
             }) {
                 let _ = std::fs::remove_file(&file);
                 return self.go(Self::plan_refused(
@@ -318,6 +320,7 @@ impl Writer {
                 by: by.clone(),
                 text_file: f,
                 millwright,
+                at: a.get("answered_at").and_then(Value::as_u64),
             });
             let _ = std::fs::remove_file(&file);
             let answered = match answered {

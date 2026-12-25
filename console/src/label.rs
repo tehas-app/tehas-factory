@@ -26,7 +26,7 @@ use tehas_core::credit::{
     self, Account, Approvers, Consumed, Credit, CreditRead, Ended, GrantLabel, IssueRead, PinState,
     Why,
 };
-use tehas_core::hold_reads::{HoldPorts, Holds};
+use tehas_core::hold_reads::{HoldAsk, HoldPorts, Holds};
 use tehas_core::label_pins;
 use tehas_core::settings::{repo, repo_shaped};
 use tehas_ports::{
@@ -191,12 +191,13 @@ pub(crate) fn kept(
             None => None,
         },
         tickets,
+        mark_name: &mark_name,
         identity: || match &site {
             Ok(site) => site.identity(&by.0, by.1),
             Err(o) => Err(o.clone()),
         },
     };
-    let _ = Holds::new(0).read(&[(number, 0)], &[], ports, &mut credits);
+    let _ = Holds::new(0).read(&[HoldAsk::own(number, 0)], &[], ports, &mut credits);
     credits.unheld(number, 0)
 }
 

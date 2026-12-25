@@ -332,6 +332,12 @@ that was deleted holds nothing. What does not begin on such an approval:
 A person's own `tehas:ready` on the issue asks for no hold comment. Put on
 after the hold, it lifts the hold for all of these.
 
+A hold comment on an epic, open or closed, holds each sub-issue whose approval
+came from that epic, for the same work but for a `retry` that a person answered,
+which asks the sub-issue alone. Your `tehas:ready` on the epic again,
+or on the sub-issue, lifts it. After the epic's a sub-issue that ran already
+goes on only if it was not changed since.
+
 A hold comment counts by who wrote it and not by the name in it:
 
 - an account of `TEHAS_ALLOWED_LABELERS`;
@@ -348,16 +354,21 @@ it asks for the rights of at most 10 accounts. It takes the issues in the order 
 would start. Once half of either number is spent, the time of the poll says
 which of the other issues come first, so each gets its turn after some polls.
 An issue whose comments were not read whole, or whose author's right was not
-read, waits with its label on. The log says which it is, and that
-`tehas:ready` by an account of the list gets past it: `tehas:ready` on the epic
-again does not. With no room for a start the poll reads none, so an issue that
+read, waits with its label on. An epic counts as one of the 20, read once for all
+its sub-issues, and they wait while it was not read whole. A closed epic counts
+once more, for the labels it carries now, also on a host that no program manages. The log says which
+it is, and that `tehas:ready` by an account of the list on the issue that
+waits gets past it: `tehas:ready` on the epic again does not. With no room for a start the poll reads none, so an issue that
 is held counts as waiting until its turn comes.
 
 The poll reads comments for a hold only on a host that a program manages:
 `TEHAS_ADAPTER_UPSTREAM` names an upstream, or `TEHAS_MANAGER_NAME` or
 `TEHAS_MANAGER_VERSION` is set. On any other host a hold comment counts only
 on an issue whose comments were read for an approval, while
-`TEHAS_COMMENT_APPROVAL` is on, and taking `tehas:ready` off always does.
+`TEHAS_COMMENT_APPROVAL` is on, and taking `tehas:ready` off always does. For
+that such a host reads the label history of a closed epic too, for what tehas
+would begin on it without a person, such as a finish; it does so for no
+`tehas:finish` of a person or of an account that may not ask.
 
 ## 3. What happens next
 
@@ -1110,7 +1121,11 @@ Who may ask:
 - An account in `TEHAS_ALLOWED_LABELERS`.
 - [The millwright](#the-millwright), when a person approved a cycle of the
   issue, the body is still the body that person approved, and nobody outside
-  the list changed the title or text since.
+  the list changed the title or text since. That approval must still stand:
+  `tehas:ready` was not taken off the issue since, nor off the epic the
+  approval came from, and no comment holds either. While that could not be
+  read the ask waits with its label on. A finish that a person asks for asks
+  none of this: take the label off and ask yourself, and it runs.
 - Anyone else is ignored: the label stays, nothing runs, and the log says
   `ignore #<n>: tehas:finish was applied by '<who>', not an allowed account`.
   So is an ask whose label the events say was taken off since:
@@ -1119,7 +1134,10 @@ Who may ask:
 The poll's finish step takes no slot and starts no agent and no cycle. It runs
 after the poll's own decisions, at most three asks a poll, and not on a poll
 that is paused, dry or that failed. An ignored label does not count toward
-the three. For each ask it checks the rules above, the
+the three. The asks of persons come first. When there are more than three, the
+time of the poll says which of the others come next, and the last of the three
+places goes round among all that are left, so an ask that waits keeps no other
+from its turn for good. For each ask it checks the rules above, the
 comment (the asker's newest marked one, written in the ten minutes before the
 label and edited by nobody after it), and that no cycle of the issue is
 running. Then it takes `tehas:finish` off and runs `tehas-cycle finish <n>
@@ -1203,6 +1221,15 @@ workspace, with no ask:
   is by an account that no longer may label: the log says `auto-finish #<n>:
   stopped: the approval its cycle rests on has no proof, or is by an account
   that no longer may label`. The issue is told once, as with the other stops.
+- They stop the same way once that approval ended: `tehas:ready` was taken off
+  the issue, or off the epic the approval came from, or a comment holds either.
+  While that could not be read the finish waits, and no try is counted. The log
+  names `tehas:finish` by an allowed account as the way past, the record keeps
+  what it waits for as `waits` until that is over, and the issue is told of it if
+  the hour passes.
+- Of more than three records that are due, those that waited when a poll last
+  looked come after the others, and the time of the poll says which of them take
+  the last place, so none keeps another from its turn for good.
 - An issue that carries `tehas:finish` is the ask's: the ask runs its finish
   and removes the record, so the finish runs once. A running issue waits, and
   so does one whose own read does not show `needs-human-attention`: a label
@@ -2561,6 +2588,12 @@ api`](/api#tehas-api) names it `millwright`.
   put on it does not rest on the epic; one that the millwright or the factory
   labelled for its epic does. `tehas start N` starts that one sub-issue also
   while the label is off its epic: it is the act of the person at the host.
+  When the label `tehas:ready` is deleted in the repository, the parts under
+  such an epic wait until a person puts it on again: the epic no longer carries
+  it. That holds whether or not the epic's history names who took it off. Where
+  it names nobody nothing is dropped, and the log says that `tehas:ready` on
+  the epic or on the sub-issue again starts it.
+
   Where the epic's history could not be read, or the epic that gave the
   approval is not found, the start waits, and a label on the sub-issue frees
   it.
@@ -2585,9 +2618,11 @@ api`](/api#tehas-api) names it `millwright`.
   read, the reply waits. A session that a person's own label on the issue
   opened came from no epic, and one the factory opened for a park came from
   where the approval of the parked cycle did. For one that the millwright's
-  label opened the epic is the one the issue is a part of when the reply is
-  read, also when it was moved there since, and where the issue is a part of
-  none by then, the reply waits for a person. It may
+  label opened the epic is the one the issue was a part of when the session was
+  opened, also when the issue was moved since, or is a part of none by now. The
+  record of a session opened before 2.3 kept that names no epic: there it is the
+  one the issue is a part of when the reply is read, and where it is a part of
+  none, the reply waits for a person. It may
   not end the session, and it may not pick the answer that files a drafted
   plan and closes the issue either: that one runs no turn for it, the poll
   says so in a line, and the session stays open for a person's answer. Its

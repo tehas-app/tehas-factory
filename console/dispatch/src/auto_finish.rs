@@ -13,7 +13,10 @@
 //!
 //! The finish runs only on a base that holds: the approval its cycle rests
 //! on must carry proof and come from an account the list names now, or be
-//! the host's own. Without one the cycle stops for the ask, told once.
+//! the host's own. Without one the cycle stops for the ask, told once. So it
+//! does once `tehas:ready` was taken off the issue, or the epic that approval
+//! came from, or a comment holds either; while that was not read it waits, and
+//! no try is counted.
 //!
 //! Nothing else is finished: a step the host did not see fail, which only the
 //! cycle's own result names, a request's own 4xx, a handoff comment, a failed
@@ -24,8 +27,9 @@
 //! evidence. An issue read closed, or carrying a label of one taken on
 //! again, has its record removed: a person took it on.
 
+use crate::decide::Halt;
 use crate::finish::Reply;
-use crate::snapshot::Approval;
+use crate::snapshot::{Approval, Base};
 use crate::Settings;
 use serde_json::Value;
 use tehas_core::end_fault::{Due, EndFault, TRIES};
@@ -56,6 +60,9 @@ pub struct Case {
 
 /// What the step needs of the host.
 pub trait Hands {
+    /// Whether the approval `root` that the cycle rests on still stands, asked
+    /// last, for a finish that would run now.
+    fn stands(&mut self, n: u64, root: &Base) -> Result<(), Halt>;
     /// The draft's URL, or the one line of why not.
     fn finish(&mut self, n: u64, reason: &str) -> Result<String, String>;
     fn say(&mut self, n: u64, reply: Reply);
@@ -145,6 +152,29 @@ fn stop(r: &mut EndFault, why: String, hands: &mut dyn Hands) {
     }
 }
 
+/// The log says that the record waits for `why`, which is not its approval: what
+/// it waited for before is over, and the record keeps that no longer.
+fn wait(r: &mut EndFault, why: &str, hands: &mut dyn Hands) {
+    hands.log(format!("auto-finish #{}: waits: {why}", r.issue));
+    if !r.waits.is_empty() {
+        r.waits.clear();
+        hands.keep(r);
+    }
+}
+
+/// The order the poll at `now` takes the records of `cases` in: those that
+/// waited when a poll last looked come after the others, and the last place goes
+/// round as for the asks ([`crate::finish::turns`]).
+pub fn order(cases: &mut [Case], now: i64) {
+    let of = |waited: bool| {
+        let c = cases.iter().filter(|c| c.rec.waits.is_empty() != waited);
+        c.map(|c| c.rec.issue).collect()
+    };
+    let first = crate::finish::turns(of(false), of(true), now);
+    let place = |c: &Case| first.iter().position(|n| *n == c.rec.issue);
+    cases.sort_by_key(|c| place(c).unwrap_or(PER_POLL));
+}
+
 /// Whether the step reads the issue of `r` at `now`: a try is due and nothing
 /// holds it.
 pub fn wants(c: &Case, now: i64) -> bool {
@@ -173,9 +203,7 @@ pub fn step(cases: Vec<Case>, now: i64, hands: &mut dyn Hands, settings: &Settin
         }
         seen += 1;
         let Some(issue) = c.issue else {
-            hands.log(format!(
-                "auto-finish #{n}: waits: the issue could not be read"
-            ));
+            wait(&mut r, "the issue could not be read", hands);
             continue;
         };
         match verdict(&issue) {
@@ -185,7 +213,7 @@ pub fn step(cases: Vec<Case>, now: i64, hands: &mut dyn Hands, settings: &Settin
                 continue;
             }
             Verdict::Wait(why) => {
-                hands.log(format!("auto-finish #{n}: waits: {why}"));
+                wait(&mut r, &why, hands);
                 continue;
             }
             Verdict::Go => {}
@@ -195,15 +223,13 @@ pub fn step(cases: Vec<Case>, now: i64, hands: &mut dyn Hands, settings: &Settin
         // the cycle stops for the ask, told once.
         let root = match &c.approval {
             Err(()) => {
-                hands.log(format!(
-                    "auto-finish #{n}: waits: its approval could not be read"
-                ));
+                wait(&mut r, "its approval could not be read", hands);
                 continue;
             }
             Ok(Some(rec)) => rec.base(settings.comment_approval),
             Ok(None) => None,
         };
-        if !root.is_some_and(|b| b.stands(settings)) {
+        let Some(root) = root.filter(|b| b.stands(settings)) else {
             if !r.said {
                 stop(
                     &mut r,
@@ -213,7 +239,29 @@ pub fn step(cases: Vec<Case>, now: i64, hands: &mut dyn Hands, settings: &Settin
                 );
             }
             continue;
+        };
+        // No person acts here: a removal or a hold since ends the approval, as
+        // it does for a retry.
+        match hands.stands(n, &root) {
+            Ok(()) => {}
+            Err(Halt::Ended(why)) => {
+                stop(&mut r, why, hands);
+                continue;
+            }
+            Err(Halt::Unread(why)) => {
+                hands.log(format!(
+                    "auto-finish #{n}: waits: {why}; {} by an allowed account finishes it without that",
+                    crate::finish::LABEL
+                ));
+                // Kept for the reply of a record that waits out its hour.
+                if r.waits != why {
+                    r.waits = why;
+                    hands.keep(&r);
+                }
+                continue;
+            }
         }
+        r.waits.clear();
         let k = r.tries.len() + 1;
         let reason = format!(
             "The cycle stopped because {}. The poll finished it from the kept workspace on its own, try {k} of {TRIES}.",
@@ -266,9 +314,14 @@ mod tests {
         log: Vec<String>,
         kept: Vec<EndFault>,
         dropped: Vec<u64>,
+        /// Why the approval does not let the finish begin.
+        over: Option<Halt>,
     }
 
     impl Hands for Fake {
+        fn stands(&mut self, _: u64, _: &Base) -> Result<(), Halt> {
+            self.over.clone().map_or(Ok(()), Err)
+        }
         fn finish(&mut self, n: u64, reason: &str) -> Result<String, String> {
             self.finished.push((n, reason.to_string()));
             if self.answers.is_empty() {
@@ -397,6 +450,93 @@ mod tests {
         step(vec![c], now, &mut f, &settings());
         let next = f.kept.last().cloned().unwrap_or(rec);
         (f, next)
+    }
+
+    /// An approval that ended stops the record, told once. One that was not
+    /// read leaves it as it is, with no try counted.
+    #[test]
+    fn a_finish_asks_last_whether_its_approval_still_stands() {
+        let over = |halt| {
+            let mut f = Fake {
+                over: Some(halt),
+                ..Fake::default()
+            };
+            step(vec![case("push")], AT + 60, &mut f, &settings());
+            assert!(f.finished.is_empty(), "{:?}", f.finished);
+            f
+        };
+        let f = over(Halt::Ended("it ended".into()));
+        assert_eq!(f.kept[0].stopped, "it ended");
+        assert!(f.kept[0].tries.is_empty());
+        assert_eq!(f.said.len(), 1);
+        let f = over(Halt::Unread("nobody knows".into()));
+        assert!(f.said.is_empty() && f.dropped.is_empty());
+        let line = "auto-finish #7: waits: nobody knows; ";
+        assert!(f.log[0].starts_with(line), "{:?}", f.log);
+        assert!(f.log[0].contains(crate::finish::LABEL), "{:?}", f.log);
+        // What it waited for is on record, once, and nothing else is.
+        let kept = f.kept[0].clone();
+        let mut rec = case("push").rec;
+        rec.waits = "nobody knows".into();
+        assert_eq!(f.kept, [rec]);
+        // The issue is told of it when the hour is over.
+        let (f, told) = poll(kept.clone(), AT + 3700, vec![]);
+        assert!(f.finished.is_empty());
+        assert!(
+            told.stopped.ends_with("it waited: nobody knows"),
+            "{told:?}"
+        );
+        assert!(f.said[0].1.text.contains("nobody knows"));
+        // A try that began waits for nothing more.
+        let late = "tehas-cycle finish did not end within 300 seconds";
+        let (_, tried) = poll(kept, AT + 120, vec![Err(late.into())]);
+        assert_eq!((tried.tries.len(), &*tried.waits), (1, ""));
+    }
+
+    /// The issue is told of no reason that was gone when a poll last looked.
+    #[test]
+    fn a_record_that_waits_for_something_else_keeps_no_older_reason() {
+        let other = json!({"number": 7, "state": "open", "labels": []});
+        for (issue, approval) in [
+            (None, Ok(None)),
+            (Some(other), Ok(None)),
+            (Some(parked()), Err(())),
+        ] {
+            let mut c = Case {
+                issue,
+                approval,
+                ..case("push")
+            };
+            c.rec.waits = "an old reason".into();
+            let mut f = Fake::default();
+            step(vec![c], AT + 60, &mut f, &settings());
+            assert_eq!((f.kept.len(), &*f.kept[0].waits), (1, ""));
+            let (f, _) = poll(f.kept[0].clone(), AT + 3700, vec![]);
+            assert!(!f.said[0].1.text.contains("an old"), "{:?}", f.said);
+        }
+    }
+
+    /// Records that waited come after those that did not, and each gets its turn.
+    #[test]
+    fn a_record_that_waited_is_taken_after_the_others() {
+        let mut turned = std::collections::BTreeSet::new();
+        for now in 0..200 {
+            let of = |n| {
+                let mut rec = seen(n, "push", AT);
+                rec.waits = if n < 5 { "something" } else { "" }.into();
+                Case {
+                    rec,
+                    ..case("push")
+                }
+            };
+            let mut cases: Vec<_> = (1..=6).map(of).collect();
+            order(&mut cases, now);
+            let took: Vec<u64> = cases.iter().map(|c| c.rec.issue).collect();
+            assert_eq!(took.len(), 6);
+            assert_eq!(took[..2], [5, 6], "{now}");
+            turned.insert(took[2]);
+        }
+        assert_eq!(turned.into_iter().collect::<Vec<_>>(), [1, 2, 3, 4]);
     }
 
     #[test]

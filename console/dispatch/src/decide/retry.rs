@@ -6,8 +6,9 @@ use super::clean::iso;
 use super::known::Known;
 use super::Fault;
 use super::{
-    has, of_epic, on_epic, or_unknown, refusal_words, Action, Choice, End, LabelChange, Over, Poll,
-    RefreshOf, RetryTick, Room, Spend, Start, StartExtra, Step, ATTENTION, CLASSIC, LEAN, READY,
+    has, held_one, of_epic, on_epic, or_unknown, refusal_words, Action, Choice, End, LabelChange,
+    Over, Poll, RefreshOf, RetryTick, Room, Spend, Start, StartExtra, Step, ATTENTION, CLASSIC,
+    LEAN, READY,
 };
 use crate::answer::{self, Overlay};
 use crate::questions::{self, Answer, Asked, Pressed};
@@ -930,10 +931,8 @@ impl Poll<'_> {
         }
         // No person acts at this start: a removal of the label since the
         // approval ends it here as it does at any other.
-        let stands = self.root_outlasts(n, &root).and_then(|()| {
-            let unheld = self.unheld_at(n, &root.at);
-            unheld.map_err(|e| Over::Ended(n, e))
-        });
+        let stands = self.root_outlasts(n, &root);
+        let stands = stands.and_then(|()| self.root_unheld(n, &root));
         let over = match stands {
             Ok(()) => None,
             Err(Over::Ended(on, Ended::TakenOff(label, who))) => {
@@ -942,9 +941,9 @@ impl Poll<'_> {
                     "{label} was taken off{on} by '{who}' after its approval"
                 ))
             }
-            Err(Over::Ended(_, Ended::Held(who))) => {
-                let who = or_unknown(&who);
-                Some(format!("a comment by '{who}' held it after its approval"))
+            Err(Over::Ended(on, Ended::Held(who))) => {
+                let (who, it) = (or_unknown(&who), held_one(n, on, "it"));
+                Some(format!("a comment by '{who}' held {it} after its approval"))
             }
             Err(Over::Changed(epic, what)) => {
                 Some(format!("its epic #{epic} was approved again, but {what}"))
@@ -1017,9 +1016,8 @@ impl Poll<'_> {
             .base(self.c.comment_approval)
             .filter(|b| b.stands(self.c))?;
         let over = self.root_outlasts(n, &rests).err().or_else(|| {
-            let hold = self.known_hold(n, &rests.at);
-            let hold = hold.filter(|ended| self.keeps_refresh(n, ended));
-            hold.map(|ended| Over::Ended(n, ended))
+            let hold = self.known_hold_of(n, &rests);
+            hold.filter(|over| self.keeps_refresh(n, over))
         })?;
         // The label drops the request there: `refresh_labels_why`.
         let labels = self.work(n).map(|w| &w.labels);
@@ -1032,9 +1030,9 @@ impl Poll<'_> {
             Over::Changed(epic, what) => {
                 format!("the refresh of #{n} waits: its epic #{epic} was approved again, but {what}; {READY} by an allowed account frees it")
             }
-            Over::Ended(_, Ended::Held(who)) => {
-                let who = or_unknown(&who);
-                format!("the refresh of #{n} waits: a comment by '{who}' holds the issue since the approval it rests on; {READY} by an allowed account frees it")
+            Over::Ended(on, Ended::Held(who)) => {
+                let (who, held) = (or_unknown(&who), held_one(n, on, "the issue"));
+                format!("the refresh of #{n} waits: a comment by '{who}' holds {held} since the approval it rests on; {READY} by an allowed account frees it")
             }
             Over::Ended(on, Ended::TakenOff(label, who)) => {
                 let (label, who, on) = (label.name(), or_unknown(&who), of_epic(n, on));
@@ -1053,8 +1051,8 @@ impl Poll<'_> {
     /// Whether what is known of a hold on `n` keeps its refresh: one that was
     /// read does, unless an allowed account's label is newer, and one that
     /// could not be read does while no such label stands.
-    fn keeps_refresh(&self, n: u64, ended: &Ended) -> bool {
-        !matches!(ended, Ended::Unread(_)) || !self.own_ready(n)
+    fn keeps_refresh(&self, n: u64, over: &Over) -> bool {
+        !matches!(over, Over::Ended(_, Ended::Unread(_))) || !self.own_ready(n)
     }
 
     /// What `tehas status` says of the requests in `waits`, each with its
@@ -1106,8 +1104,23 @@ impl Poll<'_> {
         self.log(format!("drop the refresh of #{n}: {why}"));
         if !self.dry {
             self.act(Action::RefreshDrop(n));
+            self.refresh_gone(n);
         }
         Ok(None)
+    }
+
+    /// The demand no longer tells the dropped request of `n` as waiting. The
+    /// next poll logs what the others wait for, where that was not said yet.
+    fn refresh_gone(&mut self, n: u64) {
+        let told = self.refresh_waits.len();
+        self.refresh_waits.retain(|(waits, _)| *waits != n);
+        if told == self.refresh_waits.len() {
+            return;
+        }
+        if let Some(super::Demand::Counted(c)) = &mut self.d.demand {
+            let held = Self::refresh_waiting(&self.refresh_waits);
+            c.refresh_hold = (!held.is_empty()).then_some(held);
+        }
     }
 
     /// refresh_say: a hold a person can act on, said once for each key.
@@ -1371,8 +1384,8 @@ impl Poll<'_> {
             ..StartExtra::default()
         };
         // It waits and keeps its request; the demand says why.
-        let hold = self.unheld_at(n, &at).err();
-        if hold.is_some_and(|ended| self.keeps_refresh(n, &ended)) {
+        let hold = self.root_unheld(n, &rests).err();
+        if hold.is_some_and(|over| self.keeps_refresh(n, &over)) {
             return Ok(None);
         }
         driver.bind(&mut extra, &mut remove, &have);

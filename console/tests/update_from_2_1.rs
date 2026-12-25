@@ -276,12 +276,15 @@ fn database_of_2_1(h: &Host, program: &Path) {
         let r = asks(h, program, args);
         assert_eq!(r.rc, 0, "{}", r.out);
     }
-    // What schemas 36 and 37 added goes again.
+    // What schemas 36 to 38 added goes again.
     rusqlite::Connection::open(&db)
         .unwrap()
         .execute_batch(
             "ALTER TABLE poll_cost DROP COLUMN adapter;
              ALTER TABLE planning DROP COLUMN waits;
+             ALTER TABLE planning DROP COLUMN event_id;
+             ALTER TABLE planning DROP COLUMN epic_issue;
+             ALTER TABLE planning_answers DROP COLUMN at;
              UPDATE meta SET value = '35' WHERE key = 'schema';
              PRAGMA user_version = 35;",
         )
