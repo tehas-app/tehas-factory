@@ -193,3 +193,29 @@ fn the_millwright_s_planning_label_waits_on_a_part_without_its_own_label() {
     let ran = w.started() == "7 " || w.plan_calls().contains('7');
     assert!(ran, "{out}");
 }
+
+/// The millwright's `tehas:ready` on a part whose own history leaves it in
+/// doubt stays on and waits as well: nothing was refused, and alice's label
+/// on the part starts it.
+#[test]
+fn the_millwright_s_ready_label_waits_on_a_part_in_doubt() {
+    // Taken off and put on in one second: no read says which came last.
+    let turns = [
+        ("alice", 300, false),
+        ("alice", 300, true),
+        (MILL, 100, true),
+    ];
+    let world = site(From::Epic, &[600], &turns);
+    let (w, _served) = host(&world, From::Epic);
+    let out = w.poll().out;
+    assert_eq!(w.started(), "", "{out}");
+    assert!(!w.off(7, Mark::Act(Act::Approve)), "{out}");
+    has(
+        &out,
+        &format!("skip #7: {READY} from the millwright waits: "),
+    );
+    lacks(&out, "starts nothing");
+    again(&world, 7, 50);
+    let out = w.poll().out;
+    assert_eq!(w.started(), "7 ", "{out}");
+}

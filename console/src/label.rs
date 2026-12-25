@@ -18,20 +18,22 @@
 //! Which issue to ask about, and what to do when its events cannot be read, is
 //! the caller's. 64 is bad words.
 
+use std::collections::BTreeSet;
 use std::env;
 use std::num::NonZeroU64;
 use std::path::Path;
 use tehas_core::accounts;
 use tehas_core::credit::{
-    self, Account, Approvers, Consumed, Credit, CreditRead, Ended, GrantLabel, IssueRead, PinState,
-    Why,
+    self, Account, Approvers, Consumed, Credit, CreditRead, Ended, EndedOn, GrantLabel, IssueRead,
+    PinState, Why,
 };
 use tehas_core::hold_reads::{HoldAsk, HoldPorts, Holds};
 use tehas_core::label_pins;
+use tehas_core::session_credit::{self, HeldBy, Record, Root};
 use tehas_core::settings::{repo, repo_shaped};
 use tehas_ports::{
-    Act, Actor, Caller, Choice, HappenedKind, Mark, Outcome, Scope, TicketEvent, TicketKey,
-    Tickets, Window, ALL_MAX,
+    Act, Actor, Caller, Choice, Got, Happened, HappenedKind, Mark, Outcome, Ref, Scope,
+    TicketDigest, TicketEvent, TicketKey, TicketState, Tickets, Took, Window, ALL_MAX,
 };
 
 const USAGE: &str = "usage: console label allowed <issue> <label>";
@@ -101,37 +103,68 @@ fn judged(
     approvers: Approvers,
     each: impl Fn(&TicketEvent),
 ) -> credit::Credits {
-    let marks = tickets.marks(ALL_MAX);
-    // The three kinds: it is the timeline read whose events carry their ids,
-    // the same one the poll judges a start on.
-    let kinds = [
-        HappenedKind::Marked,
-        HappenedKind::Unmarked,
-        HappenedKind::Retitled,
-    ];
-    let history = match NonZeroU64::new(number) {
-        Some(n) => tickets.history(&TicketKey::Number(n), Window::Whole(ALL_MAX), Some(&kinds)),
-        None => Err(Outcome::NotFound),
-    };
-    if let Ok(took) = &history {
-        took.items.iter().for_each(each);
+    let issue = [(number, Some(carried))];
+    let (credits, read) = judged_all(tickets, home, &issue, &KINDS[..3], approvers);
+    for (_, history) in &read {
+        if let Ok(took) = history {
+            took.items.iter().for_each(&each);
+        }
     }
-    let read = IssueRead {
-        number,
-        carried: Some(carried),
-        history: &history,
-        consumed: Consumed::Never,
-        approve: None,
-        board: None,
-    };
-    credit::judge(CreditRead {
+    credits
+}
+
+/// The kinds a history is read with. It is the timeline read whose events
+/// carry their ids, the same one the poll judges a start on. The last two
+/// are asked where an epic may be behind a turn: a person takes its approval
+/// back by closing it, and opening it again brings none back.
+const KINDS: [HappenedKind; 5] = [
+    HappenedKind::Marked,
+    HappenedKind::Unmarked,
+    HappenedKind::Retitled,
+    HappenedKind::Reopened,
+    HappenedKind::Closed,
+];
+
+/// The histories a read gave, each with its issue.
+type Histories = Vec<(u64, Got<Took<TicketEvent>>)>;
+
+/// [`judged`] for several issues at once, each with the marks it carries,
+/// None where they were not read, and their histories.
+fn judged_all(
+    tickets: &mut dyn Tickets,
+    home: &Path,
+    issues: &[(u64, Option<&[Mark]>)],
+    kinds: &[HappenedKind],
+    approvers: Approvers,
+) -> (credit::Credits, Histories) {
+    let marks = tickets.marks(ALL_MAX);
+    let mut histories = Histories::new();
+    for (n, _) in issues {
+        let got = match NonZeroU64::new(*n) {
+            Some(n) => tickets.history(&TicketKey::Number(n), Window::Whole(ALL_MAX), Some(kinds)),
+            None => Err(Outcome::NotFound),
+        };
+        histories.push((*n, got));
+    }
+    let read: Vec<IssueRead<'_>> = (issues.iter().zip(&histories))
+        .map(|((number, carried), (_, history))| IssueRead {
+            number: *number,
+            carried: *carried,
+            history,
+            consumed: Consumed::Never,
+            approve: None,
+            board: None,
+        })
+        .collect();
+    let credits = credit::judge(CreditRead {
         pins: &PinState::of(&label_pins::load(home)),
         marks_before: &marks,
         marks_after: &marks,
         approvers: &approvers,
         mark_name: &mark_name,
-        issues: &[read],
-    })
+        issues: &read,
+    });
+    (credits, histories)
 }
 
 /// Whether an approval of issue `number` was taken off it with none given
@@ -178,10 +211,183 @@ pub(crate) fn kept(
     if !managed {
         return Ok(());
     }
-    let by = (Actor::Ours(Scope::Full), Caller::new("start"));
-    let site = crate::wiring::hold_site();
+    unheld(
+        tickets,
+        &crate::wiring::hold_site(),
+        "start",
+        number,
+        0,
+        &mut credits,
+    )
+}
+
+/// Why a planning turn that waited rests on nothing any more, with the issue
+/// that says so.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Over {
+    Ended(EndedOn),
+    /// The epic it was approved with was closed, or opened again, since the
+    /// turn began. One that was before that is no news: the dispatcher goes on
+    /// with a session whose epic is closed.
+    EpicClosed(u64),
+    EpicReopened(u64),
+}
+
+/// What a planning turn that waited rests on.
+pub(crate) enum Rests {
+    /// A turn run by hand: whatever approved its issue, from this moment on.
+    Since(i64),
+    /// The session of the dispatcher's own turn, and the approval of the cycle
+    /// it was opened for, an error where that was not read.
+    Session(Record, Result<Option<Root>, ()>),
+}
+
+/// The issue of a waited turn as it was just read, and its epic.
+pub(crate) struct Waited<'a> {
+    pub(crate) number: u64,
+    pub(crate) now: &'a TicketDigest,
+    /// Whether a program manages this host, so that an epic's hold counts.
+    pub(crate) managed: bool,
+}
+
+/// Whether what the turn rests on still stands, with no act of a person after
+/// it, and no comment holds it: for the dispatcher's own turn the rule the
+/// poll asks before it runs one that waited
+/// (`tehas_core::session_credit`), and the epic neither closed
+/// nor opened again meanwhile where it came from one.
+pub(crate) fn turn_stands(
+    site: Box<dyn tehas_ports::Site>,
+    home: &Path,
+    on: &Waited<'_>,
+    rests: &Rests,
+) -> Result<(), Over> {
+    let n = on.number;
+    let ended = |on| move |e| Over::Ended((on, e));
+    let var = |k: &str| env::var(k).unwrap_or_default();
+    let mut tickets = site
+        .tickets(&Actor::Ours(Scope::Full), Caller::new("plan"))
+        .map_err(|_| ended(n)(Ended::Unread(Why::HistoryUnread)))?;
+    let (approvers, _) = approvers(
+        home,
+        &var("TEHAS_ALLOWED_LABELERS"),
+        &var("TEHAS_BOT_LOGIN"),
+        &var("TEHAS_MILLWRIGHT_LOGIN"),
+    );
+    let (record, root) = match rests {
+        Rests::Since(since) => {
+            let mut credits = judged(&mut *tickets, home, n, &on.now.marks, approvers, |_| ());
+            credits.outlasts(n, *since).map_err(ended(n))?;
+            let held = unheld(&mut *tickets, &Ok(site), "plan", n, *since, &mut credits);
+            return held.map_err(ended(n));
+        }
+        Rests::Session(record, root) => (record, root),
+    };
+    let parent = on.now.parent.as_ref().and_then(|p| match p {
+        Ref::Here(TicketKey::Number(p)) => Some(p.get()),
+        _ => None,
+    });
+    let epics: BTreeSet<u64> = [parent, record.opened.epic].into_iter().flatten().collect();
+    let epics: Vec<(u64, Got<TicketDigest>)> = epics
+        .into_iter()
+        .filter(|e| *e != n)
+        .map(|e| (e, digest(&mut *tickets, e)))
+        .collect();
+    let mut carried = vec![(n, Some(on.now.marks.as_slice()))];
+    carried.extend(
+        epics
+            .iter()
+            .map(|(e, d)| (*e, d.as_ref().ok().map(|d| d.marks.as_slice()))),
+    );
+    let (mut credits, histories) = judged_all(&mut *tickets, home, &carried, &KINDS, approvers);
+    let session = session_credit::Session {
+        issue: n,
+        opened: &record.opened,
+        parent,
+        root: match &root {
+            Ok(root) => Ok(root.as_ref()),
+            Err(()) => Err(()),
+        },
+        read_only: tehas_core::read_only::on(),
+    };
+    let (epic, since) = credits
+        .session_stands(&session, record.started, record.replied)
+        .map_err(Over::Ended)?;
+    // A person's own label on the issue since is past the epic.
+    let epic = epic.filter(|_| !credits.approved_since(n, since));
+    if let Some(e) = epic {
+        let anew = credits
+            .outlasts_from(n, Some(e), since)
+            .map_err(Over::Ended)?;
+        let given = anew.map_or(since, |(_, at)| at);
+        let news = given.max(record.started.unwrap_or(given));
+        let read = epics.iter().find(|(on, _)| *on == e).map(|(_, d)| d);
+        let Some(Ok(now)) = read else {
+            return Err(ended(e)(Ended::Unread(Why::CarriedUnknown)));
+        };
+        let history = histories.iter().find(|(on, _)| *on == e).map(|(_, h)| h);
+        let Some(Ok(history)) = history else {
+            return Err(ended(e)(Ended::Unread(Why::HistoryUnread)));
+        };
+        if let TicketState::Closed(_) = now.state {
+            let shut = |e: &&TicketEvent| matches!(e.what, Happened::Closed { .. });
+            let at = history.items.iter().filter(shut).map(|e| e.at).max();
+            match at.flatten() {
+                None => return Err(ended(e)(Ended::Unread(Why::Unordered))),
+                Some(at) if at.secs() >= news => return Err(Over::EpicClosed(e)),
+                Some(_) => {}
+            }
+        }
+        let news = tehas_core::time::iso(news);
+        if tehas_core::events::reopened_since(&reopenings(&history.items), &news) {
+            return Err(Over::EpicReopened(e));
+        }
+    }
+    // The first look asks for the comments of the one that decides, and the
+    // second for the other's; the third finds nothing open.
+    let site = Ok(site);
+    for _ in 0..3 {
+        let asked = match credits.hold_on(n, epic, since, on.managed) {
+            Ok(_) => return Ok(()),
+            Err(HeldBy::Ended(e)) => return Err(Over::Ended(e)),
+            Err(HeldBy::Open(asked)) => asked,
+        };
+        let _ = unheld(&mut *tickets, &site, "plan", asked, since, &mut credits);
+    }
+    Err(ended(n)(Ended::Unread(Why::HoldUnread)))
+}
+
+/// Issue `n` as the site has it now.
+fn digest(tickets: &mut dyn Tickets, n: u64) -> Got<TicketDigest> {
+    let key = TicketKey::Number(NonZeroU64::new(n).ok_or(Outcome::NotFound)?);
+    let got = tickets.several(std::slice::from_ref(&key)).pop();
+    got.map_or(Err(Outcome::NotFound), |(_, got)| got)
+}
+
+/// The reopenings of a history, in the words the shared rule reads.
+fn reopenings(items: &[TicketEvent]) -> Vec<tehas_core::events::Event> {
+    let of = |e: &TicketEvent| tehas_core::events::Event {
+        event: "reopened".into(),
+        label: String::new(),
+        actor: String::new(),
+        at: e.at.map(|at| tehas_core::time::iso(at.secs())),
+    };
+    let opened = |e: &&TicketEvent| matches!(e.what, Happened::Reopened);
+    items.iter().filter(opened).map(of).collect()
+}
+
+/// Whether no comment holds issue `number` against an approval given at
+/// `since`, its comments read of `site` for `caller`.
+fn unheld(
+    tickets: &mut dyn Tickets,
+    site: &tehas_ports::Got<Box<dyn tehas_ports::Site>>,
+    caller: &'static str,
+    number: u64,
+    since: i64,
+    credits: &mut credit::Credits,
+) -> Result<(), Ended> {
+    let by = (Actor::Ours(Scope::Full), Caller::new(caller));
     // Whatever stays unread is a doubt, as in the poll.
-    let mut comments = match &site {
+    let mut comments = match site {
         Ok(site) => site.blueprints(&by.0, by.1).ok(),
         Err(_) => None,
     };
@@ -192,13 +398,13 @@ pub(crate) fn kept(
         },
         tickets,
         mark_name: &mark_name,
-        identity: || match &site {
+        identity: || match site {
             Ok(site) => site.identity(&by.0, by.1),
             Err(o) => Err(o.clone()),
         },
     };
-    let _ = Holds::new(0).read(&[HoldAsk::own(number, 0)], &[], ports, &mut credits);
-    credits.unheld(number, 0)
+    let _ = Holds::new(0).read(&[HoldAsk::own(number, since)], &[], ports, credits);
+    credits.unheld(number, since)
 }
 
 /// Whether an account of `list` put on `label` as it stands on `issue`, the

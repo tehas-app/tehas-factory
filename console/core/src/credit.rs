@@ -1445,19 +1445,49 @@ impl Credits {
     /// up where it is of another label, which a person may swap ready for in
     /// one second or in either order.
     pub fn begun_since(&self, issue: u64, id: &str) -> Result<i64, Ended> {
-        let judged = self.issues.get(&issue);
-        let of = |(l, r): (&GrantLabel, &LabelRead)| {
-            let mut events = r.events.as_ref().ok()?.iter();
-            let given = events.find(|e| e.event_id.as_deref() == Some(id))?;
-            Some((*l, given.at?))
-        };
-        let given = judged.and_then(|j| j.labels.iter().find_map(of));
-        match given.ok_or(Ended::Unread(Why::EventUnfound))? {
+        match self
+            .given(issue, id)
+            .ok_or(Ended::Unread(Why::EventUnfound))?
+        {
             (GrantLabel::Ready, at) => Ok(at),
             (label, at) => {
                 (self.taken_up(issue, label, at)).ok_or(Ended::Unread(Why::TakenUpUnseen))
             }
         }
+    }
+
+    /// [`Credits::begun_since`] on a host that only reads, which takes no label
+    /// off: from the label event itself on, while that label is on and nobody
+    /// took it off since.
+    pub fn begun_since_read_only(&self, issue: u64, id: &str) -> Result<i64, Ended> {
+        let begun = self.begun_since(issue, id);
+        if begun != Err(Ended::Unread(Why::TakenUpUnseen)) {
+            return begun;
+        }
+        let given = self.given(issue, id);
+        let on = given.filter(|(label, at)| self.never_off(issue, *label, *at));
+        on.map_or(begun, |(_, at)| Ok(at))
+    }
+
+    /// Whether `issue` carries `label` and no removal of it at `since` or
+    /// later, or at no known time, is in its history.
+    fn never_off(&self, issue: u64, label: GrantLabel, since: i64) -> bool {
+        let Ok((j, span)) = self.lookup(issue, label, Reads::Past) else {
+            return false;
+        };
+        let off = |e: &Event| e.change == Change::Removed && e.at.is_none_or(|at| at >= since);
+        j.carries(label).is_ok() && !span.events.iter().any(off)
+    }
+
+    /// The label that the event `id` on `issue` is of, and when it was.
+    fn given(&self, issue: u64, id: &str) -> Option<(GrantLabel, i64)> {
+        let judged = self.issues.get(&issue)?;
+        let of = |(l, r): (&GrantLabel, &LabelRead)| {
+            let mut events = r.events.as_ref().ok()?.iter();
+            let given = events.find(|e| e.event_id.as_deref() == Some(id))?;
+            Some((*l, given.at?))
+        };
+        judged.labels.iter().find_map(of)
     }
 
     /// [`Credits::outlasts`] for an approval that `issue` has from the ready

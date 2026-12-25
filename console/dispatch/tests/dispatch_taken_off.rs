@@ -745,8 +745,12 @@ fn parked(
     parked_in(from, (root, None), blocked, park, turns, past, |w| w)
 }
 
+/// The account and the kind of an approval that `tehas start` gave.
+const HOST: &str = "host";
+
 /// [`parked`] in the world that `more` makes of it, the approval on record
-/// given with the label event `event` where one is named.
+/// given with the label event `event` where one is named, or by the host where
+/// `root` is [`HOST`].
 fn parked_in(
     from: From,
     (root, event): (&str, Option<&str>),
@@ -813,8 +817,12 @@ fn parked_in(
     if let From::Comment = from {
         row.extend(["--proof", "comment"]);
     }
-    let r = w.store_at(now - 600, &row);
-    assert_eq!(r.rc, 0, "{}", r.out);
+    if root == HOST {
+        w.t_approve(7, HOST, HOST, now - 600, &["--body-form", "raw"]);
+    } else {
+        let r = w.store_at(now - 600, &row);
+        assert_eq!(r.rc, 0, "{}", r.out);
+    }
     w.t_started(7, Some(now - 500), &[]);
     let ended = w.sh(&format!(
         "flock -w 5 \"$T_CYCLES/7.lock\" \"$T/store-bin\" cycle-end 7 --attempt 1 {end} --parked"

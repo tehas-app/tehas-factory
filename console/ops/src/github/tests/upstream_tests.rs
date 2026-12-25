@@ -22,7 +22,7 @@
 use super::super::{
     clear_law_resolver, credential, env_lookup, host_whole_token, kept_direct, law_resolve, main,
     no_route, refused_line, set_law_resolver, time, token, token_env, Narrowing, UpstreamMint,
-    FAILED_FILE, LEFT, READ_ONLY_MARK, UPSTREAM_MARK,
+    BUSY_FILE, FAILED_FILE, LEFT, READ_ONLY_MARK, UPSTREAM_MARK,
 };
 use super::{app_of, fake, Fake, API, INSTALLED, MINTED_WITH_ID, SLUG};
 use serde_json::Value;
@@ -494,6 +494,60 @@ fn the_session_token_is_minted_through_the_port_too() {
     );
     assert!(kept.join(UPSTREAM_MARK).exists());
     assert!(!kept_dir(&d, TokenDir::Cycle).join("token").exists());
+}
+
+/// A busy upstream has a status of its own on the session's row and on no
+/// other. What is asked stays as it was: one mint for one ask, of the same
+/// scope, none inside the minute, and the next one after it. The session's
+/// ask that the minute of a busy upstream holds off hears busy too, so its
+/// caller waits as the first one does.
+#[test]
+fn a_busy_upstream_is_told_apart_for_the_session_alone_and_asked_no_more_than_before() {
+    let busy = || Reply::No(Fault::Upstream(Sent::Maybe, Cause::Busy));
+    let own = i32::from(tehas_core::token_ask::BUSY);
+    for (ask, rc, dir) in [
+        (&["--session"][..], own, TokenDir::Session),
+        (&["--cycle"][..], 1, TokenDir::Cycle),
+        (&[][..], 1, TokenDir::Cycle),
+    ] {
+        let d = law_dir("busy");
+        let (rig, sock) = rig_with(vec![busy(), yes()]);
+        law(&[], |_| {
+            let _env = Env::upstream(&d, &sock_of(&sock));
+            assert_eq!(i32::from(main(&words(ask))), rc, "{ask:?}");
+            assert_eq!(rig.ask().len(), 1, "{ask:?}: one ask, one mint");
+            let again = i32::from(main(&words(ask)));
+            assert_eq!(again, rc, "{ask:?}: held off by the minute");
+            assert_eq!(rig.ask().len(), 1, "{ask:?}: asked inside the minute");
+            let failed = kept_dir(&d, dir).join(FAILED_FILE);
+            fs::write(&failed, (time::now() - 61).to_string()).unwrap();
+            assert_eq!(main(&words(ask)), 0, "{ask:?}: given after the minute");
+            let asked = rig.ask();
+            assert_eq!(asked.len(), 2, "{ask:?}");
+            for a in asked {
+                assert_eq!(a.scope, Some(tehas_ports::Scope::Session), "{ask:?}");
+            }
+        });
+    }
+    // A refusal of another kind is no busy upstream.
+    for cause in [
+        Cause::Down,
+        Cause::MintFailed,
+        Cause::NotAllowed,
+        Cause::Other,
+    ] {
+        let d = law_dir("not-busy");
+        let (_rig, sock) = rig_with(vec![Reply::No(Fault::Upstream(Sent::Maybe, cause))]);
+        law(&[], |_| {
+            let _env = Env::upstream(&d, &sock_of(&sock));
+            assert_eq!(main(&words(&["--session"])), 1, "{cause}");
+            assert_eq!(main(&words(&["--session"])), 1, "{cause}: in its minute");
+            // Nor does a busy answer of an earlier minute make it one.
+            let kept = kept_dir(&d, TokenDir::Session);
+            fs::write(kept.join(BUSY_FILE), (time::now() - 70).to_string()).unwrap();
+            assert_eq!(main(&words(&["--session"])), 1, "{cause}: an old busy");
+        });
+    }
 }
 
 /// The permissions table a scope answers with, sorted: the one table

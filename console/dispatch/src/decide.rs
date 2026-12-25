@@ -6,15 +6,12 @@ use crate::settings::{account, Settings};
 use crate::slice::gib;
 use crate::snapshot::{
     short_of, Base, Check, Comment, CommentId, HostStart, Issues, Labels, LimitState, Listed,
-    Opened, OrderState, Parts, PauseFlag, PlanStart, Raw, Snapshot, Until, View, ViewRead, Work,
-    WorkIssue,
+    OrderState, Parts, PauseFlag, PlanStart, Raw, Snapshot, Until, View, ViewRead, Work, WorkIssue,
 };
 use crate::text;
 use serde_json::{json, Map, Value};
 use startable::{Ask, ByComment, HostText};
-use tehas_core::credit::{
-    AskedBy, Credit, Credited, Credits, Ended, EndedOn, GrantLabel, Why as Refused,
-};
+use tehas_core::credit::{Credit, Credited, Credits, Ended, EndedOn, GrantLabel, Why as Refused};
 use tehas_core::driver::Driver;
 use tehas_core::events::{
     edit_history_unjudged_of, edit_history_unread_of, edit_holds_of, first_unallowed_rename,
@@ -24,6 +21,7 @@ use tehas_core::hold::{Held, Report, Why, HELD_PARKED, HELD_TEXT_MAX};
 use tehas_core::hold_reads::HoldAsk;
 use tehas_core::kinds::Kind;
 use tehas_core::label_pins::{BLOCKED_BY, BLOCKED_MARKER};
+use tehas_core::session_credit::HeldBy;
 
 mod action;
 mod clean;
@@ -212,13 +210,6 @@ pub(crate) fn root_goes(
         Ok(()) => Ok(p.d.hold_asks),
         Err(over) => Err(over_words(n, &over).map_or_else(Halt::Unread, Halt::Ended)),
     }
-}
-
-/// What is known of a hold on an approval.
-enum HeldBy {
-    /// Whether a comment holds this issue is still to ask.
-    Open(u64),
-    Ended(EndedOn),
 }
 
 /// Why an approval of `n` starts nothing, the issue that says so with it, and
@@ -3058,7 +3049,7 @@ impl<'a> Poll<'a> {
     /// opens it again brings no approval back.
     fn epic_reopened(&self, p: u64, since: &str) -> bool {
         match self.s.issues.get(&p).map(|i| &i.events) {
-            Some(Events::Read(ev)) => covered::reopened_since(ev, since),
+            Some(Events::Read(ev)) => tehas_core::events::reopened_since(ev, since),
             _ => true,
         }
     }
@@ -3084,38 +3075,12 @@ impl<'a> Poll<'a> {
         self.unheld(n, since)
     }
 
-    /// What is known of a hold on `n`, or on `epic` where its approval of
-    /// `since` came from that one. The epic is asked first: one read of it
-    /// answers for all its parts, and a part of a held one is not read. The
-    /// answer is the epic, and when, if only that one was approved anew.
+    /// [`Credits::hold_on`], for a host whose hold comments count.
     fn hold_on(&self, n: u64, epic: Option<u64>, since: i64) -> Result<Option<(u64, i64)>, HeldBy> {
         if !self.hold_counts(n) {
             return Ok(None);
         }
-        let part = self.credits.unheld(n, since).map_err(|e| (n, e));
-        let open = self.credits.holds_open(n, since);
-        // A person's own label on `n` since is past the epic.
-        let epic = epic.filter(|_| self.c.managed && !self.credits.approved_since(n, since));
-        let Some(epic) = epic else {
-            if open {
-                return Err(HeldBy::Open(n));
-            }
-            return part.map(|()| None).map_err(HeldBy::Ended);
-        };
-        match part {
-            // This poll passes over the part or could not read it.
-            Err(ended @ (_, Ended::Unread(_))) if !open => return Err(HeldBy::Ended(ended)),
-            _ => {}
-        }
-        if self.credits.holds_open(epic, since) {
-            return Err(HeldBy::Open(epic));
-        }
-        match self.credits.unheld_epic(n, epic, since) {
-            Err(ended) if ended.0 == epic => Err(HeldBy::Ended(ended)),
-            _ if open => Err(HeldBy::Open(n)),
-            Err(ended) => Err(HeldBy::Ended(ended)),
-            Ok(anew) => Ok(anew.map(|at| (epic, at))),
-        }
+        self.credits.hold_on(n, epic, since, self.c.managed)
     }
 
     /// [`Poll::hold_on`] for work that would begin now: what is still to ask is
@@ -3273,101 +3238,19 @@ impl<'a> Poll<'a> {
         event: Option<&str>,
         since: i64,
     ) -> Result<Option<(u64, i64)>, EndedOn> {
-        self.outlasts_from(n, self.given_on(n, event), since)
-    }
-
-    /// Whether an approval that `n` has from the issue `from`, itself or an
-    /// epic, still stands since `since`.
-    fn outlasts_from(
-        &self,
-        n: u64,
-        from: Option<u64>,
-        since: i64,
-    ) -> Result<Option<(u64, i64)>, EndedOn> {
-        match from {
-            Some(epic) if epic != n => {
-                let anew = self.credits.outlasts_epic(n, epic, since)?;
-                Ok(anew.map(|at| (epic, at)))
-            }
-            Some(_) => self.part_outlasts(n, since).map(|()| None),
-            None => self.unfound(n, since).map(|()| None),
-        }
+        let from = self.given_on(n, event);
+        self.credits.outlasts_from(n, from, since)
     }
 
     /// The issue the label event `event` of an approval of `n` is on, `n`
     /// where it names none. None when it is found on neither `n` nor an epic.
     fn given_on(&self, n: u64, event: Option<&str>) -> Option<u64> {
-        let Some(id) = event else {
-            return Some(n);
-        };
-        self.credits.event_on(id).or_else(|| {
-            // Not found: on the issue itself or on its epic now, where that
-            // one's history was not read whole.
-            let mut may = [Some(n), self.parent(n)].into_iter().flatten();
-            may.find(|i| self.credits.holds_event(*i, id).is_none())
-        })
-    }
-
-    fn part_outlasts(&self, n: u64, since: i64) -> Result<(), EndedOn> {
-        self.credits.outlasts(n, since).map_err(|e| (n, e))
-    }
-
-    /// The epic an approval of `n` came from is not known: only a person's own
-    /// label on `n` since stands.
-    fn unfound(&self, n: u64, since: i64) -> Result<(), EndedOn> {
-        self.part_outlasts(n, since)?;
-        match self.credits.approved_since(n, since) {
-            true => Ok(()),
-            false => Err((n, Ended::Unread(Refused::EventUnfound))),
-        }
+        self.credits.given_on(n, self.parent(n), event)
     }
 
     /// The epic `n` is a part of now.
     fn parent(&self, n: u64) -> Option<u64> {
         self.work(n).and_then(|w| w.parent)
-    }
-
-    /// The issue whose label a planning session of `n` rests on, `n` or an
-    /// epic: the one the label event is on that the record names, wherever `n`
-    /// is a part now. A record that names none is one of before 2.3's store, or
-    /// of a session opened by hand, and for those alone the rest is asked. One
-    /// the factory opened for a park has no label behind it and rests on what
-    /// the cycle rests on. A person's label behind any other is on the issue
-    /// itself. The rest came from the epic, the one `n` is a part of now, and
-    /// for one the millwright asked for there is no answer where there is none.
-    fn session_from(&self, n: u64, on: &Opened) -> Result<Option<u64>, EndedOn> {
-        if on.event.is_some() {
-            return Ok(Some(on.epic.unwrap_or(n)));
-        }
-        let at = on.at.ok_or((n, Ended::Unread(Refused::Unordered)))?;
-        if on.auto {
-            let Some(Some(Ok(record))) = self.s.issues.get(&n).map(|i| &i.approval) else {
-                return Ok(None);
-            };
-            let root = record
-                .as_ref()
-                .and_then(|r| r.base(self.c.comment_approval));
-            if let Some(root) = root {
-                return Ok(self.given_on(n, root.event.as_deref()));
-            }
-        }
-        let label = GrantLabel::named(&on.label).filter(|_| !on.auto);
-        let asked = label.map_or(AskedBy::Unsaid, |l| self.credits.asked_by(n, l, at));
-        Ok(match (asked, self.parent(n)) {
-            (AskedBy::Person, _) | (AskedBy::Unsaid, None) => Some(n),
-            (_, Some(epic)) => Some(epic),
-            (AskedBy::Millwright, None) => None,
-        })
-    }
-
-    /// When the approval was given that a session of `n` opened for a park
-    /// rests on, where that one was given with no label. A comment counts
-    /// whether or not the host takes an approval by comment still.
-    fn unlabelled_at(&self, n: u64, on: &Opened) -> Option<i64> {
-        let record = self.s.issues.get(&n)?.approval.as_ref()?;
-        let root = record.as_ref().ok()?.as_ref()?.base(true)?;
-        let unlabelled = on.auto && root.event.is_none();
-        tehas_core::time::from_iso(&root.at).filter(|_| unlabelled)
     }
 
     /// epic_part: whether the millwright's label on `n` stands on a person's

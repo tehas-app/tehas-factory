@@ -200,7 +200,7 @@ t_contains "$(grep -A3 current_exe "$own_dev")" 'tokens_cmd_from'
 t_contains "$(grep -A4 'fn tokens_cmd_from' "$own_dev")" 'dev::tests::the_child_walks_the_dev_session_road'
 own_plan=$T_ROOT/console/src/plan/start.rs
 t_contains "$(grep -A3 current_exe "$own_plan")" 'tokens_cmd_from'
-t_contains "$(grep -A4 'fn tokens_cmd_from' "$own_plan")" 'plan::start::tests::the_child_walks_the_plan_session_road'
+t_contains "$(grep -A1 'fn tokens_cmd_from' "$own_plan")" 'child_cmd(exe, "the_child_walks_the_plan_session_road"'; t_contains "$(grep -A5 'fn child_cmd' "$own_plan")" '"plan::start::tests::{child}"'
 own_entry=$T_ROOT/console/ops/src/update/entry.rs
 t_contains "$(grep -A3 current_exe "$own_entry")" 'update::entry::tests::the_entry_child'
 own_ids=$T_ROOT/console/ops/src/ids.rs

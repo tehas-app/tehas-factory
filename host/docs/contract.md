@@ -3262,10 +3262,12 @@ its result, and has statuses of its own beside them. Here 3 is tehas's own
 | Status | When |
 | --- | --- |
 | 0 | The turn ended with something to say or ask, or it filed |
+| 1 | No token came for the turn; nothing ran |
 | 2 | The runner failed, ran out of time, refused the turn, said and asked nothing, or its outcome could not be written down |
 | 4 | An image or file the issue links could not be fetched; nothing ran |
+| 6 | The turn waited for its token, and meanwhile the issue was closed, held or taken back, or the epic its approval came from was; nothing ran, and the dispatcher ends the session with no label for a person and no comment |
 | 64 | A bad argument, no bot token or no git identity; nothing ran |
-| 75 | Another planning turn of the issue is running; nothing ran, and the same command may pass later |
+| 75 | Another planning turn of the issue is running, or the turn waited for its token, and meanwhile the factory was paused or limited, or the issue, its epic or the session's record could not be read; nothing ran, and the same command may pass later. The dispatcher runs its own turn again at a later poll |
 | 78 | The settings are invalid, or the host or the image cannot run a planning turn; nothing ran |
 
 ### tehas dev
@@ -3402,6 +3404,18 @@ the statuses of the plugin's `gh`, and 1 where nothing was sent.
 | 10 | A line that is not served here: nothing was changed, and asking again does not help |
 | 64 | A line outside the subset |
 | 141 | Standard output closed before all was printed |
+
+### tehasbot adapter-token
+
+| Status | When |
+| --- | --- |
+| 0 | The token is printed, or the check passed |
+| 1 | No token could be had, or the check found the app not installed or short of a permission |
+| 3 | With `--release` alone: the app is not installed on `TEHAS_RELEASE_REPO` |
+| 4 | With `--lend` alone: the code host refused the token, and the app's installation lacks one of its permissions |
+| 5 | With `--session` alone: the upstream is busy, by its answer to this ask or to one less than a minute ago. The same ask may pass a minute later; every other ask ends 1 for it |
+| 64 | An argument it does not know |
+| 78 | The settings are missing or malformed, or name no app |
 
 ### tehas help
 

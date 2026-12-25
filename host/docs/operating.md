@@ -1227,6 +1227,12 @@ workspace, with no ask:
   names `tehas:finish` by an allowed account as the way past, the record keeps
   what it waits for as `waits` until that is over, and the issue is told of it if
   the hour passes.
+- A cycle that `tehas start` began rests on an approval with the time of this
+  host, while a removal and a comment have the time of the code host. On a host
+  whose clock is ahead, a finish that no person asked for and a refresh pass over
+  a `tehas:ready` taken off, or a hold comment written, in the first seconds after
+  the start, as many as the clock is ahead. Hold the issue again after that:
+  a hold written later counts.
 - Of more than three records that are due, those that waited when a poll last
   looked come after the others, and the time of the poll says which of them take
   the last place, so none keeps another from its turn for good.

@@ -136,16 +136,24 @@ pub const NOT_INSTALLED: u8 = 3;
 /// among them, ends 1.
 pub const NOT_GRANTED: u8 = 4;
 
+/// The status the token command ends with when the upstream answered the
+/// `--session` row's mint that it is busy: it mints once a minute for a
+/// scope, so the same ask may pass a minute later. Every other row ends 1
+/// for it.
+pub const BUSY: u8 = 5;
+
 /// Why the command gave no token, in its own line: the App is not
 /// installed on the repository the row names ([`NOT_INSTALLED`]), its
-/// installation lacks a permission of the row ([`NOT_GRANTED`]), or any
-/// other cause.
+/// installation lacks a permission of the row ([`NOT_GRANTED`]), the
+/// upstream is busy ([`BUSY`]), or any other cause.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refused {
     /// The command ended [`NOT_INSTALLED`].
     NotInstalled(String),
     /// The command ended [`NOT_GRANTED`].
     NotGranted(String),
+    /// The command ended [`BUSY`].
+    Busy(String),
     /// Any other refusal.
     Failed(String),
 }
@@ -154,7 +162,10 @@ impl Refused {
     /// The command's own line, or what stands for it.
     pub fn line(&self) -> &str {
         match self {
-            Refused::NotInstalled(line) | Refused::NotGranted(line) | Refused::Failed(line) => line,
+            Refused::NotInstalled(line)
+            | Refused::NotGranted(line)
+            | Refused::Busy(line)
+            | Refused::Failed(line) => line,
         }
     }
 }
@@ -186,7 +197,8 @@ pub fn token_of_the_command(
 /// [`token_of_the_command`], with its refusal told apart: an end at
 /// [`NOT_INSTALLED`] says the App is not installed on the row's
 /// repository, one at [`NOT_GRANTED`] that its installation lacks a
-/// permission of the row, and every other refusal is [`Refused::Failed`].
+/// permission of the row, one at [`BUSY`] that the upstream is busy, and
+/// every other refusal is [`Refused::Failed`].
 pub fn token_or_refused(
     program: &Program,
     row: Row,
@@ -228,6 +240,9 @@ pub fn token_or_refused(
     }
     if ran.status == Some(i32::from(NOT_GRANTED)) {
         return Err(Refused::NotGranted(refuse("no token, and failed")));
+    }
+    if ran.status == Some(i32::from(BUSY)) {
+        return Err(Refused::Busy(refuse("no token, and failed")));
     }
     if !ran.ok() {
         return Err(Refused::Failed(refuse("no token, and failed")));
@@ -533,6 +548,25 @@ mod tests {
             "Secret(..)",
             "the token never prints as itself"
         );
+    }
+
+    /// The status alone says that the upstream is busy, never the text: a
+    /// command that says it and ends otherwise is a failure like another.
+    #[test]
+    fn only_its_own_status_says_that_the_upstream_is_busy() {
+        let house = house("busy");
+        let line = "the session token was not minted through the upstream: upstream busy";
+        for rc in [1, 2, 3, 4, 5, 6, 75, 78] {
+            let at = script(
+                &house,
+                &format!("rc{rc}"),
+                &format!("echo '{line}' >&2; exit {rc}"),
+            );
+            let why = token_or_refused(&Program::Console(at), Row::Session, None)
+                .expect_err("no token came");
+            assert_eq!(why == Refused::Busy(line.into()), rc == 5, "{rc}: {why:?}");
+            assert_eq!(why.line(), line, "{rc}");
+        }
     }
 
     #[test]

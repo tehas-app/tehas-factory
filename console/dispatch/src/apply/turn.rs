@@ -20,11 +20,15 @@ use tehas_core::verb::{Plans, Verb};
 /// for its length and passed on to the program, which so knows its own unit's
 /// lock from another turn's; its exit status kept, and a poll asked for at
 /// its end. One that finds the lock taken leaves its command beside it, for
-/// the poll that starts the same turn once the lock is free.
+/// the poll that starts the same turn once the lock is free. So does one
+/// whose program ends 75 (`exit::plan::BUSY`): nothing ran, and no status of
+/// an end is left.
 const TURN: &str = r#"log=$1 rc=$2 again=$3 lock=$4; shift 4
     exec 9>>"$lock" && flock -n 9 || { printf '%s\0' "$@" >"${lock%.lock}.refused"; echo "a planning turn of this issue is already running" >>"$log"; exit 75; }
     rm -f -- "${lock%.lock}.refused"
-    "$@" >>"$log" 2>&1; echo "$?" >"$rc.new" && mv "$rc.new" "$rc"; : >"$again""#;
+    "$@" >>"$log" 2>&1; s=$?
+    if [ "$s" = 75 ]; then printf '%s\0' "$@" >"${lock%.lock}.refused"
+    else echo "$s" >"$rc.new" && mv "$rc.new" "$rc"; fi; : >"$again""#;
 
 /// How a turn's start ended: the poll goes on, or ends with a status.
 pub(super) enum Then {

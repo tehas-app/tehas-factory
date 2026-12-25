@@ -83,6 +83,8 @@ pub mod rukas;
 pub mod runstream;
 pub mod sandbox;
 pub mod secret;
+#[cfg(feature = "mask")]
+pub mod session_credit;
 pub mod settings;
 #[cfg(feature = "mask")]
 pub mod size;

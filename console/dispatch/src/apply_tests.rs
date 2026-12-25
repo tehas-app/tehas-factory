@@ -7346,7 +7346,7 @@ fn a_unit_refused_beside_a_turn_by_hand_runs_its_turn_at_a_later_poll() {
         assert_eq!(a.exit, Some(0));
         assert_eq!(
             a.log,
-            vec!["planning #7: a turn run by hand came first; its own turn runs now as tehas-plan-7.service"]
+            vec!["planning #7: its own turn waited and runs now as tehas-plan-7.service"]
         );
         assert!(!refused.exists());
         // The record read, the same command whole in a unit of its own, and
@@ -7469,6 +7469,109 @@ fn a_turn_that_waited_and_is_not_wanted_any_more_ends_its_session_and_does_not_r
     assert_eq!(t.writes(), ["store plan-show 7"]);
     assert!(!t.calls().iter().any(|c| c.starts_with("start ")));
     assert!(!left.exists());
+}
+
+/// A turn that ends as taken back while it waited for its token failed at
+/// nothing: its session ends and its mark comes off, no person is asked for
+/// and the issue is told nothing. While the mark cannot be written the status
+/// stays for the next poll.
+#[test]
+fn a_turn_taken_back_while_it_waited_for_its_token_ends_its_session_quietly() {
+    let word = crate::read::queue_shapes::PLANNING;
+    let mut t = world();
+    plan_row(&t, json!({"turns": 0, "running": true, "label": PLAN}));
+    is_planning(&mut t);
+    let rc = tehas_core::exit::plan::WITHDRAWN.to_string();
+    turn_ended(&t, 7, &rc, json!({}));
+    let ports = t.w.ports.take();
+    let a = t.apply(json!([{"plan_collect": 7}]));
+    let kept = format!("could not take {word} off #7, so its session is not ended yet");
+    assert!(a.log.last().unwrap().contains(&kept), "{:?}", a.log);
+    assert_eq!(t.writes(), ["store plan-show 7"]);
+    assert!(Home::new(&t.w.home).plan_file(7, ".rc").exists());
+
+    t.w.ports = ports;
+    let a = t.apply(json!([{"plan_collect": 7}]));
+    assert_eq!(
+        a.log,
+        ["planning #7 ended: it was taken back while its turn waited for a token, so the turn does not run"]
+    );
+    let w = t.writes();
+    assert_eq!(
+        w[1..],
+        [
+            "store plan-show 7".to_string(),
+            marked(7, word, false),
+            "store plan-end 7 --close".to_string()
+        ]
+    );
+    assert!(!Home::new(&t.w.home).plan_file(7, ".rc").exists());
+}
+
+/// A turn that ends as one that may run later ran nothing: its unit leaves the
+/// command and no status, and a later poll runs the same turn, with nothing
+/// counted, no label moved and nothing said.
+#[test]
+fn a_turn_held_after_its_wait_for_a_token_runs_at_a_later_poll() {
+    let mut t = world();
+    plan_row(&t, json!({"turns": 0, "running": true, "label": PLAN}));
+    is_planning(&mut t);
+    fs::create_dir_all(t.w.home.join("logs")).unwrap();
+    fs::create_dir_all(t.dir.join("works")).unwrap();
+    fs::write(t.dir.join("works/.tehas-workspaces"), "").unwrap();
+    let ran = t.dir.join("ran");
+    let turn = t.dir.join("turn");
+    let later = tehas_core::exit::plan::BUSY;
+    tehas_core::testing::write_exe(
+        &turn,
+        format!(
+            "#!/bin/bash\necho \"$*\" >>'{0}'\n[ $(wc -l <'{0}') -gt 1 ] || exit {later}\nexit 2\n",
+            ran.display()
+        ),
+    )
+    .unwrap();
+    // systemd-run of this world: the unit's own script, run to its end.
+    let unit = t.dir.join("unit-whole");
+    tehas_core::testing::write_exe(
+        &unit,
+        "#!/bin/bash\nwhile [ \"$1\" != env-sh ]; do shift; done; shift\n\"$@\" </dev/null >/dev/null 2>&1\nexit 0\n",
+    )
+    .unwrap();
+    t.w.host.plan_cmd = vec![turn.to_string_lossy().into_owned()];
+    t.w.host.plan_start_cmd = None;
+    t.w.host.systemd_run = unit.to_string_lossy().into_owned();
+    let (left, rc) = (
+        Home::new(&t.w.home).plan_file(7, ".refused"),
+        Home::new(&t.w.home).plan_file(7, ".rc"),
+    );
+    let a = t.apply(json!([first_turn(7)]));
+    assert!(
+        left.exists(),
+        "not kept for later: {:?} {:?}",
+        a.log,
+        t.calls()
+    );
+    assert!(!rc.exists(), "a turn that ran nothing left a status");
+    let begun = t.writes().len();
+    let a = t.apply(json!([{"plan_collect": 7}]));
+    assert_eq!(
+        a.log,
+        ["planning #7: its own turn waited and runs now as tehas-plan-7.service"]
+    );
+    let since = t.writes()[begun..].to_vec();
+    assert!(
+        since
+            .iter()
+            .all(|c| c == "store plan-show 7" || c.starts_with("status")),
+        "{since:?}"
+    );
+    let ran = fs::read_to_string(ran).unwrap();
+    let ran: Vec<&str> = ran.lines().collect();
+    assert_eq!(ran.len(), 2, "{ran:?}");
+    assert_eq!(ran[0], ran[1]);
+    // The end it has now is one of a turn that ran.
+    assert!(!left.exists());
+    assert_eq!(fs::read_to_string(rc).unwrap(), "2\n");
 }
 
 #[test]
