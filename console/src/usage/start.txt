@@ -19,6 +19,12 @@ replaces the approval that waits. A start of the issue from a label, a
 retry or a refresh uses it up, as a start from it does. A tehas:ready on
 the issue comes off when the host's approval starts it.
 
+An issue whose approval was taken off it, by any account but the factory's
+own, is refused, and an approval that waits starts nothing once that
+happened: a fresh tehas:ready on the issue, by an account that may authorise
+work, is the way. The label the factory takes off as it starts an issue, and
+one put on by an account that may not authorise work, change nothing.
+
 The start comment, `tehas history` and `tehas status` say the cycle was started
 from the host.
 
@@ -42,8 +48,9 @@ With --json, {"api": 1, "issue": 12, "approval": {"at": "...", "by": "host",
 took one.
 
 Exit: 0 approved, withdrawn, or nothing to withdraw, so a second --clear is
-safe; 1 the adapter did not answer, or the state store refused or is not
-installed; 3 the code host has no open issue of that number; 64 a bad argument,
+safe; 1 the approval of the issue was taken off it, or whether it was could
+not be read, or the adapter did not answer, or the state store refused or is
+not installed, each with one line on standard error; 3 the code host has no open issue of that number; 64 a bad argument,
 which writes nothing; 78 the instance settings are missing or malformed, which
 writes nothing.
 

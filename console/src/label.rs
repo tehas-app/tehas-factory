@@ -23,11 +23,14 @@ use std::num::NonZeroU64;
 use std::path::Path;
 use tehas_core::accounts;
 use tehas_core::credit::{
-    self, Account, Approvers, Consumed, Credit, CreditRead, GrantLabel, IssueRead, PinState, Why,
+    self, Account, Approvers, Consumed, Credit, CreditRead, Ended, GrantLabel, IssueRead, PinState,
+    Why,
 };
 use tehas_core::label_pins;
 use tehas_core::settings::{repo, repo_shaped};
-use tehas_ports::{Act, Choice, HappenedKind, Mark, TicketKey, Tickets, Window, ALL_MAX};
+use tehas_ports::{
+    Act, Choice, HappenedKind, Mark, Outcome, TicketEvent, TicketKey, Tickets, Window, ALL_MAX,
+};
 
 const USAGE: &str = "usage: console label allowed <issue> <label>";
 
@@ -85,6 +88,89 @@ fn approvers(
     )
 }
 
+/// The credits of issue `number`, which carries the marks of `carried`: its
+/// label events and the repository's marks read once each and judged by the
+/// dispatcher's own rule. Each event read goes to `each` first.
+fn judged(
+    tickets: &mut dyn Tickets,
+    home: &Path,
+    number: u64,
+    carried: &[Mark],
+    approvers: Approvers,
+    each: impl Fn(&TicketEvent),
+) -> credit::Credits {
+    let marks = tickets.marks(ALL_MAX);
+    // The three kinds: it is the timeline read whose events carry their ids,
+    // the same one the poll judges a start on.
+    let kinds = [
+        HappenedKind::Marked,
+        HappenedKind::Unmarked,
+        HappenedKind::Retitled,
+    ];
+    let history = match NonZeroU64::new(number) {
+        Some(n) => tickets.history(&TicketKey::Number(n), Window::Whole(ALL_MAX), Some(&kinds)),
+        None => Err(Outcome::NotFound),
+    };
+    if let Ok(took) = &history {
+        took.items.iter().for_each(each);
+    }
+    let read = IssueRead {
+        number,
+        carried: Some(carried),
+        history: &history,
+        consumed: Consumed::Never,
+        approve: None,
+        board: None,
+    };
+    credit::judge(CreditRead {
+        pins: &PinState::of(&label_pins::load(home)),
+        marks_before: &marks,
+        marks_after: &marks,
+        approvers: &approvers,
+        mark_name: &mark_name,
+        issues: &[read],
+    })
+}
+
+/// Whether an approval of issue `number` was taken off it with none given
+/// since (`Credits::approval_kept`), for the accounts the settings name.
+pub fn approval_kept(tickets: &mut dyn Tickets, home: &Path, number: u64) -> Result<(), Ended> {
+    let var = |k: &str| env::var(k).unwrap_or_default();
+    let (list, bot) = (var("TEHAS_ALLOWED_LABELERS"), var("TEHAS_BOT_LOGIN"));
+    kept(
+        tickets,
+        home,
+        number,
+        &list,
+        &bot,
+        &var("TEHAS_MILLWRIGHT_LOGIN"),
+    )
+}
+
+/// Whether the login of the factory's own app is known here. Without it its
+/// removals cannot be told from a person's.
+pub fn own_login_known() -> bool {
+    env::var("TEHAS_BOT_LOGIN").is_ok_and(|v| !v.is_empty())
+}
+
+/// The same for the accounts given. Nothing is asked of the site where no
+/// approval is pinned.
+pub(crate) fn kept(
+    tickets: &mut dyn Tickets,
+    home: &Path,
+    number: u64,
+    list: &str,
+    bot: &str,
+    millwright: &str,
+) -> Result<(), Ended> {
+    let pins = label_pins::load(home);
+    if pins.is_ok_and(|r| !r.pins().contains_key(GrantLabel::Ready.name())) {
+        return Ok(());
+    }
+    let (approvers, _) = approvers(home, list, bot, millwright);
+    judged(tickets, home, number, &[], approvers, |_| ()).approval_kept(number)
+}
+
 /// Whether an account of `list` put on `label` as it stands on `issue`, the
 /// events read from the timeline so that ids stand: 0 when one did, 1 when
 /// another account did, the label was taken off since, its pin is not on
@@ -124,45 +210,17 @@ pub fn allowed(
         TicketKey::Number(n) => n.get(),
         _ => return 2,
     };
-    let marks = tickets.marks(ALL_MAX);
-    // The three kinds: it is the timeline read whose events carry their ids,
-    // the same one the poll judges a start on.
-    let kinds = [
-        HappenedKind::Marked,
-        HappenedKind::Unmarked,
-        HappenedKind::Retitled,
-    ];
-    let history = tickets.history(&key, Window::Whole(ALL_MAX), Some(&kinds));
     let (approvers, accts) = approvers(home, list, bot, millwright);
-    // The typed twin of the vouch the direct read of the timeline gave each
-    // event: a listed login acting under another id is doubted, said once,
-    // and counts for nobody.
-    if let Ok(took) = &history {
-        for e in &took.items {
-            if let Some(a) = &e.by {
-                accts.say_doubt(
-                    a.login.as_str(),
-                    a.id.as_ref().and_then(|i| i.as_str().parse().ok()),
-                );
-            }
+    let credits = judged(tickets, home, number, &[carried], approvers, |e| {
+        // The typed twin of the vouch the direct read of the timeline gave
+        // each event: a listed login acting under another id is doubted, said
+        // once, and counts for nobody.
+        if let Some(a) = &e.by {
+            accts.say_doubt(
+                a.login.as_str(),
+                a.id.as_ref().and_then(|i| i.as_str().parse().ok()),
+            );
         }
-    }
-    let carried = [carried];
-    let read = IssueRead {
-        number,
-        carried: Some(&carried),
-        history: &history,
-        consumed: Consumed::Never,
-        approve: None,
-        board: None,
-    };
-    let credits = credit::judge(CreditRead {
-        pins: &PinState::of(&label_pins::load(home)),
-        marks_before: &marks,
-        marks_after: &marks,
-        approvers: &approvers,
-        mark_name: &mark_name,
-        issues: &[read],
     });
     match credits.standing(number, label) {
         Credit::Credited(_) => 0,

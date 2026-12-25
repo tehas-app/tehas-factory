@@ -2941,6 +2941,27 @@ mod tests {
         );
     }
 
+    /// A limit set while a poll runs: the page has the limit in force as it is
+    /// written, not the one that poll decided on.
+    #[test]
+    fn the_limit_is_the_one_in_force_when_the_page_is_written() {
+        let h = home("limit-mid-poll");
+        h.write(State::Limit, r#"{"v":1,"cycles":0,"plan":true}"#);
+        let hold = "holding: the limit is 0 cycles at once";
+        let report = hold::Report {
+            hold: hold.into(),
+            ..hold::Report::default()
+        };
+        poll_report(&h, "2026-10-17T14:00:00Z", &report);
+        h.write(State::Limit, r#"{"v":1,"cycles":2,"plan":true}"#);
+        let r = h.report(&Given::default());
+        assert_eq!(
+            r.at(&["checks", "limit"]).dump(),
+            r#"{"state":"ok","cycles":2,"plan":true}"#
+        );
+        assert_eq!(r.at(&["checks", "slice", "hold"]).as_str(), Some(hold));
+    }
+
     #[test]
     fn a_slice_that_holds_every_start_warns() {
         let h = home("slice");

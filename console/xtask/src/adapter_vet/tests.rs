@@ -1278,6 +1278,187 @@ fn the_vet_over_a_package_answers_its_verdict_and_refuses_a_typed_entry() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// One route of the fixture past the shed: its method, its origin, its
+/// path there and the kind of its `mark`.
+type Past<'a> = (&'a str, &'a str, &'a str, &'a str);
+
+/// The vet of the fixture with the rows `chosen` past the shed, each a
+/// method and a path, and the routes `past` in its table.
+fn vet_of_chosen(chosen: &[(&str, &str)], past: &[Past<'_>]) -> Vec<String> {
+    let shed = "/v9/yards/{owner}/sheds/{name}";
+    let mut r = reach();
+    r["chosen"] = chosen
+        .iter()
+        .map(|(method, past)| json!({"method": method, "path": format!("{shed}/{past}")}))
+        .collect();
+    let mut m = m_with_reach(&manifest(None), r);
+    m["origins"]["api"]["methods"] = json!(["GET", "POST", "PATCH", "DELETE"]);
+    let mut table = routes(true);
+    if past.iter().any(|(_, origin, _, _)| *origin == "annex") {
+        m["origins"]["annex"] = json!({
+            "url": "https://annex.example", "credential": false,
+            "methods": ["GET", "DELETE"], "body": "bounded(1000)"
+        });
+        let origin = json!({"id": "annex", "host": "annex.example", "credential": "none"});
+        table["origins"].as_array_mut().unwrap().push(origin);
+        // A row of the reach names the route there, so the table loads.
+        m["adapter"]["reach"]["exact"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "origin": "annex", "method": "DELETE", "path": format!("{shed}/{OF_ITEM}"),
+                "vars": {
+                    "owner": {"ty": "login", "source": "instance"},
+                    "name": {"ty": "label", "source": "instance"},
+                    "no": {"ty": "number", "source": "intent"},
+                    "mark": {"ty": "label", "source": "intent"}
+                },
+                "keys": {}, "body": null, "credential": "none", "methods": ["account.read"]
+            }));
+    }
+    for (n, (method, origin, past, ty)) in past.iter().enumerate() {
+        let source = if *origin == "annex" {
+            "intent"
+        } else {
+            "adapter"
+        };
+        let mut variables = vec![
+            json!({"name": "owner", "ty": "login", "source": "instance"}),
+            json!({"name": "name", "ty": "label", "source": "instance"}),
+            json!({"name": "mark", "ty": ty, "source": source}),
+        ];
+        if past.contains("{no}") {
+            variables.push(json!({"name": "no", "ty": "number", "source": "intent"}));
+        }
+        table["routes"].as_array_mut().unwrap().push(json!({
+            "operation": format!("marks.m{n}"), "kind": "rest", "method": method,
+            "path": format!("{shed}/{past}"), "origin": origin,
+            "pools": [if *method == "GET" { "calls" } else { "writes" }],
+            "credential": if *origin == "annex" { "none" } else { "factory" },
+            "variables": variables
+        }));
+    }
+    laws::check(&derived(&files(&m, &table, &operations(KEEP), None)))
+}
+
+const OF_ITEM: &str = "items/{no}/marks/{mark}";
+const OF_SHED: &str = "marks/{mark}";
+
+#[test]
+fn a_chosen_row_that_ends_in_a_variable_is_typed_label_by_the_table() {
+    let chosen = [("DELETE", OF_ITEM), ("PATCH", OF_SHED)];
+    let vet = |ty| {
+        vet_of_chosen(
+            &chosen,
+            &[
+                ("DELETE", "api", OF_ITEM, "label"),
+                ("PATCH", "api", OF_SHED, "label"),
+                ("GET", "api", OF_SHED, ty),
+            ],
+        )
+    };
+    assert_eq!(vet("label"), Vec::<String>::new());
+    for said in [
+        vet("tag"),
+        vet("filename"),
+        vet_of_chosen(&chosen, &[]),
+        // A route of the row's method at an origin of no root is none.
+        vet_of_chosen(&chosen[..1], &[("DELETE", "annex", OF_ITEM, "label")]),
+    ] {
+        assert!(
+            said.iter()
+                .any(|w| w.contains("is chosen") && w.contains("type it `label`")),
+            "{said:?}"
+        );
+    }
+    let said = vet("tag").join(" ");
+    for word in [
+        "/marks/{mark} is chosen",
+        "may carry a slash",
+        "type it `label`",
+        "carry the figure",
+    ] {
+        assert!(said.contains(word), "{word}: {said}");
+    }
+}
+
+/// The segment before a mark's name is a fixed word, and past every root
+/// the row lies under stands more than the name.
+#[test]
+fn a_chosen_row_has_a_fixed_word_of_its_own_before_its_last_variable() {
+    for path in ["items/{no}/{mark}", "items/{mark}", "{mark}"] {
+        let said = vet_of_chosen(&[("DELETE", path)], &[("DELETE", "api", path, "label")]);
+        assert!(
+            said.iter()
+                .any(|w| w.contains("is chosen") && w.contains("fixed word")),
+            "{path}: {said:?}"
+        );
+    }
+}
+
+/// The published entry chooses two rows that end in a variable and carry
+/// no figure, and both are the label's. Another is held to the label kind
+/// by the vet before it is written here.
+#[test]
+fn the_published_entry_chooses_label_rows_alone() {
+    let r = shipped_reach();
+    let mut methods = Vec::new();
+    for row in &r.chosen {
+        if row.carried.is_none() && row.path.ends_with('}') {
+            assert!(row.path.ends_with("labels/{name}"), "{}", row.path);
+            methods.push(row.method.as_str());
+        }
+    }
+    assert_eq!(methods, ["PATCH", "DELETE"]);
+}
+
+#[test]
+fn the_published_entry_takes_an_escaped_slash_in_a_labels_name_alone() {
+    let r = shipped_reach();
+    let own = r.roots[0].path.replace("{owner}", "acme");
+    let own = own.replace("{repo}", "widgets");
+    let another = own.replace("acme", "evil");
+    let f = |method, path: &str| {
+        let asked = tehas_ports::Asked {
+            origin: "api",
+            method,
+            path,
+            query: None,
+        };
+        r.filled(SHIPPED_REPO, tehas_ports::Class::Factory, &asked)
+    };
+    for (method, past) in [
+        ("DELETE", "issues/7/labels/kind%2Fbug"),
+        ("GET", "issues/7/labels/kind%2Fbug"),
+        ("GET", "labels/kind%2Fbug"),
+    ] {
+        let path = format!("{own}/{past}");
+        assert_eq!(
+            f(method, &path),
+            vec![tehas_ports::Fit::Root],
+            "{method} {path}"
+        );
+    }
+    for (method, path) in [
+        ("PATCH", format!("{own}/labels/kind%2Fbug")),
+        ("DELETE", format!("{own}/labels/kind%2Fbug")),
+        ("DELETE", format!("{own}/issues/7/labels/a%2F..%2Fb")),
+        (
+            "DELETE",
+            format!("{own}/issues/7/dependencies/blocked_by/1%2F2"),
+        ),
+        ("DELETE", format!("{another}/issues/7/labels/kind%2Fbug")),
+        ("GET", format!("{own}/contents/a%2Fb")),
+        ("GET", "/user%2F7".to_string()),
+        ("GET", "/users%2Focto".to_string()),
+        ("GET", "/user%2f7".to_string()),
+        ("DELETE", format!("{own}/issues/7/LABELS/a%2Fb")),
+        ("GET", format!("{own}/LABELS/a%2Fb")),
+    ] {
+        assert_eq!(f(method, &path), vec![], "{method} {path}");
+    }
+}
+
 /// The package as a real `.tar.gz`, built by the system's tar; None when
 /// the host has none.
 fn package() -> Option<Vec<u8>> {

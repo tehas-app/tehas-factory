@@ -142,6 +142,8 @@ impl Poll<'_> {
             return Ok(Some(false));
         }
         let bot = self.bot.clone();
+        // What the poll said once of its refreshes is said here of this one.
+        self.refresh_said = false;
         Ok(Some(self.refresh_ok(n, &bot)?.is_some()))
     }
 

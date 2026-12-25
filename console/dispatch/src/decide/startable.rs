@@ -5,7 +5,7 @@
 //! (#5713).
 
 use super::clean::iso;
-use super::{has, when, Poll, BLOCKED, READY};
+use super::{has, when, EpicStands, Poll, BLOCKED, READY};
 use crate::snapshot::{HostStart, Listed};
 use crate::text;
 use tehas_core::credit::{Credit, Credited, Proof, Why as Refused};
@@ -114,17 +114,20 @@ impl Poll<'_> {
     /// When the approval a start of `n` rests on was given, read in the
     /// order rule 6 reads it: the host's approval, a plan's record, an
     /// approval comment, then the label. None when that reading starts
-    /// nothing: a host approval whose text changed, a comment read that
+    /// nothing: a host approval whose text changed or whose issue had its
+    /// approval taken off, a comment read that
     /// failed, a label no allowed account applied. The checks after it
     /// (blockers, pull requests, size, image) hold a start a while; this
     /// says whether there is one to hold. The millwright's ready counts: the
-    /// epic rule grants it on a person's ready on the epic.
+    /// epic rule grants it on a person's ready on the epic, unless a removal
+    /// of the label ended that approval for the issue.
     pub(super) fn credited_at(&self, n: u64, ask: &Ask) -> Option<String> {
         let label = match ask {
             Ask::Unknown => return None,
             Ask::Host(h) => {
                 return match self.host_text(n, h) {
                     HostText::Changed => None,
+                    _ if self.credits.approval_kept(n).is_err() => None,
                     HostText::Same | HostText::Unread => h.at.map(iso),
                 }
             }
@@ -133,15 +136,28 @@ impl Poll<'_> {
         if label == READY && self.planned(n) {
             return Some(self.applied_at(n, READY));
         }
-        match self.by_comment(n) {
+        let ended = match self.by_comment(n) {
             ByComment::Go(c) => return Some(when(&c)),
             ByComment::Wait(_) => return None,
-            ByComment::No(_) => {}
-        }
+            ByComment::No(why) => why == Some(Refused::CommentTakenOff),
+        };
         match self.standing(n, label) {
             Credit::Credited(c) => Some(when(&c)),
-            Credit::Not(Refused::Millwright) if label == READY => Some(self.applied_at(n, READY)),
+            Credit::Not(Refused::Millwright) if label == READY && self.epic_counts(n, ended) => {
+                Some(self.applied_at(n, READY))
+            }
             Credit::Not(_) => None,
+        }
+    }
+
+    /// Whether the millwright's ready on `n` counts as a start to come: not
+    /// where a removal of the label ended the approval of its epic, or ended
+    /// its comment's (`ended`) and no approved epic stands over it.
+    pub(super) fn epic_counts(&self, n: u64, ended: bool) -> bool {
+        let epic = self.work(n).and_then(|w| w.parent);
+        match epic.map(|p| self.epic_stands(p)) {
+            Some(EpicStands::By(_, at)) => self.epic_outlasts(n, &at).is_ok(),
+            _ => !ended,
         }
     }
 

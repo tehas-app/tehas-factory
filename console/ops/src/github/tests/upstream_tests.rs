@@ -2159,7 +2159,16 @@ impl SetupRun {
     /// answers the App's whole check, the mint with the write
     /// permissions `check_app` holds it to.
     fn direct(name: &str, mint: (&'static str, u16, &'static str)) -> SetupRun {
-        let mut run = SetupRun::built(name, vec![yes()], true, mint);
+        SetupRun::direct_with(name, mint, SLUG)
+    }
+
+    /// `direct`, the code host answering the App's own read with `app`.
+    fn direct_with(
+        name: &str,
+        mint: (&'static str, u16, &'static str),
+        app: (&'static str, u16, &'static str),
+    ) -> SetupRun {
+        let mut run = SetupRun::built_with(name, vec![yes()], true, mint, app);
         // The bot's id rides the credential port now: the App's child
         // host stands in libexec as install.sh leaves it, and the run's
         // process serves its console socket with the bot's account (the
@@ -2267,6 +2276,16 @@ impl SetupRun {
         has_sock: bool,
         mint: (&'static str, u16, &'static str),
     ) -> SetupRun {
+        SetupRun::built_with(name, replies, has_sock, mint, SLUG)
+    }
+
+    fn built_with(
+        name: &str,
+        replies: Vec<Reply>,
+        has_sock: bool,
+        mint: (&'static str, u16, &'static str),
+        app: (&'static str, u16, &'static str),
+    ) -> SetupRun {
         let d = law_dir(name);
         let home = d.join("tehas");
         fs::create_dir_all(d.join("libexec")).unwrap();
@@ -2322,7 +2341,7 @@ impl SetupRun {
         // The App routes answer too: were the run to enter the App,
         // GitHub would be asked and the law would see it.
         let fake = fake(&[
-            SLUG,
+            app,
             INSTALLED,
             mint,
             (
@@ -3137,6 +3156,447 @@ fn the_direct_run_names_the_cause_when_the_app_account_read_fails() {
         said.contains("the adapter did not give the ID of") && said.contains("the site failed"),
         "the run tells the port's cause for the failed read: {said}"
     );
+}
+
+/// The secret the client laws give: it is in no line of any run.
+const GIVEN_SECRET: &str = "5ec2e7a1b0c94d3f8e6a7b5c1d2f3e4a5b6c7d8e";
+
+/// A run that is given a client on the direct path: the App 5 is kept with
+/// its key, and `old` is the pair that stood before.
+struct ClientRun {
+    run: SetupRun,
+    before: String,
+}
+
+impl ClientRun {
+    fn new(
+        name: &str,
+        app: (&'static str, u16, &'static str),
+        old: Option<(&str, &str)>,
+    ) -> ClientRun {
+        let run = SetupRun::direct_with(name, MINTED_WRITE, app);
+        let inst = run.d.join("instance.env");
+        let before = format!(
+            "{}TEHAS_ADAPTER_APP_ID=5\n",
+            fs::read_to_string(&inst).unwrap()
+        );
+        fs::write(&inst, &before).unwrap();
+        let conf = run.d.join(".config/tehas");
+        fs::create_dir_all(&conf).unwrap();
+        fs::copy(app_of(&run.d).key, conf.join("adapter-app.pem")).unwrap();
+        if let Some((id, secret)) = old {
+            fs::write(conf.join(tehas_core::plugin::CLIENT_ID_FILE), id).unwrap();
+            fs::write(conf.join(tehas_core::plugin::CLIENT_SECRET_FILE), secret).unwrap();
+        }
+        let bin = run.d.join("tehas/bin");
+        fs::create_dir_all(&bin).unwrap();
+        tehas_core::testing::write_exe(bin.join("tehas"), "#!/bin/sh\nexit 0\n").unwrap();
+        tehas_core::testing::write_exe(bin.join("tehasbot"), "#!/bin/sh\necho rig_token\n")
+            .unwrap();
+        ClientRun { run, before }
+    }
+
+    /// The run with `id` and the secret given, and all it said: the secret
+    /// is in no line of it.
+    fn given(&self, id: &str, tail: &str) -> (i32, String) {
+        self.given_plain(id, &format!("{tail} --force"))
+    }
+
+    /// `given` without --force.
+    fn given_plain(&self, id: &str, tail: &str) -> (i32, String) {
+        self.given_pair(id, GIVEN_SECRET, tail)
+    }
+
+    /// The run with `id` and `secret` given as they are.
+    fn given_pair(&self, id: &str, secret: &str, tail: &str) -> (i32, String) {
+        let file = self.run.d.join("given-secret");
+        fs::write(&file, format!("{secret}\n")).unwrap();
+        let (rc, all, _) = self.run.child_tail(
+            &format!(
+                "{tail} --app-client-id {id} --app-secret-file {}",
+                file.display()
+            ),
+            &[],
+        );
+        let said = all.join("\n");
+        assert!(!said.contains(secret), "the secret is said: {said}");
+        (rc, said)
+    }
+
+    /// The pair that stands: the id and the secret.
+    fn pair(&self) -> (Option<String>, Option<String>) {
+        let conf = self.run.d.join(".config/tehas");
+        let one = |name: &str| fs::read_to_string(conf.join(name)).ok();
+        (
+            one(tehas_core::plugin::CLIENT_ID_FILE),
+            one(tehas_core::plugin::CLIENT_SECRET_FILE),
+        )
+    }
+
+    fn settings(&self) -> String {
+        fs::read_to_string(self.run.d.join("instance.env")).unwrap()
+    }
+
+    /// The names of the files under the run's home that hold `value`, but
+    /// the law's own secret file and its record of the arguments.
+    fn files_with(&self, value: &str) -> Vec<String> {
+        let mut found = Vec::new();
+        let mut dirs = vec![self.run.d.path().to_path_buf()];
+        while let Some(dir) = dirs.pop() {
+            for entry in fs::read_dir(dir).unwrap().flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let kind = entry.file_type().unwrap();
+                if kind.is_dir() {
+                    dirs.push(entry.path());
+                } else if kind.is_file()
+                    && !["given-secret", "args-seen"].contains(&name.as_str())
+                    && String::from_utf8_lossy(&fs::read(entry.path()).unwrap()).contains(value)
+                {
+                    found.push(name);
+                }
+            }
+        }
+        found
+    }
+}
+
+/// The pair as `tehas setup` writes it.
+fn kept(id: &str) -> (Option<String>, Option<String>) {
+    (Some(format!("{id}\n")), Some(format!("{GIVEN_SECRET}\n")))
+}
+
+const DIRECT: &str = " --upstream direct";
+const APP_IV23: (&str, u16, &str) = (
+    SLUG.0,
+    200,
+    r#"{"id":5,"slug":"acme-factory","client_id":"Iv23liAbCdEfGhIjKlMn"}"#,
+);
+const APP_IV1: (&str, u16, &str) = (
+    SLUG.0,
+    200,
+    r#"{"id":5,"slug":"acme-factory","client_id":"Iv1.0123456789abcdef"}"#,
+);
+
+/// A client id of another App is refused with 78, though --force is given:
+/// the words name it, the App and the App's own client id, and nothing is
+/// written: the settings and the pair of before stand byte for byte
+/// (tehas-app/tehas-factory#5748).
+#[test]
+fn a_client_of_another_app_is_refused_by_name_and_nothing_is_kept() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    let old = ("Iv23liAbCdEfGhIjKlMn", "the-old-secret");
+    for (name, app, own, old) in [
+        ("client-other", APP_IV23, "Iv23liAbCdEfGhIjKlMn", None),
+        (
+            "client-other-old",
+            APP_IV23,
+            "Iv23liAbCdEfGhIjKlMn",
+            Some(old),
+        ),
+        ("client-other-iv1", APP_IV1, "Iv1.0123456789abcdef", None),
+    ] {
+        let law = ClientRun::new(name, app, old);
+        let (rc, said) = law.given("Iv23liZyXwVuTsRqPoNm", DIRECT);
+        assert_eq!(rc, 78, "{name}: {said}");
+        for word in [
+            "Iv23liZyXwVuTsRqPoNm",
+            "acme-factory",
+            "ID 5",
+            own,
+            "another app",
+            "nothing was written",
+        ] {
+            assert!(said.contains(word), "{name}: {word} is missing: {said}");
+        }
+        assert_eq!(
+            law.pair(),
+            (
+                old.map(|(id, _)| id.to_string()),
+                old.map(|(_, secret)| secret.to_string())
+            ),
+            "{name}: the pair of before is touched"
+        );
+        assert_eq!(law.settings(), law.before, "{name}: a setting was written");
+    }
+}
+
+/// The App's own client is kept, in both forms of the ids, on the one read
+/// of the App the run makes anyway. An id that differs in letter case alone
+/// is the App's, kept as the App spells it, which is what the sign-in sends.
+#[test]
+fn the_client_of_the_app_is_kept_as_the_app_spells_it() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    let (iv23, iv1) = ("Iv23liAbCdEfGhIjKlMn", "Iv1.0123456789abcdef");
+    for (name, app, given, own) in [
+        ("client-iv23", APP_IV23, iv23, iv23),
+        ("client-iv1", APP_IV1, iv1, iv1),
+        ("client-case", APP_IV1, "IV1.0123456789ABCDEF", iv1),
+    ] {
+        let law = ClientRun::new(name, app, None);
+        let (rc, said) = law.given(given, DIRECT);
+        assert_eq!(rc, 0, "{name}: {said}");
+        assert_eq!(law.pair(), kept(own), "{name}");
+        assert!(!said.contains("not checked"), "{name}: {said}");
+        assert_eq!(
+            said.contains("as the app acme-factory spells it"),
+            given != own,
+            "{name}: {said}"
+        );
+        assert_eq!(law.run.fake.count(SLUG.0), 1, "{name}");
+    }
+}
+
+/// Where the App's answer names no client id that can be read, the pair is
+/// kept, and a line says that it was not checked and why.
+#[test]
+fn a_client_the_apps_answer_does_not_settle_is_kept_and_said_unchecked() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    let (none, unread) = ("names no client id", "cannot be read as one");
+    for (name, answer, why) in [
+        ("client-no-field", r#"{"slug":"acme-factory"}"#, none),
+        (
+            "client-null",
+            r#"{"slug":"acme-factory","client_id":null}"#,
+            none,
+        ),
+        (
+            "client-no-word",
+            r#"{"slug":"acme-factory","client_id":"a b"}"#,
+            unread,
+        ),
+        (
+            "client-empty",
+            r#"{"slug":"acme-factory","client_id":""}"#,
+            unread,
+        ),
+        (
+            "client-number",
+            r#"{"slug":"acme-factory","client_id":7}"#,
+            unread,
+        ),
+    ] {
+        let law = ClientRun::new(name, (SLUG.0, 200, answer), None);
+        let (rc, said) = law.given("Iv23liZyXwVuTsRqPoNm", DIRECT);
+        assert_eq!(rc, 0, "{name}: {said}");
+        assert_eq!(law.pair(), kept("Iv23liZyXwVuTsRqPoNm"), "{name}");
+        assert!(
+            said.contains("was not checked") && said.contains(why),
+            "{name}: {said}"
+        );
+    }
+}
+
+/// With an upstream named the industry holds the App: the App a direct run
+/// left in instance.env is not asked, for the sign-in is not its. The pair
+/// is kept, and the line says why it was not checked.
+#[test]
+fn a_client_given_beside_an_upstream_is_kept_and_said_unchecked() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    let law = ClientRun::new("client-upstream", APP_IV23, None);
+    let (rc, said) = law.given("Iv23liZyXwVuTsRqPoNm", "");
+    assert_eq!(rc, 0, "{said}");
+    assert_eq!(law.pair(), kept("Iv23liZyXwVuTsRqPoNm"));
+    assert!(
+        said.contains("was not checked") && said.contains("upstream"),
+        "{said}"
+    );
+    assert_eq!(law.run.fake.count(SLUG.0), 0, "the App was asked");
+}
+
+/// A code host that does not answer the App's read ends the run as it did
+/// before, with 1 and nothing written: that is no word on the client.
+#[test]
+fn a_failed_read_of_the_app_does_not_blame_the_client() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    let law = ClientRun::new("client-down", (SLUG.0, 502, ""), None);
+    let (rc, said) = law.given("Iv23liZyXwVuTsRqPoNm", DIRECT);
+    assert_eq!(rc, 1, "{said}");
+    assert!(!said.contains("another app"), "{said}");
+    assert_eq!(law.pair(), (None, None));
+    assert_eq!(law.settings(), law.before);
+}
+
+/// The values that are no client id, whatever holds the App: the given
+/// secret, in any letter case, a value that holds it or is a part of it, and
+/// one in the form of a client secret. Each is refused with 78 before
+/// anything is asked or written, and stands in no line and in no file.
+#[test]
+fn an_entry_that_is_no_client_id_is_refused_before_anything_is_asked() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    let other = "fedcba9876543210fedcba9876543210fedcba98";
+    let (upper, holds) = (
+        GIVEN_SECRET.to_uppercase(),
+        format!("Iv1.0123456789abcdef:{GIVEN_SECRET}"),
+    );
+    let none = (SLUG.0, 200, r#"{"slug":"acme-factory"}"#);
+    for (name, tail, app) in [
+        ("no-id-upstream", "", APP_IV23),
+        ("no-id-unnamed", DIRECT, none),
+        ("no-id-direct", DIRECT, APP_IV23),
+    ] {
+        for entry in [
+            GIVEN_SECRET,
+            &upper,
+            &holds,
+            &GIVEN_SECRET[..30],
+            other,
+            &other.to_uppercase(),
+        ] {
+            let law = ClientRun::new(name, app, None);
+            let (rc, said) = law.given(entry, tail);
+            assert_eq!(rc, 78, "{name}: {said}");
+            assert!(said.contains("--app-client-id"), "{name}: {said}");
+            assert!(said.contains("not shown"), "{name}: {said}");
+            assert!(!said.contains(entry), "{name}: the entry is said: {said}");
+            assert_eq!(law.pair(), (None, None), "{name}");
+            assert_eq!(law.settings(), law.before, "{name}");
+            assert_eq!(law.run.fake.count("GET /v1/models"), 0, "{name}");
+            assert_eq!(law.run.fake.count(SLUG.0), 0, "{name}");
+            assert_eq!(law.files_with(entry), Vec::<String>::new(), "{name}");
+        }
+    }
+}
+
+/// A client secret that has the form of a client id is refused with 78 on
+/// every road before anything is asked or written, whatever the id is, and
+/// neither value stands in a line or a file.
+#[test]
+fn a_client_secret_in_the_form_of_a_client_id_is_refused() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    let none = (SLUG.0, 200, r#"{"slug":"acme-factory"}"#);
+    for (name, tail, app) in [
+        ("id-form-upstream", "", APP_IV23),
+        ("id-form-unnamed", DIRECT, none),
+        ("id-form-direct", DIRECT, APP_IV23),
+    ] {
+        for secret in [
+            "Iv23liAbCdEfGhIjKlMn",
+            "Iv1.0123456789abcdef",
+            "Ov23liAbCdEfGhIjKlMn",
+            "9f3b1c7d2e8a4056b1d3",
+        ] {
+            let id = "a-word_of.no~known-form";
+            let law = ClientRun::new(name, app, None);
+            let (rc, said) = law.given_pair(id, secret, &format!("{tail} --force"));
+            assert_eq!(rc, 78, "{name}: {said}");
+            assert!(said.contains("--app-secret-file"), "{name}: {said}");
+            assert!(said.contains("not shown"), "{name}: {said}");
+            assert!(!said.contains(id), "{name}: {said}");
+            assert_eq!(law.pair(), (None, None), "{name}");
+            assert_eq!(law.settings(), law.before, "{name}");
+            assert_eq!(law.run.fake.count("GET /v1/models"), 0, "{name}");
+            assert_eq!(law.run.fake.count(SLUG.0), 0, "{name}");
+            for value in [id, secret] {
+                assert_eq!(law.files_with(value), Vec::<String>::new(), "{name}");
+            }
+        }
+    }
+}
+
+/// An id in no known form that is not the App's is refused, and its value
+/// is not shown, also where the App's own id is the longer one.
+#[test]
+fn an_entry_in_no_known_form_is_refused_and_not_shown() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    let long = (
+        SLUG.0,
+        200,
+        r#"{"slug":"acme-factory","client_id":"Iv23liAbCdEfGhIjKlMn-and-as-long-as-a-code-host-may-make-it"}"#,
+    );
+    let law = ClientRun::new("client-no-form", long, None);
+    let (rc, said) = law.given("a-word_of.no~known-form-at-all", DIRECT);
+    assert_eq!(rc, 78, "{said}");
+    assert!(said.contains("not shown"), "{said}");
+    assert!(!said.contains("a-word_of"), "{said}");
+    assert_eq!(law.pair(), (None, None));
+}
+
+/// The value given is in no argument of a program the run starts.
+#[test]
+fn the_client_given_is_in_no_argument_of_a_program() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    let law = ClientRun::new("client-args", APP_IV23, None);
+    let seen = law.run.d.join("args-seen");
+    // The programs of the run's PATH and home, each told to leave its
+    // arguments and environment first.
+    let stubs = law.run.d.join("stubs");
+    for real in ["curl", "openssl"] {
+        tehas_core::testing::write_exe(
+            stubs.join(real),
+            format!("#!/bin/sh\nexec /usr/bin/{real} \"$@\"\n"),
+        )
+        .unwrap();
+    }
+    let mut names = Vec::new();
+    for dir in [stubs, law.run.d.join("tehas/bin")] {
+        for file in fs::read_dir(dir).unwrap().flatten() {
+            let name = file.file_name().into_string().unwrap();
+            let text = fs::read_to_string(file.path()).unwrap();
+            let told = format!(
+                "#!/bin/sh\n{{ printf '%s %s\\n' '{name}' \"$*\"; env; }} >>'{}'\n",
+                seen.display()
+            );
+            tehas_core::testing::write_exe(file.path(), text.replacen("#!/bin/sh\n", &told, 1))
+                .unwrap();
+            names.push(name);
+        }
+    }
+    let (rc, said) = law.given("Iv23liAbCdEfGhIjKlMn", DIRECT);
+    assert_eq!(rc, 0, "{said}");
+    let seen = fs::read_to_string(&seen).unwrap();
+    // `tehas` is started by an install alone, which this run has not.
+    names.retain(|name| name != "tehas");
+    assert_eq!(names.len(), 5, "{names:?}");
+    for name in names {
+        assert!(
+            seen.lines().any(|l| l.starts_with(&format!("{name} "))),
+            "{name} was not started: {seen}"
+        );
+    }
+    assert!(!seen.contains(GIVEN_SECRET), "{seen}");
+    // The law itself hands the run its words in the environment.
+    let own: Vec<_> = seen
+        .lines()
+        .filter(|l| !l.starts_with("TEHAS_SETUP_RUN="))
+        .filter(|l| l.contains("Iv23liAbCdEfGhIjKlMn"))
+        .collect();
+    assert_eq!(own, Vec::<&str>::new());
+    // The pair stands in its two files and nowhere else.
+    assert_eq!(
+        law.files_with("Iv23liAbCdEfGhIjKlMn"),
+        [tehas_core::plugin::CLIENT_ID_FILE]
+    );
+    assert_eq!(
+        law.files_with(GIVEN_SECRET),
+        [tehas_core::plugin::CLIENT_SECRET_FILE]
+    );
+}
+
+/// The same command twice, with the id in another letter case than the App
+/// spells it, is no difference: the second run needs no --force, checked by
+/// the App's answer or not, and the kept spelling stays.
+#[test]
+fn the_same_client_in_another_letter_case_is_no_difference() {
+    let _held = API.lock().unwrap_or_else(|e| e.into_inner());
+    let typed = "IV1.0123456789ABCDEF";
+    let own = "Iv1.0123456789abcdef";
+    let law = ClientRun::new("client-twice", APP_IV1, None);
+    let (rc, said) = law.given(typed, DIRECT);
+    assert_eq!(rc, 0, "{said}");
+    let (rc, said) = law.given_plain(typed, DIRECT);
+    assert_eq!(rc, 0, "{said}");
+    assert_eq!(law.pair(), kept(own));
+    // The rig's upstream mints for one run, so a later one stops at its
+    // steps, after the files this law reads.
+    let law = ClientRun::new("client-twice-upstream", APP_IV1, None);
+    for (id, stands) in [(own, own), (typed, own)] {
+        let (_, said) = law.given_plain(id, "");
+        assert!(!said.contains("differs from what is there"), "{said}");
+        assert_eq!(law.pair(), kept(stands));
+    }
+    // --force takes the id as it is given.
+    law.given(typed, "");
+    assert_eq!(law.pair(), kept(typed));
 }
 
 /// The first install, on the upstream path, with an adapter host that

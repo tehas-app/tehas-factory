@@ -1804,6 +1804,25 @@ the analytics copies, Obeya, MCP clients, the end-to-end suite, and plugins.
   Readers: the consumer that runs many factories, where it moves one.
   Adopter action: none. A program that sends a signal to a pack or unpack
   reads its status as that of a stopped command.
+- **An answer that cannot be read holds what rests on it.**
+  From v2.2.3, where the site answers and the answer cannot be read, the
+  poll holds the one issue it was asked for and decides the rest. The log
+  says `skip #N: it could not be read this poll (...)`, and the poll ends
+  with exit 1 once the rest is decided, or it says `skip #N: its text was
+  changed by 'unknown' ...`, for an edit history. Before, the poll decided
+  nothing after such an answer for the edit histories of several issues, for
+  the pull request of a refresh, and for the comments of more than five
+  issues. When the open pull requests cannot be read no cycle starts in that
+  poll, `hold.why` is `unreadable`, and the rest goes on with exit 0;
+  before, the poll decided nothing. A call that fails is as before, but one
+  for the open pull requests that times out counts as one that cannot be
+  read. An idle poll makes one GitHub call more for each ten open pull
+  requests of the factory's own, beside the 5 to 7 named above.
+  Readers: adopters (the GitHub budget), the consumer that runs many
+  factories, the end-to-end suite.
+  Adopter action: a host that shares its GitHub rate limit with other tools
+  plans for that call. A script that waits for `ERROR: unreadable ...` in
+  these cases reads the `skip` line or the hold.
 
 ## Features still being built
 
@@ -1979,6 +1998,10 @@ above.
   never sends one. A persisted route's variable is never `adapter` on a
   mutation, and a write under a root takes the component's word in its
   path only where the vetted entry's reach names the route as chosen.
+  A chosen route that ends in a variable and carries no figure ends in a
+  label's name, a segment that may carry a slash (`%2F`): vetting takes
+  it only where a fixed word stands just before that variable, past the
+  root, and every route of the table at that place types it `label`.
 - `api/adapter-operations.schema.json`, an adapter's persisted GraphQL
   operations at `dist/operations.json`, ships in 2.1 on the same terms:
   frozen at 2.1.0 and only added to after it, its 6 fields on the surface

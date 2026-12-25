@@ -4,6 +4,7 @@
 pub mod answer;
 pub mod apply;
 pub mod auto_finish;
+mod branch_red;
 mod clock;
 pub mod counted;
 pub mod decide;

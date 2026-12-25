@@ -22,8 +22,10 @@
 # laws of host::person_laws run beside them, each asked by name in the
 # filters and checked by name in the log. So do the laws of a foreign node,
 # over the staged documents and over the staged component, and the law of a
-# limit, which a call answers with its time. A law absent by name is named
-# on the error stream and falls the step
+# limit, which a call answers with its time, and the law of a list the site
+# refuses, which the component asks again in smaller pages, and the law of a
+# ticket beside a change whose tickets are not all given. A law absent by
+# name is named on the error stream and falls the step
 # (tehas-app/tehas-factory#5533, tehas-app/tehas-factory#5243,
 # tehas-app/tehas-industry#3100). The laws of the agent's road are ignored
 # ones, so that no run without the staged release calls them green; they are
@@ -31,7 +33,10 @@
 # and the edit, the close and the open of a change on a token of issues write
 # alone and of pull requests write (tehas-app/tehas-factory#5661). So is the
 # law of a project named like .github, whose token rides the shipped entry
-# (tehas-app/tehas-plugin-github#310).
+# (tehas-app/tehas-plugin-github#310). The laws are asked for by
+# module, so a new one runs here with no line of its own; the list below still
+# names each that must have run, so a module renamed or a law gone is red. A
+# law that takes the staged release and is not in that list is not held here.
 set -u
 stage=${1:?usage: scripts/pinworld-laws.sh <staged release dir>}
 # The script stands among the tools of the head and names its own root,
@@ -72,29 +77,8 @@ for law in \
 done
 TEHAS_PINWORLD_DIR="$stage" cargo nextest run --locked \
   --manifest-path console/Cargo.toml -p tehas-adapter --no-tests fail \
-  --run-ignored all "$road::" host::pinworld_laws the_published \
-  the_direct_path_still_answers_the_app_from_the_component \
-  the_typed_client_walks_the_upstream_row_end_to_end \
-  "$person::the_added_part_goes_whole_under_the_person" \
-  "$person::the_code_host_facts_go_whole_under_the_person" \
-  "$person::the_filed_ticket_goes_whole_under_the_person" \
-  "$person::the_ticket_edit_goes_whole_under_the_person" \
-  "$person::the_applied_step_goes_whole_under_the_person" \
-  "$person::the_set_target_goes_whole_under_the_person" \
-  "$person::the_edited_target_goes_whole_under_the_person" \
-  "$person::the_merge_goes_whole_though_no_caller_stands_yet" \
-  "$person::the_proposal_keeps_all_nine_of_its_rest_rows" \
-  "$person::the_board_item_is_refused_whole_where_its_documents_fall" \
-  "$person::the_what_is_is_refused_whole_on_its_one_stored_row" \
-  "$person::the_filed_by_is_refused_whole_where_the_account_row_falls" \
-  "$person::the_search_word_refuses_the_step_whole_too" \
-  "$person::the_person_me_leaves_the_document_and_goes_on_the_row" \
-  "$person::the_factory_me_still_asks_the_viewer_over_the_document" \
-  "$person::a_planted_stored_row_refuses_the_method_whole" \
-  "$person::the_two_user_rows_keep_their_own_call_in_both_orders" \
-  "$person::a_planted_row_from_the_wire_refuses_the_method_whole" \
-  "$person::a_person_row_with_vars_or_keys_refuses_the_method_whole" \
-  "$person::the_person_me_goes_whole_on_its_person_row_alone" >"$laws" 2>&1
+  --run-ignored all a_staged_child "$road::" "$person::" the_published \
+  host::pinworld_laws host::credential_laws host::pinworld_downloads >"$laws" 2>&1
 rc=$?
 cat "$laws"
 if [ "$rc" != 0 ]; then
@@ -103,6 +87,23 @@ if [ "$rc" != 0 ]; then
 fi
 missing=0
 for law in "$agent" \
+  a_staged_child_answers_the_credential_port_from_its_own_desk \
+  a_staged_child_whose_folder_stays_ends_without_success \
+  a_staged_child_serves_the_longest_names_whole \
+  host::credential_laws::the_app_call_ends_at_its_facts_over_the_rig \
+  host::credential_laws::the_group_call_ends_at_its_bool_over_the_rig \
+  host::credential_laws::the_mint_call_ends_at_its_token_over_the_rig \
+  host::credential_laws::the_sign_in_call_ends_at_its_person_over_the_rig \
+  host::credential_laws::the_made_app_call_ends_at_its_figure_over_the_rig \
+  host::credential_laws::the_installation_row_names_a_repository_whose_name_holds_a_dot \
+  host::credential_laws::an_entry_that_lacks_the_row_of_one_call_holds_the_adapter \
+  host::pinworld_downloads::every_shipped_download_row_leaves_bare_or_fails_closed \
+  host::pinworld_downloads::a_download_is_fetched_behind_a_gateway_under_the_word_its_row_names \
+  host::pinworld_downloads::the_lent_token_rides_the_factory_rows_on_the_direct_road_and_no_further \
+  host::pinworld_downloads::a_foreign_owner_and_name_is_refused_on_the_shipped_rows_direct_and_behind_a_gateway \
+  host::pinworld_downloads::the_attach_caller_brings_a_published_attachment_down_over_the_sockets \
+  host::pinworld_downloads::a_planted_token_reaches_no_request_and_no_file \
+  host::pinworld_downloads::a_site_that_sends_slowly_ends_with_the_host_s_words \
   "$road::an_agents_edit_of_a_change_goes_by_the_issues_route_with_issues_write_alone" \
   "$road::an_agents_close_of_a_change_goes_by_the_issues_route_with_issues_write_alone" \
   "$road::with_pull_requests_write_an_agents_edit_and_close_take_the_pull_route_alone" \
@@ -119,6 +120,8 @@ for law in "$agent" \
   host::answer_laws::the_published_documents_give_a_foreign_node_as_its_stub_alone \
   host::plugin_laws_tests::the_published_component_lists_a_target_with_a_closer_of_another_repository \
   host::plugin_laws_tests::the_published_component_reads_a_limit_with_its_time \
+  host::plugin_laws_tests::large::the_published_component_asks_a_refused_list_in_smaller_pages \
+  host::plugin_laws_tests::large::the_published_component_reads_a_ticket_beside_a_change_whose_tickets_are_not_all_given \
   "$person::the_added_part_goes_whole_under_the_person" \
   "$person::the_code_host_facts_go_whole_under_the_person" \
   "$person::the_filed_ticket_goes_whole_under_the_person" \
@@ -147,4 +150,4 @@ done
 if [ "$missing" != 0 ]; then
   exit 1
 fi
-echo "the five laws of the readers, the nine laws of the rig, the two laws of a foreign node, the law of a limit, the twenty laws of the person rule and the five laws of the agent's road ran green on the staged release"
+echo "every law named above ran green on the staged release"

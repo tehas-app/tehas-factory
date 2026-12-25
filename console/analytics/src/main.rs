@@ -15,8 +15,12 @@
 //!     for memory and how many forks were refused. A value of another shape
 //!     is a usage error. --image-built is when the image was built, as docker
 //!     prints .Created; one that cannot be read is left out.
-//!   analytics event <issue> <event> [--at <epoch seconds>]
-//!     Records an event of the issue, the first time only. The events are
+//!   analytics event <issue> <event> [--at <epoch seconds>] [--keep]
+//!     Records an event of the issue, the first time only. It is kept in a
+//!     file beside the database first (spool.rs), so a run that is stopped or
+//!     cannot write leaves it for the next run, event, plan, sample, prune or
+//!     copy, which write the events left before. With --keep that is all it
+//!     does: the database is not opened. The events are
 //!     ready, started, ended, awaiting, merged, closed and stopped. --at is
 //!     when it happened, now when not given: the dispatcher records ready at
 //!     the start, with the time tehas:ready was accepted. A time a little
@@ -89,8 +93,8 @@
 //!
 //! Exit: 0 done; 64 usage; 65 nothing to record: no facts, facts with no
 //! history line, or no planning turn in flight; 70 the database could not be opened, written or read; 73 the copy's file
-//! exists or cannot be made, or prune could not delete an expired kept-aside
-//! file; 78 TEHAS_HOME is unset or not a directory.
+//! exists or cannot be made, --keep could not keep the event, or prune could
+//! not delete an expired kept-aside file; 78 TEHAS_HOME is unset or not a directory.
 
 mod db;
 mod loose;
@@ -100,6 +104,7 @@ mod publish;
 mod run;
 mod sample;
 mod sessions;
+mod spool;
 
 #[cfg(test)]
 mod tests;
@@ -116,7 +121,7 @@ use tehas_core::time::now;
 pub const LEDGER_MAX_BYTES: u64 = tehas_core::file::READ_BOUND;
 pub const LEDGER_MAX_LINE: usize = 100_000;
 
-const USAGE: &str = "usage: analytics run <issue> --facts <file> [--image <id>] [--image-built <time>] [--rukas-image <commit>] [--oom <n>] [--forks <n>] | plan <issue> --rc <rc> --facts <file> [--rukas-image <commit>] [--image <id>] [--image-built <time>] | event <issue> <event> [--at <epoch seconds>] | sample | prune | sessions [--out <directory>] | outcomes [--tehas <version>] [--rukas <version>] [--since <day or time>] [--until <day or time>] [--by version|week] [--out <directory>] | copy --to <file> [--json]";
+const USAGE: &str = "usage: analytics run <issue> --facts <file> [--image <id>] [--image-built <time>] [--rukas-image <commit>] [--oom <n>] [--forks <n>] | plan <issue> --rc <rc> --facts <file> [--rukas-image <commit>] [--image <id>] [--image-built <time>] | event <issue> <event> [--at <epoch seconds>] [--keep] | sample | prune | sessions [--out <directory>] | outcomes [--tehas <version>] [--rukas <version>] [--since <day or time>] [--until <day or time>] [--by version|week] [--out <directory>] | copy --to <file> [--json]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -145,6 +150,8 @@ pub enum Cmd {
     Run(i64, run::Given),
     Plan(i64, plan::Given),
     Event(i64, String, Option<i64>),
+    /// An event that is only kept for a later run.
+    Keep(i64, String, Option<i64>),
     Sample,
     Prune,
     Sessions(Option<PathBuf>),
@@ -158,12 +165,21 @@ fn parse(args: &[String]) -> Option<Cmd> {
         [c, n, rest @ ..] if c == "run" => Some(Cmd::Run(issue(n)?, given(rest)?)),
         [c, n, rest @ ..] if c == "plan" => Some(Cmd::Plan(issue(n)?, plan_given(rest)?)),
         [c, n, e, rest @ ..] if c == "event" && db::EVENTS.contains(&e.as_str()) => {
+            let (rest, keep) = match rest {
+                [rest @ .., flag] if flag == "--keep" => (rest, true),
+                rest => (rest, false),
+            };
             let at = match rest {
                 [] => None,
                 [flag, t] if flag == "--at" => Some(epoch(t)?),
                 _ => return None,
             };
-            Some(Cmd::Event(issue(n)?, e.clone(), at))
+            let (issue, event) = (issue(n)?, e.clone());
+            Some(if keep {
+                Cmd::Keep(issue, event, at)
+            } else {
+                Cmd::Event(issue, event, at)
+            })
         }
         [c] if c == "sample" => Some(Cmd::Sample),
         [c] if c == "prune" => Some(Cmd::Prune),
@@ -389,12 +405,34 @@ pub fn execute(home: &Path, cmd: &Cmd, now: i64) -> Result<(), (u8, String)> {
         }
     }
     // An --at beyond AT_AHEAD is refused here, before the database is opened.
-    let at = match cmd {
-        Cmd::Event(_, _, Some(wanted)) => Some(event_at(*wanted, now).map_err(|e| (64, e))?),
+    // The event is kept before the database is opened: from then on the
+    // caller may stop this program without losing it.
+    let event = match cmd {
+        Cmd::Event(issue, event, at) | Cmd::Keep(issue, event, at) => Some(spool::Event {
+            issue: *issue,
+            event: event.clone(),
+            at: match at {
+                Some(wanted) => event_at(*wanted, now).map_err(|e| (64, e))?,
+                None => now,
+            },
+        }),
         _ => None,
     };
+    let kept = event.as_ref().map(|e| spool::keep(home, e));
+    if let Cmd::Keep(..) = cmd {
+        return kept
+            .unwrap_or(Ok(()))
+            .map_err(|e| (73, format!("the event is not kept for a later run: {e}")));
+    }
+    if let Some(Err(e)) = &kept {
+        eprintln!("analytics: WARN the event is lost if it cannot be written now: {e}");
+    }
     let file = db::path(home);
-    let (conn, moved) = db::open(home, now).map_err(|e| (70, e))?;
+    let left = |e: String| match &kept {
+        Some(Ok(())) => format!("{e}; the event is kept for a later run"),
+        _ => e,
+    };
+    let (mut conn, moved) = db::open(home, now).map_err(|e| (70, left(e)))?;
     if let Some(to) = moved {
         eprintln!(
             "analytics: {} was not a database of schema {}; it was moved to {} and a new one made",
@@ -408,30 +446,37 @@ pub fn execute(home: &Path, cmd: &Cmd, now: i64) -> Result<(), (u8, String)> {
             if let Some(run) = &run {
                 db::write(&file, "the run", || run::insert(&conn, run)).map_err(write_err)?;
             }
+            spool::write_kept(home, &conn).map_err(write_err)?;
             db::write(&file, "the pruning", || db::prune(&conn, now)).map_err(write_err)
         }
         Cmd::Plan(..) => {
             if let Some(run) = &run {
                 db::write(&file, "the plan", || plan::insert(&conn, run)).map_err(write_err)?;
             }
+            spool::write_kept(home, &conn).map_err(write_err)?;
             db::write(&file, "the pruning", || db::prune(&conn, now)).map_err(write_err)
         }
-        Cmd::Event(issue, event, _) => {
-            // The stored time is the one normalised above; the flag's own
-            // value was judged there and is not used again.
-            db::write(&file, "the event", || {
-                db::event(&conn, *issue, event, at.unwrap_or(now))
-            })
-            .map_err(write_err)?;
+        Cmd::Event(..) | Cmd::Keep(..) => {
+            // This event is the last of the kept ones. Written once more it
+            // changes nothing, and one that could not be kept is written.
+            spool::write_kept(home, &conn).map_err(|e| write_err(left(e)))?;
+            if let Some(e) = &event {
+                db::write(&file, "the event", || {
+                    db::event(&conn, e.issue, &e.event, e.at)
+                })
+                .map_err(write_err)?;
+            }
             db::write(&file, "the pruning", || db::prune(&conn, now)).map_err(write_err)
         }
         Cmd::Sample => {
             let read = sample::read(home, now);
             db::write(&file, "the sample", || sample::insert(&conn, now, &read))
                 .map_err(write_err)?;
+            spool::write_kept(home, &conn).map_err(write_err)?;
             db::write(&file, "the pruning", || db::prune(&conn, now)).map_err(write_err)
         }
         Cmd::Prune => {
+            spool::write_kept(home, &conn).map_err(write_err)?;
             db::write(&file, "the pruning", || db::prune(&conn, now)).map_err(write_err)?;
             let stuck = db::prune_aside(&file, now);
             db::write(&file, "the optimizing", || {
@@ -496,6 +541,12 @@ pub fn execute(home: &Path, cmd: &Cmd, now: i64) -> Result<(), (u8, String)> {
             Ok(())
         }
         Cmd::Copy(to, json) => {
+            // The copy is as whole as it can be, and is made all the same.
+            if let Err(e) = db::briefly(&mut conn, &file, |c, wait| {
+                spool::write_kept_within(home, c, wait)
+            }) {
+                eprintln!("analytics: WARN the copy lacks the events kept for a later run: {e}");
+            }
             db::export(&conn, to).map_err(|e| (73, e))?;
             if *json {
                 tehas_core::outln!("{}", db::copy_summary(to).map_err(|e| (70, e))?);

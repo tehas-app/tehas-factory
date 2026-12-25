@@ -219,3 +219,146 @@ fn programs_writing_behind_a_holder_that_keeps_the_file_moving_all_write_their_e
         .unwrap();
     assert_eq!(events, 9, "an opener lost its write");
 }
+
+/// Every event in the database: issue, event and time, in the order of the
+/// rows.
+fn events(home: &TestDir) -> Vec<(i64, String, i64)> {
+    let file = Home::new(home.path()).state(State::AnalyticsDb);
+    let conn = rusqlite::Connection::open(file).unwrap();
+    let mut q = conn
+        .prepare("SELECT issue, event, at FROM issue_events ORDER BY rowid")
+        .unwrap();
+    let rows = q
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap();
+    rows.collect::<rusqlite::Result<_>>().unwrap()
+}
+
+/// The files that hold an event no run has written yet.
+fn kept(home: &TestDir) -> usize {
+    let dir = Home::new(home.path()).state(State::AnalyticsSpool);
+    std::fs::read_dir(dir).map_or(0, |d| {
+        d.flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "event"))
+            .count()
+    })
+}
+
+/// What a caller's time limit does to an event on a slow disk. The test holds
+/// the database's turn and never moves, so the program cannot write whatever
+/// the machine's speed, and it is killed only once it has kept the event, or
+/// has given up by itself. A later run writes each event, once, at its own
+/// time and in the order they came.
+#[test]
+fn an_event_whose_program_is_killed_behind_a_slow_holder_is_written_by_a_later_run() {
+    let home = scratch("killed");
+    let h = home.to_str().unwrap();
+    assert_eq!(status(Some(h), &["sample"]), (0, String::new()));
+    let lock = Home::new(home.path()).state(State::AnalyticsLock);
+    let turn = tehas_core::lock::try_lock(&lock).unwrap().unwrap();
+    // The later event has the earlier time: the order is the order they came.
+    let now = tehas_core::time::now();
+    let given = [("started", now - 100), ("ended", now - 200)];
+    for (n, (event, at)) in given.into_iter().enumerate() {
+        let mut child = Command::new(ANALYTICS)
+            .args(["event", "7", event, "--at", &at.to_string()])
+            .env("TEHAS_HOME", h)
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        while kept(&home) <= n && child.try_wait().unwrap().is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let _ = child.kill();
+        child.wait().unwrap();
+    }
+    assert_eq!(events(&home), [], "nothing is written behind the holder");
+    drop(turn);
+    assert_eq!(status(Some(h), &["sample"]), (0, String::new()));
+    assert_eq!(
+        events(&home),
+        given.map(|(event, at)| (7, event.to_string(), at)),
+        "an event was lost"
+    );
+    assert_eq!(kept(&home), 0, "a written event is still kept");
+}
+
+#[test]
+fn an_event_only_kept_opens_no_database_and_the_next_event_writes_both() {
+    let home = scratch("keep");
+    let h = home.to_str().unwrap();
+    let at = tehas_core::time::now() - 60;
+    let t = at.to_string();
+    for wrong in [
+        &["event", "3", "merged", "--keep", "--at", &t][..],
+        &["event", "3", "merged", "--keep", "--keep"],
+        &["sample", "--keep"],
+    ] {
+        assert_eq!(status(Some(h), wrong).0, 64, "{wrong:?}");
+    }
+    assert_eq!(
+        status(Some(h), &["event", "3", "merged", "--at", &t, "--keep"]),
+        (0, String::new())
+    );
+    assert_eq!(kept(&home), 1);
+    assert!(!Home::new(home.path()).state(State::AnalyticsDb).exists());
+    assert_eq!(
+        status(Some(h), &["event", "4", "merged", "--at", &t]),
+        (0, String::new())
+    );
+    assert_eq!(
+        events(&home),
+        [3, 4].map(|issue| (issue, "merged".to_string(), at))
+    );
+    assert_eq!(kept(&home), 0);
+}
+
+/// A copy does not wait for a writer: the holder keeps the write lock until
+/// the copy is there, and the file moves all the while, which any other write
+/// of the program would wait on without an end. The event stays kept.
+#[test]
+fn a_copy_behind_a_held_write_lock_is_made_and_leaves_the_event_kept() {
+    let home = scratch("copy-held");
+    let h = home.to_str().unwrap();
+    assert_eq!(status(Some(h), &["sample"]), (0, String::new()));
+    assert_eq!(
+        status(Some(h), &["event", "3", "ended", "--keep"]),
+        (0, String::new())
+    );
+    let file = Home::new(home.path()).state(State::AnalyticsDb);
+    let holder = rusqlite::Connection::open(&file).unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let to = home.join("copy.db");
+    let mut child = Command::new(ANALYTICS)
+        .args(["copy", "--to", to.to_str().unwrap()])
+        .env("TEHAS_HOME", h)
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Only a copy that waits for the holder meets this bound.
+    let start = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() > std::time::Duration::from_secs(90) {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("the copy waits for the holder of the write lock");
+        }
+        // By another process: this one closing the file would give the
+        // holder's lock back.
+        let touched = Command::new("touch").arg("-c").arg(&file).status().unwrap();
+        assert!(touched.success());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let out = child.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(out.status.success(), "{said}");
+    assert!(
+        said.starts_with("analytics: WARN the copy lacks the events kept for a later run: "),
+        "{said}"
+    );
+    assert!(to.is_file());
+    assert_eq!(kept(&home), 1);
+    holder.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(status(Some(h), &["sample"]), (0, String::new()));
+    assert_eq!((events(&home).len(), kept(&home)), (1, 0));
+}

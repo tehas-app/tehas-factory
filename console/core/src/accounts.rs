@@ -115,8 +115,13 @@ pub fn own_pull(p: &Value, repo: &str, bot: &str, allowed: impl Fn(&str) -> bool
     p.get("isCrossRepository").and_then(Value::as_bool) == Some(false)
         && !repo.is_empty()
         && s("/headRepository/nameWithOwner").eq_ignore_ascii_case(repo)
-        && !author.is_empty()
-        && (factorys(author, bot) || allowed(account(author)))
+        && own_author(author, bot, allowed)
+}
+
+/// Whether `author`'s pull requests are the factory's own to count, as
+/// `own_pull` asks it: the bot, or an account `allowed` takes.
+pub fn own_author(author: &str, bot: &str, allowed: impl Fn(&str) -> bool) -> bool {
+    !author.is_empty() && (factorys(author, bot) || allowed(account(author)))
 }
 
 /// Why the file cannot be read with certainty: the line it is on, if one,

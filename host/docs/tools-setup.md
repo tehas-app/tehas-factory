@@ -29,7 +29,7 @@ exit 78, since the shell that sources the file would read it otherwise.
 | `--app-owner <login>` | The organisation or user that owns the new app. Without it, the repository's owner |
 | `--app-name <name>` | The new app's name, up to 34 characters. Without it, `<repository>-factory` |
 | `--app-id <id>`, `--app-key-file <file>` | An app you have, in place of `--new-app`: its ID and its private key. Both or neither, and not with `--new-app`, else exit 64 |
-| `--app-client-id <id>`, `--app-secret-file <file>` | For an app made before: its client id and a client secret made on its settings page, for the plugins' sign-in ([A GitHub App](/adapter-app#the-client-for-the-plugins-sign-in)). The secret is the file's first line, `-` for standard input. Each is one word of printable characters, else exit 78. They are written to `~/.config/tehas/adapter-app.client-id` and `adapter-app.client-secret`, mode 600, once every check passed. A value there that differs is replaced only with `--force`. Both or neither, and not with `--new-app`, else exit 64 |
+| `--app-client-id <id>`, `--app-secret-file <file>` | For an app made before: its client id and a client secret made on its settings page, for the plugins' sign-in ([A GitHub App](/adapter-app#the-client-for-the-plugins-sign-in)). The secret is the file's first line, `-` for standard input. Each is one word of printable characters, else exit 78. A client id that is the secret or in the form of one, or that is of another app than `TEHAS_ADAPTER_APP_ID` names, is exit 78 too, also with `--force`, and so is a client secret that has the form of a client id; where the app cannot be told, as with an upstream named, a line says so. That the secret is the app's is not checked. They are written to `~/.config/tehas/adapter-app.client-id` and `adapter-app.client-secret`, mode 600, once every check passed. A value there that differs is replaced only with `--force`; a client id in another letter case is no difference. Both or neither, and not with `--new-app` or the answer `new`, else exit 64 |
 | `--endpoint <url>` | The OpenAI-compatible model endpoint, with its `/v1`. Its models are read from `<url>/models` |
 | `--model <id>` | The model. Needed when the endpoint offers more than one and there is no terminal to pick on |
 | `--model-key-file <file>` or `-` | The endpoint's key, if it takes one. It goes in `~/.config/tehas/env` as `TEHAS_MODEL_KEY_<PROVIDER>`, and `models.json` names that variable. Curl gets it on standard input. Without the option, setup reads the key already in that file; a key there that holds a `$` or a backtick outside single quotes is refused with a line that names the key and not its value, since setup reads the file and does not run it |
@@ -223,7 +223,8 @@ builds it with cargo first, in the few lines of bash that are left of
 Exit 0 when done, 1 when a check or a step failed (78 when the step stopped
 on its settings, such as 78 from `install.sh`), 64 on an unknown option or app
 options that do not go together, 78 for a setting that is missing, malformed or differs,
-a pasted address without the run's state, or when there is no
+a client id that is another app's, the client secret or in the form of one,
+a client secret that has the form of a client id, a pasted address without the run's state, or when there is no
 console and no checkout to build one from.
 
 ## tehas labels

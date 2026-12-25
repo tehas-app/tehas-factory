@@ -142,6 +142,15 @@ Run `tehas dispatch --dry-run` and read what it prints.
 - `holding: the slice's use could not be read: <file> ...`: a file under
   `/sys/fs/cgroup/tehas.slice` is missing or unreadable; the line names it
   and what was missing in it. See "The dispatcher holds on the slice" below.
+- `holding: the open pull requests could not be read (<why>): no cycle starts,
+  since one of them may already close a ready issue`: the next poll reads them
+  again, so a line that goes away by itself asks nothing of you. When every
+  poll says it, nothing starts until they can be read, and `<why>` says what
+  helps. Where the list is too long to be read whole, close the pull requests
+  that are done with, or take issues out of one that names very many. Where it
+  begins with the number of a pull request, it is that one: shorten its
+  description, or close it. Where the call timed out or the answer does not
+  read, look whether the code host is slow: the `adapter` line of `tehas status` counts the calls that failed.
 - Any other `holding:` line that names the slice, Docker, `systemctl` or
   `TEHAS_CYCLE_RESERVE`: the slice cannot be used. See "The dispatcher holds
   on the slice" below.
@@ -243,12 +252,24 @@ Run `tehas dispatch --dry-run` and read what it prints.
   starts; running cycles and planning turns go on. Fix the branch: once the
   check passes on a new head, or is run again and passes, the next poll
   starts cycles and logs `released: cycles may start again`.
+- `holding: main is red at <sha>: red when last read, at <time>; not readable
+  since: the last read failed. It holds until main has a new commit or the
+  check can be read`: main was red, the check cannot be read now, and main is
+  still at that commit, so the hold stands. With `the commit has more checks
+  than tehas reads`, an answer came but was cut. Two things free it: a new
+  commit on the branch, or a check that reads again and is not red. With `and
+  the head of main could not be read either`, it holds until one of the two
+  can be read. The log has the line on every such poll while issues wait, and
+  `tehas status` has it for as long as it holds. If it stays, see
+  [the permission to read the checks](/adapter-app#the-permission-to-read-the-checks).
+  A new name in `TEHAS_BRANCH_CHECK` or `TEHAS_BRANCH` drops the kept word.
 - `the check <name> on main could not be read: cycles start`, `main has no
   check named <name> on its head commit: cycles start` or `the check <name>
   on main at <sha> has not finished: cycles start`: the poll could not tell
-  whether the branch is red, so it did not hold. Said once each time it
-  changes. A name that is never found is a wrong `TEHAS_BRANCH_CHECK`, or a
-  product repository that runs no such check.
+  whether the branch is red, so it did not hold. The first of them is said
+  only where the commit was not red when last read: a red one holds, as
+  above. Said once each time it changes. A name that is never found is a wrong
+  `TEHAS_BRANCH_CHECK`, or a product repository that runs no such check.
 - `stop #N: its issue is closed` or `stop #N: its pull request <url> is
   merged`: the cycle's work was done, so the poll stopped it and gave its slot
   to the next issue. Nothing more is needed.
@@ -434,6 +455,10 @@ Run `tehas dispatch --dry-run` and read what it prints.
   5xx tried once more ends the line `(tried 2 times)`. With nothing after
   the read, no gh call failed: the answer came without that issue or that
   field.
+  An answer that came and cannot be read holds its own issue instead, however
+  many there are: `skip #7: it could not be read this poll (unreadable
+  comments of #7: ...)`, and the same for the pull request of a refresh, whose
+  request stays. The poll decides the rest and ends with exit 1.
 - `ERROR: <repo> is now <other> on the code host`: the repository was renamed or
   moved. Until it is put right the dashboard shows empty lists. Set
   `TEHAS_REPO` to the new name. Point the product checkout's `origin` at it, move the

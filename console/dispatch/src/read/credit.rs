@@ -63,6 +63,10 @@ impl Reads for dyn Tickets + '_ {
 /// An issue's history as the board or its own read gave it.
 type History = Got<Took<TicketEvent>>;
 
+/// An issue to judge: its number, the marks it carries, the board's answer on
+/// them where the board gave the issue, and its history.
+type Item<'a> = (u64, &'a [Mark], Option<&'a [MarkHeld]>, History);
+
 /// The issues a poll reads the comments of for the comment approval, past
 /// which no further issue can be approved by comment this poll.
 pub const OWN_COMMENTS_MAX: usize = OWN_READS_MAX;
@@ -199,6 +203,20 @@ pub fn approvers(home: &Path, c: &Settings) -> Approvers {
     }
 }
 
+/// A history past what its read holds, as a cut history: a port says so by
+/// its answer or by the outcome `Cut`. The next poll meets the same cut, so
+/// it is not a read that failed.
+fn cut_said(got: History) -> History {
+    match got {
+        Err(Outcome::Unread(Unread::Cut)) => {
+            let mut cut = Took::default();
+            cut.more = true;
+            Ok(cut)
+        }
+        other => other,
+    }
+}
+
 /// The credits of a poll that read nothing to judge: none.
 pub fn nothing(pins: &PinState, approvers: &Approvers) -> Credits {
     let unread: Got<Whole<MarkHeld>> = Err(Outcome::Unread(Unread::Cut));
@@ -221,6 +239,8 @@ pub fn nothing(pins: &PinState, approvers: &Approvers) -> Credits {
 /// the answer the page already read: with neither, the second answer
 /// could only repeat the queue's, so a poll that judges no such history
 /// asks once (#3821).
+/// `epics` are the issues outside the open work that an approval on record
+/// may come from: each history is read on its own, within the same cap.
 /// `consumed` is the store's mark of how far a start
 /// used up each issue's applications, None when it could not be read.
 /// `approves` is what the poll read of each issue's comments for the
@@ -231,6 +251,7 @@ pub fn judge<R: Reads + ?Sized>(
     reads: &mut R,
     work: &OpenWork,
     cut: &BTreeSet<u64>,
+    epics: &BTreeSet<u64>,
     answers: &BTreeMap<u64, Got<Took<TicketEvent>>>,
     marks_before: &Got<Whole<MarkHeld>>,
     pins: &PinState,
@@ -242,13 +263,17 @@ pub fn judge<R: Reads + ?Sized>(
     let mut lines = Vec::new();
     let mut own = 0;
     let mut answered = 0;
-    let mut items: Vec<(u64, &[Mark], &[MarkHeld], History)> = Vec::new();
-    for (key, item) in work.items.items() {
+    let mut items: Vec<Item<'_>> = Vec::new();
+    let open = work.items.items().iter().filter_map(|(key, item)| {
         let (TicketKey::Number(n), Ok(item)) = (key, item) else {
-            continue;
+            return None;
         };
-        let t = &item.ticket;
-        let history = if !t.history.more && !cut.contains(&n.get()) {
+        Some((*n, Some(&item.ticket)))
+    });
+    let epics = epics.iter().filter_map(|n| NonZeroU64::new(*n));
+    for (n, ticket) in open.chain(epics.map(|n| (n, None))) {
+        let whole = ticket.filter(|t| !t.history.more && !cut.contains(&n.get()));
+        let history = if let Some(t) = whole {
             Ok(t.history.clone())
         } else if let Some(got) = answers.get(&n.get()) {
             // The page read this history of the port already: the same
@@ -264,7 +289,7 @@ pub fn judge<R: Reads + ?Sized>(
                     o.line()
                 ));
             }
-            got
+            cut_said(got)
         } else if own == OWN_READS_MAX {
             lines.push(format!(
                 "tehas: #{n} waits: its label history was cut, and this poll read {OWN_READS_MAX} issues' histories already"
@@ -272,19 +297,19 @@ pub fn judge<R: Reads + ?Sized>(
             Err(Outcome::Unread(Unread::Cut))
         } else {
             own += 1;
-            let got = reads.history(*n);
+            let got = reads.history(n);
             if let Err(o) = &got {
                 lines.push(format!(
                     "tehas: #{n} waits: its label history could not be read: {}",
                     o.line()
                 ));
             }
-            got
+            cut_said(got)
         };
         items.push((
             n.get(),
-            t.digest.marks.as_slice(),
-            t.digest.marks_held.as_slice(),
+            ticket.map_or(&[][..], |t| t.digest.marks.as_slice()),
+            ticket.map(|t| t.digest.marks_held.as_slice()),
             history,
         ));
     }
@@ -308,7 +333,7 @@ pub fn judge<R: Reads + ?Sized>(
             // folded into a withheld one: the judge weighs it, and an
             // answer that carries the list with no entries credits
             // nothing (#4112).
-            board: Some(held),
+            board: *held,
         })
         .collect();
     let credits = credit::judge(CreditRead {
@@ -440,6 +465,7 @@ mod tests {
             &open,
             &cut.iter().copied().collect(),
             &Default::default(),
+            &Default::default(),
             &held(READY_ID),
             &pins(),
             &approvers(),
@@ -448,6 +474,35 @@ mod tests {
             None,
         );
         (j, stub.calls)
+    }
+
+    /// An issue outside the open work is asked for its own history, once, and
+    /// judged on it beside the others.
+    #[test]
+    fn an_epic_outside_the_open_work_is_judged_on_its_own_read() {
+        let mut stub = Stub {
+            world: world(9),
+            marks: vec![held(READY_ID)],
+            calls: Vec::new(),
+        };
+        let j = judge(
+            &mut stub,
+            &work(&world(2)),
+            &Default::default(),
+            &[9].into(),
+            &Default::default(),
+            &held(READY_ID),
+            &pins(),
+            &approvers(),
+            &label,
+            Some(&BTreeMap::new()),
+            None,
+        );
+        assert_eq!(stub.calls, ["history 9", "marks"]);
+        for n in [1, 9] {
+            let credit = j.credits.standing_past_bot(n, GrantLabel::Ready);
+            assert!(matches!(credit, Credit::Credited(_)), "#{n}: {credit:?}");
+        }
     }
 
     /// A whole history the page read of the port already judges without a
@@ -484,6 +539,7 @@ mod tests {
             &mut reads,
             &open,
             &cut,
+            &Default::default(),
             &answers,
             &held(READY_ID),
             &pins(),
@@ -520,7 +576,7 @@ mod tests {
         );
         assert_eq!(
             why(j.credits.standing(8, GrantLabel::Ready)),
-            Some(Why::HistoryUnread),
+            Some(Why::HistoryCut),
             "#8 waits unread"
         );
     }
@@ -550,6 +606,7 @@ mod tests {
             &mut stub,
             &open,
             &BTreeSet::new(),
+            &Default::default(),
             &Default::default(),
             &held(READY_ID),
             &pins(),
@@ -636,6 +693,7 @@ mod tests {
             &mut stub,
             &open,
             &cut.iter().copied().collect(),
+            &Default::default(),
             &answers,
             &held(READY_ID),
             &pins(),
@@ -690,6 +748,7 @@ mod tests {
             &open,
             &Default::default(),
             &Default::default(),
+            &Default::default(),
             &held(READY_ID),
             &pins(),
             &approvers(),
@@ -732,6 +791,7 @@ mod tests {
         let j = judge(
             &mut stub,
             open,
+            &Default::default(),
             &Default::default(),
             &Default::default(),
             &held(READY_ID),
@@ -828,6 +888,7 @@ mod tests {
             &open,
             &Default::default(),
             &Default::default(),
+            &Default::default(),
             &held(READY_ID),
             &pins(),
             &approvers(),
@@ -902,6 +963,7 @@ mod tests {
             &mut stub,
             &open,
             &[1].into_iter().collect(),
+            &Default::default(),
             &answers,
             &held(READY_ID),
             &pins(),
@@ -962,6 +1024,7 @@ mod tests {
             &mut stub,
             &open,
             &[1].into_iter().collect(),
+            &Default::default(),
             &Default::default(),
             &held(READY_ID),
             &pins(),

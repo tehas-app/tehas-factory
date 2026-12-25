@@ -78,6 +78,8 @@ fn world_on(dir: &std::path::Path, repo: &str, seed: impl FnOnce(&World)) -> Wor
             &format!("TEHAS_WORK_REPO={}", w.checkout().display()),
         ],
     );
+    // The ready label by the id the site names it with.
+    common::pin_ready(&w);
     w
 }
 
@@ -568,9 +570,12 @@ fn a_name_with_control_characters_is_cut_in_the_rename_line() {
 /// 50, the bot's, which conflicts with the branch. `marked` carries the
 /// refreshing mark on the pull request, applied by alice.
 fn refresh_site(marked: bool) -> tehas_ports::fake::World {
-    let world = tehas_ports::fake::World::new().ticket(7, |t| {
+    let world = tehas_ports::fake::World::new();
+    common::ready_known(&world);
+    let world = world.ticket(7, |t| {
         t.title("Count")
             .text("Words.")
+            .seeded(common::approved_event())
             .marked(Mark::State(PState::AwaitingMerge), "alice")
     });
     world.change(50, "work-50", |c| {
@@ -645,6 +650,44 @@ fn the_pull_of_a_due_refresh_is_read_from_the_ports_and_starts() {
     has(&r.out, "start #7 (refresh by alice)");
     assert_eq!(w.started(), "7 ");
     assert!(!Home::new(&w.home)
+        .state(State::Refreshes)
+        .join("7.json")
+        .exists());
+}
+
+/// A due refresh whose pull request cannot be read waits with its request:
+/// the ready issue beside it starts.
+#[test]
+fn a_refresh_whose_pull_request_cannot_be_read_waits_and_the_rest_start() {
+    let site = refresh_site(false);
+    let ready = ready_mark(&site);
+    let asked = credited_mark(
+        &site,
+        ready.clone(),
+        "alice",
+        tehas_core::time::now() - 60,
+        READY_PIN,
+    );
+    let world = site
+        .ticket(8, |t| {
+            t.title("Next").text("Words.").mark(ready).seeded(asked)
+        })
+        .unread_item(50);
+    let head = world.head("work-50").unwrap().as_str().to_string();
+    let (w, r) = poll_after(Arc::new(FakeSite::new(&world)), PROJECT, |w| {
+        seed_refresh(w, &head);
+        pin_ready(w);
+        // #7 awaits its merge, and is counted once.
+        w.env("TEHAS_MAX_AWAITING", "2");
+    });
+    // The rest is decided, and the status says that a read was not made.
+    assert_eq!(r.rc, 1, "{}", r.out);
+    has(
+        &r.out,
+        "skip #7: it could not be read this poll (unreadable pull request #50: ",
+    );
+    assert_eq!(w.started(), "8 ", "{}", r.out);
+    assert!(Home::new(&w.home)
         .state(State::Refreshes)
         .join("7.json")
         .exists());

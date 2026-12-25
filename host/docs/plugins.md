@@ -88,8 +88,14 @@ lines. [The settings table](/tools#instance-settings) has every rule of
 each setting.
 
 1. **Pin it.** Add `<name>=<url>@<commit>` to `TEHAS_PLUGINS`: at most
-   `TEHAS_PLUGINS_MAX` plugins (42 by default), each an `https://` address. A private repository works only when
-   the adapter's app is installed on it.
+   `TEHAS_PLUGINS_MAX` plugins (42 by default), each an `https://` address. The fetch
+   of a private repository gets no credential from tehas, even where the
+   adapter's app is installed on it: it ends with `could not read Username`.
+   It works only when you have set a git credential helper in git's own
+   files, such as the tehas user's `~/.gitconfig`, with a token that may read
+   that repository. Use one that can read and nothing more, and a helper that
+   answers without a prompt. Set it before step 2, which is also its test:
+   `git` in a shell of the tehas user can use the app's token instead.
 2. **Read what it asks.** `tehas plugin review <name>` fetches the pin and
    prints each ask with the line of [the capability
    table](#what-each-capability-gives), whether the model runs on this host
@@ -493,7 +499,12 @@ release ships the feature.
   tehas setup --app-client-id <Client ID> --app-secret-file <file>
   ```
 
-  Remove the file afterwards. Step by step:
+  Setup checks that the client id is that of the App named by
+  `TEHAS_ADAPTER_APP_ID` and refuses another App's. It cannot check that
+  with an upstream named, and says so. It always refuses a client id that is
+  the secret or in the form of one, and a client secret that has the form of a
+  client id. It does not check that the secret is the
+  App's. Remove the file afterwards. Step by step:
   [The client, for the plugins' sign-in](/adapter-app#the-client-for-the-plugins-sign-in).
 
 **The edge.**

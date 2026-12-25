@@ -571,7 +571,9 @@ fn a_list_of_pull_requests_that_github_refuses_once_is_asked_for_again() {
     let (_w, s, _) = ended_on("st-list-once", HANDOFF, |f| {
         f.on(CHANGES, Fault::Unreachable).times(1)
     });
-    assert_eq!(s.count(CHANGES), 2);
+    // The list that was refused, the list again, and the cycle's own pull
+    // request by its number: each once, and nothing is asked a time more.
+    assert_eq!(s.count(CHANGES), 3);
     has(
         &s.wrote(),
         "unmark State(Running)\nmark State(AwaitingMerge)",

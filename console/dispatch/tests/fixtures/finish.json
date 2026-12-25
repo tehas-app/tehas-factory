@@ -1516,6 +1516,133 @@
      }
     ]
    }
+  },
+  {
+   "case": "a retry whose edit history was not given whole stays owed",
+   "world": "parked",
+   "park_q": [
+    " ",
+    " ",
+    " ",
+    ""
+   ],
+   "snapshot": {
+    "ready": [],
+    "endpoint": {
+     "end": "main"
+    },
+    "owed": [
+     {
+      "issue": 7,
+      "started_at": 1767232800,
+      "started_by": "alice"
+     }
+    ],
+    "issues": {
+     "7": {
+      "view": {
+       "state": "OPEN",
+       "labels": [
+        {
+         "name": "needs-human-attention"
+        },
+        {
+         "name": "tehas:question"
+        }
+       ]
+      },
+      "edit": {
+       "lastEditedAt": "2026-01-01T03:00:00Z",
+       "editor": {
+        "login": "alice"
+       },
+       "userContentEdits": {
+        "unjudged": true
+       }
+      }
+     }
+    }
+   },
+   "expect": {
+    "picked": [],
+    "nothing": true,
+    "log": [
+     "skip #7: its text was changed by 'unknown' after its last cycle began; to go on with it, a person must apply tehas:ready"
+    ]
+   },
+   "approved": {
+    "7": {
+     "by": "alice",
+     "at": "2026-01-01T01:00:00Z",
+     "body": "Words."
+    }
+   }
+  },
+  {
+   "case": "a retry whose edit history was not given whole stays owed once the label was taken off too",
+   "world": "parked",
+   "park_q": [
+    " ",
+    " ",
+    " ",
+    ""
+   ],
+   "snapshot": {
+    "ready": [],
+    "endpoint": {
+     "end": "main"
+    },
+    "owed": [
+     {
+      "issue": 7,
+      "started_at": 1767232800,
+      "started_by": "alice"
+     }
+    ],
+    "issues": {
+     "7": {
+      "view": {
+       "state": "OPEN",
+       "labels": [
+        {
+         "name": "needs-human-attention"
+        },
+        {
+         "name": "tehas:question"
+        }
+       ]
+      },
+      "edit": {
+       "lastEditedAt": "2026-01-01T03:00:00Z",
+       "editor": {
+        "login": "alice"
+       },
+       "userContentEdits": {
+        "unjudged": true
+       }
+      }
+     }
+    }
+   },
+   "expect": {
+    "picked": [],
+    "nothing": true,
+    "log": [
+     "skip #7: its text was changed by 'unknown' after its last cycle began; to go on with it, a person must apply tehas:ready"
+    ]
+   },
+   "approved": {
+    "7": {
+     "by": "alice",
+     "at": "2026-01-01T01:00:00Z",
+     "body": "Words."
+    }
+   },
+   "label_events": {
+    "7": [
+     "-tehas:ready=alice"
+    ]
+   }
   }
  ]
 }

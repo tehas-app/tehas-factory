@@ -1300,6 +1300,34 @@
       ]
     },
     {
+      "operation": "BodyHistory",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
       "operation": "BodyEdit",
       "kind": "graphql",
       "method": "POST",
@@ -1385,6 +1413,44 @@
           "name": "check",
           "ty": "text(255)",
           "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "BranchChecksPage",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "ref",
+          "ty": "text(255)",
+          "source": "argument"
+        },
+        {
+          "name": "check",
+          "ty": "text(255)",
+          "source": "argument"
+        },
+        {
+          "name": "after",
+          "ty": "cursor",
+          "source": "adapter"
         }
       ]
     },
@@ -1752,6 +1818,49 @@
         },
         {
           "name": "number",
+          "ty": "number",
+          "source": "adapter"
+        },
+        {
+          "name": "cursor",
+          "ty": "cursor",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "IssueCommentEditsPage",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "adapter"
+        },
+        {
+          "name": "first",
+          "ty": "number",
+          "source": "adapter"
+        },
+        {
+          "name": "versions",
           "ty": "number",
           "source": "adapter"
         },
@@ -4099,6 +4208,67 @@
       ]
     },
     {
+      "operation": "PullByNumber",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
+      "operation": "ChangeCloses",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "number",
+          "ty": "number",
+          "source": "adapter"
+        },
+        {
+          "name": "after",
+          "ty": "cursor",
+          "source": "adapter"
+        }
+      ]
+    },
+    {
       "operation": "PullsList",
       "kind": "graphql",
       "method": "POST",
@@ -4127,6 +4297,64 @@
         {
           "name": "after",
           "ty": "cursor",
+          "source": "adapter"
+        },
+        {
+          "name": "states",
+          "ty": "list(text(32))",
+          "source": "argument"
+        },
+        {
+          "name": "labels",
+          "ty": "list(text(255))?",
+          "source": "argument"
+        },
+        {
+          "name": "order",
+          "ty": "text(32)",
+          "source": "argument"
+        },
+        {
+          "name": "direction",
+          "ty": "text(32)",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "PullsListPage",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "head",
+          "ty": "text(255)?",
+          "source": "argument"
+        },
+        {
+          "name": "after",
+          "ty": "cursor",
+          "source": "adapter"
+        },
+        {
+          "name": "first",
+          "ty": "number",
           "source": "adapter"
         },
         {
@@ -4205,6 +4433,64 @@
       ]
     },
     {
+      "operation": "PullsListBodiesPage",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "head",
+          "ty": "text(255)?",
+          "source": "argument"
+        },
+        {
+          "name": "after",
+          "ty": "cursor",
+          "source": "adapter"
+        },
+        {
+          "name": "first",
+          "ty": "number",
+          "source": "adapter"
+        },
+        {
+          "name": "states",
+          "ty": "list(text(32))",
+          "source": "argument"
+        },
+        {
+          "name": "labels",
+          "ty": "list(text(255))?",
+          "source": "argument"
+        },
+        {
+          "name": "order",
+          "ty": "text(32)",
+          "source": "argument"
+        },
+        {
+          "name": "direction",
+          "ty": "text(32)",
+          "source": "argument"
+        }
+      ]
+    },
+    {
       "operation": "PullsListViewer",
       "kind": "graphql",
       "method": "POST",
@@ -4258,6 +4544,64 @@
       ]
     },
     {
+      "operation": "PullsListViewerPage",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "head",
+          "ty": "text(255)?",
+          "source": "argument"
+        },
+        {
+          "name": "after",
+          "ty": "cursor",
+          "source": "adapter"
+        },
+        {
+          "name": "first",
+          "ty": "number",
+          "source": "adapter"
+        },
+        {
+          "name": "states",
+          "ty": "list(text(32))",
+          "source": "argument"
+        },
+        {
+          "name": "labels",
+          "ty": "list(text(255))?",
+          "source": "argument"
+        },
+        {
+          "name": "order",
+          "ty": "text(32)",
+          "source": "argument"
+        },
+        {
+          "name": "direction",
+          "ty": "text(32)",
+          "source": "argument"
+        }
+      ]
+    },
+    {
       "operation": "PullsListViewerBodies",
       "kind": "graphql",
       "method": "POST",
@@ -4286,6 +4630,64 @@
         {
           "name": "after",
           "ty": "cursor",
+          "source": "adapter"
+        },
+        {
+          "name": "states",
+          "ty": "list(text(32))",
+          "source": "argument"
+        },
+        {
+          "name": "labels",
+          "ty": "list(text(255))?",
+          "source": "argument"
+        },
+        {
+          "name": "order",
+          "ty": "text(32)",
+          "source": "argument"
+        },
+        {
+          "name": "direction",
+          "ty": "text(32)",
+          "source": "argument"
+        }
+      ]
+    },
+    {
+      "operation": "PullsListViewerBodiesPage",
+      "kind": "graphql",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "name",
+          "ty": "text(255)",
+          "source": "instance"
+        },
+        {
+          "name": "head",
+          "ty": "text(255)?",
+          "source": "argument"
+        },
+        {
+          "name": "after",
+          "ty": "cursor",
+          "source": "adapter"
+        },
+        {
+          "name": "first",
+          "ty": "number",
           "source": "adapter"
         },
         {
@@ -5851,7 +6253,8 @@
       "operations": [
         "issues.get",
         "tickets.notes",
-        "IssueCommentEdits"
+        "IssueCommentEdits",
+        "IssueCommentEditsPage"
       ]
     },
     "tickets.delta": {
@@ -5867,7 +6270,8 @@
       "operations": [
         "DeltaPullsOldest",
         "deltas.comments",
-        "pulls.get"
+        "pulls.get",
+        "ChangeCloses"
       ]
     },
     "tickets.targets": {
@@ -5956,7 +6360,8 @@
       "credential": "factory",
       "writes": 0,
       "operations": [
-        "BranchChecks"
+        "BranchChecks",
+        "BranchChecksPage"
       ]
     },
     "tickets.history": {
@@ -6002,7 +6407,8 @@
       "writes": 0,
       "operations": [
         "ClosedSince",
-        "ClosedSinceMarked"
+        "ClosedSinceMarked",
+        "ChangeCloses"
       ]
     },
     "tickets.kinds": {
@@ -6039,7 +6445,8 @@
       "credential": "factory",
       "writes": 0,
       "operations": [
-        "IssuesWithClosers"
+        "IssuesWithClosers",
+        "ChangeCloses"
       ]
     },
     "tickets.several": {
@@ -6081,14 +6488,16 @@
       "credential": "factory",
       "writes": 0,
       "operations": [
-        "BodiesHistory"
+        "BodiesHistory",
+        "BodyHistory"
       ]
     },
     "blueprints.body_edits_together": {
       "credential": "factory",
       "writes": 0,
       "operations": [
-        "BodiesHistory"
+        "BodiesHistory",
+        "BodyHistory"
       ]
     },
     "code-host.changed_files": {
@@ -6111,7 +6520,8 @@
         "OpenWorkEventsNotes",
         "OpenWorkEventsChangesNotes",
         "IssueEventsLast",
-        "OneTicketNotes"
+        "OneTicketNotes",
+        "ChangeCloses"
       ]
     },
     "board.as_blockers": {
@@ -6132,7 +6542,8 @@
         "PullEvents",
         "PullEventsLast",
         "issues.get",
-        "repos.get"
+        "repos.get",
+        "ChangeCloses"
       ]
     },
     "code-host.changes": {
@@ -6140,13 +6551,19 @@
       "writes": 0,
       "operations": [
         "PullsList",
+        "PullsListPage",
         "PullsListViewer",
+        "PullsListViewerPage",
         "PullsByNumber",
         "PullsByNumberViewer",
         "PullsListBodies",
+        "PullsListBodiesPage",
         "PullsListViewerBodies",
+        "PullsListViewerBodiesPage",
         "PullsByNumberBodies",
-        "PullsByNumberViewerBodies"
+        "PullsByNumberViewerBodies",
+        "PullByNumber",
+        "ChangeCloses"
       ]
     },
     "board.closed_work": {
@@ -6154,7 +6571,8 @@
       "writes": 0,
       "operations": [
         "BoardClosed",
-        "BoardClosedClosers"
+        "BoardClosedClosers",
+        "ChangeCloses"
       ]
     },
     "code-host.activity": {
@@ -6177,7 +6595,8 @@
       "writes": 0,
       "operations": [
         "BoardTarget",
-        "BoardTargetClosers"
+        "BoardTargetClosers",
+        "ChangeCloses"
       ]
     },
     "code-host.change": {
@@ -6190,7 +6609,8 @@
         "pulls.review_comments",
         "BoardMoreFiles",
         "ChangeEdits",
-        "IssueCommentEdits"
+        "IssueCommentEdits",
+        "IssueCommentEditsPage"
       ]
     },
     "code-host.reviews": {
@@ -6212,7 +6632,8 @@
       "writes": 0,
       "operations": [
         "tickets.notes",
-        "IssueCommentEdits"
+        "IssueCommentEdits",
+        "IssueCommentEditsPage"
       ]
     },
     "code-host.remote": {
@@ -6229,7 +6650,8 @@
         "issues.get",
         "BodyEdit",
         "tickets.notes",
-        "IssueCommentEdits"
+        "IssueCommentEdits",
+        "IssueCommentEditsPage"
       ]
     },
     "tickets.ticket": {
@@ -6251,7 +6673,8 @@
       "operations": [
         "issues.get",
         "tickets.notes",
-        "IssueCommentEdits"
+        "IssueCommentEdits",
+        "IssueCommentEditsPage"
       ]
     },
     "blueprints.comments_by_id": {
@@ -6259,7 +6682,8 @@
       "writes": 0,
       "operations": [
         "comments.get",
-        "IssueCommentEdits"
+        "IssueCommentEdits",
+        "IssueCommentEditsPage"
       ]
     },
     "ticket-writes.apply": {
@@ -6346,7 +6770,8 @@
         "issues.get",
         "BodyEdit",
         "tickets.notes",
-        "IssueCommentEdits"
+        "IssueCommentEdits",
+        "IssueCommentEditsPage"
       ]
     },
     "ticket-writes.close_at": {
@@ -6652,7 +7077,8 @@
         "IssueEventsLast",
         "IssuesWithClosers",
         "OneTicketClosers",
-        "OneTicketNotes"
+        "OneTicketNotes",
+        "ChangeCloses"
       ]
     },
     "code-host-writes.edit_change": {
@@ -6693,6 +7119,7 @@
         "tickets.find_marked_comments",
         "BodyEdit",
         "IssueCommentEdits",
+        "IssueCommentEditsPage",
         "identity.permission"
       ]
     },
@@ -6721,7 +7148,8 @@
       "writes": 0,
       "operations": [
         "comments.get",
-        "IssueCommentEdits"
+        "IssueCommentEdits",
+        "IssueCommentEditsPage"
       ]
     },
     "code-host-writes.merge": {

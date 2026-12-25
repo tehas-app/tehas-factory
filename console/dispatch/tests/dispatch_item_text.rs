@@ -5,7 +5,9 @@
 
 mod common;
 
-use common::{credited_mark, epoch, pin_ready, ready_mark, served_world, World, READY_PIN};
+use common::{
+    credited_mark, epoch, pin_ready, ready_known, ready_mark, served_world, World, READY_PIN,
+};
 use tehas_core::approval::hold;
 use tehas_core::question::question_marker;
 
@@ -110,7 +112,9 @@ fn start_records_the_lf_sum_of_a_crlf_body() {
 /// approval on record.
 fn host(name: &str, approved: &str, now: &str) -> World {
     let world = site7(TITLE, now);
+    ready_known(&world);
     let (w, served) = served_world(&world, name, 1);
+    pin_ready(&w);
     let sum = tehas_core::sum::sha256_hex(approved.as_bytes());
     let at = epoch("2026-10-01T00:00:00Z");
     w.t_approve(7, "host", "host", at, &["--body-sha", &sum]);

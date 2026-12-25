@@ -34,19 +34,24 @@ of its arguments, loads the settings, and stops with 78 without an instance or
 1 when the file could not be written. Exit 0; 64 on a bad
 argument, which writes nothing; 78 without an instance.
 
-`tehas status` prints the limit the last poll read. When another limit was set
-after that poll, or the limit was cleared, and no poll has run since, the line
-says so before the old words, also where the last poll read none:
+`tehas status` prints the limit that was in force when the health file was last
+written. Each poll writes that file after it has decided, and so does the end of
+a cycle. When another limit was set after that, or the limit was cleared, the
+line says so before the old words, also where there was no limit then:
 
 ```
 limit     read before the last change of the limit, made at 2026-10-17T14:00:10Z: 2 cycles at once, planning on, until cleared
 ```
 
 `tehas limit` prints the limit in force now, and the next poll acts on it. The
-mark goes when that poll has written its health file. If it stays, no poll
-runs: see that the timer does, as
+mark goes when the health file is written again, by that poll at the latest. If
+it stays, no poll runs: see that the timer does, as
 [Nothing happens after I label an issue](/troubleshooting#nothing-happens-after-i-label-an-issue)
 says.
+
+A line with no mark does not say that a poll has acted on the limit. One set
+while a poll runs, or just before a cycle ends, can be on the line at once, though
+the last poll decided on the one before it. The next poll acts on it.
 
 The time is when the limit in force was set, the `set` of `tehas limit --json`.
 There is none for a limit that was cleared, for a file that cannot be read, and
@@ -54,9 +59,9 @@ for one written by hand or by a tehas that kept no `set`.
 
 The same limit set again is no change, also with another end: a program that
 renews its limit every minute marks nothing. One case is marked, with no time:
-the last poll read the limit as expired, and it is in force again. A limit that
-ran out after the last poll is not marked. Its line names the end, and the next
-poll says that it expired.
+the health file has the limit as expired, and it is in force again. A limit that
+ran out after the file was written is not marked. Its line names the end, and
+the next poll says that it expired.
 
 `tehas status --json` has `outdated` and `changedAt` in `limit` for all this
 ([the factory API](/api#tehas-status---json)).

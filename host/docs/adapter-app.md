@@ -72,7 +72,20 @@ Then, as the tehas user:
 tehas setup --app-client-id <Client ID> --app-secret-file <file>
 ```
 
-Setup checks the rest as on any run, then writes the two files, mode 600.
+Setup checks the rest as on any run, and that the client id is the app's: the
+code host names it in its answer for the app of `TEHAS_ADAPTER_APP_ID`. The
+client id of another app is refused with 78, also with `--force`: setup names
+the app and the app's own client id, and the given id where it has the form of
+a client id, and writes nothing. An id that differs in letter case alone is
+kept as the app spells it. Where the answer has no client id that can be read,
+and always with an upstream named, where the industry holds the app, the pair
+is kept and a line says that the client id was not checked. Before all that,
+on every run, setup refuses with 78 a client id that is the given secret,
+holds it or is a part of it, one in the form of a client secret, 40 hex
+digits, and a client secret that has the form of a client id; it does not show
+the values. Whether the secret is the app's is not checked, and it is sent
+nowhere: a wrong one shows at the first sign-in. Then setup writes the two
+files, mode 600.
 Remove the file you copied the secret into. Plugins has shipped and
 lifted: the gate reads the two files, so nothing reads them until the
 feature is on and the gate runs. With an upstream named the gate reads the
@@ -182,7 +195,10 @@ WARN: the code host refused to say the checks of main; the factory's account may
 ```
 
 The check is then unreadable, never passed: the poll also says `the check
-<name> on main could not be read: cycles start`.
+<name> on main could not be read: cycles start`. Where the branch's commit was
+red when last read, it goes on holding instead, and says `red when last read,
+at <time>; not readable since`
+([Limits that hold work back](/operating#limits-that-hold-work-back)).
 
 To add the permission to an app made before:
 

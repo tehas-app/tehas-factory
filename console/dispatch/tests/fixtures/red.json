@@ -592,6 +592,90 @@
    }
   },
   {
+   "case": "red: red when last read and the read failed, holds",
+   "settings": {
+    "TEHAS_MAX_CYCLES": 2,
+    "TEHAS_BRANCH_CHECK": "verify"
+   },
+   "snapshot": {
+    "last_why": "red",
+    "checks": {
+     "state": "still-red",
+     "head": "0123456789abcdef0123456789abcdef01234567",
+     "at": "2026-10-30T23:00:00Z",
+     "cut": false,
+     "tip": true
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "log": [
+     "holding: main is red at 0123456789ab: red when last read, at 2026-10-30T23:00:00Z; not readable since: the last read failed. It holds until main has a new commit or the check can be read"
+    ],
+    "report": {
+     "why": "red",
+     "hold": "holding: main is red at 0123456789ab: red when last read, at 2026-10-30T23:00:00Z; not readable since: the last read failed. It holds until main has a new commit or the check can be read"
+    }
+   }
+  },
+  {
+   "case": "red: red when last read and the answer cut, holds and says which",
+   "settings": {
+    "TEHAS_MAX_CYCLES": 2,
+    "TEHAS_BRANCH_CHECK": "verify"
+   },
+   "snapshot": {
+    "last_why": "red",
+    "checks": {
+     "state": "still-red",
+     "head": "0123456789abcdef0123456789abcdef01234567",
+     "at": "2026-10-30T23:00:00Z",
+     "cut": true,
+     "tip": true
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "log": [
+     "holding: main is red at 0123456789ab: red when last read, at 2026-10-30T23:00:00Z; not readable since: the commit has more checks than tehas reads. It holds until main has a new commit or the check can be read"
+    ],
+    "report": {
+     "why": "red",
+     "hold": "holding: main is red at 0123456789ab: red when last read, at 2026-10-30T23:00:00Z; not readable since: the commit has more checks than tehas reads. It holds until main has a new commit or the check can be read"
+    }
+   }
+  },
+  {
+   "case": "red: red when last read and the head not readable either, holds",
+   "settings": {
+    "TEHAS_MAX_CYCLES": 2,
+    "TEHAS_BRANCH_CHECK": "verify"
+   },
+   "snapshot": {
+    "last_why": "red",
+    "checks": {
+     "state": "still-red",
+     "head": "0123456789abcdef0123456789abcdef01234567",
+     "at": "2026-10-30T23:00:00Z",
+     "cut": false,
+     "tip": false
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "log": [
+     "holding: main is red at 0123456789ab: red when last read, at 2026-10-30T23:00:00Z; not readable since: the last read failed, and the head of main could not be read either. It holds until one of the two can be read"
+    ],
+    "report": {
+     "why": "red",
+     "hold": "holding: main is red at 0123456789ab: red when last read, at 2026-10-30T23:00:00Z; not readable since: the last read failed, and the head of main could not be read either. It holds until one of the two can be read"
+    }
+   }
+  },
+  {
    "case": "red: no check named, the cycles start",
    "settings": {
     "TEHAS_MAX_CYCLES": 2
@@ -811,6 +895,1174 @@
       "plan_turn": 7,
       "kind": "next"
      }
+    ]
+   }
+  },
+  {
+   "case": "red: a refresh waits while the open pull requests could not be read either",
+   "settings": {
+    "TEHAS_SIZE_MAX_FILES": "3",
+    "TEHAS_BRANCH_CHECK": "verify"
+   },
+   "snapshot": {
+    "ready": [],
+    "awaiting": [
+     {
+      "number": 7
+     }
+    ],
+    "refresh_requests": [
+     7
+    ],
+    "continues": true,
+    "refreshing": [],
+    "pulls": {
+     "50": {
+      "state": "OPEN",
+      "number": 50,
+      "url": "https://github.com/acme/widget/pull/50",
+      "isDraft": false,
+      "isCrossRepository": false,
+      "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "baseRefName": "main",
+      "baseRefOid": "cccccccccccccccccccccccccccccccccccccccc",
+      "mergeable": "CONFLICTING",
+      "author": {
+       "login": "tehas-bot"
+      },
+      "headRepository": {
+       "nameWithOwner": "acme/widget"
+      },
+      "labels": {
+       "nodes": []
+      },
+      "closingIssuesReferences": {
+       "totalCount": 1,
+       "nodes": [
+        {
+         "number": 7,
+         "state": "OPEN",
+         "labels": {
+          "nodes": [
+           {
+            "name": "tehas:awaiting-merge"
+           }
+          ]
+         },
+         "closedByPullRequestsReferences": {
+          "nodes": [
+           {
+            "number": 50,
+            "state": "OPEN"
+           }
+          ]
+         }
+        }
+       ]
+      }
+     }
+    },
+    "issues": {
+     "7": {
+      "events": [],
+      "request": {
+       "at": "2026-10-17T09:00:00Z",
+       "pr": 50,
+       "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "base_sha": "cccccccccccccccccccccccccccccccccccccccc"
+      },
+      "approval": {
+       "at": "2026-10-01T00:00:00Z",
+       "by": "alice",
+       "how": "approved",
+       "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f"
+      },
+      "history": [],
+      "work": {
+       "number": 7,
+       "state": "open",
+       "labels": [
+        {
+         "name": "tehas:awaiting-merge"
+        }
+       ]
+      },
+      "edit": {
+       "lastEditedAt": null,
+       "editor": null,
+       "body": "Words."
+      }
+     }
+    },
+    "pulls_unread": "the answer does not agree with itself",
+    "checks": {
+     "state": "red",
+     "head": "0123456789ab"
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "log": [
+     "holding: the open pull requests could not be read (the answer does not agree with itself): no cycle starts, since one of them may already close a ready issue; main is red at 0123456789ab"
+    ],
+    "report": {
+     "why": "unreadable",
+     "hold": "holding: the open pull requests could not be read (the answer does not agree with itself): no cycle starts, since one of them may already close a ready issue; main is red at 0123456789ab"
+    }
+   }
+  },
+  {
+   "case": "red: a refresh waits with no lane kept too",
+   "settings": {
+    "TEHAS_SIZE_MAX_FILES": "3",
+    "TEHAS_BRANCH_CHECK": "verify",
+    "TEHAS_REFRESH_SLOTS": "0"
+   },
+   "snapshot": {
+    "ready": [],
+    "awaiting": [
+     {
+      "number": 7
+     }
+    ],
+    "refresh_requests": [
+     7
+    ],
+    "continues": true,
+    "refreshing": [],
+    "pulls": {
+     "50": {
+      "state": "OPEN",
+      "number": 50,
+      "url": "https://github.com/acme/widget/pull/50",
+      "isDraft": false,
+      "isCrossRepository": false,
+      "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "baseRefName": "main",
+      "baseRefOid": "cccccccccccccccccccccccccccccccccccccccc",
+      "mergeable": "CONFLICTING",
+      "author": {
+       "login": "tehas-bot"
+      },
+      "headRepository": {
+       "nameWithOwner": "acme/widget"
+      },
+      "labels": {
+       "nodes": []
+      },
+      "closingIssuesReferences": {
+       "totalCount": 1,
+       "nodes": [
+        {
+         "number": 7,
+         "state": "OPEN",
+         "labels": {
+          "nodes": [
+           {
+            "name": "tehas:awaiting-merge"
+           }
+          ]
+         },
+         "closedByPullRequestsReferences": {
+          "nodes": [
+           {
+            "number": 50,
+            "state": "OPEN"
+           }
+          ]
+         }
+        }
+       ]
+      }
+     }
+    },
+    "issues": {
+     "7": {
+      "events": [],
+      "request": {
+       "at": "2026-10-17T09:00:00Z",
+       "pr": 50,
+       "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "base_sha": "cccccccccccccccccccccccccccccccccccccccc"
+      },
+      "approval": {
+       "at": "2026-10-01T00:00:00Z",
+       "by": "alice",
+       "how": "approved",
+       "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f"
+      },
+      "history": [],
+      "work": {
+       "number": 7,
+       "state": "open",
+       "labels": [
+        {
+         "name": "tehas:awaiting-merge"
+        }
+       ]
+      },
+      "edit": {
+       "lastEditedAt": null,
+       "editor": null,
+       "body": "Words."
+      }
+     }
+    },
+    "pulls_unread": "the answer does not agree with itself",
+    "checks": {
+     "state": "red",
+     "head": "0123456789ab"
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "log": [
+     "holding: the open pull requests could not be read (the answer does not agree with itself): no cycle starts, since one of them may already close a ready issue; main is red at 0123456789ab"
+    ],
+    "report": {
+     "why": "unreadable",
+     "hold": "holding: the open pull requests could not be read (the answer does not agree with itself): no cycle starts, since one of them may already close a ready issue; main is red at 0123456789ab"
+    }
+   }
+  },
+  {
+   "case": "red: a refresh waits on the red kept while neither can be read",
+   "settings": {
+    "TEHAS_SIZE_MAX_FILES": "3",
+    "TEHAS_BRANCH_CHECK": "verify"
+   },
+   "snapshot": {
+    "ready": [],
+    "awaiting": [
+     {
+      "number": 7
+     }
+    ],
+    "refresh_requests": [
+     7
+    ],
+    "continues": true,
+    "refreshing": [],
+    "pulls": {
+     "50": {
+      "state": "OPEN",
+      "number": 50,
+      "url": "https://github.com/acme/widget/pull/50",
+      "isDraft": false,
+      "isCrossRepository": false,
+      "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "baseRefName": "main",
+      "baseRefOid": "cccccccccccccccccccccccccccccccccccccccc",
+      "mergeable": "CONFLICTING",
+      "author": {
+       "login": "tehas-bot"
+      },
+      "headRepository": {
+       "nameWithOwner": "acme/widget"
+      },
+      "labels": {
+       "nodes": []
+      },
+      "closingIssuesReferences": {
+       "totalCount": 1,
+       "nodes": [
+        {
+         "number": 7,
+         "state": "OPEN",
+         "labels": {
+          "nodes": [
+           {
+            "name": "tehas:awaiting-merge"
+           }
+          ]
+         },
+         "closedByPullRequestsReferences": {
+          "nodes": [
+           {
+            "number": 50,
+            "state": "OPEN"
+           }
+          ]
+         }
+        }
+       ]
+      }
+     }
+    },
+    "issues": {
+     "7": {
+      "events": [],
+      "request": {
+       "at": "2026-10-17T09:00:00Z",
+       "pr": 50,
+       "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "base_sha": "cccccccccccccccccccccccccccccccccccccccc"
+      },
+      "approval": {
+       "at": "2026-10-01T00:00:00Z",
+       "by": "alice",
+       "how": "approved",
+       "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f"
+      },
+      "history": [],
+      "work": {
+       "number": 7,
+       "state": "open",
+       "labels": [
+        {
+         "name": "tehas:awaiting-merge"
+        }
+       ]
+      },
+      "edit": {
+       "lastEditedAt": null,
+       "editor": null,
+       "body": "Words."
+      }
+     }
+    },
+    "pulls_unread": "the answer does not agree with itself",
+    "checks": {
+     "state": "still-red",
+     "head": "0123456789abcdef0123456789abcdef01234567",
+     "at": "2026-10-30T23:00:00Z",
+     "cut": false,
+     "tip": true
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "log": [
+     "holding: the open pull requests could not be read (the answer does not agree with itself): no cycle starts, since one of them may already close a ready issue; main is red at 0123456789ab: red when last read, at 2026-10-30T23:00:00Z; not readable since: the last read failed. It holds until main has a new commit or the check can be read"
+    ],
+    "report": {
+     "why": "unreadable",
+     "hold": "holding: the open pull requests could not be read (the answer does not agree with itself): no cycle starts, since one of them may already close a ready issue; main is red at 0123456789ab: red when last read, at 2026-10-30T23:00:00Z; not readable since: the last read failed. It holds until main has a new commit or the check can be read"
+    }
+   }
+  },
+  {
+   "case": "red: a refresh waits where the check did not say it passed",
+   "settings": {
+    "TEHAS_SIZE_MAX_FILES": "3",
+    "TEHAS_BRANCH_CHECK": "verify"
+   },
+   "snapshot": {
+    "ready": [],
+    "awaiting": [
+     {
+      "number": 7
+     }
+    ],
+    "refresh_requests": [
+     7
+    ],
+    "continues": true,
+    "refreshing": [],
+    "pulls": {
+     "50": {
+      "state": "OPEN",
+      "number": 50,
+      "url": "https://github.com/acme/widget/pull/50",
+      "isDraft": false,
+      "isCrossRepository": false,
+      "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "baseRefName": "main",
+      "baseRefOid": "cccccccccccccccccccccccccccccccccccccccc",
+      "mergeable": "CONFLICTING",
+      "author": {
+       "login": "tehas-bot"
+      },
+      "headRepository": {
+       "nameWithOwner": "acme/widget"
+      },
+      "labels": {
+       "nodes": []
+      },
+      "closingIssuesReferences": {
+       "totalCount": 1,
+       "nodes": [
+        {
+         "number": 7,
+         "state": "OPEN",
+         "labels": {
+          "nodes": [
+           {
+            "name": "tehas:awaiting-merge"
+           }
+          ]
+         },
+         "closedByPullRequestsReferences": {
+          "nodes": [
+           {
+            "number": 50,
+            "state": "OPEN"
+           }
+          ]
+         }
+        }
+       ]
+      }
+     }
+    },
+    "issues": {
+     "7": {
+      "events": [],
+      "request": {
+       "at": "2026-10-17T09:00:00Z",
+       "pr": 50,
+       "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "base_sha": "cccccccccccccccccccccccccccccccccccccccc"
+      },
+      "approval": {
+       "at": "2026-10-01T00:00:00Z",
+       "by": "alice",
+       "how": "approved",
+       "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f"
+      },
+      "history": [],
+      "work": {
+       "number": 7,
+       "state": "open",
+       "labels": [
+        {
+         "name": "tehas:awaiting-merge"
+        }
+       ]
+      },
+      "edit": {
+       "lastEditedAt": null,
+       "editor": null,
+       "body": "Words."
+      }
+     }
+    },
+    "pulls_unread": "the answer does not agree with itself",
+    "checks": {
+     "state": "unknown",
+     "head": "0123456789ab"
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "log": [
+     "holding: the open pull requests could not be read (the answer does not agree with itself): no cycle starts, since one of them may already close a ready issue; the check \"verify\" on main at 0123456789ab finished without saying it passed: cycles start"
+    ],
+    "report": {
+     "why": "unreadable",
+     "hold": "holding: the open pull requests could not be read (the answer does not agree with itself): no cycle starts, since one of them may already close a ready issue; the check \"verify\" on main at 0123456789ab finished without saying it passed: cycles start"
+    }
+   }
+  },
+  {
+   "case": "red: a refresh waits while the sandbox cannot push either",
+   "settings": {
+    "TEHAS_SIZE_MAX_FILES": "3",
+    "TEHAS_BRANCH_CHECK": "verify"
+   },
+   "snapshot": {
+    "ready": [],
+    "awaiting": [
+     {
+      "number": 7
+     }
+    ],
+    "refresh_requests": [
+     7
+    ],
+    "continues": true,
+    "refreshing": [],
+    "push_fault": {
+     "at": "2026-10-31T00:00:00Z",
+     "login": "tehas-bot",
+     "line": "remote: Permission to acme/widget denied to tehas-bot"
+    },
+    "pulls": {
+     "50": {
+      "state": "OPEN",
+      "number": 50,
+      "url": "https://github.com/acme/widget/pull/50",
+      "isDraft": false,
+      "isCrossRepository": false,
+      "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "baseRefName": "main",
+      "baseRefOid": "cccccccccccccccccccccccccccccccccccccccc",
+      "mergeable": "CONFLICTING",
+      "author": {
+       "login": "tehas-bot"
+      },
+      "headRepository": {
+       "nameWithOwner": "acme/widget"
+      },
+      "labels": {
+       "nodes": []
+      },
+      "closingIssuesReferences": {
+       "totalCount": 1,
+       "nodes": [
+        {
+         "number": 7,
+         "state": "OPEN",
+         "labels": {
+          "nodes": [
+           {
+            "name": "tehas:awaiting-merge"
+           }
+          ]
+         },
+         "closedByPullRequestsReferences": {
+          "nodes": [
+           {
+            "number": 50,
+            "state": "OPEN"
+           }
+          ]
+         }
+        }
+       ]
+      }
+     }
+    },
+    "issues": {
+     "7": {
+      "events": [],
+      "request": {
+       "at": "2026-10-17T09:00:00Z",
+       "pr": 50,
+       "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "base_sha": "cccccccccccccccccccccccccccccccccccccccc"
+      },
+      "approval": {
+       "at": "2026-10-01T00:00:00Z",
+       "by": "alice",
+       "how": "approved",
+       "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f"
+      },
+      "history": [],
+      "work": {
+       "number": 7,
+       "state": "open",
+       "labels": [
+        {
+         "name": "tehas:awaiting-merge"
+        }
+       ]
+      },
+      "edit": {
+       "lastEditedAt": null,
+       "editor": null,
+       "body": "Words."
+      }
+     }
+    },
+    "checks": {
+     "state": "red",
+     "head": "0123456789ab"
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "log": [
+     "holding: the sandbox cannot push: remote: Permission to acme/widget denied to tehas-bot (tehas-bot); main is red at 0123456789ab"
+    ],
+    "report": {
+     "why": "lane",
+     "hold": "holding: the sandbox cannot push: remote: Permission to acme/widget denied to tehas-bot (tehas-bot); main is red at 0123456789ab"
+    }
+   }
+  },
+  {
+   "case": "red: passed, a refresh starts while the open pull requests could not be read",
+   "settings": {
+    "TEHAS_SIZE_MAX_FILES": "3",
+    "TEHAS_BRANCH_CHECK": "verify"
+   },
+   "snapshot": {
+    "ready": [],
+    "awaiting": [
+     {
+      "number": 7
+     }
+    ],
+    "refresh_requests": [
+     7
+    ],
+    "continues": true,
+    "refreshing": [],
+    "pulls": {
+     "50": {
+      "state": "OPEN",
+      "number": 50,
+      "url": "https://github.com/acme/widget/pull/50",
+      "isDraft": false,
+      "isCrossRepository": false,
+      "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "baseRefName": "main",
+      "baseRefOid": "cccccccccccccccccccccccccccccccccccccccc",
+      "mergeable": "CONFLICTING",
+      "author": {
+       "login": "tehas-bot"
+      },
+      "headRepository": {
+       "nameWithOwner": "acme/widget"
+      },
+      "labels": {
+       "nodes": []
+      },
+      "closingIssuesReferences": {
+       "totalCount": 1,
+       "nodes": [
+        {
+         "number": 7,
+         "state": "OPEN",
+         "labels": {
+          "nodes": [
+           {
+            "name": "tehas:awaiting-merge"
+           }
+          ]
+         },
+         "closedByPullRequestsReferences": {
+          "nodes": [
+           {
+            "number": 50,
+            "state": "OPEN"
+           }
+          ]
+         }
+        }
+       ]
+      }
+     }
+    },
+    "issues": {
+     "7": {
+      "events": [],
+      "request": {
+       "at": "2026-10-17T09:00:00Z",
+       "pr": 50,
+       "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "base_sha": "cccccccccccccccccccccccccccccccccccccccc"
+      },
+      "approval": {
+       "at": "2026-10-01T00:00:00Z",
+       "by": "alice",
+       "how": "approved",
+       "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f"
+      },
+      "history": [],
+      "work": {
+       "number": 7,
+       "state": "open",
+       "labels": [
+        {
+         "name": "tehas:awaiting-merge"
+        }
+       ]
+      },
+      "edit": {
+       "lastEditedAt": null,
+       "editor": null,
+       "body": "Words."
+      }
+     }
+    },
+    "pulls_unread": "the answer does not agree with itself",
+    "checks": {
+     "state": "done",
+     "head": "0123456789ab"
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [
+     7
+    ],
+    "actions": [
+     {
+      "start": 7,
+      "given": "refresh"
+     }
+    ],
+    "report": {
+     "why": "unreadable",
+     "hold": "holding: the open pull requests could not be read (the answer does not agree with itself): no cycle starts, since one of them may already close a ready issue"
+    }
+   }
+  },
+  {
+   "case": "red: passed, a refresh starts while the sandbox cannot push",
+   "settings": {
+    "TEHAS_SIZE_MAX_FILES": "3",
+    "TEHAS_BRANCH_CHECK": "verify"
+   },
+   "snapshot": {
+    "ready": [],
+    "awaiting": [
+     {
+      "number": 7
+     }
+    ],
+    "refresh_requests": [
+     7
+    ],
+    "continues": true,
+    "refreshing": [],
+    "push_fault": {
+     "at": "2026-10-31T00:00:00Z",
+     "login": "tehas-bot",
+     "line": "remote: Permission to acme/widget denied to tehas-bot"
+    },
+    "pulls": {
+     "50": {
+      "state": "OPEN",
+      "number": 50,
+      "url": "https://github.com/acme/widget/pull/50",
+      "isDraft": false,
+      "isCrossRepository": false,
+      "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "baseRefName": "main",
+      "baseRefOid": "cccccccccccccccccccccccccccccccccccccccc",
+      "mergeable": "CONFLICTING",
+      "author": {
+       "login": "tehas-bot"
+      },
+      "headRepository": {
+       "nameWithOwner": "acme/widget"
+      },
+      "labels": {
+       "nodes": []
+      },
+      "closingIssuesReferences": {
+       "totalCount": 1,
+       "nodes": [
+        {
+         "number": 7,
+         "state": "OPEN",
+         "labels": {
+          "nodes": [
+           {
+            "name": "tehas:awaiting-merge"
+           }
+          ]
+         },
+         "closedByPullRequestsReferences": {
+          "nodes": [
+           {
+            "number": 50,
+            "state": "OPEN"
+           }
+          ]
+         }
+        }
+       ]
+      }
+     }
+    },
+    "issues": {
+     "7": {
+      "events": [],
+      "request": {
+       "at": "2026-10-17T09:00:00Z",
+       "pr": 50,
+       "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "base_sha": "cccccccccccccccccccccccccccccccccccccccc"
+      },
+      "approval": {
+       "at": "2026-10-01T00:00:00Z",
+       "by": "alice",
+       "how": "approved",
+       "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f"
+      },
+      "history": [],
+      "work": {
+       "number": 7,
+       "state": "open",
+       "labels": [
+        {
+         "name": "tehas:awaiting-merge"
+        }
+       ]
+      },
+      "edit": {
+       "lastEditedAt": null,
+       "editor": null,
+       "body": "Words."
+      }
+     }
+    },
+    "checks": {
+     "state": "done",
+     "head": "0123456789ab"
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [
+     7
+    ],
+    "actions": [
+     {
+      "start": 7,
+      "given": "refresh"
+     }
+    ],
+    "report": {
+     "why": "lane",
+     "hold": "holding: the sandbox cannot push: remote: Permission to acme/widget denied to tehas-bot (tehas-bot)"
+    }
+   }
+  },
+  {
+   "case": "red: a refresh waits while the sandbox cannot push and the check did not say it passed",
+   "settings": {
+    "TEHAS_SIZE_MAX_FILES": "3",
+    "TEHAS_BRANCH_CHECK": "verify"
+   },
+   "snapshot": {
+    "ready": [],
+    "awaiting": [
+     {
+      "number": 7
+     }
+    ],
+    "refresh_requests": [
+     7
+    ],
+    "continues": true,
+    "refreshing": [],
+    "push_fault": {
+     "at": "2026-10-31T00:00:00Z",
+     "login": "tehas-bot",
+     "line": "remote: Permission to acme/widget denied to tehas-bot"
+    },
+    "pulls": {
+     "50": {
+      "state": "OPEN",
+      "number": 50,
+      "url": "https://github.com/acme/widget/pull/50",
+      "isDraft": false,
+      "isCrossRepository": false,
+      "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "baseRefName": "main",
+      "baseRefOid": "cccccccccccccccccccccccccccccccccccccccc",
+      "mergeable": "CONFLICTING",
+      "author": {
+       "login": "tehas-bot"
+      },
+      "headRepository": {
+       "nameWithOwner": "acme/widget"
+      },
+      "labels": {
+       "nodes": []
+      },
+      "closingIssuesReferences": {
+       "totalCount": 1,
+       "nodes": [
+        {
+         "number": 7,
+         "state": "OPEN",
+         "labels": {
+          "nodes": [
+           {
+            "name": "tehas:awaiting-merge"
+           }
+          ]
+         },
+         "closedByPullRequestsReferences": {
+          "nodes": [
+           {
+            "number": 50,
+            "state": "OPEN"
+           }
+          ]
+         }
+        }
+       ]
+      }
+     }
+    },
+    "issues": {
+     "7": {
+      "events": [],
+      "request": {
+       "at": "2026-10-17T09:00:00Z",
+       "pr": 50,
+       "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "base_sha": "cccccccccccccccccccccccccccccccccccccccc"
+      },
+      "approval": {
+       "at": "2026-10-01T00:00:00Z",
+       "by": "alice",
+       "how": "approved",
+       "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f"
+      },
+      "history": [],
+      "work": {
+       "number": 7,
+       "state": "open",
+       "labels": [
+        {
+         "name": "tehas:awaiting-merge"
+        }
+       ]
+      },
+      "edit": {
+       "lastEditedAt": null,
+       "editor": null,
+       "body": "Words."
+      }
+     }
+    },
+    "checks": {
+     "state": "unknown",
+     "head": "0123456789ab"
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "log": [
+     "holding: the sandbox cannot push: remote: Permission to acme/widget denied to tehas-bot (tehas-bot); the check \"verify\" on main at 0123456789ab finished without saying it passed: cycles start"
+    ],
+    "report": {
+     "why": "lane",
+     "hold": "holding: the sandbox cannot push: remote: Permission to acme/widget denied to tehas-bot (tehas-bot); the check \"verify\" on main at 0123456789ab finished without saying it passed: cycles start"
+    }
+   }
+  },
+  {
+   "case": "red: no refresh starts before the check is read, with the open pull requests unread",
+   "settings": {
+    "TEHAS_SIZE_MAX_FILES": "3",
+    "TEHAS_BRANCH_CHECK": "verify"
+   },
+   "snapshot": {
+    "ready": [],
+    "awaiting": [
+     {
+      "number": 7
+     }
+    ],
+    "refresh_requests": [
+     7
+    ],
+    "continues": true,
+    "refreshing": [],
+    "pulls": {
+     "50": {
+      "state": "OPEN",
+      "number": 50,
+      "url": "https://github.com/acme/widget/pull/50",
+      "isDraft": false,
+      "isCrossRepository": false,
+      "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "baseRefName": "main",
+      "baseRefOid": "cccccccccccccccccccccccccccccccccccccccc",
+      "mergeable": "CONFLICTING",
+      "author": {
+       "login": "tehas-bot"
+      },
+      "headRepository": {
+       "nameWithOwner": "acme/widget"
+      },
+      "labels": {
+       "nodes": []
+      },
+      "closingIssuesReferences": {
+       "totalCount": 1,
+       "nodes": [
+        {
+         "number": 7,
+         "state": "OPEN",
+         "labels": {
+          "nodes": [
+           {
+            "name": "tehas:awaiting-merge"
+           }
+          ]
+         },
+         "closedByPullRequestsReferences": {
+          "nodes": [
+           {
+            "number": 50,
+            "state": "OPEN"
+           }
+          ]
+         }
+        }
+       ]
+      }
+     }
+    },
+    "issues": {
+     "7": {
+      "events": [],
+      "request": {
+       "at": "2026-10-17T09:00:00Z",
+       "pr": 50,
+       "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "base_sha": "cccccccccccccccccccccccccccccccccccccccc"
+      },
+      "approval": {
+       "at": "2026-10-01T00:00:00Z",
+       "by": "alice",
+       "how": "approved",
+       "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f"
+      },
+      "history": [],
+      "work": {
+       "number": 7,
+       "state": "open",
+       "labels": [
+        {
+         "name": "tehas:awaiting-merge"
+        }
+       ]
+      },
+      "edit": {
+       "lastEditedAt": null,
+       "editor": null,
+       "body": "Words."
+      }
+     }
+    },
+    "pulls_unread": "the answer does not agree with itself"
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "log": [
+     "holding: the open pull requests could not be read (the answer does not agree with itself): no cycle starts, since one of them may already close a ready issue"
+    ],
+    "report": {
+     "why": "unreadable",
+     "hold": "holding: the open pull requests could not be read (the answer does not agree with itself): no cycle starts, since one of them may already close a ready issue"
+    },
+    "needs": [
+     "checks"
+    ]
+   }
+  },
+  {
+   "case": "red: no refresh starts before the check is read, with a sandbox that cannot push",
+   "settings": {
+    "TEHAS_SIZE_MAX_FILES": "3",
+    "TEHAS_BRANCH_CHECK": "verify"
+   },
+   "snapshot": {
+    "ready": [],
+    "awaiting": [
+     {
+      "number": 7
+     }
+    ],
+    "refresh_requests": [
+     7
+    ],
+    "continues": true,
+    "refreshing": [],
+    "push_fault": {
+     "at": "2026-10-31T00:00:00Z",
+     "login": "tehas-bot",
+     "line": "remote: Permission to acme/widget denied to tehas-bot"
+    },
+    "pulls": {
+     "50": {
+      "state": "OPEN",
+      "number": 50,
+      "url": "https://github.com/acme/widget/pull/50",
+      "isDraft": false,
+      "isCrossRepository": false,
+      "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "baseRefName": "main",
+      "baseRefOid": "cccccccccccccccccccccccccccccccccccccccc",
+      "mergeable": "CONFLICTING",
+      "author": {
+       "login": "tehas-bot"
+      },
+      "headRepository": {
+       "nameWithOwner": "acme/widget"
+      },
+      "labels": {
+       "nodes": []
+      },
+      "closingIssuesReferences": {
+       "totalCount": 1,
+       "nodes": [
+        {
+         "number": 7,
+         "state": "OPEN",
+         "labels": {
+          "nodes": [
+           {
+            "name": "tehas:awaiting-merge"
+           }
+          ]
+         },
+         "closedByPullRequestsReferences": {
+          "nodes": [
+           {
+            "number": 50,
+            "state": "OPEN"
+           }
+          ]
+         }
+        }
+       ]
+      }
+     }
+    },
+    "issues": {
+     "7": {
+      "events": [],
+      "request": {
+       "at": "2026-10-17T09:00:00Z",
+       "pr": 50,
+       "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+       "base_sha": "cccccccccccccccccccccccccccccccccccccccc"
+      },
+      "approval": {
+       "at": "2026-10-01T00:00:00Z",
+       "by": "alice",
+       "how": "approved",
+       "body_sha256": "44dcebcdcc564a642123c985ea211a70d843bbb02df908a1a46172c4ca15c11f"
+      },
+      "history": [],
+      "work": {
+       "number": 7,
+       "state": "open",
+       "labels": [
+        {
+         "name": "tehas:awaiting-merge"
+        }
+       ]
+      },
+      "edit": {
+       "lastEditedAt": null,
+       "editor": null,
+       "body": "Words."
+      }
+     }
+    }
+   },
+   "expect": {
+    "exit": 0,
+    "picked": [],
+    "log": [
+     "holding: the sandbox cannot push: remote: Permission to acme/widget denied to tehas-bot (tehas-bot)"
+    ],
+    "report": {
+     "why": "lane",
+     "hold": "holding: the sandbox cannot push: remote: Permission to acme/widget denied to tehas-bot (tehas-bot)"
+    },
+    "needs": [
+     "checks"
     ]
    }
   }

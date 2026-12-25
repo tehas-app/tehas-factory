@@ -7,6 +7,7 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 use std::fs;
 use tehas_core::credit::Credits;
+use tehas_core::label_pins::GRANTING;
 use tehas_core::question::box_line;
 
 #[path = "common/credits.rs"]
@@ -437,6 +438,21 @@ fn expand(c: &Value, snap: &mut Value) {
     // is named: the reader is given no way to guess which of the five a case
     // meant, and a case that leaves one out is a fixture error, not a body
     // with a different shape.
+    // A planning session on record always says when it was opened, at the
+    // first second of 2026 unless the case names a time, and the poll reads
+    // the label events of its issue: none unless the case gives some.
+    for i in snap["issues"]
+        .as_object_mut()
+        .into_iter()
+        .flat_map(|m| m.values_mut())
+    {
+        if let Some(Value::Object(p)) = i.pointer_mut("/question/plan") {
+            p.entry("opened_at").or_insert(json!(1767225600));
+            if i.get("events").is_none() {
+                i["events"] = json!([]);
+            }
+        }
+    }
     // asked: {n: [body, editor, later comments]}: the same for any body.
     let mut asked: Vec<(String, Value)> = Vec::new();
     if let Some(x) = c.get("park_q").and_then(Value::as_array) {
@@ -1132,7 +1148,7 @@ fn held_and_the_rest_decided(name: &str) {
     assert_eq!(d.exit, 0, "{:?}", d.log);
     assert_eq!(d.picked, vec![8]);
     assert_eq!(held.len(), 1);
-    assert_eq!(held[0].0, 7);
+    assert_eq!(held[0].issue, 7);
     let line = format!("skip #7: it could not be read this poll ({why}");
     let said: Vec<&String> = d.log.iter().filter(|l| l.starts_with(&line)).collect();
     assert_eq!(said.len(), 1, "{:?}", d.log);
@@ -1436,6 +1452,100 @@ fn a_poll_with_no_room_gives_each_issue_the_reason_a_poll_with_room_gives() {
     ] {
         assert!(judged.contains(code), "no case reaches {code}: {judged:?}");
     }
+}
+
+/// An issue whose label events could not be read leaves the demand unknown, and
+/// changes nothing of what a poll with no room says of a refresh: over every
+/// case with a request, the poll still asks the image what decides one, and
+/// asks nothing else. The answer changes the reasons alone: no line and no
+/// action.
+#[test]
+fn an_unread_issue_leaves_the_reason_of_a_refresh_as_it_is() {
+    const UNREAD: u64 = 990;
+    let dir = format!("{}/tests/fixtures", env!("CARGO_MANIFEST_DIR"));
+    let (mut codes, mut wrong) = (BTreeSet::new(), Vec::new());
+    for e in fs::read_dir(&dir).unwrap().flatten() {
+        if e.path().extension().and_then(|x| x.to_str()) != Some("json") {
+            continue;
+        }
+        let suite: Value = serde_json::from_str(&fs::read_to_string(e.path()).unwrap()).unwrap();
+        for c in suite["cases"].as_array().into_iter().flatten() {
+            let case = Case {
+                suite: &suite,
+                own: c,
+            };
+            let Start { settings, mut snap } = case.start();
+            let requests = snap["refresh_requests"].clone();
+            let (Some(asked), Some(answer)) = (requests.as_array(), snap.get("continues").cloned())
+            else {
+                continue;
+            };
+            let asked: Vec<u64> = asked.iter().filter_map(Value::as_u64).collect();
+            if asked.is_empty() {
+                continue;
+            }
+            snap["order"] = json!({"state": "ok", "issues": asked, "only": false});
+            snap["limit"] = json!({"state": "ok", "cycles": 0, "plan": true});
+            let settings = Settings::parse(&settings);
+            let poll = |snap: &Value| {
+                let credited = credits(&c.to_string(), &snap.to_string(), &settings);
+                decide(&Snapshot::parse(snap), &settings, &credited, false)
+            };
+            let read = poll(&snap);
+            if read.exit != 0 || read.paused || !read.needs.is_empty() || !read.unread.is_empty() {
+                continue;
+            }
+            let ready = snap["ready"].as_array_mut().unwrap();
+            ready.push(json!({"number": UNREAD, "labels": [{"name": GRANTING[0]}]}));
+            snap["issues"][UNREAD.to_string()] = json!({"events": "not a list of events"});
+            snap.as_object_mut().unwrap().remove("continues");
+            let first = poll(&snap);
+            assert_eq!(first.demand.as_ref().map(Value::from), Some(Value::Null));
+            // As the poll does: what a decision needs is read, and it decides
+            // again.
+            if first.needs.contains(&"continues") {
+                snap["continues"] = answer;
+            }
+            let last = poll(&snap);
+            let done = |d: &tehas_dispatch::Decision| {
+                let actions: Vec<Value> = d.actions.iter().map(Value::from).collect();
+                (d.exit, d.picked.clone(), d.log.clone(), actions)
+            };
+            if first.needs != ["continues"] || !last.needs.is_empty() || done(&first) != done(&last)
+            {
+                wrong.push(format!(
+                    "{}: needs {:?}, then {:?}; {:?}, then {:?}",
+                    c["case"],
+                    first.needs,
+                    last.needs,
+                    done(&first),
+                    done(&last)
+                ));
+            }
+            for n in asked {
+                let of = |d: &tehas_dispatch::Decision| {
+                    let why = d.starts.verdict(n).expect("the order names it");
+                    why.map(|r| (r.code.clone(), r.text.clone()))
+                };
+                let (want, got) = (of(&read), of(&last));
+                codes.extend(want.iter().map(|(code, _)| code.clone()));
+                if got != want {
+                    wrong.push(format!("{}: #{n} is {got:?}, not {want:?}", c["case"]));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    // The law is only as good as the reasons the cases reach.
+    assert!(
+        codes.contains(tehas_core::starts::code::HELD) && codes.len() > 1,
+        "{codes:?}"
+    );
 }
 
 /// Every hold a fixture expects the poll to log has a code of its own, so a

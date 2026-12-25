@@ -1,6 +1,6 @@
 //! The comment reads on the tickets port: each issue's notes as the
-//! comment answer the rules read today, and the edited comments' histories
-//! on `Tickets::note_edits` (the shape `fill_comment_edits` put back). The
+//! comment answer the rules read today. The rules judge a comment by who
+//! edited it last and when, so no comment's edit history is asked. The
 //! mapping is the poll's one reader of the port's typed comment: it spells
 //! the page's words, and no rule sees the port. One item's comments are the
 //! blueprint's: its key names the same item, the ticket answers no notes
@@ -10,12 +10,16 @@
 //! when the blueprint's whole read comes back cut past the bound, the
 //! newest hundred are asked of the ticket's tail, as the base read asked
 //! them. The whole read names a bound no tail carries, so a tail that
-//! answers none after a cut fails the read closed.
+//! answers none after a cut fails the read closed. Where the tail names the
+//! program that asked a question by no user number, one comment of it is read
+//! alone for the number.
 
+use crate::snapshot::FailedRead;
 use serde_json::{json, Value};
 use tehas_core::time::iso;
 use tehas_ports::{
-    At, Blueprints, Bound, Comment, Marker, Outcome, TicketKey, Tickets, Unread, Window,
+    Account, AccountId, AccountKind, At, Blueprints, Bound, Comment, CommentId, Got, Login, Marker,
+    Outcome, Realm, TicketKey, Tickets, Unread, Window,
 };
 
 /// A comment answer no read failed: the failed read of a handle the wiring
@@ -29,9 +33,9 @@ pub(crate) const CREATED_AT: &str = "createdAt";
 
 /// The hundred the old read asked with: `comments(last: 100)`, and the
 /// same bound its `userContentEdits(last: 100)` had. The notes take it as
-/// the port's tail window, the blueprint's comments and a comment's edit
-/// histories as its bound: a busy issue's older comments, and an edited
-/// comment's older versions, were never judged and are not judged now.
+/// the port's tail window, the blueprint's comments as its bound: a busy
+/// issue's older comments were never judged and are not judged now. An edit
+/// history would take it as its bound too; no read of today asks for one.
 const NEWEST: std::num::NonZeroU32 = std::num::NonZeroU32::new(100).unwrap();
 
 /// One issue's comment answer as the rules read it: the page's shape, with
@@ -81,9 +85,9 @@ pub struct Words<'a> {
 
 /// The comments of every asked issue, in the order asked: each one issue's
 /// answer, `{"data":{"repository":{"issue":{"comments":{"nodes":[...]}}}}}`,
-/// or the failed read of the issue when a read of it failed. The edited
-/// comments have their histories read and put back, so `edit_holds` and
-/// `edit_history_unread` see what the chunked reads gave.
+/// or the failed read of the issue when a read of it failed. Each comment
+/// names its last editor and the time of that edit, and no edit history is
+/// asked: no rule on a comment reads one.
 pub fn all(
     mut tickets: Option<&mut (dyn Tickets + '_)>,
     mut blueprints: Option<&mut (dyn Blueprints + '_)>,
@@ -98,15 +102,14 @@ pub fn all(
                 blueprints.as_deref_mut(),
                 words,
                 *n,
-                true,
+                false,
             )
         })
         .collect()
 }
 
-/// The comments of one issue, with no history read of an edited comment:
-/// for a reader that judges no comment's edits (the finish asks, which read
-/// only `lastEditedAt` and the editor), which so pays no history read.
+/// The comments of one issue, for the finish asks. No history of an edited
+/// comment is read, as in [`all`].
 pub fn unjudged(
     tickets: Option<&mut (dyn Tickets + '_)>,
     blueprints: Option<&mut (dyn Blueprints + '_)>,
@@ -126,7 +129,7 @@ fn one(
     histories: bool,
 ) -> Answer {
     let fail = |o: &Outcome| Answer {
-        page: json!({"failed": true, "line": o.line()}),
+        page: json!(FailedRead::of(o)),
     };
     let Some(number) = std::num::NonZeroU64::new(n) else {
         return Answer {
@@ -153,7 +156,10 @@ fn one(
         (Some(no), Some(b)) => match b.comments(no, Bound::from(NEWEST)) {
             Ok(whole) => whole.into_items(),
             Err(Outcome::Unread(Unread::Cut)) => match t.notes(&key, Window::Last(NEWEST)) {
-                Ok(took) if !took.items.is_empty() => took.items,
+                Ok(mut took) if !took.items.is_empty() => {
+                    number_askers(&mut took.items, |ids| b.comments_by_id(ids));
+                    took.items
+                }
                 Ok(_) => return fail(&Outcome::Unread(Unread::Cut)),
                 Err(o) => return fail(&o),
             },
@@ -166,14 +172,13 @@ fn one(
     };
     let mut nodes = Vec::with_capacity(comments.len());
     for c in &comments {
-        // The edit history of the comment as the port carried it: the
+        // The edit history of the comment, for a reader that asks for it:
+        // none does, since the rules judge a comment by its last editor and
+        // the time of that edit, which its node names. Asked for, it is the
         // versions newest first, the text as created last, each its editor,
-        // and the count of them, so `edit_holds` and `edit_history_unread`
-        // see what the old read did. A history the port says is cut or does
-        // not agree with itself is `{"unjudged": true}`: `edit_holds` holds
-        // on it as on one by nobody, and the poll goes on. Any other
-        // failure is the read's own failed marker, which ends the poll as
-        // unread when a rule needs the history.
+        // and the count of them; `{"unjudged": true}` where the port says
+        // that it cannot be read whole or does not agree with itself; and
+        // the read's own failed marker for any other failure.
         let history = match (histories, c.edited) {
             (true, Some(_)) => Some(match t.note_edits(&c.id, Bound::from(NEWEST)) {
                 Ok(whole) => {
@@ -186,10 +191,10 @@ fn one(
                     versions.push(json!({"editor": account!(&c.author)}));
                     json!({"totalCount": edits.len() + 1, "nodes": versions})
                 }
-                Err(Outcome::Unread(Unread::Cut | Unread::Inconsistent)) => {
+                Err(Outcome::Unread(why)) if super::board::past_judging(&why) => {
                     json!({"unjudged": true})
                 }
-                Err(o) => json!({"failed": true, "line": o.line()}),
+                Err(o) => json!(FailedRead::of(&o)),
             }),
             (true, None) => Some(json!({"totalCount": 0, "nodes": []})),
             (false, _) => None,
@@ -209,6 +214,52 @@ fn one(
     }
     Answer {
         page: json!({"data": {"repository": {"issue": {"comments": {"nodes": nodes}}}}}),
+    }
+}
+
+/// The editor of an edited comment where the read names none. No account can
+/// have this login.
+pub const UNNAMED: &str = "(unnamed)";
+
+/// The ticket's tail may name an account by another id than the user number
+/// (GitHub's node id), by which no rule knows the factory's own question. The
+/// newest question of each program named so is read alone (`by_id`), and the
+/// account that read names stands on every comment of that same id. The
+/// comments, their order and the editors it names stay the tail's. A read
+/// that fails, or names no number either, changes nothing. An edit whose
+/// editor the tail does not name is by an account no list holds, never by
+/// the comment's author.
+fn number_askers(
+    items: &mut [Comment],
+    by_id: impl FnOnce(&[CommentId]) -> Vec<(CommentId, Got<Comment>)>,
+) {
+    for c in items.iter_mut() {
+        if c.editor.is_none() && c.edited.is_some_and(|at| at != c.created) {
+            c.editor = Some(Account::new(
+                Realm::Tickets,
+                Login::new(UNNAMED),
+                AccountKind::Person,
+            ));
+        }
+    }
+    let numbered = |id: &AccountId| id.as_str().parse::<u64>().is_ok();
+    let id_of = |c: &Comment| c.author.as_ref().and_then(|a| a.id.clone());
+    let mut asked = std::collections::HashMap::new();
+    for c in items.iter() {
+        let question = (c.markers.iter()).any(|m| matches!(m, Marker::Question { .. }));
+        let person = (c.author.as_ref()).is_some_and(|a| a.kind == AccountKind::Person);
+        if let Some(id) = id_of(c).filter(|id| question && !person && !numbered(id)) {
+            asked.insert(id, c.id.clone());
+        }
+    }
+    let ids: Vec<CommentId> = asked.values().cloned().collect();
+    let read = if ids.is_empty() { vec![] } else { by_id(&ids) };
+    for got in read.into_iter().filter_map(|(_, got)| got.ok()) {
+        let told = id_of(&got).is_some_and(|id| numbered(&id));
+        let its = |c: &Comment| id_of(c).is_some_and(|id| asked.get(&id) == Some(&got.id));
+        for c in items.iter_mut().filter(|c| told && its(c)) {
+            c.author.clone_from(&got.author);
+        }
     }
 }
 
@@ -251,16 +302,16 @@ fn stamp(at: At) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{all, unjudged, Answer, Words, CREATED_AT, NO_HANDLE};
+    use super::{all, number_askers, unjudged, Answer, Words, CREATED_AT, NO_HANDLE};
     use serde_json::{json, Value};
     use std::num::NonZeroU32;
-    use tehas_core::events::{edit_history_unread, edit_holds};
     use tehas_ports::fake::{
         marker_text, BlueprintsOp, FakeSite, Fault, Faulty, Op, TicketsOp, World,
     };
     use tehas_ports::{
-        Actor, Caller, CommentId, Marker, MarkerKind, Outcome, QuestionKind, Ref, Refusal, Scope,
-        Site, TicketKey, Unread,
+        Account, AccountId, AccountKind, Actor, Caller, Comment, CommentId, Got, Login, Marker,
+        MarkerKind, Outcome, QuestionKind, Realm, Ref, Refusal, Scope, Site, TicketKey, Unread,
+        Window,
     };
 
     fn marker(m: &Marker) -> String {
@@ -326,12 +377,8 @@ mod tests {
         assert_eq!(ns[0][CREATED_AT], json!(at));
         assert_eq!(ns[0]["lastEditedAt"], json!(null));
         assert_eq!(ns[0]["editor"], json!(null));
-        // An unedited comment carries an empty history, as the fill put it.
-        assert_eq!(
-            ns[0]["userContentEdits"],
-            json!({"totalCount": 0, "nodes": []})
-        );
-        // The unjudged read carries no history at all.
+        // No read of comments carries a history.
+        assert!(ns[0].get("userContentEdits").is_none(), "{ns:?}");
         let site = FakeSite::new(&world);
         let (by, caller) = (Actor::Ours(Scope::Full), Caller::new("test"));
         let mut tickets = site.tickets(&by, caller).unwrap();
@@ -431,86 +478,49 @@ mod tests {
         assert!(!said.starts_with(&finish));
     }
 
-    /// The world's one marker comment of the bot, edited by an outside
-    /// account: the read back gives `edit_holds` the history it judged
-    /// before, and a read that fails holds and waits, as the fill's did.
-    #[test]
-    fn an_outside_edit_of_a_marker_comment_still_holds_after_the_history_is_put_back() {
-        let ours = |w: &str| w == "tehas-bot";
-        let park = Marker::Park(park_marker());
-        let world = World::new().ticket(7, |t| {
-            t.comment_marked("tehas-bot", "Parked.", vec![park.clone()])
-        });
-        world.edit_comment_elsewhere(&only_id(), "Parked. Edited.", "mallory");
-        let since = tehas_core::time::iso(world.now().secs() - 60);
-        let ns = read(&world, 7);
-        let c = &ns[0];
-        assert_eq!(c["editor"]["login"], "mallory");
-        assert_eq!(
-            c["userContentEdits"],
-            json!({"totalCount": 2, "nodes": [
-                {"editor": {"login": "mallory", "databaseId": "id-mallory"}},
-                {"editor": {"login": "tehas-bot", "databaseId": "id-tehas-bot"}}]})
+    /// The one comment of ticket 7, edited `times` times by `by`, read from a
+    /// site that answers a comment's history with `fault`.
+    fn edited(by: &str, times: u32, fault: Fault) -> Nodes {
+        let world = World::new().ticket(7, |t| t.comment("tehas-bot", "Parked."));
+        for _ in 0..times {
+            world.edit_comment_elsewhere(&only_id(), "Parked. Edited.", by);
+        }
+        let site = Faulty::new(FakeSite::new(&world)).on(Op::Tickets(TicketsOp::NoteEdits), fault);
+        let (by, caller) = (Actor::Ours(Scope::Full), Caller::new("test"));
+        let mut tickets = site.tickets(&by, caller).unwrap();
+        let mut blueprints = site.blueprints(&by, caller).unwrap();
+        let got = all(
+            Some(tickets.as_mut()),
+            Some(blueprints.as_mut()),
+            &words(),
+            &[7],
         );
-        assert_eq!(
-            edit_holds(c, &since, "tehas-bot", &ours).as_deref(),
-            Some("mallory")
-        );
-        // A history cut short holds too, as before: the count says more
-        // than the nodes, and the outside editor of the one held stands.
-        let cut = |c: &Value| {
-            let mut c = c.clone();
-            c["userContentEdits"] = json!({"totalCount": 101,
-                "nodes": [{"editor": {"login": "tehas-bot"}}]});
-            c
-        };
-        assert!(edit_holds(&cut(c), &since, "tehas-bot", &ours).is_some());
-        // A history read that failed holds too, and ends the poll as unread
-        // when the comment's own editor is allowed: the poll waits for the
-        // history rather than refusing on a comment it cannot prove.
-        let ours_edited =
-            World::new().ticket(7, |t| t.comment_marked("tehas-bot", "Parked.", vec![park]));
-        ours_edited.edit_comment_elsewhere(&only_id(), "Parked. Edited.", "tehas-bot");
-        let ours_since = tehas_core::time::iso(ours_edited.now().secs() - 60);
-        let faulty = Faulty::new(FakeSite::new(&ours_edited))
-            .on(Op::Tickets(TicketsOp::NoteEdits), Fault::Unreachable);
-        let mut tickets = faulty
-            .tickets(&Actor::Ours(Scope::Full), Caller::new("test"))
-            .unwrap();
-        let mut blueprints = faulty
-            .blueprints(&Actor::Ours(Scope::Full), Caller::new("test"))
-            .unwrap();
-        let ns = nodes(
-            all(
-                Some(tickets.as_mut()),
-                Some(blueprints.as_mut()),
-                &words(),
-                &[7],
-            )
-            .pop()
-            .unwrap(),
-        );
-        assert_eq!(ns[0]["userContentEdits"]["failed"], json!(true));
-        assert!(ns[0]["userContentEdits"]["line"].is_string(), "{ns:?}");
-        assert!(edit_holds(&ns[0], &ours_since, "tehas-bot", &ours).is_some());
-        assert!(edit_history_unread(&ns[0], &ours));
+        nodes(got.into_iter().next().unwrap())
     }
 
     #[test]
-    fn a_history_the_port_cuts_holds_without_the_poll_waiting() {
-        let world = World::new().ticket(7, |t| t.comment("tehas-bot", "Parked."));
-        let id = only_id();
-        for _ in 0..1001 {
-            world.edit_comment_elsewhere(&id, "Parked.", "mallory");
+    fn an_outside_edit_of_a_comment_names_its_editor_and_its_time() {
+        let ns = edited("mallory", 1, Fault::Unreachable);
+        assert_eq!(ns[0]["author"]["login"], "tehas-bot");
+        assert_eq!(ns[0]["editor"]["login"], "mallory");
+        assert!(ns[0]["lastEditedAt"].is_string(), "{ns:?}");
+    }
+
+    #[test]
+    fn a_comment_edited_many_times_names_its_last_editor() {
+        let ns = edited("mallory", 1001, Fault::Cut);
+        assert_eq!(ns[0]["editor"]["login"], "mallory");
+        assert!(ns[0]["lastEditedAt"].is_string(), "{ns:?}");
+    }
+
+    #[test]
+    fn a_comment_reads_whole_whatever_its_history_answers() {
+        for fault in [Fault::Cut, Fault::Inconsistent, Fault::TooLarge] {
+            let ns = edited("tehas-bot", 1, fault);
+            assert_eq!(ns[0]["editor"]["login"], "tehas-bot", "{fault:?}");
+            assert!(ns[0]["lastEditedAt"].is_string(), "{ns:?}");
+            assert!(ns[0].get("userContentEdits").is_none(), "{ns:?}");
         }
-        let ns = read(&world, 7);
-        assert_eq!(ns[0]["userContentEdits"], json!({"unjudged": true}));
-        let ours = |w: &str| w == "tehas-bot";
-        assert!(edit_holds(&ns[0], "", "tehas-bot", &ours).is_some());
-        assert!(
-            !edit_history_unread(&ns[0], &ours),
-            "the poll does not wait"
-        );
     }
 
     #[test]
@@ -597,6 +607,221 @@ mod tests {
         assert_eq!(ns.len(), 100, "the newest hundred of the ticket's notes");
         assert_eq!(ns[0]["body"], "note 4", "the oldest are the tail's to drop");
         assert_eq!(ns[99]["body"], "note 103", "the newest, last");
+    }
+
+    /// One account as GitHub names it: its login, its kind, its user number
+    /// and its node id, the last two as a recorded answer of the site holds
+    /// them for one app.
+    type Named = (&'static str, AccountKind, &'static str, &'static str);
+    const OURS: Named = (
+        "acme-factory[bot]",
+        AccountKind::Bot,
+        "932",
+        "BOT_kgDOAAADpA",
+    );
+    const OTHER: Named = ("other-app[bot]", AccountKind::Bot, "933", "BOT_kgDOAAADpQ");
+    /// A person who took the factory's name.
+    const PERSON: Named = (
+        "acme-factory[bot]",
+        AccountKind::Person,
+        "934",
+        "U_kgDOAAADpg",
+    );
+
+    fn account(who: Named, id: &str) -> Account {
+        let mut a = Account::new(Realm::Tickets, Login::new(who.0), who.1);
+        a.id = Some(AccountId::new(id));
+        a
+    }
+
+    /// A hundred comments of a tail, each author by node id: `asker`'s park
+    /// question of #7 and alice's answer the newest two, a note of the
+    /// factory's among the others.
+    fn tail(asker: Named) -> Vec<Comment> {
+        let world = World::new().same_item_notes().ticket(7, |t| {
+            let mut t = t;
+            for i in 1..=100 {
+                t = t.comment("alice", &format!("note {i}"));
+            }
+            t
+        });
+        let site = FakeSite::new(&world);
+        let by = Actor::Ours(Scope::Full);
+        let mut tickets = site.tickets(&by, Caller::new("test")).unwrap();
+        let hundred = Window::Last(NonZeroU32::new(100).unwrap());
+        let key = TicketKey::Number(std::num::NonZeroU64::new(7).unwrap());
+        let mut items = tickets.notes(&key, hundred).unwrap().items;
+        let alice = ("alice", AccountKind::Person, "5", "U_kgDOAAAABQ");
+        for (i, c) in items.iter_mut().enumerate() {
+            c.id = CommentId::new((4000 + i).to_string());
+            c.author = Some(account(alice, alice.3));
+        }
+        items[40].author = Some(account(OURS, OURS.3));
+        items[98].author = Some(account(asker, asker.3));
+        let question = Marker::Question {
+            kind: QuestionKind::Park,
+            blueprint: tehas_ports::BlueprintNo::new(7).unwrap(),
+            turn: NonZeroU32::new(1).unwrap(),
+        };
+        items[98].raw = Some(format!(
+            "Tehas cycle stopped.\n\n- [ ] Retry from a clean start\n- [ ] Leave it parked\n\n{}",
+            tehas_core::question::question_marker("park", 7, 1)
+        ));
+        items[98].markers = vec![question];
+        items[99].raw = Some("retry".into());
+        items
+    }
+
+    /// The one-comment read of the site: the same comment, its author by the
+    /// user number.
+    fn by_number(items: &[Comment], who: Named) -> impl Fn(&[CommentId]) -> Reads + '_ {
+        move |ids| {
+            (ids.iter())
+                .map(|id| {
+                    let mut c = items.iter().find(|c| c.id == *id).unwrap().clone();
+                    c.author = Some(account(who, who.2));
+                    (id.clone(), Ok(c))
+                })
+                .collect()
+        }
+    }
+    type Reads = Vec<(CommentId, Got<Comment>)>;
+
+    /// Whether the rules take comment 4098 as the question of the factory,
+    /// whose user number on record is 932.
+    fn asks(items: &[Comment]) -> bool {
+        answered(items).0
+    }
+
+    /// Whether the rules find the question in the tail, and who answered it.
+    fn answered(items: &[Comment]) -> (bool, String) {
+        let (asked, by, _) = judged(items, "");
+        (asked, by)
+    }
+
+    /// The same, and whether the millwright's answer counts.
+    fn judged(items: &[Comment], millwright: &str) -> (bool, String, bool) {
+        let page: Vec<Value> = (items.iter())
+            .map(|c| {
+                json!({"databaseId": c.id.as_str().parse::<u64>().unwrap(),
+                    "author": account!(&c.author), "body": c.raw.clone().unwrap_or_default(),
+                    (CREATED_AT): "2026-10-01T00:00:00Z",
+                    "lastEditedAt": c.edited.map(super::stamp), "editor": account!(&c.editor)})
+            })
+            .collect();
+        let allowed = ["alice".to_string()];
+        let got = crate::questions::answer(
+            &json!({"data": {"repository": {"issue": {"comments": {"nodes": page}}}}}),
+            "acme-factory[bot]",
+            Some(932),
+            &allowed,
+            "4098",
+            millwright,
+        );
+        let got = got.unwrap();
+        let by = got["tick"]["by"].as_str().unwrap_or("").to_string();
+        let mill = !got["millwright_reply"].is_null();
+        (got["asked"] != json!(false), by, mill)
+    }
+
+    #[test]
+    fn past_a_hundred_comments_the_factorys_question_is_known_by_its_user_number() {
+        let before = tail(OURS);
+        assert!(!asks(&before), "the node id is no user number");
+        let mut items = before.clone();
+        let mut calls = Vec::new();
+        number_askers(&mut items, |ids| {
+            calls.push(ids.to_vec());
+            by_number(&before, OURS)(ids)
+        });
+        assert_eq!(calls, [[CommentId::new("4098")]], "one comment, once");
+        assert!(asks(&items));
+        // The factory's other comment is known too, and nothing else moved.
+        assert_eq!(items[40].author, items[98].author);
+        for (i, (was, mut is)) in before.iter().zip(items).enumerate() {
+            if i == 40 || i == 98 {
+                is.author.clone_from(&was.author);
+            }
+            assert_eq!(*was, is, "comment {i}");
+        }
+    }
+
+    #[test]
+    fn past_a_hundred_comments_another_accounts_question_stays_another_accounts() {
+        let before = tail(OTHER);
+        let mut items = before.clone();
+        number_askers(&mut items, by_number(&before, OTHER));
+        assert!(!asks(&items), "another app's");
+        assert_eq!(items[40], before[40], "its number stands on its own alone");
+        let mut items = tail(PERSON);
+        number_askers(&mut items, |_| panic!("a person asks no question"));
+        assert!(!asks(&items), "a person of the factory's name");
+    }
+
+    #[test]
+    fn past_a_hundred_comments_an_edit_with_no_name_is_not_the_authors_word() {
+        let alice = account(("alice", AccountKind::Person, "5", "U_kgDOAAAABQ"), "5");
+        let after = |c: &Comment| super::At::new(c.created.secs() + 60);
+        for (editor, moved, by) in [
+            (None, false, "alice"),
+            (Some(alice), true, "alice"),
+            (None, true, ""),
+        ] {
+            let before = tail(OURS);
+            let mut items = before.clone();
+            items[99].edited = Some(if moved {
+                after(&items[99])
+            } else {
+                items[99].created
+            });
+            items[99].editor = editor.clone();
+            number_askers(&mut items, by_number(&before, OURS));
+            assert_eq!(answered(&items), (true, by.into()), "{editor:?} {moved}");
+        }
+    }
+
+    #[test]
+    fn past_a_hundred_comments_the_millwrights_answer_follows_the_same_rule() {
+        let mill = account(("mill", AccountKind::Bot, "6", "BOT_kgDOAAAABg"), "6");
+        for (editor, moved, counts) in [
+            (None, 0, true),
+            (Some(mill.clone()), 60, true),
+            (Some(account(PERSON, PERSON.2)), 60, false),
+            (None, 60, false),
+        ] {
+            let mut items = tail(OURS);
+            items[98].author = Some(account(OURS, OURS.2));
+            items[99].author = Some(mill.clone());
+            items[99].raw = Some("<!-- tehas:millwright issue=7 action=answer -->\nretry".into());
+            items[99].edited = Some(super::At::new(items[99].created.secs() + moved));
+            items[99].editor = editor.clone();
+            number_askers(&mut items, |_| panic!("the number is there"));
+            assert_eq!(judged(&items, "mill").2, counts, "{editor:?} {moved}");
+        }
+    }
+
+    #[test]
+    fn a_question_that_cannot_be_read_alone_leaves_the_tail_as_it_was() {
+        let before = tail(OURS);
+        for why in [Unread::TooLarge, Unread::Cut, Unread::Inconsistent] {
+            let mut items = before.clone();
+            number_askers(&mut items, |ids| {
+                vec![(ids[0].clone(), Err(Outcome::Unread(why)))]
+            });
+            assert_eq!(items, before);
+        }
+        let mut items = before.clone();
+        number_askers(&mut items, |_| Vec::new());
+        assert_eq!(items, before, "no answer");
+        number_askers(&mut items, |ids| {
+            vec![(ids[0].clone(), Ok(before[98].clone()))]
+        });
+        assert_eq!(items, before, "no number either");
+        // A tail that names the number, or holds no question, asks nothing.
+        items[98].author = Some(account(OURS, OURS.2));
+        number_askers(&mut items, |_| panic!("the number is there"));
+        items[98] = before[97].clone();
+        number_askers(&mut items, |_| panic!("no question is there"));
     }
 
     #[test]
@@ -707,16 +932,6 @@ mod tests {
                 .unwrap(),
         );
         assert!(ns.is_empty(), "none is the answer, not a failed read");
-    }
-
-    fn park_marker() -> tehas_ports::ParkMarker {
-        // A park as the rules spell one: the words of the marker are the
-        // site's, and the read only asks that its kind comes back.
-        serde_json::from_value(json!({
-            "blueprint": 7, "step": "develop", "kind": "plain", "provider": false,
-            "sig": "0".repeat(64)
-        }))
-        .unwrap()
     }
 
     #[test]

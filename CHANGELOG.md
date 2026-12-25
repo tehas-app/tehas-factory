@@ -19,6 +19,127 @@ a pull request before it tags, with the head's `scripts/collect-changelog.sh`.
 
 ## Unreleased
 
+The third patch of tehas 2.2. `tehas:ready` taken off an issue, or off its epic, ends the approval it gave. It brings the GitHub plugin v2.0.3. A factory behind an industry pairs with industry v2.2.3-rc.1 or later.
+
+### Changes
+
+- On a slow disk an analytics event is no longer lost when its call runs out of its five seconds, or when `tehasbot status` has many events at once: it is kept in a small file under `~/tehas/state/analytics.db.spool/` and a later call writes it, once and at its own time. A run or a sample that cannot be written in time is still a missing row (tehas-app/tehas-factory#5573).
+- `tehas setup --app-client-id` checks that the client id is the one of the App that `TEHAS_ADAPTER_APP_ID` names. The client id of another App was kept without a word, and the plugins' sign-in then failed at GitHub's page with no cause given. It is now refused with exit status 78, also with `--force`: setup names the App and the App's own client id, and the given id where it has the form of a client id, and writes nothing. Where GitHub's answer has no client id that can be read, and always behind an industry, which holds the App itself, the pair is kept as before and setup says that the client id was not checked (tehas-app/tehas-factory#5748).
+- `tehas setup` refuses with exit status 78, on every host and before it asks or writes anything, a client id that is the given client secret, holds it or is a part of it, or is in the form of a client secret, and a client secret that has the form of a client id. A value that setup refuses for its form is not shown (tehas-app/tehas-factory#5748).
+- `tehas setup` takes the same client id in another letter case without `--force`, and refuses the client options with 64 also when `new` is the answer at its question for the App (tehas-app/tehas-factory#5748).
+- A mark whose name holds a slash, such as `kind/bug`, still cannot be taken off an issue or a pull request behind an industry. This release prepares it: the factory's reach takes such a name in a label's own segment, and the removal behind an industry comes in 2.3 (tehas-app/tehas-factory#5752).
+- The reach of an adapter takes a path only in whole segments: one with an empty or a dot part fits no route, and one with an escaped slash fits only a label's row.
+- `cargo xtask adapter-vet` refuses an entry with a chosen write that ends in a variable and carries no figure, unless a fixed word stands just before that variable, past the root, and the route table types it `label`.
+- The manual's plugins page says what the fetch of a private plugin repository needs: a git credential helper you set yourself in the tehas user's `~/.gitconfig`. It said that installing the adapter's app on the repository is enough, which it is not (tehas-app/tehas-factory#5861).
+- With `TEHAS_MILLWRIGHT_EPICS=on`, an epic that could not be read at a poll no longer costs its sub-issues their label. Before, tehas took the millwright's `tehas:ready` or `tehas:plan` off, as if no person had approved the epic. Now the sub-issue waits with its label on, the log says which epic it waits for, and the next poll asks again (tehas-app/tehas-factory#5876).
+- When the factory has no room for another cycle and the label history of a ready issue cannot be read, `tehas order --json` still gives a refresh of a pull request its own reason. It said `other`, "a check of its start holds it and logs no line"; it now says `held` when the refresh would start with room, and otherwise why it would not. Which issues start does not change. The poll then asks the sandbox image whether it takes a refresh, as it does whenever a refresh waits; it reads nothing more from the code host.
+- The manual says which limit `tehas status` shows: the one that was in force when the health file was last written, after a poll had decided or at the end of a cycle. It said the limit the last poll read. A limit set while a poll runs can be on the line, with no mark, before a poll has acted on it; the next poll does.
+- With `TEHAS_BRANCH_CHECK` set, a red branch keeps holding new cycles when the check cannot be read. A red word now stands for its commit: a later poll that cannot read the check, or gets an answer cut short, goes on holding while the branch is still at that commit. Before, one failed read started cycles on a red branch. The hold says `red when last read, at <time>; not readable since`, with the commit and which of the two it was, in the poll's log and in `tehas status`. A new commit on the branch frees it, and so does a check that reads again and is not red. When the branch's head cannot be read either, the hold stands until one of the two can be. A branch that was not red when last read starts cycles on a failed read, as before.
+- The word is kept over a restart, in `state/branch-red.json`, and a change of `TEHAS_BRANCH_CHECK` or `TEHAS_BRANCH` drops it. An earlier version does not read the file. Only a poll that finds the check unreadable while a red word stands reads the branch's head as well, one call more.
+- The poll asks for the open pull requests in smaller parts, which costs one call more for each ten open pull requests of the factory's own, and a few more for one that names very many issues.
+- When the open pull requests could not be read, the poll starts no cycle and goes on with the rest: running cycles and planning turns, and refreshes unless the branch is red. `tehas status` shows the reason, `holding: the open pull requests could not be read (...)`.
+- `tehas-cycle finish` and a cycle's report read the pull requests the same way.
+- One item that cannot be read holds that item, and the poll decides the rest. This is so for the comments of an issue that waits or asks, however many issues there are, for the pull request of a refresh, whose request stays, and for the edit history of an issue. The log says `skip #N: it could not be read this poll (...)` or `skip #N: its text was changed by 'unknown' ...`. While an issue is held because it could not be read, the poll does its other work and ends with exit status 1.
+- An issue that awaits its merge and cannot be read counts once against `TEHAS_MAX_AWAITING`.
+- An issue whose text was edited very often, or is very long, may wait: its label stays and nothing is written on it. The log says what a person does then, for a start: take the label off and apply it again.
+- A refresh starts when only accounts on the allowed list edited the issue's text since its approval. Before, any edit dropped the request.
+- When the time of its call is over before the open issues are read, the poll no longer asks for them a second time: it ends as before, and the next poll asks. A read that the site failed is still asked for once more.
+- The adapter host gives each answer 31 seconds to reach its caller, and then closes the connection. The caller connects again for its next call.
+- When the call for the open pull requests times out, the poll starts no cycle and goes on with the rest, as when they could not be read. It does not ask for them a second time; the next poll does.
+- A person's answer to the factory's question on an issue with more than 100 comments starts it again (tehas-app/tehas-factory#5100). The log said that the question was not written by the bot, and named the bot.
+- On an issue with more than 100 comments, a finish whose comment was edited waits when the factory cannot read who edited it, and the log says so. To go on, take the label off, write the reason in a new comment and ask for the finish again.
+- The factory reads less for an issue with many comments.
+- A factory behind an industry whose gateway does not take a query of this release goes on as with the release before it: the reads that are new in this release wait until the industry is on v2.2.3. The poll says once that the gateway does not take the query and names the cure, update industry, and `tehas status` shows it after three polls.
+- With the GitHub plugin v2.0.3, a list that GitHub refuses or fails to give, such as the open pull requests, is asked for again in smaller parts.
+- `tehas:ready` taken off an issue ends an approval that came from its epic (`TEHAS_MILLWRIGHT_EPICS=on`) or from a comment (`TEHAS_COMMENT_APPROVAL=on`). Put on again by the millwright or by the factory, the label then starts nothing. The issue says so: once for a comment, and each time the label comes off for an epic. A person's own `tehas:ready` on the issue, or on the epic again, brings the approval back.
+- The one retry a park is owed after an outage of the model's provider starts nothing once `tehas:ready` was taken off the issue after the approval the retry rests on, by any account but the factory's own. It is spent, and the log says who took the label off.
+- The one refine that a cycle parked as underspecified or too large is owed follows the same rule: once `tehas:ready` was taken off after the approval the cycle rests on, no planning session starts.
+- The same holds for `tehas:ready` taken off the epic a sub-issue was approved through (`TEHAS_MILLWRIGHT_EPICS=on`): the retry, the refine, a refresh and the millwright's reply to a planning question start nothing on it, also for a sub-issue that ran already. The log names the epic. `tehas:ready` by an allowed account, on the epic or on the sub-issue, brings back a refresh, and a retry or refine that no poll has dropped yet; after that the sub-issue starts on a person's own `tehas:ready` on it, or on an answer to its question. A sub-issue approved by a label that a person put on it does not rest on the epic, and closing the epic ends nothing that ran.
+- An approval that a person gave with their own `tehas:blocked` ends when `tehas:blocked` is taken off after it, or `tehas:ready` after the start on it. The label that is swapped for `tehas:blocked` as it is given ends nothing.
+- A refresh of a pull request waits once `tehas:ready` was taken off its issue after the approval it rests on, by any account but the factory's own. Its request stays, `tehas status` says what frees it, and `tehas:ready` by an allowed account lets it go on; on an issue that carries `needs-human-attention` the label drops the request.
+- The millwright's reply to a planning question is not taken once `tehas:ready` was taken off the issue since the session was opened. A person's reply is.
+- `tehas start N` is refused, with 1 and one line that names the way, where `tehas:ready` was taken off the issue by any account but the factory's own and no allowed account has put it on again since. A label that an account put on which may not approve does not count, and `tehas:blocked` by an allowed account stands in for `tehas:ready`. An approval of the host's that waits starts nothing then either.
+- What industry's workshop writes on an issue for a person's Hold, Release or move to the top of the queue is no answer to a planning question: the question goes on waiting.
+- A Hold pressed in industry's workshop ends an answered `retry` that is older than it and has not started: the question waits for a new answer. A Release after it does not bring the answer back.
+- While the factory holds because the sandbox cannot push, a red branch holds the refreshes too, as it does at any other time. The line then names both reasons.
+
+### Known issues
+
+- When a poll cannot read an issue, it leaves that issue out and decides the rest. Only the poll's log names it; `tehas status` does not. To look, run `grep 'could not be read this poll' ~/tehas/logs/dispatch.log`. The next poll asks for the issue again.
+- While a planning question waits, it follows the epic the issue is under now. When you take the issue out of an epic and then take `tehas:ready` off that epic, the planning can go on with the millwright's answers, and may change the issue's title and text. It starts no cycle. To stop it, take `tehas:question` off the issue itself, or close it. The cure comes in 2.3.
+- Keep the host's clock in step. Where it runs ahead of GitHub's, `tehas:ready` taken off within that difference after a start can be missed, and the retry after an outage can then start a cycle. `timedatectl` shows whether the clock is synchronized. The cure comes in 2.3.
+- An issue that waits on an issue in another private repository looks free to the factory: GitHub does not name such an issue to it, even where the GitHub App is installed on both, where tehas 2.1 could see it. Set `tehas:ready` on it only when the other one is done. The same holds for an epic whose open sub-issues are all in other private repositories: with `tehas:ready` on it, it is started like any other issue.
+- A factory with a GitHub App key of its own makes its GitHub token itself while no adapter host runs: after a first `tehas setup`, or an update from 2.1 or 2.0, until root has run `bootstrap.sh plugins`, and while the adapter host is down. That token reaches every repository the App is installed on. No cycle, session or chat gets it. Install the App only on repositories that your factories serve (tehas-app/tehas-factory#5882). The cure comes in 2.3.
+- The known issues of the GitHub plugin v2.0.3 hold for this release too, but for the one that an issue with a history too long to read is left out of the poll. This release reads such an issue from its labels (tehas-app/tehas-factory#5657).
+- If GitHub's answer to an issue an agent opened was lost, a later cycle can open the same issue again. Look for the title before you start the issue again (tehas-app/tehas-factory#5656).
+- A closed issue may keep its state label for one poll longer. There is nothing to do (tehas-app/tehas-factory#5674).
+- When GitHub refuses a read for a reason of its own, the status may say `an input is not valid`; nothing is wrong with your settings (tehas-app/tehas-factory#5669).
+- A long hash glued to a word ending in `sk-`, such as `disk-`, is hidden in logs as a key would be. There is nothing to do (tehas-app/tehas-factory#5690).
+- For a few seconds after the adapter host starts, a command may say the adapter is not reachable; run it again (tehas-app/tehas-factory#5734).
+- An issue is held when GitHub's edit history of one of its comments does not match the comment's text. Where a start is approved by a comment, an issue with more than 1000 comments is held too. The poll's log names such issues (tehas-app/tehas-factory#5100).
+- No work starts on an open issue whose own history of label and title changes cannot be read whole; the poll says why. This is on purpose, since nothing shows who set its labels. Close that issue, and open a new one for its work.
+- Pictures and attached files of an issue in a private repository do not arrive. With `TEHAS_WORK_IMAGES=on` they are left out, and the issue says so. Those of a public repository arrive (tehas-app/tehas-plugin-github#331).
+- In a repository with no CI, the ci step of the cycle's agent may read the empty list of checks as a failure and end the cycle at the ci retry cap, whose handoff says `CI failed 2 times in a row`, though nothing failed. This stays while the factory follows pi-rukas 1.0. The pull request can be merged by a person, or a reply to the park comment with one of the retries it offers starts the issue again. The manual's page on a new project gives a line for `AGENTS.md` that helps.
+- At a shutdown of the computer a cycle that is not done within the few seconds the system gives it does not finish its work. `tehas drain --wait 3600` before a shutdown avoids it; no work starts after a drain until you run `tehas limit clear` (tehas-app/tehas-factory#5688).
+- Signing in on a plugin's view works only for people who can see the GitHub App, which is private when `tehas setup --new-app` made it: a person outside the account that owns it, an outside collaborator among them, gets GitHub's 404 page. This is GitHub's rule for a private App.
+- A host that reaches GitHub through a proxy alone cannot take tehas 2.2. The adapter host speaks to GitHub directly and reads no proxy setting, where 2.1 asked `gh`, which does. The update from 2.1 stops before it changes anything (tehas-app/tehas-factory#5659).
+- On a host that runs v2.2.0-alpha.13 to alpha.16, `tehas update` cannot list the releases, with `--to` too (tehas-app/tehas-plugin-github#301). Set such a host up anew with this version.
+- Where a read of the queue fails in any way but a refusal of its input, such as an answer cut at its bound, a rate limit, or a token that is signed out or may not read, `tehas status` and the health line say that the adapter did not answer, and `checks.queue.staleWhy` is left out (tehas-app/tehas-factory#5664).
+- A few messages still say GitHub where the adapter answered or failed to answer, such as the dispatcher's `ERROR: GitHub did not answer for pull request #<pr> of <repo>` (tehas-app/tehas-factory#5671).
+- These still ask GitHub directly and not through the adapter host:
+  - `gh` in the container of a cycle, the one of the GitHub plugin's kit, with the token from the mounted folder: what the agent reads with it, and the pull request at the end of the cycle (tehas-app/tehas-factory#5666).
+  - The checks of `tehas setup` and of the App, the signing of the login, the three pins and the release manifest sign with the App's key in the program itself, and so does the mint of a host that has no adapter host yet, as at a first `tehas setup` (tehas-app/tehas-factory#5658). Behind an industry, the record of the user ids and the pins of `tehas setup` get their token in a process of their own (tehas-app/tehas-factory#5638).
+  - Git fetches and pushes with its token from `tehasbot git-credential`, and so does the build of the sandbox image (tehas-app/tehas-factory#5687).
+- Behind an industry earlier than v2.2.0-rc.1, nothing pins the labels of a factory the industry made, so no label starts a cycle; the dispatcher says `no label pins in state/labels: run tehas labels` on every poll. Run `tehas labels` once as the tehas user, after the industry has made the labels.
+- The record of which calls of the GitHub plugin work against GitHub is the one of 2026-12-20, made with an earlier version of the plugin than v2.0.3, which this release pins (tehas-app/tehas-factory#5686). Of the 79 calls a factory makes, 72 were seen to work in a recorded run. Seven rest on reading the code alone: `site.configure-instance`, `identity.assignable`, `ticket-writes.prepare`, `tickets.link`, `code-host.cite`, `code-host.link` and `code-host.recent-releases`. Five were served only with a stand-in for the planner or with a section of a plan written by hand.
+- Not every plugin law runs on the packaged GitHub plugin: those whose requests are not recorded are listed as not run, each with its ticket (tehas-app/tehas-plugin-github#340, tehas-app/tehas-plugin-github#341, tehas-app/tehas-plugin-github#342, tehas-app/tehas-plugin-github#343, tehas-app/tehas-plugin-github#346, tehas-app/tehas-plugin-github#347, tehas-app/tehas-factory#4606).
+- Only for a host that ran tehas v2.3.0-alpha.2 and has not put its store back since. That alpha was a tag alone, without a release, so only a host that follows git, or one built by hand, can have run it. Its state store lacks a column that 2.2 writes, and no 2.2 release refuses it. You see it by the line `WARN: the cost of the poll was not recorded` in `~/tehas/logs/dispatch.log` after the polls. That line can have another cause, so where `sqlite3` is installed, ask the store: `sqlite3 -readonly ~/tehas/state/tehas.db "SELECT count(*) FROM pragma_table_info('poll_cost') WHERE name='adapter'"` answers 0 for such a store and 1 for a good one. Put back the copy from before the update to that alpha. What was recorded since then is lost.
+  1. In `~/tehas/state/backup`, find the `tehas-35-<time>.db` that has a `tehas-36-<time>.db` with the same `<time>`. With more than one such pair, ask before you go on. Do not use a daily copy, a `tehas-36-` or a `tehas-37-` file.
+  2. Follow "Backups and restore" in the operating page as far as `tehas state check`, with that file in the `cp` line. The check must say `schema      35` and `integrity   ok`.
+  3. Run `tehas update --to v2.2.3-rc.1`, also when the host is on v2.2.3-rc.1 already. `tehas state check` must now say `schema      37`.
+  4. Run the last three lines of the same block: the two that start the units, and `tehas limit clear`.
+
+  A host first installed at v2.3.0-alpha.2 has no such copy. These steps are not for it. A host that follows git (`TEHAS_UPDATE_FROM=git`) runs `tehas update` without `--to`.
+- **The factory's App changed by hand.** If you changed the factory's GitHub App for another App by editing its id and key in `instance.env`, the factory can keep the old App's user id under the new App's name, up to an hour after the change. When the factory then takes `tehas:ready` off an issue itself, it takes that for somebody else's doing: work whose approval should still stand is not started, and the log says that the label was taken off after its approval. Once that has happened, `tehas update` stops too, and says that the new App's login "now has the user id" of another number than the recorded one. To put it right, as the factory's user: if a command says that `TEHAS_BOT_LOGIN` is no longer read, take that line out of `instance.env`; run `rm -f ~/tehas/state/github/token && tehasbot adapter-token >/dev/null`; then run `tehas update --to <version> --accept-id '<name>[bot]'`, with the version the factory runs now and the new App's name. On a host that updates from its checkout, leave out `--to <version>`. To change the App, use `tehas setup` instead; an issue already under way may then stop once, and `tehas:ready` put on it again lets it go on. A new private key for the same App changes nothing of this.
+
+### Adopter action
+
+Update a test host only: this is a candidate, and `latest` never points at one, so name the version.
+
+On a factory that an industry runs, do none of these steps by hand, and do not take this candidate before the industry runs v2.2.3-rc.1 or later: follow its notes, where `sudo industry factory upgrade <project>` does the rest. Until the industry is on v2.2.3-rc.1 or later, a list that GitHub refuses is not asked for in smaller parts. A very long discussion on an issue may have to wait as well: the poll's log names the issue, and `tehas status` says to update the industry.
+
+From v2.2.2, as the tehas user:
+
+- Before the update, only with `TEHAS_MILLWRIGHT_EPICS=on`, which is off by default: give triage rights in the repository only to people who may also approve: an issue linked to an approved epic, or reopened under it, counts as approved with it. The operating page now says so.
+- End your development sessions first, and any `tehas plan` you started by hand. Then drain, update and let work start again:
+
+  ```
+  tehas drain --wait 3600
+  tehas update --to v2.2.3-rc.1
+  tehas adapter check
+  tehas limit clear
+  ```
+
+  Root has no step to run: no unit changed, and neither did the sandbox. There is no setting to change.
+
+From an older release: one drain and one update, straight to v2.2.3-rc.1. Where the sections of v2.2.0, v2.2.1 and v2.2.2 in this changelog name their own release in a command of the way up, write `v2.2.3-rc.1`.
+
+- From v2.2.1: the steps above. If you have not run root's step of v2.2.1 yet, the update prints it again: run it, then `tehas adapter check`.
+- From v2.2.0: the steps of the Adopter action of v2.2.1, which has root's step, up to its way back.
+- From 2.1: the steps of the Adopter action of v2.2.0, but not what it says there of a project whose name begins with a dot or ends in `.lock`: such a project works with this release. Do with them what v2.2.1 says of `sandbox.Dockerfile` and of port 443 before the update, of `TEHAS_EGRESS_HOSTS` between the drain and the update, and of the old image after it. Root's step is run once. There is no way back to 2.1 on the same data.
+- From each of these, and if a program of yours reads `tehas order --json`: the line on it in the Adopter action of v2.2.2.
+
+The way back to v2.2.2, as the tehas user, on the same data. End your development sessions first, and any `tehas plan` you started by hand:
+
+  ```
+  tehas drain --wait 3600
+  tehas update --to v2.2.2
+  tehas adapter check
+  tehas limit clear
+  ```
+
+To stay on v2.2.2, make the file `~/tehas/state/update-hold`; without it the next `tehas update` moves the host up again.
+
 ## v2.2.2 (2026-12-24)
 
 The second patch of tehas 2.2. It reads the open issues of larger projects, gives each waiting issue its own reason, says when the limit line of `tehas status` is out of date, and no longer tells a refused plugin run as a crash of the operator. A factory behind an industry pairs with industry v2.2.2.
