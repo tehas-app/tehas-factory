@@ -8,8 +8,9 @@ mod common;
 
 use common::*;
 use serde_json::json;
+use tehas_core::home::{Home, State};
 use tehas_core::label_pins::GRANTING;
-use tehas_ports::{At, CommentId, Mark, State as PState};
+use tehas_ports::{Act, At, CommentId, Mark, State as PState};
 
 const READY: &str = GRANTING[0];
 
@@ -104,4 +105,77 @@ fn a_host_note_after_a_plan_question_is_no_millwright_reply_two_polls_post_nothi
         assert_eq!(w.notes_any(), 0);
         lacks(&r.out, "the millwright's answer runs no turn");
     }
+}
+
+/// One poll with TEHAS_MILLWRIGHT_EPICS on, over epic 5, that alice approved
+/// and tehas took the label off, and its part 7, that carries the
+/// millwright's `ready`. `epic` changes the epic. What started, what the poll
+/// said, and the notes on the part.
+fn epic_part(
+    epic: fn(tehas_ports::fake::TicketSpec) -> tehas_ports::fake::TicketSpec,
+) -> (String, String, Vec<String>) {
+    let now = tehas_core::time::now();
+    let site = default_world();
+    let ready = Mark::Act(Act::Approve);
+    site.board_id(&ready, READY_PIN);
+    let on = |who: &str, at: i64| credited_mark(&site, ready.clone(), who, at, READY_PIN);
+    let mut off = on("tehas-bot[bot]", now - 590);
+    off.what = tehas_ports::Happened::Unmarked(ready.clone());
+    let approved = on("alice", now - 600);
+    let carried = on("mill[bot]", now - 100);
+    let world = site.ticket(7, |t| {
+        let t = t.title("Seven").text("Words.").author("alice");
+        t.mark(ready.clone()).seeded(carried)
+    });
+    let part = world.key(7);
+    let world = world.ticket(5, |t| {
+        let t = t.title("Five").text("The epic.").part(part);
+        epic(t.seeded(approved).seeded(off))
+    });
+    let (w, _served) = served_world(&world, "millwright-epic", 1);
+    let repo = format!("TEHAS_REPO={}", world.project().as_str());
+    let tree = format!("TEHAS_WORK_REPO={}", w.checkout().display());
+    let epics = [
+        repo.as_str(),
+        tree.as_str(),
+        "TEHAS_MILLWRIGHT_APP=mill[bot]",
+        "TEHAS_MILLWRIGHT_EPICS=on",
+    ];
+    w.slots(1, &epics);
+    pins_saved(&w, &[(READY, READY_PIN)]);
+    let ids = Home::new(&w.home).state(State::AccountIds);
+    let mut kept = std::fs::read_to_string(&ids).unwrap();
+    kept.push_str(&format!("mill[bot] {}\n", uid("mill[bot]")));
+    std::fs::write(&ids, kept).unwrap();
+    let r = w.poll();
+    (w.started(), r.out, said_of(&world, 7))
+}
+
+#[test]
+fn a_part_of_an_epic_a_person_approved_starts() {
+    let (started, out, _) = epic_part(|t| t);
+    assert_eq!(started, "7 ", "{out}");
+}
+
+/// A read of the epic that failed decides nothing: the part keeps the label
+/// and waits, the log names both, and the part is told nothing.
+#[test]
+fn a_part_waits_with_its_label_on_while_its_epic_cannot_be_read() {
+    let (started, out, said) = epic_part(|t| t.mark(Mark::Unknown));
+    assert_eq!(started, "", "{out}");
+    has(
+        &out,
+        &format!(
+            "skip #7: {READY} from the millwright waits: its epic #5 could not be read this poll"
+        ),
+    );
+    assert_eq!(said, Vec::<String>::new(), "{out}");
+}
+
+/// A closed epic was read, and it approves nothing: the label comes off.
+#[test]
+fn a_part_of_a_closed_epic_loses_the_millwright_s_label() {
+    let (started, out, said) = epic_part(|t| t.closed(tehas_ports::CloseReason::Done));
+    assert_eq!(started, "", "{out}");
+    assert_eq!(said.len(), 1, "{said:?}");
 }

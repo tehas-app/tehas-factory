@@ -3,7 +3,7 @@
 # commit is on main, or an alpha's or a beta's on its minor's branch, and the account that pushed the tag is an admin of the
 # repository, and the clean hosted runner it runs on, which gets every tool
 # from the job's own steps, the pi-rukas pin its pack step takes from the tag, and the
-# notes its publish step takes. The steps' own scripts run here against
+# notes its build job writes and its publish step takes. The steps' own scripts run here against
 # scratch repositories and trees, with curl stubbed. Nothing here reaches the network.
 # shellcheck source=test/lib.sh
 . "$(dirname "$0")/lib.sh" || exit 1
@@ -98,7 +98,7 @@ t_contains "$t_out" "who is not an admin"
 
 # The steps in order, by name.
 order=$(grep -E '^      - name:' "$workflow" | sed 's/^      - name: //')
-pos() { grep -nxF -- "$1" <<<"$order" | cut -d: -f1; }
+pos() { grep -m 1 -nxF -- "$1" <<<"$order" | cut -d: -f1; }
 
 t_case "the release job runs on a clean GitHub-hosted runner, not on a self-hosted one"
 t_eq "$(awk '/^  release:$/{r=1; next} r && /^  [a-z]/{exit} r' "$workflow" | grep -E '^    runs-on:')" "    runs-on: ubuntu-24.04"
@@ -109,7 +109,7 @@ t_eq "$(grep -E '^    environment:' "$workflow")" "    environment: release"
 
 t_case "each tool the job calls is installed by the job, after the check and before the build"
 build=$(pos 'build the programs')
-for step in 'minisign at a pinned version' 'jq at the pinned version' 'rust at the pinned version'; do
+for step in 'jq at the pinned version' 'rust at the pinned version' "musl's C compiler"; do
   [ -n "$(pos "$step")" ] || t_bad "no step: $step"
   [ "$(pos "$step")" -gt "$(pos "$name")" ] || t_bad "$step runs before the check"
   [ "$(pos "$step")" -lt "$build" ] || t_bad "$step runs after the build"
@@ -257,7 +257,7 @@ t_eq "$(cat "$T/build.env" 2>/dev/null)" ""
 
 t_case "the release and the gate's build job install musl-tools and rust alike, before the build"
 # The two jobs that run scripts/build-programs.sh, each a file of its own for step.
-awk '/^  release:$/ {s = 1; next} s && /^  [a-z]/ {exit} s' "$workflow" >"$T/release.job"
+awk '/^  build:$/ {s = 1; next} s && /^  [a-z]/ {exit} s' "$workflow" >"$T/release.job"
 awk '/^  build:$/ {s = 1; next} s && /^  [a-z]/ {exit} s' "${workflow%/*}/release-gate.yml" >"$T/gate.job"
 for j in release gate; do
   names=$(grep -nE '^      - name:' "$T/$j.job")
@@ -302,11 +302,11 @@ t_contains "$(cat "$workflow")" 'prerelease: $pre}'
 # shellcheck disable=SC2016  # the workflow's own text, not to expand here
 t_contains "$(cat "$workflow")" '\"make_latest\": \"$latest\"'
 
-# The publish step in a tree of its own: scripts/release-notes.sh, which execs
-# the xtask of this checkout, and a CHANGELOG.md whose Unreleased section is
+# The notes step and the publish step in a tree of their own: scripts/release-notes.sh, which
+# execs the xtask of this checkout, and a CHANGELOG.md whose Unreleased section is
 # the only one with text. curl records what it is asked and answers a release.
 t_xtask || t_bad "no xtask: $t_xtask_why"
-step 'publish the release' >"$T/publish.sh"
+{ step 'the notes of the release' && echo "mv '$T/pub/dist/release-notes.md' '$T/pub/'" && step 'publish the release'; } >"$T/publish.sh"
 mkdir -p "$T/pub/scripts" "$T/pub/dist"
 cp "$T_ROOT/scripts/release-notes.sh" "$T/pub/scripts/"
 printf '%s\n' '# Changelog' '' '## Unreleased' '' '### Changes' '' '- every change since the last release' '' \
@@ -316,7 +316,7 @@ publish_curl='echo "$*" >>"$T/curl.args"; echo "{\"id\": 7, \"html_url\": \"http
 publish() {
   rm -f "$T/curl.args"
   t_stub curl "$publish_curl"
-  t_run "cd '$T/pub' && TAG=$1 DIST='$T/pub/dist' GH_TOKEN=x REPO=acme/widget bash -eo pipefail '$T/publish.sh'"
+  t_run "cd '$T/pub' && TAG=$1 DIST='$T/pub/dist' RUNNER_TEMP='$T/pub' GH_TOKEN=x REPO=acme/widget bash -eo pipefail '$T/publish.sh'"
 }
 
 t_case "a release without a section of its own is not published with Unreleased in its place"

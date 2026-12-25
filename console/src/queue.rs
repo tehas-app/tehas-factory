@@ -83,7 +83,7 @@ use crate::commands;
 use crate::holds::REASON;
 use crate::jq::{obj, J};
 use crate::platform;
-use crate::publish::{log, Analytics};
+use crate::publish::{log, Analytics, Asked};
 use crate::rukas;
 use crate::shipped;
 use crate::status::oneline;
@@ -650,18 +650,62 @@ fn events(now_snapshot: &J, was: &J, closed: &[ClosedTicket], now: i64) -> Vec<C
     out
 }
 
-/// No call starts after three calls' time limits, so a database that hangs
-/// delays the run by four at most. An event whose call fails or runs out of time
-/// is lost: the next run compares with this snapshot and does not try it again.
+/// The events of one run, each asked of the program, and what is lost said:
+/// the next run compares with this snapshot and does not ask again.
 fn record(analytics: &Analytics, changes: &[Change]) {
-    let stop = Instant::now() + analytics.wait() * 3;
-    for c in changes {
-        if Instant::now() >= stop {
-            log("WARN analytics: out of time, the other events of this run are left out");
-            break;
-        }
-        analytics.event(&c.issue, c.event, c.at);
+    let start = Instant::now();
+    let left = record_all(
+        changes,
+        analytics.wait(),
+        || start.elapsed(),
+        |c, keep| analytics.event(&c.issue, c.event, c.at, keep),
+    );
+    if left > 0 {
+        log(&format!(
+            "WARN analytics: {left} events of this run could not be kept and may be lost"
+        ));
     }
+}
+
+/// Asks `call` for each event and returns how many are left with no answer
+/// that they are written or kept. One the program refuses is one of them, and
+/// says nothing of the others, which go on as before it. The program
+/// keeps an event before it opens the database, so one whose call ran out of
+/// time is written by a later call of it. After the first call that fails, or
+/// one `limit` in all, the others are only kept (`true` to `call`), which
+/// opens no database. The one that failed is kept once more: its failure does
+/// not say whether it was. No call starts after three limits, so a database or
+/// a disk that hangs delays the run by four at most.
+fn record_all(
+    changes: &[Change],
+    limit: Duration,
+    elapsed: impl Fn() -> Duration,
+    mut call: impl FnMut(&Change, bool) -> Asked,
+) -> usize {
+    let mut keep = false;
+    let mut refused = 0;
+    for (n, c) in changes.iter().enumerate() {
+        keep = keep || elapsed() >= limit;
+        if !keep {
+            match call(c, false) {
+                Asked::Done => continue,
+                Asked::Refused => {
+                    refused += 1;
+                    continue;
+                }
+                Asked::Failed => keep = true,
+            }
+        }
+        if elapsed() >= limit * 3 {
+            return refused + changes.len() - n;
+        }
+        match call(c, true) {
+            Asked::Done => {}
+            Asked::Refused => refused += 1,
+            Asked::Failed => return refused + changes.len() - n,
+        }
+    }
+    refused
 }
 
 /// What one read-only start left: the record as `read_only::results`
@@ -1195,6 +1239,97 @@ mod tests {
     use std::num::NonZeroU64;
     use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
     use tehas_ports::{Actor, At, Caller, ChangeState, CloseReason, Scope, Site, Write};
+
+    /// What `record_all` asks of ten events on a clock of its own, in
+    /// seconds, with a limit of five: each call takes `takes` and is done
+    /// where `done` says so. The calls, as issue and keep, and what is left.
+    fn asked(takes: u64, done: impl Fn(u64, bool) -> bool) -> (Vec<(u64, bool)>, usize) {
+        answered(takes, |n, keep| {
+            if done(n, keep) {
+                Asked::Done
+            } else {
+                Asked::Failed
+            }
+        })
+    }
+
+    /// `asked` with the program's answer to each call.
+    fn answered(takes: u64, answer: impl Fn(u64, bool) -> Asked) -> (Vec<(u64, bool)>, usize) {
+        let changes: Vec<Change> = (1..=10)
+            .map(|n| Change {
+                issue: n.to_string(),
+                event: "merged",
+                at: None,
+            })
+            .collect();
+        let clock = std::cell::Cell::new(0);
+        let mut calls = Vec::new();
+        let left = record_all(
+            &changes,
+            Duration::from_secs(5),
+            || Duration::from_secs(clock.get()),
+            |c, keep| {
+                clock.set(clock.get() + takes);
+                let n = c.issue.parse().unwrap();
+                calls.push((n, keep));
+                answer(n, keep)
+            },
+        );
+        (calls, left)
+    }
+
+    #[test]
+    fn events_are_written_for_one_limit_and_then_kept_and_no_call_starts_after_three() {
+        let all = |range: std::ops::RangeInclusive<u64>, keep| range.map(move |n| (n, keep));
+        assert_eq!(asked(0, |_, _| true), (all(1..=10, false).collect(), 0));
+        // Written at 0, 2 and 4 s, kept from 6 s on, the last at 14 s.
+        assert_eq!(
+            asked(2, |_, _| true),
+            (all(1..=3, false).chain(all(4..=8, true)).collect(), 2)
+        );
+        // One that takes its whole limit: written at 0 s, kept at 5 and 10 s.
+        assert_eq!(
+            asked(5, |_, _| true),
+            (vec![(1, false), (2, true), (3, true)], 7)
+        );
+    }
+
+    #[test]
+    fn a_refused_event_is_left_alone_and_the_others_go_on() {
+        // Refused at a write: the others are still written.
+        let (calls, left) = answered(0, |n, _| match n {
+            2 => Asked::Refused,
+            _ => Asked::Done,
+        });
+        assert_eq!(calls, (1..=10).map(|n| (n, false)).collect::<Vec<_>>());
+        assert_eq!(left, 1);
+        // The first write fails, the third is refused: the others are kept.
+        let (calls, left) = answered(0, |n, keep| match (n, keep) {
+            (3, _) => Asked::Refused,
+            (_, keep) if keep => Asked::Done,
+            _ => Asked::Failed,
+        });
+        assert_eq!((calls.len(), left), (11, 1));
+        assert_eq!(calls.last(), Some(&(10, true)));
+        // The bound is the same, and a refused one is counted once.
+        let (calls, left) = answered(5, |_, _| Asked::Refused);
+        assert_eq!(calls, [(1, false), (2, true), (3, true)]);
+        assert_eq!(left, 10);
+    }
+
+    #[test]
+    fn an_event_whose_call_failed_is_kept_once_more_or_counted_as_left() {
+        let (calls, left) = asked(0, |_, keep| keep);
+        assert_eq!(calls[..3], [(1, false), (1, true), (2, true)]);
+        assert_eq!((calls.len(), left), (11, 0));
+        assert_eq!(
+            asked(0, |_, _| false),
+            (vec![(1, false), (1, true)], 10),
+            "the first is lost too"
+        );
+        // Kept at first, then no more: the folder is full.
+        assert_eq!(asked(0, |n, keep| keep && n < 4).1, 7);
+    }
 
     /// A lookup over fixed pairs, as the host's units leave them.
     fn fixed<'a>(pairs: &[(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {

@@ -259,6 +259,7 @@ fn on_a_default_host_a_user_named_as_the_app_finishes_nothing() {
         &open,
         &Default::default(),
         &Default::default(),
+        &Default::default(),
         &marks(),
         &pins,
         &approvers,
@@ -626,6 +627,11 @@ fn what_cannot_be_read_waits_with_the_label_on() {
                 "editor": {"login": "alice"}, "userContentEdits": {"failed": true}}),
             ..ask("acme-millwright")
         },
+        Ask {
+            edit: json!({"body": BODY, "title": "T", "lastEditedAt": "2026-10-31T00:00:00Z",
+                "editor": {"login": "alice"}, "userContentEdits": {"unjudged": true}}),
+            ..ask("acme-millwright")
+        },
     ];
     for a in cases {
         let mut f = Fake::default();
@@ -637,6 +643,39 @@ fn what_cannot_be_read_waits_with_the_label_on() {
             "{:?}",
             f.lines
         );
+    }
+}
+
+#[test]
+fn an_edited_reason_whose_editor_is_not_named_waits_with_the_label_on() {
+    let edited = |at: &str, by: &str| {
+        let mut c = ask_comment("alice");
+        c["lastEditedAt"] = json!(at);
+        c["editor"] = json!({"login": by});
+        Ask {
+            comments: comments(vec![c]),
+            ..ask("alice")
+        }
+    };
+    let before = "2026-11-01T09:59:00Z";
+    let mut f = Fake::default();
+    run(edited(before, crate::read::comments::UNNAMED), &mut f);
+    assert!(f.unlabelled.is_empty() && f.finished.is_empty());
+    assert!(f.said.is_empty() && f.acted.is_empty());
+    assert!(f.lines[0].starts_with("wait #7: "), "{:?}", f.lines);
+    assert!(f.lines[0].contains("in a new comment"), "{:?}", f.lines);
+    // The asker's own edit goes on; another's, or one after the label, is
+    // refused as before.
+    let mut f = Fake::default();
+    run(edited(before, "alice"), &mut f);
+    assert_eq!(f.finished.len(), 1);
+    for (at, by) in [
+        (before, "mallory"),
+        ("2026-11-01T10:05:00Z", crate::read::comments::UNNAMED),
+    ] {
+        let mut f = Fake::default();
+        run(edited(at, by), &mut f);
+        assert_eq!((f.unlabelled.len(), f.finished.len()), (1, 0), "{by}");
     }
 }
 

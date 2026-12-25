@@ -38,6 +38,7 @@ pub mod hold;
 pub mod home;
 pub mod hostnet;
 pub mod install;
+pub mod issue_hold;
 pub mod issue_pull;
 #[cfg(feature = "mask")]
 pub mod journal;
@@ -55,6 +56,7 @@ pub mod order;
 pub mod out;
 pub mod outcome;
 pub mod outside;
+pub mod own_changes;
 pub mod parts;
 pub mod pause;
 pub mod plan;

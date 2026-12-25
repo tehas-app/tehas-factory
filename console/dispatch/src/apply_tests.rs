@@ -1642,6 +1642,10 @@ enum PlanProof {
     Unread,
     /// The issue's labels were not read whole: the list may be missing one.
     NoLabels,
+    /// No application, the factory's ready label, and alice's approval
+    /// comment `C_7` at `READY_AT`; whether she took the ready label off
+    /// after it.
+    Commented(bool),
 }
 
 fn credits() -> tehas_core::credit::Credits {
@@ -1718,6 +1722,16 @@ fn credits_with(f: PlanProof) -> tehas_core::credit::Credits {
                     PlanProof::None => {
                         took(vec![event(ready, "alice", format!("LE_{n}"), READY_AT)])
                     }
+                    PlanProof::Commented(off) => {
+                        let id = |what: &str| format!("LE_{what}");
+                        let mut gone = event(ready, "alice", id("off"), READY_AT + 5);
+                        gone.what = Happened::Unmarked(ready.clone());
+                        let mut v = vec![event(ready, "bot", id("bot"), READY_AT + 10)];
+                        if *off {
+                            v.insert(0, gone);
+                        }
+                        took(v)
+                    }
                     PlanProof::Unread => Err(tehas_ports::Outcome::Unread(
                         tehas_ports::Unread::Inconsistent,
                     )),
@@ -1737,6 +1751,23 @@ fn credits_with(f: PlanProof) -> tehas_core::credit::Credits {
     ));
     let carried_ready = [ready.clone()];
     let carried_blocked = [blocked.clone()];
+    let approves = matches!(f, PlanProof::Commented(_)).then(|| {
+        let mut c = tehas_ports::Comment::new(
+            tehas_ports::CommentId::new("C_7"),
+            At::new(READY_AT),
+            tehas_ports::Revision::new("r"),
+            tehas_ports::WebLink::new("https://site.example/i/7").unwrap(),
+        );
+        c.author = event(ready, "alice", String::new(), READY_AT).by;
+        c.body = format!("Start #7 on {}", "a".repeat(64));
+        tehas_core::credit::Approves {
+            comments: Ok(Whole::new(vec![c])),
+            sum: "a".repeat(64),
+            used: Some(Default::default()),
+            last_start: None,
+            capped: false,
+        }
+    });
     let reads: Vec<IssueRead> = histories
         .iter()
         .map(|(n, history)| IssueRead {
@@ -1748,7 +1779,7 @@ fn credits_with(f: PlanProof) -> tehas_core::credit::Credits {
             },
             history,
             consumed: Consumed::Never,
-            approve: None,
+            approve: approves.as_ref().filter(|_| *n == 7),
             board: None,
         })
         .collect();
@@ -2175,6 +2206,27 @@ fn a_claim_refuses_an_event_its_start_was_not_decided_on() {
         "skip #7: this poll read no credit of an approval, so nothing starts"
     );
     assert!(records(&t).is_empty());
+}
+
+/// The claim of a start on an approval comment takes the comment's id, and
+/// refuses once the ready label came off the issue after the comment.
+#[test]
+fn a_claim_on_a_comment_refuses_once_the_ready_label_came_off_after_it() {
+    for off in [false, true] {
+        let mut t = world();
+        t.w.credits = Some(credits_with(PlanProof::Commented(off)));
+        let mut st = start_of(7, "approved");
+        st["credit"] = json!({"kind": "start", "issue": 7, "event_id": "C_7"});
+        let a = t.apply(json!([st]));
+        let rec = records(&t);
+        if off {
+            assert!(rec.is_empty(), "{rec:?}");
+            assert_eq!(a.log[1], "skip #7: its approval is not credited now: its ready label was taken off after its approval comment, which ended that approval, so nothing starts");
+        } else {
+            assert_eq!(rec.len(), 1, "{:?}", a.log);
+            assert!(rec[0].contains("--event-id C_7"), "{}", rec[0]);
+        }
+    }
 }
 
 /// A label start whose time cannot be read records nothing: now() is no

@@ -7,8 +7,8 @@
 mod common;
 
 use common::{
-    add_account, bot_by_login, has, jq, park_body, patched_of, pins_saved, plan_body, said_of,
-    served_world, PLAN_PIN,
+    add_account, bot_by_login, credited_mark, has, jq, lacks, park_body, patched_of, pins_saved,
+    plan_body, said_of, served_world, PLAN_PIN, READY_PIN,
 };
 use serde_json::json;
 use std::fs;
@@ -460,4 +460,125 @@ fn a_refused_answer_leaves_a_valid_reply_to_count() {
     assert_eq!(started(&w), "7");
     has(&r.out, "start #7 (retry answered by alice)");
     common::no_pinned_tool_ran(&w);
+}
+
+const HOLD: &str = "<!-- industry:hold by=alice -->\nHeld by alice: not yet.";
+const RELEASE: &str = "alice released the hold.";
+const TOP: &str = "alice moved this to the top of the queue.";
+
+/// How a law of the presses goes on beside the notes.
+#[derive(Clone, Copy, PartialEq)]
+enum Beside {
+    Nothing,
+    /// `tehas answer` gives a retry now.
+    Store,
+    /// Alice puts the ready label on, 200 seconds after the question.
+    Label,
+    /// The same, on a text that changed since the stop.
+    LabelAndText,
+}
+
+/// #7 stopped, with alice's `notes` on its question, each so many seconds
+/// after it. What a poll started, and what it said.
+fn pressed(notes: &[(i64, &str)], beside: Beside) -> (String, String) {
+    let mut world = park_site(None).ticket(7, |t| {
+        let mut id = 4001;
+        notes.iter().fold(t, |t, (after, words)| {
+            id += 1;
+            t.note(id, "alice", At::new(AT + after), words)
+        })
+    });
+    if matches!(beside, Beside::Label | Beside::LabelAndText) {
+        let ready = Mark::Act(tehas_ports::Act::Approve);
+        world.board_id(&ready, READY_PIN);
+        let on = credited_mark(&world, ready.clone(), "alice", AT + 200, READY_PIN);
+        world = world.ticket(7, |t| t.mark(ready).seeded(on));
+    }
+    if beside == Beside::LabelAndText {
+        world = world.ticket(7, |t| t.text("Other words."));
+    }
+    let (w, served) = host(&world, "answer-pressed");
+    let words = tehas_core::label_pins::GRANTING;
+    pins_saved(&w, &[(words[0], READY_PIN), (words[1], PLAN_PIN)]);
+    stopped(&w);
+    if beside == Beside::Store {
+        answered(&w, "alice", &["retry"]);
+    }
+    let r = w.poll();
+    drop(served);
+    assert_eq!(r.rc, 0, "{notes:?}: {}", r.out);
+    (started(&w), r.out)
+}
+
+/// A Hold after the answer ends it until a new answer. In one second nobody
+/// knows which came first.
+#[test]
+fn a_hold_after_an_answered_retry_ends_it_until_a_new_answer() {
+    let not = "skip #7: the retry that alice answered is not started: ";
+    let ended = format!("{not}alice put the issue on hold after it");
+    let doubt = format!("{not}whether alice put the issue on hold before or after it");
+    for (notes, line) in [
+        (&[(60, "retry"), (120, HOLD)][..], Some(&ended)),
+        (&[(60, "retry"), (120, HOLD), (180, TOP)], Some(&ended)),
+        (&[(60, "retry"), (60, HOLD)], Some(&doubt)),
+        (&[(60, "retry"), (120, HOLD), (180, "retry")], None),
+    ] {
+        let (ran, out) = pressed(notes, Beside::Nothing);
+        assert_eq!(
+            ran,
+            if line.is_some() { "" } else { "7" },
+            "{notes:?}: {out}"
+        );
+        if let Some(line) = line {
+            assert_eq!(out.matches(line.as_str()).count(), 1, "{notes:?}: {out}");
+        }
+    }
+    let later = tehas_core::time::now() - AT + 60;
+    let (ran, out) = pressed(&[(later, HOLD)], Beside::Store);
+    assert_eq!(ran, "", "{out}");
+    has(&out, &ended);
+}
+
+/// The comment of a Release alone leaves the old answer ended. The ready
+/// label that a Release puts on is a new approval, which goes the way of any:
+/// held while the text is the one the cycle stopped on, and started once it
+/// changed.
+#[test]
+fn a_release_after_the_hold_brings_no_old_answer_back() {
+    let notes = [(60, "retry"), (120, HOLD), (180, RELEASE)];
+    let (ran, out) = pressed(&notes, Beside::Nothing);
+    assert_eq!(ran, "", "{out}");
+    has(
+        &out,
+        "skip #7: the retry that alice answered is not started: ",
+    );
+    let (ran, out) = pressed(&notes, Beside::Label);
+    assert_eq!(ran, "", "{out}");
+    has(&out, "hold #7: its last cycle parked on failed");
+    let (ran, out) = pressed(&notes, Beside::LabelAndText);
+    assert_eq!(ran, "7", "{out}");
+    lacks(&out, "start #7 (retry answered by");
+}
+
+/// Whoever answers after a Hold knows of it.
+#[test]
+fn a_hold_older_than_the_answered_retry_stops_nothing() {
+    let (ran, out) = pressed(&[(60, HOLD), (120, "retry")], Beside::Nothing);
+    assert_eq!(ran, "7", "{out}");
+    let (ran, out) = pressed(&[(60, HOLD)], Beside::Store);
+    assert_eq!(ran, "7", "{out}");
+}
+
+/// The other presses name no choice of a stop and end none, and no press is
+/// an answer to it.
+#[test]
+fn a_release_or_a_move_to_the_top_changes_nothing_on_a_stopped_issue() {
+    for press in [RELEASE, TOP] {
+        let (ran, out) = pressed(&[(60, "retry"), (120, press)], Beside::Nothing);
+        assert_eq!(ran, "7", "{press}: {out}");
+    }
+    for press in [HOLD, RELEASE, TOP] {
+        let (ran, out) = pressed(&[(60, press)], Beside::Nothing);
+        assert_eq!(ran, "", "{press}: {out}");
+    }
 }

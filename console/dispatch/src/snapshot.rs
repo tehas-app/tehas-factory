@@ -67,6 +67,8 @@ pub struct Issue {
     /// The line of the gh call the comments read failed on; None when no gh
     /// call failed, or none was asked.
     pub comments_failed: Option<String>,
+    /// The site answered for the comments, and the answer could not be read.
+    pub(crate) comments_unread: bool,
     /// The states of the issues its blocker comment names, by number: OPEN,
     /// CLOSED or MERGED. A number missing is one GitHub gave no state for.
     pub blockers: BTreeMap<u64, String>,
@@ -332,7 +334,15 @@ pub struct PlanView {
     pub millwrights: Option<Vec<bool>>,
     pub refused: Option<Vec<u64>>,
     pub held: Option<Vec<u64>>,
+    /// When it was opened, None when the record does not say.
+    pub opened: Option<i64>,
+    /// The label it was opened on, empty when the record does not say.
+    pub label: String,
 }
+
+/// How much of the hold of refreshes on record a poll reads: a longer one
+/// would be said anew at each poll.
+pub(crate) const HELD_MAX: usize = 300;
 
 /// The session `shape` gives, as the millwright's rules read it; None when it is
 /// no object.
@@ -358,6 +368,12 @@ pub(crate) fn plan_view(view: &Value) -> Option<PlanView> {
         },
         refused: ids("millwright_refused"),
         held: ids("held"),
+        opened: view.get("opened_at").and_then(Value::as_i64),
+        label: view
+            .get("label")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
     })
 }
 
@@ -389,7 +405,7 @@ pub(crate) fn shape(row: &Value) -> Value {
         })
         .collect();
     let mut v = json!({"answers": answers});
-    for k in ["by", "label"] {
+    for k in ["by", "label", "opened_at"] {
         if let Some(x) = row.get(k).filter(|x| !x.is_null()) {
             v[k] = x.clone();
         }
@@ -669,9 +685,11 @@ pub(crate) fn named_blockers(comments: &Value) -> Vec<u64> {
 /// A pull request a refresh reads (GraphQL's .data.repository.pullRequest).
 #[derive(Clone, Debug, PartialEq)]
 pub enum PullNode {
-    /// The read failed, on this gh call's line.
+    /// The read failed, on this gh call's line. `unread`: the site answered,
+    /// and the answer could not be read.
     Failed {
         line: Option<String>,
+        unread: bool,
     },
     /// GitHub gave no object.
     Unreadable,
@@ -881,7 +899,8 @@ impl ParkField {
 /// in both places.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Check {
-    /// A run says it failed, timed out or could not start.
+    /// A run says it failed, timed out or could not start. The commit whole,
+    /// for the word that is kept of it.
     Red(String),
     /// Every run says it passed.
     Done(String),
@@ -895,6 +914,33 @@ pub enum Check {
     Unknown(String),
     /// The read failed, was cut, or its answer could not be read.
     Unreadable,
+    /// The same, of a check that was red when last read, on a commit the
+    /// branch has not been read to have left.
+    StillRed(StillRed),
+}
+
+/// A red word that stands while the check cannot be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StillRed {
+    /// The commit, whole.
+    pub head: String,
+    /// When the check was last read, red.
+    pub at: String,
+    /// The answer was cut: the commit has more checks than the poll reads.
+    pub cut: bool,
+    /// The branch's head was read, and is still that commit.
+    pub tip: bool,
+}
+
+/// Whether `h` is lowercase hex digits, as a commit is written.
+pub fn hex(h: &str) -> bool {
+    h.bytes()
+        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+/// A commit as the poll's lines name it: its first 12 hex digits.
+pub fn short_of(commit: &str) -> &str {
+    commit.get(..12).unwrap_or(commit)
 }
 
 impl Check {
@@ -908,38 +954,54 @@ impl Check {
             Check::None => "none",
             Check::Unknown(_) => "unknown",
             Check::Unreadable => "unreadable",
+            Check::StillRed(_) => "still-red",
         }
     }
 
-    /// The head commit the state is of, as its first 12 hex digits.
+    /// The head commit the state is of: whole where it is red, else its
+    /// first 12 hex digits.
     pub fn head(&self) -> Option<&str> {
         match self {
             Check::Red(h) | Check::Done(h) | Check::Pending(h) | Check::Unknown(h) => Some(h),
+            Check::StillRed(r) => Some(&r.head),
             Check::None | Check::Unreadable => None,
         }
     }
 }
 
 /// The state of the branch's check as the read wrote it: `state`, one of
-/// `Check::word`, with `head`, the head commit's first 12 hex digits, where
-/// the state has one. The code host's adapter folds the runs (Decided 129);
+/// `Check::word`, with `head`, as [`Check::head`] gives it, where
+/// the state has one, and of a red word that stands `at`, `cut` and `tip`
+/// ([`StillRed`]). The code host's adapter folds the runs (Decided 129);
 /// this reads its answer back. Anything else is unreadable.
 fn check_of(a: &Value) -> Check {
     let head = a
         .get("head")
         .and_then(Value::as_str)
-        .filter(|h| {
-            h.len() == 12
-                && h.bytes()
-                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-        })
+        .filter(|h| h.len() >= 12 && hex(h))
         .map(str::to_string);
+    let says = |key: &str| a.get(key).and_then(Value::as_bool);
     match (a.get("state").and_then(Value::as_str), head) {
         (Some("none"), _) => Check::None,
         (Some("red"), Some(h)) => Check::Red(h),
         (Some("done"), Some(h)) => Check::Done(h),
         (Some("pending"), Some(h)) => Check::Pending(h),
         (Some("unknown"), Some(h)) => Check::Unknown(h),
+        (Some("still-red"), Some(head)) => {
+            match (
+                a.get("at").and_then(Value::as_str),
+                says("cut"),
+                says("tip"),
+            ) {
+                (Some(at), Some(cut), Some(tip)) => Check::StillRed(StillRed {
+                    head,
+                    at: at.to_string(),
+                    cut,
+                    tip,
+                }),
+                _ => Check::Unreadable,
+            }
+        }
         _ => Check::Unreadable,
     }
 }
@@ -987,6 +1049,11 @@ pub struct Approval {
     /// How the row was credited: `event`, `host`, `comment`, or None for a
     /// row written before the store kept proofs. Such a row is no base.
     pub proof: Option<String>,
+    /// The label event the row was credited on.
+    pub event_id: Option<String>,
+    /// Where a person gave it with their own `tehas:blocked`: when the start
+    /// took place that used it.
+    pub blocked_start: Option<i64>,
     /// The attempt the row started, as the store answered it; a retry's
     /// checks bind it to the cycle it belongs to.
     pub used_by: Option<u64>,
@@ -1015,6 +1082,8 @@ pub struct Rests {
     pub how: Option<String>,
     pub body_sha256: Option<String>,
     pub proof: Option<String>,
+    pub event_id: Option<String>,
+    pub blocked_start: Option<i64>,
 }
 
 /// The record's refreshes.
@@ -1032,6 +1101,11 @@ pub struct Base {
     pub by: String,
     pub how: String,
     pub body_sha256: String,
+    /// Where it was given with the person's own `tehas:blocked`: when the
+    /// first cycle on it started.
+    pub blocked_start: Option<i64>,
+    /// Where it was given with a label: the label event.
+    pub event: Option<String>,
 }
 
 impl Approval {
@@ -1044,6 +1118,8 @@ impl Approval {
             by: s(v, "by").unwrap_or_default(),
             body_sha256: s(v, "body_sha256"),
             proof: s(v, "proof"),
+            event_id: s(v, "event_id"),
+            blocked_start: v.get("blocked_start").and_then(Value::as_i64),
             used_by: v.get("used_by").and_then(Value::as_u64),
             driver: Driver::of_record(v),
             rests_on: match v.get("rests_on") {
@@ -1055,6 +1131,8 @@ impl Approval {
                     how: s(r, "how"),
                     body_sha256: s(r, "body_sha256"),
                     proof: s(r, "proof"),
+                    event_id: s(r, "event_id"),
+                    blocked_start: r.get("blocked_start").and_then(Value::as_i64),
                 }),
                 Some(_) => RestsOn::Other,
             },
@@ -1085,7 +1163,12 @@ impl Approval {
                 self.body_sha256.as_deref()?,
                 self.proof.as_deref()?,
                 comment_approval,
-            );
+            )
+            .map(|b| Base {
+                blocked_start: self.blocked_start,
+                event: label_event(&self.proof, &self.event_id),
+                ..b
+            });
         }
         let RestsOn::Record(r) = &self.rests_on else {
             return None;
@@ -1098,6 +1181,11 @@ impl Approval {
             r.proof.as_deref()?,
             comment_approval,
         )
+        .map(|b| Base {
+            blocked_start: r.blocked_start,
+            event: label_event(&r.proof, &r.event_id),
+            ..b
+        })
     }
 
     /// The refreshes it counts on that base.
@@ -1125,6 +1213,12 @@ impl Approval {
         };
         (n >= 1.0 && n.fract() == 0.0 && n < 1_000_000.0).then_some(n as u64)
     }
+}
+
+/// The event `id` of a row whose proof is a label's.
+fn label_event(proof: &Option<String>, id: &Option<String>) -> Option<String> {
+    let event = proof.as_deref() == Some(tehas_core::approval::PROOF_EVENT);
+    id.clone().filter(|_| event)
 }
 
 impl Base {
@@ -1155,6 +1249,8 @@ impl Base {
             by: by.into(),
             how: how.into(),
             body_sha256: sum.into(),
+            blocked_start: None,
+            event: None,
         })
     }
 
@@ -1215,6 +1311,8 @@ pub(crate) fn base_stands(c: &Settings, base: &Value) -> bool {
         by: s("by"),
         how: s("how"),
         body_sha256: s("body_sha256"),
+        blocked_start: None,
+        event: None,
     }
     .stands(c)
 }
@@ -1508,6 +1606,9 @@ pub struct Snapshot {
     /// where a standing handle linked the pull request; where one is absent,
     /// rule 6 spells the address itself.
     pub pulls_link: BTreeMap<u64, String>,
+    /// Why the open pull requests could not be read, so `pulls_name` says
+    /// nothing of them: no cycle starts then.
+    pub(crate) pulls_unread: Option<String>,
     pub leftovers: Option<Vec<Leftover>>,
     /// What this poll read of the issues it would end something of, by
     /// number: open or closed, or unread with the line of why. A number
@@ -1519,6 +1620,31 @@ pub struct Snapshot {
 
 fn failed(v: &Value) -> bool {
     v.get("failed").and_then(Value::as_bool) == Some(true)
+}
+
+/// The marker of a port's read that failed, with its line.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct FailedRead {
+    failed: bool,
+    line: Option<String>,
+    /// The site answered and the answer could not be read: that is the one
+    /// item's, and no word on the site.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unread: bool,
+}
+
+impl FailedRead {
+    pub(crate) fn of(o: &tehas_ports::Outcome) -> FailedRead {
+        FailedRead {
+            failed: true,
+            line: Some(o.line().to_string()),
+            unread: matches!(o, tehas_ports::Outcome::Unread(_)),
+        }
+    }
+
+    pub(crate) fn unread(&self) -> bool {
+        self.failed && self.unread
+    }
 }
 
 /// The line a failed read's marker holds of its gh call, as
@@ -1717,6 +1843,9 @@ fn issue(v: &Value) -> Issue {
             .filter(|c| !failed(c))
             .map(Comments::parse),
         comments_failed: failed_line(v.get("comments")),
+        comments_unread: v
+            .get("comments")
+            .is_some_and(|c| FailedRead::deserialize(c).is_ok_and(|f| f.unread())),
         blockers: v
             .get("blockers")
             .and_then(Value::as_object)
@@ -2197,6 +2326,7 @@ impl Snapshot {
                             let node = if failed(p) {
                                 PullNode::Failed {
                                     line: failed_line(Some(p)),
+                                    unread: FailedRead::deserialize(p).is_ok_and(|f| f.unread()),
                                 }
                             } else if p.is_object() {
                                 PullNode::Read(Box::new(pull_read(p)))
@@ -2284,6 +2414,10 @@ impl Snapshot {
                         .collect()
                 })
                 .unwrap_or_default(),
+            pulls_unread: v
+                .get("pulls_unread")
+                .filter(|why| !why.is_null())
+                .map(|why| why.as_str().unwrap_or("").to_string()),
             leftovers: v.get("leftovers").and_then(Value::as_array).map(|a| {
                 a.iter()
                     .filter_map(|l| {

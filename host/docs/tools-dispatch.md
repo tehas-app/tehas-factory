@@ -79,7 +79,9 @@ number first`. Either way the poll goes on as with no order. An open issue
 it starts as `start #N (started from the host)` under every hold above,
 and a title or text changed since the approval is logged as `skip #N: its
 title or text changed since the host approved it at <time>; run `tehas start
-N` again to approve it`. A list of those approvals the poll cannot read is
+N` again to approve it`. One whose `tehas:ready` was taken off by any account
+but the factory's own waits for a fresh one, logged as `skip #N: the host
+approved it at <time>, but ...`. A list of those approvals the poll cannot read is
 logged as `WARN: the host's approvals could not be read from the state store:
 no issue starts on one this poll`, and the labelled issues start as before.
 Every rule that reads an issue's text reads it as the code host holds it, markers
@@ -179,7 +181,8 @@ events `ready`, as its approval record is written and at the time that record
 says `tehas:ready` was accepted (`at`), and `started`, once its cycle came up,
 the first time for each issue. Each call may take 5 seconds.
 One that fails or runs out of time is a line `WARN analytics <subcommand>:
-exit N` in the log and changes nothing in the poll. A dry run, a host with
+exit N` in the log and changes nothing in the poll. An event is then
+[written by a later call](/analytics#events-that-wait). A dry run, a host with
 `TEHAS_ANALYTICS=off` and a host where the program is not installed make no
 call.
 
@@ -192,7 +195,7 @@ endpoint has been settled, the subagent provider's endpoint as one word
 gets past the settings and the bot's login, a paused one too, writes
 `~/tehas/live/demand.json`: how many issues would start if there were room,
 and when the oldest of them was accepted, refresh requests included, with
-`refreshHold` when refreshes are held, and `labelAlone`, the issues
+`refreshHold` when refreshes are held or one waits for a person, and `labelAlone`, the issues
 `tehas:blocked` holds with no comment that names their blockers. It reads the `tehas:ready` list and
 who labelled each issue for that, apart from what a start rests on. The holds are listed
 under [Troubleshooting](/troubleshooting). Log:
@@ -353,9 +356,14 @@ proof, or is by an account the list no longer names: `skip #N: its retry after
 a provider outage is not started: it rests on no approval of a person the list
 names now; it waits for a person`. Otherwise the log says `skip #N: its retry
 after a provider outage is not started; it waits for a person` and the retry
-is spent on record (`park-retry`). The refine a park is owed rests on the same
+is spent on record (`park-retry`). `tehas:ready` taken off the issue after the
+approval, by any account but the factory's own, spends it too, with who took it
+off in the log; while the poll cannot read whether it was, the retry stays owed
+and the log says that it waits. The refine a park is owed rests on the same
 root, and a row of another cycle waits with the log line `skip #N: its refine
-waits: its approval names a different cycle than its park`.
+waits: its approval names a different cycle than its park`. `tehas:ready` taken
+off spends the refine, and a removal that could not be read leaves it owed, as
+for the retry.
 A park the poll cannot read is logged, not skipped in silence. One with no
 time its cycle began says `skip #N: its retry after a provider outage is not
 started: its park record has no time its cycle began` and is spent the same
@@ -442,14 +450,21 @@ nobody else has changed its title or body since, and only while the adapter says
 number is an open issue. Every edit of the body after the label is judged,
 not only the last: an outside account's edit holds the issue even when an
 allowed account saves the body after it. For an issue its labels would start
-that was edited, and for an edited issue with a question a person may answer
-`retry` to, the poll reads the body's edit history, up to a hundred
+that was edited, for an edited issue with a question a person may answer
+`retry` to, and for one whose refresh waits, the poll reads the body's edit history, up to a hundred
 versions counted from the text as created;
 a longer history, one whose versions do not agree (a version deleted from
 it among them), one the adapter's answer leaves out or names an error at that
 issue for, or an edit that names no account (a deleted one among them),
 holds that issue alone (`skip #N: its text was changed by 'unknown' ...`).
-A call that fails, an answer that cannot be read, an error the adapter names no
+Where the history was not given whole, the issue's labels, its records and its
+refresh request stay as they are, and nothing is said on it. The line names what a person does: for a start, take the
+label off and apply it again, as an approval younger than the last edit needs no
+history.
+The histories are asked for together. When that answer cannot be read, or it gives an issue cut,
+each half is asked, up to 20 questions a poll, so the issue it cannot be read for is
+held and the others are judged; an issue no question is left for waits for the
+next poll. A call that fails, an error the adapter names no
 one issue for (the repository not found, or not visible to the token,
 among them), or an issue the adapter cannot find ends the poll with exit 1
 (`ERROR: unreadable edit history of #N: ...`). The poll reads the history
@@ -464,24 +479,39 @@ closed issue is never taken`, or `skip #N: it is a pull request, not an issue
 the factory works on`). An answer that cannot be read ends the poll with exit
 1.
 
-An issue that an open pull request closes is not taken: a cycle would find
-the work done after paying for its explore and plan. github.com links the two when
-the pull request's description says `Closes #N` (or `Fixes` or `Resolves`) and
+An issue that an open pull request is read to close is not taken: a cycle would
+find the work done after paying for its explore and plan. github.com links the
+two when the pull request's description says `Closes #N` (or `Fixes` or `Resolves`) and
 the pull request targets the default branch, or when a person links them by
 hand. A pull request of another branch, stacked on another, earns no such
-reference, so the poll reads the open pull requests' own descriptions, all of
-them in lists of 100 as pages of the repository's open pull requests, and holds an issue one of them names with a closing keyword,
+reference, so the poll also reads the descriptions of the factory's own open
+pull requests and holds an issue one of them names with a closing keyword,
 whatever branch it targets: a keyword and the references held to it by commas
 or the words `and` and `or`, so `Closes #7, #8 and #9` holds three issues. The
-text is a description nobody has reviewed, from any author: all it can do is
-hold an issue back, never start one. The poll asks once, for an issue it would
+factory's own are those on a branch of the repository that the bot or an
+account of `TEHAS_ALLOWED_LABELERS` opened. A description can hold an issue
+back, never start one. The
+poll asks once, for an issue it would
 otherwise take, takes `tehas:ready` off and says on the issue which pull
 request it is. The log line is `skip #N: pull request <url> is open and closes
 it`, the same whether the code host linked the two or the description says so. A
-merged or closed pull request holds nothing back. A
-page that answered no list of open pull requests holds nothing on a body, and
-a call that fails, an answer that cannot be read, or more than 5000 open pull
-requests, ends the poll with exit 1.
+merged or closed pull request holds nothing back.
+
+The poll asks for the open pull requests in parts: the list, and then the
+factory's own by number, ten a call. An answer that is cut is asked for in
+halves, down to one pull request, with at most 40 calls more a poll. When an
+answer still cannot be read, does not give each number asked for once, or a part
+of the list that counts for this is too long to be read whole, no cycle starts
+in that poll, since one of them may already close a ready issue. The line is
+`holding: the open pull requests could not be read (<why>): no cycle starts, since one of them may
+already close a ready issue`, where `<why>` begins with the number of a pull
+request that is cut when it is asked for alone. `tehas status` shows it, and
+the word of the hold is `unreadable`. Running cycles and planning turns go
+on. So do refreshes, unless the branch is red or its check ended without saying
+that it passed, which the line then says too. The next poll reads the pull requests again. A call that times out holds
+the starts the same way, with `the call timed out` as its reason, and is not
+asked a second time in that poll. A call that is refused, or a code host that
+cannot be reached, ends the poll with exit 1.
 
 A `tehas:ready` from any other account asks for nothing, so it comes off the
 issue with a comment naming who

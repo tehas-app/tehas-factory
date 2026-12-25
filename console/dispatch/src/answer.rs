@@ -249,6 +249,7 @@ mod tests {
                 tick: Tick::none(),
                 reply: $reply,
                 millwright_reply: None,
+                held: None,
             }
         }};
     }

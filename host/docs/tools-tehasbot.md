@@ -156,8 +156,9 @@ request of the issue), or the rebase conflicts. Only the factory's own open
 pull requests count, as for the poll: one on a branch of the repository that
 the bot or an account of `TEHAS_ALLOWED_LABELERS` opened. One from a fork, or
 from any other account, does not stop it. The open pull requests are read in
-pages of 100 to the last page; a list it cannot read whole, or of more than ten
-pages, refuses the run. A push the remote refuses is not
+parts, the list to its last page and then the factory's own by number; a part
+it cannot read whole, or a list of more than 50 pages of 100, refuses the
+run. A push the remote refuses is not
 tried again. When the push went through and the answer to opening the draft
 was lost, the open pull requests of `finish/issue-<issue>` are read once: the
 factory's own one there is the run's draft. When the draft could not be opened,
@@ -410,7 +411,8 @@ commit and the counts of kills and refused forks it read, then `analytics
 event <issue> ended`. Each call may take 5 seconds. One that fails or runs out
 of time is a line `WARN analytics <subcommand>: exit N` in the log, facts that
 cannot be written are `WARN analytics run: no facts written`, and neither
-changes anything in the report. A stopped cycle is recorded too.
+changes anything in the report. The event is then
+[written by a later call](/analytics#events-that-wait), the run is not. A stopped cycle is recorded too.
 `TEHAS_ANALYTICS=off`, or a host where the program is not installed, makes no
 call.
 

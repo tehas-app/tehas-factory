@@ -1726,7 +1726,7 @@ fn the_release_takes_the_pinned_component_and_checks_it_before_it_unpacks_it() {
 const COMPONENT_JOB: &str = "component";
 const TOOLCHAIN_STEP: &str =
     "      - name: rust at a pinned version, so the fetch command builds\n";
-const UPLOAD_STEP: &str = "      - name: the component goes to the release job as an artifact\n";
+const UPLOAD_STEP: &str = "      - name: the component goes to the build job as an artifact\n";
 const FETCHED_STEP: &str = "      - name: the component, from the job that fetched it\n";
 const PINNAMED_STEP: &str = "      - name: the component is the one the pin names\n";
 const ARTIFACT: &str = "adapter-component";
@@ -1901,7 +1901,7 @@ fn the_component_job_installs_the_toolchain_the_fetch_command_builds_on() {
     // installs the pinned toolchain it builds and runs on: without it the
     // fetch step calls cargo, which the job does not have. The tool is
     // checked against its pinned sum before it runs, and the job keeps the
-    // version check of the release job's own install.
+    // version check of the build job's own install.
     let release = release_yml();
     let job = release_job(&release, COMPONENT_JOB);
     let step = release_step(&job, TOOLCHAIN_STEP);
@@ -1967,20 +1967,20 @@ fn the_component_job_uploads_the_component_with_its_table_with_a_pinned_action_a
 }
 
 #[test]
-fn the_release_job_takes_the_component_only_from_the_component_job() {
+fn the_build_job_takes_the_component_only_from_the_component_job() {
     let release = release_yml();
-    let job = release_job(&release, "release");
+    let job = release_job(&release, "build");
     assert!(
         job.contains("needs: component\n"),
-        "the release job waits for the component job:\n{job}"
+        "the build job waits for the component job:\n{job}"
     );
     assert!(
         !job.contains("tehas-plugin-github/releases/download"),
-        "the release job still downloads the asset itself:\n{job}"
+        "the build job still downloads the asset itself:\n{job}"
     );
     assert!(
         !job.contains("github-$tag.plugin.tgz") && !job.contains("cargo xtask adapter-fetch"),
-        "the release job unpacks the asset or runs the fetch itself:\n{job}"
+        "the build job unpacks the asset or runs the fetch itself:\n{job}"
     );
     let sha = action_sha(&job, "actions/download-artifact");
     let step = release_step(&job, FETCHED_STEP);
@@ -2023,15 +2023,15 @@ fn the_release_job_takes_the_component_only_from_the_component_job() {
 }
 
 #[test]
-fn the_release_checks_the_artifact_against_the_pin_before_the_pack() {
+fn the_build_checks_the_artifact_against_the_pin_before_the_pack() {
     let release = release_yml();
-    let job = release_job(&release, "release");
+    let job = release_job(&release, "build");
     let fetch = job
         .find("uses: actions/download-artifact@")
-        .expect("the release job downloads the artifact");
+        .expect("the build job downloads the artifact");
     let check = job
         .find(PINNAMED_STEP)
-        .expect("the release job checks the artifact against the pin");
+        .expect("the build job checks the artifact against the pin");
     assert!(fetch < check, "the check runs after the download");
     let step = release_step(&job, PINNAMED_STEP);
     assert!(
@@ -2591,7 +2591,7 @@ fn the_release_carries_the_pinned_engine_and_checks_it_before_it_writes_it() {
         .collect();
     assert!(
         order.iter().all(Option::is_some) && order.windows(2).all(|w| w[0] < w[1]),
-        "the release job's steps run engine, pack, sign: {order:?}"
+        "the release's steps run engine, pack, sign: {order:?}"
     );
     let at = |what: &str| {
         step.find(what)
@@ -2651,36 +2651,41 @@ fn the_release_publishes_the_packages_their_sums_and_their_signatures_alone() {
         assert!(header.contains(f), "the header names {f}:\n{header}");
     }
     assert!(!header.contains("install.minisig"), "{header}");
-    // $DIST is pack-release's out dir, the sign step's and the upload's; no
-    // other step names it, and none writes into it by hand.
+    // $DIST is pack-release's out dir in the build, and the two packages'
+    // own folder in the release job. The steps that name it, each with the
+    // paths into it that it names.
+    let old = "$DIST/tehas-$TAG-linux-x86_64.tar.gz";
+    let new = "$DIST/tehas-factory-$TAG-linux-x86_64.tar.gz";
+    let notes = "$DIST/release-notes.md";
+    let named: [(&str, &[&str]); 7] = [
+        ("the runner builds for linux x86_64", &[]),
+        ("pack", &[]),
+        ("the notes of the release", &[notes]),
+        (
+            "the sum of each file the release job takes",
+            &[old, new, notes],
+        ),
+        (
+            "the files are the three the build gave the sums of",
+            &["$DIST/", "$DIST/$old", "$DIST/$new"],
+        ),
+        (
+            "sign, and check the signature with the key in the tree",
+            &["$DIST/$f", "$DIST/$f.minisig"],
+        ),
+        ("publish the release", &["$DIST/$f"]),
+    ];
     for (name, step) in release_steps(&release) {
         if step.contains("$DIST") {
-            assert!(
-                [PACK_STEP, SIGN_STEP].contains(&name.as_str())
-                    || name.contains("publish the release")
-                    || name.contains("the runner builds"),
-                "{name} names $DIST:\n{step}"
-            );
-        }
-    }
-    // A path into $DIST is the sign step's, and the publish step's one look
-    // at whether the second package exists at all.
-    for (name, step) in release_steps(&release) {
-        for (i, _) in step.match_indices("$DIST/") {
-            let path = step[i..].split('"').next().unwrap();
-            let allowed = if name == SIGN_STEP {
-                [
-                    "$DIST/$f",
-                    "$DIST/$f.minisig",
-                    "$DIST/$e",
-                    "$DIST/$new",
-                    "$DIST/$new.sha256",
-                ]
-                .contains(&path)
-            } else {
-                name.contains("publish the release") && ["$DIST/$new", "$DIST/$n"].contains(&path)
-            };
-            assert!(allowed, "{name} names {path}");
+            let name = name.trim().trim_start_matches("- name: ");
+            let (_, paths) = named
+                .iter()
+                .find(|(n, _)| *n == name)
+                .unwrap_or_else(|| panic!("{name} names $DIST:\n{step}"));
+            for (i, _) in step.match_indices("$DIST/") {
+                let path = step[i..].split('"').next().unwrap();
+                assert!(paths.contains(&path), "{name} names {path}");
+            }
         }
     }
     // The sign step checks the set and every sum before it signs, and signs
@@ -2695,11 +2700,11 @@ fn the_release_publishes_the_packages_their_sums_and_their_signatures_alone() {
     assert!(!sign.contains("|| continue"), "{sign}");
     let signed = sign[signs[0]..].lines().next().unwrap();
     assert!(signed.contains("-m \"$DIST/$f\" "), "{signed}");
-    // And the publish step keeps to notes and publication: it asks the notes
-    // script for the tag's own section and publishes, holding no set check
-    // of its own, so the laws can run it on an empty out dir.
+    // And the publish step keeps to publication: the build asked the notes
+    // script for the tag's own section, and the step holds no set check of
+    // its own, so the laws can run it on an empty out dir.
     let publish = release_step(&release, "      - name: publish the release\n");
-    assert!(publish.contains("release-notes.sh"), "{publish}");
+    assert!(!publish.contains("release-notes.sh"), "{publish}");
     assert!(!publish.contains("beside its packages"), "{publish}");
     assert!(!publish.contains("the release has no"), "{publish}");
 }
@@ -2816,6 +2821,8 @@ fi
             .env("TAG", MAKING)
             .env("RUNNER_TEMP", self.dir.join("rt"))
             .env("DIST", self.dir.join("dist"))
+            .env("SUM_TEHAS", sha(&packed_bytes(&old_name())))
+            .env("SUM_TEHAS_FACTORY", sha(&packed_bytes(&new_name())))
             .env("MINISIGN_SECRET_KEY", "a key")
             .env_remove("MINISIGN_PASSWORD")
             .env_remove("CURL_FAIL");
@@ -2926,14 +2933,27 @@ fn a_malformed_pin_or_one_that_names_the_release_itself_downloads_nothing() {
     }
 }
 
-/// $DIST as pack-release leaves it: each name of `packages` with its own
+fn old_name() -> String {
+    format!("tehas-{MAKING}-linux-x86_64.tar.gz")
+}
+
+fn new_name() -> String {
+    format!("tehas-factory-{MAKING}-linux-x86_64.tar.gz")
+}
+
+/// The made-up bytes of a package, whose sum the build gave.
+fn packed_bytes(name: &str) -> Vec<u8> {
+    format!("{name} bytes\n").into_bytes()
+}
+
+/// $DIST as the release job fills it: each name of `packages` with its own
 /// bytes and a .sha256 that matches them, and `more` files beside.
 fn dist_files(c: &Carry, packages: &[&str], more: &[&str]) {
     let dist = c.dir.join("dist");
     let _ = fs::remove_dir_all(&dist);
     fs::create_dir_all(&dist).unwrap();
     for p in packages {
-        let bytes = format!("{p} bytes\n").into_bytes();
+        let bytes = packed_bytes(p);
         fs::write(dist.join(p), &bytes).unwrap();
         fs::write(
             dist.join(format!("{p}.sha256")),
@@ -2946,55 +2966,29 @@ fn dist_files(c: &Carry, packages: &[&str], more: &[&str]) {
     }
 }
 
-fn packed_dist(c: &Carry, more: &[&str]) -> String {
-    let tarball = format!("tehas-{MAKING}-linux-x86_64.tar.gz");
-    dist_files(c, &[&tarball], more);
-    c.dir.join("dist").join(&tarball).display().to_string()
-}
-
-/// $DIST as pack-release leaves it for a tag at or past the first new name:
-/// both packages, each with its own .sha256.
+/// $DIST before the key is there: both packages, each with its own .sha256.
 fn packed_dist_both(c: &Carry, more: &[&str]) {
-    let old = format!("tehas-{MAKING}-linux-x86_64.tar.gz");
-    let new = format!("tehas-factory-{MAKING}-linux-x86_64.tar.gz");
-    dist_files(c, &[&old, &new], more);
+    dist_files(c, &[&old_name(), &new_name()], more);
 }
 
 #[test]
-fn the_sign_step_signs_the_tarball_alone_and_stops_at_any_other_file() {
+fn the_sign_step_stops_at_any_file_beside_the_packages_and_their_sums() {
     let c = Carry::new();
-    let tarball = packed_dist(&c, &[]);
-    let (code, said) = c.run("../sign.sh", false);
-    assert_eq!(code, 0, "{said}");
-    let calls = c.calls();
-    assert_eq!(calls.matches("minisign -S ").count(), 1, "{calls}");
-    assert!(calls.contains(&format!("-m {tarball} ")), "{calls}");
-    assert!(
-        calls.contains(&format!(
-            "-t tehas {MAKING} tehas-{MAKING}-linux-x86_64.tar.gz"
-        )),
-        "{calls}"
-    );
-    assert_eq!(calls.matches("minisign -V ").count(), 1, "{calls}");
     for other in [
         "install",
         "tehas-front-v2.1.0-beta.3-linux-x86_64",
         "plugins-default",
         "engine.wasm",
     ] {
-        packed_dist(&c, &[other]);
+        packed_dist_both(&c, &[other]);
         let (code, said) = c.run("../sign.sh", false);
         assert_eq!(code, 1, "{other}: {said}");
         assert!(said.contains(other), "{said}");
         assert!(said.contains("nothing was published"), "{said}");
         assert_eq!(c.calls(), "", "{other}");
     }
-    packed_dist(&c, &[]);
-    fs::remove_file(
-        c.dir
-            .join(format!("dist/tehas-{MAKING}-linux-x86_64.tar.gz.sha256")),
-    )
-    .unwrap();
+    packed_dist_both(&c, &[]);
+    fs::remove_file(c.dir.join(format!("dist/{}.sha256", old_name()))).unwrap();
     let (code, said) = c.run("../sign.sh", false);
     assert_eq!(code, 1, "{said}");
     assert!(said.contains("nothing was published"), "{said}");
@@ -3047,15 +3041,18 @@ fn both_packages_are_signed_each_by_its_own_name() {
 #[test]
 fn a_half_set_of_the_two_packages_is_never_signed() {
     let c = Carry::new();
-    let old = format!("tehas-{MAKING}-linux-x86_64.tar.gz");
-    let new = format!("tehas-factory-{MAKING}-linux-x86_64.tar.gz");
-    // The new file's .sha256 stands beside a set without the new file: the
-    // pack wrote one and not the other, and no other name is taken.
-    dist_files(&c, &[&old], &[&format!("{new}.sha256")]);
-    let (code, said) = c.run("../sign.sh", false);
-    assert_eq!(code, 1, "{said}");
-    assert!(said.contains("nothing was published"), "{said}");
-    assert_eq!(c.calls(), "", "a half set reaches no key");
+    let (old, new) = (old_name(), new_name());
+    // One package alone, or with the other's .sha256: the other name is
+    // never left out in silence.
+    let sum = format!("{new}.sha256");
+    let beside: [(&str, &[&str]); 3] = [(&old, &[]), (&new, &[]), (&old, &[&sum])];
+    for (one, more) in beside {
+        dist_files(&c, &[one], more);
+        let (code, said) = c.run("../sign.sh", false);
+        assert_eq!(code, 1, "{said}");
+        assert!(said.contains("nothing was published"), "{said}");
+        assert_eq!(c.calls(), "", "a half set reaches no key");
+    }
 }
 
 #[test]
@@ -3076,9 +3073,9 @@ fn the_signature_says_the_tag_and_the_asset_it_signs() {
     // publishes, the word the comment begins with, and the file the loop
     // signs is one of the packages taken up front.
     for given in [
-        "tarball=tehas-$TAG-linux-x86_64.tar.gz",
+        "old=tehas-$TAG-linux-x86_64.tar.gz",
         "new=tehas-factory-$TAG-linux-x86_64.tar.gz",
-        "packages+=(\"$new\")",
+        "packages=(\"$old\" \"$new\")",
         "word=tehas-factory ;;",
         "*) word=tehas ;;",
         "comment=\"$word $TAG $f\"",

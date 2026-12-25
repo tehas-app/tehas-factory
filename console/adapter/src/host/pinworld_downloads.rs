@@ -2,10 +2,11 @@
 //! tehas-app/tehas-factory#5557): the route table and the operations the
 //! pinned adapter's release carries, beside the release's own entry. The
 //! pin-world step fetches the release, holds it to the pin's digests and
-//! names the staging directory in `TEHAS_PINWORLD_DIR`; without that word
-//! these laws stand aside, as no published files are on hand. With the
-//! word set, a missing file falls the law: silence is what hid the
-//! downloads from every law, and stands hid no longer. The table these
+//! names the staging directory in `TEHAS_PINWORLD_DIR`. The laws that take
+//! it are ignored ones, so a run without it calls none of them green;
+//! scripts/pinworld-laws.sh asks for them. With the word set, a missing
+//! file falls the law: silence is what hid the downloads from every law,
+//! and stands hid no longer. The table these
 //! laws walk is the production load's own (`Runtime::open_held` beside
 //! the pin and the default entries), so what they see is what the host
 //! serves, row for row.
@@ -48,10 +49,12 @@ use super::{
 /// with, and the one no request may turn into another.
 const REPOSITORY: &str = "acme/widget";
 
-/// The staging directory the pin-world step names, None where it names
-/// none: without it these laws stand aside.
-fn pinworld() -> Option<PathBuf> {
-    std::env::var("TEHAS_PINWORLD_DIR").ok().map(PathBuf::from)
+/// The staging directory the pin-world step names. The laws that take it are
+/// ignored ones: asked for where it names none, they fall.
+fn pinworld() -> PathBuf {
+    std::env::var("TEHAS_PINWORLD_DIR")
+        .expect("TEHAS_PINWORLD_DIR names the staged release")
+        .into()
 }
 
 /// One download row of the published table, and the port method of the
@@ -407,8 +410,9 @@ fn published_table(dir: &Path) -> Arc<super::Table> {
 /// nothing while no token stands for it: it fails closed, with nothing
 /// on the wire and nothing in the writer.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn every_shipped_download_row_leaves_bare_or_fails_closed() {
-    let Some(dir) = pinworld() else { return };
+    let dir = pinworld();
     let (rows, hosts) = published(&dir);
     assert_eq!(rows.len(), 11, "the release ships eleven download rows");
     let table = published_table(&dir);
@@ -489,8 +493,9 @@ fn every_shipped_download_row_leaves_bare_or_fails_closed() {
 /// its own. A public attachment is fetched there too, and the bytes of
 /// every row reach the caller's writer.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn a_download_is_fetched_behind_a_gateway_under_the_word_its_row_names() {
-    let Some(dir) = pinworld() else { return };
+    let dir = pinworld();
     let (rows, hosts) = published(&dir);
     let table = published_table(&dir);
     let bytes: Vec<u8> = b"gateway-bytes".to_vec();
@@ -634,8 +639,9 @@ fn a_download_is_fetched_behind_a_gateway_under_the_word_its_row_names() {
 /// to lend. The words the request left on are the row's own host and
 /// path, and the bytes of the answer reach the caller's writer.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_lent_token_rides_the_factory_rows_on_the_direct_road_and_no_further() {
-    let Some(dir) = pinworld() else { return };
+    let dir = pinworld();
     let (rows, hosts) = published(&dir);
     let table = published_table(&dir);
     let bytes: Vec<u8> = b"lent-bytes".to_vec();
@@ -755,8 +761,9 @@ fn the_lent_token_rides_the_factory_rows_on_the_direct_road_and_no_further() {
 /// instance's words are the host's to give and no request turns them
 /// into another's (10.2, the one instance these laws stand on).
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn a_foreign_owner_and_name_is_refused_on_the_shipped_rows_direct_and_behind_a_gateway() {
-    let Some(dir) = pinworld() else { return };
+    let dir = pinworld();
     let (rows, _) = published(&dir);
     let table = published_table(&dir);
     let mut walked = 0;
@@ -1023,8 +1030,9 @@ fn bring_down(
 /// attachments answer lists is fetched, the row leaves bare, and no
 /// credential of anyone's goes out with it.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn the_attach_caller_brings_a_published_attachment_down_over_the_sockets() {
-    let Some(dir) = pinworld() else { return };
+    let dir = pinworld();
     let bytes: Vec<u8> = b"attachment-bytes".to_vec();
     let (file, code, why, seen) = bring_down(
         &dir,
@@ -1052,8 +1060,9 @@ fn the_attach_caller_brings_a_published_attachment_down_over_the_sockets() {
 /// starts no child either: the program brings its bytes through the
 /// socket alone, with no token in the room.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn a_planted_token_reaches_no_request_and_no_file() {
-    let Some(dir) = pinworld() else { return };
+    let dir = pinworld();
     std::env::set_var("GH_TOKEN", PLANTED);
     let bytes: Vec<u8> = b"attachment-bytes".to_vec();
     let (file, code, why, seen) = bring_down(
@@ -1102,8 +1111,9 @@ fn a_planted_token_reaches_no_request_and_no_file() {
 /// with a bound of the caller's own. The 120 seconds of curl are gone
 /// from this path; what binds it is the host's `limits` alone.
 #[test]
+#[ignore = "needs TEHAS_PINWORLD_DIR naming the staged release"]
 fn a_site_that_sends_slowly_ends_with_the_host_s_words() {
-    let Some(dir) = pinworld() else { return };
+    let dir = pinworld();
     let (file, code, why, _seen) = bring_down(&dir, VecDeque::new(), 1 << 20, true);
     assert_eq!(code, 1, "a site that sends slowly is no success");
     assert!(

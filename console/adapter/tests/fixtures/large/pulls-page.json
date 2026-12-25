@@ -1,0 +1,147 @@
+{
+  "data": {
+    "repository": {
+      "databaseId": 7001,
+      "pullRequests": {
+        "totalCount": 3,
+        "pageInfo": {
+          "hasNextPage": false,
+          "endCursor": null
+        },
+        "nodes": [
+          {
+            "number": 21,
+            "title": "our change 21",
+            "url": "https://github.com/tehas-app/tehas-factory/pull/21",
+            "state": "OPEN",
+            "isDraft": false,
+            "isCrossRepository": false,
+            "headRefName": "topic-21",
+            "headRefOid": "0101010101010101010101010101010101010101",
+            "baseRefName": "main",
+            "baseRefOid": "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+            "createdAt": "2026-01-03T00:00:00Z",
+            "updatedAt": "2026-01-03T02:00:00Z",
+            "lastEditedAt": null,
+            "mergedAt": null,
+            "closedAt": null,
+            "author": {
+              "__typename": "User",
+              "login": "someone-901",
+              "databaseId": 901
+            },
+            "authorAssociation": "MEMBER",
+            "editor": null,
+            "mergedBy": null,
+            "mergeCommit": null,
+            "headRepository": {
+              "databaseId": 7001
+            },
+            "renames": {
+              "nodes": []
+            },
+            "labels": {
+              "totalCount": 1,
+              "nodes": [
+                {
+                  "name": "tehas:ready"
+                }
+              ]
+            },
+            "closingIssuesReferences": {
+              "totalCount": 0,
+              "nodes": []
+            }
+          },
+          {
+            "number": 22,
+            "title": "our change 22",
+            "url": "https://github.com/tehas-app/tehas-factory/pull/22",
+            "state": "OPEN",
+            "isDraft": false,
+            "isCrossRepository": false,
+            "headRefName": "topic-22",
+            "headRefOid": "0101010101010101010101010101010101010101",
+            "baseRefName": "main",
+            "baseRefOid": "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+            "createdAt": "2026-01-03T00:00:00Z",
+            "updatedAt": "2026-01-03T02:00:00Z",
+            "lastEditedAt": null,
+            "mergedAt": null,
+            "closedAt": null,
+            "author": {
+              "__typename": "User",
+              "login": "someone-902",
+              "databaseId": 902
+            },
+            "authorAssociation": "MEMBER",
+            "editor": null,
+            "mergedBy": null,
+            "mergeCommit": null,
+            "headRepository": {
+              "databaseId": 7001
+            },
+            "renames": {
+              "nodes": []
+            },
+            "labels": {
+              "totalCount": 2,
+              "nodes": [
+                {
+                  "name": "tehas:ready"
+                },
+                {
+                  "name": "tehas:running"
+                }
+              ]
+            },
+            "closingIssuesReferences": {
+              "totalCount": 0,
+              "nodes": []
+            }
+          },
+          {
+            "number": 23,
+            "title": "our change 23",
+            "url": "https://github.com/tehas-app/tehas-factory/pull/23",
+            "state": "OPEN",
+            "isDraft": false,
+            "isCrossRepository": false,
+            "headRefName": "topic-23",
+            "headRefOid": "0101010101010101010101010101010101010101",
+            "baseRefName": "main",
+            "baseRefOid": "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+            "createdAt": "2026-01-03T00:00:00Z",
+            "updatedAt": "2026-01-03T02:00:00Z",
+            "lastEditedAt": null,
+            "mergedAt": null,
+            "closedAt": null,
+            "author": {
+              "__typename": "User",
+              "login": "someone-901",
+              "databaseId": 901
+            },
+            "authorAssociation": "MEMBER",
+            "editor": null,
+            "mergedBy": null,
+            "mergeCommit": null,
+            "headRepository": {
+              "databaseId": 7001
+            },
+            "renames": {
+              "nodes": []
+            },
+            "labels": {
+              "totalCount": 0,
+              "nodes": []
+            },
+            "closingIssuesReferences": {
+              "totalCount": 0,
+              "nodes": []
+            }
+          }
+        ]
+      }
+    }
+  }
+}

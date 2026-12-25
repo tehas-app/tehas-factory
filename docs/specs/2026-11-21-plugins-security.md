@@ -108,8 +108,8 @@ pin changed or whose image is gone.
   `~/tehas/plugins/<name>/repo.git`, with `-c protocol.allow=never
   -c protocol.https.allow=always -c http.followRedirects=false`, no
   submodules, no LFS, as the host's user. A private repository works only if
-  the factory's GitHub App is installed on it, since the host's git helper
-  gives the App's token for github.com. A fetch that fails refuses the
+  the operator has set a git credential helper of their own for the host's
+  user: the fetch gets no token of the factory's GitHub App. A fetch that fails refuses the
   plugin, naming the reason. Commits that `review` fetched are kept under
   `refs/tehas/<commit>`; each `tehas update` prunes those that are not the
   pin.

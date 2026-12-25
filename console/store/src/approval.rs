@@ -453,7 +453,7 @@ fn used(c: &Connection) -> Result<String, Fail> {
 }
 
 const COLUMNS: &str = "issue, at, by_account, how, label, body_sha256, title_sha256, comment_id,
-  refresh_pr, refresh_head, used_at, used_by, input_json, easy, proof";
+  refresh_pr, refresh_head, used_at, used_by, input_json, easy, proof, event_id";
 const NAMES: [&str; 12] = [
     "issue",
     "at",
@@ -493,11 +493,12 @@ fn approval_json(
                 // holds no proof key, as the reader of no proof and the reader
                 // of an older store both read its absence.
                 r.get::<_, Option<String>>(NAMES.len() + 2)?,
+                r.get::<_, Option<String>>(NAMES.len() + 3)?,
             ))
         })
         .optional()
         .q()?;
-    let Some((mut p, input, easy, proof)) = row else {
+    let Some((mut p, input, easy, proof, event)) = row else {
         return Ok("null".to_string());
     };
     // Written by this store as JSON; one that does not parse is damage.
@@ -517,6 +518,9 @@ fn approval_json(
     // of an older store both read its absence as no proof.
     if let Some(t) = proof {
         p.push(("proof", j(t)));
+    }
+    if let Some(t) = event {
+        p.push(("event_id", j(t)));
     }
     Ok(obj(&p))
 }
@@ -731,8 +735,18 @@ fn hosts(home: &Path, c: &Connection) -> Result<String, Fail> {
 }
 
 /// The person's approval the current one rests on: `(at, by, how, body_sha256,
-/// used_by, proof)`, from used rows only.
-type Base = (i64, String, String, String, i64, Option<String>);
+/// used_by, proof, label, used_at, event_id)`, from used rows only.
+type Base = (
+    i64,
+    String,
+    String,
+    String,
+    i64,
+    Option<String>,
+    String,
+    i64,
+    Option<String>,
+);
 
 fn current_used_by(c: &Connection, issue: i64) -> Result<Option<(i64, String)>, Fail> {
     c.query_row(
@@ -796,7 +810,8 @@ fn rests_on(c: &Connection, issue: i64, last: Option<i64>) -> Result<Option<Base
     };
     c.query_row(
         &format!(
-            "SELECT at, by_account, how, body_sha256, used_by, proof FROM approvals
+            "SELECT at, by_account, how, body_sha256, used_by, proof, label, used_at,
+                    event_id FROM approvals
              WHERE issue = ?1 AND used_by IS NOT NULL AND used_by <= ?2 AND how IN {BASES}
              ORDER BY used_by DESC LIMIT 1"
         ),
@@ -809,6 +824,9 @@ fn rests_on(c: &Connection, issue: i64, last: Option<i64>) -> Result<Option<Base
                 r.get(3)?,
                 r.get(4)?,
                 r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
             ))
         },
     )
@@ -985,19 +1003,27 @@ pub(crate) fn current(c: &Connection, issue: i64) -> Result<String, Fail> {
     // starts still stand or the keeping has deleted them and left the mark behind,
     // which is the read #1751 is for.
     let easy = easy_had(c, issue, floor)?;
-    let base = base.map_or("null".to_string(), |(at, by, how, sha, used_by, proof)| {
-        let mut p = vec![
-            ("at", j(at)),
-            ("by", j(by)),
-            ("how", j(how)),
-            ("body_sha256", j(sha)),
-            ("used_by", j(used_by)),
-        ];
-        if let Some(t) = proof {
-            p.push(("proof", j(t)));
-        }
-        obj(&p)
-    });
+    let base = base.map_or(
+        "null".to_string(),
+        |(at, by, how, sha, used_by, proof, label, used_at, event)| {
+            let mut p = vec![
+                ("at", j(at)),
+                ("by", j(by)),
+                ("how", j(how)),
+                ("body_sha256", j(sha)),
+                ("used_by", j(used_by)),
+                ("label", j(label)),
+                ("used_at", j(used_at)),
+            ];
+            if let Some(t) = proof {
+                p.push(("proof", j(t)));
+            }
+            if let Some(t) = event {
+                p.push(("event_id", j(t)));
+            }
+            obj(&p)
+        },
+    );
     Ok(line(
         "approval-current",
         &[

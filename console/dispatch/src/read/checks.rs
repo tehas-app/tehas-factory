@@ -1,10 +1,12 @@
 //! The branch's check, through the code host port: the head commit of the
 //! branch and the checks of that name on it, one read, as the adapter
-//! folds them.
+//! folds them. Where that read fails and the check was red when last read,
+//! the head alone is read too: the word stands while the branch is at it.
 //! The fold is the adapter's alone; this reads what it adds up to.
 
+use crate::branch_red::RedWord;
 use crate::snapshot::Check;
-use tehas_ports::{Branch, CodeHost, Outcome, Overall};
+use tehas_ports::{Branch, CodeHost, Outcome, Overall, Unread};
 
 /// Where the factory's setup page says what the code host's account needs to
 /// read the checks: the page and the anchor of its heading, which a test
@@ -21,7 +23,9 @@ pub fn refused(branch: &str) -> String {
 }
 
 /// The state of the check `name` on the head of `branch`. A read that
-/// failed, was cut or could not be read is `Unreadable`, never a pass. A
+/// failed, was cut or could not be read is `Unreadable`, never a pass; or,
+/// with the red word `kept`, `StillRed` for as long as the head is not read
+/// to be another commit, or none. Only then is the head asked by itself. A
 /// read the code host refused (`Forbidden`) leaves [`refused`]'s line in
 /// `said`, once for the branch; any other failure leaves none, and keeps
 /// the line of its own the poll says for it.
@@ -29,6 +33,7 @@ pub fn read(
     host: Option<&mut dyn CodeHost>,
     branch: &str,
     name: &str,
+    kept: Option<&RedWord>,
     said: &mut Vec<String>,
 ) -> Check {
     let mut seen = |failed: Option<&Outcome>| {
@@ -37,12 +42,25 @@ pub fn read(
         }
     };
     let (Some(host), Ok(at)) = (host, Branch::new(branch)) else {
-        return Check::Unreadable;
+        return kept.map_or(Check::Unreadable, |k| k.stands(false, false));
     };
     let read = host.branch_checks(&at, Some(name));
     seen(read.as_ref().err());
-    let Ok(Some((head, checks))) = read else {
-        return Check::Unreadable;
+    let (head, checks) = match read {
+        Ok(Some(read)) => read,
+        // No such branch: no commit for a kept word to stand for.
+        Ok(None) => return Check::Unreadable,
+        Err(failed) => {
+            let Some(kept) = kept else {
+                return Check::Unreadable;
+            };
+            let cut = failed == Outcome::Unread(Unread::Cut);
+            return match host.branch(&at) {
+                Ok(Some(tip)) if tip.as_str() == kept.head => kept.stands(cut, true),
+                Ok(_) => Check::Unreadable,
+                Err(_) => kept.stands(cut, false),
+            };
+        }
     };
     let Some(short) = head.as_str().get(..12) else {
         return Check::Unreadable;
@@ -50,7 +68,7 @@ pub fn read(
     let short = short.to_string();
     match checks.overall {
         Overall::Pass => Check::Done(short),
-        Overall::Fail => Check::Red(short),
+        Overall::Fail => Check::Red(head.as_str().to_string()),
         Overall::Pending => Check::Pending(short),
         Overall::None => Check::None,
         Overall::Unknown => Check::Unknown(short),
@@ -83,11 +101,11 @@ mod tests {
         let mut host = site
             .code_host(&Actor::Ours(Scope::Full), Caller::new("test"))
             .unwrap();
-        read(Some(host.as_mut()), "main", "verify", &mut Vec::new())
+        read(Some(host.as_mut()), "main", "verify", None, &mut Vec::new())
     }
 
     fn head(world: &World) -> String {
-        world.head("main").unwrap().as_str()[..12].to_string()
+        world.head("main").unwrap().as_str().to_string()
     }
 
     /// Two workflows' jobs of one name are both held: the failed one is not
@@ -146,7 +164,7 @@ mod tests {
     #[test]
     fn no_handle_no_branch_or_a_failed_head_read_is_unreadable() {
         assert_eq!(
-            read(None, "main", "verify", &mut Vec::new()),
+            read(None, "main", "verify", None, &mut Vec::new()),
             Check::Unreadable
         );
         let w = world(&[("ci", "verify", done(Conclusion::Passed))]);
@@ -155,7 +173,7 @@ mod tests {
             .code_host(&Actor::Ours(Scope::Full), Caller::new("test"))
             .unwrap();
         assert_eq!(
-            read(Some(host.as_mut()), "gone", "verify", &mut Vec::new()),
+            read(Some(host.as_mut()), "gone", "verify", None, &mut Vec::new()),
             Check::Unreadable
         );
         let site =
@@ -177,7 +195,7 @@ mod tests {
                 .unwrap();
             let mut said = Vec::new();
             for _ in 0..2 {
-                let check = read(Some(host.as_mut()), "main", "verify", &mut said);
+                let check = read(Some(host.as_mut()), "main", "verify", None, &mut said);
                 assert_eq!(check, Check::Unreadable, "{op:?}");
             }
             assert_eq!(said, [refused("main")], "{op:?}");
@@ -185,6 +203,66 @@ mod tests {
         assert_eq!(
             refused("main"),
             "the code host refused to say the checks of main; the factory's account may lack a permission (host/docs/adapter-app.md#the-permission-to-read-the-checks)"
+        );
+    }
+
+    /// With a red word kept, a failed read asks the head once more: the word
+    /// stands at its commit and where the head does not read, a cut answer
+    /// told apart, and says nothing of another commit or of no branch.
+    #[test]
+    fn a_kept_red_word_stands_for_its_commit_alone() {
+        use crate::branch_red::word;
+        use crate::snapshot::StillRed;
+        let w = world(&[("ci", "verify", done(Conclusion::Failed))]);
+        let red = word(&head(&w));
+        let read_with = |site: &dyn Site, branch: &str, kept: &RedWord| {
+            let mut host = site
+                .code_host(&Actor::Ours(Scope::Full), Caller::new("test"))
+                .unwrap();
+            read(
+                Some(host.as_mut()),
+                branch,
+                "verify",
+                Some(kept),
+                &mut Vec::new(),
+            )
+        };
+        let stands = |cut, tip| {
+            Check::StillRed(StillRed {
+                head: head(&w),
+                at: "2026-10-31T00:00:00Z".into(),
+                cut,
+                tip,
+            })
+        };
+        for (op, fault, want) in [
+            (CodeHostOp::Checks, Fault::Malformed, stands(false, true)),
+            (CodeHostOp::Checks, Fault::Cut, stands(true, true)),
+            (CodeHostOp::Branch, Fault::Timeout, stands(false, false)),
+            (CodeHostOp::Branch, Fault::Cut, stands(true, false)),
+        ] {
+            let site = Faulty::new(FakeSite::new(&w)).on(Op::CodeHost(op), fault);
+            let check = read_with(&site, "main", &red);
+            assert_eq!(check, want, "{op:?} {fault:?}");
+            let snap = Snapshot::parse(&json!({"checks": {
+                "state": check.word(), "head": check.head(), "at": "2026-10-31T00:00:00Z",
+                "cut": fault == Fault::Cut, "tip": op == CodeHostOp::Checks}}));
+            assert_eq!(snap.checks, Some(want));
+        }
+        let failing =
+            Faulty::new(FakeSite::new(&w)).on(Op::CodeHost(CodeHostOp::Checks), Fault::Cut);
+        let other = word(&"ba98".repeat(10));
+        assert_eq!(read_with(&failing, "main", &other), Check::Unreadable);
+        // A branch that is gone was read: it has no commit the word is of.
+        assert_eq!(read_with(&failing, "gone", &red), Check::Unreadable);
+        // An answer that reads is the answer, and asks the head no more.
+        let site = Faulty::new(FakeSite::new(&w));
+        assert_eq!(read_with(&site, "main", &other), Check::Red(head(&w)));
+        assert_eq!(site.calls(Op::CodeHost(CodeHostOp::Branch)), 1);
+        // With no handle nothing reads.
+        assert_eq!(
+            read(None, "main", "verify", Some(&red), &mut Vec::new()),
+            stands(false, false)
         );
     }
 
@@ -205,7 +283,7 @@ mod tests {
                     .code_host(&Actor::Ours(Scope::Full), Caller::new("test"))
                     .unwrap();
                 let mut said = Vec::new();
-                let check = read(Some(host.as_mut()), "main", "verify", &mut said);
+                let check = read(Some(host.as_mut()), "main", "verify", None, &mut said);
                 assert_eq!(check, Check::Unreadable, "{fault:?} {op:?}");
                 assert!(said.is_empty(), "{fault:?} {op:?}: {said:?}");
             }

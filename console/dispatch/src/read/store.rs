@@ -478,6 +478,15 @@ pub fn approval_shape(v: &Value) -> Option<Value> {
     if !c.is_object() {
         return None;
     }
+    // When the start took place that used `p`, where a person gave it with
+    // their own `tehas:blocked`.
+    let blocked_start = |p: &Value| {
+        let is = |k: &str, v: &str| p.get(k).and_then(Value::as_str) == Some(v);
+        let own = is("proof", tehas_core::approval::PROOF_EVENT)
+            && is("how", tehas_core::grammar::APPROVED)
+            && is("label", tehas_core::credit::GrantLabel::Blocked.name());
+        p.get("used_at").and_then(Value::as_u64).filter(|_| own)
+    };
     let person = |p: &Value| -> Option<Value> {
         if p.is_null() {
             return Some(Value::Null);
@@ -486,6 +495,12 @@ pub fn approval_shape(v: &Value) -> Option<Value> {
             "body_sha256": get(p, "body_sha256")});
         if let Some(t) = p.get("proof").filter(|t| !t.is_null()) {
             o["proof"] = t.clone();
+        }
+        if let Some(t) = p.get("event_id").filter(|t| !t.is_null()) {
+            o["event_id"] = t.clone();
+        }
+        if let Some(t) = blocked_start(p) {
+            o["blocked_start"] = json!(t);
         }
         Some(o)
     };
@@ -500,6 +515,12 @@ pub fn approval_shape(v: &Value) -> Option<Value> {
         "body_sha256": get(c, "body_sha256"), "links": input.get("links").cloned().unwrap_or(json!([]))});
     if let Some(t) = c.get("proof").filter(|t| !t.is_null()) {
         out["proof"] = t.clone();
+    }
+    if let Some(t) = c.get("event_id").filter(|t| !t.is_null()) {
+        out["event_id"] = t.clone();
+    }
+    if let Some(t) = blocked_start(c) {
+        out["blocked_start"] = json!(t);
     }
     if let Some(t) = c.get("used_by").filter(|t| !t.is_null()) {
         out["used_by"] = t.clone();

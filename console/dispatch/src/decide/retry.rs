@@ -4,20 +4,22 @@
 
 use super::clean::iso;
 use super::known::Known;
+use super::Fault;
 use super::{
-    has, or_unknown, Action, Choice, End, LabelChange, Poll, RefreshOf, RetryTick, Room, Spend,
-    Start, StartExtra, Step, CLASSIC, LEAN,
+    has, of_epic, on_epic, or_unknown, refusal_words, Action, Choice, End, LabelChange, Poll,
+    RefreshOf, RetryTick, Room, Spend, Start, StartExtra, Step, ATTENTION, CLASSIC, LEAN, READY,
 };
 use crate::answer::{self, Overlay};
-use crate::questions::{self, Answer, Asked};
+use crate::questions::{self, Answer, Asked, Pressed};
 #[cfg(test)]
 use crate::snapshot::refresh_count;
-use crate::snapshot::{CycleRow, Given, OwedPark, PlanRow, PullNode, PullRead, View};
+use crate::snapshot::{CycleRow, Given, Labels, OwedPark, PlanRow, PullNode, PullRead, View};
 use crate::text;
 #[cfg(test)]
 use serde_json::json;
 #[cfg(test)]
 use serde_json::Value;
+use tehas_core::credit::Ended;
 use tehas_core::driver::Driver;
 
 const ISSUE_MAX: u64 = 9_999_999_999;
@@ -538,6 +540,18 @@ impl Poll<'_> {
             }
             return Ok(None);
         };
+        // A press of Hold after the answer ends it, and a press of Release
+        // brings it back to no life: the question waits as it did.
+        if let Some(pressed) = ans.pressed() {
+            let what = match pressed {
+                Pressed::Ended(who) => format!("{who} put the issue on hold after it"),
+                Pressed::Unknown(who) => {
+                    format!("whether {who} put the issue on hold before or after it is not known")
+                }
+            };
+            self.log(format!("skip #{n}: the retry that {by} answered is not started: {what}; answer `retry` again to start it"));
+            return Ok(None);
+        }
         let parked = !has(have, "tehas:running")
             && !has(have, "tehas:awaiting-merge")
             && has(have, "needs-human-attention");
@@ -699,7 +713,7 @@ impl Poll<'_> {
     }
 
     /// Rule 4a: a cycle a provider outage parked starts again once, on the
-    /// word of whoever started it.
+    /// word of whoever started it, unless that approval ended since.
     pub(super) fn outage(&mut self, room: &Room) -> Step {
         if room.want <= 0 {
             return Ok(());
@@ -851,11 +865,11 @@ impl Poll<'_> {
             ));
             return Ok(Owed::Held);
         }
-        let (root_at, approver) = match record
+        let root = match record
             .base(self.c.comment_approval)
             .filter(|b| self.c.allowed(&b.by))
         {
-            Some(b) => (b.at.clone(), b.approver().to_string()),
+            Some(b) => b,
             None => {
                 self.log(format!(
                     "skip #{n}: its retry after a provider outage is not started: it rests on no approval of a person the list names now; it waits for a person"
@@ -875,13 +889,18 @@ impl Poll<'_> {
             || has(&have, "tehas:running")
             || self.plan_open(n)
             || !self.c.allowed(&by)
-            || !self.unchanged_since(
-                n,
-                &root_at,
-                &approver,
-                "its last cycle began",
-                "apply tehas:ready",
-            )?;
+            || {
+                let (what, again) = ("its last cycle began", "apply tehas:ready");
+                match self.text_since(n, &root.at, root.approver(), what, again)? {
+                    super::Since::Same => false,
+                    super::Since::Changed => true,
+                    super::Since::Unjudged => {
+                        let out = format!("to go on with it, a person must {again}");
+                        self.unjudged(n, &format!("after {what}"), &out);
+                        return Ok(Owed::Held);
+                    }
+                }
+            };
         if held {
             if let Choice::Stranger(s) = &driver {
                 self.lean_deny(n, s);
@@ -902,6 +921,27 @@ impl Poll<'_> {
                 }
             }
             return Ok(Owed::Held);
+        }
+        // No person acts at this start: a removal of the label since the
+        // approval ends it here as it does at any other.
+        match self.root_outlasts(n, &root) {
+            Ok(()) => {}
+            Err((on, Ended::TakenOff(label, who))) => {
+                let (label, who, on) = (label.name(), or_unknown(&who), of_epic(n, on));
+                self.log(format!("skip #{n}: its retry after a provider outage is not started: {label} was taken off{on} by '{who}' after its approval; it waits for a person"));
+                if !self.dry {
+                    self.act(Action::ParkRetry {
+                        issue: n,
+                        how: Spend::Outage,
+                    });
+                }
+                return Ok(Owed::Held);
+            }
+            Err((on, Ended::Unread(why))) => {
+                let (why, on) = (refusal_words(why), on_epic(n, on));
+                self.log(format!("skip #{n}: its retry after a provider outage waits: whether its approval still stands could not be read{on}: {why}; {READY} by an allowed account starts it"));
+                return Ok(Owed::Held);
+            }
         }
         if !self.raw_ok(n) {
             return Ok(Owed::Held);
@@ -940,6 +980,56 @@ impl Poll<'_> {
                 self.c.image
             )),
         }
+    }
+
+    /// Why the refresh `n` asks for waits for a person, or for a read: the
+    /// approval its pull request rests on ended when `tehas:ready` was taken
+    /// off the issue since, or whether it was could not be read. No person
+    /// acts at a refresh. None while nothing of that keeps it, and where the
+    /// record names no approval, which drops the request.
+    pub(super) fn refresh_ended(&self, n: u64) -> Option<String> {
+        let approval = self.s.issues.get(&n)?.approval.as_ref()?;
+        let record = approval.as_ref().ok()?.as_ref()?;
+        let rests = record
+            .base(self.c.comment_approval)
+            .filter(|b| b.stands(self.c))?;
+        let (on, ended) = self.root_outlasts(n, &rests).err()?;
+        // The label drops the request there: `refresh_labels_why`.
+        let handed = matches!(self.work(n).map(|w| &w.labels), Some(Labels::Names(have)) if has(have, ATTENTION));
+        let but = match handed {
+            true => {
+                format!("; on this issue, which carries {ATTENTION}, it drops the request")
+            }
+            false => String::new(),
+        };
+        Some(match ended {
+            Ended::TakenOff(label, who) => {
+                let (label, who, on) = (label.name(), or_unknown(&who), of_epic(n, on));
+                format!("the refresh of #{n} waits: {label} was taken off{on} by '{who}' after the approval it rests on; {READY} by an allowed account frees it{but}")
+            }
+            Ended::Unread(why) => {
+                let (why, on) = (refusal_words(why), on_epic(n, on));
+                format!("the refresh of #{n} waits until a poll can read whether its approval still stands{on}: {why}; {READY} by an allowed account frees it too{but}")
+            }
+        })
+    }
+
+    /// What `tehas status` says of the requests in `waits`, each with its
+    /// words of [`Poll::refresh_ended`]: the first in full, the others by
+    /// number, within what the next poll reads of it.
+    pub(super) fn refresh_waiting(waits: &[(u64, String)]) -> String {
+        let Some(((_, first), more)) = waits.split_first() else {
+            return String::new();
+        };
+        let mut said = first.clone();
+        for (i, (n, _)) in more.iter().enumerate() {
+            let next = format!("{} #{n}", if i == 0 { "; so does that of" } else { "," });
+            if said.len() + next.len() > crate::snapshot::HELD_MAX {
+                break;
+            }
+            said.push_str(&next);
+        }
+        said
     }
 
     /// What of pull request `node` keeps the refresh of `n` that `req` asks
@@ -1068,13 +1158,9 @@ impl Poll<'_> {
         let by = rests.by.clone();
         let at = rests.at.clone();
         let approver = rests.approver().to_string();
-        if !self.unchanged_since(
-            n,
-            &at,
-            &approver,
-            &format!("{by} approved it"),
-            "a person applies tehas:ready",
-        )? {
+        let what = format!("{by} approved it");
+        let since = self.text_since(n, &at, &approver, &what, "a person applies tehas:ready")?;
+        if since == super::Since::Changed {
             return self.refresh_drop(
                 n,
                 &format!("its title or text was changed since {by} approved it"),
@@ -1100,8 +1186,12 @@ impl Poll<'_> {
                 self.need("pull");
                 return Ok(None);
             }
-            Some(PullNode::Failed { line }) => {
-                return Err(self.unreadable(&format!("pull request #{pr}"), line.as_deref()));
+            Some(PullNode::Failed { line, unread }) => {
+                let end = self.unreadable(&format!("pull request #{pr}"), line.as_deref());
+                return Err(match unread {
+                    true => self.held(n, end, Fault::Item),
+                    false => end,
+                });
             }
             Some(PullNode::Unreadable) => {
                 return self.refresh_drop(n, &format!("pull request #{pr} cannot be read"));
@@ -1124,6 +1214,16 @@ impl Poll<'_> {
                 return Ok(None);
             }
             w => return self.refresh_drop(n, w),
+        }
+        // Asked after the pull request: the request of one that a person
+        // made ready to merge goes.
+        if since == super::Since::Unjudged {
+            let out = format!(
+                "a person resolves the conflict, or closes the pull request and applies `{}`",
+                super::READY
+            );
+            self.unjudged(n, &format!("after {what}"), &out);
+            return Ok(None);
         }
         let Some(count) = count else {
             return self.refresh_drop(
@@ -1159,6 +1259,14 @@ impl Poll<'_> {
                 format!("a refresh of it since {by} approved it parked")
             };
             return self.refresh_say(n, &format!("park {at}"), &why);
+        }
+        // It waits and keeps its request. The demand said why, once; where
+        // it counted nothing this poll, the line is here.
+        if let Some(why) = self.refresh_ended(n) {
+            if !self.refresh_said {
+                self.log(format!("wait #{n}: {why}"));
+            }
+            return Ok(None);
         }
         if !self.image_ok(n)? || !self.image_missing_ok(n) {
             return Ok(None);

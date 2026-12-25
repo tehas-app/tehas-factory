@@ -1,7 +1,8 @@
 # The release of a tag: check the tag is a commit on main, or an alpha's or a
 # beta's on the branch its minor is made on, pushed by an admin,
 # build the programs, pack the two tarballs, sign each, check each signature,
-# and publish them as the tag's GitHub Release.
+# and publish them as the tag's GitHub Release. The job `build` builds and
+# packs, and the job `release` signs and publishes.
 # Written by a person, not a work cycle: CI files are protected. This file is
 # a gate file (GATE_PATHS in scripts/check-repo-settings.py names it). The
 # interface it calls is scripts/pack-release.sh and scripts/release-notes.sh,
@@ -44,15 +45,33 @@
 # checkout shares as cargo xtask adapter-fetch: the job that downloads the
 # plugin's released asset, checks its hash and unpacks it holds only read
 # access to this repository and waits in no approval queue. It hands the
-# component and its table to the release job as an artifact kept for a week;
-# the release job checks that component against the pin's component hash
-# before the pack, and the pack checks it again and holds the table to the
-# routes hash the default entry of the pinned component names.
+# component and its table to the build job as an artifact kept for a week, and
+# one sum over all its files as an output; the build job checks the files
+# against that sum and the component against the pin's component hash before
+# the pack, and the pack checks it again and holds the table to the routes
+# hash the default entry of the pinned component names.
+#
+# The build job reads this repository alone and holds no secret. It hands
+# three files to the release job as an artifact kept for a week, and the sum
+# of each as an output of its own:
+#   tehas-factory-vX.Y.Z-linux-x86_64.tar.gz
+#   tehas-vX.Y.Z-linux-x86_64.tar.gz
+#   release-notes.md                                   the text of the release's page
+# The release job builds nothing, opens no tarball and runs no program of the
+# tree or of the build: what it runs is this file's text, the image's tools
+# and minisign. It takes the tag from the run and writes every name itself,
+# copies the three files, weighs the copies against the sums, writes each
+# .sha256 and signs. Four files stand in its folder before the key is there
+# (two tarballs, each with its .sha256) and six after, and those six are the
+# release. The notes are no asset and are not under a signature: the release
+# job takes them as plain data of a bounded size.
 #
 # Secrets, in the environment `release` and nowhere else: MINISIGN_SECRET_KEY,
 # the whole secret key file; MINISIGN_PASSWORD, its password, only when the key
-# has one. The environment takes only tags and waits for a reviewer, so a tag
-# is signed only after a person approves its run.
+# has one. The environment takes only tags and waits for a reviewer. The
+# release job alone is in it, so the approval comes after the build: a person
+# is asked once the packages are made, and a tag is signed only after a person
+# approves its run.
 name: release
 on:
   push:
@@ -69,18 +88,23 @@ concurrency:
   group: release-${{ github.ref_name }}
   cancel-in-progress: false
 jobs:
-  release:
+  build:
     # A clean GitHub-hosted runner, gone after the job: not the runners pull
-    # requests run on. The job installs its own minisign, jq and Rust at
-    # pinned versions, and musl-tools with apt; the image gives bash, git,
-    # curl, tar, gcc for the bundled SQLite, and the jq of the first step,
-    # which runs before anything of the tagged tree is read.
+    # requests run on. The job installs its own jq and Rust at pinned
+    # versions, and musl-tools with apt; the image gives bash, git, curl,
+    # tar, gcc for the bundled SQLite, and the jq of the first step, which
+    # runs before anything of the tagged tree is read. It has no
+    # environment, no secret and no cache, and its token only reads.
     runs-on: ubuntu-24.04
-    environment: release
     permissions:
-      contents: write
+      contents: read
     needs: component
     timeout-minutes: 45
+    outputs:
+      # One sum each, and nothing else: no name, no list and no tag.
+      tehas: ${{ steps.sums.outputs.tehas }}
+      tehas_factory: ${{ steps.sums.outputs.tehas_factory }}
+      notes: ${{ steps.sums.outputs.notes }}
     env:
       TAG: ${{ github.ref_name }}
     steps:
@@ -120,16 +144,9 @@ jobs:
         run: |
           [ "$(uname -s) $(uname -m)" = "Linux x86_64" ] || { echo "not a linux x86_64 runner: $(uname -sm)" >&2; exit 1; }
           [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]] || { echo "not a release tag: $TAG" >&2; exit 1; }
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || { echo "the checkout is $(git rev-parse HEAD), the run is of $GITHUB_SHA" >&2; exit 1; }
           # The runner context is not available in the job's env, so DIST is set here.
           echo "DIST=$RUNNER_TEMP/dist" >>"$GITHUB_ENV"
-      - name: minisign at a pinned version
-        run: |
-          # 0.12, checked against its author's signature when it was pinned.
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/minisign.tar.gz" --proto '=https' --tlsv1.2 \
-            https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-linux.tar.gz
-          echo "9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73  $RUNNER_TEMP/minisign.tar.gz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/minisign.tar.gz" -C "$RUNNER_TEMP" minisign-linux/x86_64/minisign 2>/dev/null
-          echo "$RUNNER_TEMP/minisign-linux/x86_64" >> "$GITHUB_PATH"
       - name: jq at the pinned version
         run: |
           . host/versions.env
@@ -180,14 +197,23 @@ jobs:
           name: adapter-component
           path: ${{ runner.temp }}/component/libexec/adapter
       - name: the component is the one the pin names
+        env:
+          FILES: ${{ needs.component.outputs.files }}
         run: |
           # The component job checked the asset's hash before it unpacked;
-          # the release checks the file it is handed against the pin's own
+          # the build checks the file it is handed against the pin's own
           # component hash, and the pack checks it again before it writes.
           want=$(sed -n 's/^component-sha256=//p' api/adapter/component.pin)
           [[ $want =~ ^[0-9a-f]{64}$ ]] ||
             { echo "api/adapter/component.pin names no component hash" >&2; exit 1; }
           echo "$want  $RUNNER_TEMP/component/libexec/adapter/adapter.wasm" | sha256sum -c -
+          # The pack holds the route table and a kit's kit.json to sums of
+          # the tree, but no sum there names the operations or a kit's
+          # programs. So the whole folder is held to the one sum that the
+          # component job gave: no file changed, none missing and none more.
+          got=$(cd "$RUNNER_TEMP/component/libexec/adapter" && find . ! -type d -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum)
+          [[ $FILES =~ ^[0-9a-f]{64}$ && $got == "$FILES  -" ]] ||
+            { echo "the component's files are not the ones its job gave the sum of; nothing was published" >&2; exit 1; }
       - name: the plugin engine, as the release the pin names carries it
         run: |
           # The engine is built once and carried, never rebuilt: the release
@@ -259,46 +285,179 @@ jobs:
             --vipune "$RUNNER_TEMP/tools/vipune" --oo "$RUNNER_TEMP/tools/oo" \
             --commit "$(git rev-parse HEAD)" --rukas-commit "${rukas%% *}"
           (cd "$DIST" && sha256sum -c "tehas-$TAG-linux-x86_64.tar.gz.sha256")
+      - name: the notes of the release
+        run: |
+          # The tag's own section, or for a prerelease without one what is
+          # new since the tag before it; never the whole of Unreleased. The
+          # notes are xtask release-notes, built with the job's cargo, so
+          # they are written here; the release job takes them as plain data.
+          notes=$(scripts/release-notes.sh "$TAG") || {
+            echo "no release notes for $TAG, as said above; nothing was published" >&2
+            exit 1
+          }
+          printf '%s' "$notes" >"$DIST/release-notes.md"
+      - name: the packages and the notes go to the release job as an artifact
+        # Each by its name. Kept for a week: the release job waits for a
+        # person. The step after this one fails when one of them is missing.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-packages
+          path: |
+            ${{ runner.temp }}/dist/tehas-factory-${{ github.ref_name }}-linux-x86_64.tar.gz
+            ${{ runner.temp }}/dist/tehas-${{ github.ref_name }}-linux-x86_64.tar.gz
+            ${{ runner.temp }}/dist/release-notes.md
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+      - name: the sum of each file the release job takes
+        # The last step, after everything else has run.
+        id: sums
+        run: |
+          tehas=$(sha256sum <"$DIST/tehas-$TAG-linux-x86_64.tar.gz")
+          factory=$(sha256sum <"$DIST/tehas-factory-$TAG-linux-x86_64.tar.gz")
+          notes=$(sha256sum <"$DIST/release-notes.md")
+          {
+            echo "tehas=${tehas%% *}"
+            echo "tehas_factory=${factory%% *}"
+            echo "notes=${notes%% *}"
+          } >>"$GITHUB_OUTPUT"
+  release:
+    # A clean GitHub-hosted runner of its own, gone after the job. It builds
+    # nothing and runs no program of the tree or of the build, so nothing
+    # but this file's text, the image's tools and minisign runs where the
+    # key is. It writes neither GITHUB_ENV nor GITHUB_PATH. Of its own
+    # checkout it reads host/release/minisign.pub; of the build it takes
+    # three files and three sums.
+    needs: build
+    if: needs.build.result == 'success'
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write
+    timeout-minutes: 30
+    env:
+      TAG: ${{ github.ref_name }}
+      SUM_TEHAS: ${{ needs.build.outputs.tehas }}
+      SUM_TEHAS_FACTORY: ${{ needs.build.outputs.tehas_factory }}
+      SUM_NOTES: ${{ needs.build.outputs.notes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The whole history, so origin/main is here for the next step.
+          fetch-depth: 0
+      # The build job's first step, asked again: this job believes no other.
+      - name: the tag is a commit on main, or an alpha or a beta on its minor's branch, pushed by an admin of the repository
+        env:
+          ACTOR: ${{ github.actor }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          # An rc and a final stand on main. An alpha or a beta may stand on
+          # the branch where its minor is made, named vX.Y after it; 2.2 alone
+          # is made on a branch of another name, v22_riphub. A branch that is
+          # not there refuses the tag (prerelease_branch in
+          # console/xtask/src/tag.rs names the same one).
+          line=${TAG%%-*}
+          line=${line%.*}
+          [ "$line" != v2.2 ] || line=v22_riphub
+          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta)\.[0-9]+$ ]] &&
+              git merge-base --is-ancestor HEAD "refs/remotes/origin/$line" || {
+              echo "$TAG is not on main, nor an alpha or a beta on $line: $(git rev-parse HEAD)" >&2
+              exit 1
+            }
+          fi
+          case $ACTOR in '' | *'[bot]') echo "$TAG was pushed by '$ACTOR', not by a person" >&2; exit 1 ;; esac
+          role=$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$REPO/collaborators/$ACTOR/permission" | jq -r .permission) || role=
+          [ "$role" = admin ] || { echo "$TAG was pushed by $ACTOR, who is not an admin of $REPO" >&2; exit 1; }
+      - name: the commit is the one the run is of, and its tag a release's
+        run: |
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]] || { echo "not a release tag: $TAG" >&2; exit 1; }
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || { echo "the checkout is $(git rev-parse HEAD), the run is of $GITHUB_SHA" >&2; exit 1; }
+      - name: no release of the tag is published yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          # Asked before anything is signed. Only a plain no goes on.
+          code=$(curl -sS --retry 3 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$REPO/releases/tags/$TAG") || code=none
+          case $code in
+            404) ;;
+            200) echo "$TAG is published already; nothing was signed" >&2; exit 1 ;;
+            *) echo "cannot tell whether $TAG is published, the answer was $code; nothing was signed" >&2; exit 1 ;;
+          esac
+      - name: the packages and the notes, from the job that made them
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-packages
+          path: ${{ runner.temp }}/packages
+      - name: the files are the three the build gave the sums of
+        env:
+          DIST: ${{ runner.temp }}/dist
+        run: |
+          # One whole sum for each file, then these three plain files and
+          # nothing beside them. Each is copied and the copy is weighed: from
+          # here on the copies alone are read.
+          export LC_ALL=C
+          old=tehas-$TAG-linux-x86_64.tar.gz
+          new=tehas-factory-$TAG-linux-x86_64.tar.gz
+          for sum in "$SUM_TEHAS" "$SUM_TEHAS_FACTORY" "$SUM_NOTES"; do
+            [[ $sum =~ ^[0-9a-f]{64}$ ]] || { echo "the build gave no whole sum: '$sum'; nothing was published" >&2; exit 1; }
+          done
+          from=$RUNNER_TEMP/packages notes=$RUNNER_TEMP/release-notes.md
+          there=$(cd "$from" && find . -mindepth 1 -printf '%y %P\n' | sort)
+          [ "$there" = "$(printf 'f %s\n' "$old" "$new" release-notes.md | sort)" ] ||
+            { echo "the build handed over other files than its three; nothing was published:" "$there" >&2; exit 1; }
+          mkdir "$DIST"
+          cp --no-dereference "$from/$old" "$from/$new" "$DIST/"
+          cp --no-dereference "$from/release-notes.md" "$notes"
+          printf '%s\n' "$SUM_TEHAS  $DIST/$old" "$SUM_TEHAS_FACTORY  $DIST/$new" "$SUM_NOTES  $notes" | sha256sum -c --strict -
+          # The page of a release takes no more than 125000 characters.
+          size=$(stat -c %s "$notes")
+          [ "$size" -gt 0 ] && [ "$size" -le 125000 ] ||
+            { echo "the notes of $TAG are $size bytes, not 1 to 125000; nothing was published" >&2; exit 1; }
+          cd "$DIST"
+          for f in "$old" "$new"; do sha256sum "$f" >"$f.sha256"; done
+      - name: minisign at a pinned version
+        run: |
+          # 0.12, checked against its author's signature when it was pinned.
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/minisign.tar.gz" --proto '=https' --tlsv1.2 \
+            https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-linux.tar.gz
+          echo "9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73  $RUNNER_TEMP/minisign.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/minisign.tar.gz" -C "$RUNNER_TEMP" minisign-linux/x86_64/minisign 2>/dev/null
       - name: sign, and check the signature with the key in the tree
         env:
+          DIST: ${{ runner.temp }}/dist
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
           MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
         run: |
           # The release publishes both packages with their .sha256 and the
           # signatures made here, and nothing else: every file it carries is
-          # inside a package, under its signature. The pack wrote the new
-          # file for a tag at or past the first that carries it; a half set
-          # is an error, never a reason to take the other name.
-          tarball=tehas-$TAG-linux-x86_64.tar.gz
+          # inside a package, under its signature. The names are written
+          # here, from the tag alone.
+          export LC_ALL=C
+          PATH=$RUNNER_TEMP/minisign-linux/x86_64:$PATH
+          old=tehas-$TAG-linux-x86_64.tar.gz
           new=tehas-factory-$TAG-linux-x86_64.tar.gz
-          packages=("$tarball")
-          if [ -e "$DIST/$new" ]; then
-            packages+=("$new")
-          elif [ -e "$DIST/$new.sha256" ]; then
-            echo "the release has $new.sha256 without $new; nothing was published" >&2
-            exit 1
-          fi
-          files=()
-          sums=()
-          for f in "${packages[@]}"; do
-            for e in "$f" "$f.sha256"; do
-              [ -f "$DIST/$e" ] || { echo "the release has no $e; nothing was published" >&2; exit 1; }
-            done
-            files+=("$f" "$f.sha256")
-            sums+=("$f.sha256")
-          done
-          for f in "$DIST"/*; do
-            case " ${files[*]} " in
-              *" ${f##*/} "*) ;;
-              *)
-                echo "the release would publish ${f##*/} beside its packages; nothing was published" >&2
-                exit 1
-                ;;
-            esac
-          done
-          # Every sum right before the key touches a file: a package whose
-          # bytes are not the ones the pack hashed is not signed.
-          (cd "$DIST" && sha256sum -c "${sums[@]}")
+          packages=("$old" "$new")
+          holds() { # NAME...: $DIST holds these, each a plain file, and no other
+            local there
+            there=$(find "$DIST" -mindepth 1 -printf '%y %P\n' | sort)
+            [ "$there" = "$(printf 'f %s\n' "$@" | sort)" ] ||
+              { echo "the release has not its $# files alone; nothing was published:" "$there" >&2; exit 1; }
+          }
+          # Four files before the key is there, and the build's sums once
+          # more: a package whose bytes are not the ones the build weighed is
+          # not signed.
+          holds "$old" "$old.sha256" "$new" "$new.sha256"
+          sums=("$SUM_TEHAS  $old" "$SUM_TEHAS_FACTORY  $new")
+          (cd "$DIST" && printf '%s\n' "${sums[@]}" | sha256sum -c --strict - &&
+            printf '%s\n' "${sums[@]}" | cmp - <(cat "$old.sha256" "$new.sha256")) ||
+            { echo "the packages are not the ones the build gave the sums of; nothing was published" >&2; exit 1; }
           [ -n "$MINISIGN_SECRET_KEY" ] || { echo "the secret MINISIGN_SECRET_KEY is not set" >&2; exit 1; }
           umask 077
           key=$(mktemp "$RUNNER_TEMP/key.XXXXXX")
@@ -320,23 +479,21 @@ jobs:
             [ "$(grep '^trusted comment:' "$DIST/$f.minisig")" = "trusted comment: $comment" ] ||
               { echo "the signature of $f does not say the comment it signs by; nothing was published" >&2; exit 1; }
           done
+          # And six after, the ones the next step publishes.
+          holds "$old" "$old.minisig" "$old.sha256" "$new" "$new.minisig" "$new.sha256"
       - name: publish the release
         env:
+          DIST: ${{ runner.temp }}/dist
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          # The tag's own section, or for a prerelease without one what is
-          # new since the tag before it; never the whole of Unreleased. The
-          # notes are xtask release-notes, built with the job's cargo.
-          notes=$(scripts/release-notes.sh "$TAG") || {
-            echo "no release notes for $TAG, as said above; nothing was published" >&2
-            exit 1
-          }
+          # The notes are the build's text. They are not under a signature,
+          # so they are data and nothing more: jq reads the file by itself.
           api=https://api.github.com/repos/$REPO
           auth=(-H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json")
           pre=false latest=true
           if [[ $TAG == *-* ]]; then pre=true latest=false; fi
-          body=$(jq -n --arg tag "$TAG" --arg notes "$notes" --argjson pre "$pre" \
+          body=$(jq -n --arg tag "$TAG" --rawfile notes "$RUNNER_TEMP/release-notes.md" --argjson pre "$pre" \
             '{tag_name: $tag, name: $tag, body: $notes, draft: true, prerelease: $pre}')
           # Made a draft and published only once every asset is on it, so no
           # one downloads a release that is missing its signature.
@@ -345,10 +502,12 @@ jobs:
             exit 1
           }
           id=$(jq -r .id <<<"$release")
-          for f in "$DIST"/*; do
-            curl -fsS "${auth[@]}" -H "Content-Type: application/octet-stream" --data-binary "@$f" \
-              "https://uploads.github.com/repos/$REPO/releases/$id/assets?name=$(basename "$f")" >/dev/null
-            echo "uploaded $(basename "$f")"
+          for package in "tehas-$TAG-linux-x86_64.tar.gz" "tehas-factory-$TAG-linux-x86_64.tar.gz"; do
+            for f in "$package" "$package.minisig" "$package.sha256"; do
+              curl -fsS "${auth[@]}" -H "Content-Type: application/octet-stream" --data-binary "@$DIST/$f" \
+                "https://uploads.github.com/repos/$REPO/releases/$id/assets?name=$f" >/dev/null
+              echo "uploaded $f"
+            done
           done
           curl -fsS "${auth[@]}" -X PATCH "$api/releases/$id" -d "{\"draft\": false, \"make_latest\": \"$latest\"}" |
             jq -r .html_url
@@ -356,9 +515,11 @@ jobs:
     # The job that touches the github plugin's released asset, kept apart
     # from the release job: its own clean hosted runner, read-only access to
     # this repository's contents, no approval queue, and none of the signing.
-    # The asset is public, so nothing here needs a credential. The release
+    # The asset is public, so nothing here needs a credential. The build
     # job waits for this one and takes the component from its artifact.
     runs-on: ubuntu-24.04
+    outputs:
+      files: ${{ steps.files.outputs.files }}
     # The fetch is a program of this workspace: the job builds its own tree
     # from nothing first, which a cold runner does in more than ten minutes.
     timeout-minutes: 30
@@ -374,7 +535,7 @@ jobs:
           # workspace: the job installs the pinned toolchain it builds and
           # runs on, in homes of its own, so the image's toolchain is not
           # the one that runs it. The tool is checked against its pinned
-          # sum before it runs, as the release job's own install does.
+          # sum before it runs, as the build job's own install does.
           . host/versions.env
           export RUSTUP_HOME=$RUNNER_TEMP/rustup CARGO_HOME=$RUNNER_TEMP/cargo
           curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/rustup-init" --proto '=https' --tlsv1.2 \
@@ -398,12 +559,12 @@ jobs:
           # unpacks, and lands the component with the route table, the
           # operations and the kit when it carries one under
           # libexec/adapter, where the next step takes the three. The
-          # release job and pack-release each check the component against
+          # build job and pack-release each check the component against
           # the pin, pack-release holds the table to the routes hash the
           # default entry of the pinned component names, and pack-release
           # holds the component to the adapter's world.
           cargo xtask adapter-fetch
-      - name: the component goes to the release job as an artifact
+      - name: the component goes to the build job as an artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: adapter-component
@@ -414,3 +575,10 @@ jobs:
             libexec/adapter/kit
           retention-days: 7
           if-no-files-found: error
+      - name: one sum over the files of the component
+        # Over the sum and the path of every file, in the order of their
+        # paths. The build job takes it from here and not from the artifact.
+        id: files
+        run: |
+          sum=$(cd libexec/adapter && find . ! -type d -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum)
+          echo "files=${sum%% *}" >>"$GITHUB_OUTPUT"

@@ -36,7 +36,10 @@ fn millwright_why(c: &Settings, view: Option<&PlanView>) -> String {
 fn millwright_answer_why(c: &Settings, view: &Value) -> String {
     millwright_why(c, crate::snapshot::plan_view(view).as_ref())
 }
-use super::{has, issue_unread, or_unknown, Action, End, NoteKind, Poll, Room, Spend, Step, Turn};
+use super::{
+    has, issue_unread, of_epic, on_epic, or_unknown, refusal_words, Action, End, NoteKind, Poll,
+    Room, Spend, Step, Turn, READY,
+};
 use crate::questions::Asked;
 use crate::settings::Settings;
 #[cfg(test)]
@@ -47,6 +50,7 @@ use crate::text;
 use serde_json::json;
 #[cfg(test)]
 use serde_json::Value;
+use tehas_core::credit::{Ended, Why as Refused};
 
 /// The largest issue number and the latest cycle start (epoch seconds) a
 /// park owed a refine is read with.
@@ -139,10 +143,28 @@ impl Poll<'_> {
     }
 
     /// millwright_answer_ok: whether the millwright's reply may run the turn.
+    /// No person acts at it, so it is not taken once `tehas:ready` was taken
+    /// off the issue since the session was opened, and it waits while that
+    /// could not be read.
     fn millwright_answer_ok(&mut self, n: u64, view: &PlanView, ans: &Asked) -> bool {
-        let why = millwright_why(self.c, Some(view));
+        let mut why = millwright_why(self.c, Some(view));
         if why.is_empty() {
-            return true;
+            let opened = view.opened.ok_or(Ended::Unread(Refused::Unordered));
+            let stands = opened.map_err(|e| (n, e));
+            match stands.and_then(|at| self.session_outlasts(n, view, at)) {
+                Ok(()) => return true,
+                Err((on, Ended::TakenOff(_, who))) => {
+                    let (who, on) = (or_unknown(&who), of_epic(n, on));
+                    why = format!(
+                        "{READY} was taken off{on} by '{who}' since this session was opened"
+                    );
+                }
+                Err((on, Ended::Unread(unread))) => {
+                    let (unread, on) = (refusal_words(unread), of_epic(n, on));
+                    self.log(format!("skip #{n}: the millwright's answer waits: whether {READY} was taken off{on} since the session was opened could not be read: {unread}; a person's own answer goes on"));
+                    return false;
+                }
+            }
         }
         let Some(id) = digits(ans.millwright_reply.as_ref().and_then(|f| f.id.as_ref())) else {
             return false;
@@ -162,6 +184,18 @@ impl Poll<'_> {
             });
         }
         false
+    }
+
+    /// Whether the approval of the session `view`, opened at `opened`, still
+    /// stands for `n`: by the label of its epic too, unless a person's own
+    /// label on the issue opened it.
+    fn session_outlasts(&self, n: u64, view: &PlanView, opened: i64) -> Result<(), (u64, Ended)> {
+        let own = tehas_core::credit::GrantLabel::named(&view.label)
+            .is_some_and(|l| self.credits.stood_by_person(n, l, opened));
+        match self.work(n).and_then(|w| w.parent).filter(|_| !own) {
+            Some(epic) => self.credits.outlasts_epic(n, epic, opened),
+            None => self.credits.outlasts(n, opened).map_err(|e| (n, e)),
+        }
     }
 
     /// The answer to a planning question: the next turn runs with it, and
@@ -496,7 +530,8 @@ impl Poll<'_> {
     /// record as that person's, as the start of a cycle on the epic's
     /// approval is, so the millwright answers its questions within its
     /// grant. The person, what the log says of the label and the epic, or
-    /// None with the label off and the reason said.
+    /// None with the label off and the reason said, or with the label kept
+    /// while its epic is not read.
     fn epic_plan(
         &mut self,
         n: u64,
@@ -532,6 +567,11 @@ impl Poll<'_> {
                 self.clear_unauthorised(n, label, millwright);
                 Ok(None)
             }
+            super::EpicPart::Unread(p) => {
+                self.epic_waits(n, label, p);
+                Ok(None)
+            }
+            super::EpicPart::Unjudged => Ok(None),
             super::EpicPart::None => {
                 self.deny("skip", n, label, millwright);
                 self.clear_unauthorised(n, label, millwright);
@@ -540,8 +580,12 @@ impl Poll<'_> {
         }
     }
 
-    /// Rule 5a: a park the store says is owed a refine starts one, unless a
-    /// person has acted on the issue since. One that cannot start is spent.
+    /// Rule 5a: a park the store says is owed a refine starts one, on the
+    /// approval its cycle rests on. No person acts at it, so one that a person
+    /// left no room for is spent: `tehas:ready` was taken off the issue or its
+    /// text changed since that approval, a label asks for something else, or
+    /// the park's question was answered. While a read that would say so
+    /// failed, the refine waits.
     pub(super) fn plan_refine(&mut self, room: &Room) -> Step {
         let owed = match self.s.refines_owed.clone() {
             None => {
@@ -695,6 +739,7 @@ impl Poll<'_> {
             // the root. A row of no proof is no base: the refine stops
             // for a person, said once.
             let mut root_at = iso(started);
+            let mut root = None;
             let mut approver = by.clone();
             if why.is_empty() {
                 let record = match self.s.issues.get(&n).and_then(|i| i.approval.clone()) {
@@ -728,6 +773,7 @@ impl Poll<'_> {
                         Some(b) => {
                             root_at = b.at.clone();
                             approver = b.approver().to_string();
+                            root = Some(b);
                         }
                         None => {
                             why = "its cycle rests on no approval of a person the list names now"
@@ -736,16 +782,33 @@ impl Poll<'_> {
                     }
                 }
             }
-            if why.is_empty()
-                && !self.unchanged_since(
-                    n,
-                    &root_at,
-                    &approver,
-                    "its last cycle began",
-                    "apply tehas:refine",
-                )?
-            {
-                why = "its text changed since its cycle began".into();
+            if why.is_empty() {
+                let (what, again) = ("its last cycle began", "apply tehas:refine");
+                match self.text_since(n, &root_at, &approver, what, again)? {
+                    super::Since::Same => {}
+                    super::Since::Changed => {
+                        why = "its text changed since its cycle began".into();
+                    }
+                    super::Since::Unjudged => {
+                        let out = format!("to go on with it, a person must {again}");
+                        self.unjudged(n, &format!("after {what}"), &out);
+                        continue;
+                    }
+                }
+            }
+            if let Some(root) = root.filter(|_| why.is_empty()) {
+                match self.root_outlasts(n, &root) {
+                    Ok(()) => {}
+                    Err((on, Ended::TakenOff(label, who))) => {
+                        let (label, who, on) = (label.name(), or_unknown(&who), of_epic(n, on));
+                        why = format!("{label} was taken off{on} by '{who}' after the approval its cycle rests on");
+                    }
+                    Err((on, Ended::Unread(unread))) => {
+                        let (unread, on) = (refusal_words(unread), on_epic(n, on));
+                        self.log(format!("skip #{n}: its refine waits: whether its approval still stands could not be read{on}: {unread}; {READY} by an allowed account starts it"));
+                        continue;
+                    }
+                }
             }
             if !why.is_empty() {
                 self.log(format!("skip #{n}: not refined: {why}"));

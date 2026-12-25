@@ -293,6 +293,7 @@ fn reset_home(root: &Path) -> Vec<PathBuf> {
         home.state(State::Pause),
         home.state(State::Limit),
         home.state(State::BranchCheck),
+        home.state(State::BranchRed),
         home.state(State::AdapterFailures),
         home.state(State::PushFault),
         root.join("work/widget-plan-*"),
@@ -2680,6 +2681,19 @@ pub fn credited(world: &tehas_ports::fake::World, login: &str) -> tehas_ports::A
     a
 }
 
+/// The repository of `world` has the labels that approve a start: a closed
+/// issue carries them, so the read of the labels names them when no open
+/// issue does.
+pub fn ready_known(world: &tehas_ports::fake::World) {
+    let ready = tehas_ports::Mark::Act(tehas_ports::Act::Approve);
+    let _ = world.clone().ticket(900, |t| {
+        t.title("Old")
+            .mark(ready)
+            .mark(tehas_ports::Mark::Act(tehas_ports::Act::Block))
+            .closed(tehas_ports::CloseReason::NotPlanned)
+    });
+}
+
 /// The application of `mark` by a credited `login` at `at`: the labeled
 /// event of the served fake, for a ticket spec whose credit must stand.
 pub fn credited_mark(
@@ -2694,6 +2708,16 @@ pub fn credited_mark(
     e.at = Some(tehas_ports::At::new(at));
     e.mark_id = Some(tehas_ports::MarkId::new(pin));
     e.event_id = Some(tehas_ports::EventId::new(format!("E-{login}-{at}")));
+    e
+}
+
+/// The label event that [`World::t_approve`] records a person's approval on,
+/// for the ticket spec of the issue.
+pub fn approved_event() -> tehas_ports::TicketEvent {
+    let ready = tehas_ports::Mark::Act(tehas_ports::Act::Approve);
+    let mut e = tehas_ports::TicketEvent::new(tehas_ports::Happened::Marked(ready));
+    e.at = Some(tehas_ports::At::new(epoch("2026-09-01T00:00:00Z")));
+    e.event_id = Some(tehas_ports::EventId::new("LE_1"));
     e
 }
 
@@ -3520,6 +3544,18 @@ impl<B: tehas_ports::Blueprints + ?Sized> tehas_ports::Blueprints for CleanBluep
         bound: tehas_ports::Bound,
     ) -> tehas_ports::Got<tehas_ports::Whole<tehas_ports::Edit>> {
         self.inner.body_edits(no, bound)
+    }
+    fn body_edits_together(
+        &mut self,
+        nos: &[tehas_ports::BlueprintNo],
+        bound: tehas_ports::Bound,
+    ) -> tehas_ports::Got<
+        Vec<(
+            tehas_ports::BlueprintNo,
+            tehas_ports::Got<tehas_ports::Whole<tehas_ports::Edit>>,
+        )>,
+    > {
+        self.inner.body_edits_together(nos, bound)
     }
     fn search(
         &mut self,

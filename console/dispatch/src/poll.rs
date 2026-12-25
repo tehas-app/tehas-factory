@@ -23,9 +23,10 @@ use crate::decide::{decide_held, iso, Action, LabelChange, PlanStep};
 use crate::read::build::{fill, may_start, snapshot, Sources};
 use crate::read::host::{hostname, push_fault_aged_out};
 use crate::read::run::Calls;
+use crate::snapshot::{PlanRow, Work};
 use crate::{Settings, Snapshot};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::{File, OpenOptions};
 use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt;
@@ -789,6 +790,13 @@ pub fn run_poll(
         wiring.mark_name,
         wiring.marker_text,
     );
+    // Once for the poll: health counts it, and shows it with its cure.
+    if let Some(words) = tehas_adapter_api::caller::query_refused() {
+        say(&format!("WARN: {words}"));
+        if !dry {
+            tehas_core::adapter_fails::note_label(home, tehas_core::time::now(), &words);
+        }
+    }
     let ports = w.port_calls.load(std::sync::atomic::Ordering::Relaxed) as u32;
     // The calls figure holds the site calls whichever way they went; the
     // adapter figure says how many of them went through the adapter.
@@ -925,6 +933,14 @@ fn body(
     };
     for l in refresh_warn(&snap) {
         say(l);
+    }
+    // What this poll read of the branch's check, before it decides: a word
+    // that no longer stands is gone whatever the poll then does.
+    if !dry {
+        let check = Snapshot::parse(&snap).checks;
+        if let Err(l) = crate::branch_red::keep(home, settings, check.as_ref(), now) {
+            say(&l);
+        }
     }
     // A push fault that has aged out frees one start of this poll, which asks
     // again with its own push check: the rules decide as with no fault, and
@@ -1141,6 +1157,30 @@ fn body(
     d.exit
 }
 
+/// The epics outside the open work of the issues owed a retry, a refine or a
+/// refresh, and of those that wait for the answer to a planning question: an
+/// approval on record may come from one.
+fn epics_of(snap: &Snapshot, work: &tehas_ports::OpenWork) -> BTreeSet<u64> {
+    let parks = [&snap.owed, &snap.refines_owed];
+    let parks = parks.into_iter().flatten().flatten().flatten();
+    let mut asked: BTreeSet<u64> = parks.filter_map(|p| p.issue).collect();
+    asked.extend(&snap.refresh_requests);
+    let planned = |i: &crate::snapshot::Issue| matches!(&i.question, Some(Ok(q)) if matches!(q.plan, PlanRow::Open(_)));
+    let mut epics: BTreeSet<u64> = (snap.issues.iter())
+        .filter(|(n, i)| asked.contains(n) || planned(i))
+        .filter_map(|(_, i)| match i.work.as_ref()? {
+            Work::Issue(w) => w.parent,
+            Work::Unreadable => None,
+        })
+        .collect();
+    for (key, item) in work.items.items() {
+        if let (tehas_ports::TicketKey::Number(n), Ok(_)) = (key, item) {
+            epics.remove(&n.get());
+        }
+    }
+    epics
+}
+
 /// Who credits each approval: the snapshot's reads judged on `pins`, with
 /// the lines of the issues that wait said. A poll that read nothing to
 /// judge credits nothing. With `TEHAS_COMMENT_APPROVAL=on` the poll reads
@@ -1196,6 +1236,7 @@ fn credits(
         &mut **tickets,
         &inputs.work,
         &inputs.cut,
+        &epics_of(snap, &inputs.work),
         &inputs.answers,
         &inputs.marks_before,
         pins,

@@ -527,6 +527,23 @@ fn arm_writes(conn: &mut Connection, file: &Path, write: Duration) -> Result<(),
     }))
 }
 
+/// How long a copy waits for the write lock to write the kept events into the
+/// database first, all of them together and whatever the holder does: a copy
+/// is a read, and the events can wait for the next call.
+const COPY_WAIT: Duration = Duration::from_secs(1);
+
+/// Runs `work`, which sets the connection's wait itself and is given
+/// [`COPY_WAIT`] in all, then gives the connection the wait of the writes back.
+pub(crate) fn briefly<T>(
+    conn: &mut Connection,
+    file: &Path,
+    work: impl FnOnce(&Connection, Duration) -> Result<T, String>,
+) -> Result<T, String> {
+    let done = work(conn, COPY_WAIT);
+    arm_writes(conn, file, WRITE_WAIT).map_err(|e| e.to_string())?;
+    done
+}
+
 /// Puts the database in WAL mode. Reading it first leaves a database that
 /// is there already alone: it reads `wal` and nothing is switched. Only a
 /// new file is switched, by the opener that holds the database's turn, so

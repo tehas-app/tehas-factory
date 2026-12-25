@@ -853,7 +853,7 @@ fn an_issue_that_already_has_an_open_pull_request_is_refused() {
 fn the_finish_reads_the_open_pull_requests_whole_past_a_thousand() {
     // The change that closes the issue stands at 1001: a finish that read
     // only ten pages of the open pull requests would miss it and open a
-    // draft beside it. The bound is the poll's, the manual's five thousand.
+    // draft beside it. The bound is the poll's.
     let w = World::new("closer-past-a-thousand");
     w.kept("feature/issue-7-default", &[("a.txt", "x\n")]);
     for n in 1..=1000 {
@@ -910,8 +910,7 @@ fn a_pull_request_that_names_nothing_is_not_the_issue_s() {
 fn a_pull_request_the_factory_did_not_open_does_not_stop_the_run() {
     // An outsider's change on a branch of the repository, naming the issue by
     // its head and its body. Forks, a missing author and an allowed login
-    // without its recorded id are `own_change`'s, tested in core; the fake
-    // opens no fork.
+    // without its recorded id are `own_change`'s, tested in core.
     let w = World::new("outsider-named");
     w.kept("feature/issue-7-default", &[("a.txt", "x\n")]);
     w.change(20, "feature/issue-7-default", |c| {
@@ -987,6 +986,48 @@ fn the_issues_pull_request_past_the_first_hundred_is_found() {
     assert!(w.drafts().is_empty(), "a draft was opened");
 }
 
+/// The list is read first, and then the factory's own pull requests by
+/// number: the one of the pushed name and the one that names the issue each
+/// stop the run.
+#[test]
+fn the_factory_s_own_pull_requests_are_asked_by_number() {
+    for (own, text) in [("finish/issue-7", "Words."), ("work-60", "Closes #7")] {
+        let w = World::new(&format!("own-parts-{own}").replace('/', "-"));
+        w.kept("feature/issue-7-default", &[("a.txt", "x\n")]);
+        let _ = w.site.clone().bodies_by_number();
+        w.change(50, "work-50", |c| {
+            c.fork(true).author("mallory").body("Closes #7")
+        });
+        w.change(60, own, |c| c.body(text));
+        let mut h = w.host();
+        let got = finish(&w.plan(), &mut h, &mut w.ports());
+        let link = w.draft_link_of(own);
+        assert_eq!(
+            got.why,
+            format!("the issue already has an open pull request, {link}")
+        );
+        assert!(!w.remote_has("finish/issue-7"));
+        assert!(w.drafts().is_empty(), "a draft was opened");
+    }
+}
+
+/// A part that cannot be read refuses the run as the list does.
+#[test]
+fn a_part_that_cannot_be_read_is_a_refusal() {
+    let w = World::new("part-fails");
+    w.kept("feature/issue-7-default", &[("a.txt", "x\n")]);
+    w.change(60, "work-60", |c| c.body("Words."));
+    let mut h = w.host();
+    let site = Faulty::new(FakeSite::new(&w.site))
+        .on(Op::CodeHost(CodeHostOp::Changes), Fault::Malformed)
+        .after(1);
+    let got = finish(&w.plan(), &mut h, &mut ports_of(&site));
+    assert_eq!(got.why, "the open pull requests could not be read");
+    assert_eq!(got.said, Fault::Malformed.outcome().line());
+    assert!(!w.remote_has("finish/issue-7"));
+    assert!(w.drafts().is_empty());
+}
+
 #[test]
 fn a_list_longer_than_the_pages_a_run_reads_is_a_refusal() {
     let w = World::new("list-cut");
@@ -996,7 +1037,7 @@ fn a_list_longer_than_the_pages_a_run_reads_is_a_refusal() {
     let got = finish(&w.plan(), &mut h, &mut ports);
     assert_eq!(
         got.why,
-        "the open pull requests could not be read: more than 50 pages of them"
+        "the open pull requests could not be read: the list is too long to be read whole"
     );
     assert!(!w.remote_has("finish/issue-7"));
     assert!(w.drafts().is_empty(), "a draft was opened");
