@@ -2805,9 +2805,9 @@ fn the_live_ledger_is_refused_while_a_row_lacks_its_day() {
 
 const LEDGER_PATH: &str = ".tehas/riphub-live-ledger.tsv";
 const LEDGER_INDUSTRY_PATH: &str = ".tehas/riphub-live-ledger-industry.tsv";
-/// The 121 methods the live ledger holds today, sorted: the two ledger
+/// The 122 methods the live ledger holds today, sorted: the two ledger
 /// files together are exactly these, by name, none twice.
-const LEDGER_NAMES: &str = "blueprint-writes.comment blueprint-writes.edit blueprint-writes.edit-comment blueprint-writes.open blueprint-writes.open-blueprint blueprint-writes.take-reports blueprints.attachments blueprints.attachments-in blueprints.blueprint blueprints.body-edits-together blueprints.comments blueprints.comments-by-id blueprints.delta blueprints.fetch blueprints.open blueprints.search blueprints.several blueprints.take-reports board.as-blockers board.closed-work board.open board.open-changes board.open-work board.take-reports board.target-work board.work-item code-host-writes.close-change code-host-writes.comment-change code-host-writes.edit-change code-host-writes.mark-change code-host-writes.merge code-host-writes.open code-host-writes.open-change code-host-writes.propose code-host-writes.tag code-host-writes.take-reports code-host-writes.unmark-change code-host.activity code-host.branch code-host.branch-checks code-host.change code-host.changed-files code-host.changes code-host.checks code-host.cite code-host.conversation code-host.delta code-host.diff code-host.download code-host.facts code-host.file code-host.latest-release code-host.link code-host.may-write code-host.merge-ways code-host.open code-host.recent-releases code-host.recent-tags code-host.release code-host.releases code-host.remote code-host.resolve-tag code-host.review-comments code-host.reviews code-host.tags code-host.take-reports identity.account-by-login identity.assignable identity.me identity.open identity.standing identity.take-reports runs.recent runs.run site.configure-instance site.mark-name site.names-in site.page site.realms ticket-writes.add-part ticket-writes.apply ticket-writes.assign ticket-writes.close ticket-writes.close-at ticket-writes.edit ticket-writes.edit-target ticket-writes.ensure-mark ticket-writes.file ticket-writes.mark ticket-writes.new-target ticket-writes.note ticket-writes.open ticket-writes.prepare ticket-writes.prepare-one ticket-writes.set-kind ticket-writes.set-target ticket-writes.take-reports ticket-writes.unmark tickets.closed-since tickets.count tickets.delta tickets.find-marked tickets.history tickets.kinds tickets.label-names tickets.link tickets.list tickets.marks tickets.note-edits tickets.notes tickets.open tickets.parts tickets.recent tickets.search tickets.several tickets.several-with-closers tickets.take-reports tickets.targets tickets.ticket tickets.what-are tickets.what-is";
+const LEDGER_NAMES: &str = "blueprint-writes.comment blueprint-writes.edit blueprint-writes.edit-comment blueprint-writes.open blueprint-writes.open-blueprint blueprint-writes.take-reports blueprints.attachments blueprints.attachments-in blueprints.blueprint blueprints.body-edits-together blueprints.comments blueprints.comments-by-id blueprints.delta blueprints.fetch blueprints.open blueprints.search blueprints.several blueprints.take-reports board.as-blockers board.closed-work board.open board.open-changes board.open-work board.take-reports board.target-work board.work-item code-host-writes.close-change code-host-writes.comment-change code-host-writes.edit-change code-host-writes.mark-change code-host-writes.merge code-host-writes.merge-as code-host-writes.open code-host-writes.open-change code-host-writes.propose code-host-writes.tag code-host-writes.take-reports code-host-writes.unmark-change code-host.activity code-host.branch code-host.branch-checks code-host.change code-host.changed-files code-host.changes code-host.checks code-host.cite code-host.conversation code-host.delta code-host.diff code-host.download code-host.facts code-host.file code-host.latest-release code-host.link code-host.may-write code-host.merge-ways code-host.open code-host.recent-releases code-host.recent-tags code-host.release code-host.releases code-host.remote code-host.resolve-tag code-host.review-comments code-host.reviews code-host.tags code-host.take-reports identity.account-by-login identity.assignable identity.me identity.open identity.standing identity.take-reports runs.recent runs.run site.configure-instance site.mark-name site.names-in site.page site.realms ticket-writes.add-part ticket-writes.apply ticket-writes.assign ticket-writes.close ticket-writes.close-at ticket-writes.edit ticket-writes.edit-target ticket-writes.ensure-mark ticket-writes.file ticket-writes.mark ticket-writes.new-target ticket-writes.note ticket-writes.open ticket-writes.prepare ticket-writes.prepare-one ticket-writes.set-kind ticket-writes.set-target ticket-writes.take-reports ticket-writes.unmark tickets.closed-since tickets.count tickets.delta tickets.find-marked tickets.history tickets.kinds tickets.label-names tickets.link tickets.list tickets.marks tickets.note-edits tickets.notes tickets.open tickets.parts tickets.recent tickets.search tickets.several tickets.several-with-closers tickets.take-reports tickets.targets tickets.ticket tickets.what-are tickets.what-is";
 
 /// The method names of one live ledger file of the repository, after its header.
 fn ledger_rows(path: &str) -> Vec<String> {
@@ -2824,26 +2824,17 @@ fn ledger_rows(path: &str) -> Vec<String> {
 fn no_ledger_row_stands_in_both_ledger_files() {
     let factory = ledger_rows(LEDGER_PATH);
     let industry = ledger_rows(LEDGER_INDUSTRY_PATH);
-    assert_eq!((factory.len(), industry.len()), (85, 36));
+    assert_eq!((factory.len(), industry.len()), (86, 36));
     assert!(factory.iter().all(|m| !industry.contains(m)));
 }
 
 #[test]
-fn the_two_ledger_files_together_hold_the_121_methods_of_today() {
+fn the_two_ledger_files_together_hold_the_122_methods_of_today() {
     let mut all = ledger_rows(LEDGER_PATH);
     all.extend(ledger_rows(LEDGER_INDUSTRY_PATH));
     all.sort();
     assert_eq!(all.join(" "), LEDGER_NAMES);
 }
-
-/// The one call that `tehas-forge` can bring to an end in no session. A
-/// cycle's merge needs the merge grant, which no core gives a session: the
-/// core that does writes these words, and the row is due. In a person's session
-/// the merge first reads the pull request, which the plugin refuses a person's
-/// token: the row is due too once a plugin serves that read. The method itself
-/// is served to a person's session, as `merge` is; no program of ours asks it
-/// without that read.
-const HELD: (&str, &str) = ("code-host-writes.merge-as", "Who::CycleMerge");
 
 /// The crates whose calls are not the factory's: they hold the ports, carry
 /// a call between processes, or check the tree.
@@ -2949,12 +2940,10 @@ fn a_method_that_a_core_calls_has_its_row_in_a_live_ledger() {
     }
     let mut rows = ledger_rows(LEDGER_PATH);
     rows.extend(ledger_rows(LEDGER_INDUSTRY_PATH));
-    let held = !texts.iter().any(|(_, text)| text.contains(HELD.1));
     for method in methods.iter().filter(|m| !rows.contains(m)) {
         for (path, text) in &texts {
-            let forge = held && method == HELD.0 && path.starts_with(console.join("forge"));
             assert!(
-                forge || !asks(text, method),
+                !asks(text, method),
                 "{} asks {method}: add its row to {LEDGER_PATH}, with no day",
                 path.display()
             );

@@ -7,7 +7,7 @@ cycle's issue writes to a set of rules. forge.sock serves the same writes,
 and more, to a cycle's container through the supervisor
 (`console/forge-supervise`). Its `rules` module holds each relay rule, in
 the relay's own order, on the writes of a cycle's session
-(`Ours(Cycle)` and `Ours(CycleMerge)`). A planning turn and a person's
+(`Ours(Cycle)`, and its one merge, `merge-as`, asked as `Ours(CycleMerge)`). A planning turn and a person's
 session have none.
 
 ## Where each rule applies
@@ -34,7 +34,7 @@ The answers: a text refused is `refused` of `invalid`; past the count, or
 off the cycle's issues, `forbidden`; a read-only run `refused` of
 `read-only`; too little time left `unavailable`, not sent; a second open
 held `refused` of `exists`; a call whose scope word the upstream does not know
-`forbidden` with `not-served` (a call under `cycle-lend` goes once more as `session` first, but for the merge grant's: #5821), which is no rule of the relay's; a write answered so is given back to the count of 50, since nothing of it was sent on. The host's own answers pass back as they came.
+`forbidden` with `not-served` (a call under `cycle-lend` goes once more as `session` first, but for a cycle's merge: #5821), which is no rule of the relay's; a write answered so is given back to the count of 50, since nothing of it was sent on. The host's own answers pass back as they came.
 
 ## The relay's checks, in its order
 

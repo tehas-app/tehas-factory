@@ -86,9 +86,8 @@ pub enum Row {
     /// `--session`: the session's token.
     Session,
     /// `--lend`: the token the host's supervisor lends its own calls for a
-    /// container. Asked through [`lent_token_ask`] alone, and never a
-    /// merge's: a merge that is ever served has a row and a folder of its
-    /// own.
+    /// container, a cycle's one merge among them. Asked through
+    /// [`lent_token_ask`] alone.
     Lend,
     /// `--read`: the read row the plugin gate asks.
     Read,

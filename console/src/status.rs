@@ -121,6 +121,7 @@ pub fn print(given: &[String]) -> u8 {
     let mut ends = host_lines(&home, now);
     ends.extend(end_lines(&tehas_core::end_fault::all(&home), now));
     ends.extend(owed_lines(&home));
+    ends.extend(gh_line(&home));
     answer(
         &file,
         now,
@@ -210,6 +211,15 @@ fn owed_lines(home: &Path) -> Vec<String> {
             format!("owed      #{n}: a note of its cycle got no answer; {then}")
         })
         .collect()
+}
+
+/// Why a container's `gh` is not tehas-forge, as the last start of a cycle or
+/// a planning turn found it. A file that does not read is no line.
+fn gh_line(home: &Path) -> Option<String> {
+    let text = std::fs::read(Home::new(home).state(State::ContainerGh)).ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&text).ok()?;
+    let (at, line) = (v["at"].as_str()?, v["line"].as_str()?);
+    Some(format!("gh        since {at}: {}", oneline(line)))
 }
 
 fn in_time(t: i64, now: i64) -> String {
@@ -1739,6 +1749,19 @@ mod tests {
             "poll      every 600 s"
         );
         assert_eq!(with_interval(String::new(), None), "");
+    }
+
+    #[test]
+    fn why_the_containers_gh_is_the_kits_has_its_line() {
+        let d = tehas_core::testdir::TestDir::new("status-gh");
+        assert_eq!(super::gh_line(d.path()), None);
+        let p = tehas_core::home::Home::new(d.path()).state(tehas_core::home::State::ContainerGh);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, "{").unwrap();
+        assert_eq!(super::gh_line(d.path()), None);
+        std::fs::write(&p, r#"{"at":"2026-12-01T10:00:00Z","line":"the\nkit's"}"#).unwrap();
+        let said = "gh        since 2026-12-01T10:00:00Z: the kit's";
+        assert_eq!(super::gh_line(d.path()).as_deref(), Some(said));
     }
 
     #[test]

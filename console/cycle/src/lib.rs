@@ -29,6 +29,7 @@ pub mod apply;
 pub mod caps;
 pub mod clock;
 pub mod conflict;
+pub mod container_gh;
 pub mod end_failed;
 pub mod events;
 pub mod facts;

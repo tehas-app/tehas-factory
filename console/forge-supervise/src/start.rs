@@ -155,6 +155,11 @@ pub fn serve(listener: UnixListener, edge: Edge, path: PathBuf) -> Running {
 }
 
 impl Running {
+    /// Where the socket stands.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// Told to stop: no connection is taken from now on, and each served
     /// one ends at its next frame.
     pub fn stop(&self) {

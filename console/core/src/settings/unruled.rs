@@ -50,7 +50,7 @@ pub const UNRULED: &[(&str, &str)] = &[
     ),
     (
         "TEHAS_GH",
-        "which program gh is in a container (host/sandbox/forge-switch): given to none yet",
+        "which program gh is in a container (host/sandbox/forge-switch): the start of a cycle or a planning turn sets it, no setting does",
     ),
     (
         "TEHAS_DISPATCH_LOCK_WAIT",

@@ -16,6 +16,7 @@ use line::{Asks, Job, Line, Stop};
 
 mod api;
 mod change;
+mod hints;
 mod issue;
 mod issue_writes;
 mod label;
@@ -74,11 +75,15 @@ pub fn rows() -> impl Iterator<Item = &'static Line> {
 }
 
 /// Runs a line of this face, its words without the program's own name. A line
-/// that no row takes whole is refused, and nothing of it is asked.
+/// that no row takes whole is refused, and nothing of it is asked. A question
+/// for the help is of no row: the subset is what the drivers type.
 pub(crate) fn run(args: &[String], io: &mut Io<'_>) -> u8 {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    match rows().find_map(|row| row.job(&words)) {
-        Some(job) => answer(&args.join(" "), job, io),
+    if let [] | ["help" | "--help" | "-h"] = words[..] {
+        return print_raw(io, help().as_bytes(), None);
+    }
+    match rows().find_map(|row| Some((row, row.job(&words)?))) {
+        Some((row, job)) => answer(&row.said(&words), job, io),
         None => refuse(args, io),
     }
 }
@@ -86,7 +91,7 @@ pub(crate) fn run(args: &[String], io: &mut Io<'_>) -> u8 {
 /// The end of a line that is not served, as one with a word that is no text
 /// is: to run it with another in its place would ask for something else.
 pub(crate) fn refuse(args: &[String], io: &mut Io<'_>) -> u8 {
-    let line = outside(&args.join(" "));
+    let line = outside(args);
     let _ = io.stderr.write_all(line.as_bytes());
     exit::OUTSIDE
 }
@@ -147,11 +152,14 @@ fn print_made(said: &str, call: &Call, bytes: &[u8], io: &mut Io<'_>) -> u8 {
     exit::unprinted(&why, false)
 }
 
-/// The line for the words `said` that this face does not serve.
-pub fn outside(said: &str) -> String {
+/// The line for the words `said` that this face does not serve, with what to
+/// type in their place.
+pub fn outside(said: &[String]) -> String {
+    let words: Vec<&str> = said.iter().map(String::as_str).collect();
+    let next = hints::next(&words).map_or_else(String::new, |next| format!(" {next}."));
     format!(
-        "gh: '{}' is not in tehas-forge's gh subset; this gh is tehas-forge (see: tehas-forge help gh)\n",
-        echoed(said)
+        "gh: '{}' is not in tehas-forge's gh subset, and nothing was asked.{next} `gh help` lists the lines it takes\n",
+        echoed(&said.join(" "))
     )
 }
 

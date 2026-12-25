@@ -1,5 +1,5 @@
 //! The relay's rules (console/cycle/src/relay.rs), held on forge.sock for
-//! a cycle's writes: a session of `Ours(Cycle)` or `Ours(CycleMerge)`.
+//! a cycle's writes: a session of `Ours(Cycle)`, its merge among them.
 //! A planning turn and a person's session have none.
 //!
 //! In the relay's own order, for each write:
@@ -280,10 +280,9 @@ pub fn posted_change(method: &str, args: &Item) -> Result<Item, Why> {
     }
 }
 
-/// Whether the rules hold the calls of a session: a cycle's, with the
-/// merge grant or without.
+/// Whether the rules hold the calls of a session: a cycle's.
 pub fn ruled(scope: Option<p::Scope>) -> bool {
-    matches!(scope, Some(p::Scope::Cycle | p::Scope::CycleMerge))
+    scope == Some(p::Scope::Cycle)
 }
 
 /// Whether `port` is one of the write ports whose writes the rules hold.

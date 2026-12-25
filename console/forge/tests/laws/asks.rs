@@ -14,7 +14,7 @@ use tehas_adapter_api::frame::{Item, MAX_FRAME};
 use tehas_adapter_api::sockets::Port;
 use tehas_adapter_api::typed::encode;
 use tehas_core::testdir::TestDir;
-use tehas_forge::exit::{native, End, Form};
+use tehas_forge::exit::{native, End, Form, Kind};
 use tehas_forge::native::line;
 use tehas_forge::words::Call;
 use tehas_forge_supervise::allow::row_of;
@@ -411,6 +411,14 @@ fn every_failure_is_one_line_and_its_status() {
             // Two things no supervisor writes: a cause beside a typed
             // outcome, and one beside any but a refusal of its rules.
             if cause.is_some() && (*form == Form::Typed || *outcome != Outcome::Forbidden) {
+                continue;
+            }
+            // Asked again: full.rs has its laws.
+            let unsent = Outcome::Unavailable {
+                why: Passing::Unreachable,
+                sent: p::Sent::No,
+            };
+            if *outcome == unsent && *form == Form::Frame && call.kind() == Kind::Read {
                 continue;
             }
             let reply = match form {

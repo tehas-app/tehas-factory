@@ -977,6 +977,8 @@ fn a_brief_with_no_title_is_planned_as_the_work_in_the_briefs_file_and_its_turn_
         if w == "-e" {
             let name = p.turn_args()[i + 1].split('=').next().unwrap().to_string();
             assert_ne!(name, "GH_TOKEN", "{turn}");
+            // The image has no switch here, so its own gh stays.
+            assert_ne!(name, "TEHAS_GH", "{turn}");
         }
     }
     lacks(&turn, "ghs_session");

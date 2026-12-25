@@ -1,9 +1,59 @@
 #!/bin/sh
 # gh in a container whose image has tehas-forge (host/sandbox/Dockerfile, at
-# /opt/tehas/forge/switch, where /usr/local/bin/gh leads): with TEHAS_GH=forge
+# /opt/tehas/forge/cli-switch, where /usr/local/bin/gh leads): with TEHAS_GH=forge
 # it is tehas-forge, run under the name gh, and with any other word or none the
 # gh of the plugin's kit. A program that is missing is an error of exec, never
 # the other gh in its place. The variable chooses a program and gives no right.
+#
+# One line of a cycle goes on to the kit's gh, by the token the container
+# holds, because the adapter does not serve it yet: `pr ready N` and
+# `pr ready N --undo`, with N a plain number, and no other form of it. That gh
+# gets no word of the environment and no option of the line: the pull request is
+# one of the project forge.sock says the container is of. Where that is not
+# known nothing is sent. Where the host limits what the container reaches, its
+# way out is the factory's proxy: whether, is read from what the host gave the
+# container's first process, and where, stands here. Every other line stays with tehas-forge, and so does
+# one it refuses.
 # Lint: shellcheck -s sh; console/forge/tests/laws/image.rs runs it.
-[ "${TEHAS_GH-}" != forge ] || exec /opt/tehas/forge/bin/gh "$@"
-exec /opt/tehas/kit/bin/gh "$@"
+kit=/opt/tehas/kit/bin/gh
+forge=/opt/tehas/forge/bin/gh
+if [ "${TEHAS_GH-}" != forge ]; then exec "$kit" "$@"; fi
+
+ready=
+if [ $# = 3 ] || { [ $# = 4 ] && [ "$4" = --undo ]; }; then
+  case $1:$2:$3 in
+    pr:ready:0* | pr:ready:*[!0-9]* | pr:ready:) ;;
+    pr:ready:*) if [ "${#3}" -le 18 ]; then ready=1; fi ;;
+  esac
+fi
+# A cycle alone has the relay's folder: a planning turn's line is refused.
+if [ -z "$ready" ] || [ ! -d /run/tehas/relay ]; then exec "$forge" "$@"; fi
+
+if [ "${TEHAS_READ_ONLY-}" = 1 ]; then
+  line='pr ready'
+  echo "read-only: would gh $line" >&2
+  exit 0
+fi
+none() {
+  echo "gh: pr ready: $*; nothing was sent" >&2
+  exit 1
+}
+said=$("$forge" repo view --json nameWithOwner) || none "the project of this container is not known"
+repo=${said#'{"nameWithOwner":"'}
+repo=${repo%'"}'}
+[ "$said" = "{\"nameWithOwner\":\"$repo\"}" ] || none "the project's name does not read"
+case $repo in
+  *[!A-Za-z0-9._/-]* | */*/* | /* | */) none "the project's name does not read" ;;
+  */*) ;;
+  *) none "the project's name does not read" ;;
+esac
+# A home of its own: no settings of the container's user are read.
+home=$(mktemp -d /tmp/pr-ready.XXXXXX) || none "no folder could be made"
+cd / || exit 1
+# NAME and PORT of console/core/src/egress.rs.
+way=HTTPS_PROXY=http://tehas-egress:3128
+grep -qszxF "$way" /proc/1/environ || way=
+env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$home" GH_REPO="$repo" ${way:+"$way"} "$kit" pr ready "$3" ${4:+"$4"}
+status=$?
+rm -rf "$home"
+exit "$status"

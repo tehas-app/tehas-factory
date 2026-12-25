@@ -298,10 +298,13 @@ named stops every command with exit 78; take them out too.
   upstream when one is named, renewed every 5 minutes
   while the container runs (`tehasbot adapter-token --session`) and kept in
   `~/tehas/state/adapter-session`, read-only, never the key or the app's own
-  token, and the `gh` the plugin brings reads the token there at every call.
+  token, and the plugin's `gh`, where the container has it, reads the token
+  there at every call.
   Neither token can label an issue or comment on one: the issue writes of a
   container are not made with it. A cycle's `gh issue create`, `gh issue edit`
-  and `gh issue comment` go to the host instead, through the cycle's relay
+  and `gh issue comment` go to the host instead: through forge.sock, told
+  below, where `gh` is [tehas-forge](/tools-adapter#tehas-forge), and where it is
+  the plugin's through the cycle's relay
   directory (`<workspace>.state/relay`, `/run/tehas/relay` in the container):
   `tehas work` runs them with the app's token, asked for each one, and only
   with a title, a body and an issue number. A comment goes only on the
@@ -539,8 +542,10 @@ per label. If it cannot be repaired, check on the code host that each granting
 
 ## The relay is a security channel
 
-The relay is the one way a cycle's container reaches the code host's issues with
-more than read access, so it is a host channel and is held to the rule that
+The relay and forge.sock are the two ways a cycle's container reaches the code
+host's issues with more than read access, and one set of rules holds both. The
+plugin's `gh` and `tehas-ask` take the relay, tehas-forge takes forge.sock. The
+relay is a host channel and is held to the rule that
 nothing may widen what a container is given (the mounts and variables of
 `tehas work` are pinned by `console/cycle/tests/work_container.rs`). The container gets a
 directory to leave requests in. It gets no token for it and no way to ask for

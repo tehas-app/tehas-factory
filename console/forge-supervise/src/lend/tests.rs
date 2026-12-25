@@ -19,55 +19,70 @@ fn lent(from: Source, by: Actor) -> Result<Lent, Refusal> {
 
 #[test]
 fn a_cycle_writes_blueprints_and_tickets_on_the_app_token_as_the_cycle() {
-    for (who, scope) in [
-        (Who::Cycle, Scope::Cycle),
-        (Who::CycleMerge, Scope::CycleMerge),
-    ] {
-        let by = Actor::Ours(scope);
-        for method in ["open-blueprint", "edit", "comment", "blueprint"] {
-            assert_eq!(
-                decide(&who, Port::BlueprintWrites, method),
-                lent(Source::App, by.clone()),
-                "{method}"
-            );
-        }
-        // The app token is never lent as Full.
-        assert_ne!(
-            choose(&who, Port::BlueprintWrites).by,
-            Actor::Ours(Scope::Full)
+    let (who, by) = (Who::Cycle, Actor::Ours(Scope::Cycle));
+    for method in ["open-blueprint", "edit", "comment", "blueprint"] {
+        assert_eq!(
+            decide(&who, Port::BlueprintWrites, method),
+            lent(Source::App, by.clone()),
+            "{method}"
         );
-        assert_eq!(choose(&who, Port::TicketWrites).from, Some(Source::App));
-        for (port, method) in [
-            (Port::CodeHost, "change"),
-            (Port::CodeHostWrites, "propose"),
-            (Port::CodeHostWrites, "set-draft"),
-            (Port::CodeHostWrites, "change"),
-            (Port::Blueprints, "search"),
-            (Port::Runs, "recent"),
-            (Port::Identity, "me"),
-        ] {
-            assert_eq!(
-                decide(&who, port, method),
-                lent(Source::Lender, by.clone()),
-                "{method}"
-            );
-        }
+    }
+    // The app token is never lent as Full.
+    assert_ne!(
+        choose(&who, Port::BlueprintWrites).by,
+        Actor::Ours(Scope::Full)
+    );
+    assert_eq!(choose(&who, Port::TicketWrites).from, Some(Source::App));
+    for (port, method) in [
+        (Port::CodeHost, "change"),
+        (Port::CodeHostWrites, "propose"),
+        (Port::CodeHostWrites, "set-draft"),
+        (Port::CodeHostWrites, "change"),
+        (Port::Blueprints, "search"),
+        (Port::Runs, "recent"),
+        (Port::Identity, "me"),
+    ] {
+        assert_eq!(
+            decide(&who, port, method),
+            lent(Source::Lender, by.clone()),
+            "{method}"
+        );
     }
 }
 
+/// Of every call of the list a cycle asks one under the merge grant, the
+/// merge that names its commit and its base, on the lender's token; every
+/// other goes as the cycle. A turn asks none, and neither does a cycle by
+/// `merge`.
 #[test]
-fn the_merges_stand_under_the_merge_grant() {
-    for method in ["merge", "merge-as"] {
+fn a_cycles_one_merge_alone_stands_under_the_merge_grant() {
+    let grant = Actor::Ours(Scope::CycleMerge);
+    let mut under = Vec::new();
+    for port in PORTS {
+        for method in WORDS {
+            for who in [Who::Cycle, Who::Turn] {
+                match decide(&who, port, method) {
+                    Ok(lent) if lent.by == grant => under.push((who, port, method, lent.from)),
+                    Ok(lent) => assert_eq!(lent.by, who.actor(), "{who:?} {method}"),
+                    Err(_) => {}
+                }
+            }
+        }
+    }
+    let one = (
+        Who::Cycle,
+        Port::CodeHostWrites,
+        MERGE,
+        Some(Source::Lender),
+    );
+    assert_eq!(under, [one]);
+    for (who, method) in [
+        (Who::Cycle, "merge"),
+        (Who::Turn, "merge"),
+        (Who::Turn, MERGE),
+    ] {
         assert_eq!(
-            decide(&Who::CycleMerge, Port::CodeHostWrites, method),
-            lent(Source::Lender, Actor::Ours(Scope::CycleMerge))
-        );
-        assert_eq!(
-            decide(&Who::Cycle, Port::CodeHostWrites, method),
-            Err(Refusal::Grant)
-        );
-        assert_eq!(
-            decide(&Who::Turn, Port::CodeHostWrites, method),
+            decide(&who, Port::CodeHostWrites, method),
             Err(Refusal::Grant)
         );
     }
@@ -197,7 +212,7 @@ fn covers(wide: &[(&str, &str)], one: &(&str, &str)) -> bool {
 fn the_upstreams_bound_is_the_direct_lend_or_less_for_every_session_and_port() {
     use tehas_adapter_api::stamp::{bound, lent};
     let mut seen = [0, 0];
-    for who in [Who::Cycle, Who::CycleMerge, Who::Turn] {
+    for who in [Who::Cycle, Who::Turn] {
         let scope = who.scope().expect("a scope");
         for row in ROWS {
             let from = choose(&who, row.port).from.expect("a source");
@@ -249,15 +264,15 @@ fn the_upstreams_lender_names_a_scope_and_lends_no_token() {
         for from in [Source::App, Source::Lender, Source::Turn, Source::Person] {
             assert!(l.token(from).is_none(), "{from:?}");
         }
-        for who in [Who::Cycle, Who::CycleMerge, Who::Turn] {
+        for who in [Who::Cycle, Who::Turn] {
             let want = if read_only {
                 Some(Scope::Read)
             } else {
                 who.scope()
             };
-            assert_eq!(l.stamped(&who), want, "{who:?}");
+            assert_eq!(l.stamped(&who.actor()), want, "{who:?}");
         }
-        assert_eq!(l.stamped(&person()), None);
+        assert_eq!(l.stamped(&person().actor()), None);
         assert!(l.person().is_none());
         assert_eq!(l.resolved().len(), 1);
     }
@@ -267,15 +282,13 @@ fn the_upstreams_lender_names_a_scope_and_lends_no_token() {
 /// is total, and its token source is the session's own.
 #[test]
 fn the_lend_is_total_over_every_session_and_port() {
-    for who in [Who::Cycle, Who::CycleMerge, Who::Turn, person()] {
+    for who in [Who::Cycle, Who::Turn, person()] {
         for row in ROWS {
             let l = choose(&who, row.port);
             assert_eq!(l.by, who.actor());
             let want = match (&who, row.port) {
-                (Who::Cycle | Who::CycleMerge, Port::BlueprintWrites | Port::TicketWrites) => {
-                    Source::App
-                }
-                (Who::Cycle | Who::CycleMerge, _) => Source::Lender,
+                (Who::Cycle, Port::BlueprintWrites | Port::TicketWrites) => Source::App,
+                (Who::Cycle, _) => Source::Lender,
                 (Who::Turn, _) => Source::Turn,
                 (Who::Person(_), _) => Source::Person,
             };
@@ -290,7 +303,7 @@ fn the_lend_is_total_over_every_session_and_port() {
 /// another port than its own a session is held as for any other read.
 #[test]
 fn the_addresses_are_lent_nothing_to_any_session() {
-    for who in [Who::Cycle, Who::CycleMerge, Who::Turn, person()] {
+    for who in [Who::Cycle, Who::Turn, person()] {
         let none = Ok(Lent {
             from: None,
             by: who.actor(),

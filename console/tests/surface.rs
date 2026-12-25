@@ -87,13 +87,6 @@ const BUILDING_SCHEMAS: &[(&str, &str)] = &[
     ("remote-token", "remote-runner"),
 ];
 
-/// The mark of the rows of api/commands.txt that are what a container is to
-/// have and no commands of tehas. It is no feature of features.rs: no setting
-/// turns it on, and `tehas api --json` does not list it.
-/// console/forge/tests/laws/commands.rs says which rows have it, and until
-/// when.
-const CONTAINER_MARK: &str = "tehas-forge";
-
 /// Fields whose own fields may change: one driver's steps.
 /// The field itself is public, what is under it is not.
 const OPEN_FIELDS: &[&str] = &[
@@ -134,7 +127,7 @@ fn rows(text: &str) -> impl Iterator<Item = &str> {
 }
 
 /// `command <cmd> [<sub>]` and `flag <cmd> [<sub>] <flag>` of the public rows
-/// of api/commands.txt.
+/// of api/commands.txt, and `variable <NAME>` of the one a container is given.
 fn commands(text: &str, out: &mut BTreeSet<String>) {
     commands_of(text, FEATURES, out);
 }
@@ -148,6 +141,11 @@ fn commands_of(text: &str, features: &[Feature], out: &mut BTreeSet<String>) {
             .copied()
             .collect();
         let name = name.join(" ");
+        if name.bytes().all(|b| b.is_ascii_uppercase() || b == b'_') {
+            assert_eq!(name, line, "api/commands.txt: a variable stands alone");
+            out.insert(format!("variable {name}"));
+            continue;
+        }
         let flags: Vec<(&str, Option<&str>)> = words
             .iter()
             .filter(|w| w.starts_with("--"))
@@ -188,12 +186,9 @@ fn flag_word<'a>(
 
 /// Whether the surface name `what`, marked `building=<feature>` in
 /// api/commands.txt, may be: the feature is building, or it has shipped and
-/// [`OPEN`] lists the name, or the mark is a container's, on a whole row.
+/// [`OPEN`] lists the name.
 fn marked(what: &str, feature: &str, features: &[Feature]) -> Result<(), String> {
     let (_, word) = what.rsplit_once(' ').unwrap_or(("", what));
-    if feature == CONTAINER_MARK && what.starts_with("command ") {
-        return Ok(());
-    }
     match features.iter().find(|f| f.name == feature) {
         Some(f) if f.stage == Stage::Building => Ok(()),
         Some(_) if OPEN.contains(&(feature, what)) => Ok(()),
@@ -724,7 +719,8 @@ fn the_baseline_lists_each_name_once() {
         assert!(seen.insert(name.clone()), "{name} twice in the baselines");
         let kind = name.split(' ').next().unwrap_or_default();
         assert!(
-            ["command", "flag", "setting", "role", "label", "field", "tool"].contains(&kind),
+            ["command", "flag", "setting", "role", "label", "field", "tool", "variable"]
+                .contains(&kind),
             "{name:?} of the baselines is of no kind"
         );
     }
@@ -805,7 +801,8 @@ fn every_field(path: &str, schema: &Value, out: &mut BTreeSet<String>) {
 }
 
 /// The commands a `### ` heading of the exit statuses of contract.md names:
-/// `tehas freeze and tehas thaw` names freeze and thaw.
+/// `tehas freeze and tehas thaw` names freeze and thaw, `gh in ...` a
+/// container's gh.
 fn exit_tables(contract: &str) -> BTreeSet<String> {
     let section = contract
         .split_once("\n## Exit statuses\n")
@@ -816,10 +813,13 @@ fn exit_tables(contract: &str) -> BTreeSet<String> {
     for heading in section.lines().filter_map(|l| l.strip_prefix("### ")) {
         for part in heading.split(" and ") {
             let mut words = part.split_whitespace();
-            if words.next() == Some("tehas") {
+            let first = words.next().unwrap_or_default();
+            if first == "tehas" {
                 if let Some(command) = words.next() {
                     named.insert(command.to_string());
                 }
+            } else if part.starts_with("gh in ") {
+                named.insert(first.to_string());
             }
         }
     }
@@ -847,9 +847,9 @@ fn each_public_command_has_an_exit_table() {
 #[test]
 fn a_heading_names_each_command_it_joins() {
     let doc = "# x\n\n## Exit statuses\n\n### tehas freeze and tehas thaw\n\n\
-               ### tehas adapter check and tehas adapter writes\n\n## After\n\n### tehas nope\n";
+               ### tehas adapter check and tehas adapter writes\n\n### gh in a container\n\n## After\n\n### tehas nope\n";
     let names: Vec<String> = exit_tables(doc).into_iter().collect();
-    assert_eq!(names, ["adapter", "freeze", "thaw"]);
+    assert_eq!(names.join(" "), "adapter freeze gh thaw");
 }
 
 fn feature(name: &'static str, stage: Stage) -> Feature {
@@ -917,16 +917,23 @@ fn the_read_refuses_a_flag_of_no_feature() {
 }
 
 #[test]
-fn a_containers_mark_is_a_whole_rows_and_no_flags() {
+fn a_containers_rows_are_a_variable_and_the_lines_of_its_gh() {
     let mut out = BTreeSet::new();
-    commands("TEHAS_GH building=tehas-forge\n", &mut out);
-    assert_eq!(out, BTreeSet::new());
+    let text = "TEHAS_GH\ngh --version\ngh a b --c -d\n";
+    commands(text, &mut out);
+    let got: Vec<&str> = out.iter().map(String::as_str).collect();
     assert_eq!(
-        flag_word("--x:building=tehas-forge", "status", FEATURES),
-        Err(
-            "api/commands.txt: --x is marked building=tehas-forge, which is no feature".to_string()
-        )
+        got,
+        [
+            "command gh",
+            "command gh a b",
+            "flag gh --version",
+            "flag gh a b --c",
+            "variable TEHAS_GH",
+        ]
     );
+    let marked = marked("command gh a b", "tehas-forge", FEATURES);
+    assert!(marked.is_err(), "the mark of the rows a container had not");
 }
 
 #[test]

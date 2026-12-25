@@ -12,17 +12,22 @@ use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Child;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use forge_client::{data, forge};
+use tehas_adapter_api::credential::{end_app, Args, CredentialHost, Method};
 use tehas_adapter_api::frame::Item;
-use tehas_adapter_api::sockets::Port;
+use tehas_adapter_api::lend::Desk;
+use tehas_adapter_api::serve::Served;
+use tehas_adapter_api::sockets::{Port, Socket};
 use tehas_adapter_api::typed::{decode, encode};
-use tehas_core::home::{Home, TokenDir};
+use tehas_core::home::{Home, State, TokenDir};
+use tehas_core::read_only;
 use tehas_core::testdir::TestDir;
 use tehas_forge_supervise::start;
 use tehas_forge_supervise::wire::{self, Ask, Reply};
-use tehas_ports::fake::{BlueprintsOp, Op, World as FakeWorld};
+use tehas_ports::fake::{BlueprintsOp, CodeHostOp, Fault, Op, World as FakeWorld};
 use tehas_ports::{self as p, Actor, Scope};
 use work::{Stand, World};
 
@@ -83,6 +88,11 @@ fn running() -> (World, Stand, Child, PathBuf) {
 
 /// As [`running`], the world set by `set` before the cycle starts.
 fn running_on(set: impl FnOnce(&World)) -> (World, Stand, Child, PathBuf) {
+    running_beside(|w, _| set(w))
+}
+
+/// As [`running_on`], with the site the world serves.
+fn running_beside(set: impl FnOnce(&World, &Stand)) -> (World, Stand, Child, PathBuf) {
     let w = World::short();
     w.images_off();
     w.app_world("tehas-bot");
@@ -93,7 +103,7 @@ fn running_on(set: impl FnOnce(&World)) -> (World, Stand, Child, PathBuf) {
     );
     w.record_is("alice", TEXT, &[]);
     w.docker_runs_until(&w.path("forge.done"));
-    set(&w);
+    set(&w, &stand);
     let mut run = w.sh_spawn(&format!(
         "exec \"{}\" 7 >\"$T/work.out\" 2>&1",
         w.work_cmd().display()
@@ -125,6 +135,333 @@ fn finish(w: &World, mut run: Child) {
     if run.try_wait().expect("waits").is_none() {
         let _ = run.kill();
         panic!("the cycle did not end: {}", w.read("work.out"));
+    }
+}
+
+/// The image of `w` has the switch and its token command lends a container's
+/// calls their token: nothing but the missing socket is against tehas-forge.
+fn serves_tehas_forge(w: &World) {
+    std::fs::write(w.path("image.gh"), "0").expect("written");
+    let own = w.path("console-bin");
+    let text = format!(
+        "#!/bin/sh\ncase \"$*\" in *--lend) echo ghs_lend; exit 0 ;; esac\nexec '{}' \"$@\"\n",
+        own.display()
+    );
+    tehas_core::testing::write_exe(w.path("lends"), text).expect("written");
+    w.env_always("TEHAS_CONSOLE_CMD", &w.path("lends").to_string_lossy());
+}
+
+/// The instance set to read-only, its kept tokens marked as made for that.
+fn read_only_instance(w: &World) {
+    w.minimal(&["TEHAS_WORK_IMAGES=0", "TEHAS_READ_ONLY=1"]);
+    for dir in [TokenDir::App, TokenDir::Cycle, TokenDir::Lend] {
+        let mark = Home::new(&w.home).token_dir(dir).join("token.read-only");
+        std::fs::write(mark, "").expect("written");
+    }
+}
+
+/// The variable of `gh` a cycle's container was given, and the line kept for
+/// the status, if any.
+fn gh_given(w: &World) -> (Vec<String>, Option<String>) {
+    assert!(!w.cycle_args().is_empty(), "no container ran");
+    let mut given = w.after("-e");
+    given.retain(|e| e.starts_with("TEHAS_GH"));
+    let kept = std::fs::read_to_string(Home::new(&w.home).state(State::ContainerGh)).ok();
+    (given, kept)
+}
+
+/// Where no forge.sock stands the container keeps the kit's `gh`, whatever its
+/// image and the App would serve: tehas-forge has no other road. The image is
+/// not even asked, and the log has no line of it. The status has one, in place
+/// of what an older start found. Once on a cycle off the served path, and once
+/// where the socket's path is past its bound.
+#[test]
+fn a_cycle_with_no_forge_sock_keeps_the_kits_gh() {
+    for served in [false, true] {
+        let w = match served {
+            true => World::new(&"no-forge-sock-".repeat(8)),
+            false => World::new("no-forge-sock"),
+        };
+        w.images_off();
+        w.app_world("tehas-bot");
+        let site = FakeWorld::new()
+            .named("acme/widget")
+            .ticket(7, |t| t.text(TEXT).raw(TEXT));
+        let _stand = served.then(|| w.serve(site));
+        if served {
+            w.record_is("alice", TEXT, &[]);
+        }
+        serves_tehas_forge(&w);
+        let status = Home::new(&w.home).state(State::ContainerGh);
+        std::fs::create_dir_all(status.parent().expect("a folder")).expect("made");
+        std::fs::write(&status, "{\"at\":\"then\",\"line\":\"an older one\"}\n").expect("kept");
+        let r = w.work7();
+        let said = r.out.contains("forge.sock is not served");
+        assert_eq!(said, served, "{}", r.out);
+        let (given, kept) = gh_given(&w);
+        assert_eq!(given, [""; 0], "{}", r.out);
+        let kept = kept.expect("kept for the status");
+        assert!(kept.contains("forge.sock was not served"), "{kept}");
+        assert!(!kept.contains("an older one"), "{kept}");
+        assert!(!r.out.contains("gh in the container"), "{}", r.out);
+        assert!(!all_files(&w.path("calls")).contains("cli-switch"));
+    }
+}
+
+/// A start asks the adapter's component, as the cycle's own call and by the
+/// caller name `forge`, for a read that came with the merge a cycle may ask. One
+/// that does not serve it leaves the container the kit's `gh`, and so does one
+/// that gives no answer.
+#[test]
+fn a_component_that_cannot_merge_for_a_cycle_keeps_the_kits_gh() {
+    let ways = Op::CodeHost(CodeHostOp::MergeWays);
+    for (fault, says) in [
+        (None, None),
+        (
+            Some(Fault::Refused(p::Refusal::Unsupported)),
+            Some("does not say how a cycle may merge, as one made for an older interface"),
+        ),
+        (Some(Fault::Timeout), Some("is not known (")),
+    ] {
+        let mut stand = None;
+        let (w, _older, run, _) = running_on(|w| {
+            serves_tehas_forge(w);
+            let site = FakeWorld::new()
+                .named("acme/widget")
+                .ticket(7, |t| t.text(TEXT).raw(TEXT));
+            stand = Some(w.serve_with(site, |f| match fault {
+                Some(fault) => f.on(ways, fault),
+                None => f,
+            }));
+        });
+        finish(&w, run);
+        let out = w.read("work.out");
+        let (given, kept) = gh_given(&w);
+        let asked = forge_calls(&stand.expect("served"));
+        let asked: Vec<_> = asked.iter().filter(|c| c.op == ways).collect();
+        assert!(!asked.is_empty(), "{out}");
+        for call in asked {
+            assert_eq!(call.by, Actor::Ours(Scope::Cycle), "{call:?}");
+        }
+        match says {
+            None => assert_eq!(
+                (given, kept),
+                (vec!["TEHAS_GH=forge".into()], None),
+                "{out}"
+            ),
+            Some(says) => {
+                assert_eq!(given, [""; 0], "{out}");
+                assert!(out.contains(says), "{out}");
+                assert!(kept.expect("kept for the status").contains(says), "{says}");
+            }
+        }
+    }
+}
+
+/// On a read-only instance no merge is served, so the start does not ask for one:
+/// a component that would not say how leaves the container tehas-forge.
+#[test]
+fn a_read_only_start_asks_nothing_of_a_merge() {
+    let ways = Op::CodeHost(CodeHostOp::MergeWays);
+    let mut stand = None;
+    let (w, _older, run, _) = running_on(|w| {
+        read_only_instance(w);
+        serves_tehas_forge(w);
+        let site = FakeWorld::new()
+            .named("acme/widget")
+            .ticket(7, |t| t.text(TEXT).raw(TEXT));
+        let fault = Fault::Refused(p::Refusal::Unsupported);
+        stand = Some(w.serve_with(site, |f| f.on(ways, fault)));
+    });
+    finish(&w, run);
+    let out = w.read("work.out");
+    let asked = forge_calls(&stand.expect("served"));
+    assert!(asked.iter().all(|c| c.op != ways), "{asked:?}");
+    let told = w.after("-e");
+    assert!(told.iter().any(|e| e == "TEHAS_READ_ONLY=1"), "{told:?}");
+    assert_eq!(gh_given(&w), (vec!["TEHAS_GH=forge".into()], None), "{out}");
+}
+
+/// The host of an upstream, for what it answers of the App alone.
+struct Gateway(p::AppFacts);
+
+impl CredentialHost for Gateway {
+    fn credential(
+        &self,
+        _: Socket,
+        method: Method,
+        _: &Args,
+        _: Option<&str>,
+        _: Option<p::At>,
+        _: &Desk,
+    ) -> Result<Item, p::Outcome> {
+        match method {
+            Method::App => Ok(end_app(&self.0)),
+            _ => Err(p::Outcome::Forbidden),
+        }
+    }
+}
+
+/// A whole start behind an upstream asks the upstream's host of its App, on
+/// the cycles' socket, and gives the container the `gh` that answer allows:
+/// tehas-forge where the words are known and the App lacks nothing, and else
+/// the kit's, with the reason in the log and kept for the status. No token is
+/// asked for the answer.
+#[test]
+fn a_start_behind_an_upstream_takes_the_gh_its_app_allows() {
+    let all = tehas_adapter_api::stamp::lent(false);
+    for (words, lacks, says) in [
+        (true, None, None),
+        (
+            true,
+            Some("checks"),
+            Some("lacks checks read; give the App"),
+        ),
+        (false, None, Some("does not know the words")),
+    ] {
+        let login = p::Login::new("tehas-bot[bot]");
+        let mut bot = p::Account::new(p::Realm::CodeHost, login, p::AccountKind::Bot);
+        bot.id = Some(p::AccountId::new("1"));
+        let grants = all.iter().filter(|(name, _)| Some(*name) != lacks);
+        let grants = grants.map(|(n, l)| (n.to_string(), l.to_string()));
+        let mut facts = p::AppFacts::new(bot, grants.collect(), vec![]);
+        facts.here = true;
+        facts.container_words = words;
+
+        let dir = TestDir::short();
+        let own = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+        std::fs::set_permissions(&dir, own).expect("0700");
+        let mut host = None;
+        let (w, _stand, run, _) = running_beside(|w, stand| {
+            behind_an_upstream(w);
+            serves_tehas_forge(w);
+            let site = stand.site.clone();
+            let make = move |_: &Desk| site.clone() as Arc<dyn p::Site>;
+            let served = Served::start_crediting(&dir, make, Arc::new(Gateway(facts)));
+            let served = served.expect("the sockets bind");
+            let (name, at) = served.env();
+            w.env(name, &at.to_string_lossy());
+            host = Some(served);
+        });
+        finish(&w, run);
+        drop(host);
+        let out = w.read("work.out");
+        let (given, kept) = gh_given(&w);
+        let warns = out.matches("tehas work: WARN: gh in the container").count();
+        match says {
+            None => {
+                assert_eq!((given, warns), (vec!["TEHAS_GH=forge".into()], 0), "{out}");
+                assert_eq!(kept, None);
+            }
+            Some(says) => {
+                assert_eq!((given, warns), (vec![], 1), "{out}");
+                assert!(out.contains(says), "{says}: {out}");
+                assert!(kept.expect("kept for the status").contains(says));
+            }
+        }
+        assert!(!all_files(&w.path("calls")).contains("--lend"), "{out}");
+    }
+}
+
+/// On a read-only instance the pull request a cycle asked to open is written
+/// nowhere but in the host's own home, where the status reads it: the start
+/// gives its supervisor the home to keep it in. The one an earlier start asked
+/// is gone before this one can ask, and its own stays whether the poll records
+/// the start before the cycle asks or after.
+#[test]
+fn the_pull_request_a_read_only_cycle_asked_reaches_the_status() {
+    let (w, stand, run, sock) = running_on(|w| {
+        read_only_instance(w);
+        read_only::keep_change(&w.home, 7, ["Of the start before", "b", ""]).expect("kept");
+    });
+    let work = w.ws.to_string_lossy().into_owned();
+    let work = work.strip_suffix("-7").expect("the workspace of #7");
+    let record = || read_only::record(&w.home, 7, "cycle", "2026-12-01T10:00:00Z").expect("kept");
+    let change = || read_only::results(&w.home, work).expect("reads")[0]["change"].clone();
+    record();
+    assert_eq!(change(), serde_json::Value::Null, "of the start before");
+    let branch = |name: &str| p::Branch::new(name).expect("a branch");
+    let new = p::NewChange {
+        head: branch("feature/issue-7"),
+        base: branch("main"),
+        title: "Fix it".to_string(),
+        body: p::Body::Text("The body.".to_string()),
+        draft: false,
+        closes: vec![],
+    };
+    let args = encode(&(&new,)).expect("encodes");
+    let end = Client::connect(&sock).ask(Port::CodeHostWrites, "open-change", args);
+    let refused = p::Outcome::Refused(p::Refusal::ReadOnly);
+    assert!(
+        matches!(&end, Reply::Outcome(o, _) if *o == refused),
+        "{end:?}"
+    );
+    finish(&w, run);
+    let opened = |w: &p::fake::Wrote| matches!(w.what, p::Write::OpenChange(_));
+    assert!(!stand.world.wrote().iter().any(opened));
+
+    let own = change();
+    assert_eq!(own["title"], "Fix it");
+    assert_eq!(own["branch"], "feature/issue-7");
+    // A poll that was slow writes the record only now.
+    let kept = Home::new(&w.home).state(State::ReadOnly).join("7.json");
+    std::fs::remove_file(kept).expect("the record");
+    record();
+    assert_eq!(change(), own);
+}
+
+/// The one variable a cycle's container has of its `gh`, where the image has
+/// the switch; else none, and the log and the home say why once. An App that
+/// lacks a read says so with the token command's status 4.
+#[test]
+fn a_cycles_gh_is_tehas_forge_where_the_image_and_the_app_serve_it() {
+    let console = |own: &str, lend: &str| {
+        format!("#!/bin/sh\ncase \"$*\" in *--lend) {lend} ;; esac\nexec '{own}' \"$@\"\n")
+    };
+    let lacks =
+        "echo 'tehas: the installation lacks checks read, so no token with it is lent' >&2; exit 4";
+    for (gh, lend, says) in [
+        ("0", "echo ghs_lend; exit 0", None),
+        ("3", "echo ghs_lend; exit 0", Some("has no switch for it")),
+        (
+            "4",
+            "echo ghs_lend; exit 0",
+            Some("has a gh of its own first"),
+        ),
+        (
+            "125",
+            "echo ghs_lend; exit 0",
+            Some("could not be asked for its gh"),
+        ),
+        ("0", lacks, Some("lacks checks read")),
+    ] {
+        let (w, _stand, run, _) = running_on(|w| {
+            std::fs::write(w.path("image.gh"), gh).expect("written");
+            tehas_core::testing::write_exe(
+                w.path("lends"),
+                console(&w.path("console-bin").to_string_lossy(), lend),
+            )
+            .expect("written");
+            w.env_always("TEHAS_CONSOLE_CMD", &w.path("lends").to_string_lossy());
+        });
+        finish(&w, run);
+        let given = w.after("-e");
+        let given = given.iter().filter(|e| e.contains("TEHAS_GH")).count();
+        let out = w.read("work.out");
+        let kept = std::fs::read_to_string(Home::new(&w.home).state(State::ContainerGh));
+        let warns = out.lines().filter(|l| l.starts_with("tehas work: WARN: "));
+        match says {
+            None => {
+                assert_eq!((given, warns.count()), (1, 0), "{gh}: {out}");
+                assert!(w.after("-e").contains(&"TEHAS_GH=forge".to_string()));
+                assert!(kept.is_err(), "nothing is kept for the status");
+            }
+            Some(says) => {
+                assert_eq!((given, warns.count()), (0, 1), "{gh}: {out}");
+                assert!(out.contains(says), "{gh}: {out}");
+                assert!(kept.expect("kept for the status").contains(says));
+            }
+        }
     }
 }
 

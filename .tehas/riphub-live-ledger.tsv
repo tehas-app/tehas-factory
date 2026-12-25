@@ -77,6 +77,7 @@ code-host-writes.edit-change	2026-12-20
 code-host-writes.mark-change	2026-12-20
 code-host-writes.unmark-change	2026-12-20
 code-host-writes.comment-change	2026-12-20
+code-host-writes.merge-as	
 board.open	2026-12-20
 board.open-work	2026-12-20
 board.work-item	2026-12-20

@@ -34,7 +34,7 @@ fn open_args(title: &str, body: &str) -> Item {
     encode(&(new,)).expect("encodes")
 }
 
-fn comment_args(n: u64, body: &str) -> Item {
+pub(super) fn comment_args(n: u64, body: &str) -> Item {
     encode(&(bp(n), body, Vec::<p::Marker>::new())).expect("encodes")
 }
 
@@ -236,11 +236,58 @@ fn a_read_only_cycle_writes_nothing_through_the_edge() {
     assert_eq!(rules.hold().expect("the state").run, 0);
 }
 
+/// The pull request a read-only cycle asked to open is kept on the host, as
+/// the status reads it, and no other write of it is.
+#[test]
+fn the_pull_request_a_read_only_cycle_asked_is_kept_for_the_status() {
+    let w = world();
+    let served = served(&w);
+    let home = tehas_core::testdir::TestDir::new("read-only-change");
+    tehas_core::read_only::record(home.path(), 3, "cycle", "2026-12-01T10:00:00Z").expect("kept");
+    let kept = || {
+        let all = tehas_core::read_only::results(home.path(), "/nowhere/widget").expect("reads");
+        all[0].get("change").cloned()
+    };
+    let new = p::NewChange {
+        head: p::Branch::new("feature/issue-3").expect("a branch"),
+        base: p::Branch::new("main").expect("a branch"),
+        title: "Fix it".to_string(),
+        body: p::Body::Text("The body.".to_string()),
+        draft: false,
+        closes: vec![],
+    };
+    for (read_only, method, args, change) in [
+        (
+            true,
+            "comment-change",
+            encode(&(ch(4), "x", Vec::<p::Marker>::new())),
+            None,
+        ),
+        (true, "open-change", encode(&(&new,)), Some("Fix it")),
+    ] {
+        let mut e = edge(served.dir().to_path_buf(), Who::Cycle);
+        e.rules = Some(Arc::new(Rules::new(3, read_only)));
+        e.own = Arc::new(Own::new(home.path().to_path_buf()));
+        let mut c = Container::on(e);
+        c.ask(Port::CodeHostWrites, method, args.expect("encodes"));
+        let end = c.until_end();
+        assert_eq!(end.last().and_then(|b| b.text("why")), Some("read-only"));
+        c.close();
+        let kept = kept();
+        assert_eq!(kept.as_ref().map(|c| c["title"].as_str().unwrap()), change);
+        if let Some(kept) = kept {
+            assert_eq!(kept["branch"], "feature/issue-3");
+            assert!(kept["body"].as_str().unwrap().starts_with("The body."));
+        }
+    }
+    assert_eq!(wrote(&w), vec![]);
+}
+
 /// A cycle's session with no rules writes nothing; its reads go on.
 #[test]
 fn a_cycle_without_rules_writes_nothing() {
     let host = Host::start();
-    let mut e = edge(host.dir.clone(), Who::CycleMerge);
+    let mut e = edge(host.dir.clone(), Who::Cycle);
     e.rules = None;
     let mut c = Container::on(e);
     c.ask(Port::BlueprintWrites, "comment", comment_args(3, "x"));

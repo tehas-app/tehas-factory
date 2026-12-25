@@ -7,6 +7,7 @@
 use tehas_adapter_api::frame::Item;
 use tehas_forge_supervise::edge::{rides, serve_one, Edge, CALL_BOUND};
 use tehas_forge_supervise::lend::{Upstream as Lends, Who};
+use tehas_forge_supervise::merges::{Kept, Merges, Sending};
 use tehas_forge_supervise::rules::Rules;
 use tehas_forge_supervise::wire::{self, Ask, Cause as Rule, Reply};
 use tehas_ports::fake::{BlueprintsOp, CodeHostOp, Fault as Ends, Faulty, Op, RunsOp};
@@ -64,6 +65,7 @@ const EDIT: Op = Op::Blueprints(BlueprintsOp::Edit);
 const COMMENT: Op = Op::Blueprints(BlueprintsOp::Comment);
 const CHANGE: Op = Op::CodeHost(CodeHostOp::OpenChange);
 const RUNS: Op = Op::Runs(RunsOp::Recent);
+const MERGE: Op = Op::CodeHost(CodeHostOp::MergeAs);
 
 /// A host with an upstream, and the requests that upstream read.
 struct Road {
@@ -87,13 +89,14 @@ fn road_of(answers: &'static [&'static [u8]], requests: usize, end: Option<Ends>
     cfg.upstream = Some(up.clone());
     let world = World::same_item()
         .blueprint(9, |b| b.title("t").body("b").author("alice"))
+        .change(50, "work", |c| c.title("work"))
         .with_account("pat", p::AccountKind::Person, p::Standing::Write)
         .person("pat", "pat");
     world.push("follow-up", "a commit", "alice");
     let fake = world.clone();
     let make = move |desk: &Desk| {
         let mut site = Faulty::new(FakeSite::new(&fake));
-        for op in [OPEN, EDIT, COMMENT, CHANGE, RUNS] {
+        for op in [OPEN, EDIT, COMMENT, CHANGE, RUNS, MERGE] {
             for n in 1..=4 {
                 let (desk, up) = (desk.clone(), up.clone());
                 site = site.when(op, n, move |_| requested(&desk, up.clone(), requests));
@@ -123,7 +126,7 @@ fn edge(road: &Road, who: Who, read_only: bool, to: Vec<IpAddr>) -> Edge {
         bound: CALL_BOUND,
         held: Arc::default(),
         rules: Some(Arc::new(Rules::new(3, false))),
-        merges: None,
+        merges: Some(Arc::new(Sends)),
         pin: Ok(None),
         own: Arc::default(),
         read_only: false,
@@ -202,6 +205,29 @@ fn runs() -> (Port, &'static str, Item) {
     let one = std::num::NonZeroU32::new(1).expect("one");
     let args = tehas_adapter_api::typed::encode(&(p::RunFilter::default(), one)).expect("encodes");
     (Port::Runs, "recent", args)
+}
+
+fn merge() -> (Port, &'static str, Item) {
+    let head = p::CommitId::new("0123456789abcdef0123456789abcdef01234567").expect("a commit");
+    let no = p::ChangeNo::new(50).expect("a number");
+    let how = p::MergeHow::Squash;
+    let args = tehas_adapter_api::typed::encode(&(no, head, "main", how, None::<String>, false));
+    (Port::CodeHostWrites, "merge-as", args.expect("encodes"))
+}
+
+fn merged(answer: &Item) -> bool {
+    type Left = p::Got<Option<p::Branch>>;
+    tehas_adapter_api::typed::decode::<Left>(answer).is_ok_and(|got| got.is_ok())
+}
+
+/// A journal that sends each merge.
+struct Sends;
+
+impl Merges for Sends {
+    fn merge(&self, _: &p::Write, _: Instant, send: Sending<'_>) -> Kept {
+        let _ = send();
+        Kept::Asked
+    }
 }
 
 /// The scope word of each request the upstream read, in order; no request
@@ -315,23 +341,28 @@ fn a_refused_lend_is_answered_as_the_session_and_counted_once() {
     }
 }
 
-/// A session with the merge grant goes under no other word, its reads
-/// included, and a cycle's issue write under none but its own.
+/// A cycle's merge and its issue write go under no word but their own. The
+/// reads of the same cycle still fall to `session` where the lend is refused.
 #[test]
-fn a_merge_grants_calls_and_an_issue_write_go_once() {
+fn a_cycles_merge_and_its_issue_write_go_once() {
     for refusal in [
         &[PERMISSIONS_ANSWER, FINE_ANSWER] as &'static [&'static [u8]],
         &[SCOPE_ANSWER, FINE_ANSWER],
     ] {
-        for (who, ask, word) in [
-            (Who::CycleMerge, change(), "cycle-lend"),
-            (Who::CycleMerge, runs(), "cycle-lend"),
-            (Who::Cycle, issue(), "cycle-issues"),
-        ] {
+        for (ask, word) in [(merge(), "cycle-lend"), (issue(), "cycle-issues")] {
             let road = road(refusal, true);
-            asked(edge(&road, who, false, here()), vec![ask]);
+            let ends = asked(edge(&road, Who::Cycle, false, here()), vec![ask]);
+            assert!(!matches!(ends[0], Reply::Answer(ref a) if merged(a)));
             assert_eq!(words(&road), [word]);
         }
+        let road = road(refusal, false);
+        let ends = asked(
+            edge(&road, Who::Cycle, false, here()),
+            vec![runs(), merge()],
+        );
+        assert!(matches!(ends[0], Reply::Answer(_)), "{:?}", ends[0]);
+        assert_eq!(words(&road)[..2], ["cycle-lend", "session"]);
+        assert!(!words(&road)[2..].iter().any(|word| word == "session"));
     }
 }
 

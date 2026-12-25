@@ -3,6 +3,7 @@
 //! becomes of the row.
 
 use super::*;
+use crate::lend::MERGE;
 
 const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
 
@@ -40,6 +41,19 @@ fn asks() -> [(&'static str, Item, p::Write); 2] {
     ]
 }
 
+/// The merge a cycle asks.
+pub(super) fn merge_as() -> (&'static str, Item, p::Write) {
+    let [_, one] = asks();
+    one
+}
+
+/// The merges `who` may ask: a cycle's is the one that names its base.
+fn asks_of(who: &Who) -> Vec<(&'static str, Item, p::Write)> {
+    let all = asks().into_iter();
+    all.filter(|(method, ..)| *who != Who::Cycle || *method == MERGE)
+        .collect()
+}
+
 /// `who`'s edge on `host`, its merges through `book`.
 fn on(host: &Host, who: Who, book: &Arc<Book>) -> Edge {
     Edge {
@@ -74,15 +88,15 @@ fn unsent_end(sent: p::Sent, rule: Cause) -> Body {
     Body::read(&bytes[4..], 0, 0).expect("a body").0
 }
 
-/// A merge of a cycle with the grant and of a person's session is given to
+/// A merge of a cycle and of a person's session is given to
 /// the journal as it was asked, and its call goes only as the journal sends
 /// it. A merge the journal does not record is not sent, and neither is one
 /// it holds: the first is told not sent, the second maybe, for the earlier
 /// one may be made, each with its rule. A session with no journal sends none.
 #[test]
 fn no_merge_goes_to_the_host_but_by_the_journals_send() {
-    for who in [Who::CycleMerge, pat()] {
-        for (method, args, write) in asks() {
+    for who in [Who::Cycle, pat()] {
+        for (method, args, write) in asks_of(&who) {
             let host = Host::start();
             let book = Book::new(Kept::Asked);
             ended(on(&host, who.clone(), &book), method, args.clone());
@@ -154,7 +168,10 @@ fn a_merge_that_was_sent_is_answered_as_the_site_answered() {
     ];
     for (method, end, settles) in ends {
         let args = asks().into_iter().find(|a| a.0 == method).expect("one").1;
-        for who in [Who::CycleMerge, pat()] {
+        for who in [Who::Cycle, pat()] {
+            if who == Who::Cycle && method != MERGE {
+                continue;
+            }
             let mut heard = Vec::new();
             for says in [Kept::Asked, Kept::Unrecorded, Kept::Held] {
                 let host = Host::ending(vec![(method, end.clone())]);
@@ -193,7 +210,7 @@ fn a_merge_whose_connection_breaks_may_be_made() {
     let (method, args, _) = asks()[1].clone();
     let e = Edge {
         merges: Some(book.clone()),
-        ..edge(dir.clone(), Who::CycleMerge)
+        ..edge(dir.clone(), Who::Cycle)
     };
     let (end, _) = ended(e, method, args);
     assert_eq!(end.text("outcome"), Some("unavailable"));
@@ -217,10 +234,10 @@ fn a_merge_whose_connection_breaks_may_be_made() {
 /// sent, not as unknown, and the container hears what it hears of any write.
 #[test]
 fn a_merge_the_pin_stops_settles_as_not_sent() {
-    for (method, args, _) in asks() {
+    for (method, args, _) in asks_of(&Who::Cycle) {
         let host = Host::start();
         let book = Book::new(Kept::Asked);
-        let mut e = on(&host, Who::CycleMerge, &book);
+        let mut e = on(&host, Who::Cycle, &book);
         e.pin = Err("unread".to_string());
         let (end, _) = ended(e, method, args);
         assert_eq!(end.text("outcome"), Some("unread"));
@@ -246,7 +263,7 @@ fn a_journal_that_is_late_sends_nothing() {
     let host = Host::start();
     let (method, args, _) = asks()[1].clone();
     let book = Book::saying(Kept::Asked, Kept::Asked, Duration::from_secs(4));
-    let e = on(&host, Who::CycleMerge, &book);
+    let e = on(&host, Who::Cycle, &book);
     let ask = Ask {
         port: Port::CodeHostWrites,
         method: method.to_string(),
@@ -269,7 +286,7 @@ fn a_journal_that_is_late_sends_nothing() {
 /// though the write as a whole has longer.
 #[test]
 fn a_merges_call_ends_within_the_sends_time() {
-    for who in [Who::CycleMerge, pat()] {
+    for who in [Who::Cycle, pat()] {
         let host = Host::start();
         let (method, args, _) = asks()[1].clone();
         let mut e = on(&host, who, &Book::new(Kept::Asked));
@@ -285,32 +302,224 @@ fn a_merges_call_ends_within_the_sends_time() {
     }
 }
 
-/// A read-only run, a session without the grant and a cycle past its count
-/// are refused before the journal is asked.
+/// `merge` of a cycle and any merge of a turn are refused before the journal
+/// is asked, and so is a cycle past its count.
 #[test]
 fn a_merge_that_is_refused_asks_the_journal_nothing() {
-    for (method, args, _) in asks() {
-        let host = Host::start();
-        let book = Book::new(Kept::Asked);
-        for who in [Who::Cycle, Who::Turn] {
-            let (end, _) = ended(on(&host, who, &book), method, args.clone());
-            assert_eq!(end.text("outcome"), Some("forbidden"));
-        }
-        let mut cycle = on(&host, Who::CycleMerge, &book);
-        cycle.rules = Some(Arc::new(Rules::new(3, true)));
-        let mut person = on(&host, pat(), &book);
-        person.read_only = true;
-        for e in [cycle, person] {
-            let (end, _) = ended(e, method, args.clone());
+    let host = Host::start();
+    let book = Book::new(Kept::Asked);
+    let [(plain, plain_args, _), (method, args, _)] = asks();
+    for (who, method, args) in [
+        (Who::Cycle, plain, &plain_args),
+        (Who::Turn, plain, &plain_args),
+        (Who::Turn, method, &args),
+    ] {
+        let (end, _) = ended(on(&host, who, &book), method, args.clone());
+        assert_eq!(end.text("outcome"), Some("forbidden"));
+    }
+    let spent = Rules::new(3, false);
+    spent.hold().expect("held").run = rules::MAX_WRITES;
+    let mut cycle = on(&host, Who::Cycle, &book);
+    cycle.rules = Some(Arc::new(spent));
+    let (end, _) = ended(cycle, method, args);
+    assert_eq!(end.text(wire::RULE), Some("spent"));
+    assert_eq!(book.seen().len(), 0);
+    assert_eq!(host.calls(plain).len() + host.calls(method).len(), 0);
+}
+
+/// On a read-only instance a merge has no row and sends nothing: a cycle's
+/// not even an open, so nothing leaves such an instance under the grant.
+#[test]
+fn a_read_only_instance_merges_nothing() {
+    let book = Book::new(Kept::Asked);
+    for who in [Who::Cycle, pat()] {
+        for (method, args, _) in asks_of(&who) {
+            let host = Host::start();
+            let mut e = on(&host, who.clone(), &book);
+            e.rules = Some(Arc::new(Rules::new(3, true)));
+            e.read_only = true;
+            let (end, _) = ended(e, method, args);
             assert_eq!(end.text("why"), Some("read-only"), "{end:?}");
+            assert_eq!(host.seen().len(), 0, "{who:?} {method}");
         }
-        let spent = Rules::new(3, false);
-        spent.hold().expect("held").run = rules::MAX_WRITES;
-        let mut cycle = on(&host, Who::CycleMerge, &book);
-        cycle.rules = Some(Arc::new(spent));
-        let (end, _) = ended(cycle, method, args.clone());
-        assert_eq!(end.text(wire::RULE), Some("spent"));
-        assert_eq!(book.seen().len(), 0);
-        assert_eq!(host.calls(method).len(), 0);
+    }
+    assert_eq!(book.seen().len(), 0);
+}
+
+/// On one connection of a cycle the merge alone goes under the merge grant,
+/// by its scope word and by the actor its handle is opened as. The writes
+/// beside it, before and after, go on a handle of the cycle's own.
+#[test]
+fn the_merge_shares_no_handle_and_no_word_with_a_cycles_other_calls() {
+    let host = Host::start();
+    let (method, args, _) = asks_of(&Who::Cycle).remove(0);
+    let mut c = Container::on(on(&host, Who::Cycle, &Book::new(Kept::Asked)));
+    let draft = || encode(&(ch(50), true)).expect("encodes");
+    c.ask(Port::CodeHostWrites, "set-draft", draft());
+    c.until_end();
+    c.ask(Port::CodeHostWrites, method, args);
+    c.until_end();
+    c.ask(Port::CodeHostWrites, "set-draft", draft());
+    c.until_end();
+    c.ask(Port::CodeHost, "facts", Item::Null);
+    c.until_end();
+    c.close();
+
+    let handle = |call: &Body| call.get("handle").map(|h| format!("{h:?}"));
+    let drafts = host.calls("set-draft");
+    let merge = &host.calls(method)[0];
+    assert_eq!(merge.text("scope"), Some("cycle-merge"));
+    assert_eq!(drafts.len(), 2);
+    for draft in &drafts {
+        assert_eq!(draft.text("scope"), Some("cycle"));
+        assert_ne!(handle(draft), handle(merge));
+    }
+    let grant = encode(&p::Actor::Ours(p::Scope::CycleMerge)).expect("encodes");
+    let opens = host.calls("open");
+    let under: Vec<&Body> = opens
+        .iter()
+        .filter(|open| open.get("by").as_ref() == Some(&grant))
+        .collect();
+    assert_eq!(under.len(), 1, "one open under the grant: {opens:?}");
+    assert_eq!(under[0].text("scope"), Some("cycle-merge"));
+    let others = opens.iter().filter(|o| o.text("scope") == Some("cycle"));
+    assert_eq!(others.count(), opens.len() - 1);
+}
+
+/// The arguments of a squash of change `no` at `head` into `base`.
+pub(super) fn squash(no: u64, head: &p::CommitId, base: &str) -> Item {
+    let how = p::MergeHow::Squash;
+    encode(&(ch(no), head, base, how, None::<String>, false)).expect("encodes")
+}
+
+/// The typed answer of a `merge-as`, or its outcome word and its reason.
+pub(super) fn answer(end: &[Body]) -> Result<Option<p::Branch>, String> {
+    let last = end.last().ok_or("no end")?;
+    if let Some(item) = last.get("ok") {
+        let got: p::Got<Option<p::Branch>> = decode(&item).map_err(|e| format!("{e:?}"))?;
+        return got.map_err(|o| format!("{o:?}"));
+    }
+    let word = |name: &str| last.text(name).unwrap_or("none").to_string();
+    Err(format!("{} {}", word("outcome"), word("why")))
+}
+
+/// The changes `world` merged, in order.
+pub(super) fn of(world: &World) -> Vec<u64> {
+    let wrote = world.wrote().into_iter();
+    wrote
+        .filter_map(|w| match w.what {
+            p::Write::MergeAs { no, .. } | p::Write::Merge { no, .. } => Some(no.get()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A cycle's one merge through a real host, over a site that keeps each call
+/// it was asked.
+struct Real {
+    world: World,
+    site: Arc<Faulty<FakeSite>>,
+    served: Served,
+}
+
+impl Real {
+    fn over(world: World) -> Real {
+        let site = Arc::new(Faulty::new(FakeSite::new(&world)));
+        let served = Served::temp(site.clone()).expect("served");
+        Real {
+            world,
+            site,
+            served,
+        }
+    }
+
+    /// The end of a cycle's merge of change 50 at `head`, its project held to
+    /// `pin`.
+    fn merge(
+        &self,
+        pin: Option<p::ProjectId>,
+        head: &p::CommitId,
+    ) -> Result<Option<p::Branch>, String> {
+        let mut c = Container::on(Edge {
+            pin: Ok(pin),
+            ..edge(self.served.dir().to_path_buf(), Who::Cycle)
+        });
+        c.ask(Port::CodeHostWrites, MERGE, squash(50, head, "main"));
+        let end = c.until_end();
+        c.close();
+        answer(&end)
+    }
+
+    fn asked(&self) -> Vec<Op> {
+        self.site.asked().into_iter().map(|c| c.op).collect()
+    }
+}
+
+/// A cycle's `merge-as` goes to the instance's own project alone: where the
+/// name reaches a project of another id than the one on record it is refused
+/// as `unread inconsistent`, with the project's id read and nothing merged.
+/// Under the id on record the same merge goes through.
+#[test]
+fn a_cycles_merge_as_against_another_projects_id_is_refused() {
+    let real = Real::over(site_world());
+    let head = real.world.head("work").expect("a head");
+    let recorded = p::ProjectId::new("recorded");
+    let end = real.merge(Some(recorded), &head);
+    assert_eq!(end, Err("unread inconsistent".to_string()));
+    assert_eq!(of(&real.world), [0; 0]);
+    assert_eq!(real.asked(), [Op::CodeHost(CodeHostOp::Facts)]);
+
+    let ours = real.world.project_id();
+    assert_eq!(real.merge(Some(ours), &head), Ok(None));
+    assert_eq!(of(&real.world), [50]);
+}
+
+/// A cycle's `merge-as` is of the exact commit it names: once the branch has
+/// another head it is refused as moved and nothing is merged, and the new
+/// head is merged only where a merge names it.
+#[test]
+fn a_cycles_merge_as_at_a_moved_head_merges_nothing() {
+    let real = Real::over(site_world());
+    let seen = real.world.head("work").expect("a head");
+    let moved = real.world.push("work", "more work", "alice");
+    assert_ne!(seen, moved);
+    let end = real.merge(None, &seen);
+    assert_eq!(end, Err("Conflict(HeadMoved)".to_string()));
+    assert_eq!(of(&real.world), [0; 0]);
+
+    assert_eq!(real.merge(None, &moved), Ok(None));
+    let wrote = real.world.wrote();
+    let heads: Vec<_> = wrote
+        .iter()
+        .filter_map(|w| match &w.what {
+            p::Write::MergeAs { head, .. } => Some(head),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(heads, [&moved]);
+}
+
+/// Whether the repository lets a cycle merge is the repository's own affair,
+/// read by the runner in the container: a merge a cycle asks is served the
+/// same where the repository has no word of it, says no and says yes, and the
+/// site is asked who opened the change and for the merge, no file of the
+/// repository. That no source names the word is `containment.rs`'s law
+/// (console/forge/tests/laws).
+#[test]
+fn a_cycles_merge_asks_nothing_of_the_repository_and_decides_nothing_by_it() {
+    for says in [None, Some("false"), Some("true")] {
+        let real = Real::over(site_world());
+        if let Some(says) = says {
+            let text = format!("{{\"autoMerge\": {says}}}");
+            for branch in ["main", "work"] {
+                let world = &real.world;
+                world.put_file(branch, ".pi/work.json", text.as_bytes());
+            }
+        }
+        let head = real.world.head("work").expect("a head");
+        assert_eq!(real.merge(None, &head), Ok(None), "{says:?}");
+        assert_eq!(of(&real.world), [50], "{says:?}");
+        let asked = [CodeHostOp::Change, CodeHostOp::MergeAs].map(Op::CodeHost);
+        assert_eq!(real.asked(), asked, "{says:?}");
     }
 }

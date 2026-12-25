@@ -290,6 +290,8 @@ case " $* " in
   *"-x /usr/local/bin/tehas-git-credential "*)
     [ ! -e "$T/helper.absent" ] || exit 1
     exit 0 ;;
+  # What gh is in the image: the answer in $T/image.gh, no switch without one.
+  *" -c [ -x /opt/tehas/forge/cli-switch "*) exit "$(cat "$T/image.gh" 2>/dev/null || echo 3)" ;;
 esac
 prev=""
 for a in "$@"; do

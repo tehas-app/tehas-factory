@@ -3321,6 +3321,9 @@ fn an_app_token_session_is_answered_on_forge_sock_as_the_session() {
     assert!(fs::symlink_metadata(&sock).is_err(), "the socket is gone");
     assert_eq!(read(d.t().join("calls/forge.seen")), "served\n");
     assert_eq!(read(d.t().join("calls/marks.seen")), "", "no mark is set");
+    // A session keeps the kit's gh, and nothing is asked for it.
+    let args = d.session_args();
+    assert!(!args.iter().any(|w| w.contains("TEHAS_GH")), "{args:?}");
     forge::all_as_the_session(&forge::forge_calls(&stand.site));
     // The read above was lent the lend's token (a call lent none is
     // answered signed-out, and none was): it, and the

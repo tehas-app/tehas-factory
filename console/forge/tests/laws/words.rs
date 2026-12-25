@@ -190,6 +190,26 @@ fn the_supervisors_own_refusals_claim_no_answer_of_the_host() {
     }
 }
 
+/// A merge that is refused names each right it needs, whichever way it was
+/// answered; the other writes keep their words.
+#[test]
+fn a_forbidden_merge_names_the_rights_it_needs() {
+    let merge = call(Port::CodeHostWrites, "merge-as");
+    for form in [Form::Frame, Form::Typed] {
+        let said = words(&merge, &end(Outcome::Forbidden, form));
+        for part in [
+            "did not merge #7",
+            "a pull request that the App opened",
+            "Contents and Pull requests write",
+            "Actions, Checks and Commit statuses read",
+        ] {
+            assert!(said.contains(part), "{said}");
+        }
+    }
+    let other = call(Port::CodeHostWrites, "comment-change");
+    assert!(!words(&other, &end(Outcome::Forbidden, Form::Frame)).contains("merge"));
+}
+
 #[test]
 fn a_write_that_may_be_made_says_so() {
     let maybe = Outcome::Unavailable {
