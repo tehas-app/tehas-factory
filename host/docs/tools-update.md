@@ -258,15 +258,14 @@ same.
    sets when the target's sandbox image does not run on that line: such a line
    gives the host the target's programs with no image that can run them, and
    every issue started is parked. From 2.4 the image runs the lean driver, so
-   the line is `release:2` or one of its minors from 2.2 on; an older line, a later one and
-   a bare `release` are refused (the pi-rukas row of the
+   the line is `release:2` or one of its minors from 2.2 on; an older line, a
+   later one and a bare `release` are refused (the pi-rukas row of the
    [update contract](/contract)). 2.1 to 2.3 take a line from 0.17 up to 1.0,
    and 2.2 and 2.3 refuse a later one, also on the way back. The refusal names
    the line to set, or you can drop the line and follow the pin the target
    ships with.
    It stops with 78 with nothing fetched and nothing switched.
-   `branch:` and `commit:` stand: whether their pi-rukas runs is
-   what the sandbox build asks the base image itself;
+   `branch:` and `commit:` name no line, so step 5 judges them;
 2. download `tehas-factory-<version>-linux-<arch>.tar.gz`, its `.sha256` and its
    `.minisig`, unless that version is still on the host. For a version before
    v2.2.0-alpha.8 the file is `tehas-<version>-linux-<arch>.tar.gz`, the older
@@ -295,7 +294,17 @@ same.
    update with 1, nothing switched. From 2.1 the check also refuses the
    pi-rukas line of step 1, so the first update from 2.0, which the 2.0
    console runs with no step 1 of its own, still stops here with the line to
-   set and nothing switched. A `TEHAS_` key in `instance.env` that the
+   set and nothing switched. From 2.4 it also reads the version of the
+   pi-rukas that a `commit:` or a `branch:` in `instance.env` names, in the
+   host's clone of pi-rukas, and fetches the commit there when the clone lacks
+   it. One older than v2.2.0, or one whose version cannot be read, stops the
+   update with 78 before anything is switched and before an image is built,
+   and the running factory goes on as it was. The message names the setting,
+   v2.2.0 as the oldest that works, and what to write: `release:2.2`, a commit
+   or a branch of v2.2.0 or later, or no line at all, which follows the pin of
+   the release. When the version cannot be read, for one because GitHub does
+   not answer, the message says why and to try again. A `TEHAS_` key in
+   `instance.env` that the
    version never names is warned about, and a key the version's tree could not
    be searched for is named in a warning of its own;
 6. ask that version's own `libexec/store` whether it reads this host's store,

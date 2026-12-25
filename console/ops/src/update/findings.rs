@@ -80,10 +80,17 @@ pub fn verb(given: &[String]) -> u8 {
     };
     let me = Me::this_account();
     let mut warned = Vec::new();
-    let found = findings(settings::this_environment(), &me, bash, |vars| {
+    let mut loaded = None;
+    let mut found = findings(settings::this_environment(), &me, bash, |vars| {
         settings::load_keeping_warnings(vars, uid, bash, &mut warned)
-            .map_err(|line| format!("tehas: {line}"))
+            .map_err(|line| format!("tehas: {line}"))?;
+        loaded = Some(vars.clone());
+        Ok(())
     });
+    // Last, and not in `findings`: it may ask upstream.
+    if found.is_empty() {
+        found.extend(loaded.as_ref().and_then(crate::rukas::too_old));
+    }
     for line in &warned {
         say(&format!("{WARNING}{line}"));
     }

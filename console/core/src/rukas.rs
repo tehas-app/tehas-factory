@@ -90,6 +90,13 @@ pub const LINES_BEFORE_LEAN: Lines = Lines {
     follow: "release:1.0",
 };
 
+/// Whether `version`, as in 2.2.0, is on the floor of [`LINES`] or later.
+pub fn from_floor(version: &str) -> bool {
+    let mut parts = version.split('.').map(|p| digits(p).unwrap_or(0));
+    let mut next = || parts.next().unwrap_or(0);
+    (next(), next()) >= LINES.floor
+}
+
 /// Where the newest release that a `PI_RUKAS_FOLLOW` can name lies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reach {
@@ -101,9 +108,9 @@ pub enum Reach {
 }
 
 /// `release` can name any line and `release:<major>` any minor of its own.
-/// `branch:` and `commit:` name no line: the sandbox build asks their base
-/// image what it supports (host/sandbox/build.sh). A line of another shape is
-/// the settings rule's to refuse.
+/// `branch:` and `commit:` name no line: the settings check of an update reads
+/// the version at their commit (console/ops/src/rukas.rs, `too_old`). A line of
+/// another shape is the settings rule's to refuse.
 pub fn reach(follow: &str, lines: &Lines) -> Reach {
     let newest = match follow.strip_prefix("release:") {
         Some(line) if line_shaped(line) => {
