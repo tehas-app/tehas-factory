@@ -65,7 +65,7 @@ TEHAS_PINWORLD_DIR="$stage" cargo nextest run --locked \
 rc=$?
 cat "$laws"
 if [ "$rc" != 0 ]; then
-  echo "a law of the readers fell on the staged release" >&2
+  echo "a law of the readers fell on the staged release, or the tree does not build: see above" >&2
   exit "$rc"
 fi
 for law in \
@@ -76,6 +76,7 @@ for law in \
   host::plugin_laws_tests::the_published_component_narrows_the_changes_by_marks_and_numbers; do
   if ! grep -qE "PASS.*${law}[[:space:]]*$" "$laws"; then
     echo "the law of the readers did not run: it skipped, or it is absent: $law" >&2
+    echo "  put it back; if it was renamed or taken out on purpose, change its name in both lists" >&2
     exit 1
   fi
 done
@@ -86,7 +87,7 @@ TEHAS_PINWORLD_DIR="$stage" cargo nextest run --locked \
 rc=$?
 cat "$laws"
 if [ "$rc" != 0 ]; then
-  echo "a law of the pinned component fell: the component is not of this world" >&2
+  echo "a law of the pinned component fell, or the tree does not build: see above" >&2
   exit "$rc"
 fi
 missing=0
@@ -169,6 +170,7 @@ for law in "$agent" "$memory" \
   "$person::the_person_me_goes_whole_on_its_person_row_alone"; do
   if ! grep -qE "PASS.*${law}[[:space:]]*$" "$laws"; then
     echo "the law of the rig is absent from the run: $law" >&2
+    echo "  put it back; if it was renamed or taken out on purpose, change its name in this list" >&2
     missing=1
   fi
 done

@@ -313,3 +313,5 @@ repository's contract files were on a work branch when the instance was set up.
   yet. Only a branch in the product repository gets one, and only when an
   owner, member or collaborator opened the pull request. See
   [Previews](/edge).
+- The plugin's reading of an issue's edit history is not yet tested on the
+  component; tehas-app/tehas-factory#4606 has it.

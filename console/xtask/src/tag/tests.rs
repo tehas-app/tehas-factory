@@ -3037,15 +3037,15 @@ const RUN_BY_NOBODY: [(&str, &str); 4] = [
         "writes the committed proof: by hand, when the bytes change",
     ),
     (
-        "the_release_read_of_a_setups_child_reaches_its_host",
+        "setup::tests::the_release_read_of_a_setups_child_reaches_its_host",
         "reaches the network from an optimized release: by hand",
     ),
     (
-        "the_component_beside_the_program_is_the_pinned_one",
+        "setup::tests::the_component_beside_the_program_is_the_pinned_one",
         "reads an optimized release: by hand, beside the two that do",
     ),
     (
-        "the_made_up_code_leaves_the_setups_own_opener_and_comes_back_forbidden",
+        "setup::tests::the_made_up_code_leaves_the_setups_own_opener_and_comes_back_forbidden",
         "reaches the network from an optimized release: by hand",
     ),
 ];
@@ -3062,43 +3062,83 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// The names that the lists of `script` hold, with the module that a
+/// `name=` line gives a word like `$name`.
+fn listed(script: &str) -> Vec<String> {
+    let lines: Vec<&str> = script.lines().filter(|l| !l.starts_with('#')).collect();
+    let mut text = lines.join("\n");
+    for (name, module) in lines.iter().filter_map(|l| l.split_once('=')) {
+        if module.contains("::") && !module.contains(['$', ' ', '"']) {
+            text = text.replace(&format!("${name}::"), &format!("{module}::"));
+        }
+    }
+    text.split(|c: char| !c.is_alphanumeric() && !"_:".contains(c))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The ignored tests of the file at `at` under console/, as nextest names
+/// them with their modules, and the line that marks each. rustfmt sets a
+/// module's closing brace at the module's own indent.
+fn ignored(at: &str, text: &str) -> Vec<(String, String)> {
+    let file = at.split_once("src/").map_or("", |(_, f)| f);
+    let file = file.trim_end_matches(".rs").trim_end_matches("/mod");
+    let mut of: Vec<(usize, &str)> = file
+        .split('/')
+        .filter(|m| !["", "lib", "main"].contains(m))
+        .map(|m| (usize::MAX, m))
+        .collect();
+    let (mut out, mut mark) = (Vec::new(), None);
+    for line in text.lines() {
+        let code = line.trim_start();
+        let depth = line.len() - code.len();
+        let module = code.strip_suffix(" {").and_then(|c| c.split_once("mod "));
+        if code == "}" && of.last().is_some_and(|(d, _)| *d == depth) {
+            of.pop();
+        } else if code.starts_with("#[ignore")
+            || (code.starts_with("#[cfg_attr(") && code.contains(" ignore"))
+        {
+            mark = Some(code);
+        } else if let Some(("" | "pub " | "pub(super) " | "pub(crate) ", name)) = module {
+            of.push((depth, name));
+        } else if let (Some(by), Some((_, rest))) = (mark, code.split_once("fn ")) {
+            let mut name: Vec<&str> = of.iter().map(|(_, m)| *m).collect();
+            name.push(rest.split('(').next().unwrap());
+            out.push((name.join("::"), by.to_string()));
+            mark = None;
+        }
+    }
+    assert!(mark.is_none(), "{at}: a mark over no test");
+    out
+}
+
 /// An ignored test is green in no whole run and red in none, so each has a
-/// script that runs it, by the setting its reason names, or a row above.
+/// script that names it with its module, by the setting its reason names, or
+/// a row above.
 #[test]
 fn an_ignored_test_is_run_by_a_script_or_says_why_nobody_runs_it() {
     let console = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let script = fs::read_to_string(console.join("../scripts/pinworld-laws.sh")).unwrap();
-    let staged: Vec<&str> = script
-        .lines()
-        .filter(|l| !l.starts_with('#'))
-        .flat_map(|l| l.split(|c: char| !c.is_alphanumeric() && c != '_'))
-        .collect();
+    let names = |script: &str| {
+        listed(&fs::read_to_string(console.join("../scripts").join(script)).unwrap())
+    };
+    let (staged, plugin) = (names("pinworld-laws.sh"), names("plugin-laws.sh"));
     let mut files = Vec::new();
     sources(&console, &mut files);
     let (mut lost, mut by_hand) = (Vec::new(), Vec::new());
     for file in files {
-        let text = fs::read_to_string(&file).unwrap();
-        let mut lines = text.lines().map(str::trim_start);
-        while let Some(line) = lines.next() {
-            if !line.starts_with("#[ignore") {
-                continue;
-            }
-            let of = lines.find_map(|l| l.split_once("fn ")?.1.split_once('('));
-            let name = of.expect("a test under its mark").0.to_string();
-            let run = if line.contains("TEHAS_PINWORLD_DIR") {
-                staged.contains(&name.as_str())
-            } else if line.contains("TEHAS_PLUGIN_ADAPTER_") {
-                // scripts/plugin-laws.sh asks for this module but these names.
-                file.ends_with("host/plugin_laws_tests.rs")
-                    && !["the_published_", "the_staged_"]
-                        .iter()
-                        .any(|n| name.contains(n))
+        let at = file.strip_prefix(&console).unwrap().to_str().unwrap();
+        for (name, mark) in ignored(at, &fs::read_to_string(&file).unwrap()) {
+            let (run, place) = if mark.contains("TEHAS_PINWORLD_DIR") {
+                (staged.contains(&name), "scripts/pinworld-laws.sh")
+            } else if mark.contains("TEHAS_PLUGIN_ADAPTER_") {
+                (plugin.contains(&name), "scripts/plugin-laws.sh")
             } else {
                 by_hand.push(name.clone());
-                RUN_BY_NOBODY.iter().any(|(n, _)| *n == name)
+                let row = RUN_BY_NOBODY.iter().any(|(n, _)| *n == name);
+                (row, "RUN_BY_NOBODY, with the reason")
             };
             if !run {
-                lost.push(format!("{}: {name}", file.display()));
+                lost.push(format!("{name}: name it in {place}"));
             }
         }
     }
