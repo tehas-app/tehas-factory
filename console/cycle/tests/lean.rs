@@ -244,6 +244,38 @@ fn a_red_lean_draft_parks_and_says_why() {
     );
 }
 
+/// A protected branch: GitHub answers BLOCKED until a person approves, and
+/// lean 2.2 calls that a red check and the pull request a draft.
+#[test]
+fn a_lean_pull_request_that_lacks_only_an_approval_waits_for_a_merge() {
+    let r = ended("protected", 10, pr("OPEN", false), "lean");
+    assert_eq!(r.arm, "awaiting-merge");
+    let (added, comment) = said(&r);
+    assert_eq!(added, [Mark::State(State::AwaitingMerge)]);
+    assert!(
+        comment.contains("a person's approval or a required check that has not reported"),
+        "{comment}"
+    );
+    assert!(
+        comment.contains("before its last run of the full gate"),
+        "{comment}"
+    );
+
+    // GitHub's own word that it is a draft, and any other reason, still park.
+    let r = ended("protected", 10, pr("OPEN", true), "lean");
+    assert_eq!(r.arm, "handoff-parked");
+    for reason in ["is DIRTY", "is unreadable", "a check is BLOCKED"] {
+        let other = doc("protected").replace("is BLOCKED", reason);
+        let r = read("other", &other, 10, pr("OPEN", false), "lean");
+        assert_eq!(r.arm, "handoff-parked", "{reason}");
+        let (_, comment) = said(&r);
+        assert!(
+            comment.contains("GitHub does not show its pull request as a draft"),
+            "{comment}"
+        );
+    }
+}
+
 #[test]
 fn a_ready_claim_over_a_draft_state_is_not_taken() {
     let claim = doc("green").replace("\"prState\": \"ready\"", "\"prState\": \"draft\"");

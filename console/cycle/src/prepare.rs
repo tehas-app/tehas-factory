@@ -848,6 +848,26 @@ fn has_gate(tree: &str, branch: &str) -> bool {
         .is_empty()
 }
 
+/// Whether the repository lets lean merge: `"autoMerge": true` in its
+/// .pi/work.json, at the base's commit the clone was made at. What the branch
+/// of a pull request says there never counts, also when the cycle goes on with
+/// that branch. No file, no key and a file that cannot be read are all a no.
+fn lets_lean_merge(tree: &str, branch: &str) -> bool {
+    let file = git_out(tree, &["show", &format!("origin/{branch}:.pi/work.json")]);
+    serde_json::from_str::<Value>(&file).is_ok_and(|v| v["autoMerge"] == json!(true))
+}
+
+/// The container's -e options without the one that forbids lean to merge.
+fn may_merge(mut env: Vec<String>) -> Vec<String> {
+    if let Some(at) = env
+        .windows(2)
+        .position(|w| w[0] == "-e" && w[1] == sandbox::NO_MERGE)
+    {
+        env.drain(at..at + 2);
+    }
+    env
+}
+
 fn git_out(tree: &str, args: &[&str]) -> String {
     let mut words = vec!["git".to_string(), "-C".to_string(), tree.to_string()];
     words.extend(args.iter().map(|a| a.to_string()));
@@ -1327,6 +1347,9 @@ pub fn tree(home: &Path, t: &Tree, set: &mut Aside) -> i32 {
             "tehas work: {tree} holds what the last cycle left, or this start's clone when it left none, and {tree}.before-retry what the cycle before it left, if any"
         );
         return 78;
+    }
+    if lets_lean_merge(&tree, &t.branch) {
+        state["env"] = json!(may_merge(list(&state, "env")));
     }
     if let Some(rc) = continued(&state, &tree, &t.branch, depth) {
         return rc;

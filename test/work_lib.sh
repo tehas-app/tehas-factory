@@ -220,8 +220,7 @@ printf '%s\n' 'nap=$(command -pv sleep)' \
   'progress {"v":1,"kind":"log","message":"cycle"}' \
   'exit 0' >"$T/container-default"
 printf '[user]\n\tname = Test Bot\n\temail = bot@example.com\n' >"$T/home/.gitconfig"
-# caps_table <version> <verbs> <features>: the answer to --capabilities of a
-# runner on the contracts the tests read.
+# caps_table <version> <verbs> <features>: a runner's answer to --capabilities.
 caps_table() {
   jq -n --arg v "$1" --argjson verbs "$2" --argjson features "$3" \
     '{schemaVersion: 3, version: $v, commit: null,
@@ -231,7 +230,7 @@ caps_table() {
       + [("MAX_WORKSTREAMS", "VERIFY_TIMEOUT_MS", "INTEGRATION_VERIFY_TIMEOUT_MS", "VERIFY_SUITE_TIMEOUT_MS", "SUBAGENT_MODEL",
           "SUBAGENT_PROVIDER", "MODEL_<ROLE>", "PROVIDER_<ROLE>", "EXTRA_IMAGE_DIRS", "COMMENT_RETENTION",
           "HANDOFF_CHANNEL", "HANDOFF_TIMEOUT_MS", "CYCLE_DEADLINE", "VERIFY_CONCURRENCY",
-          "SPAWN_TIMEOUT_MS", "LEAN_DIRECT_LAND")
+          "SPAWN_TIMEOUT_MS", "LEAN_DIRECT_LAND", "LEAN_MERGE")
          | {name: "PI_ENSEMBLE_\(.)", scope: "cycle"}]
       + [{name: "PI_ENSEMBLE_SUBAGENT_MODE", scope: "internal"}]),
     features: $features}' >"$T/caps.json"
@@ -351,6 +350,7 @@ PI_ENSEMBLE_HANDOFF_CHANNEL
 PI_ENSEMBLE_HANDOFF_TIMEOUT_MS
 PI_ENSEMBLE_INTEGRATION_VERIFY_TIMEOUT_MS
 PI_ENSEMBLE_LEAN_DIRECT_LAND
+PI_ENSEMBLE_LEAN_MERGE
 PI_ENSEMBLE_MAX_WORKSTREAMS
 PI_ENSEMBLE_SANDBOX_MODE
 PI_ENSEMBLE_SPAWN_TIMEOUT_MS

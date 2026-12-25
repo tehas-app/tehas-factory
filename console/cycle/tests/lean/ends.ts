@@ -8,7 +8,8 @@
 // nopr are still the v0.14.53 documents this file's earlier version wrote:
 // 1.0 did not change what tehas reads from them. green is the document of a
 // real run of v2.2.0 with PI_ENSEMBLE_LEAN_DIRECT_LAND=1, its address changed
-// to the tests' own. continued is the
+// to the tests' own, and protected one of a run whose pull request GitHub
+// called BLOCKED with its checks passed. continued is the
 // answer of a refresh, `continuePrOutcome` of v2.0.5's
 // src/headless/work-lean-continue-pr.ts, given a result that went well.
 import { handbackBody, neededFromLog } from "../../src/lean/handback.ts";

@@ -1599,6 +1599,17 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     // into the pull request, ran its checks and pushed. Nothing landed, and
     // no review ran, so there is no cap and no word on one.
     let continued = lean && rc == 0 && status == "handoff" && !refreshed.is_empty();
+    // Lean calls a pull request a draft when GitHub answers BLOCKED, which is
+    // what a protected branch answers until a person approves. It gives this
+    // reason only once every check GitHub lists has ended and none has failed;
+    // a required check that never reported is not in the list. The word before
+    // it is GitHub's own name for the answer, which is not the report's to know.
+    let protected = lean
+        && rc == 10
+        && cap.is_empty()
+        && failure_from == "result"
+        && failure_kind == "verify"
+        && matches!(reason.split_once(' '), Some((_, "is BLOCKED")));
     // The word the end of a start that never ran carries. The park's reason and
     // the summary keep the status below, unless tehas has its own word for the
     // refusal, which wins: lean-refused, or plugin-files-changed for an exit 4.
@@ -1704,10 +1715,10 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
     } else if (continued
         || ((rc == 10 || rc == 11)
             && status == "handoff"
-            && waits_only_for_a_merge(&cap)
+            && (waits_only_for_a_merge(&cap) || protected)
             && review_held == "false"))
         && !pr.is_empty()
-        && !(lean && (pr_draft || pr_state != "ready"))
+        && !(lean && (pr_draft || (pr_state != "ready" && !protected)))
         && {
             r.asked.push("attention".into());
             match ask.attention() {
@@ -1723,6 +1734,8 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
         r.actions.push(to(State::AwaitingMerge));
         let again = if continued {
             " Lean merged the branch into it and ran its checks; it did not review it again."
+        } else if protected {
+            " The checks that reported passed, and GitHub holds it until it has what the branch's protection asks for, such as a person's approval or a required check that has not reported. Lean stopped there, before its last run of the full gate."
         } else {
             ""
         };
@@ -1760,7 +1773,7 @@ pub fn report(f: &Facts, ask: &mut dyn Ask) -> Report {
                 " Lean left its pull request a draft, so it does not wait only for a merge.{why}"
             );
         } else if lean && pr_state != "ready" {
-            why = format!(" Lean says its pull request is `{}`, not `ready`, so it does not wait only for a merge.{why}", if pr_state.is_empty() { "unknown" } else { &pr_state });
+            why = format!(" GitHub does not show its pull request as a draft, but lean says it is `{}`, not `ready`, so it does not wait only for a merge.{why}", if pr_state.is_empty() { "unknown" } else { &pr_state });
         } else if cap.is_empty() && !continued {
             why = " The result names no cap, so it is not taken for a pull request that waits only for a merge.".into();
         }

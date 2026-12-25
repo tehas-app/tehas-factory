@@ -116,6 +116,7 @@ fn work_caps() -> String {
         "VERIFY_CONCURRENCY",
         "SPAWN_TIMEOUT_MS",
         "LEAN_DIRECT_LAND",
+        "LEAN_MERGE",
     ]
     .iter()
     .map(|n| json!({"name": format!("PI_ENSEMBLE_{n}"), "scope": "cycle"}))
@@ -263,6 +264,7 @@ fn without_cycle_only(lines: &[String]) -> Vec<String> {
                     "VERIFY_CONCURRENCY",
                     "SPAWN_TIMEOUT_MS",
                     "LEAN_DIRECT_LAND",
+                    "LEAN_MERGE",
                 ]
                 .iter()
                 .any(|w| l.starts_with(&format!("PI_ENSEMBLE_{w}="))))

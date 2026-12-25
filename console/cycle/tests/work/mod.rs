@@ -94,6 +94,7 @@ PI_ENSEMBLE_HANDOFF_CHANNEL
 PI_ENSEMBLE_HANDOFF_TIMEOUT_MS
 PI_ENSEMBLE_INTEGRATION_VERIFY_TIMEOUT_MS
 PI_ENSEMBLE_LEAN_DIRECT_LAND
+PI_ENSEMBLE_LEAN_MERGE
 PI_ENSEMBLE_MAX_WORKSTREAMS
 PI_ENSEMBLE_SANDBOX_MODE
 PI_ENSEMBLE_SPAWN_TIMEOUT_MS
@@ -977,6 +978,7 @@ impl World {
                 "VERIFY_CONCURRENCY",
                 "SPAWN_TIMEOUT_MS",
                 "LEAN_DIRECT_LAND",
+                "LEAN_MERGE",
             ]
             .iter()
             .map(|n| json!({"name": format!("PI_ENSEMBLE_{n}"), "scope": "cycle"})),

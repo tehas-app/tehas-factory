@@ -1,0 +1,133 @@
+{
+ "schemaVersion": 5,
+ "buildCommit": null,
+ "buildVersion": "2.2.0",
+ "exitCode": 10,
+ "issues": [
+  {
+   "issue": 7,
+   "status": "handoff",
+   "stateFile": ".pi/lean-state/7.json",
+   "durationMs": 97651,
+   "steps": [
+    {
+     "step": "ready",
+     "startedAt": "2026-12-25T10:09:10.480Z",
+     "endedAt": "2026-12-25T10:09:10.585Z"
+    },
+    {
+     "step": "direct",
+     "startedAt": "2026-12-25T10:09:10.586Z",
+     "endedAt": "2026-12-25T10:09:41.655Z"
+    },
+    {
+     "step": "publish",
+     "startedAt": "2026-12-25T10:09:41.664Z",
+     "endedAt": "2026-12-25T10:09:42.088Z"
+    },
+    {
+     "step": "review",
+     "startedAt": "2026-12-25T10:09:42.089Z",
+     "endedAt": "2026-12-25T10:10:48.022Z"
+    },
+    {
+     "step": "ci",
+     "startedAt": "2026-12-25T10:10:48.023Z",
+     "endedAt": "2026-12-25T10:10:48.124Z"
+    },
+    {
+     "step": "handback",
+     "startedAt": "2026-12-25T10:10:48.125Z",
+     "endedAt": "2026-12-25T10:10:48.131Z"
+    }
+   ],
+   "exitCode": 10,
+   "resumable": false,
+   "driver": "lean",
+   "usage": {
+    "input": 82732,
+    "output": 11161,
+    "cacheRead": 826496,
+    "cacheWrite": 0,
+    "cost": 0,
+    "turns": 28,
+    "toolCalls": 55,
+    "toolErrors": 5,
+    "dispatches": 2,
+    "costFromProvider": false,
+    "byRole": {
+     "developer": {
+      "input": 35510,
+      "output": 2626,
+      "cacheRead": 304128,
+      "cacheWrite": 0,
+      "cost": 0,
+      "turns": 12,
+      "toolCalls": 26,
+      "toolErrors": 1,
+      "dispatches": 1,
+      "costFromProvider": false
+     },
+     "proof-reviewer": {
+      "input": 47222,
+      "output": 8535,
+      "cacheRead": 522368,
+      "cacheWrite": 0,
+      "cost": 0,
+      "turns": 16,
+      "toolCalls": 29,
+      "toolErrors": 4,
+      "dispatches": 1,
+      "costFromProvider": false
+     }
+    }
+   },
+   "branch": "lean/issue-7",
+   "prState": "draft",
+   "mergePermission": {
+    "caller": "never"
+   },
+   "failure": {
+    "kind": "verify",
+    "message": "mergeStateStatus is BLOCKED",
+    "step": "handoff",
+    "role": "proof-reviewer"
+   },
+   "prUrl": "https://fake.test/acme/widget/c/41",
+   "handoff": {
+    "channel": "host",
+    "marker": "<!-- pi-rukas:handoff issue=7 cap=none -->",
+    "labelApplied": false,
+    "labelSkipped": "host-channel",
+    "body": "<!-- pi-rukas:handoff issue=7 cap=none -->\n\nwork-lean: issue #7 is handed back — this is still needed:\n\n```text\nmergeStateStatus is BLOCKED\n```\n\nPR: https://fake.test/acme/widget/c/41"
+   },
+   "gates": {
+    "verify": [
+     {
+      "state": "ci",
+      "kind": "red",
+      "tiers": [
+       "full"
+      ],
+      "tiersTotal": 1,
+      "criteria": null,
+      "criteriaTotal": null,
+      "projectTestsRan": null,
+      "newlyFailing": null,
+      "newlyFailingTotal": null
+     }
+    ],
+    "review": {
+     "kind": "done"
+    },
+    "handback": {
+     "reason": "handback comment posted",
+     "head": "c7d7a390ae05d73403bc0cd55f8ce7bf5786f791",
+     "verified": false
+    }
+   },
+   "state": "handed-back",
+   "summary": "work-lean #7: handed-back (exit 10) — handback comment posted — base origin/main@d12c8e1125c7afdf623815ed079467d035dc8c78"
+  }
+ ]
+}

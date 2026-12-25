@@ -705,6 +705,26 @@ fn the_same_refresh_runs_on_an_image_that_verifies_a_continued_pull_requests_mer
 }
 
 #[test]
+fn a_refresh_takes_no_leave_to_merge_from_the_pull_requests_own_branch() {
+    let w = world("refresh-merge");
+    caps_fresh(&w);
+    w.caps_continue();
+    let u = &w.upstream;
+    git_out(u, &["checkout", "-q", "-b", "feature/grant"]);
+    let grant = r#"{"version": 1, "autoMerge": true}"#;
+    w.commit_upstream("the pull request", Some((".pi/work.json", grant)));
+    let head = git_out(u, &["rev-parse", "HEAD"]);
+    has(&git_out(u, &["show", "HEAD:.pi/work.json"]), "true");
+    git_out(u, &["checkout", "-q", "main"]);
+    w.fetched();
+    w.refresh_start(&head);
+    let r = w.work7();
+    assert_eq!(r.rc, 2, "{}", r.out);
+    has(&w.cycle_args().join(" "), "--continue-pr");
+    assert_eq!(env_lines(&w, MERGE), [NO_MERGE]);
+}
+
+#[test]
 fn a_refresh_that_merges_cleanly_runs_as_before() {
     let w = world("refresh-clean");
     caps_fresh(&w);
@@ -806,6 +826,7 @@ fn the_handoff_channel_and_allowance_the_deadline_and_the_gate_runs_at_once_are_
         "PI_ENSEMBLE_CYCLE_DEADLINE=1",
         "PI_ENSEMBLE_HANDOFF_TIMEOUT_MS=5000",
         "PI_ENSEMBLE_LEAN_DIRECT_LAND=0",
+        "PI_ENSEMBLE_LEAN_MERGE=allowed",
     ]);
     let before = now();
     w.work7();
@@ -829,9 +850,40 @@ fn the_handoff_channel_and_allowance_the_deadline_and_the_gate_runs_at_once_are_
         env_lines(&w, "PI_ENSEMBLE_LEAN_DIRECT_LAND"),
         ["PI_ENSEMBLE_LEAN_DIRECT_LAND=1"]
     );
+    assert_eq!(env_lines(&w, MERGE), [NO_MERGE]);
     assert_eq!(env_lines(&w, "PI_ENSEMBLE_CYCLE_DEADLINE").len(), 1);
     // Six hours less the handoff allowance.
     deadline_in(&w, before, 21120);
+}
+
+const MERGE: &str = "PI_ENSEMBLE_LEAN_MERGE";
+const NO_MERGE: &str = "PI_ENSEMBLE_LEAN_MERGE=never";
+
+/// Without a word from tehas, lean asks a model whether AGENTS.md lets it
+/// merge. Only `true` in the product's commit leaves lean the question.
+#[test]
+fn only_the_auto_merge_of_the_products_commit_lets_lean_merge() {
+    let w = world("merge");
+    caps_fresh(&w);
+    w.minimal(&["PI_ENSEMBLE_LEAN_MERGE=allowed"]);
+    let prose = "Agents may squash-merge a pull request to main once CI is green.";
+    fs::write(w.upstream.join("AGENTS.md"), prose).unwrap();
+    git_out(&w.upstream, &["add", "-f", "--", "AGENTS.md"]);
+    for (settings, given) in [
+        (r#"{"version": 1}"#, &[NO_MERGE][..]),
+        (r#"{"version": 1, "autoMerge": false}"#, &[NO_MERGE]),
+        (r#"{"version": 1, "autoMerge": "true"}"#, &[NO_MERGE]),
+        (r#"{"version": 1, "autoMerge": true"#, &[NO_MERGE]),
+        (r#"{"version": 1, "autoMerge": true}"#, &[]),
+    ] {
+        product_commit(&w, ".pi/work.json", &[settings]);
+        fs::write(w.upstream.join("Cargo.toml"), "[workspace]\n").unwrap();
+        git_out(&w.upstream, &["add", "-f", "--", "Cargo.toml", "AGENTS.md"]);
+        commit(&w.upstream, "gate", None);
+        checkout_at_main(&w);
+        w.work7();
+        assert_eq!(env_lines(&w, MERGE), given, "{settings}");
+    }
 }
 
 #[test]
